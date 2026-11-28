@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,11 @@ import (
 // The THL 1.1.0-dev.23 module uses the existing POST playback-model route.
 // Reuse only an already registered native session and the existing request
 // implementation. Never rotate a rejected identity or derive a media key here.
-var errHongguoTabUnavailable = errors.New("紅果分集播放介面未啟用")
+var (
+	errHongguoTabUnavailable = errors.New("紅果分集播放介面未啟用")
+	errHongguoTHLMissingModel = errors.New("紅果 THL 回應缺少指定分集模型")
+	errHongguoTHLInvalidModel = errors.New("紅果 THL 分集模型格式異常")
+)
 
 func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlaybackRequest) (providerMedia, error) {
 	client := d.hongguoClient()
@@ -82,15 +87,15 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	if len(raw) > providerMaxBodyBytes {
 		return providerMedia{}, errors.New("紅果分集播放回應過大")
 	}
-	if strings.TrimSpace(string(raw)) == "" {
-		d.hongguoSDKSession.recordPlaybackResult(openhongguo.ErrAnonymousLimited)
-		return providerMedia{}, openhongguo.ErrAnonymousLimited
-	}
-	var result map[string]any
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&result); err != nil || result == nil {
-		return providerMedia{}, errors.New("紅果分集播放回應格式異常")
+	d.recordHongguoSDKPlaybackResponse(
+		request.Method, request.URL.Hostname(), request.URL.Path, response.StatusCode,
+		len(raw), response.Header.Get("Content-Type"), response.Header.Get("Content-Encoding"),
+		hongguoSDKPlaybackResponseShape(raw, response.Header.Get("Content-Encoding")),
+	)
+	result, err := decodeHongguoTHLResponse(raw, response.Header.Get("Content-Encoding"))
+	if err != nil {
+		d.hongguoSDKSession.recordPlaybackResult(err)
+		return providerMedia{}, err
 	}
 	if code := firstNonEmpty(mapString(result, "code", "Code", "status_code"), mapString(nestedMap(result, "BaseResp"), "StatusCode")); code != "" && code != "0" {
 		return providerMedia{}, fmt.Errorf("紅果分集播放介面拒絕請求（%s）", truncate(code, 20))
@@ -100,14 +105,57 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	return media, err
 }
 
+// Decode the HTTP representation before interpreting the JSON. The Go HTTP
+// transport can already have decompressed the response; only read gzip when
+// its magic bytes are present. Keep both wire and inflated sizes bounded.
+func decodeHongguoTHLResponse(raw []byte, encoding string) (map[string]any, error) {
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		reader, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("紅果 THL gzip 回應無法解碼：%w", err)
+		}
+		defer reader.Close()
+		raw, err = io.ReadAll(io.LimitReader(reader, providerMaxBodyBytes+1))
+		if err != nil || len(raw) > providerMaxBodyBytes {
+			return nil, errors.New("紅果 THL gzip 回應無效或過大")
+		}
+	} else if value := strings.ToLower(strings.TrimSpace(encoding)); value != "" && value != "identity" && value != "gzip" {
+		return nil, errors.New("紅果 THL 回應使用不支援的內容編碼")
+	}
+	raw = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xef, 0xbb, 0xbf}))
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("紅果 THL HTTP 正文為空：%w", openhongguo.ErrAnonymousLimited)
+	}
+	var result map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&result); err != nil || result == nil {
+		return nil, errors.New("紅果 THL HTTP 回應不是有效 JSON 物件")
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, errors.New("紅果 THL HTTP 回應包含額外資料")
+	}
+	return result, nil
+}
+
 func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (providerMedia, error) {
 	entry := hongguoPlaybackEpisodeEntry(result, req.videoID, false)
 	if len(entry) == 0 {
-		return providerMedia{}, openhongguo.ErrAnonymousLimited
+		return providerMedia{}, errHongguoTHLMissingModel
+	}
+	if id := mapString(entry, "vid", "video_id"); id != "" && id != req.videoID {
+		return providerMedia{}, errHongguoTHLMissingModel
+	}
+	if hongguoTabProtected(entry) {
+		return providerMedia{}, openhongguo.ErrDRMProtected
 	}
 	model := decodeHongguoVideoModel(entry["video_model"])
 	if len(model) == 0 && hongguoHasVideoList(entry["video_list"]) {
 		model = entry
+	}
+	if len(model) == 0 {
+		return providerMedia{}, errHongguoTHLInvalidModel
 	}
 	if expiry := hongguoPlaybackModelExpiry(model, entry, time.Now()); !expiry.After(time.Now().Add(5*time.Second)) {
 		return providerMedia{}, errors.New("紅果播放模型已過期")
@@ -169,7 +217,7 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 				module.Streams = append(module.Streams, hongguoModuleStream{URL: address, Quality: quality})
 			}
 		}
-		for _, key := range []string{"main_url", "backup_url", "backup_url_1", "backup_url_2", "url_list"} {
+		for _, key := range []string{"main_url", "backup_url", "backup_url_1", "backup_url_2", "backup_url_3", "backup_url_list", "url_list"} {
 			if list, ok := row[key].([]any); ok {
 				for _, raw := range list {
 					add(raw)
