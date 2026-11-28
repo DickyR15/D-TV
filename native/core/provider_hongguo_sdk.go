@@ -55,6 +55,7 @@ type hongguoSDKClientSession struct {
 	registerPausedUntil   time.Time
 	registerPauseStatus   int
 	playbackPausedUntil   time.Time
+	playbackEmptyStreak    int
 	playbackGate          chan struct{}
 }
 
@@ -132,13 +133,26 @@ func (session *hongguoSDKClientSession) recordPlaybackResult(err error) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if errors.Is(err, openhongguo.ErrAnonymousLimited) {
-		session.playbackPausedUntil = time.Now().Add(hongguoSDKPlaybackPause)
+		if session.playbackEmptyStreak < 4 {
+			session.playbackEmptyStreak++
+		}
+		delay := hongguoSDKPlaybackPause
+		switch session.playbackEmptyStreak {
+		case 1:
+			delay = 3 * time.Second
+		case 2:
+			delay = 5 * time.Second
+		case 3:
+			delay = 10 * time.Second
+		}
+		session.playbackPausedUntil = time.Now().Add(delay)
 		return
 	}
 	// A cancellation or unrelated failure must not clear an active
 	// provider rejection. Expiry is handled by playbackCooldownError.
 	if err == nil {
 		session.playbackPausedUntil = time.Time{}
+		session.playbackEmptyStreak = 0
 	}
 }
 
@@ -899,7 +913,7 @@ func (downloader *Downloader) resolveHongguoSDKMedia(ctx context.Context, videoI
 		downloader.recordDiagnostic(diagnosticEvent{
 			Level: "warn", Event: "hongguo.sdk_playback_soft_reject",
 			Source: sourceHongguo,
-			Message: "anonymous playback returned empty data; suppressing retries for 30 seconds; caller=" + hongguoPlaybackRequestOrigin(ctx),
+			Message: "anonymous playback returned empty data; progressive retry cooldown; caller=" + hongguoPlaybackRequestOrigin(ctx),
 		})
 	}
 	if err != nil {
