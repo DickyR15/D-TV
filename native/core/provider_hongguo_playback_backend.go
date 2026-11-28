@@ -26,7 +26,7 @@ type hongguoPlaybackRecovery interface {
 }
 
 // Keep the SDK as the default when no existing native session supports the
-// v1.0.8 playback-model route. No dynamic scripts are loaded.
+// THL playback-model route. No dynamic scripts are loaded.
 type hongguoSDKPlaybackBackend struct {
 	downloader *Downloader
 }
@@ -53,7 +53,7 @@ func (b hongguoSDKPlaybackBackend) resolve(ctx context.Context, request hongguoP
 // repeating an unsuccessful request through a different identity.
 type hongguoTabRequestError struct { cause error }
 
-func (e *hongguoTabRequestError) Error() string { return fmt.Sprintf("紅果 1.0.8 分集播放：%v", e.cause) }
+func (e *hongguoTabRequestError) Error() string { return fmt.Sprintf("紅果 THL 分集播放：%v", e.cause) }
 func (e *hongguoTabRequestError) Unwrap() error { return e.cause }
 
 func (b hongguoSDKPlaybackBackend) recover(ctx context.Context, request hongguoPlaybackRequest, err error, explanation string) (providerMedia, error) {
