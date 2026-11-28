@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,11 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	if !registered || hongguoExactID(deviceID) == "" || hongguoExactID(installID) == "" {
 		return providerMedia{}, errHongguoTabUnavailable
 	}
+	release, err := d.hongguoSDKSession.acquirePlayback(ctx)
+	if err != nil {
+		return providerMedia{}, err
+	}
+	defer release()
 	if err := d.hongguoSDKRegistrationCooldownError(); err != nil {
 		return providerMedia{}, err
 	}
@@ -54,7 +60,9 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	if err != nil {
 		return providerMedia{}, err
 	}
-	request.Header = headers.Clone()
+	for key, items := range headers {
+		request.Header[key] = append([]string(nil), items...)
+	}
 	request.Header.Set("User-Agent", hongguoPlaybackUserAgent)
 	request.Header.Set("Accept", "application/json")
 	response, err := d.doPreparedCatalogRequest(request, 6*time.Second, nil)
@@ -93,7 +101,9 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	if code := firstNonEmpty(mapString(result, "code", "Code", "status_code"), mapString(nestedMap(result, "BaseResp"), "StatusCode")); code != "" && code != "0" {
 		return providerMedia{}, fmt.Errorf("紅果分集播放介面拒絕請求（%s）", truncate(code, 20))
 	}
-	return hongguoTabClearMedia(req, result)
+	media, err := hongguoTabClearMedia(req, result)
+	d.hongguoSDKSession.recordPlaybackResult(err)
+	return media, err
 }
 
 func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (providerMedia, error) {
@@ -107,14 +117,17 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 	}
 	rows := anyList(model["video_list"])
 	if object, ok := model["video_list"].(map[string]any); ok && len(rows) == 0 {
-		for _, row := range object {
-			rows = append(rows, row)
+		keys := make([]string, 0, len(object))
+		for key := range object {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			rows = append(rows, object[key])
 		}
 	}
-	for _, key := range []string{"encrypt_info", "spade_a", "drm", "license_url", "key_seed", "preview", "is_preview"} {
-		if _, exists := model[key]; exists {
-			return providerMedia{}, openhongguo.ErrDRMProtected
-		}
+	if hongguoTabProtected(model) {
+		return providerMedia{}, openhongguo.ErrDRMProtected
 	}
 	seconds, _ := strconv.ParseFloat(mapString(model, "video_duration", "duration"), 64)
 	var duration time.Duration
@@ -122,18 +135,14 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 		duration = time.Duration(seconds * float64(time.Second))
 	}
 	module := hongguoModuleResult{Version: hongguoModuleContractVersion, SeriesID: req.seriesID, VideoID: req.videoID, Duration: duration}
+	blockedMedia := false
 	for _, item := range rows {
 		row, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		blocked := false
-		for _, key := range []string{"encrypt_info", "spade_a", "encrypt", "encryption_method", "drm", "license_url", "key_seed", "preview", "is_preview"} {
-			if _, exists := row[key]; exists {
-				blocked = true
-			}
-		}
-		if blocked {
+		if hongguoTabProtected(row) {
+			blockedMedia = true
 			continue
 		}
 		meta := nestedMap(row, "video_meta")
@@ -154,5 +163,41 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 			}
 		}
 	}
+	if len(module.Streams) == 0 && blockedMedia {
+		return providerMedia{}, openhongguo.ErrDRMProtected
+	}
 	return hongguoModuleMedia(req, module)
+}
+
+// Accept explicitly false or empty metadata, not protection indicators or
+// ambiguous nonempty objects. This path never extracts or decrypts media keys.
+func hongguoTabProtected(value map[string]any) bool {
+	for _, key := range []string{"encrypt", "preview", "is_preview", "drm", "spade_a", "license_url", "encryption_method", "key_seed"} {
+		switch field := value[key].(type) {
+		case nil:
+		case bool:
+			if field {
+				return true
+			}
+		case string:
+			if field != "" {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	if field, exists := value["encrypt_info"]; exists && field != nil {
+		info, ok := field.(map[string]any)
+		if !ok {
+			return true
+		}
+		for key, item := range info {
+			if (key == "encrypt" && item == false) || item == nil || item == "" {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
