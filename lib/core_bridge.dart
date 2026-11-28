@@ -243,6 +243,14 @@ class _DramaDetailCacheEntry {
   DateTime expiresAt = DateTime.fromMillisecondsSinceEpoch(0);
 }
 
+class _SeriesSeasonsCacheEntry {
+  _SeriesSeasonsCacheEntry(this.items)
+    : expiresAt = DateTime.now().add(const Duration(minutes: 2));
+
+  final List<DramaSeason> items;
+  final DateTime expiresAt;
+}
+
 class NativeRepository extends AppRepository {
   static final _coverDecoder = CoverDecoder();
   static final _coverPaths = <String, String>{};
@@ -253,6 +261,9 @@ class NativeRepository extends AppRepository {
   int _readSequence = 0;
   final _activeReads = <String, int>{};
   final _detailCache = <String, _DramaDetailCacheEntry>{};
+  final _seriesSeasonsCache = <String, _SeriesSeasonsCacheEntry>{};
+  final _seriesSeasonsInFlight = <String, Future<List<DramaSeason>>>{};
+  int _seriesCacheGeneration = 0;
 
   @override
   Future<Map<String, dynamic>> lan(
@@ -339,6 +350,9 @@ class NativeRepository extends AppRepository {
     await _call({'action': 'clearSourceCache'});
     _coverPaths.clear();
     _detailCache.clear();
+    _seriesCacheGeneration++;
+    _seriesSeasonsCache.clear();
+    _seriesSeasonsInFlight.clear();
     RankingSearchCache.clear();
   }
 
@@ -877,11 +891,38 @@ class NativeRepository extends AppRepository {
     return path;
   }
 
+  String _seriesCacheKey(int? epoch, String source, String id) =>
+      '$epoch\u0000$source\u0000$id';
+
   @override
   Future<List<DramaSeason>> seasons(Drama drama) async {
     _authorize(drama.source);
     if (!supportsNativeSeriesSeasons(drama.source)) return const [];
     final epoch = access?.profileEpoch;
+    final key = _seriesCacheKey(epoch, drama.source, drama.id);
+    final now = DateTime.now();
+    _seriesSeasonsCache.removeWhere((_, entry) => !now.isBefore(entry.expiresAt));
+    final cached = _seriesSeasonsCache[key];
+    if (cached != null) return cached.items;
+    final pending = _seriesSeasonsInFlight[key];
+    if (pending != null) return pending;
+    final generation = _seriesCacheGeneration;
+    final future = _fetchSeriesSeasons(drama, epoch, generation);
+    _seriesSeasonsInFlight[key] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_seriesSeasonsInFlight[key], future)) {
+        _seriesSeasonsInFlight.remove(key);
+      }
+    }
+  }
+
+  Future<List<DramaSeason>> _fetchSeriesSeasons(
+    Drama drama,
+    int? epoch,
+    int generation,
+  ) async {
     final result = await _read('seasons-${drama.id}', {
       'action': 'seasons',
       'drama': drama.toJson(),
@@ -890,10 +931,28 @@ class NativeRepository extends AppRepository {
     if (epoch != access?.profileEpoch) {
       throw AppFailure('使用者已切換，請重新操作');
     }
-    return [
+    final items = List<DramaSeason>.unmodifiable([
       for (final row in result['items'] as List? ?? const [])
         DramaSeason.fromJson(Map<String, dynamic>.from(row as Map)),
-    ];
+    ]);
+    // Do not cache a temporary native fallback or incomplete relationship.
+    if (generation == _seriesCacheGeneration &&
+        (result['warning']?.toString().trim().isEmpty ?? true) &&
+        items.any((season) => season.drama.id == drama.id) &&
+        items.every((season) => season.drama.source == drama.source)) {
+      final entry = _SeriesSeasonsCacheEntry(items);
+      _seriesSeasonsCache[_seriesCacheKey(epoch, drama.source, drama.id)] = entry;
+      // Redfruit's verified sibling list is shared by the official season IDs.
+      if (drama.source == SourceSite.hongguo.id) {
+        for (final season in items) {
+          _seriesSeasonsCache[_seriesCacheKey(epoch, drama.source, season.drama.id)] = entry;
+        }
+      }
+      while (_seriesSeasonsCache.length > 128) {
+        _seriesSeasonsCache.remove(_seriesSeasonsCache.keys.first);
+      }
+    }
+    return items;
   }
 
   @override
