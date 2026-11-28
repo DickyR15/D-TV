@@ -656,7 +656,7 @@ func TestHongguoRegistrationExhaustedEdgeRoutesPauseFurtherRequests(t *testing.T
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		requests++
 		if request.URL.Host == "log.snssdk.com" {
-			return sourceFixtureResponse(request, 444, "Access Denied"), nil
+			return sourceFixtureResponse(request, 444, "edge route unavailable"), nil
 		}
 		response := sourceFixtureResponse(request, http.StatusNotFound, "<html>404 Not Found TLB</html>")
 		response.Header.Set("Server", "Tengine")
@@ -673,5 +673,23 @@ func TestHongguoRegistrationExhaustedEdgeRoutesPauseFurtherRequests(t *testing.T
 	}
 	if requests != 2 {
 		t.Fatalf("rejected routes must not be retried during cooldown: requests=%d", requests)
+	}
+}
+
+
+func TestHongguoExplicitEdgeDenialDoesNotTryAlternateRegistration(t *testing.T) {
+	requests := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		return sourceFixtureResponse(request, 444, "Access Denied X-TT-System-Error: 3"), nil
+	})
+	d.hongguoClient().state.Registered = false
+	for i := 0; i < 2; i++ {
+		if err := d.ensureHongguoDevice(context.Background(), ""); err == nil {
+			t.Fatal("expected registration denial")
+		}
+	}
+	if requests != 1 {
+		t.Fatalf("explicit registration denial should not contact another host: %d", requests)
 	}
 }
