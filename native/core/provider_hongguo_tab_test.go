@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -10,15 +11,23 @@ import (
 )
 
 // Verify that the candidate's foreground backend selects a complete, compatible stream.
-func TestHongguoV108TabForegroundPlayback(t *testing.T) {
+func TestHongguoTHLForegroundPlayback(t *testing.T) {
 	const videoID = "7710822671759461439"
 	requests := 0
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		requests++
-		if request.Method != http.MethodGet || request.URL.Path != "/reading/bookapi/video_tab/multi_video_model/v1/" || request.URL.Query().Get("video_id") != videoID {
+		if request.Method != http.MethodPost || request.URL.Path != "/novel/player/multi_video_model/v1/" {
 			t.Fatalf("unexpected playback route: %s %s", request.Method, request.URL.Path)
 		}
-		body := `{"code":0,"data":{"video_model_data":{"7710822671759461439":{"video_model":{"video_list":[{"main_url":"https://media.test/720.mp4","video_meta":{"codec_type":"h265","definition":"720p"}},{"main_url":"https://media.test/1080.mp4","backup_url_1":"https://media.test/backup.mp4","video_meta":{"codec_type":"h264","definition":"1080p"},"encrypt_info":{"encrypt":false}},{"main_url":"https://media.test/h266.mp4","video_meta":{"codec_type":"bytevc2","definition":"2160p"}},{"main_url":"https://media.test/preview.mp4","preview":true,"video_meta":{"codec_type":"h264","definition":"2160p"}}]}}}}}`
+		var payload map[string]any
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		ids := anyList(nestedMap(payload, "mixed_video_id_map")["1004"])
+		if len(ids) != 1 || ids[0] != videoID {
+			t.Fatalf("wrong episode in playback body: %v", ids)
+		}
+		body := `{"code":0,"data":{"7710822671759461439":{"video_model":{"video_list":[{"main_url":"https://media.test/720.mp4","video_meta":{"codec_type":"h265","definition":"720p"}},{"main_url":"https://media.test/1080.mp4","url_list":["aHR0cHM6Ly9tZWRpYS50ZXN0L2JhY2t1cC5tcDQ="],"video_meta":{"codec_type":"h264","definition":"1080p"},"encrypt_info":{"encrypt":false}},{"main_url":"https://media.test/h266.mp4","video_meta":{"codec_type":"bytevc2","definition":"2160p"}},{"main_url":"https://media.test/preview.mp4","preview":true,"video_meta":{"codec_type":"h264","definition":"2160p"}}]}}}}`
 		return sourceFixtureResponse(request, http.StatusOK, body), nil
 	})
 	client := d.hongguoClient()
@@ -29,7 +38,7 @@ func TestHongguoV108TabForegroundPlayback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if media.URL != "https://media.test/1080.mp4" || media.Quality != 1080 || len(media.Variants) != 3 || requests != 1 {
+	if media.URL != "https://media.test/1080.mp4" || media.Quality != 1080 || len(media.Variants) != 3 || media.Variants[1].URL != "https://media.test/backup.mp4" || requests != 1 {
 		t.Fatalf("unexpected playback selection: quality=%d variants=%d requests=%d", media.Quality, len(media.Variants), requests)
 	}
 }
