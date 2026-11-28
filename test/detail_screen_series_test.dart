@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,11 +19,14 @@ class _SeriesFixtureRepository extends FixtureRepository {
   final List<DramaSeason> seasonRows;
   final List<Episode> episodes;
   String lastDetailId = '';
+  Completer<void>? detailGate;
 
   @override
   Future<DramaDetail> detail(Drama drama) async {
     detailCalls++;
     lastDetailId = drama.id;
+    final gate = detailGate;
+    if (gate != null) await gate.future;
     return DramaDetail(drama, episodes);
   }
 
@@ -286,6 +291,37 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Redfruit seasons appear before the episode list finishes', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const first = Drama(id: 'hongguo:1001', source: 'hongguo', title: '第一季');
+    const second = Drama(id: 'hongguo:1002', source: 'hongguo', title: '第二季');
+    final repository = _SeriesFixtureRepository(const [
+      DramaSeason(drama: first, number: 1, label: '第1季'),
+      DramaSeason(drama: second, number: 2, label: '第2季'),
+    ]);
+    final gate = Completer<void>();
+    repository.detailGate = gate;
+    await tester.pumpWidget(
+      AppLayout(
+        television: true,
+        formFactor: FormFactor.television,
+        child: MaterialApp(
+          home: DetailScreen(drama: first, repository: repository, store: store),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(gate.isCompleted, isFalse);
+    expect(find.byKey(const ValueKey('official-season-hongguo:1002')), findsOneWidget);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('official-season-hongguo:1002')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   test('native season lookup is currently limited to Redfruit and Duoduo', () {
     expect(supportsNativeSeriesSeasons('hongguo'), isTrue);
