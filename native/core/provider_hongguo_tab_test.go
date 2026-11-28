@@ -1,0 +1,66 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+
+	openhongguo "github.com/beilunyang/openhongguo/sdk"
+)
+
+func TestHongguoV108TabForegroundPlayback(t *testing.T) {
+	const videoID = "7710822671759461439"
+	requests := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		if request.Method != http.MethodGet || request.URL.Path != "/reading/bookapi/video_tab/multi_video_model/v1/" || request.URL.Query().Get("video_id") != videoID {
+			t.Fatalf("unexpected playback route: %s %s", request.Method, request.URL.Path)
+		}
+		body := `{"code":0,"data":{"video_model_data":{"7710822671759461439":{"video_model":{"video_list":[{"main_url":"https://media.test/720.mp4","video_meta":{"codec_type":"h265","definition":"720p"}},{"main_url":"https://media.test/1080.mp4","backup_url_1":"https://media.test/backup.mp4","video_meta":{"codec_type":"h264","definition":"1080p"},"encrypt_info":{"encrypt":false}},{"main_url":"https://media.test/h266.mp4","video_meta":{"codec_type":"bytevc2","definition":"2160p"}},{"main_url":"https://media.test/preview.mp4","preview":true,"video_meta":{"codec_type":"h264","definition":"2160p"}}]}}}}}`
+		return sourceFixtureResponse(request, http.StatusOK, body), nil
+	})
+	client := d.hongguoClient()
+	client.state.DeviceID, client.state.InstallID, client.state.Registered = "9001", "9002", true
+	ctx := context.WithValue(context.Background(), hongguoPlaybackOriginKey{}, "resolve")
+	backend := hongguoSDKPlaybackBackend{downloader: d}
+	media, err := backend.resolve(ctx, hongguoPlaybackRequest{seriesID: "123456", videoID: videoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if media.URL != "https://media.test/1080.mp4" || media.Quality != 1080 || len(media.Variants) != 3 || requests != 1 {
+		t.Fatalf("unexpected playback selection: quality=%d variants=%d requests=%d", media.Quality, len(media.Variants), requests)
+	}
+}
+
+func TestHongguoV108TabDoesNotRetryDeniedSession(t *testing.T) {
+	calls := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		calls++
+		return sourceFixtureResponse(request, http.StatusForbidden, ""), nil
+	})
+	client := d.hongguoClient()
+	client.state.DeviceID, client.state.InstallID, client.state.Registered = "9001", "9002", true
+	ctx := context.WithValue(context.Background(), hongguoPlaybackOriginKey{}, "resolve")
+	backend := hongguoSDKPlaybackBackend{downloader: d}
+	_, err := backend.resolve(ctx, hongguoPlaybackRequest{seriesID: "123456", videoID: "123457"})
+	if !errors.Is(err, openhongguo.ErrAuthenticationRequired) || calls != 1 {
+		t.Fatalf("expected denial and no retry, calls=%d err=%v", calls, err)
+	}
+}
+
+func TestHongguoV108TabRejectsWrongEpisodeAndProtection(t *testing.T) {
+	req := hongguoPlaybackRequest{seriesID: "123456", videoID: "123457"}
+	model := map[string]any{"video_list": []any{map[string]any{
+		"main_url": "https://media.test/protected.mp4",
+		"video_meta": map[string]any{"codec_type": "h264", "definition": "1080p"},
+		"encrypt_info": map[string]any{"encrypt": true},
+	}}}
+	entry := map[string]any{"video_model": model}
+	for id, expected := range map[string]error{"123458": openhongguo.ErrAnonymousLimited, "123457": openhongguo.ErrDRMProtected} {
+		response := map[string]any{"data": map[string]any{"video_model_data": map[string]any{id: entry}}}
+		if _, err := hongguoTabClearMedia(req, response); !errors.Is(err, expected) {
+			t.Fatalf("expected %v, got %v", expected, err)
+		}
+	}
+}
