@@ -267,3 +267,34 @@ func TestHongguoMediaSelectionDistinguishesH266FromOtherUnavailableMedia(t *test
 	}})
 	if errors.Is(err,errHongguoH266Only){t.Fatalf("missing-address result must not look like H266: %v",err)}
 }
+
+func TestHongguoV108ScopedModelEnvelopes(t *testing.T) {
+	const vid = "7710822671759461439"
+	const other = "7710822671759461440"
+	model := map[string]any{"video_list": []any{map[string]any{
+		"main_url": "https://media.test/full.mp4",
+		"video_meta": map[string]any{"codec_type": "h264", "definition": "1080p"},
+	}}}
+	entry := map[string]any{"video_model": model}
+	for _, scope := range []string{"video_model_data", "1004"} {
+		t.Run(scope, func(t *testing.T) {
+			response := map[string]any{"data": map[string]any{scope: map[string]any{vid: entry}}}
+			got, err := hongguoMultiModelFromResponse(response, vid)
+			if err != nil || !reflect.DeepEqual(got, model) {
+				t.Fatalf("scoped episode model not parsed: %v", err)
+			}
+			if !reflect.DeepEqual(hongguoPlaybackEpisodeEntry(response, vid, false), entry) {
+				t.Fatal("V5 parser lost scoped episode")
+			}
+			wrong := map[string]any{"data": map[string]any{
+				scope: map[string]any{other: entry}, "video_model": model,
+			}}
+			if _, err := hongguoMultiModelFromResponse(wrong, vid); err == nil {
+				t.Fatal("wrong episode accepted through unscoped fallback")
+			}
+			if len(hongguoPlaybackEpisodeEntry(wrong, vid, true)) != 0 {
+				t.Fatal("single model parser accepted wrong scoped episode")
+			}
+		})
+	}
+}
