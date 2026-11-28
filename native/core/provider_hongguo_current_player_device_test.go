@@ -165,7 +165,7 @@ func TestHongguoCurrentPlayerRegistrationCoolsDownAfter444ThenTLB404(t *testing.
 		requests++
 		switch request.URL.Host {
 		case "log.snssdk.com":
-			return sourceFixtureResponse(request, 444, `<html>Access Denied X-TT-System-Error: 3</html>`), nil
+			return sourceFixtureResponse(request, 444, `<html>edge route unavailable</html>`), nil
 		case "applog.snssdk.com":
 			response := sourceFixtureResponse(request, http.StatusNotFound, `<html><body>404 Not Found TLB</body></html>`)
 			response.Header.Set("Content-Type", "text/html; charset=utf-8")
@@ -191,5 +191,51 @@ func TestHongguoCurrentPlayerRegistrationCoolsDownAfter444ThenTLB404(t *testing.
 	}
 	if requests != 2 {
 		t.Fatalf("registration requests=%d, want primary and one alternate host only", requests)
+	}
+}
+
+func TestHongguoCurrentPlayerRegistrationStopsOnExplicit444Denial(t *testing.T) {
+	hongguoCurrentPlayerRegisterState.Lock()
+	oldNext, oldBlocked, oldErr := hongguoCurrentPlayerRegisterState.next,
+		hongguoCurrentPlayerRegisterState.blockedUntil,
+		hongguoCurrentPlayerRegisterState.blockedErr
+	hongguoCurrentPlayerRegisterState.next = time.Time{}
+	hongguoCurrentPlayerRegisterState.blockedUntil = time.Time{}
+	hongguoCurrentPlayerRegisterState.blockedErr = nil
+	hongguoCurrentPlayerRegisterState.Unlock()
+	t.Cleanup(func() {
+		hongguoCurrentPlayerRegisterState.Lock()
+		hongguoCurrentPlayerRegisterState.next = oldNext
+		hongguoCurrentPlayerRegisterState.blockedUntil = oldBlocked
+		hongguoCurrentPlayerRegisterState.blockedErr = oldErr
+		hongguoCurrentPlayerRegisterState.Unlock()
+	})
+
+	requests := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		switch request.URL.Host {
+		case "log.snssdk.com":
+			return sourceFixtureResponse(request, 444, `<html>Access Denied X-TT-System-Error: 3</html>`), nil
+		default:
+			t.Fatalf("unexpected Current Player registration host %q", request.URL.Host)
+			return nil, nil
+		}
+	})
+	_, err := d.registerHongguoCurrentPlayerIdentity(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "HTTP 444") {
+		t.Fatalf("registration error should retain explicit denial, got %v", err)
+	}
+	hongguoCurrentPlayerRegisterState.Lock()
+	blockedUntil := hongguoCurrentPlayerRegisterState.blockedUntil
+	hongguoCurrentPlayerRegisterState.Unlock()
+	if !blockedUntil.After(time.Now()) {
+		t.Fatal("explicit HTTP 444 denial did not start registration cooldown")
+	}
+	if _, err := d.registerHongguoCurrentPlayerIdentity(context.Background()); err == nil || !strings.Contains(err.Error(), "冷卻中") {
+		t.Fatalf("second registration should be blocked by cooldown, got %v", err)
+	}
+	if requests != 1 {
+		t.Fatalf("registration requests=%d, want only primary host", requests)
 	}
 }
