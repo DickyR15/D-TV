@@ -236,7 +236,13 @@ func hongguoShouldTryAlternateRegistrationResponse(response *http.Response, body
 	if response == nil {
 		return false
 	}
-	return response.StatusCode == 444 || hongguoRegistrationIsTLBNotFound(response, body)
+	// A 444 with an explicit denial is not a transient routing failure.
+	// Respect the upstream decision rather than repeating registration.
+	if response.StatusCode == 444 {
+		message := strings.ToLower(string(body))
+		return !strings.Contains(message, "access denied") && !strings.Contains(message, "x-tt-system-error")
+	}
+	return hongguoRegistrationIsTLBNotFound(response, body)
 }
 
 func hongguoRegistrationTransportStage(err error) string {
