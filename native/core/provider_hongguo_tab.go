@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,7 @@ import (
 	openhongguo "github.com/beilunyang/openhongguo/sdk"
 )
 
-// The supplied v1.0.8 module identifies a separate GET playback-model route.
+// The THL 1.1.0-dev.23 module uses the existing POST playback-model route.
 // Reuse only an already registered native session and the existing request
 // implementation. Never rotate a rejected identity or derive a media key here.
 var errHongguoTabUnavailable = errors.New("紅果分集播放介面未啟用")
@@ -37,26 +38,18 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	if err := d.hongguoSDKSession.playbackCooldownError(); err != nil {
 		return providerMedia{}, err
 	}
-	query := hongguoAppQuery(deviceID, installID)
-	for key, value := range map[string]string{
-		"video_id": req.videoID, "video_id_type": "0", "device_level": "1",
-		"need_all_video_definition": "1", "need_mp4_align": "0", "use_os_player": "0",
-		"video_platform": "1024", "source": "0", "from_video_id": "",
-	} {
-		query.Set(key, value)
+	body, err := json.Marshal(hongguoPlaybackPayload(req.videoID, false))
+	if err != nil {
+		return providerMedia{}, err
 	}
-	values := make(map[string]string, len(query))
-	for key := range query {
-		values[key] = query.Get(key)
-	}
-	endpoint := hongguoAppBaseURL + "/reading/bookapi/video_tab/multi_video_model/v1/"
-	requestURL, headers, err := signHongguoPlaybackV5(endpoint, values, nil, time.Now())
+	endpoint := hongguoAppBaseURL + "/novel/player/multi_video_model/v1/"
+	requestURL, headers, err := signHongguoPlaybackV5(endpoint, hongguoPlaybackQuery(deviceID, installID), body, time.Now())
 	if err != nil {
 		return providerMedia{}, err
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, requestURL, nil)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, requestURL, bytes.NewReader(body))
 	if err != nil {
 		return providerMedia{}, err
 	}
@@ -65,6 +58,7 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	}
 	request.Header.Set("User-Agent", hongguoPlaybackUserAgent)
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", "application/json; charset=utf-8")
 	response, err := d.doPreparedCatalogRequest(request, 6*time.Second, nil)
 	if err != nil {
 		return providerMedia{}, err
@@ -107,13 +101,16 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 }
 
 func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (providerMedia, error) {
-	entry := nestedMap(result, "data", "video_model_data", req.videoID)
+	entry := hongguoPlaybackEpisodeEntry(result, req.videoID, false)
 	if len(entry) == 0 {
 		return providerMedia{}, openhongguo.ErrAnonymousLimited
 	}
 	model := decodeHongguoVideoModel(entry["video_model"])
 	if len(model) == 0 && hongguoHasVideoList(entry["video_list"]) {
 		model = entry
+	}
+	if expiry := hongguoPlaybackModelExpiry(model, entry, time.Now()); !expiry.After(time.Now().Add(5*time.Second)) {
+		return providerMedia{}, errors.New("紅果播放模型已過期")
 	}
 	rows := anyList(model["video_list"])
 	if object, ok := model["video_list"].(map[string]any); ok && len(rows) == 0 {
@@ -150,16 +147,35 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 		if hongguoSDKCodecRank(codec) == 0 || strings.Contains(strings.ToLower(mapString(row, "gear_des_key")), "bytevc2") {
 			continue
 		}
-		width, _ := strconv.Atoi(mapString(meta, "vwidth", "width"))
-		height, _ := strconv.Atoi(mapString(meta, "vheight", "height"))
-		definition, _ := strconv.Atoi(hongguoQualityNumber.FindString(mapString(meta, "definition")))
+		width, _ := strconv.Atoi(firstNonEmpty(mapString(row, "vwidth", "width"), mapString(meta, "vwidth", "width")))
+		height, _ := strconv.Atoi(firstNonEmpty(mapString(row, "vheight", "height"), mapString(meta, "vheight", "height")))
+		definition, _ := strconv.Atoi(hongguoQualityNumber.FindString(firstNonEmpty(mapString(row, "quality_desc", "definition"), mapString(meta, "quality_desc", "definition"))))
 		quality := hongguoMediaShortEdgeQuality(width, height, definition)
 		if quality < 720 {
 			continue
 		}
-		for _, key := range []string{"main_url", "backup_url", "backup_url_1", "backup_url_2"} {
-			if address := mapString(row, key); strings.HasPrefix(address, "https://") {
+		add := func(raw any) {
+			address, ok := raw.(string)
+			if !ok || len(address) > 16384 {
+				return
+			}
+			address = strings.TrimSpace(address)
+			if !strings.HasPrefix(address, "https://") {
+				if decoded, err := decodeHongguoBase64(address); err == nil {
+					address = strings.TrimSpace(string(decoded))
+				}
+			}
+			if strings.HasPrefix(address, "https://") {
 				module.Streams = append(module.Streams, hongguoModuleStream{URL: address, Quality: quality})
+			}
+		}
+		for _, key := range []string{"main_url", "backup_url", "backup_url_1", "backup_url_2", "url_list"} {
+			if list, ok := row[key].([]any); ok {
+				for _, raw := range list {
+					add(raw)
+				}
+			} else {
+				add(row[key])
 			}
 		}
 	}
