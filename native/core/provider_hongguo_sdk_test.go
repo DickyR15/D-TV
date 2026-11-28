@@ -627,3 +627,33 @@ func TestHongguoSDKPlaybackResponseShape(t *testing.T) {
 		}
 	}
 }
+
+func TestHongguoSDKProgressivePlaybackCooldown(t *testing.T) {
+	session := &hongguoSDKClientSession{}
+	for _, want := range []time.Duration{3 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second, 30 * time.Second} {
+		before := time.Now()
+		session.recordPlaybackResult(openhongguo.ErrAnonymousLimited)
+		deadline := session.playbackPausedUntil
+		if deadline.Before(before.Add(want)) || deadline.After(time.Now().Add(want)) {
+			t.Fatalf("cooldown deadline=%v, want duration %v", deadline, want)
+		}
+		session.recordPlaybackResult(context.Canceled)
+		if !session.playbackPausedUntil.Equal(deadline) {
+			t.Fatal("unrelated error changed the playback cooldown")
+		}
+		// Simulate expiry without sleeping; retain the consecutive failure count.
+		session.playbackPausedUntil = time.Now().Add(-time.Second)
+		if err := session.playbackCooldownError(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session.recordPlaybackResult(nil)
+	if session.playbackEmptyStreak != 0 || !session.playbackPausedUntil.IsZero() {
+		t.Fatal("successful playback must reset the cooldown and streak")
+	}
+	before := time.Now()
+	session.recordPlaybackResult(openhongguo.ErrAnonymousLimited)
+	if session.playbackPausedUntil.Before(before.Add(3*time.Second)) || session.playbackPausedUntil.After(time.Now().Add(3*time.Second)) {
+		t.Fatal("first empty response after success must use three seconds")
+	}
+}
