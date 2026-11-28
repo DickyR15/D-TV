@@ -233,8 +233,10 @@ func (downloader *Downloader) resolveHongguoMultiModelResult(
 
 func hongguoMultiModelFromResponse(response map[string]any, videoID string) (map[string]any, error) {
 	data := nestedMap(response, "data")
-	entry := nestedMap(data, videoID)
-	if len(entry) == 0 && (data["video_model"] != nil || data["video_list"] != nil || data["fallback_api"] != nil) {
+	entry := hongguoPlaybackEpisodeEntry(response, videoID, false)
+	_, tabScoped := data["video_model_data"]
+	_, playerScoped := data["1004"]
+	if len(entry) == 0 && !tabScoped && !playerScoped && (data["video_model"] != nil || data["video_list"] != nil || data["fallback_api"] != nil) {
 		entry = data
 	}
 	if len(entry) == 0 {
