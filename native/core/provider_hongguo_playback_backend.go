@@ -1,6 +1,10 @@
 package core
 
-import "context"
+import (
+	"context"
+	"errors"
+	"fmt"
+)
 
 // hongguoPlaybackRequest carries stable episode identity across the playback
 // boundary. The backend owns only source resolution and its session lifecycle;
@@ -21,9 +25,8 @@ type hongguoPlaybackRecovery interface {
 	recover(context.Context, hongguoPlaybackRequest, error, string) (providerMedia, error)
 }
 
-// Keep the existing SDK as the only compiled-in implementation until a
-// supported playback integration is available. No dynamic code or signer
-// configuration is accepted from remote updates.
+// Keep the SDK as the default when no existing native session supports the
+// v1.0.8 playback-model route. No dynamic scripts are loaded.
 type hongguoSDKPlaybackBackend struct {
 	downloader *Downloader
 }
@@ -31,10 +34,33 @@ type hongguoSDKPlaybackBackend struct {
 func (hongguoSDKPlaybackBackend) name() string { return "openhongguo" }
 
 func (b hongguoSDKPlaybackBackend) resolve(ctx context.Context, request hongguoPlaybackRequest) (providerMedia, error) {
+	// Only interactive playback may initiate the new request. Background
+	// work keeps its established SDK behavior.
+	switch hongguoPlaybackRequestOrigin(ctx) {
+	case "resolve", "prepareHandoff":
+		media, err := b.downloader.resolveHongguoTabMedia(ctx, request)
+		if err == nil {
+			return media, nil
+		}
+		if !errors.Is(err, errHongguoTabUnavailable) {
+			return providerMedia{}, &hongguoTabRequestError{cause: err}
+		}
+	}
 	return b.downloader.resolveHongguoSDKMedia(ctx, request.videoID)
 }
 
+// Preserve the cause for access status and prevent legacy recovery from
+// repeating an unsuccessful request through a different identity.
+type hongguoTabRequestError struct { cause error }
+
+func (e *hongguoTabRequestError) Error() string { return fmt.Sprintf("紅果 1.0.8 分集播放：%v", e.cause) }
+func (e *hongguoTabRequestError) Unwrap() error { return e.cause }
+
 func (b hongguoSDKPlaybackBackend) recover(ctx context.Context, request hongguoPlaybackRequest, err error, explanation string) (providerMedia, error) {
+	var tabErr *hongguoTabRequestError
+	if errors.As(err, &tabErr) {
+		return providerMedia{}, err
+	}
 	return b.downloader.recoverHongguoSDKMedia(ctx, request, err, explanation)
 }
 
