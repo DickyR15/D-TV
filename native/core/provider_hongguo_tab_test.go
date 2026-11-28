@@ -9,6 +9,7 @@ import (
 	openhongguo "github.com/beilunyang/openhongguo/sdk"
 )
 
+// Verify that the candidate's foreground backend selects a complete, compatible stream.
 func TestHongguoV108TabForegroundPlayback(t *testing.T) {
 	const videoID = "7710822671759461439"
 	requests := 0
