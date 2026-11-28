@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,10 +69,47 @@ func TestHongguoV108TabRejectsWrongEpisodeAndProtection(t *testing.T) {
 		"encrypt_info": map[string]any{"encrypt": true},
 	}}}
 	entry := map[string]any{"video_model": model}
-	for id, expected := range map[string]error{"123458": openhongguo.ErrAnonymousLimited, "123457": openhongguo.ErrDRMProtected} {
+	for id, expected := range map[string]error{"123458": errHongguoTHLMissingModel, "123457": openhongguo.ErrDRMProtected} {
 		response := map[string]any{"data": map[string]any{"video_model_data": map[string]any{id: entry}}}
 		if _, err := hongguoTabClearMedia(req, response); !errors.Is(err, expected) {
 			t.Fatalf("expected %v, got %v", expected, err)
 		}
+	}
+}
+
+func TestHongguoTHLCompressedResponseAndBackupList(t *testing.T) {
+	req := hongguoPlaybackRequest{seriesID: "123456", videoID: "123457"}
+	body := []byte(`{"code":0,"data":{"123457":{"video_model":{"video_list":[{"backup_url_3":"https://media.test/third.mp4","backup_url_list":["https://media.test/backup.mp4"],"video_meta":{"codec_type":"h264","definition":"1080p"}}]}}}}`)
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range [][]byte{compressed.Bytes(), append([]byte{0xef, 0xbb, 0xbf}, body...)} {
+		result, err := decodeHongguoTHLResponse(raw, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		media, err := hongguoTabClearMedia(req, result)
+		if err != nil || media.Quality != 1080 || len(media.Variants) != 2 {
+			t.Fatalf("backup-only model not resolved: quality=%d variants=%d err=%v", media.Quality, len(media.Variants), err)
+		}
+	}
+}
+
+func TestHongguoTHLEmptyBodyAndMissingModelAreDistinct(t *testing.T) {
+	if _, err := decodeHongguoTHLResponse(nil, ""); !errors.Is(err, openhongguo.ErrAnonymousLimited) {
+		t.Fatalf("expected empty HTTP body classification: %v", err)
+	}
+	req := hongguoPlaybackRequest{seriesID: "123456", videoID: "123457"}
+	result, err := decodeHongguoTHLResponse([]byte(`{"code":0,"data":{}}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hongguoTabClearMedia(req, result); !errors.Is(err, errHongguoTHLMissingModel) || errors.Is(err, openhongguo.ErrAnonymousLimited) {
+		t.Fatalf("expected missing model, not empty HTTP body: %v", err)
 	}
 }
