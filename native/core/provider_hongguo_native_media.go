@@ -191,14 +191,22 @@ func hongguoPlaybackPayload(videoID string, single bool) map[string]any {
 
 func hongguoPlaybackEpisodeEntry(result map[string]any, videoID string, single bool) map[string]any {
 	data := nestedMap(result, "data")
+	// The v1.0.8 module's tab response contains a video_model_data map
+	// keyed by exact episode ID. Do not substitute a different episode or
+	// fall back to an unscoped response if this explicit map is present.
+	if _, present := data["video_model_data"]; present {
+		return nestedMap(nestedMap(data, "video_model_data"), videoID)
+	}
+	if _, present := data["1004"]; present {
+		return nestedMap(nestedMap(data, "1004"), videoID)
+	}
+	if entry := nestedMap(data, videoID); len(entry) != 0 {
+		return entry
+	}
 	if single {
 		return data
 	}
-	entry := nestedMap(data, videoID)
-	if len(entry) == 0 {
-		entry = nestedMap(nestedMap(data, "1004"), videoID)
-	}
-	return entry
+	return nil
 }
 
 func hongguoPlaybackModelExpiry(model, entry map[string]any, now time.Time) time.Time {
