@@ -144,11 +144,13 @@ class _DetailScreenState extends State<DetailScreen> {
     final generation = ++_generation;
     final requestedDrama = _activeDrama;
     _detailPreloader.clear();
-    _syncSeasonFocusNodes(const []);
+    final keepSeasons = _profileEpoch == widget.store.profileEpoch &&
+        _seriesSeasons.any((season) => season.drama.id == requestedDrama.id);
+    if (!keepSeasons) _syncSeasonFocusNodes(const []);
     setState(() {
       _loading = true;
       _error = null;
-      _seriesSeasons = const [];
+      if (!keepSeasons) _seriesSeasons = const [];
       _seriesSeasonsError = null;
       _seriesSeasonsLoading = _supportsSeriesSeasons(requestedDrama.source);
     });
@@ -288,29 +290,34 @@ class _DetailScreenState extends State<DetailScreen> {
           _activeDrama.id != drama.id) {
         return;
       }
-      if (seasons.isNotEmpty) {
-        if (drama.source == SourceSite.hongguo.id) {
-          await widget.store.registerHongguoSeriesSeasons(
-            drama,
-            seasons.map((season) => season.drama),
-          );
-        }
-        await widget.store.refreshDramas(
-          seasons.map((season) => season.drama),
-        );
-      }
-      if (!mounted ||
-          generation != _generation ||
-          _profileEpoch != widget.store.profileEpoch ||
-          _activeDrama.id != drama.id) {
-        return;
-      }
       _syncSeasonFocusNodes(seasons);
       setState(() {
         _seriesSeasons = seasons;
         _seriesSeasonsLoading = false;
         _seriesSeasonsError = null;
       });
+      // Render official seasons immediately; local metadata persistence must
+      // not delay the season chips or erase a successful network response.
+      if (seasons.isNotEmpty) {
+        try {
+          if (drama.source == SourceSite.hongguo.id) {
+            await widget.store.registerHongguoSeriesSeasons(
+              drama,
+              seasons.map((season) => season.drama),
+            );
+          }
+          if (mounted &&
+              generation == _generation &&
+              _profileEpoch == widget.store.profileEpoch &&
+              _activeDrama.id == drama.id) {
+            await widget.store.refreshDramas(
+              seasons.map((season) => season.drama),
+            );
+          }
+        } catch (error) {
+          debugPrint('Series metadata persistence failed: $error');
+        }
+      }
     } catch (error) {
       if (!mounted ||
           generation != _generation ||
@@ -319,7 +326,6 @@ class _DetailScreenState extends State<DetailScreen> {
         return;
       }
       setState(() {
-        _seriesSeasons = const [];
         _seriesSeasonsLoading = false;
         _seriesSeasonsError = uiTraditional(error.toString());
       });
@@ -450,7 +456,6 @@ class _DetailScreenState extends State<DetailScreen> {
       _loading = true;
       _selectedPlayLine = '';
       _episodePage = 0;
-      _seriesSeasons = const [];
       _seriesSeasonsError = null;
       _seriesSeasonsLoading = _supportsSeriesSeasons(drama.source);
     });
@@ -546,12 +551,10 @@ class _DetailScreenState extends State<DetailScreen> {
                         ),
                         const VerticalDivider(width: 1),
                         Expanded(
-                          child: _loading
-                              ? _episodeStatus()
-                              : Column(
+                          child: Column(
                                   children: [
                                     _seriesSelector(drama),
-                                    if (_error != null || episodes.isEmpty)
+                                    if (_loading || _error != null || episodes.isEmpty)
                                       Expanded(child: _episodeStatus())
                                     else ...[
                                       if (drama.source != SourceSite.ikanbot.id)
@@ -589,13 +592,13 @@ class _DetailScreenState extends State<DetailScreen> {
                           child: _overview(drama),
                         ),
                       ),
+                      SliverToBoxAdapter(child: _seriesSelector(drama)),
                       if (_loading)
                         SliverFillRemaining(
                           hasScrollBody: false,
                           child: _episodeStatus(),
                         )
                       else ...[
-                        SliverToBoxAdapter(child: _seriesSelector(drama)),
                         if (_error != null || episodes.isEmpty)
                           SliverFillRemaining(
                             hasScrollBody: false,
