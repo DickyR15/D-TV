@@ -72,7 +72,7 @@ func knownCompatibilityProvider(source string) bool {
 	case sourceHongguo, sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou,
 		sourceHuangju, sourceYeguo, sourceDSD, sourceGuipian, sourceMissAV,
 		sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, sourceDuoduo,
-		sourceHanxiaoquan, sourceHeitao:
+		sourceHanxiaoquan, sourceHeitao, sourceChaoliu:
 		return true
 	default:
 		return false

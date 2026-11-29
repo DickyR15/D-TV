@@ -292,13 +292,21 @@ func ikanbotSignToken(currentID,token string)string{
 	for _,digit:=range tail{if digit<'0'||digit>'9'{return ""};start:=int(digit-'0')%3+1;if start+8>len(rest){return ""};out.WriteString(rest[start:start+8]);rest=rest[start+8:]}
 	return out.String()
 }
-func ikanbotQuality(flag string)int{
-	m:=regexp.MustCompile("(2160|1440|1080|720|480)").FindStringSubmatch(strings.ToLower(flag));if len(m)>1{n,_:=strconv.Atoi(m[1]);return n};return 0
+var ikanbotResolutionLabel = regexp.MustCompile("(?i)(?:^|[^0-9])(4320|2160|1440|1080|720|576|540|480|360|240|180|144)(?:[^0-9]|$)")
+var ikanbot4KLabel = regexp.MustCompile("(?i)(?:^|[^0-9a-z])4k(?:[^0-9a-z]|$)")
+
+func ikanbotQuality(flag string) int {
+	if m := ikanbotResolutionLabel.FindStringSubmatch(flag); len(m)>1 {
+		n,_:=strconv.Atoi(m[1])
+		return n
+	}
+	if ikanbot4KLabel.MatchString(flag) { return 2160 }
+	return 0
 }
 func ikanbotQualityOnlyLabel(name string) bool {
 	value := strings.ToLower(strings.TrimSpace(name))
 	value = strings.NewReplacer(" ", "", "-", "", "_", "").Replace(value)
-	if regexp.MustCompile("^(?:(?:標清|标清|高清|超清|超高清|藍光|蓝光|sd|hd|fhd|uhd))?(?:2160|1440|1080|720|480)(?:p|集|話|话|期)?(?:(?:標清|标清|高清|超清|超高清|藍光|蓝光))?$").MatchString(value) {
+	if regexp.MustCompile("^(?:(?:標清|标清|高清|超清|超高清|藍光|蓝光|sd|hd|fhd|uhd))?(?:4320|2160|1440|1080|720|576|540|480|360|240|180|144)(?:p|集|話|话|期)?(?:(?:標清|标清|高清|超清|超高清|藍光|蓝光))?$").MatchString(value) {
 		return true
 	}
 	switch value {
@@ -630,12 +638,18 @@ func (d *Downloader) fetchIkanbotDetail(ctx context.Context,sourceID string)(Dra
 	lines,err:=d.fetchIkanbotLines(ctx,sourceID,currentID,token,mtype,final);if err!=nil{return Drama{},nil,err}
 	meta:=[]string{};for _,n:=range providerHTMLNodes(doc,func(n *htmlnet.Node)bool{return n.Type==htmlnet.ElementNode&&n.Data=="h3"&&providerHTMLClass(n,"meta")}){v:=providerHTMLText(n);if v!=""{meta=append(meta,v)}}
 	tags:=[]string{};year:="";for _,v:=range meta{if year==""&&regexp.MustCompile("^(19|20)[0-9]{2}$").MatchString(v){year=v};if strings.Contains(v,"/"){tags=append(tags,truncate(v,64))}}
+	description := strings.Join(meta," · ")
+	if d.bundledSourceModuleEnabled(sourceIkanBot) {
+		if result, moduleErr := sourceMetadataText(ctx, ikanbotMetadataModuleV1, meta, " · "); moduleErr == nil {
+			description = result
+		} else if ctx.Err() != nil { return Drama{},nil,ctx.Err() }
+	}
 	isMovie := ikanbotIsMovieMType(mtype)
 	chapters := ikanbotBuildChapters(sourceID, final, lines, isMovie)
 	if len(chapters)==0{return Drama{},nil,errors.New("愛看機器人目前沒有可播放分集")}
 	categoryName := "影集"
 	if isMovie { categoryName = "電影" }
-	drama:=Drama{ID:providerDramaID(sourceIkanBot,sourceID),Source:sourceIkanBot,SourceID:sourceID,Title:truncate(providerHTMLPlainText(title),512),Name:truncate(providerHTMLPlainText(title),512),Desc:truncate(strings.Join(meta," · "),12000),Intro:truncate(strings.Join(meta," · "),12000),Cover:cover,CoverURL:cover,CoverCandidates:coverFallbacks,OnlineDate:year,Tags:tags,TotalEpisode:ikanbotDisplayEpisodeCount(isMovie,len(chapters)),EpisodeCount:ikanbotDisplayEpisodeCount(isMovie,len(chapters)),ChannelName:"愛看機器人",CategoryName:categoryName}
+	drama:=Drama{ID:providerDramaID(sourceIkanBot,sourceID),Source:sourceIkanBot,SourceID:sourceID,Title:truncate(providerHTMLPlainText(title),512),Name:truncate(providerHTMLPlainText(title),512),Desc:truncate(description,12000),Intro:truncate(description,12000),Cover:cover,CoverURL:cover,CoverCandidates:coverFallbacks,OnlineDate:year,Tags:tags,TotalEpisode:ikanbotDisplayEpisodeCount(isMovie,len(chapters)),EpisodeCount:ikanbotDisplayEpisodeCount(isMovie,len(chapters)),ChannelName:"愛看機器人",CategoryName:categoryName}
 	return drama,chapters,nil
 }
 func (d *Downloader) resolveIkanbotMedia(ctx context.Context,task Task)(providerMedia,error){

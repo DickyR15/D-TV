@@ -94,8 +94,13 @@ func hongguoPublicWebEpisodeScopeError(body, seriesID, videoID string) error {
 	index := -1
 	for i, raw := range vids {
 		id := hongguoWebChapterID(raw)
-		if id == "" || seen[id] {
-			return errors.New("官網分集識別無效或重複；無法確認公開範圍")
+		if id == "" {
+			// A website route identifier is not necessarily the numeric App
+			// video ID. Do not infer correspondence from episode position.
+			return fmt.Errorf("官網第 %d 筆分集識別格式與 App 不相容（類型=%T）；未確認對應關係，無法確認公開範圍",i+1,raw)
+		}
+		if seen[id] {
+			return fmt.Errorf("官網第 %d 筆分集識別重複；無法確認公開範圍",i+1)
 		}
 		seen[id] = true
 		if id == videoID {

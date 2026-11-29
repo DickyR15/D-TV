@@ -503,9 +503,16 @@ func (d *Downloader) fetchChaoliuDetail(ctx context.Context,sourceID string)(Dra
 	base:=d.providerBaseURL(sourceChaoliu);body,final,err:=d.fetchChaoliuText(ctx,strings.TrimRight(base,"/")+"/zh/"+sourceID+".html",base+"/")
 	if err!=nil{return Drama{},nil,fmt.Errorf("chaoliu 作品詳情讀取失敗：%w",err)}
 	title,cover,desc:=chaoliuDetailTitle(body,final,sourceID)
-	if v:=chaoliuMetaField(body,"番號");v!=""{desc=strings.TrimSpace(desc+"\n番號："+v)}
-	if v:=chaoliuMetaField(body,"發行商");v!=""&&v!="未知"{desc=strings.TrimSpace(desc+"\n發行商："+v)}
-	if v:=chaoliuMetaField(body,"製作商");v!=""&&v!="未知"{desc=strings.TrimSpace(desc+"\n製作商："+v)}
+	metadata := []string{desc}
+	if v:=chaoliuMetaField(body,"番號");v!=""{metadata=append(metadata,"番號："+v)}
+	if v:=chaoliuMetaField(body,"發行商");v!=""&&v!="未知"{metadata=append(metadata,"發行商："+v)}
+	if v:=chaoliuMetaField(body,"製作商");v!=""&&v!="未知"{metadata=append(metadata,"製作商："+v)}
+	desc=strings.TrimSpace(strings.Join(metadata,"\n"))
+	if d.bundledSourceModuleEnabled(sourceChaoliu) {
+		if result,moduleErr:=sourceMetadataText(ctx,chaoliuMetadataModuleV1,metadata,"\n");moduleErr==nil {
+			desc=result
+		} else if ctx.Err()!=nil { return Drama{},nil,ctx.Err() }
+	}
 	if len(parseChaoliuQualities(body))==0{desc=strings.TrimSpace(desc+"\n站方未提供播放密文，目前無法直接播放。")}
 	coverCandidates:=chaoliuDetailCoverCandidates(body,final)
 	drama:=Drama{ID:providerDramaID(sourceChaoliu,sourceID),Source:sourceChaoliu,SourceID:sourceID,Title:title,Name:title,Desc:desc,Intro:desc,Cover:cover,CoverURL:cover,CoverCandidates:nativeCoverBackupAddresses(coverCandidates),ChannelName:"chaoliu",CategoryName:"chaoliu",TotalEpisode:1,EpisodeCount:1}

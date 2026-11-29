@@ -28,3 +28,10 @@ Candidate implementation, contract v1.
 - Hanxiaoquan detail description and remark selection uses a second bundled JS file. Go still owns HTML parsing, playlists, source identity, ad-text removal, truncation and playback. Invalid module results fall back to native metadata.
 - The existing signed manifest is intentionally unchanged; to deploy a switch, increment manifestVersion, edit only the appropriate provider entry and use the existing authorized signing process. A fresh valid signed manifest is still required by the startup gate. The selector is separate from the experimental module manager; remote installation and automatic executable-code rollback are not enabled.
 - Full anonymous Hongguo playback remains blocked on an independently confirmed supported playback interface. No access checks are relaxed. Other providers remain native.
+
+## Candidate update 5
+- Added reviewed metadata-only adapters for ikanbot and chaoliu; signed sourceModule selection supports both. Source text is deduplicated without changing order; invalid module output retains native metadata.
+- Ikanbot recognizes additional explicit quality labels and does not misread long numeric IDs as resolution. Existing audio language grouping, HLS selection and playback transport are unchanged. No new playback URL cache is introduced: the existing five-minute detail cache is retained rather than extending unknown signed URL lifetimes to ten minutes.
+- Chaoliu uses the same existing source and playback routes; only metadata assembly is changed. No age-gate, session or decryption changes.
+- Hongguo public-scope diagnostics distinguish incompatible website video identifiers from duplicates without logging IDs or guessing correspondence. This does not resolve anonymous playback. No supplied third-party signing/decryption code is integrated.
+- Existing signed manifest unchanged; remote selection of built-in modules remains possible via a new signed manifest version.

@@ -150,7 +150,7 @@ func TestProviderCompatibilityPathUsesValidatedTemplate(t *testing.T) {
 func TestProviderCompatibilityBundledModuleSelection(t *testing.T) {
 	now := time.Now().UTC()
 	manifest := providerCompatibilityManifest{SchemaVersion:1, ManifestVersion:2, GeneratedAt:now.Add(-time.Minute), ExpiresAt:now.Add(time.Hour), Providers:map[string]providerCompatibilityEntry{}}
-	for _,source := range []string{sourceHongguo,sourceHanxiaoquan} {
+	for _,source := range []string{sourceHongguo,sourceHanxiaoquan,sourceIkanBot,sourceChaoliu} {
 		for _,selection:=range []string{"","native","bundled-v1"} {
 			manifest.Providers=map[string]providerCompatibilityEntry{source:{SourceModule:selection}}
 			if err:=validateProviderCompatibilityManifest(manifest,now,false);err!=nil { t.Fatal(err) }
