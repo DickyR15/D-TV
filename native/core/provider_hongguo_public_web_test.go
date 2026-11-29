@@ -156,3 +156,24 @@ func TestHongguoPublicWebExplicitPublicOnlyList(t *testing.T) {
 		}
 	}
 }
+
+func TestHongguoPublicWebExactPlayerRoutes(t *testing.T) {
+ const sid="7710822671759461438"
+ const vid="7710822671759461439"
+ for _,value:=range []string{"/player/"+sid+"/"+vid,"https://hongguoduanju.com/player/"+sid+"/"+vid}{
+  body:=strings.Replace(publicWebDetailFixture,vid,value,1)
+  if err:=hongguoPublicWebEpisodeScopeError(body,sid,vid);err!=nil{t.Fatalf("same series route rejected: %v",err)}
+  if hongguoPublicWebEpisodeAllowed(body,sid,"7710822671759461440"){t.Fatal("non-public episode accepted")}
+ }
+ for _,value:=range []string{
+  "/player/7710822671759461449/"+vid,
+  "https://example.test/player/"+sid+"/"+vid,
+  "/player/"+sid+"/1",
+  "/player/"+sid+"/"+vid+"?token=fixture",
+  "opaque-fixture",
+ }{
+  body:=strings.Replace(publicWebDetailFixture,vid,value,1)
+  err:=hongguoPublicWebEpisodeScopeError(body,sid,vid)
+  if err==nil||strings.Contains(err.Error(),value)||!strings.Contains(err.Error(),"格式="){t.Fatalf("unsafe or insufficient diagnostic: %v",err)}
+ }
+}

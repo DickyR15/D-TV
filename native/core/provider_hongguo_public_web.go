@@ -109,11 +109,11 @@ func hongguoPublicWebEpisodeScopeError(body, seriesID, videoID string) error {
 	seen := make(map[string]bool, len(vids))
 	index := -1
 	for i, raw := range vids {
-		id := hongguoWebChapterID(raw)
+		id := hongguoWebEpisodeIdentity(seriesID, raw)
 		if id == "" {
-			// A website route identifier is not necessarily the numeric App
-			// video ID. Do not infer correspondence from episode position.
-			return fmt.Errorf("官網第 %d 筆分集識別格式與 App 不相容（類型=%T）；未確認對應關係，無法確認公開範圍",i+1,raw)
+			// Do not infer correspondence from episode position. Report only
+			// shape information, never the original string, token or URL.
+			return fmt.Errorf("官網第 %d 筆分集識別格式與 App 不相容（型別=%T，格式=%s）；未確認對應關係，無法確認公開範圍",i+1,raw,hongguoWebIdentityShape(raw))
 		}
 		if seen[id] {
 			return fmt.Errorf("官網第 %d 筆分集識別重複；無法確認公開範圍",i+1)
@@ -130,6 +130,47 @@ func hongguoPublicWebEpisodeScopeError(body, seriesID, videoID string) error {
 		return errors.New("官網公開範圍不包含所選分集")
 	}
 	return nil
+}
+
+// The official site can express the same identity as a player route.
+// Require the exact series ID and numeric video ID; no ordinal inference,
+// token decoding, external host, query or fragment is accepted.
+func hongguoWebEpisodeIdentity(seriesID string, raw any) string {
+ if hongguoExactID(seriesID)=="" {return ""}
+ if id:=hongguoWebChapterID(raw);id!=""{return id}
+ value,ok:=raw.(string)
+ if !ok{return ""}
+ value=strings.TrimSpace(value)
+ u,err:=url.Parse(value)
+ if err!=nil || u.User!=nil || u.RawQuery!="" || u.ForceQuery || u.Fragment!="" || u.RawPath!="" || u.Opaque!="" {return ""}
+ if u.IsAbs(){
+  if u.Scheme!="https" || u.Host!="hongguoduanju.com"{return ""}
+ } else if u.Host!="" || !strings.HasPrefix(value,"/player/"){return ""}
+ prefix:="/player/"+seriesID+"/"
+ if !strings.HasPrefix(u.Path,prefix){return ""}
+ videoID:=strings.TrimPrefix(u.Path,prefix)
+ if hongguoExactID(videoID)!=videoID || videoID==""{return ""}
+ return videoID
+}
+
+func hongguoWebIdentityShape(raw any) string {
+ value,ok:=raw.(string)
+ if !ok{return "非字串"}
+ value=strings.TrimSpace(value)
+ digits:=0
+ for _,c:=range value{if c>='0'&&c<='9'{digits++}}
+ shape:="其他字串"
+ switch {
+ case value=="":shape="空字串"
+ case digits==len(value):shape="純數字"
+ case strings.HasPrefix(value,"https://")||strings.HasPrefix(value,"http://"):shape="完整網址"
+ case strings.HasPrefix(value,"/"):shape="路徑"
+ case strings.Contains(value,"_"):shape="底線分隔"
+ case strings.Contains(value,"-"):shape="連字號分隔"
+ case strings.Contains(value,":"):shape="冒號分隔"
+ case strings.Contains(value,"/"):shape="斜線分隔"
+ }
+ return fmt.Sprintf("%s，長度=%d，數字數=%d",shape,len(value),digits)
 }
 
 // Accept only exact nonnegative integer counts from the decoded JSON or its

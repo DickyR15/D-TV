@@ -252,7 +252,7 @@ func (d *Downloader) fetchHongguoWebChapters(ctx context.Context, sourceID strin
 	chapters := make([]Chapter, 0, len(vids))
 	seen := make(map[string]bool, len(vids))
 	for i, v := range vids {
-		vid := hongguoWebChapterID(v)
+		vid := hongguoWebEpisodeIdentity(sourceID, v)
 		if vid == "" || seen[vid] {
 			return title, nil, fmt.Errorf("紅果網頁第 %d 集影片 ID 無效或重複", i+1)
 		}
