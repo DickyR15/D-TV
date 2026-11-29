@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -75,22 +74,19 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
         allowedExtensions: ['js'],
       );
       if (file == null || !_allowed) return;
-      if (!file.name.toLowerCase().endsWith('.js') ||
-          file.size <= 0 || file.size > sourceModuleImportLimit) {
-        throw const FormatException('請選取不超過 512 KiB 的 .js 檔');
+      if (!file.name.toLowerCase().endsWith('.js')) {
+        throw const FormatException('請選取 .js 檔');
       }
-      final Uint8List bytes;
-      if (file.bytes != null) {
-        bytes = file.bytes!;
-      } else if (file.path != null) {
-        final input = File(file.path!);
-        final length = await input.length();
-        if (length <= 0 || length > sourceModuleImportLimit) {
-          throw const FormatException('片源檔案大小無效');
-        }
-        bytes = await input.readAsBytes();
-      } else {
-        throw const FormatException('無法讀取所選檔案');
+      final size = await file.length();
+      if (size == null || size <= 0 || size > sourceModuleImportLimit) {
+        throw const FormatException('片源檔為空、大小不明或超過 512 KiB');
+      }
+      if (!_allowed) return;
+      // Use the picker bridge, including macOS security-scoped access.
+      // Do not reopen the selected file path using dart:io.
+      final bytes = await file.readAsBytes();
+      if (bytes.length != size) {
+        throw const FormatException('片源檔讀取不完整，未匯入');
       }
       final item = ImportedSourceModule.inspect(bytes);
       if (!_allowed) return;
