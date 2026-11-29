@@ -9,6 +9,7 @@ import 'local_store.dart';
 import 'models.dart';
 import 'profiles_screen.dart';
 import 'ui_localization.dart';
+import 'source_module_import_screen.dart';
 
 String sourceManagementErrorMessage(Object error) => uiTraditional(
   error.toString().replaceFirst(RegExp(r'^(?:Bad state:\s*)+', caseSensitive: false), ''),
@@ -567,6 +568,19 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                     ? _generalSourceFocus(general[index].id)
                     : null,
               ),
+            const Divider(height: 28),
+            ListTile(
+              key: const ValueKey('source-module-import'),
+              leading: const Icon(Icons.file_open_outlined),
+              title: const Text('匯入 JavaScript 片源檔'),
+              subtitle: const Text('本機保存與相容性檢查（尚未啟用外部模組播放）'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => SourceModuleImportScreen(store: widget.store),
+                ),
+              ),
+            ),
             if (hasAdvancedSources) ...[
               const Divider(height: 28),
               if (unlocked) ...[

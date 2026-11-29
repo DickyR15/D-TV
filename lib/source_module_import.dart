@@ -1,0 +1,52 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+
+const sourceModuleImportLimit = 512 * 1024;
+
+/// Static metadata only; never execute or compile an imported script.
+class ImportedSourceModule {
+  const ImportedSourceModule({
+    required this.digest,
+    required this.sourceId,
+    required this.version,
+    required this.interface,
+    required this.size,
+  });
+
+  final String digest;
+  final String sourceId;
+  final String version;
+  final String interface;
+  final int size;
+
+  static ImportedSourceModule inspect(Uint8List bytes) {
+    if (bytes.isEmpty || bytes.length > sourceModuleImportLimit) {
+      throw const FormatException('片源檔必須介於 1 byte 與 512 KiB');
+    }
+    final script = utf8.decode(bytes);
+    if (script.contains('\u0000')) {
+      throw const FormatException('片源檔不是有效的文字檔');
+    }
+    // Display hints only. These fields are untrusted and never authorize code.
+    final prefix = script.length > 8192 ? script.substring(0, 8192) : script;
+    String field(String name) {
+      final match = RegExp(
+        '\\b$name\\s*:\\s*["\\\']([A-Za-z0-9_.-]{1,80})["\\\']',
+      ).firstMatch(prefix);
+      return match?.group(1) ?? '未知';
+    }
+    final cat = script.contains('CatPawOpen') ||
+        script.contains('CatVodOpen') ||
+        script.contains('module.exports');
+    return ImportedSourceModule(
+      digest: sha256.convert(bytes).toString(),
+      sourceId: field('id'),
+      version: field('version'),
+      interface: cat ? 'CatPawOpen / CatVodOpen 或 CommonJS' :
+          script.contains('resolveMedia') ? 'D-TV 介面候選' : '未知 JavaScript 介面',
+      size: bytes.length,
+    );
+  }
+}
