@@ -311,6 +311,50 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     }
   }
 
+  Future<void> _selectHongguoPlayback(ImportedSourceModule item) async {
+    if (!_allowed || _busy || !item.targetsBuiltInHongguo) return;
+    final selected = widget.store.hongguoImportedPlaybackDigest == item.digest;
+    if (!selected) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('改用匯入 JS 播放（實驗）？'),
+          content: Text('版本：${item.version}。原始 JS 將優先處理內建紅果的線上播放。'
+            '目前僅有離線宿主介面，實際取流可能失敗；未驗證的網址或保護內容不會交給播放器。'
+            '失敗時不自動切回原生解析，可在此手動還原。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('切換')),
+          ],
+        ),
+      );
+      if (accepted != true || !_allowed || _busy) return;
+    }
+    setState(() { _busy = true; _message = null; });
+    try {
+      if (!selected) {
+        final dir = await _directory();
+        final file = File(p.join(dir.path, '${item.digest}.js'));
+        if (await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file ||
+            await file.length() > sourceModuleImportLimit ||
+            ImportedSourceModule.inspect(await file.readAsBytes()).digest != item.digest) {
+          throw const FormatException('紅果原始檔完整性不符');
+        }
+      }
+      if (!_allowed) return;
+      await widget.store.setHongguoImportedPlayback(selected ? '' : item.digest);
+      if (_allowed) setState(() => _message = selected
+          ? '已還原內建紅果原生播放解析'
+          : '已切換紅果 JS 優先播放（實驗），原始檔未改寫。請重新開啟播放頁面測試。');
+    } on FormatException catch (error) {
+      if (_allowed) setState(() => _message = error.message);
+    } catch (_) {
+      if (_allowed) setState(() => _message = '紅果播放模組切換失敗');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _selectHongguoHome(ImportedSourceModule item) async {
     if (!_allowed || _busy || !item.targetsBuiltInHongguo) return;
     final selected = widget.store.hongguoImportedHome?.digest == item.digest;
@@ -466,6 +510,9 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     try {
       final dir = await _directory();
       if (!_allowed) return;
+      if (widget.store.hongguoImportedPlaybackDigest == item.digest) {
+        await widget.store.setHongguoImportedPlayback('');
+      }
       if (widget.store.hongguoImportedHome?.digest == item.digest) {
         await widget.store.setHongguoImportedHome(null);
       }
@@ -544,8 +591,9 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                         : '${_direct[item.digest]!.id} / ${_direct[item.digest]!.version}'),
                     subtitle: SelectableText(
                       '${item.interface}\n${item.size} bytes\nSHA-256: ${item.digest}\n'
+                      '${widget.store.hongguoImportedPlaybackDigest == item.digest ? "已選用 JS 優先播放（實驗）\\n" : ""}'
                       '靜態依賴提示：${item.hostHints.isEmpty ? '未辨識' : item.hostHints.join('、')}\n'
-                      '${_direct[item.digest] == null ? (item.targetsBuiltInHongguo ? (widget.store.hongguoImportedHome?.digest == item.digest ? '已採用 JS 首頁分類・播放仍使用原模組' : '可採用離線首頁分類・播放仍使用原模組') : '可手動離線測試・未啟用') : widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest ? '直接串流清單・已啟用' : '直接串流清單・已停用'}',
+                      '${_direct[item.digest] == null ? (item.targetsBuiltInHongguo ? (widget.store.hongguoImportedHome?.digest == item.digest ? '已採用 JS 首頁分類' : '可採用離線首頁分類') : '可手動離線測試・未啟用') : widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest ? '直接串流清單・已啟用' : '直接串流清單・已停用'}',
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -561,6 +609,12 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                             tooltip: '開啟直接串流清單',
                             onPressed: _busy ? null : () => _openDirect(item),
                             icon: const Icon(Icons.play_circle_outline),
+                          ),
+                        if (widget.activeDigest == null && item.targetsBuiltInHongguo && !_direct.containsKey(item.digest))
+                          IconButton(
+                            tooltip: widget.store.hongguoImportedPlaybackDigest == item.digest ? '還原原生播放解析' : '使用此 JS 播放（實驗）',
+                            onPressed: _busy ? null : () => _selectHongguoPlayback(item),
+                            icon: Icon(widget.store.hongguoImportedPlaybackDigest == item.digest ? Icons.play_circle_filled : Icons.play_circle_outline),
                           ),
                         if (widget.activeDigest == null && item.targetsBuiltInHongguo && !_direct.containsKey(item.digest))
                           IconButton(

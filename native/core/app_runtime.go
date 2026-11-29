@@ -131,6 +131,7 @@ type nativeDrama struct {
 
 type nativeInput struct {
 	CustomScript string `json:"customScript"`
+	ImportedHongguoURL string `json:"importedHongguoURL"`
 	CustomMethod string `json:"customMethod"`
 	CustomArgs []any `json:"customArgs"`
 	CustomHost string `json:"customHost"`
@@ -1264,6 +1265,20 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 	task := Task{DramaID: input.Drama.ID, DramaTitle: input.Drama.Title, Chapter: input.Chapter, Index: input.Index}
 	if source == sourceHongguo {
 		ctx = context.WithValue(ctx, hongguoPlaybackOriginKey{}, input.Action)
+	}
+	if input.Command == "importedHongguoPublic" {
+		if source != sourceHongguo || input.Action != "resolve" || input.Chapter.VIP || !input.Force {
+			return nativePlan{}, errors.New("匯入紅果播放要求無效")
+		}
+		videoID := hongguoChapterVideoID(sourceID,input.Chapter)
+		if hongguoExactID(sourceID)=="" || videoID=="" || input.ImportedHongguoURL=="" || len(input.ImportedHongguoURL)>8192 {
+			return nativePlan{},errors.New("匯入紅果播放識別無效")
+		}
+		approved,err:=engine.downloader.verifyHongguoPublicWebEpisode(ctx,sourceID,videoID)
+		if err!=nil{return nativePlan{},err}
+		selected,err:=hongguoImportedPublicChoice(approved,input.ImportedHongguoURL)
+		if err!=nil{return nativePlan{},err}
+		return engine.nativeOpenPlayback(ctx,nativeInitialPlaybackChoice(selected,input.Quality,task))
 	}
 	media, err := engine.downloader.resolveProviderMedia(ctx, task)
 	if err != nil {

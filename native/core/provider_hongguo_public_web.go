@@ -13,7 +13,7 @@ import (
 
 // Independently check the official website's explicit public episode scope.
 // Never substitute another episode or request protected media.
-func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesID, videoID string) (providerMedia, error) {
+func (d *Downloader) verifyHongguoPublicWebEpisode(ctx context.Context, seriesID, videoID string) (providerMedia, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	body, err := d.fetchProviderText(ctx, hongguoBaseURL+"/detail?series_id="+url.QueryEscape(seriesID), hongguoBaseURL+"/")
@@ -27,10 +27,16 @@ func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesI
 	if err != nil {
 		return providerMedia{}, err
 	}
-	approved, err := hongguoPublicWebMediaFromPage(body, seriesID, videoID)
-	if err != nil {
-		return providerMedia{}, err
-	}
+	return hongguoPublicWebMediaFromPage(body, seriesID, videoID)
+}
+
+// Independent verification above is also used by the imported JS resolver.
+// The legacy public adapter path retains its existing behavior.
+func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesID, videoID string) (providerMedia, error) {
+	ctx,cancel:=context.WithTimeout(ctx,8*time.Second)
+	defer cancel()
+	approved,err:=d.verifyHongguoPublicWebEpisode(ctx,seriesID,videoID)
+	if err!=nil{return providerMedia{},err}
 	script, version := d.hongguoBundledPublicModule()
 	if script == "" {
 		return approved, nil

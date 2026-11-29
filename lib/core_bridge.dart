@@ -14,6 +14,8 @@ import 'background_downloads.dart';
 import 'local_store.dart';
 import 'app_build.dart';
 import 'source_status.dart';
+import 'source_module_import.dart';
+import 'hongguo_imported_playback.dart';
 import 'ranking_models.dart';
 import 'cover_decoder.dart';
 import 'catalog_updates.dart';
@@ -297,6 +299,7 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
   }) async {
+    if (_usesImportedHongguoPlayback(drama)) return null;
     final data = await _read('handoff', {
       'action': 'prepareHandoff',
       'drama': drama.toJson(),
@@ -400,16 +403,19 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
     bool online = false,
-  }) async => PlaybackPlan.fromJson(
-    await _read('preload', {
-      'action': 'preload',
-      'drama': drama.toJson(),
-      'chapter': episode.raw,
-      'index': episode.number,
-      'quality': quality,
-      'force': online || access?.canDownload == false,
-    }),
-  );
+  }) async {
+    if (_usesImportedHongguoPlayback(drama)) return null;
+    return PlaybackPlan.fromJson(
+      await _read('preload', {
+        'action': 'preload',
+        'drama': drama.toJson(),
+        'chapter': episode.raw,
+        'index': episode.number,
+        'quality': quality,
+        'force': online || access?.canDownload == false,
+      }),
+    );
+  }
 
   @override
   Future<void> cancelCatalog() => _cancelReads('catalog-');
@@ -1055,21 +1061,96 @@ class NativeRepository extends AppRepository {
       _detailCache.remove(removable);
     }
   }
+  bool _usesImportedHongguoPlayback(Drama drama) =>
+      drama.source == 'hongguo' && (access?.hongguoImportedPlaybackDigest.isNotEmpty ?? false);
+
+  Future<PlaybackPlan> _resolveImportedHongguo(Drama drama, Episode episode,
+      {required bool online, required int quality}) async {
+    _authorize(drama.source);
+    _adminPermission();
+    final store = access!;
+    final epoch = store.profileEpoch;
+    final digest = store.hongguoImportedPlaybackDigest;
+    final sequence = ++_playbackSequence;
+    void check() {
+      if (store.locked || !store.profile.admin || store.profileEpoch != epoch ||
+          store.hongguoImportedPlaybackDigest != digest || _playbackSequence != sequence) {
+        throw AppFailure('紅果 JS 播放已取消或設定變更');
+      }
+    }
+    if (!online && store.canDownload) {
+      final local = await localPlayback(drama, episode);
+      check();
+      if (local != null) return local;
+    }
+    if (episode.vip) throw AppFailure('此分集需要平台授權');
+    final ids = hongguoImportedEpisodeIds(drama, episode);
+    if (ids == null) throw AppFailure('紅果分集識別無效，請重新整理詳情');
+    final root = await getApplicationSupportDirectory();
+    check();
+    final file = File(path.join(root.path, 'D TV', 'imported-module-review', '$digest.js'));
+    if (await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file ||
+        await file.length() > sourceModuleImportLimit) {
+      throw AppFailure('所選紅果 JS 不存在或大小不符，請重新匯入或還原');
+    }
+    final bytes = await file.readAsBytes();
+    check();
+    final item = ImportedSourceModule.inspect(bytes);
+    if (!item.targetsBuiltInHongguo || item.digest != digest) {
+      throw AppFailure('所選紅果 JS 完整性不符');
+    }
+    // Call the unmodified script in the already isolated offline worker.
+    // No network, account or signing host callbacks; fail rather than
+    // silently invoke the previous SDK if the script needs unavailable APIs.
+    Map<String, dynamic> result;
+    try {
+      result = await customSourceInvoke(utf8.decode(bytes), 'play', [
+        '官方直鏈', 'https://hongguoduanju.com/player/${ids.$1}/${ids.$2}', [],
+      ]);
+    } catch (_) {
+      check();
+      throw AppFailure('紅果 JS play() 無法執行：目前離線宿主不支援所需介面');
+    }
+    check();
+    final raw = result['json'];
+    if (raw is! String) throw AppFailure('紅果 JS 未回傳播放結果');
+    final String selected;
+    try {
+      selected = hongguoImportedPublicResult(raw, ids.$2);
+    } on FormatException catch (error) {
+      throw AppFailure(error.message);
+    }
+    // Native public episode authorization and exact candidate validation are
+    // mandatory. No script-supplied headers, keys or arbitrary URL reach MPV.
+    final plan = PlaybackPlan.fromJson(await _call({
+      'action': 'resolve',
+      'command': 'importedHongguoPublic',
+      'importedHongguoURL': selected,
+      'drama': drama.toJson(), 'chapter': episode.raw, 'index': episode.number,
+      'quality': quality, 'force': true, 'sequence': sequence,
+    }));
+    try { check(); } catch (_) { await release(plan.session); rethrow; }
+    return plan;
+  }
+
   @override
   Future<PlaybackPlan> resolve(
     Drama drama,
     Episode episode, {
     int quality = 0,
-  }) async => PlaybackPlan.fromJson(
-    await _call({
+  }) async {
+    if (_usesImportedHongguoPlayback(drama)) {
+      return _resolveImportedHongguo(drama, episode, online: false, quality: quality);
+    }
+    return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
       'quality': quality,
       'sequence': ++_playbackSequence,
-    }),
-  );
+    }));
+  }
   @override
   Future<PlaybackPlan> fallback(PlaybackPlan current) async =>
       PlaybackPlan.fromJson(
@@ -1216,8 +1297,11 @@ class NativeRepository extends AppRepository {
     Drama drama,
     Episode episode, {
     int quality = 0,
-  }) async => PlaybackPlan.fromJson(
-    await _call({
+  }) async {
+    if (_usesImportedHongguoPlayback(drama)) {
+      return _resolveImportedHongguo(drama, episode, online: true, quality: quality);
+    }
+    return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',
       'drama': drama.toJson(),
       'chapter': episode.raw,
@@ -1225,8 +1309,8 @@ class NativeRepository extends AppRepository {
       'quality': quality,
       'force': true,
       'sequence': ++_playbackSequence,
-    }),
-  );
+    }));
+  }
 
   @override
   Future<void> release(String session) async {

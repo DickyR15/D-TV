@@ -551,6 +551,26 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
+  /// Explicit local administrator selection for the experimental resolver.
+  String get hongguoImportedPlaybackDigest {
+    if (locked || !profile.admin) return '';
+    final value = _string(_key('hongguoImportedPlayback')) ?? '';
+    return RegExp(r'^[a-f0-9]{64}$').hasMatch(value) ? value : '';
+  }
+
+  Future<void> setHongguoImportedPlayback(String digest) {
+    final epoch = _epoch;
+    return _queue(() async {
+      _requireAdmin();
+      if (epoch != _epoch) throw StateError('目前使用者已變更');
+      if (digest.isNotEmpty && !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
+        throw const FormatException('紅果播放模組識別無效');
+      }
+      await _commit({_key('hongguoImportedPlayback'): digest}, trackSync: false);
+      _notify();
+    });
+  }
+
   bool get canDownload => !locked && (profile.admin || profile.download);
   bool allowsSource(String source) =>
       !locked &&

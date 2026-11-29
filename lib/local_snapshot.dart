@@ -22,6 +22,7 @@ class LocalSnapshot {
   static const libraryKeys = {
     'activeDirectSources',
     'hongguoImportedHome',
+    'hongguoImportedPlayback',
     'history',
     'favorites',
     'followStates',
@@ -79,6 +80,7 @@ class LocalSnapshot {
   static const _userSettingKeys = {
     'activeDirectSources',
     'hongguoImportedHome',
+    'hongguoImportedPlayback',
     'source',
     'hideVip',
     'playback',
@@ -91,6 +93,7 @@ class LocalSnapshot {
     'danmakuDefaultOffV1',
   };
   static const _plainStringKeys = {
+    'hongguoImportedPlayback',
     'activeProfile',
     'displayMode',
     'themeMode',
@@ -117,7 +120,7 @@ class LocalSnapshot {
       globalKeys.contains(key) ||
       libraryKeys.contains(key) ||
       RegExp(
-        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|followChecks|seriesCandidates|mediaHistory|source|hideVip|playback|downloadPreferences|catalogView|recentSearches|playerVolume|danmakuDefaultOffV1|lanRecords|lanSettings|lanReceipts|tvDecoderSafePresetV1|portraitBlurLandscapeDefaultV1|activeDirectSources|hongguoImportedHome)$',
+        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|followChecks|seriesCandidates|mediaHistory|source|hideVip|playback|downloadPreferences|catalogView|recentSearches|playerVolume|danmakuDefaultOffV1|lanRecords|lanSettings|lanReceipts|tvDecoderSafePresetV1|portraitBlurLandscapeDefaultV1|activeDirectSources|hongguoImportedHome|hongguoImportedPlayback)$',
       ).hasMatch(key);
 
   Map<String, Object> get values => Map.of(_values);
