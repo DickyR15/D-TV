@@ -12,3 +12,8 @@ Candidate implementation, contract v1.
 - GitHub-hosted signed data-only provider compatibility settings remain the supported update mechanism across platforms, including iOS.
 - Future: integrate an explicitly supported provider endpoint with a narrowly scoped Go transport; wire signed bundled-module selection and transactional last-known-good rollback; expand source providers after validation. Remote executable updates are disabled on iOS and not enabled on other platforms in this candidate.
 - CI and real-device playback are separate acceptance gates. A successful build does not imply upstream playback works.
+
+## Candidate update 2
+- The native data callback can pass a single bounded JSON input to a reviewed module. The native caller owns context, authorization, transport and request identity. It is not a general fetch bridge. No production endpoint is registered.
+- The bundled Hongguo manager supports signed version selection, an isolated offline fixture probe, atomic activation and retention of the previous working version on activation failure. It does not retry a denied playback request. It is not wired to live playback or a remote manifest yet.
+- All other source providers remain unchanged. No automatic remote executable code update is enabled.

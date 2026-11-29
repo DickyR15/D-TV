@@ -210,3 +210,25 @@ func TestHongguoJSModuleRejectsUnsettledPromise(t *testing.T) {
 		}
 	}
 }
+
+func TestHongguoJSModuleNativeDataInput(t *testing.T) {
+	const script = `async function resolveMedia(seriesId,videoId,raw) {
+		if(typeof fetch !== "undefined") throw Error("unexpected network");
+		const data=JSON.parse(raw);
+		return JSON.stringify({version:1,seriesId,videoId,streams:data.streams});
+	}`
+	var reads int
+	backend,err := newHongguoJSModuleBackendWithData(script,func(ctx context.Context, req hongguoPlaybackRequest)(string,error){
+		reads++
+		if req.seriesID!="1" || req.videoID!="2" { t.Fatal("unexpected identity") }
+		return `{"streams":[{"url":"https://example.test/full.mp4","quality":480}]}`,nil
+	})
+	if err!=nil { t.Fatal(err) }
+	media,err:=backend.resolve(context.Background(),hongguoPlaybackRequest{seriesID:"1",videoID:"2"})
+	if err!=nil || reads!=1 || media.Quality!=480 { t.Fatalf("native input failed: %v reads=%d quality=%d",err,reads,media.Quality) }
+	for _, raw := range []string{"", "not JSON", strings.Repeat(" ",hongguoModuleResultLimit+1)} {
+		b,e:=newHongguoJSModuleBackendWithData(script,func(context.Context,hongguoPlaybackRequest)(string,error){return raw,nil})
+		if e!=nil { t.Fatal(e) }
+		if _,e=b.resolve(context.Background(),hongguoPlaybackRequest{seriesID:"1",videoID:"2"});e==nil { t.Fatal("invalid input accepted") }
+	}
+}

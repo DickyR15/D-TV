@@ -21,6 +21,13 @@ const (
 // network, filesystem, process, signing, account, or decryption bindings.
 // It is not a general sandbox for untrusted or downloaded JavaScript.
 func newHongguoJSModuleBackend(script string) (hongguoModuleBackend, error) {
+	return newHongguoJSModuleBackendWithData(script, nil)
+}
+
+// Native code may supply one bounded, already authorized JSON document for
+// each request. JS cannot choose the endpoint, headers or transport. No raw
+// network, device or credential binding is exposed to scripts.
+func newHongguoJSModuleBackendWithData(script string, read func(context.Context, hongguoPlaybackRequest) (string, error)) (hongguoModuleBackend, error) {
 	if len(script) == 0 || len(script) > hongguoModuleScriptLimit {
 		return hongguoModuleBackend{}, errors.New("紅果 JS 模組大小無效")
 	}
@@ -28,7 +35,7 @@ func newHongguoJSModuleBackend(script string) (hongguoModuleBackend, error) {
 	if err != nil {
 		return hongguoModuleBackend{}, errors.New("紅果 JS 模組編譯失敗")
 	}
-	session := &hongguoJSModuleSession{program: program, gate: make(chan struct{}, 1)}
+	session := &hongguoJSModuleSession{program: program, gate: make(chan struct{}, 1), read: read}
 	return hongguoModuleBackend{load: session.load}, nil
 }
 
@@ -37,6 +44,7 @@ func newHongguoJSModuleBackend(script string) (hongguoModuleBackend, error) {
 // No account credentials, device identity or playback keys are persisted.
 type hongguoJSModuleSession struct {
 	program *goja.Program
+	read func(context.Context, hongguoPlaybackRequest) (string, error)
 	gate chan struct{}
 	vm *goja.Runtime
 	resolve goja.Callable
@@ -108,7 +116,21 @@ func (s *hongguoJSModuleSession) load(parent context.Context, request hongguoPla
 		}
 		s.resolve = resolve
 	}
-	value, err := s.resolve(goja.Undefined(), vm.ToValue(request.seriesID), vm.ToValue(request.videoID))
+	var data goja.Value = goja.Undefined()
+	if s.read != nil {
+		raw, readErr := s.read(ctx, request)
+		if readErr != nil {
+			return hongguoModuleResult{}, readErr
+		}
+		if len(raw) == 0 || len(raw) > hongguoModuleResultLimit || !json.Valid([]byte(raw)) {
+			return hongguoModuleResult{}, errors.New("片源模組輸入資料無效")
+		}
+		if err := ctx.Err(); err != nil {
+			return hongguoModuleResult{}, err
+		}
+		data = vm.ToValue(raw)
+	}
+	value, err := s.resolve(goja.Undefined(), vm.ToValue(request.seriesID), vm.ToValue(request.videoID), data)
 	if err != nil {
 		return hongguoModuleResult{}, errors.New("紅果 JS 模組執行失敗")
 	}
