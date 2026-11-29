@@ -18,8 +18,8 @@ func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesI
 	if err != nil {
 		return providerMedia{}, err
 	}
-	if !hongguoPublicWebEpisodeAllowed(body, seriesID, videoID) {
-		return providerMedia{}, errors.New("官網未明確開放此集")
+	if err := hongguoPublicWebEpisodeScopeError(body, seriesID, videoID); err != nil {
+		return providerMedia{}, err
 	}
 	body, err = d.fetchProviderText(ctx, hongguoBaseURL+"/player/"+url.PathEscape(seriesID)+"/"+url.PathEscape(videoID), hongguoBaseURL+"/")
 	if err != nil {
@@ -29,47 +29,69 @@ func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesI
 }
 
 func hongguoPublicWebEpisodeAllowed(body, seriesID, videoID string) bool {
+	return hongguoPublicWebEpisodeScopeError(body, seriesID, videoID) == nil
+}
+
+// Distinguish unavailable page data from an explicit public-scope denial.
+// Never infer access from a missing count, a mismatched identity or a partial list.
+func hongguoPublicWebEpisodeScopeError(body, seriesID, videoID string) error {
 	if hongguoExactID(seriesID) == "" || hongguoExactID(videoID) == "" {
-		return false
+		return errors.New("官網分集識別資料無效")
 	}
-	page := routerLoaderMap(parseRouterData(body), "detail_page", "detail_")
+	data := parseRouterData(body)
+	if len(data) == 0 {
+		return errors.New("官網詳情頁缺少可解析的 ROUTER_DATA；無法確認公開範圍")
+	}
+	page := routerLoaderMap(data, "detail_page", "detail_")
+	if len(page) == 0 {
+		return errors.New("官網詳情頁缺少 detail loader；無法確認公開範圍")
+	}
 	if success, ok := page["isSuccess"].(bool); !ok || !success {
-		return false
+		return errors.New("官網詳情未回報成功；無法確認公開範圍")
 	}
 	detail, _ := page["seriesDetail"].(map[string]any)
-	if mapString(detail, "series_id") != seriesID {
-		return false
+	if hongguoExactID(detail["series_id"]) != seriesID {
+		return errors.New("官網詳情劇集識別不符；無法確認公開範圍")
 	}
 	vids := anyList(detail["vid_list"])
 	count, err := strconv.Atoi(mapString(detail, "episode_cnt"))
 	if err != nil || count < 1 || count != len(vids) {
-		return false
+		return errors.New("官網分集清單與總集數不一致；無法確認公開範圍")
 	}
 	accessible, err := strconv.Atoi(mapString(detail, "accessible_episode_cnt"))
-	if err != nil || accessible < 1 || accessible > count {
-		return false
+	if err != nil || accessible < 0 || accessible > count {
+		return errors.New("官網公開集數缺失或無效；無法確認公開範圍")
 	}
 	seen := make(map[string]bool, count)
-	allowed := false
+	index := -1
 	for i, raw := range vids {
 		id := hongguoWebChapterID(raw)
 		if id == "" || seen[id] {
-			return false
+			return errors.New("官網分集識別無效或重複；無法確認公開範圍")
 		}
 		seen[id] = true
-		if id == videoID && i < accessible {
-			allowed = true
+		if id == videoID {
+			index = i
 		}
 	}
-	return allowed
+	if index < 0 {
+		return errors.New("官網分集清單未包含所選影片；無法確認公開範圍")
+	}
+	if index >= accessible {
+		return errors.New("官網公開範圍不包含所選分集")
+	}
+	return nil
 }
 
 func hongguoPublicWebMediaFromPage(body, seriesID, videoID string) (providerMedia, error) {
 	page := routerLoaderMap(parseRouterData(body), "player_", "player_page")
-	if mapString(page, "vid") != videoID || mapString(page, "series_id") != seriesID {
+	if hongguoExactID(page["vid"]) != videoID || hongguoExactID(page["series_id"]) != seriesID {
 		return providerMedia{}, errors.New("官網回傳的劇集或分集不符")
 	}
 	info, _ := page["video_player_info"].(map[string]any)
+	if len(info) == 0 {
+		return providerMedia{}, errors.New("官網播放器未提供 video_player_info；無法確認公開影片")
+	}
 	for _, key := range []string{"spade_a", "encrypt_info", "drm", "license_url", "decryptionKey", "cenc", "preview", "is_preview"} {
 		if _, exists := info[key]; exists {
 			return providerMedia{}, errors.New("官網未提供可確認的完整未加密影片")
