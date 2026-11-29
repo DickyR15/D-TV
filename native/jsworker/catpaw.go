@@ -29,6 +29,7 @@ type Request struct {
  Method string `json:"method"`
  Args []any `json:"args"`
  AllowedHost string `json:"allowedHost,omitempty"`
+ PublicPages map[string]string `json:"publicPages,omitempty"`
 }
 
 var hostPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
@@ -94,6 +95,10 @@ func Evaluate(parent context.Context, input []byte, networkEnabled bool) (result
  if req.AllowedHost!=""&&(!networkEnabled||!hostPattern.MatchString(req.AllowedHost)||strings.HasSuffix(req.AllowedHost,".local")||strings.HasSuffix(req.AllowedHost,".localhost")){
   return "",errors.New("網路主機未核准")
  }
+ if len(req.PublicPages)>1 || (len(req.PublicPages)>0 && (req.AllowedHost!="" || req.Method!="play")) {return "",errors.New("公開網頁橋接用途無效")}
+ for address,body:=range req.PublicPages {
+  if !regexp.MustCompile(`^https://hongguoduanju\.com/player/[0-9]{10,}/[0-9]{10,}$`).MatchString(address)||len(body)==0||len(body)>32<<10{return "",errors.New("公開網頁橋接資料無效")}
+ }
  if req.Args==nil {req.Args=[]any{}}
  args,err:=json.Marshal(req.Args)
  if err!=nil||len(args)>64<<10{return "",errors.New("片源參數無效")}
@@ -133,6 +138,18 @@ func Evaluate(parent context.Context, input []byte, networkEnabled bool) (result
    if (Object.keys(opts).some(k=>k!=="method") || String(opts.method||"GET").toUpperCase()!=="GET") throw Error("只支援公開 GET");
    const r=JSON.parse(__dtvGet(String(url)));
    return {status:r.status,ok:r.status>=200&&r.status<300,headers:{get:(name)=>String(name).toLowerCase()==="content-type"?r.contentType:null},text:async()=>r.body,json:async()=>JSON.parse(r.body)};
+  };`);err!=nil{return "",err}
+ }
+ if len(req.PublicPages)>0 {
+  if err=vm.Set("__dtvPublicPage",func(address string) string {
+   body,ok:=req.PublicPages[address];if !ok{panic(vm.NewTypeError("未核准的公開網頁"))};return body
+  });err!=nil{return "",err}
+  if _,err=vm.RunString(`globalThis.fetch=async function(url,opts){
+   opts=opts||{};
+   if(Object.keys(opts).some(k=>k!=="method"&&k!=="headers")||String(opts.method||"GET").toUpperCase()!=="GET")throw Error("只允許公開 GET");
+   if(opts.headers&&Object.keys(opts.headers).some(k=>!["user-agent","referer","accept"].includes(k.toLowerCase())))throw Error("不支援此標頭");
+   const body=__dtvPublicPage(String(url));
+   return {status:200,ok:true,headers:{get:n=>String(n).toLowerCase()==="content-type"?"text/html":null},text:async()=>body,json:async()=>JSON.parse(body)};
   };`);err!=nil{return "",err}
  }
  if _,err=vm.RunString(req.Script);err!=nil{return "",errors.New("片源 JS 初始化失敗")}

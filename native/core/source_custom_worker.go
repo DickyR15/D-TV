@@ -13,10 +13,10 @@ import (
  "duanjuapp/native/jsworker"
 )
 
-func invokeCustomSourceWorker(parent context.Context, script, method string, args []any, host string) (map[string]any,error) {
+func invokeCustomSourceWorker(parent context.Context, script, method string, args []any, host string, pages map[string]string) (map[string]any,error) {
  path,err:=hongguoPublicWorkerPath()
  if err!=nil{return nil,err}
- input,err:=json.Marshal(jsworker.Request{Script:script,Method:method,Args:args,AllowedHost:host})
+ input,err:=json.Marshal(jsworker.Request{Script:script,Method:method,Args:args,AllowedHost:host,PublicPages:pages})
  if err!=nil||len(input)>jsworker.InputLimit{return nil,errors.New("JS 工作輸入無效")}
  ctx,cancel:=context.WithTimeout(parent,10*time.Second);defer cancel()
  cmd:=exec.CommandContext(ctx,path)

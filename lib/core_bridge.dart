@@ -647,13 +647,14 @@ class NativeRepository extends AppRepository {
   }
 
   Future<Map<String, dynamic>> customSourceInvoke(String script, String method,
-      List<dynamic> args, {String allowedHost = ''}) async {
+      List<dynamic> args, {String allowedHost = '', Map<String, String> publicPages = const {}}) async {
     if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
     final epoch = access!.profileEpoch;
     if (Platform.isAndroid || Platform.isIOS) {
       if (allowedHost.isNotEmpty) throw AppFailure('行動版目前僅支援離線隔離測試');
-      final request = jsonEncode({'script': script, 'method': method, 'args': args});
+      final request = jsonEncode({'script': script, 'method': method, 'args': args,
+        if (publicPages.isNotEmpty) 'publicPages': publicPages});
       if (utf8.encode(request).length > 1024 * 1024) throw AppFailure('JS 工作輸入過大');
       final raw = await const MethodChannel('duanju/js-worker')
           .invokeMethod<String>('evaluate', request)
@@ -668,7 +669,8 @@ class NativeRepository extends AppRepository {
       return {'json': raw, 'isolation': Platform.isAndroid ? 'android-isolated-service' : 'webkit-content-process'};
     }
     return _call({'action': 'customSourceInvoke', 'customScript': script,
-      'customMethod': method, 'customArgs': args, 'customHost': allowedHost});
+      'customMethod': method, 'customArgs': args, 'customHost': allowedHost,
+      if (publicPages.isNotEmpty) 'customPublicPages': publicPages});
   }
 
   Future<Map<String, dynamic>> _call(Map<String, dynamic> input) async {
@@ -694,7 +696,7 @@ class NativeRepository extends AppRepository {
       if (!unrestricted && access?.locked == true) throw AppFailure('請先解鎖目前使用者');
       if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe' ||
           action == 'customSourcePreview' || action == 'customSourceInvoke' ||
-          action == 'hongguoCandidateReview') _adminPermission();
+          action == 'hongguoCandidateReview' || action == 'hongguoPublicPage') _adminPermission();
       if (action == 'rankings') {
         _authorize(RankingBoard.sourceForID(input['board'] as String));
       }
@@ -723,6 +725,7 @@ class NativeRepository extends AppRepository {
         'resolve',
         'preload',
         'prepareHandoff',
+        'hongguoPublicPage',
         'enqueueDownloads',
         'localPlayback',
       }.contains(action)) {
@@ -1099,17 +1102,27 @@ class NativeRepository extends AppRepository {
     if (!item.targetsBuiltInHongguo || item.digest != digest) {
       throw AppFailure('所選紅果 JS 完整性不符');
     }
-    // Call the unmodified script in the already isolated offline worker.
-    // No network, account or signing host callbacks; fail rather than
-    // silently invoke the previous SDK if the script needs unavailable APIs.
+    // The main native core fetches and verifies this exact public episode
+    // first. The isolated worker receives only a bounded public projection.
+    final projected = await _call({
+      'action': 'hongguoPublicPage', 'drama': drama.toJson(),
+      'chapter': episode.raw,
+    });
+    check();
+    final address = 'https://hongguoduanju.com/player/${ids.$1}/${ids.$2}';
+    final body = projected['body'];
+    if (projected['url'] != address || body is! String || body.isEmpty ||
+        utf8.encode(body).length > 32 * 1024) {
+      throw AppFailure('紅果公開網頁橋接資料無效');
+    }
     Map<String, dynamic> result;
     try {
       result = await customSourceInvoke(utf8.decode(bytes), 'play', [
-        '官方直鏈', 'https://hongguoduanju.com/player/${ids.$1}/${ids.$2}', [],
-      ]);
+        '官方直鏈', address, [],
+      ], publicPages: {address: body});
     } catch (_) {
       check();
-      throw AppFailure('紅果 JS play() 無法執行：目前離線宿主不支援所需介面');
+      throw AppFailure('紅果 JS play() 無法執行：公開網頁橋接不支援所需 App API 介面');
     }
     check();
     final raw = result['json'];

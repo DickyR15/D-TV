@@ -135,6 +135,7 @@ type nativeInput struct {
 	CustomMethod string `json:"customMethod"`
 	CustomArgs []any `json:"customArgs"`
 	CustomHost string `json:"customHost"`
+	CustomPublicPages map[string]string `json:"customPublicPages"`
 	LAN              json.RawMessage         `json:"lan"`
 	ExpectedVersions map[string]string       `json:"expectedVersions"`
 	SystemProxy      nativeSystemProxy       `json:"systemProxy"`
@@ -607,7 +608,13 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "customSourcePreview":
 		return previewCustomSource(ctx, input.CustomScript)
 	case "customSourceInvoke":
-		return invokeCustomSourceWorker(ctx,input.CustomScript,input.CustomMethod,input.CustomArgs,input.CustomHost)
+		return invokeCustomSourceWorker(ctx,input.CustomScript,input.CustomMethod,input.CustomArgs,input.CustomHost,input.CustomPublicPages)
+	case "hongguoPublicPage":
+		if input.Drama.Source!=sourceHongguo || input.Chapter.VIP {return nil,errors.New("紅果公開分集要求無效")}
+		source,seriesID,ok:=splitProviderDramaID(input.Drama.ID)
+		videoID:=hongguoChapterVideoID(seriesID,input.Chapter)
+		if !ok||source!=sourceHongguo||hongguoExactID(seriesID)==""||videoID=="" {return nil,errors.New("紅果分集識別無效")}
+		return engine.downloader.hongguoPublicPageProjection(ctx,seriesID,videoID)
 	case "hongguoCandidateReview":
 		return engine.downloader.hongguoCandidateForReview(ctx,input.Command=="refresh")
 	case "providerCompatibility":

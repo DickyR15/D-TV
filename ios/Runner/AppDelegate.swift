@@ -364,7 +364,13 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
           let args = data["args"] as? [Any], args.count <= 4 else {
       finish(nil); return
     }
-    self.request = ["script": script, "method": method, "args": args]
+    let publicPages = data["publicPages"] as? [String: String] ?? [:]
+    guard publicPages.count <= 1, publicPages.isEmpty || method == "play",
+          publicPages.allSatisfy({ entry in
+            entry.key.range(of: #"^https://hongguoduanju\.com/player/[0-9]{10,}/[0-9]{10,}$"#, options: .regularExpression) != nil &&
+            !entry.value.isEmpty && entry.value.utf8.count <= 32 * 1024
+          }) else { finish(nil); return }
+    self.request = ["script": script, "method": method, "args": args, "publicPages": publicPages]
     let timeout = DispatchWorkItem { [weak self] in self?.finish(nil) }
     self.timer = timeout
     DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: timeout)
@@ -395,16 +401,17 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
     self.request = nil
     if #available(iOS 14.0, *) {
       let code = """
-      const execute = new Function("method","args", "return (async function(){"
+      const execute = new Function("method","args","publicPages", "return (async function(){"
         + "var module={exports:{}};var exports=module.exports;"
-        + "var fetch=undefined,XMLHttpRequest=undefined,WebSocket=undefined,RTCPeerConnection=undefined;"
+        + "var XMLHttpRequest=undefined,WebSocket=undefined,RTCPeerConnection=undefined;"
+        + "var fetch=Object.keys(publicPages).length?async function(url,opts){opts=opts||{};if(Object.keys(opts).some(k=>k!=='method'&&k!=='headers')||String(opts.method||'GET').toUpperCase()!=='GET'||(opts.headers&&Object.keys(opts.headers).some(k=>!['user-agent','referer','accept'].includes(k.toLowerCase())))||!Object.prototype.hasOwnProperty.call(publicPages,String(url)))throw Error('public page not approved');const body=publicPages[String(url)];return {status:200,ok:true,headers:{get:n=>String(n).toLowerCase()==='content-type'?'text/html':null},text:async()=>body,json:async()=>JSON.parse(body)};}:undefined;"
         + script + "\\n;const candidates=[module.exports,typeof spider==='undefined'?null:spider,globalThis];"
         + "const api=candidates.find(x=>x&&typeof x[method]==='function');"
         + "if(!api)throw Error('unsupported');"
         + "if(typeof api.init==='function'&&await api.init({})===false)throw Error('init');"
         + "const value=await api[method](...args);return typeof value==='string'?value:JSON.stringify(value);"
         + "})()");
-      return await execute(method,args);
+      return await execute(method,args,publicPages);
       """
       Task { @MainActor [weak self, weak webView] in
         guard let self, let webView, self.completion != nil else { return }
