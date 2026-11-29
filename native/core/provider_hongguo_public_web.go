@@ -149,7 +149,7 @@ func hongguoWebEpisodeIdentity(seriesID string, raw any) string {
  prefix:="/player/"+seriesID+"/"
  if !strings.HasPrefix(u.Path,prefix){return ""}
  videoID:=strings.TrimPrefix(u.Path,prefix)
- if hongguoExactID(videoID)!=videoID || videoID==""{return ""}
+ if len(videoID)<10 || hongguoExactID(videoID)!=videoID {return ""}
  return videoID
 }
 
