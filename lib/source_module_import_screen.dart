@@ -8,6 +8,10 @@ import 'package:path_provider/path_provider.dart';
 import 'local_store.dart';
 import 'core_bridge.dart';
 import 'source_module_import.dart';
+import 'direct_source_manifest.dart';
+import 'direct_source_playback.dart';
+import 'models.dart';
+import 'player_screen.dart';
 
 class SourceModuleImportScreen extends StatefulWidget {
   const SourceModuleImportScreen({super.key, required this.store});
@@ -22,6 +26,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
   bool _busy = false;
   String? _message;
   List<ImportedSourceModule> _items = [];
+  Map<String, DirectSourceManifest> _direct = {};
 
   bool get _allowed => mounted && !widget.store.locked &&
       widget.store.profile.admin && widget.store.profileEpoch == _epoch;
@@ -43,6 +48,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     try {
       final dir = await _directory();
       final items = <ImportedSourceModule>[];
+      final direct = <String, DirectSourceManifest>{};
       if (await dir.exists()) {
         await for (final entry in dir.list(followLinks: false)) {
           if (items.length >= 16) break;
@@ -50,14 +56,22 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
               !RegExp(r'^[a-f0-9]{64}\.js$').hasMatch(p.basename(entry.path))) continue;
           try {
             if (await entry.length() > sourceModuleImportLimit) continue;
-            final item = ImportedSourceModule.inspect(await entry.readAsBytes());
-            if (p.basename(entry.path) == '${item.digest}.js') items.add(item);
+            final bytes = await entry.readAsBytes();
+            final item = ImportedSourceModule.inspect(bytes);
+            if (p.basename(entry.path) == '${item.digest}.js') {
+              items.add(item);
+              try {
+                direct[item.digest] = DirectSourceManifest.parse(bytes);
+              } on FormatException {
+                // Other JavaScript remains an inert review file.
+              }
+            }
           } catch (_) {
             // Invalid saved files are never executed or presented as compatible.
           }
         }
       }
-      if (_allowed) setState(() => _items = items);
+      if (_allowed) setState(() { _items = items; _direct = direct; });
     } catch (_) {
       if (_allowed) setState(() => _message = '無法讀取本機匯入清單');
     } finally {
@@ -132,6 +146,54 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     }
   }
 
+  Future<void> _openDirect(ImportedSourceModule item) async {
+    if (!_allowed || _busy) return;
+    final manifest = _direct[item.digest];
+    if (manifest == null) return;
+    final index = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('${manifest.id} / ${manifest.version}'),
+        content: SizedBox(
+          width: 480,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const Text('僅播放你有權觀看的直接串流。選取項目後，播放器會連線至顯示的主機。'),
+              for (var i = 0; i < manifest.entries.length; i++)
+                ListTile(
+                  title: Text(manifest.entries[i].title),
+                  subtitle: Text(manifest.entries[i].url.host),
+                  leading: const Icon(Icons.play_arrow),
+                  onTap: () => Navigator.pop(context, i),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        ],
+      ),
+    );
+    if (index == null || !_allowed || index < 0 || index >= manifest.entries.length) return;
+    final entry = manifest.entries[index];
+    final drama = Drama(
+      id: 'custom-direct:${item.digest}:$index',
+      source: 'custom-direct',
+      title: entry.title,
+      episodes: 1,
+    );
+    final episode = Episode({'id': '1', 'title': entry.title}, 1);
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => PlayerScreen(
+        detail: DramaDetail(drama, [episode]),
+        initialIndex: 0,
+        repository: DirectSourcePlaybackRepository(widget.store, drama, entry),
+        store: widget.store,
+      ),
+    ));
+  }
+
   Future<void> _probe() async {
     if (!_allowed || _busy) return;
     setState(() { _busy = true; _message = null; });
@@ -193,7 +255,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
           : ListView(
               padding: const EdgeInsets.all(20),
               children: [
-                const Text('匯入 .js 檔案（最多 512 KiB）。僅保存原始檔及檢視版本資訊，不執行外部程式碼，也不取代現有片源。'),
+                const Text('匯入 .js 檔案（最多 512 KiB）。D-TV 直接串流清單可選取影片播放；其他 JS 僅保存及檢視，不執行外部程式碼。'),
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   onPressed: _busy ? null : _import,
@@ -216,12 +278,24 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                     title: Text('${item.sourceId} / ${item.version}'),
                     subtitle: SelectableText(
                       '${item.interface}\n${item.size} bytes\nSHA-256: ${item.digest}\n'
-                      '靜態依賴提示：${item.hostHints.isEmpty ? '未辨識' : item.hostHints.join('、')}\n待相容性審查・未啟用',
+                      '靜態依賴提示：${item.hostHints.isEmpty ? '未辨識' : item.hostHints.join('、')}\n'
+                      '${_direct.containsKey(item.digest) ? '直接串流清單・可播放' : '待相容性審查・未啟用'}',
                     ),
-                    trailing: IconButton(
-                      tooltip: '刪除匯入檔',
-                      onPressed: _busy ? null : () => _remove(item),
-                      icon: const Icon(Icons.delete_outline),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_direct.containsKey(item.digest))
+                          IconButton(
+                            tooltip: '開啟直接串流清單',
+                            onPressed: _busy ? null : () => _openDirect(item),
+                            icon: const Icon(Icons.play_circle_outline),
+                          ),
+                        IconButton(
+                          tooltip: '刪除匯入檔',
+                          onPressed: _busy ? null : () => _remove(item),
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                      ],
                     ),
                   )),
               ],

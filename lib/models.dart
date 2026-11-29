@@ -99,7 +99,8 @@ class SourceSite {
       legacyValues.any((site) => site.id == id);
   static bool isRestricted(String id) =>
       restrictedValues.any((site) => site.id == id);
-  static SourceSite byId(String id) =>
+  static const customDirect = SourceSite('custom-direct', '自訂直接串流', '管理員匯入清單');
+  static SourceSite byId(String id) => id == customDirect.id ? customDirect :
       allValues.firstWhere((site) => site.id == id, orElse: () => hongguo);
 }
 
