@@ -18,6 +18,7 @@ import 'catalog_sort.dart';
 import 'follow_state.dart';
 import 'hongguo_series.dart';
 import 'hongguo_imported_home.dart';
+import 'source_module_import.dart';
 import 'lan_sync_models.dart';
 
 part 'local_store_sync.dart';
@@ -119,6 +120,29 @@ class LocalStore extends ChangeNotifier {
       if (legacyVolume != null && !migrated.containsKey(volumeKey)) {
         migrated[volumeKey] = legacyVolume.clamp(1.0, 100.0).toString();
         auxiliaryChanged = true;
+      }
+      // Adopt only the exact user-supplied file already installed locally.
+      // Preserve an explicit native selection and other selected versions.
+      // Custom test storage does not inspect the real application directory.
+      if (storageDirectory == null) {
+        final playbackKey = activeId == 'default'
+            ? 'hongguoImportedPlayback'
+            : 'profile.$activeId.hongguoImportedPlayback';
+        if (migrated[playbackKey] == null || migrated[playbackKey] == '') {
+          try {
+            final source = File(path.join(directory.parent.path,
+                'imported-module-review', '$preferredHongguoModuleDigest.js'));
+            if (await FileSystemEntity.type(source.path, followLinks: false) ==
+                    FileSystemEntityType.file &&
+                await source.length() <= sourceModuleImportLimit &&
+                isPreferredHongguoModule(ImportedSourceModule.inspect(await source.readAsBytes()))) {
+              migrated[playbackKey] = preferredHongguoModuleDigest;
+              auxiliaryChanged = true;
+            }
+          } catch (_) {
+            // An invalid/missing local file never grants execution permission.
+          }
+        }
       }
       try {
         if (auxiliaryChanged) await snapshot.commit(migrated);
@@ -551,7 +575,7 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
-  /// Explicit local administrator selection for the experimental resolver.
+  /// Local administrator selection for the built-in Hongguo JS resolver.
   String get hongguoImportedPlaybackDigest {
     if (locked || !profile.admin) return '';
     final value = _string(_key('hongguoImportedPlayback')) ?? '';
@@ -566,7 +590,7 @@ class LocalStore extends ChangeNotifier {
       if (digest.isNotEmpty && !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
         throw const FormatException('紅果播放模組識別無效');
       }
-      await _commit({_key('hongguoImportedPlayback'): digest}, trackSync: false);
+      await _commit({_key('hongguoImportedPlayback'): digest.isEmpty ? nativeHongguoPlaybackSelection : digest}, trackSync: false);
       _notify();
     });
   }

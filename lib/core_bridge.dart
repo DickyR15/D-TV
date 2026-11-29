@@ -1118,7 +1118,7 @@ class NativeRepository extends AppRepository {
     Map<String, dynamic> result;
     try {
       result = await customSourceInvoke(utf8.decode(bytes), 'play', [
-        '官方直鏈', address, [],
+        '官方直鏈', address, [if (quality > 0) {'quality': quality}],
       ], publicPages: {address: body});
     } catch (_) {
       check();

@@ -103,7 +103,8 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
       await _saveBytes(bytes);
       if (_allowed) {
         final warning = result['updateWarning'] as String? ?? '';
-        setState(() => _message = '已匯入完整原始 JS ${item.version}，未改寫任何內容，未自動啟用播放。'
+        setState(() => _message = '已匯入完整原始 JS ${item.version}，未改寫任何內容。'
+          '${isPreferredHongguoModule(item) ? "已採用指定原始 JS 作為內建紅果播放解析。" : "未自動啟用播放。"}'
           '${warning.isEmpty ? "" : "\\n線上檢查：$warning"}');
       }
     } on AppFailure catch (error) {
@@ -168,7 +169,10 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
             ImportedSourceModule.inspect(await target.readAsBytes()).digest != item.digest) {
           throw const FormatException('本機片源檔完整性不符');
         }
-        if (_allowed) setState(() => _message = item.targetsBuiltInHongguo
+        if (_allowed && isPreferredHongguoModule(item)) {
+          await widget.store.setHongguoImportedPlayback(item.digest);
+          if (_allowed) setState(() => _message = '已採用指定原始 JS 作為內建紅果播放解析（本機），不提供紅果帳號登入。');
+        } else if (_allowed) setState(() => _message = item.targetsBuiltInHongguo
             ? '此紅果替換候選已匯入；內建紅果尚未被取代'
             : '此版本已匯入');
         return;
@@ -187,6 +191,11 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
         await tmp.rename(target.path);
       } finally {
         await tempDir.delete(recursive: true);
+      }
+      if (_allowed && isPreferredHongguoModule(item)) {
+        await widget.store.setHongguoImportedPlayback(item.digest);
+        if (_allowed) setState(() => _message = '已採用指定原始 JS 作為內建紅果播放解析（本機），不提供紅果帳號登入。');
+        return;
       }
       if (_allowed) {
         DirectSourceManifest? parsed;
@@ -320,7 +329,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
         builder: (context) => AlertDialog(
           title: const Text('改用匯入 JS 播放（實驗）？'),
           content: Text('版本：${item.version}。原始 JS 將優先處理內建紅果的線上播放。'
-            '目前僅有離線宿主介面，實際取流可能失敗；未驗證的網址或保護內容不會交給播放器。'
+            '目前公開資料橋接尚未完整相容 App API，實際取流可能失敗；不提供紅果 QR Code 或帳號登入入口。'
             '失敗時不自動切回原生解析，可在此手動還原。'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
@@ -345,7 +354,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
       await widget.store.setHongguoImportedPlayback(selected ? '' : item.digest);
       if (_allowed) setState(() => _message = selected
           ? '已還原內建紅果原生播放解析'
-          : '已切換紅果 JS 優先播放（實驗），原始檔未改寫。請重新開啟播放頁面測試。');
+          : '已切換內建紅果 JS 播放解析，原始檔未改寫。請重新開啟播放頁面測試。');
     } on FormatException catch (error) {
       if (_allowed) setState(() => _message = error.message);
     } catch (_) {

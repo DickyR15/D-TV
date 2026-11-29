@@ -5,6 +5,15 @@ import 'package:crypto/crypto.dart';
 
 const sourceModuleImportLimit = 512 * 1024;
 
+/// Exact locally supplied Hongguo 1.1.0-dev.23 file. Never fetch a different
+/// upstream version or publish the locally supplied configuration.
+const preferredHongguoModuleDigest =
+    'd2c739348d5b92830aa3986c2e71346863b3595d671012211a9620a97d72bd08';
+const nativeHongguoPlaybackSelection = 'native';
+
+bool isPreferredHongguoModule(ImportedSourceModule item) =>
+    item.targetsBuiltInHongguo && item.digest == preferredHongguoModuleDigest;
+
 /// Static metadata only; never execute or compile an imported script.
 class ImportedSourceModule {
   const ImportedSourceModule({
