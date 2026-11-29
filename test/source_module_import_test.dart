@@ -12,6 +12,7 @@ void main() {
     ));
     final result = ImportedSourceModule.inspect(bytes);
     expect(result.sourceId, 'hongguo');
+    expect(result.targetsBuiltInHongguo, isTrue);
     expect(result.version, '1.1.0-dev.23');
     expect(result.interface, contains('CatPawOpen'));
     expect(result.digest.length, 64);

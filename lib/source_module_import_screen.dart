@@ -133,7 +133,9 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
             ImportedSourceModule.inspect(await target.readAsBytes()).digest != item.digest) {
           throw const FormatException('本機片源檔完整性不符');
         }
-        if (_allowed) setState(() => _message = '此版本已匯入');
+        if (_allowed) setState(() => _message = item.targetsBuiltInHongguo
+            ? '此紅果替換候選已匯入；內建紅果尚未被取代'
+            : '此版本已匯入');
         return;
       }
       int count = 0;
@@ -155,7 +157,9 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
         DirectSourceManifest? parsed;
         try { parsed = DirectSourceManifest.parse(bytes); } on FormatException { /* Inert review file. */ }
         setState(() => _message = parsed == null
-            ? '已儲存原始 JS；可手動進行離線相容性測試'
+            ? (item.targetsBuiltInHongguo
+                ? '紅果替換候選已匯入；尚未通過完整動態解析，內建紅果保持不變'
+                : '已儲存原始 JS；可手動進行離線相容性測試')
             : '直接串流清單已匯入，請啟用或替換舊版本');
       }
   }
@@ -396,7 +400,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
               padding: const EdgeInsets.all(20),
               children: [
                 if (widget.activeDigest == null) ...[
-                const Text('匯入 .js 檔案或貼上原始碼（最多 512 KiB）。直接串流清單可啟用及加入首頁；其他 JS 可由管理員手動執行 home() 離線測試，尚不支援網路型片源。'),
+                const Text('匯入 .js 檔案或貼上原始碼（最多 512 KiB）。紅果 JS（id: hongguo）是內建紅果的替換候選，不會新增重複紅果入口；完整動態解析尚未相容前保留內建紅果。直接串流清單可手動啟用。'),
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   onPressed: _busy ? null : _import,
@@ -431,12 +435,14 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                        widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest))
                   Card(child: ListTile(
                     title: Text(_direct[item.digest] == null
-                        ? '${item.sourceId} / ${item.version}'
+                        ? (item.targetsBuiltInHongguo
+                            ? '紅果（替換候選） / ${item.version}'
+                            : '${item.sourceId} / ${item.version}')
                         : '${_direct[item.digest]!.id} / ${_direct[item.digest]!.version}'),
                     subtitle: SelectableText(
                       '${item.interface}\n${item.size} bytes\nSHA-256: ${item.digest}\n'
                       '靜態依賴提示：${item.hostHints.isEmpty ? '未辨識' : item.hostHints.join('、')}\n'
-                      '${_direct[item.digest] == null ? '可手動離線測試・未啟用' : widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest ? '直接串流清單・已啟用' : '直接串流清單・已停用'}',
+                      '${_direct[item.digest] == null ? (item.targetsBuiltInHongguo ? '等待完整相容性驗證・內建紅果仍使用原模組' : '可手動離線測試・未啟用') : widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest ? '直接串流清單・已啟用' : '直接串流清單・已停用'}',
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,

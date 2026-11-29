@@ -23,6 +23,9 @@ class ImportedSourceModule {
   final int size;
   final List<String> hostHints;
 
+  /// Display-only replacement intent; never grants execution permission.
+  bool get targetsBuiltInHongguo => sourceId.toLowerCase() == 'hongguo';
+
   static ImportedSourceModule inspect(Uint8List bytes) {
     if (bytes.isEmpty || bytes.length > sourceModuleImportLimit) {
       throw const FormatException('片源檔必須介於 1 byte 與 512 KiB');

@@ -107,6 +107,17 @@ void main() {
     );
   }
 
+  test('custom source selection persists and can be disabled', () async {
+    final (store, platform) = await create();
+    final digest = List.filled(64, 'a').join();
+    await store.setDirectSourceEnabled('sample', digest, true);
+    expect(store.activeDirectSources['sample'], digest);
+    final reopened = await restart(platform);
+    expect(reopened.activeDirectSources['sample'], digest);
+    await reopened.setDirectSourceEnabled('sample', digest, false);
+    expect(reopened.activeDirectSources, isEmpty);
+  });
+
   test('player volume persists explicit mute and restores zero after restart', () async {
     final (store, platform) = await create();
     expect(store.playerVolume, 100);
