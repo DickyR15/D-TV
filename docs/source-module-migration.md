@@ -17,3 +17,8 @@ Candidate implementation, contract v1.
 - The native data callback can pass a single bounded JSON input to a reviewed module. The native caller owns context, authorization, transport and request identity. It is not a general fetch bridge. No production endpoint is registered.
 - The bundled Hongguo manager supports signed version selection, an isolated offline fixture probe, atomic activation and retention of the previous working version on activation failure. It does not retry a denied playback request. It is not wired to live playback or a remote manifest yet.
 - All other source providers remain unchanged. No automatic remote executable code update is enabled.
+
+## Candidate update 3
+- Bundled source_modules/hongguo_public_v1.js is invoked in the existing public-web fallback only after native episode-scope and unprotected-media checks pass. It orders the already approved candidates, while Go verifies exact URL/quality/duration correspondence and preserves headers and original transport metadata.
+- If this local transform fails, the already approved native media is retained without another network request. A canceled request does not fall back. An upstream denial or absent public media never enters the module.
+- The full supplied THL source, guest playback endpoint and signed remote module activation are still not integrated. This is a live public-media adapter, not a fix for anonymous empty responses. All other providers and player code remain unchanged.

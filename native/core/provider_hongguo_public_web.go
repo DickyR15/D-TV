@@ -27,7 +27,23 @@ func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesI
 	if err != nil {
 		return providerMedia{}, err
 	}
-	return hongguoPublicWebMediaFromPage(body, seriesID, videoID)
+	approved, err := hongguoPublicWebMediaFromPage(body, seriesID, videoID)
+	if err != nil {
+		return providerMedia{}, err
+	}
+	// Only the already validated public media candidates reach the module.
+	// An internal module failure may retain the same authorized native result,
+	// never retry the network or change the requested episode.
+	media, err := hongguoPublicModuleMedia(ctx, hongguoPlaybackRequest{seriesID: seriesID, videoID: videoID}, approved, hongguoPublicModuleV1)
+	if err != nil {
+		if ctx.Err() != nil {
+			return providerMedia{}, ctx.Err()
+		}
+		d.recordDiagnostic(diagnosticEvent{Level: "warn", Event: "hongguo.public_web_module", Source: sourceHongguo, Message: "內建 JS 模組處理失敗；保留原已驗證的公開影片"})
+		return approved, nil
+	}
+	d.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.public_web_module", Source: sourceHongguo, Message: "bundled_module=hongguo_public version=1 result=validated"})
+	return media, nil
 }
 
 func hongguoPublicWebEpisodeAllowed(body, seriesID, videoID string) bool {
