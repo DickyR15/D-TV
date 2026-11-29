@@ -102,3 +102,28 @@ func TestHongguoPublicWebPortraitQualityAndBackups(t *testing.T) {
 		t.Fatalf("valid lower-quality portrait video rejected: %v", err)
 	}
 }
+
+func TestHongguoPublicWebCountFormatsAndScopeErrors(t *testing.T) {
+	const sid = "7710822671759461438"
+	const vid = "7710822671759461439"
+	stringCounts := strings.Replace(publicWebDetailFixture, `"episode_cnt":2`, `"episode_cnt":"2"`, 1)
+	stringCounts = strings.Replace(stringCounts, `"accessible_episode_cnt":1`, `"accessible_episode_cnt":"1"`, 1)
+	if err := hongguoPublicWebEpisodeScopeError(stringCounts, sid, vid); err != nil {
+		t.Fatalf("decimal string counts should be accepted: %v", err)
+	}
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{strings.Replace(publicWebDetailFixture, `"episode_cnt":2`, `"episode_cnt":140`, 1), "episode_cnt=140，vid_list 長度=2"},
+		{strings.Replace(publicWebDetailFixture, `"episode_cnt":2`, `"episode_cnt":true`, 1), "總集數缺失或無效"},
+		{strings.Replace(publicWebDetailFixture, `"episode_cnt":2`, `"episode_cnt":2.5`, 1), "總集數缺失或無效"},
+		{strings.Replace(publicWebDetailFixture, `"accessible_episode_cnt":1`, `"accessible_episode_cnt":0`, 1), "公開範圍不包含"},
+		{strings.Replace(publicWebDetailFixture, `"accessible_episode_cnt":1`, `"accessible_episode_cnt":3`, 1), "公開集數缺失或無效"},
+	} {
+		err := hongguoPublicWebEpisodeScopeError(tc.body, sid, vid)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("expected %q, got %v", tc.want, err)
+		}
+	}
+}

@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -54,13 +56,16 @@ func hongguoPublicWebEpisodeScopeError(body, seriesID, videoID string) error {
 		return errors.New("官網詳情劇集識別不符；無法確認公開範圍")
 	}
 	vids := anyList(detail["vid_list"])
-	count, err := strconv.Atoi(mapString(detail, "episode_cnt"))
-	if err != nil || count < 1 || count != len(vids) {
-		return errors.New("官網分集清單與總集數不一致；無法確認公開範圍")
+	count, countOK := hongguoPublicWebCount(detail["episode_cnt"])
+	accessible, accessibleOK := hongguoPublicWebCount(detail["accessible_episode_cnt"])
+	if !countOK || count < 1 {
+		return fmt.Errorf("官網總集數缺失或無效（episode_cnt 類型=%T，vid_list 長度=%d）；無法確認公開範圍", detail["episode_cnt"], len(vids))
 	}
-	accessible, err := strconv.Atoi(mapString(detail, "accessible_episode_cnt"))
-	if err != nil || accessible < 0 || accessible > count {
-		return errors.New("官網公開集數缺失或無效；無法確認公開範圍")
+	if count != len(vids) {
+		return fmt.Errorf("官網分集清單與總集數不一致（episode_cnt=%d，vid_list 長度=%d，accessible_episode_cnt=%d，公開集數有效=%t）；無法確認公開範圍", count, len(vids), accessible, accessibleOK)
+	}
+	if !accessibleOK || accessible > count {
+		return fmt.Errorf("官網公開集數缺失或無效（accessible_episode_cnt 類型=%T，episode_cnt=%d）；無法確認公開範圍", detail["accessible_episode_cnt"], count)
 	}
 	seen := make(map[string]bool, count)
 	index := -1
@@ -81,6 +86,30 @@ func hongguoPublicWebEpisodeScopeError(body, seriesID, videoID string) error {
 		return errors.New("官網公開範圍不包含所選分集")
 	}
 	return nil
+}
+
+// Accept only exact nonnegative integer counts from the decoded JSON or its
+// decimal-string representation. Do not coerce missing, boolean or fractional fields.
+func hongguoPublicWebCount(raw any) (int, bool) {
+	var value string
+	switch v := raw.(type) {
+	case json.Number:
+		value = string(v)
+	case string:
+		value = strings.TrimSpace(v)
+	default:
+		return 0, false
+	}
+	if value == "" {
+		return 0, false
+	}
+	for _, ch := range value {
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(value)
+	return n, err == nil
 }
 
 func hongguoPublicWebMediaFromPage(body, seriesID, videoID string) (providerMedia, error) {
