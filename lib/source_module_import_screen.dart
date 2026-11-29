@@ -203,16 +203,35 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
 
   Future<void> _previewScript(ImportedSourceModule item) async {
     if (!_allowed || _busy) return;
+    var method = 'home';
+    var argsText = '[]';
+    var host = '';
+    final desktop = Platform.isWindows || Platform.isMacOS;
     final accepted = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('執行本機 JS 離線測試？'),
-        content: const Text('只執行你信任的腳本 home()。不提供網路、帳號、檔案或系統介面；有執行逾時限制，但無獨立程序記憶體隔離。若回傳符合 D-TV 直接串流格式，將另存清單供手動啟用。'),
+      builder: (context) => StatefulBuilder(builder: (context, update) => AlertDialog(
+        title: const Text('JS 片源函式測試'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('僅測試你信任且有權使用的腳本。不提供帳密、裝置簽章、解密或本機檔案介面。'),
+          DropdownButton<String>(
+            value: method,
+            isExpanded: true,
+            items: [for (final name in ['home','category','detail','search','play'])
+              DropdownMenuItem(value: name, child: Text(name))],
+            onChanged: (value) { if (value != null) update(() => method = value); },
+          ),
+          TextField(onChanged: (value) => argsText = value,
+            decoration: const InputDecoration(labelText: '函式參數 JSON 陣列', hintText: '[]')),
+          if (desktop) TextField(onChanged: (value) => host = value.trim().toLowerCase(),
+            autocorrect: false, decoration: const InputDecoration(labelText: '核准公開 HTTPS 主機（選填）', hintText: 'example.com')),
+          Text(desktop ? '留空即離線。核准主機只允許 GET，不傳入標頭、Cookie 或帳密，不跟隨重新導向。'
+            : '行動平台目前使用獨立程序離線執行。'),
+        ])),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('執行測試')),
         ],
-      ),
+      )),
     );
     if (accepted != true || !_allowed) return;
     setState(() { _busy = true; _message = null; });
@@ -228,7 +247,10 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
         throw const FormatException('片源檔完整性不符');
       }
       final repo = NativeRepository()..access = widget.store;
-      final result = await repo.customSourcePreview(utf8.decode(bytes));
+      final args = jsonDecode(argsText.isEmpty ? '[]' : argsText);
+      if (args is! List || args.length > 4) throw const FormatException('參數必須是最多四項的 JSON 陣列');
+      final result = await repo.customSourceInvoke(utf8.decode(bytes), method,
+          List<dynamic>.from(args), allowedHost: desktop ? host : '');
       if (!_allowed) return;
       final raw = result['json'];
       if (raw is! String) throw const FormatException('JS 回傳格式無效');
@@ -242,12 +264,12 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
         }
       } else {
         final summary = raw.length > 1200 ? '${raw.substring(0, 1200)}…' : raw;
-        if (_allowed) setState(() => _message = 'home() 離線執行成功。此輸出不是直接串流清單，尚未支援動態片源播放。\n$summary');
+        if (_allowed) setState(() => _message = '$method() 執行成功。此輸出不是 D-TV 直接串流清單，尚未替換內建解析器。\n$summary');
       }
     } on FormatException catch (error) {
       if (_allowed) setState(() => _message = error.message);
     } catch (_) {
-      if (_allowed) setState(() => _message = 'JS 離線執行失敗：請確認 home()、回傳 JSON 及是否依賴未提供的外部介面。');
+      if (_allowed) setState(() => _message = 'JS 執行失敗：請確認函式、參數、回傳 JSON 與宿主介面是否相容。');
     } finally {
       if (_allowed) await _load();
       else if (mounted) setState(() => _busy = false);
@@ -461,7 +483,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                           ),
                         if (widget.activeDigest == null && !_direct.containsKey(item.digest))
                           IconButton(
-                            tooltip: '執行 JS 離線測試',
+                            tooltip: '測試 JS 片源函式',
                             onPressed: _busy ? null : () => _previewScript(item),
                             icon: const Icon(Icons.science_outlined),
                           ),

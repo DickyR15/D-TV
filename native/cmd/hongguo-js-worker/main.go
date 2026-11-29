@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"duanjuapp/native/jsworker"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -58,7 +60,10 @@ func evaluate(input []byte) (string,error) {
 func main(){
 	input,err:=io.ReadAll(io.LimitReader(os.Stdin,inputLimit+1))
 	if err!=nil{os.Exit(1)}
-	out,err:=evaluate(input)
+	var envelope struct { Method string `json:"method"` }
+	if json.Unmarshal(input,&envelope)!=nil {os.Exit(1)}
+	var out string
+	if envelope.Method!="" {out,err=jsworker.Evaluate(context.Background(),input,true)} else {out,err=evaluate(input)}
 	if err!=nil{os.Exit(1)}
 	if _,err:=io.WriteString(os.Stdout,out);err!=nil{os.Exit(1)}
 }

@@ -4,10 +4,13 @@ import DuanjuCore
 import CFNetwork
 import AVKit
 import AVFoundation
+import WebKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, AVPictureInPictureControllerDelegate {
   private var deviceChannel: FlutterMethodChannel?
+  private var jsWorkerChannel: FlutterMethodChannel?
+  private var jsWorker: DtvOfflineWebWorker?
   private var pipPlayer: AVPlayer?
   private var pipPlayerLayer: AVPlayerLayer?
   private var pipController: AVPictureInPictureController?
@@ -28,6 +31,21 @@ import AVFoundation
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceSettings") {
+      let workerChannel = FlutterMethodChannel(name: "duanju/js-worker", binaryMessenger: registrar.messenger())
+      self.jsWorkerChannel = workerChannel
+      workerChannel.setMethodCallHandler { [weak self] call, result in
+        guard let self else { result(FlutterMethodNotImplemented); return }
+        guard call.method == "evaluate" else { result(FlutterMethodNotImplemented); return }
+        guard self.jsWorker == nil, let input = call.arguments as? String else {
+          result(FlutterError(code: "JS_BUSY", message: "JS 工作程序忙碌或輸入無效", details: nil)); return
+        }
+        let worker = DtvOfflineWebWorker()
+        self.jsWorker = worker
+        worker.evaluate(input) { [weak self] value in
+          self?.jsWorker = nil
+          result(value)
+        }
+      }
       let channel = FlutterMethodChannel(name: "duanju/device", binaryMessenger: registrar.messenger())
       self.deviceChannel = channel
       channel.setMethodCallHandler { [weak self] call, result in
@@ -325,4 +343,87 @@ import AVFoundation
     deviceChannel?.invokeMethod("pictureInPictureError", arguments: error.localizedDescription)
   }
 
+}
+
+
+// A nonpersistent WebKit content process, not a separate iOS executable.
+// Only explicit offline tests. No native host callbacks or account state.
+private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
+  private var webView: WKWebView?
+  private var completion: ((Any?) -> Void)?
+  private var request: [String: Any]?
+  private var timer: DispatchWorkItem?
+
+  func evaluate(_ input: String, completion: @escaping (Any?) -> Void) {
+    self.completion = completion
+    guard input.utf8.count <= 1024 * 1024,
+          let bytes = input.data(using: .utf8),
+          let data = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+          let script = data["script"] as? String, !script.isEmpty, script.utf8.count <= 512 * 1024,
+          let method = data["method"] as? String, ["home","category","detail","search","play"].contains(method),
+          let args = data["args"] as? [Any], args.count <= 4 else {
+      finish(nil); return
+    }
+    self.request = ["script": script, "method": method, "args": args]
+    let timeout = DispatchWorkItem { [weak self] in self?.finish(nil) }
+    self.timer = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: timeout)
+    // Block external resource loads in addition to the document CSP.
+    let rules = #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#
+    WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "dtv-offline-js-v1", encodedContentRuleList: rules) { [weak self] list, _ in
+      DispatchQueue.main.async {
+        guard let self, self.completion != nil, let list else { self?.finish(nil); return }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(list)
+        let view = WKWebView(frame: .zero, configuration: config)
+        self.webView = view
+        view.navigationDelegate = self
+        view.loadHTMLString("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-eval'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'\">", baseURL: nil)
+      }
+    }
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    let url = navigationAction.request.url?.absoluteString
+    decisionHandler(url == "about:blank" || url == nil ? .allow : .cancel)
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard let request, self.completion != nil else { return }
+    self.request = nil
+    if #available(iOS 14.0, *) {
+      let code = """
+      const execute = new Function("method","args", "return (async function(){"
+        + "var module={exports:{}};var exports=module.exports;"
+        + "var fetch=undefined,XMLHttpRequest=undefined,WebSocket=undefined,RTCPeerConnection=undefined;"
+        + script + "\\n;const candidates=[module.exports,typeof spider==='undefined'?null:spider,globalThis];"
+        + "const api=candidates.find(x=>x&&typeof x[method]==='function');"
+        + "if(!api)throw Error('unsupported');"
+        + "if(typeof api.init==='function'&&await api.init({})===false)throw Error('init');"
+        + "const value=await api[method](...args);return typeof value==='string'?value:JSON.stringify(value);"
+        + "})()");
+      return await execute(method,args);
+      """
+      webView.callAsyncJavaScript(code, arguments: request, in: nil, contentWorld: .page) { [weak self] result in
+        if case .success(let value) = result, let raw = value as? String { self?.finish(raw) }
+        else { self?.finish(nil) }
+      }
+    } else { finish(nil) }
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(nil) }
+  private func finish(_ raw: String?) {
+    guard let completion else { return }
+    self.completion = nil
+    timer?.cancel(); timer = nil
+    request = nil
+    webView?.stopLoading(); webView?.navigationDelegate = nil; webView = nil
+    if let raw, raw.utf8.count <= 256 * 1024,
+       let data = raw.data(using: .utf8),
+       (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) != nil {
+      completion(raw)
+    } else { completion(FlutterError(code: "JS_WORKER_FAILED", message: "WebKit JS 執行失敗或逾時", details: nil)) }
+  }
 }

@@ -1,0 +1,158 @@
+// Package jsworker implements a narrowly scoped CatPaw/CatVod-style adapter.
+// It is used by disposable workers, not by the application's main Go runtime.
+package jsworker
+
+import (
+ "bytes"
+ "context"
+ "encoding/json"
+ "errors"
+ "io"
+ "net"
+ "net/http"
+ "net/netip"
+ "net/url"
+ "reflect"
+ "regexp"
+ "strings"
+ "time"
+
+ "github.com/dop251/goja"
+)
+
+const InputLimit = 1<<20
+const ScriptLimit = 512<<10
+const ResultLimit = 256<<10
+
+type Request struct {
+ Script string `json:"script"`
+ Method string `json:"method"`
+ Args []any `json:"args"`
+ AllowedHost string `json:"allowedHost,omitempty"`
+}
+
+var hostPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+var nonPublicPrefixes = []netip.Prefix{
+ netip.MustParsePrefix("0.0.0.0/8"),netip.MustParsePrefix("100.64.0.0/10"),
+ netip.MustParsePrefix("192.0.0.0/24"),netip.MustParsePrefix("192.0.2.0/24"),
+ netip.MustParsePrefix("198.18.0.0/15"),netip.MustParsePrefix("198.51.100.0/24"),
+ netip.MustParsePrefix("203.0.113.0/24"),netip.MustParsePrefix("240.0.0.0/4"),
+ netip.MustParsePrefix("2001:db8::/32"),netip.MustParsePrefix("2001::/32"),
+ netip.MustParsePrefix("2002::/16"),netip.MustParsePrefix("64:ff9b::/96"),
+ netip.MustParsePrefix("64:ff9b:1::/48"),
+}
+
+func publicIP(ip netip.Addr) bool {
+ ip=ip.Unmap()
+ if !ip.IsGlobalUnicast()||ip.IsPrivate()||ip.IsLoopback()||ip.IsLinkLocalUnicast(){return false}
+ // Require ordinary global IPv6 addresses (exclude local/transition ranges).
+ if ip.Is6()&&!netip.MustParsePrefix("2000::/3").Contains(ip){return false}
+ for _,p:=range nonPublicPrefixes {if p.Contains(ip){return false}}
+ return true
+}
+
+func allowedURL(raw,host string) (*url.URL,error) {
+ u,err:=url.Parse(raw)
+ if err!=nil||len(raw)>2048||u.Scheme!="https"||u.Host!=host||u.User!=nil||u.Fragment!=""||u.Opaque!=""{
+  return nil,errors.New("只允許核准主機的 HTTPS 公開網址")
+ }
+ return u,nil
+}
+
+func publicClient(host string) *http.Client {
+ transport:=&http.Transport{
+  Proxy:nil,
+  DisableKeepAlives:true,
+  ResponseHeaderTimeout:3*time.Second,
+  DialContext:func(ctx context.Context,network,address string)(net.Conn,error){
+   name,port,err:=net.SplitHostPort(address)
+   if err!=nil||name!=host||port!="443"{return nil,errors.New("網路目的地未核准")}
+   ips,err:=net.DefaultResolver.LookupNetIP(ctx,"ip",name)
+   if err!=nil||len(ips)==0{return nil,errors.New("主機解析失敗")}
+   // Refuse mixed public/private DNS answers, pin the actual dial address.
+   for _,ip:=range ips {if !publicIP(ip){return nil,errors.New("禁止非公開網路")}}
+   return (&net.Dialer{Timeout:3*time.Second}).DialContext(ctx,network,net.JoinHostPort(ips[0].String(),port))
+  },
+ }
+ return &http.Client{Transport:transport,Timeout:4*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+}
+
+type fetchResult struct {
+ Status int `json:"status"`
+ Body string `json:"body"`
+ ContentType string `json:"contentType"`
+}
+
+func Evaluate(parent context.Context, input []byte, networkEnabled bool) (result string, err error) {
+ var req Request
+ if len(input)==0||len(input)>InputLimit{return "",errors.New("JS 工作輸入大小無效")}
+ dec:=json.NewDecoder(bytes.NewReader(input));dec.DisallowUnknownFields()
+ if dec.Decode(&req)!=nil||dec.Decode(new(any))!=io.EOF||len(req.Script)==0||len(req.Script)>ScriptLimit||len(req.Args)>4{
+  return "",errors.New("JS 工作輸入無效")
+ }
+ switch req.Method {case "home","category","detail","search","play":default:return "",errors.New("不支援的片源函式")}
+ if req.AllowedHost!=""&&(!networkEnabled||!hostPattern.MatchString(req.AllowedHost)||strings.HasSuffix(req.AllowedHost,".local")||strings.HasSuffix(req.AllowedHost,".localhost")){
+  return "",errors.New("網路主機未核准")
+ }
+ if req.Args==nil {req.Args=[]any{}}
+ args,err:=json.Marshal(req.Args)
+ if err!=nil||len(args)>64<<10{return "",errors.New("片源參數無效")}
+ limit:=2*time.Second
+ if req.AllowedHost!=""{limit=8*time.Second}
+ ctx,cancel:=context.WithTimeout(parent,limit)
+ defer cancel()
+ vm:=goja.New()
+ vm.SetMaxCallStackSize(256)
+ done:=make(chan struct{})
+ stop:=context.AfterFunc(ctx,func(){defer close(done);vm.Interrupt(ctx.Err())})
+ defer func(){
+  if !stop(){<-done}
+  if ctx.Err()!=nil{result,err="",ctx.Err()}
+ }()
+ if _,err=vm.RunString("var module={exports:{}};var exports=module.exports;");err!=nil{return "",err}
+ if req.AllowedHost!="" {
+  client:=publicClient(req.AllowedHost)
+  defer client.CloseIdleConnections()
+  calls,total:=0,0
+  if err=vm.Set("__dtvGet",func(raw string) string {
+   calls++
+   if calls>4||ctx.Err()!=nil{panic(vm.NewTypeError("網路請求超過限制"))}
+   u,e:=allowedURL(raw,req.AllowedHost);if e!=nil{panic(vm.NewTypeError("網路網址未核准"))}
+   request,e:=http.NewRequestWithContext(ctx,http.MethodGet,u.String(),nil);if e!=nil{panic(vm.NewTypeError("無效的網路請求"))}
+   request.Header.Set("Accept","application/json, text/plain, text/html")
+   response,e:=client.Do(request);if e!=nil{panic(vm.NewTypeError("公開網路請求失敗"))}
+   defer response.Body.Close()
+   if response.StatusCode>=300&&response.StatusCode<400{panic(vm.NewTypeError("不允許重新導向"))}
+   body,e:=io.ReadAll(io.LimitReader(response.Body,ResultLimit+1));total+=len(body)
+   if e!=nil||len(body)>ResultLimit||total>512<<10{panic(vm.NewTypeError("網路回應超過限制"))}
+   payload,_:=json.Marshal(fetchResult{response.StatusCode,string(body),response.Header.Get("Content-Type")})
+   return string(payload)
+  });err!=nil{return "",err}
+  if _,err=vm.RunString(`globalThis.fetch=async function(url, opts) {
+   opts=opts||{};
+   if (Object.keys(opts).some(k=>k!=="method") || String(opts.method||"GET").toUpperCase()!=="GET") throw Error("只支援公開 GET");
+   const r=JSON.parse(__dtvGet(String(url)));
+   return {status:r.status,ok:r.status>=200&&r.status<300,headers:{get:(name)=>String(name).toLowerCase()==="content-type"?r.contentType:null},text:async()=>r.body,json:async()=>JSON.parse(r.body)};
+  };`);err!=nil{return "",err}
+ }
+ if _,err=vm.RunString(req.Script);err!=nil{return "",errors.New("片源 JS 初始化失敗")}
+ fn,err:=vm.RunString(`(async function(method,raw){
+  const candidates=[module.exports,typeof spider==="undefined"?null:spider,globalThis];
+  const api=candidates.find(x=>x&&typeof x[method]==="function");
+  if(!api)throw Error("缺少片源函式");
+  if(typeof api.init==="function"&&await api.init({})===false)throw Error("初始化失敗");
+  const value=await api[method](...JSON.parse(raw));
+  return typeof value==="string"?value:JSON.stringify(value);
+ })`)
+ if err!=nil{return "",err}
+ call,ok:=goja.AssertFunction(fn);if !ok{return "",errors.New("片源介面無效")}
+ v,err:=call(goja.Undefined(),vm.ToValue(req.Method),vm.ToValue(string(args)))
+ if err!=nil{return "",errors.New("片源 JS 執行失敗")}
+ if obj,ok:=v.(*goja.Object);ok&&obj.ExportType()==reflect.TypeOf((*goja.Promise)(nil)){
+  p,ok:=obj.Export().(*goja.Promise);if !ok||p.State()!=goja.PromiseStateFulfilled{return "",errors.New("片源非同步工作失敗或未完成")};v=p.Result()
+ }
+ str,ok:=v.(goja.String);if !ok||str.Length()>ResultLimit{return "",errors.New("片源結果格式無效")}
+ result=str.String()
+ if len(result)>ResultLimit||!json.Valid([]byte(result)){return "",errors.New("片源回傳非 JSON 或超過上限")}
+ return result,nil
+}
