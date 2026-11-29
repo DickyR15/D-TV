@@ -38,3 +38,11 @@ func TestHongguoPublicBundledModuleCannotIntroduceMedia(t *testing.T) {
 		}
 	}
 }
+
+func TestHongguoPublicBundledV2PreservesApprovedMedia(t *testing.T) {
+ req:=hongguoPlaybackRequest{seriesID:"7710822671759461438",videoID:"7710822671759461439"}
+ approved,err:=hongguoPublicWebMediaFromPage(publicWebPlayerFixture,req.seriesID,req.videoID)
+ if err!=nil {t.Fatal(err)}
+ got,err:=hongguoPublicModuleMedia(context.Background(),req,approved,hongguoPublicModuleV2)
+ if err!=nil||got.URL!=approved.URL||got.Quality!=approved.Quality||got.Duration!=approved.Duration {t.Fatalf("v2 changed approved media: %v",err)}
+}

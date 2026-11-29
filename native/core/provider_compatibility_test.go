@@ -157,11 +157,25 @@ func TestProviderCompatibilityBundledModuleSelection(t *testing.T) {
 			d:= &Downloader{compatibilityManifest:&manifest}
 			if d.bundledSourceModuleEnabled(source)!=(selection!="native") { t.Fatal("module selection mismatch") }
 		}
-		for _,selection:=range []string{"bundled-v2","https://example.test/module.js","arbitrary"} {
+		for _,selection:=range []string{"bundled-v3","https://example.test/module.js","arbitrary"} {
 			manifest.Providers=map[string]providerCompatibilityEntry{source:{SourceModule:selection}}
 			if err:=validateProviderCompatibilityManifest(manifest,now,false);err==nil { t.Fatal("unbundled selection accepted") }
 		}
 	}
 	manifest.Providers=map[string]providerCompatibilityEntry{sourceDuoduo:{SourceModule:"bundled-v1"}}
 	if err:=validateProviderCompatibilityManifest(manifest,now,false);err==nil { t.Fatal("unsupported provider accepted") }
+}
+
+func TestHongguoBundledV2Selection(t *testing.T) {
+ now:=time.Now().UTC()
+ manifest:=providerCompatibilityManifest{SchemaVersion:1,ManifestVersion:2,GeneratedAt:now.Add(-time.Minute),ExpiresAt:now.Add(time.Hour),Providers:map[string]providerCompatibilityEntry{sourceHongguo:{SourceModule:"bundled-v2"}}}
+ if err:=validateProviderCompatibilityManifest(manifest,now,false);err!=nil {t.Fatal(err)}
+ d:= &Downloader{compatibilityManifest:&manifest}
+ if script,version:=d.hongguoBundledPublicModule();script!=hongguoPublicModuleV2||version!="bundled-v2" {t.Fatal("v2 selection failed")}
+ manifest.Providers[sourceHongguo]=providerCompatibilityEntry{SourceModule:"bundled-v1"}
+ if script,version:=d.hongguoBundledPublicModule();script!=hongguoPublicModuleV1||version!="bundled-v1" {t.Fatal("v1 selection failed")}
+ manifest.Providers[sourceHongguo]=providerCompatibilityEntry{SourceModule:"native"}
+ if script,_:=d.hongguoBundledPublicModule();script!="" {t.Fatal("native selection failed")}
+ manifest.Providers=map[string]providerCompatibilityEntry{sourceIkanBot:{SourceModule:"bundled-v2"}}
+ if err:=validateProviderCompatibilityManifest(manifest,now,false);err==nil {t.Fatal("unsupported version accepted")}
 }

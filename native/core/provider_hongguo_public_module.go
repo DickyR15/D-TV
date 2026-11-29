@@ -11,6 +11,21 @@ import (
 //go:embed source_modules/hongguo_public_v1.js
 var hongguoPublicModuleV1 string
 
+//go:embed source_modules/hongguo_public_v2.js
+var hongguoPublicModuleV2 string
+
+// A signed manifest may select only these reviewed, packaged versions.
+func (d *Downloader) hongguoBundledPublicModule() (string, string) {
+	switch d.compatibilityEntry(sourceHongguo).SourceModule {
+	case "native":
+		return "", "native"
+	case "bundled-v1":
+		return hongguoPublicModuleV1, "bundled-v1"
+	default:
+		return hongguoPublicModuleV2, "bundled-v2"
+	}
+}
+
 // The module can order already approved candidates, but cannot create a new
 // candidate, modify a URL, alter identity, change quality or supply headers.
 // Keep the native transport metadata and sub-second duration intact.

@@ -44,3 +44,7 @@ Candidate implementation, contract v1.
 ## Candidate update 7 — local JavaScript import
 - Admin-only Source Management screen can import and retain UTF-8 .js files up to 512 KiB in a separate local review directory, named by SHA-256, with a 16-file limit, metadata hints and deletion. Imports are never executed, automatically downloaded, or substituted for bundled providers. CatPawOpen/CommonJS recognition is a static hint, not a compatibility certification.
 - The supplied THL hongguo module fits the size limit but is not an executable D-TV provider. No third-party source is committed, and no signing/decryption/network bridge is added. In-app anonymous playback remains unresolved.
+
+## Candidate update 8 — Traditional Chinese and remote built-in selection
+- Hongguo category display labels and bundled public adapter v2 use Taiwan Traditional Chinese. API keys, route identifiers and existing native playback checks are unchanged. The v2 adapter is an original D-TV data-only adapter, not the complete THL hongguo(2).js.
+- Signed GitHub compatibility manifests may select native, bundled-v1 or bundled-v2 for Hongguo. Missing selection defaults to v2. A local module failure preserves the approved native result. Existing signed manifest bytes are unchanged; publishing a new selection requires a higher manifestVersion and the existing signing workflow. New executable module versions still require an app build. No arbitrary remote code loading is enabled.
