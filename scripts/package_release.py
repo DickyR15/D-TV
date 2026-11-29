@@ -103,6 +103,7 @@ elif options.platform == "windows":
     required = [
         "DTV.exe",
         "DTV-Updater.exe",
+        "DTV-JSWorker.exe",
         "duanju_core.dll",
         "flutter_windows.dll",
         "libffmpegkit.dll",
@@ -167,7 +168,10 @@ else:
     dylib = contents / "Frameworks" / "libduanju_core.dylib"
     if not executable.is_file() or not dylib.is_file():
         raise SystemExit("macOS App 缺少主程式或共用 Go 核心。")
-    for binary in [executable, dylib]:
+    worker = contents / "MacOS" / "DTV-JSWorker"
+    if not worker.is_file():
+        raise SystemExit("macOS App 缺少獨立 JS 工作程序。")
+    for binary in [executable, dylib, worker]:
         architectures = set(
             subprocess.check_output(
                 ["lipo", "-archs", str(binary)], text=True

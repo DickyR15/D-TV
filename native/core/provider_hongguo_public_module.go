@@ -30,6 +30,25 @@ func (d *Downloader) hongguoBundledPublicModule() (string, string) {
 // candidate, modify a URL, alter identity, change quality or supply headers.
 // Keep the native transport metadata and sub-second duration intact.
 func hongguoPublicModuleMedia(ctx context.Context, req hongguoPlaybackRequest, approved providerMedia, script string) (providerMedia, error) {
+	return hongguoPublicModuleMediaWithRunner(ctx, req, approved, script, runBundledHongguoPublicModule)
+}
+
+type hongguoPublicModuleRunner func(context.Context, hongguoPlaybackRequest, string, string) (providerMedia, error)
+
+func runBundledHongguoPublicModule(ctx context.Context, req hongguoPlaybackRequest, script, raw string) (providerMedia, error) {
+	backend, err := newHongguoJSModuleBackendWithData(script, func(ctx context.Context, actual hongguoPlaybackRequest) (string, error) {
+		if actual != req {
+			return "", errors.New("公開影片分集識別不符")
+		}
+		return raw, ctx.Err()
+	})
+	if err != nil {
+		return providerMedia{}, err
+	}
+	return backend.resolve(ctx, req)
+}
+
+func hongguoPublicModuleMediaWithRunner(ctx context.Context, req hongguoPlaybackRequest, approved providerMedia, script string, run hongguoPublicModuleRunner) (providerMedia, error) {
 	if err := ctx.Err(); err != nil {
 		return providerMedia{}, err
 	}
@@ -56,16 +75,7 @@ func hongguoPublicModuleMedia(ctx context.Context, req hongguoPlaybackRequest, a
 	if err != nil {
 		return providerMedia{}, err
 	}
-	backend, err := newHongguoJSModuleBackendWithData(script, func(ctx context.Context, actual hongguoPlaybackRequest) (string, error) {
-		if actual != req {
-			return "", errors.New("公開影片分集識別不符")
-		}
-		return string(raw), ctx.Err()
-	})
-	if err != nil {
-		return providerMedia{}, err
-	}
-	result, err := backend.resolve(ctx, req)
+	result, err := run(ctx, req, script, string(raw))
 	if err != nil {
 		return providerMedia{}, err
 	}

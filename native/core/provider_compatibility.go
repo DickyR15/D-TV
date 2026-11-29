@@ -631,7 +631,10 @@ func (d *Downloader) providerCompatibilityAllowsHost(source, host string) bool {
 func (d *Downloader) providerCompatibilityStatus() map[string]any {
 	d.compatibilityMu.RLock()
 	defer d.compatibilityMu.RUnlock()
+	remoteVersion, remoteError := d.hongguoPublicModuleUpdateStatus()
 	result := map[string]any{
+		"hongguoPublicModuleVersion": remoteVersion,
+		"hongguoPublicModuleUpdateError": remoteError,
 		"version": 0,
 		"origin": "builtin",
 		"lastFetch": d.compatibilityLastFetch,

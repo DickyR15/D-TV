@@ -87,6 +87,10 @@ type Downloader struct {
 	compatibilityLastError string
 	compatibilityOrigin    string
 	compatibilityStartupVerified atomic.Bool
+	hongguoRemoteMu sync.RWMutex
+	hongguoRemoteRefreshMu sync.Mutex
+	hongguoRemotePackage hongguoSignedPublicPackage
+	hongguoRemoteError string
 	hongguoPlaybackMu sync.Mutex
 	hongguoPlaybackPreferredRoute string
 	hongguoPlaybackPreferredUntil time.Time
@@ -549,6 +553,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		if err := engine.downloader.refreshProviderCompatibility(refreshContext); err != nil {
 			return nil, fmt.Errorf("必須先更新 D-TV 片源相容性設定才能繼續使用：%w", err)
 		}
+		engine.downloader.checkHongguoPublicModuleUpdate()
 		return map[string]any{
 			"version": "0.2.17",
 			"standalone": true,
@@ -591,6 +596,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 			if err := engine.downloader.refreshProviderCompatibility(ctx); err != nil {
 				return engine.downloader.providerCompatibilityStatus(), err
 			}
+			engine.downloader.checkHongguoPublicModuleUpdate()
 		}
 		return engine.downloader.providerCompatibilityStatus(), nil
 	case "lan":

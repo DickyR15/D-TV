@@ -379,6 +379,19 @@ def main():
     shutil.copy2(core, bundled_core)
     run(["install_name_tool", "-id", "@rpath/libduanju_core.dylib", str(bundled_core)])
     run(["codesign", "--force", "--sign", "-", str(bundled_core)])
+    worker_parts = []
+    for arch in ("arm64", "amd64"):
+        part = ROOT / "native" / "build" / "macos" / arch / "DTV-JSWorker"
+        worker_env = os.environ.copy()
+        worker_env.update({"GOOS": "darwin", "GOARCH": arch, "CGO_ENABLED": "0"})
+        run(["go", "build", "-trimpath", "-o", str(part), "./cmd/hongguo-js-worker"],
+            cwd=ROOT / "native", env=worker_env)
+        worker_parts.append(part)
+    worker = contents / "MacOS" / "DTV-JSWorker"
+    run(["lipo", "-create", *(str(part) for part in worker_parts), "-output", str(worker)])
+    worker.chmod(0o755)
+    run(["codesign", "--force", "--sign", "-", str(worker)])
+    run([sys.executable, str(ROOT / "scripts" / "test_hongguo_worker.py"), str(worker)])
     run(["codesign", "--force", "--deep", "--sign", "-", str(application)])
     run(["codesign", "--verify", "--deep", "--strict", str(application)])
 

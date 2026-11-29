@@ -38,7 +38,7 @@ func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesI
 	// Only the already validated public media candidates reach the module.
 	// An internal module failure may retain the same authorized native result,
 	// never retry the network or change the requested episode.
-	media, err := hongguoPublicModuleMedia(ctx, hongguoPlaybackRequest{seriesID: seriesID, videoID: videoID}, approved, script)
+	media, version, err := d.hongguoSelectedPublicModuleMedia(ctx, hongguoPlaybackRequest{seriesID: seriesID, videoID: videoID}, approved, script, version)
 	if err != nil {
 		if ctx.Err() != nil {
 			return providerMedia{}, ctx.Err()
@@ -55,7 +55,7 @@ func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesI
 	} else {
 		d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.catpaw_play",Source:sourceHongguo,Message:"已驗證公開影片；CatPaw play 回傳原始網址"})
 	}
-	d.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.public_web_module", Source: sourceHongguo, Message: "bundled_module=hongguo_public version=" + version + " result=validated"})
+	d.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.public_web_module", Source: sourceHongguo, Message: "module=hongguo_public version=" + version + " result=validated"})
 	return media, nil
 }
 

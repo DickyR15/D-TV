@@ -59,6 +59,13 @@ if not updater.is_file() or updater.stat().st_size < 1024:
 bundle = root / 'build' / 'windows' / 'x64' / 'runner' / 'Release'
 shutil.copy2(updater, bundle / 'DTV-Updater.exe')
 subprocess.run([str(bundle / 'DTV-Updater.exe'), '--self-test'], cwd=root, env=env, check=True)
+worker_env = env.copy()
+worker_env.update({'GOOS': 'windows', 'GOARCH': 'amd64', 'CGO_ENABLED': '0'})
+worker = bundle / 'DTV-JSWorker.exe'
+subprocess.run(['go', 'build', '-trimpath', '-o', str(worker), './cmd/hongguo-js-worker'],
+               cwd=root / 'native', env=worker_env, check=True)
+subprocess.run([sys.executable, str(root / 'scripts' / 'test_hongguo_worker.py'), str(worker)],
+               cwd=root, env=env, check=True)
 
 subprocess.run([sys.executable, str(root / 'scripts' / 'package_release.py'), '--platform', 'windows', *variant.arguments],
                cwd=root, env=env, check=True)
