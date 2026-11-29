@@ -79,6 +79,7 @@ class PlayerScreen extends StatefulWidget {
     this.videoBuilder,
     this.handoff,
     this.recoveryRestarted = false,
+    this.windowsSoftwareRenderingOverride = false,
     this.desktopMiniPlayer = false,
     this.onBackOverride,
     this.onProgress,
@@ -106,6 +107,8 @@ class PlayerScreen extends StatefulWidget {
   final VoidCallback? onPlaybackDisposed;
   /// True after the one automatic clean-player restart has already been used.
   final bool recoveryRestarted;
+  // A one-session fallback; do not permanently change the user's decoder setting.
+  final bool windowsSoftwareRenderingOverride;
   @visibleForTesting
   final Player Function()? playerFactory;
   @visibleForTesting
@@ -404,7 +407,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       'emulatorDirectSurface=$useEmulatorDirectSurface',
     );
     _windowsSoftwareRendering = Platform.isWindows &&
-        (widget.store.preferences.getBool(_windowsSoftwareRenderingKey) ?? false);
+        (widget.windowsSoftwareRenderingOverride ||
+            (widget.store.preferences.getBool(_windowsSoftwareRenderingKey) ?? false));
     if (Platform.isWindows) {
       DiaryService.add('[VideoOutput] windows_rendering=${_windowsSoftwareRendering ? 'software' : 'hardware'}');
     }
@@ -2708,7 +2712,15 @@ class _PlayerScreenState extends State<PlayerScreen>
       '[Recovery] start reason=$reason action=${action.name} generation=$_generation route=${current.routeIndex}/${current.routeCount} session=${playbackDiagnosticId(current.session)} position=${_player.state.position.inMilliseconds} duration=${_player.state.duration.inMilliseconds} buffering=${_player.state.buffering}',
     );
     if (action == PlaybackRecoveryAction.recreatePlayer) {
-      await _recreatePlayerForRecovery(current, position);
+      // An EGL initialization warning alone is not sufficient evidence: many
+      // streams subsequently decode successfully. Use software only on the
+      // existing bounded recovery restart if a valid media plan never showed video.
+      final useSoftware = Platform.isWindows &&
+          _windowsEglFailure &&
+          !_windowsSoftwareRendering &&
+          (_player.state.width ?? 0) <= 0 &&
+          (_player.state.height ?? 0) <= 0;
+      await _recreatePlayerForRecovery(current, position, windowsSoftware: useSoftware);
       return;
     }
     if (action == PlaybackRecoveryAction.stop) {
@@ -2761,8 +2773,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _recreatePlayerForRecovery(
     PlaybackPlan current,
-    double position,
-  ) async {
+    double position, {
+    bool windowsSoftware = false,
+  }) async {
     final ticket = _generation;
     try {
       await _serialize(() async {
@@ -2809,6 +2822,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         repository: widget.repository,
         store: widget.store,
         recoveryRestarted: true,
+        windowsSoftwareRenderingOverride: windowsSoftware || widget.windowsSoftwareRenderingOverride,
       ),
       transitionsBuilder: (context, animation, secondaryAnimation, child) =>
           child,

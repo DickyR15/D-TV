@@ -34,6 +34,7 @@ type nativeStreamAsset struct {
 }
 
 type nativeStreamSession struct {
+	retryTransientSegments bool
 	origin       string
 	credentials  *providerMediaCredentials
 	mu           sync.Mutex
@@ -278,6 +279,27 @@ func (stream *nativeStreamServer) nativeRequest(request *http.Request, standardH
 	return response, nil
 }
 
+func nativeSegmentRetryable(response *http.Response, err error) bool {
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false
+		}
+		switch nativeStreamError(err) {
+		case "timeout", "connect", "io_error", "unexpected_eof":
+			return true
+		}
+		return false
+	}
+	if response == nil || response.Header.Get("Retry-After") != "" {
+		return false
+	}
+	switch response.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
 var nativePlaylistURI = regexp.MustCompile(`URI="([^"]+)"`)
 
 var (
@@ -425,7 +447,7 @@ func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, strin
 	stream.listenerMu.Lock()
 	origin := stream.address
 	stream.listenerMu.Unlock()
-	session := &nativeStreamSession{origin: origin, assets: map[string]nativeStreamAsset{}, referer: media.Referer, standardHTTP: media.StandardHTTP, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, diagnosticID: nativeStreamID(token), created: time.Now()}
+	session := &nativeStreamSession{retryTransientSegments: media.retryTransientSegments, origin: origin, assets: map[string]nativeStreamAsset{}, referer: media.Referer, standardHTTP: media.StandardHTTP, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, diagnosticID: nativeStreamID(token), created: time.Now()}
 	stream.mu.Lock()
 	for id, old := range stream.sessions {
 		if time.Since(old.lastUsed) > 10*time.Minute {
@@ -679,7 +701,30 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		}
 	}
 	response, err := stream.nativeRequest(upstream, session.standardHTTP)
+	// A single retry of an idempotent segment GET is safe before any
+	// response bytes have been forwarded. Never retry a canceled session,
+	// authorization failure, rate limit or an explicit Retry-After.
+	if session.retryTransientSegments && asset.kind == "segment" &&
+		request.Method == http.MethodGet && ctx.Err() == nil &&
+		nativeSegmentRetryable(response, err) {
+		if response != nil && response.Body != nil {
+			response.Body.Close()
+		}
+		stream.nativeLog(info, "segment_retry", asset.address, "attempt=2", 0, "")
+		timer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		response, err = stream.nativeRequest(upstream.Clone(ctx), session.standardHTTP)
+	}
 	if err != nil {
+		if session.retryTransientSegments && ctx.Err() != nil {
+			http.Error(writer, "播放已結束", http.StatusGone)
+			return
+		}
 		http.Error(writer, "讀取媒體失敗，請重試", http.StatusBadGateway)
 		return
 	}

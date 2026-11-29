@@ -412,6 +412,11 @@ class _DetailScreenState extends State<DetailScreen> {
       episodes[index],
       quality: widget.store.playbackPreferences.quality,
     );
+    // When the speculative Hanxiaoquan preload has not completed, stop it
+    // before the foreground player starts its own segment requests.
+    if (detail.drama.source == 'hanxiaoquan' && preparedPlan == null) {
+      _detailPreloader.clear();
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PlayerScreen(

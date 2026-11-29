@@ -11,6 +11,7 @@ import (
 )
 
 type providerMedia struct {
+	retryTransientSegments bool
 	guipianPage string
 	guipianPendingPages []string
 	credentials *providerMediaCredentials

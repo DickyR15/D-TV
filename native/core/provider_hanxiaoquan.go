@@ -549,7 +549,7 @@ func (d *Downloader) resolveHanxiaoquanMedia(ctx context.Context, task Task) (pr
 	if err != nil {
 		return providerMedia{}, errors.New("韓小圈播放網址無效")
 	}
-	media := providerMedia{URL: address, Referer: hanxiaoquanSiteBaseURL + "/"}
+	media := providerMedia{URL: address, Referer: hanxiaoquanSiteBaseURL + "/", retryTransientSegments: true}
 	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
 		return d.prepareWebProviderMedia(ctx, media, "韩小圈")
 	}
