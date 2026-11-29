@@ -81,7 +81,7 @@ func publicClient(host string) *http.Client {
 type fetchResult struct {
  Status int `json:"status"`
  Body string `json:"body"`
- ContentType string `json:"contentType"`
+ Headers map[string]string `json:"headers"`
 }
 
 func Evaluate(parent context.Context, input []byte, networkEnabled bool) (result string, err error) {
@@ -119,25 +119,23 @@ func Evaluate(parent context.Context, input []byte, networkEnabled bool) (result
   client:=publicClient(req.AllowedHost)
   defer client.CloseIdleConnections()
   calls,total:=0,0
-  if err=vm.Set("__dtvGet",func(raw string) string {
+  if err=vm.Set("__dtvFetch",func(raw string) string {
    calls++
    if calls>4||ctx.Err()!=nil{panic(vm.NewTypeError("網路請求超過限制"))}
-   u,e:=allowedURL(raw,req.AllowedHost);if e!=nil{panic(vm.NewTypeError("網路網址未核准"))}
-   request,e:=http.NewRequestWithContext(ctx,http.MethodGet,u.String(),nil);if e!=nil{panic(vm.NewTypeError("無效的網路請求"))}
-   request.Header.Set("Accept","application/json, text/plain, text/html")
-   response,e:=client.Do(request);if e!=nil{panic(vm.NewTypeError("公開網路請求失敗"))}
-   defer response.Body.Close()
-   if response.StatusCode>=300&&response.StatusCode<400{panic(vm.NewTypeError("不允許重新導向"))}
-   body,e:=io.ReadAll(io.LimitReader(response.Body,ResultLimit+1));total+=len(body)
-   if e!=nil||len(body)>ResultLimit||total>512<<10{panic(vm.NewTypeError("網路回應超過限制"))}
-   payload,_:=json.Marshal(fetchResult{response.StatusCode,string(body),response.Header.Get("Content-Type")})
+   reply,e:=performPublicFetch(ctx,client,req.AllowedHost,raw)
+   if e!=nil{panic(vm.NewTypeError("公開網路請求失敗或不符合宿主限制"))}
+   total+=len(reply.Body)
+   if total>512<<10{panic(vm.NewTypeError("網路回應超過限制"))}
+   payload,_:=json.Marshal(reply)
    return string(payload)
   });err!=nil{return "",err}
   if _,err=vm.RunString(`globalThis.fetch=async function(url, opts) {
    opts=opts||{};
-   if (Object.keys(opts).some(k=>k!=="method") || String(opts.method||"GET").toUpperCase()!=="GET") throw Error("只支援公開 GET");
-   const r=JSON.parse(__dtvGet(String(url)));
-   return {status:r.status,ok:r.status>=200&&r.status<300,headers:{get:(name)=>String(name).toLowerCase()==="content-type"?r.contentType:null},text:async()=>r.body,json:async()=>JSON.parse(r.body)};
+   if(typeof opts!=="object"||Object.keys(opts).some(k=>!["method","headers","body","redirect","timeoutMs"].includes(k)))throw Error("網路請求參數不受支援");
+   const r=JSON.parse(__dtvFetch(JSON.stringify({url:String(url),...opts})));
+   const headers=Object.assign(Object.create(null),r.headers);
+   Object.defineProperty(headers,"get",{value:n=>headers[String(n).toLowerCase()]??null,enumerable:false});
+   return {status:r.status,ok:r.status>=200&&r.status<300,headers,text:async()=>r.body,json:async()=>JSON.parse(r.body)};
   };`);err!=nil{return "",err}
  }
  if len(req.PublicPages)>0 {
