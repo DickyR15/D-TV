@@ -5,15 +5,18 @@ import 'models.dart';
 
 /// An isolated direct-media repository; it never invokes provider API code.
 class DirectSourcePlaybackRepository extends AppRepository {
-  DirectSourcePlaybackRepository(this.store, this.drama, this.entry)
+  DirectSourcePlaybackRepository(this.store, this.drama, this.entry, this.sourceId, this.digest)
       : epoch = store.profileEpoch;
   final LocalStore store;
   final Drama drama;
   final DirectSourceEntry entry;
+  final String sourceId;
+  final String digest;
   final int epoch;
 
   void _check() {
-    if (store.locked || !store.profile.admin || store.profileEpoch != epoch) {
+    if (store.locked || !store.profile.admin || store.profileEpoch != epoch ||
+        store.activeDirectSources[sourceId] != digest) {
       throw AppFailure('需要已登入的管理員權限');
     }
   }

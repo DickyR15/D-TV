@@ -14,8 +14,10 @@ import 'models.dart';
 import 'player_screen.dart';
 
 class SourceModuleImportScreen extends StatefulWidget {
-  const SourceModuleImportScreen({super.key, required this.store});
+  const SourceModuleImportScreen({super.key, required this.store, this.activeDigest});
   final LocalStore store;
+  /// Home source menu opens only the selected active direct-media list.
+  final String? activeDigest;
 
   @override
   State<SourceModuleImportScreen> createState() => _SourceModuleImportScreenState();
@@ -135,7 +137,13 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
       } finally {
         await tempDir.delete(recursive: true);
       }
-      if (_allowed) setState(() => _message = '已匯入，待相容性審查；未啟用播放');
+      if (_allowed) {
+        DirectSourceManifest? parsed;
+        try { parsed = DirectSourceManifest.parse(bytes); } on FormatException { /* Inert review file. */ }
+        setState(() => _message = parsed == null
+            ? '已儲存原始 JS；不支援執行，無法啟用'
+            : '直接串流清單已匯入，請啟用或替換舊版本');
+      }
     } on FormatException catch (error) {
       if (_allowed) setState(() => _message = error.message);
     } catch (_) {
@@ -146,10 +154,40 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     }
   }
 
+  Future<void> _toggleDirect(ImportedSourceModule item, bool enabled) async {
+    if (!_allowed || _busy || widget.activeDigest != null) return;
+    final manifest = _direct[item.digest];
+    if (manifest == null) return;
+    final old = widget.store.activeDirectSources[manifest.id];
+    if (enabled && old != null && old != item.digest) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('切換片源版本？'),
+          content: Text('啟用 ${manifest.id} ${manifest.version} 並停用舊版本，保留舊檔供日後切換。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('替換')),
+          ],
+        ),
+      );
+      if (accepted != true || !_allowed) return;
+    }
+    setState(() => _busy = true);
+    try {
+      await widget.store.setDirectSourceEnabled(manifest.id, item.digest, enabled);
+      if (_allowed) setState(() => _message = enabled ? '已啟用，首頁片源選單可開啟' : '已停用');
+    } catch (_) {
+      if (_allowed) setState(() => _message = '更新片源狀態失敗');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _openDirect(ImportedSourceModule item) async {
     if (!_allowed || _busy) return;
     final manifest = _direct[item.digest];
-    if (manifest == null) return;
+    if (manifest == null || widget.store.activeDirectSources[manifest.id] != item.digest) return;
     final index = await showDialog<int>(
       context: context,
       builder: (context) => AlertDialog(
@@ -175,7 +213,8 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
         ],
       ),
     );
-    if (index == null || !_allowed || index < 0 || index >= manifest.entries.length) return;
+    if (index == null || !_allowed || index < 0 || index >= manifest.entries.length ||
+        widget.store.activeDirectSources[manifest.id] != item.digest) return;
     final entry = manifest.entries[index];
     final drama = Drama(
       id: 'custom-direct:${item.digest}:$index',
@@ -188,7 +227,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
       builder: (_) => PlayerScreen(
         detail: DramaDetail(drama, [episode]),
         initialIndex: 0,
-        repository: DirectSourcePlaybackRepository(widget.store, drama, entry),
+        repository: DirectSourcePlaybackRepository(widget.store, drama, entry, manifest.id, item.digest),
         store: widget.store,
       ),
     ));
@@ -232,6 +271,11 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     try {
       final dir = await _directory();
       if (!_allowed) return;
+      final manifest = _direct[item.digest];
+      if (manifest != null && widget.store.activeDirectSources[manifest.id] == item.digest) {
+        await widget.store.setDirectSourceEnabled(manifest.id, item.digest, false);
+      }
+      if (!_allowed) return;
       final file = File(p.join(dir.path, '${item.digest}.js'));
       if (await FileSystemEntity.type(file.path, followLinks: false) == FileSystemEntityType.file) {
         await file.delete();
@@ -249,13 +293,14 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: widget.store,
     builder: (context, _) => Scaffold(
-      appBar: AppBar(title: const Text('JavaScript 片源匯入')),
+      appBar: AppBar(title: Text(widget.activeDigest == null ? 'JavaScript 片源管理' : '自訂直接串流')),
       body: !_allowed
           ? const Center(child: Text('需要已登入的管理員權限'))
           : ListView(
               padding: const EdgeInsets.all(20),
               children: [
-                const Text('匯入 .js 檔案（最多 512 KiB）。D-TV 直接串流清單可選取影片播放；其他 JS 僅保存及檢視，不執行外部程式碼。'),
+                if (widget.activeDigest == null) ...[
+                const Text('匯入 .js 檔案（最多 512 KiB）。只有 D-TV 直接串流清單可啟用及加入首頁；其他 JS 僅保存原始檔，不執行外部程式碼。'),
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   onPressed: _busy ? null : _import,
@@ -267,30 +312,47 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                   icon: const Icon(Icons.science_outlined),
                   label: const Text('共用 JS 介面離線自我檢測'),
                 ),
+                ],
                 if (_busy) const LinearProgressIndicator(),
                 if (_message != null) Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Text(_message!),
                 ),
-                if (_items.isEmpty) const Text('尚未匯入片源檔'),
+                if (!_busy && widget.activeDigest == null && _items.isEmpty) const Text('尚未匯入片源檔'),
+                if (!_busy && widget.activeDigest != null &&
+                    !_items.any((item) => item.digest == widget.activeDigest &&
+                        _direct.containsKey(item.digest) &&
+                        widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest))
+                  const Text('片源已停用或本機檔案不存在，請至片源管理重新匯入。'),
                 for (final item in _items)
+                  if (widget.activeDigest == null ||
+                      (item.digest == widget.activeDigest && _direct.containsKey(item.digest) &&
+                       widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest))
                   Card(child: ListTile(
-                    title: Text('${item.sourceId} / ${item.version}'),
+                    title: Text(_direct[item.digest] == null
+                        ? '${item.sourceId} / ${item.version}'
+                        : '${_direct[item.digest]!.id} / ${_direct[item.digest]!.version}'),
                     subtitle: SelectableText(
                       '${item.interface}\n${item.size} bytes\nSHA-256: ${item.digest}\n'
                       '靜態依賴提示：${item.hostHints.isEmpty ? '未辨識' : item.hostHints.join('、')}\n'
-                      '${_direct.containsKey(item.digest) ? '直接串流清單・可播放' : '待相容性審查・未啟用'}',
+                      '${_direct[item.digest] == null ? '僅保存・不支援執行' : widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest ? '直接串流清單・已啟用' : '直接串流清單・已停用'}',
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (_direct.containsKey(item.digest))
+                        if (_direct.containsKey(item.digest) && widget.activeDigest == null)
+                          Switch(
+                            value: widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest,
+                            onChanged: _busy ? null : (value) => _toggleDirect(item, value),
+                          ),
+                        if (_direct.containsKey(item.digest) &&
+                            widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest)
                           IconButton(
                             tooltip: '開啟直接串流清單',
                             onPressed: _busy ? null : () => _openDirect(item),
                             icon: const Icon(Icons.play_circle_outline),
                           ),
-                        IconButton(
+                        if (widget.activeDigest == null) IconButton(
                           tooltip: '刪除匯入檔',
                           onPressed: _busy ? null : () => _remove(item),
                           icon: const Icon(Icons.delete_outline),
