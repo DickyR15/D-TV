@@ -624,6 +624,9 @@ class NativeRepository extends AppRepository {
   );
   int _playbackSequence = DateTime.now().microsecondsSinceEpoch;
 
+  Future<Map<String, dynamic>> catPawRuntimeProbe() =>
+      _call({'action': 'catPawRuntimeProbe'});
+
   Future<Map<String, dynamic>> _call(Map<String, dynamic> input) async {
     try {
       final action = input['action'] as String;
@@ -645,7 +648,7 @@ class NativeRepository extends AppRepository {
               }.contains(input['command']);
       final epoch = access?.profileEpoch;
       if (!unrestricted && access?.locked == true) throw AppFailure('請先解鎖目前使用者');
-      if (action == 'clearSourceCache') _adminPermission();
+      if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe') _adminPermission();
       if (action == 'rankings') {
         _authorize(RankingBoard.sourceForID(input['board'] as String));
       }

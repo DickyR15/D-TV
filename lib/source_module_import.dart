@@ -13,6 +13,7 @@ class ImportedSourceModule {
     required this.version,
     required this.interface,
     required this.size,
+    this.hostHints = const [],
   });
 
   final String digest;
@@ -20,6 +21,7 @@ class ImportedSourceModule {
   final String version;
   final String interface;
   final int size;
+  final List<String> hostHints;
 
   static ImportedSourceModule inspect(Uint8List bytes) {
     if (bytes.isEmpty || bytes.length > sourceModuleImportLimit) {
@@ -47,6 +49,11 @@ class ImportedSourceModule {
       interface: cat ? 'CatPawOpen / CatVodOpen 或 CommonJS' :
           script.contains('resolveMedia') ? 'D-TV 介面候選' : '未知 JavaScript 介面',
       size: bytes.length,
+      hostHints: List.unmodifiable([
+        if (RegExp(r"\bfetch\s*\(").hasMatch(script)) "Fetch 網路請求",
+        if (RegExp(r"\bhtml\s*\.\s*parse\b").hasMatch(script)) "HTML DOM 解析",
+        if (RegExp(r"\b(require|Buffer|crypto)\b").hasMatch(script)) "外部函式庫或密碼學介面",
+      ]),
     );
   }
 }

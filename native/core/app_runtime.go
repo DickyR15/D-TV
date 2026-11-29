@@ -581,6 +581,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		ctx = work
 	}
 	switch input.Action {
+	case "catPawRuntimeProbe":
+		return catPawRuntimeProbe(ctx)
 	case "providerCompatibility":
 		if input.Command == "refresh" {
 			if err := engine.downloader.refreshProviderCompatibility(ctx); err != nil {

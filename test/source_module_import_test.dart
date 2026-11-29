@@ -17,6 +17,14 @@ void main() {
     expect(result.digest.length, 64);
     expect(result.size, bytes.length);
   });
+  test('reports host dependency hints without running imported JavaScript', () {
+    final bytes = Uint8List.fromList(utf8.encode(
+      'const meta = {id: "sample", version: "1"}; '
+      'async function home(){await fetch("https://example.invalid"); html.parse("");}',
+    ));
+    expect(ImportedSourceModule.inspect(bytes).hostHints,
+        ['Fetch 網路請求', 'HTML DOM 解析']);
+  });
   test('rejects empty, oversized and invalid UTF-8 files', () {
     for (final bytes in [
       Uint8List(0), Uint8List(sourceModuleImportLimit + 1),

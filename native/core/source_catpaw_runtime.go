@@ -4,8 +4,15 @@ import (
  "context"
  "encoding/json"
  "errors"
+ "time"
 
  "github.com/dop251/goja"
+)
+
+const (
+ catPawScriptLimit = 512 << 10
+ catPawResultLimit = 256 << 10
+ catPawExecutionLimit = 2 * time.Second
 )
 
 // A limited CatPaw-style invocation contract for reviewed bundled adapters.
@@ -17,14 +24,15 @@ func callReviewedCatPaw(ctx context.Context, script, method string, args []any, 
  default:
   return "",errors.New("不支援的片源模組函式")
  }
- if len(script)==0 || len(script)>hongguoModuleScriptLimit || len(args)>4 {
+ if len(script)==0 || len(script)>catPawScriptLimit || len(args)>4 {
   return "",errors.New("片源模組輸入無效")
  }
+ if args==nil { args=[]any{} }
  argsJSON,e:=json.Marshal(args)
- if e!=nil||len(argsJSON)>hongguoModuleResultLimit{return "",errors.New("片源參數無效")}
+ if e!=nil||len(argsJSON)>catPawResultLimit{return "",errors.New("片源參數無效")}
  dataJSON,e:=json.Marshal(data)
- if e!=nil||len(dataJSON)>hongguoModuleResultLimit{return "",errors.New("片源資料無效")}
- ctx,cancel:=context.WithTimeout(ctx,hongguoModuleExecutionLimit)
+ if e!=nil||len(dataJSON)>catPawResultLimit{return "",errors.New("片源資料無效")}
+ ctx,cancel:=context.WithTimeout(ctx,catPawExecutionLimit)
  defer cancel()
  if e:=ctx.Err();e!=nil{return "",e}
  program,e:=goja.Compile("reviewed-catpaw.js",script,true)
@@ -55,7 +63,7 @@ func callReviewedCatPaw(ctx context.Context, script, method string, args []any, 
  if !ok{return "",errors.New("片源模組介面無效")}
  value,e:=call(goja.Undefined(),vm.ToValue(method),vm.ToValue(string(argsJSON)))
  if e!=nil{return "",errors.New("片源模組執行失敗")}
- result,err=sourceModuleJSONResult(value,hongguoModuleResultLimit)
+ result,err=sourceModuleJSONResult(value,catPawResultLimit)
  if err==nil&&!json.Valid([]byte(result)){return "",errors.New("片源模組回傳非 JSON 資料")}
  return
 }

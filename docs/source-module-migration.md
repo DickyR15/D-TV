@@ -58,3 +58,7 @@ Candidate implementation, contract v1.
 - Existing native official public category fetch and HTML router parsing supply only native validated catalogue projections to the reviewed CatPaw module. IDs remain strings. No general-purpose JS fetch/HTML DOM bridge or new HTTP endpoint is installed.
 - Existing public playback fallback now invokes CatPaw-style play only after explicit public scope, episode identity and unprotected media validation. Exact native URL and episode identity are required; the original native media and all variants remain the actual player input. An adapter failure cannot change access or request additional media.
 - Clarified that the existing native THL-named request is not execution of the supplied JS. Full THL integration, independently authorized playback transport and real-device playback remain unverified. No anonymous access restoration is claimed.
+
+## Candidate update 11 — generic offline CatPaw contract
+- Decoupled shared runtime limits from Hongguo-specific constants; zero-argument calls now use an empty array. Added an independent built-in fixture covering home, category, detail, search and play, callable from the admin module import screen without provider traffic or media playback.
+- Imported files remain inert. Static dependency hints are not a compatibility or safety verdict. The offline probe does not execute imports, open network/DOM bridges, add flutter_js or change the MPV player. No Hongguo-specific services are added. Full external module activation and playback are not implemented.

@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'local_store.dart';
+import 'core_bridge.dart';
 import 'source_module_import.dart';
 
 class SourceModuleImportScreen extends StatefulWidget {
@@ -131,6 +132,26 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     }
   }
 
+  Future<void> _probe() async {
+    if (!_allowed || _busy) return;
+    setState(() { _busy = true; _message = null; });
+    try {
+      final repo = NativeRepository()..access = widget.store;
+      final result = await repo.catPawRuntimeProbe();
+      if (!_allowed) return;
+      final methods = result['methods'];
+      if (methods is! List || methods.length != 5) {
+        throw const FormatException('共用 JS 介面未完整通過');
+      }
+      setState(() => _message = '內建 Goja 離線檢測通過：'
+          '${methods.join('、')}。未執行匯入檔或實際播放。');
+    } catch (_) {
+      if (_allowed) setState(() => _message = '共用 JS 介面檢測失敗');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _remove(ImportedSourceModule item) async {
     if (!_allowed || _busy) return;
     final accepted = await showDialog<bool>(
@@ -179,6 +200,11 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                   icon: const Icon(Icons.file_open_outlined),
                   label: const Text('選取 .js 檔案'),
                 ),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _probe,
+                  icon: const Icon(Icons.science_outlined),
+                  label: const Text('共用 JS 介面離線自我檢測'),
+                ),
                 if (_busy) const LinearProgressIndicator(),
                 if (_message != null) Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
@@ -189,7 +215,8 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                   Card(child: ListTile(
                     title: Text('${item.sourceId} / ${item.version}'),
                     subtitle: SelectableText(
-                      '${item.interface}\n${item.size} bytes\nSHA-256: ${item.digest}\n待相容性審查・未啟用',
+                      '${item.interface}\n${item.size} bytes\nSHA-256: ${item.digest}\n'
+                      '靜態依賴提示：${item.hostHints.isEmpty ? '未辨識' : item.hostHints.join('、')}\n待相容性審查・未啟用',
                     ),
                     trailing: IconButton(
                       tooltip: '刪除匯入檔',
