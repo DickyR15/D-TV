@@ -48,3 +48,8 @@ Candidate implementation, contract v1.
 ## Candidate update 8 — Traditional Chinese and remote built-in selection
 - Hongguo category display labels and bundled public adapter v2 use Taiwan Traditional Chinese. API keys, route identifiers and existing native playback checks are unchanged. The v2 adapter is an original D-TV data-only adapter, not the complete THL hongguo(2).js.
 - Signed GitHub compatibility manifests may select native, bundled-v1 or bundled-v2 for Hongguo. Missing selection defaults to v2. A local module failure preserves the approved native result. Existing signed manifest bytes are unchanged; publishing a new selection requires a higher manifestVersion and the existing signing workflow. New executable module versions still require an app build. No arbitrary remote code loading is enabled.
+
+## Candidate update 9 — CatPaw-style pilot
+- Reviewed Goja adapter accepts CommonJS exports/spider methods and object, JSON-string or settled Promise results, with init, home, category, detail, search and play invocation tests using inert fixtures. This is a subset of the CatPawOpen calling convention, not the complete THL runtime.
+- The bundled Hongguo catalogue adapter runs on native-validated official public catalogue entries and deduplicates exact IDs; Go preserves all native metadata and falls back if invalid. Existing signed native/bundled selection controls the adapter. No new network, HTML, account, signing, decryption or executable remote update capability is introduced.
+- The complete supplied hongguo(3).js is not executed. The playback fixture only demonstrates a method result; it does not reach a real provider or establish successful playback. Existing SDK and MPV remain unchanged.
