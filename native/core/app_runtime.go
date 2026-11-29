@@ -124,6 +124,7 @@ type nativeDrama struct {
 }
 
 type nativeInput struct {
+	CustomScript string `json:"customScript"`
 	LAN              json.RawMessage         `json:"lan"`
 	ExpectedVersions map[string]string       `json:"expectedVersions"`
 	SystemProxy      nativeSystemProxy       `json:"systemProxy"`
@@ -583,6 +584,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 	switch input.Action {
 	case "catPawRuntimeProbe":
 		return catPawRuntimeProbe(ctx)
+	case "customSourcePreview":
+		return previewCustomSource(ctx, input.CustomScript)
 	case "providerCompatibility":
 		if input.Command == "refresh" {
 			if err := engine.downloader.refreshProviderCompatibility(ctx); err != nil {

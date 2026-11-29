@@ -627,6 +627,12 @@ class NativeRepository extends AppRepository {
   Future<Map<String, dynamic>> catPawRuntimeProbe() =>
       _call({'action': 'catPawRuntimeProbe'});
 
+  Future<Map<String, dynamic>> customSourcePreview(String script) {
+    if (access == null) throw AppFailure('需要已登入的管理員權限');
+    _adminPermission();
+    return _call({'action': 'customSourcePreview', 'customScript': script});
+  }
+
   Future<Map<String, dynamic>> _call(Map<String, dynamic> input) async {
     try {
       final action = input['action'] as String;
@@ -648,7 +654,8 @@ class NativeRepository extends AppRepository {
               }.contains(input['command']);
       final epoch = access?.profileEpoch;
       if (!unrestricted && access?.locked == true) throw AppFailure('請先解鎖目前使用者');
-      if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe') _adminPermission();
+      if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe' ||
+          action == 'customSourcePreview') _adminPermission();
       if (action == 'rankings') {
         _authorize(RankingBoard.sourceForID(input['board'] as String));
       }

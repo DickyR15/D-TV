@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -105,6 +107,18 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
       if (bytes.length != size) {
         throw const FormatException('片源檔讀取不完整，未匯入');
       }
+      await _saveBytes(bytes);
+    } on FormatException catch (error) {
+      if (_allowed) setState(() => _message = error.message);
+    } catch (_) {
+      if (_allowed) setState(() => _message = '匯入失敗，請確認檔案存取權限');
+    } finally {
+      if (_allowed) await _load();
+      else if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _saveBytes(Uint8List bytes) async {
       final item = ImportedSourceModule.inspect(bytes);
       if (!_allowed) return;
       final dir = await _directory();
@@ -141,13 +155,95 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
         DirectSourceManifest? parsed;
         try { parsed = DirectSourceManifest.parse(bytes); } on FormatException { /* Inert review file. */ }
         setState(() => _message = parsed == null
-            ? '已儲存原始 JS；不支援執行，無法啟用'
+            ? '已儲存原始 JS；可手動進行離線相容性測試'
             : '直接串流清單已匯入，請啟用或替換舊版本');
+      }
+  }
+
+  Future<void> _paste() async {
+    if (!_allowed || _busy) return;
+    var input = '';
+    final script = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('貼上 JS 片源原始碼'),
+        content: SizedBox(
+          width: 520,
+          child: TextField(
+            onChanged: (value) => input = value,
+            maxLines: 8,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(hintText: 'module.exports = ...'),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, input), child: const Text('匯入')),
+        ],
+      ),
+    );
+    if (script == null || !_allowed) return;
+    setState(() { _busy = true; _message = null; });
+    try {
+      await _saveBytes(Uint8List.fromList(utf8.encode(script)));
+    } on FormatException catch (error) {
+      if (_allowed) setState(() => _message = error.message);
+    } catch (_) {
+      if (_allowed) setState(() => _message = '匯入失敗');
+    } finally {
+      if (_allowed) await _load();
+      else if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _previewScript(ImportedSourceModule item) async {
+    if (!_allowed || _busy) return;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('執行本機 JS 離線測試？'),
+        content: const Text('只執行你信任的腳本 home()。不提供網路、帳號、檔案或系統介面；有執行逾時限制，但無獨立程序記憶體隔離。若回傳符合 D-TV 直接串流格式，將另存清單供手動啟用。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('執行測試')),
+        ],
+      ),
+    );
+    if (accepted != true || !_allowed) return;
+    setState(() { _busy = true; _message = null; });
+    try {
+      final dir = await _directory();
+      final file = File(p.join(dir.path, '${item.digest}.js'));
+      if (!_allowed || await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file ||
+          await file.length() > sourceModuleImportLimit) {
+        throw const FormatException('片源檔不存在或大小不符');
+      }
+      final bytes = await file.readAsBytes();
+      if (!_allowed || ImportedSourceModule.inspect(bytes).digest != item.digest) {
+        throw const FormatException('片源檔完整性不符');
+      }
+      final repo = NativeRepository()..access = widget.store;
+      final result = await repo.customSourcePreview(utf8.decode(bytes));
+      if (!_allowed) return;
+      final raw = result['json'];
+      if (raw is! String) throw const FormatException('JS 回傳格式無效');
+      final converted = Uint8List.fromList(utf8.encode('module.exports = $raw;'));
+      DirectSourceManifest? manifest;
+      try { manifest = DirectSourceManifest.parse(converted); } on FormatException { /* Not a direct manifest. */ }
+      if (manifest != null) {
+        await _saveBytes(converted);
+        if (_allowed && _message == '直接串流清單已匯入，請啟用或替換舊版本') {
+          setState(() => _message = 'JS 離線執行成功；已產生直接串流清單，請手動啟用。');
+        }
+      } else {
+        final summary = raw.length > 1200 ? '${raw.substring(0, 1200)}…' : raw;
+        if (_allowed) setState(() => _message = 'home() 離線執行成功。此輸出不是直接串流清單，尚未支援動態片源播放。\n$summary');
       }
     } on FormatException catch (error) {
       if (_allowed) setState(() => _message = error.message);
     } catch (_) {
-      if (_allowed) setState(() => _message = '匯入失敗，請確認檔案存取權限');
+      if (_allowed) setState(() => _message = 'JS 離線執行失敗：請確認 home()、回傳 JSON 及是否依賴未提供的外部介面。');
     } finally {
       if (_allowed) await _load();
       else if (mounted) setState(() => _busy = false);
@@ -300,12 +396,17 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
               padding: const EdgeInsets.all(20),
               children: [
                 if (widget.activeDigest == null) ...[
-                const Text('匯入 .js 檔案（最多 512 KiB）。只有 D-TV 直接串流清單可啟用及加入首頁；其他 JS 僅保存原始檔，不執行外部程式碼。'),
+                const Text('匯入 .js 檔案或貼上原始碼（最多 512 KiB）。直接串流清單可啟用及加入首頁；其他 JS 可由管理員手動執行 home() 離線測試，尚不支援網路型片源。'),
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   onPressed: _busy ? null : _import,
                   icon: const Icon(Icons.file_open_outlined),
                   label: const Text('選取 .js 檔案'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _paste,
+                  icon: const Icon(Icons.content_paste),
+                  label: const Text('貼上 JS 原始碼'),
                 ),
                 OutlinedButton.icon(
                   onPressed: _busy ? null : _probe,
@@ -335,7 +436,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                     subtitle: SelectableText(
                       '${item.interface}\n${item.size} bytes\nSHA-256: ${item.digest}\n'
                       '靜態依賴提示：${item.hostHints.isEmpty ? '未辨識' : item.hostHints.join('、')}\n'
-                      '${_direct[item.digest] == null ? '僅保存・不支援執行' : widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest ? '直接串流清單・已啟用' : '直接串流清單・已停用'}',
+                      '${_direct[item.digest] == null ? '可手動離線測試・未啟用' : widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest ? '直接串流清單・已啟用' : '直接串流清單・已停用'}',
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -351,6 +452,12 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                             tooltip: '開啟直接串流清單',
                             onPressed: _busy ? null : () => _openDirect(item),
                             icon: const Icon(Icons.play_circle_outline),
+                          ),
+                        if (widget.activeDigest == null && !_direct.containsKey(item.digest))
+                          IconButton(
+                            tooltip: '執行 JS 離線測試',
+                            onPressed: _busy ? null : () => _previewScript(item),
+                            icon: const Icon(Icons.science_outlined),
                           ),
                         if (widget.activeDigest == null) IconButton(
                           tooltip: '刪除匯入檔',

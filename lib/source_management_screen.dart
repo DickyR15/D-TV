@@ -552,15 +552,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             const SizedBox(height: 12),
             const Text('只有已登入的管理員可以管理片源。'),
           ] else ...[
-            FilledButton.tonalIcon(
-              key: const ValueKey('source-module-management'),
-              icon: const Icon(Icons.file_open_outlined),
-              label: const Text('JavaScript 片源管理'),
-              onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute<void>(
-                builder: (_) => SourceModuleImportScreen(store: widget.store),
-              )),
-            ),
-            const SizedBox(height: 16),
             Text(
               '一般片源',
               style: Theme.of(context).textTheme.titleLarge,
@@ -613,10 +604,10 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             title: const Text('片源管理'),
             actions: [
               if (isAdmin)
-                IconButton(
+                TextButton.icon(
                   key: const ValueKey('source-module-import'),
-                  tooltip: '匯入 JavaScript 片源檔',
                   icon: const Icon(Icons.file_open_outlined),
+                  label: const Text('JS 片源管理'),
                   onPressed: () => Navigator.of(context).push<void>(
                     MaterialPageRoute<void>(
                       builder: (_) => SourceModuleImportScreen(store: widget.store),
