@@ -11,6 +11,8 @@ import (
 )
 
 type providerMedia struct {
+	guipianPage string
+	guipianPendingPages []string
 	credentials *providerMediaCredentials
 	URL         string
 	Referer     string

@@ -26,11 +26,9 @@ type nativePlaybackChoice struct {
 // retain every not-yet-tried route from the previous list as a last resort.
 const nativeEarlyPlaybackRefreshAfterFailedRoutes = 3
 
-const nativeMinimumPlaybackQuality = 720
-
-// Unknown quality metadata is retained. Only reject routes known to be below 720P.
+// Keep every valid resolution, including unknown metadata.
 func nativePlaybackQualityAllowed(quality int) bool {
-	return quality == 0 || quality >= nativeMinimumPlaybackQuality
+	return quality >= 0
 }
 
 // Infer quality only from explicit resolution markers in the URL path/query.
@@ -87,6 +85,12 @@ func nativePlaybackChoices(media providerMedia, quality int) nativePlaybackChoic
 		}
 		choice.media = filtered
 	}
+	// Lazy Guipian page routes are only resolved after the primary fails.
+	for _, page := range media.guipianPendingPages {
+		if guipianPlayURL(page) != "" {
+			choice.media = append(choice.media, providerMedia{URL: page, guipianPage: page})
+		}
+	}
 	return choice
 }
 
@@ -108,6 +112,29 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	}
 	media := choice.media[choice.index]
 	var err error
+	if media.guipianPage != "" {
+		// A fallback page is not a media URL. Resolve it only when selected.
+		if engine.downloader == nil {
+			return nativePlan{}, errors.New("鬼片備援線路尚未初始化")
+		}
+		choice.media = append([]providerMedia(nil), choice.media...)
+		for media.guipianPage != "" {
+			resolved, resolveErr := engine.downloader.resolveGuipianFallbackPage(ctx, media.guipianPage)
+			if resolveErr == nil {
+				media = resolved
+				choice.media[choice.index] = media
+				break
+			}
+			if ctx.Err() != nil {
+				return nativePlan{}, ctx.Err()
+			}
+			choice.index++
+			if choice.index >= len(choice.media) {
+				return nativePlan{}, resolveErr
+			}
+			media = choice.media[choice.index]
+		}
+	}
 	if !isProviderHTTPMediaURL(media.URL) {
 		return nativePlan{}, errors.New("片源未提供有效的播放網址")
 	}
@@ -385,7 +412,7 @@ func nativeMergePlaybackQualities(primary, fallback []int) []int {
 	var result []int
 	for _, values := range [][]int{primary, fallback} {
 		for _, quality := range values {
-			if quality < nativeMinimumPlaybackQuality || seen[quality] {
+			if quality <= 0 || seen[quality] {
 				continue
 			}
 			seen[quality] = true

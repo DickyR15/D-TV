@@ -329,16 +329,16 @@ func TestHongguoSignedRequestRegistersDeviceBeforeRequest(t *testing.T) {
 	}
 }
 
-func TestHongguoSignedRequestRotatesRejectedDeviceOnEmptyResponse(t *testing.T) {
+func TestHongguoDetailEmptyResponsePreservesDevice(t *testing.T) {
 	d, requests := hongguoDeviceFixture(t, map[string]bool{"1001": true}, false)
 	d.cfg.Retries = 1
-	if _, err := d.hongguoAppRequest(context.Background(), http.MethodPost, "/novel/player/video_detail/v1/", nil, map[string]any{}); err != nil {
-		t.Fatal(err)
+	if _, err := d.hongguoAppRequest(context.Background(), http.MethodPost, "/novel/player/video_detail/v1/", nil, map[string]any{}); err == nil || !strings.Contains(err.Error(), "未返回有效資料") {
+		t.Fatalf("expected detail failure without device rotation: %v", err)
 	}
-	if state := d.hongguoCatalogSnapshot(); state.DeviceID != "1002" || state.InstallID != "10029" || !state.Registered {
-		t.Fatal("rejected device was not rotated", state)
+	if state := d.hongguoCatalogSnapshot(); state.DeviceID != "1001" || state.InstallID != "10019" || !state.Registered {
+		t.Fatal("registered device was replaced", state)
 	}
-	if got := *requests; len(got) != 4 || got[0] != "register" || got[1] != "detail@1001" || got[2] != "register" || got[3] != "detail@1002" {
+	if got := *requests; len(got) != 2 || got[0] != "register" || got[1] != "detail@1001" {
 		t.Fatal("unexpected request sequence", got)
 	}
 }
@@ -472,7 +472,7 @@ func TestHongguoExplicitRegistrationRejectionIsPausedWithReason(t *testing.T) {
 	}
 }
 
-func TestHongguoSignedRequestRotatesRejectedDeviceOnForbiddenResponse(t *testing.T) {
+func TestHongguoDetailForbiddenResponsePreservesDevice(t *testing.T) {
 	var requests []string
 	registered := 0
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
@@ -493,13 +493,13 @@ func TestHongguoSignedRequestRotatesRejectedDeviceOnForbiddenResponse(t *testing
 	client := d.hongguoClient()
 	client.state.DeviceID, client.state.InstallID, client.state.Registered = "7", "8", false
 
-	if _, err := d.hongguoAppRequest(context.Background(), http.MethodPost, "/novel/player/video_detail/v1/", nil, map[string]any{}); err != nil {
-		t.Fatal(err)
+	if _, err := d.hongguoAppRequest(context.Background(), http.MethodPost, "/novel/player/video_detail/v1/", nil, map[string]any{}); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("expected detail failure without device rotation: %v", err)
 	}
-	if state := d.hongguoCatalogSnapshot(); state.DeviceID != "1002" || state.InstallID != "10029" || !state.Registered {
-		t.Fatal("forbidden device was not rotated", state)
+	if state := d.hongguoCatalogSnapshot(); state.DeviceID != "1001" || state.InstallID != "10019" || !state.Registered {
+		t.Fatal("registered device was replaced", state)
 	}
-	if len(requests) != 4 || requests[0] != "register" || requests[1] != "detail@1001" || requests[2] != "register" || requests[3] != "detail@1002" {
+	if len(requests) != 2 || requests[0] != "register" || requests[1] != "detail@1001" {
 		t.Fatal("unexpected request sequence", requests)
 	}
 }

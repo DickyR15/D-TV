@@ -41,8 +41,8 @@ func TestHongguoModuleContractThroughPlaybackBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	if media.URL != "https://example.test/full.mp4" || media.Quality != 1080 ||
-		media.Duration != 90*time.Second || len(media.Variants) != 3 ||
-		media.Variants[1].Quality != 720 || media.Variants[2].Quality != 0 {
+		media.Duration != 90*time.Second || len(media.Variants) != 4 ||
+		media.Variants[1].Quality != 720 || media.Variants[2].Quality != 180 || media.Variants[3].Quality != 0 {
 		t.Fatalf("incorrect media: %+v", media)
 	}
 }
@@ -62,7 +62,7 @@ func TestHongguoModuleRejectsInvalidResults(t *testing.T) {
 		{"series", func(r *hongguoModuleResult) { r.SeriesID = "1" }},
 		{"protected", func(r *hongguoModuleResult) { r.Protected = true }},
 		{"preview", func(r *hongguoModuleResult) { r.Streams = []hongguoModuleStream{{URL: "https://example.test/preview.mp4", Quality: 1080, Preview: true}} }},
-		{"low", func(r *hongguoModuleResult) { r.Streams = []hongguoModuleStream{{URL: "https://example.test/low.mp4", Quality: 360}} }},
+		{"negative", func(r *hongguoModuleResult) { r.Streams = []hongguoModuleStream{{URL: "https://example.test/low.mp4", Quality: -1}} }},
 		{"empty", func(r *hongguoModuleResult) { r.Streams = nil }},
 		{"non-https", func(r *hongguoModuleResult) { r.Streams = []hongguoModuleStream{{URL: "http://example.test/full.mp4", Quality: 1080}} }},
 	} {

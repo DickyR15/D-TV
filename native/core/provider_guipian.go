@@ -611,7 +611,41 @@ func (d *Downloader) resolveGuipianMediaForPlatform(ctx context.Context, task Ta
 		return providerMedia{}, errors.New("鬼片网播放页地址无效")
 	}
 
-	pageReferer := firstNonEmpty(task.Chapter.Referer, guipianSiteBaseURL+"/")
+	pages := []string{guipianPlayURL(playURL)}
+	seen := map[string]bool{pages[0]: true}
+	for _, raw := range task.Chapter.PlaybackVariants {
+		if page := guipianPlayURL(raw); page != "" && !seen[page] {
+			seen[page] = true
+			pages = append(pages, page)
+		}
+	}
+	var lastErr error
+	for i, page := range pages {
+		referer := guipianSiteBaseURL + "/"
+		if i == 0 {
+			referer = firstNonEmpty(task.Chapter.Referer, referer)
+		}
+		media, err := d.resolveGuipianPage(ctx, page, referer, goos)
+		if err == nil {
+			media.guipianPendingPages = append([]string(nil), pages[i+1:]...)
+			return media, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return providerMedia{}, ctx.Err()
+		}
+	}
+	return providerMedia{}, lastErr
+}
+
+func (d *Downloader) resolveGuipianFallbackPage(ctx context.Context, page string) (providerMedia, error) {
+	return d.resolveGuipianPage(ctx, page, guipianSiteBaseURL+"/", runtime.GOOS)
+}
+
+func (d *Downloader) resolveGuipianPage(ctx context.Context, playURL, pageReferer, goos string) (providerMedia, error) {
+	if guipianPlayURL(playURL) == "" {
+		return providerMedia{}, errors.New("鬼片網播放頁網址無效")
+	}
 	responses := &playbackResponseURLs{}
 	pageContext := context.WithValue(ctx, playbackResponseURLsKey{}, responses)
 	pageContext = context.WithValue(pageContext, providerTextUserAgentKey{}, guipianUserAgent)
@@ -661,49 +695,10 @@ func (d *Downloader) resolveGuipianMediaForPlatform(ctx context.Context, task Ta
 		credentials = &providerMediaCredentials{referer: referer, userAgent: userAgent}
 	}
 	media := providerMedia{URL: address, Referer: referer, StandardHTTP: standardHTTP, credentials: credentials}
-	for _, alternativePage := range task.Chapter.PlaybackVariants {
-		alternativePage = guipianPlayURL(alternativePage)
-		if alternativePage == "" || alternativePage == playURL {
-			continue
-		}
-		alternativeResponses := &playbackResponseURLs{}
-		alternativeContext := context.WithValue(ctx, playbackResponseURLsKey{}, alternativeResponses)
-		alternativeContext = context.WithValue(alternativeContext, providerTextUserAgentKey{}, guipianUserAgent)
-		alternativeBody, fetchErr := d.fetchProviderText(alternativeContext, alternativePage, guipianSiteBaseURL+"/")
-		if fetchErr != nil {
-			continue
-		}
-		alternativeFinal := alternativePage
-		if actual, found := alternativeResponses.values.Load(alternativePage); found {
-			if resolved, ok := actual.(string); ok && resolved != "" {
-				alternativeFinal = resolved
-			}
-		}
-		alternativeAddress := ""
-		if match := reGuipianNow.FindStringSubmatch(alternativeBody); len(match) > 1 {
-			alternativeAddress = strings.TrimSpace(match[1])
-		}
-		if alternativeAddress == "" {
-			alternativeAddress = reGuipianMediaAny.FindString(alternativeBody)
-		}
-		alternativeAddress = guipianResolveMediaURL(alternativeFinal, alternativeAddress)
-		if alternativeAddress == "" || alternativeAddress == address {
-			continue
-		}
-		alternativeReferer := guipianSiteBaseURL+"/"
-		if alternativeFinal != alternativePage {
-			alternativeReferer = alternativeFinal
-		}
-		var alternativeCredentials *providerMediaCredentials
-		if standardHTTP {
-			alternativeCredentials = &providerMediaCredentials{referer: alternativeReferer, userAgent: userAgent}
-		}
-		media.Variants = append(media.Variants, providerMedia{
-			URL: alternativeAddress, Referer: alternativeReferer,
-			StandardHTTP: standardHTTP, credentials: alternativeCredentials,
-		})
+	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
+		return d.prepareWebProviderMedia(ctx, media, "鬼片網")
 	}
-	return d.prepareWebProviderMediaWithFallback(ctx, media, "鬼片網")
+	return media, nil
 }
 
 // searchGuipian 在 RSS 最新条目里做标题匹配（站点搜索接口已停用）。

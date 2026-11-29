@@ -210,7 +210,7 @@ func decodeHongguoJSPlaybackResult(raw string, request hongguoPlaybackRequest, n
 		}
 	}
 	if wire.ExpiresAt <= now.Add(5*time.Second).UnixMilli() ||
-		wire.Quality < 720 || wire.Quality > 16384 {
+		wire.Quality < 0 || wire.Quality > 16384 {
 		return hongguoModuleResult{}, errors.New("紅果播放網址已過期、即將到期或畫質不符")
 	}
 	result := hongguoModuleResult{

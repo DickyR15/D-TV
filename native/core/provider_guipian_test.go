@@ -1,6 +1,10 @@
 package core
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"testing"
+)
 
 func TestGuipianProviderRegistration(t *testing.T) {
 	if got := canonicalProviderSource("guipianwu.com"); got != sourceGuipian {
@@ -163,5 +167,40 @@ func TestGuipianCategoryIsPreservedForPosterMatching(t *testing.T) {
 	items := parseGuipianCards(`<ul class="row video-list video-film-list"><a class="video-link" href="/nv/123.html" title="動漫測試"><img data-src="/poster.jpg"></a></ul>`, "23")
 	if len(items) != 1 || items[0].CategoryName != "動漫" {
 		t.Fatalf("anime catalogue category was lost: %#v", items)
+	}
+}
+
+
+func TestGuipianPrimaryDoesNotWaitForFallbackPages(t *testing.T) {
+	const primary = "https://guipianwu.com/play/123-1-1.html"
+	const alternate = "https://guipianwu.com/play/123-2-1.html"
+	var pages []string
+	d := sourceFixtureDownloader(t, func(req *http.Request) (*http.Response, error) {
+		pages = append(pages, req.URL.Path)
+		switch req.URL.Path {
+		case "/play/123-1-1.html":
+			return sourceFixtureResponse(req, http.StatusOK, `<script>var now="https://cdn.example.test/480p/one.mp4";</script>`), nil
+		case "/play/123-2-1.html":
+			return sourceFixtureResponse(req, http.StatusOK, `<script>var now="https://cdn.example.test/360p/two.mp4";</script>`), nil
+		default:
+			t.Fatalf("unexpected request: %s", req.URL.Path)
+			return nil, nil
+		}
+	})
+	task := Task{
+		DramaID: providerDramaID(sourceGuipian, "123"),
+		Chapter: Chapter{ID: providerChapterID(sourceGuipian, "123", primary), PageURL: primary, PlaybackVariants: []string{alternate}},
+	}
+	media, err := d.resolveGuipianMediaForPlatform(context.Background(), task, "windows")
+	if err != nil || len(pages) != 1 || len(media.guipianPendingPages) != 1 {
+		t.Fatalf("primary must return without fetching fallback: pages=%v err=%v", pages, err)
+	}
+	choice := nativeInitialPlaybackChoice(media, 0, task)
+	if len(choice.media) != 2 || choice.media[0].Quality != 480 || choice.media[1].guipianPage != alternate {
+		t.Fatalf("primary and deferred backup missing: %+v", choice.media)
+	}
+	fallback, err := d.resolveGuipianFallbackPage(context.Background(), choice.media[1].guipianPage)
+	if err != nil || len(pages) != 2 || fallback.URL != "https://cdn.example.test/360p/two.mp4" {
+		t.Fatalf("fallback not resolved on demand: pages=%v err=%v", pages, err)
 	}
 }

@@ -42,7 +42,6 @@ func TestHongguoPublicWebRejectsProtectedOrWrongEpisode(t *testing.T) {
 	}
 	for _, body := range []string{
 		strings.Replace(publicWebPlayerFixture,vid,"7710822671759461440",1),
-		strings.Replace(publicWebPlayerFixture,`"height":1080`,`"height":480`,1),
 		strings.Replace(publicWebPlayerFixture,`"height":1080`,`"height":1080,"drm":true`,1),
 		strings.Replace(publicWebPlayerFixture,`"height":1080`,`"height":1080,"preview":true`,1),
 		strings.Replace(publicWebPlayerFixture,"v.qznovelvod.com","qznovelvod.com.example.test",1),
@@ -99,7 +98,7 @@ func TestHongguoPublicWebPortraitQualityAndBackups(t *testing.T) {
 		t.Fatal("backup route order or filtering incorrect")
 	}
 	body = strings.Replace(body, `"width":720`, `"width":480`, 1)
-	if _, err := hongguoPublicWebMediaFromPage(body, sid, vid); err == nil {
-		t.Fatal("portrait video below 720p unexpectedly accepted")
+	if media, err := hongguoPublicWebMediaFromPage(body, sid, vid); err != nil || media.Quality != 480 {
+		t.Fatalf("valid lower-quality portrait video rejected: %v", err)
 	}
 }

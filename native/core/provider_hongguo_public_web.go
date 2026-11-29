@@ -78,8 +78,8 @@ func hongguoPublicWebMediaFromPage(body, seriesID, videoID string) (providerMedi
 	width, _ := strconv.Atoi(mapString(info, "width", "vwidth"))
 	height, _ := strconv.Atoi(mapString(info, "height", "vheight"))
 	quality := hongguoMediaShortEdgeQuality(width, height, 0)
-	if width < 0 || width > 16384 || height < 0 || height > 16384 || (quality > 0 && quality < 720) {
-		return providerMedia{}, errors.New("官網公開影片畫質低於要求或無效")
+	if width < 0 || width > 16384 || height < 0 || height > 16384 {
+		return providerMedia{}, errors.New("官網公開影片畫質資料無效")
 	}
 	seconds, _ := strconv.ParseFloat(mapString(info, "duration"), 64)
 	var duration time.Duration

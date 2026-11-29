@@ -196,6 +196,7 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 	helper, _ := ctx.Value(hongguoHelperDeviceKey{}).(bool)
 	signed := path != hongguoBookmallTabPath
 	playback := path == hongguoPlaybackPath
+	stableDetailSession := path == "/novel/player/video_detail/v1/"
 	path = downloader.hongguoCompatibilityPath(path)
 	var registerErr error
 	if signed {
@@ -312,7 +313,11 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		}
 		if response.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("紅果 App 接口 HTTP %d", response.StatusCode)
-			// 401/403 且不是 Cloudflare 挑戰時，才有限次更換遭拒的設備識別碼。
+			// Metadata failure must not replace an already registered session.
+			if stableDetailSession && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
+				return nil, lastErr
+			}
+			// Keep historical behavior for the other legacy endpoints.
 			if signed &&
 				(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) &&
 				catalogResponseBlockReason(response, content) == "" &&
@@ -338,6 +343,9 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		}
 		if len(content) == 0 {
 			lastErr = errors.New("紅果 App 接口未返回有效資料")
+			if stableDetailSession {
+				return nil, lastErr
+			}
 			if signed && rotations < hongguoDeviceRotations {
 				registerErr = downloader.ensureHongguoDeviceFor(ctx, helper, deviceID)
 				if registerErr == nil {

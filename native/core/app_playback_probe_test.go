@@ -301,7 +301,7 @@ func TestNativePlaybackRouteProbeMovesUntestedRoutesAheadOfTimedOutRoutes(t *tes
 
 func TestNativePlaybackRouteProbePolicyIncludesHongguoAndPreservesOtherSourceScope(t *testing.T) {
 	for _, source := range []string{
-		sourceIkanBot, sourcePPP, sourceDuoduo, sourceGuipian, sourceHongguo,
+		sourceIkanBot, sourcePPP, sourceDuoduo, sourceHongguo,
 	} {
 		if !nativePlaybackRouteProbeEnabled(source) {
 			t.Errorf("previously supported source %q lost bounded route ranking", source)
@@ -309,7 +309,7 @@ func TestNativePlaybackRouteProbePolicyIncludesHongguoAndPreservesOtherSourceSco
 	}
 	for _, source := range []string{
 		sourceMissAV, sourceSupJav, sourceMadou, source91Porna,
-		sourceChaoliu, sourceHanxiaoquan, sourceHeitao, sourceDSD,
+		sourceChaoliu, sourceHanxiaoquan, sourceGuipian, sourceHeitao, sourceDSD,
 		sourceHuangdou, sourceHuangju, sourceYeguo,
 		sourceHuangguoAI, sourceHuangguoVideo,
 	} {

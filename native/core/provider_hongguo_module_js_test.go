@@ -167,7 +167,7 @@ func TestHongguoTHLStyleModuleRejectsUnsafeOrStaleResults(t *testing.T) {
 		{`"decryptionKey":""`, `"decryptionKey":"fixture"`},
 		{`"decryptionKey":"",`, ""},
 		{`"expiresAt":1700000030000`, `"expiresAt":1700000004000`},
-		{`"quality":1080`, `"quality":480`},
+		{`"quality":1080`, `"quality":-1`},
 		{`"header":{}`, `"header":{"Authorization":"fixture"}`},
 		{`"parse":0`, `"parse":1`},
 		{`"parse":0`, `"parse":0,"error":"EMPTY_RESPONSE"`},

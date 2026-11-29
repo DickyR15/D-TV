@@ -412,7 +412,7 @@ func chaoliuQualityResolution(key, payload string) int {
 }
 
 func chaoliuQualityAllowed(resolution int) bool {
-	return resolution == 0 || resolution >= nativeMinimumPlaybackQuality
+	return resolution >= 0
 }
 
 func parseChaoliuQualities(body string) []chaoliuQuality {
@@ -519,11 +519,11 @@ func (d *Downloader) resolveChaoliuMedia(ctx context.Context,task Task)(provider
 	parsed,e:=url.Parse(pageURL);if e!=nil||parsed.Scheme!="https"||!isChaoliuSiteHost(parsed.Hostname()){return providerMedia{},errors.New("chaoliu 播放頁網址無效")}
 	body,final,e:=d.fetchChaoliuText(ctx,pageURL,firstNonEmpty(task.Chapter.Referer,parsed.Scheme+"://"+parsed.Host+"/"));if e!=nil{return providerMedia{},fmt.Errorf("chaoliu 播放頁讀取失敗：%w",e)}
 	qualities:=parseChaoliuQualities(body);if len(qualities)==0{return providerMedia{},errors.New("chaoliu 作品沒有可用的播放密文")}
-	constants:=chaoliuParseConstants(body);var lastErr error;skippedLowQuality:=false
+	constants:=chaoliuParseConstants(body);var lastErr error
 	for _,quality:=range qualities {
-		if !chaoliuQualityAllowed(quality.Resolution) { skippedLowQuality=true; continue }
+		if !chaoliuQualityAllowed(quality.Resolution) { continue }
 		playID,decodeErr:=chaoliuDecodePlayID(quality.Encrypted,constants);if decodeErr!=nil{lastErr=decodeErr;continue}
-		baseParsed,_:=url.Parse(final);playPath:=fmt.Sprintf("/js/player/play.php?numresolution=%d&id=%s",max(quality.Resolution,nativeMinimumPlaybackQuality),url.QueryEscape(playID))
+		baseParsed,_:=url.Parse(final);playPath:=fmt.Sprintf("/js/player/play.php?numresolution=%d&id=%s",quality.Resolution,url.QueryEscape(playID))
 		playerURL:=baseParsed.Scheme+"://"+baseParsed.Host+playPath
 		playerBody,playerFinal,fetchErr:=d.fetchChaoliuText(ctx,playerURL,final);if fetchErr!=nil{lastErr=fetchErr;continue}
 		sources:=parseChaoliuSources(playerBody,playerFinal);if len(sources)==0{lastErr=errors.New("chaoliu 播放頁沒有提供有效的 HLS 或 MP4 網址");continue}
@@ -549,5 +549,5 @@ func (d *Downloader) resolveChaoliuMedia(ctx context.Context,task Task)(provider
 		}
 		if preparedOK{return prepared,nil}
 	}
-	if lastErr==nil { if skippedLowQuality { lastErr=errors.New("chaoliu 目前只提供低於 720P 的播放線路") } else { lastErr=errors.New("chaoliu 所有畫質線路皆無法解析") } };return providerMedia{},lastErr
+	if lastErr==nil { lastErr=errors.New("chaoliu 所有畫質線路皆無法解析") };return providerMedia{},lastErr
 }

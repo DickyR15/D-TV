@@ -49,7 +49,7 @@ func TestHongguoBackupAddressesAndCodecAlternatives(t *testing.T) {
 	}
 }
 
-func TestNativePlaybackChoicesKeep720PAndHigherForEveryProvider(t *testing.T) {
+func TestNativePlaybackChoicesKeepAllQualitiesForEveryProvider(t *testing.T) {
 	media := providerMedia{
 		URL: "https://provider.test/360p.m3u8",
 		Quality: 360,
@@ -65,14 +65,14 @@ func TestNativePlaybackChoicesKeep720PAndHigherForEveryProvider(t *testing.T) {
 	for _, option := range choice.media {
 		got = append(got, option.Quality)
 	}
-	if !reflect.DeepEqual(got, []int{1080, 720, 0}) {
-		t.Fatalf("playback qualities=%v, want [1080 720 0]", got)
+	if !reflect.DeepEqual(got, []int{1080, 720, 480, 360, 0}) {
+		t.Fatalf("playback qualities=%v, want [1080 720 480 360 0]", got)
 	}
-	if !reflect.DeepEqual(choice.qualities, []int{1080, 720}) {
-		t.Fatalf("quality menu=%v, want [1080 720]", choice.qualities)
+	if !reflect.DeepEqual(choice.qualities, []int{1080, 720, 480, 360}) {
+		t.Fatalf("quality menu=%v, want [1080 720 480 360]", choice.qualities)
 	}
-	if selected := nativePlaybackChoices(media, 480); len(selected.media) != 3 {
-		t.Fatalf("a saved sub-720p preference should fall back to allowed routes, got %+v", selected.media)
+	if selected := nativePlaybackChoices(media, 480); len(selected.media) != 1 || selected.media[0].Quality != 480 {
+		t.Fatalf("a saved 480p preference should select 480p, got %+v", selected.media)
 	}
 	if selected := nativePlaybackChoices(media, 720); len(selected.media) != 1 || selected.media[0].Quality != 720 {
 		t.Fatalf("manual 720p selection was not preserved: %+v", selected.media)
@@ -93,15 +93,15 @@ func TestNativePlaybackChoicesInferQualityFromDirectProviderURLs(t *testing.T) {
 	for _, option := range choice.media {
 		got = append(got, option.Quality)
 	}
-	if !reflect.DeepEqual(got, []int{1080, 720, 0}) {
-		t.Fatalf("direct URL qualities=%v, want [1080 720 0]", got)
+	if !reflect.DeepEqual(got, []int{1080, 720, 480, 360, 0}) {
+		t.Fatalf("direct URL qualities=%v, want [1080 720 480 360 0]", got)
 	}
-	if !reflect.DeepEqual(choice.qualities, []int{1080, 720}) {
-		t.Fatalf("direct URL quality menu=%v, want [1080 720]", choice.qualities)
+	if !reflect.DeepEqual(choice.qualities, []int{1080, 720, 480, 360}) {
+		t.Fatalf("direct URL quality menu=%v, want [1080 720 480 360]", choice.qualities)
 	}
 }
 
-func TestNativePlaybackRefreshCannotReintroduceBelow720PRoutes(t *testing.T) {
+func TestNativePlaybackRefreshRetainsAllRoutes(t *testing.T) {
 	primary := []providerMedia{
 		{URL: "https://fresh.test/480p.m3u8", Quality: 480},
 		{URL: "https://fresh.test/1080p.m3u8", Quality: 1080},
@@ -111,12 +111,12 @@ func TestNativePlaybackRefreshCannotReintroduceBelow720PRoutes(t *testing.T) {
 		{URL: "https://old.test/720p.m3u8", Quality: 720},
 	}
 	merged := nativeMergePlaybackRoutes(primary, fallback)
-	if len(merged) != 2 || merged[0].Quality != 1080 || merged[1].Quality != 720 {
-		t.Fatalf("refreshed routes retained sub-720p or lost 720p: %+v", merged)
+	if len(merged) != 4 || merged[0].Quality != 480 || merged[1].Quality != 1080 || merged[2].Quality != 360 || merged[3].Quality != 720 {
+		t.Fatalf("refreshed routes lost quality variants: %+v", merged)
 	}
 	qualities := nativeMergePlaybackQualities([]int{480, 1080}, []int{360, 720})
-	if !reflect.DeepEqual(qualities, []int{1080, 720}) {
-		t.Fatalf("refreshed quality menu=%v, want [1080 720]", qualities)
+	if !reflect.DeepEqual(qualities, []int{1080, 720, 480, 360}) {
+		t.Fatalf("refreshed quality menu=%v, want [1080 720 480 360]", qualities)
 	}
 }
 

@@ -69,8 +69,7 @@ func hongguoModuleMedia(request hongguoPlaybackRequest, result hongguoModuleResu
 	}
 	var variants []providerMedia
 	for _, stream := range result.Streams {
-		if stream.Preview || stream.Quality < 0 || stream.Quality > 16384 ||
-			(stream.Quality > 0 && stream.Quality < 720) {
+		if stream.Preview || stream.Quality < 0 || stream.Quality > 16384 {
 			continue
 		}
 		address := strings.TrimSpace(stream.URL)

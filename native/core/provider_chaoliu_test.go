@@ -102,8 +102,8 @@ func TestChaoliuQualityParserKeepsUnknownAndRejectsKnownLowRes(t *testing.T) {
 			t.Fatalf("chaoliu quality %q = %d, want %d (%#v)", key, got[key], resolution, got)
 		}
 	}
-	if chaoliuQualityAllowed(got["q360p"]) || chaoliuQualityAllowed(got["auto"]) {
-		t.Fatal("known 360P/480P routes must be rejected")
+	if !chaoliuQualityAllowed(got["q360p"]) || !chaoliuQualityAllowed(got["auto"]) {
+		t.Fatal("known 360P/480P routes must remain eligible")
 	}
 	if !chaoliuQualityAllowed(got["q720p"]) || !chaoliuQualityAllowed(got["q1080p"]) ||
 		!chaoliuQualityAllowed(got["opaque"]) {

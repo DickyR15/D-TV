@@ -25,7 +25,7 @@ const nativePlaybackRouteProbeBytes = 64 * 1024
 // retain their original startup policy.
 func nativePlaybackRouteProbeEnabled(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceIkanBot, sourcePPP, sourceDuoduo, sourceGuipian, sourceHongguo:
+	case sourceIkanBot, sourcePPP, sourceDuoduo, sourceHongguo:
 		return true
 	default:
 		return false
@@ -80,6 +80,15 @@ func (engine *nativeEngine) rankNativePlaybackRoutes(
 	choice nativePlaybackChoice,
 	task Task,
 ) nativePlaybackChoice {
+	// Guipian alternatives are HTML pages until actually needed; never probe them.
+	if sourceFromDramaID(task.DramaID) == sourceGuipian {
+		return choice
+	}
+	for _, route := range choice.media {
+		if route.guipianPage != "" {
+			return choice
+		}
+	}
 	if engine.downloader == nil || engine.downloader.client == nil || len(choice.media) < 2 {
 		return choice
 	}

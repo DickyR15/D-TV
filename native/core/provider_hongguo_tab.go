@@ -47,7 +47,8 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	if err != nil {
 		return providerMedia{}, err
 	}
-	endpoint := hongguoAppBaseURL + "/novel/player/multi_video_model/v1/"
+	// Use the configured playback origin, not the legacy metadata origin.
+	endpoint := strings.TrimRight(d.providerCompatibilityPlaybackBaseURL(sourceHongguo, hongguoPlaybackBaseURL), "/") + "/novel/player/multi_video_model/v1/"
 	requestURL, headers, err := signHongguoPlaybackV5(endpoint, hongguoPlaybackQuery(deviceID, installID), body, time.Now())
 	if err != nil {
 		return providerMedia{}, err
@@ -199,9 +200,6 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 		height, _ := strconv.Atoi(firstNonEmpty(mapString(row, "vheight", "height"), mapString(meta, "vheight", "height")))
 		definition, _ := strconv.Atoi(hongguoQualityNumber.FindString(firstNonEmpty(mapString(row, "quality_desc", "definition"), mapString(meta, "quality_desc", "definition"))))
 		quality := hongguoMediaShortEdgeQuality(width, height, definition)
-		if quality < 720 {
-			continue
-		}
 		add := func(raw any) {
 			address, ok := raw.(string)
 			if !ok || len(address) > 16384 {

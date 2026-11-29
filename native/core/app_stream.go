@@ -370,11 +370,6 @@ func nativeHLSVariantQuality(streamInfo, uri string) int {
 	return 0
 }
 
-func nativeHLSVariantBelowMinimum(streamInfo, uri string) bool {
-	quality := nativeHLSVariantQuality(streamInfo, uri)
-	return quality > 0 && quality < 720
-}
-
 func newNativeStreamServer(d *Downloader) (*nativeStreamServer, error) {
 	stream := &nativeStreamServer{downloader: d, sessions: map[string]*nativeStreamSession{}}
 	if err := stream.startLoopback(); err != nil {
@@ -521,26 +516,6 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 		line := lines[lineIndex]
 		text := strings.TrimSpace(line)
 
-		// Drop only master-playlist variants with explicitly known resolution below 720P.
-		// Unknown-quality streams remain; audio and subtitle renditions are not filtered.
-		if strings.HasPrefix(text, "#EXT-X-STREAM-INF:") {
-			uriIndex := lineIndex + 1
-			for uriIndex < len(lines) && strings.TrimSpace(lines[uriIndex]) == "" {
-				uriIndex++
-			}
-			if uriIndex < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[uriIndex]), "#") &&
-				nativeHLSVariantBelowMinimum(text, strings.TrimSpace(lines[uriIndex])) {
-				lineIndex = uriIndex
-				nextPlaylist = false
-				continue
-			}
-		}
-		if strings.HasPrefix(text, "#EXT-X-I-FRAME-STREAM-INF:") {
-			if match := nativePlaylistURI.FindStringSubmatch(text); len(match) == 2 &&
-				nativeHLSVariantBelowMinimum(text, match[1]) {
-				continue
-			}
-		}
 		rewrite := func(reference string, key bool, contentType string) string {
 			if strings.HasPrefix(reference, "data:") {
 				return reference
