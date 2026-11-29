@@ -53,7 +53,7 @@ func (b hongguoSDKPlaybackBackend) resolve(ctx context.Context, request hongguoP
 // repeating an unsuccessful request through a different identity.
 type hongguoTabRequestError struct { cause error }
 
-func (e *hongguoTabRequestError) Error() string { return fmt.Sprintf("紅果 THL 分集播放：%v", e.cause) }
+func (e *hongguoTabRequestError) Error() string { return fmt.Sprintf("紅果原生分集介接（非 THL JS）：%v", e.cause) }
 func (e *hongguoTabRequestError) Unwrap() error { return e.cause }
 
 func (b hongguoSDKPlaybackBackend) recover(ctx context.Context, request hongguoPlaybackRequest, err error, explanation string) (providerMedia, error) {

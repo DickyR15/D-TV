@@ -123,7 +123,7 @@ func (d *Downloader) fetchHongguoCategoryPage(ctx context.Context, route, catego
 	}
 	pages, _ := strconv.Atoi(mapString(nestedMap(page, "pagination"), "totalPages"))
 	if len(out)>0 && d.bundledSourceModuleEnabled(sourceHongguo) {
-		if reviewed, moduleErr := hongguoCatPawCatalog(ctx,out,hongguoCatPawCatalogV1); moduleErr==nil {
+		if reviewed, moduleErr := hongguoCatPawPublicPage(ctx,page,out); moduleErr==nil {
 			out=reviewed
 		} else if ctx.Err()!=nil {
 			return nil,0,ctx.Err()

@@ -46,6 +46,15 @@ func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesI
 		d.recordDiagnostic(diagnosticEvent{Level: "warn", Event: "hongguo.public_web_module", Source: sourceHongguo, Message: "內建 JS 模組處理失敗；保留原已驗證的公開影片"})
 		return approved, nil
 	}
+	// Exercise the CatPaw play contract on the validated public result only.
+	// Preserve all variants, referer and transport metadata. Failure does
+	// not cause another network request or permit a new URL.
+	if err := hongguoCatPawApprovedPlay(ctx, hongguoPlaybackRequest{seriesID:seriesID,videoID:videoID}, media, hongguoCatPawPublicV1); err != nil {
+		if ctx.Err()!=nil {return providerMedia{},ctx.Err()}
+		d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.catpaw_play",Source:sourceHongguo,Message:"公開影片模組 play 檢查未通過；保留已驗證的原生影片"})
+	} else {
+		d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.catpaw_play",Source:sourceHongguo,Message:"已驗證公開影片；CatPaw play 回傳原始網址"})
+	}
 	d.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.public_web_module", Source: sourceHongguo, Message: "bundled_module=hongguo_public version=" + version + " result=validated"})
 	return media, nil
 }
