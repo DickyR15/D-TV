@@ -729,9 +729,10 @@ func TestIkanbotAutomaticRouteSelectionPrefersHighestQuality(t *testing.T) {
 	want := []string{
 		"https://cdn.example.test/1080/episode.mp4",
 		"https://cdn.example.test/720/episode.mp4",
+		"https://cdn.example.test/480/episode.mp4",
 	}
 	if len(choice.media) != len(want) {
-		t.Fatalf("automatic routes = %d, want %d (sub-720P backup intentionally filtered)", len(choice.media), len(want))
+		t.Fatalf("automatic routes = %d, want %d (lower-quality backup retained)", len(choice.media), len(want))
 	}
 	for index, address := range want {
 		if choice.media[index].URL != address {

@@ -323,9 +323,9 @@ func TestHongguoRouteRankingPreservesMediaMetadataAndQuality(t *testing.T) {
 	const slow = "https://slow.example.test/episode.mp4"
 	const fast = "https://fast.example.test/episode.mp4"
 	const lower = "https://lower.example.test/episode.mp4"
-	const preview = "https://preview.example.test/episode.mp4"
+	const low = "https://low.example.test/episode.mp4"
 	client := &http.Client{Transport: playbackProbeFixtureTransport(func(request *http.Request) (*http.Response, error) {
-		if request.URL.Host == "lower.example.test" || request.URL.Host == "preview.example.test" {
+		if request.URL.Host == "lower.example.test" || request.URL.Host == "low.example.test" {
 			t.Errorf("lower quality candidate should not be probed: %s", request.URL.Host)
 		}
 		if request.URL.Host == "slow.example.test" {
@@ -347,15 +347,17 @@ func TestHongguoRouteRankingPreservesMediaMetadataAndQuality(t *testing.T) {
 		Variants: []providerMedia{
 			{URL: fast, Quality: 1080, Referer: "https://player.example.test/", CENCKey: []byte{1, 2, 3}},
 			{URL: lower, Quality: 720},
-			{URL: preview, Quality: 180},
+			{URL: low, Quality: 180},
 		},
 	}, 0)
 	engine := &nativeEngine{downloader: &Downloader{client: client}}
 	ranked := engine.rankNativePlaybackRoutes(context.Background(), choice, Task{
 		DramaID: "hongguo:7710822671759461438", Index: 1,
 	})
-	if len(ranked.media) != 3 || ranked.media[0].URL != fast ||
-		ranked.media[0].Quality != 1080 || ranked.media[2].Quality != 720 {
+	if len(ranked.media) != 4 || ranked.media[0].URL != fast ||
+		ranked.media[0].Quality != 1080 || ranked.media[1].URL != slow ||
+		ranked.media[2].URL != lower || ranked.media[2].Quality != 720 ||
+		ranked.media[3].URL != low || ranked.media[3].Quality != 180 {
 		t.Fatalf("unexpected route ordering: %+v", ranked.media)
 	}
 	if string(ranked.media[0].CENCKey) != string([]byte{1, 2, 3}) {
