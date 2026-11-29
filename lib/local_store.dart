@@ -19,6 +19,7 @@ import 'follow_state.dart';
 import 'hongguo_series.dart';
 import 'hongguo_imported_home.dart';
 import 'source_module_import.dart';
+import 'hongguo_bundled_module.dart';
 import 'lan_sync_models.dart';
 
 part 'local_store_sync.dart';
@@ -121,9 +122,9 @@ class LocalStore extends ChangeNotifier {
         migrated[volumeKey] = legacyVolume.clamp(1.0, 100.0).toString();
         auxiliaryChanged = true;
       }
-      // Adopt only the exact user-supplied file already installed locally.
-      // Preserve an explicit native selection and other selected versions.
-      // Custom test storage does not inspect the real application directory.
+      // Adopt a verified bundled module or an existing exact local file.
+      // Preserve an explicit native selection. Custom test storage does not
+      // inspect the real application directory.
       if (storageDirectory == null) {
         final playbackKey = activeId == 'default'
             ? 'hongguoImportedPlayback'
@@ -131,12 +132,7 @@ class LocalStore extends ChangeNotifier {
         if (migrated[playbackKey] != nativeHongguoPlaybackSelection &&
             migrated[playbackKey] != preferredHongguoModuleDigest) {
           try {
-            final source = File(path.join(directory.parent.path,
-                'imported-module-review', '$preferredHongguoModuleDigest.js'));
-            if (await FileSystemEntity.type(source.path, followLinks: false) ==
-                    FileSystemEntityType.file &&
-                await source.length() <= sourceModuleImportLimit &&
-                isPreferredHongguoModule(ImportedSourceModule.inspect(await source.readAsBytes()))) {
+            if (await readPreferredHongguo() != null) {
               migrated[playbackKey] = preferredHongguoModuleDigest;
               auxiliaryChanged = true;
             }

@@ -48,5 +48,6 @@ flutter:
   assets:
     - assets/video_enhancement/
     - assets/opencc/
+    - assets/hongguo/
     - assets/brand/dtv-home-header.webp
     - assets/brand/dtv-tv-banner.webp

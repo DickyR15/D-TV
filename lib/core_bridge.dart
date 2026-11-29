@@ -15,6 +15,7 @@ import 'local_store.dart';
 import 'app_build.dart';
 import 'source_status.dart';
 import 'source_module_import.dart';
+import 'hongguo_bundled_module.dart';
 import 'hongguo_imported_playback.dart';
 import 'ranking_models.dart';
 import 'cover_decoder.dart';
@@ -1121,19 +1122,12 @@ class NativeRepository extends AppRepository {
     if (episode.vip) throw AppFailure('此分集需要平台授權');
     final ids = hongguoImportedEpisodeIds(drama, episode);
     if (ids == null) throw AppFailure('紅果分集識別無效，請重新整理詳情');
-    final root = await getApplicationSupportDirectory();
+    final module = await readPreferredHongguo();
     check();
-    final file = File(path.join(root.path, 'D TV', 'imported-module-review', '$digest.js'));
-    if (await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file ||
-        await file.length() > sourceModuleImportLimit) {
-      throw AppFailure('所選紅果 JS 不存在或大小不符，請重新匯入或還原');
+    if (module == null || digest != preferredHongguoModuleDigest) {
+      throw AppFailure('指定紅果 JS 未封裝或本機檔案無效，請檢查紅果模組設定');
     }
-    final bytes = await file.readAsBytes();
-    check();
-    final item = ImportedSourceModule.inspect(bytes);
-    if (!item.targetsBuiltInHongguo || item.digest != digest) {
-      throw AppFailure('所選紅果 JS 完整性不符');
-    }
+    final bytes = module.bytes;
     // The main native core fetches and verifies this exact public episode
     // first. The isolated worker receives only a bounded public projection.
     final projected = await _call({

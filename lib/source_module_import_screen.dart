@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'core_bridge.dart';
 import 'local_store.dart';
 import 'source_module_import.dart';
+import 'hongguo_bundled_module.dart';
 import 'hongguo_imported_home.dart';
 
 /// Only the requested built-in Hongguo module is managed here.
@@ -37,17 +38,11 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
   }
 
   Future<Uint8List> _verifiedBytes() async {
-    final file = await _moduleFile();
-    if (!_allowed ||
-        await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file ||
-        await file.length() > sourceModuleImportLimit) {
-      throw const FormatException('指定紅果原始模組尚未安裝');
+    final module = await readPreferredHongguo();
+    if (!_allowed || module == null) {
+      throw const FormatException('指定紅果原始模組未封裝或無效');
     }
-    final bytes = await file.readAsBytes();
-    if (!isPreferredHongguoModule(ImportedSourceModule.inspect(bytes))) {
-      throw const FormatException('指定紅果模組 SHA-256 不符');
-    }
-    return bytes;
+    return module.bytes;
   }
 
   @override
