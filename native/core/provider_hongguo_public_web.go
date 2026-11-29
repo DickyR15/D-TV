@@ -35,7 +35,8 @@ func hongguoPublicWebEpisodeAllowed(body, seriesID, videoID string) bool {
 }
 
 // Distinguish unavailable page data from an explicit public-scope denial.
-// Never infer access from a missing count, a mismatched identity or a partial list.
+// Accept a complete catalog or a public-only list exactly matching its declared
+// accessible count. Never infer access for an unlisted episode.
 func hongguoPublicWebEpisodeScopeError(body, seriesID, videoID string) error {
 	if hongguoExactID(seriesID) == "" || hongguoExactID(videoID) == "" {
 		return errors.New("官網分集識別資料無效")
@@ -61,13 +62,16 @@ func hongguoPublicWebEpisodeScopeError(body, seriesID, videoID string) error {
 	if !countOK || count < 1 {
 		return fmt.Errorf("官網總集數缺失或無效（episode_cnt 類型=%T，vid_list 長度=%d）；無法確認公開範圍", detail["episode_cnt"], len(vids))
 	}
-	if count != len(vids) {
-		return fmt.Errorf("官網分集清單與總集數不一致（episode_cnt=%d，vid_list 長度=%d，accessible_episode_cnt=%d，公開集數有效=%t）；無法確認公開範圍", count, len(vids), accessible, accessibleOK)
-	}
 	if !accessibleOK || accessible > count {
 		return fmt.Errorf("官網公開集數缺失或無效（accessible_episode_cnt 類型=%T，episode_cnt=%d）；無法確認公開範圍", detail["accessible_episode_cnt"], count)
 	}
-	seen := make(map[string]bool, count)
+	// The official detail page may list only the publicly accessible episodes.
+	// Accept that shape only when every listed ID fits the explicit public count.
+	// Arbitrary truncated lists remain ambiguous and must fail closed.
+	if len(vids) != count && len(vids) != accessible {
+		return fmt.Errorf("官網分集清單與總集數不一致（episode_cnt=%d，vid_list 長度=%d，accessible_episode_cnt=%d，公開集數有效=%t）；無法確認公開範圍", count, len(vids), accessible, accessibleOK)
+	}
+	seen := make(map[string]bool, len(vids))
 	index := -1
 	for i, raw := range vids {
 		id := hongguoWebChapterID(raw)

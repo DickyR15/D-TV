@@ -127,3 +127,32 @@ func TestHongguoPublicWebCountFormatsAndScopeErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestHongguoPublicWebExplicitPublicOnlyList(t *testing.T) {
+	const sid = "7710822671759461438"
+	const vid1 = "7710822671759461439"
+	const vid2 = "7710822671759461440"
+	const vid3 = "7710822671759461441"
+	const vid4 = "7710822671759461442"
+	body := strings.Replace(publicWebDetailFixture, `"episode_cnt":2`, `"episode_cnt":140`, 1)
+	body = strings.Replace(body, `"accessible_episode_cnt":1`, `"accessible_episode_cnt":3`, 1)
+	body = strings.Replace(body, `"7710822671759461440"]`, `"7710822671759461440","7710822671759461441"]`, 1)
+	for _, vid := range []string{vid1, vid2, vid3} {
+		if err := hongguoPublicWebEpisodeScopeError(body, sid, vid); err != nil {
+			t.Fatalf("explicitly listed public episode rejected: %v", err)
+		}
+	}
+	if hongguoPublicWebEpisodeAllowed(body, sid, vid4) {
+		t.Fatal("unlisted episode accepted")
+	}
+	for _, malformed := range []string{
+		strings.Replace(body, `"accessible_episode_cnt":3`, `"accessible_episode_cnt":2`, 1),
+		strings.Replace(body, `"accessible_episode_cnt":3`, `"accessible_episode_cnt":4`, 1),
+		strings.Replace(body, `"accessible_episode_cnt":3,`, "", 1),
+		strings.Replace(body, vid3, vid2, 1),
+	} {
+		if hongguoPublicWebEpisodeAllowed(malformed, sid, vid1) {
+			t.Fatal("ambiguous public-only list accepted")
+		}
+	}
+}
