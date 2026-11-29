@@ -3,6 +3,12 @@ import 'package:hgtv/hongguo_imported_playback.dart';
 import 'package:hgtv/local_snapshot.dart';
 
 void main() {
+  test('known source failures are shown without exposing arbitrary strings', () {
+    expect(() => hongguoImportedPublicResult('{"parse":0,"error":"MISSING_MODEL"}','123'),
+      throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('MISSING_MODEL'))));
+    expect(() => hongguoImportedPublicResult('{"parse":0,"error":"private fixture"}','123'),
+      throwsA(isA<FormatException>().having((e) => e.message, 'message', '紅果 JS 回報未知播放錯誤')));
+  });
   test('imported play proposes only an unprotected matching URL', () {
     const raw = '{"parse":0,"url":"https://example.test/movie.mp4","episodeId":"123"}';
     expect(hongguoImportedPublicResult(raw,'123'),'https://example.test/movie.mp4');

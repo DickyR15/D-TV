@@ -146,10 +146,11 @@ func Evaluate(parent context.Context, input []byte, networkEnabled bool) (result
   });err!=nil{return "",err}
   if _,err=vm.RunString(`globalThis.fetch=async function(url,opts){
    opts=opts||{};
-   if(Object.keys(opts).some(k=>k!=="method"&&k!=="headers")||String(opts.method||"GET").toUpperCase()!=="GET")throw Error("只允許公開 GET");
+   if(Object.keys(opts).some(k=>!["method","headers","timeoutMs"].includes(k))||String(opts.method||"GET").toUpperCase()!=="GET")throw Error("只允許公開 GET");
+   if(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))throw Error("請求逾時設定無效");
    if(opts.headers&&Object.keys(opts.headers).some(k=>!["user-agent","referer","accept"].includes(k.toLowerCase())))throw Error("不支援此標頭");
    const body=__dtvPublicPage(String(url));
-   return {status:200,ok:true,headers:{get:n=>String(n).toLowerCase()==="content-type"?"text/html":null},text:async()=>body,json:async()=>JSON.parse(body)};
+   return {status:200,ok:true,headers:{"content-type":"text/html",get:n=>String(n).toLowerCase()==="content-type"?"text/html":null},text:async()=>body,json:async()=>JSON.parse(body)};
   };`);err!=nil{return "",err}
  }
  if _,err=vm.RunString(req.Script);err!=nil{return "",errors.New("片源 JS 初始化失敗")}
