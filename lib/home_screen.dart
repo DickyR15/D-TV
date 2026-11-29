@@ -27,7 +27,6 @@ import 'vip_icon.dart';
 import 'settings_screen.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
-import 'source_module_import_screen.dart';
 import 'search_input.dart';
 import 'drama_actions.dart';
 import 'diary_service.dart';
@@ -2482,14 +2481,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _homePopupSelected();
         if (selection == _manageSourcesMenuValue) {
           _openSourceManagement();
-        } else if (selection is String && selection.startsWith('direct:') && canManage) {
-          final id = selection.substring('direct:'.length);
-          final digest = widget.store.activeDirectSources[id];
-          if (digest != null && !widget.store.locked && widget.store.profile.admin) {
-            Navigator.of(context).push<void>(MaterialPageRoute<void>(
-              builder: (_) => SourceModuleImportScreen(store: widget.store, activeDigest: digest),
-            )).whenComplete(() => _resetBackConfirmation(ignoreTrailingBack: true));
-          }
         } else if (selection is SourceGroup) {
           _changeGroup(selection);
         }
@@ -2506,16 +2497,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
-        if (canManage)
-          for (final id in widget.store.activeDirectSources.keys)
-            PopupMenuItem<Object>(
-              value: 'direct:$id',
-              child: Row(children: [
-                const Icon(Icons.video_library_outlined, size: 18),
-                const SizedBox(width: 10),
-                Expanded(child: Text('自訂：$id')),
-              ]),
-            ),
         if (canManage)
           const PopupMenuItem<Object>(
             value: _manageSourcesMenuValue,

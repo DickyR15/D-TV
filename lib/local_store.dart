@@ -128,7 +128,8 @@ class LocalStore extends ChangeNotifier {
         final playbackKey = activeId == 'default'
             ? 'hongguoImportedPlayback'
             : 'profile.$activeId.hongguoImportedPlayback';
-        if (migrated[playbackKey] == null || migrated[playbackKey] == '') {
+        if (migrated[playbackKey] != nativeHongguoPlaybackSelection &&
+            migrated[playbackKey] != preferredHongguoModuleDigest) {
           try {
             final source = File(path.join(directory.parent.path,
                 'imported-module-review', '$preferredHongguoModuleDigest.js'));
@@ -561,7 +562,9 @@ class LocalStore extends ChangeNotifier {
     if (locked || !profile.admin) return null;
     try {
       final raw = _string(_key('hongguoImportedHome'));
-      return raw == null || raw.isEmpty ? null : HongguoImportedHome.decode(raw);
+      if (raw == null || raw.isEmpty) return null;
+      final home = HongguoImportedHome.decode(raw);
+      return home.digest == preferredHongguoModuleDigest ? home : null;
     } catch (_) { return null; }
   }
 
@@ -579,7 +582,7 @@ class LocalStore extends ChangeNotifier {
   String get hongguoImportedPlaybackDigest {
     if (locked || !profile.admin) return '';
     final value = _string(_key('hongguoImportedPlayback')) ?? '';
-    return RegExp(r'^[a-f0-9]{64}$').hasMatch(value) ? value : '';
+    return value == preferredHongguoModuleDigest ? value : '';
   }
 
   Future<void> setHongguoImportedPlayback(String digest) {
@@ -587,7 +590,7 @@ class LocalStore extends ChangeNotifier {
     return _queue(() async {
       _requireAdmin();
       if (epoch != _epoch) throw StateError('目前使用者已變更');
-      if (digest.isNotEmpty && !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
+      if (digest.isNotEmpty && digest != preferredHongguoModuleDigest) {
         throw const FormatException('紅果播放模組識別無效');
       }
       await _commit({_key('hongguoImportedPlayback'): digest.isEmpty ? nativeHongguoPlaybackSelection : digest}, trackSync: false);

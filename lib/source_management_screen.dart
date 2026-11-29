@@ -605,12 +605,12 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             actions: [
               if (isAdmin)
                 TextButton.icon(
-                  key: const ValueKey('source-module-import'),
-                  icon: const Icon(Icons.file_open_outlined),
-                  label: const Text('JS 片源管理'),
+                  key: const ValueKey('hongguo-module-settings'),
+                  icon: const Icon(Icons.extension_outlined),
+                  label: const Text('紅果 JS 模組'),
                   onPressed: () => Navigator.of(context).push<void>(
                     MaterialPageRoute<void>(
-                      builder: (_) => SourceModuleImportScreen(store: widget.store),
+                      builder: (_) => HongguoModuleScreen(store: widget.store),
                     ),
                   ),
                 ),
