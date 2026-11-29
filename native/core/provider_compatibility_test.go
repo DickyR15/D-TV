@@ -146,3 +146,22 @@ func TestProviderCompatibilityPathUsesValidatedTemplate(t *testing.T) {
 		t.Fatalf("compatibility path=%q, want remote path", got)
 	}
 }
+
+func TestProviderCompatibilityBundledModuleSelection(t *testing.T) {
+	now := time.Now().UTC()
+	manifest := providerCompatibilityManifest{SchemaVersion:1, ManifestVersion:2, GeneratedAt:now.Add(-time.Minute), ExpiresAt:now.Add(time.Hour), Providers:map[string]providerCompatibilityEntry{}}
+	for _,source := range []string{sourceHongguo,sourceHanxiaoquan} {
+		for _,selection:=range []string{"","native","bundled-v1"} {
+			manifest.Providers=map[string]providerCompatibilityEntry{source:{SourceModule:selection}}
+			if err:=validateProviderCompatibilityManifest(manifest,now,false);err!=nil { t.Fatal(err) }
+			d:= &Downloader{compatibilityManifest:&manifest}
+			if d.bundledSourceModuleEnabled(source)!=(selection!="native") { t.Fatal("module selection mismatch") }
+		}
+		for _,selection:=range []string{"bundled-v2","https://example.test/module.js","arbitrary"} {
+			manifest.Providers=map[string]providerCompatibilityEntry{source:{SourceModule:selection}}
+			if err:=validateProviderCompatibilityManifest(manifest,now,false);err==nil { t.Fatal("unbundled selection accepted") }
+		}
+	}
+	manifest.Providers=map[string]providerCompatibilityEntry{sourceDuoduo:{SourceModule:"bundled-v1"}}
+	if err:=validateProviderCompatibilityManifest(manifest,now,false);err==nil { t.Fatal("unsupported provider accepted") }
+}

@@ -31,6 +31,9 @@ func (d *Downloader) resolveHongguoPublicWebEpisode(ctx context.Context, seriesI
 	if err != nil {
 		return providerMedia{}, err
 	}
+	if !d.bundledSourceModuleEnabled(sourceHongguo) {
+		return approved, nil
+	}
 	// Only the already validated public media candidates reach the module.
 	// An internal module failure may retain the same authorized native result,
 	// never retry the network or change the requested episode.

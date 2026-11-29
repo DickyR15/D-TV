@@ -22,3 +22,9 @@ Candidate implementation, contract v1.
 - Bundled source_modules/hongguo_public_v1.js is invoked in the existing public-web fallback only after native episode-scope and unprotected-media checks pass. It orders the already approved candidates, while Go verifies exact URL/quality/duration correspondence and preserves headers and original transport metadata.
 - If this local transform fails, the already approved native media is retained without another network request. A canceled request does not fall back. An upstream denial or absent public media never enters the module.
 - The full supplied THL source, guest playback endpoint and signed remote module activation are still not integrated. This is a live public-media adapter, not a fix for anonymous empty responses. All other providers and player code remain unchanged.
+
+## Candidate update 4
+- Existing GitHub signed compatibility manifests may optionally select sourceModule: "native" or "bundled-v1" for hongguo and hanxiaoquan. Missing values retain the built-in default. Unknown modules, external URLs and unsupported providers are rejected. No new executable code is fetched.
+- Hanxiaoquan detail description and remark selection uses a second bundled JS file. Go still owns HTML parsing, playlists, source identity, ad-text removal, truncation and playback. Invalid module results fall back to native metadata.
+- The existing signed manifest is intentionally unchanged; to deploy a switch, increment manifestVersion, edit only the appropriate provider entry and use the existing authorized signing process. A fresh valid signed manifest is still required by the startup gate. The selector is separate from the experimental module manager; remote installation and automatic executable-code rollback are not enabled.
+- Full anonymous Hongguo playback remains blocked on an independently confirmed supported playback interface. No access checks are relaxed. Other providers remain native.

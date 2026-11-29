@@ -58,6 +58,7 @@ type providerCompatibilityEntry struct {
 	FallbackBaseURLs []string          `json:"fallbackBaseUrls,omitempty"`
 	Paths            map[string]string `json:"paths,omitempty"`
 	ParserProfile    string            `json:"parserProfile,omitempty"`
+	SourceModule string `json:"sourceModule,omitempty"`
 }
 
 type providerCompatibilityCache struct {
@@ -278,6 +279,9 @@ func validateProviderCompatibilityManifest(manifest providerCompatibilityManifes
 			if !allowedPaths[name] || !validCompatibilityPathTemplate(template) {
 				return fmt.Errorf("%s 包含不支援的 API 路徑或格式：%s", source, name)
 			}
+		}
+		if !validSourceModuleSelection(source, entry.SourceModule) {
+			return fmt.Errorf("%s 包含未內建的片源模組版本", source)
 		}
 		if entry.ParserProfile != "" && !compatibilityParserProfiles(source)[entry.ParserProfile] {
 			return fmt.Errorf("%s 包含尚未內建的解析器設定：%s", source, entry.ParserProfile)

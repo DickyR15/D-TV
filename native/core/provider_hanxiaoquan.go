@@ -469,6 +469,14 @@ func (d *Downloader) fetchHanxiaoquanDetail(ctx context.Context, sourceID string
 	if description == "" {
 		description = fields["简介"]
 	}
+	remark := firstNonEmpty(fields["更新"], fields["状态"])
+	if d.bundledSourceModuleEnabled(sourceHanxiaoquan) {
+		if metadata, moduleErr := hanxiaoquanModuleMetadata(ctx, fields, hanxiaoquanMetadataModuleV1); moduleErr == nil {
+			description, remark = metadata.Description, metadata.Remark
+		} else if ctx.Err() != nil {
+			return Drama{}, nil, ctx.Err()
+		}
+	}
 	// 简介里常夹带 "@广告词@" 形式的干扰词，去掉首尾 @...@ 段。
 	description = reHanxiaoquanAdText.ReplaceAllString(description, "")
 
@@ -478,7 +486,7 @@ func (d *Downloader) fetchHanxiaoquanDetail(ctx context.Context, sourceID string
 		Desc: truncate(description, 12000), Intro: truncate(description, 12000),
 		Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates),
 		ChannelName: "韩小圈", CategoryName: "韩剧",
-		Remark:     truncate(firstNonEmpty(fields["更新"], fields["状态"]), 64),
+		Remark:     truncate(remark, 64),
 		OnlineDate: truncate(fields["更新"], 32),
 	}
 	tags := make([]string, 0, 8)
