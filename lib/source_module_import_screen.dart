@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'local_store.dart';
 import 'core_bridge.dart';
 import 'source_module_import.dart';
+import 'hongguo_imported_home.dart';
 import 'direct_source_manifest.dart';
 import 'direct_source_playback.dart';
 import 'models.dart';
@@ -276,6 +277,44 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     }
   }
 
+  Future<void> _selectHongguoHome(ImportedSourceModule item) async {
+    if (!_allowed || _busy || !item.targetsBuiltInHongguo) return;
+    final selected = widget.store.hongguoImportedHome?.digest == item.digest;
+    setState(() { _busy = true; _message = null; });
+    try {
+      if (selected) {
+        await widget.store.setHongguoImportedHome(null);
+        if (_allowed) setState(() => _message = '已還原內建紅果首頁分類');
+        return;
+      }
+      final dir = await _directory();
+      final file = File(p.join(dir.path, '${item.digest}.js'));
+      if (!_allowed || await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file ||
+          await file.length() > sourceModuleImportLimit) {
+        throw const FormatException('片源檔不存在或大小不符');
+      }
+      final bytes = await file.readAsBytes();
+      if (!_allowed || ImportedSourceModule.inspect(bytes).digest != item.digest) {
+        throw const FormatException('片源檔完整性不符');
+      }
+      final repo = NativeRepository()..access = widget.store;
+      // No network; source is unchanged. Explicitly select home(false).
+      final result = await repo.customSourceInvoke(utf8.decode(bytes), 'home', [false]);
+      if (!_allowed) return;
+      final raw = result['json'];
+      if (raw is! String) throw const FormatException('紅果首頁結果無效');
+      final home = HongguoImportedHome.fromHome(item.digest, item.version, raw);
+      await widget.store.setHongguoImportedHome(home);
+      if (_allowed) setState(() => _message = '已採用原始 JS 首頁分類；重新進入紅果即可查看。目錄、詳情及播放仍使用原有解析器。');
+    } on FormatException catch (error) {
+      if (_allowed) setState(() => _message = error.message);
+    } catch (_) {
+      if (_allowed) setState(() => _message = '紅果首頁相容性檢測失敗，未變更原有設定');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _toggleDirect(ImportedSourceModule item, bool enabled) async {
     if (!_allowed || _busy || widget.activeDigest != null) return;
     final manifest = _direct[item.digest];
@@ -393,6 +432,9 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     try {
       final dir = await _directory();
       if (!_allowed) return;
+      if (widget.store.hongguoImportedHome?.digest == item.digest) {
+        await widget.store.setHongguoImportedHome(null);
+      }
       final manifest = _direct[item.digest];
       if (manifest != null && widget.store.activeDirectSources[manifest.id] == item.digest) {
         await widget.store.setDirectSourceEnabled(manifest.id, item.digest, false);
@@ -464,7 +506,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                     subtitle: SelectableText(
                       '${item.interface}\n${item.size} bytes\nSHA-256: ${item.digest}\n'
                       '靜態依賴提示：${item.hostHints.isEmpty ? '未辨識' : item.hostHints.join('、')}\n'
-                      '${_direct[item.digest] == null ? (item.targetsBuiltInHongguo ? '等待完整相容性驗證・內建紅果仍使用原模組' : '可手動離線測試・未啟用') : widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest ? '直接串流清單・已啟用' : '直接串流清單・已停用'}',
+                      '${_direct[item.digest] == null ? (item.targetsBuiltInHongguo ? (widget.store.hongguoImportedHome?.digest == item.digest ? '已採用 JS 首頁分類・播放仍使用原模組' : '可採用離線首頁分類・播放仍使用原模組') : '可手動離線測試・未啟用') : widget.store.activeDirectSources[_direct[item.digest]!.id] == item.digest ? '直接串流清單・已啟用' : '直接串流清單・已停用'}',
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -480,6 +522,12 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                             tooltip: '開啟直接串流清單',
                             onPressed: _busy ? null : () => _openDirect(item),
                             icon: const Icon(Icons.play_circle_outline),
+                          ),
+                        if (widget.activeDigest == null && item.targetsBuiltInHongguo && !_direct.containsKey(item.digest))
+                          IconButton(
+                            tooltip: widget.store.hongguoImportedHome?.digest == item.digest ? '還原內建首頁分類' : '採用此 JS 首頁分類（離線）',
+                            onPressed: _busy ? null : () => _selectHongguoHome(item),
+                            icon: Icon(widget.store.hongguoImportedHome?.digest == item.digest ? Icons.check_circle : Icons.swap_horiz),
                           ),
                         if (widget.activeDigest == null && !_direct.containsKey(item.digest))
                           IconButton(

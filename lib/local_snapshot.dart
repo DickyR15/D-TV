@@ -21,6 +21,7 @@ class LocalSnapshot {
   static const storageKey = 'localSnapshot.v1';
   static const libraryKeys = {
     'activeDirectSources',
+    'hongguoImportedHome',
     'history',
     'favorites',
     'followStates',
@@ -77,6 +78,7 @@ class LocalSnapshot {
   };
   static const _userSettingKeys = {
     'activeDirectSources',
+    'hongguoImportedHome',
     'source',
     'hideVip',
     'playback',
@@ -115,7 +117,7 @@ class LocalSnapshot {
       globalKeys.contains(key) ||
       libraryKeys.contains(key) ||
       RegExp(
-        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|followChecks|seriesCandidates|mediaHistory|source|hideVip|playback|downloadPreferences|catalogView|recentSearches|playerVolume|danmakuDefaultOffV1|lanRecords|lanSettings|lanReceipts|tvDecoderSafePresetV1|portraitBlurLandscapeDefaultV1|activeDirectSources)$',
+        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|followChecks|seriesCandidates|mediaHistory|source|hideVip|playback|downloadPreferences|catalogView|recentSearches|playerVolume|danmakuDefaultOffV1|lanRecords|lanSettings|lanReceipts|tvDecoderSafePresetV1|portraitBlurLandscapeDefaultV1|activeDirectSources|hongguoImportedHome)$',
       ).hasMatch(key);
 
   Map<String, Object> get values => Map.of(_values);

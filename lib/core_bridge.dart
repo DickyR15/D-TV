@@ -822,10 +822,14 @@ class NativeRepository extends AppRepository {
       'source': source,
       'force': force,
     });
-    return [
+    final native = [
       for (final row in result['items'] as List? ?? const [])
         CatalogCategory.fromJson(Map<String, dynamic>.from(row as Map)),
     ];
+    if (source == 'hongguo') {
+      return access?.hongguoImportedHome?.apply(native) ?? native;
+    }
+    return native;
   }
 
   @override

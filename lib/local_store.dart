@@ -17,6 +17,7 @@ import 'download_preferences.dart';
 import 'catalog_sort.dart';
 import 'follow_state.dart';
 import 'hongguo_series.dart';
+import 'hongguo_imported_home.dart';
 import 'lan_sync_models.dart';
 
 part 'local_store_sync.dart';
@@ -526,6 +527,26 @@ class LocalStore extends ChangeNotifier {
         active.remove(id);
       }
       await _commit({_key('activeDirectSources'): jsonEncode(active)}, trackSync: false);
+      _notify();
+    });
+  }
+
+  /// Only explicitly validated offline home metadata is kept, not script
+  /// execution permission, credentials, media URLs or playback settings.
+  HongguoImportedHome? get hongguoImportedHome {
+    if (locked || !profile.admin) return null;
+    try {
+      final raw = _string(_key('hongguoImportedHome'));
+      return raw == null || raw.isEmpty ? null : HongguoImportedHome.decode(raw);
+    } catch (_) { return null; }
+  }
+
+  Future<void> setHongguoImportedHome(HongguoImportedHome? value) {
+    final epoch = _epoch;
+    return _queue(() async {
+      _requireAdmin();
+      if (epoch != _epoch) throw StateError('目前使用者已變更');
+      await _commit({_key('hongguoImportedHome'): value?.encode() ?? ''}, trackSync: false);
       _notify();
     });
   }
