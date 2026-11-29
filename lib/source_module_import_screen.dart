@@ -84,6 +84,40 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     }
   }
 
+  Future<void> _importOnlineHongguoCandidate() async {
+    if (!_allowed || _busy || widget.activeDigest != null) return;
+    setState(() { _busy = true; _message = null; });
+    try {
+      final repo = NativeRepository()..access = widget.store;
+      final result = await repo.hongguoCandidateReview();
+      if (!_allowed) return;
+      if (result['purpose'] != 'review-only' || result['scriptBase64'] is! String) {
+        throw const FormatException('紅果候選更新用途或格式無效');
+      }
+      final bytes = base64Decode(result['scriptBase64'] as String);
+      final item = ImportedSourceModule.inspect(bytes);
+      if (!item.targetsBuiltInHongguo || item.digest != result['sha256'] ||
+          item.version != result['version']) {
+        throw const FormatException('紅果候選版本或 SHA-256 不符');
+      }
+      await _saveBytes(bytes);
+      if (_allowed) {
+        final warning = result['updateWarning'] as String? ?? '';
+        setState(() => _message = '已匯入完整原始 JS ${item.version}，未改寫任何內容，未自動啟用播放。'
+          '${warning.isEmpty ? "" : "\\n線上檢查：$warning"}');
+      }
+    } on AppFailure catch (error) {
+      if (_allowed) setState(() => _message = error.message);
+    } on FormatException catch (error) {
+      if (_allowed) setState(() => _message = error.message);
+    } catch (_) {
+      if (_allowed) setState(() => _message = '完整候選更新匯入失敗，保留原有版本');
+    } finally {
+      if (_allowed) await _load();
+      else if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _import() async {
     if (!_allowed || _busy) return;
     setState(() { _busy = true; _message = null; });
@@ -470,6 +504,11 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
                   onPressed: _busy ? null : _import,
                   icon: const Icon(Icons.file_open_outlined),
                   label: const Text('選取 .js 檔案'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _importOnlineHongguoCandidate,
+                  icon: const Icon(Icons.cloud_download_outlined),
+                  label: const Text('檢查並匯入紅果完整 JS 候選更新'),
                 ),
                 OutlinedButton.icon(
                   onPressed: _busy ? null : _paste,

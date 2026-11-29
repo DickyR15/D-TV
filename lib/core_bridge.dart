@@ -628,6 +628,12 @@ class NativeRepository extends AppRepository {
   Future<Map<String, dynamic>> catPawRuntimeProbe() =>
       _call({'action': 'catPawRuntimeProbe'});
 
+  Future<Map<String, dynamic>> hongguoCandidateReview({bool refresh = true}) {
+    if (access == null) throw AppFailure('需要已登入的管理員權限');
+    _adminPermission();
+    return _call({'action': 'hongguoCandidateReview', 'command': refresh ? 'refresh' : 'cached'});
+  }
+
   Future<Map<String, dynamic>> customSourcePreview(String script) {
     if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
@@ -681,7 +687,8 @@ class NativeRepository extends AppRepository {
       final epoch = access?.profileEpoch;
       if (!unrestricted && access?.locked == true) throw AppFailure('請先解鎖目前使用者');
       if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe' ||
-          action == 'customSourcePreview' || action == 'customSourceInvoke') _adminPermission();
+          action == 'customSourcePreview' || action == 'customSourceInvoke' ||
+          action == 'hongguoCandidateReview') _adminPermission();
       if (action == 'rankings') {
         _authorize(RankingBoard.sourceForID(input['board'] as String));
       }

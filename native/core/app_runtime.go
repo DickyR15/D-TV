@@ -91,6 +91,8 @@ type Downloader struct {
 	hongguoRemoteRefreshMu sync.Mutex
 	hongguoRemotePackage hongguoSignedPublicPackage
 	hongguoRemoteError string
+	hongguoCandidateMu sync.Mutex
+	hongguoCandidateStartup sync.Once
 	hongguoPlaybackMu sync.Mutex
 	hongguoPlaybackPreferredRoute string
 	hongguoPlaybackPreferredUntil time.Time
@@ -565,6 +567,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 			return nil, fmt.Errorf("必須先更新 D-TV 片源相容性設定才能繼續使用：%w", err)
 		}
 		engine.downloader.checkHongguoPublicModuleUpdate()
+		engine.downloader.checkHongguoCandidateOnce()
 		return map[string]any{
 			"version": "0.2.17",
 			"standalone": true,
@@ -604,6 +607,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return previewCustomSource(ctx, input.CustomScript)
 	case "customSourceInvoke":
 		return invokeCustomSourceWorker(ctx,input.CustomScript,input.CustomMethod,input.CustomArgs,input.CustomHost)
+	case "hongguoCandidateReview":
+		return engine.downloader.hongguoCandidateForReview(ctx,input.Command=="refresh")
 	case "providerCompatibility":
 		if input.Command == "refresh" {
 			if err := engine.downloader.refreshProviderCompatibility(ctx); err != nil {
