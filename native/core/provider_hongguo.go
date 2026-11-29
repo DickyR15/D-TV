@@ -259,13 +259,30 @@ func (d *Downloader) fetchHongguoWebChapters(ctx context.Context, sourceID strin
 	return title, chapters, nil
 }
 
+var hongguoRouterDataMarker = regexp.MustCompile(`(?s)(?:window\.)?_ROUTER_DATA\s*=\s*`)
+var hongguoNextDataScript = regexp.MustCompile(`(?is)<script\b[^>]*\bid\s*=\s*["']__NEXT_DATA__["'][^>]*>(.*?)</script\s*>`)
+
 func parseRouterData(raw string) map[string]any {
-	idx := regexp.MustCompile(`(?s)(?:window\.)?_ROUTER_DATA\s*=\s*`).FindStringIndex(raw)
-	if idx == nil {
-		return nil
+	if idx := hongguoRouterDataMarker.FindStringIndex(raw); idx != nil {
+		// Preserve the primary response's meaning; never replace an
+		// explicitly supplied but invalid router object with another one.
+		return decodeHongguoRouterObject(raw[idx[1]:])
 	}
+	// Some public pages embed data as JSON rather than a JS assignment.
+	// Accept only the same root loaderData contract. Access and episode
+	// checks remain the responsibility of the existing callers.
+	if matches := hongguoNextDataScript.FindAllStringSubmatch(raw, 2); len(matches) == 1 {
+		data := decodeHongguoRouterObject(matches[0][1])
+		if loader, ok := data["loaderData"].(map[string]any); ok && len(loader) > 0 {
+			return data
+		}
+	}
+	return nil
+}
+
+func decodeHongguoRouterObject(raw string) map[string]any {
 	var data map[string]any
-	dec := json.NewDecoder(strings.NewReader(raw[idx[1]:]))
+	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&data); err != nil {
 		return nil

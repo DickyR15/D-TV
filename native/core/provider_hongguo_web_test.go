@@ -78,3 +78,24 @@ func TestHongguoExactChapterIdentity(t *testing.T) {
 		t.Fatal("invalid chapter accepted")
 	}
 }
+
+func TestHongguoRouterNextDataPreservesExactEpisodeIdentity(t *testing.T) {
+	const sid = "7710822671759461438"
+	const vid = "7710822671759461439"
+	const raw = `<script type="application/json" id="__NEXT_DATA__">{"loaderData":{"detail_page":{"isSuccess":true,"seriesDetail":{"series_id":7710822671759461438,"episode_cnt":2,"accessible_episode_cnt":1,"vid_list":[7710822671759461439,7710822671759461440]}}}}</script>`
+	if !hongguoPublicWebEpisodeAllowed(raw,sid,vid) {
+		t.Fatal("valid public page with exact numeric IDs rejected")
+	}
+	if hongguoPublicWebEpisodeAllowed(raw,sid,"7710822671759461440") {
+		t.Fatal("non-public episode accepted")
+	}
+	if parseRouterData(raw+raw)!=nil {
+		t.Fatal("ambiguous embedded router data accepted")
+	}
+	if parseRouterData(`<script>window._ROUTER_DATA=invalid;</script>`+raw)!=nil {
+		t.Fatal("invalid primary router data replaced")
+	}
+	if parseRouterData(`<script id="__NEXT_DATA__">{"props":{"loaderData":{}}}</script>`)!=nil {
+		t.Fatal("unsupported nested data accepted")
+	}
+}

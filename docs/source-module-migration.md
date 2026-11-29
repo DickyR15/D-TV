@@ -35,3 +35,8 @@ Candidate implementation, contract v1.
 - Chaoliu uses the same existing source and playback routes; only metadata assembly is changed. No age-gate, session or decryption changes.
 - Hongguo public-scope diagnostics distinguish incompatible website video identifiers from duplicates without logging IDs or guessing correspondence. This does not resolve anonymous playback. No supplied third-party signing/decryption code is integrated.
 - Existing signed manifest unchanged; remote selection of built-in modules remains possible via a new signed manifest version.
+
+## Candidate update 6 — Hongguo only
+- Added a user-initiated official series-page browser handoff on the Hongguo playback error panel. The exact numeric series identity is validated, no episode mapping is guessed, and no credentials or tokens are transferred. The website may require login. This is an optional external playback path, not restoration of in-app anonymous playback.
+- Added support for a root loaderData JSON script in __NEXT_DATA__, based on the supplied module's public HTML parsing pattern. All existing public scope, identity and media checks remain in effect; malformed primary router data and duplicate script blocks are rejected.
+- Full THL anonymous integration is not implemented: an independently confirmed supported playback interface is still missing. No signing, device-registration or media-decryption code from the supplied script is added. Other providers and player rendering settings are unchanged.

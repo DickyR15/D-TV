@@ -21,6 +21,7 @@ import 'google_cast.dart';
 import 'desktop_mini_window_policy.dart';
 import 'diary_service.dart';
 import 'playback_diagnostics.dart';
+import 'hongguo_official_link.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'playback_loader.dart';
@@ -4948,6 +4949,23 @@ class _PlayerScreenState extends State<PlayerScreen>
                           icon: const Icon(Icons.receipt_long_rounded),
                           label: const Text('檢視播放紀錄'),
                         ),
+                        if (!widget.localOnly &&
+                            hongguoOfficialDetailUri(widget.detail.drama) != null)
+                          FilledButton.tonalIcon(
+                            onPressed: () async {
+                              final uri = hongguoOfficialDetailUri(widget.detail.drama);
+                              if (uri == null) return;
+                              try {
+                                await AppDevice.openExternalUrl(uri.toString());
+                              } catch (_) {
+                                if (mounted && !_closed) {
+                                  _notice('無法開啟紅果官網，請確認裝置已安裝瀏覽器');
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.open_in_new),
+                            label: const Text('前往紅果官網'),
+                          ),
                         if (_currentPosition > 0)
                           FilledButton.tonalIcon(
                             onPressed: () => _retry(fromBeginning: true),
