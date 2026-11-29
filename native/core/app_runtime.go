@@ -505,6 +505,14 @@ func NativeRequest(raw string) (result string) {
 		if source == "" {
 			source = sourceFromDramaID(input.Drama.ID)
 		}
+		if source == sourceHongguo && (input.Action == "resolve" || input.Action == "prepareHandoff" || input.Action == "preload") {
+			if code := hongguoAuthorizationFailureCode(err); code != "" {
+				envelope["code"] = code
+				// Only a fixed, redacted explanation crosses the UI boundary.
+				_, explanation := hongguoPlaybackAccessStatus(err)
+				envelope["error"] = explanation
+			}
+		}
 		if !errors.Is(err, context.Canceled) && (input.Action == "catalog" || input.Action == "detail" || input.Action == "resolve") {
 			nativeState.Lock()
 			engine := nativeState.engine

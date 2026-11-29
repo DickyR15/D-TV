@@ -49,6 +49,18 @@ func hongguoPlaybackAccessStatus(err error) (string, string) {
 	}
 }
 
+// Native UI codes are intentionally limited to observed authorization
+// failures. No inference from HTTP 200 with an empty body.
+func hongguoAuthorizationFailureCode(err error) string {
+	status, _ := hongguoPlaybackAccessStatus(err)
+	switch status {
+	case "signature_rejected", "authentication_required", "verification_required", "protected_media", "access_rejected":
+		return "hongguo_" + status
+	default:
+		return ""
+	}
+}
+
 // A skipped resolver is not a successful request or an unexplained nil error.
 func hongguoAttemptDiagnostic(err error) string {
 	if err == nil {
@@ -208,6 +220,11 @@ func (d *Downloader) recoverHongguoSDKMedia(ctx context.Context, request hongguo
 		errs[candidate.name] = err
 		if ctx.Err() != nil {
 			return providerMedia{}, ctx.Err()
+		}
+		if code := hongguoAuthorizationFailureCode(err); code != "" {
+			_, message := hongguoPlaybackAccessStatus(err)
+			d.recordDiagnostic(diagnosticEvent{Level: "warn", Event: "hongguo.authorization_required", Source: sourceHongguo, Message: "status=" + code})
+			return providerMedia{}, fmt.Errorf("紅果暫時無法播放：%s；%w", message, err)
 		}
 	}
 

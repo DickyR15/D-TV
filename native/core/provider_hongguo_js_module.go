@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	openhongguo "github.com/beilunyang/openhongguo/sdk"
 	"github.com/dop251/goja"
 )
 
@@ -219,8 +220,13 @@ func decodeHongguoJSPlaybackResult(raw string, request hongguoPlaybackRequest, n
 		wire.EpisodeID != request.videoID || wire.DanmakuID != "hongguo:"+request.seriesID+":"+request.videoID {
 		return hongguoModuleResult{}, errors.New("紅果播放結果無效或分集不符")
 	}
-	if wire.DecryptionKey == nil || *wire.DecryptionKey != "" {
+	if wire.DecryptionKey == nil {
 		return hongguoModuleResult{}, errors.New("紅果播放結果未確認為未受保護媒體")
+	}
+	if *wire.DecryptionKey != "" {
+		// Never return or persist a module-supplied media key. Preserve a
+		// typed access failure so the player can offer the official site.
+		return hongguoModuleResult{}, openhongguo.ErrDRMProtected
 	}
 	// Never forward headers from a module to the player. If a URL requires
 	// special credentials, use the platform's supported playback environment.

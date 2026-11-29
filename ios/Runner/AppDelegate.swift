@@ -406,9 +406,14 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
         + "})()");
       return await execute(method,args);
       """
-      webView.callAsyncJavaScript(code, arguments: request, in: nil, contentWorld: .page) { [weak self] result in
-        if case .success(let value) = result, let raw = value as? String { self?.finish(raw) }
-        else { self?.finish(nil) }
+      Task { @MainActor [weak self, weak webView] in
+        guard let self, let webView, self.completion != nil else { return }
+        do {
+          let value = try await webView.callAsyncJavaScript(code, arguments: request, in: nil, contentWorld: .page)
+          self.finish(value as? String)
+        } catch {
+          self.finish(nil)
+        }
       }
     } else { finish(nil) }
   }

@@ -212,6 +212,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
   String _loadingMessage = '正在準備播放';
   String? _error;
+  String _hongguoAuthorizationCode = '';
   String? _lastPlaybackError;
   String? _saveWarning;
   PlaybackPlan? _plan;
@@ -3028,6 +3029,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _loading = true;
       _showLoadingOverlay = false;
       _error = null;
+      _hongguoAuthorizationCode = '';
       _localFailure = false;
       _loadingMessage = switch (recoveryAction) {
         PlaybackRecoveryAction.alternative => '正在切換備用線路',
@@ -3401,6 +3403,10 @@ class _PlayerScreenState extends State<PlayerScreen>
               _localFailure =
                   (error is AppFailure && error.code == 'local_media') ||
                   (widget.localOnly && !_forceOnline);
+              _hongguoAuthorizationCode = widget.detail.drama.source == 'hongguo' && error is AppFailure &&
+                  const {'hongguo_signature_rejected', 'hongguo_authentication_required',
+                    'hongguo_verification_required', 'hongguo_protected_media',
+                    'hongguo_access_rejected'}.contains(error.code) ? error.code : '';
               _error = error is AppFailure
                   ? error.message
                   : error is TimeoutException
@@ -4931,9 +4937,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ColoredBox(
                   color: Colors.black.withValues(alpha: .9),
                   child: StatusPanel(
-                    title: '暫時無法播放',
+                    title: _hongguoAuthorizationCode == 'hongguo_protected_media'
+                        ? '需要平台授權播放' : _hongguoAuthorizationCode == 'hongguo_signature_rejected'
+                        ? '紅果 API 驗證未通過' : '暫時無法播放',
                     message: uiTraditional(_error!),
-                    onRetry: () => _retry(),
+                    onRetry: _hongguoAuthorizationCode.isEmpty ? () => _retry() : null,
                     action: _localFailure ? '重試本機播放' : '重試播放',
                     secondaryAction: Wrap(
                       spacing: 12,
@@ -4966,7 +4974,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                             icon: const Icon(Icons.open_in_new),
                             label: const Text('前往紅果官網'),
                           ),
-                        if (_currentPosition > 0)
+                        if (_currentPosition > 0 && _hongguoAuthorizationCode.isEmpty)
                           FilledButton.tonalIcon(
                             onPressed: () => _retry(fromBeginning: true),
                             icon: const Icon(Icons.restart_alt_rounded),

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	openhongguo "github.com/beilunyang/openhongguo/sdk"
 )
 
 // Versioned data-only contract for a separately maintained, authorized media
@@ -62,7 +64,7 @@ func hongguoModuleMedia(request hongguoPlaybackRequest, result hongguoModuleResu
 		return providerMedia{}, errors.New("紅果播放模組回傳的分集不符")
 	}
 	if result.Protected {
-		return providerMedia{}, errors.New("此影片需要平台支援的授權播放環境")
+		return providerMedia{}, openhongguo.ErrDRMProtected
 	}
 	if result.Duration < 0 || len(result.Streams) > 128 {
 		return providerMedia{}, errors.New("紅果播放模組資料無效")
