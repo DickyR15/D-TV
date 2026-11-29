@@ -18,7 +18,8 @@ func TestPublicFetchHTTPContract(t *testing.T){
   if method=="GET"&&reply.Body!=`{"ok":true}`{t.Fatal("GET body lost")}
  }
  for _,raw:=range []string{
-  `{"url":"https://example.com/","method":"POST","body":"{}"}`,
+  `{"url":"https://example.com/","method":"POST","body":"not-json"}`,
+  `{"url":"https://example.com/","method":"POST","body":"{}","headers":{"Content-Type":"text/plain"}}`,
   `{"url":"https://other.example/"}`,
   `{"url":"https://example.com/","headers":{"Authorization":"fixture"}}`,
   `{"url":"https://example.com/","headers":{"Cookie":"fixture"}}`,
@@ -27,4 +28,16 @@ func TestPublicFetchHTTPContract(t *testing.T){
   `{"url":"https://example.com/","redirect":"follow"}`,
  }{if _,err:=performPublicFetch(context.Background(),client,"example.com",raw);err==nil{t.Fatal("restricted request accepted")}}
  if calls!=2{t.Fatalf("rejected request reached transport: %d",calls)}
+}
+
+func TestPublicJSONPost(t *testing.T){
+ calls:=0
+ client:=&http.Client{Transport:hostTestTransport(func(r *http.Request)(*http.Response,error){
+  calls++
+  body,_:=io.ReadAll(r.Body)
+  if r.Method!="POST"||string(body)!=`{"query":"fixture"}`||!strings.HasPrefix(r.Header.Get("Content-Type"),"application/json"){t.Fatal("POST contract mismatch")}
+  return &http.Response{StatusCode:200,Header:http.Header{"Content-Type":[]string{"application/json"}},Body:io.NopCloser(strings.NewReader(`{"ok":true}`))},nil
+ })}
+ reply,err:=performPublicFetch(context.Background(),client,"example.com",`{"url":"https://example.com/search","method":"POST","headers":{"Content-Type":"application/json"},"body":"{\"query\":\"fixture\"}"}`)
+ if err!=nil||reply.Status!=200||calls!=1{t.Fatalf("POST failed: %v",err)}
 }

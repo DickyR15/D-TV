@@ -250,7 +250,6 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
     var method = 'home';
     var argsText = '[]';
     var host = '';
-    final desktop = Platform.isWindows || Platform.isMacOS;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(builder: (context, update) => AlertDialog(
@@ -266,10 +265,9 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
           ),
           TextField(onChanged: (value) => argsText = value,
             decoration: const InputDecoration(labelText: '函式參數 JSON 陣列', hintText: '[]')),
-          if (desktop) TextField(onChanged: (value) => host = value.trim().toLowerCase(),
+          TextField(onChanged: (value) => host = value.trim().toLowerCase(),
             autocorrect: false, decoration: const InputDecoration(labelText: '核准公開 HTTPS 主機（選填）', hintText: 'example.com')),
-          Text(desktop ? '留空即離線。核准主機只允許 GET，不傳入標頭、Cookie 或帳密，不跟隨重新導向。'
-            : '行動平台目前使用獨立程序離線執行。'),
+          const Text('留空即離線。核准單一公開主機可使用 GET、HEAD、JSON POST；不傳入帳密、Cookie 或專屬簽章，不跟隨重新導向。行動版透過主程序網路橋接，JS 仍維持隔離。'),
         ])),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
@@ -294,7 +292,7 @@ class _SourceModuleImportScreenState extends State<SourceModuleImportScreen> {
       final args = jsonDecode(argsText.isEmpty ? '[]' : argsText);
       if (args is! List || args.length > 4) throw const FormatException('參數必須是最多四項的 JSON 陣列');
       final result = await repo.customSourceInvoke(utf8.decode(bytes), method,
-          List<dynamic>.from(args), allowedHost: desktop ? host : '');
+          List<dynamic>.from(args), allowedHost: host);
       if (!_allowed) return;
       final raw = result['json'];
       if (raw is! String) throw const FormatException('JS 回傳格式無效');

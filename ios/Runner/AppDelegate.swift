@@ -41,7 +41,11 @@ import WebKit
         }
         let worker = DtvOfflineWebWorker()
         self.jsWorker = worker
-        worker.evaluate(input) { [weak self] value in
+        worker.evaluate(input, fetch: { raw, reply in
+          workerChannel.invokeMethod("httpFetch", arguments: raw) { value in
+            reply(value as? String)
+          }
+        }) { [weak self] value in
           self?.jsWorker = nil
           result(value)
         }
@@ -349,12 +353,14 @@ import WebKit
 // A nonpersistent WebKit content process, not a separate iOS executable.
 // Only explicit offline tests. No native host callbacks or account state.
 private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
+  private var fetchBridge: ((String, @escaping (String?) -> Void) -> Void)?
+  private var networkEnabled = false
   private var webView: WKWebView?
   private var completion: ((Any?) -> Void)?
   private var request: [String: Any]?
   private var timer: DispatchWorkItem?
 
-  func evaluate(_ input: String, completion: @escaping (Any?) -> Void) {
+  func evaluate(_ input: String, fetch: @escaping (String, @escaping (String?) -> Void) -> Void, completion: @escaping (Any?) -> Void) {
     self.completion = completion
     guard input.utf8.count <= 1024 * 1024,
           let bytes = input.data(using: .utf8),
@@ -370,10 +376,14 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
             entry.key.range(of: #"^https://hongguoduanju\.com/player/[0-9]{10,}/[0-9]{10,}$"#, options: .regularExpression) != nil &&
             !entry.value.isEmpty && entry.value.utf8.count <= 32 * 1024
           }) else { finish(nil); return }
-    self.request = ["script": script, "method": method, "args": args, "publicPages": publicPages]
+    let host = data["allowedHost"] as? String ?? ""
+    guard host.isEmpty || (publicPages.isEmpty && host.utf8.count <= 253) else { finish(nil); return }
+    networkEnabled = !host.isEmpty
+    fetchBridge = networkEnabled ? fetch : nil
+    self.request = ["script": script, "method": method, "args": args, "publicPages": publicPages, "networkEnabled": networkEnabled]
     let timeout = DispatchWorkItem { [weak self] in self?.finish(nil) }
     self.timer = timeout
-    DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: timeout)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 11, execute: timeout)
     // Block external resource loads in addition to the document CSP.
     let rules = #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#
     WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "dtv-offline-js-v1", encodedContentRuleList: rules) { [weak self] list, _ in
@@ -382,6 +392,9 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(list)
+        if self.networkEnabled, #available(iOS 14.0, *) {
+          config.userContentController.addScriptMessageHandler(DtvHTTPMessageHandler(worker: self), contentWorld: .page, name: "dtvHTTP")
+        }
         let view = WKWebView(frame: .zero, configuration: config)
         self.webView = view
         view.navigationDelegate = self
@@ -401,17 +414,17 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
     self.request = nil
     if #available(iOS 14.0, *) {
       let code = """
-      const execute = new Function("method","args","publicPages", "return (async function(){"
+      const execute = new Function("method","args","publicPages","networkEnabled", "return (async function(){"
         + "var module={exports:{}};var exports=module.exports;"
         + "var XMLHttpRequest=undefined,WebSocket=undefined,RTCPeerConnection=undefined;"
-        + "var fetch=Object.keys(publicPages).length?async function(url,opts){opts=opts||{};if(Object.keys(opts).some(k=>!['method','headers','timeoutMs'].includes(k))||String(opts.method||'GET').toUpperCase()!=='GET'||(opts.headers&&Object.keys(opts.headers).some(k=>!['user-agent','referer','accept'].includes(k.toLowerCase())))||(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))||!Object.prototype.hasOwnProperty.call(publicPages,String(url)))throw Error('public page not approved');const body=publicPages[String(url)];return {status:200,ok:true,headers:{'content-type':'text/html',get:n=>String(n).toLowerCase()==='content-type'?'text/html':null},text:async()=>body,json:async()=>JSON.parse(body)};}:undefined;"
+        + "var fetch=networkEnabled?async function(url,opts){opts=opts||{};if(typeof opts!=='object'||Object.keys(opts).some(k=>!['method','headers','body','redirect','timeoutMs'].includes(k)))throw Error('unsupported fetch options');const raw=JSON.stringify({url:String(url),...opts});const r=JSON.parse(await window.webkit.messageHandlers.dtvHTTP.postMessage(raw));const headers=Object.assign(Object.create(null),r.headers);Object.defineProperty(headers,'get',{value:n=>headers[String(n).toLowerCase()]??null,enumerable:false});return {status:r.status,ok:r.status>=200&&r.status<300,headers,text:async()=>r.body,json:async()=>JSON.parse(r.body)};}:Object.keys(publicPages).length?async function(url,opts){opts=opts||{};if(Object.keys(opts).some(k=>!['method','headers','timeoutMs'].includes(k))||String(opts.method||'GET').toUpperCase()!=='GET'||(opts.headers&&Object.keys(opts.headers).some(k=>!['user-agent','referer','accept'].includes(k.toLowerCase())))||(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))||!Object.prototype.hasOwnProperty.call(publicPages,String(url)))throw Error('public page not approved');const body=publicPages[String(url)];return {status:200,ok:true,headers:{'content-type':'text/html',get:n=>String(n).toLowerCase()==='content-type'?'text/html':null},text:async()=>body,json:async()=>JSON.parse(body)};}:undefined;"
         + script + "\\n;const candidates=[module.exports,typeof spider==='undefined'?null:spider,globalThis];"
         + "const api=candidates.find(x=>x&&typeof x[method]==='function');"
         + "if(!api)throw Error('unsupported');"
         + "if(typeof api.init==='function'&&await api.init({})===false)throw Error('init');"
         + "const value=await api[method](...args);return typeof value==='string'?value:JSON.stringify(value);"
         + "})()");
-      return await execute(method,args,publicPages);
+      return await execute(method,args,publicPages,networkEnabled);
       """
       Task { @MainActor [weak self, weak webView] in
         guard let self, let webView, self.completion != nil else { return }
@@ -425,17 +438,48 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
     } else { finish(nil) }
   }
 
+  fileprivate func requestHTTP(_ raw: String, reply: @escaping (Any?, String?) -> Void) {
+    guard completion != nil, networkEnabled, raw.utf8.count <= 16 * 1024, let bridge = fetchBridge else {
+      reply(nil, "HTTP bridge unavailable"); return
+    }
+    bridge(raw) { [weak self] value in
+      guard let self, self.completion != nil, let value, value.utf8.count <= 512 * 1024 else {
+        reply(nil, "HTTP request failed"); return
+      }
+      reply(value, nil)
+    }
+  }
+
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(nil) }
   private func finish(_ raw: String?) {
     guard let completion else { return }
     self.completion = nil
     timer?.cancel(); timer = nil
     request = nil
+    if #available(iOS 14.0, *) {
+      webView?.configuration.userContentController.removeScriptMessageHandler(forName: "dtvHTTP", contentWorld: .page)
+    }
+    fetchBridge = nil
+    networkEnabled = false
     webView?.stopLoading(); webView?.navigationDelegate = nil; webView = nil
     if let raw, raw.utf8.count <= 256 * 1024,
        let data = raw.data(using: .utf8),
        (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) != nil {
       completion(raw)
     } else { completion(FlutterError(code: "JS_WORKER_FAILED", message: "WebKit JS 執行失敗或逾時", details: nil)) }
+  }
+}
+
+@available(iOS 14.0, *)
+private final class DtvHTTPMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+  weak var worker: DtvOfflineWebWorker?
+  init(worker: DtvOfflineWebWorker) { self.worker = worker }
+  func userContentController(_ userContentController: WKUserContentController,
+                             didReceive message: WKScriptMessage,
+                             replyHandler: @escaping (Any?, String?) -> Void) {
+    guard message.frameInfo.isMainFrame, let worker, let raw = message.body as? String else {
+      replyHandler(nil, "HTTP bridge unavailable"); return
+    }
+    worker.requestHTTP(raw, reply: replyHandler)
   }
 }

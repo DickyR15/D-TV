@@ -84,7 +84,13 @@ type fetchResult struct {
  Headers map[string]string `json:"headers"`
 }
 
-func Evaluate(parent context.Context, input []byte, networkEnabled bool) (result string, err error) {
+func Evaluate(parent context.Context, input []byte, networkEnabled bool) (string,error) {
+ return EvaluateWithBroker(parent,input,networkEnabled,nil)
+}
+
+// A mobile isolated process cannot dial the network itself. Its broker
+// is bound by the caller to the current administrator-approved host.
+func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,broker func(string)(string,error))(result string,err error){
  var req Request
  if len(input)==0||len(input)>InputLimit{return "",errors.New("JS 工作輸入大小無效")}
  dec:=json.NewDecoder(bytes.NewReader(input));dec.DisallowUnknownFields()
@@ -92,7 +98,7 @@ func Evaluate(parent context.Context, input []byte, networkEnabled bool) (result
   return "",errors.New("JS 工作輸入無效")
  }
  switch req.Method {case "home","category","detail","search","play":default:return "",errors.New("不支援的片源函式")}
- if req.AllowedHost!=""&&(!networkEnabled||!hostPattern.MatchString(req.AllowedHost)||strings.HasSuffix(req.AllowedHost,".local")||strings.HasSuffix(req.AllowedHost,".localhost")){
+ if req.AllowedHost!=""&&((!networkEnabled&&broker==nil)||!hostPattern.MatchString(req.AllowedHost)||strings.HasSuffix(req.AllowedHost,".local")||strings.HasSuffix(req.AllowedHost,".localhost")){
   return "",errors.New("網路主機未核准")
  }
  if len(req.PublicPages)>1 || (len(req.PublicPages)>0 && (req.AllowedHost!="" || req.Method!="play")) {return "",errors.New("公開網頁橋接用途無效")}
@@ -122,10 +128,17 @@ func Evaluate(parent context.Context, input []byte, networkEnabled bool) (result
   if err=vm.Set("__dtvFetch",func(raw string) string {
    calls++
    if calls>4||ctx.Err()!=nil{panic(vm.NewTypeError("網路請求超過限制"))}
-   reply,e:=performPublicFetch(ctx,client,req.AllowedHost,raw)
+   if len(raw)>16<<10{panic(vm.NewTypeError("網路請求過大"))}
+   var reply fetchResult
+   var e error
+   if broker!=nil{
+    var payload string
+    payload,e=broker(raw)
+    if e==nil&&(len(payload)>512<<10||json.Unmarshal([]byte(payload),&reply)!=nil){e=errors.New("網路回應格式無效")}
+   }else{reply,e=performPublicFetch(ctx,client,req.AllowedHost,raw)}
    if e!=nil{panic(vm.NewTypeError("公開網路請求失敗或不符合宿主限制"))}
    total+=len(reply.Body)
-   if total>512<<10{panic(vm.NewTypeError("網路回應超過限制"))}
+   if total>512<<10||ctx.Err()!=nil{panic(vm.NewTypeError("網路回應超過限制"))}
    payload,_:=json.Marshal(reply)
    return string(payload)
   });err!=nil{return "",err}

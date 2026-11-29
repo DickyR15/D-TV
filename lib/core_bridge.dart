@@ -646,27 +646,59 @@ class NativeRepository extends AppRepository {
     return _call({'action': 'customSourcePreview', 'customScript': script});
   }
 
+  static bool _mobileJSWorkerBusy = false;
+
   Future<Map<String, dynamic>> customSourceInvoke(String script, String method,
       List<dynamic> args, {String allowedHost = '', Map<String, String> publicPages = const {}}) async {
     if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
     final epoch = access!.profileEpoch;
     if (Platform.isAndroid || Platform.isIOS) {
-      if (allowedHost.isNotEmpty) throw AppFailure('行動版目前僅支援離線隔離測試');
+      if (_mobileJSWorkerBusy) throw AppFailure('JS 工作程序忙碌');
+      if (allowedHost.isNotEmpty && publicPages.isNotEmpty) throw AppFailure('JS 網路模式不相容');
+      const channel = MethodChannel('duanju/js-worker');
       final request = jsonEncode({'script': script, 'method': method, 'args': args,
+        if (allowedHost.isNotEmpty) 'allowedHost': allowedHost,
         if (publicPages.isNotEmpty) 'publicPages': publicPages});
       if (utf8.encode(request).length > 1024 * 1024) throw AppFailure('JS 工作輸入過大');
-      final raw = await const MethodChannel('duanju/js-worker')
-          .invokeMethod<String>('evaluate', request)
-          .timeout(const Duration(seconds: 12));
-      if (access!.locked || !access!.profile.admin || access!.profileEpoch != epoch) {
-        throw AppFailure('使用者已切換，請重新操作');
+      var calls = 0;
+      var total = 0;
+      var active = true;
+      bool valid() => active && access != null && !access!.locked &&
+          access!.profile.admin && access!.profileEpoch == epoch;
+      _mobileJSWorkerBusy = true;
+      try {
+        channel.setMethodCallHandler((call) async {
+          final raw = call.arguments;
+          if (call.method != 'httpFetch' || !valid() || allowedHost.isEmpty ||
+              raw is! String || utf8.encode(raw).length > 16 * 1024 || ++calls > 4) {
+            throw PlatformException(code: 'JS_HTTP_DENIED');
+          }
+          final data = await _call({'action': 'customSourceHTTP',
+            'customHost': allowedHost, 'customHTTP': raw});
+          if (!valid()) throw PlatformException(code: 'JS_HTTP_CANCELLED');
+          final reply = jsonEncode(data);
+          final size = utf8.encode(reply).length;
+          total += size;
+          if (size > 512 * 1024 || total > 512 * 1024) {
+            throw PlatformException(code: 'JS_HTTP_SIZE');
+          }
+          return reply;
+        });
+        final raw = await channel.invokeMethod<String>('evaluate', request)
+            .timeout(const Duration(seconds: 14));
+        if (!valid()) throw AppFailure('使用者已切換，請重新操作');
+        if (raw == null || utf8.encode(raw).length > 256 * 1024) {
+          throw AppFailure('JS 工作結果無效');
+        }
+        jsonDecode(raw);
+        return {'json': raw, 'isolation': Platform.isAndroid ? 'android-isolated-service' : 'webkit-content-process',
+          'network': allowedHost.isNotEmpty};
+      } finally {
+        active = false;
+        channel.setMethodCallHandler(null);
+        _mobileJSWorkerBusy = false;
       }
-      if (raw == null || utf8.encode(raw).length > 256 * 1024) {
-        throw AppFailure('JS 工作結果無效');
-      }
-      jsonDecode(raw);
-      return {'json': raw, 'isolation': Platform.isAndroid ? 'android-isolated-service' : 'webkit-content-process'};
     }
     return _call({'action': 'customSourceInvoke', 'customScript': script,
       'customMethod': method, 'customArgs': args, 'customHost': allowedHost,
@@ -695,7 +727,7 @@ class NativeRepository extends AppRepository {
       final epoch = access?.profileEpoch;
       if (!unrestricted && access?.locked == true) throw AppFailure('請先解鎖目前使用者');
       if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe' ||
-          action == 'customSourcePreview' || action == 'customSourceInvoke' ||
+          action == 'customSourcePreview' || action == 'customSourceInvoke' || action == 'customSourceHTTP' ||
           action == 'hongguoCandidateReview' || action == 'hongguoPublicPage') _adminPermission();
       if (action == 'rankings') {
         _authorize(RankingBoard.sourceForID(input['board'] as String));

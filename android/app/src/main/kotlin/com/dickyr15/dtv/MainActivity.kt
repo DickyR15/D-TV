@@ -614,7 +614,7 @@ open class MainActivity : FlutterActivity() {
                 val request = call.arguments as? String
                 if (call.method != "evaluate") result.notImplemented()
                 else if (request == null) result.error("JS_REQUEST", "JS 工作輸入無效", null)
-                else jsWorkerClient?.evaluate(request, result) ?: result.error("JS_WORKER", "JS 工作程序未就緒", null)
+                else jsWorkerClient?.evaluate(request, result, channel) ?: result.error("JS_WORKER", "JS 工作程序未就緒", null)
             }
         }
         deviceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/device")

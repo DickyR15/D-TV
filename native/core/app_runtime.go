@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"duanjuapp/native/jsworker"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -135,6 +136,7 @@ type nativeInput struct {
 	CustomMethod string `json:"customMethod"`
 	CustomArgs []any `json:"customArgs"`
 	CustomHost string `json:"customHost"`
+	CustomHTTP string `json:"customHTTP"`
 	CustomPublicPages map[string]string `json:"customPublicPages"`
 	LAN              json.RawMessage         `json:"lan"`
 	ExpectedVersions map[string]string       `json:"expectedVersions"`
@@ -607,6 +609,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return catPawRuntimeProbe(ctx)
 	case "customSourcePreview":
 		return previewCustomSource(ctx, input.CustomScript)
+	case "customSourceHTTP":
+		return jsworker.FetchPublic(ctx,input.CustomHost,input.CustomHTTP)
 	case "customSourceInvoke":
 		return invokeCustomSourceWorker(ctx,input.CustomScript,input.CustomMethod,input.CustomArgs,input.CustomHost,input.CustomPublicPages)
 	case "hongguoPublicPage":
