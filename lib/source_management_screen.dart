@@ -568,19 +568,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                     ? _generalSourceFocus(general[index].id)
                     : null,
               ),
-            const Divider(height: 28),
-            ListTile(
-              key: const ValueKey('source-module-import'),
-              leading: const Icon(Icons.file_open_outlined),
-              title: const Text('匯入 JavaScript 片源檔'),
-              subtitle: const Text('本機保存與相容性檢查（尚未啟用外部模組播放）'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => SourceModuleImportScreen(store: widget.store),
-                ),
-              ),
-            ),
             if (hasAdvancedSources) ...[
               const Divider(height: 28),
               if (unlocked) ...[
@@ -613,7 +600,22 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         ];
         final isAdmin = !widget.store.locked && widget.store.profile.admin;
         return Scaffold(
-          appBar: AppBar(title: const Text('片源管理')),
+          appBar: AppBar(
+            title: const Text('片源管理'),
+            actions: [
+              if (isAdmin)
+                IconButton(
+                  key: const ValueKey('source-module-import'),
+                  tooltip: '匯入 JavaScript 片源檔',
+                  icon: const Icon(Icons.file_open_outlined),
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => SourceModuleImportScreen(store: widget.store),
+                    ),
+                  ),
+                ),
+            ],
+          ),
           body: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
