@@ -178,3 +178,35 @@ func TestHongguoTHLStyleModuleRejectsUnsafeOrStaleResults(t *testing.T) {
 		}
 	}
 }
+
+func TestHongguoJSModuleAsyncResult(t *testing.T) {
+	backend, err := newHongguoJSModuleBackend(`
+		async function resolveMedia(seriesId, videoId) {
+			await Promise.resolve();
+			return JSON.stringify({version:1,seriesId,videoId,durationSeconds:90,
+				streams:[{url:"https://example.test/full.mp4",quality:480}]});
+		}
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, err := backend.resolve(context.Background(), hongguoPlaybackRequest{seriesID:"1",videoID:"2"})
+	if err != nil || media.Quality != 480 || media.Duration != 90*time.Second {
+		t.Fatalf("async module result: quality=%d duration=%v err=%v", media.Quality, media.Duration, err)
+	}
+}
+
+func TestHongguoJSModuleRejectsUnsettledPromise(t *testing.T) {
+	for _, script := range []string{
+		"function resolveMedia() { return new Promise(function() {}); }",
+		"async function resolveMedia() { throw Error('fixture'); }",
+	} {
+		backend, err := newHongguoJSModuleBackend(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := backend.resolve(context.Background(), hongguoPlaybackRequest{seriesID:"1",videoID:"2"}); err == nil {
+			t.Fatal("unsettled or rejected promise accepted")
+		}
+	}
+}

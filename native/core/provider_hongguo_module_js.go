@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	hongguoModuleScriptLimit = 256 << 10
+	hongguoModuleScriptLimit = 512 << 10
 	hongguoModuleResultLimit = 256 << 10
 	hongguoModuleExecutionLimit = 2 * time.Second
 )
@@ -112,11 +112,11 @@ func (s *hongguoJSModuleSession) load(parent context.Context, request hongguoPla
 	if err != nil {
 		return hongguoModuleResult{}, errors.New("紅果 JS 模組執行失敗")
 	}
-	raw, ok := value.(goja.String)
-	if !ok || raw.Length() > hongguoModuleResultLimit {
-		return hongguoModuleResult{}, errors.New("紅果 JS 模組回傳格式無效")
+	raw, err := sourceModuleJSONResult(value, hongguoModuleResultLimit)
+	if err != nil {
+		return hongguoModuleResult{}, err
 	}
-	result, err = decodeHongguoJSPlaybackResult(raw.String(), request, time.Now())
+	result, err = decodeHongguoJSPlaybackResult(raw, request, time.Now())
 	if err != nil {
 		return hongguoModuleResult{}, err
 	}
