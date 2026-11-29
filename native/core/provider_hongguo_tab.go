@@ -102,6 +102,11 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 		return providerMedia{}, fmt.Errorf("紅果分集播放介面拒絕請求（%s）", truncate(code, 20))
 	}
 	media, err := hongguoTabClearMedia(req, result)
+	var blocked *hongguoTabProtectionError
+	if errors.As(err, &blocked) {
+		d.recordDiagnostic(diagnosticEvent{Level:"warn", Event:"hongguo.tab_model_protection", Source:sourceHongguo,
+			Message:"stage="+blocked.stage+" field="+blocked.field})
+	}
 	d.hongguoSDKSession.recordPlaybackResult(err)
 	return media, err
 }
@@ -148,8 +153,8 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 	if id := mapString(entry, "vid", "video_id"); id != "" && id != req.videoID {
 		return providerMedia{}, errHongguoTHLMissingModel
 	}
-	if hongguoTabProtected(entry) {
-		return providerMedia{}, openhongguo.ErrDRMProtected
+	if field := hongguoTabProtectionField(entry); field != "" {
+		return providerMedia{}, &hongguoTabProtectionError{stage:"episode",field:field}
 	}
 	model := decodeHongguoVideoModel(entry["video_model"])
 	if len(model) == 0 && hongguoHasVideoList(entry["video_list"]) {
@@ -172,8 +177,8 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 			rows = append(rows, object[key])
 		}
 	}
-	if hongguoTabProtected(model) {
-		return providerMedia{}, openhongguo.ErrDRMProtected
+	if field := hongguoTabProtectionField(model); field != "" {
+		return providerMedia{}, &hongguoTabProtectionError{stage:"model",field:field}
 	}
 	seconds, _ := strconv.ParseFloat(mapString(model, "video_duration", "duration"), 64)
 	var duration time.Duration
@@ -181,14 +186,14 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 		duration = time.Duration(seconds * float64(time.Second))
 	}
 	module := hongguoModuleResult{Version: hongguoModuleContractVersion, SeriesID: req.seriesID, VideoID: req.videoID, Duration: duration}
-	blockedMedia := false
+	blockedField := ""
 	for _, item := range rows {
 		row, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if hongguoTabProtected(row) {
-			blockedMedia = true
+		if field := hongguoTabProtectionField(row); field != "" {
+			if blockedField=="" {blockedField=field}
 			continue
 		}
 		meta := nestedMap(row, "video_meta")
@@ -225,41 +230,61 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 			}
 		}
 	}
-	if len(module.Streams) == 0 && blockedMedia {
-		return providerMedia{}, openhongguo.ErrDRMProtected
+	if len(module.Streams) == 0 && blockedField!="" {
+		return providerMedia{}, &hongguoTabProtectionError{stage:"stream",field:blockedField}
 	}
 	return hongguoModuleMedia(req, module)
 }
 
-// Accept explicitly false or empty metadata, not protection indicators or
-// ambiguous nonempty objects. This path never extracts or decrypts media keys.
+// Preserve the typed access failure. Diagnostics report only a fixed
+// stage and allowlisted field name, never a URL, raw model or key.
+type hongguoTabProtectionError struct { stage,field string }
+func (e *hongguoTabProtectionError) Error() string {
+	return fmt.Sprintf("紅果播放模型未通過驗證（stage=%s field=%s）",e.stage,e.field)
+}
+func (e *hongguoTabProtectionError) Unwrap() error { return openhongguo.ErrDRMProtected }
+
+// Boolean flags may be serialized as JSON booleans, 0, "0" or "false".
+// Do not apply these coercions to keys, licenses or encryption methods.
+func hongguoTabExplicitFalse(value any) bool {
+	switch field:=value.(type) {
+	case bool: return !field
+	case json.Number: return string(field)=="0"
+	case float64: return field==0
+	case int: return field==0
+	case string: return field=="0"||strings.EqualFold(field,"false")
+	default: return false
+	}
+}
+
 func hongguoTabProtected(value map[string]any) bool {
+	return hongguoTabProtectionField(value)!=""
+}
+
+func hongguoTabProtectionField(value map[string]any) string {
 	for _, key := range []string{"encrypt", "preview", "is_preview", "drm", "spade_a", "license_url", "encryption_method", "key_seed"} {
-		switch field := value[key].(type) {
+		field:=value[key]
+		if (key=="encrypt"||key=="preview"||key=="is_preview"||key=="drm")&&hongguoTabExplicitFalse(field){continue}
+		switch field := field.(type) {
 		case nil:
 		case bool:
-			if field {
-				return true
-			}
+			if field {return key}
 		case string:
-			if field != "" {
-				return true
-			}
+			if field != "" {return key}
 		default:
-			return true
+			return key
 		}
 	}
 	if field, exists := value["encrypt_info"]; exists && field != nil {
 		info, ok := field.(map[string]any)
-		if !ok {
-			return true
-		}
+		if !ok {return "encrypt_info"}
 		for key, item := range info {
-			if (key == "encrypt" && item == false) || item == nil || item == "" {
+			if (key == "encrypt" && hongguoTabExplicitFalse(item)) || item == nil || item == "" {
 				continue
 			}
-			return true
+			// Unknown nested field names are not safe to echo in logs.
+			return "encrypt_info"
 		}
 	}
-	return false
+	return ""
 }

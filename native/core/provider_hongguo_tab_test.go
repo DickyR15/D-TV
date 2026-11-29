@@ -113,3 +113,27 @@ func TestHongguoTHLEmptyBodyAndMissingModelAreDistinct(t *testing.T) {
 		t.Fatalf("expected missing model, not empty HTTP body: %v", err)
 	}
 }
+
+func TestHongguoTabExplicitFalseRepresentations(t *testing.T) {
+	for _,flag:=range []any{false,json.Number("0"),float64(0),"0","false","FALSE"} {
+		for _,key:=range []string{"encrypt","preview","is_preview","drm"} {
+			if field:=hongguoTabProtectionField(map[string]any{key:flag});field!=""{t.Fatalf("explicit false flag %s rejected",key)}
+		}
+		if hongguoTabProtected(map[string]any{"encrypt_info":map[string]any{"encrypt":flag}}){t.Fatal("explicit false nested flag rejected")}
+	}
+	for _,value:=range []map[string]any{
+		{"encrypt":true},{"preview":json.Number("1")},{"drm":"true"},{"spade_a":"0"},{"key_seed":"false"},
+		{"encrypt_info":map[string]any{"encrypt":false,"unknown":"fixture"}},
+	}{
+		if !hongguoTabProtected(value){t.Fatal("protection indication ignored")}
+	}
+	req:=hongguoPlaybackRequest{seriesID:"123456",videoID:"123457"}
+	result,err:=decodeHongguoTHLResponse([]byte(`{"data":{"123457":{"video_model":{"encrypt":0,"video_list":[{"main_url":"https://media.test/full.mp4","preview":"false","video_meta":{"codec_type":"h264","definition":"1080p"}}]}}}}`),"")
+	if err!=nil{t.Fatal(err)}
+	if media,err:=hongguoTabClearMedia(req,result);err!=nil||media.Quality!=1080{t.Fatalf("explicit clear model failed: %v",err)}
+	result,err=decodeHongguoTHLResponse([]byte(`{"data":{"123457":{"video_model":{"video_list":[{"main_url":"https://media.test/protected.mp4","encrypt_info":{"encrypt":true},"video_meta":{"codec_type":"h264","definition":"1080p"}}]}}}}`),"")
+	if err!=nil{t.Fatal(err)}
+	_,err=hongguoTabClearMedia(req,result)
+	var blocked *hongguoTabProtectionError
+	if !errors.Is(err,openhongguo.ErrDRMProtected)||!errors.As(err,&blocked)||blocked.stage!="stream"||blocked.field!="encrypt_info"{t.Fatalf("protection diagnosis missing: %v",err)}
+}
