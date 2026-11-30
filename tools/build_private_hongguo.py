@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 
-DIGEST = "d2c739348d5b92830aa3986c2e71346863b3595d671012211a9620a97d72bd08"
+DIGEST = "b6d0f5fa3fc20a6dd0df66fb3ff86b870a0bfff0ff64378533701db7193dc2cd"
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "assets" / "hongguo" / "hongguo.js"
 

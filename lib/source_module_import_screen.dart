@@ -168,7 +168,7 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
           children: [
             const Text('僅保留內建紅果專用 JS 規格，不支援一般 JS 匯入或紅果帳號登入。其他片源使用原有解析。'),
             const SizedBox(height: 12),
-            Text(_item == null ? '指定原始模組尚未安裝' : '模組版本：${_item!.version}'),
+            Text(_item == null ? '指定免登入紅果模組尚未安裝' : '模組版本：${_item!.version}（免登入）'),
             Text(selected ? '目前：紅果專用 JS 播放（相容性驗證中）' : '目前：原生播放解析'),
             const SizedBox(height: 12),
             FilledButton(onPressed: _busy || _item == null || selected ? null : () => _select(false),

@@ -73,7 +73,7 @@ class DtvJsWorkerClient(private val context: Context) {
         val bound = runCatching { context.bindService(Intent(context, DtvJsWorkerService::class.java),
             connection, Context.BIND_AUTO_CREATE) }.getOrDefault(false)
         if (!bound) { finish(null); return }
-        timeout = Runnable { finish(null) }.also { handler.postDelayed(it, 11000) }
+        timeout = Runnable { finish(null) }.also { handler.postDelayed(it, 35000) }
     }
     private fun finish(value: String?) {
         val result = pending ?: return

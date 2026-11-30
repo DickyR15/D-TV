@@ -672,7 +672,7 @@ class NativeRepository extends AppRepository {
         channel.setMethodCallHandler((call) async {
           final raw = call.arguments;
           if (call.method != 'httpFetch' || !valid() || allowedHost.isEmpty ||
-              raw is! String || utf8.encode(raw).length > 16 * 1024 || ++calls > 4) {
+              raw is! String || utf8.encode(raw).length > 16 * 1024 || ++calls > 8) {
             throw PlatformException(code: 'JS_HTTP_DENIED');
           }
           final data = await _call({'action': 'customSourceHTTP',
@@ -681,13 +681,13 @@ class NativeRepository extends AppRepository {
           final reply = jsonEncode(data);
           final size = utf8.encode(reply).length;
           total += size;
-          if (size > 512 * 1024 || total > 512 * 1024) {
+          if (size > 512 * 1024 || total > 768 * 1024) {
             throw PlatformException(code: 'JS_HTTP_SIZE');
           }
           return reply;
         });
         final raw = await channel.invokeMethod<String>('evaluate', request)
-            .timeout(const Duration(seconds: 14));
+            .timeout(const Duration(seconds: 38));
         if (!valid()) throw AppFailure('使用者已切換，請重新操作');
         if (raw == null || utf8.encode(raw).length > 256 * 1024) {
           throw AppFailure('JS 工作結果無效');

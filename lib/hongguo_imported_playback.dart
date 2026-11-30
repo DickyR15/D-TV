@@ -16,7 +16,7 @@ import 'models.dart';
 /// the exact URL against the official public episode data.
 String hongguoImportedPublicResult(String raw, String videoId) {
   final result = jsonDecode(raw);
-  if (result is! Map || result['parse'] != 0 ||
+  if (result is! Map ||
       (result['episodeId'] != null && result['episodeId'] != videoId)) {
     throw const FormatException('紅果 JS 未取得相符的影片播放資料');
   }
@@ -46,6 +46,13 @@ String hongguoImportedPublicResult(String raw, String videoId) {
       throw const FormatException('紅果 JS 回報未知播放錯誤');
     }
     throw FormatException('紅果 JS：$message ($code)');
+  }
+  if (result['parse'] != 0) {
+    throw const FormatException('紅果 JS 未取得直接播放資料');
+  }
+  final expiresAt = intValue(result['expiresAt']);
+  if (expiresAt > 0 && expiresAt <= DateTime.now().millisecondsSinceEpoch) {
+    throw const FormatException('紅果 JS 回傳影片網址已到期');
   }
   if (result['decryptionKey'] != null && result['decryptionKey'] != '') {
     throw const FormatException('此影片需要平台授權播放環境');

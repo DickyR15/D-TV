@@ -366,7 +366,7 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
           let bytes = input.data(using: .utf8),
           let data = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
           let script = data["script"] as? String, !script.isEmpty, script.utf8.count <= 512 * 1024,
-          let method = data["method"] as? String, ["home","category","detail","search","play"].contains(method),
+          let method = data["method"] as? String, ["home","category","detail","search","play","suggestions","rankingBoards","rankings","recommendations","seriesSeasons"].contains(method),
           let args = data["args"] as? [Any], args.count <= 4 else {
       finish(nil); return
     }
@@ -383,7 +383,7 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
     self.request = ["script": script, "method": method, "args": args, "publicPages": publicPages, "networkEnabled": networkEnabled]
     let timeout = DispatchWorkItem { [weak self] in self?.finish(nil) }
     self.timer = timeout
-    DispatchQueue.main.asyncAfter(deadline: .now() + 11, execute: timeout)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 35, execute: timeout)
     // Block external resource loads in addition to the document CSP.
     let rules = #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#
     WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "dtv-offline-js-v1", encodedContentRuleList: rules) { [weak self] list, _ in
@@ -417,7 +417,7 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
       const execute = new Function("method","args","publicPages","networkEnabled", "return (async function(){"
         + "var module={exports:{}};var exports=module.exports;"
         + "var XMLHttpRequest=undefined,WebSocket=undefined,RTCPeerConnection=undefined;"
-        + "var fetch=networkEnabled?async function(url,opts){opts=opts||{};if(typeof opts!=='object'||Object.keys(opts).some(k=>!['method','headers','body','redirect','timeoutMs'].includes(k)))throw Error('unsupported fetch options');const raw=JSON.stringify({url:String(url),...opts});const r=JSON.parse(await window.webkit.messageHandlers.dtvHTTP.postMessage(raw));const headers=Object.assign(Object.create(null),r.headers);Object.defineProperty(headers,'get',{value:n=>headers[String(n).toLowerCase()]??null,enumerable:false});return {status:r.status,ok:r.status>=200&&r.status<300,headers,text:async()=>r.body,json:async()=>JSON.parse(r.body)};}:Object.keys(publicPages).length?async function(url,opts){opts=opts||{};if(Object.keys(opts).some(k=>!['method','headers','timeoutMs'].includes(k))||String(opts.method||'GET').toUpperCase()!=='GET'||(opts.headers&&Object.keys(opts.headers).some(k=>!['user-agent','referer','accept'].includes(k.toLowerCase())))||(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))||!Object.prototype.hasOwnProperty.call(publicPages,String(url)))throw Error('public page not approved');const body=publicPages[String(url)];return {status:200,ok:true,headers:{'content-type':'text/html',get:n=>String(n).toLowerCase()==='content-type'?'text/html':null},text:async()=>body,json:async()=>JSON.parse(body)};}:undefined;"
+        + "var fetch=networkEnabled?async function(url,opts){opts=opts||{};if(typeof opts!=='object'||Object.keys(opts).some(k=>!['method','headers','body','redirect','timeoutMs'].includes(k)))throw Error('unsupported fetch options');const raw=JSON.stringify({url:String(url),...opts});const r=JSON.parse(await window.webkit.messageHandlers.dtvHTTP.postMessage(raw));const headers=Object.assign(Object.create(null),r.headers);Object.defineProperties(headers,{get:{value:n=>headers[String(n).toLowerCase()]??null,enumerable:false},has:{value:n=>Object.prototype.hasOwnProperty.call(r.headers,String(n).toLowerCase()),enumerable:false},entries:{value:()=>Object.entries(r.headers)[Symbol.iterator](),enumerable:false},forEach:{value:fn=>Object.entries(r.headers).forEach(([k,v])=>fn(v,k,headers)),enumerable:false}});return {status:r.status,ok:r.status>=200&&r.status<300,headers,text:async()=>r.body,json:async()=>JSON.parse(r.body)};}:Object.keys(publicPages).length?async function(url,opts){opts=opts||{};if(Object.keys(opts).some(k=>!['method','headers','timeoutMs'].includes(k))||String(opts.method||'GET').toUpperCase()!=='GET'||(opts.headers&&Object.keys(opts.headers).some(k=>!['user-agent','referer','accept'].includes(k.toLowerCase())))||(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))||!Object.prototype.hasOwnProperty.call(publicPages,String(url)))throw Error('public page not approved');const body=publicPages[String(url)];return {status:200,ok:true,headers:{'content-type':'text/html',get:n=>String(n).toLowerCase()==='content-type'?'text/html':null},text:async()=>body,json:async()=>JSON.parse(body)};}:undefined;"
         + script + "\\n;const candidates=[module.exports,typeof spider==='undefined'?null:spider,globalThis];"
         + "const api=candidates.find(x=>x&&typeof x[method]==='function');"
         + "if(!api)throw Error('unsupported');"

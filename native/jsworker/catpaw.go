@@ -97,7 +97,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
  if dec.Decode(&req)!=nil||dec.Decode(new(any))!=io.EOF||len(req.Script)==0||len(req.Script)>ScriptLimit||len(req.Args)>4{
   return "",errors.New("JS 工作輸入無效")
  }
- switch req.Method {case "home","category","detail","search","play":default:return "",errors.New("不支援的片源函式")}
+ switch req.Method {case "home","category","detail","search","play","suggestions","rankingBoards","rankings","recommendations","seriesSeasons":default:return "",errors.New("不支援的片源函式")}
  if req.AllowedHost!=""&&((!networkEnabled&&broker==nil)||!hostPattern.MatchString(req.AllowedHost)||strings.HasSuffix(req.AllowedHost,".local")||strings.HasSuffix(req.AllowedHost,".localhost")){
   return "",errors.New("網路主機未核准")
  }
@@ -109,7 +109,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
  args,err:=json.Marshal(req.Args)
  if err!=nil||len(args)>64<<10{return "",errors.New("片源參數無效")}
  limit:=2*time.Second
- if req.AllowedHost!=""{limit=8*time.Second}
+ if req.AllowedHost!=""{limit=32*time.Second}
  ctx,cancel:=context.WithTimeout(parent,limit)
  defer cancel()
  vm:=goja.New()
@@ -127,7 +127,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
   calls,total:=0,0
   if err=vm.Set("__dtvFetch",func(raw string) string {
    calls++
-   if calls>4||ctx.Err()!=nil{panic(vm.NewTypeError("網路請求超過限制"))}
+   if calls>8||ctx.Err()!=nil{panic(vm.NewTypeError("網路請求超過限制"))}
    if len(raw)>16<<10{panic(vm.NewTypeError("網路請求過大"))}
    var reply fetchResult
    var e error
@@ -138,7 +138,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
    }else{reply,e=performPublicFetch(ctx,client,req.AllowedHost,raw)}
    if e!=nil{panic(vm.NewTypeError("公開網路請求失敗或不符合宿主限制"))}
    total+=len(reply.Body)
-   if total>512<<10||ctx.Err()!=nil{panic(vm.NewTypeError("網路回應超過限制"))}
+   if total>768<<10||ctx.Err()!=nil{panic(vm.NewTypeError("網路回應超過限制"))}
    payload,_:=json.Marshal(reply)
    return string(payload)
   });err!=nil{return "",err}
@@ -147,7 +147,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
    if(typeof opts!=="object"||Object.keys(opts).some(k=>!["method","headers","body","redirect","timeoutMs"].includes(k)))throw Error("網路請求參數不受支援");
    const r=JSON.parse(__dtvFetch(JSON.stringify({url:String(url),...opts})));
    const headers=Object.assign(Object.create(null),r.headers);
-   Object.defineProperty(headers,"get",{value:n=>headers[String(n).toLowerCase()]??null,enumerable:false});
+   Object.defineProperties(headers,{get:{value:n=>headers[String(n).toLowerCase()]??null,enumerable:false},has:{value:n=>Object.prototype.hasOwnProperty.call(r.headers,String(n).toLowerCase()),enumerable:false},entries:{value:()=>Object.entries(r.headers)[Symbol.iterator](),enumerable:false},forEach:{value:fn=>Object.entries(r.headers).forEach(([k,v])=>fn(v,k,headers)),enumerable:false}});
    return {status:r.status,ok:r.status>=200&&r.status<300,headers,text:async()=>r.body,json:async()=>JSON.parse(r.body)};
   };`);err!=nil{return "",err}
  }
