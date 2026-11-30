@@ -129,16 +129,17 @@ class LocalStore extends ChangeNotifier {
         final playbackKey = activeId == 'default'
             ? 'hongguoImportedPlayback'
             : 'profile.$activeId.hongguoImportedPlayback';
-        if (migrated[playbackKey] != preferredHongguoModuleDigest) {
+        final saved = migrated[playbackKey] as String?;
+        if (saved != nativeHongguoPlaybackSelection) {
           try {
             final module = await readPreferredHongguo();
-            // The requested new bundled version is selected on upgrade only
-            // when its exact bytes are actually present. A local legacy native
-            // choice is not silently overridden without an installed asset.
-            if (module != null &&
-                (migrated[playbackKey] != nativeHongguoPlaybackSelection ||
-                 (module.bundled && migrated[playbackKey] == null))) {
-              migrated[playbackKey] = preferredHongguoModuleDigest;
+            final selection = hongguoStartupSelection(saved, installed: module != null);
+            if (selection != saved) {
+              if (selection == null) {
+                migrated.remove(playbackKey);
+              } else {
+                migrated[playbackKey] = selection;
+              }
               auxiliaryChanged = true;
             }
           } catch (_) {

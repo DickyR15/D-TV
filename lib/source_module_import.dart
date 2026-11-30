@@ -11,6 +11,14 @@ const preferredHongguoModuleDigest =
     'b6d0f5fa3fc20a6dd0df66fb3ff86b870a0bfff0ff64378533701db7193dc2cd';
 const nativeHongguoPlaybackSelection = 'native';
 
+/// Missing bytes cannot activate a resolver. A deliberately selected native
+/// mode remains sticky; a missing/obsolete JS selection may recover when
+/// the exact pinned module is installed again.
+String? hongguoStartupSelection(String? saved, {required bool installed}) {
+  if (saved == nativeHongguoPlaybackSelection) return saved;
+  return installed ? preferredHongguoModuleDigest : null;
+}
+
 bool isPreferredHongguoModule(ImportedSourceModule item) =>
     item.targetsBuiltInHongguo && item.digest == preferredHongguoModuleDigest;
 

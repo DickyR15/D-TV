@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -27,6 +28,7 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
   ImportedSourceModule? _item;
   bool? _bundled;
   String? _message;
+  String? _localPath;
 
   bool get _allowed => mounted && !widget.store.locked &&
       widget.store.profile.admin && widget.store.profileEpoch == _epoch;
@@ -55,6 +57,8 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
     if (!_allowed) return;
     setState(() => _busy = true);
     try {
+      final localPath = await preferredHongguoLocalPath();
+      if (_allowed) setState(() => _localPath = localPath);
       final module = await readPreferredHongguo();
       if (module == null) throw const FormatException('模組尚未安裝');
       final item = ImportedSourceModule.inspect(module.bytes);
@@ -66,6 +70,12 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
     }
   }
 
+  Future<void> _copyLocalPath() async {
+    if (!_allowed || _busy || _localPath == null) return;
+    await Clipboard.setData(ClipboardData(text: _localPath!));
+    if (_allowed) setState(() => _message = '已複製本機指定模組完整路徑');
+  }
+
   Future<void> _select(bool native) async {
     if (!_allowed || _busy) return;
     setState(() { _busy = true; _message = null; });
@@ -75,7 +85,7 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
       await widget.store.setHongguoImportedPlayback(native ? '' : preferredHongguoModuleDigest);
       if (_allowed) setState(() => _message = native
           ? '已還原內建紅果原生播放解析'
-          : '已採用指定紅果 JS；原始檔未修改');
+          : '已採用指定紅果 JS 公開播放驗證模式；原始檔未修改');
     } catch (_) {
       if (_allowed) setState(() => _message = '紅果模組切換失敗，請檢查本機模組');
     } finally {
@@ -186,6 +196,16 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
             const SizedBox(height: 12),
             Text(_item == null ? '指定免登入紅果模組尚未安裝' : '模組版本：${_item!.version}（免登入）'),
             if (_item != null) Text(_bundled == true ? '來源：安裝檔內建資源' : '來源：本機已驗證模組'),
+            if (_localPath != null) ...[
+              const SizedBox(height: 8),
+              const Text('本機指定模組路徑（僅接受目前指定 SHA-256）：'),
+              SelectableText(_localPath!),
+              OutlinedButton.icon(onPressed: _busy ? null : _copyLocalPath,
+                icon: const Icon(Icons.copy), label: const Text('複製 JS 放置路徑')),
+              OutlinedButton.icon(onPressed: _busy ? null : _load,
+                icon: const Icon(Icons.refresh), label: const Text('重新偵測本機模組')),
+              const Text('放置已授權原始檔後重新啟動；若先前明確選擇原生，請手動選用指定模組。'),
+            ],
             Text(selected ? '目前：紅果 JS 公開網頁播放驗證模式' : '目前：原生播放解析'),
             const Text('App API 取流尚未接通；離線驗證通過不代表線上播放成功。'),
             Text(savedHome ? '首頁：已採用離線 JS 分類' : autoHome ? '首頁：自動驗證離線 JS 分類，失敗保留原生' : '首頁：原生分類'),
