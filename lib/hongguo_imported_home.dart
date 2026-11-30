@@ -68,8 +68,15 @@ class HongguoImportedHome {
 
   List<CatalogCategory> apply(List<CatalogCategory> native) {
     final ids = native.map((row) => row.id).toSet();
-    if (!ids.contains('') || native.length != categories.length + 1 ||
+    if (!ids.contains('') || ids.length != native.length ||
         !categories.every((row) => ids.contains(row.id))) return native;
-    return [native.firstWhere((row) => row.id.isEmpty), ...categories];
+    // Only reorder/rename the three known native IDs. Preserve any extra
+    // native categories in their original positions; never add unknown IDs.
+    final replacements = categories.iterator;
+    final known = categories.map((row) => row.id).toSet();
+    return [
+      for (final row in native)
+        if (known.contains(row.id)) (replacements..moveNext()).current else row,
+    ];
   }
 }

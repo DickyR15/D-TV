@@ -17,6 +17,8 @@ import 'source_status.dart';
 import 'source_module_import.dart';
 import 'hongguo_bundled_module.dart';
 import 'hongguo_imported_playback.dart';
+import 'hongguo_imported_home.dart';
+import 'hongguo_home_session.dart';
 import 'ranking_models.dart';
 import 'cover_decoder.dart';
 import 'catalog_updates.dart';
@@ -265,6 +267,7 @@ class NativeRepository extends AppRepository {
   int _readSequence = 0;
   final _activeReads = <String, int>{};
   final _detailCache = <String, _DramaDetailCacheEntry>{};
+  final _hongguoHomeSession = HongguoHomeSession();
   final _seriesSeasonsCache = <String, _SeriesSeasonsCacheEntry>{};
   final _seriesSeasonsInFlight = <String, Future<List<DramaSeason>>>{};
   int _seriesCacheGeneration = 0;
@@ -355,6 +358,7 @@ class NativeRepository extends AppRepository {
     await _call({'action': 'clearSourceCache'});
     _coverPaths.clear();
     _detailCache.clear();
+    _hongguoHomeSession.clear();
     _seriesCacheGeneration++;
     _seriesSeasonsCache.clear();
     _seriesSeasonsInFlight.clear();
@@ -647,6 +651,33 @@ class NativeRepository extends AppRepository {
     return _call({'action': 'customSourcePreview', 'customScript': script});
   }
 
+  /// Execute only the pinned module's offline home(false). No API transport
+  /// or session credentials are passed to the isolated worker.
+  Future<HongguoImportedHome> verifyHongguoOfflineHome() async {
+    _authorize('hongguo');
+    _adminPermission();
+    final store = access!;
+    final epoch = store.profileEpoch;
+    bool valid() => identical(access, store) && !store.locked &&
+        store.profile.admin && store.profileEpoch == epoch &&
+        store.allowsSource('hongguo');
+    final module = await readPreferredHongguo();
+    if (!valid() || module == null) {
+      throw AppFailure('指定免登入紅果模組尚未安裝或無效');
+    }
+    final item = ImportedSourceModule.inspect(module.bytes);
+    if (!isPreferredHongguoModule(item)) {
+      throw AppFailure('紅果模組識別無效');
+    }
+    final result = await customSourceInvoke(utf8.decode(module.bytes), 'home', [false]);
+    if (!valid()) throw AppFailure('使用者已切換，請重新操作');
+    final raw = result['json'];
+    if (raw is! String) throw AppFailure('紅果 JS 首頁資料無效');
+    final home = HongguoImportedHome.fromHome(item.digest, item.version, raw);
+    DiaryService.add('[HongguoJS] stage=offline_home_verified source=${module.bundled ? 'bundled' : 'local'} categories=${home.categories.length}');
+    return home;
+  }
+
   static bool _mobileJSWorkerBusy = false;
 
   Future<Map<String, dynamic>> customSourceInvoke(String script, String method,
@@ -876,7 +907,26 @@ class NativeRepository extends AppRepository {
         CatalogCategory.fromJson(Map<String, dynamic>.from(row as Map)),
     ];
     if (source == 'hongguo') {
-      return access?.hongguoImportedHome?.apply(native) ?? native;
+      final store = access;
+      if (store == null) return native;
+      final epoch = store.profileEpoch;
+      final explicit = store.hongguoImportedHome;
+      if (explicit != null) return explicit.apply(native);
+      if (background || !store.hongguoAutomaticHome) return native;
+      final home = await _hongguoHomeSession.load(
+        epoch: epoch,
+        digest: preferredHongguoModuleDigest,
+        force: force,
+        valid: () => identical(access, store) &&
+            store.profileEpoch == epoch && store.hongguoAutomaticHome,
+        fetch: verifyHongguoOfflineHome,
+      );
+      _authorize(source);
+      if (!identical(access, store) || store.profileEpoch != epoch) {
+        throw AppFailure('使用者已切換，請重新操作');
+      }
+      return (store.hongguoImportedHome ??
+          (store.hongguoAutomaticHome ? home : null))?.apply(native) ?? native;
     }
     return native;
   }

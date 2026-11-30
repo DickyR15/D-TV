@@ -569,6 +569,14 @@ class LocalStore extends ChangeNotifier {
     } catch (_) { return null; }
   }
 
+  /// An empty stored value means the administrator explicitly chose native.
+  /// A missing or obsolete saved home is eligible for the selected pinned JS.
+  bool get hongguoAutomaticHome =>
+      !locked && profile.admin && allowsSource('hongguo') &&
+      hongguoImportedPlaybackDigest == preferredHongguoModuleDigest &&
+      _string(_key('hongguoImportedHome')) != '' &&
+      hongguoImportedHome == null;
+
   Future<void> setHongguoImportedHome(HongguoImportedHome? value) {
     final epoch = _epoch;
     return _queue(() async {
