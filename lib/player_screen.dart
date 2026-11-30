@@ -735,11 +735,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       final initialIndex = _index;
       final initialPosition = widget.initialPosition;
       final initialPlan = handoff?.plan ?? widget.preparedPlan;
-      // Wait until the first frame has attached the video texture/surface.
+      // Wait for the first Flutter UI frame, not a decoded video frame.
       // Cold iOS MPV startup can race an open() from initState; entering the
       // same player again works because its output is already initialized.
       DiaryService.add(
-        '[PlayStartup] waiting_first_frame platform=${Platform.operatingSystem} '
+        '[PlayStartup] waiting_ui_frame platform=${Platform.operatingSystem} '
         'preparedPlan=${initialPlan != null}',
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -755,7 +755,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           return;
         }
         DiaryService.add(
-          '[PlayStartup] first_frame_ready platform=${Platform.operatingSystem} '
+          '[PlayStartup] ui_frame_ready media_verified=false platform=${Platform.operatingSystem} '
           'preparedPlan=${initialPlan != null}',
         );
         _play(

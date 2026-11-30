@@ -83,7 +83,12 @@ func performPublicFetch(parent context.Context,client *http.Client,host,raw stri
  request,cancel,err:=buildPublicFetch(parent,host,raw)
  defer cancel()
  if err!=nil{return out,err}
- response,err:=client.Do(request)
+ // Enforce this contract even if a caller provides a client with a
+ // different redirect policy. Do not mutate a shared client or use its jar.
+ bounded:=*client
+ bounded.Jar=nil
+ bounded.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
+ response,err:=bounded.Do(request)
  if err!=nil{return out,err}
  defer response.Body.Close()
  // Expose manual redirect status only, never follow automatically. The

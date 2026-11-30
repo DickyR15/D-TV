@@ -1122,18 +1122,28 @@ class NativeRepository extends AppRepository {
     if (episode.vip) throw AppFailure('此分集需要平台授權');
     final ids = hongguoImportedEpisodeIds(drama, episode);
     if (ids == null) throw AppFailure('紅果分集識別無效，請重新整理詳情');
+    DiaryService.add('[HongguoJS] stage=module_lookup sequence=$sequence');
     final module = await readPreferredHongguo();
     check();
     if (module == null || digest != preferredHongguoModuleDigest) {
       throw AppFailure('指定紅果 JS 未封裝或本機檔案無效，請檢查紅果模組設定');
     }
     final bytes = module.bytes;
+    DiaryService.add('[HongguoJS] stage=module_verified source=${module.bundled ? 'bundled' : 'local'} sequence=$sequence');
     // The main native core fetches and verifies this exact public episode
     // first. The isolated worker receives only a bounded public projection.
-    final projected = await _call({
-      'action': 'hongguoPublicPage', 'drama': drama.toJson(),
-      'chapter': episode.raw,
-    });
+    DiaryService.add('[HongguoJS] stage=public_episode_verify sequence=$sequence');
+    final Map<String, dynamic> projected;
+    try {
+      projected = await _call({
+        'action': 'hongguoPublicPage', 'drama': drama.toJson(),
+        'chapter': episode.raw,
+      });
+    } catch (_) {
+      check();
+      DiaryService.add('[HongguoJS] stage=public_episode_rejected js_executed=false sequence=$sequence');
+      rethrow;
+    }
     check();
     final address = 'https://hongguoduanju.com/player/${ids.$1}/${ids.$2}';
     final body = projected['body'];
@@ -1142,17 +1152,20 @@ class NativeRepository extends AppRepository {
       throw AppFailure('紅果公開網頁橋接資料無效');
     }
     Map<String, dynamic> result;
+    DiaryService.add('[HongguoJS] stage=invoke_play transport=public_projection sequence=$sequence');
     try {
       result = await customSourceInvoke(utf8.decode(bytes), 'play', [
         '官方直鏈', address, [if (quality > 0) {'quality': quality}],
       ], publicPages: {address: body});
     } catch (_) {
       check();
+      DiaryService.add('[HongguoJS] stage=invoke_failed sequence=$sequence');
       throw AppFailure('紅果 JS play() 無法執行：公開網頁橋接不支援所需 App API 介面');
     }
     check();
     final raw = result['json'];
     if (raw is! String) throw AppFailure('紅果 JS 未回傳播放結果');
+    DiaryService.add('[HongguoJS] stage=result_received sequence=$sequence');
     final String selected;
     try {
       selected = hongguoImportedPublicResult(raw, ids.$2);
@@ -1169,6 +1182,7 @@ class NativeRepository extends AppRepository {
       'quality': quality, 'force': true, 'sequence': sequence,
     }));
     try { check(); } catch (_) { await release(plan.session); rethrow; }
+    DiaryService.add('[HongguoJS] stage=public_plan_verified sequence=$sequence quality=${plan.quality}');
     return plan;
   }
 

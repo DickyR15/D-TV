@@ -29,9 +29,13 @@ Future<HongguoModuleBytes?> readBundledHongguo({AssetBundle? bundle}) async {
   }
 }
 
+Future<HongguoModuleBytes?>? _bundledModule;
+
 Future<HongguoModuleBytes?> readPreferredHongguo() async {
-  final bundled = await readBundledHongguo();
-  if (bundled != null) return bundled;
+  final bundled = await (_bundledModule ??= readBundledHongguo());
+  if (bundled != null) {
+    return HongguoModuleBytes(Uint8List.fromList(bundled.bytes), bundled: true);
+  }
   try {
     final root = await getApplicationSupportDirectory();
     final file = File(p.join(root.path, 'D TV', 'imported-module-review',
