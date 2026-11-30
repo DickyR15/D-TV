@@ -17,3 +17,22 @@ expected = dict(data, version=1, protected=False)
 if json.loads(result.stdout) != expected:
     raise SystemExit("DTV JS worker offline fixture mismatch")
 print("DTV JS worker offline fixture passed")
+
+# Also exercise the actual CatPaw entry point packaged with the desktop
+# application (rather than only the older resolveMedia interface).
+fixture = """
+module.exports = {
+  init: async () => true,
+  home: async (filter) => {
+    if (filter !== false || typeof fetch !== 'undefined') throw Error('offline expected');
+    return {class:[{type_id:'real-drama',type_name:'真人劇'},
+      {type_id:'comic-drama',type_name:'漫劇'},{type_id:'ai-drama',type_name:'AI劇'}],filters:{}};
+  }
+};
+"""
+request = json.dumps({"script": fixture, "method": "home", "args": [False]}).encode()
+result = subprocess.run([sys.argv[1]], input=request, capture_output=True, timeout=10, check=True)
+home = json.loads(result.stdout)
+if [row["type_id"] for row in home["class"]] != ["real-drama", "comic-drama", "ai-drama"]:
+    raise SystemExit("DTV CatPaw offline home fixture mismatch")
+print("DTV CatPaw offline home fixture passed")

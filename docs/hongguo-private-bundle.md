@@ -1,8 +1,10 @@
-# 紅果指定模組：私人建置封裝
+# 指定免登入紅果 JS：本機私人建置
+在已取得模組使用及私人封裝授權的環境，使用 D-TV 現行平台建置腳本。公開 CI 不含指定原始 JS，且私人工具拒絕 CI 環境。請勿公開散布可解包取得非公開簽章材料的安裝檔。
 
-使用已取得授權的指定原始模組，在本機建置環境執行 tools/build_private_hongguo.py，指定 --module 原始檔路徑、--private-authorized 及 windows/macos/apk/ipa。腳本驗證 SHA-256，原始位元組不改寫，建置時暫放 Flutter 資源目錄，結束移除暫存。請先依既有平台建置指引準備 Flutter、原生核心與依賴。不得將含非公開簽章設定的安裝檔公開發行；Flutter assets 可被解包，GitHub 公開 CI 不包含此檔。
+Windows 範例（在 Git 專案根目錄，Flutter、Go、.NET SDK 及原有建置依賴已安裝）：
 
-D-TV 優先讀取安裝檔內資源，再讀取舊本機檔；僅接受指定 SHA-256。未明確選擇原生解析的本機使用者，在啟動時可採用已驗證模組。D-TV 其他內建片源與資料不變。
+    python tools/build_private_hongguo.py --module "D:\\private\\hongguo_no_login.js" --private-authorized --output "D:\\DTV-private" windows
 
-這只是封裝及載入機制，沒有公開上傳原始 JS、沒有生成或發布包含該檔的安裝檔，沒有接通紅果專屬簽章或工作階段，也沒有宣稱完整 App API 播放相容。現有公開分集與授權驗證保持不變。
-公開 CI 產物不含指定免登入 JS。可於「紅果 JS 模組」查看實際來源及執行離線首頁驗證；若未安裝會明確顯示。自動首頁只在管理員選定指定模組、且未明確還原原生首頁時啟用。
+其他平台使用 apk、macos、ipa；iOS 可選 --export-options。Android 預設 Universal + MPV Embed。預設保留全部片源，--standard-only 才切換一般版。
+工具驗證原始檔 SHA-256，使用獨立臨時 Git worktree 執行完整原生核心／Flutter／平台封裝流程，重新開啟 ZIP/APK/IPA 或唯讀掛載 DMG，確認唯一資源及位元組；只複製通過驗證的私人產物至專案外，移除臨時 worktree。不建立或上傳 Release。
+安裝後可於「紅果 JS 模組」確認來源為安裝檔內建資源並進行離線 home(false) 驗證。未經授權的 App API 簽章、裝置工作階段、受保護影片播放仍未接通；公開網頁及原生授權驗證保持不變。
