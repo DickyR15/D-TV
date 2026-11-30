@@ -37,7 +37,7 @@ void main() {
     final detail = DramaDetail(const Drama(id: 'hongguo:$id', source: 'hongguo',
         title: '原始', episodesVerified: true, episodes: 1), [episode]);
     final result = HongguoJsCatalog.detailMetadata(jsonEncode({'list': [
-      {...row, 'vod_play_url': '第1集$' 'https://example.test/unverified.mp4'}
+      {...row, 'vod_play_url': r'第1集$https://example.test/unverified.mp4'}
     ]}), detail);
     expect(result.drama.title, '測試短劇');
     expect(result.drama.episodes, 1);
