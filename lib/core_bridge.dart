@@ -121,6 +121,8 @@ abstract class AppRepository {
       throw AppFailure('目前環境不支援清除片源快取');
   final catalogUpdates = CatalogUpdates();
   Future<void> cancelPreload() async {}
+  /// Null means the current repository can attempt foreground preloading.
+  String? preloadUnavailableReason(Drama drama) => null;
   Future<PlaybackPlan?> preload(
     Drama drama,
     Episode episode, {
@@ -401,6 +403,10 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<void> cancelPreload() => _cancelReads('preload');
+
+  @override
+  String? preloadUnavailableReason(Drama drama) =>
+      _usesImportedHongguoPlayback(drama) ? 'hongguo_js_foreground_only' : null;
 
   @override
   Future<PlaybackPlan?> preload(

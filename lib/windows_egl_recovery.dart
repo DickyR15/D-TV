@@ -1,0 +1,38 @@
+/// Bounded early fallback policy for a verified, opened Windows video.
+/// An EGL warning is not sufficient: require continuously advancing playback
+/// without dimensions for five seconds. The owning screen allows one restart.
+class WindowsEglRecovery {
+  DateTime? _started;
+  Duration? _lastPosition;
+  bool _triggered = false;
+
+  void reset() {
+    _started = null;
+    _lastPosition = null;
+    _triggered = false;
+  }
+
+  bool observe({
+    required bool eligible,
+    required bool hasVideoDimensions,
+    required Duration position,
+    required DateTime now,
+  }) {
+    if (_triggered) return false;
+    if (!eligible || hasVideoDimensions) {
+      reset();
+      return false;
+    }
+    final previous = _lastPosition;
+    _lastPosition = position;
+    if (previous == null || position <= previous ||
+        position - previous > const Duration(seconds: 6)) {
+      _started = now;
+      return false;
+    }
+    final start = _started ??= now;
+    if (now.difference(start) < const Duration(seconds: 5)) return false;
+    _triggered = true;
+    return true;
+  }
+}

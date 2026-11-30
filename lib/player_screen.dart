@@ -27,6 +27,7 @@ import 'models.dart';
 import 'playback_loader.dart';
 import 'playback_preloader.dart';
 import 'playback_recovery.dart';
+import 'windows_egl_recovery.dart';
 import 'playback_controls_visibility.dart';
 import 'playback_preferences.dart';
 import 'playback_startup_visibility.dart';
@@ -228,6 +229,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   late final bool _useMpvEmbedForThisPlayer;
   late final bool _windowsSoftwareRendering;
   bool _windowsEglFailure = false;
+  final _windowsEglRecovery = WindowsEglRecovery();
   static const _windowsSoftwareRenderingKey = 'windowsSoftwareVideoRendering';
   bool _tvDecoderPolicyMigrated = false;
   bool _portraitBlurDefaultMigrationRequested = false;
@@ -667,9 +669,25 @@ class _PlayerScreenState extends State<PlayerScreen>
       (_) => _saveProgress(),
     );
     _healthTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_closed || !_acceptErrors || _loading || _error != null) return;
+      if (_closed || !_acceptErrors || _loading || _error != null) {
+        _windowsEglRecovery.reset();
+        return;
+      }
       final state = _player.state;
       final now = DateTime.now();
+      if (_windowsEglRecovery.observe(
+        eligible: _canRecoverWindowsEgl && _foreground && _playIntent &&
+            state.playing && !state.buffering && !state.completed &&
+            _openedIndex == _index && widget.store.profileEpoch == _profileEpoch &&
+            !widget.store.locked,
+        hasVideoDimensions: (state.width ?? 0) > 0 || (state.height ?? 0) > 0,
+        position: state.position,
+        now: now,
+      )) {
+        DiaryService.add('[VideoOutput] windows_egl_no_video_recovery generation=$_generation');
+        unawaited(_recover(reason: 'windows_egl_no_video'));
+        return;
+      }
       if (_recoveryBudgetPendingReset &&
           _recoveryStability.observe(
             position: state.position,
@@ -1513,6 +1531,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _enhancement.setForeground(_foreground);
     _syncPreload();
     _health.reset();
+    _windowsEglRecovery.reset();
     if (!visible) _interactions.cancel();
     if (pauseWhenHidden &&
         !visible &&
@@ -2673,6 +2692,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
+  bool get _canRecoverWindowsEgl =>
+      Platform.isWindows && _windowsEglFailure &&
+      !_windowsSoftwareRendering && !widget.recoveryRestarted &&
+      widget.handoff == null && !widget.desktopMiniPlayer && !_desktopMiniActive &&
+      widget.playerFactory == null && widget.videoBuilder == null &&
+      _plan != null && _plan!.url.isNotEmpty && !_plan!.local;
+
   Future<void> _recover({required String reason}) async {
     final current = _plan;
     if (_closed ||
@@ -2686,6 +2712,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     _errorTimer?.cancel();
     _pendingError = false;
     final position = _currentPosition;
+    if (reason == 'windows_egl_no_video' && _canRecoverWindowsEgl) {
+      DiaryService.add('[Recovery] recreate_player reason=windows_egl_no_video software=true generation=$_generation');
+      await _recreatePlayerForRecovery(current, position, windowsSoftware: true);
+      return;
+    }
     final androidRedFruit = Platform.isAndroid &&
         const {'hongguo', 'redfruit'}.contains(widget.detail.drama.source);
     final duoduoSource = widget.detail.drama.source == 'duoduo';
@@ -2869,6 +2900,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _playIntent = !_player.state.playing;
     if (_playIntent) _enhancement.mediaReady();
     _health.reset();
+    _windowsEglRecovery.reset();
     if (_playIntent && _player.state.completed) {
       unawaited(_play(_index));
       return;
@@ -2994,6 +3026,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         : 'api';
     _preloader.clear();
     final ticket = ++_generation;
+    _windowsEglRecovery.reset();
     if (recoveryAction == null) _lastPlaybackError = null;
     _enhancement.suspend();
     _seekSequence++;

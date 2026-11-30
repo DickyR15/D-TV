@@ -51,6 +51,7 @@ class PlaybackPreloader extends ChangeNotifier {
   int _generation = 0;
   bool _closed = false, loading = false;
   String error = '';
+  String? _unavailableReason;
   void _release(PlaybackPlan plan) {
     if (plan.session.isEmpty) return;
     unawaited(repository.release(plan.session).catchError((Object _) {}));
@@ -64,6 +65,9 @@ class PlaybackPreloader extends ChangeNotifier {
           : bytes > 0
           ? '下一集已準備 · 預取 ${(bytes / 1024).ceil()} KB'
           : '下一集播放網址已準備';
+    }
+    if (_unavailableReason == 'hongguo_js_foreground_only') {
+      return '紅果 JS 暫不支援預載入，切換集數時取得播放資料';
     }
     if (loading || _delay != null) return '正在準備下一集';
     return error.isNotEmpty ? '下一集預載入暫不可用，切換集數時會重新取得' : '播放後段會提前準備下一集';
@@ -79,14 +83,23 @@ class PlaybackPreloader extends ChangeNotifier {
     bool online = false,
   }) {
     if (_closed) return;
-    if (detailPage && drama.source == 'hongguo') {
-      clear();
-      DiaryService.add(
-        '[NextEpisodePreload] skipped source=hongguo dramaId=${drama.id} episode=${episode.number} reason=foreground_playback_required',
-      );
+    final identity = _key(drama, episode, quality, online);
+    final unavailable = detailPage && drama.source == 'hongguo'
+        ? 'foreground_playback_required'
+        : repository.preloadUnavailableReason(drama);
+    if (unavailable != null) {
+      if (_identity != identity || _unavailableReason != unavailable) {
+        clear();
+        _identity = identity;
+        _unavailableReason = unavailable;
+        DiaryService.add(
+          '[NextEpisodePreload] skipped source=${drama.source} dramaId=${drama.id} episode=${episode.number} reason=$unavailable',
+        );
+        notifyListeners();
+      }
       return;
     }
-    final identity = _key(drama, episode, quality, online);
+    if (_unavailableReason != null) clear();
     if (_identity != identity) {
       clear();
       _identity = identity;
@@ -253,6 +266,7 @@ class PlaybackPreloader extends ChangeNotifier {
     _ready = null;
     _readyResolveMs = 0;
     _identity = null;
+    _unavailableReason = null;
     _retryAt = DateTime(2000);
     error = '';
     if (old != null) _release(old);
