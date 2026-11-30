@@ -12,3 +12,29 @@ func TestIsolatedHTTPBroker(t *testing.T){
  if err!=nil||calls!=1||!strings.Contains(result,`"ok":true`){t.Fatalf("broker failed: %v",err)}
  if _,err:=Evaluate(context.Background(),raw,false);err==nil{t.Fatal("isolated network opened without broker")}
 }
+
+func TestPublicPlaybackHTTPContractFixture(t *testing.T){
+ // Synthetic media provider: no real provider endpoint, signature, token
+ // or decryption material. Exercise the POST -> HEAD -> result contract.
+ script:=`module.exports={play:async(flag,id,flags)=>{
+   const response=await fetch("https://example.com/model",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id})});
+   if(!response.ok)throw Error("model failed");
+   const model=await response.json();
+   const probe=await fetch(model.url,{method:"HEAD",headers:{"Accept":"video/*"},timeoutMs:5000});
+   if(!probe.ok||probe.headers.get("Content-Type")!=="video/mp4")throw Error("media rejected");
+   return {parse:0,url:model.url,episodeId:id,quality:model.quality,qualities:[model.quality],expiresAt:model.expiresAt};
+ }}`
+ req:=Request{Method:"play",AllowedHost:"example.com",Script:script,Args:[]any{"public","12345678901",[]any{}}}
+ raw,_:=json.Marshal(req)
+ calls:=0
+ result,err:=EvaluateWithBroker(context.Background(),raw,false,func(payload string)(string,error){
+  calls++
+  if calls==1 {
+   if !strings.Contains(payload,`"method":"POST"`){t.Fatal("expected POST")}
+   return `{"status":200,"body":"{\"url\":\"https://example.com/fixture.mp4\",\"quality\":1080,\"expiresAt\":2000000000000}","headers":{"content-type":"application/json"}}`,nil
+  }
+  if calls!=2||!strings.Contains(payload,`"method":"HEAD"`){t.Fatal("expected one HEAD")}
+  return `{"status":200,"body":"","headers":{"content-type":"video/mp4"}}`,nil
+ })
+ if err!=nil||calls!=2||!strings.Contains(result,`"episodeId":"12345678901"`)||!strings.Contains(result,`"quality":1080`){t.Fatalf("fixture contract failed: %v",err)}
+}

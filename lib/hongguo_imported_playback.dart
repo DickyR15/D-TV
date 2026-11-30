@@ -47,11 +47,18 @@ String hongguoImportedPublicResult(String raw, String videoId) {
     }
     throw FormatException('紅果 JS：$message ($code)');
   }
+  if (result['episodeId'] != videoId) {
+    throw const FormatException('紅果 JS 未回傳相符的分集識別');
+  }
   if (result['parse'] != 0) {
     throw const FormatException('紅果 JS 未取得直接播放資料');
   }
-  final expiresAt = intValue(result['expiresAt']);
-  if (expiresAt > 0 && expiresAt <= DateTime.now().millisecondsSinceEpoch) {
+  final expiryValue = result['expiresAt'];
+  if (expiryValue != null && (expiryValue is! int || expiryValue < 0)) {
+    throw const FormatException('紅果 JS 播放有效期限格式無效');
+  }
+  final expiresAt = expiryValue is int ? expiryValue : 0;
+  if (expiresAt > 0 && expiresAt <= DateTime.now().millisecondsSinceEpoch + 5000) {
     throw const FormatException('紅果 JS 回傳影片網址已到期');
   }
   if (result['decryptionKey'] != null && result['decryptionKey'] != '') {
@@ -67,4 +74,79 @@ String hongguoImportedPublicResult(String raw, String videoId) {
     throw const FormatException('紅果 JS 回傳的影片網址無效');
   }
   return url;
+}
+
+/// Shared JS-to-native playback contract used by the production repository.
+/// A worker result cannot grant access: the native verifier must authorize
+/// the episode first, and independently approve the exact proposed URL.
+/// This bridge deliberately does not provision third-party API credentials.
+Future<PlaybackPlan> resolveHongguoVerifiedPublicPlayback({
+  required String seriesId,
+  required String videoId,
+  required int quality,
+  required void Function() ensureCurrent,
+  required Future<Map<String, dynamic>> Function() verifyPublicEpisode,
+  required Future<Map<String, dynamic>> Function(
+    List<dynamic> args, Map<String, String> publicPages,
+  ) invoke,
+  required Future<PlaybackPlan> Function(String selected) approve,
+  required Future<void> Function(String session) release,
+  required void Function(String stage) report,
+}) async {
+  ensureCurrent();
+  report('public_episode_verify');
+  final Map<String, dynamic> projected;
+  try {
+    projected = await verifyPublicEpisode();
+  } catch (_) {
+    ensureCurrent();
+    report('public_episode_rejected js_executed=false');
+    rethrow;
+  }
+  ensureCurrent();
+  final address = 'https://hongguoduanju.com/player/$seriesId/$videoId';
+  final body = projected['body'];
+  if (projected['url'] != address || body is! String || body.isEmpty ||
+      utf8.encode(body).length > 32 * 1024) {
+    throw const FormatException('紅果公開網頁橋接資料無效');
+  }
+  report('invoke_play transport=public_projection');
+  final Map<String, dynamic> result;
+  try {
+    result = await invoke(
+      ['官方直鏈', address, [if (quality > 0) {'quality': quality}]],
+      {address: body},
+    );
+  } catch (_) {
+    ensureCurrent();
+    report('invoke_failed');
+    throw const FormatException('紅果 JS play() 無法執行：公開網頁橋接不支援所需 App API 介面');
+  }
+  ensureCurrent();
+  final raw = result['json'];
+  if (raw is! String || utf8.encode(raw).length > 256 * 1024) {
+    throw const FormatException('紅果 JS 未回傳有效播放結果');
+  }
+  report('result_received');
+  final selected = hongguoImportedPublicResult(raw, videoId);
+  ensureCurrent();
+  report('native_candidate_verify');
+  final plan = await approve(selected);
+  try {
+    ensureCurrent();
+    if (plan.url.trim().isEmpty || plan.decryptionKey.isNotEmpty) {
+      throw const FormatException('已驗證的公開播放資料無效');
+    }
+    if (plan.expiresAt > 0 &&
+        plan.expiresAt <= DateTime.now().millisecondsSinceEpoch + 5000) {
+      throw const FormatException('已驗證的播放網址即將到期');
+    }
+    report('public_plan_verified quality=${plan.quality}');
+    return plan;
+  } catch (_) {
+    if (plan.session.isNotEmpty) {
+      try { await release(plan.session); } catch (_) {}
+    }
+    rethrow;
+  }
 }

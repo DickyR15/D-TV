@@ -1186,60 +1186,29 @@ class NativeRepository extends AppRepository {
     }
     final bytes = module.bytes;
     DiaryService.add('[HongguoJS] stage=module_verified source=${module.bundled ? 'bundled' : 'local'} sequence=$sequence');
-    // The main native core fetches and verifies this exact public episode
-    // first. The isolated worker receives only a bounded public projection.
-    DiaryService.add('[HongguoJS] stage=public_episode_verify sequence=$sequence');
-    final Map<String, dynamic> projected;
     try {
-      projected = await _call({
-        'action': 'hongguoPublicPage', 'drama': drama.toJson(),
-        'chapter': episode.raw,
-      });
-    } catch (_) {
-      check();
-      DiaryService.add('[HongguoJS] stage=public_episode_rejected js_executed=false sequence=$sequence');
-      rethrow;
-    }
-    check();
-    final address = 'https://hongguoduanju.com/player/${ids.$1}/${ids.$2}';
-    final body = projected['body'];
-    if (projected['url'] != address || body is! String || body.isEmpty ||
-        utf8.encode(body).length > 32 * 1024) {
-      throw AppFailure('紅果公開網頁橋接資料無效');
-    }
-    Map<String, dynamic> result;
-    DiaryService.add('[HongguoJS] stage=invoke_play transport=public_projection sequence=$sequence');
-    try {
-      result = await customSourceInvoke(utf8.decode(bytes), 'play', [
-        '官方直鏈', address, [if (quality > 0) {'quality': quality}],
-      ], publicPages: {address: body});
-    } catch (_) {
-      check();
-      DiaryService.add('[HongguoJS] stage=invoke_failed sequence=$sequence');
-      throw AppFailure('紅果 JS play() 無法執行：公開網頁橋接不支援所需 App API 介面');
-    }
-    check();
-    final raw = result['json'];
-    if (raw is! String) throw AppFailure('紅果 JS 未回傳播放結果');
-    DiaryService.add('[HongguoJS] stage=result_received sequence=$sequence');
-    final String selected;
-    try {
-      selected = hongguoImportedPublicResult(raw, ids.$2);
+      return await resolveHongguoVerifiedPublicPlayback(
+        seriesId: ids.$1, videoId: ids.$2, quality: quality,
+        ensureCurrent: check,
+        verifyPublicEpisode: () => _call({
+          'action': 'hongguoPublicPage', 'drama': drama.toJson(),
+          'chapter': episode.raw,
+        }),
+        invoke: (args, pages) => customSourceInvoke(
+          utf8.decode(bytes), 'play', args, publicPages: pages),
+        approve: (selected) async => PlaybackPlan.fromJson(await _call({
+          'action': 'resolve',
+          'command': 'importedHongguoPublic',
+          'importedHongguoURL': selected,
+          'drama': drama.toJson(), 'chapter': episode.raw, 'index': episode.number,
+          'quality': quality, 'force': true, 'sequence': sequence,
+        })),
+        release: release,
+        report: (stage) => DiaryService.add('[HongguoJS] stage=$stage sequence=$sequence'),
+      );
     } on FormatException catch (error) {
       throw AppFailure(error.message);
     }
-    // Native public episode authorization and exact candidate validation are
-    // mandatory. No script-supplied headers, keys or arbitrary URL reach MPV.
-    final plan = PlaybackPlan.fromJson(await _call({
-      'action': 'resolve',
-      'command': 'importedHongguoPublic',
-      'importedHongguoURL': selected,
-      'drama': drama.toJson(), 'chapter': episode.raw, 'index': episode.number,
-      'quality': quality, 'force': true, 'sequence': sequence,
-    }));
-    try { check(); } catch (_) { await release(plan.session); rethrow; }
-    DiaryService.add('[HongguoJS] stage=public_plan_verified sequence=$sequence quality=${plan.quality}');
-    return plan;
   }
 
   @override
