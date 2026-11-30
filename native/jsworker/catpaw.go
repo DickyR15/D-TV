@@ -121,6 +121,35 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
   if ctx.Err()!=nil{result,err="",ctx.Err()}
  }()
  if _,err=vm.RunString("var module={exports:{}};var exports=module.exports;");err!=nil{return "",err}
+ if _,err=vm.RunString(`function dtvResponse(r,url){
+ const values=Object.create(null);
+ for(const [name,value] of Object.entries(r.headers||{})){
+   if(typeof value==='string')values[String(name).toLowerCase()]=value;
+ }
+ const headers=Object.assign(Object.create(null),values);
+ Object.defineProperties(headers,{
+   get:{value:n=>values[String(n).toLowerCase()]??null,enumerable:false},
+   has:{value:n=>Object.prototype.hasOwnProperty.call(values,String(n).toLowerCase()),enumerable:false},
+   entries:{value:()=>Object.entries(values)[Symbol.iterator](),enumerable:false},
+   keys:{value:()=>Object.keys(values)[Symbol.iterator](),enumerable:false},
+   values:{value:()=>Object.values(values)[Symbol.iterator](),enumerable:false},
+   forEach:{value:(fn,self)=>Object.entries(values).forEach(([k,v])=>fn.call(self,v,k,headers)),enumerable:false},
+   [Symbol.iterator]:{value:()=>Object.entries(values)[Symbol.iterator](),enumerable:false}
+ });
+ return {status:r.status,ok:r.status>=200&&r.status<300,url:String(url),redirected:false,headers,
+   text:async()=>r.body,json:async()=>JSON.parse(r.body)};
+}
+function dtvProjectionOptions(opts){
+ if(!opts||typeof opts!=='object'||Array.isArray(opts))throw Error('unsupported fetch options');
+ if(Object.keys(opts).some(k=>!['method','headers','timeoutMs','redirect'].includes(k))||String(opts.method||'GET').toUpperCase()!=='GET')throw Error('public GET only');
+ if(opts.redirect!==undefined&&!['manual','error'].includes(opts.redirect))throw Error('redirect not approved');
+ if(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))throw Error('invalid timeout');
+ if(opts.headers!==undefined&&opts.headers!==null){
+   if(typeof opts.headers!=='object')throw Error('invalid headers');
+   const pairs=Array.isArray(opts.headers)?opts.headers:Object.entries(opts.headers);
+   if(pairs.length>32||pairs.some(p=>!Array.isArray(p)||p.length!==2||typeof p[0]!=='string'||!['user-agent','referer','accept'].includes(p[0].toLowerCase())||typeof p[1]!=='string'||p[1].length>2048||/[\r\n\x00]/.test(p[1])))throw Error('header not approved');
+ }
+}`);err!=nil{return "",err}
  if req.AllowedHost!="" {
   client:=publicClient(req.AllowedHost)
   defer client.CloseIdleConnections()
@@ -146,9 +175,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
    opts=opts||{};
    if(typeof opts!=="object"||Object.keys(opts).some(k=>!["method","headers","body","redirect","timeoutMs"].includes(k)))throw Error("網路請求參數不受支援");
    const r=JSON.parse(__dtvFetch(JSON.stringify({url:String(url),...opts})));
-   const headers=Object.assign(Object.create(null),r.headers);
-   Object.defineProperties(headers,{get:{value:n=>headers[String(n).toLowerCase()]??null,enumerable:false},has:{value:n=>Object.prototype.hasOwnProperty.call(r.headers,String(n).toLowerCase()),enumerable:false},entries:{value:()=>Object.entries(r.headers)[Symbol.iterator](),enumerable:false},forEach:{value:fn=>Object.entries(r.headers).forEach(([k,v])=>fn(v,k,headers)),enumerable:false}});
-   return {status:r.status,ok:r.status>=200&&r.status<300,headers,text:async()=>r.body,json:async()=>JSON.parse(r.body)};
+   return dtvResponse(r,url);
   };`);err!=nil{return "",err}
  }
  if len(req.PublicPages)>0 {
@@ -157,11 +184,9 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
   });err!=nil{return "",err}
   if _,err=vm.RunString(`globalThis.fetch=async function(url,opts){
    opts=opts||{};
-   if(Object.keys(opts).some(k=>!["method","headers","timeoutMs"].includes(k))||String(opts.method||"GET").toUpperCase()!=="GET")throw Error("只允許公開 GET");
-   if(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))throw Error("請求逾時設定無效");
-   if(opts.headers&&Object.keys(opts.headers).some(k=>!["user-agent","referer","accept"].includes(k.toLowerCase())))throw Error("不支援此標頭");
+   dtvProjectionOptions(opts);
    const body=__dtvPublicPage(String(url));
-   return {status:200,ok:true,headers:{"content-type":"text/html",get:n=>String(n).toLowerCase()==="content-type"?"text/html":null},text:async()=>body,json:async()=>JSON.parse(body)};
+   return dtvResponse({status:200,headers:{"content-type":"text/html"},body},url);
   };`);err!=nil{return "",err}
  }
  if _,err=vm.RunString(req.Script);err!=nil{return "",errors.New("片源 JS 初始化失敗")}

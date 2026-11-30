@@ -1,5 +1,8 @@
-# 原始 JS 宿主相容原則
+# hongguo_no_login.js 宿主對應
 
-hongguo(6).js 保持原始位元組；相容性修改集中於 D-TV。公開網頁投影的 fetch 支援 timeoutMs（資料已在宿主取得，因此不另發網路請求）、headers.get() 與 content-type 屬性。play() 已知錯誤代碼以繁中呈現，任意錯誤內容不輸出。Android/桌面共用 Go worker，iOS WebKit 對齊回應格式。
-
-本次不新增 App API 簽章、任意 POST、裝置註冊或影片解密介面，也不將公開投影誤稱為完整動態網路。完整 App API 相容性仍待經授權的宿主規格及真實播放驗證。原始檔未上傳或更改。
+範圍：D-TV 的 CatPaw 呼叫約定、標準 Fetch 子集、資料格式；不以實際播放成功作為本次驗收。
+- 原始 JS 的 play(flag,id,flags) 讀取 seriesId、quality；D-TV 現在傳遞兩者（未指定畫質時不強制）。
+- 原始 JS 使用 fetch(...,{method,headers,body,redirect,timeoutMs}) 及 response.headers.get；統一 Goja 與 iOS WebKit 的回應標頭大小寫、get/has、keys/values/entries/forEach/iterator、url/redirected。
+- iOS globalThis.fetch 與區域 fetch 使用同一受控宿主（離線時 undefined），外部網路仍由 CSP、規則及 broker 隔離。
+- 已驗證公開網頁 projection 接受 manual/error 轉址選項及一般 HeadersInit record/pairs；不跟隨轉址，不增加公開主機、請求方法、簽章或憑證允許範圍。
+- 新增純合成回歸測試。未修改指定原始 JS、其他片源或 MPV Embed；未接入未驗證的紅果專屬 App API。

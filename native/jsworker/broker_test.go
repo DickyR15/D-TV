@@ -38,3 +38,15 @@ func TestPublicPlaybackHTTPContractFixture(t *testing.T){
  })
  if err!=nil||calls!=2||!strings.Contains(result,`"episodeId":"12345678901"`)||!strings.Contains(result,`"quality":1080`){t.Fatalf("fixture contract failed: %v",err)}
 }
+
+func TestFetchResponseCaseAndIteration(t *testing.T){
+ script:=`module.exports={search:async()=>{const r=await globalThis.fetch("https://example.com/fixture",{method:"GET",redirect:"manual"});const h=r.headers;return {type:h.get("Content-Type"),has:h.has("CONTENT-TYPE"),keys:[...h.keys()],entries:[...h],url:r.url,redirected:r.redirected,value:await r.json()}}}`
+ req:=Request{Method:"search",AllowedHost:"example.com",Script:script}
+ raw,_:=json.Marshal(req)
+ result,err:=EvaluateWithBroker(context.Background(),raw,false,func(string)(string,error){
+  return `{"status":200,"body":"{\"fixture\":true}","headers":{"Content-Type":"application/json"}}`,nil
+ })
+ if err!=nil{t.Fatal(err)}
+ var v struct{Type string;Has bool;Keys []string;Entries [][]string;URL string;Redirected bool;Value map[string]bool}
+ if json.Unmarshal([]byte(result),&v)!=nil||v.Type!="application/json"||!v.Has||len(v.Keys)!=1||v.Keys[0]!="content-type"||len(v.Entries)!=1||v.URL!="https://example.com/fixture"||v.Redirected||!v.Value["fixture"]{t.Fatal("response contract mismatch")}
+}

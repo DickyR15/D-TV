@@ -25,7 +25,9 @@ void main() {
     ensureCurrent: check ?? () {},
     verifyPublicEpisode: verify ?? () async => projection,
     invoke: worker ?? (args, pages) async {
-      expect(args, ['官方直鏈', address, [{'quality': 1080}]]);
+      expect(args, ['官方直鏈', address, [
+        {'seriesId': series}, {'quality': 1080},
+      ]]);
       expect(pages, {address: 'public fixture'});
       return {'json': raw};
     },

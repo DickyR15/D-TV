@@ -114,7 +114,10 @@ Future<PlaybackPlan> resolveHongguoVerifiedPublicPlayback({
   final Map<String, dynamic> result;
   try {
     result = await invoke(
-      ['官方直鏈', address, [if (quality > 0) {'quality': quality}]],
+      ['官方直鏈', address, [
+        {'seriesId': seriesId},
+        if (quality > 0) {'quality': quality},
+      ]],
       {address: body},
     );
   } catch (_) {
