@@ -129,7 +129,8 @@ class LocalStore extends ChangeNotifier {
         final playbackKey = activeId == 'default'
             ? 'hongguoImportedPlayback'
             : 'profile.$activeId.hongguoImportedPlayback';
-        final saved = migrated[playbackKey] as String?;
+        final rawSelection = migrated[playbackKey];
+        final saved = rawSelection is String ? rawSelection : null;
         if (saved != nativeHongguoPlaybackSelection) {
           try {
             final module = await readPreferredHongguo();
@@ -584,6 +585,33 @@ class LocalStore extends ChangeNotifier {
       _requireAdmin();
       if (epoch != _epoch) throw StateError('目前使用者已變更');
       await _commit({_key('hongguoImportedHome'): value?.encode() ?? ''}, trackSync: false);
+      _notify();
+    });
+  }
+
+  /// Diagnostic codes deliberately exclude profile identity and filesystem paths.
+  String get hongguoPlaybackMode {
+    if (locked) return 'profile_locked';
+    if (!profile.admin) return 'non_admin';
+    if (!allowsSource('hongguo')) return 'source_disabled';
+    final value = _string(_key('hongguoImportedPlayback'));
+    if (value == nativeHongguoPlaybackSelection) return 'native_explicit';
+    if (value == preferredHongguoModuleDigest) return 'js_selected';
+    return 'no_selection';
+  }
+
+  /// Recheck the verified default without overriding a deliberate native choice.
+  /// This also supports installing the file while the app is running.
+  Future<void> refreshHongguoDefaultSelection() async {
+    _requireAdmin();
+    final epoch = _epoch;
+    final module = await readPreferredHongguo();
+    if (module == null) return;
+    await _queue(() async {
+      _requireAdmin();
+      if (epoch != _epoch) throw StateError('目前使用者已變更');
+      if (!allowsSource('hongguo') || hongguoPlaybackMode != 'no_selection') return;
+      await _commit({_key('hongguoImportedPlayback'): preferredHongguoModuleDigest}, trackSync: false);
       _notify();
     });
   }

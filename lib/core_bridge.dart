@@ -1179,7 +1179,9 @@ class NativeRepository extends AppRepository {
     final ids = hongguoImportedEpisodeIds(drama, episode);
     if (ids == null) throw AppFailure('紅果分集識別無效，請重新整理詳情');
     DiaryService.add('[HongguoJS] stage=module_lookup sequence=$sequence');
-    final module = await readPreferredHongguo();
+    final module = await readPreferredHongguo(onStatus: (status) {
+      DiaryService.add('[HongguoJS] stage=module_status result=$status sequence=$sequence');
+    });
     check();
     if (module == null || digest != preferredHongguoModuleDigest) {
       throw AppFailure('指定紅果 JS 未封裝或本機檔案無效，請檢查紅果模組設定');
@@ -1217,6 +1219,9 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
   }) async {
+    if (drama.source == 'hongguo') {
+      DiaryService.add('[HongguoJS] stage=resolver_selection mode=${access?.hongguoPlaybackMode ?? 'no_store'} online=false');
+    }
     if (_usesImportedHongguoPlayback(drama)) {
       return _resolveImportedHongguo(drama, episode, online: false, quality: quality);
     }
@@ -1376,6 +1381,9 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
   }) async {
+    if (drama.source == 'hongguo') {
+      DiaryService.add('[HongguoJS] stage=resolver_selection mode=${access?.hongguoPlaybackMode ?? 'no_store'} online=true');
+    }
     if (_usesImportedHongguoPlayback(drama)) {
       return _resolveImportedHongguo(drama, episode, online: true, quality: quality);
     }

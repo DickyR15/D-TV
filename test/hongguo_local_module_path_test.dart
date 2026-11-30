@@ -8,10 +8,13 @@ void main() {
     try {
       final file = File(hongguoLocalModulePath(root));
       expect(file.path, endsWith('hongguo_no_login.js'));
-      expect(await readLocalHongguo(root), isNull);
+      String? status;
+      expect(await readLocalHongguo(root, onStatus: (s) => status = s), isNull);
+      expect(status, 'file_missing');
       await file.parent.create(recursive: true);
       await file.writeAsString('var meta={id:"hongguo",version:"1.1.0-dev.23"};');
-      expect(await readLocalHongguo(root), isNull);
+      expect(await readLocalHongguo(root, onStatus: (s) => status = s), isNull);
+      expect(status, 'identity_or_digest_mismatch');
     } finally {
       await root.delete(recursive: true);
     }

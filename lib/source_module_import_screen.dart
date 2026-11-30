@@ -29,6 +29,7 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
   bool? _bundled;
   String? _message;
   String? _localPath;
+  String? _moduleStatus;
 
   bool get _allowed => mounted && !widget.store.locked &&
       widget.store.profile.admin && widget.store.profileEpoch == _epoch;
@@ -59,9 +60,13 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
     try {
       final localPath = await preferredHongguoLocalPath();
       if (_allowed) setState(() => _localPath = localPath);
-      final module = await readPreferredHongguo();
+      final module = await readPreferredHongguo(onStatus: (status) {
+        if (_allowed) setState(() => _moduleStatus = status);
+      });
       if (module == null) throw const FormatException('模組尚未安裝');
       final item = ImportedSourceModule.inspect(module.bytes);
+      if (!_allowed) return;
+      await widget.store.refreshHongguoDefaultSelection();
       if (_allowed) setState(() { _item = item; _bundled = module.bundled; });
     } catch (_) {
       if (_allowed) setState(() { _item = null; _bundled = null; });
@@ -206,7 +211,20 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
                 icon: const Icon(Icons.refresh), label: const Text('重新偵測本機模組')),
               const Text('放置已授權原始檔後重新啟動；若先前明確選擇原生，請手動選用指定模組。'),
             ],
+            if (_moduleStatus != null) Text('模組檢查：${const {
+              'verified_bundled': '內建檔案驗證通過',
+              'verified_local': '本機檔案驗證通過',
+              'file_missing': '找不到指定 JS 檔案',
+              'identity_or_digest_mismatch': 'JS 版本或 SHA-256 不符',
+              'size_invalid': 'JS 檔案超過大小限制',
+              'format_invalid': 'JS 檔案格式無效',
+              'not_regular_file': 'JS 路徑不是一般檔案',
+              'read_failed': '無法讀取 JS 檔案',
+              'storage_unavailable': '無法取得本機資料夾',
+            }[_moduleStatus] ?? '尚未確認'}'),
             Text(selected ? '目前：紅果 JS 公開網頁播放驗證模式' : '目前：原生播放解析'),
+            if (widget.store.hongguoPlaybackMode == 'native_explicit')
+              const Text('先前已手動選擇原生模式；請按「使用指定紅果 JS」切換。'),
             const Text('App API 取流尚未接通；離線驗證通過不代表線上播放成功。'),
             Text(savedHome ? '首頁：已採用離線 JS 分類' : autoHome ? '首頁：自動驗證離線 JS 分類，失敗保留原生' : '首頁：原生分類'),
             const Text('線上分類、搜尋、詳情、推薦及系列劇：目前仍由原生片源處理。'),

@@ -39,19 +39,26 @@ Future<HongguoModuleBytes?> readBundledHongguo({AssetBundle? bundle}) async {
 
 Future<HongguoModuleBytes?>? _bundledModule;
 
-Future<HongguoModuleBytes?> readPreferredHongguo() async {
+Future<HongguoModuleBytes?> readPreferredHongguo({
+  void Function(String status)? onStatus,
+}) async {
   final bundled = await (_bundledModule ??= readBundledHongguo());
   if (bundled != null) {
+    onStatus?.call('verified_bundled');
     return HongguoModuleBytes(Uint8List.fromList(bundled.bytes), bundled: true);
   }
   try {
-    return readLocalHongguo(await getApplicationSupportDirectory());
+    return await readLocalHongguo(await getApplicationSupportDirectory(),
+        onStatus: onStatus);
   } catch (_) {
+    onStatus?.call('storage_unavailable');
     return null;
   }
 }
 
-Future<HongguoModuleBytes?> readLocalHongguo(Directory root) async {
+Future<HongguoModuleBytes?> readLocalHongguo(Directory root, {
+  void Function(String status)? onStatus,
+}) async {
   // Existing reviewed cache retains priority. The named local drop file
   // is accepted only when it matches the exact same configured digest.
   final candidates = [
@@ -59,18 +66,34 @@ Future<HongguoModuleBytes?> readLocalHongguo(Directory root) async {
         '$preferredHongguoModuleDigest.js'),
     hongguoLocalModulePath(root),
   ];
+  var status = 'file_missing';
   for (final name in candidates) {
     try {
       final file = File(name);
-      if (await FileSystemEntity.type(file.path, followLinks: false) !=
-              FileSystemEntityType.file ||
-          await file.length() > sourceModuleImportLimit) continue;
+      final type = await FileSystemEntity.type(file.path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) continue;
+      if (type != FileSystemEntityType.file) {
+        status = 'not_regular_file';
+        continue;
+      }
+      if (await file.length() > sourceModuleImportLimit) {
+        status = 'size_invalid';
+        continue;
+      }
       final bytes = await file.readAsBytes();
-      if (!isPreferredHongguoModule(ImportedSourceModule.inspect(bytes))) continue;
+      final item = ImportedSourceModule.inspect(bytes);
+      if (!isPreferredHongguoModule(item)) {
+        status = 'identity_or_digest_mismatch';
+        continue;
+      }
+      onStatus?.call('verified_local');
       return HongguoModuleBytes(bytes, bundled: false);
+    } on FormatException {
+      status = 'format_invalid';
     } catch (_) {
-      // Invalid or missing files do not prevent checking the next candidate.
+      status = 'read_failed';
     }
   }
+  onStatus?.call(status);
   return null;
 }
