@@ -153,3 +153,32 @@ Future<PlaybackPlan> resolveHongguoVerifiedPublicPlayback({
     rethrow;
   }
 }
+
+/// Synthetic IDs are used exclusively for an isolated offline contract check.
+/// Never return URLs, headers, keys or arbitrary error text from the module.
+const hongguoOfflineProbeSeries = '1000000000000000001';
+const hongguoOfflineProbeVideo = '1000000000000000002';
+
+String hongguoOfflinePlayProbeResult(String raw) {
+  if (utf8.encode(raw).length > 256 * 1024) {
+    throw const FormatException('紅果 JS 離線播放測試結果過大');
+  }
+  final value = jsonDecode(raw);
+  if (value is! Map || value['parse'] != 0 ||
+      value['episodeId'] != hongguoOfflineProbeVideo ||
+      value['url'] != '' ||
+      (value['decryptionKey'] != null && value['decryptionKey'] != '')) {
+    throw const FormatException('紅果 JS 離線播放測試結果不符合介面');
+  }
+  final code = value['error'];
+  const known = {
+    'MODEL_FAILED', 'MISSING_MODEL', 'MISSING_EPISODE', 'EMPTY_RESPONSE',
+    'SOURCE_CONFIGURATION_MISSING', 'MEDIA_REJECTED', 'MEDIA_NETWORK',
+    'SECURITY_BLOCKED', 'BUSINESS_REJECTED', 'CANCELLED', 'NO_STREAM',
+    'RESPONSE_NOT_UTF8', 'HTTP_403', 'HTTP_429',
+  };
+  if (code is! String || !known.contains(code)) {
+    throw const FormatException('紅果 JS 離線播放測試回傳未知狀態');
+  }
+  return code;
+}

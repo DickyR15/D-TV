@@ -134,6 +134,22 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
     }
   }
 
+  Future<void> _verifyOfflinePlay() async {
+    if (!_allowed || _busy) return;
+    setState(() { _busy = true; _message = null; });
+    try {
+      final repo = NativeRepository()..access = widget.store;
+      final code = await repo.verifyHongguoOfflinePlay();
+      if (_allowed) setState(() => _message =
+          'JS play() 已回傳符合介面的離線結果（$code）。此測試禁止網路且使用合成識別，不會取得或播放影片。');
+    } catch (_) {
+      if (_allowed) setState(() => _message =
+          '離線 play() 介面驗證未通過；請檢視播放紀錄。未執行線上 API。');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   // The existing signed candidate channel is retained, but only the exact
   // configured Hongguo source can be installed; never arbitrary JavaScript.
   Future<void> _checkUpdate() async {
@@ -230,6 +246,8 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
             const Text('線上分類、搜尋、詳情、推薦及系列劇：目前仍由原生片源處理。'),
             OutlinedButton.icon(onPressed: _busy || _item == null ? null : _verifyOffline,
               icon: const Icon(Icons.check_circle_outline), label: const Text('驗證模組及離線首頁')),
+            OutlinedButton.icon(onPressed: _busy || _item == null ? null : _verifyOfflinePlay,
+              icon: const Icon(Icons.code), label: const Text('驗證 JS 播放函式（離線）')),
             const SizedBox(height: 12),
             FilledButton(onPressed: _busy || _item == null || selected ? null : () => _select(false),
               child: const Text('使用指定紅果 JS')),

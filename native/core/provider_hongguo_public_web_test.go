@@ -177,3 +177,23 @@ func TestHongguoPublicWebExactPlayerRoutes(t *testing.T) {
   if err==nil||strings.Contains(err.Error(),value)||!strings.Contains(err.Error(),"格式="){t.Fatalf("unsafe or insufficient diagnostic: %v",err)}
  }
 }
+
+func TestHongguoOpaqueWebEpisodeFailsBeforePlayerRequest(t *testing.T) {
+ const sid = "7710822671759461438"
+ const vid = "7710822671759461439"
+ const opaque = "opaque_fixture_12345_xyzabcdef"
+ detail := strings.Replace(publicWebDetailFixture, vid, opaque, 1)
+ requests := 0
+ d := sourceFixtureDownloader(t, func(req *http.Request) (*http.Response, error) {
+  requests++
+  if req.URL.Path != "/detail" {
+   t.Fatal("unverified episode must not request a player page")
+  }
+  return sourceFixtureResponse(req, http.StatusOK, detail), nil
+ })
+ _, err := d.verifyHongguoPublicWebEpisode(context.Background(), sid, vid)
+ if err == nil || requests != 1 || !strings.Contains(err.Error(), "未確認對應關係") ||
+    strings.Contains(err.Error(), opaque) {
+  t.Fatalf("opaque episode scope was not rejected safely: requests=%d err=%v", requests, err)
+ }
+}

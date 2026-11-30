@@ -684,6 +684,34 @@ class NativeRepository extends AppRepository {
     return home;
   }
 
+  /// Separately exercise the installed module's play contract in a worker
+  /// with no network and synthetic IDs. This is not a playback resolver.
+  Future<String> verifyHongguoOfflinePlay() async {
+    _authorize('hongguo');
+    _adminPermission();
+    final store = access!;
+    final epoch = store.profileEpoch;
+    bool valid() => identical(access, store) && !store.locked &&
+        store.profile.admin && store.profileEpoch == epoch &&
+        store.allowsSource('hongguo');
+    final module = await readPreferredHongguo();
+    if (!valid() || module == null) {
+      throw AppFailure('指定免登入紅果模組尚未安裝或無效');
+    }
+    DiaryService.add('[HongguoJS] stage=offline_play_probe_start network=false synthetic=true');
+    final result = await customSourceInvoke(utf8.decode(module.bytes), 'play', [
+      '官方直鏈',
+      'https://hongguoduanju.com/player/$hongguoOfflineProbeSeries/$hongguoOfflineProbeVideo',
+      [{'seriesId': hongguoOfflineProbeSeries}],
+    ]);
+    if (!valid()) throw AppFailure('使用者已切換，請重新操作');
+    final raw = result['json'];
+    if (raw is! String) throw AppFailure('紅果 JS 離線播放測試結果無效');
+    final code = hongguoOfflinePlayProbeResult(raw);
+    DiaryService.add('[HongguoJS] stage=offline_play_probe_returned network=false synthetic=true result=$code');
+    return code;
+  }
+
   static bool _mobileJSWorkerBusy = false;
 
   Future<Map<String, dynamic>> customSourceInvoke(String script, String method,
