@@ -1279,35 +1279,11 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 	if input.Command == "importedHongguoPublic" {
 		return nativePlan{}, errors.New("舊版紅果模組已停用")
 	}
-	var media providerMedia
-	var err error
-	publicResolved:=false
 	if source==sourceHongguo && (input.Action=="resolve"||input.Action=="prepareHandoff") {
 		ctx=engine.manifestModuleContext(ctx,input.CustomScript)
-		ctx,media,publicResolved,err=engine.downloader.resolveHongguoInteractiveManifest(ctx,task)
-		if err!=nil{return nativePlan{},err}
 	}
-	if !publicResolved {
-		media,err=engine.downloader.resolveProviderMedia(ctx,task)
-		if err!=nil{
-			if source==sourceHongguo {
-				engine.downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_resolve",Source:sourceHongguo,Message:"stage=native_resolution_failed js_invoked=false"})
-			}
-			return nativePlan{},err
-		}
-	}
-	if !publicResolved && source==sourceHongguo && (input.Action=="resolve"||input.Action=="prepareHandoff") {
-		if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok {
-			resolved,jsErr:=manifestV1FinalizeNativePlayback(ctx,task,media,script)
-			if ctx.Err()!=nil{return nativePlan{},ctx.Err()}
-			if jsErr==nil{
-				media=resolved
-				engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_resolve",Source:sourceHongguo,Message:"stage=direct_media_validated backend=manifest_v1"})
-			}else{
-				engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_resolve",Source:sourceHongguo,Message:"stage=native_media_retained backend=native"})
-			}
-		}
-	}
+	media,err:=engine.downloader.resolveProviderMedia(ctx,task)
+	if err!=nil{return nativePlan{},err}
 	choice := nativeInitialPlaybackChoice(media, input.Quality, task)
 	if nativePlaybackRouteProbeEnabled(source) {
 		// Supported sources, including Red Fruit, may return multiple

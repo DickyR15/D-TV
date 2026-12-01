@@ -53,7 +53,7 @@ func manifestV1SelectApprovedMedia(raw json.RawMessage, approved providerMedia) 
 	if json.Unmarshal(raw,&fields)!=nil || fields==nil {return providerMedia{},errors.New("紅果 JS 播放回應格式無效")}
 	for field := range fields {
 		switch field {
-		case "url","quality","durationMs":
+		case "url","quality","durationMs","referer":
 		default:return providerMedia{},errors.New("紅果 JS 播放回應含未授權欄位")
 		}
 	}
@@ -77,7 +77,11 @@ func manifestV1SelectApprovedMedia(raw json.RawMessage, approved providerMedia) 
 	for _, candidate:=range candidates {
 		if candidate.URL==selected && candidate.credentials==nil &&
 			len(candidate.HLSKey)==0 && len(candidate.CENCKey)==0 && candidate.Playlist=="" {
-			candidate.Variants=nil
+			if rawReferer,ok:=fields["referer"];ok {
+                var referer string
+                if json.Unmarshal(rawReferer,&referer)!=nil||(referer!=""&&referer!=candidate.Referer){return providerMedia{},errors.New("紅果 JS 媒體來源不符")}
+            }
+            candidate.Variants=nil
 			return candidate,nil
 		}
 	}
@@ -117,7 +121,7 @@ func manifestV1PlaybackOffline(parent context.Context, script string, task Task,
 		for _,key:=range obj.Keys(){if key!="url"&&key!="referer"{panic(vm.NewTypeError("unsupported media field"))}}
 		selected:=obj.Get("url")
 		if selected==nil||selected.String()!=approved.Media.URL{panic(vm.NewTypeError("media URL mismatch"))}
-		return vm.ToValue(map[string]any{"url":approved.Media.URL})
+		return vm.ToValue(map[string]any{"url":approved.Media.URL,"referer":approved.Media.Referer,"quality":approved.Media.Quality,"durationMs":approved.Media.Duration.Milliseconds()})
 	});e!=nil{return media,e}
 	if e:=runtime.load(script);e!=nil{return media,errors.New("紅果 JS 初始化失敗")}
 	encoded,e:=json.Marshal(input)
@@ -129,7 +133,7 @@ func manifestV1PlaybackOffline(parent context.Context, script string, task Task,
 		if(!result||typeof result.then==="function")throw Error("synchronous result required");
 		return JSON.stringify(result);
 	})()`)
-	if e!=nil{return media,errors.New("紅果 JS 播放解析未完成；需要支援的授權宿主")}
+	if e!=nil{return media,manifestPlaybackInvocationError(runtime.ctx,e)}
 	return manifestV1SelectApprovedMedia(json.RawMessage(value.String()),approved.Media)
 }
 

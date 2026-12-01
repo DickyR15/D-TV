@@ -85,6 +85,9 @@ func (r *manifestV1Runtime) close()error{
 func (r *manifestV1Runtime) load(script string)error{
  if len(script)==0||len(script)>512<<10{return errors.New("invalid module size")}
  if _,err:=r.vm.RunString("var module={exports:{}};var exports=module.exports;");err!=nil{return errors.New("module initialization failed")}
- if _,err:=r.vm.RunString(script);err!=nil{return errors.New("module initialization failed")}
+ program,err:=manifestRuntimeProgram(r.ctx,script)
+ if err!=nil{if e:=r.ctx.Err();e!=nil{return e};return errors.New("module compilation failed")}
+ if e:=r.ctx.Err();e!=nil{return e}
+ if _,err=r.vm.RunProgram(program);err!=nil{if e:=r.ctx.Err();e!=nil{return e};return errors.New("module initialization failed")}
  return nil
 }

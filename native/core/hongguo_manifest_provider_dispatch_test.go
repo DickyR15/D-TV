@@ -1,0 +1,50 @@
+package core
+
+import(
+ "context"
+ "errors"
+ "testing"
+)
+
+type manifestFixtureBackend func(context.Context,Task)(context.Context,providerMedia,bool,error)
+func (f manifestFixtureBackend) resolve(ctx context.Context,t Task)(context.Context,providerMedia,bool,error){return f(ctx,t)}
+
+func TestManifestProviderDispatchKeepsNativeFallback(t *testing.T){
+ task,approved:=manifestV1PlaybackFixture()
+ calls:=0
+ native:=func(context.Context,Task)(providerMedia,error){calls++;return approved.Media,nil}
+ log:=func(string){}
+ ctx:=context.Background()
+ backend:=manifestFixtureBackend(func(ctx context.Context,_ Task)(context.Context,providerMedia,bool,error){return ctx,approved.Media,true,nil})
+ media,e:=dispatchManifestPlayback(ctx,task,backend,native,log)
+ if e!=nil||media.URL!=approved.Media.URL||calls!=0{t.Fatal("independent provider unexpectedly invoked native",e)}
+ backend=manifestFixtureBackend(func(ctx context.Context,_ Task)(context.Context,providerMedia,bool,error){return ctx,providerMedia{},false,nil})
+ media,e=dispatchManifestPlayback(ctx,task,backend,native,log)
+ if e!=nil||media.URL!=approved.Media.URL||calls!=1{t.Fatal("native fallback failed",e)}
+ ctx,cancel:=context.WithCancel(ctx);cancel()
+ if _,e=dispatchManifestPlayback(ctx,task,backend,native,log);!errors.Is(e,context.Canceled)||calls!=1{t.Fatal("canceled request reached native")}
+}
+func TestManifestCompiledProgramIsolation(t *testing.T){
+ cache:=&manifestProgramCache{}
+ script:=`var counter=0; module.exports.next=()=>++counter;`
+ a,e:=cache.compile(script);if e!=nil{t.Fatal(e)}
+ b,e:=cache.compile(script);if e!=nil||a!=b{t.Fatal("program not reused",e)}
+ ctx:=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
+ for i:=0;i<2;i++{
+  r,e:=newManifestV1Runtime(ctx);if e!=nil{t.Fatal(e)}
+  e=r.load(script);if e!=nil{r.close();t.Fatal(e)}
+  v,e:=r.vm.RunString("module.exports.next()");r.close()
+  if e!=nil||v.ToInteger()!=1{t.Fatal("VM state leaked",e)}
+ }
+ for _,s:=range []string{"var a=1","var b=2"}{if _,e=cache.compile(s);e!=nil{t.Fatal(e)}}
+ if len(cache.programs)!=2{t.Fatal("cache limit exceeded")}
+}
+func TestManifestPlaybackExplicitLoginAndReferer(t *testing.T){
+ task,approved:=manifestV1PlaybackFixture()
+ script:=`module.exports.resolveMedia=()=>{let e=Error("private detail");e.loginRequired=true;throw e}`
+ if _,e:=manifestV1PlaybackOffline(context.Background(),script,task,approved);!errors.Is(e,errManifestPlaybackLogin){t.Fatal("explicit login result lost",e)}
+ good:=`module.exports.resolveMedia=task=>host.finishMedia({url:task.chapter.videoUrl,referer:task.chapter.referer})`
+ if m,e:=manifestV1PlaybackOffline(context.Background(),good,task,approved);e!=nil||m.Referer!=approved.Media.Referer{t.Fatal("authorized referer lost",e)}
+ bad:=`module.exports.resolveMedia=task=>({url:task.chapter.videoUrl,referer:"https://other.example.test/"})`
+ if _,e:=manifestV1PlaybackOffline(context.Background(),bad,task,approved);e==nil{t.Fatal("unapproved referer accepted")}
+}
