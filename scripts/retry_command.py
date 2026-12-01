@@ -23,6 +23,7 @@ TRANSIENT_PATTERNS = [
     r"network is unreachable",
     r"remote end closed connection",
     r"server returned (?:5\d\d)",
+    r"server returned HTTP response code: (?:406|618) for URL: https://(?:release-assets\.githubusercontent\.com/|github\.com/media-kit/libmpv-android-video-build/releases/)",
     r"http (?:429|500|502|503|504)",
     r"rate limit",
     r"resource temporarily unavailable",
