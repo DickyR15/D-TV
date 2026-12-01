@@ -515,14 +515,23 @@ class NativeRepository extends AppRepository {
     String board, {
     int page = 1,
     bool force = false,
-  }) async => RankingPage.fromJson(
-    await _call({
+  }) async {
+    final source = RankingBoard.sourceForID(board);
+    _authorize(source);
+    final store = access;
+    final epoch = store?.profileEpoch;
+    final module = source == 'hongguo' ? await readHongguoManifestModule() : null;
+    if (!identical(store, access) || store?.profileEpoch != epoch) {
+      throw AppFailure('使用者已切換，請重新整理');
+    }
+    return RankingPage.fromJson(await _call({
       'action': 'rankings',
       'board': board,
       'page': page,
       'force': force,
-    }),
-  );
+      if (module?.offlineScript != null) 'customScript': module!.offlineScript,
+    }));
+  }
 
   @override
   Future<RankingPage?> cachedRankingTop100(String board) async =>

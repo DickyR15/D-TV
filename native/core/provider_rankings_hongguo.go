@@ -66,6 +66,18 @@ func (d *Downloader) fetchHongguoRankingPage(ctx context.Context, board rankingB
 
 		result, err := parseHongguoRanking(body, board, page)
 		if err == nil {
+			if script, ok := parentCtx.Value(manifestRankingScriptKey{}).(string); ok && base == hongguoBaseURL {
+				jsPage, jsErr := manifestRankingFromPublicBody(parentCtx, script, board, page, body)
+				if jsErr == nil {
+					result, jsErr = manifestRankingReconcile(result, jsPage)
+				}
+				if parentCtx.Err()!=nil{return rankingPage{},parentCtx.Err()}
+				if jsErr==nil {
+					d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_ranking",Source:sourceHongguo,Message:"backend=manifest_v1 public_snapshot=validated"})
+				}else{
+					d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_ranking",Source:sourceHongguo,Message:"backend=native fallback=manifest_parse_failed"})
+				}
+			}
 			return result, nil
 		}
 		if !errors.Is(err, errHongguoRankingIncomplete) {

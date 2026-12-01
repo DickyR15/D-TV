@@ -201,7 +201,9 @@ func (d *Downloader) loadRankingPage(ctx context.Context, board rankingBoard, pa
 		cache.mu.Unlock()
 		if !refreshAlreadyRunning {
 			go func() {
-				refreshCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				background := context.Background()
+				if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok{background=manifestRankingScript(background,script)}
+				refreshCtx, cancel := context.WithTimeout(background, 60*time.Second)
 				defer cancel()
 				_, _ = d.loadRankingPage(refreshCtx, board, page, true)
 			}()

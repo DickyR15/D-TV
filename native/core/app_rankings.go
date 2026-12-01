@@ -73,6 +73,9 @@ func (engine *nativeEngine) nativeRanking(ctx context.Context, input nativeInput
 		if input.Page < 1 || input.Page > 500 {
 			return nil, errors.New("榜單頁碼無效")
 		}
+		if board.Source == sourceHongguo {
+			ctx = manifestRankingScript(ctx, input.CustomScript)
+		}
 		page, err = engine.downloader.loadRankingPage(ctx, board, input.Page, input.Force)
 		if err != nil {
 			return nil, err
