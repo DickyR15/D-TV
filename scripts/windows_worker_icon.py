@@ -106,4 +106,4 @@ def verify_worker_icon(exe: Path, icon: Path):
         verify_icon_images(expected, actual)
     finally:
         api.FreeLibrary(handle)
-    print("DTV-JSWorker.exe: 共用圖示所有尺寸驗證通過", flush=True)
+    print("DTV-JSWorker.exe: all shared icon sizes verified", flush=True)

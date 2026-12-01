@@ -55,7 +55,9 @@ func (h manifestV1MetadataHost) invoke(parent context.Context, script, method st
 	if e!=nil{return nil,e}
 	defer func(){if e:=runtime.close();e!=nil{result,err=nil,e}}()
 	vm:=runtime.vm
-	broker:=manifestV1ReadBroker{approved:h.approved,read:h.read,limit:4}
+	grants:=map[string]manifestHTTPGrant{}
+	for address,approved:=range h.approved{if approved{grants[address]=manifestHTTPGrant{methods:map[string]bool{"GET":true}}}}
+	broker:=manifestHTTPHost{client:h.client,grants:grants,limit:4,jsonOnly:true}
 	if e:=broker.install(runtime);e!=nil{return nil,e}
 	if e:=runtime.load(script);e!=nil{return nil,e}
 	encoded, e := json.Marshal(args)
