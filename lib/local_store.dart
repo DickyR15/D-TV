@@ -17,9 +17,6 @@ import 'download_preferences.dart';
 import 'catalog_sort.dart';
 import 'follow_state.dart';
 import 'hongguo_series.dart';
-import 'hongguo_imported_home.dart';
-import 'source_module_import.dart';
-import 'hongguo_bundled_module.dart';
 import 'lan_sync_models.dart';
 
 part 'local_store_sync.dart';
@@ -122,30 +119,15 @@ class LocalStore extends ChangeNotifier {
         migrated[volumeKey] = legacyVolume.clamp(1.0, 100.0).toString();
         auxiliaryChanged = true;
       }
-      // Adopt a verified bundled module or an existing exact local file.
-      // Preserve an explicit native selection. Custom test storage does not
-      // inspect the real application directory.
-      if (storageDirectory == null) {
-        final playbackKey = activeId == 'default'
-            ? 'hongguoImportedPlayback'
-            : 'profile.$activeId.hongguoImportedPlayback';
-        final rawSelection = migrated[playbackKey];
-        final saved = rawSelection is String ? rawSelection : null;
-        if (saved != nativeHongguoPlaybackSelection) {
-          try {
-            final module = await readPreferredHongguo();
-            final selection = hongguoStartupSelection(saved, installed: module != null);
-            if (selection != saved) {
-              if (selection == null) {
-                migrated.remove(playbackKey);
-              } else {
-                migrated[playbackKey] = selection;
-              }
-              auxiliaryChanged = true;
-            }
-          } catch (_) {
-            // An invalid/missing local file never grants execution permission.
-          }
+      // Retire old CatPaw selections for every local profile.
+      // Original module files, viewing history and downloads are untouched.
+      for (final key in migrated.keys.toList()) {
+        if (key == 'hongguoImportedPlayback' || key == 'hongguoImportedHome' ||
+            (key.startsWith('profile.') &&
+                (key.endsWith('.hongguoImportedPlayback') ||
+                 key.endsWith('.hongguoImportedHome')))) {
+          migrated.remove(key);
+          auxiliaryChanged = true;
         }
       }
       try {
@@ -555,83 +537,6 @@ class LocalStore extends ChangeNotifier {
         active.remove(id);
       }
       await _commit({_key('activeDirectSources'): jsonEncode(active)}, trackSync: false);
-      _notify();
-    });
-  }
-
-  /// Only explicitly validated offline home metadata is kept, not script
-  /// execution permission, credentials, media URLs or playback settings.
-  HongguoImportedHome? get hongguoImportedHome {
-    if (locked || !profile.admin) return null;
-    try {
-      final raw = _string(_key('hongguoImportedHome'));
-      if (raw == null || raw.isEmpty) return null;
-      final home = HongguoImportedHome.decode(raw);
-      return home.digest == preferredHongguoModuleDigest ? home : null;
-    } catch (_) { return null; }
-  }
-
-  /// An empty stored value means the administrator explicitly chose native.
-  /// A missing or obsolete saved home is eligible for the selected pinned JS.
-  bool get hongguoAutomaticHome =>
-      !locked && profile.admin && allowsSource('hongguo') &&
-      hongguoImportedPlaybackDigest == preferredHongguoModuleDigest &&
-      _string(_key('hongguoImportedHome')) != '' &&
-      hongguoImportedHome == null;
-
-  Future<void> setHongguoImportedHome(HongguoImportedHome? value) {
-    final epoch = _epoch;
-    return _queue(() async {
-      _requireAdmin();
-      if (epoch != _epoch) throw StateError('目前使用者已變更');
-      await _commit({_key('hongguoImportedHome'): value?.encode() ?? ''}, trackSync: false);
-      _notify();
-    });
-  }
-
-  /// Diagnostic codes deliberately exclude profile identity and filesystem paths.
-  String get hongguoPlaybackMode {
-    if (locked) return 'profile_locked';
-    if (!profile.admin) return 'non_admin';
-    if (!allowsSource('hongguo')) return 'source_disabled';
-    final value = _string(_key('hongguoImportedPlayback'));
-    if (value == nativeHongguoPlaybackSelection) return 'native_explicit';
-    if (value == preferredHongguoModuleDigest) return 'js_selected';
-    return 'no_selection';
-  }
-
-  /// Recheck the verified default without overriding a deliberate native choice.
-  /// This also supports installing the file while the app is running.
-  Future<void> refreshHongguoDefaultSelection() async {
-    _requireAdmin();
-    final epoch = _epoch;
-    final module = await readPreferredHongguo();
-    if (module == null) return;
-    await _queue(() async {
-      _requireAdmin();
-      if (epoch != _epoch) throw StateError('目前使用者已變更');
-      if (!allowsSource('hongguo') || hongguoPlaybackMode != 'no_selection') return;
-      await _commit({_key('hongguoImportedPlayback'): preferredHongguoModuleDigest}, trackSync: false);
-      _notify();
-    });
-  }
-
-  /// Local administrator selection for the built-in Hongguo JS resolver.
-  String get hongguoImportedPlaybackDigest {
-    if (locked || !profile.admin) return '';
-    final value = _string(_key('hongguoImportedPlayback')) ?? '';
-    return value == preferredHongguoModuleDigest ? value : '';
-  }
-
-  Future<void> setHongguoImportedPlayback(String digest) {
-    final epoch = _epoch;
-    return _queue(() async {
-      _requireAdmin();
-      if (epoch != _epoch) throw StateError('目前使用者已變更');
-      if (digest.isNotEmpty && digest != preferredHongguoModuleDigest) {
-        throw const FormatException('紅果播放模組識別無效');
-      }
-      await _commit({_key('hongguoImportedPlayback'): digest.isEmpty ? nativeHongguoPlaybackSelection : digest}, trackSync: false);
       _notify();
     });
   }

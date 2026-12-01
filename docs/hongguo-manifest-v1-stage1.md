@@ -1,5 +1,5 @@
-# 紅果 manifest API 1 / 1.0.9 第一階段
+# 紅果 manifest API 1 遷移
 
-來源：使用者提供的 hongguo(1).7z，main.js 157813 bytes（SHA-256 0feea9eddcda0d1b662daa3d38e29d70db88f78d7d1b2771dbd07b8afae0e4df），manifest.json 1211 bytes（SHA-256 b77146a314157ad9a2f7238b42151eec165ca34c439df27078d908bccd01c5da）。不將來源檔上傳公開倉庫。
-新版與 CatPaw home/category/play 不同，使用同步 CommonJS host.*，匯出 categories、validCategory、catalogPage、search、detail、resolveMedia、suggestions、validRecommendation、recommendations、danmakuIds、danmaku、devices、rankingPage、seasons、coverAddress、needsExtraMetadata、extraMetadata、catalogState、restoreCatalogState。無網路 Node VM 且未提供 host API 時，初始化在 host.hexDecode 失敗；不能宣稱可執行。
-此階段新增雙檔固定雜湊驗證、manifest API/功能清單驗證、排行榜 metadata 對應、設定頁與本機路徑。兩檔可放 ApplicationSupport/D TV/hongguo；亦辨識既有私有建置資源（此階段未修改建置工具）。不執行 JS、不新增外部網路權限、不新增第三方簽章、裝置註冊或受保護媒體介接。舊解析器及其他片源保持不變，尚未切換預設紅果。下一階段應以可授權的同步宿主規格與合成資料驗證純資料轉換。
+依 Xanerix/guoapp DEVELOPMENT.md 的公開規格，使用 CommonJS 同步模組及 modules/hongguo/main.js + manifest.json。D-TV 本機位置 ApplicationSupport/D TV/modules/hongguo。原始雙檔固定 SHA-256 驗證；公開 CI 不含私有模組。
+第一階段：移除舊版 CatPaw 使用者選擇、首頁覆蓋、離線 play 測試、舊候選更新入口與本機封裝工具；清除舊設定，不刪除本機原始檔。其他片源及原生公開媒體驗證保留。
+第二階段：Goja 同步 CommonJS 離線診斷，僅提供 hexDecode，兩秒逾時，固定腳本雜湊、五個基本分類識別驗證；無網路、簽章、媒體、裝置或持久化宿主。第三階段部分：設定頁可執行新版 categories(false)，manifest 四個排行榜 metadata 已驗證。離線回傳 incomplete=true；不覆蓋正式首頁或其他功能。線上分類、搜尋、詳情、排行榜內容、推薦、resolveMedia、簽名雙檔更新及安裝包封裝均未完成。原生解析暫留。

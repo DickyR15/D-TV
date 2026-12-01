@@ -66,9 +66,6 @@ class PlaybackPreloader extends ChangeNotifier {
           ? '下一集已準備 · 預取 ${(bytes / 1024).ceil()} KB'
           : '下一集播放網址已準備';
     }
-    if (_unavailableReason == 'hongguo_js_foreground_only') {
-      return '紅果 JS 暫不支援預載入，切換集數時取得播放資料';
-    }
     if (loading || _delay != null) return '正在準備下一集';
     return error.isNotEmpty ? '下一集預載入暫不可用，切換集數時會重新取得' : '播放後段會提前準備下一集';
   }

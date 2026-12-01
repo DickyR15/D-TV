@@ -34,11 +34,13 @@ class HongguoManifestModule {
     required this.capabilities,
     required this.boards,
     required this.bundled,
+    this.offlineScript,
   });
   final String version;
   final Set<String> capabilities;
   final List<RankingBoard> boards;
   final bool bundled;
+  final String? offlineScript;
 
   static const _capabilities = {
     'search', 'suggestions', 'recommendations', 'danmaku', 'devices',
@@ -105,12 +107,15 @@ class HongguoManifestModule {
         sha256.convert(script).toString() != hongguoMainDigest) {
       throw const FormatException('紅果 1.0.9 雙檔 SHA-256 不符');
     }
-    return parseManifest(utf8.decode(manifest), bundled: bundled);
+    final info = parseManifest(utf8.decode(manifest), bundled: bundled);
+    return HongguoManifestModule(version: info.version,
+      capabilities: info.capabilities, boards: info.boards, bundled: bundled,
+      offlineScript: utf8.decode(script));
   }
 }
 
 String hongguoManifestLocalDirectory(Directory root) =>
-    p.join(root.path, 'D TV', 'hongguo');
+    p.join(root.path, 'D TV', 'modules', 'hongguo');
 
 Future<String> hongguoManifestDirectory() async =>
     hongguoManifestLocalDirectory(await getApplicationSupportDirectory());

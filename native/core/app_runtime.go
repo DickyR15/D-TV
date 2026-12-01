@@ -613,14 +613,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return jsworker.FetchPublic(ctx,input.CustomHost,input.CustomHTTP)
 	case "customSourceInvoke":
 		return invokeCustomSourceWorker(ctx,input.CustomScript,input.CustomMethod,input.CustomArgs,input.CustomHost,input.CustomPublicPages)
-	case "hongguoPublicPage":
-		if input.Drama.Source!=sourceHongguo || input.Chapter.VIP {return nil,errors.New("紅果公開分集要求無效")}
-		source,seriesID,ok:=splitProviderDramaID(input.Drama.ID)
-		videoID:=hongguoChapterVideoID(seriesID,input.Chapter)
-		if !ok||source!=sourceHongguo||hongguoExactID(seriesID)==""||videoID=="" {return nil,errors.New("紅果分集識別無效")}
-		return engine.downloader.hongguoPublicPageProjection(ctx,seriesID,videoID)
-	case "hongguoCandidateReview":
-		return engine.downloader.hongguoCandidateForReview(ctx,input.Command=="refresh")
+	case "hongguoManifestCategories":
+		return verifiedHongguoManifestCategories(ctx, input.CustomScript)
 	case "providerCompatibility":
 		if input.Command == "refresh" {
 			if err := engine.downloader.refreshProviderCompatibility(ctx); err != nil {
@@ -1278,18 +1272,7 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 		ctx = context.WithValue(ctx, hongguoPlaybackOriginKey{}, input.Action)
 	}
 	if input.Command == "importedHongguoPublic" {
-		if source != sourceHongguo || input.Action != "resolve" || input.Chapter.VIP || !input.Force {
-			return nativePlan{}, errors.New("匯入紅果播放要求無效")
-		}
-		videoID := hongguoChapterVideoID(sourceID,input.Chapter)
-		if hongguoExactID(sourceID)=="" || videoID=="" || input.ImportedHongguoURL=="" || len(input.ImportedHongguoURL)>8192 {
-			return nativePlan{},errors.New("匯入紅果播放識別無效")
-		}
-		approved,err:=engine.downloader.verifyHongguoPublicWebEpisode(ctx,sourceID,videoID)
-		if err!=nil{return nativePlan{},err}
-		selected,err:=hongguoImportedPublicChoice(approved,input.ImportedHongguoURL)
-		if err!=nil{return nativePlan{},err}
-		return engine.nativeOpenPlayback(ctx,nativeInitialPlaybackChoice(selected,input.Quality,task))
+		return nativePlan{}, errors.New("舊版紅果模組已停用")
 	}
 	media, err := engine.downloader.resolveProviderMedia(ctx, task)
 	if err != nil {

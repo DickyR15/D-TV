@@ -14,12 +14,8 @@ import 'background_downloads.dart';
 import 'local_store.dart';
 import 'app_build.dart';
 import 'source_status.dart';
-import 'source_module_import.dart';
-import 'hongguo_bundled_module.dart';
-import 'hongguo_imported_playback.dart';
-import 'hongguo_imported_home.dart';
-import 'hongguo_home_session.dart';
 import 'ranking_models.dart';
+import 'hongguo_manifest_module.dart';
 import 'cover_decoder.dart';
 import 'catalog_updates.dart';
 import 'download_collections.dart';
@@ -269,7 +265,6 @@ class NativeRepository extends AppRepository {
   int _readSequence = 0;
   final _activeReads = <String, int>{};
   final _detailCache = <String, _DramaDetailCacheEntry>{};
-  final _hongguoHomeSession = HongguoHomeSession();
   final _seriesSeasonsCache = <String, _SeriesSeasonsCacheEntry>{};
   final _seriesSeasonsInFlight = <String, Future<List<DramaSeason>>>{};
   int _seriesCacheGeneration = 0;
@@ -305,7 +300,6 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
   }) async {
-    if (_usesImportedHongguoPlayback(drama)) return null;
     final data = await _read('handoff', {
       'action': 'prepareHandoff',
       'drama': drama.toJson(),
@@ -360,7 +354,6 @@ class NativeRepository extends AppRepository {
     await _call({'action': 'clearSourceCache'});
     _coverPaths.clear();
     _detailCache.clear();
-    _hongguoHomeSession.clear();
     _seriesCacheGeneration++;
     _seriesSeasonsCache.clear();
     _seriesSeasonsInFlight.clear();
@@ -405,17 +398,12 @@ class NativeRepository extends AppRepository {
   Future<void> cancelPreload() => _cancelReads('preload');
 
   @override
-  String? preloadUnavailableReason(Drama drama) =>
-      _usesImportedHongguoPlayback(drama) ? 'hongguo_js_foreground_only' : null;
-
-  @override
   Future<PlaybackPlan?> preload(
     Drama drama,
     Episode episode, {
     int quality = 0,
     bool online = false,
   }) async {
-    if (_usesImportedHongguoPlayback(drama)) return null;
     return PlaybackPlan.fromJson(
       await _read('preload', {
         'action': 'preload',
@@ -645,71 +633,32 @@ class NativeRepository extends AppRepository {
   Future<Map<String, dynamic>> catPawRuntimeProbe() =>
       _call({'action': 'catPawRuntimeProbe'});
 
-  Future<Map<String, dynamic>> hongguoCandidateReview({bool refresh = true}) {
-    if (access == null) throw AppFailure('需要已登入的管理員權限');
-    _adminPermission();
-    return _call({'action': 'hongguoCandidateReview', 'command': refresh ? 'refresh' : 'cached'});
-  }
-
   Future<Map<String, dynamic>> customSourcePreview(String script) {
     if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
     return _call({'action': 'customSourcePreview', 'customScript': script});
   }
 
-  /// Execute only the pinned module's offline home(false). No API transport
-  /// or session credentials are passed to the isolated worker.
-  Future<HongguoImportedHome> verifyHongguoOfflineHome() async {
+  /// Validate the exact manifest module through the offline native host.
+  Future<List<CatalogCategory>> verifyHongguoManifestCategories(
+      HongguoManifestModule module) async {
     _authorize('hongguo');
+    if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
-    final store = access!;
-    final epoch = store.profileEpoch;
-    bool valid() => identical(access, store) && !store.locked &&
-        store.profile.admin && store.profileEpoch == epoch &&
-        store.allowsSource('hongguo');
-    final module = await readPreferredHongguo();
-    if (!valid() || module == null) {
-      throw AppFailure('指定免登入紅果模組尚未安裝或無效');
+    final script = module.offlineScript;
+    if (script == null) throw AppFailure('紅果模組未通過雙檔驗證');
+    final data = await _call({'action': 'hongguoManifestCategories',
+      'customScript': script});
+    final rows = data['items'];
+    if (rows is! List || data['incomplete'] != true) {
+      throw AppFailure('紅果離線分類介面不相容');
     }
-    final item = ImportedSourceModule.inspect(module.bytes);
-    if (!isPreferredHongguoModule(item)) {
-      throw AppFailure('紅果模組識別無效');
-    }
-    final result = await customSourceInvoke(utf8.decode(module.bytes), 'home', [false]);
-    if (!valid()) throw AppFailure('使用者已切換，請重新操作');
-    final raw = result['json'];
-    if (raw is! String) throw AppFailure('紅果 JS 首頁資料無效');
-    final home = HongguoImportedHome.fromHome(item.digest, item.version, raw);
-    DiaryService.add('[HongguoJS] stage=offline_home_verified source=${module.bundled ? 'bundled' : 'local'} categories=${home.categories.length}');
-    return home;
-  }
-
-  /// Separately exercise the installed module's play contract in a worker
-  /// with no network and synthetic IDs. This is not a playback resolver.
-  Future<String> verifyHongguoOfflinePlay() async {
-    _authorize('hongguo');
-    _adminPermission();
-    final store = access!;
-    final epoch = store.profileEpoch;
-    bool valid() => identical(access, store) && !store.locked &&
-        store.profile.admin && store.profileEpoch == epoch &&
-        store.allowsSource('hongguo');
-    final module = await readPreferredHongguo();
-    if (!valid() || module == null) {
-      throw AppFailure('指定免登入紅果模組尚未安裝或無效');
-    }
-    DiaryService.add('[HongguoJS] stage=offline_play_probe_start network=false synthetic=true');
-    final result = await customSourceInvoke(utf8.decode(module.bytes), 'play', [
-      '官方直鏈',
-      'https://hongguoduanju.com/player/$hongguoOfflineProbeSeries/$hongguoOfflineProbeVideo',
-      [{'seriesId': hongguoOfflineProbeSeries}],
-    ]);
-    if (!valid()) throw AppFailure('使用者已切換，請重新操作');
-    final raw = result['json'];
-    if (raw is! String) throw AppFailure('紅果 JS 離線播放測試結果無效');
-    final code = hongguoOfflinePlayProbeResult(raw);
-    DiaryService.add('[HongguoJS] stage=offline_play_probe_returned network=false synthetic=true result=$code');
-    return code;
+    final categories = <CatalogCategory>[
+      for (final row in rows)
+        CatalogCategory.fromJson(Map<String, dynamic>.from(row as Map)),
+    ];
+    DiaryService.add('[HongguoManifest] stage=offline_categories_verified count=${categories.length} incomplete=true');
+    return categories;
   }
 
   static bool _mobileJSWorkerBusy = false;
@@ -794,7 +743,7 @@ class NativeRepository extends AppRepository {
       if (!unrestricted && access?.locked == true) throw AppFailure('請先解鎖目前使用者');
       if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe' ||
           action == 'customSourcePreview' || action == 'customSourceInvoke' || action == 'customSourceHTTP' ||
-          action == 'hongguoCandidateReview' || action == 'hongguoPublicPage') _adminPermission();
+          action == 'hongguoManifestCategories') _adminPermission();
       if (action == 'rankings') {
         _authorize(RankingBoard.sourceForID(input['board'] as String));
       }
@@ -823,7 +772,6 @@ class NativeRepository extends AppRepository {
         'resolve',
         'preload',
         'prepareHandoff',
-        'hongguoPublicPage',
         'enqueueDownloads',
         'localPlayback',
       }.contains(action)) {
@@ -940,28 +888,6 @@ class NativeRepository extends AppRepository {
       for (final row in result['items'] as List? ?? const [])
         CatalogCategory.fromJson(Map<String, dynamic>.from(row as Map)),
     ];
-    if (source == 'hongguo') {
-      final store = access;
-      if (store == null) return native;
-      final epoch = store.profileEpoch;
-      final explicit = store.hongguoImportedHome;
-      if (explicit != null) return explicit.apply(native);
-      if (background || !store.hongguoAutomaticHome) return native;
-      final home = await _hongguoHomeSession.load(
-        epoch: epoch,
-        digest: preferredHongguoModuleDigest,
-        force: force,
-        valid: () => identical(access, store) &&
-            store.profileEpoch == epoch && store.hongguoAutomaticHome,
-        fetch: verifyHongguoOfflineHome,
-      );
-      _authorize(source);
-      if (!identical(access, store) || store.profileEpoch != epoch) {
-        throw AppFailure('使用者已切換，請重新操作');
-      }
-      return (store.hongguoImportedHome ??
-          (store.hongguoAutomaticHome ? home : null))?.apply(native) ?? native;
-    }
     return native;
   }
 
@@ -1181,66 +1107,6 @@ class NativeRepository extends AppRepository {
       _detailCache.remove(removable);
     }
   }
-  bool _usesImportedHongguoPlayback(Drama drama) =>
-      drama.source == 'hongguo' && (access?.hongguoImportedPlaybackDigest.isNotEmpty ?? false);
-
-  Future<PlaybackPlan> _resolveImportedHongguo(Drama drama, Episode episode,
-      {required bool online, required int quality}) async {
-    _authorize(drama.source);
-    _adminPermission();
-    final store = access!;
-    final epoch = store.profileEpoch;
-    final digest = store.hongguoImportedPlaybackDigest;
-    final sequence = ++_playbackSequence;
-    void check() {
-      if (store.locked || !store.profile.admin || store.profileEpoch != epoch ||
-          store.hongguoImportedPlaybackDigest != digest || _playbackSequence != sequence) {
-        throw AppFailure('紅果 JS 播放已取消或設定變更');
-      }
-    }
-    if (!online && store.canDownload) {
-      final local = await localPlayback(drama, episode);
-      check();
-      if (local != null) return local;
-    }
-    if (episode.vip) throw AppFailure('此分集需要平台授權');
-    final ids = hongguoImportedEpisodeIds(drama, episode);
-    if (ids == null) throw AppFailure('紅果分集識別無效，請重新整理詳情');
-    DiaryService.add('[HongguoJS] stage=module_lookup sequence=$sequence');
-    final module = await readPreferredHongguo(onStatus: (status) {
-      DiaryService.add('[HongguoJS] stage=module_status result=$status sequence=$sequence');
-    });
-    check();
-    if (module == null || digest != preferredHongguoModuleDigest) {
-      throw AppFailure('指定紅果 JS 未封裝或本機檔案無效，請檢查紅果模組設定');
-    }
-    final bytes = module.bytes;
-    DiaryService.add('[HongguoJS] stage=module_verified source=${module.bundled ? 'bundled' : 'local'} sequence=$sequence');
-    try {
-      return await resolveHongguoVerifiedPublicPlayback(
-        seriesId: ids.$1, videoId: ids.$2, quality: quality,
-        ensureCurrent: check,
-        verifyPublicEpisode: () => _call({
-          'action': 'hongguoPublicPage', 'drama': drama.toJson(),
-          'chapter': episode.raw,
-        }),
-        invoke: (args, pages) => customSourceInvoke(
-          utf8.decode(bytes), 'play', args, publicPages: pages),
-        approve: (selected) async => PlaybackPlan.fromJson(await _call({
-          'action': 'resolve',
-          'command': 'importedHongguoPublic',
-          'importedHongguoURL': selected,
-          'drama': drama.toJson(), 'chapter': episode.raw, 'index': episode.number,
-          'quality': quality, 'force': true, 'sequence': sequence,
-        })),
-        release: release,
-        report: (stage) => DiaryService.add('[HongguoJS] stage=$stage sequence=$sequence'),
-      );
-    } on FormatException catch (error) {
-      throw AppFailure(error.message);
-    }
-  }
-
   @override
   Future<PlaybackPlan> resolve(
     Drama drama,
@@ -1248,10 +1114,7 @@ class NativeRepository extends AppRepository {
     int quality = 0,
   }) async {
     if (drama.source == 'hongguo') {
-      DiaryService.add('[HongguoJS] stage=resolver_selection mode=${access?.hongguoPlaybackMode ?? 'no_store'} online=false');
-    }
-    if (_usesImportedHongguoPlayback(drama)) {
-      return _resolveImportedHongguo(drama, episode, online: false, quality: quality);
+      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_pending_online_host online=false');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',
@@ -1410,10 +1273,7 @@ class NativeRepository extends AppRepository {
     int quality = 0,
   }) async {
     if (drama.source == 'hongguo') {
-      DiaryService.add('[HongguoJS] stage=resolver_selection mode=${access?.hongguoPlaybackMode ?? 'no_store'} online=true');
-    }
-    if (_usesImportedHongguoPlayback(drama)) {
-      return _resolveImportedHongguo(drama, episode, online: true, quality: quality);
+      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_pending_online_host online=true');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',

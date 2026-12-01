@@ -1,0 +1,24 @@
+package core
+
+import (
+ "context"
+ "testing"
+)
+
+func TestManifestOfflineCategories(t *testing.T) {
+ script:=`const b=host.hexDecode("abcd"); if(!(b instanceof Uint8Array)||b[0]!==171)throw Error("bytes");
+ module.exports.categories=function(force){
+ if(force!==false||typeof host.fetch!=="undefined")throw Error("offline required");
+ return {incomplete:true,items:["short_play","comic_series","ai_series","listen","novel"].map(id=>({id,name:id}))};
+ };`
+ result,err:=offlineManifestCategories(context.Background(),script)
+ if err!=nil||len(result.Items)!=5||result.Items[3].Name!="聽書"{t.Fatalf("offline result: %+v %v",result,err)}
+ if _,err:=verifiedHongguoManifestCategories(context.Background(),script);err==nil{t.Fatal("arbitrary fixture accepted by production verifier")}
+ for _,bad:=range []string{
+  `module.exports.categories=async()=>({items:[],incomplete:true})`,
+  `module.exports.categories=()=>({items:[],incomplete:false})`,
+  `module.exports.categories=()=>{host.fetch("https://example.test")}`,
+ }{
+  if _,err:=offlineManifestCategories(context.Background(),bad);err==nil{t.Fatal("unsupported result accepted")}
+ }
+}
