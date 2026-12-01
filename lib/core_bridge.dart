@@ -302,7 +302,9 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
   }) async {
-    final script = await _verifiedHongguoPlaybackScript(drama);
+    _authorize(drama.source);
+    final script = drama.source == 'hongguo'
+        ? await _verifiedHongguoPlaybackScript(drama) : null;
     final data = await _read('handoff', {
       'action': 'prepareHandoff',
       if (script != null) 'customScript': script,
@@ -1207,8 +1209,10 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
   }) async {
+    _authorize(drama.source);
     final sequence = ++_playbackSequence;
-    final script = await _verifiedHongguoPlaybackScript(drama);
+    final script = drama.source == 'hongguo'
+        ? await _verifiedHongguoPlaybackScript(drama) : null;
     if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
     if (drama.source == 'hongguo') {
       DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_then_verified_direct_media manifestOnline=false forceRefresh=false');
@@ -1370,8 +1374,10 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
   }) async {
+    _authorize(drama.source);
     final sequence = ++_playbackSequence;
-    final script = await _verifiedHongguoPlaybackScript(drama);
+    final script = drama.source == 'hongguo'
+        ? await _verifiedHongguoPlaybackScript(drama) : null;
     if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
     if (drama.source == 'hongguo') {
       DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_then_verified_direct_media manifestOnline=false forceRefresh=true');

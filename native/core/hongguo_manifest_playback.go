@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"time"
 
 	"github.com/dop251/goja"
 )
@@ -104,24 +103,11 @@ func manifestV1PlaybackOffline(parent context.Context, script string, task Task,
 	if len(script)==0 || len(script)>512<<10{return media,errors.New("紅果 JS 大小無效")}
 	if _,e:=manifestV1SelectApprovedMedia(json.RawMessage(mustManifestURL(approved.Media.URL)),approved.Media);e!=nil{return media,errors.New("紅果尚未取得可供 JS 介接的明文影片")}
 	if approved.Media.credentials!=nil||len(approved.Media.HLSKey)!=0||len(approved.Media.CENCKey)!=0||approved.Media.Playlist!=""{return media,errors.New("紅果影片需要原生授權播放器")}
-	ctx,cancel:=context.WithTimeout(parent,2*time.Second)
-	defer cancel()
-	if e:=ctx.Err();e!=nil{return media,e}
-	vm:=goja.New()
-	vm.SetMaxCallStackSize(256)
-	done:=make(chan struct{})
-	stop:=context.AfterFunc(ctx,func(){defer close(done);vm.Interrupt(ctx.Err())})
-	defer func(){if !stop(){<-done};if ctx.Err()!=nil{media,err=providerMedia{},ctx.Err()}}()
-	host:=vm.NewObject()
-	if e:=host.Set("source",sourceHongguo);e!=nil{return media,e}
-	if e:=host.Set("hexDecode",func(raw string)goja.Value{
-		if len(raw)>64<<10{panic(vm.NewTypeError("byte limit"))}
-		b,e:=hex.DecodeString(raw)
-		if e!=nil{panic(vm.NewTypeError("invalid hex"))}
-		v,e:=vm.New(vm.Get("Uint8Array"),vm.ToValue(vm.NewArrayBuffer(b)))
-		if e!=nil{panic(vm.NewTypeError("byte conversion failed"))}
-		return v
-	});e!=nil{return media,e}
+	runtime,e:=newManifestV1Runtime(parent)
+	if e!=nil{return media,e}
+	defer func(){if e:=runtime.close();e!=nil{media,err=providerMedia{},e}}()
+	vm:=runtime.vm
+	host:=runtime.host
 	// The upstream direct-media branch calls finishMedia. This host
 	// confirms the exact existing URL, never opens or fetches it.
 	if e:=host.Set("finishMedia",func(call goja.FunctionCall)goja.Value{
@@ -132,9 +118,7 @@ func manifestV1PlaybackOffline(parent context.Context, script string, task Task,
 		if selected==nil||selected.String()!=approved.Media.URL{panic(vm.NewTypeError("media URL mismatch"))}
 		return vm.ToValue(map[string]any{"url":approved.Media.URL})
 	});e!=nil{return media,e}
-	if e:=vm.Set("host",host);e!=nil{return media,e}
-	if _,e:=vm.RunString("var module={exports:{}};var exports=module.exports;");e!=nil{return media,errors.New("紅果 JS 初始化失敗")}
-	if _,e:=vm.RunString(script);e!=nil{return media,errors.New("紅果 JS 初始化失敗")}
+	if e:=runtime.load(script);e!=nil{return media,errors.New("紅果 JS 初始化失敗")}
 	encoded,e:=json.Marshal(input)
 	if e!=nil || len(encoded)>16<<10{return media,errors.New("紅果播放參數無效")}
 	if e=vm.Set("__manifestTask",string(encoded));e!=nil{return media,e}

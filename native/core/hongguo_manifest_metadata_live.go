@@ -2,14 +2,11 @@ package core
 
 import (
  "context"
- "encoding/hex"
  "encoding/json"
  "errors"
  "strings"
  "strconv"
- "time"
 
- "github.com/dop251/goja"
 )
 
 // Bridge only the metadata fields from a successful existing native
@@ -44,25 +41,11 @@ func manifestMetadataParse(parent context.Context,script,method string,input any
  if len(script)==0||len(script)>512<<10{return nil,errors.New("invalid module")}
  switch method{case "searchRows","detail","detailExport":default:return nil,errors.New("unsupported metadata parser")}
  payload,e:=json.Marshal(input);if e!=nil||len(payload)>1<<20{return nil,errors.New("metadata input limit")}
- ctx,cancel:=context.WithTimeout(parent,2*time.Second);defer cancel()
- if ctx.Err()!=nil{return nil,ctx.Err()}
- vm:=goja.New();vm.SetMaxCallStackSize(256)
- done:=make(chan struct{});stop:=context.AfterFunc(ctx,func(){defer close(done);vm.Interrupt(ctx.Err())})
- defer func(){if !stop(){<-done};if ctx.Err()!=nil{result,err=nil,ctx.Err()}}()
- host:=vm.NewObject()
- members:=map[string]any{
- "source":sourceHongguo,
- "dramaId":func(id string)string{if hongguoExactID(id)==""{panic(vm.NewTypeError("invalid drama ID"))};return providerDramaID(sourceHongguo,id)},
- "chapterId":func(series,key string)string{if hongguoExactID(series)==""||hongguoExactID(key)==""{panic(vm.NewTypeError("invalid chapter ID"))};return providerChapterID(sourceHongguo,series,key)},
- "hexDecode":func(raw string)goja.Value{
- if len(raw)>64<<10{panic(vm.NewTypeError("byte limit"))};b,e:=hex.DecodeString(raw);if e!=nil{panic(vm.NewTypeError("invalid hex"))}
- v,e:=vm.New(vm.Get("Uint8Array"),vm.ToValue(vm.NewArrayBuffer(b)));if e!=nil{panic(vm.NewTypeError("byte conversion failed"))};return v
- },
- }
- for key,value:=range members{if e:=host.Set(key,value);e!=nil{return nil,e}}
- if e:=vm.Set("host",host);e!=nil{return nil,e}
- if _,e:=vm.RunString("var module={exports:{}};var exports=module.exports;");e!=nil{return nil,errors.New("metadata initialization failed")}
- if _,e:=vm.RunString(script);e!=nil{return nil,errors.New("metadata initialization failed")}
+ runtime,e:=newManifestV1Runtime(parent)
+ if e!=nil{return nil,e}
+ defer func(){if e:=runtime.close();e!=nil{result,err=nil,e}}()
+ vm:=runtime.vm
+ if e:=runtime.load(script);e!=nil{return nil,errors.New("metadata initialization failed")}
  for key,value:=range map[string]string{"__metadataInput":string(payload),"__metadataArgument":argument,"__metadataMethod":method}{if e:=vm.Set(key,value);e!=nil{return nil,e}}
  value,e:=vm.RunString(`(function(){
  const input=JSON.parse(__metadataInput);

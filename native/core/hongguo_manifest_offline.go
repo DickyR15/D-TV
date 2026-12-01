@@ -7,9 +7,7 @@ import (
  "encoding/json"
  "errors"
  "strings"
- "time"
 
- "github.com/dop251/goja"
 )
 
 const manifestHongguoDigest = "0feea9eddcda0d1b662daa3d38e29d70db88f78d7d1b2771dbd07b8afae0e4df"
@@ -42,29 +40,11 @@ func offlineManifestCategories(parent context.Context, script string) (result ma
 }
 
 func offlineManifestCategoriesWithExports(parent context.Context, script string, requireExports bool) (result manifestOfflineCategories, err error) {
- ctx, cancel := context.WithTimeout(parent, 2*time.Second)
- defer cancel()
- vm := goja.New()
- vm.SetMaxCallStackSize(256)
- done := make(chan struct{})
- stop := context.AfterFunc(ctx, func(){ defer close(done); vm.Interrupt(ctx.Err()) })
- defer func(){
-  if !stop(){<-done}
-  if ctx.Err()!=nil { result,err=manifestOfflineCategories{},ctx.Err() }
- }()
- // Standard byte conversion only. API operations are deliberately absent.
- host := vm.NewObject()
- if err := host.Set("hexDecode", func(raw string) goja.Value {
-  if len(raw)>64<<10 {panic(vm.NewTypeError("offline byte limit"))}
-  b,e:=hex.DecodeString(raw)
-  if e!=nil{panic(vm.NewTypeError("invalid hex"))}
-  v,e:=vm.New(vm.Get("Uint8Array"), vm.ToValue(vm.NewArrayBuffer(b)))
-  if e!=nil{panic(vm.NewTypeError("byte conversion failed"))}
-  return v
- });err!=nil{return result,errors.New("紅果離線宿主初始化失敗")}
- if err := vm.Set("host",host);err!=nil{return result,errors.New("紅果離線宿主初始化失敗")}
- if _,err:=vm.RunString("var module={exports:{}};var exports=module.exports;");err!=nil{return result,errors.New("紅果離線宿主初始化失敗")}
- if _,err:=vm.RunString(script);err!=nil{return result,errors.New("紅果新版 JS 離線初始化失敗")}
+ runtime,e:=newManifestV1Runtime(parent)
+ if e!=nil{return result,e}
+ defer func(){if e:=runtime.close();e!=nil{result,err=manifestOfflineCategories{},e}}()
+ vm:=runtime.vm
+ if e:=runtime.load(script);e!=nil{return result,errors.New("紅果新版 JS 離線初始化失敗")}
  if requireExports {
   if _,err:=vm.RunString(`(function(){
    for (const name of ['categories','catalogPage','search','detail','rankingPage','resolveMedia']) {

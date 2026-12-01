@@ -6,10 +6,8 @@ import (
  "encoding/hex"
  "encoding/json"
  "errors"
- "net/url"
  "strconv"
  "strings"
- "time"
 
  "github.com/dop251/goja"
  "golang.org/x/net/html"
@@ -74,26 +72,13 @@ func manifestRankingFromPublicBody(parent context.Context,script string,board ra
  if board.Source!=sourceHongguo||page<1||page>500||len(body)==0||len(body)>4<<20||len(script)==0||len(script)>512<<10{return result,errors.New("invalid ranking input")}
  address:=hongguoBaseURL+"/rank/"+board.path
  if page>1{address+="?page="+strconv.Itoa(page)}
- ctx,cancel:=context.WithTimeout(parent,2*time.Second);defer cancel()
- vm:=goja.New();vm.SetMaxCallStackSize(256)
- done:=make(chan struct{});stop:=context.AfterFunc(ctx,func(){defer close(done);vm.Interrupt(ctx.Err())})
- defer func(){if !stop(){<-done};if ctx.Err()!=nil{result,err=manifestV1RankPage{},ctx.Err()}}()
- host:=vm.NewObject()
+ runtime,e:=newManifestV1Runtime(parent)
+ if e!=nil{return result,e}
+ defer func(){if e:=runtime.close();e!=nil{result,err=manifestV1RankPage{},e}}()
+ vm:=runtime.vm
+ host:=runtime.host
  calls:=0
  members:=map[string]any{
-  "source":sourceHongguo,
-  "dramaId":func(id string)string{if hongguoExactID(id)==""{panic(vm.NewTypeError("invalid drama ID"))};return providerDramaID(sourceHongguo,id)},
-  "hexDecode":func(raw string)goja.Value{
-   if len(raw)>64<<10{panic(vm.NewTypeError("byte limit"))}
-   b,e:=hex.DecodeString(raw);if e!=nil{panic(vm.NewTypeError("invalid hex"))}
-   v,e:=vm.New(vm.Get("Uint8Array"),vm.ToValue(vm.NewArrayBuffer(b)));if e!=nil{panic(vm.NewTypeError("byte conversion failed"))};return v
-  },
-  "preserveIntegers":manifestRankingJSON,
-  "parseUrl":func(raw string)map[string]any{
-   u,e:=url.Parse(raw);if e!=nil{panic(vm.NewTypeError("invalid URL"))}
-   return map[string]any{"scheme":u.Scheme,"host":u.Host,"hostname":u.Hostname(),"port":u.Port(),"path":u.Path,"query":u.RawQuery,"fragment":u.Fragment,"userInfo":u.User!=nil,"href":u.String()}
-  },
-  "parseHtml":func(raw string)map[string]any{v,e:=manifestRankingHTML(raw);if e!=nil{panic(vm.NewGoError(e))};return v},
   "fetchText":func(call goja.FunctionCall)goja.Value{
    calls++
    if calls!=1{panic(vm.NewTypeError("snapshot already consumed"))}
@@ -104,9 +89,7 @@ func manifestRankingFromPublicBody(parent context.Context,script string,board ra
   },
  }
  for k,v:=range members{if e:=host.Set(k,v);e!=nil{return result,e}}
- if e:=vm.Set("host",host);e!=nil{return result,e}
- if _,e:=vm.RunString("var module={exports:{}};var exports=module.exports;");e!=nil{return result,e}
- if _,e:=vm.RunString(script);e!=nil{return result,errors.New("ranking module initialization failed")}
+ if e:=runtime.load(script);e!=nil{return result,errors.New("ranking module initialization failed")}
  if e:=vm.Set("__board",board.ID);e!=nil{return result,e}
  if e:=vm.Set("__page",page);e!=nil{return result,e}
  value,e:=vm.RunString(`(function(){const r=module.exports.rankingPage(__board,__page);if(!r||typeof r.then==="function")throw Error("synchronous result required");return JSON.stringify(r);})()`)
