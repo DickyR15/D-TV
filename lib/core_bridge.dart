@@ -302,8 +302,10 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
   }) async {
+    final script = await _verifiedHongguoPlaybackScript(drama);
     final data = await _read('handoff', {
       'action': 'prepareHandoff',
+      if (script != null) 'customScript': script,
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
@@ -1186,22 +1188,39 @@ class NativeRepository extends AppRepository {
       _detailCache.remove(removable);
     }
   }
+  Future<String?> _verifiedHongguoPlaybackScript(Drama drama) async {
+    if (drama.source != 'hongguo') return null;
+    _authorize(drama.source);
+    final store = access;
+    final epoch = store?.profileEpoch;
+    final module = await readHongguoManifestModule();
+    if (!identical(store, access) || store?.profileEpoch != epoch ||
+        store?.locked == true) {
+      throw AppFailure('使用者已切換，請重新操作');
+    }
+    return module?.offlineScript;
+  }
+
   @override
   Future<PlaybackPlan> resolve(
     Drama drama,
     Episode episode, {
     int quality = 0,
   }) async {
+    final sequence = ++_playbackSequence;
+    final script = await _verifiedHongguoPlaybackScript(drama);
+    if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
     if (drama.source == 'hongguo') {
-      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_pending_online_host manifestOnline=false forceRefresh=false');
+      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_then_verified_direct_media manifestOnline=false forceRefresh=false');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',
+      if (script != null) 'customScript': script,
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
       'quality': quality,
-      'sequence': ++_playbackSequence,
+      'sequence': sequence,
     }));
   }
   @override
@@ -1351,17 +1370,21 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
   }) async {
+    final sequence = ++_playbackSequence;
+    final script = await _verifiedHongguoPlaybackScript(drama);
+    if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
     if (drama.source == 'hongguo') {
-      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_pending_online_host manifestOnline=false forceRefresh=true');
+      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_then_verified_direct_media manifestOnline=false forceRefresh=true');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',
+      if (script != null) 'customScript': script,
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
       'quality': quality,
       'force': true,
-      'sequence': ++_playbackSequence,
+      'sequence': sequence,
     }));
   }
 

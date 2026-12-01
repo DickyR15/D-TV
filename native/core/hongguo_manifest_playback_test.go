@@ -19,7 +19,7 @@ func manifestV1PlaybackFixture()(Task,manifestV1ApprovedPlayback){
 func TestManifestV1PlaybackApprovedSelection(t *testing.T){
 	task,approved:=manifestV1PlaybackFixture()
 	const script=`module.exports.resolveMedia=function(task){
-		if(task.outPath!==undefined||task.chapter.videoUrl!==undefined||task.index!==1||task.chapter.currentEpisode!==1)throw Error("task boundary");
+		if(task.outPath!==undefined||task.chapter.videoUrl!=="https://media.example.test/approved.mp4"||task.index!==1||task.chapter.currentEpisode!==1)throw Error("task boundary");
 		return {url:"https://media.example.test/approved.mp4",quality:1080,durationMs:1000};
 	}`
 	media,err:=manifestV1PlaybackOffline(context.Background(),script,task,approved)
@@ -39,6 +39,7 @@ func TestManifestV1PlaybackRejectsUnapprovedOutput(t *testing.T){
 		`module.exports.resolveMedia=()=>host.fetch({url:"https://metadata.example.test/"})`,
 		`module.exports.resolveMedia=async()=>({url:"https://media.example.test/approved.mp4"})`,
 		`module.exports.resolveMedia=()=>({url:""})`,
+		`module.exports.resolveMedia=()=>host.finishMedia({url:"https://media.example.test/other.mp4"})`,
 	}{
 		if _,err:=manifestV1PlaybackOffline(context.Background(),script,task,approved);err==nil{t.Fatal("unsupported playback result accepted")}
 	}
@@ -54,4 +55,13 @@ func TestManifestV1PlaybackRejectsUnapprovedOutput(t *testing.T){
 	task,approved=manifestV1PlaybackFixture()
 	ctx,cancel:=context.WithCancel(context.Background());cancel()
 	if _,err:=manifestV1PlaybackOffline(ctx,good,task,approved);!errors.Is(err,context.Canceled){t.Fatalf("cancel not propagated: %v",err)}
+}
+
+func testManifestActualDirectPlayback(t *testing.T,script string){
+ task,approved:=manifestV1PlaybackFixture()
+ media,err:=manifestV1PlaybackOffline(context.Background(),script,task,approved)
+ if err!=nil||media.URL!=approved.Media.URL||media.Quality!=approved.Media.Quality||media.Referer!=approved.Media.Referer{t.Fatal("actual direct resolveMedia contract failed",err)}
+}
+func TestManifestDirectFinishMedia(t *testing.T){
+ testManifestActualDirectPlayback(t,`module.exports.resolveMedia=task=>host.finishMedia({url:task.chapter.videoUrl,referer:task.chapter.referer})`)
 }

@@ -54,4 +54,5 @@ func TestManifestMetadataPinnedPrivateModule(t *testing.T){
  data,e:=os.ReadFile(path);if e!=nil{t.Fatal("private module unavailable")}
  if manifestRankingScript(context.Background(),string(data)).Value(manifestRankingScriptKey{})==nil{t.Fatal("private module digest mismatch")}
  testManifestMetadataNativeBridge(t,string(data))
+ testManifestActualDirectPlayback(t,string(data))
 }

@@ -1,0 +1,3 @@
+# Manifest API 1 正式播放的明文媒體轉接
+
+修正原始 resolveMedia(task) 的 direct-media 契約：chapter.videoUrl 必須存在，finishMedia 必須由宿主提供。Windows/Android/iOS/macOS 的 resolve、resolveOnline 及 prepareHandoff 攜帶 SHA-256 驗證的原始模組，nativeResolve 在既有 native resolver 成功後呼叫原始 JS，僅採用相同已取得的明文 HTTPS URL，不改動原生畫質、長度、備援線路或權限，不增加網路請求。未取得有效資料時不呼叫 JS，診斷 stage=native_resolution_failed；成功驗證時 stage=direct_media_validated。受保護媒體及原始 JS 無法處理時保留既有原生結果。私有 CI 使用真實原始 JS 驗證 direct-media 契約（合成 URL），非實際紅果取流。尚未建立原作者 App API 的完整網路／工作階段宿主，不會將 HTTP 200 空回應視為成功。未修改原始 JS 或平台授權／簽章。2026-12-01 查核 upstream openhongguo 最新 release v0.4.1（11-24），D-TV 已使用 PR #25 fork；無已驗證可解決本機空回應的新版本。
