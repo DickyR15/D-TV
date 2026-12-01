@@ -9,6 +9,8 @@ import (
  "net/http"
  "net/url"
  "strings"
+ "strconv"
+ "math"
  "time"
  "unicode/utf8"
 
@@ -29,6 +31,10 @@ type manifestHTTPHost struct {
  limit int
  preferred string
  jsonOnly bool
+ playlistGrants map[string]bool
+ reservationSeq int
+ reservations map[string]manifestHTTPReservation
+ nextSlot time.Time
 }
 
 type manifestHTTPReply struct {
@@ -67,7 +73,7 @@ func (h *manifestHTTPHost) request(ctx context.Context,address,method string,hea
  client:=*h.client
  client.Jar=nil
  client.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
- res,e:=client.Do(req);if e!=nil{return out,errors.New("HTTP transport failed")}
+ res,e:=client.Do(req);if e!=nil{return out,errManifestHTTPTransport}
  defer res.Body.Close()
  out.status=res.StatusCode;out.address=address;out.headers=map[string]string{}
  for _,k:=range []string{"Content-Type","Content-Length","Cache-Control","ETag","Last-Modified","Retry-After"}{
@@ -82,7 +88,74 @@ func (h *manifestHTTPHost) request(ctx context.Context,address,method string,hea
  return out,nil
 }
 
+var errManifestHTTPTransport=errors.New("HTTP transport failed")
 var errManifestHTTPOversized=errors.New("HTTP response too large")
+
+
+type manifestHTTPReservation struct {
+ address string
+ expires time.Time
+}
+
+// A reservation is an invocation-local request slot, not a credential.
+// Reservations cannot expand grants or be reused after a request.
+func (h *manifestHTTPHost) reserve(ctx context.Context,address string)(string,error){
+ grant,ok:=h.grants[address]
+ if !ok||len(grant.methods)==0||h.reservationSeq>=h.limit{return "",errors.New("request slot not approved")}
+ if err:=ctx.Err();err!=nil{return "",err}
+ if delay:=time.Until(h.nextSlot);delay>0{
+  timer:=time.NewTimer(delay);defer timer.Stop()
+  select{case <-timer.C:case <-ctx.Done():return "",ctx.Err()}
+ }
+ if err:=ctx.Err();err!=nil{return "",err}
+ h.nextSlot=time.Now().Add(100*time.Millisecond)
+ h.reservationSeq++
+ ticket:="slot-"+strconv.Itoa(h.reservationSeq)
+ if h.reservations==nil{h.reservations=map[string]manifestHTTPReservation{}}
+ h.reservations[ticket]=manifestHTTPReservation{address:address,expires:time.Now().Add(2*time.Second)}
+ return ticket,nil
+}
+
+func (h *manifestHTTPHost) consumeReservation(ticket,address string)bool{
+ slot,ok:=h.reservations[ticket]
+ if !ok{return false}
+ delete(h.reservations,ticket)
+ return slot.address==address&&time.Now().Before(slot.expires)
+}
+
+// Only a separately granted, clear HLS media playlist is supported.
+// No segment/key requests, DRM, master playlist traversal or rewriting.
+func manifestClearPlaylist(body []byte)(int64,error){
+ if len(body)==0||len(body)>512<<10||!utf8.Valid(body){return 0,errors.New("invalid playlist")}
+ lines:=strings.Split(strings.ReplaceAll(string(body),"\r\n","\n"),"\n")
+ if len(lines)<2||strings.TrimSpace(lines[0])!="#EXTM3U"{return 0,errors.New("invalid playlist header")}
+ var total float64
+ segments:=0
+ pending:=false
+ for _,raw:=range lines[1:]{
+  line:=strings.TrimSpace(raw)
+  if line==""{continue}
+  if strings.HasPrefix(line,"#EXT-X-KEY")||strings.HasPrefix(line,"#EXT-X-SESSION-KEY")||strings.HasPrefix(line,"#EXT-X-STREAM-INF")||strings.HasPrefix(line,"#EXT-X-I-FRAME-STREAM-INF")||strings.HasPrefix(line,"#EXT-X-MEDIA:")||strings.HasPrefix(line,"#EXT-X-SESSION-DATA"){
+   return 0,errors.New("playlist is protected or requires separate authorization")
+  }
+  if strings.HasPrefix(line,"#EXTINF:"){
+   if pending{return 0,errors.New("invalid segment duration")}
+   number:=strings.SplitN(strings.TrimPrefix(line,"#EXTINF:"),",",2)[0]
+   duration,e:=strconv.ParseFloat(number,64)
+   if e!=nil||math.IsNaN(duration)||math.IsInf(duration,0)||duration<=0||duration>86400{return 0,errors.New("invalid segment duration")}
+   total+=duration;pending=true
+   if total>86400{return 0,errors.New("playlist duration limit")}
+  }else if !strings.HasPrefix(line,"#"){
+   if !pending{return 0,errors.New("playlist segment has no duration")}
+   u,e:=url.Parse(line)
+   if e!=nil||u.User!=nil||u.Fragment!=""||u.Opaque!=""||(u.IsAbs()&&u.Scheme!="https")||strings.HasPrefix(line,"//"){return 0,errors.New("invalid segment address")}
+   pending=false;segments++
+   if segments>10000{return 0,errors.New("playlist segment limit")}
+  }
+ }
+ if pending||segments==0{return 0,errors.New("playlist has no complete segments")}
+ return int64(math.Round(total*1000)),nil
+}
 
 func (h *manifestHTTPHost) install(r *manifestV1Runtime)error{
  vm:=r.vm
@@ -102,7 +175,7 @@ func (h *manifestHTTPHost) install(r *manifestV1Runtime)error{
    obj,ok:=call.Argument(0).(*goja.Object)
    if !ok{panic(vm.NewTypeError("request object required"))}
    for _,key:=range obj.Keys(){
-    switch key{case "url","method","headers","body","binary","acceptStatus","timeoutMs":
+    switch key{case "url","method","headers","body","binary","acceptStatus","timeoutMs","ticket","mirrors":
     default:panic(vm.NewTypeError("unsupported HTTP request field"))}
    }
    field:=func(key string)goja.Value{
@@ -137,7 +210,29 @@ func (h *manifestHTTPHost) install(r *manifestV1Runtime)error{
     if vm.ExportTo(v,&codes)!=nil||len(codes)>16{panic(vm.NewTypeError("invalid acceptStatus"))}
     for _,code:=range codes{if code<400||code>599{panic(vm.NewTypeError("invalid acceptStatus"))};accepted[code]=true}
    }
-   res,e:=h.request(r.ctx,address.String(),method,headers,body,timeout)
+   candidates:=[]string{address.String()}
+   if v:=field("mirrors");v!=nil{
+    if !textOnly||method!="GET"||field("ticket")!=nil{panic(vm.NewTypeError("mirrors require an unreserved text GET"))}
+    var mirrors []string
+    if vm.ExportTo(v,&mirrors)!=nil||len(mirrors)>3{panic(vm.NewTypeError("invalid mirror list"))}
+    seen:=map[string]bool{candidates[0]:true}
+    for _,mirror:=range mirrors{
+     grant,ok:=h.grants[mirror]
+     if !ok||!grant.methods["GET"]||seen[mirror]{panic(vm.NewTypeError("mirror not approved"))}
+     seen[mirror]=true;candidates=append(candidates,mirror)
+    }
+   }
+   if v:=field("ticket");v!=nil&&!h.consumeReservation(v.String(),address.String()){panic(vm.NewTypeError("invalid or expired request slot"))}
+   var res manifestHTTPReply
+   var e error
+   for i,candidate:=range candidates{
+    if i>0{h.calls++;if h.calls>h.limit{raise("HTTP request limit",0,"",false)}}
+    res,e=h.request(r.ctx,candidate,method,headers,body,timeout)
+    // Only transient network/gateway failures can advance to an explicitly
+    // approved mirror. Never retry authorization, redirects or backoff.
+    if i+1<len(candidates)&&r.ctx.Err()==nil&&(errors.Is(e,errManifestHTTPTransport)||(e==nil&&(res.status==502||res.status==504)&&!accepted[res.status])){continue}
+    break
+   }
    if e!=nil{raise("HTTP request failed",0,"",errors.Is(e,errManifestHTTPOversized))}
    status:=res.status
    if (status<200||status>=300)&&(!accepted[status]||!json.Valid(res.body)){
@@ -157,6 +252,25 @@ func (h *manifestHTTPHost) install(r *manifestV1Runtime)error{
  }
  for name,value:=range map[string]any{
   "fetch":call(false),"fetchText":call(true),
+  "reserve":func(call goja.FunctionCall)goja.Value{
+   o,ok:=call.Argument(0).(*goja.Object);if !ok{panic(vm.NewTypeError("reservation object required"))}
+   for _,key:=range o.Keys(){if key!="url"&&key!="lane"&&key!="background"{panic(vm.NewTypeError("unsupported reservation field"))}}
+   address:=o.Get("url");if address==nil||goja.IsUndefined(address){panic(vm.NewTypeError("URL required"))}
+   ticket,e:=h.reserve(r.ctx,address.String());if e!=nil{raise("request slot unavailable",0,"",false)}
+   return vm.ToValue(ticket)
+  },
+  "fetchPlaylist":func(call goja.FunctionCall)goja.Value{
+   h.calls++;if h.calls>h.limit{raise("HTTP request limit",0,"",false)}
+   o,ok:=call.Argument(0).(*goja.Object);if !ok{panic(vm.NewTypeError("playlist request required"))}
+   for _,key:=range o.Keys(){if key!="url"{panic(vm.NewTypeError("unsupported playlist request field"))}}
+   address:=o.Get("url")
+   if address==nil||goja.IsUndefined(address)||!h.playlistGrants[address.String()]{panic(vm.NewTypeError("playlist not independently approved"))}
+   res,e:=h.request(r.ctx,address.String(),"GET",nil,nil,4*time.Second)
+   if e!=nil{raise("playlist request failed",0,"",errors.Is(e,errManifestHTTPOversized))}
+   if res.status!=200{raise("playlist response rejected",res.status,"",false)}
+   duration,e:=manifestClearPlaylist(res.body);if e!=nil{panic(vm.NewTypeError("playlist is not an approved clear media playlist"))}
+   return vm.ToValue(map[string]any{"playlist":string(res.body),"url":res.address,"durationMs":duration})
+  },
   "preferredSite":func()string{return h.preferred},
   "retries":func()int{return 0},
   "maxPages":func()int{return 500},
