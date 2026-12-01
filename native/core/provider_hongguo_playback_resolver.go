@@ -105,6 +105,9 @@ func (d *Downloader) resolveHongguoMedia(ctx context.Context, task Task) (provid
 	if !ok || source != sourceHongguo || hongguoExactID(seriesID) == "" || videoID == "" || task.Chapter.VIP {
 		return media, err
 	}
+	if previous,ok:=ctx.Value(manifestPublicAttemptKey{}).(manifestPublicAttempt);ok&&previous.err!=nil{
+		return providerMedia{},fmt.Errorf("%w；官網開放分集：%v",err,publicError(previous.err))
+	}
 	publicMedia, publicErr := d.resolveHongguoPublicWebEpisode(ctx, seriesID, videoID)
 	if publicErr == nil {
 		d.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.public_web_playback", Source: sourceHongguo, Message: "官網開放分集取得公開影片網址"})
