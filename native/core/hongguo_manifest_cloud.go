@@ -1,0 +1,171 @@
+package core
+
+import (
+ "bytes"
+ "context"
+ "crypto/ed25519"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "io"
+ "net/http"
+ "net/url"
+ "os"
+ "path/filepath"
+ "strconv"
+ "strings"
+ "sync"
+ "time"
+)
+
+// Build-time owner-controlled configuration; never embed a repository token.
+var hongguoManifestUpdateURL string
+var hongguoManifestUpdateKeyHex string
+
+const hongguoManifestBaseVersion="1.0.9"
+const hongguoManifestBaseDigest="b77146a314157ad9a2f7238b42151eec165ca34c439df27078d908bccd01c5da"
+const hongguoManifestUpdateLimit=2<<20
+const hongguoManifestUpdateCache="hongguo-manifest-api1.signed.json"
+
+type hongguoManifestRelease struct {
+ Schema int `json:"schema"`
+ ID string `json:"id"`
+ API int `json:"api"`
+ Version string `json:"version"`
+ ManifestSHA256 string `json:"manifestSha256"`
+ ScriptSHA256 string `json:"scriptSha256"`
+}
+type hongguoManifestEnvelope struct {
+ Release string `json:"release"`
+ Signature string `json:"signature"`
+ Manifest string `json:"manifest"`
+ Script string `json:"script"`
+}
+type hongguoManifestVerifiedRelease struct {
+ release hongguoManifestRelease
+ script string
+}
+type hongguoManifestCloudState struct {
+ once sync.Once
+ mu sync.RWMutex
+ active hongguoManifestVerifiedRelease
+}
+
+func hongguoModuleVersion(raw string)([3]int,error){
+ var out [3]int
+ parts:=strings.Split(raw,".")
+ if len(parts)!=3{return out,errors.New("invalid module version")}
+ for i,p:=range parts{
+  n,e:=strconv.Atoi(p)
+  if e!=nil||n<0||n>999999||strconv.Itoa(n)!=p{return out,errors.New("invalid module version")}
+  out[i]=n
+ }
+ return out,nil
+}
+func compareHongguoModuleVersion(a,b string)int{
+ av,_:=hongguoModuleVersion(a);bv,_:=hongguoModuleVersion(b)
+ for i:=range av{if av[i]<bv[i]{return -1};if av[i]>bv[i]{return 1}}
+ return 0
+}
+func hongguoModuleDigest(value string)string{
+ sum:=sha256.Sum256([]byte(value));return hex.EncodeToString(sum[:])
+}
+func decodeHongguoManifestCloud(body []byte,key ed25519.PublicKey)(hongguoManifestVerifiedRelease,error){
+ var out hongguoManifestVerifiedRelease
+ fail:=errors.New("紅果模組更新驗證失敗")
+ if len(body)==0||len(body)>hongguoManifestUpdateLimit{return out,fail}
+ var pkg hongguoManifestEnvelope
+ decoder:=json.NewDecoder(bytes.NewReader(body));decoder.DisallowUnknownFields()
+ if decoder.Decode(&pkg)!=nil||decoder.Decode(new(any))!=io.EOF||len(pkg.Release)>4096||
+ len(pkg.Manifest)==0||len(pkg.Manifest)>16<<10||len(pkg.Script)==0||len(pkg.Script)>512<<10{return out,fail}
+ if verifyProviderCompatibilitySignatureWithKey([]byte(pkg.Release),pkg.Signature,key)!=nil{return out,fail}
+ var release hongguoManifestRelease
+ decoder=json.NewDecoder(strings.NewReader(pkg.Release));decoder.DisallowUnknownFields()
+ if decoder.Decode(&release)!=nil||decoder.Decode(new(any))!=io.EOF||release.Schema!=1||release.ID!="hongguo"||release.API!=1{return out,fail}
+ if _,e:=hongguoModuleVersion(release.Version);e!=nil||compareHongguoModuleVersion(release.Version,hongguoManifestBaseVersion)<0{return out,fail}
+ if release.ManifestSHA256!=hongguoModuleDigest(pkg.Manifest)||release.ScriptSHA256!=hongguoModuleDigest(pkg.Script){return out,fail}
+ if release.Version==hongguoManifestBaseVersion&&(release.ManifestSHA256!=hongguoManifestBaseDigest||release.ScriptSHA256!=manifestHongguoDigest){return out,fail}
+ var manifest struct{
+  ID string `json:"id"`
+  Version string `json:"version"`
+  Runtime string `json:"runtime"`
+  API int `json:"api"`
+  Adult *bool `json:"adult"`
+ }
+ if json.Unmarshal([]byte(pkg.Manifest),&manifest)!=nil||manifest.ID!="hongguo"||manifest.Version!=release.Version||manifest.Runtime!="js"||manifest.API!=1||manifest.Adult==nil||*manifest.Adult{return out,fail}
+ return hongguoManifestVerifiedRelease{release:release,script:pkg.Script},nil
+}
+func (s *hongguoManifestCloudState) current()hongguoManifestVerifiedRelease{
+ s.mu.RLock();defer s.mu.RUnlock();return s.active
+}
+func (s *hongguoManifestCloudState) install(candidate hongguoManifestVerifiedRelease)error{
+ s.mu.Lock();defer s.mu.Unlock()
+ current:=s.active.release
+ if current.Version!=""{
+  cmp:=compareHongguoModuleVersion(candidate.release.Version,current.Version)
+  if cmp<0||cmp==0&&(candidate.release.ScriptSHA256!=current.ScriptSHA256||candidate.release.ManifestSHA256!=current.ManifestSHA256){return errors.New("module rollback or same-version conflict")}
+ }
+ s.active=candidate
+ return nil
+}
+func (engine *nativeEngine) manifestModuleContext(ctx context.Context,bundled string)context.Context{
+ if active:=engine.hongguoManifestCloud.current();active.script!=""{
+  return context.WithValue(ctx,manifestRankingScriptKey{},active.script)
+ }
+ return manifestRankingScript(ctx,bundled)
+}
+func (engine *nativeEngine) startHongguoManifestCloud(){
+ engine.hongguoManifestCloud.once.Do(func(){
+  if hongguoManifestUpdateURL==""||hongguoManifestUpdateKeyHex==""{
+   engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=not_configured bundled_retained=true"})
+   return
+  }
+  key,e:=hex.DecodeString(hongguoManifestUpdateKeyHex)
+  u,ue:=url.Parse(hongguoManifestUpdateURL)
+  if e!=nil||len(key)!=ed25519.PublicKeySize||ue!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Fragment!=""||u.RawQuery!=""||u.Opaque!=""{
+   engine.downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=invalid_configuration bundled_retained=true"});return
+  }
+  go engine.refreshHongguoManifestCloud(ed25519.PublicKey(key),u.String())
+ })
+}
+func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,address string){
+ ctx,cancel:=context.WithTimeout(context.Background(),12*time.Second);defer cancel()
+ state:=&engine.hongguoManifestCloud
+ cache:=filepath.Join(engine.directory,hongguoManifestUpdateCache)
+ log:=func(status string){engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:status})}
+ verify:=func(body []byte)(hongguoManifestVerifiedRelease,error){
+  candidate,e:=decodeHongguoManifestCloud(body,key);if e!=nil{return candidate,e}
+  // Require current offline category and export compatibility. Network and
+  // media authorization capabilities are unchanged for every downloaded script.
+  if _,e=offlineManifestCategoriesWithExports(ctx,candidate.script,true);e!=nil{return hongguoManifestVerifiedRelease{},e}
+  return candidate,nil
+ }
+ if info,e:=os.Lstat(cache);e==nil&&info.Mode().IsRegular()&&info.Size()<=hongguoManifestUpdateLimit{
+  if f,e:=os.Open(cache);e==nil{
+   body,readErr:=io.ReadAll(io.LimitReader(f,hongguoManifestUpdateLimit+1));f.Close()
+   if readErr==nil{if cached,e:=verify(body);e==nil{if state.install(cached)==nil{log("status=cache_verified version="+cached.release.Version)}}}
+  }
+ }
+ req,e:=http.NewRequestWithContext(ctx,http.MethodGet,address,nil)
+ if e!=nil{log("status=update_failed retained=true");return}
+ req.Header.Set("Accept","application/json")
+ req.Header.Set("User-Agent","D-TV-Module-Update/1")
+ client:=&http.Client{Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ response,e:=client.Do(req)
+ if e!=nil{log("status=update_failed retained=true");return}
+ defer response.Body.Close()
+ if response.StatusCode!=200{log("status=update_failed retained=true");return}
+ body,e:=io.ReadAll(io.LimitReader(response.Body,hongguoManifestUpdateLimit+1))
+ if e!=nil{log("status=update_failed retained=true");return}
+ candidate,e:=verify(body)
+ if e!=nil{log("status=verification_failed retained=true");return}
+ current:=state.current().release
+ if current.Version!=""&&compareHongguoModuleVersion(candidate.release.Version,current.Version)<=0{
+  if candidate.release.Version==current.Version&&candidate.release.ManifestSHA256==current.ManifestSHA256&&candidate.release.ScriptSHA256==current.ScriptSHA256{log("status=current version="+current.Version)}else{log("status=rollback_or_conflict retained=true")}
+  return
+ }
+ if e=writeNativeCacheFile(cache,body);e!=nil{log("status=cache_write_failed retained=true");return}
+ if e=state.install(candidate);e!=nil{log("status=activation_failed retained=true");return}
+ log("status=activated version="+candidate.release.Version)
+}

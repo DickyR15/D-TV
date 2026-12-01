@@ -202,6 +202,7 @@ const nativeDetailCacheTTL = 5 * time.Minute
 const nativeStaleDetailTTL = 30 * time.Second
 
 type nativeEngine struct {
+	hongguoManifestCloud hongguoManifestCloudState
 	lanMu            sync.Mutex
 	lan              *nativeLANServer
 	settingsMu       sync.Mutex
@@ -572,6 +573,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		}
 		engine.downloader.checkHongguoPublicModuleUpdate()
 		engine.downloader.checkHongguoCandidateOnce()
+		engine.startHongguoManifestCloud()
 		return map[string]any{
 			"version": "0.2.17",
 			"standalone": true,
@@ -714,7 +716,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "prepareCover":
 		return engine.prepareCover(ctx, input.Drama)
 	case "detail":
-		if input.Drama.Source == sourceHongguo { ctx = manifestRankingScript(ctx,input.CustomScript) }
+		if input.Drama.Source == sourceHongguo { ctx = engine.manifestModuleContext(ctx,input.CustomScript) }
 		return engine.nativeDetail(ctx, input.Drama)
 	case "seasons":
 		return engine.nativeSeasons(ctx, input.Drama)
@@ -788,7 +790,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	d := engine.downloader
 	result := nativeCatalogResult{Items: []nativeDrama{}, Page: page}
 	if query != "" && source == sourceHongguo {
-		ctx = manifestRankingScript(ctx,input.CustomScript)
+		ctx = engine.manifestModuleContext(ctx,input.CustomScript)
 		var entry hongguoSearchEntry
 		var err error
 		if page == 1 {
@@ -1284,7 +1286,8 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 		return nativePlan{}, err
 	}
 	if source==sourceHongguo && (input.Action=="resolve"||input.Action=="prepareHandoff") {
-		if script,ok:=manifestRankingScript(ctx,input.CustomScript).Value(manifestRankingScriptKey{}).(string);ok {
+		ctx=engine.manifestModuleContext(ctx,input.CustomScript)
+		if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok {
 			resolved,jsErr:=manifestV1FinalizeNativePlayback(ctx,task,media,script)
 			if ctx.Err()!=nil{return nativePlan{},ctx.Err()}
 			if jsErr==nil{

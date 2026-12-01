@@ -1,4 +1,7 @@
 from dataclasses import dataclass
+import os
+import re
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -19,7 +22,19 @@ class BuildVariant:
 
     @property
     def linker_flags(self):
-        return '-s -w -X duanjuapp/native/core.buildAllSources=' + str(self.all_sources).lower()
+        flags = '-s -w -X duanjuapp/native/core.buildAllSources=' + str(self.all_sources).lower()
+        url = os.environ.get('DTV_HONGGUO_MODULE_UPDATE_URL', '').strip()
+        key = os.environ.get('DTV_HONGGUO_MODULE_UPDATE_KEY_HEX', '').strip()
+        if url or key:
+            parsed = urlsplit(url)
+            if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
+                    or parsed.password is not None or parsed.query or parsed.fragment
+                    or not re.fullmatch(r'[A-Za-z0-9:/._~%+-]+', url)
+                    or not re.fullmatch(r'[0-9a-fA-F]{64}', key)):
+                raise ValueError('Invalid Hongguo module update configuration')
+            flags += ' -X duanjuapp/native/core.hongguoManifestUpdateURL=' + url
+            flags += ' -X duanjuapp/native/core.hongguoManifestUpdateKeyHex=' + key
+        return flags
 
 
 def add_variant_argument(parser):
