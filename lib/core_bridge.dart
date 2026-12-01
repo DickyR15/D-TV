@@ -481,7 +481,7 @@ class NativeRepository extends AppRepository {
   @override
   Future<List<RankingBoard>> rankingBoards() async {
     final result = await _call({'action': 'rankingBoards'});
-    return [
+    final boards = [
           for (final row in result['items'] as List? ?? [])
             RankingBoard.fromJson(Map<String, dynamic>.from(row as Map)),
         ]
@@ -491,6 +491,23 @@ class NativeRepository extends AppRepository {
               (access?.allowsSource(board.source) ?? true),
         )
         .toList();
+    // Verified manifest metadata decorates existing native boards only.
+    // The board IDs, access checks and live ranking provider do not change.
+    if (boards.any((board) => board.source == 'hongguo')) {
+      final store = access;
+      final epoch = store?.profileEpoch;
+      final module = await readHongguoManifestModule();
+      if (!identical(store, access) || store?.profileEpoch != epoch ||
+          store?.locked == true) return const [];
+      if (module != null) {
+        final metadata = {for (final board in module.boards) board.id: board};
+        return [
+          for (final board in boards)
+            if (board.source == 'hongguo') metadata[board.id] ?? board else board,
+        ];
+      }
+    }
+    return boards;
   }
 
   @override

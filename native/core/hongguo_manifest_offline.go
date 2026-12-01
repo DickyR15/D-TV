@@ -33,11 +33,15 @@ func verifiedHongguoManifestCategories(ctx context.Context, script string) (mani
  if hex.EncodeToString(sum[:]) != manifestHongguoDigest {
   return manifestOfflineCategories{}, errors.New("紅果模組 SHA-256 不符")
  }
- return offlineManifestCategories(ctx, script)
+ return offlineManifestCategoriesWithExports(ctx, script, true)
 }
 
 // Private test seam for synthetic CommonJS fixtures. Never exposed through FFI.
 func offlineManifestCategories(parent context.Context, script string) (result manifestOfflineCategories, err error) {
+ return offlineManifestCategoriesWithExports(parent, script, false)
+}
+
+func offlineManifestCategoriesWithExports(parent context.Context, script string, requireExports bool) (result manifestOfflineCategories, err error) {
  ctx, cancel := context.WithTimeout(parent, 2*time.Second)
  defer cancel()
  vm := goja.New()
@@ -61,6 +65,13 @@ func offlineManifestCategories(parent context.Context, script string) (result ma
  if err := vm.Set("host",host);err!=nil{return result,errors.New("紅果離線宿主初始化失敗")}
  if _,err:=vm.RunString("var module={exports:{}};var exports=module.exports;");err!=nil{return result,errors.New("紅果離線宿主初始化失敗")}
  if _,err:=vm.RunString(script);err!=nil{return result,errors.New("紅果新版 JS 離線初始化失敗")}
+ if requireExports {
+  if _,err:=vm.RunString(`(function(){
+   for (const name of ['categories','catalogPage','search','detail','rankingPage','resolveMedia']) {
+    if (typeof module.exports[name] !== 'function') throw Error('missing required export');
+   }
+  })()`);err!=nil{return result,errors.New("紅果 Manifest API 1 必要介面不完整")}
+ }
  value,err:=vm.RunString(`(function(){
   if(typeof module.exports.categories!=="function")throw Error("missing categories");
   const result=module.exports.categories(false);
