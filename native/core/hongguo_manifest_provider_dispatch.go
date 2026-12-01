@@ -33,12 +33,7 @@ func dispatchManifestPlayback(ctx context.Context,task Task,backend manifestPlay
   return providerMedia{},err
  }
  if e:=ctx.Err();e!=nil{return providerMedia{},e}
- if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok{
-  selected,jsErr:=manifestV1FinalizeNativePlayback(ctx,task,media,script)
-  if e:=ctx.Err();e!=nil{return providerMedia{},e}
-  if jsErr==nil{log("stage=direct_media_validated backend=manifest_v1");return selected,nil}
-  log("stage=native_media_retained backend=native js_status="+manifestPlaybackErrorCode(jsErr))
- }
+ log("stage=native_fallback_resolved backend=native")
  return media,nil
 }
 

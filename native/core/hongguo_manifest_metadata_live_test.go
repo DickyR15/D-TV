@@ -55,4 +55,10 @@ func TestManifestMetadataPinnedPrivateModule(t *testing.T){
  if manifestRankingScript(context.Background(),string(data)).Value(manifestRankingScriptKey{})==nil{t.Fatal("private module digest mismatch")}
  testManifestMetadataNativeBridge(t,string(data))
  testManifestActualDirectPlayback(t,string(data))
+ task,approved:=manifestV1PlaybackFixture()
+ task.Chapter.VideoURL=approved.Media.URL
+ task.Chapter.Referer=approved.Media.Referer
+ ctx:=manifestRankingScript(context.Background(),string(data))
+ media,err:=manifestV1ResolveDirect(ctx,task,string(data),func(context.Context)(providerMedia,error){return approved.Media,nil})
+ if err!=nil||media.URL!=approved.Media.URL{t.Fatal("private module JS-first clear media contract failed",err)}
 }

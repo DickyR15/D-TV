@@ -22,18 +22,25 @@ func manifestPublicPlaybackIdentity(task Task)(string,string,bool){
 func manifestPublicPlayback(ctx context.Context,task Task,script string,lookup manifestPublicLookup)(providerMedia,bool,error){
  series,video,ok:=manifestPublicPlaybackIdentity(task)
  if !ok||script==""||lookup==nil{return providerMedia{},false,errors.New("public module route unavailable")}
- // The caller's native verifier, not the script, establishes public scope.
- media,e:=lookup(ctx,series,video)
- if e!=nil{return providerMedia{},false,e}
- if e=ctx.Err();e!=nil{return providerMedia{},false,e}
- resolved,e:=manifestV1FinalizeNativePlayback(ctx,task,media,script)
- if ctx.Err()!=nil{return providerMedia{},false,ctx.Err()}
- if e!=nil{
-  // The exact already-approved media remains playable. A JS failure does
-  // not authorize another URL or cause a second provider request.
-  return media,false,nil
+ // Start JS before asking the independent verifier for media.
+ var approved providerMedia
+ var lookupErr error
+ lookedUp:=false
+ verify:=func(callCtx context.Context)(providerMedia,error){
+  if !lookedUp{
+   lookedUp=true
+   approved,lookupErr=lookup(callCtx,series,video)
+  }
+  return approved,lookupErr
  }
- return resolved,true,nil
+ media,e:=manifestV1ResolveDirect(ctx,task,script,verify)
+ if ctx.Err()!=nil{return providerMedia{},false,ctx.Err()}
+ if e==nil{return media,true,nil}
+ // Keep the independently authorized public fallback, without invoking JS
+ // again on a pre-resolved URL.
+ approved,e=verify(ctx)
+ if e!=nil{return providerMedia{},false,e}
+ return approved,false,nil
 }
 
 func (d *Downloader) resolveHongguoInteractiveManifest(ctx context.Context,task Task)(context.Context,providerMedia,bool,error){
@@ -47,8 +54,8 @@ func (d *Downloader) resolveHongguoInteractiveManifest(ctx context.Context,task 
   d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_public_route",Source:sourceHongguo,Message:"stage=public_scope_unverified sdk_retained=true"})
   return context.WithValue(ctx,manifestPublicAttemptKey{},manifestPublicAttempt{err:e}),providerMedia{},false,nil
  }
- message:="stage=public_media_approved js_validated=false sdk_invoked=false"
- if jsOK{message="stage=public_media_approved js_validated=true sdk_invoked=false"}
+ message:="stage=public_media_approved js_validated=false backend=public_fallback sdk_invoked=false"
+ if jsOK{message="stage=public_media_approved js_validated=true backend=js_first sdk_invoked=false"}
  d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_public_route",Source:sourceHongguo,Message:message})
  return ctx,media,true,nil
 }
