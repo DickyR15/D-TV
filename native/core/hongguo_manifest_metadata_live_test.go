@@ -10,6 +10,7 @@ import (
 const manifestMetadataFixture = `
 function dramaFromRow(row){return {id:host.dramaId(row.series_id),source:host.source,sourceId:row.series_id,title:row.series_title,desc:row.series_intro}}
 function parseAppDetail(input,id){const row=input.data.video_data;return {drama:dramaFromRow(row),chapters:row.video_list.map(v=>({id:host.chapterId(id,v.vid),source:host.source,currentEpisode:Number(v.vid_index),vip:false}))}}
+module.exports.detail=id=>JSON.parse(host.cacheGet("detail:"+id));
 `
 
 func testManifestMetadataNativeBridge(t *testing.T,script string){
@@ -39,6 +40,9 @@ func testManifestMetadataNativeBridge(t *testing.T,script string){
  chapters:=[]Chapter{{ID:providerChapterID(sourceHongguo,id,vid),Source:sourceHongguo,VIP:true}}
  d,e:=decodeManifestV1Detail(raw,id,chapters)
  if e!=nil||len(d.Chapters)!=1||!d.Chapters[0].VIP{t.Fatal("detail metadata bridge failed",e)}
+ if e:=manifestSDKDetailCheck(context.Background(),script,id,"Fixture",chapters);e!=nil{t.Fatal("SDK exported detail bridge failed",e)}
+ bad:=append([]Chapter(nil),chapters...);bad[0].ID=providerChapterID(sourceHongguo,"1234567890123456789",vid)
+ if e:=manifestSDKDetailCheck(context.Background(),script,id,"Fixture",bad);e==nil{t.Fatal("different episode accepted")}
 }
 func TestManifestMetadataNativeBridge(t *testing.T){testManifestMetadataNativeBridge(t,manifestMetadataFixture)}
 

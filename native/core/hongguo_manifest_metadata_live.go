@@ -6,6 +6,7 @@ import (
  "encoding/json"
  "errors"
  "strings"
+ "strconv"
  "time"
 
  "github.com/dop251/goja"
@@ -41,7 +42,7 @@ func manifestMetadataDetailProjection(result map[string]any) map[string]any{
 // the application. The VM never has a fetch, signing or playback host.
 func manifestMetadataParse(parent context.Context,script,method string,input any,argument string)(result json.RawMessage,err error){
  if len(script)==0||len(script)>512<<10{return nil,errors.New("invalid module")}
- switch method{case "searchRows","detail":default:return nil,errors.New("unsupported metadata parser")}
+ switch method{case "searchRows","detail","detailExport":default:return nil,errors.New("unsupported metadata parser")}
  payload,e:=json.Marshal(input);if e!=nil||len(payload)>1<<20{return nil,errors.New("metadata input limit")}
  ctx,cancel:=context.WithTimeout(parent,2*time.Second);defer cancel()
  if ctx.Err()!=nil{return nil,ctx.Err()}
@@ -72,6 +73,12 @@ func manifestMetadataParse(parent context.Context,script,method string,input any
  }else{
   if(typeof parseAppDetail!=="function")throw Error("missing parser");
   result=parseAppDetail(input,__metadataArgument);
+  if(__metadataMethod==="detailExport"){
+   const cached=JSON.stringify(result);
+   host.cacheGet=key=>key==="detail:"+__metadataArgument?cached:null;
+   if(typeof module.exports.detail!=="function")throw Error("missing detail export");
+   result=module.exports.detail(__metadataArgument);
+  }
  }
  if(!result||typeof result.then==="function")throw Error("synchronous result required");
  return JSON.stringify(result);
@@ -100,3 +107,27 @@ func manifestSearchReconcile(raw json.RawMessage,native []Drama)([]Drama,error){
  }
  return out,nil
 }
+
+ // Build a metadata-only snapshot from the SDK's already validated chapters.
+ // The exported JS detail method may read this one snapshot; original
+ // native chapter IDs, playback flags, URLs and ordering are retained.
+ func manifestSDKDetailProjection(seriesID,title string,chapters []Chapter)(map[string]any,error){
+  if !hongguoChaptersValid(seriesID,chapters)||len(chapters)>10000{return nil,errors.New("invalid SDK detail identity")}
+  if strings.TrimSpace(title)==""{title=seriesID}
+  videos:=make([]map[string]any,0,len(chapters))
+  for i,c:=range chapters{
+   if c.EpisodeString(i+1)!=strconv.Itoa(i+1){return nil,errors.New("SDK chapter sequence mismatch")}
+   row:=map[string]any{"vid":hongguoChapterVideoID(seriesID,c),"vid_index":strconv.Itoa(i+1),"series_id":seriesID}
+   if c.Vertical!=nil{row["vertical"]=*c.Vertical}
+   videos=append(videos,row)
+  }
+  return map[string]any{"data":map[string]any{"video_data":map[string]any{"series_id":seriesID,"series_title":title,"episode_cnt":strconv.Itoa(len(chapters)),"video_list":videos}}},nil
+ }
+
+ func manifestSDKDetailCheck(ctx context.Context,script,seriesID,title string,chapters []Chapter)error{
+  snapshot,err:=manifestSDKDetailProjection(seriesID,title,chapters);if err!=nil{return err}
+  raw,err:=manifestMetadataParse(ctx,script,"detailExport",snapshot,seriesID);if err!=nil{return err}
+  detail,err:=decodeManifestV1Detail(raw,seriesID,chapters);if err!=nil{return err}
+  if title!=""&&detail.Drama.Title!=title{return errors.New("SDK title mismatch")}
+  return nil
+ }

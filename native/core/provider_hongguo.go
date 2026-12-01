@@ -224,7 +224,17 @@ func (d *Downloader) fetchHongguoChapters(ctx context.Context, sourceID string) 
 	chapters, sdkErr := d.fetchHongguoSDKEpisodes(sdkCtx, sourceID)
 	cancelSDK()
 	if sdkErr == nil {
-		return entry.Drama.DisplayTitle(), chapters, nil
+		title := entry.Drama.DisplayTitle()
+		if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok {
+			jsErr:=manifestSDKDetailCheck(ctx,script,sourceID,title,chapters)
+			if ctx.Err()!=nil{return "",nil,ctx.Err()}
+			if jsErr==nil {
+				d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=manifest_v1 sdk_snapshot=validated"})
+			}else{
+				d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=native fallback=sdk_snapshot_parser_failed"})
+			}
+		}
+		return title, chapters, nil
 	}
 	if ctx.Err() != nil {
 		return "", nil, ctx.Err()

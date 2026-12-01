@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from app_build import BuildVariant, add_variant_argument
+from windows_worker_icon import worker_icon_resource, verify_worker_icon
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
@@ -62,8 +63,10 @@ subprocess.run([str(bundle / 'DTV-Updater.exe'), '--self-test'], cwd=root, env=e
 worker_env = env.copy()
 worker_env.update({'GOOS': 'windows', 'GOARCH': 'amd64', 'CGO_ENABLED': '0'})
 worker = bundle / 'DTV-JSWorker.exe'
-subprocess.run(['go', 'build', '-trimpath', '-o', str(worker), './cmd/hongguo-js-worker'],
-               cwd=root / 'native', env=worker_env, check=True)
+with worker_icon_resource(updater_icon, root / 'native' / 'cmd' / 'hongguo-js-worker', worker_env):
+    subprocess.run(['go', 'build', '-trimpath', '-o', str(worker), './cmd/hongguo-js-worker'],
+                   cwd=root / 'native', env=worker_env, check=True)
+verify_worker_icon(worker, updater_icon)
 subprocess.run([sys.executable, str(root / 'scripts' / 'test_hongguo_worker.py'), str(worker)],
                cwd=root, env=env, check=True)
 
