@@ -231,6 +231,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _windowsEglFailure = false;
   final _windowsEglRecovery = WindowsEglRecovery();
   static const _windowsSoftwareRenderingKey = 'windowsSoftwareVideoRendering';
+  static bool _windowsEglStartupFailedThisRun = false;
   bool _tvDecoderPolicyMigrated = false;
   bool _portraitBlurDefaultMigrationRequested = false;
   // Android MPV Embed renders MediaCodec frames into the Flutter Texture
@@ -412,7 +413,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
     _windowsSoftwareRendering = Platform.isWindows &&
         (widget.windowsSoftwareRenderingOverride ||
-            (widget.store.preferences.getBool(_windowsSoftwareRenderingKey) ?? false));
+            windowsSoftwareRenderingForStartup(
+              savedPreference: widget.store.preferences.getBool(_windowsSoftwareRenderingKey),
+              previousStartupEglFailure: _windowsEglStartupFailedThisRun,
+            ));
     if (Platform.isWindows) {
       DiaryService.add('[VideoOutput] windows_rendering=${_windowsSoftwareRendering ? 'software' : 'hardware'}');
     }
@@ -3412,6 +3416,13 @@ class _PlayerScreenState extends State<PlayerScreen>
         '[Play] flow_error generation=$ticket error=${playbackDiagnosticError(error)}',
       );
       if (!_closed && mounted && ticket == _generation) {
+        if (Platform.isWindows && _windowsEglFailure && !_windowsSoftwareRendering &&
+            _plan == null && prepared == null) {
+          // Preserve the original resolver error; do not retry a denied or
+          // empty media request. Only the next player may use software.
+          _windowsEglStartupFailedThisRun = true;
+          DiaryService.add('[VideoOutput] windows_egl_next_player_software_hint');
+        }
         if (prepared != null && identical(_plan, prepared)) {
           _acceptErrors = true;
           if (openTimedOut) {

@@ -105,6 +105,8 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.byKey(const ValueKey('hongguo-module-settings')), findsNothing);
+    expect(find.text('紅果 JS 模組'), findsNothing);
     expect(store.sourceEnabled('hongguo'), isTrue);
     expect(store.sourceEnabled('hanxiaoquan'), isTrue);
     expect(store.sourceEnabled('guipian'), isTrue);

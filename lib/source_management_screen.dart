@@ -9,7 +9,6 @@ import 'local_store.dart';
 import 'models.dart';
 import 'profiles_screen.dart';
 import 'ui_localization.dart';
-import 'source_module_import_screen.dart';
 
 String sourceManagementErrorMessage(Object error) => uiTraditional(
   error.toString().replaceFirst(RegExp(r'^(?:Bad state:\s*)+', caseSensitive: false), ''),
@@ -602,19 +601,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         return Scaffold(
           appBar: AppBar(
             title: const Text('片源管理'),
-            actions: [
-              if (isAdmin)
-                TextButton.icon(
-                  key: const ValueKey('hongguo-module-settings'),
-                  icon: const Icon(Icons.extension_outlined),
-                  label: const Text('紅果 JS 模組'),
-                  onPressed: () => Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(
-                      builder: (_) => HongguoModuleScreen(store: widget.store),
-                    ),
-                  ),
-                ),
-            ],
           ),
           body: Center(
             child: ConstrainedBox(

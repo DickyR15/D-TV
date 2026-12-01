@@ -5,6 +5,13 @@ import 'package:hgtv/playback_diagnostics.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Windows startup rendering hint never overrides an explicit choice', () {
+    expect(windowsSoftwareRenderingForStartup(savedPreference: null, previousStartupEglFailure: false), isFalse);
+    expect(windowsSoftwareRenderingForStartup(savedPreference: null, previousStartupEglFailure: true), isTrue);
+    expect(windowsSoftwareRenderingForStartup(savedPreference: false, previousStartupEglFailure: true), isFalse);
+    expect(windowsSoftwareRenderingForStartup(savedPreference: true, previousStartupEglFailure: false), isTrue);
+  });
+
   test('MPV sync and frame-drop policy matches official 1.0.1 defaults', () {
     expect(playbackVideoSyncModeFor(android: true), 'audio');
     expect(playbackVideoSyncModeFor(android: false), isNull);

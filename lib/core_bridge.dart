@@ -268,6 +268,8 @@ class NativeRepository extends AppRepository {
   final _seriesSeasonsCache = <String, _SeriesSeasonsCacheEntry>{};
   final _seriesSeasonsInFlight = <String, Future<List<DramaSeason>>>{};
   int _seriesCacheGeneration = 0;
+  int? _hongguoProbeEpoch;
+  LocalStore? _hongguoProbeAccess;
 
   @override
   Future<Map<String, dynamic>> lan(
@@ -639,6 +641,39 @@ class NativeRepository extends AppRepository {
     return _call({'action': 'customSourcePreview', 'customScript': script});
   }
 
+  /// A bundled/local verified module is diagnosed automatically once per
+  /// administrator profile epoch. Never gate catalog access on a diagnostic.
+  void _scheduleHongguoManifestProbe() {
+    final store = access;
+    if (background || store == null || store.locked ||
+        !store.profile.admin || !store.allowsSource('hongguo')) return;
+    final epoch = store.profileEpoch;
+    if (identical(_hongguoProbeAccess, store) && _hongguoProbeEpoch == epoch) {
+      return;
+    }
+    _hongguoProbeAccess = store;
+    _hongguoProbeEpoch = epoch;
+    bool allowed() => identical(access, store) && !store.locked &&
+        store.profile.admin && store.profileEpoch == epoch &&
+        store.allowsSource('hongguo');
+    unawaited(() async {
+      try {
+        final module = await readHongguoManifestModule();
+        if (!allowed()) return;
+        if (module == null) {
+          DiaryService.add('[HongguoManifest] stage=module_unavailable');
+          return;
+        }
+        DiaryService.add('[HongguoManifest] stage=module_verified version=${module.version} bundled=${module.bundled}');
+        await verifyHongguoManifestCategories(module);
+      } catch (_) {
+        if (allowed()) {
+          DiaryService.add('[HongguoManifest] stage=offline_probe_failed');
+        }
+      }
+    }());
+  }
+
   /// Validate the exact manifest module through the offline native host.
   Future<List<CatalogCategory>> verifyHongguoManifestCategories(
       HongguoManifestModule module) async {
@@ -879,6 +914,7 @@ class NativeRepository extends AppRepository {
     String source, {
     bool force = false,
   }) async {
+    if (source == 'hongguo') _scheduleHongguoManifestProbe();
     final result = await _read('categories-$source', {
       'action': 'categories',
       'source': source,
@@ -1114,7 +1150,7 @@ class NativeRepository extends AppRepository {
     int quality = 0,
   }) async {
     if (drama.source == 'hongguo') {
-      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_pending_online_host online=false');
+      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_pending_online_host manifestOnline=false forceRefresh=false');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',
@@ -1273,7 +1309,7 @@ class NativeRepository extends AppRepository {
     int quality = 0,
   }) async {
     if (drama.source == 'hongguo') {
-      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_pending_online_host online=true');
+      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_pending_online_host manifestOnline=false forceRefresh=true');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',

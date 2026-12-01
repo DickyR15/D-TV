@@ -204,3 +204,10 @@ int? playbackExpectedPositionDeltaMilliseconds({
   if (!rate.isFinite || rate <= 0) return null;
   return (elapsed.inMilliseconds * rate).round();
 }
+
+/// A confirmed surface failure before media may suggest software for the
+/// next player in this process, but an explicit preference always wins.
+bool windowsSoftwareRenderingForStartup({
+  required bool? savedPreference,
+  required bool previousStartupEglFailure,
+}) => savedPreference ?? previousStartupEglFailure;
