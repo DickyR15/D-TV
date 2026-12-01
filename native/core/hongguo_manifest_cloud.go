@@ -127,6 +127,7 @@ func (engine *nativeEngine) startHongguoManifestCloud(){
    engine.downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=invalid_configuration bundled_retained=true"});return
   }
   go engine.refreshHongguoManifestCloud(ed25519.PublicKey(key),u.String())
+  go engine.checkHongguoCloudProbe(ed25519.PublicKey(key),u.String())
  })
 }
 func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,address string){

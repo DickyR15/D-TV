@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -28,6 +29,37 @@ subprocess.run(
 subprocess.run([sys.executable, str(root / 'scripts' / 'build_native.py'), '--platform', 'windows', *variant.arguments],
                cwd=root, env=env, check=True)
 subprocess.run([flutter, 'pub', 'get'], cwd=root, env=env, check=True)
+# Stage the same pinned ANGLE archive outside Flutter's transient CMake
+# directory. Both sources are official GitHub release endpoints.
+archive_dir = root / 'dist' / 'windows-native-archives'
+archive_dir.mkdir(parents=True, exist_ok=True)
+angle = archive_dir / 'ANGLE-v1.0.1.7z'
+angle_digest = 'cc5911bb15d596fd5a2b362613ad35b7093b427117269a7359054a65746a5f9a'
+def valid_angle(path):
+    return path.is_file() and path.stat().st_size == 5035414 and hashlib.sha256(path.read_bytes()).hexdigest() == angle_digest
+
+if not valid_angle(angle):
+    angle.unlink(missing_ok=True)
+    curl = shutil.which('curl.exe')
+    if curl:
+        for address, accept in [
+            ('https://github.com/alexmercerind/flutter-windows-ANGLE-OpenGL-ES/releases/download/v1.0.1/ANGLE.7z', 'application/octet-stream'),
+            ('https://api.github.com/repos/alexmercerind/flutter-windows-ANGLE-OpenGL-ES/releases/assets/195530655', 'application/octet-stream'),
+        ]:
+            temporary = angle.with_suffix('.download')
+            temporary.unlink(missing_ok=True)
+            result = subprocess.run([curl, '--fail', '--location', '--silent', '--show-error',
+                '--retry', '3', '--retry-all-errors', '--retry-delay', '3',
+                '--connect-timeout', '15', '--max-time', '90',
+                '--proto', '=https', '--proto-redir', '=https',
+                '-H', 'Accept: ' + accept, '-o', str(temporary), address], cwd=root, env=env)
+            if result.returncode == 0 and valid_angle(temporary):
+                temporary.replace(angle)
+                break
+            temporary.unlink(missing_ok=True)
+    if not valid_angle(angle):
+        print('ANGLE prefetch unavailable; using CMake verified download fallback.')
+env['DTV_WINDOWS_NATIVE_ARCHIVES'] = str(archive_dir)
 subprocess.run([flutter, 'build', 'windows', '--release', '--no-pub', *variant.flutter_arguments], cwd=root, env=env, check=True)
 
 # Reuse the exact multi-size ICO generated for the main D TV executable.
