@@ -52,6 +52,18 @@ def worker_icon_resource(icon: Path, package: Path, env):
         target.unlink(missing_ok=True)
 
 
+def icon_image_identity(entry):
+    # Resource compilers may normalize planes, bit depth and color count in
+    # GRPICONDIRENTRY. Verify size and actual image payload, not these hints.
+    directory, image = entry
+    return directory[:2], image
+
+
+def verify_icon_images(expected, actual):
+    if sorted(map(icon_image_identity, actual)) != sorted(map(icon_image_identity, expected)):
+        raise ValueError("DTV-JSWorker 圖示尺寸或圖片內容與主程式 ICO 不符")
+
+
 def verify_worker_icon(exe: Path, icon: Path):
     """Read PE resources without executing the worker; compare every ICO image."""
     from ctypes import wintypes
@@ -91,8 +103,7 @@ def verify_worker_icon(exe: Path, icon: Path):
             offset = 6 + 14 * i
             name = struct.unpack_from("<H", group, offset + 12)[0]
             actual.append((group[offset:offset + 12], resource(3, name)))
-        if sorted(actual) != sorted(expected):
-            raise ValueError("DTV-JSWorker 圖示圖片內容與主程式 ICO 不符")
+        verify_icon_images(expected, actual)
     finally:
         api.FreeLibrary(handle)
     print("DTV-JSWorker.exe: 共用圖示所有尺寸驗證通過", flush=True)
