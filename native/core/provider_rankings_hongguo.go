@@ -44,7 +44,27 @@ func (d *Downloader) fetchHongguoRankingPage(ctx context.Context, board rankingB
 		if attempt > 0 {
 			requestCtx = context.WithValue(attemptCtx, providerTextNoCacheKey{}, true)
 		}
-		body, err := d.fetchProviderText(requestCtx, address, base+"/")
+		var jsPage manifestV1RankPage
+		var jsErr error
+		script, hasScript := parentCtx.Value(manifestRankingScriptKey{}).(string)
+		useManifest := hasScript && base == hongguoBaseURL
+		var body string
+		var err error
+		if useManifest {
+			read:=&manifestV1PublicRead{address:address,fetch:func(callCtx context.Context)(string,error){
+				return d.fetchProviderText(callCtx,address,base+"/")
+			}}
+			jsPage,jsErr=manifestRankingWithReader(requestCtx,script,board,page,read)
+			if read.attempted {
+				body,err=read.body,read.err
+			}else if requestCtx.Err()==nil{
+				body,err=read.get(requestCtx)
+			}else{
+				err=requestCtx.Err()
+			}
+		}else{
+			body,err=d.fetchProviderText(requestCtx,address,base+"/")
+		}
 		cancel()
 		if err != nil {
 			if parentCtx.Err() != nil {
@@ -66,8 +86,7 @@ func (d *Downloader) fetchHongguoRankingPage(ctx context.Context, board rankingB
 
 		result, err := parseHongguoRanking(body, board, page)
 		if err == nil {
-			if script, ok := parentCtx.Value(manifestRankingScriptKey{}).(string); ok && base == hongguoBaseURL {
-				jsPage, jsErr := manifestRankingFromPublicBody(parentCtx, script, board, page, body)
+			if useManifest {
 				if jsErr == nil {
 					result, jsErr = manifestRankingReconcile(result, jsPage)
 				}

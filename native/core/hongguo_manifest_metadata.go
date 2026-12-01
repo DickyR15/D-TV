@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dop251/goja"
 )
 
 // Internal API 1 metadata contract. Only a separately authorized, exact
@@ -53,59 +51,13 @@ func (h manifestV1MetadataHost) invoke(parent context.Context, script, method st
 		return nil, errors.New("unsupported metadata operation")
 	}
 	if len(script) == 0 || len(script) > 512<<10 { return nil, errors.New("invalid module size") }
-	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
-	defer cancel()
-	vm := goja.New()
-	vm.SetMaxCallStackSize(256)
-	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func(){ defer close(done); vm.Interrupt(ctx.Err()) })
-	defer func(){
-		if !stop() { <-done }
-		if ctx.Err() != nil { result, err = nil, ctx.Err() }
-	}()
-	host := vm.NewObject()
-	calls := 0
-	members := map[string]any{
-		"source": "hongguo",
-		"dramaId": func(id string) string {
-			if hongguoExactID(id) == "" { panic(vm.NewTypeError("invalid source ID")) }
-			return providerDramaID(sourceHongguo, id)
-		},
-		"chapterId": func(id, key string) string {
-			if hongguoExactID(id) == "" || hongguoExactID(key) == "" { panic(vm.NewTypeError("invalid chapter ID")) }
-			return providerChapterID(sourceHongguo, id, key)
-		},
-		"hexDecode": func(raw string) goja.Value {
-			if len(raw) > 64<<10 { panic(vm.NewTypeError("byte limit")) }
-			b, e := hex.DecodeString(raw)
-			if e != nil { panic(vm.NewTypeError("invalid hex")) }
-			v, e := vm.New(vm.Get("Uint8Array"), vm.ToValue(vm.NewArrayBuffer(b)))
-			if e != nil { panic(vm.NewTypeError("byte conversion failed")) }
-			return v
-		},
-		"fetch": func(call goja.FunctionCall) goja.Value {
-			calls++
-			if calls > 4 { panic(vm.NewTypeError("metadata request limit")) }
-			obj, ok := call.Argument(0).(*goja.Object)
-			if !ok { panic(vm.NewTypeError("request object required")) }
-			for _, key := range obj.Keys() {
-				if key != "url" && key != "method" { panic(vm.NewTypeError("unsupported metadata request field")) }
-			}
-			address := obj.Get("url")
-			if address == nil || goja.IsUndefined(address) { panic(vm.NewTypeError("url required")) }
-			verb := obj.Get("method")
-			if verb != nil && !goja.IsUndefined(verb) && verb.String() != "" && verb.String() != "GET" {
-				panic(vm.NewTypeError("read-only metadata host"))
-			}
-			data, e := h.read(ctx, address.String())
-			if e != nil { panic(vm.NewGoError(e)) }
-			return vm.ToValue(data)
-		},
-	}
-	for name, value := range members { if e := host.Set(name, value); e != nil { return nil, e } }
-	if e := vm.Set("host", host); e != nil { return nil, e }
-	if _, e := vm.RunString("var module={exports:{}};var exports=module.exports;"); e != nil { return nil, errors.New("module initialization failed") }
-	if _, e := vm.RunString(script); e != nil { return nil, errors.New("module initialization failed") }
+	runtime,e:=newManifestV1RuntimeWithTimeout(parent,4*time.Second)
+	if e!=nil{return nil,e}
+	defer func(){if e:=runtime.close();e!=nil{result,err=nil,e}}()
+	vm:=runtime.vm
+	broker:=manifestV1ReadBroker{approved:h.approved,read:h.read,limit:4}
+	if e:=broker.install(runtime);e!=nil{return nil,e}
+	if e:=runtime.load(script);e!=nil{return nil,e}
 	encoded, e := json.Marshal(args)
 	if e != nil || len(encoded) > 16<<10 { return nil, errors.New("invalid metadata arguments") }
 	if e = vm.Set("__manifestMethod", method); e != nil { return nil, e }

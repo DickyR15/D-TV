@@ -9,7 +9,6 @@ import (
  "strconv"
  "strings"
 
- "github.com/dop251/goja"
  "golang.org/x/net/html"
 )
 
@@ -68,32 +67,33 @@ func manifestRankingHTML(raw string)(map[string]any,error){
 // Run the pinned API 1 ranking parser against the exact public page already
 // retrieved by native code. No JS-originated network traffic, cookies, keys,
 // signing, device registration or playback functions are allowed.
-func manifestRankingFromPublicBody(parent context.Context,script string,board rankingBoard,page int,body string)(result manifestV1RankPage,err error){
- if board.Source!=sourceHongguo||page<1||page>500||len(body)==0||len(body)>4<<20||len(script)==0||len(script)>512<<10{return result,errors.New("invalid ranking input")}
+func manifestRankingFromPublicBody(parent context.Context,script string,board rankingBoard,page int,body string)(manifestV1RankPage,error){
+ address:=manifestRankingAddress(board,page)
+ read:=&manifestV1PublicRead{address:address,fetch:func(context.Context)(string,error){return body,nil}}
+ return manifestRankingWithReader(parent,script,board,page,read)
+}
+
+func manifestRankingAddress(board rankingBoard,page int)string{
  address:=hongguoBaseURL+"/rank/"+board.path
  if page>1{address+="?page="+strconv.Itoa(page)}
- runtime,e:=newManifestV1Runtime(parent)
+ return address
+}
+
+// The JS fetchText call now drives the selected public metadata request.
+// Native validation and fallback share the same body without another GET.
+func manifestRankingWithReader(parent context.Context,script string,board rankingBoard,page int,read *manifestV1PublicRead)(result manifestV1RankPage,err error){
+ if board.Source!=sourceHongguo||page<1||page>500||read==nil||read.address!=manifestRankingAddress(board,page)||len(script)==0||len(script)>512<<10{return result,errors.New("invalid ranking input")}
+ runtime,e:=newManifestV1NetworkRuntime(parent)
  if e!=nil{return result,e}
  defer func(){if e:=runtime.close();e!=nil{result,err=manifestV1RankPage{},e}}()
  vm:=runtime.vm
- host:=runtime.host
- calls:=0
- members:=map[string]any{
-  "fetchText":func(call goja.FunctionCall)goja.Value{
-   calls++
-   if calls!=1{panic(vm.NewTypeError("snapshot already consumed"))}
-   o,ok:=call.Argument(0).(*goja.Object);if !ok{panic(vm.NewTypeError("request object required"))}
-   for _,key:=range o.Keys(){if key!="url"&&key!="referer"&&key!="noCache"{panic(vm.NewTypeError("unsupported request field"))}}
-   a:=o.Get("url");if a==nil||a.String()!=address{panic(vm.NewTypeError("ranking URL mismatch"))}
-   return vm.ToValue(map[string]any{"body":body,"url":address,"status":200})
-  },
- }
- for k,v:=range members{if e:=host.Set(k,v);e!=nil{return result,e}}
+ broker:=read.broker()
+ if e:=broker.install(runtime);e!=nil{return result,e}
  if e:=runtime.load(script);e!=nil{return result,errors.New("ranking module initialization failed")}
  if e:=vm.Set("__board",board.ID);e!=nil{return result,e}
  if e:=vm.Set("__page",page);e!=nil{return result,e}
  value,e:=vm.RunString(`(function(){const r=module.exports.rankingPage(__board,__page);if(!r||typeof r.then==="function")throw Error("synchronous result required");return JSON.stringify(r);})()`)
- if e!=nil||calls!=1{return result,errors.New("ranking module parse failed")}
+ if e!=nil||broker.calls!=1||!read.attempted||read.err!=nil{return result,errors.New("ranking module parse failed")}
  raw:=[]byte(value.String());if len(raw)>512<<10{return result,errors.New("ranking output limit")}
  return decodeManifestV1RankPage(raw)
 }

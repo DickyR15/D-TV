@@ -23,7 +23,11 @@ type manifestV1Runtime struct {
 }
 
 func newManifestV1Runtime(parent context.Context)(*manifestV1Runtime,error){
- ctx,cancel:=context.WithTimeout(parent,2*time.Second)
+ return newManifestV1RuntimeWithTimeout(parent,2*time.Second)
+}
+
+func newManifestV1RuntimeWithTimeout(parent context.Context, timeout time.Duration)(*manifestV1Runtime,error){
+ ctx,cancel:=context.WithTimeout(parent,timeout)
  if err:=ctx.Err();err!=nil{cancel();return nil,err}
  vm:=goja.New()
  vm.SetMaxCallStackSize(256)
