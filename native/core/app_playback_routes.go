@@ -20,6 +20,7 @@ type nativePlaybackChoice struct {
 	task             Task
 	requestedQuality int
 	earlyRefreshUsed bool
+ manifestScript string // in-memory verified module snapshot, never part of nativePlan
 }
 
 // After three consecutive failed routes, resolve fresh signed URLs once but
@@ -291,7 +292,8 @@ func (engine *nativeEngine) nativeRefreshPlaybackAfterFailures(
 	attempted := previous.media[:attemptedEnd]
 	remaining := append([]providerMedia(nil), previous.media[attemptedEnd:]...)
 
-	freshMedia, err := engine.downloader.resolveProviderMedia(ctx, previous.task)
+	resolveCtx:=engine.manifestPlaybackRefreshContext(ctx,previous)
+ freshMedia, err := engine.downloader.resolveProviderMedia(resolveCtx, previous.task)
 	if ctx.Err() != nil {
 		return nativePlan{}, ctx.Err()
 	}
@@ -431,6 +433,7 @@ func nativeMergeRefreshedPlaybackChoice(
 	fresh.media = nativeMergePlaybackRoutes(fresh.media, remaining)
 	fresh.qualities = nativeMergePlaybackQualities(fresh.qualities, previous.qualities)
 	fresh.task = previous.task
+ fresh.manifestScript=previous.manifestScript
 	fresh.requestedQuality = previous.requestedQuality
 	fresh.earlyRefreshUsed = true
 	fresh.index = 0

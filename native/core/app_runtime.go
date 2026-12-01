@@ -1272,7 +1272,7 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 			}
 		}
 	}
-	task := Task{DramaID: input.Drama.ID, DramaTitle: input.Drama.Title, Chapter: input.Chapter, Index: input.Index}
+	task := Task{DramaID: input.Drama.ID, DramaTitle: input.Drama.Title, Chapter: input.Chapter, Index: input.Index, Total: input.Drama.Episodes, ReleaseStatus: input.Drama.ReleaseStatus}
 	if source == sourceHongguo {
 		ctx = context.WithValue(ctx, hongguoPlaybackOriginKey{}, input.Action)
 	}
@@ -1285,6 +1285,9 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 	media,err:=engine.downloader.resolveProviderMedia(ctx,task)
 	if err!=nil{return nativePlan{},err}
 	choice := nativeInitialPlaybackChoice(media, input.Quality, task)
+ if source==sourceHongguo {
+  choice.manifestScript,_=ctx.Value(manifestRankingScriptKey{}).(string)
+ }
 	if nativePlaybackRouteProbeEnabled(source) {
 		// Supported sources, including Red Fruit, may return multiple
 		// same-quality CDN routes. Probe concurrently before MPV opens,
