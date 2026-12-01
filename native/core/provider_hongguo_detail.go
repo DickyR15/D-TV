@@ -52,7 +52,7 @@ func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID str
 	if err == nil {
 		entry, err = parseHongguoAppDetail(result, seriesID)
 		if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok && err==nil{
-			raw,jsErr:=manifestMetadataParse(ctx,script,"detail",manifestMetadataDetailProjection(result),seriesID)
+			raw,jsErr:=manifestMetadataParse(ctx,script,"detailExport",manifestMetadataDetailProjection(result),seriesID)
 			if jsErr==nil{
 				parsed,e:=decodeManifestV1Detail(raw,seriesID,entry.Chapters)
 				jsErr=e

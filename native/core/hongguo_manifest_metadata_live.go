@@ -6,6 +6,8 @@ import (
  "errors"
  "strings"
  "strconv"
+ "time"
+
 
 )
 
@@ -45,8 +47,24 @@ func manifestMetadataParse(parent context.Context,script,method string,input any
  if e!=nil{return nil,e}
  defer func(){if e:=runtime.close();e!=nil{result,err=nil,e}}()
  vm:=runtime.vm
+ var binding *manifestMetadataCacheBinding
+ if method=="detailExport" {
+  binding=manifestMetadataCacheFor(parent,script,method,argument,payload)
+  if e:=binding.install(runtime);e!=nil{return nil,e}
+ }
  if e:=runtime.load(script);e!=nil{return nil,errors.New("metadata initialization failed")}
  for key,value:=range map[string]string{"__metadataInput":string(payload),"__metadataArgument":argument,"__metadataMethod":method}{if e:=vm.Set(key,value);e!=nil{return nil,e}}
+ if binding!=nil {
+  if cached,ok:=binding.cache.get(binding.scope,time.Now());ok{
+   binding.approved=cached
+  }else{
+   parsed,e:=vm.RunString(`JSON.stringify(parseAppDetail(JSON.parse(__metadataInput),__metadataArgument))`)
+   if e!=nil{return nil,errors.New("metadata snapshot parser failed")}
+   raw:=parsed.String()
+   if !json.Valid([]byte(raw)){return nil,errors.New("metadata snapshot invalid")}
+   if e:=binding.seed(raw);e!=nil{return nil,e}
+  }
+ }
  value,e:=vm.RunString(`(function(){
  const input=JSON.parse(__metadataInput);
  let result;
@@ -55,12 +73,11 @@ func manifestMetadataParse(parent context.Context,script,method string,input any
   result=input.map(row=>dramaFromRow(row,"短劇")).filter(row=>row!==null);
  }else{
   if(typeof parseAppDetail!=="function")throw Error("missing parser");
-  result=parseAppDetail(input,__metadataArgument);
   if(__metadataMethod==="detailExport"){
-   const cached=JSON.stringify(result);
-   host.cacheGet=key=>key==="detail:"+__metadataArgument?cached:null;
    if(typeof module.exports.detail!=="function")throw Error("missing detail export");
-   result=module.exports.detail(__metadataArgument);
+   result=host.exclusive(()=>module.exports.detail(__metadataArgument));
+  }else{
+   result=parseAppDetail(input,__metadataArgument);
   }
  }
  if(!result||typeof result.then==="function")throw Error("synchronous result required");
