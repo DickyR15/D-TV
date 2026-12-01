@@ -44,3 +44,7 @@ desktop.ini
 
 # Optional privately packaged source; never commit credentials or module bytes.
 /assets/hongguo/hongguo.js
+
+# Locally authorized manifest-format Hongguo module; never commit private source.
+/assets/hongguo/main.js
+/assets/hongguo/manifest.json

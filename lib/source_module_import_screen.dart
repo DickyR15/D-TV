@@ -11,6 +11,7 @@ import 'core_bridge.dart';
 import 'local_store.dart';
 import 'source_module_import.dart';
 import 'hongguo_bundled_module.dart';
+import 'hongguo_manifest_module.dart';
 
 /// Only the requested built-in Hongguo module is managed here.
 /// No general-purpose JS import, paste, arbitrary invocation or direct sources.
@@ -30,6 +31,9 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
   String? _message;
   String? _localPath;
   String? _moduleStatus;
+  HongguoManifestModule? _manifestModule;
+  String? _manifestPath;
+  String? _manifestStatus;
 
   bool get _allowed => mounted && !widget.store.locked &&
       widget.store.profile.admin && widget.store.profileEpoch == _epoch;
@@ -58,6 +62,15 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
     if (!_allowed) return;
     setState(() => _busy = true);
     try {
+      final manifestPath = await hongguoManifestDirectory();
+      final manifestModule = await readHongguoManifestModule(onStatus: (status) {
+        if (_allowed) setState(() => _manifestStatus = status);
+      });
+      if (!_allowed) return;
+      setState(() {
+        _manifestPath = manifestPath;
+        _manifestModule = manifestModule;
+      });
       final localPath = await preferredHongguoLocalPath();
       if (_allowed) setState(() => _localPath = localPath);
       final module = await readPreferredHongguo(onStatus: (status) {
@@ -215,6 +228,28 @@ class _HongguoModuleScreenState extends State<HongguoModuleScreen> {
           children: [
             const Text('僅保留內建紅果專用 JS 規格，不支援一般 JS 匯入或紅果帳號登入。其他片源使用原有解析。'),
             const SizedBox(height: 12),
+            Text('新版紅果 1.0.9（manifest API 1）', style: Theme.of(context).textTheme.titleMedium),
+            Text(_manifestModule != null
+                ? '雙檔驗證通過：${_manifestModule!.bundled ? '安裝檔資源' : '本機檔案'}'
+                : _manifestStatus == 'invalid' ? '雙檔不完整或 SHA-256 不符'
+                : _manifestStatus == 'read_failed' ? '無法讀取新版模組'
+                : '新版模組尚未安裝'),
+            if (_manifestPath != null) ...[
+              SelectableText(_manifestPath!),
+              const Text('放置 main.js 與 manifest.json（保留原始檔名）。'),
+              OutlinedButton.icon(onPressed: _busy ? null : () async {
+                await Clipboard.setData(ClipboardData(text: _manifestPath!));
+              }, icon: const Icon(Icons.copy), label: const Text('複製新版模組資料夾')),
+            ],
+            if (_manifestModule != null) ...[
+              Text('manifest 功能：${_manifestModule!.capabilities.length} 項'),
+              Text('排行榜：${_manifestModule!.boards.map((b) => b.name).join('、')}'),
+            ],
+            OutlinedButton.icon(onPressed: _busy ? null : _load,
+              icon: const Icon(Icons.refresh), label: const Text('重新驗證新版雙檔')),
+            const Text('目前僅驗證新版雙檔與 manifest 資料；尚未執行新版同步 host.* 或切換正式解析器。'),
+            const Divider(),
+            Text('舊版 CatPaw 模組', style: Theme.of(context).textTheme.titleMedium),
             Text(_item == null ? '指定免登入紅果模組尚未安裝' : '模組版本：${_item!.version}（免登入）'),
             if (_item != null) Text(_bundled == true ? '來源：安裝檔內建資源' : '來源：本機已驗證模組'),
             if (_localPath != null) ...[
