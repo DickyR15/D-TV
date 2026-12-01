@@ -714,6 +714,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "prepareCover":
 		return engine.prepareCover(ctx, input.Drama)
 	case "detail":
+		if input.Drama.Source == sourceHongguo { ctx = manifestRankingScript(ctx,input.CustomScript) }
 		return engine.nativeDetail(ctx, input.Drama)
 	case "seasons":
 		return engine.nativeSeasons(ctx, input.Drama)
@@ -787,6 +788,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	d := engine.downloader
 	result := nativeCatalogResult{Items: []nativeDrama{}, Page: page}
 	if query != "" && source == sourceHongguo {
+		ctx = manifestRankingScript(ctx,input.CustomScript)
 		var entry hongguoSearchEntry
 		var err error
 		if page == 1 {

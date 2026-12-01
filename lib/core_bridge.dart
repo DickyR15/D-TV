@@ -976,8 +976,16 @@ class NativeRepository extends AppRepository {
     String category = '',
     bool force = false,
     String sort = '',
-  }) async => CatalogPage.fromJson(
-    await _read('catalog-$source', {
+  }) async {
+    _authorize(source);
+    final store = access;
+    final epoch = store?.profileEpoch;
+    final module = source == 'hongguo' && query.trim().isNotEmpty
+        ? await readHongguoManifestModule() : null;
+    if (!identical(store, access) || store?.profileEpoch != epoch) {
+      throw AppFailure('使用者已切換，請重新操作');
+    }
+    return CatalogPage.fromJson(await _read('catalog-$source', {
       'action': 'catalog',
       'source': source,
       'page': page,
@@ -985,8 +993,9 @@ class NativeRepository extends AppRepository {
       'category': category,
       'sort': sort,
       'force': force,
-    }),
-  );
+      if (module?.offlineScript != null) 'customScript': module!.offlineScript,
+    }));
+  }
   @override
   Future<CatalogPage> cached(String source, {String category = ''}) async =>
       CatalogPage.fromJson(
@@ -1135,8 +1144,16 @@ class NativeRepository extends AppRepository {
     _pruneDetailCache(keepKey: key);
     unawaited(() async {
       try {
+        final store = access;
+        final module = drama.source == 'hongguo'
+            ? await readHongguoManifestModule() : null;
+        if (!identical(store, access) || (store?.profileEpoch ?? -1) != epoch) {
+          throw AppFailure('使用者已切換，請重新操作');
+        }
         final value = DramaDetail.fromJson(
-          await _call({'action': 'detail', 'drama': drama.toJson()}),
+          await _call({'action': 'detail', 'drama': drama.toJson(),
+            if (module?.offlineScript != null) 'customScript': module!.offlineScript,
+          }),
         );
         if ((access?.profileEpoch ?? -1) != epoch) {
           throw AppFailure('使用者已切換，請重新操作');

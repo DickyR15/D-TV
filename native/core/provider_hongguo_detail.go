@@ -51,6 +51,19 @@ func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID str
 	var entry hongguoDetailEntry
 	if err == nil {
 		entry, err = parseHongguoAppDetail(result, seriesID)
+		if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok && err==nil{
+			raw,jsErr:=manifestMetadataParse(ctx,script,"detail",manifestMetadataDetailProjection(result),seriesID)
+			if jsErr==nil{
+				parsed,e:=decodeManifestV1Detail(raw,seriesID,entry.Chapters)
+				jsErr=e
+				if e==nil && parsed.Drama.Title==entry.Drama.DisplayTitle(){
+					if entry.Drama.Desc==""{entry.Drama.Desc=parsed.Drama.Desc}
+					if entry.Drama.Intro==""{entry.Drama.Intro=parsed.Drama.Intro}
+				}else if e==nil{jsErr=errors.New("detail title mismatch")}
+			}
+			if jsErr==nil{downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=manifest_v1 native_snapshot=validated"})}else{downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=native fallback=parser_failed"})}
+			if ctx.Err()!=nil{err=ctx.Err()}
+		}
 	}
 	client.mu.Lock()
 	if err == nil {

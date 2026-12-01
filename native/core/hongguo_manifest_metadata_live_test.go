@@ -1,0 +1,53 @@
+package core
+
+import (
+ "context"
+ "encoding/json"
+ "os"
+ "testing"
+)
+
+const manifestMetadataFixture = `
+function dramaFromRow(row){return {id:host.dramaId(row.series_id),source:host.source,sourceId:row.series_id,title:row.series_title,desc:row.series_intro}}
+function parseAppDetail(input,id){const row=input.data.video_data;return {drama:dramaFromRow(row),chapters:row.video_list.map(v=>({id:host.chapterId(id,v.vid),source:host.source,currentEpisode:Number(v.vid_index),vip:false}))}}
+`
+
+func testManifestMetadataNativeBridge(t *testing.T,script string){
+ const id="7681903520873729048"
+ const vid="7681903520873729049"
+ row:=map[string]any{"series_id":id,"series_title":"Fixture","series_intro":"Description","episode_cnt":"1","video_list":[]any{map[string]any{"vid":vid,"vid_index":"1","series_id":id,"cookie":"secret","video_url":"https://example.test/secret"}},"token":"secret"}
+ result:=map[string]any{"data":map[string]any{"video_data":row}}
+ projected:=manifestMetadataDetailProjection(result)
+ b,_:=json.Marshal(projected)
+ if string(b)==""||projected==nil{t.Fatal("projection missing")}
+ var decoded map[string]any
+ _=json.Unmarshal(b,&decoded)
+ detail:=nestedMap(decoded,"data","video_data")
+ if _,ok:=detail["token"];ok{t.Fatal("token leaked")}
+ videos:=anyList(detail["video_list"])
+ if len(videos)!=1{t.Fatal("chapter missing")}
+ video:=videos[0].(map[string]any)
+ if _,ok:=video["cookie"];ok{t.Fatal("cookie leaked")}
+ if _,ok:=video["video_url"];ok{t.Fatal("URL leaked")}
+ raw,e:=manifestMetadataParse(context.Background(),script,"searchRows",[]map[string]any{manifestMetadataRow(row)},"")
+ if e!=nil{t.Fatal(e)}
+ native:=[]Drama{{ID:providerDramaID(sourceHongguo,id),Source:sourceHongguo,SourceID:id,Title:"Fixture"}}
+ got,e:=manifestSearchReconcile(raw,native)
+ if e!=nil||len(got)!=1||got[0].Desc!="Description"{t.Fatal("search metadata bridge failed",e)}
+ raw,e=manifestMetadataParse(context.Background(),script,"detail",projected,id)
+ if e!=nil{t.Fatal(e)}
+ chapters:=[]Chapter{{ID:providerChapterID(sourceHongguo,id,vid),Source:sourceHongguo,VIP:true}}
+ d,e:=decodeManifestV1Detail(raw,id,chapters)
+ if e!=nil||len(d.Chapters)!=1||!d.Chapters[0].VIP{t.Fatal("detail metadata bridge failed",e)}
+}
+func TestManifestMetadataNativeBridge(t *testing.T){testManifestMetadataNativeBridge(t,manifestMetadataFixture)}
+
+// Public CI lacks the private module. The private CI explicitly requires
+// this test and never prints the module or its upstream material.
+func TestManifestMetadataPinnedPrivateModule(t *testing.T){
+ path:=os.Getenv("DTV_PRIVATE_MANIFEST_TEST")
+ if path==""{t.Skip("private module not staged")}
+ data,e:=os.ReadFile(path);if e!=nil{t.Fatal("private module unavailable")}
+ if manifestRankingScript(context.Background(),string(data)).Value(manifestRankingScriptKey{})==nil{t.Fatal("private module digest mismatch")}
+ testManifestMetadataNativeBridge(t,string(data))
+}
