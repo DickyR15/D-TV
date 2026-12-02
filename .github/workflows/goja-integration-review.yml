@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
           cache-dependency-path: native/go.sum
@@ -19,6 +19,11 @@ jobs:
         run: |
           files="$(gofmt -l core/module_signed_files.go core/module_signed_files_test.go core/module_signed_runtime_test.go)"
           test -z "$files" || { echo "$files"; exit 1; }
+      - name: Resolve and verify pinned Go SDK
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
       - name: Build native packages
         working-directory: native
         run: go build ./...
