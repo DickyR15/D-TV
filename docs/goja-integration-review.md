@@ -1,0 +1,7 @@
+# Goja integration review
+
+Base: 40cdc886897e0620aa61549869b106ab6f9b550d. Review branch only.
+
+The uploaded complete archive contains an unintegrated provider registry, loader, and host bridge. V3 fixes type aliases and VM interruption in that experimental implementation; it does not complete or validate media access or the new host. This commit ports only the reviewed signed-file reader and six negative/positive test cases from the uploaded code, plus a synthetic signed module test using the existing real goja runtime. It does not activate an additional provider, load untrusted scripts, change existing cloud signing format, or change playback. The CI workflow builds and tests native packages without publishing releases or using private module secrets.
+
+Remaining: upstream registry lifecycle and host compatibility, signed loader activation, authorized playback integration, full runtime playback verification. No claim of Hongguo playback restoration.
