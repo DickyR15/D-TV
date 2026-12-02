@@ -124,6 +124,7 @@ Future<HongguoManifestModule?> readHongguoManifestModule({
   AssetBundle? bundle,
   Directory? localRoot,
   void Function(String status)? onStatus,
+  void Function(String origin, String status)? onDiagnostic,
 }) async {
   var status = 'missing';
   try {
@@ -134,11 +135,15 @@ Future<HongguoManifestModule?> readHongguoManifestModule({
         manifest.buffer.asUint8List(manifest.offsetInBytes, manifest.lengthInBytes),
         script.buffer.asUint8List(script.offsetInBytes, script.lengthInBytes),
         bundled: true);
+    onDiagnostic?.call('bundled', 'verified');
     onStatus?.call('verified');
     return verified;
   } on FormatException {
     status = 'invalid';
-  } catch (_) {}
+    onDiagnostic?.call('bundled', 'invalid');
+  } catch (_) {
+    onDiagnostic?.call('bundled', 'unavailable');
+  }
   try {
     final directory = hongguoManifestLocalDirectory(
         localRoot ?? await getApplicationSupportDirectory());
@@ -146,20 +151,30 @@ Future<HongguoManifestModule?> readHongguoManifestModule({
     final script = File(p.join(directory, 'main.js'));
     final m = await FileSystemEntity.type(manifest.path, followLinks: false);
     final s = await FileSystemEntity.type(script.path, followLinks: false);
-    if (m != FileSystemEntityType.notFound || s != FileSystemEntityType.notFound) {
+    if (m == FileSystemEntityType.notFound && s == FileSystemEntityType.notFound) {
+      onDiagnostic?.call('local', 'missing');
+    } else {
+      if (m == FileSystemEntityType.notFound || s == FileSystemEntityType.notFound) {
+        onDiagnostic?.call('local', 'incomplete_pair');
+        onStatus?.call('invalid');
+        return null;
+      }
       if (m != FileSystemEntityType.file || s != FileSystemEntityType.file ||
           await manifest.length() > 16 * 1024 || await script.length() > 512 * 1024) {
         throw const FormatException('紅果 1.0.9 雙檔缺失或格式無效');
       }
       final verified = HongguoManifestModule.verify(await manifest.readAsBytes(),
           await script.readAsBytes(), bundled: false);
+      onDiagnostic?.call('local', 'verified');
       onStatus?.call('verified');
       return verified;
     }
   } on FormatException {
     status = 'invalid';
+    onDiagnostic?.call('local', 'invalid');
   } catch (_) {
     status = 'read_failed';
+    onDiagnostic?.call('local', 'read_failed');
   }
   onStatus?.call(status);
   return null;

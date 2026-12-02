@@ -688,10 +688,15 @@ class NativeRepository extends AppRepository {
         store.allowsSource('hongguo');
     unawaited(() async {
       try {
-        final module = await readHongguoManifestModule();
+        final diagnostics = <String>[];
+        var status = 'unknown';
+        final module = await readHongguoManifestModule(
+          onStatus: (value) => status = value,
+          onDiagnostic: (origin, value) => diagnostics.add('$origin:$value'),
+        );
         if (!allowed()) return;
         if (module == null) {
-          DiaryService.add('[HongguoManifest] stage=module_unavailable');
+          DiaryService.add('[HongguoManifest] stage=module_unavailable version=$hongguoManifestVersion status=$status checks=${diagnostics.join(",")}');
           return;
         }
         DiaryService.add('[HongguoManifest] stage=module_verified version=${module.version} bundled=${module.bundled}');
@@ -1195,11 +1200,17 @@ class NativeRepository extends AppRepository {
     _authorize(drama.source);
     final store = access;
     final epoch = store?.profileEpoch;
-    final module = await readHongguoManifestModule();
+    final diagnostics = <String>[];
+    var status = 'unknown';
+    final module = await readHongguoManifestModule(
+      onStatus: (value) => status = value,
+      onDiagnostic: (origin, value) => diagnostics.add('$origin:$value'),
+    );
     if (!identical(store, access) || store?.profileEpoch != epoch ||
         store?.locked == true) {
       throw AppFailure('使用者已切換，請重新操作');
     }
+    DiaryService.add('[HongguoManifest] stage=playback_module_check version=$hongguoManifestVersion status=$status checks=${diagnostics.join(",")} origin=${module == null ? "none" : module.bundled ? "bundled" : "local"}');
     return module?.offlineScript;
   }
 

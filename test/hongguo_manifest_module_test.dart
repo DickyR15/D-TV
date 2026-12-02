@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/hongguo_manifest_module.dart';
@@ -14,7 +17,48 @@ Map<String, dynamic> fixture() => {
   ],
 };
 
+class MissingHongguoAssets extends CachingAssetBundle {
+  @override
+  Future<ByteData> load(String key) async => throw StateError('missing asset');
+}
+
 void main() {
+  group('module availability diagnostics', () {
+    late Directory root;
+    late Directory local;
+    final checks = <String>[];
+    final statuses = <String>[];
+    setUp(() async {
+      root = await Directory.systemTemp.createTemp('dtv-module-test-');
+      local = await Directory(hongguoManifestLocalDirectory(root)).create(recursive: true);
+      checks.clear();
+      statuses.clear();
+    });
+    tearDown(() async => root.delete(recursive: true));
+    Future<HongguoManifestModule?> read() => readHongguoManifestModule(
+      bundle: MissingHongguoAssets(), localRoot: root,
+      onStatus: statuses.add,
+      onDiagnostic: (origin, status) => checks.add('$origin:$status'),
+    );
+    test('absent private files are distinguished from invalid files', () async {
+      expect(await read(), isNull);
+      expect(statuses, ['missing']);
+      expect(checks, ['bundled:unavailable', 'local:missing']);
+    });
+    test('one local file is an incomplete pair', () async {
+      await File(p.join(local.path, 'manifest.json')).writeAsString(jsonEncode(fixture()));
+      expect(await read(), isNull);
+      expect(statuses, ['invalid']);
+      expect(checks, ['bundled:unavailable', 'local:incomplete_pair']);
+    });
+    test('unverified local pair remains rejected', () async {
+      await File(p.join(local.path, 'manifest.json')).writeAsString(jsonEncode(fixture()));
+      await File(p.join(local.path, 'main.js')).writeAsString('module.exports = {};');
+      expect(await read(), isNull);
+      expect(statuses, ['invalid']);
+      expect(checks, ['bundled:unavailable', 'local:invalid']);
+    });
+  });
   test('manifest API 1 metadata is mapped to D-TV ranking boards', () {
     final info = HongguoManifestModule.parseManifest(jsonEncode(fixture()), bundled: false);
     expect(info.version, '1.0.9');
