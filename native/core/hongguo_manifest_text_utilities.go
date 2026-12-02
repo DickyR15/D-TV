@@ -50,6 +50,7 @@ func (engine *nativeEngine) manifestPlaybackRefreshContext(ctx context.Context,p
  // A session which used the legacy backend should retain legacy behavior.
  if previous.manifestScript==""{return ctx}
  if engine.downloader!=nil{ctx=withManifestHostConfig(ctx,engine.downloader.cfg)}
+ if engine.manifestMetadataCache!=nil{ctx=context.WithValue(ctx,manifestMetadataCacheKey{},engine.manifestMetadataCache)}
  ctx=context.WithValue(ctx,hongguoPlaybackOriginKey{},"resolve")
  if engine.manifestCatalogState!=nil{ctx=context.WithValue(ctx,manifestStateStoreKey{},engine.manifestCatalogState)}
  return context.WithValue(ctx,manifestRankingScriptKey{},previous.manifestScript)

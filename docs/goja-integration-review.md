@@ -17,3 +17,7 @@ The existing category probe, ranking, metadata host and two approved-media adapt
 ## Shared common host utilities
 
 Install catalogContext, isKnown, maxPages, retries and bounded cancellation-aware sleep in the existing runtime, with native context/config passed through existing module selection and playback refresh. Remove the duplicate HTTP-host utility definitions. No new fetch grants, credential exposure, or change to native retry policy. Real Goja tests cover catalog flags, source-scoped membership, settings bounds, offline capability isolation and cancellation. This is not the complete upstream host; no platform signing, media access or playback behavior is added.
+
+## Host response and cache lifecycle
+
+Use an engine-owned bounded metadata cache with exact selected-script matching and existing digest/input scopes. Pass the cache through existing native module and playback refresh context. Normalize the existing public read response with an empty headers map rather than inventing upstream headers, and retain cancellation or missing-transport failures without replaying the request. Tests use signed synthetic modules and real goja, no external platform requests. Existing native media verification and MPV paths are unchanged.

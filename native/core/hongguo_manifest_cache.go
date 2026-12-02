@@ -34,7 +34,7 @@ func newManifestMetadataCache()*manifestMetadataCache{
  return &manifestMetadataCache{entries:make(map[string]manifestMetadataCacheEntry),gate:make(chan struct{},1)}
 }
 
-var sharedManifestMetadataCache = newManifestMetadataCache()
+type manifestMetadataCacheKey struct{}
 
 // A snapshot's namespace includes its module digest, exact metadata input,
 // operation and identity. Never reuse a result for changed native data.
@@ -138,8 +138,10 @@ func (b *manifestMetadataCacheBinding) seed(value string)error{
 }
 
 func manifestMetadataCacheFor(ctx context.Context,script,method,argument string,payload []byte)*manifestMetadataCacheBinding{
- cache:=sharedManifestMetadataCache
- // Unpinned fixture scripts never share the production cache.
- if manifestRankingScript(ctx,script).Value(manifestRankingScriptKey{})==nil{cache=newManifestMetadataCache()}
+ // Share only inside the owning engine and for the exact selected script.
+ // A different script in a trusted context must not reuse the shared store.
+ cache,_:=ctx.Value(manifestMetadataCacheKey{}).(*manifestMetadataCache)
+ selected,_:=ctx.Value(manifestRankingScriptKey{}).(string)
+ if cache==nil||selected==""||selected!=script{cache=newManifestMetadataCache()}
  return &manifestMetadataCacheBinding{cache:cache,scope:manifestMetadataCacheScope(script,method,argument,payload),key:"detail:"+argument}
 }

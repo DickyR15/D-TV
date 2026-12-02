@@ -38,7 +38,7 @@ func (b *manifestV1ReadBroker) install(r *manifestV1Runtime)error{
   if raw==nil||goja.IsUndefined(raw){panic(vm.NewTypeError("URL required"))}
   address:=raw.String()
   u,err:=url.Parse(address)
-  if err!=nil||len(address)>8192||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Fragment!=""||!b.approved[address]{
+  if err!=nil||len(address)>8192||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Fragment!=""||u.Opaque!=""||!b.approved[address]{
    panic(vm.NewTypeError("metadata endpoint not approved"))
   }
   method:=obj.Get("method")
@@ -68,7 +68,8 @@ func (p *manifestV1PublicRead) get(ctx context.Context)(string,error){
  if err:=ctx.Err();err!=nil{return "",err}
  if !p.attempted{
   p.attempted=true
-  p.body,p.err=p.fetch(ctx)
+  if p.fetch==nil{p.err=errors.New("metadata transport unavailable")}else{p.body,p.err=p.fetch(ctx)}
+  if p.err==nil&&ctx.Err()!=nil{p.err=ctx.Err();p.body=""}
   if p.err==nil&&(len(p.body)==0||len(p.body)>4<<20){
    p.body=""
    p.err=errors.New("invalid public metadata response")
@@ -82,7 +83,7 @@ func (p *manifestV1PublicRead) broker()*manifestV1ReadBroker{
   read:func(ctx context.Context,address string)(map[string]any,error){
    body,err:=p.get(ctx)
    if err!=nil{return nil,err}
-   return map[string]any{"body":body,"url":address,"status":200},nil
+   return map[string]any{"body":body,"url":address,"status":200,"headers":map[string]string{}},nil
   },
  }
 }

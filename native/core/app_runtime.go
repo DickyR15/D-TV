@@ -203,6 +203,7 @@ const nativeStaleDetailTTL = 30 * time.Second
 
 type nativeEngine struct {
 	manifestCatalogState *manifestStateStore
+	manifestMetadataCache *manifestMetadataCache
 	hongguoManifestCloud hongguoManifestCloudState
 	lanMu            sync.Mutex
 	lan              *nativeLANServer
@@ -477,7 +478,7 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 		Timeout: 45 * time.Second,
 		CheckRedirect: checkRedirect,
 	}
-	engine := &nativeEngine{manifestCatalogState: &manifestStateStore{directory: directory}, downloader: d, directory: directory, catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
+	engine := &nativeEngine{manifestMetadataCache: newManifestMetadataCache(), manifestCatalogState: &manifestStateStore{directory: directory}, downloader: d, directory: directory, catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
 	engine.loadResourceSettings()
 	d.loadRankingCache()
 	engine.loadCatalogCache()
