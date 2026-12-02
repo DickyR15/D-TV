@@ -61,3 +61,7 @@ All shared Hongguo online playback requests and the compatibility resolver entry
 ### JS-only regression alignment
 
 CI 46969116756 failed two legacy device tests that expected SDK registration or fallback network requests despite the new JS-only dispatch. Replace those contradictory expectations with zero-request assertions for missing modules and failed JS invocation. No production playback change, no restored SDK or fallback. Full dependency removal and authorized live media resolution remain separate, incomplete tasks.
+
+### Shared verified module context for episode preloading
+
+The Flutter preload request now carries the same verified module snapshot as foreground resolution and handoff, and rejects an obsolete request if canceled while reading the module. Native playback attaches the verified module context for all three actions. A synthetic signed-module regression test checks preload, resolve, handoff, arbitrary-script rejection and unrelated source/action isolation. No SDK fallback, no network or media-protection capability expansion; authorized live Hongguo media resolution remains unimplemented.

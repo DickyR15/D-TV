@@ -185,3 +185,37 @@ func TestManifestMediaHostRejectsLateVerifierResult(t *testing.T) {
 		t.Fatal("late media authorization result accepted")
 	}
 }
+
+func TestManifestPlaybackActionContextUsesVerifiedModuleForPreload(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const script = `module.exports.resolveMedia=()=>null`
+	const unverified = `module.exports.resolveMedia=()=>({url:"https://example.invalid/unverified.mp4"})`
+	base := context.Background()
+	ctx := engine.manifestPlaybackActionContext(base, sourceHongguo, "preload", unverified)
+	if got := ctx.Value(manifestRankingScriptKey{}); got != nil {
+		t.Fatal("unverified preload script accepted")
+	}
+	release := signedRegistryFixture(t, pub, priv, "1.0.10", script)
+	if err := engine.hongguoManifestCloud.install(release); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"resolve", "prepareHandoff", "preload"} {
+		ctx = engine.manifestPlaybackActionContext(base, sourceHongguo, action, unverified)
+		if got := ctx.Value(manifestRankingScriptKey{}); got != script {
+			t.Fatalf("%s did not use verified module", action)
+		}
+	}
+	if got := engine.manifestPlaybackActionContext(base, sourceHongguo, "catalog", script).Value(manifestRankingScriptKey{}); got != nil {
+		t.Fatal("playback context attached to unrelated action")
+	}
+	if got := engine.manifestPlaybackActionContext(base, sourceDuoduo, "preload", script).Value(manifestRankingScriptKey{}); got != nil {
+		t.Fatal("Hongguo module attached to another source")
+	}
+}

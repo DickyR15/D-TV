@@ -1280,9 +1280,7 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 	if input.Command == "importedHongguoPublic" {
 		return nativePlan{}, errors.New("舊版紅果模組已停用")
 	}
-	if source==sourceHongguo && (input.Action=="resolve"||input.Action=="prepareHandoff") {
-		ctx=engine.manifestModuleContext(ctx,input.CustomScript)
-	}
+	ctx = engine.manifestPlaybackActionContext(ctx, source, input.Action, input.CustomScript)
 	media,err:=engine.downloader.resolveProviderMedia(ctx,task)
 	if err!=nil{return nativePlan{},err}
 	choice := nativeInitialPlaybackChoice(media, input.Quality, task)
@@ -1297,4 +1295,18 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 		choice = engine.rankNativePlaybackRoutes(ctx, choice, task)
 	}
 	return engine.nativeOpenPlayback(ctx, choice)
+}
+
+// Use the same verified module for every interactive media resolution entry.
+// The verification and media-access boundaries are unchanged.
+func (engine *nativeEngine) manifestPlaybackActionContext(ctx context.Context, source, action, script string) context.Context {
+	if source != sourceHongguo {
+		return ctx
+	}
+	switch action {
+	case "resolve", "prepareHandoff", "preload":
+		return engine.manifestModuleContext(ctx, script)
+	default:
+		return ctx
+	}
 }

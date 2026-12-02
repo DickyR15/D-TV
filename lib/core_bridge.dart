@@ -263,6 +263,7 @@ class NativeRepository extends AppRepository {
   LocalStore? access;
   final _readOwner = DateTime.now().microsecondsSinceEpoch.toString();
   int _readSequence = 0;
+  int _preloadGeneration = 0;
   final _activeReads = <String, int>{};
   final _detailCache = <String, _DramaDetailCacheEntry>{};
   final _seriesSeasonsCache = <String, _SeriesSeasonsCacheEntry>{};
@@ -401,7 +402,10 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<void> cancelPreload() => _cancelReads('preload');
+  Future<void> cancelPreload() {
+    ++_preloadGeneration;
+    return _cancelReads('preload');
+  }
 
   @override
   Future<PlaybackPlan?> preload(
@@ -410,9 +414,15 @@ class NativeRepository extends AppRepository {
     int quality = 0,
     bool online = false,
   }) async {
+    _authorize(drama.source);
+    final generation = ++_preloadGeneration;
+    final script = drama.source == 'hongguo'
+        ? await _verifiedHongguoPlaybackScript(drama) : null;
+    if (generation != _preloadGeneration) return null;
     return PlaybackPlan.fromJson(
       await _read('preload', {
         'action': 'preload',
+        if (script != null) 'customScript': script,
         'drama': drama.toJson(),
         'chapter': episode.raw,
         'index': episode.number,
