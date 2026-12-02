@@ -17,7 +17,7 @@ jobs:
       - name: Check reviewed file formatting
         working-directory: native
         run: |
-          files="$(gofmt -l core/module_signed_files.go core/module_signed_files_test.go core/module_signed_runtime_test.go core/manifest_verified_registry.go core/manifest_verified_registry_test.go core/manifest_provider_export.go core/manifest_provider_export_test.go)"
+          files="$(gofmt -l core/module_signed_files.go core/module_signed_files_test.go core/module_signed_runtime_test.go core/manifest_verified_registry.go core/manifest_verified_registry_test.go core/manifest_provider_export.go core/manifest_provider_export_test.go core/manifest_common_host.go core/manifest_common_host_test.go)"
           test -z "$files" || { echo "$files"; exit 1; }
       - name: Resolve and verify pinned Go SDK
         working-directory: native
@@ -29,7 +29,7 @@ jobs:
         run: go build ./...
       - name: Signed module and real Goja fixture tests
         working-directory: native
-        run: go test ./core -run 'Test(ReadSignedModuleFilesFailClosed|VerifiedModuleFixtureGojaInvocation|SignedModuleFixtureRuntimeDeadline|VerifiedRegistryCloudSelectionSnapshot|ManifestProviderExport|ManifestUpstreamCommonJSInvoker)' -v
+        run: go test ./core -run 'Test(ReadSignedModuleFilesFailClosed|VerifiedModuleFixtureGojaInvocation|SignedModuleFixtureRuntimeDeadline|VerifiedRegistryCloudSelectionSnapshot|ManifestProviderExport|ManifestCommonHost|ManifestUpstreamCommonJSInvoker)' -v
       - name: Full native regression
         working-directory: native
         run: go test ./...

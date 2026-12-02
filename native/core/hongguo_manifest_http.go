@@ -272,13 +272,7 @@ func (h *manifestHTTPHost) install(r *manifestV1Runtime)error{
    return vm.ToValue(map[string]any{"playlist":string(res.body),"url":res.address,"durationMs":duration})
   },
   "preferredSite":func()string{return h.preferred},
-  "retries":func()int{return 0},
-  "maxPages":func()int{return 500},
-  "sleep":func(ms int64){
-   if ms<0||ms>1000{panic(vm.NewTypeError("sleep limit"))}
-   timer:=time.NewTimer(time.Duration(ms)*time.Millisecond);defer timer.Stop()
-   select{case <-timer.C:case <-r.ctx.Done():panic(vm.NewGoError(r.ctx.Err()))}
-  },
+
  }{if e:=r.host.Set(name,value);e!=nil{return e}}
  return nil
 }

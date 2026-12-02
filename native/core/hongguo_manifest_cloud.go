@@ -104,6 +104,7 @@ func (s *hongguoManifestCloudState) install(candidate hongguoManifestVerifiedRel
  return s.registry.install(candidate)
 }
 func (engine *nativeEngine) manifestModuleContext(ctx context.Context,bundled string)context.Context{
+ if engine.downloader!=nil{ctx=withManifestHostConfig(ctx,engine.downloader.cfg)}
  if engine.manifestCatalogState!=nil{ctx=context.WithValue(ctx,manifestStateStoreKey{},engine.manifestCatalogState)}
  if active:=engine.hongguoManifestCloud.current();active.script!=""{
   return context.WithValue(ctx,manifestRankingScriptKey{},active.script)

@@ -49,6 +49,7 @@ func (engine *nativeEngine) manifestPlaybackRefreshContext(ctx context.Context,p
  if sourceFromDramaID(previous.task.DramaID)!=sourceHongguo{return ctx}
  // A session which used the legacy backend should retain legacy behavior.
  if previous.manifestScript==""{return ctx}
+ if engine.downloader!=nil{ctx=withManifestHostConfig(ctx,engine.downloader.cfg)}
  ctx=context.WithValue(ctx,hongguoPlaybackOriginKey{},"resolve")
  if engine.manifestCatalogState!=nil{ctx=context.WithValue(ctx,manifestStateStoreKey{},engine.manifestCatalogState)}
  return context.WithValue(ctx,manifestRankingScriptKey{},previous.manifestScript)

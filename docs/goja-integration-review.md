@@ -13,3 +13,7 @@ The production cloud module state now uses a per-engine verified registry, retai
 ## Shared Provider export boundary
 
 The existing category probe, ranking, metadata host and two approved-media adapters now invoke the same API 1 export contract. It checks argument arity, result size, null and JSON validity while preserving the existing operation-specific host grants and final native identity/authorization checks. Real goja fixtures cover each method, invalid arguments, oversized results and absence of a network host in an offline VM. This is an invocation layer, not a full upstream provider or App media host.
+
+## Shared common host utilities
+
+Install catalogContext, isKnown, maxPages, retries and bounded cancellation-aware sleep in the existing runtime, with native context/config passed through existing module selection and playback refresh. Remove the duplicate HTTP-host utility definitions. No new fetch grants, credential exposure, or change to native retry policy. Real Goja tests cover catalog flags, source-scoped membership, settings bounds, offline capability isolation and cancellation. This is not the complete upstream host; no platform signing, media access or playback behavior is added.

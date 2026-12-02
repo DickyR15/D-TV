@@ -68,6 +68,7 @@ func newManifestV1RuntimeWithTimeout(parent context.Context, timeout time.Durati
   },
  }
  for k,v:=range members{if err:=r.host.Set(k,v);err!=nil{r.close();return nil,err}}
+ if err:=installManifestCommonHost(r);err!=nil{r.close();return nil,err}
  if err:=installManifestTextUtilities(r);err!=nil{r.close();return nil,err}
  if err:=vm.Set("host",r.host);err!=nil{r.close();return nil,err}
  if store,ok:=parent.Value(manifestStateStoreKey{}).(*manifestStateStore);ok{
