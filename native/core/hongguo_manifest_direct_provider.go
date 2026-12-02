@@ -5,7 +5,6 @@ import(
  "encoding/json"
  "errors"
  "time"
- "github.com/dop251/goja"
 )
 
 // JS is invoked first, but only independently verified public clear media
@@ -24,7 +23,6 @@ func manifestV1ResolveDirect(parent context.Context,task Task,script string,veri
  encoded,e:=json.Marshal([]any{input});if e!=nil||len(encoded)>16<<10{return media,errors.New("紅果 JS 播放參數無效")}
  r,e:=newManifestV1RuntimeWithTimeout(parent,10*time.Second);if e!=nil{return media,e}
  defer func(){if e:=r.close();e!=nil{media,err=providerMedia{},e}}()
- vm:=r.vm
  var approved providerMedia
  var verifyErr error
  checked:=false
@@ -32,15 +30,7 @@ func manifestV1ResolveDirect(parent context.Context,task Task,script string,veri
   if !checked{checked=true;approved,verifyErr=verify(r.ctx)}
   return approved,verifyErr
  }
- if e=r.host.Set("finishMedia",func(call goja.FunctionCall)goja.Value{
-  obj,ok:=call.Argument(0).(*goja.Object);if !ok{panic(vm.NewTypeError("invalid media"))}
-  for _,key:=range obj.Keys(){if key!="url"&&key!="referer"{panic(vm.NewTypeError("unsupported media field"))}}
-  v:=obj.Get("url");if v==nil||goja.IsUndefined(v)||goja.IsNull(v){panic(vm.NewTypeError("URL required"))}
-  current,e:=check();if e!=nil{panic(vm.NewTypeError("public media not verified"))}
-  if current.URL!=v.String(){panic(vm.NewTypeError("media URL mismatch"))}
-  if _,e=manifestV1SelectApprovedMedia(json.RawMessage(mustManifestURL(current.URL)),current);e!=nil{panic(vm.NewTypeError("media not approved"))}
-  return vm.ToValue(map[string]any{"url":current.URL,"referer":current.Referer,"quality":current.Quality,"durationMs":current.Duration.Milliseconds()})
- });e!=nil{return media,e}
+ if e=installManifestApprovedMediaHost(r,check);e!=nil{return media,e}
  if e=r.load(script);e!=nil{return media,e}
  result,e:=r.callProviderExport("resolveMedia",encoded)
  if e!=nil{return media,manifestPlaybackInvocationError(r.ctx,e)}

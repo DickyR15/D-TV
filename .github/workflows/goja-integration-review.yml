@@ -17,7 +17,7 @@ jobs:
       - name: Check reviewed file formatting
         working-directory: native
         run: |
-          files="$(gofmt -l core/module_signed_files.go core/module_signed_files_test.go core/module_signed_runtime_test.go core/manifest_verified_registry.go core/manifest_verified_registry_test.go core/manifest_provider_export.go core/manifest_provider_export_test.go core/manifest_common_host.go core/manifest_common_host_test.go core/manifest_host_lifecycle_test.go)"
+          files="$(gofmt -l core/module_signed_files.go core/module_signed_files_test.go core/module_signed_runtime_test.go core/manifest_verified_registry.go core/manifest_verified_registry_test.go core/manifest_provider_export.go core/manifest_provider_export_test.go core/manifest_common_host.go core/manifest_common_host_test.go core/manifest_host_lifecycle_test.go core/manifest_approved_media_host.go core/manifest_media_handoff_test.go)"
           test -z "$files" || { echo "$files"; exit 1; }
       - name: Resolve and verify pinned Go SDK
         working-directory: native
@@ -29,7 +29,17 @@ jobs:
         run: go build ./...
       - name: Signed module and real Goja fixture tests
         working-directory: native
-        run: go test ./core -run 'Test(ReadSignedModuleFilesFailClosed|VerifiedModuleFixtureGojaInvocation|SignedModuleFixtureRuntimeDeadline|VerifiedRegistryCloudSelectionSnapshot|ManifestProviderExport|ManifestCommonHost|ManifestHost|ManifestUpstreamCommonJSInvoker)' -v
+        run: go test ./core -run 'Test(ReadSignedModuleFilesFailClosed|VerifiedModuleFixtureGojaInvocation|SignedModuleFixtureRuntimeDeadline|VerifiedRegistryCloudSelectionSnapshot|ManifestProviderExport|ManifestCommonHost|ManifestHost|ManifestMedia|ManifestUpstreamCommonJSInvoker)' -v
       - name: Full native regression
         working-directory: native
         run: go test ./...
+      - name: Install headless media tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg
+      - name: Verify generated media through real MPV
+        working-directory: native
+        run: |
+          fixture="$RUNNER_TEMP/dtv-fixture.mp4"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=160x120:rate=25 -t 1 -c:v mpeg4 -pix_fmt yuv420p -movflags +faststart "$fixture"
+          DTV_MPV_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaNativeHandoff$' -count=1 -v

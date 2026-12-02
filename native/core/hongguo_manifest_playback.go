@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/url"
 
-	"github.com/dop251/goja"
 )
 
 // The API 1 playback adapter accepts only media already independently
@@ -111,18 +110,9 @@ func manifestV1PlaybackOffline(parent context.Context, script string, task Task,
 	runtime,e:=newManifestV1Runtime(parent)
 	if e!=nil{return media,e}
 	defer func(){if e:=runtime.close();e!=nil{media,err=providerMedia{},e}}()
-	vm:=runtime.vm
-	host:=runtime.host
 	// The upstream direct-media branch calls finishMedia. This host
 	// confirms the exact existing URL, never opens or fetches it.
-	if e:=host.Set("finishMedia",func(call goja.FunctionCall)goja.Value{
-		obj,ok:=call.Argument(0).(*goja.Object)
-		if !ok{panic(vm.NewTypeError("invalid media"))}
-		for _,key:=range obj.Keys(){if key!="url"&&key!="referer"{panic(vm.NewTypeError("unsupported media field"))}}
-		selected:=obj.Get("url")
-		if selected==nil||selected.String()!=approved.Media.URL{panic(vm.NewTypeError("media URL mismatch"))}
-		return vm.ToValue(map[string]any{"url":approved.Media.URL,"referer":approved.Media.Referer,"quality":approved.Media.Quality,"durationMs":approved.Media.Duration.Milliseconds()})
-	});e!=nil{return media,e}
+	if e:=installManifestApprovedMediaHost(runtime,func()(providerMedia,error){return approved.Media,nil});e!=nil{return media,e}
 	if e:=runtime.load(script);e!=nil{return media,errors.New("紅果 JS 初始化失敗")}
 	encoded,e:=json.Marshal([]any{input})
 	if e!=nil || len(encoded)>16<<10{return media,errors.New("紅果播放參數無效")}

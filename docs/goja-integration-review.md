@@ -21,3 +21,7 @@ Install catalogContext, isKnown, maxPages, retries and bounded cancellation-awar
 ## Host response and cache lifecycle
 
 Use an engine-owned bounded metadata cache with exact selected-script matching and existing digest/input scopes. Pass the cache through existing native module and playback refresh context. Normalize the existing public read response with an empty headers map rather than inventing upstream headers, and retain cancellation or missing-transport failures without replaying the request. Tests use signed synthetic modules and real goja, no external platform requests. Existing native media verification and MPV paths are unchanged.
+
+## Approved-media handoff
+
+Both existing public-clear-media adapters now install the same finishMedia contract with native URL and referer validation. The CI test uses a signed synthetic module and locally generated clear media, verifies native loopback Range delivery, session release and module snapshot isolation, and runs actual headless MPV on a generated MP4. This verifies only the existing authorized-media handoff; it does not implement the upstream App resolution or demonstrate actual Hongguo episode playback.
