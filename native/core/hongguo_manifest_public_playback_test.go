@@ -39,7 +39,7 @@ func TestManifestJSFirstNoPreResolvedMedia(t *testing.T){
  ctx=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
  calls=0
  media,jsOK,e=manifestPublicPlayback(ctx,task,script,verify)
- if e!=nil||jsOK||calls!=1||media.URL!=approved.Media.URL{t.Fatal("public fallback failed",e,calls)}
+ if e==nil||jsOK||calls!=0||media.URL!=""{t.Fatal("module failure reached public fallback",e,calls)}
  script=`module.exports.resolveMedia=()=>({url:"https://other.example.test/denied.mp4"})`
  ctx=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
  calls=0

@@ -9,20 +9,19 @@ import(
 type manifestFixtureBackend func(context.Context,Task)(context.Context,providerMedia,bool,error)
 func (f manifestFixtureBackend) resolve(ctx context.Context,t Task)(context.Context,providerMedia,bool,error){return f(ctx,t)}
 
-func TestManifestProviderDispatchKeepsNativeFallback(t *testing.T){
+func TestManifestProviderDispatchJSOnly(t *testing.T){
  task,approved:=manifestV1PlaybackFixture()
  calls:=0
- native:=func(context.Context,Task)(providerMedia,error){calls++;return approved.Media,nil}
  log:=func(string){}
- ctx:=context.Background()
- backend:=manifestFixtureBackend(func(ctx context.Context,_ Task)(context.Context,providerMedia,bool,error){return ctx,approved.Media,true,nil})
- media,e:=dispatchManifestPlayback(ctx,task,backend,native,log)
- if e!=nil||media.URL!=approved.Media.URL||calls!=0{t.Fatal("independent provider unexpectedly invoked native",e)}
- backend=manifestFixtureBackend(func(ctx context.Context,_ Task)(context.Context,providerMedia,bool,error){return ctx,providerMedia{},false,nil})
- media,e=dispatchManifestPlayback(ctx,task,backend,native,log)
- if e!=nil||media.URL!=approved.Media.URL||calls!=1{t.Fatal("native fallback failed",e)}
+ backend:=manifestFixtureBackend(func(ctx context.Context,_ Task)(context.Context,providerMedia,bool,error){calls++;return ctx,approved.Media,true,nil})
+ if _,e:=dispatchManifestPlayback(context.Background(),task,backend,log);!errors.Is(e,errHongguoManifestPlaybackMissing)||calls!=0{t.Fatal("missing module reached backend",e,calls)}
+ ctx:=context.WithValue(context.Background(),manifestRankingScriptKey{},"fixture")
+ media,e:=dispatchManifestPlayback(ctx,task,backend,log)
+ if e!=nil||media.URL!=approved.Media.URL||calls!=1{t.Fatal("module success failed",e,calls)}
+ backend=manifestFixtureBackend(func(ctx context.Context,_ Task)(context.Context,providerMedia,bool,error){calls++;return ctx,providerMedia{},false,nil})
+ if _,e=dispatchManifestPlayback(ctx,task,backend,log);!errors.Is(e,errHongguoManifestPlaybackUnavailable)||calls!=2{t.Fatal("unresolved module did not stop",e,calls)}
  ctx,cancel:=context.WithCancel(ctx);cancel()
- if _,e=dispatchManifestPlayback(ctx,task,backend,native,log);!errors.Is(e,context.Canceled)||calls!=1{t.Fatal("canceled request reached native")}
+ if _,e=dispatchManifestPlayback(ctx,task,backend,log);!errors.Is(e,context.Canceled)||calls!=2{t.Fatal("canceled request reached backend")}
 }
 func TestManifestCompiledProgramIsolation(t *testing.T){
  cache:=&manifestProgramCache{}

@@ -1,49 +1,56 @@
 package core
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
-// Keep interactive module dispatch in the provider layer, not the player.
-// The production module backend currently supports independently verified
-// public clear media only. A complete upstream App backend is not installed.
+var errHongguoManifestPlaybackMissing = errors.New("紅果 JS 模組尚未載入；請在設定的紅果模組管理安裝已驗證雙檔")
+var errHongguoManifestPlaybackUnavailable = errors.New("紅果 JS 未取得經驗證的媒體；不使用舊版 SDK 備援")
+
 type manifestPlaybackBackend interface {
- resolve(context.Context,Task)(context.Context,providerMedia,bool,error)
+	resolve(context.Context, Task) (context.Context, providerMedia, bool, error)
 }
-type manifestPublicBackend struct { downloader *Downloader }
-func (b manifestPublicBackend) resolve(ctx context.Context,task Task)(context.Context,providerMedia,bool,error){
- return b.downloader.resolveHongguoInteractiveManifest(ctx,task)
-}
-type manifestNativePlayback func(context.Context,Task)(providerMedia,error)
+type manifestPublicBackend struct{ downloader *Downloader }
 
-// One dispatch point also makes the fallback contract testable without a
-// network request. An authorized native result is retained on module failure.
-func dispatchManifestPlayback(ctx context.Context,task Task,backend manifestPlaybackBackend,native manifestNativePlayback,log func(string))(providerMedia,error){
- if e:=ctx.Err();e!=nil{return providerMedia{},e}
- var media providerMedia
- var resolved bool
- var err error
- if backend!=nil{
-  ctx,media,resolved,err=backend.resolve(ctx,task)
-  if err!=nil{return providerMedia{},err}
-  if e:=ctx.Err();e!=nil{return providerMedia{},e}
-  if resolved{return media,nil}
- }
- media,err=native(ctx,task)
- if err!=nil{
-  log("stage=native_resolution_failed")
-  return providerMedia{},err
- }
- if e:=ctx.Err();e!=nil{return providerMedia{},e}
- log("stage=native_fallback_resolved backend=native")
- return media,nil
+func (b manifestPublicBackend) resolve(ctx context.Context, task Task) (context.Context, providerMedia, bool, error) {
+	return b.downloader.resolveHongguoInteractiveManifest(ctx, task)
 }
 
-func (d *Downloader) resolveHongguoManifestProvider(ctx context.Context,task Task)(providerMedia,error){
- origin:=hongguoPlaybackRequestOrigin(ctx)
- script,_:=ctx.Value(manifestRankingScriptKey{}).(string)
- if script==""||(origin!="resolve"&&origin!="prepareHandoff"){
-  return d.resolveHongguoMedia(ctx,task)
- }
- return dispatchManifestPlayback(ctx,task,manifestPublicBackend{downloader:d},d.resolveHongguoMedia,func(message string){
-  d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_resolve",Source:sourceHongguo,Message:message})
- })
+// All online Hongguo playback must enter the verified module. There is no
+// native playback fallback argument, including for missing modules.
+func dispatchManifestPlayback(ctx context.Context, task Task, backend manifestPlaybackBackend, log func(string)) (providerMedia, error) {
+	if e := ctx.Err(); e != nil {
+		return providerMedia{}, e
+	}
+	if task.Chapter.VIP {
+		return providerMedia{}, errors.New("紅果片源標示此分集目前不可播放")
+	}
+	if script, _ := ctx.Value(manifestRankingScriptKey{}).(string); script == "" {
+		log("stage=module_missing backend=js_only sdk_invoked=false")
+		return providerMedia{}, errHongguoManifestPlaybackMissing
+	}
+	if backend == nil {
+		return providerMedia{}, errHongguoManifestPlaybackUnavailable
+	}
+	_, media, resolved, err := backend.resolve(ctx, task)
+	if e := ctx.Err(); e != nil {
+		return providerMedia{}, e
+	}
+	if err != nil {
+		log("stage=module_resolution_failed backend=js_only sdk_invoked=false")
+		return providerMedia{}, err
+	}
+	if !resolved || !isProviderHTTPMediaURL(media.URL) {
+		log("stage=module_resolution_unavailable backend=js_only sdk_invoked=false")
+		return providerMedia{}, errHongguoManifestPlaybackUnavailable
+	}
+	log("stage=module_resolved backend=js_only sdk_invoked=false")
+	return media, nil
+}
+
+func (d *Downloader) resolveHongguoManifestProvider(ctx context.Context, task Task) (providerMedia, error) {
+	return dispatchManifestPlayback(ctx, task, manifestPublicBackend{downloader: d}, func(message string) {
+		d.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.manifest_resolve", Source: sourceHongguo, Message: message})
+	})
 }

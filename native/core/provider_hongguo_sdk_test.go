@@ -424,7 +424,7 @@ func TestHongguoCooldownSkipsAllPlaybackNetworkRequests(t *testing.T) {
 		Chapter: Chapter{VideoURL: "hongguo-cenc://7710822671759461439"},
 	}
 	for i := 0; i < 2; i++ {
-		_, err := d.resolveHongguoMedia(context.Background(), task)
+		_, err := d.resolveHongguoMediaWithBackend(context.Background(), task, hongguoSDKPlaybackBackend{downloader: d})
 		if !errors.Is(err, errHongguoSDKPlaybackCooling) ||
 			!strings.Contains(err.Error(), "秒後重試") {
 			t.Fatalf("expected cooldown and remaining time: %v", err)
@@ -435,7 +435,7 @@ func TestHongguoCooldownSkipsAllPlaybackNetworkRequests(t *testing.T) {
 	}
 	d.hongguoSDKSession.recordPlaybackResult(nil)
 	d.hongguoSDKSession.recordRegistrationStatus(http.StatusForbidden)
-	if _, err := d.resolveHongguoMedia(context.Background(), task); !errors.Is(err, errHongguoSDKRegistrationCooling) {
+	if _, err := d.resolveHongguoMediaWithBackend(context.Background(), task, hongguoSDKPlaybackBackend{downloader: d}); !errors.Is(err, errHongguoSDKRegistrationCooling) {
 		t.Fatalf("expected registration cooldown: %v", err)
 	}
 	if requests != 0 {

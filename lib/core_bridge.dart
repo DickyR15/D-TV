@@ -1232,7 +1232,7 @@ class NativeRepository extends AppRepository {
         ? await _verifiedHongguoPlaybackScript(drama) : null;
     if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
     if (drama.source == 'hongguo') {
-      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_then_verified_direct_media manifestOnline=false forceRefresh=false');
+      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=verified_js_only sdkFallback=false forceRefresh=false');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',
@@ -1397,7 +1397,7 @@ class NativeRepository extends AppRepository {
         ? await _verifiedHongguoPlaybackScript(drama) : null;
     if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
     if (drama.source == 'hongguo') {
-      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=native_then_verified_direct_media manifestOnline=false forceRefresh=true');
+      DiaryService.add('[HongguoManifest] stage=resolver_selection mode=verified_js_only sdkFallback=false forceRefresh=true');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',

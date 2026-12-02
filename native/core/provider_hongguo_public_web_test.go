@@ -52,37 +52,21 @@ func TestHongguoPublicWebRejectsProtectedOrWrongEpisode(t *testing.T) {
 	}
 }
 
-func TestHongguoPublicWebFallbackDuringSDKPlaybackCooldown(t *testing.T) {
-	var requests int
-	d := sourceFixtureDownloader(t,func(req *http.Request)(*http.Response,error){
-		requests++
-		if req.URL.Hostname() != "hongguoduanju.com" {
-			t.Fatalf("unexpected host: %s",req.URL.Hostname())
-		}
-		switch req.URL.Path {
-		case "/detail":
-			return sourceFixtureResponse(req,http.StatusOK,publicWebDetailFixture),nil
-		case "/player/7710822671759461438/7710822671759461439":
-			return sourceFixtureResponse(req,http.StatusOK,publicWebPlayerFixture),nil
-		default:
-			t.Fatalf("unexpected request: %s",req.URL.Path)
-			return nil,errors.New("unexpected request")
-		}
-	})
-	d.hongguoSDKSession.recordPlaybackResult(openhongguo.ErrAnonymousLimited)
-	ctx := context.WithValue(context.Background(),hongguoPlaybackOriginKey{},"resolve")
-	task := Task{DramaID:"hongguo:7710822671759461438", Chapter:Chapter{VideoURL:"hongguo-cenc://7710822671759461439"}}
-	media, err := d.resolveHongguoMedia(ctx,task)
-	if err != nil || media.Quality != 1080 || requests != 2 {
-		t.Fatalf("public fallback failed: quality=%d requests=%d err=%v",media.Quality,requests,err)
-	}
-	task.Chapter.VideoURL = "hongguo-cenc://7710822671759461440"
-	_, err = d.resolveHongguoMedia(ctx,task)
-	if !errors.Is(err,errHongguoSDKPlaybackCooling) || requests != 3 {
-		t.Fatalf("non-public episode must stop at detail: requests=%d err=%v",requests,err)
-	}
+func TestHongguoPlaybackWithoutModuleNeverUsesSDKOrPublicFallback(t *testing.T) {
+ requests := 0
+ d := sourceFixtureDownloader(t,func(req *http.Request)(*http.Response,error){
+  requests++
+  return sourceFixtureResponse(req,http.StatusNotFound,"unexpected playback request"),nil
+ })
+ d.hongguoSDKSession.recordPlaybackResult(openhongguo.ErrAnonymousLimited)
+ task := Task{DramaID:"hongguo:7710822671759461438", Chapter:Chapter{ID:providerChapterID(sourceHongguo,"7710822671759461438","7710822671759461439"),Source:sourceHongguo,VideoURL:"hongguo-cenc://7710822671759461439"}}
+ for _,origin:=range []string{"resolve","preload","prepareHandoff","playback_or_other"}{
+  ctx:=context.WithValue(context.Background(),hongguoPlaybackOriginKey{},origin)
+  if _,err:=d.resolveProviderMedia(ctx,task);!errors.Is(err,errHongguoManifestPlaybackMissing){t.Fatalf("%s: missing module did not stop: %v",origin,err)}
+  if _,err:=d.resolveHongguoMedia(ctx,task);!errors.Is(err,errHongguoManifestPlaybackMissing){t.Fatalf("%s: compatibility entry did not stop: %v",origin,err)}
+ }
+ if requests!=0{t.Fatalf("missing module sent %d network requests",requests)}
 }
-
 func TestHongguoPublicWebPortraitQualityAndBackups(t *testing.T) {
 	const sid = "7710822671759461438"
 	const vid = "7710822671759461439"
