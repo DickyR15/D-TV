@@ -57,3 +57,7 @@ Fix the reported gofmt-only failure in manifest_common_host.go. Add a test-only 
 ## JS-only playback routing
 
 All shared Hongguo online playback requests and the compatibility resolver entry now require a verified Manifest module. Remove automatic SDK, legacy playback and public fallback after a module failure; retain independent public clear-media verification only when requested by the JS adapter. Missing module, denied episode, invocation error or canceled request stops playback without a second resolver. Existing downloaded local files are unaffected. The old SDK dependency remains compiled for existing metadata and isolated compatibility tests; no claim of full dependency removal. The review build still does not bundle private modules, and the module's App media host remains unavailable without a supported authorized integration. Therefore this change prevents undesired SDK playback but does not restore actual Hongguo episode playback. Tests cover missing-module no-network behavior at the common entry, failed JS without public fallback, protected episode and cancellation.
+
+### JS-only regression alignment
+
+CI 46969116756 failed two legacy device tests that expected SDK registration or fallback network requests despite the new JS-only dispatch. Replace those contradictory expectations with zero-request assertions for missing modules and failed JS invocation. No production playback change, no restored SDK or fallback. Full dependency removal and authorized live media resolution remain separate, incomplete tasks.

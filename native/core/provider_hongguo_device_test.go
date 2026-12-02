@@ -569,52 +569,31 @@ func (roundTrip hongguoSDKFixtureRoundTripper) RoundTrip(request *http.Request) 
 	return roundTrip(request)
 }
 
-func TestHongguoSDKRegistrationEdgeRejectionDoesNotRetryLegacyRegistrationHosts(t *testing.T) {
+func TestHongguoMissingModuleDoesNotRegisterOrRequestLegacyPlayback(t *testing.T) {
 	var mu sync.Mutex
 	var requestedHosts []string
 	d := sourceFixtureDownloader(t, nil)
-	// SDK requests use Downloader.client directly; replace the fixture's
-	// prepared-catalog transport so registration and the web fallbacks share
-	// one deterministic request recorder.
 	d.client = &http.Client{Transport: hongguoSDKFixtureRoundTripper(func(request *http.Request) (*http.Response, error) {
-		host := strings.ToLower(request.URL.Hostname())
 		mu.Lock()
-		requestedHosts = append(requestedHosts, host)
+		requestedHosts = append(requestedHosts, request.URL.Hostname())
 		mu.Unlock()
-
-		switch host {
-		case "log5-applog-lq.fqnovel.com":
-			if request.Method != http.MethodPost || request.URL.Path != "/service/2/device_register/" {
-				t.Errorf("unexpected current SDK registration request: %s %s", request.Method, request.URL)
-			}
-			return sourceFixtureResponse(request, 444, "Access Denied"), nil
-		case "log.snssdk.com", "applog.snssdk.com":
-			t.Errorf("legacy registration host must not be retried after SDK edge rejection: %s", host)
-			return sourceFixtureResponse(request, 444, "Access Denied"), nil
-		default:
-			// Let non-registration quick/web fallbacks fail deterministically.
-			return sourceFixtureResponse(request, http.StatusServiceUnavailable, "unavailable"), nil
-		}
+		return sourceFixtureResponse(request, http.StatusServiceUnavailable, "unexpected request"), nil
 	})}
 	t.Cleanup(d.client.CloseIdleConnections)
-
-	_, err := d.resolveHongguoMedia(context.Background(), Task{
+	task := Task{
 		DramaID: "hongguo:7690163276214176792",
-		Chapter: Chapter{VideoURL: "hongguo-cenc://7690163276214176793"},
-	})
-	if err == nil {
-		t.Fatal("expected SDK registration edge rejection and unavailable web fallbacks")
+		Chapter: Chapter{ID: providerChapterID(sourceHongguo, "7690163276214176792", "7690163276214176793"), Source: sourceHongguo, VideoURL: "hongguo-cenc://7690163276214176793"},
+	}
+	for _, origin := range []string{"resolve", "preload", "prepareHandoff"} {
+		ctx := context.WithValue(context.Background(), hongguoPlaybackOriginKey{}, origin)
+		if _, err := d.resolveHongguoMedia(ctx, task); !errors.Is(err, errHongguoManifestPlaybackMissing) {
+			t.Fatalf("%s: expected missing module error, got %v", origin, err)
+		}
 	}
 	mu.Lock()
-	hosts := append([]string(nil), requestedHosts...)
-	mu.Unlock()
-	if !containsString(hosts, "log5-applog-lq.fqnovel.com") {
-		t.Fatalf("new SDK registration host was not used: hosts=%#v error=%v", hosts, err)
-	}
-	for _, host := range []string{"log.snssdk.com", "applog.snssdk.com"} {
-		if containsString(hosts, host) {
-			t.Fatalf("legacy registration host %s was requested after SDK rejection: %#v", host, hosts)
-		}
+	defer mu.Unlock()
+	if len(requestedHosts) != 0 {
+		t.Fatalf("missing module requested registration or playback hosts: %#v", requestedHosts)
 	}
 }
 
@@ -622,32 +601,20 @@ func TestHongguoPlaybackDoesNotCallRetiredThirdPartyAPI(t *testing.T) {
 	var requested []string
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		requested = append(requested, request.URL.Host+request.URL.Path)
-		switch request.URL.Host {
-		case "novelquickapp.com":
-			return sourceFixtureResponse(request, http.StatusServiceUnavailable, "unavailable"), nil
-		case "api5-normal-sinfonlinea.fqnovel.com":
-			return sourceFixtureResponse(request, http.StatusServiceUnavailable, "unavailable"), nil
-		case "hongguoduanju.com":
-			return sourceFixtureResponse(request, http.StatusServiceUnavailable, "unavailable"), nil
-		case "djapi.999888456.xyz":
-			t.Fatal("retired third-party playback API must not be called")
-		}
-		return sourceFixtureResponse(request, http.StatusServiceUnavailable, "unavailable"), nil
+		return sourceFixtureResponse(request, http.StatusServiceUnavailable, "unexpected request"), nil
 	})
-	_, err := d.resolveHongguoMedia(context.Background(), Task{
+	task := Task{
 		DramaID: "hongguo:100",
-		Chapter: Chapter{VideoURL: "hongguo-cenc://200"},
-	})
-	if err == nil {
-		t.Fatal("expected first-party route failures")
+		Chapter: Chapter{ID: providerChapterID(sourceHongguo, "100", "200"), Source: sourceHongguo, VideoURL: "hongguo-cenc://200"},
 	}
-	for _, host := range requested {
-		if strings.Contains(host, "djapi.999888456.xyz") {
-			t.Fatal("retired third-party API was requested")
-		}
+	script := "module.exports.resolveMedia=()=>{throw Error('fixture failure')}"
+	ctx := context.WithValue(context.Background(), manifestRankingScriptKey{}, script)
+	_, err := d.resolveProviderMedia(ctx, task)
+	if !errors.Is(err, errManifestPlaybackInvocation) {
+		t.Fatalf("expected JS invocation failure, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "官網網頁") || strings.Contains(err.Error(), "最終備用取流") {
-		t.Fatalf("unexpected user-facing error: %v", err)
+	if len(requested) != 0 {
+		t.Fatalf("failed JS invocation requested fallback hosts: %#v", requested)
 	}
 }
 
