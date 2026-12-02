@@ -21,7 +21,7 @@ func manifestV1ResolveDirect(parent context.Context,task Task,script string,veri
  }
  input,e:=manifestV1PlaybackTask(task,manifestV1ApprovedPlayback{SeriesID:series,VideoID:video,Media:providerMedia{URL:task.Chapter.VideoURL,Referer:task.Chapter.Referer}})
  if e!=nil{return media,e}
- encoded,e:=json.Marshal(input);if e!=nil||len(encoded)>16<<10{return media,errors.New("紅果 JS 播放參數無效")}
+ encoded,e:=json.Marshal([]any{input});if e!=nil||len(encoded)>16<<10{return media,errors.New("紅果 JS 播放參數無效")}
  r,e:=newManifestV1RuntimeWithTimeout(parent,10*time.Second);if e!=nil{return media,e}
  defer func(){if e:=r.close();e!=nil{media,err=providerMedia{},e}}()
  vm:=r.vm
@@ -42,13 +42,7 @@ func manifestV1ResolveDirect(parent context.Context,task Task,script string,veri
   return vm.ToValue(map[string]any{"url":current.URL,"referer":current.Referer,"quality":current.Quality,"durationMs":current.Duration.Milliseconds()})
  });e!=nil{return media,e}
  if e=r.load(script);e!=nil{return media,e}
- if e=vm.Set("__manifestTask",string(encoded));e!=nil{return media,e}
- result,e:=vm.RunString(`(function(){
-  if(typeof module.exports.resolveMedia!=="function")throw Error("missing resolveMedia");
-  const result=module.exports.resolveMedia(JSON.parse(__manifestTask));
-  if(!result||typeof result.then==="function")throw Error("synchronous result required");
-  return JSON.stringify(result);
- })()`)
+ result,e:=r.callExport("resolveMedia",encoded)
  if e!=nil{return media,manifestPlaybackInvocationError(r.ctx,e)}
  if len(result.String())>32<<10{return media,errors.New("紅果 JS 播放回應大小無效")}
  current,e:=check();if e!=nil{return media,e}

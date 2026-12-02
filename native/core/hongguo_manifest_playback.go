@@ -124,15 +124,9 @@ func manifestV1PlaybackOffline(parent context.Context, script string, task Task,
 		return vm.ToValue(map[string]any{"url":approved.Media.URL,"referer":approved.Media.Referer,"quality":approved.Media.Quality,"durationMs":approved.Media.Duration.Milliseconds()})
 	});e!=nil{return media,e}
 	if e:=runtime.load(script);e!=nil{return media,errors.New("紅果 JS 初始化失敗")}
-	encoded,e:=json.Marshal(input)
+	encoded,e:=json.Marshal([]any{input})
 	if e!=nil || len(encoded)>16<<10{return media,errors.New("紅果播放參數無效")}
-	if e=vm.Set("__manifestTask",string(encoded));e!=nil{return media,e}
-	value,e:=vm.RunString(`(function(){
-		if(typeof module.exports.resolveMedia!=="function")throw Error("missing resolveMedia");
-		const result=module.exports.resolveMedia(JSON.parse(__manifestTask));
-		if(!result||typeof result.then==="function")throw Error("synchronous result required");
-		return JSON.stringify(result);
-	})()`)
+	value,e:=runtime.callExport("resolveMedia",encoded)
 	if e!=nil{return media,manifestPlaybackInvocationError(runtime.ctx,e)}
 	return manifestV1SelectApprovedMedia(json.RawMessage(value.String()),approved.Media)
 }

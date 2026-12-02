@@ -54,7 +54,6 @@ func (h manifestV1MetadataHost) invoke(parent context.Context, script, method st
 	runtime,e:=newManifestV1RuntimeWithTimeout(parent,4*time.Second)
 	if e!=nil{return nil,e}
 	defer func(){if e:=runtime.close();e!=nil{result,err=nil,e}}()
-	vm:=runtime.vm
 	grants:=map[string]manifestHTTPGrant{}
 	for address,approved:=range h.approved{if approved{grants[address]=manifestHTTPGrant{methods:map[string]bool{"GET":true}}}}
 	broker:=manifestHTTPHost{client:h.client,grants:grants,limit:4,jsonOnly:true}
@@ -62,15 +61,7 @@ func (h manifestV1MetadataHost) invoke(parent context.Context, script, method st
 	if e:=runtime.load(script);e!=nil{return nil,e}
 	encoded, e := json.Marshal(args)
 	if e != nil || len(encoded) > 16<<10 { return nil, errors.New("invalid metadata arguments") }
-	if e = vm.Set("__manifestMethod", method); e != nil { return nil, e }
-	if e = vm.Set("__manifestArgs", string(encoded)); e != nil { return nil, e }
-	value, e := vm.RunString(`(function(){
-		const fn=module.exports[__manifestMethod];
-		if(typeof fn!=="function")throw Error("missing export");
-		const result=fn.apply(module.exports,JSON.parse(__manifestArgs));
-		if(!result||typeof result.then==="function")throw Error("synchronous result required");
-		return JSON.stringify(result);
-	})()`)
+	value,e:=runtime.callExport(method,encoded)
 	if e != nil { return nil, errors.New("metadata invocation failed") }
 	raw := []byte(value.String())
 	if len(raw) > 512<<10 || !json.Valid(raw) { return nil, errors.New("invalid metadata output") }

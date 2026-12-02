@@ -52,12 +52,7 @@ func offlineManifestCategoriesWithExports(parent context.Context, script string,
    }
   })()`);err!=nil{return result,errors.New("紅果 Manifest API 1 必要介面不完整")}
  }
- value,err:=vm.RunString(`(function(){
-  if(typeof module.exports.categories!=="function")throw Error("missing categories");
-  const result=module.exports.categories(false);
-  if(!result||typeof result.then==="function")throw Error("synchronous result required");
-  return JSON.stringify(result);
- })()`)
+ value,err:=runtime.callExport("categories",[]byte("[false]"))
  if err!=nil{return result,errors.New("紅果新版離線分類執行失敗")}
  raw:=value.String()
  if len(raw)>16<<10||json.Unmarshal([]byte(raw),&result)!=nil||!result.Incomplete||len(result.Items)!=5 {
