@@ -44,12 +44,12 @@ type hongguoManifestEnvelope struct {
 }
 type hongguoManifestVerifiedRelease struct {
  release hongguoManifestRelease
+ manifest string
  script string
 }
 type hongguoManifestCloudState struct {
  once sync.Once
- mu sync.RWMutex
- active hongguoManifestVerifiedRelease
+ registry manifestVerifiedRegistry
 }
 
 func hongguoModuleVersion(raw string)([3]int,error){
@@ -94,20 +94,14 @@ func decodeHongguoManifestCloud(body []byte,key ed25519.PublicKey)(hongguoManife
   Adult *bool `json:"adult"`
  }
  if json.Unmarshal([]byte(pkg.Manifest),&manifest)!=nil||manifest.ID!="hongguo"||manifest.Version!=release.Version||manifest.Runtime!="js"||manifest.API!=1||manifest.Adult==nil||*manifest.Adult{return out,fail}
- return hongguoManifestVerifiedRelease{release:release,script:pkg.Script},nil
+ return hongguoManifestVerifiedRelease{release:release,manifest:pkg.Manifest,script:pkg.Script},nil
 }
 func (s *hongguoManifestCloudState) current()hongguoManifestVerifiedRelease{
- s.mu.RLock();defer s.mu.RUnlock();return s.active
+ active,_:=s.registry.lookup(sourceHongguo)
+ return active
 }
 func (s *hongguoManifestCloudState) install(candidate hongguoManifestVerifiedRelease)error{
- s.mu.Lock();defer s.mu.Unlock()
- current:=s.active.release
- if current.Version!=""{
-  cmp:=compareHongguoModuleVersion(candidate.release.Version,current.Version)
-  if cmp<0||cmp==0&&(candidate.release.ScriptSHA256!=current.ScriptSHA256||candidate.release.ManifestSHA256!=current.ManifestSHA256){return errors.New("module rollback or same-version conflict")}
- }
- s.active=candidate
- return nil
+ return s.registry.install(candidate)
 }
 func (engine *nativeEngine) manifestModuleContext(ctx context.Context,bundled string)context.Context{
  if engine.manifestCatalogState!=nil{ctx=context.WithValue(ctx,manifestStateStoreKey{},engine.manifestCatalogState)}
