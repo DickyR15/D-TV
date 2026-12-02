@@ -25,6 +25,7 @@ class _HongguoModuleManagementScreenState extends State<HongguoModuleManagementS
   String _notice = '';
   String? _path;
   HongguoManifestModule? _module;
+  Map<String, dynamic>? _compatibility;
   bool get _allowed => mounted && !widget.store.locked &&
       widget.store.profile.admin && widget.store.profileEpoch == _epoch &&
       widget.store.allowsSource('hongguo');
@@ -59,6 +60,7 @@ class _HongguoModuleManagementScreenState extends State<HongguoModuleManagementS
     setState(() {
       _path = path;
       _module = module;
+      _compatibility = null;
       _status = switch (status) {
         'verified' => module?.bundled == true ? '已驗證（內建）' : '已驗證（本機）',
         'invalid' => '雙檔不完整或驗證失敗',
@@ -118,8 +120,18 @@ class _HongguoModuleManagementScreenState extends State<HongguoModuleManagementS
     if (module == null || repository is! NativeRepository) {
       throw const FormatException('需要已驗證模組與原生核心');
     }
-    final categories = await repository.verifyHongguoManifestCategories(module);
-    if (_allowed) setState(() => _notice = '離線分類介面通過（${categories.length} 項）；完整 Host 與實際播放尚未驗證');
+    Map<String, dynamic>? report;
+    final categories = await repository.verifyHongguoManifestCategories(module,
+      onCompatibility: (value) => report = value);
+    if (_allowed) setState(() {
+      _compatibility = report;
+      _notice = '離線分類介面通過（${categories.length} 項）；完整 Host 與實際播放尚未驗證';
+    });
+  }
+
+  String _members(String key) {
+    final value = _compatibility?[key];
+    return value is List ? value.whereType<String>().join('、') : '未取得';
   }
 
   @override
@@ -155,6 +167,15 @@ class _HongguoModuleManagementScreenState extends State<HongguoModuleManagementS
                   icon: const Icon(Icons.refresh), label: const Text('重新檢查模組')),
                 OutlinedButton.icon(onPressed: _busy || _module == null ? null : () => _run(_probe),
                   icon: const Icon(Icons.verified_outlined), label: const Text('驗證離線分類相容性')),
+                if (_compatibility != null) ...[
+                  const Divider(),
+                  const Text('離線 Host 介面清單（僅檢查成員是否存在）'),
+                  ListTile(title: const Text('已宣告匯出'), subtitle: Text(_members('exportsPresent'))),
+                  ListTile(title: const Text('未宣告匯出'), subtitle: Text(_members('exportsMissing'))),
+                  ListTile(title: const Text('離線可用 Host'), subtitle: Text(_members('hostAvailable'))),
+                  ListTile(title: const Text('離線未提供 Host'), subtitle: Text(_members('hostUnavailable'))),
+                  const Text('離線未提供不代表所有操作均不支援；網路、快取及媒體能力由原生呼叫分別授予。'),
+                ],
                 if (_busy) const LinearProgressIndicator(),
                 if (_notice.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_notice)),
               ],

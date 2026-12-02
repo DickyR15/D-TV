@@ -45,3 +45,21 @@ func TestManifestHTTPHostContract(t *testing.T){
  }{if _,e:=r.vm.RunString(bad);e==nil{t.Fatal("unapproved request accepted")}}
  if count!=5{t.Fatal("rejected request reached transport")}
 }
+
+func TestManifestHTTPHostJSONHeadAndCancellation(t *testing.T){
+ const address="https://metadata.example.test/head"
+ ctx,cancel:=context.WithCancel(context.Background());defer cancel()
+ late:=false
+ client:=&http.Client{Transport:manifestV1FixtureTransport(func(req *http.Request)(*http.Response,error){
+  if late{cancel()}
+  return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader("")),Header:http.Header{"Content-Type":[]string{"application/json"}}},nil
+ })}
+ r,e:=newManifestV1Runtime(ctx);if e!=nil{t.Fatal(e)};defer r.close()
+ h:=&manifestHTTPHost{client:client,grants:map[string]manifestHTTPGrant{address:{methods:map[string]bool{"HEAD":true,"GET":true}}},limit:5,jsonOnly:true}
+ if e=h.install(r);e!=nil{t.Fatal(e)}
+ v,e:=r.vm.RunString(`host.fetch({url:"https://metadata.example.test/head",method:"HEAD"}).status`)
+ if e!=nil||v.ToInteger()!=200{t.Fatal("JSON HEAD rejected",e)}
+ if _,e=r.vm.RunString(`host.fetch({url:"https://metadata.example.test/head"})`);e==nil{t.Fatal("empty JSON GET accepted")}
+ late=true
+ if _,e=h.request(ctx,address,"HEAD",nil,nil,0);e!=context.Canceled{t.Fatalf("late response accepted: %v",e)}
+}

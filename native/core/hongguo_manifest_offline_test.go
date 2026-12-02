@@ -22,3 +22,11 @@ func TestManifestOfflineCategories(t *testing.T) {
   if _,err:=offlineManifestCategories(context.Background(),bad);err==nil{t.Fatal("unsupported result accepted")}
  }
 }
+
+func TestManifestOfflineInventoryDoesNotGrantCapabilities(t *testing.T){
+ r,e:=newManifestV1Runtime(context.Background());if e!=nil{t.Fatal(e)};defer r.close()
+ if e=r.load(`module.exports.categories=()=>[];module.exports.resolveMedia=()=>{throw Error("must not execute")}`);e!=nil{t.Fatal(e)}
+ result,e:=manifestOfflineInventory(r);if e!=nil{t.Fatal(e)}
+ contains:=func(values []string,name string)bool{for _,v:=range values{if v==name{return true}};return false}
+ if !contains(result.ExportsPresent,"resolveMedia")||!contains(result.ExportsMissing,"search")||!contains(result.HostAvailable,"utf8Encode")||!contains(result.HostUnavailable,"fetch")||!contains(result.HostUnavailable,"finishMedia"){t.Fatalf("unexpected inventory: %+v",result)}
+}

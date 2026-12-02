@@ -711,7 +711,9 @@ class NativeRepository extends AppRepository {
 
   /// Validate the exact manifest module through the offline native host.
   Future<List<CatalogCategory>> verifyHongguoManifestCategories(
-      HongguoManifestModule module) async {
+      HongguoManifestModule module, {
+        void Function(Map<String, dynamic>)? onCompatibility,
+      }) async {
     _authorize('hongguo');
     if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
@@ -727,6 +729,10 @@ class NativeRepository extends AppRepository {
       for (final row in rows)
         CatalogCategory.fromJson(Map<String, dynamic>.from(row as Map)),
     ];
+    final compatibility = data['compatibility'];
+    if (compatibility is Map) {
+      onCompatibility?.call(Map<String, dynamic>.from(compatibility));
+    }
     DiaryService.add('[HongguoManifest] stage=offline_categories_verified count=${categories.length} incomplete=true');
     return categories;
   }

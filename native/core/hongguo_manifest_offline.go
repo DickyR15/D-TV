@@ -8,6 +8,7 @@ import (
  "errors"
  "strings"
 
+ "github.com/dop251/goja"
 )
 
 const manifestHongguoDigest = "0feea9eddcda0d1b662daa3d38e29d70db88f78d7d1b2771dbd07b8afae0e4df"
@@ -19,6 +20,37 @@ type manifestOfflineCategory struct {
 type manifestOfflineCategories struct {
  Items []manifestOfflineCategory `json:"items"`
  Incomplete bool `json:"incomplete"`
+ Compatibility *manifestOfflineCompatibility `json:"compatibility,omitempty"`
+}
+
+// Inventory the fixed contract without executing additional exports or granting
+// capabilities. Presence is not evidence of functional or playback compatibility.
+type manifestOfflineCompatibility struct {
+ ExportsPresent []string `json:"exportsPresent"`
+ ExportsMissing []string `json:"exportsMissing"`
+ HostAvailable []string `json:"hostAvailable"`
+ HostUnavailable []string `json:"hostUnavailable"`
+}
+
+func manifestOfflineInventory(r *manifestV1Runtime)(*manifestOfflineCompatibility,error){
+ result:=&manifestOfflineCompatibility{
+  ExportsPresent:[]string{},ExportsMissing:[]string{},
+  HostAvailable:[]string{},HostUnavailable:[]string{},
+ }
+ module,ok:=r.vm.Get("module").(*goja.Object)
+ if !ok{return nil,errors.New("module exports unavailable")}
+ exports,ok:=module.Get("exports").(*goja.Object)
+ if !ok{return nil,errors.New("module exports unavailable")}
+ for _,name:=range []string{"categories","validCategory","catalogPage","search","detail","resolveMedia","suggestions","validRecommendation","recommendations","danmakuIds","danmaku","devices","rankingPage","seasons","coverAddress","needsExtraMetadata","extraMetadata","catalogState","restoreCatalogState"}{
+  if _,ok:=goja.AssertFunction(exports.Get(name));ok{result.ExportsPresent=append(result.ExportsPresent,name)}else{result.ExportsMissing=append(result.ExportsMissing,name)}
+ }
+ for _,name:=range []string{"source","dramaId","chapterId","catalogContext","isKnown","maxPages","retries","sleep","utf8Encode","utf8Decode","hexEncode","hexDecode","base64Encode","base64Decode","parseHtml","parseUrl","preserveIntegers","resolveUrl","fetch","fetchText","fetchPlaylist","reserve","preferredSite","cacheGet","cacheSet","exclusive","loadState","saveState","reportProgress","finishMedia","randomBytes","md5","sha256","sha512","aesCbcEncrypt","aesCbcDecrypt"}{
+  value:=r.host.Get(name)
+  if value!=nil&&!goja.IsUndefined(value)&&!goja.IsNull(value){
+   result.HostAvailable=append(result.HostAvailable,name)
+  }else{result.HostUnavailable=append(result.HostUnavailable,name)}
+ }
+ return result,nil
 }
 
 // Only the exact reviewed script may enter this native, offline diagnostic.
@@ -64,5 +96,7 @@ func offlineManifestCategoriesWithExports(parent context.Context, script string,
   result.Items[i].Name=name
   delete(allowed,row.ID)
  }
+ result.Compatibility,e=manifestOfflineInventory(runtime)
+ if e!=nil{return manifestOfflineCategories{},e}
  return result,nil
 }

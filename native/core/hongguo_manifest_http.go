@@ -73,8 +73,9 @@ func (h *manifestHTTPHost) request(ctx context.Context,address,method string,hea
  client:=*h.client
  client.Jar=nil
  client.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
- res,e:=client.Do(req);if e!=nil{return out,errManifestHTTPTransport}
+ res,e:=client.Do(req);if e!=nil{if ctx.Err()!=nil{return out,ctx.Err()};return out,errManifestHTTPTransport}
  defer res.Body.Close()
+ if e=ctx.Err();e!=nil{return manifestHTTPReply{},e}
  out.status=res.StatusCode;out.address=address;out.headers=map[string]string{}
  for _,k:=range []string{"Content-Type","Content-Length","Cache-Control","ETag","Last-Modified","Retry-After"}{
   if v:=res.Header.Get(k);v!=""&&len(v)<=4096{out.headers[strings.ToLower(k)]=v}
@@ -84,6 +85,7 @@ func (h *manifestHTTPHost) request(ctx context.Context,address,method string,hea
   if e!=nil{return manifestHTTPReply{},errors.New("HTTP response read failed")}
   if len(out.body)>512<<10{return manifestHTTPReply{},errManifestHTTPOversized}
  }
+ if e=ctx.Err();e!=nil{return manifestHTTPReply{},e}
  if res.StatusCode>=200&&res.StatusCode<300{h.preferred=u.Scheme+"://"+u.Host}
  return out,nil
 }
@@ -239,7 +241,7 @@ func (h *manifestHTTPHost) install(r *manifestV1Runtime)error{
     // Never echo arbitrary provider error bodies into application logs.
     raise("HTTP response rejected",status,"",false)
    }
-   if h.jsonOnly&&(binary||!json.Valid(res.body)){raise("invalid JSON metadata response",status,"",false)}
+   if h.jsonOnly&&(binary||(method!="HEAD"&&!json.Valid(res.body))){raise("invalid JSON metadata response",status,"",false)}
    if !binary&&!utf8.Valid(res.body){raise("invalid text response",status,"",false)}
    var value any=string(res.body)
    if binary{
