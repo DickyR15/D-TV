@@ -3,8 +3,6 @@ package core
 import (
 	"context"
 	"time"
-
-	"github.com/dop251/goja"
 )
 
 // Adapted from the catalog context and sleep utilities in Xanerix/guoapp
