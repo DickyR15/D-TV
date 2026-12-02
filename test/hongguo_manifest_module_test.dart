@@ -23,6 +23,30 @@ class MissingHongguoAssets extends CachingAssetBundle {
 }
 
 void main() {
+  test('installer rejects arbitrary bytes before creating module directory', () async {
+    final root = await Directory.systemTemp.createTemp('dtv-install-test-');
+    try {
+      final target = Directory(hongguoManifestLocalDirectory(root));
+      expect(() => installHongguoManifestLocalPair(target,
+        Uint8List.fromList(utf8.encode(jsonEncode(fixture()))),
+        Uint8List.fromList(utf8.encode('module.exports = {};'))), throwsFormatException);
+      expect(await target.exists(), isFalse);
+    } finally {
+      await root.delete(recursive: true);
+    }
+  });
+  test('failed verification preserves existing local file', () async {
+    final root = await Directory.systemTemp.createTemp('dtv-install-test-');
+    try {
+      final target = await Directory(hongguoManifestLocalDirectory(root)).create(recursive: true);
+      final original = await File(p.join(target.path, 'manifest.json')).writeAsString('existing');
+      expect(() => installHongguoManifestLocalPair(target, Uint8List(1), Uint8List(1)), throwsFormatException);
+      expect(await original.readAsString(), 'existing');
+      expect(await File(p.join(target.path, 'main.js')).exists(), isFalse);
+    } finally {
+      await root.delete(recursive: true);
+    }
+  });
   group('module availability diagnostics', () {
     late Directory root;
     late Directory local;

@@ -179,3 +179,38 @@ Future<HongguoManifestModule?> readHongguoManifestModule({
   onStatus?.call(status);
   return null;
 }
+
+// Install only the exact, already approved pair. Do not overwrite existing
+// files (including partial or invalid pairs), links, or unrelated data.
+// Small bounded writes are synchronous to keep the in-process commit together.
+void installHongguoManifestLocalPair(
+    Directory directory, Uint8List manifest, Uint8List script) {
+  HongguoManifestModule.verify(manifest, script, bundled: false);
+  final kind = FileSystemEntity.typeSync(directory.path, followLinks: false);
+  if (kind != FileSystemEntityType.notFound && kind != FileSystemEntityType.directory) {
+    throw const FormatException('模組資料夾不是一般目錄');
+  }
+  final targets = [
+    File(p.join(directory.path, 'manifest.json')),
+    File(p.join(directory.path, 'main.js')),
+  ];
+  if (targets.any((file) => FileSystemEntity.typeSync(file.path, followLinks: false)
+      != FileSystemEntityType.notFound)) {
+    throw const FormatException('本機已有模組檔案，請先備份並移除舊雙檔；未覆寫任何資料');
+  }
+  directory.createSync(recursive: true);
+  final created = <File>[];
+  try {
+    for (var i = 0; i < targets.length; i++) {
+      final file = targets[i];
+      file.createSync(exclusive: true);
+      created.add(file);
+      file.writeAsBytesSync(i == 0 ? manifest : script, flush: true);
+    }
+  } catch (_) {
+    for (final file in created.reversed) {
+      try { file.deleteSync(); } catch (_) {}
+    }
+    rethrow;
+  }
+}

@@ -13,6 +13,7 @@ import 'app_layout.dart';
 import 'local_store.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
+import 'hongguo_module_management_screen.dart';
 import 'app_build.dart';
 import 'ui_localization.dart';
 import 'widgets.dart';
@@ -510,6 +511,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     MaterialPageRoute<void>(
                       builder: (_) => SourceManagementScreen(store: widget.store),
                     ),
+                  ),
+                ),
+              if (!widget.store.locked && widget.store.profile.admin &&
+                  widget.store.allowsSource('hongguo'))
+                ListTile(
+                  key: const ValueKey('hongguo-module-management-setting'),
+                  leading: const Icon(Icons.extension_outlined),
+                  title: const Text('紅果模組管理'),
+                  subtitle: const Text('本機授權模組、SHA-256 與離線相容性檢查'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute<void>(builder: (_) => HongguoModuleManagementScreen(
+                      store: widget.store, repository: widget.repository,
+                    )),
                   ),
                 ),
               ListTile(
