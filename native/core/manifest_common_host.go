@@ -21,7 +21,6 @@ type manifestProgressSummary struct {
 	Peak    int `json:"peak"`
 }
 
-
 type manifestHostConfig struct {
 	maxPages int
 }
