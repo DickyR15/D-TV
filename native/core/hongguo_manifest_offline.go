@@ -52,10 +52,9 @@ func offlineManifestCategoriesWithExports(parent context.Context, script string,
    }
   })()`);err!=nil{return result,errors.New("紅果 Manifest API 1 必要介面不完整")}
  }
- value,err:=runtime.callExport("categories",[]byte("[false]"))
+ raw,err:=runtime.callProviderExport("categories",[]byte("[false]"))
  if err!=nil{return result,errors.New("紅果新版離線分類執行失敗")}
- raw:=value.String()
- if len(raw)>16<<10||json.Unmarshal([]byte(raw),&result)!=nil||!result.Incomplete||len(result.Items)!=5 {
+ if len(raw)>16<<10||json.Unmarshal(raw,&result)!=nil||!result.Incomplete||len(result.Items)!=5 {
   return manifestOfflineCategories{},errors.New("紅果離線分類結果不相容")
  }
  allowed:=map[string]string{"short_play":"真人劇","comic_series":"漫劇","ai_series":"AI 劇","listen":"聽書","novel":"小說"}

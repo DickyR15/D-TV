@@ -61,11 +61,10 @@ func (h manifestV1MetadataHost) invoke(parent context.Context, script, method st
 	if e:=runtime.load(script);e!=nil{return nil,e}
 	encoded, e := json.Marshal(args)
 	if e != nil || len(encoded) > 16<<10 { return nil, errors.New("invalid metadata arguments") }
-	value,e:=runtime.callExport(method,encoded)
+	raw,e:=runtime.callProviderExport(method,encoded)
 	if e != nil { return nil, errors.New("metadata invocation failed") }
-	raw := []byte(value.String())
 	if len(raw) > 512<<10 || !json.Valid(raw) { return nil, errors.New("invalid metadata output") }
-	return json.RawMessage(raw), nil
+	return raw, nil
 }
 
 type manifestV1DramaPage struct {

@@ -42,11 +42,11 @@ func manifestV1ResolveDirect(parent context.Context,task Task,script string,veri
   return vm.ToValue(map[string]any{"url":current.URL,"referer":current.Referer,"quality":current.Quality,"durationMs":current.Duration.Milliseconds()})
  });e!=nil{return media,e}
  if e=r.load(script);e!=nil{return media,e}
- result,e:=r.callExport("resolveMedia",encoded)
+ result,e:=r.callProviderExport("resolveMedia",encoded)
  if e!=nil{return media,manifestPlaybackInvocationError(r.ctx,e)}
- if len(result.String())>32<<10{return media,errors.New("紅果 JS 播放回應大小無效")}
+ if len(result)>32<<10{return media,errors.New("紅果 JS 播放回應大小無效")}
  current,e:=check();if e!=nil{return media,e}
- selected,e:=manifestV1SelectApprovedMedia(json.RawMessage(result.String()),current)
+ selected,e:=manifestV1SelectApprovedMedia(result,current)
  if e!=nil{return media,e}
  if selected.URL!=current.URL{return media,errors.New("紅果媒體主線路不符")}
  return current,nil

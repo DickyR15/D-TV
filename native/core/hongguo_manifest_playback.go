@@ -126,9 +126,9 @@ func manifestV1PlaybackOffline(parent context.Context, script string, task Task,
 	if e:=runtime.load(script);e!=nil{return media,errors.New("紅果 JS 初始化失敗")}
 	encoded,e:=json.Marshal([]any{input})
 	if e!=nil || len(encoded)>16<<10{return media,errors.New("紅果播放參數無效")}
-	value,e:=runtime.callExport("resolveMedia",encoded)
+	raw,e:=runtime.callProviderExport("resolveMedia",encoded)
 	if e!=nil{return media,manifestPlaybackInvocationError(runtime.ctx,e)}
-	return manifestV1SelectApprovedMedia(json.RawMessage(value.String()),approved.Media)
+	return manifestV1SelectApprovedMedia(raw,approved.Media)
 }
 
 func mustManifestURL(address string) []byte {

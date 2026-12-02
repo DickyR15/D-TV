@@ -86,15 +86,13 @@ func manifestRankingWithReader(parent context.Context,script string,board rankin
  runtime,e:=newManifestV1NetworkRuntime(parent)
  if e!=nil{return result,e}
  defer func(){if e:=runtime.close();e!=nil{result,err=manifestV1RankPage{},e}}()
- vm:=runtime.vm
  broker:=read.broker()
  if e:=broker.install(runtime);e!=nil{return result,e}
  if e:=runtime.load(script);e!=nil{return result,errors.New("ranking module initialization failed")}
- if e:=vm.Set("__board",board.ID);e!=nil{return result,e}
- if e:=vm.Set("__page",page);e!=nil{return result,e}
- value,e:=vm.RunString(`(function(){const r=module.exports.rankingPage(__board,__page);if(!r||typeof r.then==="function")throw Error("synchronous result required");return JSON.stringify(r);})()`)
+ encoded,e:=json.Marshal([]any{board.ID,page});if e!=nil{return result,e}
+ raw,e:=runtime.callProviderExport("rankingPage",encoded)
  if e!=nil||broker.calls!=1||!read.attempted||read.err!=nil{return result,errors.New("ranking module parse failed")}
- raw:=[]byte(value.String());if len(raw)>512<<10{return result,errors.New("ranking output limit")}
+ if len(raw)>512<<10{return result,errors.New("ranking output limit")}
  return decodeManifestV1RankPage(raw)
 }
 

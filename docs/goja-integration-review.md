@@ -9,3 +9,7 @@ Remaining: upstream registry lifecycle and host compatibility, signed loader act
 ## Verified registry lifecycle
 
 The production cloud module state now uses a per-engine verified registry, retaining the full signed manifest. The existing verified cache and remote loader register into this one registry, and the existing context selection reads the same snapshot. Added real goja fixture coverage for update, rollback, tamper rejection and old/new context isolation. No new network or playback capability, no alternate signature format activated. Full upstream Provider interface and module host are still pending.
+
+## Shared Provider export boundary
+
+The existing category probe, ranking, metadata host and two approved-media adapters now invoke the same API 1 export contract. It checks argument arity, result size, null and JSON validity while preserving the existing operation-specific host grants and final native identity/authorization checks. Real goja fixtures cover each method, invalid arguments, oversized results and absence of a network host in an offline VM. This is an invocation layer, not a full upstream provider or App media host.
