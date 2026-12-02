@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -81,11 +83,27 @@ func TestManifestMediaNativeHandoff(t *testing.T) {
 	if fixture != "" {
 		mpvCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		output, err := exec.CommandContext(mpvCtx, "mpv", "--no-config", "--vo=null", "--ao=null", "--frames=8", "--msg-level=all=warn", "--term-playing-msg=DTV_MPV_PLAYING", plan.URL).CombinedOutput()
-		if err != nil || !bytes.Contains(output, []byte("DTV_MPV_PLAYING")) {
+		frameDir := t.TempDir()
+		output, err := exec.CommandContext(mpvCtx, "mpv", "--no-config", "--vo=image", "--vo-image-format=png", "--vo-image-outdir="+frameDir, "--no-audio", "--untimed", "--frames=8", "--msg-level=all=warn", plan.URL).CombinedOutput()
+		if err != nil {
 			t.Fatalf("headless MPV failed: %v: %s", err, output)
 		}
-		t.Log("DTV_MPV_PLAYING: generated clear MP4 opened through verified JS and native loopback")
+		frames, err := filepath.Glob(filepath.Join(frameDir, "*.png"))
+		if err != nil || len(frames) != 8 {
+			t.Fatalf("expected 8 decoded frames, got %d: %v: %s", len(frames), err, output)
+		}
+		for _, frame := range frames {
+			file, err := os.Open(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			img, err := png.Decode(file)
+			file.Close()
+			if err != nil || img.Bounds().Dx() != 160 || img.Bounds().Dy() != 120 {
+				t.Fatalf("decoded frame invalid: %s: %v", filepath.Base(frame), err)
+			}
+		}
+		t.Log("DTV_MPV_PLAYING: 8 decoded 160x120 PNG frames through verified JS and native loopback")
 	}
 	next := signedRegistryFixture(t, pub, priv, "1.0.11", `module.exports.resolveMedia=()=>null`)
 	if err := engine.hongguoManifestCloud.install(next); err != nil {
