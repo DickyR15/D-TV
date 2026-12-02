@@ -25,3 +25,11 @@ Use an engine-owned bounded metadata cache with exact selected-script matching a
 ## Approved-media handoff
 
 Both existing public-clear-media adapters now install the same finishMedia contract with native URL and referer validation. The CI test uses a signed synthetic module and locally generated clear media, verifies native loopback Range delivery, session release and module snapshot isolation, and runs actual headless MPV on a generated MP4. This verifies only the existing authorized-media handoff; it does not implement the upstream App resolution or demonstrate actual Hongguo episode playback.
+
+## Cross-platform review build
+
+CI 46902849954 verified eight actual 160x120 decoded PNG frames using headless MPV and a locally generated clear MP4 through the native loopback. All shared Go regression tests also passed. This is not an actual Hongguo episode test.
+
+The review branch now triggers the existing shared Go/Flutter validation and Windows, Android, iOS, macOS artifact-only builds. The original release conditions and private module staging conditions remain unchanged; no release or private module bundle is published by this branch. No app version bump, tag, main merge, or private workflow change.
+
+The owner-controlled pinned 1.0.9 module manifest was inspected in its original private repository. It declares API 1 and additional capabilities beyond the currently wired metadata and independently authorized clear-media adapters. Full upstream host compatibility and authorized App resolution remain unverified. The review build intentionally does not embed the private module or change access-control behavior. No private source, endpoint, credentials or signing implementation is included here.
