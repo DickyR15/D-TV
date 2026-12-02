@@ -30,12 +30,13 @@ type manifestOfflineCompatibility struct {
  ExportsMissing []string `json:"exportsMissing"`
  HostAvailable []string `json:"hostAvailable"`
  HostUnavailable []string `json:"hostUnavailable"`
+ Progress manifestProgressSummary `json:"progress"`
 }
 
 func manifestOfflineInventory(r *manifestV1Runtime)(*manifestOfflineCompatibility,error){
  result:=&manifestOfflineCompatibility{
   ExportsPresent:[]string{},ExportsMissing:[]string{},
-  HostAvailable:[]string{},HostUnavailable:[]string{},
+  HostAvailable:[]string{},HostUnavailable:[]string{},Progress:r.progress,
  }
  module,ok:=r.vm.Get("module").(*goja.Object)
  if !ok{return nil,errors.New("module exports unavailable")}

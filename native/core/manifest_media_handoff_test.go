@@ -134,3 +134,54 @@ func TestManifestMediaHostRejectsMismatchedReferer(t *testing.T) {
 		t.Fatal("unapproved referer accepted by shared host")
 	}
 }
+
+func TestManifestMediaHostRejectsInvalidTypesBeforeVerification(t *testing.T) {
+	r, err := newManifestV1Runtime(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	_, approved := manifestV1PlaybackFixture()
+	calls := 0
+	if err := installManifestApprovedMediaHost(r, func() (providerMedia, error) {
+		calls++
+		return approved.Media, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		`host.finishMedia({url:{toString:()=>"https://media.example.test/approved.mp4"}})`,
+		`host.finishMedia({url:"https://media.example.test/approved.mp4",referer:123})`,
+		`host.finishMedia({url:"x".repeat(8193)})`,
+	} {
+		if _, err := r.vm.RunString(bad); err == nil {
+			t.Fatal("malformed media accepted")
+		}
+	}
+	if calls != 0 {
+		t.Fatal("malformed request reached verifier")
+	}
+	if _, err := r.vm.RunString(`host.finishMedia({url:"https://media.example.test/approved.mp4"})`); err != nil || calls != 1 {
+		t.Fatalf("valid handoff failed: %v, %d", err, calls)
+	}
+}
+
+func TestManifestMediaHostRejectsLateVerifierResult(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, err := newManifestV1Runtime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	_, approved := manifestV1PlaybackFixture()
+	if err := installManifestApprovedMediaHost(r, func() (providerMedia, error) {
+		cancel()
+		return approved.Media, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.vm.RunString(`host.finishMedia({url:"https://media.example.test/approved.mp4"})`); err == nil {
+		t.Fatal("late media authorization result accepted")
+	}
+}

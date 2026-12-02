@@ -20,6 +20,7 @@ type manifestV1Runtime struct {
  cancel context.CancelFunc
  stop func() bool
  done chan struct{}
+ progress manifestProgressSummary
 }
 
 func newManifestV1Runtime(parent context.Context)(*manifestV1Runtime,error){

@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"time"
+
+	"github.com/dop251/goja"
 )
 
 // Adapted from the catalog context and sleep utilities in Xanerix/guoapp
@@ -10,6 +12,15 @@ import (
 // GPL-3.0). No network or credential capability is provided by these
 // functions. Retry policy remains the responsibility of the native broker.
 type manifestHostConfigKey struct{}
+
+// Progress is advisory and invocation-local. Unvalidated JS rows must not
+// enter the native library or be persisted as trusted catalog results.
+type manifestProgressSummary struct {
+	Reports int `json:"reports"`
+	Latest  int `json:"latest"`
+	Peak    int `json:"peak"`
+}
+
 
 type manifestHostConfig struct {
 	maxPages int
@@ -44,6 +55,23 @@ func installManifestCommonHost(r *manifestV1Runtime) error {
 			}
 			known, _ := r.ctx.Value(libraryKnownKey{}).(map[string]bool)
 			return known[id]
+		},
+		"reportProgress": func(call goja.FunctionCall) goja.Value {
+			if err := r.ctx.Err(); err != nil {
+				panic(vm.NewGoError(err))
+			}
+			items, ok := call.Argument(0).(*goja.Object)
+			if !ok || items.ClassName() != "Array" {
+				panic(vm.NewTypeError("進度資料必須為陣列"))
+			}
+			count := items.Get("length").ToInteger()
+			if count < 0 || count > 5000 || r.progress.Reports >= 200 {
+				panic(vm.NewTypeError("進度回報超出限制"))
+			}
+			r.progress.Reports++
+			r.progress.Latest = int(count)
+			r.progress.Peak = max(r.progress.Peak, int(count))
+			return goja.Undefined()
 		},
 		"sleep": func(ms int64) {
 			if ms < 0 || ms > 1000 {

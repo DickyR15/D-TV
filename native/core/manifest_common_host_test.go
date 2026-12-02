@@ -58,3 +58,43 @@ func TestManifestCommonHostDefaultAndSleepBounds(t *testing.T) {
 		t.Fatalf("default host mismatch: %s, %v", raw, err)
 	}
 }
+
+func TestManifestCommonHostProgressBoundedAndLocal(t *testing.T) {
+	callbacks := 0
+	ctx := context.WithValue(context.Background(), libraryProgressKey{}, libraryProgressFunc(func(string, []Drama, error, bool) {
+		callbacks++
+	}))
+	r, err := newManifestV1Runtime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	if err := r.load(`module.exports.categories=()=>{host.reportProgress([{id:"unverified"}]);host.reportProgress([1,2,3]);host.reportProgress([]);return []}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.callProviderExport("categories", []byte("[false]")); err != nil {
+		t.Fatal(err)
+	}
+	if r.progress != (manifestProgressSummary{Reports: 3, Latest: 0, Peak: 3}) || callbacks != 0 {
+		t.Fatalf("progress escaped invocation or count mismatch: %+v, %d", r.progress, callbacks)
+	}
+	for _, bad := range []string{`host.reportProgress({length:1})`, `host.reportProgress(new Array(5001))`, `host.reportProgress(null)`} {
+		if _, err := r.vm.RunString(bad); err == nil {
+			t.Fatal("invalid progress accepted")
+		}
+	}
+	if _, err := r.vm.RunString(`for(let i=0;i<197;i++)host.reportProgress([])`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.vm.RunString(`host.reportProgress([])`); err == nil {
+		t.Fatal("report limit not enforced")
+	}
+	next, err := newManifestV1Runtime(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.close()
+	if next.progress != (manifestProgressSummary{}) {
+		t.Fatal("progress leaked into next VM")
+	}
+}

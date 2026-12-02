@@ -174,6 +174,8 @@ class _HongguoModuleManagementScreenState extends State<HongguoModuleManagementS
                   ListTile(title: const Text('未宣告匯出'), subtitle: Text(_members('exportsMissing'))),
                   ListTile(title: const Text('離線可用 Host'), subtitle: Text(_members('hostAvailable'))),
                   ListTile(title: const Text('離線未提供 Host'), subtitle: Text(_members('hostUnavailable'))),
+                  if (_compatibility?['progress'] case final Map progress)
+                    ListTile(title: const Text('離線進度回報（僅計數）'), subtitle: Text('回報次數：${progress['reports']}，最高項目數：${progress['peak']}')),
                   const Text('離線未提供不代表所有操作均不支援；網路、快取及媒體能力由原生呼叫分別授予。'),
                 ],
                 if (_busy) const LinearProgressIndicator(),
