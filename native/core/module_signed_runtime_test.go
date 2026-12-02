@@ -5,9 +5,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestVerifiedModuleFixtureGojaInvocation(t *testing.T) {
@@ -43,5 +45,21 @@ func TestVerifiedModuleFixtureGojaInvocation(t *testing.T) {
 	}
 	if value.String() != `[{"id":"fresh","name":"測試"}]` {
 		t.Fatalf("unexpected fixture result: %s", value.String())
+	}
+}
+
+func TestSignedModuleFixtureRuntimeDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	r, err := newManifestV1Runtime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	if err := r.load("module.exports.categories = function() { for (;;) {} }"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.callExport("categories", []byte("[false]")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline, got %v", err)
 	}
 }

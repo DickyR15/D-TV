@@ -24,7 +24,7 @@ jobs:
         run: go build ./...
       - name: Signed module and real Goja fixture tests
         working-directory: native
-        run: go test ./core -run 'Test(ReadSignedModuleFilesFailClosed|VerifiedModuleFixtureGojaInvocation|ManifestUpstreamCommonJSInvoker)' -v
+        run: go test ./core -run 'Test(ReadSignedModuleFilesFailClosed|VerifiedModuleFixtureGojaInvocation|SignedModuleFixtureRuntimeDeadline|ManifestUpstreamCommonJSInvoker)' -v
       - name: Full native regression
         working-directory: native
         run: go test ./...
