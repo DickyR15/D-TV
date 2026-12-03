@@ -45,6 +45,6 @@ func TestHongguoManifestStartupRefreshWait(t *testing.T){
 }
 func TestHongguoManifestSignedCacheDirectory(t *testing.T){
  root:=t.TempDir()
- want:=filepath.Join(root,"D TV","modules","hongguo","hongguo-manifest-api1.signed.json")
+ want:=filepath.Join(root,"modules","hongguo","hongguo-manifest-api1.signed.json")
  if got:=hongguoManifestSignedCachePath(root);got!=want{t.Fatalf("module cache path = %q",got)}
 }

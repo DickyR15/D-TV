@@ -9,3 +9,7 @@
 ## 外部模組管理分離
 
 設定入口改為「模組管理」，不再指向紅果雙檔手動安裝。新頁面僅供管理員匯入、列出及刪除本機外部 JS，與內建紅果簽章快取分開；目前不宣稱外部模組已加入首頁或具備播放能力。內建模組缺失訊息不再要求手動匯入。雲端更新失敗日誌區分 HTTP 狀態、網路錯誤、簽章封包及離線契約。正式 Worker 封包仍未經端對端驗證，沒有發布私有程式碼。
+
+## Pure streaming and module cache location
+
+Production build scripts enable STREAMING_ONLY on Flutter and buildStreamingOnly on Go. The download manager retains empty bookkeeping structures without loading or creating media directories; native download mutations and local playback are disabled. No old media directory is removed. The signed module cache is now relative to the actual app-support root, modules/hongguo/hongguo-manifest-api1.signed.json, avoiding a duplicated D TV folder. Previously verified legacy caches and manual pairs remain readable. The live CI job checks the actual configured Worker HTTP response, signature and offline export contract without printing or deploying script contents. It is a separate diagnostic job; failure does not imply a build compile error. No Cloudflare credentials or deployment changes were made.

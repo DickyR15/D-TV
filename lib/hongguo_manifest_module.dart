@@ -115,7 +115,7 @@ class HongguoManifestModule {
 }
 
 String hongguoManifestLocalDirectory(Directory root) =>
-    p.join(root.path, 'D TV', 'modules', 'hongguo');
+    p.join(root.path, 'modules', 'hongguo');
 
 Future<String> hongguoManifestDirectory() async =>
     hongguoManifestLocalDirectory(await getApplicationSupportDirectory());
@@ -145,8 +145,17 @@ Future<HongguoManifestModule?> readHongguoManifestModule({
     onDiagnostic?.call('bundled', 'unavailable');
   }
   try {
-    final directory = hongguoManifestLocalDirectory(
-        localRoot ?? await getApplicationSupportDirectory());
+    final root = localRoot ?? await getApplicationSupportDirectory();
+    var directory = hongguoManifestLocalDirectory(root);
+    // Read legacy manual installations when the canonical pair is absent.
+    if (FileSystemEntity.typeSync(p.join(directory, 'manifest.json'), followLinks: false) == FileSystemEntityType.notFound &&
+        FileSystemEntity.typeSync(p.join(directory, 'main.js'), followLinks: false) == FileSystemEntityType.notFound) {
+      final legacy = p.join(root.path, 'D TV', 'modules', 'hongguo');
+      if (FileSystemEntity.typeSync(p.join(legacy, 'manifest.json'), followLinks: false) != FileSystemEntityType.notFound ||
+          FileSystemEntity.typeSync(p.join(legacy, 'main.js'), followLinks: false) != FileSystemEntityType.notFound) {
+        directory = legacy;
+      }
+    }
     final manifest = File(p.join(directory, 'manifest.json'));
     final script = File(p.join(directory, 'main.js'));
     final m = await FileSystemEntity.type(manifest.path, followLinks: false);

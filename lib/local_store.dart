@@ -8,6 +8,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_build.dart';
 import 'local_profiles.dart';
 import 'local_files.dart';
 import 'local_snapshot.dart';
@@ -541,7 +542,7 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
-  bool get canDownload => !locked && (profile.admin || profile.download);
+  bool get canDownload => !streamingOnly && !locked && (profile.admin || profile.download);
   bool allowsSource(String source) =>
       !locked &&
       (SourceSite.isAvailable(source) ||

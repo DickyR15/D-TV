@@ -43,3 +43,22 @@ jobs:
           fixture="$RUNNER_TEMP/dtv-fixture.mp4"
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=160x120:rate=25 -t 1 -c:v mpeg4 -pix_fmt yuv420p -movflags +faststart "$fixture"
           DTV_MPV_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaNativeHandoff$' -count=1 -v
+
+  module-endpoint:
+    name: Formal module endpoint (live)
+    if: github.repository == 'DickyR15/D-TV'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - name: Verify formal module endpoint without publishing content
+        working-directory: native
+        env:
+          DTV_CHECK_LIVE_MODULE: '1'
+          DTV_HONGGUO_MODULE_UPDATE_URL: 'https://dtv-module-update.dickyr15.workers.dev/v1/modules/hongguo/latest.json'
+          DTV_HONGGUO_MODULE_UPDATE_KEY_HEX: 'ec0e339af992857899cd5636185cdfcfc00356f1ab2506217d84e10a33b2e894'
+        run: go test ./core -run '^TestHongguoLiveUpdateEndpoint$' -count=1 -v

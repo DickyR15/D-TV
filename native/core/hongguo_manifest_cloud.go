@@ -131,7 +131,7 @@ func (s *hongguoManifestCloudState) waitRefresh(ctx context.Context) {
 }
 
 func hongguoManifestSignedCachePath(directory string) string {
- return filepath.Join(directory,"D TV","modules","hongguo",hongguoManifestUpdateCache)
+ return filepath.Join(directory,"modules","hongguo",hongguoManifestUpdateCache)
 }
 
 func (engine *nativeEngine) startHongguoManifestCloud(){
@@ -158,6 +158,7 @@ func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,ad
  state:=&engine.hongguoManifestCloud
  cache:=hongguoManifestSignedCachePath(engine.directory)
  legacyCache:=filepath.Join(engine.directory,hongguoManifestUpdateCache)
+ nestedCache:=filepath.Join(engine.directory,"D TV","modules","hongguo",hongguoManifestUpdateCache)
  log:=func(status string){engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:status})}
  verify:=func(body []byte)(hongguoManifestVerifiedRelease,error){
   candidate,e:=decodeHongguoManifestCloud(body,key);if e!=nil{return candidate,e}
@@ -168,12 +169,19 @@ func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,ad
  }
  // Reverify both cache locations. The registry rejects downgrade and
  // same-version conflicts; the legacy file remains untouched for recovery.
- for _,candidatePath:=range []string{legacyCache,cache}{
+ var verifiedCacheBody []byte
+ for _,candidatePath:=range []string{legacyCache,nestedCache,cache}{
   if info,e:=os.Lstat(candidatePath);e==nil&&info.Mode().IsRegular()&&info.Size()<=hongguoManifestUpdateLimit{
    if f,e:=os.Open(candidatePath);e==nil{
     body,readErr:=io.ReadAll(io.LimitReader(f,hongguoManifestUpdateLimit+1));f.Close()
-    if readErr==nil{if cached,e:=verify(body);e==nil{if state.install(cached)==nil{log("status=cache_verified version="+cached.release.Version)}}}
+    if readErr==nil{if cached,e:=verify(body);e==nil{if state.install(cached)==nil{verifiedCacheBody=body;log("status=cache_verified version="+cached.release.Version)}}}
    }
+  }
+ }
+ // Copy only a successfully authenticated cached package; keep legacy files.
+ if len(verifiedCacheBody)>0 {
+  if e:=os.MkdirAll(filepath.Dir(cache),0700);e==nil {
+   if e=writeNativeCacheFile(cache,verifiedCacheBody);e!=nil{log("status=cache_migration_failed retained=true")}
   }
  }
  req,e:=http.NewRequestWithContext(ctx,http.MethodGet,address,nil)
@@ -181,6 +189,7 @@ func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,ad
  req.Header.Set("Accept","application/json")
  req.Header.Set("User-Agent","D-TV-Module-Update/1")
  client:=&http.Client{Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ log("status=checking")
  response,e:=client.Do(req)
  if e!=nil{log("status=update_failed reason=network retained=true");return}
  defer response.Body.Close()

@@ -618,6 +618,7 @@ class NativeRepository extends AppRepository {
   }
 
   void _downloadPermission() {
+    if (streamingOnly) throw AppFailure('D-TV 僅支援線上播放');
     if (access != null && (access!.locked || !access!.canDownload)) {
       throw AppFailure('目前使用者僅能線上觀看');
     }
@@ -952,7 +953,7 @@ class NativeRepository extends AppRepository {
     if (build['allSources'] != allSourcesEnabled) {
       throw AppFailure('應用程式與原生核心的片源版本不一致，請使用完整安裝包重新安裝');
     }
-    if (!background) await BackgroundDownloads.prepare();
+    if (!background && !streamingOnly) await BackgroundDownloads.prepare();
     if (!background) {
       SystemProxyMonitor.start((value) async {
         await _call({'action': 'updateSystemProxy', 'systemProxy': value});
@@ -1269,10 +1270,11 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  bool get supportsDownloads => access?.canDownload ?? true;
+  bool get supportsDownloads => !streamingOnly && (access?.canDownload ?? true);
 
   @override
   Future<List<DownloadJob>> downloads() async {
+    if (streamingOnly) return [];
     final result = await _call({'action': 'downloads'});
     return (result['jobs'] as List? ?? [])
         .whereType<Map>()

@@ -15,6 +15,10 @@ import (
 	"time"
 )
 
+// Release builds explicitly disable media downloads while retaining the
+// underlying types for shared engine bookkeeping and regression tests.
+var buildStreamingOnly string
+
 var errNativeLocalFile = errors.New("本機檔案缺失或不完整，請重新下載或選擇線上播放")
 
 type nativeDownloadEpisode struct {
@@ -53,6 +57,7 @@ type nativeDownloadResult struct {
 }
 
 type nativeDownloads struct {
+	streamingOnly bool
 	mu          sync.Mutex
 	root        string
 	engine      *nativeEngine
@@ -93,13 +98,15 @@ func (manager *nativeDownloads) unarchivedCountLocked() int {
 }
 
 func newNativeDownloads(engine *nativeEngine) *nativeDownloads {
-	manager := &nativeDownloads{root: nativeDownloadLocation(engine.directory), engine: engine,
+	manager := &nativeDownloads{root: nativeDownloadLocation(engine.directory), engine: engine, streamingOnly: buildStreamingOnly == "true",
 		jobs: map[string]*nativeDownloadRecord{}, active: map[string]context.CancelFunc{}, concurrency: 2}
 	manager.resolve = func(ctx context.Context, job nativeDownloadJob) (providerMedia, error) {
 		return engine.downloader.resolveProviderMedia(ctx, Task{
 			DramaID: job.Drama.ID, DramaTitle: job.Drama.Title, Chapter: job.Chapter, Index: job.Index})
 	}
-	manager.loadErr = manager.load()
+	if !manager.streamingOnly {
+		manager.loadErr = manager.load()
+	}
 	return manager
 }
 
@@ -186,6 +193,7 @@ func nativeDownloadWrite(path string, data []byte) error {
 }
 
 func (manager *nativeDownloads) saveLocked() error {
+	if manager.streamingOnly { return nil }
 	if manager.loadErr != nil {
 		return manager.loadErr
 	}
@@ -234,6 +242,7 @@ func (manager *nativeDownloads) enqueue(input nativeInput) (int, error) {
 }
 
 func (manager *nativeDownloads) enqueueContext(ctx context.Context, input nativeInput) (int, error) {
+	if manager.streamingOnly { return 0, errors.New("D-TV 僅支援線上播放") }
 	if !nativeDramaAvailable(input.Drama) {
 		return 0, errNativeBuildSource
 	}

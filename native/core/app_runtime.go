@@ -588,6 +588,14 @@ func nativeDispatch(input nativeInput) (any, error) {
 	if engine == nil {
 		return nil, errors.New("应用核心尚未就绪，请重新打开应用")
 	}
+	if buildStreamingOnly == "true" {
+		switch input.Action {
+		case "downloads":
+			return map[string]any{"jobs": []nativeDownloadJob{}}, nil
+		case "enqueueDownloads", "controlDownloads", "controlDownloadBatch", "moveDownloads", "downloadDirectory", "storage", "localPlayback":
+			return nil, errors.New("D-TV 僅支援線上播放")
+		}
+	}
 	if !engine.downloader.compatibilityStartupVerified.Load() {
 		return nil, errors.New("必須先完成 D-TV GitHub 片源相容性設定更新，才能使用片源與播放功能")
 	}
@@ -1266,7 +1274,7 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 	}
 	input.Drama.ID = providerDramaID(source, sourceID)
 	input.Drama.Source, input.Drama.SourceID = source, sourceID
-	if !input.Force && engine.downloads != nil {
+	if buildStreamingOnly != "true" && !input.Force && engine.downloads != nil {
 		if plan, found, err := engine.downloads.localPlan(input.Drama.ID, input.Index); found || err != nil {
 			if input.Action != "prepareHandoff" || !errors.Is(err, errNativeLocalFile) {
 				return plan, err

@@ -14,6 +14,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'desktop_window_state.dart';
 
 import 'core_bridge.dart';
+import 'app_build.dart';
 import 'device_registration.dart';
 import 'app_layout.dart';
 import 'app_orientation.dart';
@@ -289,11 +290,13 @@ class _AppBootstrapState extends State<AppBootstrap>
         library.suspended = true;
         unawaited(library.cancel());
       }
-      unawaited(
-        NativeRepository(
-          background: true,
-        ).controlDownloads('pauseAll').catchError((Object _) {}),
-      );
+      if (!streamingOnly) {
+        unawaited(
+          NativeRepository(
+            background: true,
+          ).controlDownloads('pauseAll').catchError((Object _) {}),
+        );
+      }
     } else if (state == AppLifecycleState.resumed) {
       if (library != null) library.suspended = false;
     }

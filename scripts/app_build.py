@@ -18,11 +18,11 @@ class BuildVariant:
 
     @property
     def flutter_arguments(self):
-        return ['--dart-define=ALL_SOURCES=' + str(self.all_sources).lower()]
+        return ['--dart-define=ALL_SOURCES=' + str(self.all_sources).lower(), '--dart-define=STREAMING_ONLY=true']
 
     @property
     def linker_flags(self):
-        flags = '-s -w -X duanjuapp/native/core.buildAllSources=' + str(self.all_sources).lower()
+        flags = '-s -w -X duanjuapp/native/core.buildAllSources=' + str(self.all_sources).lower() + ' -X duanjuapp/native/core.buildStreamingOnly=true'
         url = os.environ.get('DTV_HONGGUO_MODULE_UPDATE_URL', '').strip()
         key = os.environ.get('DTV_HONGGUO_MODULE_UPDATE_KEY_HEX', '').strip()
         if url or key:
