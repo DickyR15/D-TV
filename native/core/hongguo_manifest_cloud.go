@@ -50,6 +50,8 @@ type hongguoManifestVerifiedRelease struct {
 type hongguoManifestCloudState struct {
  once sync.Once
  registry manifestVerifiedRegistry
+ readyMu sync.RWMutex
+ ready chan struct{}
 }
 
 func hongguoModuleVersion(raw string)([3]int,error){
@@ -112,6 +114,26 @@ func (engine *nativeEngine) manifestModuleContext(ctx context.Context,bundled st
  }
  return manifestRankingScript(ctx,bundled)
 }
+// First playback without any verified local module may await the bounded
+// startup refresh. Existing verified local modules remain immediately usable.
+func (s *hongguoManifestCloudState) beginRefresh() chan struct{} {
+ s.readyMu.Lock()
+ defer s.readyMu.Unlock()
+ s.ready=make(chan struct{})
+ return s.ready
+}
+func (s *hongguoManifestCloudState) waitRefresh(ctx context.Context) {
+ s.readyMu.RLock()
+ ready:=s.ready
+ s.readyMu.RUnlock()
+ if ready==nil{return}
+ select{case <-ready:case <-ctx.Done():}
+}
+
+func hongguoManifestSignedCachePath(directory string) string {
+ return filepath.Join(directory,"D TV","modules","hongguo",hongguoManifestUpdateCache)
+}
+
 func (engine *nativeEngine) startHongguoManifestCloud(){
  engine.hongguoManifestCloud.once.Do(func(){
   if hongguoManifestUpdateURL==""||hongguoManifestUpdateKeyHex==""{
@@ -123,14 +145,19 @@ func (engine *nativeEngine) startHongguoManifestCloud(){
   if e!=nil||len(key)!=ed25519.PublicKeySize||ue!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Fragment!=""||u.RawQuery!=""||u.Opaque!=""{
    engine.downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=invalid_configuration bundled_retained=true"});return
   }
-  go engine.refreshHongguoManifestCloud(ed25519.PublicKey(key),u.String())
+  ready:=engine.hongguoManifestCloud.beginRefresh()
+  go func(){
+   defer close(ready)
+   engine.refreshHongguoManifestCloud(ed25519.PublicKey(key),u.String())
+  }()
   go engine.checkHongguoCloudProbe(ed25519.PublicKey(key),u.String())
  })
 }
 func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,address string){
  ctx,cancel:=context.WithTimeout(context.Background(),12*time.Second);defer cancel()
  state:=&engine.hongguoManifestCloud
- cache:=filepath.Join(engine.directory,hongguoManifestUpdateCache)
+ cache:=hongguoManifestSignedCachePath(engine.directory)
+ legacyCache:=filepath.Join(engine.directory,hongguoManifestUpdateCache)
  log:=func(status string){engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:status})}
  verify:=func(body []byte)(hongguoManifestVerifiedRelease,error){
   candidate,e:=decodeHongguoManifestCloud(body,key);if e!=nil{return candidate,e}
@@ -139,10 +166,14 @@ func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,ad
   if _,e=offlineManifestCategoriesWithExports(ctx,candidate.script,true);e!=nil{return hongguoManifestVerifiedRelease{},e}
   return candidate,nil
  }
- if info,e:=os.Lstat(cache);e==nil&&info.Mode().IsRegular()&&info.Size()<=hongguoManifestUpdateLimit{
-  if f,e:=os.Open(cache);e==nil{
-   body,readErr:=io.ReadAll(io.LimitReader(f,hongguoManifestUpdateLimit+1));f.Close()
-   if readErr==nil{if cached,e:=verify(body);e==nil{if state.install(cached)==nil{log("status=cache_verified version="+cached.release.Version)}}}
+ // Reverify both cache locations. The registry rejects downgrade and
+ // same-version conflicts; the legacy file remains untouched for recovery.
+ for _,candidatePath:=range []string{legacyCache,cache}{
+  if info,e:=os.Lstat(candidatePath);e==nil&&info.Mode().IsRegular()&&info.Size()<=hongguoManifestUpdateLimit{
+   if f,e:=os.Open(candidatePath);e==nil{
+    body,readErr:=io.ReadAll(io.LimitReader(f,hongguoManifestUpdateLimit+1));f.Close()
+    if readErr==nil{if cached,e:=verify(body);e==nil{if state.install(cached)==nil{log("status=cache_verified version="+cached.release.Version)}}}
+   }
   }
  }
  req,e:=http.NewRequestWithContext(ctx,http.MethodGet,address,nil)
@@ -163,6 +194,7 @@ func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,ad
   if candidate.release.Version==current.Version&&candidate.release.ManifestSHA256==current.ManifestSHA256&&candidate.release.ScriptSHA256==current.ScriptSHA256{log("status=current version="+current.Version)}else{log("status=rollback_or_conflict retained=true")}
   return
  }
+ if e=os.MkdirAll(filepath.Dir(cache),0700);e!=nil{log("status=cache_write_failed retained=true");return}
  if e=writeNativeCacheFile(cache,body);e!=nil{log("status=cache_write_failed retained=true");return}
  if e=state.install(candidate);e!=nil{log("status=activation_failed retained=true");return}
  log("status=activated version="+candidate.release.Version)

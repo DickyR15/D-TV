@@ -1305,6 +1305,11 @@ func (engine *nativeEngine) manifestPlaybackActionContext(ctx context.Context, s
 	}
 	switch action {
 	case "resolve", "prepareHandoff", "preload":
+		selected := engine.manifestModuleContext(ctx, script)
+		if verified, _ := selected.Value(manifestRankingScriptKey{}).(string); verified != "" {
+			return selected
+		}
+		engine.hongguoManifestCloud.waitRefresh(ctx)
 		return engine.manifestModuleContext(ctx, script)
 	default:
 		return ctx

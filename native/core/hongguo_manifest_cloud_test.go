@@ -1,11 +1,14 @@
 package core
 
 import(
+ "context"
  "crypto/ed25519"
  "crypto/rand"
  "encoding/base64"
  "encoding/json"
  "testing"
+ "path/filepath"
+ "time"
 )
 func TestHongguoManifestCloudSignatureAndVersion(t *testing.T){
  pub,priv,e:=ed25519.GenerateKey(rand.Reader);if e!=nil{t.Fatal(e)}
@@ -26,4 +29,22 @@ func TestHongguoManifestCloudSignatureAndVersion(t *testing.T){
  pkg.Script+="tamper";body,_=json.Marshal(pkg)
  if _,e=decodeHongguoManifestCloud(body,pub);e==nil{t.Fatal("modified script accepted")}
  if compareHongguoModuleVersion("1.0.10","1.0.9")<=0{t.Fatal("incorrect numeric ordering")}
+}
+
+func TestHongguoManifestStartupRefreshWait(t *testing.T){
+ state:=&hongguoManifestCloudState{}
+ state.waitRefresh(context.Background())
+ ready:=state.beginRefresh()
+ ctx,cancel:=context.WithCancel(context.Background())
+ cancel()
+ state.waitRefresh(ctx)
+ close(ready)
+ ctx,done:=context.WithTimeout(context.Background(),time.Second)
+ defer done()
+ state.waitRefresh(ctx)
+}
+func TestHongguoManifestSignedCacheDirectory(t *testing.T){
+ root:=t.TempDir()
+ want:=filepath.Join(root,"D TV","modules","hongguo","hongguo-manifest-api1.signed.json")
+ if got:=hongguoManifestSignedCachePath(root);got!=want{t.Fatalf("module cache path = %q",got)}
 }

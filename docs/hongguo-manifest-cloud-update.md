@@ -1,3 +1,7 @@
 # 紅果 Manifest API 1 啟動時簽章更新
 
 參照 guoapp 的內建備援、靜默雲更新與版本驗證概念，自行實作 D-TV 專屬簽章封包。D-TV 原生核心啟動後（既有相容性驗證完成）一次非阻塞檢查，先驗證本機快取，再下載指定 HTTPS JSON 封包；驗證 Ed25519 release、manifest/main.js SHA-256、版本單調遞增、來源/API/離線分類和匯出介面，快取寫入後才替換，失敗保留既有版本。新資料呼叫採用已驗證的雲端模組，已進行中的工作不變。Dart 顯示資料仍使用內建 manifest；舊版備援仍固定 1.0.9。這不是 guoapp 既有伺服器或簽章信任鏈的直接相容：需有權分發的自有 HTTPS JSON 端點與 Ed25519 公鑰。封包欄位 release（JSON 原文）、signature（Base64 Ed25519 簽章）、manifest（原文）、script（原文）；release 欄位 schema=1,id=hongguo,api=1,version,manifestSha256,scriptSha256。建置環境 DTV_HONGGUO_MODULE_UPDATE_URL 與 DTV_HONGGUO_MODULE_UPDATE_KEY_HEX（64 個十六進位字元）。不在客戶端放置 GitHub PAT/Deploy Key，不自動發布私有模組。尚未配置可用服務或測試實際下載；現有播放權限及受限宿主不變，不宣稱紅果 App API 空回應已修復。參考 https://github.com/Xanerix/guoapp/blob/main/DEVELOPMENT.md 。
+
+## 2026-12-04 啟動更新接線
+
+官方 D-TV 倉庫的四平台建置現在傳入已設定的 Worker 正式更新 URL 與先前提供的公開 Ed25519 驗證金鑰；fork 不繼承此設定。下載經既有簽章、SHA-256、版本及離線匯出驗證後寫入 ApplicationSupport/D TV/modules/hongguo/hongguo-manifest-api1.signed.json（封包內含 manifest 與 JS，不分開信任兩個檔案）。舊快取仍可驗證讀取，未移除。第一次播放沒有可用模組時，才等待既有有界啟動下載；已有模組不等待。未改動 Worker、私有倉庫或發布權限，未上傳任何模組；正式模組端點是否已有可用簽章封包仍需確認。測試版仍不打包私有 JS。媒體解析權限不變。

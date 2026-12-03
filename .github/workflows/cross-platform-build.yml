@@ -80,6 +80,9 @@ permissions:
 
 env:
   FLUTTER_VERSION: "3.47.9"
+  # Owner-provided public trust anchor and update endpoint; never a GitHub token.
+  DTV_HONGGUO_MODULE_UPDATE_URL: ${{ github.repository == 'DickyR15/D-TV' && 'https://dtv-module-update.dickyr15.workers.dev/v1/modules/hongguo/latest.json' || '' }}
+  DTV_HONGGUO_MODULE_UPDATE_KEY_HEX: ${{ github.repository == 'DickyR15/D-TV' && 'ec0e339af992857899cd5636185cdfcfc00356f1ab2506217d84e10a33b2e894' || '' }}
 
 jobs:
   hongguo-deploy-verification:
