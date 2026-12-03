@@ -181,3 +181,31 @@ func TestHongguoOpaqueWebEpisodeFailsBeforePlayerRequest(t *testing.T) {
   t.Fatalf("opaque episode scope was not rejected safely: requests=%d err=%v", requests, err)
  }
 }
+
+func TestHongguoPublicWebProductionDirectModule(t *testing.T) {
+	const sid = "7710822671759461438"
+	const vid = "7710822671759461439"
+	calls := 0
+	d := sourceFixtureDownloader(t, func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.Host != "hongguoduanju.com" {
+			t.Fatal("unexpected upstream host")
+		}
+		switch req.URL.Path {
+		case "/detail":
+			return sourceFixtureResponse(req, http.StatusOK, publicWebDetailFixture), nil
+		case "/player/" + sid + "/" + vid:
+			return sourceFixtureResponse(req, http.StatusOK, publicWebPlayerFixture), nil
+		default:
+			t.Fatal("unexpected upstream path")
+			return nil, errors.New("unexpected request")
+		}
+	})
+	task := Task{DramaID: "hongguo:" + sid, Chapter: Chapter{ID: providerChapterID(sourceHongguo, sid, vid), Source: sourceHongguo, VideoURL: "hongguo-cenc://" + vid}}
+	script := `module.exports.resolveMedia=task=>host.finishMedia({url:task.chapter.videoUrl,referer:task.chapter.referer})`
+	ctx := context.WithValue(context.Background(), manifestRankingScriptKey{}, script)
+	media, err := d.resolveProviderMedia(ctx, task)
+	if err != nil || media.URL != "https://v.qznovelvod.com/episode.mp4" || media.Quality != 1080 || calls != 2 {
+		t.Fatalf("public production direct module failed: calls=%d quality=%d err=%v", calls, media.Quality, err)
+	}
+}

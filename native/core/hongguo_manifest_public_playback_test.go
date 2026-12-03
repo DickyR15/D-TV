@@ -26,20 +26,20 @@ func TestManifestPublicPlaybackIndependent(t *testing.T){
  if _,_,e=manifestPublicPlayback(ctx,task,script,func(context.Context,string,string)(providerMedia,error){return providerMedia{},denied});!errors.Is(e,denied){t.Fatal("unverified scope accepted")}
 }
 
-func TestManifestJSFirstNoPreResolvedMedia(t *testing.T){
+func TestManifestDirectProjectsOnlyVerifiedMedia(t *testing.T){
  task,approved:=manifestV1PlaybackFixture()
- task.Chapter.VideoURL=""
- script:=`module.exports.resolveMedia=task=>{if(task.chapter.videoUrl!=="")throw Error("pre-resolved URL injected");return {url:"https://media.example.test/approved.mp4"}}`
+ task.Chapter.VideoURL="hongguo-cenc://"+approved.VideoID
+ script:=`module.exports.resolveMedia=task=>{if(task.chapter.videoUrl!=="https://media.example.test/approved.mp4")throw Error("verified URL missing");return host.finishMedia({url:task.chapter.videoUrl,referer:task.chapter.referer})}`
  ctx:=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
  calls:=0
  verify:=func(context.Context,string,string)(providerMedia,error){calls++;return approved.Media,nil}
  media,jsOK,e:=manifestPublicPlayback(ctx,task,script,verify)
- if e!=nil||!jsOK||media.URL!=approved.Media.URL||calls!=1{t.Fatal("JS first route failed",e,calls)}
+ if e!=nil||!jsOK||media.URL!=approved.Media.URL||calls!=1{t.Fatal("verified direct route failed",e,calls)}
  script=`module.exports.resolveMedia=()=>{throw Error("fixture failure")}`
  ctx=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
  calls=0
  media,jsOK,e=manifestPublicPlayback(ctx,task,script,verify)
- if e==nil||jsOK||calls!=0||media.URL!=""{t.Fatal("module failure reached public fallback",e,calls)}
+ if e==nil||jsOK||calls!=1||media.URL!=""{t.Fatal("module failure returned public fallback or retried verification",e,calls)}
  script=`module.exports.resolveMedia=()=>({url:"https://other.example.test/denied.mp4"})`
  ctx=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
  calls=0
@@ -73,7 +73,7 @@ func TestManifestPublicPlaybackReadHost(t *testing.T){
  }{
   calls=0
   ctx=context.WithValue(context.Background(),manifestRankingScriptKey{},bad)
-  if _,_,err=manifestPublicPlayback(ctx,task,bad,lookup);err==nil||calls!=0{t.Fatal("unapproved request reached native verifier",err,calls)}
+  if _,_,err=manifestPublicPlayback(ctx,task,bad,lookup);err==nil||calls!=1{t.Fatal("unapproved request escaped fixed verifier scope",err,calls)}
  }
  ctx=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
  denied:=errors.New("public scope denied")
@@ -81,4 +81,12 @@ func TestManifestPublicPlaybackReadHost(t *testing.T){
  protected:=approved.Media
  protected.CENCKey=[]byte{1}
  if _,_,err=manifestPublicPlayback(ctx,task,script,func(context.Context,string,string)(providerMedia,error){return protected,nil});err==nil{t.Fatal("protected media exposed")}
+}
+
+func TestManifestDirectUntrustedScriptDoesNotVerify(t *testing.T){
+ task,approved:=manifestV1PlaybackFixture()
+ calls:=0
+ if _,err:=manifestV1ResolveDirect(context.Background(),task,"module.exports.resolveMedia=()=>null",func(context.Context)(providerMedia,error){
+  calls++;return approved.Media,nil
+ });err==nil||calls!=0{t.Fatal("untrusted script reached verifier",err,calls)}
 }

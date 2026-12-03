@@ -598,23 +598,36 @@ func TestHongguoMissingModuleDoesNotRegisterOrRequestLegacyPlayback(t *testing.T
 }
 
 func TestHongguoPlaybackDoesNotCallRetiredThirdPartyAPI(t *testing.T) {
+	const sid = "7710822671759461438"
+	const vid = "7710822671759461439"
 	var requested []string
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
-		requested = append(requested, request.URL.Host+request.URL.Path)
-		return sourceFixtureResponse(request, http.StatusServiceUnavailable, "unexpected request"), nil
+		if request.URL.Host != "hongguoduanju.com" {
+			t.Fatalf("unexpected playback host: %s", request.URL.Host)
+		}
+		requested = append(requested, request.URL.Path)
+		switch request.URL.Path {
+		case "/detail":
+			return sourceFixtureResponse(request, http.StatusOK, publicWebDetailFixture), nil
+		case "/player/" + sid + "/" + vid:
+			return sourceFixtureResponse(request, http.StatusOK, publicWebPlayerFixture), nil
+		default:
+			t.Fatal("unexpected public web request")
+			return nil, errors.New("unexpected request")
+		}
 	})
 	task := Task{
-		DramaID: "hongguo:100",
-		Chapter: Chapter{ID: providerChapterID(sourceHongguo, "100", "200"), Source: sourceHongguo, VideoURL: "hongguo-cenc://200"},
+		DramaID: "hongguo:" + sid,
+		Chapter: Chapter{ID: providerChapterID(sourceHongguo, sid, vid), Source: sourceHongguo, VideoURL: "hongguo-cenc://" + vid},
 	}
 	script := "module.exports.resolveMedia=()=>{throw Error('fixture failure')}"
 	ctx := context.WithValue(context.Background(), manifestRankingScriptKey{}, script)
-	_, err := d.resolveProviderMedia(ctx, task)
-	if !errors.Is(err, errManifestPlaybackInvocation) {
-		t.Fatalf("expected JS invocation failure, got %v", err)
+	media, err := d.resolveProviderMedia(ctx, task)
+	if !errors.Is(err, errManifestPlaybackInvocation) || media.URL != "" {
+		t.Fatalf("expected JS invocation failure without fallback, got %v", err)
 	}
-	if len(requested) != 0 {
-		t.Fatalf("failed JS invocation requested fallback hosts: %#v", requested)
+	if len(requested) != 2 || requested[0] != "/detail" || requested[1] != "/player/"+sid+"/"+vid {
+		t.Fatalf("unexpected verifier requests: %#v", requested)
 	}
 }
 

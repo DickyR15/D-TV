@@ -20,7 +20,7 @@ func manifestPublicPlaybackIdentity(task Task)(string,string,bool){
 func manifestPublicPlayback(ctx context.Context,task Task,script string,lookup manifestPublicLookup)(providerMedia,bool,error){
  series,video,ok:=manifestPublicPlaybackIdentity(task)
  if !ok||script==""||lookup==nil{return providerMedia{},false,errors.New("public module route unavailable")}
- // Start JS before asking the independent verifier for media.
+ // Verify the exact public episode before projecting its media into JS.
  var approved providerMedia
  var lookupErr error
  lookedUp:=false
@@ -34,8 +34,8 @@ func manifestPublicPlayback(ctx context.Context,task Task,script string,lookup m
  media,e:=manifestV1ResolveDirect(ctx,task,script,verify)
  if ctx.Err()!=nil{return providerMedia{},false,ctx.Err()}
  if e==nil{return media,true,nil}
- // Do not resolve or return a public fallback if the module failed. If
- // the verifier already ran, preserve its independent denial or error.
+ // A failed module must never return the independently verified media as
+ // a fallback. Preserve the verifier's denial or error.
  if lookedUp&&lookupErr!=nil{return providerMedia{},false,lookupErr}
  return providerMedia{},false,e
 }
