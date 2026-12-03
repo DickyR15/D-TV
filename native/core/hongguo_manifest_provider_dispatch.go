@@ -5,7 +5,7 @@ import (
 	"errors"
 )
 
-var errHongguoManifestPlaybackMissing = errors.New("紅果 JS 模組尚未載入；請在設定的紅果模組管理安裝已驗證雙檔")
+var errHongguoManifestPlaybackMissing = errors.New("紅果內建模組尚未自動下載成功；請確認網路與片源診斷後重新啟動")
 var errHongguoManifestPlaybackUnavailable = errors.New("紅果 JS 未取得經驗證的媒體；不使用舊版 SDK 備援")
 
 type manifestPlaybackBackend interface {

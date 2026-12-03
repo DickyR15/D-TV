@@ -1,0 +1,166 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import 'local_store.dart';
+import 'source_module_import.dart';
+
+class ExternalModuleManagementScreen extends StatefulWidget {
+  const ExternalModuleManagementScreen({super.key, required this.store});
+  final LocalStore store;
+
+  @override
+  State<ExternalModuleManagementScreen> createState() =>
+      _ExternalModuleManagementScreenState();
+}
+
+class _ExternalModuleManagementScreenState
+    extends State<ExternalModuleManagementScreen> {
+  late final int _epoch;
+  bool _busy = false;
+  String _message = '';
+  List<ImportedSourceModule> _items = [];
+
+  bool get _allowed => mounted && !widget.store.locked &&
+      widget.store.profile.admin && widget.store.profileEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _epoch = widget.store.profileEpoch;
+    _run(_refresh);
+  }
+
+  Future<Directory> _directory() async {
+    final root = await getApplicationSupportDirectory();
+    final directory = Directory(p.join(root.path, 'D TV', 'modules', 'external'));
+    final kind = FileSystemEntity.typeSync(directory.path, followLinks: false);
+    if (kind != FileSystemEntityType.notFound && kind != FileSystemEntityType.directory) {
+      throw const FormatException('外部模組目錄無效');
+    }
+    return directory;
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (!_allowed || _busy) return;
+    setState(() { _busy = true; _message = ''; });
+    try {
+      await action();
+    } on FormatException catch (error) {
+      if (_allowed) setState(() => _message = error.message);
+    } catch (_) {
+      if (_allowed) setState(() => _message = '操作失敗，請確認檔案及裝置權限');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _refresh() async {
+    final dir = await _directory();
+    if (!_allowed) return;
+    final items = <ImportedSourceModule>[];
+    if (await dir.exists()) {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (!_allowed) return;
+        if (entity is! File || !RegExp(r'^[0-9a-f]{64}\.js$').hasMatch(p.basename(entity.path))) continue;
+        try {
+          if (await entity.length() > sourceModuleImportLimit) continue;
+          final item = ImportedSourceModule.inspect(await entity.readAsBytes());
+          if (!item.targetsBuiltInHongguo && p.basename(entity.path) == '${item.digest}.js') {
+            items.add(item);
+          }
+        } catch (_) {
+          // Invalid or modified files are not displayed as valid imports.
+        }
+      }
+    }
+    items.sort((a, b) => a.sourceId.compareTo(b.sourceId));
+    if (_allowed) setState(() => _items = items);
+  }
+
+  Future<void> _import() async {
+    final selected = await FilePicker.pickFile(
+      dialogTitle: '匯入外部 JS 模組', type: FileType.custom, allowedExtensions: ['js'],
+    );
+    if (selected == null || !_allowed) return;
+    final size = await selected.length();
+    if (size == null || size <= 0 || size > sourceModuleImportLimit) {
+      throw const FormatException('片源檔案大小無效');
+    }
+    final bytes = await selected.readAsBytes();
+    if (bytes.length != size) throw const FormatException('檔案讀取不完整');
+    final item = ImportedSourceModule.inspect(bytes);
+    if (item.targetsBuiltInHongguo) {
+      throw const FormatException('內建紅果由 D-TV 自動更新，不接受手動替換');
+    }
+    final dir = await _directory();
+    if (!_allowed) return;
+    dir.createSync(recursive: true);
+    final target = File(p.join(dir.path, '${item.digest}.js'));
+    if (FileSystemEntity.typeSync(target.path, followLinks: false) != FileSystemEntityType.notFound) {
+      throw const FormatException('此模組已存在，未覆寫');
+    }
+    target.createSync(exclusive: true);
+    try {
+      target.writeAsBytesSync(bytes, flush: true);
+    } catch (_) {
+      try { target.deleteSync(); } catch (_) {}
+      rethrow;
+    }
+    await _refresh();
+    if (_allowed) setState(() => _message = '已匯入外部模組，尚未啟用或執行');
+  }
+
+  Future<void> _delete(ImportedSourceModule item) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('刪除外部模組'),
+        content: Text('確定刪除 ${item.sourceId}？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('刪除')),
+        ],
+      ),
+    );
+    if (confirmed != true || !_allowed) return;
+    final dir = await _directory();
+    if (!_allowed) return;
+    final file = File(p.join(dir.path, '${item.digest}.js'));
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.file) {
+      throw const FormatException('模組檔案不存在或格式無效');
+    }
+    await file.delete();
+    await _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: widget.store,
+    builder: (context, _) => Scaffold(
+      appBar: AppBar(title: const Text('模組管理')),
+      body: !_allowed ? const Center(child: Text('需要管理員權限')) :
+        ListView(padding: const EdgeInsets.all(16), children: [
+          const Text('此處僅管理其他外部 JS 模組。內建紅果由程式自動更新。'),
+          const SizedBox(height: 8),
+          const Text('目前支援匯入、檔案保存、介面資訊與刪除；尚未接入首頁及播放。'),
+          const SizedBox(height: 12),
+          FilledButton.icon(onPressed: _busy ? null : () => _run(_import),
+            icon: const Icon(Icons.file_upload_outlined), label: const Text('匯入 JS 模組')),
+          if (_busy) const LinearProgressIndicator(),
+          if (_items.isEmpty) const ListTile(title: Text('尚未匯入外部模組')),
+          for (final item in _items)
+            ListTile(
+              title: Text(item.sourceId),
+              subtitle: Text('${item.version} · ${item.interface}\n未啟用'),
+              trailing: IconButton(tooltip: '刪除模組', icon: const Icon(Icons.delete_outline),
+                onPressed: _busy ? null : () => _run(() => _delete(item))),
+            ),
+          if (_message.isNotEmpty) Text(_message),
+        ]),
+    ),
+  );
+}

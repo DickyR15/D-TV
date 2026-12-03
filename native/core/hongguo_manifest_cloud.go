@@ -182,13 +182,14 @@ func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,ad
  req.Header.Set("User-Agent","D-TV-Module-Update/1")
  client:=&http.Client{Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
  response,e:=client.Do(req)
- if e!=nil{log("status=update_failed retained=true");return}
+ if e!=nil{log("status=update_failed reason=network retained=true");return}
  defer response.Body.Close()
- if response.StatusCode!=200{log("status=update_failed retained=true");return}
+ if response.StatusCode!=200{log("status=update_failed http_status="+strconv.Itoa(response.StatusCode)+" retained=true");return}
  body,e:=io.ReadAll(io.LimitReader(response.Body,hongguoManifestUpdateLimit+1))
  if e!=nil{log("status=update_failed retained=true");return}
- candidate,e:=verify(body)
- if e!=nil{log("status=verification_failed retained=true");return}
+ candidate,e:=decodeHongguoManifestCloud(body,key)
+ if e!=nil{log("status=verification_failed reason=signature_or_package retained=true");return}
+ if _,e=offlineManifestCategoriesWithExports(ctx,candidate.script,true);e!=nil{log("status=verification_failed reason=offline_contract retained=true");return}
  current:=state.current().release
  if current.Version!=""&&compareHongguoModuleVersion(candidate.release.Version,current.Version)<=0{
   if candidate.release.Version==current.Version&&candidate.release.ManifestSHA256==current.ManifestSHA256&&candidate.release.ScriptSHA256==current.ScriptSHA256{log("status=current version="+current.Version)}else{log("status=rollback_or_conflict retained=true")}
