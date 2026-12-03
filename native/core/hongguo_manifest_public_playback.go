@@ -3,6 +3,7 @@ package core
 import (
  "context"
  "errors"
+ "strconv"
 )
 
 // This route resolves only independently verified, publicly available media.
@@ -45,7 +46,14 @@ func (d *Downloader) resolveHongguoInteractiveManifest(ctx context.Context,task 
  if _,_,ok:=manifestPublicPlaybackIdentity(task);!ok||script==""{
   return ctx,providerMedia{},false,nil
  }
- media,jsOK,e:=manifestPublicPlayback(ctx,task,script,d.verifyHongguoPublicWebEpisode)
+ // Require the explicit App episode number to agree with the selected
+ // episode. The numbered public link is independent of the App video ID.
+ number:=0
+ if task.Index>0 && task.Chapter.EpisodeString(0)==strconv.Itoa(task.Index){number=task.Index}
+ lookup:=func(ctx context.Context,series,video string)(providerMedia,error){
+  return d.verifyHongguoPublicWebEpisodeNumber(ctx,series,video,number)
+ }
+ media,jsOK,e:=manifestPublicPlayback(ctx,task,script,lookup)
  if e!=nil{
   if ctx.Err()!=nil{return ctx,providerMedia{},false,ctx.Err()}
   d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_public_route",Source:sourceHongguo,Message:"stage=module_resolution_failed sdk_invoked=false"})

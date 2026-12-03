@@ -14,20 +14,32 @@ import (
 // Independently check the official website's explicit public episode scope.
 // Never substitute another episode or request protected media.
 func (d *Downloader) verifyHongguoPublicWebEpisode(ctx context.Context, seriesID, videoID string) (providerMedia, error) {
+	return d.verifyHongguoPublicWebEpisodeNumber(ctx, seriesID, videoID, 0)
+}
+
+func (d *Downloader) verifyHongguoPublicWebEpisodeNumber(ctx context.Context, seriesID, videoID string, number int) (providerMedia, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	body, err := d.fetchProviderText(ctx, hongguoBaseURL+"/detail?series_id="+url.QueryEscape(seriesID), hongguoBaseURL+"/")
 	if err != nil {
 		return providerMedia{}, err
 	}
-	if err := hongguoPublicWebEpisodeScopeError(body, seriesID, videoID); err != nil {
-		return providerMedia{}, err
+	path := "/player/"+url.PathEscape(seriesID)+"/"+url.PathEscape(videoID)
+	identity := videoID
+	if scopeErr := hongguoPublicWebEpisodeScopeError(body, seriesID, videoID); scopeErr != nil {
+		// A separate, explicit numbered website link may identify a public
+		// episode in the website's own namespace. Never decode its identifier.
+		var ok bool
+		path, identity, ok = hongguoPublicNumberedLink(body, seriesID, number)
+		if !ok {
+			return providerMedia{}, scopeErr
+		}
 	}
-	body, err = d.fetchProviderText(ctx, hongguoBaseURL+"/player/"+url.PathEscape(seriesID)+"/"+url.PathEscape(videoID), hongguoBaseURL+"/")
+	body, err = d.fetchProviderText(ctx, hongguoBaseURL+path, hongguoBaseURL+"/")
 	if err != nil {
 		return providerMedia{}, err
 	}
-	return hongguoPublicWebMediaFromPage(body, seriesID, videoID)
+	return hongguoPublicWebMediaFromPage(body, seriesID, identity)
 }
 
 // Independent verification above is also used by the imported JS resolver.
@@ -199,7 +211,13 @@ func hongguoPublicWebCount(raw any) (int, bool) {
 
 func hongguoPublicWebMediaFromPage(body, seriesID, videoID string) (providerMedia, error) {
 	page := routerLoaderMap(parseRouterData(body), "player_", "player_page")
-	if hongguoExactID(page["vid"]) != videoID || hongguoExactID(page["series_id"]) != seriesID {
+	identity := hongguoExactID(page["vid"])
+	if hongguoPublicOpaqueID(videoID) {
+		if raw, ok := page["vid"].(string); ok && raw == videoID {
+			identity = raw
+		}
+	}
+	if identity != videoID || hongguoExactID(page["series_id"]) != seriesID {
 		return providerMedia{}, errors.New("官網回傳的劇集或分集不符")
 	}
 	info, _ := page["video_player_info"].(map[string]any)
