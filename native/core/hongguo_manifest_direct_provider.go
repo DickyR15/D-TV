@@ -31,6 +31,7 @@ func manifestV1ResolveDirect(parent context.Context,task Task,script string,veri
   return approved,verifyErr
  }
  if e=installManifestApprovedMediaHost(r,check);e!=nil{return media,e}
+ if e=installManifestPublicMediaRead(r,series,video,check);e!=nil{return media,e}
  if e=r.load(script);e!=nil{return media,e}
  result,e:=r.callProviderExport("resolveMedia",encoded)
  if e!=nil{return media,manifestPlaybackInvocationError(r.ctx,e)}

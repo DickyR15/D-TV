@@ -45,3 +45,40 @@ func TestManifestJSFirstNoPreResolvedMedia(t *testing.T){
  calls=0
  if _,e=manifestV1ResolveDirect(ctx,task,script,func(context.Context)(providerMedia,error){calls++;return approved.Media,nil});e==nil||calls!=1{t.Fatal("unapproved module media accepted",e,calls)}
 }
+
+func TestManifestPublicPlaybackReadHost(t *testing.T){
+ task,approved:=manifestV1PlaybackFixture()
+ const script=`module.exports.resolveMedia=task=>{
+  const id=task.dramaId.split(":")[1], vid=task.chapter.id.split(":").pop();
+  const address="https://dtv.invalid/api/v1/public-media/"+id+"/"+vid;
+  const first=JSON.parse(host.fetch({url:address}).body);
+  const second=JSON.parse(host.fetchText({url:address}).body);
+  if(first.seriesId!==id||first.videoId!==vid||first.url!==second.url)throw Error("media identity mismatch");
+  return host.finishMedia({url:first.url,referer:first.referer});
+ }`
+ ctx:=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
+ calls:=0
+ lookup:=func(_ context.Context,series,video string)(providerMedia,error){
+  calls++
+  if series!=approved.SeriesID||video!=approved.VideoID{t.Fatal("wrong episode verified")}
+  return approved.Media,nil
+ }
+ media,ok,err:=manifestPublicPlayback(ctx,task,script,lookup)
+ if err!=nil||!ok||media.URL!=approved.Media.URL||calls!=1{t.Fatal("public read host failed",err,calls)}
+ for _,bad:=range []string{
+  `module.exports.resolveMedia=()=>host.fetch({url:"https://other.example.test/api"})`,
+  `module.exports.resolveMedia=()=>host.fetch({url:"https://dtv.invalid/api/v1/public-media/1234567890123456789/1234567890123456791"})`,
+  `module.exports.resolveMedia=()=>host.fetch({url:"https://dtv.invalid/api/v1/public-media/1234567890123456789/1234567890123456790",method:"POST"})`,
+  `module.exports.resolveMedia=()=>host.fetch({url:"https://dtv.invalid/api/v1/public-media/1234567890123456789/1234567890123456790",headers:{Authorization:"test"}})`,
+ }{
+  calls=0
+  ctx=context.WithValue(context.Background(),manifestRankingScriptKey{},bad)
+  if _,_,err=manifestPublicPlayback(ctx,task,bad,lookup);err==nil||calls!=0{t.Fatal("unapproved request reached native verifier",err,calls)}
+ }
+ ctx=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
+ denied:=errors.New("public scope denied")
+ if _,_,err=manifestPublicPlayback(ctx,task,script,func(context.Context,string,string)(providerMedia,error){return providerMedia{},denied});!errors.Is(err,denied){t.Fatal("scope denial lost",err)}
+ protected:=approved.Media
+ protected.CENCKey=[]byte{1}
+ if _,_,err=manifestPublicPlayback(ctx,task,script,func(context.Context,string,string)(providerMedia,error){return protected,nil});err==nil{t.Fatal("protected media exposed")}
+}

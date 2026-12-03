@@ -22,7 +22,12 @@ func TestManifestMediaNativeHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := `module.exports.resolveMedia=task=>host.finishMedia({url:task.chapter.videoUrl,referer:task.chapter.referer})`
+	script := `module.exports.resolveMedia=task=>{
+		const series=task.dramaId.split(":")[1], video=task.chapter.id.split(":").pop();
+		const response=host.fetch({url:"https://dtv.invalid/api/v1/public-media/"+series+"/"+video});
+		const media=JSON.parse(response.body);
+		return host.finishMedia({url:media.url,referer:media.referer});
+	}`
 	release := signedRegistryFixture(t, pub, priv, "1.0.10", script)
 	engine, err := newNativeEngine(t.TempDir())
 	if err != nil {
@@ -50,9 +55,13 @@ func TestManifestMediaNativeHandoff(t *testing.T) {
 	approved.Media.URL = upstream.URL + "/fixture.mp4"
 	approved.Media.StandardHTTP = true
 	ctx := engine.manifestModuleContext(context.Background(), "")
-	media, err := verifiedManifestV1Playback(ctx, script, task, approved)
-	if err != nil {
-		t.Fatal(err)
+	verifyCalls := 0
+	media, err := manifestV1ResolveDirect(ctx, task, script, func(context.Context) (providerMedia, error) {
+		verifyCalls++
+		return approved.Media, nil
+	})
+	if err != nil || verifyCalls != 1 {
+		t.Fatalf("public read host media handoff failed: %v, verifier calls=%d", err, verifyCalls)
 	}
 	choice := nativeInitialPlaybackChoice(media, 0, task)
 	choice.manifestScript = script
