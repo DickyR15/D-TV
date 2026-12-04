@@ -109,6 +109,9 @@ func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifes
 		approved.Media.StandardHTTP = true
 		approved.Media.Quality = 1080
 		approved.Media.Duration = 30 * time.Second
+		// Exercise the unverified marker through the same signed JS, without
+		// implying the generated fixture itself is a preview.
+		approved.Media.fullEpisodeUnverified = episode == 2
 		media, ok, err := manifestPublicPlayback(ctx, task, script, func(_ context.Context, series, video string) (providerMedia, error) {
 			verifyCalls++
 			if series != approved.SeriesID || video != approved.VideoID {
@@ -116,7 +119,7 @@ func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifes
 			}
 			return approved.Media, nil
 		})
-		if err != nil || !ok || media.URL != approved.Media.URL || media.Quality != 1080 {
+		if err != nil || !ok || media.URL != approved.Media.URL || media.Quality != 1080 || media.fullEpisodeUnverified != approved.Media.fullEpisodeUnverified {
 			t.Fatalf("episode %d resolution failed: %v", episode, err)
 		}
 		choice := nativeInitialPlaybackChoice(media, 0, task)
@@ -129,7 +132,7 @@ func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifes
 			defer engine.stream.server.Close()
 		}
 		defer engine.nativeReleasePlayback(plan.Session)
-		if !strings.HasPrefix(plan.URL, "http://127.0.0.1:") || plan.Key != "" || plan.Quality != 1080 || seen[plan.Session] {
+		if !strings.HasPrefix(plan.URL, "http://127.0.0.1:") || plan.Key != "" || plan.Quality != 1080 || plan.FullEpisodeUnverified != approved.Media.fullEpisodeUnverified || seen[plan.Session] {
 			t.Fatalf("episode %d invalid or reused playback plan", episode)
 		}
 		seen[plan.Session] = true

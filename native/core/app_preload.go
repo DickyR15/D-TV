@@ -24,6 +24,10 @@ func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput
 	if err != nil || plan.Local {
 		return plan, err
 	}
+	if plan.FullEpisodeUnverified {
+		engine.nativeReleasePlayback(plan.Session)
+		return nativePlan{}, fmt.Errorf("公開影片尚未確認為完整正片，不進行預載")
+	}
 	engine.mu.Lock()
 	choice, exists := engine.playbacks[plan.Session]
 	stream := engine.stream

@@ -243,6 +243,29 @@ void main() {
     expect(repository.released, ['expired-detail-plan']);
   });
 
+  testWidgets('unverified public clip is released instead of preloaded', (
+    tester,
+  ) async {
+    final repository = DetailPreloadRepository(
+      PlaybackPlan.fromJson({
+        'url': 'https://example.test/clip.mp4',
+        'session': 'public-clip',
+        'fullEpisodeUnverified': true,
+      }),
+    );
+    final preloader = PlaybackPreloader(repository);
+    addTearDown(preloader.dispose);
+
+    preloader.prepare(FixtureRepository.free, episode(2));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+
+    expect(repository.released, ['public-clip']);
+    expect(preloader.ready, isFalse);
+    expect(preloader.take(FixtureRepository.free, episode(2)), isNull);
+    expect(preloader.error, contains('尚未確認為完整正片'));
+  });
+
   testWidgets('invalid preload URL releases its allocated session', (tester) async {
     final repository = DetailPreloadRepository(
       const PlaybackPlan(url: '', session: 'invalid-plan'),

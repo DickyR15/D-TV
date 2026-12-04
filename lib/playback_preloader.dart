@@ -142,6 +142,10 @@ class PlaybackPreloader extends ChangeNotifier {
           if (plan != null) _release(plan);
           throw AppFailure('未取得預載入結果');
         }
+        if (plan.fullEpisodeUnverified) {
+          _release(plan);
+          throw AppFailure('公開影片尚未確認為完整正片，不進行預載');
+        }
         var expires = _now().add(const Duration(minutes: 2));
         if (plan.expiresAt > 0) {
           final authorizationExpiry = DateTime.fromMillisecondsSinceEpoch(

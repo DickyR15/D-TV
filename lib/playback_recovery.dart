@@ -6,6 +6,10 @@ enum PlaybackRecoveryAction { alternative, refresh, recreatePlayer, stop }
 double playbackRetryPosition(double currentPosition, {bool fromBeginning = false}) =>
     fromBeginning ? 0.0 : currentPosition;
 
+/// A public clip must not inherit the resume point of a full episode.
+double playbackInitialPosition(PlaybackPlan plan, double requestedPosition) =>
+    plan.fullEpisodeUnverified ? 0.0 : requestedPosition;
+
 /// A completion event without duration metadata is not automatically a failure.
 /// Some short-drama sources omit duration but still report a valid final position.
 bool playbackCompletionNeedsRecovery({

@@ -61,3 +61,7 @@ The private repository already contains main.js and Manifest API 1 version 1.0.9
 ## Unverified public HTML media completion guard
 
 An explicit public HTML video or open-video anchor establishes an independently checked playable candidate, not full episode length. Preserve that distinction as native providerMedia.fullEpisodeUnverified and nativePlan.fullEpisodeUnverified through the Flutter PlaybackPlan. Such a candidate can still play, but its completion stops rather than auto-advancing, its playback position does not update the regular episode watch record, and it does not trigger next-episode preload. No duration threshold, guessed preview classification or change to media authorization; other routes retain their existing behavior. Existing watch records are not deleted. This fixes a false completion behavior and does not restore unavailable full episodes.
+
+## Public clip resume and preload regression
+
+Keep the fullEpisodeUnverified marker through the signed JS handoff and native plan, including the three-episode synthetic test. Native preload releases such a session before warming bytes, and Flutter rejects and releases an unverified returned plan as a second boundary. Explicit foreground playback begins at zero rather than applying saved full-episode resume seconds. Ordinary plans retain existing resume and preload behavior. Added Dart unit and widget regressions. This does not claim the public clip is a full episode or establish a new production media source.

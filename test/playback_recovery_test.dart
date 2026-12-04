@@ -9,6 +9,20 @@ void main() {
     expect(playbackRetryPosition(0, fromBeginning: true), 0.0);
   });
 
+  test('unverified public media does not inherit full episode resume', () {
+    final clip = PlaybackPlan.fromJson({
+      'url': 'https://media.test/clip.mp4',
+      'fullEpisodeUnverified': true,
+    });
+    final ordinary = PlaybackPlan.fromJson({
+      'url': 'https://media.test/episode.mp4',
+    });
+    expect(clip.fullEpisodeUnverified, isTrue);
+    expect(ordinary.fullEpisodeUnverified, isFalse);
+    expect(playbackInitialPosition(clip, 42.5), 0.0);
+    expect(playbackInitialPosition(ordinary, 42.5), 42.5);
+  });
+
   test('unknown-duration completion is valid after playback has progressed', () {
     expect(
       playbackCompletionNeedsRecovery(

@@ -3362,6 +3362,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           '[Play] open generation=$ticket route=${plan.routeIndex}/${plan.routeCount} session=${playbackDiagnosticId(plan.session)} url=${playbackDiagnosticUrl(plan.url)} headers=${plan.headers.keys.toList()}',
         );
         final openClock = Stopwatch()..start();
+        final initialPosition = playbackInitialPosition(plan, position);
         _suppressVolumePersistence = !_television;
         try {
           await _player
@@ -3369,8 +3370,8 @@ class _PlayerScreenState extends State<PlayerScreen>
               Media(
                 plan.url,
                 httpHeaders: plan.headers,
-                start: position > 0
-                    ? Duration(milliseconds: (position * 1000).round())
+                start: initialPosition > 0
+                    ? Duration(milliseconds: (initialPosition * 1000).round())
                     : null,
               ),
               play: _foreground && _playIntent,
