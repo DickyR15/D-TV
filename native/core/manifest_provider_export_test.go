@@ -120,7 +120,7 @@ func TestManifestValidCategoryContract(t *testing.T) {
 			t.Fatalf("category=%s result=%s err=%v", tc.input, raw, err)
 		}
 	}
-	for _, input := range []string{`[null]`, `[1]`, `[{}]`, `[]`, `["a","b"]`, `["` + strings.Repeat("x", 257) + `"]`} {
+	for _, input := range []string{`[null]`, `[1]`, `[{}]`, `[]`, `["a","b"]`, `["`+strings.Repeat("x", 257)+`"]`} {
 		if _, err := r.callProviderExport("validCategory", []byte(input)); err == nil {
 			t.Fatal("invalid category input accepted")
 		}
