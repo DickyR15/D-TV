@@ -77,3 +77,7 @@ Route the actual metadata-only detailExport bridge through the common bounded Pr
 ## Public playback deadline precedence
 
 Preserve the bounded resolver's cancellation/deadline error instead of replacing it with a late upstream verification error. Add cancellation, parent deadline and verifier deadline regressions. This improves failure classification; it does not supply an authorized production media source or restore full episodes.
+
+## Public page HTTP cancellation boundary
+
+The independently bounded eight-second detail/player-page verifier now checks its own context before each request, immediately after each response, and before returning parsed media. Extract the reader boundary for deterministic cancellation regressions (before any request, during detail, during player, and deadline with a late transport error). No endpoint, credentials, access checks, JS grants, or playback sources changed. Live public HTML still lacks media for episodes two and three; this is failure handling, not full-episode restoration.

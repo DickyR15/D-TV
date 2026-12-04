@@ -22,7 +22,19 @@ func (d *Downloader) verifyHongguoPublicWebEpisode(ctx context.Context, seriesID
 func (d *Downloader) verifyHongguoPublicWebEpisodeNumber(ctx context.Context, seriesID, videoID string, number int) (providerMedia, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	body, err := d.fetchProviderText(ctx, hongguoBaseURL+"/detail?series_id="+url.QueryEscape(seriesID), hongguoBaseURL+"/")
+	return verifyHongguoPublicWebEpisodeWithReader(ctx, seriesID, videoID, number, d.fetchProviderText)
+}
+
+type hongguoPublicPageReader func(context.Context, string, string) (string, error)
+
+func verifyHongguoPublicWebEpisodeWithReader(ctx context.Context, seriesID, videoID string, number int, read hongguoPublicPageReader) (providerMedia, error) {
+	if err := ctx.Err(); err != nil {
+		return providerMedia{}, err
+	}
+	body, err := read(ctx, hongguoBaseURL+"/detail?series_id="+url.QueryEscape(seriesID), hongguoBaseURL+"/")
+	if contextErr := ctx.Err(); contextErr != nil {
+		return providerMedia{}, contextErr
+	}
 	if err != nil {
 		return providerMedia{}, err
 	}
@@ -37,11 +49,21 @@ func (d *Downloader) verifyHongguoPublicWebEpisodeNumber(ctx context.Context, se
 			return providerMedia{}, scopeErr
 		}
 	}
-	body, err = d.fetchProviderText(ctx, hongguoBaseURL+path, hongguoBaseURL+"/")
+	if err := ctx.Err(); err != nil {
+		return providerMedia{}, err
+	}
+	body, err = read(ctx, hongguoBaseURL+path, hongguoBaseURL+"/")
+	if contextErr := ctx.Err(); contextErr != nil {
+		return providerMedia{}, contextErr
+	}
 	if err != nil {
 		return providerMedia{}, err
 	}
-	return hongguoPublicWebMediaFromPage(body, seriesID, identity)
+	media, err := hongguoPublicWebMediaFromPage(body, seriesID, identity)
+	if contextErr := ctx.Err(); contextErr != nil {
+		return providerMedia{}, contextErr
+	}
+	return media, err
 }
 
 // Independent verification above is also used by the imported JS resolver.

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	openhongguo "github.com/beilunyang/openhongguo/sdk"
 )
@@ -207,5 +208,45 @@ func TestHongguoPublicWebProductionDirectModule(t *testing.T) {
 	media, err := d.resolveProviderMedia(ctx, task)
 	if err != nil || media.URL != "https://v.qznovelvod.com/episode.mp4" || media.Quality != 1080 || calls != 2 {
 		t.Fatalf("public production direct module failed: calls=%d quality=%d err=%v", calls, media.Quality, err)
+	}
+}
+
+func TestHongguoPublicWebReaderCancellation(t *testing.T) {
+	const sid = "7710822671759461438"
+	const vid = "7710822671759461439"
+	for _, stage := range []int{0, 1, 2} {
+		ctx, cancel := context.WithCancel(context.Background())
+		if stage == 0 {
+			cancel()
+		}
+		calls := 0
+		media, err := verifyHongguoPublicWebEpisodeWithReader(ctx, sid, vid, 1, func(_ context.Context, _, _ string) (string, error) {
+			calls++
+			if calls == stage {
+				cancel()
+				return "", errors.New("late transport error")
+			}
+			return publicWebDetailFixture, nil
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) || media.URL != "" || calls != stage {
+			t.Fatalf("stage=%d calls=%d error=%v", stage, calls, err)
+		}
+	}
+}
+
+func TestHongguoPublicWebReaderDeadline(t *testing.T) {
+	const sid = "7710822671759461438"
+	const vid = "7710822671759461439"
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	calls := 0
+	media, err := verifyHongguoPublicWebEpisodeWithReader(ctx, sid, vid, 1, func(ctx context.Context, _, _ string) (string, error) {
+		calls++
+		<-ctx.Done()
+		return "", errors.New("late transport error")
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || media.URL != "" || calls != 1 {
+		t.Fatalf("deadline masked: calls=%d error=%v", calls, err)
 	}
 }
