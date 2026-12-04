@@ -35,3 +35,36 @@ func TestHongguoPublicVisibleMediaLink(t *testing.T) {
 		}
 	}
 }
+
+func TestHongguoPublicHTMLVideoSource(t *testing.T) {
+	const sid = "7710822671759461438"
+	const vid = "v1_aaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	page := `<script>window._ROUTER_DATA={"loaderData":{"player_page":{"series_id":"` + sid + `","vid":"` + vid + `"}}};</script>`
+	path := "/video/public/" + vid + "/1080p.mp4"
+	for _, markup := range []string{
+		`<video src="` + path + `"></video>`,
+		`<video><source src="` + path + `" type="video/mp4"></video>`,
+	} {
+		media, err := hongguoPublicWebMediaFromPage(page+markup, sid, vid)
+		if err != nil || media.Quality != 1080 || media.URL != hongguoBaseURL+path {
+			t.Fatalf("public video source not preserved: %v", err)
+		}
+	}
+	for _, markup := range []string{
+		`<picture><source src="` + path + `"></picture>`,
+		`<video></video>`,
+		`<video data-preview="true" src="` + path + `"></video>`,
+		`<video data-drm="true" src="` + path + `"></video>`,
+		`<video data-src="` + path + `"></video>`,
+		`<video src="blob:example"></video>`,
+		`<video src="` + path + `?token=secret"></video>`,
+		`<video src="https://other.example` + path + `"></video>`,
+		`<video src="` + strings.Replace(path,vid,"v1_bbbbbbbbbbbbbbbbbbbbbbbbbbb",1) + `"></video>`,
+		`<video src="` + path + `"></video><video src="` + path + `"></video>`,
+		`<video src="` + path + `"><source src="` + strings.Replace(path,"1080p","720p",1) + `"></video>`,
+	} {
+		if _, err := hongguoPublicWebMediaFromPage(page+markup, sid, vid); err == nil {
+			t.Fatal("ambiguous, non-public, or unrelated source accepted")
+		}
+	}
+}

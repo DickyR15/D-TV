@@ -9,9 +9,9 @@ import (
 )
 
 // Called only after the public detail scope and the player page's exact
-// series/episode identity were independently confirmed. The visible anchor
-// is an explicit public offering, not an inferred or generated CDN address.
-// Reject other links and any explicit protected/preview player metadata.
+// series/episode identity were independently confirmed. Accept the literal
+// source of an official public HTML video or explicitly labeled anchor.
+// Never synthesize a URL or substitute an episode or a protected stream.
 func hongguoPublicVisibleMedia(body string, page map[string]any, videoID string) (providerMedia, bool) {
 	if !hongguoPublicOpaqueID(videoID) {
 		return providerMedia{}, false
@@ -38,58 +38,83 @@ func hongguoPublicVisibleMedia(body string, page map[string]any, videoID string)
 	}
 	var selected providerMedia
 	ambiguous := false
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "a" {
-			text := strings.TrimSpace(label(n))
-			if text == "打开视频" || text == "打開影片" {
+	add := func(raw string) bool {
+		u, err := url.Parse(raw)
+		if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || u.Opaque != "" {
+			return false
+		}
+		if u.IsAbs() {
+			if u.Scheme != "https" || u.Host != "hongguoduanju.com" {
+				return false
+			}
+		} else if u.Host != "" || !strings.HasPrefix(raw, "/video/public/") {
+			return false
+		}
+		prefix := "/video/public/" + videoID + "/"
+		if !strings.HasPrefix(u.Path, prefix) {
+			return false
+		}
+		filename := strings.TrimPrefix(u.Path, prefix)
+		quality := 0
+		switch filename {
+		case "360p.mp4", "480p.mp4", "540p.mp4", "720p.mp4", "1080p.mp4", "2160p.mp4":
+			quality, _ = strconv.Atoi(strings.TrimSuffix(filename, "p.mp4"))
+		default:
+			return false
+		}
+		address := u.String()
+		if !u.IsAbs() {
+			address = hongguoBaseURL + address
+		}
+		if !isProviderHTTPMediaURL(address) {
+			return false
+		}
+		if selected.URL != "" && selected.URL != address {
+			ambiguous = true
+		}
+		selected = providerMedia{URL: address, Referer: hongguoBaseURL + "/", Quality: quality}
+		return true
+	}
+	videoCount := 0
+	blocked := false
+	var walk func(*html.Node, bool)
+	walk = func(n *html.Node, insideVideo bool) {
+		if n.Type == html.ElementNode {
+			isVideo := n.Data == "video"
+			isSource := n.Data == "source" && insideVideo
+			if isVideo {
+				videoCount++
+			}
+			if isVideo || isSource {
 				for _, attr := range n.Attr {
-					if attr.Key != "href" {
-						continue
-					}
-					u, err := url.Parse(attr.Val)
-					if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || u.Opaque != "" {
-						continue
-					}
-					if u.IsAbs() {
-						if u.Scheme != "https" || u.Host != "hongguoduanju.com" {
-							continue
+					switch strings.ToLower(attr.Key) {
+					case "data-preview", "data-drm", "data-encrypted", "data-license", "data-key", "data-src", "hidden":
+						blocked = true
+					case "src":
+						if strings.TrimSpace(attr.Val) != "" && !add(attr.Val) {
+							blocked = true
 						}
-					} else if u.Host != "" || !strings.HasPrefix(attr.Val, "/video/public/") {
-						continue
 					}
-					prefix := "/video/public/" + videoID + "/"
-					if !strings.HasPrefix(u.Path, prefix) {
-						continue
-					}
-					filename := strings.TrimPrefix(u.Path, prefix)
-					quality := 0
-					switch filename {
-					case "360p.mp4", "480p.mp4", "540p.mp4", "720p.mp4", "1080p.mp4", "2160p.mp4":
-						quality, _ = strconv.Atoi(strings.TrimSuffix(filename, "p.mp4"))
-					default:
-						continue
-					}
-					address := u.String()
-					if !u.IsAbs() {
-						address = hongguoBaseURL + address
-					}
-					if !isProviderHTTPMediaURL(address) {
-						continue
-					}
-					if selected.URL != "" && selected.URL != address {
-						ambiguous = true
-					}
-					selected = providerMedia{URL: address, Referer: hongguoBaseURL + "/", Quality: quality}
 				}
 			}
+			if n.Data == "a" {
+				text := strings.TrimSpace(label(n))
+				if text == "打开视频" || text == "打開影片" {
+					for _, attr := range n.Attr {
+						if attr.Key == "href" {
+							add(attr.Val)
+						}
+					}
+				}
+			}
+			insideVideo = insideVideo || isVideo
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
+			walk(c, insideVideo)
 		}
 	}
-	walk(root)
-	if ambiguous || selected.URL == "" {
+	walk(root, false)
+	if blocked || videoCount > 1 || ambiguous || selected.URL == "" {
 		return providerMedia{}, false
 	}
 	return selected, true
