@@ -18,6 +18,10 @@ func hongguoPlaybackAccessStatus(err error) (string, string) {
 		return "available", "播放介接正常"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "interrupted", "播放請求已取消或逾時"
+	case errors.Is(err, errHongguoFullEpisodeUnverified):
+		return "full_episode_unverified", "紅果目前僅提供未確認為完整正片的公開影片，已停止試看片段播放"
+	case errors.Is(err, errHongguoPublicMediaMissing):
+		return "full_episode_unavailable", "紅果目前未提供此集可確認的公開正片網址"
 	case errors.Is(err, openhongguo.ErrDRMProtected):
 		return "protected_media", "此影片需要平台支援的授權播放環境"
 	case errors.Is(err, openhongguo.ErrChallengeRequired):
@@ -51,12 +55,12 @@ func hongguoPlaybackAccessStatus(err error) (string, string) {
 	}
 }
 
-// Native UI codes are intentionally limited to observed authorization
-// failures. No inference from HTTP 200 with an empty body.
+// Native UI codes report observed access and full-episode availability
+// failures. Neither a missing URL nor an empty response proves login is required.
 func hongguoAuthorizationFailureCode(err error) string {
 	status, _ := hongguoPlaybackAccessStatus(err)
 	switch status {
-	case "signature_rejected", "authentication_required", "verification_required", "protected_media", "access_rejected":
+	case "signature_rejected", "authentication_required", "verification_required", "protected_media", "access_rejected", "full_episode_unverified", "full_episode_unavailable":
 		return "hongguo_" + status
 	default:
 		return ""

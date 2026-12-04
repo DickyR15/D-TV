@@ -3488,7 +3488,8 @@ class _PlayerScreenState extends State<PlayerScreen>
               _hongguoAuthorizationCode = widget.detail.drama.source == 'hongguo' && error is AppFailure &&
                   const {'hongguo_signature_rejected', 'hongguo_authentication_required',
                     'hongguo_verification_required', 'hongguo_protected_media',
-                    'hongguo_access_rejected'}.contains(error.code) ? error.code : '';
+                    'hongguo_access_rejected', 'hongguo_full_episode_unverified',
+                    'hongguo_full_episode_unavailable'}.contains(error.code) ? error.code : '';
               _error = error is AppFailure
                   ? error.message
                   : error is TimeoutException
@@ -5021,11 +5022,19 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ColoredBox(
                   color: Colors.black.withValues(alpha: .9),
                   child: StatusPanel(
-                    title: _hongguoAuthorizationCode == 'hongguo_protected_media'
-                        ? '需要平台授權播放' : _hongguoAuthorizationCode == 'hongguo_signature_rejected'
-                        ? '紅果 API 驗證未通過' : '暫時無法播放',
+                    title: switch (_hongguoAuthorizationCode) {
+                      'hongguo_protected_media' => '需要平台授權播放',
+                      'hongguo_signature_rejected' => '紅果 API 驗證未通過',
+                      'hongguo_full_episode_unverified' ||
+                      'hongguo_full_episode_unavailable' => '目前沒有完整正片來源',
+                      _ => '暫時無法播放',
+                    },
                     message: uiTraditional(_error!),
-                    onRetry: _hongguoAuthorizationCode.isEmpty ? () => _retry() : null,
+                    onRetry: _hongguoAuthorizationCode.isEmpty ||
+                            _hongguoAuthorizationCode == 'hongguo_full_episode_unverified' ||
+                            _hongguoAuthorizationCode == 'hongguo_full_episode_unavailable'
+                        ? () => _retry()
+                        : null,
                     action: _localFailure ? '重試本機播放' : '重試播放',
                     secondaryAction: Wrap(
                       spacing: 12,

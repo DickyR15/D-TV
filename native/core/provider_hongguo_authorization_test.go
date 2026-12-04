@@ -16,6 +16,8 @@ func TestHongguoAuthorizationUIClassification(t *testing.T) {
   {openhongguo.ErrAuthenticationRequired,"hongguo_authentication_required"},
   {errManifestPlaybackLogin,"hongguo_authentication_required"},
   {errManifestPlaybackInvocation,""},
+  {errHongguoFullEpisodeUnverified,"hongguo_full_episode_unverified"},
+  {errHongguoPublicMediaMissing,"hongguo_full_episode_unavailable"},
   {openhongguo.ErrChallengeRequired,"hongguo_verification_required"},
   {openhongguo.ErrAnonymousLimited,""},
   {openhongguo.ErrTransport,""},
