@@ -15,21 +15,39 @@ type catPawPublicCatalogScriptKey struct{}
 // registry. Only the digest-pinned public catalogue parser may consume a
 // bounded, metadata-only snapshot. No provider fetch, account or play host.
 func withCatPawPublicCatalogScript(ctx context.Context, root string) context.Context {
+	script, err := readPinnedCatPawReview(root)
+	if err != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, catPawPublicCatalogScriptKey{}, script)
+}
+
+// Recheck exact bytes on every cache read, including offline startup.
+func readPinnedCatPawReview(root string) (string, error) {
 	path := hongguoCatPawReviewPath(root)
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > catPawScriptLimit {
-		return ctx
+		return "", errors.New("紅果單檔快取不存在或格式無效")
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return ctx
+		return "", err
 	}
 	defer f.Close()
 	body, err := io.ReadAll(io.LimitReader(f, catPawScriptLimit+1))
 	if err != nil || len(body) > catPawScriptLimit || hongguoModuleDigest(string(body)) != hongguoCatPawReviewDigest {
-		return ctx
+		return "", errors.New("紅果單檔快取 SHA-256 不符")
 	}
-	return context.WithValue(ctx, catPawPublicCatalogScriptKey{}, string(body))
+	return string(body), nil
+}
+
+func reviewCachedHongguoCatPaw(ctx context.Context, root string) error {
+	script, err := readPinnedCatPawReview(root)
+	if err != nil {
+		return err
+	}
+	_, err = reviewOriginalHongguoCatPaw(ctx, script)
+	return err
 }
 
 func reconcileDownloadedCatPawCatalog(ctx context.Context, route string, rows []Drama) ([]Drama, error) {

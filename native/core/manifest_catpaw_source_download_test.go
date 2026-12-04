@@ -73,4 +73,27 @@ func TestOriginalHongguoCatPawReviewDownload(t *testing.T) {
 		t.Fatal("missing endpoint accepted")
 	}
 	check()
+	if err := reviewCachedHongguoCatPaw(context.Background(), root); err != nil {
+		t.Fatal("verified source unavailable offline", err)
+	}
+	ctx := withCatPawPublicCatalogScript(context.Background(), root)
+	if ctx.Value(manifestRankingScriptKey{}) != nil {
+		t.Fatal("review cache entered active module registry")
+	}
+	row := catPawSnapshotFixture()
+	for _, route := range []string{"real-drama?page=1", "comic-drama?page=2", "ai-drama?page=1"} {
+		got, err := reconcileDownloadedCatPawCatalog(ctx, route, []Drama{row})
+		if err != nil || len(got) != 1 || got[0].SourceID != row.SourceID {
+			t.Fatal("download-to-offline-public-catalog contract failed", err)
+		}
+	}
+	if err := os.WriteFile(hongguoCatPawReviewPath(root), []byte("tampered"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reviewCachedHongguoCatPaw(context.Background(), root); err == nil {
+		t.Fatal("tampered local cache accepted")
+	}
+	if ctx := withCatPawPublicCatalogScript(context.Background(), root); ctx.Value(catPawPublicCatalogScriptKey{}) != nil {
+		t.Fatal("tampered source entered metadata context")
+	}
 }
