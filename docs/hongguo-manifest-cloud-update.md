@@ -73,3 +73,7 @@ Run 47347883305 failed Flutter test compilation because the added test reference
 ## Live detail export compatibility
 
 Route the actual metadata-only detailExport bridge through the common bounded Provider invocation, retaining the same exclusive cache gate through settled Goja Promise completion. JS host.exclusive callbacks remain synchronous and non-reentrant. Native metadata projection, exact chapter identity and VIP flags remain authoritative; no additional network or playback grants. The detail export result is bounded to the common 512 KiB limit, consistent with the snapshot cache limit. Add settled/rejected/pending/thenable and forged identity tests, and run the existing native metadata snapshot fixture against the verified live cloud script in the endpoint test. This improves future module compatibility and tests the deployed module's actual metadata export; it does not restore production full-episode media.
+
+## Public playback deadline precedence
+
+Preserve the bounded resolver's cancellation/deadline error instead of replacing it with a late upstream verification error. Add cancellation, parent deadline and verifier deadline regressions. This improves failure classification; it does not supply an authorized production media source or restore full episodes.

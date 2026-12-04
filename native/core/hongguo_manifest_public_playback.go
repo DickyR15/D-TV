@@ -36,6 +36,9 @@ func manifestPublicPlayback(ctx context.Context,task Task,script string,lookup m
  media,e:=manifestV1ResolveDirect(ctx,task,script,verify)
  if ctx.Err()!=nil{return providerMedia{},false,ctx.Err()}
  if e==nil{return media,true,nil}
+ // The resolver's own bounded context can expire before the caller's.
+ // Preserve that deadline rather than masking it with an upstream error.
+ if errors.Is(e,context.DeadlineExceeded)||errors.Is(e,context.Canceled){return providerMedia{},false,e}
  // A failed module must never return the independently verified media as
  // a fallback. Preserve the verifier's denial or error.
  if lookedUp&&lookupErr!=nil{return providerMedia{},false,lookupErr}

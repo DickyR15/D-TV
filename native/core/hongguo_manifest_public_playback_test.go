@@ -4,6 +4,7 @@ import(
  "context"
  "errors"
  "testing"
+ "time"
 )
 func TestManifestPublicPlaybackIndependent(t *testing.T){
  task,approved:=manifestV1PlaybackFixture()
@@ -100,4 +101,36 @@ func TestManifestPublicVerificationDiagnosticCodes(t *testing.T){
  }{
   if got:=manifestPublicVerificationCode(tc.err);got!=tc.want{t.Fatalf("verification code=%q want=%q",got,tc.want)}
  }
+}
+
+func TestManifestPublicPlaybackCancellationTakesPriority(t *testing.T) {
+ task,_:=manifestV1PlaybackFixture()
+ const script=`module.exports.resolveMedia=()=>{throw Error("unexpected invocation")}`
+ for _,tc:=range []struct{name string;makeContext func(context.Context)(context.Context,context.CancelFunc);want error}{
+  {"cancel",context.WithCancel,context.Canceled},
+  {"deadline",func(ctx context.Context)(context.Context,context.CancelFunc){return context.WithTimeout(ctx,50*time.Millisecond)},context.DeadlineExceeded},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   parent,cancel:=tc.makeContext(context.WithValue(context.Background(),manifestRankingScriptKey{},script))
+   defer cancel()
+   calls:=0
+   media,ok,err:=manifestPublicPlayback(parent,task,script,func(ctx context.Context,_,_ string)(providerMedia,error){
+    calls++
+    if tc.want==context.Canceled{cancel()}
+    <-ctx.Done()
+    return providerMedia{},errors.New("upstream error after context ended")
+   })
+   if !errors.Is(err,tc.want)||ok||media.URL!=""||calls!=1{t.Fatalf("cancellation masked or media returned: %v, %v, %d",err,ok,calls)}
+  })
+ }
+}
+
+func TestManifestPublicPlaybackVerifierDeadline(t *testing.T) {
+ task,_:=manifestV1PlaybackFixture()
+ const script=`module.exports.resolveMedia=()=>{throw Error("unexpected invocation")}`
+ ctx:=context.WithValue(context.Background(),manifestRankingScriptKey{},script)
+ media,ok,err:=manifestPublicPlayback(ctx,task,script,func(context.Context,string,string)(providerMedia,error){
+  return providerMedia{},context.DeadlineExceeded
+ })
+ if !errors.Is(err,context.DeadlineExceeded)||ok||media.URL!=""{t.Fatal("deadline lost",err)}
 }
