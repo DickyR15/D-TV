@@ -72,7 +72,9 @@ func hongguoPublicVisibleMedia(body string, page map[string]any, videoID string)
 		if selected.URL != "" && selected.URL != address {
 			ambiguous = true
 		}
-		selected = providerMedia{URL: address, Referer: hongguoBaseURL + "/", Quality: quality, fullEpisodeUnverified: true}
+		// A literal same-origin public MP4 uses the standard website HTTP client.
+		// Preserve the unverified full-episode marker through native playback.
+		selected = providerMedia{URL: address, Referer: hongguoBaseURL + "/", Quality: quality, StandardHTTP: true, fullEpisodeUnverified: true}
 		return true
 	}
 	videoCount := 0

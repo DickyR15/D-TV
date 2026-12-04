@@ -13,7 +13,7 @@ func TestHongguoPublicVisibleMediaLink(t *testing.T) {
 	link := `<a href="/video/public/` + vid + `/360p.mp4">打开视频</a>`
 	body := page + link
 	media, err := hongguoPublicWebMediaFromPage(body, sid, vid)
-	if err != nil || !media.fullEpisodeUnverified || media.Quality != 360 || media.URL != "https://hongguoduanju.com/video/public/"+vid+"/360p.mp4" {
+	if err != nil || !media.StandardHTTP || !media.fullEpisodeUnverified || media.Quality != 360 || media.URL != "https://hongguoduanju.com/video/public/"+vid+"/360p.mp4" {
 		t.Fatalf("explicit public link not accepted: %v", err)
 	}
 	for _, bad := range []string{
@@ -46,7 +46,7 @@ func TestHongguoPublicHTMLVideoSource(t *testing.T) {
 		`<video><source src="` + path + `" type="video/mp4"></video>`,
 	} {
 		media, err := hongguoPublicWebMediaFromPage(page+markup, sid, vid)
-		if err != nil || media.Quality != 1080 || media.URL != hongguoBaseURL+path {
+		if err != nil || !media.StandardHTTP || !media.fullEpisodeUnverified || media.Quality != 1080 || media.URL != hongguoBaseURL+path {
 			t.Fatalf("public video source not preserved: %v", err)
 		}
 	}
