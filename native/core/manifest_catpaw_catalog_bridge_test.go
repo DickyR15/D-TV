@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -39,10 +40,20 @@ func TestOriginalHongguoCatPawCatalogBridge(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
+	engine := &nativeEngine{directory:root}
+	ready := engine.hongguoManifestCloud.beginReviewRefresh()
+	pending := engine.catPawPublicCatalogContext(context.Background())
+	if pending.Value(catPawPublicCatalogPendingKey{}) == nil {
+		t.Fatal("first-start review download not coordinated")
+	}
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx := withCatPawPublicCatalogScript(context.Background(), root)
+	close(ready)
+	if got, err := awaitCatPawPublicCatalogScript(pending); err != nil || got != string(body) {
+		t.Fatal("first catalogue cannot see completed source download", err)
+	}
+	ctx := engine.catPawPublicCatalogContext(context.Background())
 	if ctx.Value(catPawPublicCatalogScriptKey{}) == nil {
 		t.Fatal("verified source unavailable")
 	}
@@ -60,5 +71,26 @@ func TestOriginalHongguoCatPawCatalogBridge(t *testing.T) {
 		if _, err := reconcileDownloadedCatPawCatalog(ctx, route, []Drama{row}); err == nil {
 			t.Fatal("invalid route accepted")
 		}
+	}
+}
+
+func TestCatPawCatalogBridgeStartupCancellation(t *testing.T) {
+	engine := &nativeEngine{directory: t.TempDir()}
+	base := context.Background()
+	if ctx := engine.catPawPublicCatalogContext(base); ctx.Value(catPawPublicCatalogPendingKey{}) != nil {
+		t.Fatal("unconfigured review introduced wait")
+	}
+	ready := engine.hongguoManifestCloud.beginReviewRefresh()
+	ctx, cancel := context.WithCancel(engine.catPawPublicCatalogContext(base))
+	cancel()
+	if _, err := awaitCatPawPublicCatalogScript(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal("startup wait did not preserve cancellation", err)
+	}
+	close(ready)
+	if _, err := awaitCatPawPublicCatalogScript(engine.catPawPublicCatalogContext(base)); err == nil {
+		t.Fatal("missing cache accepted after refresh")
+	}
+	if ctx := engine.catPawPublicCatalogContext(base); ctx.Value(manifestRankingScriptKey{}) != nil {
+		t.Fatal("catalogue refresh affected playback registry")
 	}
 }

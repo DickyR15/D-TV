@@ -52,6 +52,7 @@ type hongguoManifestCloudState struct {
  registry manifestVerifiedRegistry
  readyMu sync.RWMutex
  ready chan struct{}
+ reviewReady chan struct{}
 }
 
 func hongguoModuleVersion(raw string)([3]int,error){
@@ -151,7 +152,11 @@ func (engine *nativeEngine) startHongguoManifestCloud(){
    engine.refreshHongguoManifestCloud(ed25519.PublicKey(key),u.String())
   }()
   go engine.checkHongguoCloudProbe(ed25519.PublicKey(key),u.String())
-  go engine.checkHongguoCatPawReview(ed25519.PublicKey(key),u.String())
+  reviewReady:=engine.hongguoManifestCloud.beginReviewRefresh()
+  go func(){
+   defer close(reviewReady)
+   engine.checkHongguoCatPawReview(ed25519.PublicKey(key),u.String())
+  }()
  })
 }
 func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,address string){

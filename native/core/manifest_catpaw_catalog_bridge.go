@@ -7,9 +7,70 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"time"
 )
 
 type catPawPublicCatalogScriptKey struct{}
+
+type catPawPublicCatalogPendingKey struct{}
+
+type catPawPublicCatalogPending struct {
+	root string
+	ready <-chan struct{}
+}
+
+func (s *hongguoManifestCloudState) beginReviewRefresh() chan struct{} {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	s.reviewReady = make(chan struct{})
+	return s.reviewReady
+}
+
+// Catalog-only startup coordination. Do not block app startup, search,
+// playback, or an already cached catalogue on the review download.
+func (engine *nativeEngine) catPawPublicCatalogContext(ctx context.Context) context.Context {
+	ctx = withCatPawPublicCatalogScript(ctx, engine.directory)
+	if ctx.Value(catPawPublicCatalogScriptKey{}) != nil {
+		return ctx
+	}
+	state := &engine.hongguoManifestCloud
+	state.readyMu.RLock()
+	ready := state.reviewReady
+	state.readyMu.RUnlock()
+	if ready == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, catPawPublicCatalogPendingKey{}, catPawPublicCatalogPending{root:engine.directory, ready:ready})
+}
+
+func awaitCatPawPublicCatalogScript(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if script, _ := ctx.Value(catPawPublicCatalogScriptKey{}).(string); script != "" {
+		return script, nil
+	}
+	pending, ok := ctx.Value(catPawPublicCatalogPendingKey{}).(catPawPublicCatalogPending)
+	if !ok || pending.ready == nil {
+		return "", errors.New("紅果單檔公開分類尚未驗證")
+	}
+	// Wait only after the existing public metadata fetch. One bounded wait
+	// allows an in-flight first-start download to finish without blocking
+	// unrelated operations. The native catalogue remains the fallback.
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-pending.ready:
+	case <-timer.C:
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return readPinnedCatPawReview(pending.root)
+}
+
 
 // The downloaded review source is not installed in the executable module
 // registry. Only the digest-pinned public catalogue parser may consume a
@@ -51,7 +112,10 @@ func reviewCachedHongguoCatPaw(ctx context.Context, root string) error {
 }
 
 func reconcileDownloadedCatPawCatalog(ctx context.Context, route string, rows []Drama) ([]Drama, error) {
-	script, _ := ctx.Value(catPawPublicCatalogScriptKey{}).(string)
+	script, err := awaitCatPawPublicCatalogScript(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if len(script) == 0 || hongguoModuleDigest(script) != hongguoCatPawReviewDigest {
 		return nil, errors.New("紅果單檔公開分類尚未驗證")
 	}
