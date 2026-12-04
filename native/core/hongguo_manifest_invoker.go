@@ -67,7 +67,7 @@ func (r *manifestV1Runtime) callExport(name string, encoded []byte)(goja.Value,e
  program:=manifestModuleInvoker
  metadata:=manifestMetadataExport(name)
  if metadata {program=manifestMetadataInvoker}
- playback:=name=="resolveMedia"
+ playback:=name=="resolveMedia"||name=="play"
  if playback {program=manifestPlaybackInvoker}
  factory,err:=r.vm.RunProgram(program)
  if err!=nil{return nil,err}

@@ -23,6 +23,8 @@ func (r *manifestV1Runtime) callProviderExport(method string, encoded []byte) (j
 		arity, limit = 1, 512<<10
 	case "resolveMedia":
 		arity, limit = 1, 32<<10
+	case "play":
+		arity, limit = 3, 32<<10
 	default:
 		return nil, errors.New("不支援的 Provider 匯出函式")
 	}

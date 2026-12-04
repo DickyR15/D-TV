@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 )
@@ -51,10 +50,6 @@ func manifestV1ResolveDirect(parent context.Context, task Task, script string, v
 	if e != nil {
 		return media, e
 	}
-	encoded, e := json.Marshal([]any{input})
-	if e != nil || len(encoded) > 16<<10 {
-		return media, errors.New("紅果 JS 播放參數無效")
-	}
 	check := func() (providerMedia, error) { return current, r.ctx.Err() }
 	if e = installManifestApprovedMediaHost(r, check); e != nil {
 		return media, e
@@ -65,7 +60,7 @@ func manifestV1ResolveDirect(parent context.Context, task Task, script string, v
 	if e = r.load(script); e != nil {
 		return media, e
 	}
-	result, e := r.callProviderExport("resolveMedia", encoded)
+	result, e := r.callManifestPlaybackExport(input, manifestV1ApprovedPlayback{SeriesID: series, VideoID: video, Media: current})
 	if e != nil {
 		return media, manifestPlaybackInvocationError(r.ctx, e)
 	}
