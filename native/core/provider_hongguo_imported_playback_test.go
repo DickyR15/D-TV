@@ -78,3 +78,40 @@ func TestHongguoSignedResolverCatPawEnvelope(t *testing.T) {
 		}
 	}
 }
+
+func TestHongguoSignedResolverSettledCatPawPromise(t *testing.T) {
+	task, approved := manifestV1PlaybackFixture()
+	const script = `module.exports.resolveMedia=async function(task){
+		const url=await Promise.resolve(task.chapter.videoUrl);
+		return {parse:0,url,header:{"Referer":"https://other.example.test/"}};
+	}`
+	ctx := context.WithValue(context.Background(), manifestRankingScriptKey{}, script)
+	calls := 0
+	verify := func(context.Context) (providerMedia, error) {
+		calls++
+		return approved.Media, nil
+	}
+	got, err := manifestV1ResolveDirect(ctx, task, script, verify)
+	if err != nil || calls != 1 || got.URL != approved.Media.URL || got.Referer != approved.Media.Referer || got.Quality != approved.Media.Quality {
+		t.Fatalf("settled CatPaw playback result rejected: %v, calls=%d", err, calls)
+	}
+	if _, err := manifestV1PlaybackOffline(ctx, script, task, approved); err != nil {
+		t.Fatalf("offline result contract differs: %v", err)
+	}
+	for _, bad := range []string{
+		`module.exports.resolveMedia=()=>new Promise(()=>{})`,
+		`module.exports.resolveMedia=async()=>{throw Error("denied")}`,
+		`module.exports.resolveMedia=()=>({then:()=>{throw Error("unsupported")}})`,
+		`module.exports.resolveMedia=async task=>({url:task.chapter.videoUrl})`,
+		`module.exports.resolveMedia=async task=>({parse:1,url:task.chapter.videoUrl})`,
+		`module.exports.resolveMedia=async()=>({parse:0,url:"https://other.example.test/denied.mp4"})`,
+		`module.exports.resolveMedia=async task=>({parse:0,url:task.chapter.videoUrl,cencKey:"denied"})`,
+		`module.exports.resolveMedia=async()=>host.fetch({url:"https://other.example.test/"})`,
+	} {
+		badCtx := context.WithValue(context.Background(), manifestRankingScriptKey{}, bad)
+		before := calls
+		if _, err := manifestV1ResolveDirect(badCtx, task, bad, verify); err == nil || calls != before+1 {
+			t.Fatal("unsupported async result accepted or verification repeated")
+		}
+	}
+}

@@ -8,7 +8,7 @@ import (
 // Adapted from Xanerix/guoapp native/core/module_script.go,
 // commit 6cf9e52934dfb268c85ab70bfafd95d4d8245f3b, GPL-3.0.
 // Keep upstream CommonJS invocation semantics and D-TV's existing
-// synchronous playback and request-specific host capability boundary.
+// synchronous contract for ordinary exports and request-specific host capability boundary.
 var manifestModuleInvoker = goja.MustCompile("manifest-module-invoker", `(function(exports) {
 	return function(name, encoded) {
 		var target = exports[name];
@@ -32,6 +32,26 @@ var manifestMetadataInvoker = goja.MustCompile("manifest-metadata-invoker", `(fu
  };
 })`,true)
 
+// Permit a settled Promise only for the CatPaw playback result envelope.
+// The ordinary synchronous Manifest API 1 result stays unchanged. No
+// event loop, extra network capability or authorization is introduced.
+var manifestPlaybackInvoker = goja.MustCompile("manifest-playback-invoker", `(function(exports) {
+ return function(name, encoded) {
+  const target=exports[name];
+  if(typeof target!=="function")throw Error("missing playback export");
+  const result=target.apply(exports,JSON.parse(encoded));
+  if(result instanceof Promise) {
+   return result.then(value=>{
+    if(!value || typeof value!=="object" || Array.isArray(value) ||
+       !Object.prototype.hasOwnProperty.call(value,"parse"))throw Error("unsupported async playback result");
+    return JSON.stringify(value);
+   });
+  }
+  if(result && typeof result.then==="function")throw Error("unsupported thenable");
+  return JSON.stringify(result===undefined ? null : result);
+ };
+})`,true)
+
 func manifestMetadataExport(name string)bool {
  switch name {
  case "categories","catalogPage","search","rankingPage","detail":return true
@@ -47,6 +67,8 @@ func (r *manifestV1Runtime) callExport(name string, encoded []byte)(goja.Value,e
  program:=manifestModuleInvoker
  metadata:=manifestMetadataExport(name)
  if metadata {program=manifestMetadataInvoker}
+ playback:=name=="resolveMedia"
+ if playback {program=manifestPlaybackInvoker}
  factory,err:=r.vm.RunProgram(program)
  if err!=nil{return nil,err}
  bind,ok:=goja.AssertFunction(factory)
@@ -58,8 +80,10 @@ func (r *manifestV1Runtime) callExport(name string, encoded []byte)(goja.Value,e
  value,err:=call(goja.Undefined(),r.vm.ToValue(name),r.vm.ToValue(string(encoded)))
  if e:=r.ctx.Err();e!=nil{return nil,e}
  if err!=nil{return nil,err}
- if metadata {
-  raw,e:=sourceModuleJSONResult(value,512<<10)
+ if metadata || playback {
+  limit:=512<<10
+  if playback {limit=32<<10}
+  raw,e:=sourceModuleJSONResult(value,limit)
   if e!=nil{return nil,e}
   if e:=r.ctx.Err();e!=nil{return nil,e}
   return r.vm.ToValue(raw),nil
