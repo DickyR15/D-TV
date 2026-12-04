@@ -41,3 +41,7 @@ Added an opt-in, exact-grant read-only Fetch-shaped adapter for reviewed catalog
 ## 2026-12-04 review build gate and playback diagnosis
 
 Review branch pushes continue shared Go/Flutter validation and Goja integration tests but do not create four-platform packages. Explicit workflow_dispatch remains available once a change warrants device testing. Existing main, release, PR and tag behavior is unchanged. Public verifier records fixed result codes, quality and declared duration only; candidate availability is explicitly not full-episode verification. Missing public media is distinguished from module failure without expanding access or altering the existing selection policy. Production full episode playback is still blocked on a supported authorized media source.
+
+## 2026-12-04 Manifest metadata Promise compatibility
+
+Allow already-settled native Goja Promises for the five existing metadata exports (categories, catalogPage, search, rankingPage, detail). Preserve synchronous resolveMedia and every existing request-specific host grant. Pending/rejected Promises and arbitrary thenables are rejected; no event loop or concurrent host IO is introduced. Tests cover exact IDs, receiver binding, cancellation/bounds inherited from the existing runtime, and the production-shaped ranking reader with synthetic data. This is metadata compatibility only, not full episode playback or external JS support. No cloud module change.

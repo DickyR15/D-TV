@@ -40,3 +40,19 @@ func TestManifestV1PublicReadRejectsExtraRequests(t *testing.T){
  if _,err:=manifestRankingWithReader(context.Background(),attempt,board,1,read);err==nil{t.Fatal("provider failure accepted")}
  if _,err:=read.get(context.Background());!errors.Is(err,denied)||calls!=1{t.Fatal("provider failure not retained",err,calls)}
 }
+
+func TestManifestAsyncRankingPreservesExactReadBoundary(t *testing.T){
+ board,_:=findRankingBoard("hongguo-hot")
+ calls:=0
+ read:=&manifestV1PublicRead{address:manifestRankingAddress(board,1),fetch:func(context.Context)(string,error){calls++;return `{"id":"1234567890123456789"}`,nil}}
+ const script=`module.exports.rankingPage=async function(board,page){
+ const r=await Promise.resolve(host.fetchText({url:"https://hongguoduanju.com/rank/hot-drama"}));
+ const id=JSON.parse(r.body).id;
+ return {items:[{rank:1,drama:{id:host.dramaId(id),source:host.source,sourceId:id,title:"Fixture"}}],hasMore:false,totalPages:1};
+ }`
+ result,err:=manifestRankingWithReader(context.Background(),script,board,1,read)
+ if err!=nil||len(result.Items)!=1||calls!=1{t.Fatalf("async ranking contract failed: %v %d",err,calls)}
+ read=&manifestV1PublicRead{address:manifestRankingAddress(board,1),fetch:func(context.Context)(string,error){calls++;return "{}",nil}}
+ const bad=`module.exports.rankingPage=async()=>await Promise.resolve(host.fetchText({url:"https://other.example.invalid/"}))`
+ if _,err:=manifestRankingWithReader(context.Background(),bad,board,1,read);err==nil||calls!=1{t.Fatal("async metadata expanded exact read grant")}
+}

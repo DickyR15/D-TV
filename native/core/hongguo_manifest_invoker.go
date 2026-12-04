@@ -8,7 +8,7 @@ import (
 // Adapted from Xanerix/guoapp native/core/module_script.go,
 // commit 6cf9e52934dfb268c85ab70bfafd95d4d8245f3b, GPL-3.0.
 // Keep upstream CommonJS invocation semantics and D-TV's existing
-// thenable rejection and request-specific host capability boundary.
+// synchronous playback and request-specific host capability boundary.
 var manifestModuleInvoker = goja.MustCompile("manifest-module-invoker", `(function(exports) {
 	return function(name, encoded) {
 		var target = exports[name];
@@ -19,12 +19,35 @@ var manifestModuleInvoker = goja.MustCompile("manifest-module-invoker", `(functi
 	};
 })`, true)
 
+// Metadata may await a real, already-settled Goja Promise. No host event
+// loop, background tasks, additional network grants or thenable objects.
+var manifestMetadataInvoker = goja.MustCompile("manifest-metadata-invoker", `(function(exports) {
+ return async function(name, encoded) {
+  const target=exports[name];
+  if(typeof target!=="function")throw Error("missing metadata export");
+  let result=target.apply(exports,JSON.parse(encoded));
+  if(result && typeof result.then==="function" && !(result instanceof Promise))throw Error("unsupported thenable");
+  if(result instanceof Promise) result=await result;
+  return JSON.stringify(result===undefined ? null : result);
+ };
+})`,true)
+
+func manifestMetadataExport(name string)bool {
+ switch name {
+ case "categories","catalogPage","search","rankingPage","detail":return true
+ default:return false
+ }
+}
+
 func (r *manifestV1Runtime) callExport(name string, encoded []byte)(goja.Value,error){
  if err:=r.ctx.Err();err!=nil{return nil,err}
  if len(encoded)>16<<10{return nil,errors.New("module argument limit")}
  module,ok:=r.vm.Get("module").(*goja.Object)
  if !ok{return nil,errors.New("module not initialized")}
- factory,err:=r.vm.RunProgram(manifestModuleInvoker)
+ program:=manifestModuleInvoker
+ metadata:=manifestMetadataExport(name)
+ if metadata {program=manifestMetadataInvoker}
+ factory,err:=r.vm.RunProgram(program)
  if err!=nil{return nil,err}
  bind,ok:=goja.AssertFunction(factory)
  if !ok{return nil,errors.New("module invoker unavailable")}
@@ -34,5 +57,12 @@ func (r *manifestV1Runtime) callExport(name string, encoded []byte)(goja.Value,e
  if !ok{return nil,errors.New("module export invoker unavailable")}
  value,err:=call(goja.Undefined(),r.vm.ToValue(name),r.vm.ToValue(string(encoded)))
  if e:=r.ctx.Err();e!=nil{return nil,e}
- return value,err
+ if err!=nil{return nil,err}
+ if metadata {
+  raw,e:=sourceModuleJSONResult(value,512<<10)
+  if e!=nil{return nil,e}
+  if e:=r.ctx.Err();e!=nil{return nil,e}
+  return r.vm.ToValue(raw),nil
+ }
+ return value,nil
 }
