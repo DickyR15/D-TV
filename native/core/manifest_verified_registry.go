@@ -21,6 +21,13 @@ func (r *manifestVerifiedRegistry) lookup(id string) (hongguoManifestVerifiedRel
 }
 
 func (r *manifestVerifiedRegistry) install(candidate hongguoManifestVerifiedRelease) error {
+	return r.installPersisted(candidate, nil)
+}
+
+// Check the registry and persist the verified package as a single locked
+// transition. A failed disk write must not change the active module, and a
+// conflicting or older candidate must never overwrite the verified cache.
+func (r *manifestVerifiedRegistry) installPersisted(candidate hongguoManifestVerifiedRelease, persist func() error) error {
 	release := candidate.release
 	// Other providers must have their own explicit trust and host policy
 	// before registration is permitted. A signed manifest grants no access.
@@ -43,6 +50,11 @@ func (r *manifestVerifiedRegistry) install(candidate hongguoManifestVerifiedRele
 		}
 		if cmp == 0 {
 			return nil
+		}
+	}
+	if persist != nil {
+		if err := persist(); err != nil {
+			return err
 		}
 	}
 	if r.modules == nil {

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -82,4 +83,32 @@ func TestVerifiedRegistryCloudSelectionSnapshot(t *testing.T) {
 	if _, ok := engine.hongguoManifestCloud.registry.lookup("other"); ok {
 		t.Fatal("unexpected source")
 	}
+}
+
+func TestVerifiedRegistryPersistedTransition(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { t.Fatal(err) }
+	reg := &manifestVerifiedRegistry{}
+	first := signedRegistryFixture(t,pub,priv,"1.0.10","module.exports={}")
+	second := signedRegistryFixture(t,pub,priv,"1.0.11","module.exports={}")
+	conflict := signedRegistryFixture(t,pub,priv,"1.0.10","module.exports={different:true}")
+	if err := reg.install(first); err != nil { t.Fatal(err) }
+	failed := errors.New("fixture disk failure")
+	if err := reg.installPersisted(second,func()error{return failed}); !errors.Is(err,failed) {
+		t.Fatal("disk failure not returned",err)
+	}
+	if active,_:=reg.lookup(sourceHongguo);active.release!=first.release {
+		t.Fatal("failed persistence changed active module")
+	}
+	writes:=0
+	persist:=func()error{writes++;return nil}
+	if err:=reg.installPersisted(conflict,persist);err==nil { t.Fatal("same version conflict accepted") }
+	if writes!=0 {t.Fatal("conflict reached disk writer")}
+	if err:=reg.installPersisted(second,persist);err!=nil {t.Fatal(err)}
+	if active,_:=reg.lookup(sourceHongguo);active.release!=second.release||writes!=1 {
+		t.Fatal("successful persisted transition not installed")
+	}
+	if err:=reg.installPersisted(first,persist);err==nil {t.Fatal("rollback accepted")}
+	if err:=reg.installPersisted(second,persist);err!=nil {t.Fatal(err)}
+	if writes!=1 {t.Fatal("rollback or duplicate reached disk writer")}
 }

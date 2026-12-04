@@ -170,16 +170,20 @@ func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,ad
  // Reverify both cache locations. The registry rejects downgrade and
  // same-version conflicts; the legacy file remains untouched for recovery.
  var verifiedCacheBody []byte
- for _,candidatePath:=range []string{legacyCache,nestedCache,cache}{
+ var verifiedCachePath string
+ var verifiedCacheVersion string
+ // Prefer the canonical signed cache when equally versioned legacy files
+ // disagree. A strictly newer verified legacy package may still migrate.
+ for _,candidatePath:=range []string{cache,legacyCache,nestedCache}{
   if info,e:=os.Lstat(candidatePath);e==nil&&info.Mode().IsRegular()&&info.Size()<=hongguoManifestUpdateLimit{
    if f,e:=os.Open(candidatePath);e==nil{
     body,readErr:=io.ReadAll(io.LimitReader(f,hongguoManifestUpdateLimit+1));f.Close()
-    if readErr==nil{if cached,e:=verify(body);e==nil{if state.install(cached)==nil{verifiedCacheBody=body;log("status=cache_verified version="+cached.release.Version)}}}
+    if readErr==nil{if cached,e:=verify(body);e==nil{if state.install(cached)==nil{if verifiedCachePath==""||compareHongguoModuleVersion(cached.release.Version,verifiedCacheVersion)>0{verifiedCacheBody=body;verifiedCachePath=candidatePath;verifiedCacheVersion=cached.release.Version};log("status=cache_verified version="+cached.release.Version)}}}
    }
   }
  }
  // Copy only a successfully authenticated cached package; keep legacy files.
- if len(verifiedCacheBody)>0 {
+ if len(verifiedCacheBody)>0 && verifiedCachePath!=cache {
   if e:=os.MkdirAll(filepath.Dir(cache),0700);e==nil {
    if e=writeNativeCacheFile(cache,verifiedCacheBody);e!=nil{log("status=cache_migration_failed retained=true")}
   }
@@ -204,8 +208,14 @@ func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,ad
   if candidate.release.Version==current.Version&&candidate.release.ManifestSHA256==current.ManifestSHA256&&candidate.release.ScriptSHA256==current.ScriptSHA256{log("status=current version="+current.Version)}else{log("status=rollback_or_conflict retained=true")}
   return
  }
- if e=os.MkdirAll(filepath.Dir(cache),0700);e!=nil{log("status=cache_write_failed retained=true");return}
- if e=writeNativeCacheFile(cache,body);e!=nil{log("status=cache_write_failed retained=true");return}
- if e=state.install(candidate);e!=nil{log("status=activation_failed retained=true");return}
+ persistFailed:=false
+ if e=state.registry.installPersisted(candidate,func()error{
+  if err:=os.MkdirAll(filepath.Dir(cache),0700);err!=nil{persistFailed=true;return err}
+  if err:=writeNativeCacheFile(cache,body);err!=nil{persistFailed=true;return err}
+  return nil
+ });e!=nil{
+  if persistFailed{log("status=cache_write_failed retained=true")}else{log("status=activation_failed retained=true")}
+  return
+ }
  log("status=activated version="+candidate.release.Version)
 }
