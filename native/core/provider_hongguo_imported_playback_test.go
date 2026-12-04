@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -112,6 +113,29 @@ func TestHongguoSignedResolverSettledCatPawPromise(t *testing.T) {
 		before := calls
 		if _, err := manifestV1ResolveDirect(badCtx, task, bad, verify); err == nil || calls != before+1 {
 			t.Fatal("unsupported async result accepted or verification repeated")
+		}
+	}
+}
+
+func TestHongguoAnonymousPlaybackDenialPreserved(t *testing.T) {
+	task, approved := manifestV1PlaybackFixture()
+	for _, tc := range []struct {
+		script string
+		want   error
+	}{
+		{`module.exports.resolveMedia=()=>{throw {loginRequired:true}}`, errManifestPlaybackLogin},
+		{`module.exports.resolveMedia=async()=>{throw {loginRequired:true}}`, errManifestPlaybackLogin},
+		{`module.exports.resolveMedia=()=>Promise.reject({loginRequired:true})`, errManifestPlaybackLogin},
+		{`module.exports.resolveMedia=async()=>{throw {loginRequired:"true"}}`, errManifestPlaybackInvocation},
+		{`module.exports.resolveMedia=async()=>{throw Error("private failure")}`, errManifestPlaybackInvocation},
+		{`module.exports.resolveMedia=()=>new Promise(()=>{})`, errManifestPlaybackInvocation},
+	} {
+		ctx := context.WithValue(context.Background(), manifestRankingScriptKey{}, tc.script)
+		media, err := manifestV1ResolveDirect(ctx, task, tc.script, func(context.Context) (providerMedia, error) {
+			return approved.Media, nil
+		})
+		if !errors.Is(err, tc.want) || media.URL != "" {
+			t.Fatalf("anonymous failure classification: %v", err)
 		}
 	}
 }

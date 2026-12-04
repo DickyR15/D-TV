@@ -32,6 +32,8 @@ func hongguoPlaybackAccessStatus(err error) (string, string) {
 	case errors.As(err, &apiErr) && apiErr != nil && apiErr.HTTPStatus == http.StatusForbidden &&
 		apiErr.Code != "auth_required" && apiErr.Code != "401" && apiErr.Code != "403":
 		return "access_rejected", "播放或裝置註冊遭拒絕；實際授權要求尚未確認"
+	case errors.Is(err, errManifestPlaybackLogin):
+		return "authentication_required", "此分集不支援目前的匿名播放介接"
 	case errors.Is(err, openhongguo.ErrAuthenticationRequired):
 		return "authentication_required", "平台要求登入或授權；目前未建立可用的正式授權工作階段"
 	case errors.Is(err, errHongguoSDKPlaybackCooling):

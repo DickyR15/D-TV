@@ -14,6 +14,8 @@ func TestHongguoAuthorizationUIClassification(t *testing.T) {
   {openhongguo.ErrDRMProtected,"hongguo_protected_media"},
   {openhongguo.ErrSignatureRejected,"hongguo_signature_rejected"},
   {openhongguo.ErrAuthenticationRequired,"hongguo_authentication_required"},
+  {errManifestPlaybackLogin,"hongguo_authentication_required"},
+  {errManifestPlaybackInvocation,""},
   {openhongguo.ErrChallengeRequired,"hongguo_verification_required"},
   {openhongguo.ErrAnonymousLimited,""},
   {openhongguo.ErrTransport,""},

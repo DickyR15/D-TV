@@ -80,6 +80,16 @@ func (r *manifestV1Runtime) callExport(name string, encoded []byte)(goja.Value,e
  value,err:=call(goja.Undefined(),r.vm.ToValue(name),r.vm.ToValue(string(encoded)))
  if e:=r.ctx.Err();e!=nil{return nil,e}
  if err!=nil{return nil,err}
+ if playback {
+  // Promise rejection is not a synchronous goja.Exception. Preserve only
+  // the explicit authorization-denial flag, without exposing JS errors.
+  if obj,ok:=value.(*goja.Object);ok&&obj.ExportType()==sourceModulePromiseType{
+   if promise,ok:=obj.Export().(*goja.Promise);ok&&promise.State()==goja.PromiseStateRejected&&manifestExplicitLoginRequest(promise.Result()){
+    if e:=r.ctx.Err();e!=nil{return nil,e}
+    return nil,errManifestPlaybackLogin
+   }
+  }
+ }
  if metadata || playback {
   limit:=512<<10
   if playback {limit=32<<10}
