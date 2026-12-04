@@ -798,6 +798,9 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			return cached, nil
 		}
 	}
+	if source == sourceHongguo && query == "" {
+		ctx = withCatPawPublicCatalogScript(ctx, engine.directory)
+	}
 	d := engine.downloader
 	result := nativeCatalogResult{Items: []nativeDrama{}, Page: page}
 	if query != "" && source == sourceHongguo {
