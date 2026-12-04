@@ -152,6 +152,34 @@ jobs:
                       for c:=n.FirstChild;c!=nil;c=c.NextSibling {walk(c)}
                   }
                   walk(root)
+                  // Count only actual video src and source children, not
+                  // image/picture sources. Never emit URLs, query strings,
+                  // identifiers, tokens, response bodies or media bytes.
+                  videoSrc, videoChildSrc, videoDataSrc, sameOriginPublic, clearCDNMP4, blobSrc, otherSrc, previewAttr:=0,0,0,0,0,0,0,0
+                  var inspect func(*html.Node, bool)
+                  inspect=func(n *html.Node, inside bool) {
+                      isVideo:=n.Type==html.ElementNode && n.Data=="video"
+                      isSource:=inside && n.Type==html.ElementNode && n.Data=="source"
+                      if isVideo || isSource {
+                          for _,a:=range n.Attr {
+                              if a.Key=="data-src" {videoDataSrc++; continue}
+                              if a.Key=="data-preview" || a.Key=="data-drm" || a.Key=="data-encrypted" {previewAttr++; continue}
+                              if a.Key!="src" || strings.TrimSpace(a.Val)=="" {continue}
+                              if isVideo {videoSrc++} else {videoChildSrc++}
+                              u,e:=url.Parse(a.Val)
+                              switch {
+                              case e!=nil:otherSrc++
+                              case u.Scheme=="blob":blobSrc++
+                              case (u.Host=="" || u.Host=="hongguoduanju.com") && strings.HasPrefix(u.Path,"/video/public/"+id+"/") && strings.HasSuffix(u.Path,".mp4"):sameOriginPublic++
+                              case u.Scheme=="https" && strings.HasSuffix(strings.ToLower(u.Hostname()),".qznovelvod.com") && strings.HasSuffix(strings.ToLower(u.Path),".mp4"):clearCDNMP4++
+                              default:otherSrc++
+                              }
+                          }
+                      }
+                      for c:=n.FirstChild;c!=nil;c=c.NextSibling {inspect(c,inside||isVideo)}
+                  }
+                  inspect(root,false)
+                  t.Logf("episode=%d video_src=%d video_child_source_src=%d video_data_src=%d same_origin_public_mp4=%d explicit_cdn_mp4_path=%d blob_src=%d other_src=%d protected_or_preview_attributes=%d",number,videoSrc,videoChildSrc,videoDataSrc,sameOriginPublic,clearCDNMP4,blobSrc,otherSrc,previewAttr)
                   actualID,_:=page["vid"].(string)
                   protectedMarkers:=0
                   for _,key:=range []string{"spade_a","encrypt_info","drm","license_url","decryptionKey","cenc","preview","is_preview"} {
