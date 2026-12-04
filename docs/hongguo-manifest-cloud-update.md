@@ -89,3 +89,7 @@ Compared the deployed private script with guoapp `native/core/module_script.go` 
 ## Public ranking HTML tree compatibility
 
 Compared guoapp `native/core/module_host.go` (`d5bc4b4908a148ac18f4076f5530bdcc993f6cc6`, GPL-3.0) with the signed module's `isTextNode` / `htmlText` public ranking parser. Text nodes require an absent tag, not `#text`. Match the upstream omitted-field shape, omit comments/doctypes, preserve element attributes and order, and retain the existing input/node/depth limits. A regression checks the JavaScript-visible shape and the deployed module's helper is exercised with inert HTML in the live endpoint test. This changes public metadata parsing only; no additional network, media, or credential capability is granted.
+
+## Signed module end-to-end HTML ranking regression
+
+The live endpoint test now exercises the deployed module's complete `rankingPage` export against an inert HTML-only ranking fixture. Verify two distinct 19-digit IDs, ranks, escaped title, description and final-page state, then reconcile with the native parser. The snapshot broker serves only the synthetic approved page and does not contact a media source. This extends regression coverage for the HTML host correction, not full-episode playback.

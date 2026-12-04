@@ -46,7 +46,8 @@ func TestHongguoLiveUpdateEndpoint(t *testing.T) {
 	if err != nil || value.String() != "公開 排行榜" {
 		t.Fatal("formal module public ranking HTML text contract failed")
 	}
-	t.Logf("formal module verified version=%s metadata_snapshot=passed category_agreement=passed ranking_html_text=passed", candidate.release.Version)
+	testFormalModuleRankingHTML(t, candidate.script)
+	t.Logf("formal module verified version=%s metadata_snapshot=passed category_agreement=passed ranking_html_text=passed ranking_html_page=passed", candidate.release.Version)
 }
 
 // Only independently signed bytes from the configured endpoint are used.
@@ -103,4 +104,37 @@ func verifiedLiveHongguoTestRelease(t *testing.T) hongguoManifestVerifiedRelease
 		t.Fatal("formal module offline contract invalid")
 	}
 	return candidate
+}
+
+// Exercise the complete public ranking export, not just the HTML helper.
+// A synthetic last page contains no loader data or JSON-LD, forcing HTML
+// fallback. Both native and module parsers must agree on identity and ranks.
+func testFormalModuleRankingHTML(t *testing.T, script string) {
+	t.Helper()
+	board, ok := findRankingBoard("hongguo-hot")
+	if !ok {
+		t.Fatal("ranking board missing")
+	}
+	const body = `<!doctype html><html><head><link rel="canonical" href="https://hongguoduanju.com/rank/hot-drama"></head><body>
+<nav aria-label="榜单分页"><a href="/rank/hot-drama" aria-current="page">1</a></nav>
+<ol aria-label="排行榜">
+<article aria-labelledby="rank-title-7681903520873729048"><a href="/detail?series_id=7681903520873729048"><h2 id="rank-title-7681903520873729048">甲 &amp; 乙</h2></a><a aria-label="查看第1部短劇" href="/detail?series_id=7681903520873729048"><span>1</span></a><p>測試簡介</p></article>
+<article aria-labelledby="rank-title-7681903520873729049"><a href="/detail?series_id=7681903520873729049"><h2 id="rank-title-7681903520873729049">另一部</h2></a><a aria-label="查看第2部短劇" href="/detail?series_id=7681903520873729049"><span>2</span></a></article>
+</ol></body></html>`
+	native, err := parseHongguoRanking(body, board, 1)
+	if err != nil || len(native.Items) != 2 || native.HasMore || native.TotalPages != 1 {
+		t.Fatal("native HTML-only ranking fixture failed", err)
+	}
+	js, err := manifestRankingFromPublicBody(context.Background(), script, board, 1, body)
+	if err != nil || len(js.Items) != 2 || js.HasMore || js.TotalPages != 1 {
+		t.Fatal("formal JS HTML-only ranking export failed", err)
+	}
+	if js.Items[0].Drama.SourceID != "7681903520873729048" ||
+		js.Items[1].Drama.SourceID != "7681903520873729049" ||
+		js.Items[0].Drama.Title != "甲 & 乙" || js.Items[0].Drama.Desc != "測試簡介" {
+		t.Fatal("formal JS lost exact ranking metadata")
+	}
+	if _, err := manifestRankingReconcile(native, js); err != nil {
+		t.Fatal("formal JS and native ranking results differ", err)
+	}
 }
