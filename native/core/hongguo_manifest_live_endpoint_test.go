@@ -13,6 +13,24 @@ import (
 
 // Explicit CI smoke test: no script or response body is printed or published.
 func TestHongguoLiveUpdateEndpoint(t *testing.T) {
+	candidate := verifiedLiveHongguoTestRelease(t)
+	t.Logf("formal module verified version=%s", candidate.release.Version)
+}
+
+// Only independently signed bytes from the configured endpoint are used.
+// The media fixture remains local and does not request production videos.
+func TestHongguoLiveSignedModuleMediaHandoff(t *testing.T) {
+	if os.Getenv("DTV_MPV_1080P_FIXTURE") == "" {
+		t.Skip("generated media fixture not configured")
+	}
+	candidate := verifiedLiveHongguoTestRelease(t)
+	t.Logf("testing formal signed module version=%s on local generated media", candidate.release.Version)
+	testManifestMediaThreeEpisodeHandoff(t, candidate)
+	t.Log("DTV_FORMAL_SIGNED_MODULE_SYNTHETIC_HANDOFF: three episodes passed; not production media")
+}
+
+func verifiedLiveHongguoTestRelease(t *testing.T) hongguoManifestVerifiedRelease {
+	t.Helper()
 	address := os.Getenv("DTV_HONGGUO_MODULE_UPDATE_URL")
 	if address == "" || os.Getenv("DTV_CHECK_LIVE_MODULE") != "1" {
 		t.Skip("live endpoint check not enabled")
@@ -52,5 +70,5 @@ func TestHongguoLiveUpdateEndpoint(t *testing.T) {
 	if _, err := offlineManifestCategoriesWithExports(ctx, candidate.script, true); err != nil {
 		t.Fatal("formal module offline contract invalid")
 	}
-	t.Logf("formal module verified version=%s", candidate.release.Version)
+	return candidate
 }

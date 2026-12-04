@@ -51,6 +51,18 @@ jobs:
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -t 30 -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p -movflags +faststart "$fixture"
           DTV_MPV_1080P_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaThreeEpisodeHandoff$' -count=1 -v
 
+      - name: Verify actual signed cloud module with three generated 1080p episodes
+        if: github.repository == 'DickyR15/D-TV'
+        working-directory: native
+        env:
+          DTV_CHECK_LIVE_MODULE: '1'
+          DTV_HONGGUO_MODULE_UPDATE_URL: 'https://dtv-module-update.dickyr15.workers.dev/v1/modules/hongguo/latest.json'
+          DTV_HONGGUO_MODULE_UPDATE_KEY_HEX: 'ec0e339af992857899cd5636185cdfcfc00356f1ab2506217d84e10a33b2e894'
+        run: |
+          fixture="$RUNNER_TEMP/dtv-1080p-full-fixture.mp4"
+          test -s "$fixture"
+          DTV_MPV_1080P_FIXTURE="$fixture" go test ./core -run '^TestHongguoLiveSignedModuleMediaHandoff$' -count=1 -v
+
   module-endpoint:
     name: Formal module endpoint (live)
     if: github.repository == 'DickyR15/D-TV'

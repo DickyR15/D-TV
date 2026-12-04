@@ -53,3 +53,7 @@ Workflow 47338891898 stopped at the formatting gate; workflow 47338891945 failed
 ## Permanent three-episode synthetic handoff regression
 
 Replace the temporary Python test-source rewrite in CI with a checked-in Go regression. Three distinct episode identities receive independently verified clear media, each with its own native stream session. Verify HTTP Range, overlapping sessions, release isolation, and (when the generated 1080p fixture is provided) all 750 decoded frames and headless MPV per episode. The same synthetic file is intentionally reused on distinct local fixture routes. This tests native session handoff, not Flutter automatic switching, preloader timing, production Hongguo access, or actual Hongguo 1080p. No cloud update or device package until there is a supported authorized complete-media source.
+
+## Formal signed module three-episode handoff validation
+
+The private repository already contains main.js and Manifest API 1 version 1.0.9. Its resolveMedia export includes a direct verified-media route. Exercise the exact currently deployed, Ed25519-verified cloud module through the same native three-episode local 1080p fixture regression, rather than only testing a synthetic JS export. No script content, keys, production video URLs or upstream response bodies are published. The test does not change production JS, grant network access to the resolver, or demonstrate production episode availability. If the signed module passes, the remaining blocker is upstream media availability/authorization, not the tested direct handoff path.

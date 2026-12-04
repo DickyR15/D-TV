@@ -31,11 +31,17 @@ func TestManifestMediaThreeEpisodeHandoff(t *testing.T) {
 		if(r.seriesId!==series||r.videoId!==video)throw Error("episode identity mismatch");
 		return host.finishMedia({url:r.url,referer:r.referer});
 	}`
+	testManifestMediaThreeEpisodeHandoff(t, signedRegistryFixture(t, pub, priv, "1.0.10", script))
+}
+
+func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifestVerifiedRelease) {
+	t.Helper()
+	script := candidate.script
 	engine, err := newNativeEngine(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.hongguoManifestCloud.install(signedRegistryFixture(t, pub, priv, "1.0.10", script)); err != nil {
+	if err := engine.hongguoManifestCloud.install(candidate); err != nil {
 		t.Fatal(err)
 	}
 	fixture := os.Getenv("DTV_MPV_1080P_FIXTURE")
