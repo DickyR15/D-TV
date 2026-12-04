@@ -116,6 +116,9 @@ jobs:
               "net/http"
               "io"
               "bytes"
+              "encoding/binary"
+              "errors"
+              "fmt"
               "strings"
               "testing"
               "time"
@@ -233,8 +236,117 @@ jobs:
                       }
                       response.Body.Close()
                       t.Logf("episode=%d public_range_http=%d range_valid=%t mp4_header=%t full_episode_verified=false",number,response.StatusCode,rangeValid,mp4Header)
+                      if mp4Header {
+                          _,_,total,ok:=nativeParseContentRange(response.Header.Get("Content-Range"))
+                          if ok {
+                              testCIPublicNativeMetadata(t,ctx,engine,media,number,total,client)
+                          }
+                      }
                   }
               }
+          }
+
+          // Probe container headers through the actual native loopback path.
+          // Only the exact public URL is allowed, and each upstream request
+          // is capped at 32 bytes. No media files or frame images are saved.
+          func testCIPublicNativeMetadata(t *testing.T,ctx context.Context,engine *nativeEngine,media providerMedia,number int,total int64,public *http.Client) {
+              t.Helper()
+              if total<32 {return}
+              d:=engine.downloader
+              original,originalStream:=d.client,d.streamClient
+              strict:=&http.Client{CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse},Transport:sourceFixtureTransport(func(req *http.Request)(*http.Response,error){
+                  if req.Method!=http.MethodGet || req.URL.String()!=media.URL || req.Header.Get("Cookie")!="" || req.Header.Get("Authorization")!="" {return nil,errors.New("public diagnostic request denied")}
+                  var start,end int64
+                  if n,e:=fmt.Sscanf(req.Header.Get("Range"),"bytes=%d-%d",&start,&end);e!=nil || n!=2 || start<0 || end<start || end>=total || end-start>=32 {return nil,errors.New("public diagnostic range denied")}
+                  upstream:=req.Clone(req.Context())
+                  upstream.Header=make(http.Header)
+                  upstream.Header.Set("Range",fmt.Sprintf("bytes=%d-%d",start,end))
+                  upstream.Header.Set("Accept-Encoding","identity")
+                  upstream.Header.Set("Referer",hongguoBaseURL+"/")
+                  res,e:=public.Do(upstream)
+                  if e!=nil{return nil,e}
+                  rs,re,rt,ok:=nativeParseContentRange(res.Header.Get("Content-Range"))
+                  if res.StatusCode!=http.StatusPartialContent || !ok || rs!=start || re!=end || rt!=total || res.ContentLength!=end-start+1 {
+                      res.Body.Close()
+                      return nil,errors.New("public diagnostic response denied")
+                  }
+                  res.Body=struct{io.Reader;io.Closer}{io.LimitReader(res.Body,end-start+1),res.Body}
+                  return res,nil
+              })}
+              d.client=strict
+              d.streamClient=&http.Client{Transport:sourceFixtureTransport(func(*http.Request)(*http.Response,error){return nil,errors.New("wrong native media transport")})}
+              defer func(){d.client=original;d.streamClient=originalStream}()
+              plan,e:=engine.nativeOpenPlayback(ctx,nativePlaybackChoices(media,0))
+              if e!=nil {t.Logf("episode=%d native_public_plan=false",number);return}
+              defer engine.nativeReleasePlayback(plan.Session)
+              if !plan.FullEpisodeUnverified || !strings.HasPrefix(plan.URL,"http://127.0.0.1:") {t.Logf("episode=%d native_public_plan_invalid=true",number);return}
+              local:=&http.Client{Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+              budget:=32
+              read:=func(offset int64,n int)([]byte,error){
+                  if budget==0 || n<1 || n>32 || offset<0 || offset>total-int64(n){return nil,errors.New("container header budget exhausted")}
+                  budget--
+                  req,e:=http.NewRequestWithContext(ctx,http.MethodGet,plan.URL,nil)
+                  if e!=nil{return nil,e}
+                  req.Header.Set("Range",fmt.Sprintf("bytes=%d-%d",offset,offset+int64(n)-1))
+                  res,e:=local.Do(req)
+                  if e!=nil{return nil,e}
+                  defer res.Body.Close()
+                  rs,re,rt,ok:=nativeParseContentRange(res.Header.Get("Content-Range"))
+                  if res.StatusCode!=http.StatusPartialContent || !ok || rs!=offset || re!=offset+int64(n)-1 || rt!=total{return nil,errors.New("native range mismatch")}
+                  b,e:=io.ReadAll(io.LimitReader(res.Body,int64(n)))
+                  if e!=nil || len(b)!=n{return nil,errors.New("native range incomplete")}
+                  return b,nil
+              }
+              header,e:=read(0,8)
+              if e!=nil || !bytes.Equal(header[4:8],[]byte("ftyp")){t.Logf("episode=%d native_public_range=false",number);return}
+              t.Logf("episode=%d native_public_range=true public_file_bytes=%d advertised_quality=%d",number,total,media.Quality)
+              // Scan ISO BMFF box headers only; skip mdat payload entirely.
+              box:=func(offset,limit int64)(string,int64,int64,error){
+                  b,e:=read(offset,8)
+                  if e!=nil{return "",0,0,e}
+                  size:=uint64(binary.BigEndian.Uint32(b[:4]))
+                  headerSize:=int64(8)
+                  if size==1{
+                      ext,e:=read(offset+8,8)
+                      if e!=nil{return "",0,0,e}
+                      size=binary.BigEndian.Uint64(ext)
+                      headerSize=16
+                  }else if size==0{size=uint64(limit-offset)}
+                  if size<uint64(headerSize) || size>uint64(limit-offset){return "",0,0,errors.New("invalid box size")}
+                  return string(b[4:8]),offset+headerSize,offset+int64(size),nil
+              }
+              for off:=int64(0);off<total && budget>0; {
+                  kind,body,end,e:=box(off,total)
+                  if e!=nil{break}
+                  off=end
+                  if kind!="moov"{continue}
+                  for pos:=body;pos<end && budget>0; {
+                      k,b,next,e:=box(pos,end)
+                      if e!=nil{break}
+                      pos=next
+                      if k!="mvhd" || next-b<20{continue}
+                      v,e:=read(b,20)
+                      if e!=nil{break}
+                      var scale uint32
+                      var duration uint64
+                      switch v[0] {
+                      case 0:scale=binary.BigEndian.Uint32(v[12:16]);duration=uint64(binary.BigEndian.Uint32(v[16:20]))
+                      case 1:
+                          if next-b<32{break}
+                          v,e=read(b,32)
+                          if e!=nil{break}
+                          scale=binary.BigEndian.Uint32(v[20:24]);duration=binary.BigEndian.Uint64(v[24:32])
+                      }
+                      if scale>0 && duration>0 && duration!=^uint64(0) && duration!=uint64(^uint32(0)) {
+                          seconds:=float64(duration)/float64(scale)
+                          if seconds<=86400 {
+                              t.Logf("episode=%d native_public_container_duration_seconds=%.3f full_episode_verified=false",number,seconds)
+                              return
+                          }
+                      }
+                  }
+              }
+              t.Logf("episode=%d native_public_container_duration_unavailable=true full_episode_verified=false",number)
           }
           GO
           go test ./core -run '^TestCIPublicPlayerDiagnostic$' -count=1 -v
