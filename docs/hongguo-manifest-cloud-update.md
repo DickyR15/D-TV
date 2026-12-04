@@ -101,3 +101,7 @@ Discard any partial body returned alongside a transport error, retain the origin
 ## Scoped cache, HTTP cancellation, and reviewed CatPaw result validation
 
 Acquire the existing metadata snapshot gate before module initialization and cache lookup/seeding, holding it through the detail export. A canceled waiter cannot seed shared data. Preserve HTTP cancellation before transport and during a failed body read; discard partial replies. Require a non-null JSON object envelope for reviewed CatPaw/CatVod methods, including stringified objects, rather than silently accepting scalars or arrays as empty catalogs. Add focused regressions for all three changes. No new network grants, media endpoints, external script execution, or playback credentials. Complete production episodes remain unverified.
+
+## LAN handoff must not accept an unverified public clip
+
+Reject a plan flagged `fullEpisodeUnverified` before the receiving device marks handoff prepared, and use the existing failure cleanup to release its session. Guard the receiving acknowledgement against both the originally prepared plan and the currently installed plan (including recovery), so a public clip cannot produce a successful episode handoff receipt. Add a regression for the shared plan check. This preserves normal LAN handoff for other plans and does not restore production media access.

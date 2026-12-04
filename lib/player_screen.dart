@@ -2123,6 +2123,13 @@ class _PlayerScreenState extends State<PlayerScreen>
         widget.store.profileEpoch != _profileEpoch) {
       return;
     }
+    final currentPlan = _plan;
+    if (currentPlan == null) return;
+    final planError = lanHandoffPlanError(currentPlan);
+    if (planError != null) {
+      handoff.fail(planError);
+      return;
+    }
     final state = _player.state;
     final position = state.position.inMilliseconds / 1000;
     final duration = state.duration.inMilliseconds / 1000;
