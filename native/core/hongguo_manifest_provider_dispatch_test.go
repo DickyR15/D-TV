@@ -47,3 +47,29 @@ func TestManifestPlaybackExplicitLoginAndReferer(t *testing.T){
  bad:=`module.exports.resolveMedia=task=>({url:task.chapter.videoUrl,referer:"https://other.example.test/"})`
  if _,e:=manifestV1PlaybackOffline(context.Background(),bad,task,approved);e==nil{t.Fatal("unapproved referer accepted")}
 }
+
+func TestManifestProviderDispatchFullEpisodeOnly(t *testing.T) {
+ task,approved:=manifestV1PlaybackFixture()
+ ctx:=context.WithValue(context.Background(),manifestRankingScriptKey{},"fixture")
+ preview:=approved.Media
+ preview.fullEpisodeUnverified=true
+ preview.URL="https://example.invalid/preview.mp4"
+ backend:=manifestFixtureBackend(func(ctx context.Context,_ Task)(context.Context,providerMedia,bool,error){
+  return ctx,preview,true,nil
+ })
+ var logs []string
+ log:=func(s string){logs=append(logs,s)}
+ if got,e:=dispatchManifestPlayback(ctx,task,backend,log);!errors.Is(e,errHongguoFullEpisodeUnverified)||got.URL!=""{
+  t.Fatal("unverified full episode reached ordinary playback",e)
+ }
+ if len(logs)!=1||logs[0]!="stage=full_episode_unverified backend=js_only sdk_invoked=false"{t.Fatal("incorrect preview diagnostic")}
+ primary:=approved.Media
+ primary.Variants=[]providerMedia{preview,approved.Media}
+ backend=manifestFixtureBackend(func(ctx context.Context,_ Task)(context.Context,providerMedia,bool,error){
+  return ctx,primary,true,nil
+ })
+ got,e:=dispatchManifestPlayback(ctx,task,backend,log)
+ if e!=nil||got.URL!=primary.URL||len(got.Variants)!=1||got.Variants[0].URL!=primary.URL||len(primary.Variants)!=2{
+  t.Fatal("full episode or alternative filtering failed",e)
+ }
+}

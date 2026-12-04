@@ -7,6 +7,7 @@ import (
 
 var errHongguoManifestPlaybackMissing = errors.New("紅果內建模組尚未自動下載成功；請確認網路與片源診斷後重新啟動")
 var errHongguoManifestPlaybackUnavailable = errors.New("紅果 JS 未取得經驗證的媒體；不使用舊版 SDK 備援")
+var errHongguoFullEpisodeUnverified = errors.New("紅果目前僅取得未確認為完整正片的公開影片；不播放試看片段")
 
 type manifestPlaybackBackend interface {
 	resolve(context.Context, Task) (context.Context, providerMedia, bool, error)
@@ -44,6 +45,23 @@ func dispatchManifestPlayback(ctx context.Context, task Task, backend manifestPl
 	if !resolved || !isProviderHTTPMediaURL(media.URL) {
 		log("stage=module_resolution_unavailable backend=js_only sdk_invoked=false")
 		return providerMedia{}, errHongguoManifestPlaybackUnavailable
+	}
+	// The public HTML path can expose a short sample instead of the selected
+	// full episode. D-TV's Hongguo playback route is full-episode only;
+	// a transport success or module approval does not prove completeness.
+	if media.fullEpisodeUnverified {
+		log("stage=full_episode_unverified backend=js_only sdk_invoked=false")
+		return providerMedia{}, errHongguoFullEpisodeUnverified
+	}
+	// Never let an unverified sample become a retry or quality alternative.
+	if len(media.Variants) != 0 {
+		variants := make([]providerMedia, 0, len(media.Variants))
+		for _, candidate := range media.Variants {
+			if !candidate.fullEpisodeUnverified {
+				variants = append(variants, candidate)
+			}
+		}
+		media.Variants = variants
 	}
 	log("stage=module_resolved backend=js_only sdk_invoked=false")
 	return media, nil

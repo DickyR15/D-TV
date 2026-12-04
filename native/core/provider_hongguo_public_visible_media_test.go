@@ -133,9 +133,14 @@ func testHongguoPublicHTMLNativeHandoff(t *testing.T, script, fixture string) {
 		ID: providerChapterID(sourceHongguo, sid, vid), Source: sourceHongguo, CurrentEpisode: rawEpisode(1),
 	}}
 	ctx := context.WithValue(context.Background(), manifestRankingScriptKey{}, script)
-	media, err := engine.downloader.resolveProviderMedia(ctx, task)
-	if err != nil || !media.StandardHTTP || !media.fullEpisodeUnverified || media.Quality != 1080 {
-		t.Fatalf("production HTML and JS resolution failed: %v", err)
+	if _, err := engine.downloader.resolveProviderMedia(ctx, task); !errors.Is(err, errHongguoFullEpisodeUnverified) {
+		t.Fatalf("unverified HTML candidate reached ordinary playback: %v", err)
+	}
+	// Exercise the transport below the full-episode dispatch policy for
+	// diagnostic purposes only. A sample never enters interactive playback.
+	_, media, ok, err := engine.downloader.resolveHongguoInteractiveManifest(ctx, task)
+	if err != nil || !ok || !media.StandardHTTP || !media.fullEpisodeUnverified || media.Quality != 1080 {
+		t.Fatalf("public HTML and JS diagnostic resolution failed: %v", err)
 	}
 	plan, err := engine.nativeOpenPlayback(ctx, nativeInitialPlaybackChoice(media, 0, task))
 	if err != nil {
