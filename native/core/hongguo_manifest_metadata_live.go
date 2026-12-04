@@ -51,6 +51,12 @@ func manifestMetadataParse(parent context.Context,script,method string,input any
  if method=="detailExport" {
   binding=manifestMetadataCacheFor(parent,script,method,argument,payload)
   if e:=binding.install(runtime);e!=nil{return nil,e}
+  // Hold the snapshot gate before initialization, lookup, seeding, and
+  // export. A competing invocation must not delete or replace this entry
+  // between the native cache check and the JS read.
+  release,e:=binding.beginExclusive(runtime.ctx)
+  if e!=nil{return nil,e}
+  defer release()
  }
  if e:=runtime.load(script);e!=nil{return nil,errors.New("metadata initialization failed")}
  for key,value:=range map[string]string{"__metadataInput":string(payload),"__metadataArgument":argument,"__metadataMethod":method}{if e:=vm.Set(key,value);e!=nil{return nil,e}}
@@ -66,9 +72,6 @@ func manifestMetadataParse(parent context.Context,script,method string,input any
   }
   args,e:=json.Marshal([]string{argument})
   if e!=nil{return nil,e}
-  release,e:=binding.beginExclusive(runtime.ctx)
-  if e!=nil{return nil,e}
-  defer release()
   // Use the same bounded CommonJS export contract as other metadata
   // operations. Only the exact projected cache is installed here.
   return runtime.callProviderExport("detail",args)

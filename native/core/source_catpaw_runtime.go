@@ -86,6 +86,10 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
  value,e:=call(goja.Undefined(),vm.ToValue(method),vm.ToValue(string(argsJSON)))
  if e!=nil{return "",errors.New("片源模組執行失敗")}
  result,err=sourceModuleJSONResult(value,catPawResultLimit)
- if err==nil&&!json.Valid([]byte(result)){return "",errors.New("片源模組回傳非 JSON 資料")}
+ if err!=nil{return "",err}
+ // Every supported CatPaw/CatVod data operation has an object envelope.
+ // JSON null, arrays and scalars must not be treated as an empty catalog.
+ var envelope map[string]json.RawMessage
+ if json.Unmarshal([]byte(result),&envelope)!=nil||envelope==nil{return "",errors.New("片源模組必須回傳 JSON 物件")}
  return
 }

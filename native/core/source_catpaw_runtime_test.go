@@ -74,3 +74,14 @@ func TestReviewedCatPawExtendedContractKeepsHostBoundary(t *testing.T) {
  }
  if _,err:=callReviewedCatPaw(context.Background(),`module.exports={login:()=>({})}`,"login",nil,nil);err==nil{t.Fatal("unsupported method accepted")}
 }
+
+func TestReviewedCatPawRejectsNonObjectJSON(t *testing.T){
+ for _,value:=range []string{`null`,`[]`,`42`,`true`,`"null"`,`"[]"`,`"42"`,`"true"`}{
+  script:="module.exports={home:()=>"+value+"}"
+  if _,err:=callReviewedCatPaw(context.Background(),script,"home",nil,nil);err==nil{t.Fatal("non-object JSON accepted",value)}
+ }
+ for _,script:=range []string{`module.exports={home:()=>({class:[]})}`,`module.exports={home:()=>JSON.stringify({class:[]})}`}{
+  raw,err:=callReviewedCatPaw(context.Background(),script,"home",nil,nil)
+  if err!=nil||raw!=`{"class":[]}`{t.Fatal("valid object rejected",err)}
+ }
+}

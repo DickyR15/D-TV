@@ -46,6 +46,7 @@ type manifestHTTPReply struct {
 
 func (h *manifestHTTPHost) request(ctx context.Context,address,method string,headers map[string]string,body []byte,timeout time.Duration)(manifestHTTPReply,error){
  var out manifestHTTPReply
+ if e:=ctx.Err();e!=nil{return out,e}
  u,e:=url.Parse(address)
  grant,ok:=h.grants[address]
  if e!=nil||len(address)>8192||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Fragment!=""||u.Opaque!=""||!ok||!grant.methods[method]||h.client==nil{
@@ -82,6 +83,7 @@ func (h *manifestHTTPHost) request(ctx context.Context,address,method string,hea
  }
  if method!="HEAD"{
   out.body,e=io.ReadAll(io.LimitReader(res.Body,(512<<10)+1))
+  if contextErr:=ctx.Err();contextErr!=nil{return manifestHTTPReply{},contextErr}
   if e!=nil{return manifestHTTPReply{},errors.New("HTTP response read failed")}
   if len(out.body)>512<<10{return manifestHTTPReply{},errManifestHTTPOversized}
  }

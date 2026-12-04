@@ -3,6 +3,8 @@ package core
 import (
  "context"
  "encoding/json"
+ "errors"
+ "time"
  "os"
  "strings"
  "testing"
@@ -87,4 +89,22 @@ func TestManifestMetadataPinnedPrivateModule(t *testing.T){
  ctx:=manifestRankingScript(context.Background(),string(data))
  media,err:=manifestV1ResolveDirect(ctx,task,string(data),func(context.Context)(providerMedia,error){return approved.Media,nil})
  if err!=nil||media.URL!=approved.Media.URL{t.Fatal("private module JS-first clear media contract failed",err)}
+}
+
+func TestManifestMetadataDetailGateBeforeSeeding(t *testing.T){
+ const id="7681903520873729048"
+ const vid="7681903520873729049"
+ cache:=newManifestMetadataCache()
+ cache.gate<-struct{}{}
+ defer func(){<-cache.gate}()
+ parent:=context.WithValue(context.Background(),manifestRankingScriptKey{},manifestMetadataFixture)
+ parent=context.WithValue(parent,manifestMetadataCacheKey{},cache)
+ ctx,cancel:=context.WithTimeout(parent,50*time.Millisecond)
+ defer cancel()
+ chapters:=[]Chapter{{ID:providerChapterID(sourceHongguo,id,vid),Source:sourceHongguo,VIP:true}}
+ err:=manifestSDKDetailCheck(ctx,manifestMetadataFixture,id,"Fixture",chapters)
+ if !errors.Is(err,context.DeadlineExceeded){t.Fatal("blocked snapshot gate did not return deadline",err)}
+ cache.mu.Lock()
+ defer cache.mu.Unlock()
+ if len(cache.entries)!=0||cache.size!=0{t.Fatal("blocked invocation seeded a snapshot before acquiring the gate")}
 }

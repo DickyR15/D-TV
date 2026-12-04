@@ -97,3 +97,7 @@ The live endpoint test now exercises the deployed module's complete `rankingPage
 ## Public metadata snapshot failure handling
 
 Discard any partial body returned alongside a transport error, retain the original failure (or the context error if the fetch was canceled), and check the caller context before returning a cached snapshot. Add regression coverage for a partial response with and without cancellation and ensure the same failed operation does not repeat the request. No change to allowed endpoints or media access; full-episode playback remains unverified.
+
+## Scoped cache, HTTP cancellation, and reviewed CatPaw result validation
+
+Acquire the existing metadata snapshot gate before module initialization and cache lookup/seeding, holding it through the detail export. A canceled waiter cannot seed shared data. Preserve HTTP cancellation before transport and during a failed body read; discard partial replies. Require a non-null JSON object envelope for reviewed CatPaw/CatVod methods, including stringified objects, rather than silently accepting scalars or arrays as empty catalogs. Add focused regressions for all three changes. No new network grants, media endpoints, external script execution, or playback credentials. Complete production episodes remain unverified.

@@ -2,6 +2,7 @@ package core
 
 import (
  "context"
+ "errors"
  "io"
  "net/http"
  "strings"
@@ -62,4 +63,28 @@ func TestManifestHTTPHostJSONHeadAndCancellation(t *testing.T){
  if _,e=r.vm.RunString(`host.fetch({url:"https://metadata.example.test/head"})`);e==nil{t.Fatal("empty JSON GET accepted")}
  late=true
  if _,e=h.request(ctx,address,"HEAD",nil,nil,0);e!=context.Canceled{t.Fatalf("late response accepted: %v",e)}
+}
+
+type manifestCanceledFixtureBody struct{cancel context.CancelFunc}
+func (b manifestCanceledFixtureBody) Read(p []byte)(int,error){
+ b.cancel()
+ return copy(p,"partial"),errors.New("late read failure")
+}
+func (b manifestCanceledFixtureBody) Close()error{return nil}
+
+func TestManifestHTTPHostCanceledBodyRead(t *testing.T){
+ const address="https://metadata.example.test/resource"
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ calls:=0
+ host:=&manifestHTTPHost{
+  client:&http.Client{Transport:manifestV1FixtureTransport(func(req *http.Request)(*http.Response,error){
+   calls++
+   return &http.Response{StatusCode:200,Body:manifestCanceledFixtureBody{cancel:cancel},Header:http.Header{}},nil
+  })},
+  grants:map[string]manifestHTTPGrant{address:{methods:map[string]bool{"GET":true}}},limit:1,
+ }
+ reply,err:=host.request(ctx,address,"GET",nil,nil,0)
+ if !errors.Is(err,context.Canceled)||len(reply.body)!=0||reply.status!=0||calls!=1{t.Fatal("canceled response body retained",err,calls)}
+ if _,err:=host.request(ctx,address,"GET",nil,nil,0);!errors.Is(err,context.Canceled)||calls!=1{t.Fatal("canceled request reached transport again",err,calls)}
 }
