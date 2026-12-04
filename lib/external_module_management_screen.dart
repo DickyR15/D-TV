@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -5,12 +6,18 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'core_bridge.dart';
 import 'local_store.dart';
 import 'source_module_import.dart';
 
 class ExternalModuleManagementScreen extends StatefulWidget {
-  const ExternalModuleManagementScreen({super.key, required this.store});
+  const ExternalModuleManagementScreen({
+    super.key,
+    required this.store,
+    this.repository,
+  });
   final LocalStore store;
+  final AppRepository? repository;
 
   @override
   State<ExternalModuleManagementScreen> createState() =>
@@ -114,6 +121,49 @@ class _ExternalModuleManagementScreenState
     if (_allowed) setState(() => _message = '已匯入外部模組，尚未啟用或執行');
   }
 
+  Future<void> _testOffline(ImportedSourceModule item) async {
+    final repository = widget.repository;
+    if (repository is! NativeRepository) {
+      throw const FormatException('目前環境不支援隔離 JS 工作程序');
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('離線測試外部模組'),
+        content: const Text(
+          '將在既有隔離工作程序執行首頁函式，不核准網路請求、不開啟影片。'
+          '請只測試你明確信任的腳本。',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('測試')),
+        ],
+      ),
+    );
+    if (confirmed != true || !_allowed) return;
+    final dir = await _directory();
+    if (!_allowed) return;
+    final file = File(p.join(dir.path, '${item.digest}.js'));
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.file ||
+        await file.length() > sourceModuleImportLimit) {
+      throw const FormatException('模組檔案不存在或格式無效');
+    }
+    final bytes = await file.readAsBytes();
+    final checked = ImportedSourceModule.inspect(bytes);
+    if (!_allowed) return;
+    if (checked.digest != item.digest || checked.targetsBuiltInHongguo) {
+      throw const FormatException('模組內容已變更或不支援');
+    }
+    final reply = await repository.customSourceInvoke(
+      utf8.decode(bytes), 'home', const [],
+    );
+    if (!_allowed) return;
+    final count = externalModuleHomeCategoryCount(reply);
+    setState(() => _message = count == 0
+        ? '離線首頁測試通過：未回傳分類，尚未啟用片源'
+        : '離線首頁測試通過：$count 個分類，尚未啟用片源');
+  }
+
   Future<void> _delete(ImportedSourceModule item) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -146,7 +196,7 @@ class _ExternalModuleManagementScreenState
         ListView(padding: const EdgeInsets.all(16), children: [
           const Text('此處僅管理其他外部 JS 模組。內建紅果由程式自動更新。'),
           const SizedBox(height: 8),
-          const Text('目前支援匯入、檔案保存、介面資訊與刪除；尚未接入首頁及播放。'),
+          const Text('支援匯入、離線首頁測試及刪除；尚未接入首頁及播放。'),
           const SizedBox(height: 12),
           FilledButton.icon(onPressed: _busy ? null : () => _run(_import),
             icon: const Icon(Icons.file_upload_outlined), label: const Text('匯入 JS 模組')),
@@ -156,8 +206,19 @@ class _ExternalModuleManagementScreenState
             ListTile(
               title: Text(item.sourceId),
               subtitle: Text('${item.version} · ${item.interface}\n未啟用'),
-              trailing: IconButton(tooltip: '刪除模組', icon: const Icon(Icons.delete_outline),
-                onPressed: _busy ? null : () => _run(() => _delete(item))),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: '離線測試模組',
+                    icon: const Icon(Icons.science_outlined),
+                    onPressed: _busy || widget.repository is! NativeRepository
+                        ? null : () => _run(() => _testOffline(item)),
+                  ),
+                  IconButton(tooltip: '刪除模組', icon: const Icon(Icons.delete_outline),
+                    onPressed: _busy ? null : () => _run(() => _delete(item))),
+                ],
+              ),
             ),
           if (_message.isNotEmpty) Text(_message),
         ]),

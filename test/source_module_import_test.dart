@@ -5,6 +5,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/source_module_import.dart';
 
 void main() {
+  test('offline home result validates category identity and network state', () {
+    expect(externalModuleHomeCategoryCount({
+      'network': false,
+      'json': '{"class":[{"type_id":"a","type_name":"分類"}]}',
+    }), 1);
+    expect(externalModuleHomeCategoryCount({
+      'network': false, 'json': '{"class":[]}',
+    }), 0);
+    for (final raw in [
+      'null', '[]', '{}',
+      '{"class":[{"type_id":1,"type_name":"分類"}]}',
+      '{"class":[{"type_id":"a","type_name":"甲"},{"type_id":"a","type_name":"乙"}]}',
+    ]) {
+      expect(() => externalModuleHomeCategoryCount({
+        'network': false, 'json': raw,
+      }), throwsFormatException);
+    }
+    expect(() => externalModuleHomeCategoryCount({
+      'network': true, 'json': '{"class":[]}',
+    }), throwsFormatException);
+  });
+
   test('imports metadata without executing JavaScript', () {
     final bytes = Uint8List.fromList(utf8.encode(
       'const meta = {id: "hongguo", version: "1.1.0-dev.23"}; '

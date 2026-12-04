@@ -77,3 +77,37 @@ class ImportedSourceModule {
     );
   }
 }
+
+/// Validate a worker reply without treating a successful invocation as a
+/// successful source catalog. Only counts are displayed, never raw script data.
+int externalModuleHomeCategoryCount(Map<String, dynamic> reply) {
+  if (reply['network'] != false || reply['json'] is! String) {
+    throw const FormatException('離線模組測試回應無效');
+  }
+  final raw = reply['json'] as String;
+  if (utf8.encode(raw).length > 256 * 1024) {
+    throw const FormatException('模組回應超過上限');
+  }
+  final value = jsonDecode(raw);
+  if (value is! Map<String, dynamic> || value['class'] is! List) {
+    throw const FormatException('模組未回傳有效的首頁分類');
+  }
+  final categories = value['class'] as List;
+  final ids = <String>{};
+  for (final category in categories) {
+    if (category is! Map ||
+        category['type_id'] is! String ||
+        category['type_name'] is! String ||
+        (category['type_id'] as String).trim().isEmpty ||
+        (category['type_id'] as String).length > 256 ||
+        (category['type_name'] as String).trim().isEmpty ||
+        (category['type_name'] as String).length > 256 ||
+        !ids.add(category['type_id'] as String)) {
+      throw const FormatException('首頁分類格式不相容或識別重複');
+    }
+  }
+  if (categories.length > 500) {
+    throw const FormatException('首頁分類數量超過上限');
+  }
+  return categories.length;
+}

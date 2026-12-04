@@ -524,6 +524,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     context,
                     MaterialPageRoute<void>(builder: (_) => ExternalModuleManagementScreen(
                       store: widget.store,
+                      repository: widget.repository,
                     )),
                   ),
                 ),

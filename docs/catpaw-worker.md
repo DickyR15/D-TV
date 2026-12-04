@@ -9,3 +9,7 @@
 依 CatPawOpen 的公開介面參考文件與 FongMi CatVod 的 Content 命名介面，統一既有隔離 Goja 工作程序及已審查的內建 Goja 呼叫器：支援 CommonJS default 包裝、home/homeContent、homeVod/homeVideoContent、category/categoryContent、detail/detailContent、search/searchContent、play/player/playerContent，優先使用原本要求的精確函式。僅在 Content 別名回退時將單一詳情 ID 包成陣列，無參數的 homeContent 預設提供 true（請求分類篩選）；其餘參數保持原樣。標準七種操作必須回傳 JSON 物件，選用的其他方法維持原有結果格式。iOS 既有測試工作程序同步介面，未用 WebKit 播放影片；需實機驗證。沒有放寬任何網路核准、公開網頁投影、授權或媒體限制。外部模組匯入後仍未接入首頁與播放，ESM、Node.js、QuickJS 專屬 API 等尚未完成，不能稱為完整 SDK。
 
 介面參考（並非所有平台相同）：https://github.com/git8477/CatPawOpen （非官方 HTTP 協議）、https://github.com/FongMi/TV/blob/fongmi/website/app/spider/page.tsx 。
+
+## 外部模組管理離線首頁測試
+
+管理員可明確確認後對已匯入的非紅果 JS 執行離線 home 呼叫，使用既有 NativeRepository 隔離工作程序；重新校驗檔案摘要、檔案型別與使用者工作階段，不授予網路主機、不開啟影片、不自動啟用。回應必須含有效 class 陣列、字串分類 ID 與名稱且無重複；僅顯示分類數量，不顯示原始回應。仍未將外部模組接入主首頁或播放。新增 Dart 回歸測試；實機隔離程序仍需驗證。
