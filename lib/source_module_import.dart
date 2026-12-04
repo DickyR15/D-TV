@@ -111,3 +111,19 @@ int externalModuleHomeCategoryCount(Map<String, dynamic> reply) {
   }
   return categories.length;
 }
+
+/// A local update must keep a known source identity and change the digest.
+/// Metadata alone does not authorize execution or transfer trust to new bytes.
+void validateExternalModuleUpdate(
+  ImportedSourceModule previous,
+  ImportedSourceModule next,
+) {
+  if (previous.targetsBuiltInHongguo || next.targetsBuiltInHongguo ||
+      previous.sourceId == '未知' || next.sourceId == '未知' ||
+      previous.sourceId != next.sourceId) {
+    throw const FormatException('更新檔的片源識別不符或未知');
+  }
+  if (previous.digest == next.digest) {
+    throw const FormatException('模組內容未變更');
+  }
+}

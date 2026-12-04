@@ -88,9 +88,10 @@ class _ExternalModuleManagementScreenState
     if (_allowed) setState(() => _items = items);
   }
 
-  Future<void> _import() async {
+  Future<void> _import({ImportedSourceModule? replacing}) async {
     final selected = await FilePicker.pickFile(
-      dialogTitle: '匯入外部 JS 模組', type: FileType.custom, allowedExtensions: ['js'],
+      dialogTitle: replacing == null ? '匯入外部 JS 模組' : '選擇模組更新檔',
+      type: FileType.custom, allowedExtensions: ['js'],
     );
     if (selected == null || !_allowed) return;
     final size = await selected.length();
@@ -98,27 +99,62 @@ class _ExternalModuleManagementScreenState
       throw const FormatException('片源檔案大小無效');
     }
     final bytes = await selected.readAsBytes();
+    if (!_allowed) return;
     if (bytes.length != size) throw const FormatException('檔案讀取不完整');
     final item = ImportedSourceModule.inspect(bytes);
     if (item.targetsBuiltInHongguo) {
       throw const FormatException('內建紅果由 D-TV 自動更新，不接受手動替換');
     }
+    if (replacing != null) {
+      validateExternalModuleUpdate(replacing, item);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('更新外部模組'),
+          content: Text('${item.sourceId}：${replacing.version} → ${item.version}\\n'
+              '更新後仍未啟用，需重新進行離線測試。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('更新')),
+          ],
+        ),
+      );
+      if (confirmed != true || !_allowed) return;
+    }
     final dir = await _directory();
     if (!_allowed) return;
     dir.createSync(recursive: true);
     final target = File(p.join(dir.path, '${item.digest}.js'));
+    final previous = replacing == null ? null : File(p.join(dir.path, '${replacing.digest}.js'));
+    if (previous != null) {
+      if (FileSystemEntity.typeSync(previous.path, followLinks: false) != FileSystemEntityType.file ||
+          previous.lengthSync() > sourceModuleImportLimit ||
+          ImportedSourceModule.inspect(previous.readAsBytesSync()).digest != replacing!.digest) {
+        throw const FormatException('原模組已變更，請重新整理後再更新');
+      }
+    }
     if (FileSystemEntity.typeSync(target.path, followLinks: false) != FileSystemEntityType.notFound) {
       throw const FormatException('此模組已存在，未覆寫');
     }
     target.createSync(exclusive: true);
     try {
       target.writeAsBytesSync(bytes, flush: true);
+      if (ImportedSourceModule.inspect(target.readAsBytesSync()).digest != item.digest) {
+        throw const FormatException('模組寫入驗證失敗');
+      }
     } catch (_) {
       try { target.deleteSync(); } catch (_) {}
       rethrow;
     }
+    var previousRetained = false;
+    if (previous != null) {
+      try { previous.deleteSync(); } catch (_) { previousRetained = true; }
+    }
     await _refresh();
-    if (_allowed) setState(() => _message = '已匯入外部模組，尚未啟用或執行');
+    if (_allowed) setState(() => _message = previousRetained
+        ? '新模組已保存，原模組未能刪除，兩者均未啟用'
+        : replacing == null ? '已匯入外部模組，尚未啟用或執行'
+        : '已更新外部模組，尚未啟用，請重新離線測試');
   }
 
   Future<void> _testOffline(ImportedSourceModule item) async {
@@ -196,7 +232,7 @@ class _ExternalModuleManagementScreenState
         ListView(padding: const EdgeInsets.all(16), children: [
           const Text('此處僅管理其他外部 JS 模組。內建紅果由程式自動更新。'),
           const SizedBox(height: 8),
-          const Text('支援匯入、離線首頁測試及刪除；尚未接入首頁及播放。'),
+          const Text('支援匯入、本機檔案更新、離線首頁測試及刪除；尚未接入首頁及播放。'),
           const SizedBox(height: 12),
           FilledButton.icon(onPressed: _busy ? null : () => _run(_import),
             icon: const Icon(Icons.file_upload_outlined), label: const Text('匯入 JS 模組')),
@@ -214,6 +250,12 @@ class _ExternalModuleManagementScreenState
                     icon: const Icon(Icons.science_outlined),
                     onPressed: _busy || widget.repository is! NativeRepository
                         ? null : () => _run(() => _testOffline(item)),
+                  ),
+                  IconButton(
+                    tooltip: '更新模組（本機檔案）',
+                    icon: const Icon(Icons.update),
+                    onPressed: _busy || item.sourceId == '未知'
+                        ? null : () => _run(() => _import(replacing: item)),
                   ),
                   IconButton(tooltip: '刪除模組', icon: const Icon(Icons.delete_outline),
                     onPressed: _busy ? null : () => _run(() => _delete(item))),

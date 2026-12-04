@@ -5,6 +5,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/source_module_import.dart';
 
 void main() {
+  test('local module update requires a changed digest and matching known id', () {
+    ImportedSourceModule module(String script) => ImportedSourceModule.inspect(
+      Uint8List.fromList(utf8.encode(script)),
+    );
+    final original = module('const meta = {id: "sample", version: "1"};');
+    final update = module('const meta = {id: "sample", version: "2"};');
+    expect(() => validateExternalModuleUpdate(original, update), returnsNormally);
+    for (final candidate in [
+      original,
+      module('const meta = {id: "different", version: "2"};'),
+      module('const meta = {id: "hongguo", version: "2"};'),
+      module('module.exports = {};'),
+    ]) {
+      expect(() => validateExternalModuleUpdate(original, candidate), throwsFormatException);
+    }
+    expect(() => validateExternalModuleUpdate(
+      module('module.exports = {};'), module('module.exports = {home: 1};'),
+    ), throwsFormatException);
+  });
+
   test('offline home result validates category identity and network state', () {
     expect(externalModuleHomeCategoryCount({
       'network': false,
