@@ -18,7 +18,17 @@ const (
 // A limited CatPaw-style invocation contract for reviewed bundled adapters.
 // It supports object/Promise results and CommonJS exports, not arbitrary host
 // capabilities or untrusted scripts. The native caller supplies inert JSON.
-func callReviewedCatPaw(ctx context.Context, script, method string, args []any, data any) (result string, err error) {
+func callReviewedCatPaw(ctx context.Context, script, method string, args []any, data any) (string, error) {
+ return callReviewedCatPawWithMetadata(ctx,script,method,args,data,nil)
+}
+
+// Optional read-only capability for reviewed metadata adapters. Playback
+// methods never receive this host; the caller must independently grant
+// each exact metadata URL. No external script is routed here.
+func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, args []any, data any, metadata *manifestHTTPHost) (result string, err error) {
+ if metadata!=nil && (method=="play" || method=="player") {
+  return "",errors.New("播放模組不支援中繼資料網路介面")
+ }
  switch method {
  case "home", "homeVod", "category", "detail", "search", "play", "player":
  default:
@@ -49,6 +59,9 @@ func callReviewedCatPaw(ctx context.Context, script, method string, args []any, 
  // fetch, cookies, device credentials, filesystem or decryption bridge.
  if e:=vm.Set("dtvDataJSON",string(dataJSON));e!=nil{return "",e}
  if _,e:=vm.RunString("var module = {exports:{}}; var exports=module.exports;");e!=nil{return "",e}
+ if metadata!=nil {
+  if e:=installReviewedCatPawMetadataFetch(ctx,vm,metadata);e!=nil{return "",e}
+ }
  if _,e:=vm.RunProgram(program);e!=nil{return "",errors.New("片源模組初始化失敗")}
  wrapper,e:=vm.RunString(`(async function(method, raw) {
   // Accept reviewed CommonJS, default-export wrappers, and spider objects.
