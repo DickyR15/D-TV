@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+var errHongguoPublicMediaMissing = errors.New("官網播放器未提供可確認的公開影片資料或公開影片連結")
+
 // Independently check the official website's explicit public episode scope.
 // Never substitute another episode or request protected media.
 func (d *Downloader) verifyHongguoPublicWebEpisode(ctx context.Context, seriesID, videoID string) (providerMedia, error) {
@@ -231,7 +233,7 @@ func hongguoPublicWebMediaFromPage(body, seriesID, videoID string) (providerMedi
 				return media, nil
 			}
 		}
-		return providerMedia{}, errors.New("官網播放器未提供可確認的公開影片資料或公開影片連結")
+		return providerMedia{}, errHongguoPublicMediaMissing
 	}
 	for _, key := range []string{"spade_a", "encrypt_info", "drm", "license_url", "decryptionKey", "cenc", "preview", "is_preview"} {
 		if _, exists := info[key]; exists {

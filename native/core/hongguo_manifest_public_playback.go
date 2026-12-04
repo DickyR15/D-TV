@@ -3,6 +3,7 @@ package core
 import (
  "context"
  "errors"
+ "fmt"
  "strconv"
 )
 
@@ -51,7 +52,13 @@ func (d *Downloader) resolveHongguoInteractiveManifest(ctx context.Context,task 
  number:=0
  if task.Index>0 && task.Chapter.EpisodeString(0)==strconv.Itoa(task.Index){number=task.Index}
  lookup:=func(ctx context.Context,series,video string)(providerMedia,error){
-  return d.verifyHongguoPublicWebEpisodeNumber(ctx,series,video,number)
+  candidate,err:=d.verifyHongguoPublicWebEpisodeNumber(ctx,series,video,number)
+  if err!=nil{
+   d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_public_verification",Source:sourceHongguo,Message:fmt.Sprintf("episode=%d result=%s",number,manifestPublicVerificationCode(err))})
+  }else{
+   d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_public_verification",Source:sourceHongguo,Message:fmt.Sprintf("episode=%d result=public_candidate quality=%d duration_ms=%d full_episode_verified=false",number,candidate.Quality,candidate.Duration.Milliseconds())})
+  }
+  return candidate,err
  }
  media,jsOK,e:=manifestPublicPlayback(ctx,task,script,lookup)
  if e!=nil{
@@ -64,3 +71,14 @@ func (d *Downloader) resolveHongguoInteractiveManifest(ctx context.Context,task 
  d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_public_route",Source:sourceHongguo,Message:message})
  return ctx,media,true,nil
 }
+
+ // Only fixed diagnostic codes are logged; never log URLs, raw page contents,
+ // tokens or provider error strings.
+ func manifestPublicVerificationCode(err error) string {
+  switch {
+  case errors.Is(err,context.Canceled):return "canceled"
+  case errors.Is(err,context.DeadlineExceeded):return "timeout"
+  case errors.Is(err,errHongguoPublicMediaMissing):return "public_media_missing"
+  default:return "public_verification_failed"
+  }
+ }

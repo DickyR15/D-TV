@@ -90,3 +90,14 @@ func TestManifestDirectUntrustedScriptDoesNotVerify(t *testing.T){
   calls++;return approved.Media,nil
  });err==nil||calls!=0{t.Fatal("untrusted script reached verifier",err,calls)}
 }
+
+func TestManifestPublicVerificationDiagnosticCodes(t *testing.T){
+ for _,tc:=range []struct{err error;want string}{
+  {errHongguoPublicMediaMissing,"public_media_missing"},
+  {context.Canceled,"canceled"},
+  {context.DeadlineExceeded,"timeout"},
+  {errors.New("private provider diagnostic"),"public_verification_failed"},
+ }{
+  if got:=manifestPublicVerificationCode(tc.err);got!=tc.want{t.Fatalf("verification code=%q want=%q",got,tc.want)}
+ }
+}

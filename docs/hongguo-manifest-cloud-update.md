@@ -37,3 +37,7 @@ The reviewed, data-only adapter now accepts homeVod and the play/player method a
 ## 2026-12-04 reviewed metadata Fetch compatibility
 
 Added an opt-in, exact-grant read-only Fetch-shaped adapter for reviewed catalog metadata modules. Async text/json, GET/HEAD, string IDs, request limit, denied response handling and redirect refusal have synthetic regression tests. The host rejects playback methods and credential headers, does not perform concurrent IO, and is not wired to external or production scripts. This does not establish full CatPawOpen/CatVodOpen compatibility or provide full Hongguo episodes. Signed module and cloud state unchanged.
+
+## 2026-12-04 review build gate and playback diagnosis
+
+Review branch pushes continue shared Go/Flutter validation and Goja integration tests but do not create four-platform packages. Explicit workflow_dispatch remains available once a change warrants device testing. Existing main, release, PR and tag behavior is unchanged. Public verifier records fixed result codes, quality and declared duration only; candidate availability is explicitly not full-episode verification. Missing public media is distinguished from module failure without expanding access or altering the existing selection policy. Production full episode playback is still blocked on a supported authorized media source.
