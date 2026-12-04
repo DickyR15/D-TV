@@ -151,6 +151,7 @@ func (engine *nativeEngine) startHongguoManifestCloud(){
    engine.refreshHongguoManifestCloud(ed25519.PublicKey(key),u.String())
   }()
   go engine.checkHongguoCloudProbe(ed25519.PublicKey(key),u.String())
+  go engine.checkHongguoCatPawReview(ed25519.PublicKey(key),u.String())
  })
 }
 func (engine *nativeEngine) refreshHongguoManifestCloud(key ed25519.PublicKey,address string){
