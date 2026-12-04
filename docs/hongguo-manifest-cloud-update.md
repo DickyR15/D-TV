@@ -25,3 +25,7 @@ Production-client HTML diagnostic run 47325451549 observed one exact-episode sam
 ## 2026-12-04 quality-first recovery and Windows initialization
 
 The HTML video-source compatibility commit 29c1cd2 passed native tests and the live page diagnostic; the parser accepted episode 1 only. It did not fetch or decode that media. Red Fruit automatic quality recovery now keeps untried highest-quality routes ahead of lower-quality routes, while preferring healthy hosts within that quality and preserving ordering across refresh. Explicit quality selection and other providers retain existing policy. Windows VideoController receives the existing d3d11va-copy decoder choice at construction, with software rendering choosing no hardware decoding. This is an initialization change, not a verified EGL fix or zero-copy D3D11 renderer. No changes to module trust, upstream authorization, or download behavior. Real 1080p playback remains unverified.
+
+## 2026-12-04 Windows device observation
+
+User logs for 4c15d9e show 360p (640x360) decoded with d3d11va-copy, an HTTP 206 stream and playback ending near 10 seconds before the second episode fails resolution. This is not evidence of complete episode playback or native 1080p. Record actual media completion duration and position; do not interpret a resolver failure as a renderer failure. Persist the runtime software hint only on the existing confirmed no-video EGL recovery path. Label the optional legacy pair probe separately from the verified cloud module. No change to media authorization or automatic quality policy.

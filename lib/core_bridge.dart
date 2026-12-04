@@ -707,10 +707,10 @@ class NativeRepository extends AppRepository {
         );
         if (!allowed()) return;
         if (module == null) {
-          DiaryService.add('[HongguoManifest] stage=module_unavailable version=$hongguoManifestVersion status=$status checks=${diagnostics.join(",")}');
+          DiaryService.add('[HongguoManifest] stage=legacy_pair_probe_unavailable version=$hongguoManifestVersion status=$status checks=${diagnostics.join(",")}');
           return;
         }
-        DiaryService.add('[HongguoManifest] stage=module_verified version=${module.version} bundled=${module.bundled}');
+        DiaryService.add('[HongguoManifest] stage=legacy_pair_probe_verified version=${module.version} bundled=${module.bundled}');
         await verifyHongguoManifestCategories(module);
       } catch (_) {
         if (allowed()) {

@@ -564,6 +564,12 @@ class _PlayerScreenState extends State<PlayerScreen>
             _acceptErrors &&
             _error == null) {
           final duration = _player.state.duration;
+          DiaryService.add(
+            '[Play] media_completed generation=$_generation '
+            'source=${widget.detail.drama.source} '
+            'durationMs=${duration.inMilliseconds} '
+            'positionMs=${_player.state.position.inMilliseconds}',
+          );
           if (playbackCompletionNeedsRecovery(
             duration: duration,
             position: _player.state.position,
@@ -2724,6 +2730,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _pendingError = false;
     final position = _currentPosition;
     if (reason == 'windows_egl_no_video' && _canRecoverWindowsEgl) {
+      _windowsEglStartupFailedThisRun = true;
       DiaryService.add('[Recovery] recreate_player reason=windows_egl_no_video software=true generation=$_generation');
       await _recreatePlayerForRecovery(current, position, windowsSoftware: true);
       return;
@@ -3425,10 +3432,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (!_closed && mounted && ticket == _generation) {
         if (Platform.isWindows && _windowsEglFailure && !_windowsSoftwareRendering &&
             _plan == null && prepared == null) {
-          // Preserve the original resolver error; do not retry a denied or
-          // empty media request. Only the next player may use software.
-          _windowsEglStartupFailedThisRun = true;
-          DiaryService.add('[VideoOutput] windows_egl_next_player_software_hint');
+          // No media was resolved. A stale EGL warning does not establish
+          // a rendering failure and must not change the next player's mode.
+          DiaryService.add('[VideoOutput] windows_egl_hint_ignored reason=no_media_plan');
         }
         if (prepared != null && identical(_plan, prepared)) {
           _acceptErrors = true;
