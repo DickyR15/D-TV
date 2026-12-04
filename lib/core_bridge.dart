@@ -1227,7 +1227,7 @@ class NativeRepository extends AppRepository {
         store?.locked == true) {
       throw AppFailure('使用者已切換，請重新操作');
     }
-    DiaryService.add('[HongguoManifest] stage=playback_module_check version=$hongguoManifestVersion status=$status checks=${diagnostics.join(",")} origin=${module == null ? "none" : module.bundled ? "bundled" : "local"}');
+    DiaryService.add('[HongguoManifest] stage=legacy_pair_check version=$hongguoManifestVersion status=$status checks=${diagnostics.join(",")} origin=${module == null ? "none" : module.bundled ? "bundled" : "local"}');
     return module?.offlineScript;
   }
 

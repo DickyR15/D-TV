@@ -222,7 +222,16 @@ func hongguoPublicWebMediaFromPage(body, seriesID, videoID string) (providerMedi
 	}
 	info, _ := page["video_player_info"].(map[string]any)
 	if len(info) == 0 {
-		return providerMedia{}, errors.New("官網播放器未提供 video_player_info；無法確認公開影片")
+		// The official page may expose a normal public "open video" link
+		// instead of the legacy embedded player object. Accept only that
+		// exact visible same-origin link for the already verified episode.
+		// Never create a URL, change its quality, or use a protected route.
+		if page["video_player_info"] == nil {
+			if media, ok := hongguoPublicVisibleMedia(body, page, videoID); ok {
+				return media, nil
+			}
+		}
+		return providerMedia{}, errors.New("官網播放器未提供可確認的公開影片資料或公開影片連結")
 	}
 	for _, key := range []string{"spade_a", "encrypt_info", "drm", "license_url", "decryptionKey", "cenc", "preview", "is_preview"} {
 		if _, exists := info[key]; exists {

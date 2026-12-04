@@ -1314,11 +1314,23 @@ func (engine *nativeEngine) manifestPlaybackActionContext(ctx context.Context, s
 	switch action {
 	case "resolve", "prepareHandoff", "preload":
 		selected := engine.manifestModuleContext(ctx, script)
-		if verified, _ := selected.Value(manifestRankingScriptKey{}).(string); verified != "" {
-			return selected
+		if verified, _ := selected.Value(manifestRankingScriptKey{}).(string); verified == "" {
+			engine.hongguoManifestCloud.waitRefresh(ctx)
+			selected = engine.manifestModuleContext(ctx, script)
 		}
-		engine.hongguoManifestCloud.waitRefresh(ctx)
-		return engine.manifestModuleContext(ctx, script)
+		if engine.downloader != nil {
+			message := "status=missing origin=none"
+			if verified, _ := selected.Value(manifestRankingScriptKey{}).(string); verified != "" {
+				active := engine.hongguoManifestCloud.current()
+				if active.script != "" && active.script == verified {
+					message = "status=verified origin=signed_cloud_or_cache version=" + active.release.Version
+				} else {
+					message = "status=verified origin=legacy_pair version=" + hongguoManifestBaseVersion
+				}
+			}
+			engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_playback_module",Source:sourceHongguo,Message:message})
+		}
+		return selected
 	default:
 		return ctx
 	}
