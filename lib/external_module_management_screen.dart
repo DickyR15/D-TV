@@ -235,21 +235,50 @@ class _ExternalModuleManagementScreenState
     if (repository is! NativeRepository) {
       throw const FormatException('目前環境不支援隔離 JS 工作程序');
     }
+    var method = 'home';
+    var input = '';
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('離線測試外部模組'),
-        content: const Text(
-          '將在既有隔離工作程序執行首頁函式，不核准網路請求、不開啟影片。'
-          '請只測試你明確信任的腳本。',
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('離線測試外部模組'),
+          content: SingleChildScrollView(child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('在隔離工作程序測試信任的腳本，不核准網路、不開啟影片。'),
+              DropdownButton<String>(
+                value: method,
+                isExpanded: true,
+                items: const [
+                  DropdownMenuItem(value: 'home', child: Text('首頁分類')),
+                  DropdownMenuItem(value: 'homeVod', child: Text('首頁推薦')),
+                  DropdownMenuItem(value: 'category', child: Text('分類清單（第 1 頁）')),
+                  DropdownMenuItem(value: 'search', child: Text('搜尋（第 1 頁）')),
+                  DropdownMenuItem(value: 'detail', child: Text('影片詳情')),
+                ],
+                onChanged: (value) {
+                  if (value != null) setDialogState(() { method = value; input = ''; });
+                },
+              ),
+              if (method != 'home' && method != 'homeVod')
+                TextField(
+                  key: ValueKey(method),
+                  maxLength: 256,
+                  decoration: InputDecoration(labelText: method == 'search' ? '關鍵字' :
+                      method == 'category' ? '分類識別' : '影片識別'),
+                  onChanged: (value) => input = value,
+                ),
+            ],
+          )),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('測試')),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('測試')),
-        ],
       ),
     );
     if (confirmed != true || !_allowed) return;
+    final args = externalModulePreviewArgs(method, input);
     final dir = await _directory();
     if (!_allowed) return;
     final file = File(p.join(dir.path, '${item.digest}.js'));
@@ -264,13 +293,32 @@ class _ExternalModuleManagementScreenState
       throw const FormatException('模組內容已變更或不支援');
     }
     final reply = await repository.customSourceInvoke(
-      utf8.decode(bytes), 'home', const [],
+      utf8.decode(bytes), method, args,
     );
     if (!_allowed) return;
-    final count = externalModuleHomeCategoryCount(reply);
-    setState(() => _message = count == 0
-        ? '離線首頁測試通過：未回傳分類，尚未啟用片源'
-        : '離線首頁測試通過：$count 個分類，尚未啟用片源');
+    final items = externalModulePreviewItems(reply, method);
+    setState(() => _message = '離線測試通過：${items.length} 筆，尚未啟用片源');
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AnimatedBuilder(
+        animation: widget.store,
+        builder: (context, _) => AlertDialog(
+          title: const Text('離線預覽結果'),
+          content: !_allowed ? const Text('使用者已切換') : SizedBox(
+            width: 420,
+            height: 320,
+            child: items.isEmpty ? const Center(child: Text('沒有回傳資料')) : ListView.builder(
+              itemCount: items.length,
+              itemBuilder: (context, index) => ListTile(
+                title: Text(items[index].name),
+                subtitle: SelectableText(items[index].id),
+              ),
+            ),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('關閉'))],
+        ),
+      ),
+    );
   }
 
   Future<void> _delete(ImportedSourceModule item) async {
@@ -305,7 +353,7 @@ class _ExternalModuleManagementScreenState
         ListView(padding: const EdgeInsets.all(16), children: [
           const Text('此處僅管理其他外部 JS 模組。內建紅果由程式自動更新。'),
           const SizedBox(height: 8),
-          const Text('支援本機及 GitHub Raw 網址匯入／更新、離線首頁測試及刪除；尚未接入首頁及播放。'),
+          const Text('支援本機及 GitHub Raw 網址匯入／更新、離線分類／搜尋／詳情預覽及刪除；尚未接入主首頁及播放。'),
           const SizedBox(height: 12),
           FilledButton.icon(onPressed: _busy ? null : () => _run(_import),
             icon: const Icon(Icons.file_upload_outlined), label: const Text('匯入 JS 模組')),

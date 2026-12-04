@@ -155,3 +155,66 @@ Future<Uint8List> readExternalModuleBytes(Stream<List<int>> chunks) async {
   if (bytes.isEmpty) throw const FormatException('片源檔案是空的');
   return bytes.takeBytes();
 }
+
+/// A bounded, display-only catalog projection. Never expose player URLs,
+/// headers, HTML or episode tokens returned by an untrusted script.
+class ExternalModulePreviewItem {
+  const ExternalModulePreviewItem(this.id, this.name);
+  final String id;
+  final String name;
+}
+
+List<ExternalModulePreviewItem> externalModulePreviewItems(
+  Map<String, dynamic> reply, String method,
+) {
+  if (!const {'home', 'homeVod', 'category', 'search', 'detail'}.contains(method) ||
+      reply['network'] != false || reply['json'] is! String) {
+    throw const FormatException('離線模組預覽回應無效');
+  }
+  final raw = reply['json'] as String;
+  if (utf8.encode(raw).length > 256 * 1024) {
+    throw const FormatException('模組回應超過上限');
+  }
+  final value = jsonDecode(raw);
+  final home = method == 'home';
+  if (value is! Map<String, dynamic>) {
+    throw const FormatException('模組未回傳有效資料');
+  }
+  final rows = value[home ? 'class' : 'list'];
+  if (rows is! List || rows.length > 500) {
+    throw const FormatException('模組清單格式不相容或超過上限');
+  }
+  final ids = <String>{};
+  final items = <ExternalModulePreviewItem>[];
+  for (final row in rows) {
+    if (row is! Map) throw const FormatException('模組清單項目無效');
+    final id = row[home ? 'type_id' : 'vod_id'];
+    final name = row[home ? 'type_name' : 'vod_name'];
+    if (id is! String || name is! String || id.trim().isEmpty ||
+        name.trim().isEmpty || id.length > 256 || name.length > 256 ||
+        !ids.add(id)) {
+      throw const FormatException('模組識別或名稱無效');
+    }
+    items.add(ExternalModulePreviewItem(id, name));
+  }
+  return List.unmodifiable(items);
+}
+
+List<dynamic> externalModulePreviewArgs(String method, String input) {
+  final value = input.trim();
+  if (value.length > 256) throw const FormatException('測試參數過長');
+  switch (method) {
+    case 'home':
+    case 'homeVod':
+      return const [];
+    case 'category':
+      if (value.isNotEmpty) return [value, '1', false, <String, dynamic>{}];
+      break;
+    case 'search':
+      if (value.isNotEmpty) return [value, false, '1'];
+      break;
+    case 'detail':
+      if (value.isNotEmpty) return [value];
+  }
+  throw const FormatException('請輸入有效分類、關鍵字或影片識別');
+}

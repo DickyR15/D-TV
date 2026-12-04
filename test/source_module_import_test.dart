@@ -5,6 +5,41 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/source_module_import.dart';
 
 void main() {
+  test('offline metadata preview projects only IDs and names', () {
+    final home = externalModulePreviewItems({
+      'network': false, 'json': '{"class":[{"type_id":"c","type_name":"分類"}]}',
+    }, 'home');
+    expect(home.single.id, 'c');
+    expect(home.single.name, '分類');
+    for (final method in ['homeVod', 'category', 'search', 'detail']) {
+      final items = externalModulePreviewItems({
+        'network': false,
+        'json': '{"list":[{"vod_id":"v","vod_name":"片名","vod_play_url":"not exposed"}]}',
+      }, method);
+      expect(items.single.id, 'v');
+      expect(items.single.name, '片名');
+    }
+    for (final raw in ['{}', '{"list":[{}]}', '{"list":[{"vod_id":1,"vod_name":"片名"}]}',
+      '{"list":[{"vod_id":"v","vod_name":"甲"},{"vod_id":"v","vod_name":"乙"}]}']) {
+      expect(() => externalModulePreviewItems({'network': false, 'json': raw}, 'search'),
+          throwsFormatException);
+    }
+    expect(() => externalModulePreviewItems({'network': true, 'json': '{"list":[]}'}, 'search'),
+        throwsFormatException);
+    expect(() => externalModulePreviewItems({'network': false, 'json': '{"list":[]}'}, 'play'),
+        throwsFormatException);
+  });
+
+  test('offline preview uses bounded CatVod metadata arguments', () {
+    expect(externalModulePreviewArgs('home', ''), []);
+    expect(externalModulePreviewArgs('homeVod', ''), []);
+    expect(externalModulePreviewArgs('category', 'c'), ['c', '1', false, {}]);
+    expect(externalModulePreviewArgs('search', '測試'), ['測試', false, '1']);
+    expect(externalModulePreviewArgs('detail', 'v'), ['v']);
+    expect(() => externalModulePreviewArgs('detail', ''), throwsFormatException);
+    expect(() => externalModulePreviewArgs('play', 'v'), throwsFormatException);
+  });
+
   test('remote import accepts only explicit GitHub Raw HTTPS JS URLs', () {
     const url = 'https://raw.githubusercontent.com/example/project/main/module.js';
     expect(externalModuleImportUri('  $url  ').toString(), url);
