@@ -67,3 +67,100 @@ jobs:
           DTV_HONGGUO_MODULE_UPDATE_URL: 'https://dtv-module-update.dickyr15.workers.dev/v1/modules/hongguo/latest.json'
           DTV_HONGGUO_MODULE_UPDATE_KEY_HEX: 'ec0e339af992857899cd5636185cdfcfc00356f1ab2506217d84e10a33b2e894'
         run: go test ./core -run '^TestHongguoLiveUpdateEndpoint$' -count=1 -v
+
+  public-page-diagnostic:
+    name: Public player page contract (live)
+    if: github.repository == 'DickyR15/D-TV'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - name: Resolve and verify pinned Go SDK
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
+      - name: Inspect public HTML using production HTTP client (no media requests)
+        working-directory: native
+        shell: bash
+        run: |
+          cat > core/ci_public_player_diagnostic_test.go <<'GO'
+          package core
+
+          import (
+              "context"
+              "net/url"
+              "strings"
+              "testing"
+              "time"
+              "golang.org/x/net/html"
+          )
+
+          func TestCIPublicPlayerDiagnostic(t *testing.T) {
+              const series = "7711774188112972825"
+              engine, err := newNativeEngine(t.TempDir())
+              if err != nil { t.Fatal("native HTTP client initialization failed") }
+              defer engine.downloads.close()
+              d := engine.downloader
+              ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+              defer cancel()
+              detail, err := d.fetchProviderText(ctx, hongguoBaseURL+"/detail?series_id="+url.QueryEscape(series), hongguoBaseURL+"/")
+              if err != nil { t.Fatal("public detail request failed") }
+              t.Logf("public detail HTML bytes=%d", len(detail))
+              for number:=1; number<=3; number++ {
+                  path, id, ok := hongguoPublicNumberedLink(detail,series,number)
+                  if !ok { t.Logf("episode=%d explicit_public_link=false", number); continue }
+                  body, err := d.fetchProviderText(ctx, hongguoBaseURL+path, hongguoBaseURL+"/")
+                  if err != nil { t.Logf("episode=%d page_request_failed=true",number); continue }
+                  page:=routerLoaderMap(parseRouterData(body),"player_","player_page")
+                  raw, exists:=page["video_player_info"]
+                  obj, _:=raw.(map[string]any)
+                  root, err:=html.Parse(strings.NewReader(body))
+                  if err != nil { t.Logf("episode=%d HTML_parse_failed=true",number); continue }
+                  anchors, labels, publicAnchors, matchingPublicAnchors, videos, sources:=0,0,0,0,0,0
+                  var label func(*html.Node) string
+                  label=func(n *html.Node) string {
+                      if n.Type==html.TextNode {return n.Data}
+                      var b strings.Builder
+                      for c:=n.FirstChild;c!=nil;c=c.NextSibling {b.WriteString(label(c))}
+                      return b.String()
+                  }
+                  var walk func(*html.Node)
+                  walk=func(n *html.Node) {
+                      if n.Type==html.ElementNode {
+                          switch n.Data {
+                          case "a":
+                              anchors++
+                              s:=strings.TrimSpace(label(n))
+                              if s=="打开视频" || s=="打開影片" {labels++}
+                              for _,a:=range n.Attr {
+                                  if a.Key!="href" {continue}
+                                  u,e:=url.Parse(a.Val)
+                                  if e==nil && (u.Host=="" || u.Host=="hongguoduanju.com") && strings.HasPrefix(u.Path,"/video/public/") {
+                                      publicAnchors++
+                                      if strings.HasPrefix(u.Path,"/video/public/"+id+"/") {matchingPublicAnchors++}
+                                  }
+                              }
+                          case "video": videos++
+                          case "source": sources++
+                          }
+                      }
+                      for c:=n.FirstChild;c!=nil;c=c.NextSibling {walk(c)}
+                  }
+                  walk(root)
+                  actualID,_:=page["vid"].(string)
+                  protectedMarkers:=0
+                  for _,key:=range []string{"spade_a","encrypt_info","drm","license_url","decryptionKey","cenc","preview","is_preview"} {
+                      if _,ok:=page[key];ok {protectedMarkers++}
+                      if _,ok:=obj[key];ok {protectedMarkers++}
+                  }
+                  _,parseErr:=hongguoPublicWebMediaFromPage(body,series,id)
+                  t.Logf("episode=%d bytes=%d exact_series=%t exact_episode=%t player_info_present=%t player_info_type=%T player_info_fields=%d anchors=%d open_video_labels=%d public_anchors=%d matching_public_anchors=%d video_tags=%d source_tags=%d protected_or_preview_markers=%d current_parser_accepts=%t",number,len(body),hongguoExactID(page["series_id"])==series,actualID==id,exists,raw,len(obj),anchors,labels,publicAnchors,matchingPublicAnchors,videos,sources,protectedMarkers,parseErr==nil)
+              }
+          }
+          GO
+          go test ./core -run '^TestCIPublicPlayerDiagnostic$' -count=1 -v
