@@ -55,6 +55,11 @@ jobs:
         with:
           go-version-file: native/go.mod
           cache-dependency-path: native/go.sum
+      - name: Resolve and verify pinned Go SDK
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
       - name: Verify formal module endpoint without publishing content
         working-directory: native
         env:
