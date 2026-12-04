@@ -49,3 +49,7 @@ Allow already-settled native Goja Promises for the five existing metadata export
 ## Metadata async regression correction
 
 Workflow 47338891898 stopped at the formatting gate; workflow 47338891945 failed TestManifestV1MetadataRejectsUnapprovedTransportAndResults because its original test expected all async metadata exports to be rejected. Corrected the Go test formatting and replaced only that obsolete expectation with pending/rejected Promise and unauthorized async transport cases. Added a positive exact-grant async search test and rejection of forged async result identity. Playback authorization and synchronous resolveMedia policy are unchanged. No production playback claim or device package.
+
+## Permanent three-episode synthetic handoff regression
+
+Replace the temporary Python test-source rewrite in CI with a checked-in Go regression. Three distinct episode identities receive independently verified clear media, each with its own native stream session. Verify HTTP Range, overlapping sessions, release isolation, and (when the generated 1080p fixture is provided) all 750 decoded frames and headless MPV per episode. The same synthetic file is intentionally reused on distinct local fixture routes. This tests native session handoff, not Flutter automatic switching, preloader timing, production Hongguo access, or actual Hongguo 1080p. No cloud update or device package until there is a supported authorized complete-media source.

@@ -17,7 +17,7 @@ jobs:
       - name: Check reviewed file formatting
         working-directory: native
         run: |
-          files="$(gofmt -l core/module_signed_files.go core/module_signed_files_test.go core/module_signed_runtime_test.go core/manifest_verified_registry.go core/manifest_verified_registry_test.go core/manifest_provider_export.go core/manifest_provider_export_test.go core/manifest_common_host.go core/manifest_common_host_test.go core/manifest_host_lifecycle_test.go core/manifest_approved_media_host.go core/manifest_media_handoff_test.go core/manifest_crypto_fixture_test.go)"
+          files="$(gofmt -l core/module_signed_files.go core/module_signed_files_test.go core/module_signed_runtime_test.go core/manifest_verified_registry.go core/manifest_verified_registry_test.go core/manifest_provider_export.go core/manifest_provider_export_test.go core/manifest_common_host.go core/manifest_common_host_test.go core/manifest_host_lifecycle_test.go core/manifest_approved_media_host.go core/manifest_media_handoff_test.go core/manifest_media_sequence_test.go core/manifest_crypto_fixture_test.go)"
           test -z "$files" || { echo "$files"; exit 1; }
       - name: Resolve and verify pinned Go SDK
         working-directory: native
@@ -49,34 +49,7 @@ jobs:
         run: |
           fixture="$RUNNER_TEMP/dtv-1080p-full-fixture.mp4"
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -t 30 -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p -movflags +faststart "$fixture"
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("core/manifest_media_handoff_test.go")
-          source = path.read_text()
-          def replace_once(old, new):
-              global source
-              assert source.count(old) == 1, old
-              source = source.replace(old, new)
-          replace_once('approved.Media.StandardHTTP = true', 'approved.Media.StandardHTTP = true\n\tapproved.Media.Quality = 1080\n\tapproved.Media.Duration = 30 * time.Second')
-          replace_once('img.Bounds().Dx() != 160 || img.Bounds().Dy() != 120', 'img.Bounds().Dx() != 1920 || img.Bounds().Dy() != 1080')
-          replace_once('t.Log("DTV_MPV_PLAYING: 8 decoded 160x120 PNG frames through verified JS and native loopback")', '''t.Log("DTV_MPV_PLAYING: 8 decoded 1920x1080 PNG frames through verified JS and native loopback")
-          \t\tprobeCtx, probeCancel := context.WithTimeout(context.Background(), 90*time.Second)
-          \t\tdefer probeCancel()
-          \t\tdecoded, probeErr := exec.CommandContext(probeCtx, "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=width,height,nb_read_frames", "-of", "csv=p=0", plan.URL).CombinedOutput()
-          \t\tif probeErr != nil || strings.TrimSpace(string(decoded)) != "1920,1080,750" {
-          \t\t\tt.Fatalf("full 1080p fixture frame count mismatch: %v: %s", probeErr, decoded)
-          \t\t}
-          \t\tfullCtx, fullCancel := context.WithTimeout(context.Background(), 90*time.Second)
-          \t\tdefer fullCancel()
-          \t\tfullOutput, fullErr := exec.CommandContext(fullCtx, "mpv", "--no-config", "--vo=null", "--ao=null", "--untimed", "--msg-level=all=warn", plan.URL).CombinedOutput()
-          \t\tif fullErr != nil {
-          \t\t\tt.Fatalf("full-length MPV run failed: %v: %s", fullErr, fullOutput)
-          \t\t}
-          \t\tt.Log("DTV_SYNTHETIC_1080P_FULL: 30 seconds, 750 decoded frames, signed Goja handoff and MPV full run; not Hongguo production media")''')
-          path.write_text(source)
-          PY
-          gofmt -w core/manifest_media_handoff_test.go
-          DTV_MPV_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaNativeHandoff$' -count=1 -v
+          DTV_MPV_1080P_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaThreeEpisodeHandoff$' -count=1 -v
 
   module-endpoint:
     name: Formal module endpoint (live)
