@@ -126,7 +126,7 @@ func TestManifestValidCategoryContract(t *testing.T) {
 		}
 	}
 	for _, body := range []string{`"true"`, `1`, `null`, `Promise.resolve(true)`} {
-		if err := r.load("module.exports.validCategory=()=>"+body); err != nil {
+		if err := r.load("module.exports.validCategory=()=>" + body); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := r.callProviderExport("validCategory", []byte(`["short_play"]`)); err == nil {
