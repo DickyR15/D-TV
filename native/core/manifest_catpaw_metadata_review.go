@@ -49,8 +49,44 @@ func reconcileCatPawReviewSearch(raw json.RawMessage, native []Drama) ([]Drama, 
 	return out, nil
 }
 
+// Match CatPaw's three documented detail envelope shapes (vod, list,
+// direct object). Reject ambiguous envelopes instead of guessing which
+// record represents the selected episode. All native access fields remain
+// untouched by this display-only normalization.
+func normalizeCatPawReviewDetail(raw json.RawMessage) (json.RawMessage, error) {
+	fail := errors.New("紅果 CatPaw 詳情資料格式無效")
+	var fields map[string]json.RawMessage
+	if len(raw) == 0 || len(raw) > catPawResultLimit || json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, fail
+	}
+	row, vod := fields["vod"]
+	list, listed := fields["list"]
+	_, direct := fields["vod_id"]
+	if (vod && listed) || (direct && (vod || listed)) {
+		return nil, fail
+	}
+	if listed {
+		var rows []json.RawMessage
+		if json.Unmarshal(list, &rows) != nil || len(rows) != 1 {
+			return nil, fail
+		}
+		row = rows[0]
+	} else if !vod {
+		row = raw
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal(row, &object) != nil || object == nil {
+		return nil, fail
+	}
+	return json.Marshal(map[string]any{"list": []json.RawMessage{row}})
+}
+
 func reconcileCatPawReviewDetail(raw json.RawMessage, native Drama, chapters []Chapter) (manifestV1Detail, error) {
-	rows, err := reconcileCatPawReviewSearch(raw, []Drama{native})
+	normalized, err := normalizeCatPawReviewDetail(raw)
+	if err != nil {
+		return manifestV1Detail{}, err
+	}
+	rows, err := reconcileCatPawReviewSearch(normalized, []Drama{native})
 	if err != nil || len(rows) != 1 || !hongguoChaptersValid(native.SourceID, chapters) {
 		return manifestV1Detail{}, errors.New("紅果 CatPaw 詳情與原生分集不符")
 	}

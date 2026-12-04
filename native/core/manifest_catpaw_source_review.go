@@ -28,13 +28,21 @@ func inspectCatPawOfflineCategories(ctx context.Context, script string) ([]manif
 	if err != nil {
 		return nil, err
 	}
-	var result struct {
-		Class []struct {
-			ID string `json:"type_id"`
-			Name string `json:"type_name"`
-		} `json:"class"`
+	type categoryRow struct {
+		ID   string `json:"type_id"`
+		Name string `json:"type_name"`
 	}
-	if json.Unmarshal([]byte(raw), &result) != nil || len(result.Class) != 3 {
+	var result struct {
+		Class   []categoryRow `json:"class"`
+		Classes []categoryRow `json:"classes"`
+	}
+	if json.Unmarshal([]byte(raw), &result) != nil || (result.Class != nil && result.Classes != nil) {
+		return nil, errors.New("紅果 CatPaw 分類格式不相容")
+	}
+	if result.Class == nil {
+		result.Class = result.Classes
+	}
+	if len(result.Class) != 3 {
 		return nil, errors.New("紅果 CatPaw 分類格式不相容")
 	}
 	allowed := map[string]manifestOfflineCategory{
