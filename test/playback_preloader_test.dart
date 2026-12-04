@@ -261,9 +261,9 @@ void main() {
     await tester.pump();
 
     expect(repository.released, ['public-clip']);
-    expect(preloader.ready, isFalse);
-    expect(preloader.take(FixtureRepository.free, episode(2)), isNull);
+    expect(preloader.loading, isFalse);
     expect(preloader.error, contains('尚未確認為完整正片'));
+    expect(preloader.take(FixtureRepository.free, episode(2)), isNull);
   });
 
   testWidgets('invalid preload URL releases its allocated session', (tester) async {

@@ -4427,7 +4427,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   void dispose() {
-    widget.onProgress?.call(_index, _currentPosition);
+    if (_plan?.fullEpisodeUnverified != true) {
+      widget.onProgress?.call(_index, _currentPosition);
+    }
     _closed = true;
     _volumeMemory.dispose();
     final enhancementClosed = _enhancement.close();

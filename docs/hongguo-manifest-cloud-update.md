@@ -65,3 +65,7 @@ An explicit public HTML video or open-video anchor establishes an independently 
 ## Public clip resume and preload regression
 
 Keep the fullEpisodeUnverified marker through the signed JS handoff and native plan, including the three-episode synthetic test. Native preload releases such a session before warming bytes, and Flutter rejects and releases an unverified returned plan as a second boundary. Explicit foreground playback begins at zero rather than applying saved full-episode resume seconds. Ordinary plans retain existing resume and preload behavior. Added Dart unit and widget regressions. This does not claim the public clip is a full episode or establish a new production media source.
+
+## Preload regression compilation correction
+
+Run 47347883305 failed Flutter test compilation because the added test referenced a nonexistent PlaybackPreloader.ready getter. Use the existing public loading/error/take contract and check the error before taking a plan. The native review run 47347883334 passed. Also guard the PlayerScreen dispose progress callback against an unverified public clip, so exit does not report the clip position as episode progress. No new production media integration or cloud module changes. New validation is required.
