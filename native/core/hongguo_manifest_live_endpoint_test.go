@@ -59,6 +59,7 @@ func TestHongguoLiveSignedModuleMediaHandoff(t *testing.T) {
 	candidate := verifiedLiveHongguoTestRelease(t)
 	t.Logf("testing formal signed module version=%s on local generated media", candidate.release.Version)
 	testManifestMediaThreeEpisodeHandoff(t, candidate)
+	testHongguoPublicHTMLNativeHandoff(t, candidate.script, os.Getenv("DTV_MPV_1080P_FIXTURE"))
 	t.Log("DTV_FORMAL_SIGNED_MODULE_SYNTHETIC_HANDOFF: three episodes passed; not production media")
 }
 
