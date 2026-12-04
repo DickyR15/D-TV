@@ -69,3 +69,7 @@ Keep the fullEpisodeUnverified marker through the signed JS handoff and native p
 ## Preload regression compilation correction
 
 Run 47347883305 failed Flutter test compilation because the added test referenced a nonexistent PlaybackPreloader.ready getter. Use the existing public loading/error/take contract and check the error before taking a plan. The native review run 47347883334 passed. Also guard the PlayerScreen dispose progress callback against an unverified public clip, so exit does not report the clip position as episode progress. No new production media integration or cloud module changes. New validation is required.
+
+## Live detail export compatibility
+
+Route the actual metadata-only detailExport bridge through the common bounded Provider invocation, retaining the same exclusive cache gate through settled Goja Promise completion. JS host.exclusive callbacks remain synchronous and non-reentrant. Native metadata projection, exact chapter identity and VIP flags remain authoritative; no additional network or playback grants. The detail export result is bounded to the common 512 KiB limit, consistent with the snapshot cache limit. Add settled/rejected/pending/thenable and forged identity tests, and run the existing native metadata snapshot fixture against the verified live cloud script in the endpoint test. This improves future module compatibility and tests the deployed module's actual metadata export; it does not restore production full-episode media.

@@ -112,14 +112,10 @@ func (b *manifestMetadataCacheBinding) install(r *manifestV1Runtime)error{
  });err!=nil{return err}
  return r.host.Set("exclusive",func(call goja.FunctionCall)goja.Value{
   fn,ok:=goja.AssertFunction(call.Argument(0))
-  if !ok||b.exclusive{panic(vm.NewTypeError("non-reentrant metadata exclusive required"))}
-  select{
-  case b.cache.gate<-struct{}{}:
-  case <-r.ctx.Done():panic(vm.NewGoError(r.ctx.Err()))
-  }
-  b.exclusive=true
-  defer func(){b.exclusive=false;<-b.cache.gate}()
-  if err:=r.ctx.Err();err!=nil{panic(vm.NewGoError(err))}
+  if !ok{panic(vm.NewTypeError("metadata exclusive callback required"))}
+  release,err:=b.beginExclusive(r.ctx)
+  if err!=nil{panic(vm.NewGoError(err))}
+  defer release()
   value,err:=fn(goja.Undefined())
   if err!=nil{panic(err)}
   if obj,ok:=value.(*goja.Object);ok{
@@ -128,6 +124,20 @@ func (b *manifestMetadataCacheBinding) install(r *manifestV1Runtime)error{
   }
   return value
  })
+}
+
+// The native export invocation can hold the same bounded gate through a
+// settled Promise. JS callbacks passed to host.exclusive remain synchronous.
+func (b *manifestMetadataCacheBinding) beginExclusive(ctx context.Context) (func(),error) {
+ if b.exclusive{return nil,errors.New("non-reentrant metadata exclusive required")}
+ select{
+ case b.cache.gate<-struct{}{}:
+ case <-ctx.Done():return nil,ctx.Err()
+ }
+ b.exclusive=true
+ release:=func(){b.exclusive=false;<-b.cache.gate}
+ if err:=ctx.Err();err!=nil{release();return nil,err}
+ return release,nil
 }
 
 // Called only after parsing a caller-provided metadata projection. All

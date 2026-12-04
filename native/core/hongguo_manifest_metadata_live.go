@@ -64,6 +64,14 @@ func manifestMetadataParse(parent context.Context,script,method string,input any
    if !json.Valid([]byte(raw)){return nil,errors.New("metadata snapshot invalid")}
    if e:=binding.seed(raw);e!=nil{return nil,e}
   }
+  args,e:=json.Marshal([]string{argument})
+  if e!=nil{return nil,e}
+  release,e:=binding.beginExclusive(runtime.ctx)
+  if e!=nil{return nil,e}
+  defer release()
+  // Use the same bounded CommonJS export contract as other metadata
+  // operations. Only the exact projected cache is installed here.
+  return runtime.callProviderExport("detail",args)
  }
  value,e:=vm.RunString(`(function(){
  const input=JSON.parse(__metadataInput);
@@ -73,12 +81,7 @@ func manifestMetadataParse(parent context.Context,script,method string,input any
   result=input.map(row=>dramaFromRow(row,"短劇")).filter(row=>row!==null);
  }else{
   if(typeof parseAppDetail!=="function")throw Error("missing parser");
-  if(__metadataMethod==="detailExport"){
-   if(typeof module.exports.detail!=="function")throw Error("missing detail export");
-   result=host.exclusive(()=>module.exports.detail(__metadataArgument));
-  }else{
-   result=parseAppDetail(input,__metadataArgument);
-  }
+  result=parseAppDetail(input,__metadataArgument);
  }
  if(!result||typeof result.then==="function")throw Error("synchronous result required");
  return JSON.stringify(result);

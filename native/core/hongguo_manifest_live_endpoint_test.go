@@ -14,7 +14,8 @@ import (
 // Explicit CI smoke test: no script or response body is printed or published.
 func TestHongguoLiveUpdateEndpoint(t *testing.T) {
 	candidate := verifiedLiveHongguoTestRelease(t)
-	t.Logf("formal module verified version=%s", candidate.release.Version)
+	testManifestMetadataNativeBridge(t, candidate.script)
+	t.Logf("formal module verified version=%s metadata_snapshot=passed", candidate.release.Version)
 }
 
 // Only independently signed bytes from the configured endpoint are used.

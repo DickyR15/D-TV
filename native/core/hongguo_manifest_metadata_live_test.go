@@ -4,6 +4,7 @@ import (
  "context"
  "encoding/json"
  "os"
+ "strings"
  "testing"
 )
 
@@ -45,6 +46,31 @@ func testManifestMetadataNativeBridge(t *testing.T,script string){
  if e:=manifestSDKDetailCheck(context.Background(),script,id,"Fixture",bad);e==nil{t.Fatal("different episode accepted")}
 }
 func TestManifestMetadataNativeBridge(t *testing.T){testManifestMetadataNativeBridge(t,manifestMetadataFixture)}
+
+func TestManifestMetadataNativeBridgeSettledDetail(t *testing.T) {
+ const original = `module.exports.detail=id=>JSON.parse(host.cacheGet("detail:"+id));`
+ const id = "7681903520873729048"
+ const vid = "7681903520873729049"
+ chapters:=[]Chapter{{ID:providerChapterID(sourceHongguo,id,vid),Source:sourceHongguo,VIP:true}}
+ replace:=func(export string)string{return strings.Replace(manifestMetadataFixture,original,export,1)}
+ good:=replace(`module.exports.detail=async function(id){
+  if(this!==module.exports||typeof host.fetch!=="undefined")throw Error("bad host");
+  return JSON.parse(await Promise.resolve(host.cacheGet("detail:"+id)));
+ };`)
+ testManifestMetadataNativeBridge(t,good)
+ for _,bad:=range []string{
+  `module.exports.detail=()=>new Promise(()=>{});`,
+  `module.exports.detail=async()=>{throw Error("rejected")};`,
+  `module.exports.detail=()=>({then:()=>{}});`,
+  `module.exports.detail=async id=>{const row=JSON.parse(host.cacheGet("detail:"+id));row.chapters[0].id="hongguo:1:2";return row;};`,
+  `module.exports.detail=async id=>{host.cacheSet("other","bad",100);return {};};`,
+  `module.exports.detail=async id=>host.exclusive(()=>JSON.parse(host.cacheGet("detail:"+id)));`,
+ }{
+  if err:=manifestSDKDetailCheck(context.Background(),replace(bad),id,"Fixture",chapters);err==nil{
+   t.Fatal("invalid async detail export accepted")
+  }
+ }
+}
 
 // Public CI lacks the private module. The private CI explicitly requires
 // this test and never prints the module or its upstream material.
