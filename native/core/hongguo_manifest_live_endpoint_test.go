@@ -15,7 +15,24 @@ import (
 func TestHongguoLiveUpdateEndpoint(t *testing.T) {
 	candidate := verifiedLiveHongguoTestRelease(t)
 	testManifestMetadataNativeBridge(t, candidate.script)
-	t.Logf("formal module verified version=%s metadata_snapshot=passed", candidate.release.Version)
+	// The deployed script's advertised validCategory export must agree with
+	// its five categories. This is a metadata-only check, not media access.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := offlineManifestCategoriesWithExports(ctx, candidate.script, true)
+	if err != nil || result.Compatibility == nil {
+		t.Fatal("formal module category agreement failed")
+	}
+	found := false
+	for _, name := range result.Compatibility.ExportsPresent {
+		if name == "validCategory" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("formal module category validator missing")
+	}
+	t.Logf("formal module verified version=%s metadata_snapshot=passed category_agreement=passed", candidate.release.Version)
 }
 
 // Only independently signed bytes from the configured endpoint are used.

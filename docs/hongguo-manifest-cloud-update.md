@@ -81,3 +81,7 @@ Preserve the bounded resolver's cancellation/deadline error instead of replacing
 ## Public page HTTP cancellation boundary
 
 The independently bounded eight-second detail/player-page verifier now checks its own context before each request, immediately after each response, and before returning parsed media. Extract the reader boundary for deterministic cancellation regressions (before any request, during detail, during player, and deadline with a late transport error). No endpoint, credentials, access checks, JS grants, or playback sources changed. Live public HTML still lacks media for episodes two and three; this is failure handling, not full-episode restoration.
+
+## Provider category validation compatibility
+
+Compared the deployed private script with guoapp `native/core/module_script.go` at `d5bc4b4908a148ac18f4076f5530bdcc993f6cc6`: `ValidCategory` is a synchronous boolean Provider export. D-TV now admits this specific one-string export through its bounded invocation layer, requires a real boolean result, and checks each offline category against the validator when advertised. Legacy modules without this optional export remain accepted. Live cloud test explicitly requires the deployed module's validator; fixtures reject incompatible results, promises, and network access. No new network, credential, or media grants; no production full-episode restoration.

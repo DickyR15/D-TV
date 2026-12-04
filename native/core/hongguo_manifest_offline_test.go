@@ -30,3 +30,18 @@ func TestManifestOfflineInventoryDoesNotGrantCapabilities(t *testing.T){
  contains:=func(values []string,name string)bool{for _,v:=range values{if v==name{return true}};return false}
  if !contains(result.ExportsPresent,"resolveMedia")||!contains(result.ExportsMissing,"search")||!contains(result.HostAvailable,"utf8Encode")||!contains(result.HostUnavailable,"fetch")||!contains(result.HostUnavailable,"finishMedia"){t.Fatalf("unexpected inventory: %+v",result)}
 }
+
+func TestManifestOfflineCategoryAgreement(t *testing.T){
+ const base=`module.exports.categories=()=>({incomplete:true,items:["short_play","comic_series","ai_series","listen","novel"].map(id=>({id,name:id}))});`
+ for _,script:=range []string{base,base+`module.exports.validCategory=id=>["short_play","comic_series","ai_series","listen","novel"].includes(id);`}{
+  if _,err:=offlineManifestCategories(context.Background(),script);err!=nil{t.Fatal(err)}
+ }
+ for _,script:=range []string{
+  base+`module.exports.validCategory=id=>id!=="novel";`,
+  base+`module.exports.validCategory=()=>"true";`,
+  base+`module.exports.validCategory=()=>Promise.resolve(true);`,
+  base+`module.exports.validCategory=()=>host.fetch("https://example.test");`,
+ }{
+  if _,err:=offlineManifestCategories(context.Background(),script);err==nil{t.Fatal("invalid category agreement accepted")}
+ }
+}

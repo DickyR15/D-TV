@@ -101,3 +101,36 @@ func TestManifestMetadataSettledPromiseContract(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestValidCategoryContract(t *testing.T) {
+	r, err := newManifestV1Runtime(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	if err := r.load(`module.exports.validCategory = id => id === "short_play";`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{`["short_play"]`, "true"},
+		{`["unknown"]`, "false"},
+	} {
+		raw, err := r.callProviderExport("validCategory", []byte(tc.input))
+		if err != nil || string(raw) != tc.want {
+			t.Fatalf("category=%s result=%s err=%v", tc.input, raw, err)
+		}
+	}
+	for _, input := range []string{`[null]`, `[1]`, `[{}]`, `[]`, `["a","b"]`, `["` + strings.Repeat("x", 257) + `"]`} {
+		if _, err := r.callProviderExport("validCategory", []byte(input)); err == nil {
+			t.Fatal("invalid category input accepted")
+		}
+	}
+	for _, body := range []string{`"true"`, `1`, `null`, `Promise.resolve(true)`} {
+		if err := r.load("module.exports.validCategory=()=>"+body); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.callProviderExport("validCategory", []byte(`["short_play"]`)); err == nil {
+			t.Fatal("invalid category result accepted")
+		}
+	}
+}

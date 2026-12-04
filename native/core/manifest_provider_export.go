@@ -15,6 +15,8 @@ func (r *manifestV1Runtime) callProviderExport(method string, encoded []byte) (j
 	switch method {
 	case "categories":
 		arity, limit = 1, 16<<10
+	case "validCategory":
+		arity, limit = 1, 5
 	case "catalogPage", "search", "rankingPage":
 		arity, limit = 2, 512<<10
 	case "detail":
@@ -28,6 +30,12 @@ func (r *manifestV1Runtime) callProviderExport(method string, encoded []byte) (j
 	if len(encoded) > 16<<10 || json.Unmarshal(encoded, &args) != nil || len(args) != arity {
 		return nil, errors.New("Provider 呼叫參數無效")
 	}
+	if method == "validCategory" {
+		var category string
+		if len(args[0]) == 0 || args[0][0] != '"' || json.Unmarshal(args[0], &category) != nil || len(category) > 256 {
+			return nil, errors.New("分類驗證參數無效")
+		}
+	}
 	value, err := r.callExport(method, encoded)
 	if err != nil {
 		return nil, err
@@ -35,6 +43,9 @@ func (r *manifestV1Runtime) callProviderExport(method string, encoded []byte) (j
 	raw := []byte(value.String())
 	if len(raw) == 0 || len(raw) > limit || !json.Valid(raw) || string(raw) == "null" {
 		return nil, errors.New("Provider 回傳資料無效或超出大小限制")
+	}
+	if method == "validCategory" && string(raw) != "true" && string(raw) != "false" {
+		return nil, errors.New("分類驗證必須回傳布林值")
 	}
 	return json.RawMessage(raw), nil
 }

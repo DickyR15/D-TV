@@ -99,5 +99,21 @@ func offlineManifestCategoriesWithExports(parent context.Context, script string,
  }
  result.Compatibility,e=manifestOfflineInventory(runtime)
  if e!=nil{return manifestOfflineCategories{},e}
+ // Upstream Provider.ValidCategory is synchronous. When the module
+ // advertises it, verify its returned offline categories against it.
+ // Older API 1 modules without the optional export remain compatible.
+ if e:=manifestCheckOfflineCategoryAgreement(runtime,result);e!=nil{return manifestOfflineCategories{},e}
  return result,nil
+}
+
+func manifestCheckOfflineCategoryAgreement(runtime *manifestV1Runtime,result manifestOfflineCategories)error{
+ hasValidator:=false
+ for _,name:=range result.Compatibility.ExportsPresent{if name=="validCategory"{hasValidator=true;break}}
+ if !hasValidator{return nil}
+ for _,row:=range result.Items{
+  input,e:=json.Marshal([]string{row.ID});if e!=nil{return e}
+  raw,e:=runtime.callProviderExport("validCategory",input)
+  if e!=nil||string(raw)!="true"{return errors.New("紅果分類驗證與離線分類結果不一致")}
+ }
+ return nil
 }
