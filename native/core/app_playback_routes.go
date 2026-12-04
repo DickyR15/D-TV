@@ -230,9 +230,34 @@ func nextNativePlaybackRouteIndex(
 // Advance by one attempted route, moving a healthy candidate ahead of cooling
 // hosts without discarding the untried candidates. Copy before reordering so
 // concurrent recovery requests and the old playback session remain isolated.
+func nextHongguoHighestQualityRouteIndex(media []providerMedia, next int, isCooling func(string) bool) int {
+	if next < 0 || next >= len(media) {
+		return len(media)
+	}
+	best := next
+	for i := next + 1; i < len(media); i++ {
+		if media[i].Quality > media[best].Quality {
+			best = i
+		}
+	}
+	for i := next; i < len(media); i++ {
+		if media[i].Quality == media[best].Quality && (isCooling == nil || !isCooling(media[i].URL)) {
+			return i
+		}
+	}
+	return best
+}
+
 func nativeAdvancePlaybackChoice(choice nativePlaybackChoice, isCooling func(string) bool) nativePlaybackChoice {
 	next := choice.index + 1
 	selected := nextNativePlaybackRouteIndex(choice.media, choice.index, isCooling)
+	// For Red Fruit automatic quality, keep untried higher-quality
+	// routes ahead of lower-quality routes even if a host is cooling.
+	// Within the highest remaining quality, prefer a healthy host.
+	if sourceFromDramaID(choice.task.DramaID) == sourceHongguo &&
+		choice.requestedQuality == 0 && next < len(choice.media) {
+		selected = nextHongguoHighestQualityRouteIndex(choice.media, next, isCooling)
+	}
 	if selected > next && selected < len(choice.media) {
 		choice.media = append([]providerMedia(nil), choice.media...)
 		candidate := choice.media[selected]
@@ -431,6 +456,13 @@ func nativeMergeRefreshedPlaybackChoice(
 	remaining []providerMedia,
 ) nativePlaybackChoice {
 	fresh.media = nativeMergePlaybackRoutes(fresh.media, remaining)
+	// Refresh must not put a new lower-resolution route before an untried
+	// higher-resolution route. Preserve same-quality ranking and ordering.
+	if sourceFromDramaID(previous.task.DramaID) == sourceHongguo && previous.requestedQuality == 0 {
+		sort.SliceStable(fresh.media, func(i, j int) bool {
+			return fresh.media[i].Quality > fresh.media[j].Quality
+		})
+	}
 	fresh.qualities = nativeMergePlaybackQualities(fresh.qualities, previous.qualities)
 	fresh.task = previous.task
  fresh.manifestScript=previous.manifestScript

@@ -377,3 +377,53 @@ func TestNativeAdvancePlaybackChoicePreservesCoolingRoutes(t *testing.T) {
 		t.Fatal("exhausted route list did not terminate")
 	}
 }
+
+func TestHongguoAutomaticQualityKeepsHigherRoutesBeforeDowngrade(t *testing.T) {
+	choice := nativePlaybackChoice{
+		task: Task{DramaID: "hongguo:7710822671759461438"},
+		media: []providerMedia{
+			{URL: "https://first.test/video.mp4", Quality: 1080},
+			{URL: "https://cool.test/video.mp4", Quality: 1080},
+			{URL: "https://healthy-high.test/video.mp4", Quality: 1080},
+			{URL: "https://healthy-low.test/video.mp4", Quality: 720},
+		},
+	}
+	cooling := func(address string) bool { return strings.Contains(address, "cool.test") }
+	first := nativeAdvancePlaybackChoice(choice, cooling)
+	if first.index != 1 || first.media[first.index].URL != choice.media[2].URL {
+		t.Fatalf("healthy 1080p route was not preferred: %+v", first)
+	}
+	second := nativeAdvancePlaybackChoice(first, cooling)
+	if second.index != 2 || second.media[second.index].Quality != 1080 {
+		t.Fatalf("untried 1080p route was skipped: %+v", second)
+	}
+	third := nativeAdvancePlaybackChoice(second, cooling)
+	if third.index != 3 || third.media[third.index].Quality != 720 {
+		t.Fatalf("720p should be reached only after 1080p routes: %+v", third)
+	}
+	if choice.media[1].URL != "https://cool.test/video.mp4" {
+		t.Fatal("original session route ordering was mutated")
+	}
+}
+
+func TestHongguoAutomaticQualityRefreshPreservesHighestAvailable(t *testing.T) {
+	previous := nativePlaybackChoice{
+		task: Task{DramaID: "hongguo:7710822671759461438"},
+		qualities: []int{1080, 720},
+	}
+	fresh := nativePlaybackChoice{
+		media: []providerMedia{
+			{URL: "https://new.test/video.mp4", Quality: 720},
+		},
+		qualities: []int{720},
+	}
+	remaining := []providerMedia{
+		{URL: "https://old.test/video.mp4", Quality: 1080},
+		{URL: "https://other.test/video.mp4", Quality: 720},
+	}
+	merged := nativeMergeRefreshedPlaybackChoice(previous, fresh, remaining)
+	if len(merged.media) != 3 || merged.media[0].Quality != 1080 ||
+		merged.media[1].URL != fresh.media[0].URL {
+		t.Fatalf("highest available quality was lost across refresh: %+v", merged.media)
+	}
+}

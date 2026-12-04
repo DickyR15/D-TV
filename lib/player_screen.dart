@@ -418,7 +418,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               previousStartupEglFailure: _windowsEglStartupFailedThisRun,
             ));
     if (Platform.isWindows) {
-      DiaryService.add('[VideoOutput] windows_rendering=${_windowsSoftwareRendering ? 'software' : 'hardware'}');
+      DiaryService.add('[VideoOutput] windows_rendering=${_windowsSoftwareRendering ? 'software' : 'hardware'} initial_hwdec=${_windowsSoftwareRendering ? 'no' : 'd3d11va-copy'}');
     }
     _video = widget.videoBuilder == null && !exoPlayer
         ? VideoController(
@@ -426,7 +426,14 @@ class _PlayerScreenState extends State<PlayerScreen>
             configuration: VideoControllerConfiguration(
               enableHardwareAcceleration: !Platform.isIOS && !_windowsSoftwareRendering,
               vo: useMpvEmbed ? 'mediacodec_embed' : null,
-              hwdec: useMpvEmbed ? 'mediacodec' : null,
+              // Set the existing Windows D3D11VA copy policy at controller
+              // initialization, not only later when opening media. The
+              // stock renderer's EGL surface still needs real-device validation.
+              hwdec: useMpvEmbed
+                  ? 'mediacodec'
+                  : Platform.isWindows
+                      ? (_windowsSoftwareRendering ? 'no' : 'd3d11va-copy')
+                      : null,
               // Prevent Android video decoding from racing a late Surface.
               // The real-device log showed the codec start before Surface availability.
               androidAttachSurfaceAfterVideoParameters:
