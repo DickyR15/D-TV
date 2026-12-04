@@ -93,3 +93,7 @@ Compared guoapp `native/core/module_host.go` (`d5bc4b4908a148ac18f4076f5530bdcc9
 ## Signed module end-to-end HTML ranking regression
 
 The live endpoint test now exercises the deployed module's complete `rankingPage` export against an inert HTML-only ranking fixture. Verify two distinct 19-digit IDs, ranks, escaped title, description and final-page state, then reconcile with the native parser. The snapshot broker serves only the synthetic approved page and does not contact a media source. This extends regression coverage for the HTML host correction, not full-episode playback.
+
+## Public metadata snapshot failure handling
+
+Discard any partial body returned alongside a transport error, retain the original failure (or the context error if the fetch was canceled), and check the caller context before returning a cached snapshot. Add regression coverage for a partial response with and without cancellation and ensure the same failed operation does not repeat the request. No change to allowed endpoints or media access; full-episode playback remains unverified.

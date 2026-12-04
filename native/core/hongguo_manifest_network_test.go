@@ -56,3 +56,23 @@ func TestManifestAsyncRankingPreservesExactReadBoundary(t *testing.T){
  const bad=`module.exports.rankingPage=async()=>await Promise.resolve(host.fetchText({url:"https://other.example.invalid/"}))`
  if _,err:=manifestRankingWithReader(context.Background(),bad,board,1,read);err==nil||calls!=1{t.Fatal("async metadata expanded exact read grant")}
 }
+
+func TestManifestV1PublicReadDiscardsPartialResponse(t *testing.T){
+ denied:=errors.New("transport failed")
+ for _,cancelDuringRead:=range []bool{false,true}{
+  ctx,cancel:=context.WithCancel(context.Background())
+  calls:=0
+  read:=&manifestV1PublicRead{fetch:func(context.Context)(string,error){
+   calls++
+   if cancelDuringRead{cancel()}
+   return "partial response",denied
+  }}
+  want:=denied
+  if cancelDuringRead{want=context.Canceled}
+  body,err:=read.get(ctx)
+  cancel()
+  if body!=""||read.body!=""||!errors.Is(err,want){t.Fatalf("partial response retained or wrong error: %v",err)}
+  body,err=read.get(context.Background())
+  if body!=""||!errors.Is(err,want)||calls!=1{t.Fatalf("failed snapshot reused or refetched: %v calls=%d",err,calls)}
+ }
+}

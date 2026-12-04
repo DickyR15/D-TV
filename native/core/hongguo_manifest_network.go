@@ -69,12 +69,15 @@ func (p *manifestV1PublicRead) get(ctx context.Context)(string,error){
  if !p.attempted{
   p.attempted=true
   if p.fetch==nil{p.err=errors.New("metadata transport unavailable")}else{p.body,p.err=p.fetch(ctx)}
-  if p.err==nil&&ctx.Err()!=nil{p.err=ctx.Err();p.body=""}
+  // Never retain partial response bytes after a transport failure.
+  // A canceled fetch must not become a reusable successful snapshot.
+  if err:=ctx.Err();err!=nil{p.err=err}
   if p.err==nil&&(len(p.body)==0||len(p.body)>4<<20){
-   p.body=""
    p.err=errors.New("invalid public metadata response")
   }
+  if p.err!=nil{p.body=""}
  }
+ if err:=ctx.Err();err!=nil{return "",err}
  return p.body,p.err
 }
 func (p *manifestV1PublicRead) broker()*manifestV1ReadBroker{
