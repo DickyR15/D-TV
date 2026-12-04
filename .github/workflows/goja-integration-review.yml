@@ -103,7 +103,7 @@ jobs:
         run: go mod download -json github.com/beilunyang/openhongguo
         env:
           GOSUMDB: sum.golang.org
-      - name: Inspect public HTML using production HTTP client (no media requests)
+      - name: Inspect public HTML and bounded anonymous public MP4 range
         working-directory: native
         shell: bash
         run: |
@@ -113,6 +113,9 @@ jobs:
           import (
               "context"
               "net/url"
+              "net/http"
+              "io"
+              "bytes"
               "strings"
               "testing"
               "time"
@@ -205,8 +208,32 @@ jobs:
                       if _,ok:=page[key];ok {protectedMarkers++}
                       if _,ok:=obj[key];ok {protectedMarkers++}
                   }
-                  _,parseErr:=hongguoPublicWebMediaFromPage(body,series,id)
+                  media,parseErr:=hongguoPublicWebMediaFromPage(body,series,id)
                   t.Logf("episode=%d bytes=%d exact_series=%t exact_episode=%t player_info_present=%t player_info_type=%T player_info_fields=%d anchors=%d open_video_labels=%d public_anchors=%d matching_public_anchors=%d video_tags=%d source_tags=%d protected_or_preview_markers=%d current_parser_accepts=%t",number,len(body),hongguoExactID(page["series_id"])==series,actualID==id,exists,raw,len(obj),anchors,labels,publicAnchors,matchingPublicAnchors,videos,sources,protectedMarkers,parseErr==nil)
+                  // Probe only a literal, independently verified public HTML
+                  // MP4. No cookies, signing, keys, redirects, or alternative
+                  // endpoints. Read at most 32 bytes and discard immediately.
+                  // This is a transport check, not full-episode verification.
+                  if parseErr==nil && media.StandardHTTP && media.fullEpisodeUnverified && sameOriginPublic==1 && previewAttr==0 && protectedMarkers==0 {
+                      u,e:=url.Parse(media.URL)
+                      if e!=nil || u.Scheme!="https" || u.Host!="hongguoduanju.com" || u.User!=nil || u.RawQuery!="" || u.Fragment!="" || !strings.HasPrefix(u.Path,"/video/public/"+id+"/") {continue}
+                      client:=&http.Client{Timeout:8*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+                      req,e:=http.NewRequestWithContext(ctx,http.MethodGet,u.String(),nil)
+                      if e!=nil {t.Logf("episode=%d public_range_request_invalid=true",number);continue}
+                      req.Header.Set("Range","bytes=0-31")
+                      req.Header.Set("Accept-Encoding","identity")
+                      req.Header.Set("Referer",hongguoBaseURL+"/")
+                      response,e:=client.Do(req)
+                      if e!=nil {t.Logf("episode=%d public_range_transport_failed=true",number);continue}
+                      rangeValid:=response.StatusCode==http.StatusPartialContent && strings.HasPrefix(response.Header.Get("Content-Range"),"bytes 0-31/")
+                      mp4Header:=false
+                      if rangeValid {
+                          data,readErr:=io.ReadAll(io.LimitReader(response.Body,32))
+                          mp4Header=readErr==nil && len(data)>=8 && bytes.Equal(data[4:8],[]byte("ftyp"))
+                      }
+                      response.Body.Close()
+                      t.Logf("episode=%d public_range_http=%d range_valid=%t mp4_header=%t full_episode_verified=false",number,response.StatusCode,rangeValid,mp4Header)
+                  }
               }
           }
           GO
