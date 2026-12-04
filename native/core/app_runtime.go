@@ -178,6 +178,7 @@ type nativeCatalogResult struct {
 }
 
 type nativePlan struct {
+	FullEpisodeUnverified bool `json:"fullEpisodeUnverified,omitempty"`
 	ExpiresAt       int64             `json:"expiresAt,omitempty"`
 	PrefetchedBytes int64             `json:"prefetchedBytes,omitempty"`
 	Local           bool              `json:"local"`

@@ -13,7 +13,7 @@ func TestHongguoPublicVisibleMediaLink(t *testing.T) {
 	link := `<a href="/video/public/` + vid + `/360p.mp4">打开视频</a>`
 	body := page + link
 	media, err := hongguoPublicWebMediaFromPage(body, sid, vid)
-	if err != nil || media.Quality != 360 || media.URL != "https://hongguoduanju.com/video/public/"+vid+"/360p.mp4" {
+	if err != nil || !media.fullEpisodeUnverified || media.Quality != 360 || media.URL != "https://hongguoduanju.com/video/public/"+vid+"/360p.mp4" {
 		t.Fatalf("explicit public link not accepted: %v", err)
 	}
 	for _, bad := range []string{

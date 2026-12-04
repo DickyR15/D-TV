@@ -575,6 +575,17 @@ class _PlayerScreenState extends State<PlayerScreen>
             position: _player.state.position,
           )) {
             _queueRecovery(reason: 'early_completion');
+          } else if (_plan?.fullEpisodeUnverified == true) {
+            DiaryService.add(
+              '[Play] auto_advance_skipped reason=full_episode_unverified',
+            );
+            _preloader.clear();
+            _playIntent = false;
+            _interactions.cancel();
+            if (_sleepAtEpisodeEnd) _clearSleepTimer();
+            unawaited(_player.pause());
+            _menuRevision.value++;
+            _notice('公開影片已播完，尚未確認為完整正片');
           } else if (_sleepAtEpisodeEnd) {
             _clearSleepTimer();
             _playIntent = false;
@@ -609,7 +620,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
     _subscriptions.add(
       _player.stream.position.listen((position) {
-        if (!_closed && _openedIndex == _index && position > Duration.zero) {
+        if (!_closed &&
+            _openedIndex == _index &&
+            _plan?.fullEpisodeUnverified != true &&
+            position > Duration.zero) {
           _resumePosition = position.inMilliseconds / 1000;
           widget.onProgress?.call(_index, _resumePosition);
         }
@@ -2314,6 +2328,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         !_foreground ||
         widget.localOnly ||
         _plan?.local == true ||
+        _plan?.fullEpisodeUnverified == true ||
         _loading ||
         _error != null ||
         _openedIndex != _index ||
@@ -2928,7 +2943,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _saveProgress({bool flush = false}) async {
-    if (_openedIndex < 0 || widget.store.profileEpoch != _profileEpoch) {
+    if (_openedIndex < 0 ||
+        _plan?.fullEpisodeUnverified == true ||
+        widget.store.profileEpoch != _profileEpoch) {
       return;
     }
     final position = _player.state.position.inMilliseconds / 1000;

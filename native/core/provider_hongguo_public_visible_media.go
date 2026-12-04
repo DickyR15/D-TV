@@ -72,7 +72,7 @@ func hongguoPublicVisibleMedia(body string, page map[string]any, videoID string)
 		if selected.URL != "" && selected.URL != address {
 			ambiguous = true
 		}
-		selected = providerMedia{URL: address, Referer: hongguoBaseURL + "/", Quality: quality}
+		selected = providerMedia{URL: address, Referer: hongguoBaseURL + "/", Quality: quality, fullEpisodeUnverified: true}
 		return true
 	}
 	videoCount := 0

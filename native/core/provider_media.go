@@ -11,6 +11,7 @@ import (
 )
 
 type providerMedia struct {
+	fullEpisodeUnverified bool
 	retryTransientSegments bool
 	guipianPage string
 	guipianPendingPages []string
