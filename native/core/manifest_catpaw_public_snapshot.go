@@ -80,7 +80,7 @@ func reviewCatPawPublicSnapshot(parent context.Context, script, route string, pa
 	// The original top-level category function is the public Web reader,
 	// unlike the later App discovery override on spider.category.
 	// Invoke only the public parser for this offline review.
-	value, e := vm.RunString(`category(snapshotRoute,Number(snapshotPage),false,{})`)
+	value, e := vm.RunString(`(async()=>JSON.stringify(await category(snapshotRoute,Number(snapshotPage),false,{})))()`)
 	if e != nil {
 		return nil, errors.New("紅果公開分類解析失敗")
 	}
