@@ -69,7 +69,7 @@ func manifestV1ResolveDirect(parent context.Context, task Task, script string, v
 	if e != nil {
 		return media, manifestPlaybackInvocationError(r.ctx, e)
 	}
-	selected, e := manifestV1SelectApprovedMedia(result, current)
+	selected, e := manifestV1SelectPlaybackResult(result, current)
 	if e != nil {
 		return media, e
 	}

@@ -118,7 +118,7 @@ func manifestV1PlaybackOffline(parent context.Context, script string, task Task,
 	if e!=nil || len(encoded)>16<<10{return media,errors.New("紅果播放參數無效")}
 	raw,e:=runtime.callProviderExport("resolveMedia",encoded)
 	if e!=nil{return media,manifestPlaybackInvocationError(runtime.ctx,e)}
-	return manifestV1SelectApprovedMedia(raw,approved.Media)
+	return manifestV1SelectPlaybackResult(raw,approved.Media)
 }
 
 func mustManifestURL(address string) []byte {

@@ -22,6 +22,17 @@ func hongguoImportedPublicPlayResult(raw []byte, approved providerMedia) (provid
 	if len(raw) == 0 || len(raw) > 32<<10 {
 		return providerMedia{}, errors.New("紅果 CatPaw 播放結果大小無效")
 	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return providerMedia{}, errors.New("紅果 CatPaw 播放結果格式無效")
+	}
+	for field := range fields {
+		switch field {
+		case "parse", "url", "header", "error":
+		default:
+			return providerMedia{}, errors.New("紅果 CatPaw 播放結果含未授權欄位")
+		}
+	}
 	var response struct {
 		Parse *int   `json:"parse"`
 		URL   string `json:"url"`
@@ -32,4 +43,22 @@ func hongguoImportedPublicPlayResult(raw []byte, approved providerMedia) (provid
 		return providerMedia{}, errors.New("紅果 CatPaw 未回傳可直接驗證的影片")
 	}
 	return hongguoImportedPublicChoice(approved, response.URL)
+}
+
+// The signed Manifest resolver may return either its native envelope or
+// the CatPaw clear-media result envelope. Presence of parse selects the
+// latter contract; malformed data never falls back to the other parser.
+// Neither envelope can grant access or change the approved transport.
+func manifestV1SelectPlaybackResult(raw json.RawMessage, approved providerMedia) (providerMedia, error) {
+	if len(raw) == 0 || len(raw) > 32<<10 {
+		return providerMedia{}, errors.New("紅果 JS 播放回應大小無效")
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return providerMedia{}, errors.New("紅果 JS 播放回應格式無效")
+	}
+	if _, ok := fields["parse"]; ok {
+		return hongguoImportedPublicPlayResult(raw, approved)
+	}
+	return manifestV1SelectApprovedMedia(raw, approved)
 }
