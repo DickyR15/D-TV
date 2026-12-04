@@ -45,3 +45,7 @@ Review branch pushes continue shared Go/Flutter validation and Goja integration 
 ## 2026-12-04 Manifest metadata Promise compatibility
 
 Allow already-settled native Goja Promises for the five existing metadata exports (categories, catalogPage, search, rankingPage, detail). Preserve synchronous resolveMedia and every existing request-specific host grant. Pending/rejected Promises and arbitrary thenables are rejected; no event loop or concurrent host IO is introduced. Tests cover exact IDs, receiver binding, cancellation/bounds inherited from the existing runtime, and the production-shaped ranking reader with synthetic data. This is metadata compatibility only, not full episode playback or external JS support. No cloud module change.
+
+## Metadata async regression correction
+
+Workflow 47338891898 stopped at the formatting gate; workflow 47338891945 failed TestManifestV1MetadataRejectsUnapprovedTransportAndResults because its original test expected all async metadata exports to be rejected. Corrected the Go test formatting and replaced only that obsolete expectation with pending/rejected Promise and unauthorized async transport cases. Added a positive exact-grant async search test and rejection of forged async result identity. Playback authorization and synchronous resolveMedia policy are unchanged. No production playback claim or device package.

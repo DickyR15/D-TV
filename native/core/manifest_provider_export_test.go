@@ -68,10 +68,12 @@ func TestManifestProviderExportBoundedResult(t *testing.T) {
 }
 
 func TestManifestMetadataSettledPromiseContract(t *testing.T) {
- r,err:=newManifestV1Runtime(context.Background())
- if err!=nil{t.Fatal(err)}
- defer r.close()
- if err:=r.load(`module.exports={
+	r, err := newManifestV1Runtime(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	if err := r.load(`module.exports={
  base:"1234567890123456789",
  categories:async function(){return {items:[],id:await Promise.resolve(this.base)}},
  search:async function(page,q){return {page,query:await Promise.resolve(q)}},
@@ -79,17 +81,23 @@ func TestManifestMetadataSettledPromiseContract(t *testing.T) {
  catalogPage:()=>({then:()=>{throw Error("thenable should not be invoked")}}),
  rankingPage:async()=>{throw Error("fixture rejected")},
  resolveMedia:async()=>({url:"https://example.invalid/fixture.mp4"})
- }`);err!=nil{t.Fatal(err)}
- for _,tc:=range []struct{method,input,want string}{
- {"categories","[false]",`{"items":[],"id":"1234567890123456789"}`},
- {"search",`[2,"測試"]`,`{"page":2,"query":"測試"}`},
- }{
-  raw,err:=r.callProviderExport(tc.method,[]byte(tc.input))
-  if err!=nil||string(raw)!=tc.want{t.Fatalf("%s: %s %v",tc.method,raw,err)}
- }
- for _,tc:=range []struct{method,input string}{
- {"detail",`["123"]`},{"catalogPage",`[1,"test"]`},{"rankingPage",`["hot",1]`},{"resolveMedia",`[{}]`},
- }{
-  if _,err:=r.callProviderExport(tc.method,[]byte(tc.input));err==nil{t.Fatalf("unsupported Promise or thenable accepted: %s",tc.method)}
- }
+ }`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ method, input, want string }{
+		{"categories", "[false]", `{"items":[],"id":"1234567890123456789"}`},
+		{"search", `[2,"測試"]`, `{"page":2,"query":"測試"}`},
+	} {
+		raw, err := r.callProviderExport(tc.method, []byte(tc.input))
+		if err != nil || string(raw) != tc.want {
+			t.Fatalf("%s: %s %v", tc.method, raw, err)
+		}
+	}
+	for _, tc := range []struct{ method, input string }{
+		{"detail", `["123"]`}, {"catalogPage", `[1,"test"]`}, {"rankingPage", `["hot",1]`}, {"resolveMedia", `[{}]`},
+	} {
+		if _, err := r.callProviderExport(tc.method, []byte(tc.input)); err == nil {
+			t.Fatalf("unsupported Promise or thenable accepted: %s", tc.method)
+		}
+	}
 }

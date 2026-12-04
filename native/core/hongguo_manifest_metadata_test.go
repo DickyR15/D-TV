@@ -54,11 +54,51 @@ func TestManifestV1MetadataRejectsUnapprovedTransportAndResults(t *testing.T){
 		`module.exports.search=()=>host.fetch({url:"https://unapproved.example.test"})`,
 		`module.exports.search=()=>host.fetch({url:"https://unapproved.example.test",method:"POST"})`,
 		`module.exports.search=()=>host.fetch({url:"https://unapproved.example.test",headers:{Authorization:"test"}})`,
-		`module.exports.search=async()=>({items:[]})`,
+		`module.exports.search=()=>new Promise(()=>{})`,
+		`module.exports.search=async()=>{throw Error("fixture rejected")}`,
+		`module.exports.search=async()=>await host.fetch({url:"https://unapproved.example.test"})`,
+		`module.exports.search=async()=>await host.fetch({url:"https://unapproved.example.test",headers:{Authorization:"test"}})`,
 	}{
 		if _,err:=h.invoke(context.Background(),source,"search",1,"test");err==nil{t.Fatal("unsupported call accepted")}
 	}
 	for _,raw:=range []string{`{"items":[{"id":"forged","source":"hongguo","sourceId":"1234567890123456789","title":"test"}]}`,`{}`}{
 		if _,err:=decodeManifestV1DramaPage(json.RawMessage(raw));err==nil{t.Fatal("invalid output accepted")}
+	}
+}
+
+func TestManifestV1MetadataSettledAsyncSearch(t *testing.T) {
+	const address = "https://metadata.example.test/search"
+	const id = "1234567890123456789"
+	calls := 0
+	h := manifestV1MetadataHost{
+		approved: map[string]bool{address: true},
+		client: &http.Client{Transport: manifestV1FixtureTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.String() != address || r.Method != "GET" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+				t.Fatal("unapproved transport")
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"1234567890123456789"}`))}, nil
+		})},
+	}
+	const script = `module.exports.search=async function(page,q){
+		const result=await Promise.resolve(host.fetch({url:"https://metadata.example.test/search"}));
+		const id=JSON.parse(result.body).id;
+		return {items:[{id:host.dramaId(id),source:host.source,sourceId:id,title:"Fixture"}],hasMore:false};
+	}`
+	raw, err := h.invoke(context.Background(), script, "search", 1, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := decodeManifestV1DramaPage(raw)
+	if err != nil || len(result.Items) != 1 || result.Items[0].SourceID != id || result.Items[0].EpisodesVerified || calls != 1 {
+		t.Fatalf("async metadata contract failed: %v %d", err, calls)
+	}
+	const forged = `module.exports.search=async()=>({items:[{id:"forged",source:"hongguo",sourceId:"1234567890123456789",title:"Fixture"}]})`
+	raw, err = h.invoke(context.Background(), forged, "search", 1, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = decodeManifestV1DramaPage(raw); err == nil || calls != 1 {
+		t.Fatal("async result bypassed metadata identity validation")
 	}
 }

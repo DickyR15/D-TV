@@ -41,7 +41,7 @@ func (h manifestV1MetadataHost) read(ctx context.Context, address string) (map[s
 	return map[string]any{"status": response.StatusCode, "body": string(body), "headers": map[string]string{"content-type": response.Header.Get("Content-Type")}}, nil
 }
 
-// Testable synchronous CommonJS metadata host. No executable module is
+// Testable CommonJS metadata host with settled Promise support. No executable module is
 // registered as a live provider by this layer. No account, signing, device,
 // credential, media, decryption or unrestricted network capability is exposed.
 func (h manifestV1MetadataHost) invoke(parent context.Context, script, method string, args ...any) (result json.RawMessage, err error) {
