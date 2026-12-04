@@ -68,8 +68,15 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
   // Prefer an exact method; the play/player alias only adapts the data API.
   const candidates = [module.exports, module.exports && module.exports.default,
     typeof spider !== "undefined" ? spider : null];
-  const names = method === "play" ? ["play", "player"] :
-    method === "player" ? ["player", "play"] : [method];
+  const names = ({
+   home:["home","homeContent"],
+   homeVod:["homeVod","homeVideoContent"],
+   category:["category","categoryContent"],
+   detail:["detail","detailContent"],
+   search:["search","searchContent"],
+   play:["play","player","playerContent"],
+   player:["player","play","playerContent"]
+  })[method] || [method];
   let api = null, selected = "";
   for (const name of names) {
     api = candidates.find(item => item && typeof item[name] === "function");
@@ -77,7 +84,10 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
   }
   if (!api) throw Error("unsupported");
   if (typeof api.init === "function" && await api.init({}) === false) throw Error("init");
-  const value = await api[selected](...JSON.parse(raw));
+  const args=JSON.parse(raw);
+  if(selected==="detailContent"&&typeof args[0]==="string")args[0]=[args[0]];
+  if(selected==="homeContent"&&args.length===0)args.push(true);
+  const value = await api[selected](...args);
   return typeof value === "string" ? value : JSON.stringify(value);
  })`)
  if e!=nil{return "",errors.New("片源模組介面初始化失敗")}

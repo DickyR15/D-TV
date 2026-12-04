@@ -97,7 +97,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
  if dec.Decode(&req)!=nil||dec.Decode(new(any))!=io.EOF||len(req.Script)==0||len(req.Script)>ScriptLimit||len(req.Args)>4{
   return "",errors.New("JS 工作輸入無效")
  }
- switch req.Method {case "home","category","detail","search","play","suggestions","rankingBoards","rankings","recommendations","seriesSeasons":default:return "",errors.New("不支援的片源函式")}
+ switch req.Method {case "home","homeVod","category","detail","search","play","player","suggestions","rankingBoards","rankings","recommendations","seriesSeasons":default:return "",errors.New("不支援的片源函式")}
  if req.AllowedHost!=""&&((!networkEnabled&&broker==nil)||!hostPattern.MatchString(req.AllowedHost)||strings.HasSuffix(req.AllowedHost,".local")||strings.HasSuffix(req.AllowedHost,".localhost")){
   return "",errors.New("網路主機未核准")
  }
@@ -191,11 +191,27 @@ function dtvProjectionOptions(opts){
  }
  if _,err=vm.RunString(req.Script);err!=nil{return "",errors.New("片源 JS 初始化失敗")}
  fn,err:=vm.RunString(`(async function(method,raw){
-  const candidates=[module.exports,typeof spider==="undefined"?null:spider,globalThis];
-  const api=candidates.find(x=>x&&typeof x[method]==="function");
+  const candidates=[module.exports,module.exports&&module.exports.default,typeof spider==="undefined"?null:spider,globalThis];
+  const names=({
+   home:["home","homeContent"],
+   homeVod:["homeVod","homeVideoContent"],
+   category:["category","categoryContent"],
+   detail:["detail","detailContent"],
+   search:["search","searchContent"],
+   play:["play","player","playerContent"],
+   player:["player","play","playerContent"]
+  })[method]||[method];
+  let api=null,selected="";
+  for(const name of names){
+   api=candidates.find(x=>x&&typeof x[name]==="function");
+   if(api){selected=name;break;}
+  }
   if(!api)throw Error("缺少片源函式");
   if(typeof api.init==="function"&&await api.init({})===false)throw Error("初始化失敗");
-  const value=await api[method](...JSON.parse(raw));
+  const args=JSON.parse(raw);
+  if(selected==="detailContent"&&typeof args[0]==="string")args[0]=[args[0]];
+  if(selected==="homeContent"&&args.length===0)args.push(true);
+  const value=await api[selected](...args);
   return typeof value==="string"?value:JSON.stringify(value);
  })`)
  if err!=nil{return "",err}
@@ -208,5 +224,10 @@ function dtvProjectionOptions(opts){
  str,ok:=v.(goja.String);if !ok||str.Length()>ResultLimit{return "",errors.New("片源結果格式無效")}
  result=str.String()
  if len(result)>ResultLimit||!json.Valid([]byte(result)){return "",errors.New("片源回傳非 JSON 或超過上限")}
+ switch req.Method {
+ case "home","homeVod","category","detail","search","play","player":
+  var envelope map[string]json.RawMessage
+  if json.Unmarshal([]byte(result),&envelope)!=nil||envelope==nil{return "",errors.New("片源模組必須回傳 JSON 物件")}
+ }
  return result,nil
 }

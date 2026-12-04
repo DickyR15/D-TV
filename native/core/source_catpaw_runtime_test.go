@@ -85,3 +85,21 @@ func TestReviewedCatPawRejectsNonObjectJSON(t *testing.T){
   if err!=nil||raw!=`{"class":[]}`{t.Fatal("valid object rejected",err)}
  }
 }
+
+func TestReviewedCatVodContentAliases(t *testing.T){
+ const script=`module.exports={default:{
+  homeContent:filter=>({class:[],filter}),
+  homeVideoContent:()=>({list:[]}),
+  detailContent:ids=>({list:ids}),
+  playerContent:(flag,id)=>({parse:0,url:id})
+ }}`
+ for _,tc:=range []struct{method string;args []any;want string}{
+  {"home",nil,`{"class":[],"filter":true}`},
+  {"homeVod",nil,`{"list":[]}`},
+  {"detail",[]any{"1234567890123456789"},`{"list":["1234567890123456789"]}`},
+  {"play",[]any{"fixture","https://example.invalid/sample.mp4"},`{"parse":0,"url":"https://example.invalid/sample.mp4"}`},
+ }{
+  got,err:=callReviewedCatPaw(context.Background(),script,tc.method,tc.args,nil)
+  if err!=nil||got!=tc.want{t.Fatalf("%s: %q %v",tc.method,got,err)}
+ }
+}

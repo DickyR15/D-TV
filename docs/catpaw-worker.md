@@ -3,3 +3,9 @@
 提供 CommonJS、spider 及五個常用函式的 JSON 呼叫測試；不是完整 CatPawOpen/CatVodOpen SDK。Windows/macOS 使用 DTV-JSWorker，Android 使用非匯出 isolatedProcess service + JNI，iOS 使用非持久 WebKit 內容程序。手機目前只有離線手動測試；沒有把任意下載腳本接到內建紅果，也沒有 iOS/Android 的硬性記憶體配額。桌面允許使用者每次明確核准單一公開 HTTPS 主機的 GET，無 Cookie、帳號、裝置簽章、任意標頭、重新導向、檔案或解密橋接。DNS 結果驗證後固定連線 IP，拒絕非公開位址。限制輸入、回應、請求次數及逾時。WebKit 離線測試只供明確信任的腳本，不宣稱完整 OS 沙箱。
 
 紅果仍為內建單一入口，原生解析、公開影片資料驗證與已簽章線上更新保持原狀。使用者提供的 hongguo(6).js（meta 1.1.0-dev.23）包含 GPL-3.0-only 區塊及專屬 App 簽章、帳號與影片保護處理；未將完整原始檔重新發布或自動執行，也沒有將該檔標示為已相容／已替換。要完整整合需先確認授權與分離可公開使用的宿主介面，再通過實際片源測試。
+
+## CommonJS／CatVod Content 函式相容性
+
+依 CatPawOpen 的公開介面參考文件與 FongMi CatVod 的 Content 命名介面，統一既有隔離 Goja 工作程序及已審查的內建 Goja 呼叫器：支援 CommonJS default 包裝、home/homeContent、homeVod/homeVideoContent、category/categoryContent、detail/detailContent、search/searchContent、play/player/playerContent，優先使用原本要求的精確函式。僅在 Content 別名回退時將單一詳情 ID 包成陣列，無參數的 homeContent 預設提供 true（請求分類篩選）；其餘參數保持原樣。標準七種操作必須回傳 JSON 物件，選用的其他方法維持原有結果格式。iOS 既有測試工作程序同步介面，未用 WebKit 播放影片；需實機驗證。沒有放寬任何網路核准、公開網頁投影、授權或媒體限制。外部模組匯入後仍未接入首頁與播放，ESM、Node.js、QuickJS 專屬 API 等尚未完成，不能稱為完整 SDK。
+
+介面參考（並非所有平台相同）：https://github.com/git8477/CatPawOpen （非官方 HTTP 協議）、https://github.com/FongMi/TV/blob/fongmi/website/app/spider/page.tsx 。

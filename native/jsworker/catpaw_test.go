@@ -18,3 +18,44 @@ func TestNetworkGuards(t *testing.T){
   {Script:`module.exports={home:()=>({})}`,Method:"home",AllowedHost:"example.com"},
  }{b,_:=json.Marshal(tc);if _,e:=Evaluate(context.Background(),b,false);e==nil{t.Fatal("offline restriction failed")}}
 }
+
+func TestCatVodContentAliasesOffline(t *testing.T){
+ const script=`module.exports={default:{
+  init:async function(){this.ready=true;return true},
+  homeContent:function(filter){return {class:[],filter,ready:this.ready}},
+  homeVideoContent:()=>({list:[]}),
+  categoryContent:(id,page,filter,extend)=>({id,page,filter,extend}),
+  detailContent:ids=>({list:ids.map(id=>({vod_id:id}))}),
+  searchContent:(key,quick,page)=>JSON.stringify({key,quick,page}),
+  playerContent:(flag,id,flags)=>({parse:0,url:id})
+ }}`
+ for _,tc:=range []struct{method string;args []any;want string}{
+  {"home",nil,`{"class":[],"filter":true,"ready":true}`},
+  {"homeVod",nil,`{"list":[]}`},
+  {"category",[]any{"a",2,true,map[string]any{"year":"2026"}},`{"id":"a","page":2,"filter":true,"extend":{"year":"2026"}}`},
+  {"detail",[]any{"1234567890123456789"},`{"list":[{"vod_id":"1234567890123456789"}]}`},
+  {"detail",[]any{[]string{"a","b"}},`{"list":[{"vod_id":"a"},{"vod_id":"b"}]}`},
+  {"search",[]any{"fixture",false,1},`{"key":"fixture","quick":false,"page":1}`},
+  {"play",[]any{"fixture","https://example.invalid/sample.mp4",[]any{}},`{"parse":0,"url":"https://example.invalid/sample.mp4"}`},
+  {"player",[]any{"fixture","https://example.invalid/sample.mp4",[]any{}},`{"parse":0,"url":"https://example.invalid/sample.mp4"}`},
+ }{
+  raw,_:=json.Marshal(Request{Script:script,Method:tc.method,Args:tc.args})
+  got,err:=Evaluate(context.Background(),raw,false)
+  if err!=nil||got!=tc.want{t.Fatalf("%s: got %q want %q err=%v",tc.method,got,tc.want,err)}
+ }
+}
+
+func TestCatVodAliasPrecedenceAndBoundary(t *testing.T){
+ for _,tc:=range []struct{script,method string;allowed bool}{
+  {`module.exports={default:{home:()=>({exact:true})},homeContent:()=>{throw Error("alias")}}`,"home",true},
+  {`module.exports={playerContent:()=>fetch("https://example.invalid")}`,"player",false},
+  {`module.exports={homeContent:()=>null}`,"home",false},
+  {`module.exports={homeContent:()=>[]}`,"home",false},
+  {`module.exports={homeContent:()=>new Promise(()=>{})}`,"home",false},
+  {`module.exports={homeContent:()=>({}),init:()=>false}`,"home",false},
+  {`module.exports={login:()=>({})}`,"login",false},
+ }{
+  raw,_:=json.Marshal(Request{Script:tc.script,Method:tc.method})
+  if _,err:=Evaluate(context.Background(),raw,false);(err==nil)!=tc.allowed{t.Fatalf("unexpected alias result: %s %v",tc.method,err)}
+ }
+}
