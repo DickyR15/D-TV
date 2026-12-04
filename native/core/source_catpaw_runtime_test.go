@@ -44,3 +44,33 @@ func TestHongguoCatPawCatalogRetainsNativeData(t *testing.T){
  if err!=nil||len(got)!=2||got[0].Cover!=rows[0].Cover||got[1].ID!=rows[2].ID{t.Fatalf("catalog mismatch: %v",err)}
  if _,err:=hongguoCatPawCatalog(context.Background(),rows,`module.exports={category:()=>({list:[]})}`);err==nil{t.Fatal("dropped catalogue accepted")}
 }
+
+func TestReviewedCatPawCatVodDataAliases(t *testing.T) {
+ cases := []struct {
+  script string
+  method string
+  args []any
+  want string
+ }{
+  {`module.exports={default:{init:async()=>true,homeVod:async()=>({list:[]})}}`, "homeVod", nil, `{"list":[]}`},
+  {`module.exports={player:async function(flag,id,flags){return {parse:0,url:id,flag:flag}}}`, "play", []any{"fixture","https://example.invalid/authorized.mp4",[]string{}}, `{"parse":0,"url":"https://example.invalid/authorized.mp4","flag":"fixture"}`},
+  {`const spider={init:()=>true,play:function(flag,id){return JSON.stringify({parse:0,id})}}`, "player", []any{"fixture","1234567890123456789"}, `{"parse":0,"id":"1234567890123456789"}`},
+  {`module.exports={play:()=>({selected:"play"}),player:()=>({selected:"player"})}`, "player", nil, `{"selected":"player"}`},
+ }
+ for _,tc:=range cases{
+  got,err:=callReviewedCatPaw(context.Background(),tc.script,tc.method,tc.args,nil)
+  if err!=nil||got!=tc.want{t.Fatalf("%s: got %q, want %q; err=%v",tc.method,got,tc.want,err)}
+ }
+}
+
+func TestReviewedCatPawExtendedContractKeepsHostBoundary(t *testing.T) {
+ for _,script:=range []string{
+  `module.exports={player:async()=>fetch("https://example.invalid")}`,
+  `module.exports={default:{player:()=>new Promise(()=>{})}}`,
+  `module.exports={player:()=>require("fs")}`,
+  `module.exports={player:()=>({}),init:()=>false}`,
+ }{
+  if _,err:=callReviewedCatPaw(context.Background(),script,"play",nil,nil);err==nil{t.Fatal("unsupported host or pending task accepted")}
+ }
+ if _,err:=callReviewedCatPaw(context.Background(),`module.exports={login:()=>({})}`,"login",nil,nil);err==nil{t.Fatal("unsupported method accepted")}
+}

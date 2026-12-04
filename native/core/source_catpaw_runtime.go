@@ -20,7 +20,7 @@ const (
 // capabilities or untrusted scripts. The native caller supplies inert JSON.
 func callReviewedCatPaw(ctx context.Context, script, method string, args []any, data any) (result string, err error) {
  switch method {
- case "home", "category", "detail", "search", "play":
+ case "home", "homeVod", "category", "detail", "search", "play", "player":
  default:
   return "",errors.New("不支援的片源模組函式")
  }
@@ -51,11 +51,20 @@ func callReviewedCatPaw(ctx context.Context, script, method string, args []any, 
  if _,e:=vm.RunString("var module = {exports:{}}; var exports=module.exports;");e!=nil{return "",e}
  if _,e:=vm.RunProgram(program);e!=nil{return "",errors.New("片源模組初始化失敗")}
  wrapper,e:=vm.RunString(`(async function(method, raw) {
-  const api = (typeof module.exports[method] === "function") ? module.exports :
-    (typeof spider !== "undefined" ? spider : null);
-  if (!api || typeof api[method] !== "function") throw Error("unsupported");
+  // Accept reviewed CommonJS, default-export wrappers, and spider objects.
+  // Prefer an exact method; the play/player alias only adapts the data API.
+  const candidates = [module.exports, module.exports && module.exports.default,
+    typeof spider !== "undefined" ? spider : null];
+  const names = method === "play" ? ["play", "player"] :
+    method === "player" ? ["player", "play"] : [method];
+  let api = null, selected = "";
+  for (const name of names) {
+    api = candidates.find(item => item && typeof item[name] === "function");
+    if (api) { selected = name; break; }
+  }
+  if (!api) throw Error("unsupported");
   if (typeof api.init === "function" && await api.init({}) === false) throw Error("init");
-  const value = await api[method](...JSON.parse(raw));
+  const value = await api[selected](...JSON.parse(raw));
   return typeof value === "string" ? value : JSON.stringify(value);
  })`)
  if e!=nil{return "",errors.New("片源模組介面初始化失敗")}

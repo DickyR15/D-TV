@@ -29,3 +29,7 @@ The HTML video-source compatibility commit 29c1cd2 passed native tests and the l
 ## 2026-12-04 Windows device observation
 
 User logs for 4c15d9e show 360p (640x360) decoded with d3d11va-copy, an HTTP 206 stream and playback ending near 10 seconds before the second episode fails resolution. This is not evidence of complete episode playback or native 1080p. Record actual media completion duration and position; do not interpret a resolver failure as a renderer failure. Persist the runtime software hint only on the existing confirmed no-video EGL recovery path. Label the optional legacy pair probe separately from the verified cloud module. No change to media authorization or automatic quality policy.
+
+## 2026-12-04 reviewed CatPaw/CatVod data contract expansion
+
+The reviewed, data-only adapter now accepts homeVod and the play/player method alias, CommonJS default-export wrappers and exact-method precedence. Added offline Promise, string ID, export and denied-host regression tests. This is limited compatibility work, not full CatPawOpen/CatVodOpen support. No external unreviewed script execution, live network, account login, protected media handling, or changes to the signed Hongguo module. The uploaded module is not installed or executed. Existing 1080p synthetic full playback passed in workflow 47334558061; production full-episode media remains unavailable. Do not distribute a new device test solely for this change.
