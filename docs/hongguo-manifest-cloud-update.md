@@ -85,3 +85,7 @@ The independently bounded eight-second detail/player-page verifier now checks it
 ## Provider category validation compatibility
 
 Compared the deployed private script with guoapp `native/core/module_script.go` at `d5bc4b4908a148ac18f4076f5530bdcc993f6cc6`: `ValidCategory` is a synchronous boolean Provider export. D-TV now admits this specific one-string export through its bounded invocation layer, requires a real boolean result, and checks each offline category against the validator when advertised. Legacy modules without this optional export remain accepted. Live cloud test explicitly requires the deployed module's validator; fixtures reject incompatible results, promises, and network access. No new network, credential, or media grants; no production full-episode restoration.
+
+## Public ranking HTML tree compatibility
+
+Compared guoapp `native/core/module_host.go` (`d5bc4b4908a148ac18f4076f5530bdcc993f6cc6`, GPL-3.0) with the signed module's `isTextNode` / `htmlText` public ranking parser. Text nodes require an absent tag, not `#text`. Match the upstream omitted-field shape, omit comments/doctypes, preserve element attributes and order, and retain the existing input/node/depth limits. A regression checks the JavaScript-visible shape and the deployed module's helper is exercised with inert HTML in the live endpoint test. This changes public metadata parsing only; no additional network, media, or credential capability is granted.

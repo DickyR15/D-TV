@@ -38,3 +38,22 @@ func TestManifestRankingJSONPreservesExactIDs(t *testing.T){
  if err!=nil{t.Fatal(err)}
  out,_:=json.Marshal(tree);if !strings.Contains(string(out),"test"){t.Fatal("HTML text lost")}
 }
+
+func TestManifestRankingHTMLUpstreamTextShape(t *testing.T){
+ r,e:=newManifestV1Runtime(context.Background());if e!=nil{t.Fatal(e)};defer r.close()
+ v,e:=r.vm.RunString(`(function(){
+  const root=host.parseHtml('<!doctype html><!-- ignored --><h2 class="title">公開 <span>排行榜</span></h2>');
+  const nodes=[root],texts=[];
+  while(nodes.length){
+   const node=nodes.shift();
+   if(node.tag===undefined&&typeof node.text==="string") texts.push(node.text);
+   for(const child of node.children||[])nodes.push(child);
+  }
+  const html=root.children[0],heading=html.children[1].children[0];
+  return root.tag===undefined && root.attrs===undefined &&
+   html.tag==="html" && heading.tag==="h2" && heading.attrs.class==="title" &&
+   heading.children[0].tag===undefined && heading.children[0].children===undefined &&
+   heading.children[1].attrs===undefined && texts.join("").trim()==="公開 排行榜";
+ })()`)
+ if e!=nil||!v.ToBoolean(){t.Fatal("upstream HTML text contract mismatch",e)}
+}

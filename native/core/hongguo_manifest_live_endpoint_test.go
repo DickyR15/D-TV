@@ -32,7 +32,21 @@ func TestHongguoLiveUpdateEndpoint(t *testing.T) {
 	if !found {
 		t.Fatal("formal module category validator missing")
 	}
-	t.Logf("formal module verified version=%s metadata_snapshot=passed category_agreement=passed", candidate.release.Version)
+	// Exercise the deployed script's public ranking text helper on inert HTML.
+	// No network host is installed and no production media is requested.
+	runtime, err := newManifestV1Runtime(ctx)
+	if err != nil {
+		t.Fatal("formal module HTML runtime unavailable")
+	}
+	defer runtime.close()
+	if err := runtime.load(candidate.script); err != nil {
+		t.Fatal("formal module HTML initialization failed")
+	}
+	value, err := runtime.vm.RunString(`htmlText(htmlTree('<h2>公開 <span>排行榜</span></h2><!-- ignored --><script>ignored()</script>'))`)
+	if err != nil || value.String() != "公開 排行榜" {
+		t.Fatal("formal module public ranking HTML text contract failed")
+	}
+	t.Logf("formal module verified version=%s metadata_snapshot=passed category_agreement=passed ranking_html_text=passed", candidate.release.Version)
 }
 
 // Only independently signed bytes from the configured endpoint are used.

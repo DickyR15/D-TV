@@ -52,14 +52,28 @@ func manifestRankingHTML(raw string)(map[string]any,error){
  visit=func(n *html.Node,depth int)(map[string]any,error){
   count++
   if count>50000||depth>128{return nil,errors.New("HTML tree limit")}
-  tag,text:="",""
-  if n.Type==html.ElementNode{tag=n.Data}
-  if n.Type==html.TextNode{text=n.Data;tag="#text"}
-  if n.Type==html.DocumentNode{tag="#document"}
-  attrs:=map[string]string{};for _,a:=range n.Attr{attrs[a.Key]=a.Val}
+  // Match guoapp's jsHTMLNode JSON shape: absent fields stay absent.
+  // In particular, the module's public ranking parser recognizes text
+  // only when tag is undefined. Comments and doctypes are not children.
+  row:=map[string]any{}
+  if n.Type==html.TextNode{
+   if n.Data!=""{row["text"]=n.Data}
+   return row,nil
+  }
+  if n.Type==html.ElementNode{
+   row["tag"]=n.Data
+   if len(n.Attr)>0{
+    attrs:=map[string]string{};for _,a:=range n.Attr{attrs[a.Key]=a.Val}
+    row["attrs"]=attrs
+   }
+  }
   children:=[]any{}
-  for c:=n.FirstChild;c!=nil;c=c.NextSibling{row,e:=visit(c,depth+1);if e!=nil{return nil,e};children=append(children,row)}
-  return map[string]any{"tag":tag,"text":text,"attrs":attrs,"children":children},nil
+  for c:=n.FirstChild;c!=nil;c=c.NextSibling{
+   if c.Type!=html.TextNode&&c.Type!=html.ElementNode{continue}
+   child,e:=visit(c,depth+1);if e!=nil{return nil,e};children=append(children,child)
+  }
+  if len(children)>0{row["children"]=children}
+  return row,nil
  }
  return visit(root,0)
 }
