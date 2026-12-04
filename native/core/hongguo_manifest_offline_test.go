@@ -45,3 +45,23 @@ func TestManifestOfflineCategoryAgreement(t *testing.T){
   if _,err:=offlineManifestCategories(context.Background(),script);err==nil{t.Fatal("invalid category agreement accepted")}
  }
 }
+
+func TestManifestAnonymousUpdateExportContract(t *testing.T){
+ const base=`module.exports={
+ categories:()=>({incomplete:true,items:["short_play","comic_series","ai_series","listen","novel"].map(id=>({id,name:id}))}),
+ catalogPage:()=>({}),search:()=>({}),detail:()=>({}),rankingPage:()=>({}),
+ resolveMedia:()=>({}),play:async()=>({parse:0,url:"",header:{}})
+ };`
+ if _,e:=offlineManifestCategoriesWithExports(context.Background(),base,true);e!=nil{t.Fatal("anonymous dual interface rejected",e)}
+ for _,extra:=range []string{
+  `module.exports.accountRequest=()=>{};`,
+  `module.exports.accountParse=()=>{};`,
+  `module.exports.login=()=>{};`,
+  `module.exports.qrLogin=()=>{};`,
+  `module.exports.qrcodeLogin=()=>{};`,
+  `module.exports.syncAccount=()=>{};`,
+  `module.exports.meta={features:["search","account"]};`,
+ }{
+  if _,e:=offlineManifestCategoriesWithExports(context.Background(),base+extra,true);e==nil{t.Fatal("account-enabled module accepted")}
+ }
+}

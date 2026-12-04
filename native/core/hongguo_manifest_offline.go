@@ -84,6 +84,14 @@ func offlineManifestCategoriesWithExports(parent context.Context, script string,
     if (typeof module.exports[name] !== 'function') throw Error('missing required export');
    }
   })()`);err!=nil{return result,errors.New("紅果 Manifest API 1 必要介面不完整")}
+  // The automatic update route is anonymous only. Do not activate a signed
+  // module that exposes the upstream account API or QR login entry.
+  if _,err:=vm.RunString(`(function(){
+   for (const name of ['accountRequest','accountParse','login','qrLogin','qrcodeLogin','syncAccount']) {
+    if (Object.prototype.hasOwnProperty.call(module.exports,name)) throw Error('account export forbidden');
+   }
+   if (Array.isArray(module.exports.meta?.features) && module.exports.meta.features.includes('account')) throw Error('account feature forbidden');
+  })()`);err!=nil{return result,errors.New("紅果匿名模組不得包含帳號登入或同步介面")}
  }
  raw,err:=runtime.callProviderExport("categories",[]byte("[false]"))
  if err!=nil{return result,errors.New("紅果新版離線分類執行失敗")}
