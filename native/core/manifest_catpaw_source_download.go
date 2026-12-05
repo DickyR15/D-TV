@@ -122,8 +122,10 @@ func (engine *nativeEngine) checkHongguoCatPawReview(key ed25519.PublicKey, addr
 	defer cancel()
 	client := &http.Client{Timeout: 5*time.Second}
 	level, message := "info", "status=downloaded verified=true active=false"
+	status,reasonCode := "review_verified",""
 	if err := downloadHongguoCatPawReview(ctx, client, key, address, engine.directory); err != nil {
 		reason := catPawReviewFailureCode(err)
+		status,reasonCode = "unavailable_or_rejected",reason
 		level, message = "warn", "status=unavailable_or_rejected active=false reason="+reason
 		// A missing endpoint, network failure, or rejected package must not
 		// prevent offline inspection of an exact previously cached source.
@@ -131,7 +133,9 @@ func (engine *nativeEngine) checkHongguoCatPawReview(key ed25519.PublicKey, addr
 		defer cacheCancel()
 		if reviewCachedHongguoCatPaw(cacheCtx, engine.directory) == nil {
 			level, message = "info", "status=cache_verified remote_unavailable=true active=false reason="+reason
+			status = "review_cache_verified"
 		}
 	}
+	engine.hongguoManifestCloud.updateStatus.setReview(status,reasonCode)
 	engine.downloader.recordDiagnostic(diagnosticEvent{Level:level, Event:"hongguo.catpaw_source_review", Source:sourceHongguo, Message:message})
 }

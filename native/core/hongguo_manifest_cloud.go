@@ -53,6 +53,7 @@ type hongguoManifestCloudState struct {
  readyMu sync.RWMutex
  ready chan struct{}
  reviewReady chan struct{}
+ updateStatus hongguoUpdateStatus
 }
 
 func hongguoModuleVersion(raw string)([3]int,error){
@@ -138,15 +139,18 @@ func hongguoManifestSignedCachePath(directory string) string {
 func (engine *nativeEngine) startHongguoManifestCloud(){
  engine.hongguoManifestCloud.once.Do(func(){
   if hongguoManifestUpdateURL==""||hongguoManifestUpdateKeyHex==""{
-   engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=not_configured bundled_retained=true"})
+   engine.hongguoManifestCloud.updateStatus.configure("not_configured",0,0)
+   engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=not_configured"})
    return
   }
   key,e:=hex.DecodeString(hongguoManifestUpdateKeyHex)
   u,ue:=url.Parse(hongguoManifestUpdateURL)
   if e!=nil||len(key)!=ed25519.PublicKeySize||ue!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Fragment!=""||u.RawQuery!=""||u.Opaque!=""{
-   engine.downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=invalid_configuration bundled_retained=true"});return
+   engine.hongguoManifestCloud.updateStatus.configure("invalid_configuration",0,0)
+   engine.downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=invalid_configuration"});return
   }
   removed,failed:=removeRetiredHongguoFiles(engine.directory,ed25519.PublicKey(key))
+  engine.hongguoManifestCloud.updateStatus.configure("checking",removed,failed)
   engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=legacy_retired removed="+strconv.Itoa(removed)+" cleanup_failed="+strconv.Itoa(failed)})
   go engine.checkHongguoCloudProbe(ed25519.PublicKey(key),u.String())
   reviewReady:=engine.hongguoManifestCloud.beginReviewRefresh()

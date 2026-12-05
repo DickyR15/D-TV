@@ -620,6 +620,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 	switch input.Action {
 	case "catPawRuntimeProbe":
 		return catPawRuntimeProbe(ctx)
+	case "hongguoUpdateStatus":
+		return engine.hongguoManifestCloud.updateStatus.snapshot(), nil
 	case "customSourcePreview":
 		return previewCustomSource(ctx, input.CustomScript)
 	case "customSourceHTTP":

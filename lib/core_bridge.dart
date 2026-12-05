@@ -650,6 +650,11 @@ class NativeRepository extends AppRepository {
   Future<Map<String, dynamic>> catPawRuntimeProbe() =>
       _call({'action': 'catPawRuntimeProbe'});
 
+  Future<Map<String, dynamic>> hongguoUpdateStatus() {
+    _authorize('hongguo');
+    return _call({'action': 'hongguoUpdateStatus'});
+  }
+
   Future<Map<String, dynamic>> customSourcePreview(String script) {
     if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
@@ -767,6 +772,7 @@ class NativeRepository extends AppRepository {
       if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe' ||
           action == 'customSourcePreview' || action == 'customSourceInvoke' || action == 'customSourceHTTP' ||
           action == 'hongguoManifestCategories') _adminPermission();
+      if (action == 'hongguoUpdateStatus') _authorize('hongguo');
       if (action == 'rankings') {
         _authorize(RankingBoard.sourceForID(input['board'] as String));
       }

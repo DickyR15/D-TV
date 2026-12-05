@@ -56,6 +56,8 @@ func (engine *nativeEngine) checkHongguoCloudProbe(key ed25519.PublicKey,address
  client:=&http.Client{Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
  message:="status=verified signature=ok sha256=ok js_runtime=ok activated=false"
  level:="info"
- if runHongguoCloudProbe(ctx,client,key,address)!=nil{message="status=failed activated=false";level="warn"}
+ status:="verified"
+ if runHongguoCloudProbe(ctx,client,key,address)!=nil{message="status=failed activated=false";level="warn";status="failed"}
+ engine.hongguoManifestCloud.updateStatus.setProbe(status)
  engine.downloader.recordDiagnostic(diagnosticEvent{Level:level,Event:"hongguo.manifest_cloud_probe",Source:sourceHongguo,Message:message})
 }
