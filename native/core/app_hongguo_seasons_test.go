@@ -223,3 +223,14 @@ func TestHongguoSDKTransportForwardsResponseHeadersAndCookies(t *testing.T) {
 		t.Fatalf("unexpected SDK transport response: %+v", response)
 	}
 }
+
+func TestHongguoCurrentSeasonFallbackPreservesCancellation(t *testing.T) {
+	for _, err := range []error{
+		errors.Join(context.Canceled, errors.New("openhongguo: HTTP 444")),
+		errors.Join(context.DeadlineExceeded, errors.New("openhongguo: HTTP 403")),
+	} {
+		if hongguoShouldUseCurrentSeasonFallback(err) {
+			t.Fatal("cancelled season request must not use fallback")
+		}
+	}
+}

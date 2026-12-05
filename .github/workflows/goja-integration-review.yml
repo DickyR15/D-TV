@@ -18,6 +18,11 @@ jobs:
         with:
           go-version-file: native/go.mod
           cache: false
+      - name: Resolve and verify pinned Go SDK before compiling offline tests
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
       - name: Prepare offline test executable before private checkout
         working-directory: native
         run: go test -c -o "$RUNNER_TEMP/catpaw-review.test" ./core

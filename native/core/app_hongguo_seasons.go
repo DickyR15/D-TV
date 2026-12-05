@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -30,7 +31,7 @@ func hongguoRegistrationWasRateLimited(err error) bool {
 }
 
 func hongguoShouldUseCurrentSeasonFallback(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	message := strings.ToLower(err.Error())
@@ -77,6 +78,10 @@ func (engine *nativeEngine) nativeSeasons(
 	switch source {
 	case sourceHongguo:
 		items, err := engine.downloader.hongguoAppSeasons(ctx, sourceID)
+		// Do not return stale season data after the detail request is cancelled.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
 			if hongguoShouldUseCurrentSeasonFallback(err) {
 				return map[string]any{
