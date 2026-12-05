@@ -113,11 +113,12 @@ class HongguoUpdateStatus {
       removed = intValue(json['legacyRemoved']),
       cleanupFailed = intValue(json['legacyCleanupFailed']),
       playbackInactive = json['active'] == false,
+      reviewOnly = json['playbackMode'] == 'review_only',
       reviewReason = json['reason'] as String? ?? '';
 
   final String configuration, probe, review;
   final int removed, cleanupFailed;
-  final bool playbackInactive;
+  final bool playbackInactive, reviewOnly;
   final String reviewReason;
 
   int? get reviewHttpStatus {
@@ -149,6 +150,12 @@ class HongguoUpdateStatus {
   }
 
   String get playbackUnavailableMessage {
+    if (reviewOnly) {
+      final reviewDetail = reviewReasonLabel;
+      return '目前版本僅執行 JS 來源審查，並未啟用播放模組。'
+          '${reviewDetail.isEmpty ? '' : '$reviewDetail。'}'
+          '審查端點並非播放端點；重新啟動或審查通過均不會啟用播放。';
+    }
     if (checking) return '紅果模組仍在檢查中，尚未啟用播放模組。';
     if (endpointMissing && probe == 'verified') {
       return '更新探針驗證正常，但$reviewReasonLabel。審查端點並非播放端點；目前未啟用播放模組，重新啟動不會啟用模組。';
@@ -176,6 +183,8 @@ class HongguoUpdateStatus {
     'checking' => '檢查中',
     _ => '尚未檢查',
   };
-  String get activationLabel => '未啟用新版播放模組';
+  String get activationLabel => reviewOnly
+      ? '僅供來源審查 · 未啟用播放模組'
+      : '未啟用新版播放模組';
   String get cleanupLabel => '已清除 $removed 個舊版檔案，$cleanupFailed 個清除失敗';
 }

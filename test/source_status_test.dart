@@ -55,6 +55,26 @@ void main() {
     expect(HongguoUpdateStatus.fromJson({'review': 'checking'}).checking, true);
   });
 
+  test('review-only startup never implies playback activation', () {
+    final status = HongguoUpdateStatus.fromJson({
+      'playbackMode': 'review_only',
+      'active': false,
+      'probe': 'checking',
+      'review': 'checking',
+    });
+    expect(status.playbackUnavailableMessage, contains('僅執行 JS 來源審查'));
+    expect(status.playbackUnavailableMessage, isNot(contains('仍在檢查中')));
+    expect(status.activationLabel, contains('僅供來源審查'));
+    final verified = HongguoUpdateStatus.fromJson({
+      'playbackMode': 'review_only',
+      'active': false,
+      'probe': 'verified',
+      'review': 'review_verified',
+    });
+    expect(verified.playbackUnavailableMessage, contains('審查通過均不會啟用播放'));
+    expect(verified.playbackInactive, isTrue);
+  });
+
   test('source health labels use Taiwan Traditional Chinese wording', () {
     expect(SourceHealth.fromJson({'state': 'ok'}).label, '連線檢測通過');
     expect(SourceHealth.fromJson({'state': 'failed'}).label, '檢測未通過');

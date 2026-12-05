@@ -30,5 +30,6 @@ func (s *hongguoUpdateStatus) snapshot()map[string]any{
  "probe":value(s.probe),"review":value(s.review),"reason":s.reason,
  "legacyRemoved":s.removed,"legacyCleanupFailed":s.failed,
  "active":false,"legacyRetired":true,
+ "playbackMode":"review_only","playbackReason":"no_active_playback_module",
  }
 }
