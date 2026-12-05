@@ -66,6 +66,10 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
  if metadata!=nil {
   if e:=installReviewedCatPawMetadataFetch(ctx,vm,metadata);e!=nil{return "",e}
  }
+ // A pure HTML parser for offline display-data operations only.
+ if metadata==nil && method!="play" && method!="player" {
+  if e:=installCatPawOfflineHTML(ctx,vm);e!=nil{return "",e}
+ }
  if _,e:=vm.RunProgram(program);e!=nil{return "",errors.New("片源模組初始化失敗")}
  wrapper,e:=vm.RunString(`(async function(method, raw) {
   // Accept reviewed CommonJS, default-export wrappers, and spider objects.
