@@ -54,3 +54,24 @@ func TestReviewedCatPawMetadataFetchLimit(t *testing.T) {
  })},grants:map[string]manifestHTTPGrant{address:{methods:map[string]bool{"GET":true}}},limit:1}
  if _,err:=callReviewedCatPawWithMetadata(context.Background(),`module.exports={category:async()=>{await fetch("https://metadata.example.test/catalog");await fetch("https://metadata.example.test/catalog");return {}}}`,"category",nil,nil,broker);err==nil || calls!=1 {t.Fatal("metadata request limit not enforced")}
 }
+
+func TestReviewedCatPawMetadataFetchPreservesExactNumericIDs(t *testing.T) {
+ const address="https://metadata.example.test/catalog"
+ calls:=0
+ broker:=&manifestHTTPHost{
+  client:&http.Client{Transport:manifestV1FixtureTransport(func(req *http.Request)(*http.Response,error){
+   calls++
+   if req.Method!="GET" || req.URL.String()!=address {t.Fatal("unexpected request")}
+   return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader(`{"list":[{"vod_id":7681903520873729048,"vod_name":"測試"},{"vod_id":7681903520873729049,"vod_name":"測試二"}],"page":1,"score":4.5,"literal":"7681903520873729048"}`)),Header:http.Header{}},nil
+  })},
+  grants:map[string]manifestHTTPGrant{address:{methods:map[string]bool{"GET":true}}},limit:1,
+ }
+ const script=`module.exports={search:async()=>{
+  const r=await fetch("https://metadata.example.test/catalog");
+  const data=await r.json();
+  return {list:data.list,page:data.page,score:data.score,literal:data.literal};
+ }}`
+ got,err:=callReviewedCatPawWithMetadata(context.Background(),script,"search",nil,nil,broker)
+ const want=`{"list":[{"vod_id":"7681903520873729048","vod_name":"測試"},{"vod_id":"7681903520873729049","vod_name":"測試二"}],"page":1,"score":4.5,"literal":"7681903520873729048"}`
+ if err!=nil || got!=want || calls!=1 {t.Fatalf("exact metadata ID contract failed: %s %v %d",got,err,calls)}
+}

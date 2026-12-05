@@ -78,13 +78,19 @@ func (d *Downloader) fetchHongguoRankingPage(ctx context.Context, board rankingB
 			var networkErr net.Error
 			retryable := errors.Is(err, context.DeadlineExceeded) ||
 				errors.As(err, &networkErr) && networkErr.Timeout()
-			if !retryable || attempt == 2 {
+			if !retryable || attempt == 1 {
 				return rankingPage{}, err
 			}
 			continue
 		}
 
+		if err := parentCtx.Err(); err != nil {
+			return rankingPage{}, err
+		}
 		result, err := parseHongguoRanking(body, board, page)
+		if err := parentCtx.Err(); err != nil {
+			return rankingPage{}, err
+		}
 		if err == nil {
 			if useManifest {
 				if jsErr == nil {

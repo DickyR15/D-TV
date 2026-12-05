@@ -67,10 +67,14 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
  if metadata!=nil {
   if e:=installReviewedCatPawMetadataFetch(ctx,vm,metadata);e!=nil{return "",e}
  }
- // A pure HTML parser for offline display-data operations only.
+ // Preserve exact metadata IDs in both inert snapshots and approved HTTP
+ // responses. This parser does not grant network or playback capabilities.
+ if method!="play" && method!="player" {
+  if e:=catpawjson.Install(vm);e!=nil{return "",e}
+ }
+ // A pure HTML parser remains limited to offline display-data operations.
  if metadata==nil && method!="play" && method!="player" {
   if e:=installCatPawOfflineHTML(ctx,vm);e!=nil{return "",e}
-  if e:=catpawjson.Install(vm);e!=nil{return "",e}
  }
  if _,e:=vm.RunProgram(program);e!=nil{return "",errors.New("片源模組初始化失敗")}
  wrapper,e:=vm.RunString(`(async function(method, raw) {
