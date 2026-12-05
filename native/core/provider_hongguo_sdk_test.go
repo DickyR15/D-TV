@@ -657,3 +657,36 @@ func TestHongguoSDKProgressivePlaybackCooldown(t *testing.T) {
 		t.Fatal("first empty response after success must use three seconds")
 	}
 }
+
+func TestHongguoSDKRegistrationTransportHonorsDenial(t *testing.T) {
+	session := &hongguoSDKClientSession{}
+	calls := 0
+	transport := hongguoSDKTransport{
+		client: &http.Client{Transport: hongguoSDKTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 444, Body: io.NopCloser(strings.NewReader("denied")), Header: http.Header{}, Request: req}, nil
+		})},
+		onRegistrationStatus: session.recordRegistrationStatus,
+		acquireRegistration: session.acquireRegistration,
+	}
+	req := &openhongguo.Request{Method: http.MethodPost, URL: hongguoSDKRegisterOrigin + hongguoDeviceRegisterPath}
+	resp, err := transport.Do(context.Background(), req)
+	if err != nil || resp.StatusCode != 444 {
+		t.Fatal("first denial not preserved", err)
+	}
+	if _, err := transport.Do(context.Background(), req); !errors.Is(err, errHongguoSDKRegistrationCooling) || calls != 1 {
+		t.Fatal("second registration bypassed denial", calls, err)
+	}
+}
+
+func TestHongguoSDKRegistrationGateCancellation(t *testing.T) {
+	session := &hongguoSDKClientSession{}
+	release, err := session.acquireRegistration(context.Background())
+	if err != nil { t.Fatal(err) }
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := session.acquireRegistration(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled registration acquired slot", err)
+	}
+}

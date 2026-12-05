@@ -57,6 +57,7 @@ type hongguoSDKClientSession struct {
 	playbackPausedUntil   time.Time
 	playbackEmptyStreak    int
 	playbackGate          chan struct{}
+	registrationGate      chan struct{}
 }
 
 // Serialize SDK playback requests for this shared session. A queued request
@@ -77,6 +78,32 @@ func (session *hongguoSDKClientSession) acquirePlayback(ctx context.Context) (fu
 	case gate <- struct{}{}:
 	}
 	if err := ctx.Err(); err != nil {
+		<-gate
+		return nil, err
+	}
+	return func() { <-gate }, nil
+}
+
+// Serialize registration at the actual transport boundary, including calls
+// originating in catalog and season requests. Recheck the cooldown after
+// acquiring the slot so concurrent calls cannot ignore an earlier denial.
+func (session *hongguoSDKClientSession) acquireRegistration(ctx context.Context) (func(), error) {
+	session.mu.Lock()
+	if session.registrationGate == nil {
+		session.registrationGate = make(chan struct{}, 1)
+	}
+	gate := session.registrationGate
+	session.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case gate <- struct{}{}:
+	}
+	if err := ctx.Err(); err != nil {
+		<-gate
+		return nil, err
+	}
+	if err := session.registrationCooldownError(); err != nil {
 		<-gate
 		return nil, err
 	}
@@ -279,6 +306,7 @@ func (downloader *Downloader) recordHongguoSDKTransportFailure(host, stage, kind
 type hongguoSDKTransport struct {
 	client               *http.Client
 	onRegistrationStatus func(int)
+	acquireRegistration  func(context.Context) (func(), error)
 	onTransportFailure   func(host, stage, kind string, elapsed time.Duration)
 	onPlaybackResponse   func(method, host, path string, status, responseBytes int, contentType, contentEncoding, responseShape string)
 }
@@ -297,6 +325,15 @@ func (t hongguoSDKTransport) Do(ctx context.Context, input *openhongguo.Request)
 	request, err := http.NewRequestWithContext(ctx, method, input.URL, bytes.NewReader(input.Body))
 	if err != nil {
 		return nil, err
+	}
+	registration := request.URL.Hostname() == "log5-applog-lq.fqnovel.com" &&
+		request.URL.Path == hongguoDeviceRegisterPath
+	if registration && t.acquireRegistration != nil {
+		release, err := t.acquireRegistration(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 	}
 	for name, value := range input.Headers {
 		request.Header.Set(name, value)
@@ -319,9 +356,7 @@ func (t hongguoSDKTransport) Do(ctx context.Context, input *openhongguo.Request)
 		return nil, err
 	}
 	defer response.Body.Close()
-	if input.URL != "" && t.onRegistrationStatus != nil &&
-		request.URL.Hostname() == "log5-applog-lq.fqnovel.com" &&
-		request.URL.Path == hongguoDeviceRegisterPath {
+	if registration && t.onRegistrationStatus != nil {
 		t.onRegistrationStatus(response.StatusCode)
 	}
 
@@ -548,6 +583,7 @@ func (downloader *Downloader) hongguoSDKClient() (*openhongguo.Client, error) {
 			Transport: hongguoSDKTransport{
 				client: downloader.client,
 				onRegistrationStatus: downloader.hongguoSDKSession.recordRegistrationStatus,
+				acquireRegistration: downloader.hongguoSDKSession.acquireRegistration,
 				onPlaybackResponse: downloader.recordHongguoSDKPlaybackResponse,
 				onTransportFailure: downloader.recordHongguoSDKTransportFailure,
 			},
