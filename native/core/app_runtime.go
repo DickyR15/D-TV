@@ -3,6 +3,9 @@
 import (
 	"context"
 	"duanjuapp/native/jsworker"
+)
+var _ = jsworker.ApprovedDomainsFromContext
+import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
