@@ -23,11 +23,18 @@ type hongguoDetailCall struct {
 }
 
 func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID string) (hongguoDetailEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return hongguoDetailEntry{}, err
+	}
 	if hongguoExactID(seriesID) == "" {
 		return hongguoDetailEntry{}, errors.New("紅果劇集 ID 無效")
 	}
 	client := downloader.hongguoClient()
 	client.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		client.mu.Unlock()
+		return hongguoDetailEntry{}, err
+	}
 	if cached, found := client.details[seriesID]; found && time.Now().Before(cached.ExpiresAt) && hongguoChaptersValid(seriesID, cached.Chapters) {
 		client.mu.Unlock()
 		return cached, nil
@@ -38,6 +45,9 @@ func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID str
 		case <-ctx.Done():
 			return hongguoDetailEntry{}, ctx.Err()
 		case <-pending.done:
+			if err := ctx.Err(); err != nil {
+				return hongguoDetailEntry{}, err
+			}
 			if (errors.Is(pending.err, context.Canceled) || errors.Is(pending.err, context.DeadlineExceeded)) && ctx.Err() == nil {
 				return downloader.hongguoAppDetail(ctx, seriesID)
 			}
@@ -66,6 +76,9 @@ func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID str
 		}
 	}
 	client.mu.Lock()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		entry, err = hongguoDetailEntry{}, ctxErr
+	}
 	if err == nil {
 		if len(client.details) >= 128 {
 			client.details = map[string]hongguoDetailEntry{}
