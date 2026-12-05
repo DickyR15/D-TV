@@ -289,7 +289,7 @@ return string(payload)
 }); err != nil {
 return "", err
 }
-if _, err = vm.RunString(globalThis.fetch=async function(url, opts) { opts=opts||{}; if(typeof opts!=="object"||Object.keys(opts).some(k=>!["method","headers","body","redirect","timeoutMs"].includes(k)))throw Error("網路請求參數不受支援"); const r=JSON.parse(__dtvFetch(JSON.stringify({url:String(url),...opts}))); return dtvResponse(r,url); };); err != nil {
+if _, err = vm.RunString(`globalThis.fetch=async function(url, opts) { opts=opts||{}; if(typeof opts!=="object"||Object.keys(opts).some(k=>!["method","headers","body","redirect","timeoutMs"].includes(k)))throw Error("網路請求參數不受支援"); const r=JSON.parse(__dtvFetch(JSON.stringify({url:String(url),...opts}))); return dtvResponse(r,url); }`); err != nil {
 return "", err
 }
 }
@@ -303,7 +303,7 @@ return body
 }); err != nil {
 return "", err
 }
-if _, err = vm.RunString(globalThis.fetch=async function(url,opts){ opts=opts||{}; dtvProjectionOptions(opts); const body=__dtvPublicPage(String(url)); return dtvResponse({status:200,headers:{"content-type":"text/html"},body},url); };); err != nil {
+if _, err = vm.RunString(`globalThis.fetch=async function(url,opts){ opts=opts||{}; dtvProjectionOptions(opts); const body=__dtvPublicPage(String(url)); return dtvResponse({status:200,headers:{"content-type":"text/html"},body},url); }`); err != nil {
 return "", err
 }
 }
