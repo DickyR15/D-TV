@@ -8,6 +8,9 @@ import 'package:media_kit/media_kit.dart';
 // Explicitly opt in on the review CI runner. The ordinary Flutter suite
 // requires no system libmpv. No plugin import, provider or remote media is
 // involved: both clear MP4 fixtures are generated inside this test.
+// Headless CI success does not validate the packaged Windows app, its video
+// output, or audio devices. Use the review-branch Windows portable build
+// ([windows-test] commit marker) for those separate manual checks.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final enabled = Platform.isLinux &&
