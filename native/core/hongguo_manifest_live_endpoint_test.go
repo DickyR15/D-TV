@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -138,4 +139,44 @@ func testFormalModuleRankingHTML(t *testing.T, script string) {
 	if _, err := manifestRankingReconcile(native, js); err != nil {
 		t.Fatal("formal JS and native ranking results differ", err)
 	}
+}
+
+// Verify the deployed harmless probe through the same HTTPS client and
+// Goja execution path used at startup. Separately check the new review
+// route's HTTP status without consuming or executing its response body.
+func TestHongguoLiveStartupTransport(t *testing.T) {
+	address := os.Getenv("DTV_HONGGUO_MODULE_UPDATE_URL")
+	if address == "" || os.Getenv("DTV_CHECK_LIVE_MODULE") != "1" {
+		t.Skip("live endpoint check not enabled")
+	}
+	key, err := hex.DecodeString(os.Getenv("DTV_HONGGUO_MODULE_UPDATE_KEY_HEX"))
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		t.Fatal("invalid configured public key")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 8*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	if err := runHongguoCloudProbe(ctx, client, ed25519.PublicKey(key), address); err != nil {
+		t.Fatal("live signed diagnostic probe failed")
+	}
+	t.Log("startup probe HTTPS=ok signature=ok digest=ok JS=ok activated=false")
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/v1/modules/hongguo/latest.json" {
+		t.Fatal("invalid configured module endpoint")
+	}
+	u.Path = "/v1/modules/hongguo-review/latest.json"
+	u.RawPath = ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		t.Fatal("invalid review endpoint request")
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Log("review route transport=unavailable; original source not verified")
+		return
+	}
+	defer res.Body.Close()
+	t.Logf("review route HTTP=%d; response not read or executed; original source not verified", res.StatusCode)
 }

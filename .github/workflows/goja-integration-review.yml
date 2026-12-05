@@ -85,7 +85,272 @@ jobs:
           DTV_CHECK_LIVE_MODULE: '1'
           DTV_HONGGUO_MODULE_UPDATE_URL: 'https://dtv-module-update.dickyr15.workers.dev/v1/modules/hongguo/latest.json'
           DTV_HONGGUO_MODULE_UPDATE_KEY_HEX: 'ec0e339af992857899cd5636185cdfcfc00356f1ab2506217d84e10a33b2e894'
-        run: go test ./core -run '^TestHongguoLiveUpdateEndpoint$' -count=1 -v
+        run: go test ./core -run '^(TestHongguoLiveUpdateEndpoint|TestHongguoLiveStartupTransport)
+
+  public-page-diagnostic:
+    name: Public player page contract (live)
+    if: github.repository == 'DickyR15/D-TV'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - name: Resolve and verify pinned Go SDK
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
+      - name: Inspect public HTML and bounded anonymous public MP4 range
+        working-directory: native
+        shell: bash
+        run: |
+          cat > core/ci_public_player_diagnostic_test.go <<'GO'
+          package core
+
+          import (
+              "context"
+              "net/url"
+              "net/http"
+              "io"
+              "bytes"
+              "encoding/binary"
+              "errors"
+              "fmt"
+              "strings"
+              "testing"
+              "time"
+              "golang.org/x/net/html"
+          )
+
+          func TestCIPublicPlayerDiagnostic(t *testing.T) {
+              const series = "7711774188112972825"
+              engine, err := newNativeEngine(t.TempDir())
+              if err != nil { t.Fatal("native HTTP client initialization failed") }
+              defer engine.downloads.close()
+              d := engine.downloader
+              ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+              defer cancel()
+              detail, err := d.fetchProviderText(ctx, hongguoBaseURL+"/detail?series_id="+url.QueryEscape(series), hongguoBaseURL+"/")
+              if err != nil { t.Fatal("public detail request failed") }
+              t.Logf("public detail HTML bytes=%d", len(detail))
+              for number:=1; number<=3; number++ {
+                  path, id, ok := hongguoPublicNumberedLink(detail,series,number)
+                  if !ok { t.Logf("episode=%d explicit_public_link=false", number); continue }
+                  body, err := d.fetchProviderText(ctx, hongguoBaseURL+path, hongguoBaseURL+"/")
+                  if err != nil { t.Logf("episode=%d page_request_failed=true",number); continue }
+                  page:=routerLoaderMap(parseRouterData(body),"player_","player_page")
+                  raw, exists:=page["video_player_info"]
+                  obj, _:=raw.(map[string]any)
+                  root, err:=html.Parse(strings.NewReader(body))
+                  if err != nil { t.Logf("episode=%d HTML_parse_failed=true",number); continue }
+                  anchors, labels, publicAnchors, matchingPublicAnchors, videos, sources:=0,0,0,0,0,0
+                  var label func(*html.Node) string
+                  label=func(n *html.Node) string {
+                      if n.Type==html.TextNode {return n.Data}
+                      var b strings.Builder
+                      for c:=n.FirstChild;c!=nil;c=c.NextSibling {b.WriteString(label(c))}
+                      return b.String()
+                  }
+                  var walk func(*html.Node)
+                  walk=func(n *html.Node) {
+                      if n.Type==html.ElementNode {
+                          switch n.Data {
+                          case "a":
+                              anchors++
+                              s:=strings.TrimSpace(label(n))
+                              if s=="打开视频" || s=="打開影片" {labels++}
+                              for _,a:=range n.Attr {
+                                  if a.Key!="href" {continue}
+                                  u,e:=url.Parse(a.Val)
+                                  if e==nil && (u.Host=="" || u.Host=="hongguoduanju.com") && strings.HasPrefix(u.Path,"/video/public/") {
+                                      publicAnchors++
+                                      if strings.HasPrefix(u.Path,"/video/public/"+id+"/") {matchingPublicAnchors++}
+                                  }
+                              }
+                          case "video": videos++
+                          case "source": sources++
+                          }
+                      }
+                      for c:=n.FirstChild;c!=nil;c=c.NextSibling {walk(c)}
+                  }
+                  walk(root)
+                  // Count only actual video src and source children, not
+                  // image/picture sources. Never emit URLs, query strings,
+                  // identifiers, tokens, response bodies or media bytes.
+                  videoSrc, videoChildSrc, videoDataSrc, sameOriginPublic, clearCDNMP4, blobSrc, otherSrc, previewAttr:=0,0,0,0,0,0,0,0
+                  var inspect func(*html.Node, bool)
+                  inspect=func(n *html.Node, inside bool) {
+                      isVideo:=n.Type==html.ElementNode && n.Data=="video"
+                      isSource:=inside && n.Type==html.ElementNode && n.Data=="source"
+                      if isVideo || isSource {
+                          for _,a:=range n.Attr {
+                              if a.Key=="data-src" {videoDataSrc++; continue}
+                              if a.Key=="data-preview" || a.Key=="data-drm" || a.Key=="data-encrypted" {previewAttr++; continue}
+                              if a.Key!="src" || strings.TrimSpace(a.Val)=="" {continue}
+                              if isVideo {videoSrc++} else {videoChildSrc++}
+                              u,e:=url.Parse(a.Val)
+                              switch {
+                              case e!=nil:otherSrc++
+                              case u.Scheme=="blob":blobSrc++
+                              case (u.Host=="" || u.Host=="hongguoduanju.com") && strings.HasPrefix(u.Path,"/video/public/"+id+"/") && strings.HasSuffix(u.Path,".mp4"):sameOriginPublic++
+                              case u.Scheme=="https" && strings.HasSuffix(strings.ToLower(u.Hostname()),".qznovelvod.com") && strings.HasSuffix(strings.ToLower(u.Path),".mp4"):clearCDNMP4++
+                              default:otherSrc++
+                              }
+                          }
+                      }
+                      for c:=n.FirstChild;c!=nil;c=c.NextSibling {inspect(c,inside||isVideo)}
+                  }
+                  inspect(root,false)
+                  t.Logf("episode=%d video_src=%d video_child_source_src=%d video_data_src=%d same_origin_public_mp4=%d explicit_cdn_mp4_path=%d blob_src=%d other_src=%d protected_or_preview_attributes=%d",number,videoSrc,videoChildSrc,videoDataSrc,sameOriginPublic,clearCDNMP4,blobSrc,otherSrc,previewAttr)
+                  actualID,_:=page["vid"].(string)
+                  protectedMarkers:=0
+                  for _,key:=range []string{"spade_a","encrypt_info","drm","license_url","decryptionKey","cenc","preview","is_preview"} {
+                      if _,ok:=page[key];ok {protectedMarkers++}
+                      if _,ok:=obj[key];ok {protectedMarkers++}
+                  }
+                  media,parseErr:=hongguoPublicWebMediaFromPage(body,series,id)
+                  t.Logf("episode=%d bytes=%d exact_series=%t exact_episode=%t player_info_present=%t player_info_type=%T player_info_fields=%d anchors=%d open_video_labels=%d public_anchors=%d matching_public_anchors=%d video_tags=%d source_tags=%d protected_or_preview_markers=%d current_parser_accepts=%t",number,len(body),hongguoExactID(page["series_id"])==series,actualID==id,exists,raw,len(obj),anchors,labels,publicAnchors,matchingPublicAnchors,videos,sources,protectedMarkers,parseErr==nil)
+                  // Probe only a literal, independently verified public HTML
+                  // MP4. No cookies, signing, keys, redirects, or alternative
+                  // endpoints. Read at most 32 bytes and discard immediately.
+                  // This is a transport check, not full-episode verification.
+                  if parseErr==nil && media.StandardHTTP && media.fullEpisodeUnverified && sameOriginPublic==1 && previewAttr==0 && protectedMarkers==0 {
+                      u,e:=url.Parse(media.URL)
+                      if e!=nil || u.Scheme!="https" || u.Host!="hongguoduanju.com" || u.User!=nil || u.RawQuery!="" || u.Fragment!="" || !strings.HasPrefix(u.Path,"/video/public/"+id+"/") {continue}
+                      client:=&http.Client{Timeout:8*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+                      req,e:=http.NewRequestWithContext(ctx,http.MethodGet,u.String(),nil)
+                      if e!=nil {t.Logf("episode=%d public_range_request_invalid=true",number);continue}
+                      req.Header.Set("Range","bytes=0-31")
+                      req.Header.Set("Accept-Encoding","identity")
+                      req.Header.Set("Referer",hongguoBaseURL+"/")
+                      response,e:=client.Do(req)
+                      if e!=nil {t.Logf("episode=%d public_range_transport_failed=true",number);continue}
+                      rangeValid:=response.StatusCode==http.StatusPartialContent && strings.HasPrefix(response.Header.Get("Content-Range"),"bytes 0-31/")
+                      mp4Header:=false
+                      if rangeValid {
+                          data,readErr:=io.ReadAll(io.LimitReader(response.Body,32))
+                          mp4Header=readErr==nil && len(data)>=8 && bytes.Equal(data[4:8],[]byte("ftyp"))
+                      }
+                      response.Body.Close()
+                      t.Logf("episode=%d public_range_http=%d range_valid=%t mp4_header=%t full_episode_verified=false",number,response.StatusCode,rangeValid,mp4Header)
+                      if mp4Header {
+                          _,_,total,ok:=nativeParseContentRange(response.Header.Get("Content-Range"))
+                          if ok {
+                              testCIPublicNativeMetadata(t,ctx,engine,media,number,total,client)
+                          }
+                      }
+                  }
+              }
+          }
+
+          // Probe container headers through the actual native loopback path.
+          // Only the exact public URL is allowed, and each upstream request
+          // is capped at 32 bytes. No media files or frame images are saved.
+          func testCIPublicNativeMetadata(t *testing.T,ctx context.Context,engine *nativeEngine,media providerMedia,number int,total int64,public *http.Client) {
+              t.Helper()
+              if total<32 {return}
+              d:=engine.downloader
+              original,originalStream:=d.client,d.streamClient
+              strict:=&http.Client{CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse},Transport:sourceFixtureTransport(func(req *http.Request)(*http.Response,error){
+                  if req.Method!=http.MethodGet || req.URL.String()!=media.URL || req.Header.Get("Cookie")!="" || req.Header.Get("Authorization")!="" {return nil,errors.New("public diagnostic request denied")}
+                  var start,end int64
+                  if n,e:=fmt.Sscanf(req.Header.Get("Range"),"bytes=%d-%d",&start,&end);e!=nil || n!=2 || start<0 || end<start || end>=total || end-start>=32 {return nil,errors.New("public diagnostic range denied")}
+                  upstream:=req.Clone(req.Context())
+                  upstream.Header=make(http.Header)
+                  upstream.Header.Set("Range",fmt.Sprintf("bytes=%d-%d",start,end))
+                  upstream.Header.Set("Accept-Encoding","identity")
+                  upstream.Header.Set("Referer",hongguoBaseURL+"/")
+                  res,e:=public.Do(upstream)
+                  if e!=nil{return nil,e}
+                  rs,re,rt,ok:=nativeParseContentRange(res.Header.Get("Content-Range"))
+                  if res.StatusCode!=http.StatusPartialContent || !ok || rs!=start || re!=end || rt!=total || res.ContentLength!=end-start+1 {
+                      res.Body.Close()
+                      return nil,errors.New("public diagnostic response denied")
+                  }
+                  res.Body=struct{io.Reader;io.Closer}{io.LimitReader(res.Body,end-start+1),res.Body}
+                  return res,nil
+              })}
+              d.client=strict
+              d.streamClient=&http.Client{Transport:sourceFixtureTransport(func(*http.Request)(*http.Response,error){return nil,errors.New("wrong native media transport")})}
+              defer func(){d.client=original;d.streamClient=originalStream}()
+              plan,e:=engine.nativeOpenPlayback(ctx,nativePlaybackChoices(media,0))
+              if e!=nil {t.Logf("episode=%d native_public_plan=false",number);return}
+              defer engine.nativeReleasePlayback(plan.Session)
+              if !plan.FullEpisodeUnverified || !strings.HasPrefix(plan.URL,"http://127.0.0.1:") {t.Logf("episode=%d native_public_plan_invalid=true",number);return}
+              local:=&http.Client{Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+              budget:=32
+              read:=func(offset int64,n int)([]byte,error){
+                  if budget==0 || n<1 || n>32 || offset<0 || offset>total-int64(n){return nil,errors.New("container header budget exhausted")}
+                  budget--
+                  req,e:=http.NewRequestWithContext(ctx,http.MethodGet,plan.URL,nil)
+                  if e!=nil{return nil,e}
+                  req.Header.Set("Range",fmt.Sprintf("bytes=%d-%d",offset,offset+int64(n)-1))
+                  res,e:=local.Do(req)
+                  if e!=nil{return nil,e}
+                  defer res.Body.Close()
+                  rs,re,rt,ok:=nativeParseContentRange(res.Header.Get("Content-Range"))
+                  if res.StatusCode!=http.StatusPartialContent || !ok || rs!=offset || re!=offset+int64(n)-1 || rt!=total{return nil,errors.New("native range mismatch")}
+                  b,e:=io.ReadAll(io.LimitReader(res.Body,int64(n)))
+                  if e!=nil || len(b)!=n{return nil,errors.New("native range incomplete")}
+                  return b,nil
+              }
+              header,e:=read(0,8)
+              if e!=nil || !bytes.Equal(header[4:8],[]byte("ftyp")){t.Logf("episode=%d native_public_range=false",number);return}
+              t.Logf("episode=%d native_public_range=true public_file_bytes=%d advertised_quality=%d",number,total,media.Quality)
+              // Scan ISO BMFF box headers only; skip mdat payload entirely.
+              box:=func(offset,limit int64)(string,int64,int64,error){
+                  b,e:=read(offset,8)
+                  if e!=nil{return "",0,0,e}
+                  size:=uint64(binary.BigEndian.Uint32(b[:4]))
+                  headerSize:=int64(8)
+                  if size==1{
+                      ext,e:=read(offset+8,8)
+                      if e!=nil{return "",0,0,e}
+                      size=binary.BigEndian.Uint64(ext)
+                      headerSize=16
+                  }else if size==0{size=uint64(limit-offset)}
+                  if size<uint64(headerSize) || size>uint64(limit-offset){return "",0,0,errors.New("invalid box size")}
+                  return string(b[4:8]),offset+headerSize,offset+int64(size),nil
+              }
+              for off:=int64(0);off<total && budget>0; {
+                  kind,body,end,e:=box(off,total)
+                  if e!=nil{break}
+                  off=end
+                  if kind!="moov"{continue}
+                  for pos:=body;pos<end && budget>0; {
+                      k,b,next,e:=box(pos,end)
+                      if e!=nil{break}
+                      pos=next
+                      if k!="mvhd" || next-b<20{continue}
+                      v,e:=read(b,20)
+                      if e!=nil{break}
+                      var scale uint32
+                      var duration uint64
+                      switch v[0] {
+                      case 0:scale=binary.BigEndian.Uint32(v[12:16]);duration=uint64(binary.BigEndian.Uint32(v[16:20]))
+                      case 1:
+                          if next-b<32{break}
+                          v,e=read(b,32)
+                          if e!=nil{break}
+                          scale=binary.BigEndian.Uint32(v[20:24]);duration=binary.BigEndian.Uint64(v[24:32])
+                      }
+                      if scale>0 && duration>0 && duration!=^uint64(0) && duration!=uint64(^uint32(0)) {
+                          seconds:=float64(duration)/float64(scale)
+                          if seconds<=86400 {
+                              t.Logf("episode=%d native_public_container_duration_seconds=%.3f full_episode_verified=false",number,seconds)
+                              return
+                          }
+                      }
+                  }
+              }
+              t.Logf("episode=%d native_public_container_duration_unavailable=true full_episode_verified=false",number)
+          }
+          GO
+          go test ./core -run '^TestCIPublicPlayerDiagnostic$' -count=1 -v
+ -count=1 -v
 
   public-page-diagnostic:
     name: Public player page contract (live)
