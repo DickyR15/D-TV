@@ -37,31 +37,21 @@ func (downloader *Downloader) resolveHongguoCurrentPlayerMedia(ctx context.Conte
 	if !hongguoNumericID.MatchString(videoID) {
 		return providerMedia{}, errors.New("紅果 Current Player 集數 ID 無效")
 	}
-	var lastErr error
-	// The reference's live probe found that one freshly registered player
-	// identity is accepted once. Rotate only after a confirmed empty 200,
-	// with a six-second registration spacing to avoid upstream rate limits.
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := ctx.Err(); err != nil { return providerMedia{}, err }
-		identity, err := downloader.registerHongguoCurrentPlayerIdentity(ctx)
-		if err != nil {
-			return providerMedia{}, fmt.Errorf("紅果獨立播放器設備註冊失敗：%w", err)
-		}
-		media, err := downloader.resolveHongguoCurrentPlayerWithIdentity(ctx, videoID, 3, identity)
-		if err == nil { return media, nil }
-		if errors.Is(err, errHongguoCurrentPlayerSoftReject) {
-			lastErr = err
-			downloader.recordDiagnostic(diagnosticEvent{
-				Level: "warning", Event: "hongguo.current_player_soft_reject",
-				Source: sourceHongguo, Message: fmt.Sprintf("attempt=%d deviceSuffix=%s action=rotate_identity",
-					attempt+1, suffixHongguoID(identity.DeviceID, 4)),
-			})
-			continue
-		}
-		return providerMedia{}, err
+	// An empty successful HTTP response is not an authorization grant.
+	// Do not rotate identities or retry a rejected playback request.
+	if err := ctx.Err(); err != nil { return providerMedia{}, err }
+	identity, err := downloader.registerHongguoCurrentPlayerIdentity(ctx)
+	if err != nil {
+		return providerMedia{}, fmt.Errorf("紅果獨立播放器設備註冊失敗：%w", err)
 	}
-	if lastErr == nil { lastErr = errHongguoCurrentPlayerSoftReject }
-	return providerMedia{}, fmt.Errorf("紅果 Current Player 已輪替 3 個獨立設備仍被空回應拒絕：%w", lastErr)
+	media, err := downloader.resolveHongguoCurrentPlayerWithIdentity(ctx, videoID, 3, identity)
+	if errors.Is(err, errHongguoCurrentPlayerSoftReject) {
+		downloader.recordDiagnostic(diagnosticEvent{
+			Level: "warning", Event: "hongguo.current_player_soft_reject",
+			Source: sourceHongguo, Message: "action=stop authorization=unverified",
+		})
+	}
+	return media, err
 }
 
 func suffixHongguoID(value string, count int) string {
@@ -107,7 +97,7 @@ func (downloader *Downloader) resolveHongguoCurrentPlayerWithIdentity(
 		}
 		return providerMedia{}, fmt.Errorf("紅果 Current Player HTTP %d", response.StatusCode)
 	}
-	if len(content) == 0 { return providerMedia{}, errHongguoCurrentPlayerSoftReject }
+	if len(bytes.TrimSpace(content)) == 0 { return providerMedia{}, errHongguoCurrentPlayerSoftReject }
 
 	var result map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(content))

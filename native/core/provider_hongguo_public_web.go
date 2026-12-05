@@ -291,7 +291,7 @@ func hongguoPublicWebMediaFromPage(body, seriesID, videoID string) (providerMedi
 			return
 		}
 		seen[address] = true
-		variants = append(variants, providerMedia{URL: address, Referer: hongguoBaseURL + "/", Quality: quality, Duration: duration})
+		variants = append(variants, providerMedia{URL: address, Referer: hongguoBaseURL + "/", Quality: quality, Duration: duration, fullEpisodeUnverified: true})
 	}
 	add(info["main_url"])
 	// The primary must still be a valid public URL before accepting backups.

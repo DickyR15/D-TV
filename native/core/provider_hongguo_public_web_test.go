@@ -76,6 +76,14 @@ func TestHongguoPublicWebPortraitQualityAndBackups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !media.fullEpisodeUnverified {
+		t.Fatal("public metadata duration must not establish full-episode verification")
+	}
+	for _, variant := range media.Variants {
+		if !variant.fullEpisodeUnverified {
+			t.Fatal("backup lost unverified episode provenance")
+		}
+	}
 	if media.Quality != 720 || len(media.Variants) != 3 {
 		t.Fatalf("quality=%d variants=%d", media.Quality, len(media.Variants))
 	}
@@ -248,5 +256,17 @@ func TestHongguoPublicWebReaderDeadline(t *testing.T) {
 	})
 	if !errors.Is(err, context.DeadlineExceeded) || media.URL != "" || calls != 1 {
 		t.Fatalf("deadline masked: calls=%d error=%v", calls, err)
+	}
+}
+
+func TestHongguoPublicEmbeddedPreviewDurationNotFullEpisodeProof(t *testing.T) {
+	const sid = "7710822671759461438"
+	const vid = "7710822671759461439"
+	for _, duration := range []string{"10", "90", "0"} {
+		body := strings.Replace(publicWebPlayerFixture, `"duration":90`, `"duration":`+duration, 1)
+		media, err := hongguoPublicWebMediaFromPage(body, sid, vid)
+		if err != nil || !media.fullEpisodeUnverified {
+			t.Fatal("declared duration must not establish full episode", err)
+		}
 	}
 }
