@@ -27,7 +27,19 @@ func installReviewedCatPawMetadataFetch(ctx context.Context, vm *goja.Runtime, b
   address,ok:=call.Argument(0).(goja.String)
   if !ok {panic(vm.NewTypeError("metadata URL must be a string"))}
   method:=call.Argument(1).String()
-  var headers map[string]string
+  headers:=map[string]string{}
+  rawHeaders,ok:=call.Argument(3).(goja.String)
+  if !ok || rawHeaders.Length()>16<<10 || json.Unmarshal([]byte(rawHeaders.String()),&headers)!=nil || headers==nil {
+   panic(vm.NewTypeError("invalid metadata headers"))
+  }
+  for name:=range headers {
+   switch strings.ToLower(name) {
+   case "accept","accept-language","cache-control","pragma","if-none-match","if-modified-since":
+   default:panic(vm.NewTypeError("metadata header not approved"))
+   }
+  }
+  timeoutMs:=call.Argument(4).ToInteger()
+  if timeoutMs<1 || timeoutMs>2000 {panic(vm.NewTypeError("invalid metadata timeout"))}
   var body []byte
   switch method {
   case "GET","HEAD":
@@ -41,21 +53,21 @@ func installReviewedCatPawMetadataFetch(ctx context.Context, vm *goja.Runtime, b
     !strings.HasPrefix(strings.TrimSpace(text),"{") || !json.Valid([]byte(text)) {
     panic(vm.NewTypeError("metadata JSON payload not approved"))
    }
-   headers=map[string]string{"Content-Type":"application/json"}
+   headers["Content-Type"]="application/json"
    body=[]byte(text)
   default:
    panic(vm.NewTypeError("unsupported metadata method"))
   }
   if err:=ctx.Err();err!=nil {panic(vm.NewGoError(err))}
-  reply,err:=broker.request(ctx,address.String(),method,headers,body,2*time.Second)
+  reply,err:=broker.request(ctx,address.String(),method,headers,body,time.Duration(timeoutMs)*time.Millisecond)
   if err!=nil {panic(vm.NewTypeError("metadata request failed"))}
   if reply.status<200 || reply.status>=300 {
    // Return a status without exposing provider denial bodies or redirect
    // targets. The adapter never follows redirects or retries this response.
-   return vm.ToValue(map[string]any{"status":reply.status,"body":""})
+   return vm.ToValue(map[string]any{"status":reply.status,"body":"","headers":map[string]string{}})
   }
   if !utf8.Valid(reply.body) {panic(vm.NewTypeError("invalid metadata text"))}
-  return vm.ToValue(map[string]any{"status":reply.status,"body":string(reply.body)})
+  return vm.ToValue(map[string]any{"status":reply.status,"body":string(reply.body),"headers":reply.headers})
  });err!=nil{return err}
  _,err:=vm.RunString(`(function(){
  const read=dtvReviewedMetadataRead;
@@ -64,15 +76,35 @@ func installReviewedCatPawMetadataFetch(ctx context.Context, vm *goja.Runtime, b
   if(typeof address!=="string")throw Error("metadata URL required");
   if(options!==undefined&&(options===null||typeof options!=="object"||Array.isArray(options)))throw Error("invalid options");
   options=options||{};
-  if(Object.keys(options).some(k=>k!=="method"&&k!=="body"))throw Error("unsupported metadata option");
+  if(Object.keys(options).some(k=>!["method","body","headers","redirect","timeoutMs"].includes(k)))throw Error("unsupported metadata option");
+  if(options.redirect!==undefined&&options.redirect!=="manual")throw Error("unsupported metadata redirect");
+  const timeout=options.timeoutMs===undefined?2000:options.timeoutMs;
+  if(!Number.isInteger(timeout)||timeout<1||timeout>2000)throw Error("invalid metadata timeout");
+  const requestHeaders=Object.create(null);
+  if(options.headers!==undefined){
+    if(options.headers===null||typeof options.headers!=="object"||Array.isArray(options.headers))throw Error("invalid metadata headers");
+    for(const name of Object.keys(options.headers)){
+      const key=name.toLowerCase(),value=options.headers[name];
+      if(!["accept","accept-language","cache-control","pragma","if-none-match","if-modified-since"].includes(key)||
+         typeof value!=="string"||Object.prototype.hasOwnProperty.call(requestHeaders,key))throw Error("metadata header not approved");
+      requestHeaders[key]=value;
+    }
+  }
   const method=options.method===undefined?"GET":String(options.method).toUpperCase();
   if(method==="POST"&&typeof options.body!=="string")throw Error("metadata JSON body required");
   if(method!=="POST"&&Object.prototype.hasOwnProperty.call(options,"body"))throw Error("metadata read body not allowed");
-  const result=read(address,method,options.body);
+  const result=read(address,method,options.body,JSON.stringify(requestHeaders),timeout);
   const status=result.status;
   const body=result.body;
   const ok=status>=200&&status<300;
-  return Object.freeze({status,ok,url:address,
+  const responseHeaders=Object.create(null);
+  for(const key of Object.keys(result.headers))responseHeaders[key]=result.headers[key];
+  Object.defineProperty(responseHeaders,"get",{value:(name)=>{
+    const key=String(name).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(responseHeaders,key)&&key!=="get"?responseHeaders[key]:null;
+  }});
+  Object.freeze(responseHeaders);
+  return Object.freeze({status,ok,url:address,headers:responseHeaders,
     text:async()=>{if(!ok)throw Error("metadata response rejected");return body;},
     json:async()=>{
       if(!ok)throw Error("metadata response rejected");

@@ -7,6 +7,7 @@ import (
  "net/http"
  "strings"
  "testing"
+ "time"
 )
 
 func TestReviewedCatPawMetadataFetchContract(t *testing.T) {
@@ -145,4 +146,27 @@ func TestReviewedCatPawMetadataJSONResponseClassification(t *testing.T) {
   got,err:=callReviewedCatPawWithMetadata(context.Background(),script,"search",nil,nil,broker)
   if err!=nil||got!=`{"error":"`+tc.want+`"}`||calls!=1{t.Fatalf("response classification: %s %v calls=%d",got,err,calls)}
  }
+}
+
+func TestReviewedCatPawMetadataFetchOptions(t *testing.T) {
+ const address="https://metadata.example.test/catalog"
+ calls:=0
+ broker:=&manifestHTTPHost{client:&http.Client{Transport:manifestV1FixtureTransport(func(req *http.Request)(*http.Response,error){
+  calls++
+  deadline,ok:=req.Context().Deadline()
+  if !ok || time.Until(deadline)>time.Second || req.Header.Get("Accept")!="application/json" {t.Fatal("metadata options not applied")}
+  return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader("{}")),Header:http.Header{"Content-Type":[]string{"application/json"},"Set-Cookie":[]string{"private"},"Location":[]string{"https://other.example.test/"}}},nil
+ })},grants:map[string]manifestHTTPGrant{address:{methods:map[string]bool{"GET":true}}},limit:1}
+ const script=`module.exports.search=async()=>{
+   const r=await fetch("https://metadata.example.test/catalog",{headers:{Accept:"application/json"},redirect:"manual",timeoutMs:1000});
+   return {status:r.status,content:r.headers.get("CONTENT-TYPE"),missing:r.headers.get("Set-Cookie"),location:r.headers.get("Location"),body:await r.text()};
+ }`
+ got,err:=callReviewedCatPawWithMetadata(context.Background(),script,"search",nil,nil,broker)
+ if err!=nil||got!=`{"status":200,"content":"application/json","missing":null,"location":null,"body":"{}"}`||calls!=1{t.Fatalf("metadata options: %s %v %d",got,err,calls)}
+ for _,opts:=range []string{
+  `{redirect:"follow"}`,`{timeoutMs:2001}`,`{timeoutMs:0}`,`{headers:{Cookie:"private"}}`,`{headers:{Accept:123}}`,`{headers:{Accept:"a",accept:"b"}}`,
+ }{
+  if _,err:=callReviewedCatPawWithMetadata(context.Background(),`module.exports.search=async()=>{await fetch("https://metadata.example.test/catalog",`+opts+`);return {}}`,"search",nil,nil,broker);err==nil{t.Fatal("invalid metadata option accepted")}
+ }
+ if calls!=1{t.Fatal("invalid options reached transport")}
 }
