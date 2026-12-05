@@ -160,8 +160,18 @@ func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifes
 		if !strings.HasPrefix(plan.URL, "http://127.0.0.1:") || plan.Key != "" || plan.Quality != 1080 || plan.FullEpisodeUnverified != approved.Media.fullEpisodeUnverified || seen[plan.Session] {
 			t.Fatalf("episode %d invalid or reused playback plan", episode)
 		}
+		// Verify the FFI JSON contract with independently authorized fixtures.
+		wire,err:=json.Marshal(plan)
+		if err!=nil{t.Fatal(err)}
+		var received nativePlan
+		if err=json.Unmarshal(wire,&received);err!=nil{t.Fatal(err)}
+		if received.Session!=plan.Session||received.URL!=plan.URL||received.Quality!=1080||
+			received.FullEpisodeUnverified!=approved.Media.fullEpisodeUnverified||received.Key!=""||
+			received.Headers["User-Agent"]==""{
+			t.Fatal("native playback wire contract lost authorization or session metadata")
+		}
 		seen[plan.Session] = true
-		checkRange(plan, episode)
+		checkRange(received, episode)
 		if previous.Session != "" {
 			checkRange(previous, previousEpisode)
 			engine.nativeReleasePlayback(previous.Session)

@@ -208,12 +208,16 @@ func (d *Downloader) hongguoSelectedPublicModuleMedia(ctx context.Context, req h
 	if version=="bundled-v2" {
 		p:=d.activeHongguoOnlineModule()
 		if p.version>=hongguoOnlineModuleMinVersion {
+			start:=time.Now()
 			media,err:=hongguoPublicModuleMediaWithRunner(ctx,req,approved,p.Script,runIsolatedHongguoPublicModule)
+			d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.adapter_selection",Source:sourceHongguo,Message:fmt.Sprintf("origin=signed_public_adapter version=%d %s result=%s elapsedMs=%d",p.version,hongguoModuleFingerprint(p.Script),hongguoStageResult(err),time.Since(start).Milliseconds())})
 			if err==nil{return media,fmt.Sprintf("online-v%d",p.version),nil}
 			if ctx.Err()!=nil{return providerMedia{},version,ctx.Err()}
 			d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.online_public_module",Source:sourceHongguo,Message:"線上 JS 模組未通過播放資料驗證；保留內建模組及原始授權資料"})
 		}
 	}
+	start:=time.Now()
 	media,err:=hongguoPublicModuleMedia(ctx,req,approved,bundled)
+	d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.adapter_selection",Source:sourceHongguo,Message:fmt.Sprintf("origin=bundled_adapter %s result=%s elapsedMs=%d",hongguoModuleFingerprint(bundled),hongguoStageResult(err),time.Since(start).Milliseconds())})
 	return media,version,err
 }

@@ -1299,7 +1299,11 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 		return nativePlan{}, errors.New("舊版紅果模組已停用")
 	}
 	ctx = engine.manifestPlaybackActionContext(ctx, source, input.Action, input.CustomScript)
+	resolveStart:=time.Now()
 	media,err:=engine.downloader.resolveProviderMedia(ctx,task)
+	if source==sourceHongguo {
+		engine.downloader.recordHongguoPlaybackStage("provider_resolve",err,time.Since(resolveStart))
+	}
 	if err!=nil{return nativePlan{},err}
 	choice := nativeInitialPlaybackChoice(media, input.Quality, task)
  if source==sourceHongguo {
@@ -1312,7 +1316,12 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 		// loading overlays and serial player restarts.
 		choice = engine.rankNativePlaybackRoutes(ctx, choice, task)
 	}
-	return engine.nativeOpenPlayback(ctx, choice)
+	planStart:=time.Now()
+	plan,err:=engine.nativeOpenPlayback(ctx, choice)
+	if source==sourceHongguo {
+		engine.downloader.recordHongguoPlaybackStage("native_plan",err,time.Since(planStart))
+	}
+	return plan,err
 }
 
 // Use the same verified module for every interactive media resolution entry.
@@ -1337,6 +1346,9 @@ func (engine *nativeEngine) manifestPlaybackActionContext(ctx context.Context, s
 				} else {
 					message = "status=verified origin=legacy_pair version=" + hongguoManifestBaseVersion
 				}
+			}
+			if verified,_:=selected.Value(manifestRankingScriptKey{}).(string);verified!=""{
+				message+=" "+hongguoModuleFingerprint(verified)+" execution=not_started"
 			}
 			engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_playback_module",Source:sourceHongguo,Message:message})
 		}

@@ -3040,6 +3040,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     var resolveMs = 0;
     var setupMs = 0;
     var openMs = 0;
+    var playbackStage = 'prepare';
     _interactions.cancel();
     if (widget.handoff != null &&
         handoffPlan == null &&
@@ -3233,6 +3234,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         return;
       }
       final plan = prepared;
+      playbackStage = 'native_plan_received';
+      DiaryService.add(
+        '[PlaybackStage] generation=$ticket stage=$playbackStage result=ok session=${playbackDiagnosticId(plan.session)} quality=${plan.quality} fullEpisodeUnverified=${plan.fullEpisodeUnverified}',
+      );
       await _serialize(() async {
         if (_closed || ticket != _generation) {
           await _releasePlayback(plan.session, 'stale_generation');
@@ -3391,6 +3396,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         DiaryService.add(
           '[Play] open generation=$ticket route=${plan.routeIndex}/${plan.routeCount} session=${playbackDiagnosticId(plan.session)} url=${playbackDiagnosticUrl(plan.url)} headers=${mediaHeaders.keys.toList()}',
         );
+        playbackStage = 'player_open';
         final openClock = Stopwatch()..start();
         final initialPosition = playbackInitialPosition(plan, position);
         _suppressVolumePersistence = !_television;
@@ -3439,6 +3445,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (_closed || ticket != _generation) {
           return;
         }
+        playbackStage = 'player_open_returned';
+        DiaryService.add(
+          '[PlaybackStage] generation=$ticket stage=$playbackStage result=ok elapsedMs=$openMs firstFrameVerified=false',
+        );
         final effectiveResolverMs = warmed != null
             ? preloadResolveMs
             : resolveMs;
@@ -3477,7 +3487,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       });
     } catch (error) {
       DiaryService.add(
-        '[Play] flow_error generation=$ticket error=${playbackDiagnosticError(error)}',
+        '[Play] flow_error generation=$ticket stage=$playbackStage error=${playbackDiagnosticError(error)}',
       );
       if (!_closed && mounted && ticket == _generation) {
         if (Platform.isWindows && _windowsEglFailure && !_windowsSoftwareRendering &&
