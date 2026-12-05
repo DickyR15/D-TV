@@ -130,6 +130,7 @@ type nativeDrama struct {
 }
 
 type nativeInput struct {
+	PrivateSourceToken string `json:"privateSourceToken"`
 	CustomModuleDigest string `json:"customModuleDigest"`
 	CustomRequestedCapabilities []string `json:"customRequestedCapabilities"`
 	CustomReviewConfirmed bool `json:"customReviewConfirmed"`
@@ -211,6 +212,7 @@ type nativeEngine struct {
 	manifestMetadataCache *manifestMetadataCache
 	hongguoManifestCloud hongguoManifestCloudState
 	hongguoPrivateReviewOnce sync.Once
+	privateSourceMu sync.Mutex
 	lanMu            sync.Mutex
 	lan              *nativeLANServer
 	settingsMu       sync.Mutex
@@ -630,6 +632,15 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return catPawRuntimeProbe(ctx)
 	case "hongguoUpdateStatus":
 		return engine.hongguoManifestCloud.updateStatus.snapshot(), nil
+	case "privateSourceCache":
+		switch input.Command {
+		case "status":
+			return engine.privateSourceStatus(),nil
+		case "refresh":
+			return engine.refreshPrivateSourceCache(ctx,input.PrivateSourceToken),nil
+		default:
+			return nil,errors.New("不支援的私有模組快取操作")
+		}
 	case "customSourcePreview":
 		return previewCustomSource(ctx, input.CustomScript)
 	case "customSourceInvoke":

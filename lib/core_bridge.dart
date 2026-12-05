@@ -711,6 +711,16 @@ class NativeRepository extends AppRepository {
     });
   }
 
+  Future<Map<String,dynamic>> privateSourceCache({String? token, bool refresh = false}) async {
+    if (access == null) throw AppFailure('需要已登入的管理員權限');
+    _adminPermission();
+    return _call({
+      'action': 'privateSourceCache',
+      'command': refresh ? 'refresh' : 'status',
+      if (refresh && token != null) 'privateSourceToken': token,
+    });
+  }
+
   static bool _mobileJSWorkerBusy = false;
 
   Future<Map<String, dynamic>> customSourceInvoke(String script, String method,
@@ -794,7 +804,8 @@ class NativeRepository extends AppRepository {
       if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe' ||
           action == 'customSourcePreview' || action == 'customSourceVerifiedPreview' ||
           action == 'customSourceInvoke' || action == 'customSourceHTTP' ||
-          action == 'hongguoManifestCategories') _adminPermission();
+          action == 'hongguoManifestCategories' ||
+          action == 'privateSourceCache') _adminPermission();
       if (action == 'hongguoUpdateStatus') _authorize('hongguo');
       if (action == 'rankings') {
         _authorize(RankingBoard.sourceForID(input['board'] as String));

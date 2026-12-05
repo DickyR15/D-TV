@@ -391,6 +391,46 @@ class _ExternalModuleManagementScreenState
     if (_allowed) setState(() => _message = '已確認本機權限申請；尚未核發執行權限');
   }
 
+  Future<void> _privateCache({bool refresh = false}) async {
+    final repository = widget.repository;
+    if (repository is! NativeRepository || !_allowed) return;
+    String? token;
+    if (refresh) {
+      final controller = TextEditingController();
+      try {
+        final accepted = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('私有模組更新'),
+            content: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('僅供下載已授權的 JS 原始碼快取，不會啟用播放。'
+                  '請使用僅限 hongguo-private、Contents 唯讀的 GitHub 憑據。'
+                  '不儲存輸入內容；留空使用啟動環境的憑據。'),
+              TextField(controller: controller, obscureText: true,
+                autocorrect: false, enableSuggestions: false, maxLength: 1024,
+                decoration: const InputDecoration(labelText: '本次使用的唯讀憑據')),
+            ]),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context,false),child: const Text('取消')),
+              TextButton(onPressed: () => Navigator.pop(context,true),child: const Text('檢查更新')),
+            ],
+          ),
+        );
+        if (accepted != true || !_allowed) return;
+        token = controller.text;
+        controller.clear();
+      } finally {
+        controller.dispose();
+      }
+    }
+    if (!_allowed) return;
+    final result = await repository.privateSourceCache(token: token, refresh: refresh);
+    if (!_allowed) return;
+    setState(() => _message = '私有模組快取：${result['status']}\n'
+        '版本：${result['version'] ?? "無"} · SHA-256：${result['sha256'] ?? "無"}\n'
+        '僅快取，未啟用播放。');
+  }
+
   Future<void> _delete(ImportedSourceModule item) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -423,7 +463,19 @@ class _ExternalModuleManagementScreenState
       appBar: AppBar(title: const Text('模組管理')),
       body: !_allowed ? const Center(child: Text('需要管理員權限')) :
         ListView(padding: const EdgeInsets.all(16), children: [
-          const Text('此處僅管理其他外部 JS 模組。內建紅果由程式自動更新。'),
+          const Text('私有紅果來源可獨立檢查及快取，並不代表啟用播放。'),
+          ListTile(
+            leading: const Icon(Icons.verified_user_outlined),
+            title: const Text('私有模組快取狀態'),
+            subtitle: const Text('檢查已驗證版本與 SHA-256'),
+            onTap: _busy || widget.repository is! NativeRepository ? null : () => _run(() => _privateCache()),
+          ),
+          ListTile(
+            leading: const Icon(Icons.update),
+            title: const Text('檢查私有模組更新'),
+            subtitle: const Text('使用本次唯讀憑據；不儲存 Token'),
+            onTap: _busy || widget.repository is! NativeRepository ? null : () => _run(() => _privateCache(refresh: true)),
+          ),
           const SizedBox(height: 8),
           const Text('僅支援本機 JS 檔案匯入／更新、離線分類／搜尋／詳情預覽及刪除；尚未接入主首頁及播放。'),
           const SizedBox(height: 12),

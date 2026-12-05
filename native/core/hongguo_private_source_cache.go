@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // An optional owner-authorized GitHub read, pinned to exact reviewed bytes.
@@ -80,23 +79,6 @@ func updatePrivatePinnedSource(ctx context.Context,client *http.Client,token,roo
 
 func(engine *nativeEngine) checkPrivateHongguoSourceCache(parent context.Context){
 	if engine.downloader==nil{return}
-	log:=func(message string){
-		engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.private_source_cache",Source:sourceHongguo,Message:message+" active=false"})
-	}
-	path:=privateHongguoSourcePath(engine.directory)
-	if validPrivateSourceCache(path,hongguoCatPawReviewDigest){
-		log("status=cache_verified version=1.1.0-dev.23 sha256="+hongguoCatPawReviewDigest)
-		return
-	}
-	// No embedded token or credential file. Only the local operator may
-	// supply an explicitly scoped read-only token through the app environment.
-	token:=os.Getenv("DTV_PRIVATE_MODULE_TOKEN")
-	if token==""{log("status=credentials_not_configured");return}
-	ctx,cancel:=context.WithTimeout(parent,5*time.Second)
-	defer cancel()
-	client:=&http.Client{Timeout:5*time.Second}
-	if err:=updatePrivatePinnedSource(ctx,client,token,engine.directory,hongguoCatPawReviewDigest);err!=nil{
-		log("status=download_failed reason="+catPawReviewFailureCode(err));return
-	}
-	log("status=downloaded version=1.1.0-dev.23 sha256="+hongguoCatPawReviewDigest)
+	result:=engine.refreshPrivateSourceCache(parent,"")
+	engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.private_source_cache",Source:sourceHongguo,Message:"status="+result["status"].(string)+" active=false"})
 }
