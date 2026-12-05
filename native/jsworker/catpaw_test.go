@@ -100,3 +100,11 @@ func TestOfflineMetaAndFeedContract(t *testing.T){
   if _,err:=Evaluate(context.Background(),raw,false);err==nil{t.Fatal("invalid offline result accepted",tc.Method)}
  }
 }
+
+func TestCanceledWorkerRequest(t *testing.T){
+ ctx,cancel:=context.WithCancel(context.Background())
+ cancel()
+ raw,_:=json.Marshal(Request{Script:`module.exports.home=()=>({class:[]})`,Method:"home"})
+ got,err:=Evaluate(ctx,raw,false)
+ if err!=context.Canceled||got!=""{t.Fatalf("canceled worker returned %q, %v",got,err)}
+}

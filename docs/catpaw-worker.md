@@ -41,3 +41,7 @@ iOS 的非持久 WebKit 測試宿主加入同樣的 html.parse/find/text/attr/eq
 ## 離線 meta 與 feed 呼叫規格
 
 獨立 Goja 工作程序與 iOS WebKit 離線宿主同步 meta 物件優先順序（spider.meta、全域 meta、CommonJS/default meta）及 feed(page, session) 呼叫；兩者只接受 JSON 物件結果，拒絕網路核准及公開播放器網頁投影。不變更既有其他函式的網路模式或回傳規格。這是宿主介面相容，不是原始片源啟用；iOS 仍需編譯及實機驗收。
+
+## 工作程序生命週期與參數上限
+
+Goja 獨立工作程序在啟動 VM 前檢查已取消的工作。iOS 拒絕未知請求欄位、錯誤型別的網路／網頁投影參數，並與 Goja 一樣限制序列化參數 64 KiB。離線 WebKit 初始化最多 10 秒，文件載入後的 JS 執行期限為 2 秒；導航失敗立即回收工作程序。既有線上模式 35 秒上限不變。WebKit 期限是呼叫端停止等待及清理，不宣稱作業系統硬性中斷；需 iOS 實機確認。

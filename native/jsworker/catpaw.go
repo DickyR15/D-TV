@@ -116,6 +116,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
  if req.AllowedHost!=""{limit=32*time.Second}
  ctx,cancel:=context.WithTimeout(parent,limit)
  defer cancel()
+ if err:=ctx.Err();err!=nil{return "",err}
  vm:=goja.New()
  vm.SetMaxCallStackSize(256)
  done:=make(chan struct{})

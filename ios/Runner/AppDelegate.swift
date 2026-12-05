@@ -444,11 +444,15 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
     guard input.utf8.count <= 1024 * 1024,
           let bytes = input.data(using: .utf8),
           let data = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+          Set(data.keys).isSubset(of: Set(["script", "method", "args", "allowedHost", "publicPages"])),
           let script = data["script"] as? String, !script.isEmpty, script.utf8.count <= 512 * 1024,
           let method = data["method"] as? String, ["meta","feed","home","homeVod","category","detail","search","play","player","suggestions","rankingBoards","rankings","recommendations","seriesSeasons"].contains(method),
-          let args = data["args"] as? [Any], args.count <= 4 else {
+          let args = data["args"] as? [Any], args.count <= 4,
+          let encodedArgs = try? JSONSerialization.data(withJSONObject: args), encodedArgs.count <= 64 * 1024 else {
       finish(nil); return
     }
+    guard data["publicPages"] == nil || data["publicPages"] is [String: String],
+          data["allowedHost"] == nil || data["allowedHost"] is String else { finish(nil); return }
     let publicPages = data["publicPages"] as? [String: String] ?? [:]
     guard publicPages.count <= 1, publicPages.isEmpty || method == "play",
           publicPages.allSatisfy({ entry in
@@ -465,7 +469,9 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
                     "htmlPrelude": offlineHTML ? Self.offlineHTMLPrelude : ""]
     let timeout = DispatchWorkItem { [weak self] in self?.finish(nil) }
     self.timer = timeout
-    DispatchQueue.main.asyncAfter(deadline: .now() + 35, execute: timeout)
+    // Offline WebKit setup has a separate bound; execution gets its own
+    // two-second deadline once the isolated document is ready.
+    DispatchQueue.main.asyncAfter(deadline: .now() + (networkEnabled ? 35 : 10), execute: timeout)
     // Block external resource loads in addition to the document CSP.
     let rules = #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#
     WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "dtv-offline-js-v1", encodedContentRuleList: rules) { [weak self] list, _ in
@@ -492,8 +498,14 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    guard let request, self.completion != nil else { return }
+    guard self.webView === webView, let request, self.completion != nil else { return }
     self.request = nil
+    if !networkEnabled {
+      timer?.cancel()
+      let executionTimeout = DispatchWorkItem { [weak self] in self?.finish(nil) }
+      timer = executionTimeout
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: executionTimeout)
+    }
     if #available(iOS 14.0, *) {
       let code = """
       const execute = new Function("method","args","publicPages","networkEnabled", "return (async function(){"
@@ -537,7 +549,17 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
     }
   }
 
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(nil) }
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    if self.webView === webView { finish(nil) }
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    if self.webView === webView { finish(nil) }
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    if self.webView === webView { finish(nil) }
+  }
   private func finish(_ raw: String?) {
     guard let completion else { return }
     self.completion = nil
