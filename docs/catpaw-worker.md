@@ -18,10 +18,6 @@
 
 管理員可選取相同已知片源 ID 的新版 JS，確認後先寫入並校驗新摘要，再移除原檔；若原檔刪除失敗，保留兩份並提示。拒絕相同摘要、未知或不同片源 ID 及內建紅果。更新不會自動啟用或執行，仍須重新離線測試。此功能不含網址下載或遠端自動更新。
 
-## GitHub Raw 網址匯入及手動更新
-
-僅支援使用者明確輸入的公開 raw.githubusercontent.com HTTPS JS 網址，不允許重新導向、認證資訊、查詢參數、片段或其他連接埠。GET 逾時 20 秒，串流讀取最多 512 KiB；先顯示模組資訊與 SHA-256，再由管理員確認保存。沿用原檔更新及摘要驗證流程。此功能不會自動下載、執行或啟用片源，也不下載影片；其他網址與自動遠端更新尚未支援。
-
 ## 離線分類、搜尋與詳情預覽
 
 模組管理提供 home、homeVod、category、search、detail 五項離線測試，使用 CatVod 常見第 1 頁參數。只投影有界的分類／影片識別及名稱；不顯示播放網址、選集 token 或原始回應，不授予網路權限、不啟用片源。各 SDK 特有參數仍需驗證。新增回歸測試，主首頁、線上搜尋、播放及片源啟用管理仍未接通。
@@ -51,6 +47,6 @@ Goja 獨立工作程序在啟動 VM 前檢查已取消的工作。iOS 拒絕未�
 參考 THLRedGuo 的 JSON 資料行為，離線資料操作將未加引號、15 位以上的十進位整數保留為字串，避免劇集識別值經 IEEE-754 失真。既有引號字串、一般數字、小數與科學記號不改寫；先驗證原始 JSON，保留 reviver 呼叫。內建及獨立 Goja 共用實作，iOS 同步等價 shim。只在離線資料操作安裝，不適用網路或播放模式。iOS 仍待實機驗證。
 
 
-### Local-file import only
+## 僅限本機檔案匯入
 
-External source management accepts local `.js` files for import and replacement. URL import and URL replacement are removed, including the HTTP download handler. Built-in Hongguo remains separate; external import cannot replace it. Existing imported files are not deleted by this UI change. Preview-only restrictions remain unchanged.
+外部模組管理僅接受本機 `.js` 檔案匯入及更新。已移除網址匯入、網址更新與 HTTP 下載處理。紅果專用模組維持獨立管理，不可透過外部匯入取代。既有匯入檔案不會因這次介面修改而刪除；離線預覽限制不變。

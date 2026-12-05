@@ -269,8 +269,6 @@ class NativeRepository extends AppRepository {
   final _seriesSeasonsCache = <String, _SeriesSeasonsCacheEntry>{};
   final _seriesSeasonsInFlight = <String, Future<List<DramaSeason>>>{};
   int _seriesCacheGeneration = 0;
-  int? _hongguoProbeEpoch;
-  LocalStore? _hongguoProbeAccess;
 
   @override
   Future<Map<String, dynamic>> lan(
@@ -304,11 +302,8 @@ class NativeRepository extends AppRepository {
     int quality = 0,
   }) async {
     _authorize(drama.source);
-    final script = drama.source == 'hongguo'
-        ? await _verifiedHongguoPlaybackScript(drama) : null;
     final data = await _read('handoff', {
       'action': 'prepareHandoff',
-      if (script != null) 'customScript': script,
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
@@ -416,13 +411,10 @@ class NativeRepository extends AppRepository {
   }) async {
     _authorize(drama.source);
     final generation = ++_preloadGeneration;
-    final script = drama.source == 'hongguo'
-        ? await _verifiedHongguoPlaybackScript(drama) : null;
     if (generation != _preloadGeneration) return null;
     return PlaybackPlan.fromJson(
       await _read('preload', {
         'action': 'preload',
-        if (script != null) 'customScript': script,
         'drama': drama.toJson(),
         'chapter': episode.raw,
         'index': episode.number,
@@ -505,22 +497,6 @@ class NativeRepository extends AppRepository {
               (access?.allowsSource(board.source) ?? true),
         )
         .toList();
-    // Verified manifest metadata decorates existing native boards only.
-    // The board IDs, access checks and live ranking provider do not change.
-    if (boards.any((board) => board.source == 'hongguo')) {
-      final store = access;
-      final epoch = store?.profileEpoch;
-      final module = await readHongguoManifestModule();
-      if (!identical(store, access) || store?.profileEpoch != epoch ||
-          store?.locked == true) return const [];
-      if (module != null) {
-        final metadata = {for (final board in module.boards) board.id: board};
-        return [
-          for (final board in boards)
-            if (board.source == 'hongguo') metadata[board.id] ?? board else board,
-        ];
-      }
-    }
     return boards;
   }
 
@@ -534,7 +510,6 @@ class NativeRepository extends AppRepository {
     _authorize(source);
     final store = access;
     final epoch = store?.profileEpoch;
-    final module = source == 'hongguo' ? await readHongguoManifestModule() : null;
     if (!identical(store, access) || store?.profileEpoch != epoch) {
       throw AppFailure('使用者已切換，請重新整理');
     }
@@ -543,7 +518,6 @@ class NativeRepository extends AppRepository {
       'board': board,
       'page': page,
       'force': force,
-      if (module?.offlineScript != null) 'customScript': module!.offlineScript,
     }));
   }
 
@@ -680,44 +654,6 @@ class NativeRepository extends AppRepository {
     if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
     return _call({'action': 'customSourcePreview', 'customScript': script});
-  }
-
-  /// A bundled/local verified module is diagnosed automatically once per
-  /// administrator profile epoch. Never gate catalog access on a diagnostic.
-  void _scheduleHongguoManifestProbe() {
-    final store = access;
-    if (background || store == null || store.locked ||
-        !store.profile.admin || !store.allowsSource('hongguo')) return;
-    final epoch = store.profileEpoch;
-    if (identical(_hongguoProbeAccess, store) && _hongguoProbeEpoch == epoch) {
-      return;
-    }
-    _hongguoProbeAccess = store;
-    _hongguoProbeEpoch = epoch;
-    bool allowed() => identical(access, store) && !store.locked &&
-        store.profile.admin && store.profileEpoch == epoch &&
-        store.allowsSource('hongguo');
-    unawaited(() async {
-      try {
-        final diagnostics = <String>[];
-        var status = 'unknown';
-        final module = await readHongguoManifestModule(
-          onStatus: (value) => status = value,
-          onDiagnostic: (origin, value) => diagnostics.add('$origin:$value'),
-        );
-        if (!allowed()) return;
-        if (module == null) {
-          DiaryService.add('[HongguoManifest] stage=legacy_pair_probe_unavailable version=$hongguoManifestVersion status=$status checks=${diagnostics.join(",")}');
-          return;
-        }
-        DiaryService.add('[HongguoManifest] stage=legacy_pair_probe_verified version=${module.version} bundled=${module.bundled}');
-        await verifyHongguoManifestCategories(module);
-      } catch (_) {
-        if (allowed()) {
-          DiaryService.add('[HongguoManifest] stage=offline_probe_failed');
-        }
-      }
-    }());
   }
 
   /// Validate the exact manifest module through the offline native host.
@@ -966,7 +902,6 @@ class NativeRepository extends AppRepository {
     String source, {
     bool force = false,
   }) async {
-    if (source == 'hongguo') _scheduleHongguoManifestProbe();
     final result = await _read('categories-$source', {
       'action': 'categories',
       'source': source,
@@ -1006,8 +941,6 @@ class NativeRepository extends AppRepository {
     _authorize(source);
     final store = access;
     final epoch = store?.profileEpoch;
-    final module = source == 'hongguo' && query.trim().isNotEmpty
-        ? await readHongguoManifestModule() : null;
     if (!identical(store, access) || store?.profileEpoch != epoch) {
       throw AppFailure('使用者已切換，請重新操作');
     }
@@ -1019,7 +952,6 @@ class NativeRepository extends AppRepository {
       'category': category,
       'sort': sort,
       'force': force,
-      if (module?.offlineScript != null) 'customScript': module!.offlineScript,
     }));
   }
   @override
@@ -1171,14 +1103,11 @@ class NativeRepository extends AppRepository {
     unawaited(() async {
       try {
         final store = access;
-        final module = drama.source == 'hongguo'
-            ? await readHongguoManifestModule() : null;
         if (!identical(store, access) || (store?.profileEpoch ?? -1) != epoch) {
           throw AppFailure('使用者已切換，請重新操作');
         }
         final value = DramaDetail.fromJson(
           await _call({'action': 'detail', 'drama': drama.toJson(),
-            if (module?.offlineScript != null) 'customScript': module!.offlineScript,
           }),
         );
         if ((access?.profileEpoch ?? -1) != epoch) {
@@ -1212,25 +1141,6 @@ class NativeRepository extends AppRepository {
       _detailCache.remove(removable);
     }
   }
-  Future<String?> _verifiedHongguoPlaybackScript(Drama drama) async {
-    if (drama.source != 'hongguo') return null;
-    _authorize(drama.source);
-    final store = access;
-    final epoch = store?.profileEpoch;
-    final diagnostics = <String>[];
-    var status = 'unknown';
-    final module = await readHongguoManifestModule(
-      onStatus: (value) => status = value,
-      onDiagnostic: (origin, value) => diagnostics.add('$origin:$value'),
-    );
-    if (!identical(store, access) || store?.profileEpoch != epoch ||
-        store?.locked == true) {
-      throw AppFailure('使用者已切換，請重新操作');
-    }
-    DiaryService.add('[HongguoManifest] stage=legacy_pair_check version=$hongguoManifestVersion status=$status checks=${diagnostics.join(",")} origin=${module == null ? "none" : module.bundled ? "bundled" : "local"}');
-    return module?.offlineScript;
-  }
-
   @override
   Future<PlaybackPlan> resolve(
     Drama drama,
@@ -1239,15 +1149,12 @@ class NativeRepository extends AppRepository {
   }) async {
     _authorize(drama.source);
     final sequence = ++_playbackSequence;
-    final script = drama.source == 'hongguo'
-        ? await _verifiedHongguoPlaybackScript(drama) : null;
     if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
     if (drama.source == 'hongguo') {
       DiaryService.add('[HongguoManifest] stage=resolver_selection mode=verified_js_only sdkFallback=false forceRefresh=false');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',
-      if (script != null) 'customScript': script,
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
@@ -1405,15 +1312,12 @@ class NativeRepository extends AppRepository {
   }) async {
     _authorize(drama.source);
     final sequence = ++_playbackSequence;
-    final script = drama.source == 'hongguo'
-        ? await _verifiedHongguoPlaybackScript(drama) : null;
     if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
     if (drama.source == 'hongguo') {
       DiaryService.add('[HongguoManifest] stage=resolver_selection mode=verified_js_only sdkFallback=false forceRefresh=true');
     }
     return PlaybackPlan.fromJson(await _call({
       'action': 'resolve',
-      if (script != null) 'customScript': script,
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
