@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"testing"
 )
@@ -94,4 +95,36 @@ func TestCatPawOfflineExportInventory(t *testing.T) {
  if _,err:=reviewOriginalHongguoCatPawExports(ctx,script);err==nil{t.Fatal("unpinned source accepted")}
  if _,err:=callReviewedCatPawWithMetadata(ctx,script,"__reviewExports",nil,nil,&manifestHTTPHost{});err==nil{t.Fatal("network host supplied to inventory")}
  if _,err:=callReviewedCatPaw(ctx,script,"accountRequest",nil,nil);err==nil{t.Fatal("discovered account export became callable")}
+}
+
+func TestOriginalHongguoCatPawPublicDetail(t *testing.T) {
+	path := os.Getenv("DTV_HONGGUO_CATPAW_REVIEW_FILE")
+	if path == "" {
+		t.Skip("owner source file not configured")
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || hongguoModuleDigest(string(body)) != hongguoCatPawReviewDigest {
+		t.Fatal("original source unavailable or digest mismatch")
+	}
+	// Test-only synthetic public display metadata. This fetch implementation
+	// has no transport and denies every address except the exact fixture page.
+	// No App API, account, device or media response is supplied.
+	const fixture = `
+ Object.defineProperty(globalThis,"fetch",{configurable:false,writable:false,value:async function(address,options){
+  if(address!=="https://hongguoduanju.com/detail?series_id=7681903520873729048")throw Error("offline metadata fixture only");
+  if(options && options.method && options.method!=="GET")throw Error("read only");
+  const body='window._ROUTER_DATA = {"loaderData":{"detail":{"seriesDetail":{"series_title":"Fixture","series_intro":"Synthetic description"}}}};';
+  return Object.freeze({status:200,ok:true,text:async()=>body});
+ }});
+ `
+	raw, err := callReviewedCatPaw(context.Background(), fixture+"\n"+string(body), "detail", []any{"7681903520873729048"}, nil)
+	if err != nil {
+		t.Fatal("original public detail fixture invocation failed", err)
+	}
+	native := Drama{ID: "hongguo:7681903520873729048", Source: sourceHongguo, SourceID: "7681903520873729048", Title: "Fixture"}
+	rows, err := reconcileCatPawReviewSearch(json.RawMessage(raw), []Drama{native})
+	if err != nil || len(rows) != 1 || rows[0].Desc != "Synthetic description" {
+		t.Fatal("original public detail display metadata mismatch", err)
+	}
+	t.Log("original public detail parsed synthetic display metadata; no online or playback access verified")
 }

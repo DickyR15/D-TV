@@ -43,7 +43,7 @@ jobs:
           source="$GITHUB_WORKSPACE/.private-catpaw-review/hongguo/hongguo.js"
           test -f "$source" && test ! -L "$source"
           printf '%s  %s\n' 'd2c739348d5b92830aa3986c2e71346863b3595d671012211a9620a97d72bd08' "$source" | sha256sum -c --status
-          DTV_HONGGUO_CATPAW_REVIEW_FILE="$source" "$RUNNER_TEMP/catpaw-review.test" -test.run '^TestOriginalHongguoCatPaw(OfflineSource|CatalogBridge)$' -test.count=1 -test.v
+          DTV_HONGGUO_CATPAW_REVIEW_FILE="$source" "$RUNNER_TEMP/catpaw-review.test" -test.run '^TestOriginalHongguoCatPaw(OfflineSource|CatalogBridge|PublicDetail)$' -test.count=1 -test.v
       - name: Remove private review checkout and test executable
         if: always()
         run: rm -rf -- "$GITHUB_WORKSPACE/.private-catpaw-review" "$RUNNER_TEMP/catpaw-review.test"
@@ -92,7 +92,7 @@ jobs:
         run: |
           fixture="$RUNNER_TEMP/dtv-1080p-full-fixture.mp4"
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -t 30 -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p -movflags +faststart "$fixture"
-          DTV_MPV_1080P_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaThreeEpisodeHandoff$' -count=1 -v
+          DTV_MPV_1080P_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaThreeEpisode(CatPaw)?Handoff$' -count=1 -v
 
   windows-worker-smoke:
     name: Windows offline JSWorker executable

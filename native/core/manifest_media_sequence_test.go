@@ -34,6 +34,24 @@ func TestManifestMediaThreeEpisodeHandoff(t *testing.T) {
 	testManifestMediaThreeEpisodeHandoff(t, signedRegistryFixture(t, pub, priv, "1.0.10", script))
 }
 
+// Exercise the same verified native media path using the CatPaw play export,
+// rather than resolveMedia. No production source or credentials are involved.
+func TestManifestMediaThreeEpisodeCatPawHandoff(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const script = `module.exports={
+		resolveMedia:()=>{throw Error("unexpected resolveMedia")},
+		play:async function(flag,url,flags){
+			if(flag!=="hongguo"||flags.length!==1||!flags[0].seriesId||!flags[0].videoId)throw Error("invalid episode input");
+			const media=await host.finishMedia({url:url,referer:flags[0].referer});
+			return {parse:0,url:media.url,header:{}};
+		}
+	}`
+	testManifestMediaThreeEpisodeHandoff(t, signedRegistryFixture(t, pub, priv, "1.0.10", script))
+}
+
 func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifestVerifiedRelease) {
 	t.Helper()
 	script := candidate.script
