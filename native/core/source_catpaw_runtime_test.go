@@ -3,6 +3,8 @@ package core
 import (
  "context"
  "encoding/json"
+ "errors"
+ "strings"
  "testing"
 )
 
@@ -135,5 +137,16 @@ func TestReviewedCatPawOfflineDiscovery(t *testing.T) {
  }
  for _,method:=range []string{"accountRequest","accountParse","login","qrLogin"}{
   if _,err:=callReviewedCatPaw(context.Background(),"module.exports={"+method+":()=>({})}",method,nil,nil);err==nil{t.Fatal("account method accepted",method)}
+ }
+}
+
+func TestReviewedCatPawPromiseStateDiagnostics(t *testing.T) {
+ for _,tc:=range []struct{script string;want error}{
+  {`module.exports.detail=()=>new Promise(()=>{})`,errSourceModulePromisePending},
+  {`module.exports.detail=async()=>{throw Error("private-error-body")}`,errSourceModulePromiseRejected},
+  {`module.exports.detail=()=>Promise.reject("private-error-body")`,errSourceModulePromiseRejected},
+ }{
+  raw,err:=callReviewedCatPaw(context.Background(),tc.script,"detail",nil,nil)
+  if raw!=""||!errors.Is(err,tc.want)||strings.Contains(err.Error(),"private-error-body"){t.Fatal("unexpected async diagnostic",err)}
  }
 }

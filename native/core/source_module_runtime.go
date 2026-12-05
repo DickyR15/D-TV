@@ -13,13 +13,28 @@ var sourceModulePromiseType = reflect.TypeOf((*goja.Promise)(nil))
 // goja runs its promise jobs before returning from the outermost JS call.
 // Pending promises are not allowed to block or access a host event loop.
 // This is not a network bridge or a sandbox for untrusted code.
+var (
+	errSourceModulePromisePending = errors.New("片源 JS 模組非同步工作尚未完成")
+	errSourceModulePromiseRejected = errors.New("片源 JS 模組非同步工作遭拒或執行失敗")
+)
+
 func sourceModuleJSONResult(value goja.Value, maxBytes int) (string, error) {
 	if obj, ok := value.(*goja.Object); ok && obj.ExportType() == sourceModulePromiseType {
 		promise, ok := obj.Export().(*goja.Promise)
-		if !ok || promise.State() != goja.PromiseStateFulfilled {
-			return "", errors.New("片源 JS 模組非同步工作未完成或失敗")
+		if !ok || promise == nil {
+			return "", errors.New("片源 JS 模組非同步回傳格式無效")
 		}
-		value = promise.Result()
+		switch promise.State() {
+		case goja.PromiseStatePending:
+			return "", errSourceModulePromisePending
+		case goja.PromiseStateRejected:
+			// Never expose arbitrary rejection payloads or provider credentials.
+			return "", errSourceModulePromiseRejected
+		case goja.PromiseStateFulfilled:
+			value = promise.Result()
+		default:
+			return "", errors.New("片源 JS 模組非同步狀態無效")
+		}
 	}
 	raw, ok := value.(goja.String)
 	if !ok || raw.Length() > maxBytes {
