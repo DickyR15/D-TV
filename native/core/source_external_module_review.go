@@ -1,4 +1,4 @@
-package core
+﻿package core
 
 import (
 	"bytes"
@@ -16,6 +16,8 @@ import (
 
 	"duanjuapp/native/jsworker"
 )
+
+var _ = jsworker.ApprovedDomainsFromContext
 
 type externalModuleReview struct {
 	digest             string
