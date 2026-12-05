@@ -196,12 +196,13 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 	helper, _ := ctx.Value(hongguoHelperDeviceKey{}).(bool)
 	signed := path != hongguoBookmallTabPath
 	playback := path == hongguoPlaybackPath
-	stableDetailSession := path == "/novel/player/video_detail/v1/"
 	path = downloader.hongguoCompatibilityPath(path)
-	var registerErr error
 	if signed {
-		// 暫時性註冊失敗仍可沿用既有設備識別碼；首次啟動閘門會要求完成雙設備註冊。
-		registerErr = downloader.ensureHongguoDeviceFor(ctx, helper, "")
+		// Never issue a signed request using an unregistered or rejected
+		// identity after registration has failed.
+		if err := downloader.ensureHongguoDeviceFor(ctx, helper, ""); err != nil {
+			return nil, err
+		}
 	}
 	client.mu.Lock()
 	base := client.baseURL
@@ -243,7 +244,6 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		attempts = 3
 	}
 	var lastErr error
-	rotations := 0
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
 			select {
@@ -313,53 +313,14 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		}
 		if response.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("紅果 App 接口 HTTP %d", response.StatusCode)
-			// Metadata failure must not replace an already registered session.
-			if stableDetailSession && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
-				return nil, lastErr
-			}
-			// Keep historical behavior for the other legacy endpoints.
-			if signed &&
-				(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) &&
-				catalogResponseBlockReason(response, content) == "" &&
-				rotations < hongguoDeviceRotations {
-				registerErr = downloader.ensureHongguoDeviceFor(ctx, helper, deviceID)
-				if registerErr == nil {
-					rotations++
-					deviceID, installID, _ = client.device(helper)
-					query.Set("device_id", deviceID)
-					query.Set("iid", installID)
-					if response.StatusCode == http.StatusForbidden && downloader.limiter != nil {
-						downloader.limiter.clearDeviceRejectionBackoff(request.URL.Hostname())
-					}
-					attempt--
-					continue
-				}
-				lastErr = fmt.Errorf("%w（裝置註冊失敗：%v）", lastErr, registerErr)
-			}
 			if response.StatusCode >= 400 && response.StatusCode < 500 {
 				return nil, lastErr
 			}
 			continue
 		}
-		if len(content) == 0 {
-			lastErr = errors.New("紅果 App 接口未返回有效資料")
-			if stableDetailSession {
-				return nil, lastErr
-			}
-			if signed && rotations < hongguoDeviceRotations {
-				registerErr = downloader.ensureHongguoDeviceFor(ctx, helper, deviceID)
-				if registerErr == nil {
-					rotations++
-					deviceID, installID, _ = client.device(helper)
-					query.Set("device_id", deviceID)
-					query.Set("iid", installID)
-					attempt--
-				}
-			}
-			if registerErr != nil {
-				lastErr = fmt.Errorf("紅果 App 介面未提供有效資料（裝置註冊失敗：%v）", registerErr)
-			}
-			continue
+		if len(bytes.TrimSpace(content)) == 0 {
+			// A missing response is not proof that a new device is required.
+			return nil, errors.New("紅果 App 接口未返回有效資料")
 		}
 		if len(content) > providerMaxBodyBytes {
 			return nil, errors.New("紅果 App 介面未提供有效資料")

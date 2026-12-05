@@ -68,13 +68,13 @@ func TestHongguoDevicesUpgradeRegistersOnlyHelper(t *testing.T) {
 	}
 }
 
-func TestHongguoDevicesExplicitRetryIgnoresPause(t *testing.T) {
+func TestHongguoDevicesExplicitRetryPreservesPause(t *testing.T) {
 	registers := 0
 	engine := reopenCatalogEngine(t, t.TempDir(), hongguoRegistrationTransport(&registers))
 	client := engine.downloader.hongguoClient()
 	client.registerPausedUntil, client.registerPauseErr = time.Now().Add(time.Hour), errors.New("紅果設備註冊未返回設備號")
-	if !hongguoDevicesReady(t, engine, true) || registers != 2 {
-		t.Fatal("explicit registration stayed paused", registers)
+	if _, err := engine.hongguoDevices(context.Background(), true); err == nil || registers != 0 {
+		t.Fatal("manual registration bypassed active cooldown", registers, err)
 	}
 }
 

@@ -673,3 +673,27 @@ func TestHongguoExplicitEdgeDenialDoesNotTryAlternateRegistration(t *testing.T) 
 		t.Fatalf("explicit registration denial should not contact another host: %d", requests)
 	}
 }
+
+func TestHongguoSignedMetadataRejectionDoesNotRotateDevice(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusForbidden, 444} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			requests := 0
+			d := sourceFixtureDownloader(t, func(req *http.Request) (*http.Response, error) {
+				requests++
+				if req.URL.Path == hongguoDeviceRegisterPath {
+					t.Fatal("metadata rejection must not register another device")
+				}
+				return sourceFixtureResponse(req, status, " "), nil
+			})
+			client := d.hongguoClient()
+			client.state.DeviceID, client.state.InstallID, client.state.Registered = "1001", "10019", true
+			d.cfg.Retries = 3
+			if _, err := d.hongguoAppRequest(context.Background(), http.MethodGet, hongguoSearchTabPath, nil, nil); err == nil {
+				t.Fatal("rejected metadata returned success")
+			}
+			if requests != 1 || client.state.DeviceID != "1001" {
+				t.Fatal("metadata rejection retried or changed identity", requests)
+			}
+		})
+	}
+}
