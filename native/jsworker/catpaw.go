@@ -245,52 +245,51 @@ function dtvProjectionOptions(opts){
    const pairs=Array.isArray(opts.headers)?opts.headers:Object.entries(opts.headers);
    if(pairs.length>32||pairs.some(p=>!Array.isArray(p)||p.length!==2||typeof p[0]!=='string'||!['user-agent','referer','accept'].includes(p[0].toLowerCase())||typeof p[1]!=='string'||p[1].length>2048||/[\r\n\x00]/.test(p[1])))throw Error('header not approved');
  }
-}
 }`); err != nil {
-return "", err
-}
-if len(activeDomains) > 0 {
-client := publicClient(activeDomains...)
-defer client.CloseIdleConnections()
-calls, total := 0, 0
-maxCalls := 8
-maxTotalBytes := 768 << 10
-if hasApprovedDomains {
-maxCalls = 16
-maxTotalBytes = HTTPBodyLimit
-}
-if err = vm.Set("__dtvFetch", func(raw string) string {
-calls++
-if calls > maxCalls || ctx.Err() != nil {
-panic(vm.NewTypeError("網路請求超過限制"))
-}
-if len(raw) > 16<<10 {
-panic(vm.NewTypeError("網路請求過大"))
-}
-var reply fetchResult
-var e error
-if broker != nil {
-var payload string
-payload, e = broker(raw)
-if e == nil && (len(payload) > maxTotalBytes || json.Unmarshal([]byte(payload), &reply) != nil) {
-e = errors.New("網路回應格式無效")
-}
-} else {
-reply, e = performPublicFetch(ctx, client, activeDomains[0], raw)
-}
-if e != nil {
-panic(vm.NewTypeError("公開網路請求失敗或不符合宿主限制"))
-}
-total += len(reply.Body)
-if total > maxTotalBytes || ctx.Err() != nil {
-panic(vm.NewTypeError("網路回應超過限制"))
-}
-payload, _ := json.Marshal(reply)
-return string(payload)
-}); err != nil {
-return "", err
-}
-if _, err = vm.RunString(`globalThis.fetch=async function(url, opts) { opts=opts||{}; if(typeof opts!=="object"||Object.keys(opts).some(k=>!["method","headers","body","redirect","timeoutMs"].includes(k)))throw Error("網路請求參數不受支援"); const r=JSON.parse(__dtvFetch(JSON.stringify({url:String(url),...opts}))); return dtvResponse(r,url); }`); err != nil {
+		return "", err
+	}
+	if len(activeDomains) > 0 {
+		client := publicClient(activeDomains...)
+		defer client.CloseIdleConnections()
+		calls, total := 0, 0
+		maxCalls := 8
+		maxTotalBytes := 768 << 10
+		if hasApprovedDomains {
+			maxCalls = 16
+			maxTotalBytes = HTTPBodyLimit
+		}
+		if err = vm.Set("__dtvFetch", func(raw string) string {
+			calls++
+			if calls > maxCalls || ctx.Err() != nil {
+				panic(vm.NewTypeError("網路請求超過限制"))
+			}
+			if len(raw) > 16<<10 {
+				panic(vm.NewTypeError("網路請求過大"))
+			}
+			var reply fetchResult
+			var e error
+			if broker != nil {
+				var payload string
+				payload, e = broker(raw)
+				if e == nil && (len(payload) > maxTotalBytes || json.Unmarshal([]byte(payload), &reply) != nil) {
+					e = errors.New("網路回應格式無效")
+				}
+			} else {
+				reply, e = performPublicFetch(ctx, client, activeDomains[0], raw)
+			}
+			if e != nil {
+				panic(vm.NewTypeError("公開網路請求失敗或不符合宿主限制"))
+			}
+			total += len(reply.Body)
+			if total > maxTotalBytes || ctx.Err() != nil {
+				panic(vm.NewTypeError("網路回應超過限制"))
+			}
+			payload, _ := json.Marshal(reply)
+			return string(payload)
+		}); err != nil {
+			return "", err
+		}
+		if _, err = vm.RunString(`globalThis.fetch=async function(url, opts) { opts=opts||{}; if(typeof opts!=="object"||Object.keys(opts).some(k=>!["method","headers","body","redirect","timeoutMs"].includes(k)))throw Error("網路請求參數不受支援"); const r=JSON.parse(__dtvFetch(JSON.stringify({url:String(url),...opts}))); return dtvResponse(r,url); }`); err != nil {
 return "", err
 }
 }
