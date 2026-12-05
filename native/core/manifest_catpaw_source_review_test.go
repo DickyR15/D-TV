@@ -55,5 +55,43 @@ func TestOriginalHongguoCatPawOfflineSource(t *testing.T) {
 	if err != nil || len(rows) != 3 {
 		t.Fatal("original CatPaw offline review failed", err)
 	}
-	t.Log("original source digest and offline three-category contract verified")
+	inventory, err := reviewOriginalHongguoCatPawExports(context.Background(), string(body))
+	if err != nil {
+		t.Fatal("original CatPaw export inventory failed", err)
+	}
+	for _, method := range []string{"meta","init","home","category","detail","search","suggestions","rankingBoards","rankings","recommendations","seriesSeasons","feed","danmaku","play","accountRequest","accountParse"} {
+		if !inventory[method] {
+			t.Errorf("expected original source export missing: %s", method)
+		}
+	}
+	t.Log("original source digest, offline categories and export inventory verified; playback not verified")
+}
+
+func TestCatPawOfflineExportInventory(t *testing.T) {
+ const script = `var spider={
+  meta:{id:"fixture"},
+  init:()=>{throw Error("must not invoke")},
+  home:()=>{throw Error("must not invoke")},
+  category:()=>{},
+  detail:()=>{},
+  play:()=>{throw Error("must not invoke")},
+  accountRequest:()=>{throw Error("must not invoke")},
+  get accountParse(){throw Error("must not read getter")}
+ };
+ module.exports=spider;
+ spider.search=async()=>{};
+ spider.danmaku=()=>{};
+ spider.seriesSeasons=async()=>{};`
+ ctx:=context.Background()
+ inventory,err:=inspectCatPawOfflineExports(ctx,script)
+ if err!=nil{t.Fatal(err)}
+ for _,name:=range []string{"meta","init","home","category","detail","play","accountRequest","search","danmaku","seriesSeasons"}{
+  if !inventory[name]{t.Errorf("missing export %s",name)}
+ }
+ for _,name:=range []string{"accountParse","player","homeVod","rankings","recommendations","feed"}{
+  if inventory[name]{t.Errorf("unexpected export %s",name)}
+ }
+ if _,err:=reviewOriginalHongguoCatPawExports(ctx,script);err==nil{t.Fatal("unpinned source accepted")}
+ if _,err:=callReviewedCatPawWithMetadata(ctx,script,"__reviewExports",nil,nil,&manifestHTTPHost{});err==nil{t.Fatal("network host supplied to inventory")}
+ if _,err:=callReviewedCatPaw(ctx,script,"accountRequest",nil,nil);err==nil{t.Fatal("discovered account export became callable")}
 }

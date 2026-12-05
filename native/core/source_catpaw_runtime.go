@@ -32,7 +32,7 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
  }
  switch method {
  case "home", "homeVod", "category", "detail", "search", "play", "player":
- case "meta", "suggestions", "rankingBoards", "rankings", "recommendations", "seriesSeasons", "feed":
+ case "meta", "suggestions", "rankingBoards", "rankings", "recommendations", "seriesSeasons", "feed", "__reviewExports":
   // Additional data-shape compatibility is offline only. No new
   // network grants or device/account/media capabilities are introduced.
   if metadata!=nil{return "",errors.New("此片源函式僅支援離線資料解析")}
@@ -78,6 +78,23 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
   // Prefer an exact method; the play/player alias only adapts the data API.
   const candidates = [module.exports, module.exports && module.exports.default,
     typeof spider !== "undefined" ? spider : null];
+  // Inventory only: do not invoke init or any provider function.
+  // Check own data descriptors rather than calling export getters.
+  if (method === "__reviewExports") {
+    const names = ["meta","init","home","homeVod","category","detail","search",
+      "suggestions","rankingBoards","rankings","recommendations","seriesSeasons",
+      "feed","danmaku","play","player","accountRequest","accountParse"];
+    const result = {};
+    for (const name of names) {
+      result[name] = candidates.some(item => {
+        if (!item) return false;
+        const descriptor = Object.getOwnPropertyDescriptor(item,name);
+        if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor,"value")) return false;
+        return name === "meta" ? descriptor.value !== null && typeof descriptor.value === "object" && !Array.isArray(descriptor.value) : typeof descriptor.value === "function";
+      });
+    }
+    return JSON.stringify(result);
+  }
   if (method === "meta") {
     const value = (typeof spider !== "undefined" && spider && spider.meta != null) ? spider.meta :
       (typeof meta !== "undefined" ? meta :

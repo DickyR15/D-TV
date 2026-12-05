@@ -61,3 +61,25 @@ func inspectCatPawOfflineCategories(ctx context.Context, script string) ([]manif
 	}
 	return categories, nil
 }
+
+ // Inventory the pinned source without invoking any provider export. This is
+ // not proof that an exported method works, nor a playback capability grant.
+ func reviewOriginalHongguoCatPawExports(ctx context.Context, script string) (map[string]bool, error) {
+  sum := sha256.Sum256([]byte(script))
+  if hex.EncodeToString(sum[:]) != hongguoCatPawReviewDigest {
+   return nil, errors.New("紅果原始 CatPaw JS SHA-256 不符")
+  }
+  return inspectCatPawOfflineExports(ctx, script)
+ }
+
+ func inspectCatPawOfflineExports(ctx context.Context, script string) (map[string]bool, error) {
+  raw, err := callReviewedCatPaw(ctx, script, "__reviewExports", nil, nil)
+  if err != nil {
+   return nil, err
+  }
+  var inventory map[string]bool
+  if json.Unmarshal([]byte(raw), &inventory) != nil || len(inventory) != 18 {
+   return nil, errors.New("紅果 CatPaw 介面盤點格式無效")
+  }
+  return inventory, nil
+ }
