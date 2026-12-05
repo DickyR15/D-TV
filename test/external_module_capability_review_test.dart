@@ -30,16 +30,39 @@ void main() {
     final reviews = ExternalModuleCapabilityReviews(prefs);
     await reviews.save(first, {'network', 'media'});
     expect(reviews.state(first).confirmed, isFalse);
-    await expectLater(reviews.confirmReview(first, {'network'}), throwsFormatException);
-    await reviews.confirmReview(first, {'network', 'media'});
+    await expectLater(reviews.confirmReview(first, {'network'}, domains: 'example.com', mediaAuthConfirmed: true), throwsFormatException);
+    await reviews.confirmReview(first, {'network', 'media'}, domains: 'example.com', mediaAuthConfirmed: true);
     expect(ExternalModuleCapabilityReviews(prefs).state(first).confirmed, isTrue);
+    expect(reviews.state(first).requestedDomains, ['example.com']);
+    expect(reviews.state(first).mediaAuthConfirmed, isTrue);
     expect(reviews.state(second).confirmed, isFalse);
     await reviews.save(first, {'network'});
     expect(reviews.state(first).confirmed, isFalse);
-    await expectLater(reviews.confirmReview(first, {'network', 'media'}), throwsFormatException);
+    expect(reviews.state(first).requestedDomains, isEmpty);
+    expect(reviews.state(first).mediaAuthConfirmed, isFalse);
+    await expectLater(reviews.confirmReview(first, {'network', 'media'}, domains: 'example.com', mediaAuthConfirmed: true), throwsFormatException);
     await reviews.clear(first);
-    await expectLater(reviews.confirmReview(first, {'network'}), throwsFormatException);
+    await expectLater(reviews.confirmReview(first, {'network'}, domains: 'example.com', mediaAuthConfirmed: true), throwsFormatException);
     expect(reviews.state(first).confirmed, isFalse);
+  });
+
+  test('domain and attestation are mandatory and scope is normalized', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final reviews = ExternalModuleCapabilityReviews(prefs);
+    await reviews.save(first, {'network'});
+    for (final input in ['', 'localhost', '127.0.0.1', 'https://example.com',
+      '*.example.com', 'example.com:443', 'example.com,EXAMPLE.COM', 'service.internal']) {
+      await expectLater(reviews.confirmReview(first, {'network'},
+          domains: input, mediaAuthConfirmed: true), throwsFormatException);
+    }
+    await expectLater(reviews.confirmReview(first, {'network'},
+        domains: 'example.com', mediaAuthConfirmed: false), throwsFormatException);
+    await reviews.confirmReview(first, {'network'},
+        domains: ' MEDIA.EXAMPLE.ORG, example.com ', mediaAuthConfirmed: true);
+    expect(reviews.state(first).requestedDomains, ['example.com', 'media.example.org']);
+    await reviews.clear(first);
+    expect(reviews.state(first).requestedDomains, isEmpty);
   });
 
   test('legacy review never becomes confirmed by migration', () async {

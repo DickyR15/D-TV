@@ -692,8 +692,11 @@ class NativeRepository extends AppRepository {
   /// Native verification of an installed digest-addressed module.
   /// Review requests are not granted capabilities.
   Future<Map<String, dynamic>> customSourceVerifiedPreview(
-    String digest, String method, List<dynamic> args, Set<String> requested,
-  ) async {
+    String digest, String method, List<dynamic> args, Set<String> requested, {
+    bool confirmed = false,
+    List<String> requestedDomains = const [],
+    bool mediaAuthConfirmed = false,
+  }) async {
     if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
     return _call({
@@ -702,6 +705,9 @@ class NativeRepository extends AppRepository {
       'customMethod': method,
       'customArgs': args,
       'customRequestedCapabilities': requested.toList()..sort(),
+      'customReviewConfirmed': confirmed,
+      'customRequestedDomains': requestedDomains,
+      'customMediaAuthConfirmed': mediaAuthConfirmed,
     });
   }
 

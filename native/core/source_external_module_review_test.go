@@ -69,3 +69,25 @@ func TestExternalModuleReviewCannotGrantNetworkOrPlayback(t *testing.T){
 		}
 	}
 }
+
+func TestExternalModuleReviewScopeIsNotRuntimeGrant(t *testing.T){
+	root,digest,body:=installedExternalFixture(t)
+	valid:=externalModuleReview{digest:digest,requested:[]string{"network","media","playback"},
+		confirmed:true,requestedDomains:[]string{"example.com"},mediaAuthConfirmed:true}
+	if got,err:=readVerifiedExternalModule(root,valid);err!=nil||got!=body{t.Fatal("valid review scope rejected",err)}
+	for _,domains:=range [][]string{nil,{"localhost"},{"127.0.0.1"},{"https://example.com"},{"*.example.com"},{"service.internal"},{"example.com","example.com"}}{
+		bad:=valid;bad.requestedDomains=domains
+		if _,err:=readVerifiedExternalModule(root,bad);err==nil{t.Fatal("invalid review scope accepted")}
+	}
+	bad:=valid;bad.mediaAuthConfirmed=false
+	if _,err:=readVerifiedExternalModule(root,bad);err==nil{t.Fatal("missing attestation accepted")}
+	bad=valid;bad.confirmed=false
+	if _,err:=readVerifiedExternalModule(root,bad);err==nil{t.Fatal("unconfirmed scope accepted")}
+	engine:=&nativeEngine{directory:root}
+	input:=nativeInput{CustomModuleDigest:digest,CustomRequestedCapabilities:valid.requested,
+		CustomReviewConfirmed:true,CustomRequestedDomains:valid.requestedDomains,CustomMediaAuthConfirmed:true,
+		CustomMethod:"play"}
+	if _,err:=engine.previewVerifiedExternalModule(context.Background(),input);err==nil{t.Fatal("self-attestation granted playback")}
+	input.CustomMethod="home";input.CustomHost="example.com"
+	if _,err:=engine.previewVerifiedExternalModule(context.Background(),input);err==nil{t.Fatal("self-attestation granted network")}
+}

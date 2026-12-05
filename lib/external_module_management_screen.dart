@@ -238,10 +238,14 @@ class _ExternalModuleManagementScreenState
     // Desktop native core reads and verifies the installed file itself,
     // rather than trusting script bytes supplied by Dart. Mobile keeps its
     // existing isolated offline worker until its native path is integrated.
+    final review = _reviews.state(item.digest);
     final reply = Platform.isAndroid || Platform.isIOS
         ? await repository.customSourceInvoke(utf8.decode(bytes), method, args)
         : await repository.customSourceVerifiedPreview(
-            item.digest, method, args, _reviews.read(item.digest),
+            item.digest, method, args, review.requested,
+            confirmed: review.confirmed,
+            requestedDomains: review.requestedDomains,
+            mediaAuthConfirmed: review.mediaAuthConfirmed,
           );
     if (!_allowed) return;
     if (!Platform.isAndroid && !Platform.isIOS) {
@@ -333,9 +337,12 @@ class _ExternalModuleManagementScreenState
         ? '已撤銷權限申請；仍為離線預覽'
         : '已儲存待審查權限；尚未啟用');
     if (requested.isEmpty) return;
+    var domainInput = '';
+    var mediaAuthConfirmed = false;
     final accepted = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
         title: const Text('確認本機插件權限申請'),
         content: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -345,15 +352,31 @@ class _ExternalModuleManagementScreenState
                 '此確認不會授予網路或媒體存取權，也不會開啟播放。'),
             Text(requested.join('、')),
             SelectableText(item.digest),
+            TextField(
+              maxLength: 4096,
+              decoration: const InputDecoration(
+                labelText: '申請連線網域（逗號分隔）',
+                hintText: 'example.com, media.example.org',
+              ),
+              onChanged: (value) => setDialogState(() => domainInput = value),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('本人已確認此外部模組的片源具備合法存取權限，並自行承擔使用責任。'),
+              value: mediaAuthConfirmed,
+              onChanged: (value) => setDialogState(() => mediaAuthConfirmed = value == true),
+            ),
           ],
         )),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false),
               child: const Text('保留待審查')),
-          TextButton(onPressed: () => Navigator.pop(context, true),
+          TextButton(
+              onPressed: domainInput.trim().isEmpty || !mediaAuthConfirmed
+                  ? null : () => Navigator.pop(context, true),
               child: const Text('確認申請')),
         ],
-      ),
+      )),
     );
     if (accepted != true || !_allowed) return;
     if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.file ||
@@ -363,7 +386,8 @@ class _ExternalModuleManagementScreenState
       throw const FormatException('模組內容已變更，已撤銷權限申請');
     }
     if (!_allowed) return;
-    await _reviews.confirmReview(item.digest, requested);
+    await _reviews.confirmReview(item.digest, requested,
+        domains: domainInput, mediaAuthConfirmed: mediaAuthConfirmed);
     if (_allowed) setState(() => _message = '已確認本機權限申請；尚未核發執行權限');
   }
 

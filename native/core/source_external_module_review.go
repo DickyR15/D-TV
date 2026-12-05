@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -20,6 +21,32 @@ import (
 type externalModuleReview struct {
 	digest string
 	requested []string
+	confirmed bool
+	requestedDomains []string
+	mediaAuthConfirmed bool
+}
+
+var externalReviewDomainPattern=regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+
+func (r externalModuleReview) validateScope()error{
+	if !r.confirmed {
+		if len(r.requestedDomains)!=0||r.mediaAuthConfirmed{return errors.New("未確認的模組權限範圍無效")}
+		return nil
+	}
+	if !r.mediaAuthConfirmed||len(r.requested)==0||len(r.requestedDomains)==0||len(r.requestedDomains)>16{
+		return errors.New("外部模組審查資料不完整")
+	}
+	seen:=map[string]bool{}
+	for _,domain:=range r.requestedDomains{
+		if len(domain)>253||!externalReviewDomainPattern.MatchString(domain)||seen[domain]{
+			return errors.New("外部模組網域格式無效")
+		}
+		for _,suffix:=range []string{".localhost",".local",".internal",".home.arpa",".onion"}{
+			if strings.HasSuffix(domain,suffix){return errors.New("外部模組網域格式無效")}
+		}
+		seen[domain]=true
+	}
+	return nil
 }
 
 func (r externalModuleReview) validate() error {
@@ -39,7 +66,7 @@ func (r externalModuleReview) validate() error {
 		if seen[capability] {return errors.New("重複外部模組權限")}
 		seen[capability]=true
 	}
-	return nil
+	return r.validateScope()
 }
 
 func readVerifiedExternalModule(root string, review externalModuleReview) (string,error) {
@@ -90,7 +117,9 @@ func (engine *nativeEngine) previewVerifiedExternalModule(ctx context.Context,in
 		return nil,errors.New("外部模組預覽不接受額外執行能力")
 	}
 	if err:=ctx.Err();err!=nil{return nil,err}
-	review:=externalModuleReview{digest:input.CustomModuleDigest,requested:input.CustomRequestedCapabilities}
+	review:=externalModuleReview{digest:input.CustomModuleDigest,requested:input.CustomRequestedCapabilities,
+		confirmed:input.CustomReviewConfirmed,requestedDomains:input.CustomRequestedDomains,
+		mediaAuthConfirmed:input.CustomMediaAuthConfirmed}
 	script,err:=readVerifiedExternalModule(engine.directory,review)
 	if err!=nil{return nil,err}
 	reply,err:=invokeCustomSourceWorker(ctx,script,input.CustomMethod,input.CustomArgs,"",nil)

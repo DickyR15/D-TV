@@ -133,6 +133,9 @@ type nativeDrama struct {
 type nativeInput struct {
 	CustomModuleDigest string `json:"customModuleDigest"`
 	CustomRequestedCapabilities []string `json:"customRequestedCapabilities"`
+	CustomReviewConfirmed bool `json:"customReviewConfirmed"`
+	CustomRequestedDomains []string `json:"customRequestedDomains"`
+	CustomMediaAuthConfirmed bool `json:"customMediaAuthConfirmed"`
 	CustomScript string `json:"customScript"`
 	ImportedHongguoURL string `json:"importedHongguoURL"`
 	CustomMethod string `json:"customMethod"`
