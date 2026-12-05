@@ -71,33 +71,6 @@ void main() {
     expect(() => externalModulePreviewArgs('play', 'v'), throwsFormatException);
   });
 
-  test('remote import accepts only explicit GitHub Raw HTTPS JS URLs', () {
-    const url = 'https://raw.githubusercontent.com/example/project/main/module.js';
-    expect(externalModuleImportUri('  $url  ').toString(), url);
-    for (final invalid in [
-      'http://raw.githubusercontent.com/example/project/main/module.js',
-      'https://github.com/example/project/blob/main/module.js',
-      'https://raw.githubusercontent.com.evil.invalid/example/project/main/module.js',
-      'https://user@raw.githubusercontent.com/example/project/main/module.js',
-      'https://raw.githubusercontent.com:8443/example/project/main/module.js',
-      '$url?token=example', '$url#fragment',
-      'https://raw.githubusercontent.com/example/project/main/module.txt',
-      'https://127.0.0.1/example/project/main/module.js',
-    ]) {
-      expect(() => externalModuleImportUri(invalid), throwsFormatException);
-    }
-  });
-
-  test('remote module bytes are bounded even without content length', () async {
-    expect(await readExternalModuleBytes(Stream.fromIterable([[1, 2], [3]])), [1, 2, 3]);
-    expect((await readExternalModuleBytes(Stream.value(Uint8List(sourceModuleImportLimit)))).length,
-        sourceModuleImportLimit);
-    await expectLater(readExternalModuleBytes(Stream.fromIterable([
-      Uint8List(sourceModuleImportLimit), [1],
-    ])), throwsFormatException);
-    await expectLater(readExternalModuleBytes(const Stream<List<int>>.empty()), throwsFormatException);
-  });
-
   test('local module update requires a changed digest and matching known id', () {
     ImportedSourceModule module(String script) => ImportedSourceModule.inspect(
       Uint8List.fromList(utf8.encode(script)),

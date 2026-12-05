@@ -99,34 +99,6 @@ void validateExternalModuleUpdate(
   }
 }
 
-/// Only explicit, public GitHub Raw HTTPS JS URLs are supported by this
-/// first remote-import transport. Never treat a URL as execution permission.
-Uri externalModuleImportUri(String input) {
-  final uri = Uri.tryParse(input.trim());
-  if (uri == null || uri.scheme != 'https' ||
-      uri.host != 'raw.githubusercontent.com' || uri.userInfo.isNotEmpty ||
-      (uri.hasPort && uri.port != 443) || uri.hasQuery || uri.hasFragment ||
-      uri.pathSegments.length < 4 ||
-      uri.pathSegments.any((part) => part.isEmpty || part == '.' || part == '..') ||
-      !uri.path.toLowerCase().endsWith('.js')) {
-    throw const FormatException('請輸入公開 GitHub Raw 的 HTTPS JS 檔案網址');
-  }
-  return uri;
-}
-
-/// Enforce the byte limit while reading, including chunked responses.
-Future<Uint8List> readExternalModuleBytes(Stream<List<int>> chunks) async {
-  final bytes = BytesBuilder(copy: true);
-  await for (final chunk in chunks) {
-    if (chunk.length > sourceModuleImportLimit - bytes.length) {
-      throw const FormatException('片源檔案超過 512 KiB');
-    }
-    bytes.add(chunk);
-  }
-  if (bytes.isEmpty) throw const FormatException('片源檔案是空的');
-  return bytes.takeBytes();
-}
-
 /// A bounded, display-only catalog projection. Never expose player URLs,
 /// headers, HTML or episode tokens returned by an untrusted script.
 class ExternalModulePreviewItem {

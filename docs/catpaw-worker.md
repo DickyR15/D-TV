@@ -49,3 +49,8 @@ Goja 獨立工作程序在啟動 VM 前檢查已取消的工作。iOS 拒絕未�
 ## 離線 JSON 長整數相容
 
 參考 THLRedGuo 的 JSON 資料行為，離線資料操作將未加引號、15 位以上的十進位整數保留為字串，避免劇集識別值經 IEEE-754 失真。既有引號字串、一般數字、小數與科學記號不改寫；先驗證原始 JSON，保留 reviver 呼叫。內建及獨立 Goja 共用實作，iOS 同步等價 shim。只在離線資料操作安裝，不適用網路或播放模式。iOS 仍待實機驗證。
+
+
+### Local-file import only
+
+External source management accepts local `.js` files for import and replacement. URL import and URL replacement are removed, including the HTTP download handler. Built-in Hongguo remains separate; external import cannot replace it. Existing imported files are not deleted by this UI change. Preview-only restrictions remain unchanged.

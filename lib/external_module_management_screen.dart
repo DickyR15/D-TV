@@ -105,73 +105,6 @@ class _ExternalModuleManagementScreenState
     await _saveImport(bytes, replacing: replacing);
   }
 
-  Future<void> _importUrl({ImportedSourceModule? replacing}) async {
-    var input = '';
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(replacing == null ? '從網址匯入 JS' : '從網址更新 JS'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('僅支援公開 GitHub Raw HTTPS 網址。下載後先確認模組資訊，不會自動執行。'),
-            TextField(
-              keyboardType: TextInputType.url,
-              autocorrect: false,
-              onChanged: (value) => input = value,
-              decoration: const InputDecoration(labelText: 'JS 檔案網址'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('下載 JS')),
-        ],
-      ),
-    );
-    if (confirmed != true || !_allowed) return;
-    final uri = externalModuleImportUri(input);
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
-    late final Uint8List bytes;
-    try {
-      bytes = await (() async {
-        final request = await client.getUrl(uri);
-        request.followRedirects = false;
-        request.headers.set(HttpHeaders.acceptHeader, 'text/plain, application/javascript, text/javascript, application/octet-stream');
-        final response = await request.close();
-        if (response.statusCode != HttpStatus.ok ||
-            response.contentLength > sourceModuleImportLimit ||
-            response.headers.contentType?.mimeType == 'text/html') {
-          throw const FormatException('無法取得有效 JS 檔案，不允許重新導向');
-        }
-        return readExternalModuleBytes(response);
-      })().timeout(const Duration(seconds: 20));
-    } finally {
-      client.close(force: true);
-    }
-    if (!_allowed) return;
-    final item = ImportedSourceModule.inspect(bytes);
-    if (item.targetsBuiltInHongguo) {
-      throw const FormatException('內建紅果由 D-TV 自動更新，不接受手動替換');
-    }
-    if (replacing != null) validateExternalModuleUpdate(replacing, item);
-    final save = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('確認下載的模組'),
-        content: Text('${item.sourceId} · ${item.version}\\n${item.interface}\\n'
-            '${item.size} bytes\\nSHA-256：${item.digest}\\n'
-            '只保存檔案，不啟用、不執行。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('保存')),
-        ],
-      ),
-    );
-    if (save != true || !_allowed) return;
-    await _saveImport(bytes, replacing: replacing);
-  }
-
   Future<void> _saveImport(Uint8List bytes, {ImportedSourceModule? replacing}) async {
     if (!_allowed) return;
     final item = ImportedSourceModule.inspect(bytes);
@@ -353,12 +286,10 @@ class _ExternalModuleManagementScreenState
         ListView(padding: const EdgeInsets.all(16), children: [
           const Text('此處僅管理其他外部 JS 模組。內建紅果由程式自動更新。'),
           const SizedBox(height: 8),
-          const Text('支援本機及 GitHub Raw 網址匯入／更新、離線分類／搜尋／詳情預覽及刪除；尚未接入主首頁及播放。'),
+          const Text('僅支援本機 JS 檔案匯入／更新、離線分類／搜尋／詳情預覽及刪除；尚未接入主首頁及播放。'),
           const SizedBox(height: 12),
           FilledButton.icon(onPressed: _busy ? null : () => _run(_import),
             icon: const Icon(Icons.file_upload_outlined), label: const Text('匯入 JS 模組')),
-          OutlinedButton.icon(onPressed: _busy ? null : () => _run(_importUrl),
-            icon: const Icon(Icons.link), label: const Text('從網址匯入 JS')),
           if (_busy) const LinearProgressIndicator(),
           if (_items.isEmpty) const ListTile(title: Text('尚未匯入外部模組')),
           for (final item in _items)
@@ -379,12 +310,6 @@ class _ExternalModuleManagementScreenState
                     icon: const Icon(Icons.update),
                     onPressed: _busy || item.sourceId == '未知'
                         ? null : () => _run(() => _import(replacing: item)),
-                  ),
-                  IconButton(
-                    tooltip: '從網址更新模組',
-                    icon: const Icon(Icons.cloud_download_outlined),
-                    onPressed: _busy || item.sourceId == '未知'
-                        ? null : () => _run(() => _importUrl(replacing: item)),
                   ),
                   IconButton(tooltip: '刪除模組', icon: const Icon(Icons.delete_outline),
                     onPressed: _busy ? null : () => _run(() => _delete(item))),
