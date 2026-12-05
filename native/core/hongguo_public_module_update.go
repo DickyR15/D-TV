@@ -1,7 +1,6 @@
 ﻿package core
 
 import (
-	"duanjuapp/native/jsworker"
 	"bytes"
 	"context"
 	"crypto/ed25519"
