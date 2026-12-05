@@ -31,6 +31,10 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
  }
  switch method {
  case "home", "homeVod", "category", "detail", "search", "play", "player":
+ case "meta", "suggestions", "rankingBoards", "rankings", "recommendations", "seriesSeasons", "feed":
+  // Additional data-shape compatibility is offline only. No new
+  // network grants or device/account/media capabilities are introduced.
+  if metadata!=nil{return "",errors.New("此片源函式僅支援離線資料解析")}
  default:
   return "",errors.New("不支援的片源模組函式")
  }
@@ -68,6 +72,13 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
   // Prefer an exact method; the play/player alias only adapts the data API.
   const candidates = [module.exports, module.exports && module.exports.default,
     typeof spider !== "undefined" ? spider : null];
+  if (method === "meta") {
+    const value = (typeof spider !== "undefined" && spider && spider.meta != null) ? spider.meta :
+      (typeof meta !== "undefined" ? meta :
+        (candidates.find(item => item && item.meta != null) || {}).meta);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("invalid metadata");
+    return JSON.stringify(value);
+  }
   const names = ({
    home:["home","homeContent"],
    homeVod:["homeVod","homeVideoContent"],

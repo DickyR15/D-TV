@@ -103,3 +103,37 @@ func TestReviewedCatVodContentAliases(t *testing.T){
   if err!=nil||got!=tc.want{t.Fatalf("%s: %q %v",tc.method,got,err)}
  }
 }
+
+func TestReviewedCatPawOfflineDiscovery(t *testing.T) {
+ const script = `const meta={id:"global"};const spider={
+ meta:{id:"spider"},
+ init:async()=>true,
+ suggestions:async(q)=>({items:[q]}),
+ rankingBoards:async()=>({items:[]}),
+ rankings:async(key,page)=>({list:[],key,page}),
+ recommendations:async(key,page)=>({list:[],key,page}),
+ seriesSeasons:async(id)=>({list:[{vod_id:id}]}),
+ feed:async(page,session)=>({list:[],page,session,hasMore:false})
+ };`
+ for _,tc:=range []struct{method string;args []any;want string}{
+  {"meta",nil,`{"id":"spider"}`},
+  {"suggestions",[]any{"測試"},`{"items":["測試"]}`},
+  {"rankingBoards",nil,`{"items":[]}`},
+  {"rankings",[]any{"hot",2},`{"list":[],"key":"hot","page":2}`},
+  {"recommendations",[]any{"new",3},`{"list":[],"key":"new","page":3}`},
+  {"seriesSeasons",[]any{"1234567890123456789"},`{"list":[{"vod_id":"1234567890123456789"}]}`},
+  {"feed",[]any{2,"fixture"},`{"list":[],"page":2,"session":"fixture","hasMore":false}`},
+ } {
+  got,err:=callReviewedCatPaw(context.Background(),script,tc.method,tc.args,nil)
+  if err!=nil||got!=tc.want{t.Fatalf("%s: %q %v",tc.method,got,err)}
+ }
+ for _,method:=range []string{"suggestions","rankingBoards","rankings","recommendations","seriesSeasons","feed"}{
+  for _,body:=range []string{`fetch("https://example.invalid/")`,`new Promise(()=>{})`,`[]`}{
+   script:="module.exports={"+method+":()=>"+body+"}"
+   if _,err:=callReviewedCatPaw(context.Background(),script,method,nil,nil);err==nil{t.Fatal("invalid offline result accepted",method)}
+  }
+ }
+ for _,method:=range []string{"accountRequest","accountParse","login","qrLogin"}{
+  if _,err:=callReviewedCatPaw(context.Background(),"module.exports={"+method+":()=>({})}",method,nil,nil);err==nil{t.Fatal("account method accepted",method)}
+ }
+}
