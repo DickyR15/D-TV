@@ -5,6 +5,44 @@ on:
 permissions:
   contents: read
 jobs:
+  original-catpaw-offline-review:
+    name: Original CatPaw source offline review (no artifacts)
+    if: github.repository == 'DickyR15/D-TV' && contains(github.event.head_commit.message, '[catpaw-review]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: native/go.mod
+          cache: false
+      - name: Prepare offline test executable before private checkout
+        working-directory: native
+        run: go test -c -o "$RUNNER_TEMP/catpaw-review.test" ./core
+      - name: Check out exact private CatPaw source for offline review
+        uses: actions/checkout@v4
+        with:
+          repository: DickyR15/hongguo-private
+          ref: daf080dddac0ed41fb1090d05d342a5d37a09ee8
+          ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+          path: .private-catpaw-review
+          sparse-checkout: hongguo/hongguo.js
+          sparse-checkout-cone-mode: false
+      - name: Verify pinned digest and execute offline original-source tests
+        shell: bash
+        run: |
+          source="$GITHUB_WORKSPACE/.private-catpaw-review/hongguo/hongguo.js"
+          test -f "$source" && test ! -L "$source"
+          printf '%s  %s\n' 'd2c739348d5b92830aa3986c2e71346863b3595d671012211a9620a97d72bd08' "$source" | sha256sum -c --status
+          DTV_HONGGUO_CATPAW_REVIEW_FILE="$source" "$RUNNER_TEMP/catpaw-review.test" -test.run '^TestOriginalHongguoCatPaw(OfflineSource|CatalogBridge)$' -test.count=1 -test.v
+      - name: Remove private review checkout and test executable
+        if: always()
+        run: rm -rf -- "$GITHUB_WORKSPACE/.private-catpaw-review" "$RUNNER_TEMP/catpaw-review.test"
+
   native:
     runs-on: ubuntu-latest
     timeout-minutes: 30

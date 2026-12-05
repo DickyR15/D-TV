@@ -36,3 +36,24 @@ func TestCatPawReviewMetadataContract(t *testing.T) {
 		if _,err:=reconcileCatPawReviewSearch(json.RawMessage(bad),[]Drama{native});err==nil{t.Fatal("incorrect source identity accepted")}
 	}
 }
+
+func TestCatPawReviewMetadataReorderedSnapshot(t *testing.T) {
+	const first = "7681903520873729048"
+	const second = "7681903520873729049"
+	native := []Drama{
+		{ID: providerDramaID(sourceHongguo, first), Source: sourceHongguo, SourceID: first, Title: "甲"},
+		{ID: providerDramaID(sourceHongguo, second), Source: sourceHongguo, SourceID: second, Title: "乙", Desc: "原生簡介"},
+	}
+	raw := json.RawMessage(`{"list":[{"vod_id":"7681903520873729049","vod_name":"乙","vod_content":"不可覆寫"},{"vod_id":"7681903520873729048","vod_name":"甲","vod_content":"補充簡介"}]}`)
+	got, err := reconcileCatPawReviewSearch(raw, native)
+	if err != nil || len(got) != 2 || got[0].ID != native[0].ID || got[0].Desc != "補充簡介" || got[1].Desc != "原生簡介" || native[0].Desc != "" {
+		t.Fatal("native metadata and order must remain intact", err)
+	}
+	if _, err := reconcileCatPawReviewSearch(raw, []Drama{native[0], native[0]}); err == nil {
+		t.Fatal("duplicate native identity accepted")
+	}
+	empty, err := reconcileCatPawReviewSearch(json.RawMessage(`{"list":[]}`), nil)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatal("valid empty result rejected", err)
+	}
+}

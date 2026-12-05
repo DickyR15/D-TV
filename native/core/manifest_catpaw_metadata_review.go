@@ -37,11 +37,17 @@ func reconcileCatPawReviewSearch(raw json.RawMessage, native []Drama) ([]Drama, 
 	if err != nil || len(rows) != len(native) {
 		return nil, errors.New("紅果 CatPaw 搜尋清單不符")
 	}
-	out := append([]Drama(nil), native...)
-	for i, row := range rows {
-		if !manifestV1DramaValid(native[i]) || row.ID != native[i].SourceID || strings.TrimSpace(row.Name) != strings.TrimSpace(native[i].DisplayTitle()) {
+	byID := make(map[string]catPawReviewRow, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	out := append([]Drama{}, native...)
+	for i, item := range native {
+		row, ok := byID[item.SourceID]
+		if !ok || !manifestV1DramaValid(item) || strings.TrimSpace(row.Name) != strings.TrimSpace(item.DisplayTitle()) {
 			return nil, errors.New("紅果 CatPaw 搜尋劇集識別不符")
 		}
+		delete(byID, item.SourceID)
 		if out[i].Desc == "" {
 			out[i].Desc = row.Content
 		}
