@@ -36,6 +36,7 @@ import 'saved_library.dart';
 import 'ui_localization.dart';
 import 'phone_search_dialog.dart';
 import 'app_navigation.dart';
+import 'development_fixture_screen.dart';
 
 enum _UpdatePromptAction { remindLater, ignoreVersion, disableStartupChecks, download }
 
@@ -2288,6 +2289,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       );
                     } else if (value == 'display') {
                       _chooseDisplayMode();
+                    } else if (value == 'development_fixture') {
+                      final repository = widget.repository;
+                      if (repository is NativeRepository &&
+                          !widget.store.locked && widget.store.profile.admin) {
+                        Navigator.push<void>(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => DevelopmentFixtureScreen(
+                              repository: repository,
+                              store: widget.store,
+                            ),
+                          ),
+                        ).whenComplete(
+                          () => _resetBackConfirmation(ignoreTrailingBack: true),
+                        );
+                      }
                     } else if (value == 'about') {
                       unawaited(_showAboutDtv());
                     }
@@ -2321,6 +2338,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       value: 'display',
                       child: Text('介面模式'),
                     ),
+                    if (!widget.store.locked && widget.store.profile.admin &&
+                        widget.repository is NativeRepository)
+                      const PopupMenuItem(
+                        value: 'development_fixture',
+                        child: Text('開發測試片源'),
+                      ),
                     const PopupMenuItem(
                       value: 'about',
                       child: Text('關於$appName'),
