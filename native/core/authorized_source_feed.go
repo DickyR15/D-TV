@@ -89,22 +89,34 @@ func (engine *nativeEngine) authorizedFeedRoot()string{
 }
 func (engine *nativeEngine) authorizedSourceFeedStatus()map[string]any{
  engine.privateSourceMu.Lock();defer engine.privateSourceMu.Unlock()
- out:=map[string]any{"status":"feed_not_configured","active":false}
- if authorizedSourceFeedBase==""{return out}
- out["status"]="not_cached"
- state,err:=scanPrivateReleases(engine.authorizedFeedRoot(),privateReleaseKey())
- if err!=nil{out["status"]="cache_invalid";return out}
- if state.valid.Revision>0{
-  out["status"]="verified_cache";out["version"]=state.valid.Version;out["revision"]=state.valid.Revision;out["sha256"]=state.valid.SHA256
+ return describeAuthorizedSourceFeed(engine.authorizedFeedRoot(),authorizedSourceFeedBase,privateReleaseKey())
+}
+// Keep configuration state separate from the cache state, so an offline or
+// unconfigured build can still inspect its previously verified cache.
+func describeAuthorizedSourceFeed(root,base string,key ed25519.PublicKey)map[string]any{
+ config:="configured"
+ if base==""{config="feed_not_configured"}else if !validAuthorizedFeedBase(base){config="feed_config_invalid"}
+ out:=map[string]any{"status":config,"configuration":config,"cacheStatus":"not_cached","active":false}
+ state,err:=scanPrivateReleases(root,key)
+ if err!=nil{
+  out["cacheStatus"]="cache_invalid"
+  if config=="configured"{out["status"]="cache_invalid"}
+  return out
  }
- if state.damaged{out["status"]="latest_cache_damaged"}
+ if state.valid.Revision>0{
+  out["cacheStatus"]="verified_cache";out["version"]=state.valid.Version;out["revision"]=state.valid.Revision;out["sha256"]=state.valid.SHA256
+ }
+ if state.damaged{out["cacheStatus"]="latest_cache_damaged"}
+ if config=="configured"{out["status"]=out["cacheStatus"]}
  return out
 }
 func(engine *nativeEngine) checkAuthorizedSourceFeed(ctx context.Context){
  if engine.downloader==nil{return}
  engine.privateSourceMu.Lock();defer engine.privateSourceMu.Unlock()
  status:="feed_not_configured"
- if authorizedSourceFeedBase!=""{
+ if authorizedSourceFeedBase!=""&&!validAuthorizedFeedBase(authorizedSourceFeedBase){
+  status="feed_config_invalid"
+ }else if authorizedSourceFeedBase!=""{
   client:=&http.Client{Timeout:4*time.Second}
   status,_=updateAuthorizedSourceFeed(ctx,client,authorizedSourceFeedBase,engine.authorizedFeedRoot(),privateReleaseKey())
  }
