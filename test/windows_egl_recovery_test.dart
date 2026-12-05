@@ -39,6 +39,41 @@ void main() {
           position: Duration.zero, now: origin.add(Duration(seconds: i))), isFalse);
     }
   });
+  test('timer suspension does not count toward continuous EGL failure', () {
+    final policy = WindowsEglRecovery();
+    bool tick(int second, int position) => policy.observe(
+          eligible: true,
+          hasVideoDimensions: false,
+          position: Duration(seconds: position),
+          now: origin.add(Duration(seconds: second)),
+        );
+    expect(tick(0, 0), isFalse);
+    expect(tick(1, 1), isFalse);
+    expect(tick(20, 2), isFalse);
+    for (var i = 21; i < 25; i++) {
+      expect(tick(i, i - 18), isFalse);
+    }
+    expect(tick(25, 7), isTrue);
+  });
+
+  test('clock rollback starts a new observation window', () {
+    final policy = WindowsEglRecovery();
+    bool tick(int second, int position) => policy.observe(
+          eligible: true,
+          hasVideoDimensions: false,
+          position: Duration(seconds: position),
+          now: origin.add(Duration(seconds: second)),
+        );
+    for (var i = 10; i < 15; i++) {
+      expect(tick(i, i - 10), isFalse);
+    }
+    expect(tick(5, 5), isFalse);
+    for (var i = 6; i < 10; i++) {
+      expect(tick(i, i), isFalse);
+    }
+    expect(tick(10, 10), isTrue);
+  });
+
   test('seeking resets the continuous observation window', () {
     final policy = WindowsEglRecovery();
     for (var i = 0; i < 5; i++) {
