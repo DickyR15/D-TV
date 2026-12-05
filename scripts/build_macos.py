@@ -84,6 +84,7 @@ def ensure_macos_project(flutter):
         values["com.apple.security.network.client"] = True
         values["com.apple.security.network.server"] = True
         values["com.apple.security.files.user-selected.read-write"] = True
+        values.setdefault("keychain-access-groups", [])
         with entitlements.open("wb") as stream:
             plistlib.dump(values, stream)
 

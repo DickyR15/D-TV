@@ -395,25 +395,34 @@ class _ExternalModuleManagementScreenState
     final repository = widget.repository;
     if (repository is! NativeRepository || !_allowed) return;
     String? token;
+    var remember = false;
     if (refresh) {
       final controller = TextEditingController();
       try {
         final accepted = await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('私有模組更新'),
-            content: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('僅供下載已授權的 JS 原始碼快取，不會啟用播放。'
-                  '請使用僅限 hongguo-private、Contents 唯讀的 GitHub 憑據。'
-                  '不儲存輸入內容；留空使用啟動環境的憑據。'),
-              TextField(controller: controller, obscureText: true,
-                autocorrect: false, enableSuggestions: false, maxLength: 1024,
-                decoration: const InputDecoration(labelText: '本次使用的唯讀憑據')),
-            ]),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context,false),child: const Text('取消')),
-              TextButton(onPressed: () => Navigator.pop(context,true),child: const Text('檢查更新')),
-            ],
+          builder: (context) => StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+              title: const Text('私有模組更新'),
+              content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                const Text('僅供下載已授權的 JS 原始碼快取，不會啟用播放。'
+                    '請使用僅限 hongguo-private、Contents 唯讀的 GitHub 憑據。'
+                    '留空優先使用已儲存憑據，否則使用啟動環境的憑據。'),
+                TextField(controller: controller, obscureText: true,
+                  autocorrect: false, enableSuggestions: false, maxLength: 1024,
+                  decoration: const InputDecoration(labelText: '本次使用的唯讀憑據')),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('成功驗證後儲存至系統安全憑據區'),
+                  value: remember,
+                  onChanged: (value) => setDialogState(() => remember = value == true),
+                ),
+              ])),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context,false),child: const Text('取消')),
+                TextButton(onPressed: () => Navigator.pop(context,true),child: const Text('檢查更新')),
+              ],
+            ),
           ),
         );
         if (accepted != true || !_allowed) return;
@@ -424,11 +433,19 @@ class _ExternalModuleManagementScreenState
       }
     }
     if (!_allowed) return;
-    final result = await repository.privateSourceCache(token: token, refresh: refresh);
+    final result = await repository.privateSourceCache(token: token, refresh: refresh, remember: remember);
     if (!_allowed) return;
     setState(() => _message = '私有模組快取：${result['status']}\n'
         '版本：${result['version'] ?? "無"} · SHA-256：${result['sha256'] ?? "無"}\n'
-        '僅快取，未啟用播放。');
+        '僅快取，未啟用播放。'
+        '${result['credentialSaved'] == true ? "\n已儲存安全憑據" : result['credentialSaved'] == false ? "\n安全憑據儲存失敗；請確認系統權限" : ""}');
+  }
+
+  Future<void> _forgetPrivateCredential() async {
+    final repository = widget.repository;
+    if (repository is! NativeRepository || !_allowed) return;
+    await repository.forgetPrivateSourceCredential();
+    if (_allowed) setState(() => _message = '已清除本機安全憑據；不影響快取或環境變數。');
   }
 
   Future<void> _delete(ImportedSourceModule item) async {
@@ -473,8 +490,13 @@ class _ExternalModuleManagementScreenState
           ListTile(
             leading: const Icon(Icons.update),
             title: const Text('檢查私有模組更新'),
-            subtitle: const Text('使用本次唯讀憑據；不儲存 Token'),
+            subtitle: const Text('使用唯讀憑據，可選擇安全儲存'),
             onTap: _busy || widget.repository is! NativeRepository ? null : () => _run(() => _privateCache(refresh: true)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.key_off_outlined),
+            title: const Text('清除已儲存的私有模組憑據'),
+            onTap: _busy || widget.repository is! NativeRepository ? null : () => _run(_forgetPrivateCredential),
           ),
           const SizedBox(height: 8),
           const Text('僅支援本機 JS 檔案匯入／更新、離線分類／搜尋／詳情預覽及刪除；尚未接入主首頁及播放。'),

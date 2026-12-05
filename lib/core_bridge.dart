@@ -22,6 +22,7 @@ import 'download_collections.dart';
 import 'resource_settings.dart';
 import 'diary_service.dart';
 import 'ranking_search_cache.dart';
+import 'private_module_credentials.dart';
 import 'ui_localization.dart';
 
 typedef _NativeRequest = Pointer<Utf8> Function(Pointer<Utf8>);
@@ -711,14 +712,58 @@ class NativeRepository extends AppRepository {
     });
   }
 
-  Future<Map<String,dynamic>> privateSourceCache({String? token, bool refresh = false}) async {
+  Future<Map<String,dynamic>> privateSourceCache({
+    String? token, bool refresh = false, bool remember = false,
+  }) async {
     if (access == null) throw AppFailure('需要已登入的管理員權限');
     _adminPermission();
-    return _call({
+    final epoch = access!.profileEpoch;
+    String? credential = token;
+    if (refresh && (credential == null || credential.isEmpty)) {
+      credential = await PrivateModuleCredentials.read();
+    }
+    _adminPermission();
+    if (access?.profileEpoch != epoch) throw AppFailure('使用者已切換，請重新操作');
+    final result = await _call({
       'action': 'privateSourceCache',
       'command': refresh ? 'refresh' : 'status',
-      if (refresh && token != null) 'privateSourceToken': token,
+      if (refresh && credential != null) 'privateSourceToken': credential,
     });
+    if (refresh && remember && token != null && token.isNotEmpty &&
+        PrivateModuleCredentials.acceptsRefresh(result['status'])) {
+      _adminPermission();
+      if (access?.profileEpoch != epoch) throw AppFailure('使用者已切換，請重新操作');
+      try {
+        await PrivateModuleCredentials.save(token);
+        result['credentialSaved'] = true;
+      } catch (_) {
+        result['credentialSaved'] = false;
+      }
+    }
+    return result;
+  }
+
+  Future<void> forgetPrivateSourceCredential() async {
+    if (access == null) throw AppFailure('需要已登入的管理員權限');
+    _adminPermission();
+    await PrivateModuleCredentials.clear();
+  }
+
+  Future<void> _refreshSavedPrivateSource() async {
+    final store = access;
+    if (background || store == null || store.locked || !store.profile.admin ||
+        (Platform.environment['DTV_PRIVATE_MODULE_TOKEN'] ?? '').isNotEmpty) return;
+    final epoch = store.profileEpoch;
+    try {
+      final token = await PrivateModuleCredentials.read();
+      if (token == null || token.isEmpty || access != store ||
+          store.locked || !store.profile.admin || store.profileEpoch != epoch) return;
+      final result = await privateSourceCache(token: token, refresh: true);
+      // The native status is a fixed code; never log input credentials.
+      DiaryService.add('[PrivateSource] startup_refresh status=${result['status']} active=false');
+    } catch (_) {
+      DiaryService.add('[PrivateSource] startup_refresh unavailable active=false');
+    }
   }
 
   static bool _mobileJSWorkerBusy = false;
@@ -929,6 +974,7 @@ class NativeRepository extends AppRepository {
     if (build['allSources'] != allSourcesEnabled) {
       throw AppFailure('應用程式與原生核心的片源版本不一致，請使用完整安裝包重新安裝');
     }
+    if (!background) unawaited(_refreshSavedPrivateSource());
     if (!background && !streamingOnly) await BackgroundDownloads.prepare();
     if (!background) {
       SystemProxyMonitor.start((value) async {

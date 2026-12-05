@@ -161,15 +161,22 @@ jobs:
       - name: Test Flutter suite
         run: flutter test --dart-define=ALL_SOURCES=true
       - name: Install local headless playback test tools
-        if: github.event_name == 'push' && github.ref == 'refs/heads/review/goja-integration'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/review/goja-integration' || github.ref == 'refs/heads/release/v1.0.8-candidate')
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libmpv-dev ffmpeg
+          sudo apt-get install -y --no-install-recommends libmpv-dev mpv ffmpeg
       - name: Verify generated local media through Flutter media_kit
-        if: github.event_name == 'push' && github.ref == 'refs/heads/review/goja-integration'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/review/goja-integration' || github.ref == 'refs/heads/release/v1.0.8-candidate')
         env:
           DTV_LOCAL_MEDIA_KIT_TEST: '1'
         run: flutter test test/playback_generated_media_test.dart --reporter expanded
+      - name: Verify authorized generated three-episode CatPaw media through MPV
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/review/goja-integration' || github.ref == 'refs/heads/release/v1.0.8-candidate')
+        working-directory: native
+        run: |
+          fixture="$RUNNER_TEMP/dtv-1080p-full-fixture.mp4"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -t 30 -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p -movflags +faststart "$fixture"
+          DTV_MPV_1080P_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaThreeEpisodeCatPawHandoff$' -count=1 -v
       - name: Test standard edition primary sources
         run: >-
           flutter test --dart-define=ALL_SOURCES=false
