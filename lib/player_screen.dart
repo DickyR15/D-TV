@@ -423,6 +423,27 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (Platform.isWindows) {
       DiaryService.add('[VideoOutput] windows_rendering=${_windowsSoftwareRendering ? 'software' : 'hardware'} initial_hwdec=${_windowsSoftwareRendering ? 'no' : 'd3d11va-copy'}');
     }
+    // Subscribe before VideoController can initialize its native EGL surface.
+    // Keep this Windows-only observation independent of the general log handler.
+    if (Platform.isWindows) {
+      _subscriptions.add(_player.stream.log.listen((log) {
+        if (!_closed &&
+            log.prefix.toLowerCase().contains('dxva2-egl') &&
+            log.text.toLowerCase().contains('failed to create egl surface')) {
+          _windowsEglFailure = true;
+          if (!_closed && !_windowsSoftwareRendering && _plan == null &&
+              !_countedStartupSurfaceFailure && widget.playerFactory == null &&
+              widget.videoBuilder == null && !widget.desktopMiniPlayer) {
+            _countedStartupSurfaceFailure = true;
+            _windowsStartupSurfaceFailures.recordFailure();
+            DiaryService.add('[VideoOutput] windows_startup_surface_failure count=${_windowsStartupSurfaceFailures.count} prefer_software=${_windowsStartupSurfaceFailures.preferSoftware}');
+          }
+          DiaryService.add(
+            '[VideoOutput] windows_egl_surface_failure generation=$_generation phase=${_plan == null ? 'before_media' : 'media_prepared'}',
+          );
+        }
+      }));
+    }
     _video = widget.videoBuilder == null && !exoPlayer
         ? VideoController(
             _player,
@@ -524,21 +545,6 @@ class _PlayerScreenState extends State<PlayerScreen>
           '[MPV] level=${log.level} prefix=${playbackDiagnosticLogText(log.prefix)} generation=$_generation text=$text',
         );
         final lowerLog = log.text.toLowerCase();
-        if (Platform.isWindows &&
-            log.prefix.toLowerCase().contains('dxva2-egl') &&
-            lowerLog.contains('failed to create egl surface')) {
-          _windowsEglFailure = true;
-          if (!_closed && !_windowsSoftwareRendering && _plan == null &&
-              !_countedStartupSurfaceFailure && widget.playerFactory == null &&
-              widget.videoBuilder == null && !widget.desktopMiniPlayer) {
-            _countedStartupSurfaceFailure = true;
-            _windowsStartupSurfaceFailures.recordFailure();
-            DiaryService.add('[VideoOutput] windows_startup_surface_failure count=${_windowsStartupSurfaceFailures.count} prefer_software=${_windowsStartupSurfaceFailures.preferSoftware}');
-          }
-          DiaryService.add(
-            '[VideoOutput] windows_egl_surface_failure generation=$_generation phase=${_plan == null ? 'before_media' : 'media_prepared'}',
-          );
-        }
         if (Platform.isIOS &&
             !_iosVideoToolboxSoftwareFallbackApplied &&
             log.prefix.toLowerCase().contains('ffmpeg/video') &&
