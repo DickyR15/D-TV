@@ -47,6 +47,17 @@ class _SourcesScreenState extends State<SourcesScreen> {
   Timer? _timer;
   bool _polling = false;
   int _ticks = 0;
+  HongguoUpdateStatus? _moduleStatus;
+  int? _moduleEpoch;
+  bool _moduleStatusError = false;
+
+  bool get _canReadModuleStatus => !widget.store.locked &&
+      widget.store.sources.any((source) => source.id == 'hongguo') &&
+      widget.store.allowsSource('hongguo') && widget.repository is NativeRepository;
+
+  HongguoUpdateStatus? get _visibleModuleStatus =>
+      _canReadModuleStatus && _moduleEpoch == widget.store.profileEpoch
+          ? _moduleStatus : null;
 
   ScrollController _healthScrollController(String id) =>
       _healthScrollControllers.putIfAbsent(id, ScrollController.new);
@@ -98,6 +109,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
       _ticks++;
       if (_ticks % 2 == 0 &&
           (_statuses.values.any((status) => status.running) ||
+              _visibleModuleStatus?.checking == true ||
               _ticks % 10 == 0)) {
         unawaited(_refresh());
       }
@@ -122,6 +134,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     final epoch = widget.store.profileEpoch;
     try {
       await Future.wait([
+        if (_canReadModuleStatus) _refreshModuleStatus(epoch),
         for (final source in widget.store.sources)
           (() async {
             final revision = _revisions[source.id] ?? 0;
@@ -148,6 +161,51 @@ class _SourcesScreenState extends State<SourcesScreen> {
     } finally {
       _polling = false;
     }
+  }
+
+  Future<void> _refreshModuleStatus(int epoch) async {
+    try {
+      final result = await (widget.repository as NativeRepository).hongguoUpdateStatus();
+      if (!mounted || !_canReadModuleStatus || epoch != widget.store.profileEpoch) return;
+      setState(() {
+        _moduleEpoch = epoch;
+        _moduleStatus = HongguoUpdateStatus.fromJson(result);
+        _moduleStatusError = false;
+      });
+    } catch (_) {
+      if (!mounted || !_canReadModuleStatus || epoch != widget.store.profileEpoch) return;
+      setState(() {
+        _moduleEpoch = epoch;
+        _moduleStatus = null;
+        _moduleStatusError = true;
+      });
+    }
+  }
+
+  Widget _moduleDiagnostics() {
+    final module = _visibleModuleStatus;
+    return Column(
+      key: const ValueKey('hongguo-update-diagnostics'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 28),
+        Text('JS 自動更新狀態', style: Theme.of(context).textTheme.titleMedium),
+        if (module == null)
+          Text(_moduleEpoch == widget.store.profileEpoch && _moduleStatusError
+              ? '無法取得更新狀態' : '讀取更新狀態中')
+        else ...[
+          const SizedBox(height: 8),
+          Text('更新服務：${module.configurationLabel}'),
+          Text('更新探針：${module.probeLabel}'),
+          Text('單檔 JS：${module.reviewLabel}'),
+          Text('舊版清除：${module.cleanupLabel}'),
+          Text('播放模組：${module.activationLabel}'),
+          if (module.checking) const LinearProgressIndicator(),
+        ],
+        const SizedBox(height: 4),
+        const Text('探針及離線審查通過不代表正片播放已啟用。'),
+      ],
+    );
   }
 
   Future<void> _runHealthCheck(SourceSite source) async {
@@ -198,6 +256,15 @@ class _SourcesScreenState extends State<SourcesScreen> {
         );
         if (step.cfRay.isNotEmpty) text.writeln('CF Ray: ${step.cfRay}');
       }
+    }
+    final module = source.id == 'hongguo' ? _visibleModuleStatus : null;
+    if (module != null) {
+      text.writeln('JS 自動更新狀態');
+      text.writeln(module.configurationLabel);
+      text.writeln(module.probeLabel);
+      text.writeln(module.reviewLabel);
+      text.writeln(module.cleanupLabel);
+      text.writeln(module.activationLabel);
     }
     if (status.error.isNotEmpty) text.writeln(status.error);
     if (status.storageError.isNotEmpty) text.writeln(status.storageError);
@@ -425,6 +492,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   style: TextStyle(color: colors.error),
                 ),
               ),
+            if (source.id == 'hongguo' && _canReadModuleStatus)
+              _moduleDiagnostics(),
             if (health != null) ...[
               const Divider(height: 28),
               Row(

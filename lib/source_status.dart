@@ -103,3 +103,39 @@ List<SourceSite> sourceDiagnosticsSources({
         administratorPasswordConfigured)
       source,
 ];
+
+/// Read-only startup diagnostics, independent of playback health.
+class HongguoUpdateStatus {
+  HongguoUpdateStatus.fromJson(Map<String, dynamic> json)
+    : configuration = json['configuration'] as String? ?? '',
+      probe = json['probe'] as String? ?? '',
+      review = json['review'] as String? ?? '',
+      removed = intValue(json['legacyRemoved']),
+      cleanupFailed = intValue(json['legacyCleanupFailed']);
+
+  final String configuration, probe, review;
+  final int removed, cleanupFailed;
+
+  bool get checking => probe == 'checking' || review == 'checking';
+  String get configurationLabel => switch (configuration) {
+    'checking' => '已設定啟動檢查',
+    'not_configured' => '尚未設定更新服務',
+    'invalid_configuration' => '更新服務設定無效',
+    _ => '尚未檢查',
+  };
+  String get probeLabel => switch (probe) {
+    'verified' => '探針簽章、SHA-256 與 JS 執行驗證通過',
+    'failed' => '探針驗證失敗',
+    'checking' => '檢查中',
+    _ => '尚未檢查',
+  };
+  String get reviewLabel => switch (review) {
+    'review_verified' => '單檔來源已下載並通過離線檢查',
+    'review_cache_verified' => '遠端不可用，本機審查快取驗證通過',
+    'unavailable_or_rejected' => '遠端來源未提供或驗證未通過',
+    'checking' => '檢查中',
+    _ => '尚未檢查',
+  };
+  String get activationLabel => '未啟用新版播放模組';
+  String get cleanupLabel => '已清除 $removed 個舊版檔案，$cleanupFailed 個清除失敗';
+}
