@@ -28,6 +28,31 @@ func TestReviewedCatPawObjectAndPromiseContract(t *testing.T){
  }
 }
 
+func TestReviewedCatPawGlobalAliasesAndPlaybackJSON(t *testing.T) {
+ const script = `const spider={play:async()=>({
+  parse:0,url:"https://fixture.example.test/generated.mp4",
+  header:{"User-Agent":"DTV-generated-fixture"},
+  decryptionKey:"00112233445566778899aabbccddeeff",
+  sameGlobal:window===globalThis,
+  noNetwork:typeof fetch==="undefined"
+ })}`
+ raw,err:=callReviewedCatPaw(context.Background(),script,"play",nil,nil)
+ var result struct {
+  Parse int `json:"parse"`
+  URL string `json:"url"`
+  Header map[string]string `json:"header"`
+  Key string `json:"decryptionKey"`
+  SameGlobal bool `json:"sameGlobal"`
+  NoNetwork bool `json:"noNetwork"`
+ }
+ if err!=nil || json.Unmarshal([]byte(raw),&result)!=nil ||
+  result.Parse!=0 || result.URL!="https://fixture.example.test/generated.mp4" ||
+  result.Header["User-Agent"]!="DTV-generated-fixture" ||
+  result.Key!="00112233445566778899aabbccddeeff" || !result.SameGlobal || !result.NoNetwork {
+  t.Fatal("offline fixture serialization or alias contract failed",err)
+ }
+}
+
 func TestReviewedCatPawNoHostIOAndPendingRejected(t *testing.T){
  for _,script:=range []string{
  `module.exports={home:()=>fetch("https://example.test")}`,

@@ -528,6 +528,28 @@ class CatalogPage {
   );
 }
 
+/// Sanitize native playback headers without granting new transport credentials.
+/// Null and non-string values must not become literal HTTP header values.
+Map<String, String> playbackMediaHeaders(Object? raw) {
+  if (raw is! Map) return <String, String>{};
+  final result = <String, String>{};
+  final seen = <String>{};
+  final validName = RegExp(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$");
+  final control = RegExp(r'[\x00-\x1f\x7f]');
+  for (final entry in raw.entries) {
+    final name = entry.key;
+    final value = entry.value;
+    if (name is! String || value is! String) continue;
+    if (name.isEmpty || !validName.hasMatch(name) || control.hasMatch(name)) {
+      continue;
+    }
+    if (value.trim().isEmpty || control.hasMatch(value)) continue;
+    if (!seen.add(name.toLowerCase())) continue;
+    result[name] = value;
+  }
+  return result;
+}
+
 class PlaybackPlan {
   const PlaybackPlan({
     required this.url,
@@ -560,9 +582,7 @@ class PlaybackPlan {
     url: json['url'] as String? ?? '',
     local: json['local'] == true,
     fullEpisodeUnverified: json['fullEpisodeUnverified'] == true,
-    headers: (json['headers'] as Map? ?? {}).map(
-      (key, value) => MapEntry(key.toString(), value.toString()),
-    ),
+    headers: playbackMediaHeaders(json['headers']),
     decryptionKey: json['decryptionKey'] as String? ?? '',
     quality: intValue(json['quality']),
     qualities: (json['qualities'] as List? ?? []).map(intValue).toSet().toList()

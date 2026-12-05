@@ -41,6 +41,33 @@ void main() {
     expect(clear.session, isNot(encrypted.session));
   });
 
+  test('playback headers discard empty, malformed and duplicate values', () {
+    final plan = PlaybackPlan.fromJson({
+      'url': 'http://127.0.0.1:51037/fixture/media.mp4',
+      'headers': {
+        'User-Agent': 'DTV-generated-fixture',
+        'user-agent': 'duplicate',
+        'Accept': 'video/mp4',
+        'Referer': '',
+        'X-Null': null,
+        'X-Number': 42,
+        'X-Blank': '   ',
+        'Invalid Name': 'value',
+        'X-Control': 'bad\r\nheader',
+      },
+    });
+    expect(plan.headers, {
+      'User-Agent': 'DTV-generated-fixture',
+      'Accept': 'video/mp4',
+    });
+    const direct = PlaybackPlan(
+      url: 'http://127.0.0.1:51037/fixture/media.mp4',
+      headers: {'Referer': '', 'Accept': 'video/mp4'},
+    );
+    expect(playbackMediaHeaders(direct.headers), {'Accept': 'video/mp4'});
+    expect(playbackMediaHeaders('not a map'), isEmpty);
+  });
+
   test('legacy drama with source ID has a stable poster identity', () {
     const drama = Drama(
       id: '',

@@ -3394,10 +3394,11 @@ class _PlayerScreenState extends State<PlayerScreen>
           await _releasePlayback(plan.session, 'stale_after_player_setup');
           return;
         }
+        final mediaHeaders = playbackMediaHeaders(plan.headers);
         _plan = plan;
         installed = true;
         DiaryService.add(
-          '[Play] open generation=$ticket route=${plan.routeIndex}/${plan.routeCount} session=${playbackDiagnosticId(plan.session)} url=${playbackDiagnosticUrl(plan.url)} headers=${plan.headers.keys.toList()}',
+          '[Play] open generation=$ticket route=${plan.routeIndex}/${plan.routeCount} session=${playbackDiagnosticId(plan.session)} url=${playbackDiagnosticUrl(plan.url)} headers=${mediaHeaders.keys.toList()}',
         );
         final openClock = Stopwatch()..start();
         final initialPosition = playbackInitialPosition(plan, position);
@@ -3407,7 +3408,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             .open(
               Media(
                 plan.url,
-                httpHeaders: plan.headers,
+                httpHeaders: mediaHeaders,
                 start: initialPosition > 0
                     ? Duration(milliseconds: (initialPosition * 1000).round())
                     : null,

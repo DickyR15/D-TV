@@ -75,6 +75,9 @@ func callReviewedCatPawWithCapabilities(ctx context.Context, script, method stri
  if e!=nil{return "",errors.New("片源模組編譯失敗")}
  vm:=goja.New()
  vm.SetMaxCallStackSize(256)
+ // Browser-shaped global aliases only. They grant no host IO.
+ if e:=vm.Set("globalThis",vm.GlobalObject());e!=nil{return "",e}
+ if e:=vm.Set("window",vm.GlobalObject());e!=nil{return "",e}
  done:=make(chan struct{})
  stop:=context.AfterFunc(ctx,func(){defer close(done);vm.Interrupt(ctx.Err())})
  defer func(){
