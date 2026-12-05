@@ -3150,6 +3150,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _attachLanPlayback();
     PlaybackPlan? prepared;
     PlaybackPlan? retained;
+    var warmedTransferred = false;
     bool installed = false;
     var openTimedOut = false;
     try {
@@ -3190,10 +3191,12 @@ class _PlayerScreenState extends State<PlayerScreen>
         // DetailScreen already resolved this exact episode. Consume the
         // transferred plan instead of resolving it a second time on Android
         // and iOS, where an unnecessary API round-trip can add seconds.
+        warmedTransferred = true;
         prepared = await _loader.use(handoffPlan);
       } else if (retained != null) {
         prepared = await _loader.fallback(retained!);
       } else if (warmed != null) {
+        warmedTransferred = true;
         prepared = await _loader.use(warmed);
       } else {
         final forceRefresh = recoveryAction == PlaybackRecoveryAction.refresh;
@@ -3434,7 +3437,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           // replacement media has completed its open operation. A genuine
           // startup failure is still covered by the open timeout and health
           // watchdog below.
-          _acceptErrors = true;
+          if (!_closed && ticket == _generation) {
+            _acceptErrors = true;
+          }
         } finally {
           _suppressVolumePersistence = false;
         }
@@ -3532,7 +3537,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         await _releasePlayback(prepared.session, 'failed_preparation');
       }
     } finally {
-      if (warmed != null && !installed && !identical(prepared, warmed)) {
+      if (warmed != null && !warmedTransferred) {
         await _releasePlayback(warmed.session, 'unused_preload');
       }
       if (retained != null) {

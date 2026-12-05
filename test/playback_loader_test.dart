@@ -62,6 +62,43 @@ void main() {
     await loader.close();
   });
 
+  test('a closed loader releases an unused prepared handoff', () async {
+    final repository = DeferredRepository();
+    final loader = PlaybackLoader(repository);
+    await loader.close();
+    const prepared = PlaybackPlan(
+      url: 'https://example.test/prepared.mp4',
+      session: 'unused-handoff',
+    );
+    expect(await loader.use(prepared), isNull);
+    expect(repository.released, ['unused-handoff']);
+  });
+
+  test('a prepared handoff is released once when cancellation times out', () async {
+    final repository = DeferredRepository();
+    final loader = PlaybackLoader(
+      repository,
+      resolveTimeout: const Duration(milliseconds: 10),
+    );
+    const first = PlaybackPlan(
+      url: 'https://example.test/first.mp4',
+      session: 'first',
+    );
+    expect(await loader.use(first), same(first));
+    repository.cancellationGate = Completer<void>();
+    const prepared = PlaybackPlan(
+      url: 'https://example.test/prepared.mp4',
+      session: 'unused-handoff',
+    );
+    await expectLater(loader.use(prepared), throwsA(isA<TimeoutException>()));
+    expect(repository.released, ['unused-handoff']);
+    repository.cancellationGate!.complete();
+    await tick();
+    await tick();
+    expect(repository.released, ['unused-handoff']);
+    await loader.close();
+  });
+
   test('a later episode can start before an old resolver completes', () async {
     final repository = DeferredRepository();
     final loader = PlaybackLoader(repository);
