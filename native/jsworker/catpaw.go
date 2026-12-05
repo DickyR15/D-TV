@@ -91,7 +91,7 @@ func publicClient(allowedDomains ...string) *http.Client {
   MaxResponseHeaderBytes:64<<10,
   DialContext:func(ctx context.Context,network,address string)(net.Conn,error){
    name,port,err:=net.SplitHostPort(address)
-   if err!=nil||port!="443"||!HostMatchesApprovedDomains(name,allowedDomains){return nil,errors.New("網路目的地未核准")}
+	ApprovedDomains []string `json:"approvedDomains,omitempty"`
    ips,err:=net.DefaultResolver.LookupNetIP(ctx,"ip",name)
    if err!=nil{return nil,errors.New("主機解析失敗")}
    ip,err:=publicDialIP(ips)
@@ -126,16 +126,16 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
  case "meta","feed":
   if req.AllowedHost!="" || len(req.PublicPages)>0 {return "",errors.New("此片源函式僅支援離線資料解析")}
  default:return "",errors.New("不支援的片源函式")}
- hasApprovedDomains := len(req.ApprovedDomains) > 0
- if hasApprovedDomains && req.AllowedHost != "" {
+	ApprovedDomains []string `json:"approvedDomains,omitempty"`
+	ApprovedDomains []string `json:"approvedDomains,omitempty"`
   return "", errors.New("網路設定衝突")
  }
  var activeDomains []string
- if hasApprovedDomains {
-  if len(req.ApprovedDomains) > 16 || (!networkEnabled && broker == nil) {
+	ApprovedDomains []string `json:"approvedDomains,omitempty"`
+	ApprovedDomains []string `json:"approvedDomains,omitempty"`
    return "", errors.New("網路網域未核准")
   }
-  for _, d := range req.ApprovedDomains {
+	ApprovedDomains []string `json:"approvedDomains,omitempty"`
    clean := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(d), "*."), "."))
    if !validPublicHost(clean) {
     return "", errors.New("核准網域格式無效")
@@ -156,7 +156,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
  args,err:=json.Marshal(req.Args)
  if err!=nil||len(args)>64<<10{return "",errors.New("片源參數無效")}
  limit:=2*time.Second
- if len(activeDomains)>0{limit=32*time.Second;parent=WithApprovedDomains(parent,activeDomains)}
+	ApprovedDomains []string `json:"approvedDomains,omitempty"`
  ctx,cancel:=context.WithTimeout(parent,limit)
  defer cancel()
  if err:=ctx.Err();err!=nil{return "",err}
@@ -238,7 +238,7 @@ function dtvProjectionOptions(opts){
   };`);err!=nil{return "",err}
  }
  // Share the pure HTML parser only for offline display operations.
- if (len(activeDomains)==0 && len(req.PublicPages)==0 && req.Method!="play" && req.Method!="player") || hasApprovedDomains {
+	ApprovedDomains []string `json:"approvedDomains,omitempty"`
   if err=installOfflineWebRandom(ctx,vm);err!=nil{return "",err}
   if err=catpawhtml.Install(ctx,vm);err!=nil{return "",err}
   if err=catpawjson.Install(vm);err!=nil{return "",err}
