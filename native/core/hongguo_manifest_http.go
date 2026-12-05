@@ -27,6 +27,9 @@ type manifestHTTPGrant struct {
 type manifestHTTPHost struct {
  client *http.Client
  grants map[string]manifestHTTPGrant
+ // Optional exact JSON payload approved by the native metadata caller.
+ // No implicit POST permission follows from a URL/method grant.
+ catPawMetadataPOST map[string]string
  calls int
  limit int
  preferred string

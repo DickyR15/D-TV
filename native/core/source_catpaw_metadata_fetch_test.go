@@ -2,6 +2,7 @@ package core
 
 import (
  "context"
+ "encoding/json"
  "io"
  "net/http"
  "strings"
@@ -74,4 +75,48 @@ func TestReviewedCatPawMetadataFetchPreservesExactNumericIDs(t *testing.T) {
  got,err:=callReviewedCatPawWithMetadata(context.Background(),script,"search",nil,nil,broker)
  const want=`{"list":[{"vod_id":"7681903520873729048","vod_name":"測試"},{"vod_id":"7681903520873729049","vod_name":"測試二"}],"page":1,"score":4.5,"literal":"7681903520873729048"}`
  if err!=nil || got!=want || calls!=1 {t.Fatalf("exact metadata ID contract failed: %s %v %d",got,err,calls)}
+}
+
+func TestReviewedCatPawApprovedJSONPostMetadata(t *testing.T) {
+ const address="https://metadata.example.test/query"
+ const payload=`{"query":"fixture"}`
+ calls:=0
+ status:=200
+ broker:=&manifestHTTPHost{
+  client:&http.Client{Transport:manifestV1FixtureTransport(func(req *http.Request)(*http.Response,error){
+   calls++
+   raw,err:=io.ReadAll(req.Body)
+   if err!=nil||req.Method!="POST"||req.URL.String()!=address||string(raw)!=payload||req.Header.Get("Content-Type")!="application/json"||req.Header.Get("Authorization")!=""||req.Header.Get("Cookie")!="" {t.Fatal("unexpected approved metadata request")}
+   return &http.Response{StatusCode:status,Body:io.NopCloser(strings.NewReader(`{"list":[{"vod_id":7681903520873729048,"vod_name":"Fixture","vod_content":"Description"}]}`)),Header:http.Header{"Location":[]string{"https://other.example.test/"}}},nil
+  })},
+  grants:map[string]manifestHTTPGrant{address:{methods:map[string]bool{"POST":true}}},
+  catPawMetadataPOST:map[string]string{address:payload},limit:1,
+ }
+ const script=`module.exports={
+ search:async()=>{const r=await fetch("https://metadata.example.test/query",{method:"POST",body:JSON.stringify({query:"fixture"})});return await r.json()},
+ detail:async()=>{const r=await fetch("https://metadata.example.test/query",{method:"POST",body:JSON.stringify({query:"fixture"})});return JSON.stringify(await r.json())}
+ }`
+ native:=Drama{ID:"hongguo:7681903520873729048",Source:sourceHongguo,SourceID:"7681903520873729048",Title:"Fixture"}
+ for _,method:=range []string{"search","detail"}{
+  raw,err:=callReviewedCatPawWithMetadata(context.Background(),script,method,nil,nil,broker)
+  if err!=nil{t.Fatal(err)}
+  rows,err:=reconcileCatPawReviewSearch(json.RawMessage(raw),[]Drama{native})
+  if err!=nil||len(rows)!=1||rows[0].Desc!="Description"{t.Fatal("metadata reconciliation failed",err)}
+ }
+ for _,bad:=range []string{
+  `fetch("https://metadata.example.test/query",{method:"POST",body:"{}"})`,
+  `fetch("https://metadata.example.test/query",{method:"POST",body:{query:"fixture"}})`,
+  `fetch("https://metadata.example.test/query",{method:"POST",body:'{"query":"fixture"}',headers:{Authorization:"test"}})`,
+  `fetch("https://other.example.test/",{method:"POST",body:'{"query":"fixture"}'})`,
+  `fetch("https://metadata.example.test/query",{method:"GET",body:'{"query":"fixture"}'})`,
+ }{
+  if _,err:=callReviewedCatPawWithMetadata(context.Background(),"module.exports.search=async()=>{await "+bad+";return {}}","search",nil,nil,broker);err==nil{t.Fatal("unapproved metadata request accepted")}
+ }
+ if calls!=2{t.Fatal("unapproved request reached transport",calls)}
+ delete(broker.catPawMetadataPOST,address)
+ if _,err:=callReviewedCatPawWithMetadata(context.Background(),script,"search",nil,nil,broker);err==nil||calls!=2{t.Fatal("method grant alone allowed POST")}
+ broker.catPawMetadataPOST[address]=payload
+ status=444
+ if _,err:=callReviewedCatPawWithMetadata(context.Background(),script,"search",nil,nil,broker);err==nil||calls!=3{t.Fatal("denial was not preserved")}
+ if _,err:=callReviewedCatPawWithMetadata(context.Background(),script,"play",nil,nil,broker);err==nil||calls!=3{t.Fatal("metadata permission leaked into playback")}
 }
