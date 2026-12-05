@@ -3,11 +3,17 @@
 /// without dimensions for five seconds. The owning screen allows one restart.
 class WindowsEglRecovery {
   DateTime? _started;
+  DateTime? _lastObservedAt;
   Duration? _lastPosition;
+
+  // The player health timer runs once per second. A suspended or stalled
+  // timer cannot provide evidence of continuously advancing playback.
+  static const _maximumObservationGap = Duration(seconds: 3);
   bool _triggered = false;
 
   void reset() {
     _started = null;
+    _lastObservedAt = null;
     _lastPosition = null;
     _triggered = false;
   }
@@ -24,8 +30,15 @@ class WindowsEglRecovery {
       return false;
     }
     final previous = _lastPosition;
+    final lastObservedAt = _lastObservedAt;
     _lastPosition = position;
-    if (previous == null || position <= previous ||
+    _lastObservedAt = now;
+    final gap = lastObservedAt == null ? null : now.difference(lastObservedAt);
+    if (previous == null ||
+        gap == null ||
+        gap <= Duration.zero ||
+        gap > _maximumObservationGap ||
+        position <= previous ||
         position - previous > const Duration(seconds: 6)) {
       _started = now;
       return false;
