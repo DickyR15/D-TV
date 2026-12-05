@@ -550,6 +550,28 @@ Map<String, String> playbackMediaHeaders(Object? raw) {
   return result;
 }
 
+/// Rebuild the complete demuxer option list for every native playback plan.
+/// Only an existing native-provided hexadecimal key may enter this option;
+/// plugin results are not a source of media authorization.
+String playbackDemuxerOptions(PlaybackPlan plan) {
+  final key = plan.decryptionKey;
+  if (key.isNotEmpty &&
+      (key.length > 128 || key.length.isOdd ||
+          !RegExp(r'^[0-9a-fA-F]+$').hasMatch(key) ||
+          RegExp(r'[^0-9a-fA-F]').hasMatch(key))) {
+    throw const FormatException('原生播放金鑰格式無效');
+  }
+  return [
+    'seg_max_retry=3',
+    'strict=experimental',
+    'allowed_extensions=ALL',
+    plan.local
+        ? 'protocol_whitelist=[file,crypto,data]'
+        : 'protocol_whitelist=[http,https,tcp,tls,crypto,data,file]',
+    if (key.isNotEmpty) 'decryption_key=$key',
+  ].join(',');
+}
+
 class PlaybackPlan {
   const PlaybackPlan({
     required this.url,

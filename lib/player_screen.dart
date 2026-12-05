@@ -3374,16 +3374,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           await _setPlaybackProperty(
             platform,
             'demuxer-lavf-o',
-            [
-              'seg_max_retry=3',
-              'strict=experimental',
-              'allowed_extensions=ALL',
-              plan.local
-                  ? 'protocol_whitelist=[file,crypto,data]'
-                  : 'protocol_whitelist=[http,https,tcp,tls,crypto,data,file]',
-              if (plan.decryptionKey.isNotEmpty)
-                'decryption_key=${plan.decryptionKey}',
-            ].join(','),
+            playbackDemuxerOptions(plan),
           );
           await _setPlaybackProperty(platform, 'network-timeout', '20');
         }

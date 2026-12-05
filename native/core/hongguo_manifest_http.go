@@ -89,7 +89,11 @@ func (h *manifestHTTPHost) requestWithTimeoutLimit(ctx context.Context,address,m
  if e=ctx.Err();e!=nil{return manifestHTTPReply{},e}
  out.status=res.StatusCode;out.address=address;out.headers=map[string]string{}
  for _,k:=range []string{"Content-Type","Content-Length","Cache-Control","ETag","Last-Modified","Retry-After"}{
-  if v:=res.Header.Get(k);v!=""&&len(v)<=4096{out.headers[strings.ToLower(k)]=v}
+  v:=res.Header.Get(k)
+  // Cache-Control is a comma-separated list; preserve repeated approved
+  // values while keeping the existing response header exposure policy.
+  if k=="Cache-Control"{v=strings.Join(res.Header.Values(k),", ")}
+  if v!=""&&len(v)<=4096&&!strings.ContainsAny(v,"\r\n\x00"){out.headers[strings.ToLower(k)]=v}
  }
  if method!="HEAD"{
   out.body,e=io.ReadAll(io.LimitReader(res.Body,(512<<10)+1))

@@ -41,6 +41,36 @@ void main() {
     expect(clear.session, isNot(encrypted.session));
   });
 
+  test('native demuxer options replace the previous fixture key', () {
+    const encrypted = PlaybackPlan(
+      url: 'file:///generated-fixture.mp4',
+      local: true,
+      decryptionKey: '00112233445566778899aabbccddeeff',
+    );
+    const clear = PlaybackPlan(
+      url: 'file:///generated-clear.mp4',
+      local: true,
+    );
+    final previous = playbackDemuxerOptions(encrypted);
+    final next = playbackDemuxerOptions(clear);
+    expect(previous, contains('decryption_key=${encrypted.decryptionKey}'));
+    expect(next, isNot(contains('decryption_key')));
+    expect(next, contains('protocol_whitelist=[file,crypto,data]'));
+    expect(next, contains('seg_max_retry=3'));
+  });
+
+  test('native demuxer options reject malformed key option injection', () {
+    for (final key in ['a', 'ab,other=value', 'abcd\n', 'zz']) {
+      expect(
+        () => playbackDemuxerOptions(PlaybackPlan(
+          url: 'file:///generated-fixture.mp4',
+          decryptionKey: key,
+        )),
+        throwsFormatException,
+      );
+    }
+  });
+
   test('playback headers discard empty, malformed and duplicate values', () {
     final plan = PlaybackPlan.fromJson({
       'url': 'http://127.0.0.1:51037/fixture/media.mp4',

@@ -171,6 +171,32 @@ func TestReviewedCatPawMetadataFetchOptions(t *testing.T) {
  if calls!=1{t.Fatal("invalid options reached transport")}
 }
 
+func TestReviewedCatPawApprovedResponseHeaderList(t *testing.T) {
+ const address="https://metadata.example.test/catalog"
+ calls:=0
+ broker:=&manifestHTTPHost{
+  client:&http.Client{Transport:manifestV1FixtureTransport(func(req *http.Request)(*http.Response,error){
+   calls++
+   return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader("{}")),Header:http.Header{
+    "Cache-Control":[]string{"no-cache","max-age=60"},
+    "Content-Type":[]string{"application/json"},
+    "Set-Cookie":[]string{"private"},
+    "Location":[]string{"https://other.example.test/"},
+   }},nil
+  })},
+  grants:map[string]manifestHTTPGrant{address:{methods:map[string]bool{"GET":true}}},limit:1,
+ }
+ const script=`module.exports.search=async()=>{
+  const r=await fetch("https://metadata.example.test/catalog",{redirect:"manual"});
+  return {cache:r.headers.get("Cache-Control"),lower:r.headers["cache-control"],
+   cookie:r.headers.get("set-cookie"),location:r.headers.get("location")};
+ }`
+ got,err:=callReviewedCatPawWithMetadata(context.Background(),script,"search",nil,nil,broker)
+ if err!=nil||calls!=1||got!=`{"cache":"no-cache, max-age=60","lower":"no-cache, max-age=60","cookie":null,"location":null}`{
+  t.Fatal("approved response headers contract failed",err)
+ }
+}
+
 func TestReviewedCatPawMetadataNativeTimeoutPolicy(t *testing.T) {
  const address="https://metadata.example.test/catalog"
  var budgets []time.Duration
