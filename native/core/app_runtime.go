@@ -991,10 +991,12 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		}
 		result.hongguo = state
 		result.HasMore = hongguoCatalogHasMoreForContext(ctx, category, state)
-		if len(items) == 0 && err != nil && ctx.Err() == nil && (category == "" || category == "short_play") {
-			var totalPages int
-			items, totalPages, err = d.fetchHongguoCategoryPage(ctx, "real-drama?page="+strconv.Itoa(page), "真人剧")
-			result.HasMore = page < totalPages
+		if len(items) == 0 && err != nil && ctx.Err() == nil {
+			if route, name, ok := hongguoPublicCategoryFallback(category); ok {
+				var totalPages int
+				items, totalPages, err = d.fetchHongguoCategoryPage(ctx, route+"?page="+strconv.Itoa(page), name)
+				result.HasMore = page < totalPages
+			}
 		}
 	case sourceHuangdou:
 		client := newHuangdouAPIClient(d)

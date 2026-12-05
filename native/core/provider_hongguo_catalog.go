@@ -32,6 +32,21 @@ var hongguoWebCatalogRoutes = []struct {
 	{path: "comic", name: "動漫"},
 }
 
+// Only existing public website category routes are allowed as fallbacks.
+// Do not route account, protected media, audio, or novel operations here.
+func hongguoPublicCategoryFallback(category string) (route, name string, ok bool) {
+	switch category {
+	case "", "short_play":
+		return "real-drama", "真人劇", true
+	case "comic_series":
+		return "comic-drama", "漫劇", true
+	case "ai_series":
+		return "ai-drama", "AI 劇", true
+	default:
+		return "", "", false
+	}
+}
+
 type libraryMoreKey struct{}
 
 type libraryUpdateKey struct{}
