@@ -180,3 +180,14 @@ func TestHongguoLiveStartupTransport(t *testing.T) {
 	defer res.Body.Close()
 	t.Logf("review route HTTP=%d; response not read or executed; original source not verified", res.StatusCode)
 }
+
+// A removed deployment must not serve the retired package again.
+func TestHongguoRetiredEndpoint(t *testing.T) {
+ address := os.Getenv("DTV_HONGGUO_MODULE_UPDATE_URL")
+ if address == "" || os.Getenv("DTV_CHECK_LIVE_MODULE") != "1" { t.Skip("live endpoint check not enabled") }
+ client := &http.Client{Timeout: 8*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+ res,err := client.Get(address)
+ if err != nil { t.Fatal("retired endpoint transport failed") }
+ defer res.Body.Close()
+ if res.StatusCode != http.StatusNotFound && res.StatusCode != http.StatusGone { t.Fatalf("retired endpoint HTTP %d",res.StatusCode) }
+}

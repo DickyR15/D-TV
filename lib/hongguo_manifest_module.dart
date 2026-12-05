@@ -131,13 +131,13 @@ Future<HongguoManifestModule?> readHongguoManifestModule({
     final assets = bundle ?? rootBundle;
     final manifest = await assets.load(hongguoManifestAsset);
     final script = await assets.load(hongguoMainAsset);
-    final verified = HongguoManifestModule.verify(
+    HongguoManifestModule.verify(
         manifest.buffer.asUint8List(manifest.offsetInBytes, manifest.lengthInBytes),
         script.buffer.asUint8List(script.offsetInBytes, script.lengthInBytes),
         bundled: true);
-    onDiagnostic?.call('bundled', 'verified');
-    onStatus?.call('verified');
-    return verified;
+    onDiagnostic?.call('bundled', 'retired');
+    onStatus?.call('retired');
+    return null;
   } on FormatException {
     status = 'invalid';
     onDiagnostic?.call('bundled', 'invalid');
@@ -172,11 +172,11 @@ Future<HongguoManifestModule?> readHongguoManifestModule({
           await manifest.length() > 16 * 1024 || await script.length() > 512 * 1024) {
         throw const FormatException('紅果 1.0.9 雙檔缺失或格式無效');
       }
-      final verified = HongguoManifestModule.verify(await manifest.readAsBytes(),
+      HongguoManifestModule.verify(await manifest.readAsBytes(),
           await script.readAsBytes(), bundled: false);
-      onDiagnostic?.call('local', 'verified');
-      onStatus?.call('verified');
-      return verified;
+      onDiagnostic?.call('local', 'retired');
+      onStatus?.call('retired');
+      return null;
     }
   } on FormatException {
     status = 'invalid';
@@ -195,31 +195,5 @@ Future<HongguoManifestModule?> readHongguoManifestModule({
 void installHongguoManifestLocalPair(
     Directory directory, Uint8List manifest, Uint8List script) {
   HongguoManifestModule.verify(manifest, script, bundled: false);
-  final kind = FileSystemEntity.typeSync(directory.path, followLinks: false);
-  if (kind != FileSystemEntityType.notFound && kind != FileSystemEntityType.directory) {
-    throw const FormatException('模組資料夾不是一般目錄');
-  }
-  final targets = [
-    File(p.join(directory.path, 'manifest.json')),
-    File(p.join(directory.path, 'main.js')),
-  ];
-  if (targets.any((file) => FileSystemEntity.typeSync(file.path, followLinks: false)
-      != FileSystemEntityType.notFound)) {
-    throw const FormatException('本機已有模組檔案，請先備份並移除舊雙檔；未覆寫任何資料');
-  }
-  directory.createSync(recursive: true);
-  final created = <File>[];
-  try {
-    for (var i = 0; i < targets.length; i++) {
-      final file = targets[i];
-      file.createSync(exclusive: true);
-      created.add(file);
-      file.writeAsBytesSync(i == 0 ? manifest : script, flush: true);
-    }
-  } catch (_) {
-    for (final file in created.reversed) {
-      try { file.deleteSync(); } catch (_) {}
-    }
-    rethrow;
-  }
+  throw const FormatException('舊版紅果模組已移除，無法重新安裝');
 }

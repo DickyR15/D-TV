@@ -146,11 +146,8 @@ func (engine *nativeEngine) startHongguoManifestCloud(){
   if e!=nil||len(key)!=ed25519.PublicKeySize||ue!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Fragment!=""||u.RawQuery!=""||u.Opaque!=""{
    engine.downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=invalid_configuration bundled_retained=true"});return
   }
-  ready:=engine.hongguoManifestCloud.beginRefresh()
-  go func(){
-   defer close(ready)
-   engine.refreshHongguoManifestCloud(ed25519.PublicKey(key),u.String())
-  }()
+  removed,failed:=removeRetiredHongguoFiles(engine.directory,ed25519.PublicKey(key))
+  engine.downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_cloud",Source:sourceHongguo,Message:"status=legacy_retired removed="+strconv.Itoa(removed)+" cleanup_failed="+strconv.Itoa(failed)})
   go engine.checkHongguoCloudProbe(ed25519.PublicKey(key),u.String())
   reviewReady:=engine.hongguoManifestCloud.beginReviewRefresh()
   go func(){
