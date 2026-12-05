@@ -50,7 +50,8 @@ func TestExternalModuleReviewRejectsMalformedRequests(t *testing.T){
 }
 
 func TestExternalModuleReviewCannotGrantNetworkOrPlayback(t *testing.T){
-	engine:=&nativeEngine{directory:t.TempDir()}
+	root,digest,_:=installedExternalFixture(t)
+	engine:=&nativeEngine{directory:root}
 	for _,input:=range []nativeInput{
 		{CustomMethod:"play",CustomRequestedCapabilities:[]string{"media","playback"}},
 		{CustomMethod:"player"},
@@ -59,6 +60,10 @@ func TestExternalModuleReviewCannotGrantNetworkOrPlayback(t *testing.T){
 		{CustomMethod:"detail",CustomHTTP:"{}"},
 		{CustomMethod:"search",CustomPublicPages:map[string]string{"x":"y"}},
 	}{
+		// Even valid installed bytes and every requested capability cannot
+		// turn an offline preview into network or playback authorization.
+		input.CustomModuleDigest=digest
+		input.CustomRequestedCapabilities=[]string{"network","media","playback"}
 		if _,err:=engine.previewVerifiedExternalModule(context.Background(),input);err==nil{
 			t.Fatal("non-preview capability accepted")
 		}

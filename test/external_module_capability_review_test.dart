@@ -24,6 +24,35 @@ void main() {
     expect(reviews.read(first), isEmpty);
   });
 
+  test('confirmation is bound to request and digest and editing revokes it', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final reviews = ExternalModuleCapabilityReviews(prefs);
+    await reviews.save(first, {'network', 'media'});
+    expect(reviews.state(first).confirmed, isFalse);
+    await expectLater(reviews.confirmReview(first, {'network'}), throwsFormatException);
+    await reviews.confirmReview(first, {'network', 'media'});
+    expect(ExternalModuleCapabilityReviews(prefs).state(first).confirmed, isTrue);
+    expect(reviews.state(second).confirmed, isFalse);
+    await reviews.save(first, {'network'});
+    expect(reviews.state(first).confirmed, isFalse);
+    await expectLater(reviews.confirmReview(first, {'network', 'media'}), throwsFormatException);
+    await reviews.clear(first);
+    await expectLater(reviews.confirmReview(first, {'network'}), throwsFormatException);
+    expect(reviews.state(first).confirmed, isFalse);
+  });
+
+  test('legacy review never becomes confirmed by migration', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('externalModuleCapabilityReview.v1.$first', jsonEncode({
+      'version': 1, 'digest': first, 'requested': ['network'],
+    }));
+    final reviews = ExternalModuleCapabilityReviews(prefs);
+    expect(reviews.read(first), {'network'});
+    expect(reviews.state(first).confirmed, isFalse);
+  });
+
   test('unknown capabilities and malformed or forged review records fail closed', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -36,6 +65,9 @@ void main() {
       {'version': 1, 'digest': first, 'requested': ['network', 'network']},
       {'version': 1, 'digest': first, 'requested': ['unknown']},
       {'version': 1, 'digest': first, 'requested': ['network'], 'approved': true},
+      {'version': 2, 'digest': first, 'requested': ['network'], 'granted': true},
+      {'version': 2, 'digest': first, 'requested': ['network'], 'confirmed': 'true'},
+      {'version': 2, 'digest': first, 'requested': ['network'], 'confirmed': true, 'granted': true},
     ]) {
       await prefs.setString(key, jsonEncode(value));
       expect(reviews.read(first), isEmpty);

@@ -244,6 +244,14 @@ class _ExternalModuleManagementScreenState
             item.digest, method, args, _reviews.read(item.digest),
           );
     if (!_allowed) return;
+    if (!Platform.isAndroid && !Platform.isIOS) {
+      final granted = reply['grantedCapabilities'];
+      if (reply['digest'] != item.digest ||
+          reply['capabilityStatus'] != 'review_only' ||
+          granted is! List || granted.isNotEmpty) {
+        throw const FormatException('原生離線預覽驗證狀態不符');
+      }
+    }
     final items = externalModulePreviewItems(reply, method);
     setState(() => _message = '離線測試通過：${items.length} 筆，尚未啟用片源');
     await showDialog<void>(
@@ -320,9 +328,43 @@ class _ExternalModuleManagementScreenState
     }
     if (!_allowed) return;
     await _reviews.save(item.digest, requested);
-    if (_allowed) setState(() => _message = requested.isEmpty
+    if (!_allowed) return;
+    setState(() => _message = requested.isEmpty
         ? '已撤銷權限申請；仍為離線預覽'
-        : '已儲存待審查權限；尚未核准或啟用');
+        : '已儲存待審查權限；尚未啟用');
+    if (requested.isEmpty) return;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('確認本機插件權限申請'),
+        content: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('僅確認你信任此版本並願意提出下列權限申請。'
+                '此確認不會授予網路或媒體存取權，也不會開啟播放。'),
+            Text(requested.join('、')),
+            SelectableText(item.digest),
+          ],
+        )),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false),
+              child: const Text('保留待審查')),
+          TextButton(onPressed: () => Navigator.pop(context, true),
+              child: const Text('確認申請')),
+        ],
+      ),
+    );
+    if (accepted != true || !_allowed) return;
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.file ||
+        file.lengthSync() > sourceModuleImportLimit ||
+        ImportedSourceModule.inspect(file.readAsBytesSync()).digest != item.digest) {
+      await _reviews.clear(item.digest);
+      throw const FormatException('模組內容已變更，已撤銷權限申請');
+    }
+    if (!_allowed) return;
+    await _reviews.confirmReview(item.digest, requested);
+    if (_allowed) setState(() => _message = '已確認本機權限申請；尚未核發執行權限');
   }
 
   Future<void> _delete(ImportedSourceModule item) async {
@@ -369,7 +411,7 @@ class _ExternalModuleManagementScreenState
             ListTile(
               title: Text(item.sourceId),
               subtitle: Text('${item.version} · ${item.interface}\n未啟用'
-                  '${_reviews.read(item.digest).isEmpty ? "" : "\n待審查：${_reviews.read(item.digest).join(", ")}"}'),
+                  '${_reviews.read(item.digest).isEmpty ? "" : "\n${_reviews.state(item.digest).confirmed ? "已確認申請" : "待審查"}：${_reviews.read(item.digest).join(", ")}"}'),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
