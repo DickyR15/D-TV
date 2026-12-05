@@ -1,3 +1,7 @@
+/// A renderable frame needs both dimensions, not just partial video metadata.
+bool windowsHasCompleteVideoDimensions(int? width, int? height) =>
+    (width ?? 0) > 0 && (height ?? 0) > 0;
+
 /// Bounded early fallback policy for a verified, opened Windows video.
 /// An EGL warning is not sufficient: require continuously advancing playback
 /// without dimensions for five seconds. The owning screen allows one restart.

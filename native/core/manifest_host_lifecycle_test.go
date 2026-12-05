@@ -54,6 +54,22 @@ func TestManifestHostCacheEngineAndRevisionIsolation(t *testing.T) {
 	if _, ok := next.cache.get(next.scope, time.Now()); ok {
 		t.Fatal("stale module revision cache hit")
 	}
+	// A changed detail snapshot for the same series must never inherit the
+	// previous episode list, even under an unchanged verified script.
+	changed := manifestMetadataCacheFor(old, first.script, "detailExport", "123", []byte("{\"changed\":true}"))
+	if changed.cache != binding.cache || changed.scope == binding.scope {
+		t.Fatal("changed metadata snapshot scope mismatch")
+	}
+	if _, ok := changed.cache.get(changed.scope, time.Now()); ok {
+		t.Fatal("changed detail snapshot reused stale metadata")
+	}
+	otherSeries := manifestMetadataCacheFor(old, first.script, "detailExport", "456", input)
+	if otherSeries.scope == binding.scope {
+		t.Fatal("different series reused metadata scope")
+	}
+	if _, ok := otherSeries.cache.get(otherSeries.scope, time.Now()); ok {
+		t.Fatal("different series reused cached detail")
+	}
 }
 
 func TestManifestHostPublicResponseContract(t *testing.T) {

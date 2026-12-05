@@ -3,6 +3,13 @@ import 'package:hgtv/windows_egl_recovery.dart';
 
 void main() {
   final origin = DateTime.utc(2026);
+  test('partial dimensions do not establish visible video', () {
+    expect(windowsHasCompleteVideoDimensions(null, null), isFalse);
+    expect(windowsHasCompleteVideoDimensions(1920, 0), isFalse);
+    expect(windowsHasCompleteVideoDimensions(null, 1080), isFalse);
+    expect(windowsHasCompleteVideoDimensions(-1, 1080), isFalse);
+    expect(windowsHasCompleteVideoDimensions(1920, 1080), isTrue);
+  });
   test('two independent startup surface failures suggest software only in this run', () {
     final hints = WindowsStartupSurfaceFailures();
     expect(hints.preferSoftware, isFalse);

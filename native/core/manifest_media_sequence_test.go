@@ -56,6 +56,8 @@ func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifes
 		switch req.URL.Path {
 		case "/episode-1.mp4", "/episode-2.mp4", "/episode-3.mp4":
 			w.Header().Set("Content-Type", "video/mp4")
+			// Distinguish upstream episodes even when they share identical fixture bytes.
+			w.Header().Set("ETag", fmt.Sprintf("%q", req.URL.Path))
 			http.ServeContent(w, req, req.URL.Path, time.Time{}, bytes.NewReader(body))
 		default:
 			http.NotFound(w, req)
@@ -69,8 +71,9 @@ func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifes
 	verifyCalls := 0
 	seen := map[string]bool{}
 	var previous nativePlan
+	previousEpisode := 0
 
-	checkRange := func(plan nativePlan) {
+	checkRange := func(plan nativePlan, episode int) {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, plan.URL, nil)
 		if err != nil {
@@ -83,6 +86,10 @@ func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifes
 		}
 		defer res.Body.Close()
 		got, err := io.ReadAll(res.Body)
+		wantETag := fmt.Sprintf("%q", fmt.Sprintf("/episode-%d.mp4", episode))
+		if res.Header.Get("ETag") != wantETag {
+			t.Fatalf("episode %d upstream identity mismatch", episode)
+		}
 		if err != nil || res.StatusCode != http.StatusPartialContent || !bytes.Equal(got, body[:8]) {
 			t.Fatalf("range handoff failed: status=%d err=%v", res.StatusCode, err)
 		}
@@ -136,9 +143,9 @@ func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifes
 			t.Fatalf("episode %d invalid or reused playback plan", episode)
 		}
 		seen[plan.Session] = true
-		checkRange(plan)
+		checkRange(plan, episode)
 		if previous.Session != "" {
-			checkRange(previous)
+			checkRange(previous, previousEpisode)
 			engine.nativeReleasePlayback(previous.Session)
 			checkReleased(previous)
 		}
@@ -158,6 +165,7 @@ func testManifestMediaThreeEpisodeHandoff(t *testing.T, candidate hongguoManifes
 			t.Logf("DTV_SYNTHETIC_1080P_EPISODE: episode=%d frames=750 duration=30s", episode)
 		}
 		previous = plan
+		previousEpisode = episode
 	}
 	engine.nativeReleasePlayback(previous.Session)
 	checkReleased(previous)

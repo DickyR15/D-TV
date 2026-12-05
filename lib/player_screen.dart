@@ -722,7 +722,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
       final state = _player.state;
       if (Platform.isWindows && !_windowsSoftwareRendering &&
-          state.playing && (state.width ?? 0) > 0 && (state.height ?? 0) > 0) {
+          state.playing && windowsHasCompleteVideoDimensions(state.width, state.height)) {
         _windowsStartupSurfaceFailures.reset();
       }
       final now = DateTime.now();
@@ -731,7 +731,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             state.playing && !state.buffering && !state.completed &&
             _openedIndex == _index && widget.store.profileEpoch == _profileEpoch &&
             !widget.store.locked,
-        hasVideoDimensions: (state.width ?? 0) > 0 || (state.height ?? 0) > 0,
+        hasVideoDimensions: windowsHasCompleteVideoDimensions(state.width, state.height),
         position: state.position,
         now: now,
       )) {
@@ -2811,8 +2811,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       final useSoftware = Platform.isWindows &&
           _windowsEglFailure &&
           !_windowsSoftwareRendering &&
-          (_player.state.width ?? 0) <= 0 &&
-          (_player.state.height ?? 0) <= 0;
+          !windowsHasCompleteVideoDimensions(_player.state.width, _player.state.height);
       await _recreatePlayerForRecovery(current, position, windowsSoftware: useSoftware);
       return;
     }
