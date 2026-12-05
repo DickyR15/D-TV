@@ -30,6 +30,37 @@ void main() {
         throwsFormatException);
   });
 
+  test('CatPaw home and detail shapes share display-only validation', () {
+    const category = '{"type_id":"c","type_name":"分類"}';
+    for (final key in ['class', 'classes']) {
+      final reply = {'network': false, 'json': '{"$key":[$category]}'};
+      expect(externalModuleHomeCategoryCount(reply), 1);
+      expect(externalModulePreviewItems(reply, 'home').single.id, 'c');
+    }
+    const row = '{"vod_id":"1234567890123456789","vod_name":"測試","vod_play_url":"ignored"}';
+    for (final raw in [row, '{"vod":$row}', '{"list":[$row]}']) {
+      final items = externalModulePreviewItems(
+          {'network': false, 'json': raw}, 'detail');
+      expect(items.single.id, '1234567890123456789');
+      expect(items.single.name, '測試');
+    }
+    for (final raw in [
+      '{"vod":$row,"list":[$row]}',
+      '{"list":[$row,$row]}',
+      '{"list":[]}', '{"vod":null}', '{}',
+      '{"vod_id":"v","vod_name":"測試","vod":$row}',
+    ]) {
+      expect(() => externalModulePreviewItems(
+          {'network': false, 'json': raw}, 'detail'), throwsFormatException);
+    }
+    expect(() => externalModuleHomeCategoryCount({
+      'network': false, 'json': '{"class":[],"classes":[]}',
+    }), throwsFormatException);
+    expect(() => externalModulePreviewItems({
+      'network': true, 'json': row,
+    }, 'detail'), throwsFormatException);
+  });
+
   test('offline preview uses bounded CatVod metadata arguments', () {
     expect(externalModulePreviewArgs('home', ''), []);
     expect(externalModulePreviewArgs('homeVod', ''), []);

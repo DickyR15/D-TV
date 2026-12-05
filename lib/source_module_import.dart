@@ -80,37 +80,8 @@ class ImportedSourceModule {
 
 /// Validate a worker reply without treating a successful invocation as a
 /// successful source catalog. Only counts are displayed, never raw script data.
-int externalModuleHomeCategoryCount(Map<String, dynamic> reply) {
-  if (reply['network'] != false || reply['json'] is! String) {
-    throw const FormatException('離線模組測試回應無效');
-  }
-  final raw = reply['json'] as String;
-  if (utf8.encode(raw).length > 256 * 1024) {
-    throw const FormatException('模組回應超過上限');
-  }
-  final value = jsonDecode(raw);
-  if (value is! Map<String, dynamic> || value['class'] is! List) {
-    throw const FormatException('模組未回傳有效的首頁分類');
-  }
-  final categories = value['class'] as List;
-  final ids = <String>{};
-  for (final category in categories) {
-    if (category is! Map ||
-        category['type_id'] is! String ||
-        category['type_name'] is! String ||
-        (category['type_id'] as String).trim().isEmpty ||
-        (category['type_id'] as String).length > 256 ||
-        (category['type_name'] as String).trim().isEmpty ||
-        (category['type_name'] as String).length > 256 ||
-        !ids.add(category['type_id'] as String)) {
-      throw const FormatException('首頁分類格式不相容或識別重複');
-    }
-  }
-  if (categories.length > 500) {
-    throw const FormatException('首頁分類數量超過上限');
-  }
-  return categories.length;
-}
+int externalModuleHomeCategoryCount(Map<String, dynamic> reply) =>
+    externalModulePreviewItems(reply, 'home').length;
 
 /// A local update must keep a known source identity and change the digest.
 /// Metadata alone does not authorize execution or transfer trust to new bytes.
@@ -180,7 +151,33 @@ List<ExternalModulePreviewItem> externalModulePreviewItems(
   if (value is! Map<String, dynamic>) {
     throw const FormatException('模組未回傳有效資料');
   }
-  final rows = value[home ? 'class' : 'list'];
+  // CatPaw home accepts class/classes; detail accepts a single vod,
+  // single list row or direct vod object. Reject ambiguous shapes.
+  final dynamic rows;
+  if (home) {
+    if (value.containsKey('class') && value.containsKey('classes')) {
+      throw const FormatException('首頁分類格式不明確');
+    }
+    rows = value.containsKey('class') ? value['class'] : value['classes'];
+  } else if (method == 'detail') {
+    final hasVod = value.containsKey('vod');
+    final hasList = value.containsKey('list');
+    final hasDirect = value.containsKey('vod_id');
+    if ((hasVod && hasList) || (hasDirect && (hasVod || hasList))) {
+      throw const FormatException('詳情資料格式不明確');
+    }
+    if (hasList) {
+      final list = value['list'];
+      if (list is! List || list.length != 1) {
+        throw const FormatException('詳情必須包含單一劇集');
+      }
+      rows = list;
+    } else {
+      rows = [hasVod ? value['vod'] : value];
+    }
+  } else {
+    rows = value['list'];
+  }
   if (rows is! List || rows.length > 500) {
     throw const FormatException('模組清單格式不相容或超過上限');
   }
