@@ -70,7 +70,8 @@ on:
           - windows
           - macos
 
-# Review branch pushes run shared validation only. Use workflow_dispatch for device packages.
+# Review branch pushes run shared validation only unless explicitly marked [windows-test].
+# The marker enables only Windows artifacts, never release publishing.
 # Keep each requested cross-platform build alive while newer commits are queued.
 concurrency:
   group: dtv-cross-platform-${{ github.ref }}-${{ github.sha }}
@@ -170,7 +171,7 @@ jobs:
         run: python ../scripts/retry_command.py --attempts 3 -- go test ./...
 
   windows-x64:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows')) || (github.repository == 'DickyR15/D-TV' && github.event_name == 'push' && github.ref == 'refs/heads/review/goja-integration' && contains(github.event.head_commit.message, '[windows-test]'))
     name: Windows x64 Portable ZIP
     needs: core-validation
     runs-on: windows-2022
