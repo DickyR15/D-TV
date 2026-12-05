@@ -241,7 +241,6 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 		"   if(typeof opts.headers!=='object')throw Error('invalid headers');\n" +
 		"   const pairs=Array.isArray(opts.headers)?opts.headers:Object.entries(opts.headers);\n" +
 		"   if(pairs.length>32||pairs.some(p=>!Array.isArray(p)||p.length!==2||typeof p[0]!=='string'||!['user-agent','referer','accept'].includes(p[0].toLowerCase())||typeof p[1]!=='string'||p[1].length>2048||/[\\r\\n\\x00]/.test(p[1])))throw Error('header not approved');\n" +
-		" }\n" +
 		"}"); err != nil {
 		return "", err
 	}
