@@ -63,6 +63,28 @@ jobs:
           test -s "$fixture"
           DTV_MPV_1080P_FIXTURE="$fixture" go test ./core -run '^TestHongguoLiveSignedModuleMediaHandoff$' -count=1 -v
 
+  windows-worker-smoke:
+    name: Windows offline JSWorker executable
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile isolated worker (no app or provider package)
+        working-directory: native
+        shell: pwsh
+        run: |
+          go build -trimpath -o "$env:RUNNER_TEMP/DTV-JSWorker.exe" ./cmd/hongguo-js-worker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise compiled offline worker
+        run: python scripts/test_offline_jsworker_executable.py
+
   module-endpoint:
     name: Formal module endpoint (live)
     if: github.repository == 'DickyR15/D-TV'
