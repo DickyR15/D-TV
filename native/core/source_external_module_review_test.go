@@ -1,0 +1,66 @@
+package core
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func installedExternalFixture(t *testing.T)(string,string,string){
+	t.Helper()
+	root:=t.TempDir()
+	body:=`module.exports.home=()=>({class:[]})`
+	sum:=sha256.Sum256([]byte(body))
+	digest:=hex.EncodeToString(sum[:])
+	dir:=filepath.Join(root,"D TV","modules","external")
+	if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+	if err:=os.WriteFile(filepath.Join(dir,digest+".js"),[]byte(body),0600);err!=nil{t.Fatal(err)}
+	return root,digest,body
+}
+
+func TestExternalModuleReviewVerifiesInstalledBytes(t *testing.T){
+	root,digest,body:=installedExternalFixture(t)
+	review:=externalModuleReview{digest:digest,requested:[]string{"network","media","playback"}}
+	got,err:=readVerifiedExternalModule(root,review)
+	if err!=nil||got!=body{t.Fatal("verified snapshot unavailable",err)}
+	path:=filepath.Join(root,"D TV","modules","external",digest+".js")
+	if err:=os.WriteFile(path,[]byte(body+" "),0600);err!=nil{t.Fatal(err)}
+	if _,err:=readVerifiedExternalModule(root,review);err==nil{t.Fatal("changed bytes accepted")}
+	// No fallback to executing an altered or unverified script.
+	if err:=os.Remove(path);err!=nil{t.Fatal(err)}
+	if _,err:=readVerifiedExternalModule(root,review);err==nil{t.Fatal("missing module accepted")}
+}
+
+func TestExternalModuleReviewRejectsMalformedRequests(t *testing.T){
+	root,digest,_:=installedExternalFixture(t)
+	for _,review:=range []externalModuleReview{
+		{digest:"../outside"},
+		{digest:strings.ToUpper(digest)},
+		{digest:strings.Repeat("g",64)},
+		{digest:strings.Repeat("0",64)},
+		{digest:digest,requested:[]string{"unknown"}},
+		{digest:digest,requested:[]string{"network","network"}},
+	}{
+		if _,err:=readVerifiedExternalModule(root,review);err==nil{t.Fatal("invalid review accepted")}
+	}
+}
+
+func TestExternalModuleReviewCannotGrantNetworkOrPlayback(t *testing.T){
+	engine:=&nativeEngine{directory:t.TempDir()}
+	for _,input:=range []nativeInput{
+		{CustomMethod:"play",CustomRequestedCapabilities:[]string{"media","playback"}},
+		{CustomMethod:"player"},
+		{CustomMethod:"home",CustomHost:"example.test",CustomRequestedCapabilities:[]string{"network"}},
+		{CustomMethod:"home",CustomScript:"module.exports={}"},
+		{CustomMethod:"detail",CustomHTTP:"{}"},
+		{CustomMethod:"search",CustomPublicPages:map[string]string{"x":"y"}},
+	}{
+		if _,err:=engine.previewVerifiedExternalModule(context.Background(),input);err==nil{
+			t.Fatal("non-preview capability accepted")
+		}
+	}
+}

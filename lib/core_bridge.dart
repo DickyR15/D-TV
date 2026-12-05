@@ -689,6 +689,22 @@ class NativeRepository extends AppRepository {
     return categories;
   }
 
+  /// Native verification of an installed digest-addressed module.
+  /// Review requests are not granted capabilities.
+  Future<Map<String, dynamic>> customSourceVerifiedPreview(
+    String digest, String method, List<dynamic> args, Set<String> requested,
+  ) async {
+    if (access == null) throw AppFailure('需要已登入的管理員權限');
+    _adminPermission();
+    return _call({
+      'action': 'customSourceVerifiedPreview',
+      'customModuleDigest': digest,
+      'customMethod': method,
+      'customArgs': args,
+      'customRequestedCapabilities': requested.toList()..sort(),
+    });
+  }
+
   static bool _mobileJSWorkerBusy = false;
 
   Future<Map<String, dynamic>> customSourceInvoke(String script, String method,
@@ -770,7 +786,8 @@ class NativeRepository extends AppRepository {
       final epoch = access?.profileEpoch;
       if (!unrestricted && access?.locked == true) throw AppFailure('請先解鎖目前使用者');
       if (action == 'clearSourceCache' || action == 'catPawRuntimeProbe' ||
-          action == 'customSourcePreview' || action == 'customSourceInvoke' || action == 'customSourceHTTP' ||
+          action == 'customSourcePreview' || action == 'customSourceVerifiedPreview' ||
+          action == 'customSourceInvoke' || action == 'customSourceHTTP' ||
           action == 'hongguoManifestCategories') _adminPermission();
       if (action == 'hongguoUpdateStatus') _authorize('hongguo');
       if (action == 'rankings') {

@@ -235,9 +235,14 @@ class _ExternalModuleManagementScreenState
     if (checked.digest != item.digest || checked.targetsBuiltInHongguo) {
       throw const FormatException('模組內容已變更或不支援');
     }
-    final reply = await repository.customSourceInvoke(
-      utf8.decode(bytes), method, args,
-    );
+    // Desktop native core reads and verifies the installed file itself,
+    // rather than trusting script bytes supplied by Dart. Mobile keeps its
+    // existing isolated offline worker until its native path is integrated.
+    final reply = Platform.isAndroid || Platform.isIOS
+        ? await repository.customSourceInvoke(utf8.decode(bytes), method, args)
+        : await repository.customSourceVerifiedPreview(
+            item.digest, method, args, _reviews.read(item.digest),
+          );
     if (!_allowed) return;
     final items = externalModulePreviewItems(reply, method);
     setState(() => _message = '離線測試通過：${items.length} 筆，尚未啟用片源');

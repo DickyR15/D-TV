@@ -131,6 +131,8 @@ type nativeDrama struct {
 }
 
 type nativeInput struct {
+	CustomModuleDigest string `json:"customModuleDigest"`
+	CustomRequestedCapabilities []string `json:"customRequestedCapabilities"`
 	CustomScript string `json:"customScript"`
 	ImportedHongguoURL string `json:"importedHongguoURL"`
 	CustomMethod string `json:"customMethod"`
@@ -626,6 +628,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return previewCustomSource(ctx, input.CustomScript)
 	case "customSourceHTTP":
 		return jsworker.FetchPublic(ctx,input.CustomHost,input.CustomHTTP)
+	case "customSourceVerifiedPreview":
+		return engine.previewVerifiedExternalModule(ctx,input)
 	case "customSourceInvoke":
 		return invokeCustomSourceWorker(ctx,input.CustomScript,input.CustomMethod,input.CustomArgs,input.CustomHost,input.CustomPublicPages)
 	case "hongguoManifestCategories":
