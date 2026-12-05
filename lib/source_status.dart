@@ -111,10 +111,21 @@ class HongguoUpdateStatus {
       probe = json['probe'] as String? ?? '',
       review = json['review'] as String? ?? '',
       removed = intValue(json['legacyRemoved']),
-      cleanupFailed = intValue(json['legacyCleanupFailed']);
+      cleanupFailed = intValue(json['legacyCleanupFailed']),
+      playbackInactive = json['active'] == false,
+      endpointMissing = (json['reason'] as String? ?? '').contains('http_status=404');
 
   final String configuration, probe, review;
   final int removed, cleanupFailed;
+  final bool playbackInactive, endpointMissing;
+
+  String get playbackUnavailableMessage {
+    if (checking) return '紅果模組仍在檢查中，尚未啟用播放模組。';
+    if (endpointMissing && probe == 'verified') {
+      return '更新服務連線與探針驗證正常，但遠端尚未提供新版播放模組（HTTP 404）。重新啟動無法解決尚未部署的問題。';
+    }
+    return '紅果尚無已啟用的播放模組，請查看片源診斷。離線審查通過不代表可播放。';
+  }
 
   bool get checking => probe == 'checking' || review == 'checking';
   String get configurationLabel => switch (configuration) {

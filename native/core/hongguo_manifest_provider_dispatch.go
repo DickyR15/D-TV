@@ -5,7 +5,7 @@ import (
 	"errors"
 )
 
-var errHongguoManifestPlaybackMissing = errors.New("紅果內建模組尚未自動下載成功；請確認網路與片源診斷後重新啟動")
+var errHongguoManifestPlaybackMissing = errors.New("紅果尚無已啟用的播放模組；請查看片源診斷中的 JS 自動更新狀態")
 var errHongguoManifestPlaybackUnavailable = errors.New("紅果 JS 未取得經驗證的媒體；不使用舊版 SDK 備援")
 var errHongguoFullEpisodeUnverified = errors.New("紅果目前僅取得未確認為完整正片的公開影片；不播放試看片段")
 

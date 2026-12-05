@@ -16,6 +16,7 @@ import 'remote_widgets.dart';
 import 'widgets.dart';
 import 'ui_localization.dart';
 import 'sources_screen.dart';
+import 'source_status.dart';
 import 'episode_browser.dart';
 import 'playback_preloader.dart';
 
@@ -56,6 +57,7 @@ class _DetailScreenState extends State<DetailScreen> {
   final _favoriteFocus = FocusNode(debugLabel: 'detail-favorite-toggle');
   final Map<String, FocusNode> _seasonFocusNodes = {};
   bool _initialActionHandled = false;
+  bool _checkingHongguoModule = false;
   late final int _profileEpoch;
   bool _supportsSeriesSeasons(String source) =>
       supportsNativeSeriesSeasons(source);
@@ -406,6 +408,60 @@ class _DetailScreenState extends State<DetailScreen> {
         : 0.0;
     if (!mounted || _profileEpoch != widget.store.profileEpoch) {
       return;
+    }
+    // Do not create an MPV/VideoController merely to report a known
+    // missing playback module. The native resolver remains authoritative.
+    if (detail.drama.source == 'hongguo' &&
+        widget.repository is NativeRepository) {
+      if (_checkingHongguoModule) return;
+      _checkingHongguoModule = true;
+      try {
+        HongguoUpdateStatus? module;
+        try {
+          module = HongguoUpdateStatus.fromJson(
+            await (widget.repository as NativeRepository).hongguoUpdateStatus(),
+          );
+        } catch (_) {
+          // Older or unavailable status interface: retain normal resolver
+          // behavior rather than misreporting module state.
+        }
+        if (!mounted || _profileEpoch != widget.store.profileEpoch ||
+            widget.store.locked || !widget.store.allowsSource('hongguo') ||
+            !identical(_detail, detail)) return;
+        if (module?.playbackInactive == true) {
+          final showDiagnostics = await showDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: const Text('紅果播放模組尚未啟用'),
+              content: Text(module!.playbackUnavailableMessage),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('關閉'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('片源診斷'),
+                ),
+              ],
+            ),
+          );
+          if (showDiagnostics == true && mounted &&
+              _profileEpoch == widget.store.profileEpoch &&
+              !widget.store.locked && widget.store.allowsSource('hongguo')) {
+            await Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => SourcesScreen(
+                repository: widget.repository,
+                store: widget.store,
+                initialSource: 'hongguo',
+              ),
+            ));
+          }
+          return;
+        }
+      } finally {
+        _checkingHongguoModule = false;
+      }
     }
     final preparedPlan = _detailPreloader.take(
       detail.drama,

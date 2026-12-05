@@ -3,6 +3,20 @@ import 'package:hgtv/source_status.dart';
 import 'package:hgtv/models.dart';
 
 void main() {
+  test('missing remote module is not mistaken for network failure', () {
+    final status = HongguoUpdateStatus.fromJson({
+      'probe': 'verified',
+      'review': 'unavailable_or_rejected',
+      'reason': 'http_rejected http_status=404',
+      'active': false,
+    });
+    expect(status.playbackInactive, true);
+    expect(status.playbackUnavailableMessage, contains('HTTP 404'));
+    expect(status.playbackUnavailableMessage, contains('尚未部署'));
+    expect(HongguoUpdateStatus.fromJson({}).playbackInactive, false);
+    expect(HongguoUpdateStatus.fromJson({'active': true}).playbackInactive, false);
+  });
+
   test('module diagnostics do not conflate verified review with playback', () {
     final status = HongguoUpdateStatus.fromJson({
       'configuration': 'checking',
