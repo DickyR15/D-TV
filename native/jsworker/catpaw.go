@@ -19,7 +19,7 @@ import (
 
 	"duanjuapp/native/internal/catpawhtml"
 	"duanjuapp/native/internal/catpawjson"
-	"https://github.com"
+    "github.com/dop251/goja"
 )
 
 const InputLimit = 1 << 20
