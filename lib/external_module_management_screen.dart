@@ -553,14 +553,56 @@ module.exports = {
       appBar: AppBar(title: const Text('模組管理')),
       body: !_allowed ? const Center(child: Text('需要管理員權限')) :
         ListView(padding: const EdgeInsets.all(16), children: [
-          const Text('經授權發布的模組套件於啟動時自動檢查更新；不需輸入 GitHub 憑據。'),
+          const Text('啟動時檢查已設定的授權發布端點；不需輸入 GitHub 憑據。快取驗證與播放啟用是不同狀態。'),
           ListTile(
             leading: const Icon(Icons.verified_outlined),
             title: const Text('自動更新狀態'),
             onTap: _busy || widget.repository is! NativeRepository ? null : () => _run(() async {
               final repository = widget.repository as NativeRepository;
               final result = await repository.authorizedSourceFeedStatus();
-              if (_allowed) setState(() => _message = '更新狀態：${result['status']}\n版本：${result['version'] ?? "無"}');
+              if (!_allowed) return;
+              final configuration = switch (result['configuration']) {
+                'configured' => '已設定',
+                'feed_not_configured' => '尚未設定正式 HTTPS 發布端點',
+                'feed_config_invalid' => 'HTTPS 發布端點格式無效',
+                _ => '未取得設定狀態',
+              };
+              final cache = switch (result['cacheStatus']) {
+                'verified_cache' => '已驗證本機快取',
+                'latest_cache_damaged' => '最新版快取損毀',
+                'cache_invalid' => '快取無效',
+                _ => '尚無已驗證快取',
+              };
+              var provider = '目前使用者無紅果片源權限';
+              if (widget.store.allowsSource('hongguo')) {
+                try {
+                  final status = await repository.hongguoUpdateStatus();
+                  if (!_allowed) return;
+                  final probe = switch (status['probe']) {
+                    'verified' => '通過（非正式模組）',
+                    'checking' => '檢查中',
+                    'failed' => '失敗',
+                    _ => '尚未檢查',
+                  };
+                  final review = switch (status['review']) {
+                    'review_verified' => '審查原始碼已下載並驗證',
+                    'review_cache_verified' => '使用已驗證審查快取',
+                    'checking' => '檢查中',
+                    'unavailable_or_rejected' => '未發布、無法取得或驗證失敗',
+                    _ => '尚未檢查',
+                  };
+                  final reason = status['reason']?.toString() ?? '';
+                  provider = '紅果診斷：$probe\n紅果原始碼審查：$review'
+                      '${reason.isEmpty ? "" : "\n原因：$reason"}\n'
+                      '紅果播放模組：${status['active'] == true ? "已啟用" : "未啟用"}';
+                } catch (_) {
+                  provider = '無法取得紅果更新診斷';
+                }
+              }
+              if (_allowed) setState(() => _message =
+                  '發布端點：$configuration\n快取：$cache\n'
+                  '版本：${result['version'] ?? "無"}\n'
+                  '發布套件：${result['active'] == true ? "已啟用" : "未啟用"}\n$provider');
             }),
           ),
           ListTile(
