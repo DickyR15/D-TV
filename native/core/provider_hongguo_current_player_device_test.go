@@ -258,6 +258,9 @@ func TestHongguoCurrentPlayerRegistrationInvalid200Diagnostics(t *testing.T) {
 		name, body, stage string
 	}{
 		{"invalid JSON", "not-json", "invalid_json"},
+		{"trailing JSON", `{"device_id":"12345","install_id":"67890"} {"private":"do-not-log"}`, "invalid_json"},
+		{"trailing text", `{"device_id":"12345","install_id":"67890"} do-not-log`, "invalid_json"},
+		{"oversized response", `{"device_id":"12345","install_id":"67890"}` + strings.Repeat(" ", 64<<10), "response_too_large"},
 		{"invalid identity", `{"device_id":"0","install_id":"0","private":"do-not-log"}`, "invalid_device_identity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

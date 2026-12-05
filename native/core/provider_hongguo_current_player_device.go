@@ -158,7 +158,7 @@ func (downloader *Downloader) registerHongguoCurrentPlayerIdentity(ctx context.C
 			if index+1 < len(hosts) && hongguoShouldTryAlternateRegistrationHost(requestErr) { continue }
 			return hongguoCurrentPlayerIdentity{}, errors.Join(failures...)
 		}
-		content, readErr := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+		content, readErr := io.ReadAll(io.LimitReader(response.Body, (64<<10)+1))
 		response.Body.Close()
 		if readErr != nil {
 			return hongguoCurrentPlayerIdentity{}, fmt.Errorf("%s: 讀取播放器註冊回應失敗：%w", host, readErr)
@@ -185,10 +185,17 @@ func (downloader *Downloader) registerHongguoCurrentPlayerIdentity(ctx context.C
 			}
 			return hongguoCurrentPlayerIdentity{}, err
 		}
+		// A 200 response must contain exactly one bounded JSON object.
+		// Do not accept a truncated response or a valid prefix followed by
+		// another document, HTML, or arbitrary bytes.
+		if len(content) > 64<<10 {
+			downloader.recordHongguoRegistrationResponse(response, nil, index+1, time.Since(now), "response_too_large", false)
+			return hongguoCurrentPlayerIdentity{}, errors.New("紅果播放器設備註冊回應超過上限")
+		}
 		var result map[string]any
 		decoder := json.NewDecoder(bytes.NewReader(content))
 		decoder.UseNumber()
-		if err := decoder.Decode(&result); err != nil || result == nil {
+		if err := decoder.Decode(&result); err != nil || result == nil || !json.Valid(content) {
 			downloader.recordHongguoRegistrationResponse(response, nil, index+1, time.Since(now), "invalid_json", false)
 			return hongguoCurrentPlayerIdentity{}, fmt.Errorf("%s: 紅果播放器設備註冊回應格式異常", host)
 		}
