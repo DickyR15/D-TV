@@ -214,8 +214,12 @@ func TestHongguoPublicWebProductionDirectModule(t *testing.T) {
 	script := `module.exports.resolveMedia=task=>host.finishMedia({url:task.chapter.videoUrl,referer:task.chapter.referer})`
 	ctx := context.WithValue(context.Background(), manifestRankingScriptKey{}, script)
 	media, err := d.resolveProviderMedia(ctx, task)
-	if err != nil || media.URL != "https://v.qznovelvod.com/episode.mp4" || media.Quality != 1080 || calls != 2 {
-		t.Fatalf("public production direct module failed: calls=%d quality=%d err=%v", calls, media.Quality, err)
+	if !errors.Is(err, errHongguoFullEpisodeUnverified) || media.URL != "" || calls != 2 {
+		t.Fatalf("unverified direct module must stop before playback: calls=%d err=%v", calls, err)
+	}
+	candidate, err := hongguoPublicWebMediaFromPage(publicWebPlayerFixture, sid, vid)
+	if err != nil || candidate.URL != "https://v.qznovelvod.com/episode.mp4" || candidate.Quality != 1080 || !candidate.fullEpisodeUnverified {
+		t.Fatal("public candidate metadata or unverified status lost", err)
 	}
 }
 

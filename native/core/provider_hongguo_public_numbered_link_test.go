@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -60,8 +61,12 @@ func TestHongguoPublicNumberedProductionRoute(t *testing.T) {
 	script := `module.exports.resolveMedia=task=>host.finishMedia({url:task.chapter.videoUrl,referer:task.chapter.referer})`
 	ctx := context.WithValue(context.Background(),manifestRankingScriptKey{},script)
 	media, err := d.resolveProviderMedia(ctx,task)
-	if err != nil || media.URL != "https://v.qznovelvod.com/episode.mp4" || calls != 2 {
-		t.Fatalf("public numbered route failed: %v calls=%d",err,calls)
+	if !errors.Is(err, errHongguoFullEpisodeUnverified) || media.URL != "" || calls != 2 {
+		t.Fatalf("unverified numbered route must stop before playback: %v calls=%d",err,calls)
+	}
+	candidate, err := hongguoPublicWebMediaFromPage(player,sid,first)
+	if err != nil || candidate.URL != "https://v.qznovelvod.com/episode.mp4" || !candidate.fullEpisodeUnverified {
+		t.Fatal("numbered public candidate lost its identity or unverified status",err)
 	}
 	if _,err:=hongguoPublicWebMediaFromPage(player,sid,second);err==nil {
 		t.Fatal("wrong website identity accepted")
