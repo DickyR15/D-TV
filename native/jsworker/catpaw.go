@@ -217,37 +217,13 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 		if _, err = vm.RunString("var module={exports:{}};var exports=module.exports;"); err != nil {
 		return "", err
 	}
-	if _, err = vm.RunString("function dtvResponse(r,url){\n" +
-		" const values=Object.create(null);\n" +
-		" for(const [name,value] of Object.entries(r.headers||{})){\n" +
-		"   if(typeof value==='string')values[String(name).toLowerCase()]=value;\n" +
-		" }\n" +
-		" const headers=Object.assign(Object.create(null),values);\n" +
-		" Object.defineProperties(headers,{\n" +
-		"   get:{value:n=>values[String(n).toLowerCase()]??null,enumerable:false},\n" +
-		"   has:{value:n=>Object.prototype.hasOwnProperty.call(values,String(n).toLowerCase()),enumerable:false},\n" +
-		"   entries:{value:()=>Object.entries(values)[Symbol.iterator](),enumerable:false},\n" +
-		"   keys:{value:()=>Object.keys(values)[Symbol.iterator](),enumerable:false},\n" +
-		"   values:{value:()=>Object.values(values)[Symbol.iterator](),enumerable:false},\n" +
-		"   forEach:{value:(fn,self)=>Object.entries(values).forEach(([k,v])=>fn.call(self,v,k,headers)),enumerable:false},\n" +
-		"   [Symbol.iterator]:{value:()=>Object.entries(values)[Symbol.iterator](),enumerable:false}\n" +
-		" });\n" +
-		" return {status:r.status,ok:r.status>=200&&r.status<300,url:String(url),redirected:false,headers,\n" +
-		"   text:async()=>r.body,json:async()=>JSON.parse(r.body)};\n" +
-		"}\n" +
-		"function dtvProjectionOptions(opts){\n" +
-		" if(!opts||typeof opts!=='object'||Array.isArray(opts))throw Error('unsupported fetch options');\n" +
-		" if(Object.keys(opts).some(k=>!['method','headers','timeoutMs','redirect'].includes(k))||String(opts.method||'GET').toUpperCase()!=='GET')throw Error('public GET only');\n" +
-		" if(opts.redirect!==undefined&&!['manual','error'].includes(opts.redirect))throw Error('redirect not approved');\n" +
-		" if(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))throw Error('invalid timeout');\n" +
-		" if(opts.headers!==undefined&&opts.headers!==null){\n" +
-		"   if(typeof opts.headers!=='object')throw Error('invalid headers');\n" +
-		"   const pairs=Array.isArray(opts.headers)?opts.headers:Object.entries(opts.headers);\n" +
-		"   if(pairs.length>32||pairs.some(p=>!Array.isArray(p)||p.length!==2||typeof p[0]!=='string'||!['user-agent','referer','accept'].includes(p[0].toLowerCase())||typeof p[1]!=='string'||p[1].length>2048||/[\\r\\n\\x00]/.test(p[1])))throw Error('header not approved');\n" +
-		" }\n" +
-		"}"); err != nil {
+	if _, err = vm.RunString("var module={exports:{}};var exports=module.exports;"); err != nil {
 		return "", err
 	}
+	if _, err = vm.RunString("function dtvResponse(r,url){const values=Object.create(null);for(const [name,value] of Object.entries(r.headers||{})){if(typeof value==='string')values[String(name).toLowerCase()]=value;}const headers=Object.assign(Object.create(null),values);Object.defineProperties(headers,{get:{value:n=>values[String(n).toLowerCase()]??null,enumerable:false},has:{value:n=>Object.prototype.hasOwnProperty.call(values,String(n).toLowerCase()),enumerable:false},entries:{value:()=>Object.entries(values)[Symbol.iterator](),enumerable:false},keys:{value:()=>Object.keys(values)[Symbol.iterator](),enumerable:false},values:{value:()=>Object.values(values)[Symbol.iterator](),enumerable:false},forEach:{value:(fn,self)=>Object.entries(values).forEach(([k,v])=>fn.call(self,v,k,headers)),enumerable:false},[Symbol.iterator]:{value:()=>Object.entries(values)[Symbol.iterator](),enumerable:false}});return {status:r.status,ok:r.status>=200&&r.status<300,url:String(url),redirected:false,headers,text:async()=>r.body,json:async()=>JSON.parse(r.body)};}function dtvProjectionOptions(opts){if(!opts||typeof opts!=='object'||Array.isArray(opts))throw Error('unsupported fetch options');if(Object.keys(opts).some(k=>!['method','headers','timeoutMs','redirect'].includes(k))||String(opts.method||'GET').toUpperCase()!=='GET')throw Error('public GET only');if(opts.redirect!==undefined&&!['manual','error'].includes(opts.redirect))throw Error('redirect not approved');if(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))throw Error('invalid timeout');if(opts.headers!==undefined&&opts.headers!==null){if(typeof opts.headers!=='object')throw Error('invalid headers');const pairs=Array.isArray(opts.headers)?opts.headers:Object.entries(opts.headers);if(pairs.length>32||pairs.some(p=>!Array.isArray(p)||p.length!==2||typeof p[0]!=='string'||!['user-agent','referer','accept'].includes(p[0].toLowerCase())||typeof p[1]!=='string'||p[1].length>2048||/[\\r\\n\\x00]/.test(p[1])))throw Error('header not approved');}}"); err != nil {
+		return "", err
+	}
+
 	if len(activeDomains) > 0 {
 		client := publicClient(activeDomains...)
 		defer client.CloseIdleConnections()
