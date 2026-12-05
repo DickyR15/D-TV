@@ -3246,7 +3246,10 @@ class _PlayerScreenState extends State<PlayerScreen>
             previous.session,
             'fallback_previous_before_open',
           );
-          if (_closed || ticket != _generation) return;
+          if (_closed || ticket != _generation) {
+            await _releasePlayback(plan.session, 'stale_after_route_release');
+            return;
+          }
         }
         if (plan.url.isEmpty) {
           throw AppFailure('片源未提供播放網址，請重試');
@@ -3382,6 +3385,12 @@ class _PlayerScreenState extends State<PlayerScreen>
           await _setPlaybackProperty(platform, 'network-timeout', '20');
         }
         setupMs = setupClock.elapsedMilliseconds;
+        // Native setup awaits can finish after a new episode has been selected.
+        // Do not open a superseded URL or install its session on the player.
+        if (_closed || ticket != _generation) {
+          await _releasePlayback(plan.session, 'stale_after_player_setup');
+          return;
+        }
         _plan = plan;
         installed = true;
         DiaryService.add(

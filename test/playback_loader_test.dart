@@ -82,6 +82,37 @@ void main() {
     await loader.close();
   });
 
+  test('a late fixture plan cannot replace a newer clear episode', () async {
+    final repository = DeferredRepository();
+    final loader = PlaybackLoader(repository);
+    final first = loader.load(FixtureRepository.free, episode(1));
+    await tick();
+    final next = loader.load(FixtureRepository.free, episode(2));
+    await tick();
+
+    const clear = PlaybackPlan(
+      url: 'http://127.0.0.1:51037/fixture-two/media.mp4',
+      session: 'clear-session',
+    );
+    repository.pending[2]!.complete(clear);
+    final current = await next;
+    expect(current, same(clear));
+
+    repository.pending[1]!.complete(
+      const PlaybackPlan(
+        url: 'http://127.0.0.1:51037/fixture-one/media.mp4',
+        headers: {'User-Agent': 'DTV-generated-fixture'},
+        decryptionKey: '00112233445566778899aabbccddeeff',
+        session: 'stale-fixture',
+      ),
+    );
+    expect(await first, isNull);
+    expect(current?.decryptionKey, isEmpty);
+    expect(current?.headers, isEmpty);
+    expect(repository.released, ['stale-fixture']);
+    await loader.close();
+  });
+
   test('a stale failure does not replace the new playback result', () async {
     final repository = DeferredRepository();
     final loader = PlaybackLoader(repository);
