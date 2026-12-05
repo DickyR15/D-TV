@@ -627,7 +627,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 		}
 		call = &nativeCoverCall{done: make(chan struct{})}
 		cache.pending[key] = call
-		go cache.fetch(key, drama, referer, fallback, call)
+		go cache.fetch(key, drama, referer, call)
 	}
 	cache.mu.Unlock()
 	// If an expired but verified image exists, show it immediately. The
@@ -644,7 +644,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	}
 }
 
-func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer, fallback string, call *nativeCoverCall) {
+func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer string, call *nativeCoverCall) {
 	coverSource := canonicalProviderSource(drama.Source)
 	if coverSource == "" {
 		coverSource = sourceFromDramaID(drama.ID)
@@ -727,11 +727,9 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer, fal
 			call.path = path
 		}
 	}
-	if err != nil && fallback != "" && !isPermanentMissingCover(err) {
-		if _, statErr := os.Stat(fallback); statErr == nil {
-			call.path, err = fallback, nil
-		}
-	}
+	// Expired images are returned directly to non-forced callers by
+	// loadAddress. Preserve the actual refresh error in the shared call:
+	// an explicit retry may have joined this in-flight refresh.
 	if isPermanentMissingCover(err) {
 		// A confirmed 404/410 means this exact poster URL has been removed.
 		// Do not keep showing an expired image from the same URL's cache.
