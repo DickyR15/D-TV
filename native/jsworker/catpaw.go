@@ -307,35 +307,7 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 	if _, err = vm.RunString(req.Script); err != nil {
 		return "", errors.New("片源 JS 初始化失敗")
 	}
-	fn, err := vm.RunString("(async function(method,raw){\n" +
-		" const candidates=[module.exports,module.exports&&module.exports.default,typeof spider===\"undefined\"?null:spider,globalThis];\n" +
-		" if(method===\"meta\"){\n" +
-		"  const value=typeof spider!==\"undefined\"&&spider&&spider.meta!=null?spider.meta:(typeof meta!==\"undefined\"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);\n" +
-		"  if(!value||typeof value!==\"object\"||Array.isArray(value))throw Error(\"invalid metadata\");\n" +
-		"  return JSON.stringify(value);\n" +
-		" }\n" +
-		" const names=({\n" +
-		"  home:[\"home\",\"homeContent\"],\n" +
-		"  homeVod:[\"homeVod\",\"homeVideoContent\"],\n" +
-		"  category:[\"category\",\"categoryContent\"],\n" +
-		"  detail:[\"detail\",\"detailContent\"],\n" +
-		"  search:[\"search\",\"searchContent\"],\n" +
-		"  play:[\"play\",\"player\",\"playerContent\"],\n" +
-		"  player:[\"player\",\"play\",\"playerContent\"]\n" +
-		" })[method]||[method];\n" +
-		" let api=null,selected=\"\";\n" +
-		" for(const name of names){\n" +
-		"  api=candidates.find(x=>x&&typeof x[name]===\"function\");\n" +
-		"  if(api){selected=name;break;}\n" +
-		" }\n" +
-		" if(!api)throw Error(\"缺少片源函式\");\n" +
-		" if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");\n" +
-		" const args=JSON.parse(raw);\n" +
-		" if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];\n" +
-		" if(selected===\"homeContent\"&&args.length===0)args.push(true);\n" +
-		" const value=await api[selected](...args);\n" +
-		" return typeof value===\"string\"?value:JSON.stringify(value);\n" +
-		"})"
+	fn, err := vm.RunString("(async function(method,raw){const candidates=[module.exports,module.exports&&module.exports.default,typeof spider===\"undefined\"?null:spider,globalThis];if(method===\"meta\"){const value=typeof spider!==\"undefined\"&&spider&&spider.meta!=null?spider.meta:(typeof meta!==\"undefined\"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);if(!value||typeof value!==\"object\"||Array.isArray(value))throw Error(\"invalid metadata\");return JSON.stringify(value);}const names=({home:[\"home\",\"homeContent\"],homeVod:[\"homeVod\",\"homeVideoContent\"],category:[\"category\",\"categoryContent\"],detail:[\"detail\",\"detailContent\"],search:[\"search\",\"searchContent\"],play:[\"play\",\"player\",\"playerContent\"],player:[\"player\",\"play\",\"playerContent\"]})[method]||[method];let api=null,selected=\"\";for(const name of names){api=candidates.find(x=>x&&typeof x[name]===\"function\");if(api){selected=name;break;}}if(!api)throw Error(\"缺少片源函式\");if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");const args=JSON.parse(raw);if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];if(selected===\"homeContent\"&&args.length===0)args.push(true);const value=await api[selected](...args);return typeof value===\"string\"?value:JSON.stringify(value);})")
 if err != nil {
 return "", err
 }
