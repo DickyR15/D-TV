@@ -120,3 +120,29 @@ func TestReviewedCatPawApprovedJSONPostMetadata(t *testing.T) {
  if _,err:=callReviewedCatPawWithMetadata(context.Background(),script,"search",nil,nil,broker);err==nil||calls!=3{t.Fatal("denial was not preserved")}
  if _,err:=callReviewedCatPawWithMetadata(context.Background(),script,"play",nil,nil,broker);err==nil||calls!=3{t.Fatal("metadata permission leaked into playback")}
 }
+
+func TestReviewedCatPawMetadataJSONResponseClassification(t *testing.T) {
+ const address="https://metadata.example.test/catalog"
+ for _,tc:=range []struct{body string;status int;want string}{
+  {"",200,"metadata JSON empty"},
+  {" \r\n",200,"metadata JSON empty"},
+  {"",204,"metadata JSON empty"},
+  {"invalid-private-response",200,"metadata JSON invalid"},
+  {"private-denial",444,"metadata response rejected"},
+ }{
+  calls:=0
+  broker:=&manifestHTTPHost{
+   client:&http.Client{Transport:manifestV1FixtureTransport(func(req *http.Request)(*http.Response,error){
+    calls++
+    return &http.Response{StatusCode:tc.status,Body:io.NopCloser(strings.NewReader(tc.body)),Header:http.Header{}},nil
+   })},
+   grants:map[string]manifestHTTPGrant{address:{methods:map[string]bool{"GET":true}}},limit:1,
+  }
+  const script=`module.exports.search=async()=>{
+   const r=await fetch("https://metadata.example.test/catalog");
+   try{await r.json();return {error:"unexpected success"};}catch(e){return {error:e.message};}
+  }`
+  got,err:=callReviewedCatPawWithMetadata(context.Background(),script,"search",nil,nil,broker)
+  if err!=nil||got!=`{"error":"`+tc.want+`"}`||calls!=1{t.Fatalf("response classification: %s %v calls=%d",got,err,calls)}
+ }
+}

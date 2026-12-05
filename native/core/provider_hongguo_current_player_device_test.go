@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -307,5 +308,21 @@ func TestHongguoCurrentPlayerRegistrationInvalid200Diagnostics(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHongguoRegistrationProtocolSummary(t *testing.T) {
+	for _, tc := range []struct {
+		response *http.Response
+		want     string
+	}{
+		{nil, "httpProtocol=unknown tlsVersion=unknown"},
+		{&http.Response{ProtoMajor: 1, ProtoMinor: 1}, "httpProtocol=1.1 tlsVersion=unknown"},
+		{&http.Response{ProtoMajor: 2, TLS: &tls.ConnectionState{Version: tls.VersionTLS13}}, "httpProtocol=2 tlsVersion=1.3"},
+		{&http.Response{ProtoMajor: 1, ProtoMinor: 1, TLS: &tls.ConnectionState{Version: tls.VersionTLS12}}, "httpProtocol=1.1 tlsVersion=1.2"},
+	} {
+		if got := hongguoRegistrationProtocolSummary(tc.response); got != tc.want {
+			t.Fatalf("protocol summary = %q, want %q", got, tc.want)
+		}
 	}
 }

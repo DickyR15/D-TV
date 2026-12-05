@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -297,6 +298,33 @@ func hongguoRegistrationClientLabel(response *http.Response) string {
 	}
 }
 
+// Record negotiated protocol versions only, never TLS fingerprints, request
+// headers, session identifiers or the contents of a registration response.
+func hongguoRegistrationProtocolSummary(response *http.Response) string {
+	protocol, version := "unknown", "unknown"
+	if response != nil {
+		switch {
+		case response.ProtoMajor == 1 && response.ProtoMinor == 0:
+			protocol = "1.0"
+		case response.ProtoMajor == 1 && response.ProtoMinor == 1:
+			protocol = "1.1"
+		case response.ProtoMajor == 2:
+			protocol = "2"
+		case response.ProtoMajor == 3:
+			protocol = "3"
+		}
+		if response.TLS != nil {
+			switch response.TLS.Version {
+			case tls.VersionTLS12:
+				version = "1.2"
+			case tls.VersionTLS13:
+				version = "1.3"
+			}
+		}
+	}
+	return "httpProtocol=" + protocol + " tlsVersion=" + version
+}
+
 func (downloader *Downloader) recordHongguoRegistrationResponse(
 	response *http.Response,
 	body []byte,
@@ -313,7 +341,7 @@ func (downloader *Downloader) recordHongguoRegistrationResponse(
 		host = strings.ToLower(response.Request.URL.Hostname())
 	}
 	level := "warning"
-	message := fmt.Sprintf("stage=%s elapsedMs=%d", stage, elapsed.Milliseconds())
+	message := fmt.Sprintf("stage=%s elapsedMs=%d %s", stage, elapsed.Milliseconds(), hongguoRegistrationProtocolSummary(response))
 	if successful {
 		level = "info"
 		message += " registration=success"

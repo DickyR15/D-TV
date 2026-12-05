@@ -74,7 +74,11 @@ func installReviewedCatPawMetadataFetch(ctx context.Context, vm *goja.Runtime, b
   const ok=status>=200&&status<300;
   return Object.freeze({status,ok,url:address,
     text:async()=>{if(!ok)throw Error("metadata response rejected");return body;},
-    json:async()=>{if(!ok)throw Error("metadata response rejected");return JSON.parse(body);}
+    json:async()=>{
+      if(!ok)throw Error("metadata response rejected");
+      if(body.trim().length===0)throw Error("metadata JSON empty");
+      try{return JSON.parse(body);}catch(e){throw Error("metadata JSON invalid");}
+    }
   });
  }});
  })()`)
