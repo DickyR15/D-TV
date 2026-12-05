@@ -3,6 +3,19 @@ import 'package:hgtv/windows_egl_recovery.dart';
 
 void main() {
   final origin = DateTime.utc(2026);
+  test('two independent startup surface failures suggest software only in this run', () {
+    final hints = WindowsStartupSurfaceFailures();
+    expect(hints.preferSoftware, isFalse);
+    hints.recordFailure();
+    expect(hints.preferSoftware, isFalse);
+    hints.recordFailure();
+    expect(hints.preferSoftware, isTrue);
+    hints.recordFailure();
+    expect(hints.count, 2);
+    hints.reset();
+    expect(hints.count, 0);
+    expect(hints.preferSoftware, isFalse);
+  });
   test('one recovery after five seconds of advancing playback without video', () {
     final policy = WindowsEglRecovery();
     bool tick(int second, {bool eligible = true, bool video = false, int? position}) =>

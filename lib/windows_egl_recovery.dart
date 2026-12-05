@@ -36,3 +36,19 @@ class WindowsEglRecovery {
     return true;
   }
 }
+
+/// Process-local rendering hint. The caller records at most one explicit
+/// pre-media EGL surface failure per hardware controller. A single warning
+/// does not change the automatic mode. Never persist this preference or
+/// use it to authorize/retry a media source.
+class WindowsStartupSurfaceFailures {
+  int _count = 0;
+  int get count => _count;
+  bool get preferSoftware => _count >= 2;
+
+  void recordFailure() {
+    if (_count < 2) _count++;
+  }
+
+  void reset() => _count = 0;
+}

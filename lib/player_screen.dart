@@ -232,6 +232,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   final _windowsEglRecovery = WindowsEglRecovery();
   static const _windowsSoftwareRenderingKey = 'windowsSoftwareVideoRendering';
   static bool _windowsEglStartupFailedThisRun = false;
+  static final _windowsStartupSurfaceFailures = WindowsStartupSurfaceFailures();
+  bool _countedStartupSurfaceFailure = false;
   bool _tvDecoderPolicyMigrated = false;
   bool _portraitBlurDefaultMigrationRequested = false;
   // Android MPV Embed renders MediaCodec frames into the Flutter Texture
@@ -415,7 +417,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         (widget.windowsSoftwareRenderingOverride ||
             windowsSoftwareRenderingForStartup(
               savedPreference: widget.store.preferences.getBool(_windowsSoftwareRenderingKey),
-              previousStartupEglFailure: _windowsEglStartupFailedThisRun,
+              previousStartupEglFailure: _windowsEglStartupFailedThisRun ||
+                  _windowsStartupSurfaceFailures.preferSoftware,
             ));
     if (Platform.isWindows) {
       DiaryService.add('[VideoOutput] windows_rendering=${_windowsSoftwareRendering ? 'software' : 'hardware'} initial_hwdec=${_windowsSoftwareRendering ? 'no' : 'd3d11va-copy'}');
@@ -525,6 +528,13 @@ class _PlayerScreenState extends State<PlayerScreen>
             log.prefix.toLowerCase().contains('dxva2-egl') &&
             lowerLog.contains('failed to create egl surface')) {
           _windowsEglFailure = true;
+          if (!_closed && !_windowsSoftwareRendering && _plan == null &&
+              !_countedStartupSurfaceFailure && widget.playerFactory == null &&
+              widget.videoBuilder == null && !widget.desktopMiniPlayer) {
+            _countedStartupSurfaceFailure = true;
+            _windowsStartupSurfaceFailures.recordFailure();
+            DiaryService.add('[VideoOutput] windows_startup_surface_failure count=${_windowsStartupSurfaceFailures.count} prefer_software=${_windowsStartupSurfaceFailures.preferSoftware}');
+          }
           DiaryService.add(
             '[VideoOutput] windows_egl_surface_failure generation=$_generation phase=${_plan == null ? 'before_media' : 'media_prepared'}',
           );
@@ -705,6 +715,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         return;
       }
       final state = _player.state;
+      if (Platform.isWindows && !_windowsSoftwareRendering &&
+          state.playing && (state.width ?? 0) > 0 && (state.height ?? 0) > 0) {
+        _windowsStartupSurfaceFailures.reset();
+      }
       final now = DateTime.now();
       if (_windowsEglRecovery.observe(
         eligible: _canRecoverWindowsEgl && _foreground && _playIntent &&
@@ -3457,9 +3471,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (!_closed && mounted && ticket == _generation) {
         if (Platform.isWindows && _windowsEglFailure && !_windowsSoftwareRendering &&
             _plan == null && prepared == null) {
-          // No media was resolved. A stale EGL warning does not establish
-          // a rendering failure and must not change the next player's mode.
-          DiaryService.add('[VideoOutput] windows_egl_hint_ignored reason=no_media_plan');
+          // Keep the source error separate; never retry or alter its media plan.
+          // Repeated failures across separate controllers can only affect
+          // subsequent automatic rendering selection in this process.
+          DiaryService.add('[VideoOutput] windows_egl_no_media_plan prefer_software=${_windowsStartupSurfaceFailures.preferSoftware}');
         }
         if (prepared != null && identical(_plan, prepared)) {
           _acceptErrors = true;
