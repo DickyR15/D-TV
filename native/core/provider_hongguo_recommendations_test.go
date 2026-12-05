@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -55,5 +56,25 @@ func TestHongguoFeedRecommendationsKeepSessionAndSkipRepeats(t *testing.T) {
 				t.Fatal("feed offsets did not advance by page", offsets)
 			}
 		})
+	}
+}
+
+func TestHongguoFeedRejectsInvalidSessionBeforeRetry(t *testing.T) {
+	for _, session := range []string{"bad\nvalue", "bad\x00value", strings.Repeat("x", 4097)} {
+		calls := 0
+		transport := sourceFixtureTransport(func(request *http.Request) (*http.Response, error) {
+			calls++
+			body, _ := json.Marshal(map[string]any{"code": 0, "data": map[string]any{"tab_item": []any{
+				map[string]any{"tab_type": 16, "session_id": session, "cell_data": []any{}},
+			}}})
+			return sourceFixtureResponse(request, http.StatusOK, string(body)), nil
+		})
+		engine := sourceFixtureEngine(t, transport)
+		if _, err := engine.nativeRecommendations(context.Background(), nativeInput{Category: "home_feed"}); err == nil {
+			t.Fatal("invalid session accepted")
+		}
+		if calls != 1 {
+			t.Fatalf("invalid session must stop pagination, got %d calls", calls)
+		}
 	}
 }

@@ -59,8 +59,11 @@ func (engine *nativeEngine) nativeRecommendations(ctx context.Context, input nat
 		state = nativeRecommendationState{Query: hongguoRecommendationQuery{Genre: genre}, HasMore: true}
 	}
 	page, err := engine.downloader.fetchHongguoRecommendations(ctx, state.Query)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nativeCatalogResult{}, ctxErr
+	}
 	if err != nil {
-		if len(cached.Items) == 0 || errors.Is(err, context.Canceled) {
+		if len(cached.Items) == 0 || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nativeCatalogResult{}, err
 		}
 		cached.Fresh = false
