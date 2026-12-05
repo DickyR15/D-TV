@@ -27,12 +27,12 @@ const ScriptLimit = 512<<10
 const ResultLimit = 256<<10
 
 type Request struct {
- Script string `json:"script"`
- Method string `json:"method"`
- Args []any `json:"args"`
- AllowedHost     string   json:"allowedHost,omitempty"
-	ApprovedDomains []string `json:"approvedDomains,omitempty"`
- PublicPages map[string]string `json:"publicPages,omitempty"`
+	Script          string            `json:"script"`
+	Method          string            `json:"method"`
+	Args            []any             `json:"args"`
+	AllowedHost     string            `json:"allowedHost,omitempty"`
+	ApprovedDomains []string          `json:"approvedDomains,omitempty"`
+	PublicPages     map[string]string `json:"publicPages,omitempty"`
 }
 
 var hostPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
