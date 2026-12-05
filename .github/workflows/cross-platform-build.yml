@@ -160,6 +160,16 @@ jobs:
         run: python -m unittest discover -s scripts -p test_prepare_android_mpv.py
       - name: Test Flutter suite
         run: flutter test --dart-define=ALL_SOURCES=true
+      - name: Install local headless playback test tools
+        if: github.event_name == 'push' && github.ref == 'refs/heads/review/goja-integration'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmpv-dev ffmpeg
+      - name: Verify generated local media through Flutter media_kit
+        if: github.event_name == 'push' && github.ref == 'refs/heads/review/goja-integration'
+        env:
+          DTV_LOCAL_MEDIA_KIT_TEST: '1'
+        run: flutter test test/playback_generated_media_test.dart --reporter expanded
       - name: Test standard edition primary sources
         run: >-
           flutter test --dart-define=ALL_SOURCES=false
