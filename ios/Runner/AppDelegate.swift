@@ -353,6 +353,85 @@ import WebKit
 // A nonpersistent WebKit content process, not a separate iOS executable.
 // Only explicit offline tests. No native host callbacks or account state.
 private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
+  // Detached template content stays inert: never attach parsed elements to
+  // the worker document. Match the Goja subset and its resource limits.
+  private static let offlineHTMLPrelude = #"""
+  (function(){
+    const bytes=new TextEncoder();
+    let calls=0,total=0;
+    function parse(raw){
+      raw=String(raw||"");
+      const size=bytes.encode(raw).length;
+      total+=size;
+      if(++calls>8||size>131072||total>262144)throw Error("HTML input limit");
+      const template=document.createElement("template");
+      template.innerHTML=raw;
+      let count=0;
+      function project(n,depth){
+        if(++count>4096||depth>64)throw Error("HTML structure limit");
+        if(n.nodeType===3)return {text:n.nodeValue||""};
+        if(n.nodeType!==1&&n.nodeType!==11)return null;
+        const tag=n.nodeType===11?"root":n.localName.toLowerCase();
+        if(["script","style","template"].includes(tag))return null;
+        const attrs=Object.create(null);
+        if(n.attributes){
+          if(n.attributes.length>64)throw Error("HTML attribute limit");
+          for(const a of n.attributes)attrs[a.name.toLowerCase()]=a.value;
+        }
+        const children=[];
+        for(const child of n.childNodes){const item=project(child,depth+1);if(item)children.push(item);}
+        return {tag,attrs,children};
+      }
+      const root=project(template.content,0);
+      if(bytes.encode(JSON.stringify(root)).length>524288)throw Error("HTML result limit");
+      return wrap([root]);
+    }
+    const children=n=>n.children||[];
+    const attrs=n=>n.attrs||{};
+    const clean=s=>s.replace(/\s+/g," ").trim();
+    function text(n){return n.tag?children(n).map(text).join(""):(n.text||"")}
+    function matches(n,s){
+      if(!n.tag||n.tag==="root")return false;
+      const m=/^([a-zA-Z][\w-]*|\*)?(?:([.#])([\w-]+))?$/.exec(s);
+      if(!m||!s)return false;
+      if(m[1]&&m[1]!=="*"&&n.tag!==m[1].toLowerCase())return false;
+      if(m[2]==="#")return attrs(n).id===m[3];
+      if(m[2]===".")return (attrs(n).class||"").split(/\s+/).includes(m[3]);
+      return true;
+    }
+    function find(roots,selector){
+      if(typeof selector!=="string"||selector.length>256||!selector.trim())return [];
+      const parts=selector.trim().split(/\s+/);
+      if(parts.length>8)throw Error("selector too long");
+      let list=roots;
+      for(const part of parts){
+        const found=new Set();
+        function walk(n){for(const c of children(n)){if(matches(c,part))found.add(c);walk(c)}}
+        for(const n of list)walk(n);
+        list=Array.from(found);
+      }
+      return list;
+    }
+    function wrap(nodes){
+      const result={
+        length:nodes.length,
+        text:()=>clean(nodes.map(text).join(" ")),
+        attr:name=>nodes.length&&typeof name==="string"?(Object.prototype.hasOwnProperty.call(attrs(nodes[0]),name.toLowerCase())?attrs(nodes[0])[name.toLowerCase()]:""):"",
+        find:selector=>wrap(find(nodes,selector)),
+        eq:i=>wrap(Number.isInteger(i)&&i>=0&&i<nodes.length?[nodes[i]]:[]),
+        first:()=>wrap(nodes.slice(0,1))
+      };
+      if(nodes.length===1){result.tag=nodes[0].tag;result.attrs=Object.assign(Object.create(null),attrs(nodes[0]));}
+      for(let i=0;i<nodes.length;i++){
+        const n=nodes[i];
+        Object.defineProperty(result,i,{enumerable:true,get:()=>wrap([n])});
+      }
+      return result;
+    }
+    globalThis.html=Object.freeze({parse});
+  })();
+  """#
+
   private var fetchBridge: ((String, @escaping (String?) -> Void) -> Void)?
   private var networkEnabled = false
   private var webView: WKWebView?
@@ -380,7 +459,9 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
     guard host.isEmpty || (publicPages.isEmpty && host.utf8.count <= 253) else { finish(nil); return }
     networkEnabled = !host.isEmpty
     fetchBridge = networkEnabled ? fetch : nil
-    self.request = ["script": script, "method": method, "args": args, "publicPages": publicPages, "networkEnabled": networkEnabled]
+    let offlineHTML = !networkEnabled && publicPages.isEmpty && method != "play" && method != "player"
+    self.request = ["script": script, "method": method, "args": args, "publicPages": publicPages, "networkEnabled": networkEnabled,
+                    "htmlPrelude": offlineHTML ? Self.offlineHTMLPrelude : ""]
     let timeout = DispatchWorkItem { [weak self] in self?.finish(nil) }
     self.timer = timeout
     DispatchQueue.main.asyncAfter(deadline: .now() + 35, execute: timeout)
@@ -419,7 +500,7 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
         + "var XMLHttpRequest=undefined,WebSocket=undefined,RTCPeerConnection=undefined;"
         + "function dtvResponse(r,url){ const values=Object.create(null); for(const [name,value] of Object.entries(r.headers||{})){ if(typeof value==='string')values[String(name).toLowerCase()]=value; } const headers=Object.assign(Object.create(null),values); Object.defineProperties(headers,{ get:{value:n=>values[String(n).toLowerCase()]??null,enumerable:false}, has:{value:n=>Object.prototype.hasOwnProperty.call(values,String(n).toLowerCase()),enumerable:false}, entries:{value:()=>Object.entries(values)[Symbol.iterator](),enumerable:false}, keys:{value:()=>Object.keys(values)[Symbol.iterator](),enumerable:false}, values:{value:()=>Object.values(values)[Symbol.iterator](),enumerable:false}, forEach:{value:(fn,self)=>Object.entries(values).forEach(([k,v])=>fn.call(self,v,k,headers)),enumerable:false}, [Symbol.iterator]:{value:()=>Object.entries(values)[Symbol.iterator](),enumerable:false} }); return {status:r.status,ok:r.status>=200&&r.status<300,url:String(url),redirected:false,headers, text:async()=>r.body,json:async()=>JSON.parse(r.body)}; } function dtvProjectionOptions(opts){ if(!opts||typeof opts!=='object'||Array.isArray(opts))throw Error('unsupported fetch options'); if(Object.keys(opts).some(k=>!['method','headers','timeoutMs','redirect'].includes(k))||String(opts.method||'GET').toUpperCase()!=='GET')throw Error('public GET only'); if(opts.redirect!==undefined&&!['manual','error'].includes(opts.redirect))throw Error('redirect not approved'); if(opts.timeoutMs!==undefined&&(!Number.isFinite(opts.timeoutMs)||opts.timeoutMs<=0))throw Error('invalid timeout'); if(opts.headers!==undefined&&opts.headers!==null){ if(typeof opts.headers!=='object')throw Error('invalid headers'); const pairs=Array.isArray(opts.headers)?opts.headers:Object.entries(opts.headers); if(pairs.length>32||pairs.some(p=>!Array.isArray(p)||p.length!==2||typeof p[0]!=='string'||!['user-agent','referer','accept'].includes(p[0].toLowerCase())||typeof p[1]!=='string'||p[1].length>2048||/[\\\\r\\\\n\\\\x00]/.test(p[1])))throw Error('header not approved'); } }"
         + "var fetch=networkEnabled?async function(url,opts){opts=opts||{};if(typeof opts!=='object'||Array.isArray(opts)||Object.keys(opts).some(k=>!['method','headers','body','redirect','timeoutMs'].includes(k)))throw Error('unsupported fetch options');const raw=JSON.stringify({url:String(url),...opts});const r=JSON.parse(await window.webkit.messageHandlers.dtvHTTP.postMessage(raw));return dtvResponse(r,url);}:Object.keys(publicPages).length?async function(url,opts){opts=opts||{};dtvProjectionOptions(opts);if(!Object.prototype.hasOwnProperty.call(publicPages,String(url)))throw Error('public page not approved');return dtvResponse({status:200,headers:{'content-type':'text/html'},body:publicPages[String(url)]},url);}:undefined;globalThis.fetch=fetch;"
-        + script + "\\n;const candidates=[module.exports,module.exports&&module.exports.default,typeof spider==='undefined'?null:spider,globalThis];"
+        + htmlPrelude + "\\n;" + script + "\\n;const candidates=[module.exports,module.exports&&module.exports.default,typeof spider==='undefined'?null:spider,globalThis];"
         + "const names=({home:['home','homeContent'],homeVod:['homeVod','homeVideoContent'],category:['category','categoryContent'],detail:['detail','detailContent'],search:['search','searchContent'],play:['play','player','playerContent'],player:['player','play','playerContent']})[method]||[method];"
         + "let api=null,selected='';for(const name of names){api=candidates.find(x=>x&&typeof x[name]==='function');if(api){selected=name;break;}}"
         + "if(!api)throw Error('unsupported');"

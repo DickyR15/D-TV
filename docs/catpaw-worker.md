@@ -33,3 +33,7 @@
 ## 共用離線 HTML 宿主
 
 內建 Goja 與獨立 Goja 工作程序共用有界的純 HTML 解析器（html.parse、find、text、attr、eq、first、length），僅限離線資料操作。網路模式、播放操作及原有網路與媒體授權邊界維持不變。iOS WebKit 宿主尚未同步。
+
+## iOS WebKit 離線 HTML 相容層
+
+iOS 的非持久 WebKit 測試宿主加入同樣的 html.parse/find/text/attr/eq/first/length 基本介面與輸入、呼叫次數、節點數、深度限制。使用不插入頁面的 template 內容作為純資料，既有 CSP 與外部資源封鎖維持不變；僅離線資料操作注入，網路與播放操作不注入。不宣稱完整 DOM 或與 Goja 逐位元一致（不同 HTML parser），需要 iOS 編譯及實機驗證。
