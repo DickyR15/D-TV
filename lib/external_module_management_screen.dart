@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'core_bridge.dart';
+import 'external_module_capability_review.dart';
 import 'local_store.dart';
 import 'source_module_import.dart';
 
@@ -31,6 +32,8 @@ class _ExternalModuleManagementScreenState
   bool _busy = false;
   String _message = '';
   List<ImportedSourceModule> _items = [];
+  ExternalModuleCapabilityReviews get _reviews =>
+      ExternalModuleCapabilityReviews(widget.store.preferences);
 
   bool get _allowed => mounted && !widget.store.locked &&
       widget.store.profile.admin && widget.store.profileEpoch == _epoch;
@@ -141,6 +144,13 @@ class _ExternalModuleManagementScreenState
     }
     if (FileSystemEntity.typeSync(target.path, followLinks: false) != FileSystemEntityType.notFound) {
       throw const FormatException('此模組已存在，未覆寫');
+    }
+    // A new import must not recover an orphaned review from an older install.
+    await _reviews.clear(item.digest);
+    if (!_allowed) return;
+    if (replacing != null) {
+      await _reviews.clear(replacing.digest);
+      if (!_allowed) return;
     }
     target.createSync(exclusive: true);
     try {
@@ -254,6 +264,62 @@ class _ExternalModuleManagementScreenState
     );
   }
 
+  Future<void> _editCapabilityReview(ImportedSourceModule item) async {
+    final requested = _reviews.read(item.digest).toSet();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('外部模組權限申請'),
+          content: SingleChildScrollView(child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('僅記錄待審查的權限，不會授予網路、媒體或播放能力。'
+                  '每個腳本版本需獨立審查。'),
+              SelectableText(item.digest),
+              for (final capability in ExternalModuleCapabilityReviews.capabilities)
+                CheckboxListTile(
+                  title: Text(switch (capability) {
+                    'network' => '網路存取（network）',
+                    'media' => '媒體來源（media）',
+                    _ => '播放（playback）',
+                  }),
+                  value: requested.contains(capability),
+                  onChanged: (checked) => setDialogState(() {
+                    if (checked == true) {
+                      requested.add(capability);
+                    } else {
+                      requested.remove(capability);
+                    }
+                  }),
+                ),
+            ],
+          )),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(context, true),
+                child: const Text('儲存申請')),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !_allowed) return;
+    final dir = await _directory();
+    if (!_allowed) return;
+    final file = File(p.join(dir.path, '${item.digest}.js'));
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.file ||
+        file.lengthSync() > sourceModuleImportLimit ||
+        ImportedSourceModule.inspect(file.readAsBytesSync()).digest != item.digest) {
+      throw const FormatException('模組內容已變更，請重新整理');
+    }
+    if (!_allowed) return;
+    await _reviews.save(item.digest, requested);
+    if (_allowed) setState(() => _message = requested.isEmpty
+        ? '已撤銷權限申請；仍為離線預覽'
+        : '已儲存待審查權限；尚未核准或啟用');
+  }
+
   Future<void> _delete(ImportedSourceModule item) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -273,6 +339,8 @@ class _ExternalModuleManagementScreenState
     if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.file) {
       throw const FormatException('模組檔案不存在或格式無效');
     }
+    await _reviews.clear(item.digest);
+    if (!_allowed) return;
     await file.delete();
     await _refresh();
   }
@@ -295,10 +363,16 @@ class _ExternalModuleManagementScreenState
           for (final item in _items)
             ListTile(
               title: Text(item.sourceId),
-              subtitle: Text('${item.version} · ${item.interface}\n未啟用'),
+              subtitle: Text('${item.version} · ${item.interface}\n未啟用'
+                  '${_reviews.read(item.digest).isEmpty ? "" : "\n待審查：${_reviews.read(item.digest).join(", ")}"}'),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  IconButton(
+                    tooltip: '權限申請（尚未核准）',
+                    icon: const Icon(Icons.security),
+                    onPressed: _busy ? null : () => _run(() => _editCapabilityReview(item)),
+                  ),
                   IconButton(
                     tooltip: '離線測試模組',
                     icon: const Icon(Icons.science_outlined),
