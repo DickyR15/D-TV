@@ -210,6 +210,7 @@ type nativeEngine struct {
 	manifestCatalogState *manifestStateStore
 	manifestMetadataCache *manifestMetadataCache
 	hongguoManifestCloud hongguoManifestCloudState
+	hongguoPrivateReviewOnce sync.Once
 	lanMu            sync.Mutex
 	lan              *nativeLANServer
 	settingsMu       sync.Mutex
@@ -581,6 +582,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 		engine.downloader.checkHongguoPublicModuleUpdate()
 		engine.downloader.checkHongguoCandidateOnce()
 		engine.startHongguoManifestCloud()
+		engine.hongguoPrivateReviewOnce.Do(func(){
+			engine.checkPrivateHongguoSourceCache(refreshContext)
+		})
 		return map[string]any{
 			"version": "0.2.17",
 			"standalone": true,
