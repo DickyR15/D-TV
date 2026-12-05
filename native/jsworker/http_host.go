@@ -119,7 +119,7 @@ func performPublicFetch(parent context.Context,client *http.Client,host,raw stri
 // FetchPublic is the main-process network broker used by mobile isolated
 // workers. The caller binds the host to the administrator's current job.
 func FetchPublic(ctx context.Context, host, raw string)(any,error){
- if !hostPattern.MatchString(host)||strings.HasSuffix(host,".local")||strings.HasSuffix(host,".localhost"){return nil,errors.New("網路主機未核准")}
+ if !validPublicHost(host){return nil,errors.New("網路主機未核准")}
  client:=publicClient(host)
  defer client.CloseIdleConnections()
  return performPublicFetch(ctx,client,host,raw)
@@ -137,7 +137,7 @@ func decodePublicHeaders(raw json.RawMessage)(map[string][]string,error){
  count,total:=0,0
  add:=func(key,value string)bool{
   count++;total+=len(key)+len(value)
-  if count>32||total>8192||len(key)>128||!token.MatchString(key)||len(value)>2048||strings.ContainsAny(value,"\r\n\x00"){return false}
+  if count>32||total>8192||len(key)>128||!token.MatchString(key)||len(value)>2048||strings.IndexFunc(value,func(r rune)bool{return (r<32&&r!='\t')||r==127})>=0{return false}
   key=strings.ToLower(key)
   out[key]=append(out[key],strings.TrimSpace(value))
   return true

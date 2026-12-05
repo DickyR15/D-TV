@@ -54,9 +54,28 @@ func publicIP(ip netip.Addr) bool {
  return true
 }
 
+// Host names are validated independently of URL parsing. A valid public
+// destination is necessary but never sufficient to authorize a plugin.
+func validPublicHost(host string) bool {
+ if len(host)>253||!hostPattern.MatchString(host){return false}
+ for _,suffix:=range []string{".localhost",".local",".internal",".home.arpa",".onion"}{
+  if strings.HasSuffix(host,suffix){return false}
+ }
+ return true
+}
+
+func publicDialIP(ips []netip.Addr)(netip.Addr,error){
+ if len(ips)==0{return netip.Addr{},errors.New("主機解析失敗")}
+ // Refuse the entire answer set if any address is non-public.
+ for _,ip:=range ips{
+  if ip.Zone()!=""||!publicIP(ip){return netip.Addr{},errors.New("禁止非公開網路")}
+ }
+ return ips[0].Unmap(),nil
+}
+
 func allowedURL(raw,host string) (*url.URL,error) {
  u,err:=url.Parse(raw)
- if err!=nil||len(raw)>2048||u.Scheme!="https"||u.Host!=host||u.User!=nil||u.Fragment!=""||u.Opaque!=""{
+ if !validPublicHost(host)||err!=nil||len(raw)>2048||u.Scheme!="https"||u.Host!=host||u.User!=nil||u.Fragment!=""||u.Opaque!=""{
   return nil,errors.New("只允許核准主機的 HTTPS 公開網址")
  }
  return u,nil
@@ -67,14 +86,17 @@ func publicClient(host string) *http.Client {
   Proxy:nil,
   DisableKeepAlives:true,
   ResponseHeaderTimeout:3*time.Second,
+  TLSHandshakeTimeout:3*time.Second,
+  MaxResponseHeaderBytes:64<<10,
   DialContext:func(ctx context.Context,network,address string)(net.Conn,error){
    name,port,err:=net.SplitHostPort(address)
-   if err!=nil||name!=host||port!="443"{return nil,errors.New("網路目的地未核准")}
+   if err!=nil||!validPublicHost(host)||name!=host||port!="443"{return nil,errors.New("網路目的地未核准")}
    ips,err:=net.DefaultResolver.LookupNetIP(ctx,"ip",name)
-   if err!=nil||len(ips)==0{return nil,errors.New("主機解析失敗")}
-   // Refuse mixed public/private DNS answers, pin the actual dial address.
-   for _,ip:=range ips {if !publicIP(ip){return nil,errors.New("禁止非公開網路")}}
-   return (&net.Dialer{Timeout:3*time.Second}).DialContext(ctx,network,net.JoinHostPort(ips[0].String(),port))
+   if err!=nil{return nil,errors.New("主機解析失敗")}
+   ip,err:=publicDialIP(ips)
+   if err!=nil{return nil,err}
+   // Dial the checked address, not the hostname, to prevent a second DNS lookup.
+   return (&net.Dialer{Timeout:3*time.Second}).DialContext(ctx,network,net.JoinHostPort(ip.String(),port))
   },
  }
  return &http.Client{Transport:transport,Timeout:4*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
@@ -103,7 +125,7 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
  case "meta","feed":
   if req.AllowedHost!="" || len(req.PublicPages)>0 {return "",errors.New("此片源函式僅支援離線資料解析")}
  default:return "",errors.New("不支援的片源函式")}
- if req.AllowedHost!=""&&((!networkEnabled&&broker==nil)||!hostPattern.MatchString(req.AllowedHost)||strings.HasSuffix(req.AllowedHost,".local")||strings.HasSuffix(req.AllowedHost,".localhost")){
+ if req.AllowedHost!=""&&((!networkEnabled&&broker==nil)||!validPublicHost(req.AllowedHost)){
   return "",errors.New("網路主機未核准")
  }
  if len(req.PublicPages)>1 || (len(req.PublicPages)>0 && (req.AllowedHost!="" || req.Method!="play")) {return "",errors.New("公開網頁橋接用途無效")}
