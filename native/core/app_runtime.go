@@ -585,7 +585,14 @@ func nativeDispatch(input nativeInput) (any, error) {
 		engine.downloader.checkHongguoCandidateOnce()
 		engine.startHongguoManifestCloud()
 		engine.hongguoPrivateReviewOnce.Do(func(){
-			engine.checkPrivateHongguoSourceCache(refreshContext)
+			// Optional cache updates get their own bounded context. A failed
+			// download must not block the other sources from opening.
+			updateCtx,stop:=context.WithTimeout(context.Background(),8*time.Second)
+			defer stop()
+			engine.checkAuthorizedSourceFeed(updateCtx)
+			if developerPrivateSourceAccess=="true" {
+				engine.checkPrivateHongguoSourceCache(updateCtx)
+			}
 		})
 		return map[string]any{
 			"version": "0.2.17",
@@ -632,7 +639,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return catPawRuntimeProbe(ctx)
 	case "hongguoUpdateStatus":
 		return engine.hongguoManifestCloud.updateStatus.snapshot(), nil
+	case "authorizedSourceFeedStatus":
+		return engine.authorizedSourceFeedStatus(),nil
 	case "privateSourceCache":
+		if developerPrivateSourceAccess!="true" {return nil,errors.New("僅開發測試版本提供私有庫管理")}
 		switch input.Command {
 		case "status":
 			return engine.privateSourceStatus(),nil

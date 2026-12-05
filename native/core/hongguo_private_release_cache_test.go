@@ -34,6 +34,9 @@ func TestPrivateSignedReleaseRecovery(t *testing.T){
  state,err=scanPrivateReleases(root,pub)
  if err!=nil||state.high!=25||state.valid.Revision!=24||!state.damaged{t.Fatal("recovery lost previous revision",err)}
  if _,err:=installPrivateRelease(ctx,root,pub,first);err==nil{t.Fatal("damaged cache allowed downgrade")}
+ if _,err:=installPrivateRelease(ctx,root,pub,second);err!=nil{t.Fatal("signed same revision repair failed",err)}
+ state,err=scanPrivateReleases(root,pub)
+ if err!=nil||state.damaged||state.valid.Revision!=25{t.Fatal("repair not verified",err)}
 }
 
 func TestPrivateSignedReleaseDownloadContract(t *testing.T){

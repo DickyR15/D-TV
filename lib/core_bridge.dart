@@ -712,6 +712,9 @@ class NativeRepository extends AppRepository {
     });
   }
 
+  Future<Map<String,dynamic>> authorizedSourceFeedStatus() =>
+      _call({'action': 'authorizedSourceFeedStatus'});
+
   Future<Map<String,dynamic>> privateSourceCache({
     String? token, bool refresh = false, bool remember = false,
   }) async {
@@ -974,7 +977,7 @@ class NativeRepository extends AppRepository {
     if (build['allSources'] != allSourcesEnabled) {
       throw AppFailure('應用程式與原生核心的片源版本不一致，請使用完整安裝包重新安裝');
     }
-    if (!background) unawaited(_refreshSavedPrivateSource());
+    if (!background && developerPrivateSourceAccess) unawaited(_refreshSavedPrivateSource());
     if (!background && !streamingOnly) await BackgroundDownloads.prepare();
     if (!background) {
       SystemProxyMonitor.start((value) async {

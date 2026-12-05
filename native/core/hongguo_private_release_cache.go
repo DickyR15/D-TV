@@ -92,18 +92,24 @@ func scanPrivateReleases(root string,key ed25519.PublicKey)(privateReleaseState,
 func installPrivateRelease(ctx context.Context,root string,key ed25519.PublicKey,body []byte)(privateSourceRelease,error){
  rel,err:=decodePrivateSourceRelease(body,key);if err!=nil{return rel,err}
  state,err:=scanPrivateReleases(root,key);if err!=nil{return privateSourceRelease{},err}
- if state.damaged||rel.Revision<state.high{return privateSourceRelease{},errors.New("rollback or damaged cache")}
- if rel.Revision==state.high{
+ if rel.Revision<state.high{return privateSourceRelease{},errors.New("rollback rejected")}
+ if rel.Revision==state.high&&!state.damaged{
   if rel==state.valid{return rel,nil}
   return privateSourceRelease{},errors.New("same revision conflict")
  }
- if state.count>=privateReleaseMaxVersions{return privateSourceRelease{},errors.New("private release capacity exceeded")}
+ repair:=state.damaged&&rel.Revision==state.high
+ if state.count>=privateReleaseMaxVersions&&!repair{return privateSourceRelease{},errors.New("private release capacity exceeded")}
  if err=ctx.Err();err!=nil{return privateSourceRelease{},err}
  dir:=privateReleaseDirectory(root)
  if err=os.MkdirAll(dir,0700);err!=nil{return privateSourceRelease{},err}
  path:=filepath.Join(dir,strconv.FormatInt(rel.Revision,10)+".json")
- if _,err=os.Lstat(path);!errors.Is(err,os.ErrNotExist){return privateSourceRelease{},errors.New("revision already exists")}
+ if repair{
+  info,statErr:=os.Lstat(path)
+  if statErr!=nil||!info.Mode().IsRegular(){return privateSourceRelease{},errors.New("invalid repair target")}
+ }else if _,err=os.Lstat(path);!errors.Is(err,os.ErrNotExist){return privateSourceRelease{},errors.New("revision already exists")}
  if err=writeNativeCacheFile(path,body);err!=nil{return privateSourceRelease{},err}
+ verified,err:=scanPrivateReleases(root,key)
+ if err!=nil||verified.valid!=rel||verified.damaged{return privateSourceRelease{},errors.New("cache verification after write failed")}
  return rel,nil
 }
 func fetchPrivateRelease(ctx context.Context,client *http.Client,token string)([]byte,error){

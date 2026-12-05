@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'core_bridge.dart';
+import 'app_build.dart';
 import 'external_module_capability_review.dart';
 import 'local_store.dart';
 import 'source_module_import.dart';
@@ -480,7 +481,17 @@ class _ExternalModuleManagementScreenState
       appBar: AppBar(title: const Text('模組管理')),
       body: !_allowed ? const Center(child: Text('需要管理員權限')) :
         ListView(padding: const EdgeInsets.all(16), children: [
-          const Text('私有紅果來源可獨立檢查及快取，並不代表啟用播放。'),
+          const Text('經授權發布的模組套件於啟動時自動檢查更新；不需輸入 GitHub 憑據。'),
+          ListTile(
+            leading: const Icon(Icons.verified_outlined),
+            title: const Text('自動更新狀態'),
+            onTap: _busy || widget.repository is! NativeRepository ? null : () => _run(() async {
+              final repository = widget.repository as NativeRepository;
+              final result = await repository.authorizedSourceFeedStatus();
+              if (_allowed) setState(() => _message = '更新狀態：${result['status']}\n版本：${result['version'] ?? "無"}');
+            }),
+          ),
+          if (developerPrivateSourceAccess) ...[
           ListTile(
             leading: const Icon(Icons.verified_user_outlined),
             title: const Text('私有模組快取狀態'),
@@ -498,6 +509,7 @@ class _ExternalModuleManagementScreenState
             title: const Text('清除已儲存的私有模組憑據'),
             onTap: _busy || widget.repository is! NativeRepository ? null : () => _run(_forgetPrivateCredential),
           ),
+          ],
           const SizedBox(height: 8),
           const Text('僅支援本機 JS 檔案匯入／更新、離線分類／搜尋／詳情預覽及刪除；尚未接入主首頁及播放。'),
           const SizedBox(height: 12),
