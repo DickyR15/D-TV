@@ -289,12 +289,12 @@ if len(raw) == 0 || string(raw) == "null" {
 return out, nil
 }
 bad := errors.New("HTTP 標頭格式無效")
-token := regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_|~\\x60-]+$")
+token := regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_|~\x60-]+$")
 count, total := 0, 0
 add := func(key, value string) bool {
 count++
 total += len(key) + len(value)
-if count > 32 || total > 8192 || len(key) > 128 || !token.MatchString(key) || len(value) > 2048 || strings.ContainsAny(value, "\r\n\x00") {
+if count > 32 || total > 8192 || len(key) > 128 || !token.MatchString(key) || len(value) > 2048 || (strings.ContainsAny(value, "\r\n\x00") || strings.IndexFunc(value, func(r rune) bool { return (r < 0x20 && r != '\t') || r == 0x7f }) >= 0) {
 return false
 }
 key = strings.ToLower(key)
