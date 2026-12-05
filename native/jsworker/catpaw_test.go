@@ -59,3 +59,19 @@ func TestCatVodAliasPrecedenceAndBoundary(t *testing.T){
   if _,err:=Evaluate(context.Background(),raw,false);(err==nil)!=tc.allowed{t.Fatalf("unexpected alias result: %s %v",tc.method,err)}
  }
 }
+
+func TestOfflineSharedHTML(t *testing.T){
+ const script=`module.exports.home=()=>{const doc=html.parse('<article class="card"><h2>甲 &amp; 乙</h2></article>');return {name:doc.find("article.card h2").first().text(),network:typeof fetch}}`
+ raw,_:=json.Marshal(Request{Script:script,Method:"home"})
+ got,err:=Evaluate(context.Background(),raw,false)
+ if err!=nil||got!=`{"name":"甲 & 乙","network":"undefined"}`{t.Fatalf("shared offline HTML: %q %v",got,err)}
+ for _,method:=range []string{"play","player"}{
+  raw,_:=json.Marshal(Request{Script:"module.exports."+method+"=()=>({text:html.parse('<p>test</p>').text()})",Method:method})
+  if _,err:=Evaluate(context.Background(),raw,false);err==nil{t.Fatal("HTML granted to media operation")}
+ }
+ raw,_=json.Marshal(Request{Script:`module.exports.home=()=>({text:html.parse("x".repeat(131073)).text()})`,Method:"home"})
+ if _,err:=Evaluate(context.Background(),raw,false);err==nil{t.Fatal("HTML input limit missing")}
+ raw,_=json.Marshal(Request{Script:`module.exports.home=()=>({html:typeof html})`,Method:"home",AllowedHost:"example.com"})
+ got,err=Evaluate(context.Background(),raw,true)
+ if err!=nil||got!=`{"html":"undefined"}`{t.Fatalf("network mode unexpectedly enabled offline HTML: %q %v",got,err)}
+}
