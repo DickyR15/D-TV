@@ -31,7 +31,7 @@ type Request struct {
  Method string `json:"method"`
  Args []any `json:"args"`
  AllowedHost     string   json:"allowedHost,omitempty"
-	ApprovedDomains []string json:"approvedDomains,omitempty"
+	ApprovedDomains []string `json:"approvedDomains,omitempty"`
  PublicPages map[string]string `json:"publicPages,omitempty"`
 }
 
