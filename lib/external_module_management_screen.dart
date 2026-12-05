@@ -174,6 +174,78 @@ class _ExternalModuleManagementScreenState
         : '已更新外部模組，尚未啟用，請重新離線測試');
   }
 
+  // Original synthetic catalog, bundled with the app. No provider code,
+  // remote URL, credentials, or playback tokens are present.
+  static const _fixtureScript = r'''
+module.exports = {
+  home: () => ({class: [{type_id:"fixture",type_name:"測試分類"}]}),
+  homeVod: () => ({list:[{vod_id:"demo",vod_name:"D-TV 測試短劇"}]}),
+  category: (id) => ({list:id === "fixture" ?
+    [{vod_id:"demo",vod_name:"D-TV 測試短劇"}] : []}),
+  search: (key) => ({list:String(key).toLowerCase().includes("demo") ?
+    [{vod_id:"demo",vod_name:"D-TV 測試短劇"}] : []}),
+  detail: (id) => ({list:id === "demo" ?
+    [{vod_id:"demo",vod_name:"D-TV 測試短劇"}] : []})
+};
+''';
+
+  Future<void> _browseFixture() async {
+    final repository = widget.repository;
+    if (!_allowed || repository is! NativeRepository) return;
+    // The existing repository routes to the platform-specific isolated
+    // worker. Never pass a network host or a media authorization grant.
+    final results = <String, List<ExternalModulePreviewItem>>{};
+    final stages = <String, String>{
+      'home': '首頁分類',
+      'homeVod': '首頁推薦',
+      'category': '分類清單',
+      'search': '搜尋',
+      'detail': '詳情',
+    };
+    for (final method in stages.keys) {
+      if (!_allowed) return;
+      final input = method == 'category' ? 'fixture' :
+          (method == 'search' || method == 'detail') ? 'demo' : '';
+      final reply = await repository.customSourceInvoke(
+        _fixtureScript, method, externalModulePreviewArgs(method, input),
+      );
+      if (!_allowed) return;
+      final items = externalModulePreviewItems(reply, method);
+      final expectedId = method == 'home' ? 'fixture' : 'demo';
+      if (items.length != 1 || items.single.id != expectedId) {
+        throw FormatException('${stages[method]}測試結果不符');
+      }
+      results[method] = items;
+    }
+    if (!_allowed) return;
+    setState(() => _message = '內建測試片源：5 項離線介接驗證通過');
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AnimatedBuilder(
+        animation: widget.store,
+        builder: (context, _) => AlertDialog(
+          title: const Text('內建測試片源'),
+          content: !_allowed ? const Text('使用者已切換') :
+            SizedBox(width: 420, child: SingleChildScrollView(child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('使用自製離線資料及現有隔離工作程序；未連線、未啟用主首頁或播放。'),
+                for (final entry in stages.entries)
+                  ListTile(
+                    leading: const Icon(Icons.check_circle_outline),
+                    title: Text(entry.value),
+                    subtitle: Text(results[entry.key]!.single.name),
+                  ),
+              ],
+            ))),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('關閉')),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _testOffline(ImportedSourceModule item) async {
     final repository = widget.repository;
     if (repository is! NativeRepository) {
@@ -490,6 +562,13 @@ class _ExternalModuleManagementScreenState
               final result = await repository.authorizedSourceFeedStatus();
               if (_allowed) setState(() => _message = '更新狀態：${result['status']}\n版本：${result['version'] ?? "無"}');
             }),
+          ),
+          ListTile(
+            leading: const Icon(Icons.science_outlined),
+            title: const Text('內建測試片源'),
+            subtitle: const Text('驗證隔離 JS 首頁、分類、搜尋及詳情'),
+            onTap: _busy || widget.repository is! NativeRepository
+                ? null : () => _run(_browseFixture),
           ),
           if (developerPrivateSourceAccess) ...[
           ListTile(
