@@ -94,6 +94,12 @@ jobs:
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -t 30 -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p -movflags +faststart "$fixture"
           DTV_MPV_1080P_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaThreeEpisode(CatPaw)?Handoff$' -count=1 -v
 
+      - name: Verify isolated CatPaw sandbox with self-generated encrypted media
+        working-directory: native
+        env:
+          DTV_LOCAL_DEV_SANDBOX: '1'
+        run: go test ./core -run '^TestLocalDevSandboxGeneratedMedia$' -count=1 -v
+
   windows-worker-smoke:
     name: Windows offline JSWorker executable
     runs-on: windows-2022
