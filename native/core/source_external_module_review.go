@@ -13,8 +13,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
-
-	"duanjuapp/native/jsworker"
 )
 
 var _ = jsworker.ApprovedDomainsFromContext
