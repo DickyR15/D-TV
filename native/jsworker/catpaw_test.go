@@ -75,3 +75,28 @@ func TestOfflineSharedHTML(t *testing.T){
  got,err=Evaluate(context.Background(),raw,true)
  if err!=nil||got!=`{"html":"undefined"}`{t.Fatalf("network mode unexpectedly enabled offline HTML: %q %v",got,err)}
 }
+
+func TestOfflineMetaAndFeedContract(t *testing.T){
+ for _,tc:=range []struct{method,script,want string}{
+  {"meta",`const meta={id:"fixture"};const spider={meta:{id:"spider"}}`,`{"id":"spider"}`},
+  {"meta",`module.exports={default:{meta:{id:"fixture"}}}`,`{"id":"fixture"}`},
+  {"feed",`module.exports.feed=async(page,session)=>({list:[],page,session})`,`{"list":[],"page":2,"session":"fixture"}`},
+ }{
+  raw,_:=json.Marshal(Request{Script:tc.script,Method:tc.method,Args:[]any{2,"fixture"}})
+  got,err:=Evaluate(context.Background(),raw,false)
+  if err!=nil||got!=tc.want{t.Fatalf("%s: got %q want %q err=%v",tc.method,got,tc.want,err)}
+ }
+ for _,method:=range []string{"meta","feed"}{
+  raw,_:=json.Marshal(Request{Script:`module.exports={meta:{id:"fixture"},feed:()=>({list:[]})}`,Method:method,AllowedHost:"example.com"})
+  if _,err:=Evaluate(context.Background(),raw,true);err==nil{t.Fatal("offline method received network grant",method)}
+ }
+ for _,tc:=range []Request{
+  {Method:"meta",Script:`const meta=[]`},
+  {Method:"feed",Script:`module.exports.feed=()=>[]`},
+  {Method:"feed",Script:`module.exports.feed=()=>fetch("https://example.invalid/")`},
+  {Method:"feed",Script:`module.exports.feed=()=>new Promise(()=>{})`},
+ }{
+  raw,_:=json.Marshal(tc)
+  if _,err:=Evaluate(context.Background(),raw,false);err==nil{t.Fatal("invalid offline result accepted",tc.Method)}
+ }
+}

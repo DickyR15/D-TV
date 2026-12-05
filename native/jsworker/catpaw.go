@@ -98,7 +98,10 @@ func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,
  if dec.Decode(&req)!=nil||dec.Decode(new(any))!=io.EOF||len(req.Script)==0||len(req.Script)>ScriptLimit||len(req.Args)>4{
   return "",errors.New("JS 工作輸入無效")
  }
- switch req.Method {case "home","homeVod","category","detail","search","play","player","suggestions","rankingBoards","rankings","recommendations","seriesSeasons":default:return "",errors.New("不支援的片源函式")}
+ switch req.Method {case "home","homeVod","category","detail","search","play","player","suggestions","rankingBoards","rankings","recommendations","seriesSeasons":
+ case "meta","feed":
+  if req.AllowedHost!="" || len(req.PublicPages)>0 {return "",errors.New("此片源函式僅支援離線資料解析")}
+ default:return "",errors.New("不支援的片源函式")}
  if req.AllowedHost!=""&&((!networkEnabled&&broker==nil)||!hostPattern.MatchString(req.AllowedHost)||strings.HasSuffix(req.AllowedHost,".local")||strings.HasSuffix(req.AllowedHost,".localhost")){
   return "",errors.New("網路主機未核准")
  }
@@ -197,6 +200,11 @@ function dtvProjectionOptions(opts){
  if _,err=vm.RunString(req.Script);err!=nil{return "",errors.New("片源 JS 初始化失敗")}
  fn,err:=vm.RunString(`(async function(method,raw){
   const candidates=[module.exports,module.exports&&module.exports.default,typeof spider==="undefined"?null:spider,globalThis];
+  if(method==="meta"){
+   const value=typeof spider!=="undefined"&&spider&&spider.meta!=null?spider.meta:(typeof meta!=="undefined"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);
+   if(!value||typeof value!=="object"||Array.isArray(value))throw Error("invalid metadata");
+   return JSON.stringify(value);
+  }
   const names=({
    home:["home","homeContent"],
    homeVod:["homeVod","homeVideoContent"],
@@ -230,7 +238,7 @@ function dtvProjectionOptions(opts){
  result=str.String()
  if len(result)>ResultLimit||!json.Valid([]byte(result)){return "",errors.New("片源回傳非 JSON 或超過上限")}
  switch req.Method {
- case "home","homeVod","category","detail","search","play","player":
+ case "meta","feed","home","homeVod","category","detail","search","play","player":
   var envelope map[string]json.RawMessage
   if json.Unmarshal([]byte(result),&envelope)!=nil||envelope==nil{return "",errors.New("片源模組必須回傳 JSON 物件")}
  }

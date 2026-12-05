@@ -37,3 +37,7 @@
 ## iOS WebKit 離線 HTML 相容層
 
 iOS 的非持久 WebKit 測試宿主加入同樣的 html.parse/find/text/attr/eq/first/length 基本介面與輸入、呼叫次數、節點數、深度限制。使用不插入頁面的 template 內容作為純資料，既有 CSP 與外部資源封鎖維持不變；僅離線資料操作注入，網路與播放操作不注入。不宣稱完整 DOM 或與 Goja 逐位元一致（不同 HTML parser），需要 iOS 編譯及實機驗證。
+
+## 離線 meta 與 feed 呼叫規格
+
+獨立 Goja 工作程序與 iOS WebKit 離線宿主同步 meta 物件優先順序（spider.meta、全域 meta、CommonJS/default meta）及 feed(page, session) 呼叫；兩者只接受 JSON 物件結果，拒絕網路核准及公開播放器網頁投影。不變更既有其他函式的網路模式或回傳規格。這是宿主介面相容，不是原始片源啟用；iOS 仍需編譯及實機驗收。
