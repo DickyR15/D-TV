@@ -6,6 +6,7 @@ import (
  "errors"
  "time"
 
+ "duanjuapp/native/internal/catpawjson"
  "github.com/dop251/goja"
 )
 
@@ -69,6 +70,7 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
  // A pure HTML parser for offline display-data operations only.
  if metadata==nil && method!="play" && method!="player" {
   if e:=installCatPawOfflineHTML(ctx,vm);e!=nil{return "",e}
+  if e:=catpawjson.Install(vm);e!=nil{return "",e}
  }
  if _,e:=vm.RunProgram(program);e!=nil{return "",errors.New("片源模組初始化失敗")}
  wrapper,e:=vm.RunString(`(async function(method, raw) {

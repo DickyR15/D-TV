@@ -18,6 +18,7 @@ import (
  "time"
 
  "duanjuapp/native/internal/catpawhtml"
+ "duanjuapp/native/internal/catpawjson"
  "github.com/dop251/goja"
 )
 
@@ -197,6 +198,7 @@ function dtvProjectionOptions(opts){
  // Share the pure HTML parser only for offline display operations.
  if req.AllowedHost=="" && len(req.PublicPages)==0 && req.Method!="play" && req.Method!="player" {
   if err=catpawhtml.Install(ctx,vm);err!=nil{return "",err}
+  if err=catpawjson.Install(vm);err!=nil{return "",err}
  }
  if _,err=vm.RunString(req.Script);err!=nil{return "",errors.New("片源 JS 初始化失敗")}
  fn,err:=vm.RunString(`(async function(method,raw){

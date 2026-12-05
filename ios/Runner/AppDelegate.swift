@@ -357,6 +357,19 @@ private final class DtvOfflineWebWorker: NSObject, WKNavigationDelegate {
   // the worker document. Match the Goja subset and its resource limits.
   private static let offlineHTMLPrelude = #"""
   (function(){
+    const parse=JSON.parse;
+    JSON.parse=function(input,reviver){
+      if(typeof input!=="string"||!/\d{15,}/.test(input))return parse(input,reviver);
+      if(input.length>262144)throw Error("JSON input limit");
+      // Validate before rewriting, so malformed numbers remain invalid JSON.
+      parse(input);
+      const rewritten=input.replace(/"(?:\\[\s\S]|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g,function(token){
+        return /^-?[1-9]\d{14,}$/.test(token)?'"'+token+'"':token;
+      });
+      return parse(rewritten,reviver);
+    };
+  })();
+  (function(){
     const bytes=new TextEncoder();
     let calls=0,total=0;
     function parse(raw){
