@@ -12,9 +12,29 @@ void main() {
     });
     expect(status.playbackInactive, true);
     expect(status.playbackUnavailableMessage, contains('HTTP 404'));
-    expect(status.playbackUnavailableMessage, contains('尚未部署'));
+    expect(status.playbackUnavailableMessage, contains('審查端點並非播放端點'));
+    expect(status.reviewHttpStatus, 404);
     expect(HongguoUpdateStatus.fromJson({}).playbackInactive, false);
     expect(HongguoUpdateStatus.fromJson({'active': true}).playbackInactive, false);
+  });
+
+  test('review failures distinguish HTTP status and suppress unknown raw text', () {
+    HongguoUpdateStatus status(String reason) => HongguoUpdateStatus.fromJson({
+      'probe': 'verified',
+      'review': 'unavailable_or_rejected',
+      'reason': reason,
+      'active': false,
+    });
+    expect(status('http_rejected http_status=410').endpointMissing, isTrue);
+    expect(status('http_rejected http_status=444').endpointMissing, isFalse);
+    expect(status('http_rejected http_status=444').reviewReasonLabel,
+        contains('審查請求遭拒（HTTP 444）'));
+    expect(status('network_failed').reviewReasonLabel, contains('連線失敗'));
+    expect(status('source_verification_failed').reviewReasonLabel, contains('驗證未通過'));
+    expect(status('timeout').reviewReasonLabel, contains('逾時'));
+    expect(status('unexpected http_status=404 private-data').endpointMissing, isFalse);
+    expect(status('unexpected http_status=404 private-data').reviewReasonLabel,
+        isNot(contains('private-data')));
   });
 
   test('module diagnostics do not conflate verified review with playback', () {

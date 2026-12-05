@@ -198,6 +198,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
           Text('更新服務：${module.configurationLabel}'),
           Text('更新探針：${module.probeLabel}'),
           Text('單檔 JS：${module.reviewLabel}'),
+          if (module.reviewReasonLabel.isNotEmpty)
+            Text('審查診斷：${module.reviewReasonLabel}'),
           Text('舊版清除：${module.cleanupLabel}'),
           Text('播放模組：${module.activationLabel}'),
           if (module.checking) const LinearProgressIndicator(),
@@ -263,6 +265,9 @@ class _SourcesScreenState extends State<SourcesScreen> {
       text.writeln(module.configurationLabel);
       text.writeln(module.probeLabel);
       text.writeln(module.reviewLabel);
+      if (module.reviewReasonLabel.isNotEmpty) {
+        text.writeln('審查診斷：${module.reviewReasonLabel}');
+      }
       text.writeln(module.cleanupLabel);
       text.writeln(module.activationLabel);
     }

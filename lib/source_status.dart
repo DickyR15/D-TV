@@ -113,16 +113,45 @@ class HongguoUpdateStatus {
       removed = intValue(json['legacyRemoved']),
       cleanupFailed = intValue(json['legacyCleanupFailed']),
       playbackInactive = json['active'] == false,
-      endpointMissing = (json['reason'] as String? ?? '').contains('http_status=404');
+      reviewReason = json['reason'] as String? ?? '';
 
   final String configuration, probe, review;
   final int removed, cleanupFailed;
-  final bool playbackInactive, endpointMissing;
+  final bool playbackInactive;
+  final String reviewReason;
+
+  int? get reviewHttpStatus {
+    final match = RegExp(r'^http_rejected http_status=([1-5][0-9]{2})$')
+        .firstMatch(reviewReason);
+    return match == null ? null : int.tryParse(match.group(1)!);
+  }
+
+  bool get endpointMissing => reviewHttpStatus == 404 || reviewHttpStatus == 410;
+
+  String get reviewReasonLabel {
+    final status = reviewHttpStatus;
+    if (status != null) {
+      if (endpointMissing) return '單檔 JS 審查端點未提供（HTTP $status）';
+      return '單檔 JS 審查請求遭拒（HTTP $status）';
+    }
+    return switch (reviewReason) {
+      '' => '',
+      'network_failed' => '單檔 JS 審查端點連線失敗',
+      'timeout' => '單檔 JS 審查逾時',
+      'canceled' => '單檔 JS 審查已取消',
+      'source_verification_failed' => '單檔 JS 來源驗證未通過',
+      'invalid_endpoint' || 'invalid_request' => '單檔 JS 審查設定無效',
+      'response_read_failed' || 'response_too_large' || 'invalid_envelope' =>
+        '單檔 JS 審查回應無效',
+      'cache_directory_failed' || 'cache_write_failed' => '單檔 JS 審查快取儲存失敗',
+      _ => '單檔 JS 審查失敗，原因未分類',
+    };
+  }
 
   String get playbackUnavailableMessage {
     if (checking) return '紅果模組仍在檢查中，尚未啟用播放模組。';
     if (endpointMissing && probe == 'verified') {
-      return '更新服務連線與探針驗證正常，但遠端尚未提供新版播放模組（HTTP 404）。重新啟動無法解決尚未部署的問題。';
+      return '更新探針驗證正常，但$reviewReasonLabel。審查端點並非播放端點；目前未啟用播放模組，重新啟動不會啟用模組。';
     }
     return '紅果尚無已啟用的播放模組，請查看片源診斷。離線審查通過不代表可播放。';
   }
