@@ -335,29 +335,7 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 		" if(selected===\"homeContent\"&&args.length===0)args.push(true);\n" +
 		" const value=await api[selected](...args);\n" +
 		" return typeof value===\"string\"?value:JSON.stringify(value);\n" +
-		"})")
-		"  return JSON.stringify(value);\n" +
-		" }\n" +
-		" const names=({\n" +
-		"  home:[\"home\",\"homeContent\"],\n" +
-		"  homeVod:[\"homeVod\",\"homeVideoContent\"],\n" +
-		"  category:[\"category\",\"categoryContent\"],\n" +
-		"  detail:[\"detail\",\"detailContent\"],\n" +
-		"  search:[\"search\",\"searchContent\"],\n" +
-		"  play:[\"play\",\"player\",\"playerContent\"],\n" +
-		"  player:[\"player\",\"play\",\"playerContent\"]\n" +
-		" })[method]||[method];\n" +
-		" let api=null,selected=\"\";\n" +
-		" for(const name of names){\n" +
-		"  api=candidates.find(x=>x&&typeof x[name]===\"function\");\n" +
-		"  if(api){selected=name;break;}\n" +
-		" }\n" +
-		" if(!api)throw Error(\"缺少片源函式\");\n" +
-		" if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");\n" +
-		" const args=JSON.parse(raw);\n" +
-		" if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];\n" +
-		" if(selected===\"homeContent\"&&args.length===0)args.push(true);\n" +
-		" const value=await api[selected](...args);\n" +
+		"})"
 		" return typeof value===\"string\"?value:JSON.stringify(value);\n" +
 		"})"
 if err != nil {
