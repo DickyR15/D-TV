@@ -1,162 +1,272 @@
-package jsworker
+package core
 
 import (
- "context"
- "encoding/json"
- "errors"
- "io"
- "net/http"
- "mime"
- "regexp"
- "strings"
- "time"
- "unicode/utf8"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"duanjuapp/native/jsworker"
 )
 
-type publicFetchRequest struct {
- URL string `json:"url"`
- Method string `json:"method"`
- Headers json.RawMessage `json:"headers"`
- Body *string `json:"body"`
- Redirect string `json:"redirect"`
- TimeoutMS int `json:"timeoutMs"`
+type externalModuleReview struct {
+	digest             string
+	requested          []string
+	confirmed          bool
+	requestedDomains   []string
+	mediaAuthConfirmed bool
 }
 
-// The administrator explicitly approves a single public HTTPS host for a job.
-// Ordinary JSON POST is supported without ambient credentials. Provider-specific
-// signing, login and protected playback remain separate concerns.
-func buildPublicFetch(parent context.Context, host, raw string)(*http.Request, context.CancelFunc,error){
- fail:=func()(*http.Request,context.CancelFunc,error){return nil,func(){},errors.New("網路請求不符合公開宿主限制")}
- if len(raw)>16<<10{return fail()}
- var opts publicFetchRequest
- dec:=json.NewDecoder(strings.NewReader(raw));dec.DisallowUnknownFields()
- if dec.Decode(&opts)!=nil||dec.Decode(new(any))!=io.EOF{return fail()}
- u,err:=allowedURL(opts.URL,host);if err!=nil{return fail()}
- method:=strings.ToUpper(opts.Method)
- if method==""{method=http.MethodGet}
- if method!=http.MethodGet&&method!=http.MethodHead&&method!=http.MethodPost{return fail()}
- if opts.Redirect!=""&&opts.Redirect!="manual"&&opts.Redirect!="error"{return fail()}
- var body io.Reader
- if method==http.MethodPost{
-  if opts.Body==nil||len(*opts.Body)>8<<10||!json.Valid([]byte(*opts.Body)){return fail()}
-  body=strings.NewReader(*opts.Body)
- }else if opts.Body!=nil{return fail()}
- if opts.TimeoutMS<0{return fail()}
- timeout:=4*time.Second
- if opts.TimeoutMS>0&&opts.TimeoutMS<4000{timeout=time.Duration(opts.TimeoutMS)*time.Millisecond}
- ctx,cancel:=context.WithTimeout(parent,timeout)
- request,err:=http.NewRequestWithContext(ctx,method,u.String(),body)
- if err!=nil{cancel();return fail()}
- request.Header.Set("Accept","application/json, text/plain, text/html")
- if method==http.MethodPost{request.Header.Set("Content-Type","application/json; charset=utf-8")}
- headers,err:=decodePublicHeaders(opts.Headers)
- if err!=nil{cancel();return fail()}
- for key,values:=range headers{
-  for _,value:=range values{
-   switch key {
-   case "accept","accept-language","cache-control","pragma","if-none-match","if-modified-since":
-   case "user-agent":
-    if len(values)!=1{cancel();return fail()}
-   case "content-type":
-    media,params,e:=mime.ParseMediaType(value)
-    if method!=http.MethodPost||len(values)!=1||e!=nil||media!="application/json"||
-       (params["charset"]!=""&&!strings.EqualFold(params["charset"],"utf-8")){cancel();return fail()}
-   case "referer":
-    if len(values)!=1{cancel();return fail()}
-    // A same-origin referrer may include a public path but not tokens.
-    ref,e:=allowedURL(value,host)
-    if e!=nil||ref.RawQuery!=""||ref.ForceQuery{cancel();return fail()}
-   case "range":
-    if method==http.MethodPost||len(values)!=1||!regexp.MustCompile(`^bytes=[0-9]{1,12}-[0-9]{0,12}$`).MatchString(value){cancel();return fail()}
-   default:
-    cancel();return fail()
-   }
-  }
-  request.Header.Del(key)
-  for _,value:=range values{request.Header.Add(key,value)}
- }
- return request,cancel,nil
+type verifiedPlaybackPlan struct {
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Title   string            `json:"title,omitempty"`
+	Format  string            `json:"format,omitempty"`
 }
 
-func performPublicFetch(parent context.Context,client *http.Client,host,raw string)(fetchResult,error){
- var out fetchResult
- request,cancel,err:=buildPublicFetch(parent,host,raw)
- defer cancel()
- if err!=nil{return out,err}
- // Enforce this contract even if a caller provides a client with a
- // different redirect policy. Do not mutate a shared client or use its jar.
- bounded:=*client
- bounded.Jar=nil
- bounded.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
- response,err:=bounded.Do(request)
- if err!=nil{return out,err}
- defer response.Body.Close()
- // Expose manual redirect status only, never follow automatically. The
- // Location is visible only if it is an approved same-origin public path.
- var options publicFetchRequest
- _=json.Unmarshal([]byte(raw),&options)
- redirect:=response.StatusCode>=300&&response.StatusCode<400&&response.StatusCode!=304
- if redirect&&options.Redirect!="manual"{return out,errors.New("不允許重新導向")}
- out.Status=response.StatusCode
- out.Headers=map[string]string{}
- for _,name:=range []string{"Content-Type","Content-Length","Content-Range","Accept-Ranges","Content-Encoding","Cache-Control","ETag","Last-Modified","Expires","Date","Vary","Retry-After","Content-Language"}{
-  value:=strings.Join(response.Header.Values(name),", ")
-  if value!=""&&len(value)<=4096{out.Headers[strings.ToLower(name)]=value}
- }
- if redirect{
-  if location,e:=response.Location();e==nil {
-   if u,e:=allowedURL(location.String(),host);e==nil&&u.RawQuery==""&&!u.ForceQuery{out.Headers["location"]=u.String()}
-  }
-  return out,nil
- }
- if request.Method==http.MethodHead{return out,nil}
- body,err:=io.ReadAll(io.LimitReader(response.Body,HTTPBodyLimit+1))
- if err!=nil||len(body)>HTTPBodyLimit||!utf8.Valid(body){return fetchResult{},errors.New("網路回應無效或超過限制")}
- out.Body=string(body)
- return out,nil
+var externalReviewDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+
+func normalizeApprovedDomains(domains []string) ([]string, error) {
+	if len(domains) == 0 || len(domains) > 16 {
+		return nil, errors.New("外部模組核准網域數量無效")
+	}
+	seen := make(map[string]bool, len(domains))
+	out := make([]string, 0, len(domains))
+	for _, raw := range domains {
+		domain := strings.ToLower(strings.TrimSpace(raw))
+		domain = strings.TrimPrefix(domain, "*.")
+		domain = strings.TrimSuffix(domain, ".")
+		if len(domain) > 253 || !externalReviewDomainPattern.MatchString(domain) {
+			return nil, errors.New("外部模組網域格式無效")
+		}
+		for _, suffix := range []string{".localhost", ".local", ".internal", ".home.arpa", ".onion"} {
+			if strings.HasSuffix(domain, suffix) {
+				return nil, errors.New("外部模組網域格式無效")
+			}
+		}
+		if !seen[domain] {
+			seen[domain] = true
+			out = append(out, domain)
+		}
+	}
+	return out, nil
 }
 
-// FetchPublic is the main-process network broker used by mobile isolated
-// workers. The caller binds the host to the administrator's current job.
-func FetchPublic(ctx context.Context, host, raw string)(any,error){
- if !validPublicHost(host){return nil,errors.New("網路主機未核准")}
- client:=publicClient(host)
- defer client.CloseIdleConnections()
- return performPublicFetch(ctx,client,host,raw)
+func (r externalModuleReview) validateScope() error {
+	if !r.confirmed {
+		if len(r.requestedDomains) != 0 || r.mediaAuthConfirmed {
+			return errors.New("未確認的模組權限範圍無效")
+		}
+		return nil
+	}
+	if !r.mediaAuthConfirmed || len(r.requested) == 0 || len(r.requestedDomains) == 0 || len(r.requestedDomains) > 16 {
+		return errors.New("外部模組審查資料不完整")
+	}
+	_, err := normalizeApprovedDomains(r.requestedDomains)
+	return err
 }
 
-const HTTPBodyLimit = 384 << 10
+func (r externalModuleReview) validate() error {
+	if len(r.digest) != 64 || strings.ToLower(r.digest) != r.digest {
+		return errors.New("外部模組識別無效")
+	}
+	if _, err := hex.DecodeString(r.digest); err != nil {
+		return errors.New("外部模組識別無效")
+	}
+	if len(r.requested) > 3 {
+		return errors.New("外部模組權限申請無效")
+	}
+	seen := map[string]bool{}
+	for _, capability := range r.requested {
+		switch capability {
+		case "network", "media", "playback":
+		default:
+			return errors.New("未知外部模組權限")
+		}
+		if seen[capability] {
+			return errors.New("重複外部模組權限")
+		}
+		seen[capability] = true
+	}
+	return r.validateScope()
+}
 
-// HeadersInit supports a record or an array of name/value pairs. Preserve
-// repeated values and normalize names before applying the request policy.
-func decodePublicHeaders(raw json.RawMessage)(map[string][]string,error){
- out:=map[string][]string{}
- if len(raw)==0||string(raw)=="null"{return out,nil}
- bad:=errors.New("HTTP 標頭格式無效")
- token:=regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_|~\x60-]+$")
- count,total:=0,0
- add:=func(key,value string)bool{
-  count++;total+=len(key)+len(value)
-  if count>32||total>8192||len(key)>128||!token.MatchString(key)||len(value)>2048||strings.IndexFunc(value,func(r rune)bool{return (r<32&&r!='\t')||r==127})>=0{return false}
-  key=strings.ToLower(key)
-  out[key]=append(out[key],strings.TrimSpace(value))
-  return true
- }
- var record map[string]json.RawMessage
- if json.Unmarshal(raw,&record)==nil{
-  for key,value:=range record{
-   var single string
-   if len(value)>0&&value[0]=='"'&&json.Unmarshal(value,&single)==nil{
-    if !add(key,single){return nil,bad};continue
-   }
-   var values []string
-   if len(value)==0||value[0]!='['||json.Unmarshal(value,&values)!=nil||len(values)==0{return nil,bad}
-   for _,v:=range values{if !add(key,v){return nil,bad}}
-  }
-  return out,nil
- }
- var pairs [][]string
- if json.Unmarshal(raw,&pairs)!=nil{return nil,bad}
- for _,pair:=range pairs{if len(pair)!=2||!add(pair[0],pair[1]){return nil,bad}}
- return out,nil
+func (r externalModuleReview) validateVerifiedExecution() error {
+	if err := r.validate(); err != nil {
+		return err
+	}
+	if !r.confirmed || !r.mediaAuthConfirmed {
+		return errors.New("必須先確認網域清單與合法存取授權聲明")
+	}
+	if len(r.requestedDomains) == 0 {
+		return errors.New("請至少提供一個核准網域")
+	}
+	return nil
+}
+
+func readVerifiedExternalModule(root string, review externalModuleReview) (string, error) {
+	if err := review.validate(); err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(root) {
+		return "", errors.New("外部模組資料目錄無效")
+	}
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", errors.New("外部模組資料目錄無效")
+	}
+	dir := root
+	for _, part := range []string{"D TV", "modules", "external"} {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("外部模組目錄無效")
+		}
+	}
+	path := filepath.Join(dir, review.digest+".js")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > jsworker.ScriptLimit {
+		return "", errors.New("外部模組檔案無效")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", errors.New("外部模組讀取失敗")
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return "", errors.New("外部模組檔案已變更")
+	}
+	body, err := io.ReadAll(io.LimitReader(file, jsworker.ScriptLimit+1))
+	if err != nil || len(body) == 0 || len(body) > jsworker.ScriptLimit || !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
+		return "", errors.New("外部模組內容無效")
+	}
+	sum := sha256.Sum256(body)
+	if hex.EncodeToString(sum[:]) != review.digest {
+		return "", errors.New("外部模組 SHA-256 不符，已拒絕執行")
+	}
+	return string(body), nil
+}
+
+func buildVerifiedPlaybackPlan(reply map[string]any, approvedDomains []string) (verifiedPlaybackPlan, error) {
+	rawURL, _ := reply["url"].(string)
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return verifiedPlaybackPlan{}, errors.New("外部模組未回傳有效播放網址")
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || strings.ToLower(parsed.Scheme) != "https" || parsed.Host == "" {
+		return verifiedPlaybackPlan{}, errors.New("播放網址協定或主機無效")
+	}
+	if !jsworker.HostMatchesApprovedDomains(parsed.Hostname(), approvedDomains) {
+		return verifiedPlaybackPlan{}, errors.New("播放網址主機不在管理員核准的網域清單內")
+	}
+	headers := map[string]string{}
+	if rawHeaders, ok := reply["headers"].(map[string]any); ok {
+		for k, v := range rawHeaders {
+			key := strings.TrimSpace(k)
+			val, _ := v.(string)
+			val = strings.TrimSpace(val)
+			if key != "" && val != "" && !strings.ContainsAny(val, "\r\n\x00") {
+				headers[key] = val
+			}
+		}
+	}
+	title, _ := reply["title"].(string)
+	format, _ := reply["format"].(string)
+	return verifiedPlaybackPlan{
+		URL:     parsed.String(),
+		Headers: headers,
+		Title:   strings.TrimSpace(title),
+		Format:  strings.TrimSpace(format),
+	}, nil
+}
+
+func (engine *nativeEngine) previewVerifiedExternalModule(ctx context.Context, input nativeInput) (map[string]any, error) {
+	switch input.CustomMethod {
+	case "home", "homeVod", "category", "search", "detail":
+	default:
+		return nil, errors.New("僅支援離線外部模組預覽")
+	}
+	if input.CustomScript != "" || input.CustomHost != "" || input.CustomHTTP != "" || len(input.CustomPublicPages) != 0 {
+		return nil, errors.New("外部模組預覽不接受額外執行能力")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	review := externalModuleReview{
+		digest:             input.CustomModuleDigest,
+		requested:          input.CustomRequestedCapabilities,
+		confirmed:          input.CustomReviewConfirmed,
+		requestedDomains:   input.CustomRequestedDomains,
+		mediaAuthConfirmed: input.CustomMediaAuthConfirmed,
+	}
+	script, err := readVerifiedExternalModule(engine.directory, review)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := invokeCustomSourceWorker(ctx, script, input.CustomMethod, input.CustomArgs, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	reply["digest"] = review.digest
+	reply["capabilityStatus"] = "review_only"
+	reply["grantedCapabilities"] = []string{}
+	return reply, nil
+}
+
+func (engine *nativeEngine) customSourceVerifiedExecute(ctx context.Context, input nativeInput) (map[string]any, error) {
+	switch input.CustomMethod {
+	case "home", "category", "detail", "search", "play", "danmaku":
+	default:
+		return nil, errors.New("不支援的外部模組執行方法")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	review := externalModuleReview{
+		digest:             input.CustomModuleDigest,
+		requested:          input.CustomRequestedCapabilities,
+		confirmed:          input.CustomReviewConfirmed,
+		requestedDomains:   input.CustomRequestedDomains,
+		mediaAuthConfirmed: input.CustomMediaAuthConfirmed,
+	}
+	if err := review.validateVerifiedExecution(); err != nil {
+		return nil, err
+	}
+	approvedDomains, err := normalizeApprovedDomains(review.requestedDomains)
+	if err != nil {
+		return nil, err
+	}
+	script, err := readVerifiedExternalModule(engine.directory, review)
+	if err != nil {
+		return nil, err
+	}
+
+	// 將已核准網域清單交由 Goja Runtime 掛載的受控 fetch 與 offline_web_random 執行
+	execCtx := jsworker.WithApprovedDomains(ctx, approvedDomains)
+	reply, err := invokeVerifiedExternalModuleWorker(execCtx, script, input.CustomMethod, input.CustomArgs, approvedDomains)
+	if err != nil {
+		return nil, err
+	}
+	if input.CustomMethod == "play" {
+		plan, err := buildVerifiedPlaybackPlan(reply, approvedDomains)
+		if err != nil {
+			return nil, err
+		}
+		reply["playbackPlan"] = plan
+	}
+	reply["digest"] = review.digest
+	reply["capabilityStatus"] = "verified_admin_grant"
+	reply["grantedCapabilities"] = append([]string(nil), review.requested...)
+	reply["approvedDomains"] = append([]string(nil), approvedDomains...)
+	return reply, nil
 }

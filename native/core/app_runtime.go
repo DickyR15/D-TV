@@ -1,4 +1,4 @@
-package core
+﻿package core
 
 import (
 	"context"
@@ -629,10 +629,6 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.hongguoManifestCloud.updateStatus.snapshot(), nil
 	case "customSourcePreview":
 		return previewCustomSource(ctx, input.CustomScript)
-	case "customSourceHTTP":
-		return jsworker.FetchPublic(ctx,input.CustomHost,input.CustomHTTP)
-	case "customSourceVerifiedPreview":
-		return engine.previewVerifiedExternalModule(ctx,input)
 	case "customSourceInvoke":
 		return invokeCustomSourceWorker(ctx,input.CustomScript,input.CustomMethod,input.CustomArgs,input.CustomHost,input.CustomPublicPages)
 	case "hongguoManifestCategories":
