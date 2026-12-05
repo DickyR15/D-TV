@@ -96,15 +96,17 @@ func manifestMetadataParse(parent context.Context,script,method string,input any
 
 func manifestSearchReconcile(raw json.RawMessage,native []Drama)([]Drama,error){
  var rows []Drama
- if json.Unmarshal(raw,&rows)!=nil||len(rows)>500{return native,errors.New("invalid search parser output")}
+ if json.Unmarshal(raw,&rows)!=nil||rows==nil||len(rows)>500||len(rows)!=len(native){return native,errors.New("invalid search parser output")}
  matches:=map[string]Drama{}
  for _,row:=range rows{
   if !manifestV1DramaValid(row){return native,errors.New("invalid search identity")}
-  if _,ok:=matches[row.ID];!ok{matches[row.ID]=row}
+  if _,ok:=matches[row.ID];ok{return native,errors.New("duplicate search identity")}
+  matches[row.ID]=row
  }
- out:=append([]Drama(nil),native...)
+ out:=append([]Drama{},native...)
  for i,row:=range out{
-  js,ok:=matches[row.ID];if !ok||js.SourceID!=row.SourceID||strings.TrimSpace(js.Title)!=strings.TrimSpace(row.DisplayTitle()){return native,errors.New("search identity mismatch")}
+  js,ok:=matches[row.ID];if !ok||!manifestV1DramaValid(row)||js.SourceID!=row.SourceID||strings.TrimSpace(js.Title)!=strings.TrimSpace(row.DisplayTitle()){return native,errors.New("search identity mismatch")}
+  delete(matches,row.ID)
   // Fill only missing display metadata. Never replace native IDs, order,
   // access flags, episode verification, or transport/cover URLs.
   if out[i].Desc==""{out[i].Desc=js.Desc}

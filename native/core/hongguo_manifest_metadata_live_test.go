@@ -108,3 +108,48 @@ func TestManifestMetadataDetailGateBeforeSeeding(t *testing.T){
  defer cache.mu.Unlock()
  if len(cache.entries)!=0||cache.size!=0{t.Fatal("blocked invocation seeded a snapshot before acquiring the gate")}
 }
+
+func TestManifestMetadataSearchSnapshotExactIdentity(t *testing.T) {
+ const first="7681903520873729048"
+ const second="7681903520873729049"
+ const extra="7681903520873729050"
+ row:=func(id,title,desc string)Drama{return Drama{ID:providerDramaID(sourceHongguo,id),Source:sourceHongguo,SourceID:id,Title:title,Desc:desc}}
+ native:=[]Drama{row(first,"甲",""),row(second,"乙","原生簡介")}
+ jsFirst:=row(first,"甲","補充簡介")
+ jsSecond:=row(second,"乙","不應覆蓋")
+ raw,_:=json.Marshal([]Drama{jsSecond,jsFirst})
+ got,err:=manifestSearchReconcile(raw,native)
+ if err!=nil||len(got)!=2||got[0].ID!=native[0].ID||got[0].Desc!="補充簡介"||got[1].Desc!="原生簡介"||native[0].Desc!=""{t.Fatal("native order or metadata lost",err)}
+ for _,rows:=range [][]Drama{
+  {jsFirst},
+  {jsFirst,jsFirst},
+  {jsFirst,jsSecond,row(extra,"丙","")},
+  {jsFirst,row(extra,"丙","")},
+  {jsFirst,row(second,"錯劇","")},
+ }{
+  raw,_:=json.Marshal(rows)
+  got,err:=manifestSearchReconcile(raw,native)
+  if err==nil||len(got)!=2||got[0].Desc!=""||got[1].Desc!="原生簡介"{t.Fatal("invalid search snapshot did not retain native results")}
+ }
+ if _,err:=manifestSearchReconcile(json.RawMessage("null"),nil);err==nil{t.Fatal("null search output accepted")}
+ if empty,err:=manifestSearchReconcile(json.RawMessage("[]"),nil);err!=nil||empty==nil||len(empty)!=0{t.Fatal("empty search output invalid",err)}
+}
+
+func TestManifestMetadataDetailPreservesNativeEpisodeOrder(t *testing.T) {
+ const id="7681903520873729048"
+ first:=providerChapterID(sourceHongguo,id,"7681903520873729049")
+ second:=providerChapterID(sourceHongguo,id,"7681903520873729050")
+ native:=[]Chapter{{ID:first,Source:sourceHongguo,VIP:true},{ID:second,Source:sourceHongguo}}
+ drama:=Drama{ID:providerDramaID(sourceHongguo,id),Source:sourceHongguo,SourceID:id,Title:"測試"}
+ for _,chapters:=range [][]Chapter{
+  {{ID:second},{ID:first}},
+  {{ID:first},{ID:first}},
+  {{ID:first}},
+ }{
+  raw,_:=json.Marshal(manifestV1Detail{Drama:drama,Chapters:chapters})
+  if _,err:=decodeManifestV1Detail(raw,id,native);err==nil{t.Fatal("unverified episode order or identity accepted")}
+ }
+ raw,_:=json.Marshal(manifestV1Detail{Drama:drama,Chapters:[]Chapter{{ID:first,VIP:false},{ID:second,VIP:true}}})
+ got,err:=decodeManifestV1Detail(raw,id,native)
+ if err!=nil||len(got.Chapters)!=2||!got.Chapters[0].VIP||got.Chapters[1].VIP{t.Fatal("native episode access flags changed",err)}
+}
