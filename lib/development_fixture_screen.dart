@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -259,17 +260,28 @@ class _DevelopmentFixtureScreenState extends State<DevelopmentFixtureScreen> {
     );
     if (!_allowed || index == null) return;
     await _repo.prepareMedia();
+    final disposed = Completer<void>();
+    var opened = false;
     try {
       if (!_allowed) return;
       // No preparedPlan bypass: the existing PlayerScreen/PlaybackLoader
       // requests localPlayback and invokes the existing MPV backend.
+      opened = true;
       await Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => PlayerScreen(
           detail: detail, initialIndex: index, repository: _repo,
           store: widget.store, localOnly: true, allowOnlineFallback: false,
+          onPlaybackDisposed: () {
+            if (!disposed.isCompleted) disposed.complete();
+          },
         ),
       ));
     } finally {
+      // Windows can still hold the fixture open after the route pops.
+      // Wait for the existing native-dispose signal before deleting.
+      if (opened) {
+        await disposed.future.timeout(const Duration(seconds: 8), onTimeout: () {});
+      }
       await _repo.clearMedia();
     }
   }
