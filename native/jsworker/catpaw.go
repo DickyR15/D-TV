@@ -1,30 +1,30 @@
-﻿// Package jsworker implements a narrowly scoped CatPaw/CatVod-style adapter.
+// Package jsworker implements a narrowly scoped CatPaw/CatVod-style adapter.
 // It is used by disposable workers, not by the application's main Go runtime.
 package jsworker
 
 import (
- "bytes"
- "context"
- "encoding/json"
- "errors"
- "io"
- "net"
- "net/http"
- "net/netip"
- "net/url"
- "reflect"
- "regexp"
- "strings"
- "time"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"reflect"
+	"regexp"
+	"strings"
+	"time"
 
- "duanjuapp/native/internal/catpawhtml"
- "duanjuapp/native/internal/catpawjson"
- "github.com/dop251/goja"
+	"duanjuapp/native/internal/catpawhtml"
+	"duanjuapp/native/internal/catpawjson"
+	"https://github.com"
 )
 
-const InputLimit = 1<<20
-const ScriptLimit = 512<<10
-const ResultLimit = 256<<10
+const InputLimit = 1 << 20
+const ScriptLimit = 512 << 10
+const ResultLimit = 256 << 10
 
 type Request struct {
 	Script          string            `json:"script"`
@@ -37,139 +37,187 @@ type Request struct {
 
 var hostPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 var nonPublicPrefixes = []netip.Prefix{
- netip.MustParsePrefix("0.0.0.0/8"),netip.MustParsePrefix("100.64.0.0/10"),
- netip.MustParsePrefix("192.0.0.0/24"),netip.MustParsePrefix("192.0.2.0/24"),
- netip.MustParsePrefix("198.18.0.0/15"),netip.MustParsePrefix("198.51.100.0/24"),
- netip.MustParsePrefix("203.0.113.0/24"),netip.MustParsePrefix("240.0.0.0/4"),
- netip.MustParsePrefix("2001:db8::/32"),netip.MustParsePrefix("2001::/32"),
- netip.MustParsePrefix("2002::/16"),netip.MustParsePrefix("64:ff9b::/96"),
- netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
 }
 
 func publicIP(ip netip.Addr) bool {
- ip=ip.Unmap()
- if !ip.IsGlobalUnicast()||ip.IsPrivate()||ip.IsLoopback()||ip.IsLinkLocalUnicast(){return false}
- // Require ordinary global IPv6 addresses (exclude local/transition ranges).
- if ip.Is6()&&!netip.MustParsePrefix("2000::/3").Contains(ip){return false}
- for _,p:=range nonPublicPrefixes {if p.Contains(ip){return false}}
- return true
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return false
+	}
+	if ip.Is6() && !netip.MustParsePrefix("2000::/3").Contains(ip) {
+		return false
+	}
+	for _, p := range nonPublicPrefixes {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 
-// Host names are validated independently of URL parsing. A valid public
-// destination is necessary but never sufficient to authorize a plugin.
 func validPublicHost(host string) bool {
- if len(host)>253||!hostPattern.MatchString(host){return false}
- for _,suffix:=range []string{".localhost",".local",".internal",".home.arpa",".onion"}{
-  if strings.HasSuffix(host,suffix){return false}
- }
- return true
+	if len(host) > 253 || !hostPattern.MatchString(host) {
+		return false
+	}
+	for _, suffix := range []string{".localhost", ".local", ".internal", ".home.arpa", ".onion"} {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
+	return true
 }
 
-func publicDialIP(ips []netip.Addr)(netip.Addr,error){
- if len(ips)==0{return netip.Addr{},errors.New("主機解析失敗")}
- // Refuse the entire answer set if any address is non-public.
- for _,ip:=range ips{
-  if ip.Zone()!=""||!publicIP(ip){return netip.Addr{},errors.New("禁止非公開網路")}
- }
- return ips[0].Unmap(),nil
+func publicDialIP(ips []netip.Addr) (netip.Addr, error) {
+	if len(ips) == 0 {
+		return netip.Addr{}, errors.New("主機解析失敗")
+	}
+	for _, ip := range ips {
+		if ip.Zone() != "" || !publicIP(ip) {
+			return netip.Addr{}, errors.New("禁止非公開網路")
+		}
+	}
+	return ips[0].Unmap(), nil
 }
 
-func allowedURL(raw,host string) (*url.URL,error) {
- u,err:=url.Parse(raw)
- if !validPublicHost(host)||err!=nil||len(raw)>2048||u.Scheme!="https"||u.Host!=host||u.User!=nil||u.Fragment!=""||u.Opaque!=""{
-  return nil,errors.New("只允許核准主機的 HTTPS 公開網址")
- }
- return u,nil
+func allowedURL(raw, host string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if !validPublicHost(host) || err != nil || len(raw) > 2048 || u.Scheme != "https" || u.Host != host || u.User != nil || u.Fragment != "" || u.Opaque != "" {
+		return nil, errors.New("只允許核准主機的 HTTPS 公開網址")
+	}
+	return u, nil
 }
 
 func publicClient(allowedDomains ...string) *http.Client {
- transport:=&http.Transport{
-  Proxy:nil,
-  DisableKeepAlives:true,
-  ResponseHeaderTimeout:3*time.Second,
-  TLSHandshakeTimeout:3*time.Second,
-  MaxResponseHeaderBytes:64<<10,
-  DialContext:func(ctx context.Context,network,address string)(net.Conn,error){
-   name,port,err:=net.SplitHostPort(address)
-	ApprovedDomains []string `json:"approvedDomains,omitempty"`
-   ips,err:=net.DefaultResolver.LookupNetIP(ctx,"ip",name)
-   if err!=nil{return nil,errors.New("主機解析失敗")}
-   ip,err:=publicDialIP(ips)
-   if err!=nil{return nil,err}
-   // Dial the checked address, not the hostname, to prevent a second DNS lookup.
-   return (&net.Dialer{Timeout:3*time.Second}).DialContext(ctx,network,net.JoinHostPort(ip.String(),port))
-  },
- }
- return &http.Client{Transport:transport,Timeout:4*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+	transport := &http.Transport{
+		Proxy:                  nil,
+		DisableKeepAlives:      true,
+		ResponseHeaderTimeout:  3 * time.Second,
+		TLSHandshakeTimeout:    3 * time.Second,
+		MaxResponseHeaderBytes: 64 << 10,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			name, port, err := net.SplitHostPort(address)
+			if err != nil || port != "443" || !HostMatchesApprovedDomains(name, allowedDomains) {
+				return nil, errors.New("網路目的地未核准")
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", name)
+			if err != nil {
+				return nil, errors.New("主機解析失敗")
+			}
+			ip, err := publicDialIP(ips)
+			if err != nil {
+				return nil, err
+			}
+			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		},
+	}
+	return &http.Client{Transport: transport, Timeout: 16 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 type fetchResult struct {
- Status int `json:"status"`
- Body string `json:"body"`
- Headers map[string]string `json:"headers"`
+	Status  int               `json:"status"`
+	Body    string            `json:"body"`
+	Headers map[string]string `json:"headers"`
 }
 
-func Evaluate(parent context.Context, input []byte, networkEnabled bool) (string,error) {
- return EvaluateWithBroker(parent,input,networkEnabled,nil)
+func Evaluate(parent context.Context, input []byte, networkEnabled bool) (string, error) {
+	return EvaluateWithBroker(parent, input, networkEnabled, nil)
 }
 
-// A mobile isolated process cannot dial the network itself. Its broker
-// is bound by the caller to the current administrator-approved host.
-func EvaluateWithBroker(parent context.Context,input []byte,networkEnabled bool,broker func(string)(string,error))(result string,err error){
- var req Request
- if len(input)==0||len(input)>InputLimit{return "",errors.New("JS 工作輸入大小無效")}
- dec:=json.NewDecoder(bytes.NewReader(input));dec.DisallowUnknownFields()
- if dec.Decode(&req)!=nil||dec.Decode(new(any))!=io.EOF||len(req.Script)==0||len(req.Script)>ScriptLimit||len(req.Args)>4{
-  return "",errors.New("JS 工作輸入無效")
- }
- switch req.Method {case "home","homeVod","category","detail","search","play","player","suggestions","rankingBoards","rankings","recommendations","seriesSeasons","danmaku":
- case "meta","feed":
-  if req.AllowedHost!="" || len(req.PublicPages)>0 {return "",errors.New("此片源函式僅支援離線資料解析")}
- default:return "",errors.New("不支援的片源函式")}
-	ApprovedDomains []string `json:"approvedDomains,omitempty"`
-	ApprovedDomains []string `json:"approvedDomains,omitempty"`
-  return "", errors.New("網路設定衝突")
- }
- var activeDomains []string
-	ApprovedDomains []string `json:"approvedDomains,omitempty"`
-	ApprovedDomains []string `json:"approvedDomains,omitempty"`
-   return "", errors.New("網路網域未核准")
-  }
-	ApprovedDomains []string `json:"approvedDomains,omitempty"`
-   clean := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(d), "*."), "."))
-   if !validPublicHost(clean) {
-    return "", errors.New("核准網域格式無效")
-   }
-   activeDomains = append(activeDomains, clean)
-  }
- } else if req.AllowedHost != "" {
-  if (!networkEnabled && broker == nil) || !validPublicHost(req.AllowedHost) {
-   return "", errors.New("網路主機未核准")
-  }
-  activeDomains = []string{req.AllowedHost}
- }
- if len(req.PublicPages)>1 || (len(req.PublicPages)>0 && (len(activeDomains)>0 || req.Method!="play")) {return "",errors.New("公開網頁橋接用途無效")}
- for address,body:=range req.PublicPages {
-  if !regexp.MustCompile(`^https://hongguoduanju\.com/player/[0-9]{10,}/[0-9]{10,}$`).MatchString(address)||len(body)==0||len(body)>32<<10{return "",errors.New("公開網頁橋接資料無效")}
- }
- if req.Args==nil {req.Args=[]any{}}
- args,err:=json.Marshal(req.Args)
- if err!=nil||len(args)>64<<10{return "",errors.New("片源參數無效")}
- limit:=2*time.Second
-	ApprovedDomains []string `json:"approvedDomains,omitempty"`
- ctx,cancel:=context.WithTimeout(parent,limit)
- defer cancel()
- if err:=ctx.Err();err!=nil{return "",err}
- vm:=goja.New()
- vm.SetMaxCallStackSize(256)
- done:=make(chan struct{})
- stop:=context.AfterFunc(ctx,func(){defer close(done);vm.Interrupt(ctx.Err())})
- defer func(){
-  if !stop(){<-done}
-  if ctx.Err()!=nil{result,err="",ctx.Err()}
- }()
- if _,err=vm.RunString("var module={exports:{}};var exports=module.exports;");err!=nil{return "",err}
- if _,err=vm.RunString(`function dtvResponse(r,url){
+func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled bool, broker func(string) (string, error)) (result string, err error) {
+	var req Request
+	if len(input) == 0 || len(input) > InputLimit {
+		return "", errors.New("JS 工作輸入大小無效")
+	}
+	dec := json.NewDecoder(bytes.NewReader(input))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || len(req.Script) == 0 || len(req.Script) > ScriptLimit || len(req.Args) > 4 {
+		return "", errors.New("JS 工作輸入無效")
+	}
+
+	hasApprovedDomains := len(req.ApprovedDomains) > 0
+	if hasApprovedDomains && req.AllowedHost != "" {
+		return "", errors.New("網路設定衝突")
+	}
+
+	switch req.Method {
+	case "home", "homeVod", "category", "detail", "search", "play", "player", "suggestions", "rankingBoards", "rankings", "recommendations", "seriesSeasons", "danmaku":
+	case "meta", "feed":
+		if req.AllowedHost != "" || hasApprovedDomains || len(req.PublicPages) > 0 {
+			return "", errors.New("此片源函式僅支援離線資料解析")
+		}
+	default:
+		return "", errors.New("不支援的片源函式")
+	}
+
+	var activeDomains []string
+	if hasApprovedDomains {
+		if len(req.ApprovedDomains) > 16 || (!networkEnabled && broker == nil) {
+			return "", errors.New("網路網域未核准")
+		}
+		for _, d := range req.ApprovedDomains {
+			clean := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(d), "*."), "."))
+			if !validPublicHost(clean) {
+				return "", errors.New("核准網域格式無效")
+			}
+			activeDomains = append(activeDomains, clean)
+		}
+	} else if req.AllowedHost != "" {
+		if (!networkEnabled && broker == nil) || !validPublicHost(req.AllowedHost) {
+			return "", errors.New("網路主機未核准")
+		}
+		activeDomains = []string{req.AllowedHost}
+	}
+
+	if len(req.PublicPages) > 1 || (len(req.PublicPages) > 0 && (len(activeDomains) > 0 || req.Method != "play")) {
+		return "", errors.New("公開網頁橋接用途無效")
+	}
+	for address, body := range req.PublicPages {
+		if !regexp.MustCompile(`^https://hongguoduanju\.com/player/[0-9]{10,}/[0-9]{10,}$`).MatchString(address) || len(body) == 0 || len(body) > 32<<10 {
+			return "", errors.New("公開網頁橋接資料無效")
+		}
+	}
+	if req.Args == nil {
+		req.Args = []any{}
+	}
+	args, err := json.Marshal(req.Args)
+	if err != nil || len(args) > 64<<10 {
+		return "", errors.New("片源參數無效")
+	}
+	limit := 2 * time.Second
+	if len(activeDomains) > 0 {
+		limit = 32 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, limit)
+	defer cancel()
+	if len(activeDomains) > 0 {
+		ctx = WithApprovedDomains(ctx, activeDomains)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	vm := goja.New()
+	vm.SetMaxCallStackSize(256)
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { defer close(done); vm.Interrupt(ctx.Err()) })
+	defer func() {
+		if !stop() {
+			<-done
+		}
+		if ctx.Err() != nil {
+			result, err = "", ctx.Err()
+		}
+	}()
+	if _, err = vm.RunString("var module={exports:{}};var exports=module.exports;"); err != nil {
+		return "", err
+	}
+	if _, err = vm.RunString(`function dtvResponse(r,url){
  const values=Object.create(null);
  for(const [name,value] of Object.entries(r.headers||{})){
    if(typeof value==='string')values[String(name).toLowerCase()]=value;
@@ -197,96 +245,115 @@ function dtvProjectionOptions(opts){
    const pairs=Array.isArray(opts.headers)?opts.headers:Object.entries(opts.headers);
    if(pairs.length>32||pairs.some(p=>!Array.isArray(p)||p.length!==2||typeof p[0]!=='string'||!['user-agent','referer','accept'].includes(p[0].toLowerCase())||typeof p[1]!=='string'||p[1].length>2048||/[\r\n\x00]/.test(p[1])))throw Error('header not approved');
  }
-}`);err!=nil{return "",err}
- if len(activeDomains)>0 {
-  client:=publicClient(activeDomains...)
-  defer client.CloseIdleConnections()
-  calls,total:=0,0
-  if err=vm.Set("__dtvFetch",func(raw string) string {
-   calls++
-   if calls>8||ctx.Err()!=nil{panic(vm.NewTypeError("網路請求超過限制"))}
-   if len(raw)>16<<10{panic(vm.NewTypeError("網路請求過大"))}
-   var reply fetchResult
-   var e error
-   if broker!=nil{
-    var payload string
-    payload,e=broker(raw)
-    if e==nil&&(len(payload)>512<<10||json.Unmarshal([]byte(payload),&reply)!=nil){e=errors.New("網路回應格式無效")}
-   }else{reply,e=performPublicFetch(ctx,client,activeDomains[0],raw)}
-   if e!=nil{panic(vm.NewTypeError("公開網路請求失敗或不符合宿主限制"))}
-   total+=len(reply.Body)
-   if total>768<<10||ctx.Err()!=nil{panic(vm.NewTypeError("網路回應超過限制"))}
-   payload,_:=json.Marshal(reply)
-   return string(payload)
-  });err!=nil{return "",err}
-  if _,err=vm.RunString(`globalThis.fetch=async function(url, opts) {
-   opts=opts||{};
-   if(typeof opts!=="object"||Object.keys(opts).some(k=>!["method","headers","body","redirect","timeoutMs"].includes(k)))throw Error("網路請求參數不受支援");
-   const r=JSON.parse(__dtvFetch(JSON.stringify({url:String(url),...opts})));
-   return dtvResponse(r,url);
-  };`);err!=nil{return "",err}
- }
- if len(req.PublicPages)>0 {
-  if err=vm.Set("__dtvPublicPage",func(address string) string {
-   body,ok:=req.PublicPages[address];if !ok{panic(vm.NewTypeError("未核准的公開網頁"))};return body
-  });err!=nil{return "",err}
-  if _,err=vm.RunString(`globalThis.fetch=async function(url,opts){
-   opts=opts||{};
-   dtvProjectionOptions(opts);
-   const body=__dtvPublicPage(String(url));
-   return dtvResponse({status:200,headers:{"content-type":"text/html"},body},url);
-  };`);err!=nil{return "",err}
- }
- // Share the pure HTML parser only for offline display operations.
-	ApprovedDomains []string `json:"approvedDomains,omitempty"`
-  if err=installOfflineWebRandom(ctx,vm);err!=nil{return "",err}
-  if err=catpawhtml.Install(ctx,vm);err!=nil{return "",err}
-  if err=catpawjson.Install(vm);err!=nil{return "",err}
- }
- if _,err=vm.RunString(req.Script);err!=nil{return "",errors.New("片源 JS 初始化失敗")}
- fn,err:=vm.RunString(`(async function(method,raw){
-  const candidates=[module.exports,module.exports&&module.exports.default,typeof spider==="undefined"?null:spider,globalThis];
-  if(method==="meta"){
-   const value=typeof spider!=="undefined"&&spider&&spider.meta!=null?spider.meta:(typeof meta!=="undefined"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);
-   if(!value||typeof value!=="object"||Array.isArray(value))throw Error("invalid metadata");
-   return JSON.stringify(value);
-  }
-  const names=({
-   home:["home","homeContent"],
-   homeVod:["homeVod","homeVideoContent"],
-   category:["category","categoryContent"],
-   detail:["detail","detailContent"],
-   search:["search","searchContent"],
-   play:["play","player","playerContent"],
-   player:["player","play","playerContent"]
-  })[method]||[method];
-  let api=null,selected="";
-  for(const name of names){
-   api=candidates.find(x=>x&&typeof x[name]==="function");
-   if(api){selected=name;break;}
-  }
-  if(!api)throw Error("缺少片源函式");
-  if(typeof api.init==="function"&&await api.init({})===false)throw Error("初始化失敗");
-  const args=JSON.parse(raw);
-  if(selected==="detailContent"&&typeof args[0]==="string")args[0]=[args[0]];
-  if(selected==="homeContent"&&args.length===0)args.push(true);
-  const value=await api[selected](...args);
-  return typeof value==="string"?value:JSON.stringify(value);
- })`)
- if err!=nil{return "",err}
- call,ok:=goja.AssertFunction(fn);if !ok{return "",errors.New("片源介面無效")}
- v,err:=call(goja.Undefined(),vm.ToValue(req.Method),vm.ToValue(string(args)))
- if err!=nil{return "",errors.New("片源 JS 執行失敗")}
- if obj,ok:=v.(*goja.Object);ok&&obj.ExportType()==reflect.TypeOf((*goja.Promise)(nil)){
-  p,ok:=obj.Export().(*goja.Promise);if !ok||p.State()!=goja.PromiseStateFulfilled{return "",errors.New("片源非同步工作失敗或未完成")};v=p.Result()
- }
- str,ok:=v.(goja.String);if !ok||str.Length()>ResultLimit{return "",errors.New("片源結果格式無效")}
- result=str.String()
- if len(result)>ResultLimit||!json.Valid([]byte(result)){return "",errors.New("片源回傳非 JSON 或超過上限")}
- switch req.Method {
- case "meta","feed","home","homeVod","category","detail","search","play","player","danmaku":
-  var envelope map[string]json.RawMessage
-  if json.Unmarshal([]byte(result),&envelope)!=nil||envelope==nil{return "",errors.New("片源模組必須回傳 JSON 物件")}
- }
- return result,nil
+}`); err != nil {
+		return "", err
+	}
+	if len(activeDomains) > 0 {
+		client := publicClient(activeDomains...)
+		defer client.CloseIdleConnections()
+		calls, total := 0, 0
+		maxCalls := 8
+		maxTotalBytes := 768 << 10
+		if hasApprovedDomains {
+			maxCalls = 16
+			maxTotalBytes = HTTPBodyLimit
+		}
+		if err = vm.Set("__dtvFetch", func(raw string) string {
+			calls++
+			if calls > maxCalls || ctx.Err() != nil {
+				panic(vm.NewTypeError("網路請求超過限制"))
+			}
+			if len(raw) > 16<<10 {
+				panic(vm.NewTypeError("網路請求過大"))
+			}
+			var reply fetchResult
+			var e error
+			if broker != nil {
+				var payload string
+				payload, e = broker(raw)
+				if e == nil && (len(payload) > maxTotalBytes || json.Unmarshal([]byte(payload), &reply) != nil) {
+					e = errors.New("網路回應格式無效")
+				}
+			} else {
+reply, e = performPublicFetch(ctx, client, activeDomains[0], raw)
+}
+if e != nil {
+panic(vm.NewTypeError("公開網路請求失敗或不符合宿主限制"))
+}
+total += len(reply.Body)
+if total > maxTotalBytes || ctx.Err() != nil {
+panic(vm.NewTypeError("網路回應超過限制"))
+}
+payload, _ := json.Marshal(reply)
+return string(payload)
+}); err != nil {
+return "", err
+}
+if _, err = vm.RunString(globalThis.fetch=async function(url, opts) { opts=opts||{}; if(typeof opts!=="object"||Object.keys(opts).some(k=>!["method","headers","body","redirect","timeoutMs"].includes(k)))throw Error("網路請求參數不受支援"); const r=JSON.parse(__dtvFetch(JSON.stringify({url:String(url),...opts}))); return dtvResponse(r,url); };); err != nil {
+return "", err
+}
+}
+if len(req.PublicPages) > 0 {
+if err = vm.Set("__dtvPublicPage", func(address string) string {
+body, ok := req.PublicPages[address]
+if !ok {
+panic(vm.NewTypeError("未核准的公開網頁"))
+}
+return body
+}); err != nil {
+return "", err
+}
+if _, err = vm.RunString(globalThis.fetch=async function(url,opts){ opts=opts||{}; dtvProjectionOptions(opts); const body=__dtvPublicPage(String(url)); return dtvResponse({status:200,headers:{"content-type":"text/html"},body},url); };); err != nil {
+return "", err
+}
+}
+if (len(activeDomains) == 0 && len(req.PublicPages) == 0 && req.Method != "play" && req.Method != "player") || hasApprovedDomains {
+if err = installOfflineWebRandom(ctx, vm); err != nil {
+return "", err
+}
+if err = catpawhtml.Install(ctx, vm); err != nil {
+return "", err
+}
+if err = catpawjson.Install(vm); err != nil {
+return "", err
+}
+}
+if _, err = vm.RunString(req.Script); err != nil {
+return "", errors.New("片源 JS 初始化失敗")
+}
+fn, err := vm.RunString((async function(method,raw){ const candidates=[module.exports,module.exports&&module.exports.default,typeof spider==="undefined"?null:spider,globalThis]; if(method==="meta"){ const value=typeof spider!=="undefined"&&spider&&spider.meta!=null?spider.meta:(typeof meta!=="undefined"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta); if(!value||typeof value!=="object"||Array.isArray(value))throw Error("invalid metadata"); return JSON.stringify(value); } const names=({ home:["home","homeContent"], homeVod:["homeVod","homeVideoContent"], category:["category","categoryContent"], detail:["detail","detailContent"], search:["search","searchContent"], play:["play","player","playerContent"], player:["player","play","playerContent"] })[method]||[method]; let api=null,selected=""; for(const name of names){ api=candidates.find(x=>x&&typeof x[name]==="function"); if(api){selected=name;break;} } if(!api)throw Error("缺少片源函式"); if(typeof api.init==="function"&&await api.init({})===false)throw Error("初始化失敗"); const args=JSON.parse(raw); if(selected==="detailContent"&&typeof args[0]==="string")args[0]=[args[0]]; if(selected==="homeContent"&&args.length===0)args.push(true); const value=await api[selected](...args); return typeof value==="string"?value:JSON.stringify(value); }))
+if err != nil {
+return "", err
+}
+call, ok := goja.AssertFunction(fn)
+if !ok {
+return "", errors.New("片源介面無效")
+}
+v, err := call(goja.Undefined(), vm.ToValue(req.Method), vm.ToValue(string(args)))
+if err != nil {
+return "", errors.New("片源 JS 執行失敗")
+}
+if obj, ok := v.(*goja.Object); ok && obj.ExportType() == reflect.TypeOf((*goja.Promise)(nil)) {
+p, ok := obj.Export().(*goja.Promise)
+if !ok || p.State() != goja.PromiseStateFulfilled {
+return "", errors.New("片源非同步工作失敗或未完成")
+}
+v = p.Result()
+}
+str, ok := v.(goja.String)
+if !ok || str.Length() > ResultLimit {
+return "", errors.New("片源結果格式無效")
+}
+result = str.String()
+if len(result) > ResultLimit || !json.Valid([]byte(result)) {
+return "", errors.New("片源回傳非 JSON 或超過上限")
+}
+switch req.Method {
+case "meta", "feed", "home", "homeVod", "category", "detail", "search", "play", "player", "danmaku":
+var envelope map[string]json.RawMessage
+if json.Unmarshal([]byte(result), &envelope) != nil || envelope == nil {
+return "", errors.New("片源模組必須回傳 JSON 物件")
+}
+}
+return result, nil
 }
