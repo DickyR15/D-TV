@@ -189,11 +189,13 @@ func (downloader *Downloader) registerHongguoCurrentPlayerIdentity(ctx context.C
 		decoder := json.NewDecoder(bytes.NewReader(content))
 		decoder.UseNumber()
 		if err := decoder.Decode(&result); err != nil || result == nil {
+			downloader.recordHongguoRegistrationResponse(response, nil, index+1, time.Since(now), "invalid_json", false)
 			return hongguoCurrentPlayerIdentity{}, fmt.Errorf("%s: 紅果播放器設備註冊回應格式異常", host)
 		}
 		did := mapString(result, "device_id_str", "device_id")
 		iid := mapString(result, "install_id_str", "install_id", "iid")
 		if !hongguoNumericID.MatchString(did) || !hongguoNumericID.MatchString(iid) || did == "0" || iid == "0" {
+			downloader.recordHongguoRegistrationResponse(response, nil, index+1, time.Since(now), "invalid_device_identity", false)
 			return hongguoCurrentPlayerIdentity{}, fmt.Errorf("%s: 紅果播放器設備註冊未返回有效設備身分", host)
 		}
 		downloader.recordHongguoRegistrationResponse(response, content, index+1, time.Since(now), "http_200", true)

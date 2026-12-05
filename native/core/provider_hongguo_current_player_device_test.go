@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +224,8 @@ func TestHongguoCurrentPlayerRegistrationStopsOnExplicit444Denial(t *testing.T) 
 			return nil, nil
 		}
 	})
+	logPath := filepath.Join(t.TempDir(), "app.log")
+	d.diagnostics = &diagnosticLog{path: logPath, limit: diagnosticLogBytes}
 	_, err := d.registerHongguoCurrentPlayerIdentity(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "HTTP 444") {
 		t.Fatalf("registration error should retain explicit denial, got %v", err)
@@ -235,7 +239,70 @@ func TestHongguoCurrentPlayerRegistrationStopsOnExplicit444Denial(t *testing.T) 
 	if _, err := d.registerHongguoCurrentPlayerIdentity(context.Background()); err == nil || !strings.Contains(err.Error(), "冷卻中") {
 		t.Fatalf("second registration should be blocked by cooldown, got %v", err)
 	}
+	logged, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	for _, hint := range []string{`"event":"hongguo.device_registration"`, `"httpStatus":444`, "stage=http_444_edge_reject"} {
+		if !strings.Contains(string(logged), hint) {
+			t.Errorf("registration log omitted %q", hint)
+		}
+	}
 	if requests != 1 {
 		t.Fatalf("registration requests=%d, want only primary host", requests)
+	}
+}
+
+func TestHongguoCurrentPlayerRegistrationInvalid200Diagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, stage string
+	}{
+		{"invalid JSON", "not-json", "invalid_json"},
+		{"invalid identity", `{"device_id":"0","install_id":"0","private":"do-not-log"}`, "invalid_device_identity"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hongguoCurrentPlayerRegisterState.Lock()
+			oldNext, oldBlocked, oldErr := hongguoCurrentPlayerRegisterState.next,
+				hongguoCurrentPlayerRegisterState.blockedUntil, hongguoCurrentPlayerRegisterState.blockedErr
+			hongguoCurrentPlayerRegisterState.next = time.Time{}
+			hongguoCurrentPlayerRegisterState.blockedUntil = time.Time{}
+			hongguoCurrentPlayerRegisterState.blockedErr = nil
+			hongguoCurrentPlayerRegisterState.Unlock()
+			t.Cleanup(func() {
+				hongguoCurrentPlayerRegisterState.Lock()
+				hongguoCurrentPlayerRegisterState.next = oldNext
+				hongguoCurrentPlayerRegisterState.blockedUntil = oldBlocked
+				hongguoCurrentPlayerRegisterState.blockedErr = oldErr
+				hongguoCurrentPlayerRegisterState.Unlock()
+			})
+
+			requests := 0
+			d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+				requests++
+				return sourceFixtureResponse(request, http.StatusOK, tc.body), nil
+			})
+			logPath := filepath.Join(t.TempDir(), "app.log")
+			d.diagnostics = &diagnosticLog{path: logPath, limit: diagnosticLogBytes}
+			if _, err := d.registerHongguoCurrentPlayerIdentity(context.Background()); err == nil {
+				t.Fatal("invalid HTTP 200 registration was accepted")
+			}
+			if requests != 1 {
+				t.Fatalf("registration requests=%d, want 1", requests)
+			}
+			logged, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, hint := range []string{`"httpStatus":200`, "stage=" + tc.stage} {
+				if !strings.Contains(string(logged), hint) {
+					t.Errorf("registration log omitted %q", hint)
+				}
+			}
+			for _, forbidden := range []string{"registration=success", "do-not-log", "not-json"} {
+				if strings.Contains(string(logged), forbidden) {
+					t.Errorf("unexpected registration log content %q", forbidden)
+				}
+			}
+		})
 	}
 }
