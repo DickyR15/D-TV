@@ -2,6 +2,45 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/models.dart';
 
 void main() {
+  // Synthetic native wire data only; never resolve or open provider media.
+  test('PlaybackPlan preserves generated fixture wire fields', () {
+    const key = '00112233445566778899aabbccddeeff';
+    final plan = PlaybackPlan.fromJson({
+      'url': 'http://127.0.0.1:51037/fixture/media.mp4',
+      'headers': {'User-Agent': 'DTV-generated-fixture'},
+      'decryptionKey': key,
+      'local': false,
+      'quality': 120,
+      'qualities': [120],
+      'session': 'fixture-one',
+      'routeIndex': 0,
+      'routeCount': 1,
+    });
+    expect(plan.url, 'http://127.0.0.1:51037/fixture/media.mp4');
+    expect(plan.headers, {'User-Agent': 'DTV-generated-fixture'});
+    expect(plan.decryptionKey, key);
+    expect(plan.quality, 120);
+    expect(plan.session, 'fixture-one');
+    expect(plan.hasAlternative, isFalse);
+  });
+
+  test('new clear PlaybackPlan does not inherit previous fixture fields', () {
+    final encrypted = PlaybackPlan.fromJson({
+      'url': 'http://127.0.0.1:51037/fixture-one/media.mp4',
+      'headers': {'User-Agent': 'DTV-generated-fixture'},
+      'decryptionKey': '00112233445566778899aabbccddeeff',
+      'session': 'fixture-one',
+    });
+    final clear = PlaybackPlan.fromJson({
+      'url': 'http://127.0.0.1:51037/fixture-two/media.mp4',
+      'session': 'fixture-two',
+    });
+    expect(encrypted.decryptionKey, isNotEmpty);
+    expect(clear.decryptionKey, isEmpty);
+    expect(clear.headers, isEmpty);
+    expect(clear.session, isNot(encrypted.session));
+  });
+
   test('legacy drama with source ID has a stable poster identity', () {
     const drama = Drama(
       id: '',

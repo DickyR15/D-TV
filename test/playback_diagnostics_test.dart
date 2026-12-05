@@ -5,6 +5,20 @@ import 'package:hgtv/playback_diagnostics.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('generated fixture keys are redacted from MPV diagnostics', () {
+    const key = '00112233445566778899aabbccddeeff';
+    const token = '1234567890abcdef1234567890abcdef1234567890abcdef';
+    final message = playbackDiagnosticLogText(
+      'demuxer-lavf-o=decryption_key=$key '
+      'http://127.0.0.1:51037/$token/media.mp4',
+    );
+    expect(message, contains('[redacted-id]'));
+    expect(message, contains('media.mp4'));
+    expect(message, isNot(contains(key)));
+    expect(message, isNot(contains(token)));
+    expect(playbackDiagnosticError('fixture failure $key'), isNot(contains(key)));
+  });
+
   test('Windows startup rendering hint never overrides an explicit choice', () {
     expect(windowsSoftwareRenderingForStartup(savedPreference: null, previousStartupEglFailure: false), isFalse);
     expect(windowsSoftwareRenderingForStartup(savedPreference: null, previousStartupEglFailure: true), isTrue);
