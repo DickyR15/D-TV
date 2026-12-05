@@ -334,7 +334,7 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 		" if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];\n" +
 		" if(selected===\"homeContent\"&&args.length===0)args.push(true);\n" +
 		" const value=await api[selected](...args);\n" +
-		" return typeof value===\"string\"?value:JSON.stringify(value);\n"
+		" return typeof value===\"string\"?value:JSON.stringify(value);\n" +
 		"})"
 if err != nil {
 return "", err
