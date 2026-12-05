@@ -26,7 +26,26 @@ func callReviewedCatPaw(ctx context.Context, script, method string, args []any, 
 // Optional read-only capability for reviewed metadata adapters. Playback
 // methods never receive this host; the caller must independently grant
 // each exact metadata URL. No external script is routed here.
-func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, args []any, data any, metadata *manifestHTTPHost) (result string, err error) {
+func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, args []any, data any, metadata *manifestHTTPHost) (string, error) {
+ return callReviewedCatPawWithCapabilities(ctx,script,method,args,data,metadata,nil)
+}
+
+// Native opt-in for offline display-data plugins. A state object is
+// selected by the native caller in its private directory, never by JS.
+// No existing provider, network invocation or playback path opts in.
+func callReviewedCatPawWithLocalState(ctx context.Context, script, method string, args []any, data any, state *localPluginState) (string,error) {
+ if state==nil{return "",errors.New("本機插件狀態未設定")}
+ return callReviewedCatPawWithCapabilities(ctx,script,method,args,data,nil,state)
+}
+
+func callReviewedCatPawWithCapabilities(ctx context.Context, script, method string, args []any, data any, metadata *manifestHTTPHost, state *localPluginState) (result string, err error) {
+ if state!=nil {
+  if metadata!=nil{return "",errors.New("本機狀態測試不支援網路介面")}
+  switch method {
+  case "home","homeVod","category","detail","search":
+  default:return "",errors.New("本機狀態測試僅支援離線資料操作")
+  }
+ }
  if metadata!=nil && (method=="play" || method=="player") {
   return "",errors.New("播放模組不支援中繼資料網路介面")
  }
@@ -73,6 +92,9 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
  // responses. This parser does not grant network or playback capabilities.
  if method!="play" && method!="player" {
   if e:=catpawjson.Install(vm);e!=nil{return "",e}
+ }
+ if state!=nil {
+  if e:=installCatPawLocalState(ctx,vm,state);e!=nil{return "",e}
  }
  // A pure HTML parser remains limited to offline display-data operations.
  if metadata==nil && method!="play" && method!="player" {
