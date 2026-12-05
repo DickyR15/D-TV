@@ -20,7 +20,7 @@ import (
  "unicode/utf8"
 )
 
-const ownerKeyHex = "6f6a51adb7bbff60284a140573cca567e711ed7b6e6ffff584f73da6f7cb2950"
+const ownerKeyHex = "ec0e339af992857899cd5636185cdfcfc00356f1ab2506217d84e10a33b2e894"
 const scriptLimit = 512 << 10
 type release struct {
  Schema int `json:"schema"`

@@ -2,7 +2,8 @@
 
 This is a signed archive, not a playback grant. It does not activate scripts.
 Use an authorized copy of the source. Keep the Ed25519 signing private key
-offline; the tool requires the existing D-TV trusted public key to match.
+offline; the tool requires the existing dedicated D-TV module public key to match
+(`ec0e339af992857899cd5636185cdfcfc00356f1ab2506217d84e10a33b2e894`). The compatibility verification key is unchanged.
 A repository read-only token is unrelated to the signing key.
 
 From the D-TV checkout, run locally (example paths, revision must increase):
@@ -12,7 +13,9 @@ cd native
 go run ./cmd/private-source-release -script /path/to/hongguo.js -key /private/path/owner-key.pem -revision 24 -version 1.1.0-dev.23 -out /path/to/release.json
 ```
 
-The key is a PKCS8 Ed25519 PEM file. Upload only the resulting release.json
+The existing module key is normally at `%USERPROFILE%\dtv-module-private.pem`
+on Windows. The key must be a PKCS8 Ed25519 PEM file. The tool checks
+the derived public key before signing. Upload only the resulting release.json
 to hongguo/release.json in the private repository. Do not upload or print the
 private key, do not publish the source archive publicly, and do not store
 the signing key in the application. Original script bytes are retained.

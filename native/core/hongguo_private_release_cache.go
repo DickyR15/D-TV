@@ -19,9 +19,10 @@ import (
 )
 
 // Separate signed archive contract, never installed into a runtime registry.
-// The existing owner public key is trusted; the private repository is not
-// itself a signing authority. Keep immutable version files for recovery.
+// Use the owner's separate module signing key, not the compatibility key.
+// Repository access is not a signing authority. Keep immutable versions.
 const privateReleaseURL="https://api.github.com/repos/DickyR15/hongguo-private/contents/hongguo/release.json?ref=main"
+const privateReleasePublicKeyHex="ec0e339af992857899cd5636185cdfcfc00356f1ab2506217d84e10a33b2e894"
 const privateReleaseLimit=2<<20
 const privateReleaseMaxVersions=32
 
@@ -121,7 +122,7 @@ func fetchPrivateRelease(ctx context.Context,client *http.Client,token string)([
  return body,nil
 }
 func privateReleaseKey()ed25519.PublicKey{
- raw,_:=hex.DecodeString(providerCompatibilityPublicKeyHex)
+ raw,_:=hex.DecodeString(privateReleasePublicKeyHex)
  return ed25519.PublicKey(raw)
 }
 func(engine *nativeEngine) privateSourceStatusLocked()map[string]any{
