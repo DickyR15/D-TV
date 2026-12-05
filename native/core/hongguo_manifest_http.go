@@ -30,6 +30,8 @@ type manifestHTTPHost struct {
  // Optional exact JSON payload approved by the native metadata caller.
  // No implicit POST permission follows from a URL/method grant.
  catPawMetadataPOST map[string]string
+ // Explicit native policy for approved CatPaw metadata requests only.
+ catPawMetadataTimeoutLimit time.Duration
  calls int
  limit int
  preferred string
@@ -48,6 +50,10 @@ type manifestHTTPReply struct {
 }
 
 func (h *manifestHTTPHost) request(ctx context.Context,address,method string,headers map[string]string,body []byte,timeout time.Duration)(manifestHTTPReply,error){
+ return h.requestWithTimeoutLimit(ctx,address,method,headers,body,timeout,4*time.Second)
+}
+
+func (h *manifestHTTPHost) requestWithTimeoutLimit(ctx context.Context,address,method string,headers map[string]string,body []byte,timeout,limit time.Duration)(manifestHTTPReply,error){
  var out manifestHTTPReply
  if e:=ctx.Err();e!=nil{return out,e}
  u,e:=url.Parse(address)
@@ -57,7 +63,8 @@ func (h *manifestHTTPHost) request(ctx context.Context,address,method string,hea
  }
  if method!="GET"&&method!="HEAD"&&method!="POST"{return out,errors.New("unsupported HTTP method")}
  if (method!="POST"&&len(body)>0)||len(body)>128<<10{return out,errors.New("HTTP request body not approved")}
- if timeout<=0||timeout>4*time.Second{timeout=4*time.Second}
+ if limit<=0||limit>30*time.Second{return out,errors.New("invalid HTTP timeout policy")}
+ if timeout<=0||timeout>limit{timeout=limit}
  ctx,cancel:=context.WithTimeout(ctx,timeout);defer cancel()
  req,e:=http.NewRequestWithContext(ctx,method,address,bytes.NewReader(body))
  if e!=nil{return out,e}

@@ -170,3 +170,31 @@ func TestReviewedCatPawMetadataFetchOptions(t *testing.T) {
  }
  if calls!=1{t.Fatal("invalid options reached transport")}
 }
+
+func TestReviewedCatPawMetadataNativeTimeoutPolicy(t *testing.T) {
+ const address="https://metadata.example.test/catalog"
+ var budgets []time.Duration
+ broker:=&manifestHTTPHost{
+  client:&http.Client{Transport:manifestV1FixtureTransport(func(req *http.Request)(*http.Response,error){
+   deadline,ok:=req.Context().Deadline()
+   if !ok{t.Fatal("missing request deadline")}
+   budgets=append(budgets,time.Until(deadline))
+   return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader("{}")),Header:http.Header{}},nil
+  })},grants:map[string]manifestHTTPGrant{address:{methods:map[string]bool{"GET":true}}},limit:1,
+  catPawMetadataTimeoutLimit:30*time.Second,
+ }
+ for _,tc:=range []struct{opts string;want time.Duration}{
+  {"{}",12*time.Second},{`{timeoutMs:30000}`,30*time.Second},{`{timeoutMs:5000}`,5*time.Second},
+ }{
+  raw,err:=callReviewedCatPawWithMetadata(context.Background(),`module.exports.search=async()=>{const r=await fetch("https://metadata.example.test/catalog",`+tc.opts+`);return {status:r.status}}`,"search",nil,nil,broker)
+  if err!=nil||raw!=`{"status":200}`{t.Fatal("approved metadata timeout failed",err)}
+  got:=budgets[len(budgets)-1]
+  if got>tc.want||got<tc.want-2*time.Second{t.Fatalf("timeout budget %v expected %v",got,tc.want)}
+ }
+ if _,err:=callReviewedCatPawWithMetadata(context.Background(),`module.exports.search=async()=>{await fetch("https://metadata.example.test/catalog",{timeoutMs:30001});return {}}`,"search",nil,nil,broker);err==nil||len(budgets)!=3{t.Fatal("timeout exceeded approved policy")}
+ if _,err:=callReviewedCatPawWithMetadata(context.Background(),`module.exports.search=async()=>{await fetch("https://other.example.test/",{timeoutMs:30000});return {}}`,"search",nil,nil,broker);err==nil||len(budgets)!=3{t.Fatal("timeout policy extended destination grant")}
+ ctx,cancel:=context.WithTimeout(context.Background(),time.Second)
+ defer cancel()
+ if _,err:=callReviewedCatPawWithMetadata(ctx,`module.exports.search=async()=>{await fetch("https://metadata.example.test/catalog",{timeoutMs:30000});return {}}`,"search",nil,nil,broker);err!=nil{t.Fatal(err)}
+ if len(budgets)!=4||budgets[3]>time.Second{t.Fatal("parent deadline was not preserved")}
+}

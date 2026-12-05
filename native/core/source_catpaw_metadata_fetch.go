@@ -11,6 +11,17 @@ import (
  "github.com/dop251/goja"
 )
 
+// The caller, not JavaScript, chooses the network budget. Existing
+// callers keep the two-second limit. A trusted native test caller can
+// explicitly grant a longer budget without extending URL or header grants.
+func catPawMetadataTimeoutPolicy(broker *manifestHTTPHost)(time.Duration,time.Duration){
+ limit:=broker.catPawMetadataTimeoutLimit
+ if limit<catPawExecutionLimit||limit>30*time.Second{return catPawExecutionLimit,catPawExecutionLimit}
+ defaultTimeout:=12*time.Second
+ if defaultTimeout>limit{defaultTimeout=limit}
+ return defaultTimeout,limit
+}
+
 // A narrow Fetch-shaped adapter over the existing exact-grant HTTP broker.
 // This deliberately does not implement browser sessions, general fetch,
 // playback network access, or concurrent host IO. JSON POST is limited
@@ -20,6 +31,8 @@ func installReviewedCatPawMetadataFetch(ctx context.Context, vm *goja.Runtime, b
  if broker==nil || broker.client==nil || broker.limit<1 || broker.limit>4 {
   return errors.New("中繼資料網路介面未授權")
  }
+ defaultTimeout,limit:=catPawMetadataTimeoutPolicy(broker)
+ if err:=vm.Set("dtvMetadataTimeoutPolicy",map[string]int64{"defaultMs":defaultTimeout.Milliseconds(),"limitMs":limit.Milliseconds()});err!=nil{return err}
  calls:=0
  if err:=vm.Set("dtvReviewedMetadataRead",func(call goja.FunctionCall) goja.Value {
   calls++
@@ -39,7 +52,7 @@ func installReviewedCatPawMetadataFetch(ctx context.Context, vm *goja.Runtime, b
    }
   }
   timeoutMs:=call.Argument(4).ToInteger()
-  if timeoutMs<1 || timeoutMs>2000 {panic(vm.NewTypeError("invalid metadata timeout"))}
+  if timeoutMs<1 || timeoutMs>limit.Milliseconds() {panic(vm.NewTypeError("invalid metadata timeout"))}
   var body []byte
   switch method {
   case "GET","HEAD":
@@ -59,7 +72,7 @@ func installReviewedCatPawMetadataFetch(ctx context.Context, vm *goja.Runtime, b
    panic(vm.NewTypeError("unsupported metadata method"))
   }
   if err:=ctx.Err();err!=nil {panic(vm.NewGoError(err))}
-  reply,err:=broker.request(ctx,address.String(),method,headers,body,time.Duration(timeoutMs)*time.Millisecond)
+  reply,err:=broker.requestWithTimeoutLimit(ctx,address.String(),method,headers,body,time.Duration(timeoutMs)*time.Millisecond,limit)
   if err!=nil {panic(vm.NewTypeError("metadata request failed"))}
   if reply.status<200 || reply.status>=300 {
    // Return a status without exposing provider denial bodies or redirect
@@ -71,15 +84,17 @@ func installReviewedCatPawMetadataFetch(ctx context.Context, vm *goja.Runtime, b
  });err!=nil{return err}
  _,err:=vm.RunString(`(function(){
  const read=dtvReviewedMetadataRead;
+ const defaultTimeout=dtvMetadataTimeoutPolicy.defaultMs,limit=dtvMetadataTimeoutPolicy.limitMs;
  delete globalThis.dtvReviewedMetadataRead;
+ delete globalThis.dtvMetadataTimeoutPolicy;
  Object.defineProperty(globalThis,"fetch",{configurable:false,writable:false,value:async function(address,options){
   if(typeof address!=="string")throw Error("metadata URL required");
   if(options!==undefined&&(options===null||typeof options!=="object"||Array.isArray(options)))throw Error("invalid options");
   options=options||{};
   if(Object.keys(options).some(k=>!["method","body","headers","redirect","timeoutMs"].includes(k)))throw Error("unsupported metadata option");
   if(options.redirect!==undefined&&options.redirect!=="manual")throw Error("unsupported metadata redirect");
-  const timeout=options.timeoutMs===undefined?2000:options.timeoutMs;
-  if(!Number.isInteger(timeout)||timeout<1||timeout>2000)throw Error("invalid metadata timeout");
+  const timeout=options.timeoutMs===undefined?defaultTimeout:options.timeoutMs;
+  if(!Number.isInteger(timeout)||timeout<1||timeout>limit)throw Error("invalid metadata timeout");
   const requestHeaders=Object.create(null);
   if(options.headers!==undefined){
     if(options.headers===null||typeof options.headers!=="object"||Array.isArray(options.headers))throw Error("invalid metadata headers");

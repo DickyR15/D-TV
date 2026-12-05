@@ -47,7 +47,9 @@ func callReviewedCatPawWithMetadata(ctx context.Context, script, method string, 
  if e!=nil||len(argsJSON)>catPawResultLimit{return "",errors.New("片源參數無效")}
  dataJSON,e:=json.Marshal(data)
  if e!=nil||len(dataJSON)>catPawResultLimit{return "",errors.New("片源資料無效")}
- ctx,cancel:=context.WithTimeout(ctx,catPawExecutionLimit)
+ executionLimit:=catPawExecutionLimit
+ if metadata!=nil {_,executionLimit=catPawMetadataTimeoutPolicy(metadata)}
+ ctx,cancel:=context.WithTimeout(ctx,executionLimit)
  defer cancel()
  if e:=ctx.Err();e!=nil{return "",e}
  program,e:=goja.Compile("reviewed-catpaw.js",script,true)
