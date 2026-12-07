@@ -179,6 +179,16 @@ func (d *Downloader) refreshHongguoPublicModule(ctx context.Context) error {
 			}
 		}
 	}
+	// Prefer a verified cached update; otherwise activate the exact reviewed
+	// public-data adapter bundled with this executable before remote refresh.
+	if active.version==0 {
+		if bundled,verifyErr:=decodeBundledHongguoPublicPackage(ed25519.PublicKey(key));verifyErr==nil {
+			if probeIsolatedHongguoPublicModule(ctx,bundled)==nil {
+				d.activateHongguoOnlineModule(bundled)
+				active=bundled
+			}
+		}
+	}
 	minimum:=hongguoOnlineModuleMinVersion
 	if active.version>minimum { minimum=active.version }
 	// Dedicated TLS client; no account/device/session headers or cookies.
