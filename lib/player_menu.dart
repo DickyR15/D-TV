@@ -62,6 +62,8 @@ class PlayerMenu extends StatefulWidget {
     this.sleepMinutes = 0,
     this.sleepAtEpisodeEnd = false,
     this.onSleepTimer,
+    this.windowsRenderingLabel,
+    this.onWindowsRendering,
   });
 
   final PlayerMenuSection section;
@@ -80,6 +82,8 @@ class PlayerMenu extends StatefulWidget {
   final int sleepMinutes;
   final bool sleepAtEpisodeEnd;
   final Future<void> Function(int minutes, bool episodeEnd)? onSleepTimer;
+  final String? windowsRenderingLabel;
+  final Future<void> Function()? onWindowsRendering;
   final ValueChanged<int> onEpisode;
   final Future<void> Function(PlaybackPreferences) onPreferences;
   final Future<void> Function() onFavorite;
@@ -513,6 +517,19 @@ class _PlayerMenuState extends State<PlayerMenu> {
             ),
             onCompare: widget.onCompareEnhancement ?? () {},
           ),
+        if (all && widget.onWindowsRendering != null &&
+            widget.windowsRenderingLabel != null) ...[
+          ListTile(
+            key: const ValueKey('player-windows-rendering'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.display_settings),
+            title: const Text('Windows 影片渲染'),
+            subtitle: Text('${widget.windowsRenderingLabel!} · 重新進入播放器後生效'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _busy ? null : () => _run(widget.onWindowsRendering!),
+          ),
+          const SizedBox(height: 8),
+        ],
         if (all) ...[
           SwitchListTile.adaptive(
             key: const ValueKey('player-preload-enabled'),

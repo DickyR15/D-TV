@@ -4005,6 +4005,10 @@ class _PlayerScreenState extends State<PlayerScreen>
             unawaited(_enhancement.toggleCompare());
             Navigator.pop(menuContext);
           },
+          windowsRenderingLabel: Platform.isWindows
+              ? (_windowsSoftwareRendering ? '目前：軟體渲染' : '目前：硬體渲染')
+              : null,
+          onWindowsRendering: Platform.isWindows ? _switchWindowsVideoRendering : null,
           onFavorite: () => widget.store.toggleFavorite(widget.detail.drama),
         ),
       ),
