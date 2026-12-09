@@ -14,7 +14,7 @@ import (
 
 // An optional owner-authorized GitHub read, pinned to exact reviewed bytes.
 // This cache is deliberately not a playback registry, import or discovery path.
-const privateHongguoSourceRevision = "daf080dddac0ed41fb1090d05d342a5d37a09ee8"
+const privateHongguoSourceRevision = "6b780911b1d7b0ff19e397bdb6c7aee326f033e1"
 const privateHongguoSourceURL = "https://api.github.com/repos/DickyR15/hongguo-private/contents/hongguo/hongguo.js?ref="+privateHongguoSourceRevision
 const privateHongguoSourceLimit = 512 << 10
 
