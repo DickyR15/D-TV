@@ -142,8 +142,8 @@ func(engine *nativeEngine) privateSourceStatusLocked()map[string]any{
   return result
  }
  if state.damaged{result["status"]="cache_invalid";return result}
- if validPrivateSourceCache(privateHongguoSourcePath(engine.directory),hongguoCatPawReviewDigest){
-  result["status"]="pinned_cache_verified";result["version"]="1.1.0-dev.23";result["sha256"]=hongguoCatPawReviewDigest
+ if validPrivateSourceCache(privateHongguoSourcePath(engine.directory),privateHongguoSourceDigest){
+  result["status"]="pinned_cache_verified";result["version"]="1.1.0-dev.23";result["sha256"]=privateHongguoSourceDigest
  }
  return result
 }
@@ -167,6 +167,6 @@ func(engine *nativeEngine) refreshPrivateSourceCache(parent context.Context,toke
  // Missing signed release can use the pinned baseline, never unsigned latest.
  if !errors.As(err,&failure)||failure.status!=404{result["status"]=catPawReviewFailureCode(err);return result}
  if result["status"]!="not_cached"{return result}
- if err=updatePrivatePinnedSource(ctx,client,token,engine.directory,hongguoCatPawReviewDigest);err!=nil{result["status"]=fmt.Sprintf("pinned_%s",catPawReviewFailureCode(err));return result}
+ if err=updatePrivatePinnedSource(ctx,client,token,engine.directory,privateHongguoSourceDigest);err!=nil{result["status"]=fmt.Sprintf("pinned_%s",catPawReviewFailureCode(err));return result}
  result=engine.privateSourceStatusLocked();result["status"]="pinned_downloaded";return result
 }

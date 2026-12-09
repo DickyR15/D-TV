@@ -15,11 +15,14 @@ import (
 // An optional owner-authorized GitHub read, pinned to exact reviewed bytes.
 // This cache is deliberately not a playback registry, import or discovery path.
 const privateHongguoSourceRevision = "6b780911b1d7b0ff19e397bdb6c7aee326f033e1"
+// Digest of the pinned read-only source snapshot, independent of the retired
+// review package. This does not grant execution permission.
+const privateHongguoSourceDigest = "b6d0f5fa3fc20a6dd0df66fb3ff86b870a0bfff0ff64378533701db7193dc2cd"
 const privateHongguoSourceURL = "https://api.github.com/repos/DickyR15/hongguo-private/contents/hongguo/hongguo.js?ref="+privateHongguoSourceRevision
 const privateHongguoSourceLimit = 512 << 10
 
 func privateHongguoSourcePath(root string)string{
-	return filepath.Join(root,"private-source-cache","hongguo",hongguoCatPawReviewDigest+".js")
+	return filepath.Join(root,"private-source-cache","hongguo",privateHongguoSourceDigest+".js")
 }
 
 func verifyPrivateSourceBytes(body []byte,digest string)bool{
