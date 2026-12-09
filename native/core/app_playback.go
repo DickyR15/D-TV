@@ -41,16 +41,6 @@ func (engine *nativeEngine) nativeCancelPlayback(sequence int64) {
 	}
 }
 
-func (engine *nativeEngine) nativeReleasePlayback(session string) {
-	session = strings.TrimSpace(session)
-	if session == "" || engine == nil {
-		return
-	}
-	engine.mu.Lock()
-	delete(engine.playbacks, session)
-	engine.mu.Unlock()
-}
-
 func clonePlaybackHeaders(headers map[string]string) map[string]string {
 	if len(headers) == 0 {
 		return map[string]string{}
@@ -63,19 +53,4 @@ func clonePlaybackHeaders(headers map[string]string) map[string]string {
 		}
 	}
 	return out
-}
-
-func nativePlaybackPlanFromChoice(choice nativePlaybackChoice) nativePlan {
-	plan := nativePlan{
-		Local:      choice.local,
-		URL:        strings.TrimSpace(choice.url),
-		Headers:    clonePlaybackHeaders(choice.headers),
-		Key:        strings.TrimSpace(choice.decryptionKey),
-		Quality:    choice.quality,
-		Qualities:  append([]int(nil), choice.qualities...),
-		Session:    strings.TrimSpace(choice.session),
-		RouteIndex: choice.routeIndex,
-		RouteCount: choice.routeCount,
-	}
-	return plan
 }
