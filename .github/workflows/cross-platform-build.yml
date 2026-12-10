@@ -106,14 +106,14 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: DickyR15/hongguo-private
-          ref: e5d6bd14597253430e6243c937ca5e9cf32ef783
+          ref: c88e1d731702fb2cd99647bfc079fb0c60569a3c
           ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
           path: .private-hongguo-checkout
           sparse-checkout: hongguo
-      - name: Verify SHA-256 and stage authorized Hongguo module
-        run: python scripts/stage_private_hongguo.py --verify-only
+      - name: Verify signed private archive (read-only)
+        run: python scripts/verify_private_source_archive.py
 
 
   core-validation:
