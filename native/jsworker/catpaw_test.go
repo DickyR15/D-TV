@@ -166,3 +166,36 @@ func TestWorkerOfflineGlobalStateIsNotReused(t *testing.T) {
   t.Fatalf("runtime isolation: %q %v",got,err)
  }
 }
+
+func TestWorkerAdditionalDisplayContracts(t *testing.T) {
+ invoke:=func(script,method string,args []any)(string,error){raw,err:=json.Marshal(Request{Script:script,Method:method,Args:args});if err!=nil{return "",err};return Evaluate(context.Background(),raw,false)}
+
+ // Inert display-data contracts only; no network, real sources or media.
+ for _,tc:=range []struct{name,script,method,want string;args []any}{
+  {"commonjs exports",`exports.home=()=>({class:[]})`,"home",`{"class":[]}`,nil},
+  {"async init order",`module.exports={init:async function(){await Promise.resolve();this.count=(this.count||0)+1;return true},home:function(){return {count:this.count}}}`,"home",`{"count":1}`,nil},
+  {"exact method before alias",`module.exports={homeContent:()=>({alias:true}),default:{home:()=>({exact:true})}}`,"home",`{"exact":true}`,nil},
+  {"explicit filter preserved",`module.exports.homeContent=filter=>({filter})`,"home",`{"filter":false}`,[]any{false}},
+  {"category args",`module.exports.categoryContent=(id,page,filter,ext)=>({id,page,filter,ext})`,"category",`{"id":"local","page":3,"filter":false,"ext":{"year":"2026"}}`,[]any{"local",3,false,map[string]any{"year":"2026"}}},
+  {"search args",`module.exports.searchContent=async(key,quick,page)=>JSON.stringify({key,quick,page})`,"search",`{"key":"繁體中文","quick":true,"page":2}`,[]any{"繁體中文",true,2}},
+  {"detail array preserved",`module.exports.detailContent=ids=>({list:ids})`,"detail",`{"list":["a","b"]}`,[]any{[]string{"a","b"}}},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   got,err:=invoke(tc.script,tc.method,tc.args)
+   if err!=nil||got!=tc.want{t.Fatalf("got %q, want %q; err=%v",got,tc.want,err)}
+  })
+ }
+ for _,tc:=range []struct{name,script,method string;args []any}{
+  {"missing method",`module.exports.home=()=>({})`,"search",nil},
+  {"init rejects",`module.exports={init:async()=>false,home:()=>({})}`,"home",nil},
+  {"init pending",`module.exports={init:()=>new Promise(()=>{}),home:()=>({})}`,"home",nil},
+  {"invalid json",`module.exports.home=()=>"not JSON"`,"home",nil},
+  {"scalar json",`module.exports.home=()=>"42"`,"home",nil},
+  {"oversized result",`module.exports.home=()=>({text:"繁".repeat(100000)})`,"home",nil},
+  {"too many args",`module.exports.home=()=>({})`,"home",[]any{1,2,3,4,5}},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   if _,err:=invoke(tc.script,tc.method,tc.args);err==nil{t.Fatal("invalid contract accepted")}
+  })
+ }
+}
