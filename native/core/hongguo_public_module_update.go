@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,11 +35,6 @@ func writeHongguoPublicModuleCache(root string, body []byte) error {
 		return err
 	}
 	return writeNativeCacheFile(path, body)
-}
-
-var hongguoOnlineModuleURLs = []string{
-	"https://raw.githubusercontent.com/DickyR15/D-TV/release/v1.0.8-candidate/config/hongguo-public-module.release.json",
-	"https://raw.githubusercontent.com/DickyR15/D-TV/main/config/hongguo-public-module.release.json",
 }
 
 type hongguoSignedPublicPackage struct {
@@ -159,8 +153,8 @@ func (d *Downloader) activateHongguoOnlineModule(p hongguoSignedPublicPackage) {
 	d.hongguoRemotePackage=p
 }
 
-// Optional app startup/update check; never blocks the required compatibility
-// check or removes the bundled source. No external provider request is made.
+// Optional app startup check for the signed local/bundled data-only adapter.
+// No remote module download is performed; updates travel with the application.
 func (d *Downloader) checkHongguoPublicModuleUpdate() {
 	ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
 	defer cancel()
@@ -209,7 +203,7 @@ func (d *Downloader) refreshHongguoPublicModule(ctx context.Context) error {
 		}
 	}
 	// Prefer a verified cached update; otherwise activate the exact reviewed
-	// public-data adapter bundled with this executable before remote refresh.
+	// public-data adapter bundled with this executable.
 	if active.version==0 {
 		if bundled,verifyErr:=decodeBundledHongguoPublicPackage(ed25519.PublicKey(key));verifyErr==nil {
 			if probeIsolatedHongguoPublicModule(ctx,bundled)==nil {
@@ -222,27 +216,10 @@ func (d *Downloader) refreshHongguoPublicModule(ctx context.Context) error {
 			}
 		}
 	}
-	minimum:=hongguoOnlineModuleMinVersion
-	if active.version>minimum { minimum=active.version }
-	// Dedicated TLS client; no account/device/session headers or cookies.
-	client:=&http.Client{Timeout:4*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
-	var lastErr error
-	for _,address:=range hongguoOnlineModuleURLs {
-		body,fetchErr:=fetchProviderCompatibilityResource(ctx,client,address)
-		if fetchErr!=nil {lastErr=fetchErr;continue}
-		p,verifyErr:=decodeHongguoSignedPublicPackage(body,ed25519.PublicKey(key),minimum)
-		if verifyErr!=nil {lastErr=verifyErr;continue}
-		if p.version==active.version {
-			if p.digest!=active.digest {lastErr=errors.New("紅果模組同版本內容不符，已保留舊版");continue}
-			return nil
-		}
-		if err:=probeIsolatedHongguoPublicModule(ctx,p);err!=nil {lastErr=err;continue}
-		if err:=writeHongguoPublicModuleCache(d.cfg.dataDir,body);err!=nil {lastErr=err;continue}
-		d.activateHongguoOnlineModule(p)
-		return nil
+	if active.version==0 {
+		return errors.New("沒有通過驗證的本機或內建紅果資料轉接模組")
 	}
-	if lastErr==nil {lastErr=errors.New("沒有可用的紅果線上模組更新")}
-	return lastErr
+	return nil
 }
 
 func (d *Downloader) hongguoSelectedPublicModuleMedia(ctx context.Context, req hongguoPlaybackRequest, approved providerMedia, bundled, version string) (providerMedia,string,error) {

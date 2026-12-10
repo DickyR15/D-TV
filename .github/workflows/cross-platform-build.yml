@@ -82,7 +82,8 @@ permissions:
 
 env:
   FLUTTER_VERSION: "3.47.9"
-  DTV_AUTHORIZED_SOURCE_FEED_BASE: ${{ vars.DTV_AUTHORIZED_SOURCE_FEED_BASE }}
+  # Installation packages use local signed adapters; no external module feed.
+  DTV_AUTHORIZED_SOURCE_FEED_BASE: ""
   DTV_DEVELOPER_PRIVATE_SOURCE_ACCESS: "false"
   # Retired legacy Cloudflare update/review endpoints are not used by builds.
   DTV_HONGGUO_MODULE_UPDATE_URL: ""
@@ -185,14 +186,6 @@ jobs:
           test/source_switches_test.dart
           test/app_build_test.dart
           test/source_management_screen_test.dart
-      - name: Verify deployed HTTPS synthetic fixture (diagnostic only)
-        if: github.repository == 'DickyR15/D-TV' && github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate'
-        continue-on-error: true
-        timeout-minutes: 2
-        working-directory: native
-        env:
-          DTV_LIVE_FIXTURE_TEST: '1'
-        run: go test ./core -run '^TestAuthorizedSourceLiveSyntheticFixture$' -count=1 -v
       - name: Test shared Go core
         working-directory: native
         run: python ../scripts/retry_command.py --attempts 3 -- go test ./...
