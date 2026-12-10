@@ -143,3 +143,26 @@ func TestWorkerDeadlineInterruptAndFreshRuntime(t *testing.T) {
  got,err:=Evaluate(context.Background(),raw,false)
  if err!=nil||got!=`{"ready":true}`{t.Fatalf("fresh runtime after interrupt: %q %v",got,err)}
 }
+
+func TestWorkerConsoleDoesNotCoerceOrExposeArguments(t *testing.T) {
+ const script = `module.exports.home=()=> {
+  const value={toString(){throw Error("must not stringify")},toJSON(){throw Error("must not serialize")}};
+  for(const name of ["log","info","warn","error","debug","trace"])console[name](value,"private-token");
+  return {ready:true, alias:window===globalThis, fetch:typeof fetch, require:typeof require};
+ }`
+ raw,_:=json.Marshal(Request{Script:script,Method:"home"})
+ got,err:=Evaluate(context.Background(),raw,false)
+ if err!=nil||got!=`{"ready":true,"alias":true,"fetch":"undefined","require":"undefined"}`{
+  t.Fatalf("inert console contract: %q %v",got,err)
+ }
+}
+
+func TestWorkerOfflineGlobalStateIsNotReused(t *testing.T) {
+ raw,_:=json.Marshal(Request{Script:`module.exports.home=()=>{window.dtvTransientValue=1;return {ready:true}}`,Method:"home"})
+ if _,err:=Evaluate(context.Background(),raw,false);err!=nil{t.Fatal(err)}
+ raw,_=json.Marshal(Request{Script:`module.exports.home=()=>({isolated:typeof globalThis.dtvTransientValue==="undefined",alias:window===globalThis})`,Method:"home"})
+ got,err:=Evaluate(context.Background(),raw,false)
+ if err!=nil||got!=`{"isolated":true,"alias":true}`{
+  t.Fatalf("runtime isolation: %q %v",got,err)
+ }
+}

@@ -132,6 +132,21 @@ type fetchResult struct {
 	Headers map[string]string `json:"headers"`
 }
 
+// Console calls are intentionally inert: arbitrary JS values may contain
+// account data or URLs. Never stringify them or write them to the worker's
+// result stream. Native error classifications remain the diagnostic surface.
+func installWorkerConsole(vm *goja.Runtime) error {
+	_, err := vm.RunString(`(function(){
+		const discard = function(){};
+		Object.defineProperty(globalThis, "console", {
+			value: Object.freeze({log:discard, info:discard, warn:discard,
+				error:discard, debug:discard, trace:discard}),
+			writable:false, configurable:false
+		});
+	})()`)
+	return err
+}
+
 func Evaluate(parent context.Context, input []byte, networkEnabled bool) (string, error) {
 	return EvaluateWithBroker(parent, input, networkEnabled, nil)
 }
@@ -220,6 +235,9 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 			result, err = "", ctx.Err()
 		}
 	}()
+	if err = installWorkerConsole(vm); err != nil {
+		return "", errors.New("片源 JS 診斷介面初始化失敗")
+	}
 	if _, err = vm.RunString("var module={exports:{}};var exports=module.exports;"); err != nil {
 		return "", err
 	}
