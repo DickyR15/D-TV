@@ -87,7 +87,7 @@ env:
   DTV_DEVELOPER_PRIVATE_SOURCE_ACCESS: "false"
   # Retired legacy Cloudflare update/review endpoints are not used by builds.
   DTV_HONGGUO_MODULE_UPDATE_URL: ""
-  DTV_HONGGUO_MODULE_UPDATE_KEY_HEX: ${{ github.repository == 'DickyR15/D-TV' && 'ec0e339af992857899cd5636185cdfcfc00356f1ab2506217d84e10a33b2e894' || '' }}
+  DTV_HONGGUO_MODULE_UPDATE_KEY_HEX: ""
 
 jobs:
   hongguo-deploy-verification:
