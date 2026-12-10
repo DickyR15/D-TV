@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -23,4 +25,24 @@ func TestHongguoOnlineModulePackageRejectsTamperingAndRollback(t *testing.T) {
 	p.Script+="\n"
 	body,_=json.Marshal(p)
 	if _,err:=decodeHongguoSignedPublicPackage(body,pub,3);err==nil{t.Fatal("tampered script accepted")}
+}
+
+func TestHongguoPublicModuleCachePath(t *testing.T) {
+	root := t.TempDir()
+	want := filepath.Join(root, "pure_core", "sources", hongguoOnlineModuleCache)
+	if got := hongguoPublicModuleCachePath(root); got != want {
+		t.Fatalf("cache path = %q, want %q", got, want)
+	}
+	// Storage preserves signed envelope bytes and does not create raw JS.
+	body := []byte("signed-envelope-storage-test")
+	if err := writeHongguoPublicModuleCache(root, body); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(want)
+	if err != nil || string(got) != string(body) {
+		t.Fatalf("cache bytes changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(want), "hongguo.js")); !os.IsNotExist(err) {
+		t.Fatal("unexpected raw executable source")
+	}
 }

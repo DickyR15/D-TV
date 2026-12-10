@@ -24,6 +24,20 @@ const hongguoOnlineModuleMinVersion = 3
 const hongguoOnlineModuleCache = "hongguo-public-module.release.json"
 const hongguoOnlineModuleMaxBytes = providerCompatibilityMaxBytes
 
+// The local sources directory holds the signed data-only adapter package,
+// not executable private source scripts. Never trust an extracted raw JS.
+func hongguoPublicModuleCachePath(root string) string {
+	return filepath.Join(root, "pure_core", "sources", hongguoOnlineModuleCache)
+}
+
+func writeHongguoPublicModuleCache(root string, body []byte) error {
+	path := hongguoPublicModuleCachePath(root)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return writeNativeCacheFile(path, body)
+}
+
 var hongguoOnlineModuleURLs = []string{
 	"https://raw.githubusercontent.com/DickyR15/D-TV/release/v1.0.8-candidate/config/hongguo-public-module.release.json",
 	"https://raw.githubusercontent.com/DickyR15/D-TV/main/config/hongguo-public-module.release.json",
@@ -162,19 +176,34 @@ func (d *Downloader) refreshHongguoPublicModule(ctx context.Context) error {
 	key,err:=hex.DecodeString(providerCompatibilityPublicKeyHex)
 	if err!=nil{return err}
 	if d.cfg.dataDir=="" {return errors.New("紅果模組快取目錄無效")}
-	cachePath:=filepath.Join(d.cfg.dataDir,hongguoOnlineModuleCache)
+	cachePath:=hongguoPublicModuleCachePath(d.cfg.dataDir)
+	legacyCachePath:=filepath.Join(d.cfg.dataDir,hongguoOnlineModuleCache)
 	active:=d.activeHongguoOnlineModule()
 	// Verify cached content again on every launch; never trust a raw local JS.
 	if active.version==0 {
-		if file,openErr:=os.Open(cachePath);openErr==nil {
+		var selectedBody []byte
+		var selectedPath string
+		for _,candidatePath:=range []string{cachePath,legacyCachePath} {
+			info,statErr:=os.Lstat(candidatePath)
+			if statErr!=nil || !info.Mode().IsRegular() || info.Size()>hongguoOnlineModuleMaxBytes {continue}
+			file,openErr:=os.Open(candidatePath)
+			if openErr!=nil {continue}
 			body,readErr:=io.ReadAll(io.LimitReader(file,hongguoOnlineModuleMaxBytes+1))
 			_ = file.Close()
-			if readErr==nil {
-				if cached,verifyErr:=decodeHongguoSignedPublicPackage(body,ed25519.PublicKey(key),hongguoOnlineModuleMinVersion);verifyErr==nil {
-					if probeIsolatedHongguoPublicModule(ctx,cached)==nil {
-						d.activateHongguoOnlineModule(cached)
-						active=cached
-					}
+			if readErr!=nil {continue}
+			cached,verifyErr:=decodeHongguoSignedPublicPackage(body,ed25519.PublicKey(key),hongguoOnlineModuleMinVersion)
+			if verifyErr!=nil || cached.version<=active.version {continue}
+			if probeIsolatedHongguoPublicModule(ctx,cached)!=nil {continue}
+			active=cached
+			selectedBody=body
+			selectedPath=candidatePath
+		}
+		if active.version!=0 {
+			d.activateHongguoOnlineModule(active)
+			if selectedPath==legacyCachePath {
+				// Preserve the verified legacy cache, even if migration fails.
+				if err:=writeHongguoPublicModuleCache(d.cfg.dataDir,selectedBody);err!=nil {
+					d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.online_public_module",Source:sourceHongguo,Message:"已驗證模組快取搬移失敗；保留原始快取"})
 				}
 			}
 		}
@@ -186,6 +215,10 @@ func (d *Downloader) refreshHongguoPublicModule(ctx context.Context) error {
 			if probeIsolatedHongguoPublicModule(ctx,bundled)==nil {
 				d.activateHongguoOnlineModule(bundled)
 				active=bundled
+				// Bundled package has already passed signature, hash and worker checks.
+				if err:=writeHongguoPublicModuleCache(d.cfg.dataDir,bundledHongguoPublicPackage);err!=nil {
+					d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.online_public_module",Source:sourceHongguo,Message:"內建簽章模組快取寫入失敗；繼續使用內建模組"})
+				}
 			}
 		}
 	}
@@ -204,7 +237,7 @@ func (d *Downloader) refreshHongguoPublicModule(ctx context.Context) error {
 			return nil
 		}
 		if err:=probeIsolatedHongguoPublicModule(ctx,p);err!=nil {lastErr=err;continue}
-		if err:=writeNativeCacheFile(cachePath,body);err!=nil {lastErr=err;continue}
+		if err:=writeHongguoPublicModuleCache(d.cfg.dataDir,body);err!=nil {lastErr=err;continue}
 		d.activateHongguoOnlineModule(p)
 		return nil
 	}
