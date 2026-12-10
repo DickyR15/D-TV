@@ -1051,6 +1051,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     _pictureInPictureRestoreBusy = true;
+    final ticket = _generation;
+    bool stillCurrent() => mounted && !_closed && ticket == _generation &&
+        widget.store.profileEpoch == _profileEpoch && !widget.store.locked;
     final positionMs = _pendingPictureInPictureRestorePositionMs ??
         (_pictureInPictureResumePosition * 1000).round();
     try {
@@ -1061,10 +1064,12 @@ class _PlayerScreenState extends State<PlayerScreen>
               .timeout(const Duration(seconds: 3));
         } catch (_) {}
       }
+      if (!stillCurrent()) return;
       _playIntent = _pictureInPictureResumePlaying;
       await _player
           .seek(Duration(milliseconds: positionMs.clamp(0, 1 << 31).toInt()))
           .timeout(const Duration(seconds: 5));
+      if (!stillCurrent()) return;
       if (_pictureInPictureResumePlaying) {
         await _player.play().timeout(const Duration(seconds: 5));
       } else {
@@ -1075,7 +1080,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
     } catch (error) {
       DiaryService.add('[PiP] restore_failed error=$error');
-      _notice('子母畫面已關閉，但主播放器恢復失敗，請重新開啟播放頁');
+      if (stillCurrent()) {
+        _notice('子母畫面已關閉，但主播放器恢復失敗，請重新開啟播放頁');
+      }
     } finally {
       _pictureInPictureHandoff = false;
       _pictureInPictureRestoreBusy = false;
@@ -1539,6 +1546,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     bool? requested,
     bool delayHiddenPause = false,
   }) {
+    // Late native PiP callbacks must not touch disposed playback resources.
+    if (_closed || !mounted) return;
     final nextSupported = supported ?? _pictureInPictureSupported;
     final nextActive = active ?? _pictureInPictureActive;
     final nextRequested =
