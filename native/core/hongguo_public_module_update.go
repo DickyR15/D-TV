@@ -153,6 +153,12 @@ func (d *Downloader) activateHongguoOnlineModule(p hongguoSignedPublicPackage) {
 	d.hongguoRemotePackage=p
 }
 
+// A newer verified packaged adapter replaces an older cache. Equal versions
+// retain the existing verified bytes, including a same-version conflict.
+func shouldImportBundledHongguoPublicPackage(active, bundled hongguoSignedPublicPackage) bool {
+	return bundled.version >= hongguoOnlineModuleMinVersion && bundled.version > active.version
+}
+
 // Optional app startup check for the signed local/bundled data-only adapter.
 // No remote module download is performed; updates travel with the application.
 func (d *Downloader) checkHongguoPublicModuleUpdate() {
@@ -202,17 +208,25 @@ func (d *Downloader) refreshHongguoPublicModule(ctx context.Context) error {
 			}
 		}
 	}
-	// Prefer a verified cached update; otherwise activate the exact reviewed
-	// public-data adapter bundled with this executable.
-	if active.version==0 {
-		if bundled,verifyErr:=decodeBundledHongguoPublicPackage(ed25519.PublicKey(key));verifyErr==nil {
-			if probeIsolatedHongguoPublicModule(ctx,bundled)==nil {
+	// Like a packaged preset, import a newer bundled adapter on startup,
+	// retain a newer verified local version, and never trust raw JS files.
+	if bundled,verifyErr:=decodeBundledHongguoPublicPackage(ed25519.PublicKey(key));verifyErr==nil {
+		if bundled.version==active.version && bundled.digest!=active.digest {
+			d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.online_public_module",Source:sourceHongguo,Message:"內建模組同版本內容不符；保留已驗證本機模組"})
+		}
+		if shouldImportBundledHongguoPublicPackage(active,bundled) &&
+			probeIsolatedHongguoPublicModule(ctx,bundled)==nil {
+			// The package has passed signature, hash and worker checks.
+			// If the disk write fails, preserve a working existing version.
+			if err:=writeHongguoPublicModuleCache(d.cfg.dataDir,bundledHongguoPublicPackage);err!=nil {
+				d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.online_public_module",Source:sourceHongguo,Message:"內建簽章模組快取寫入失敗；保留有效模組"})
+				if active.version==0 {
+					d.activateHongguoOnlineModule(bundled)
+					active=bundled
+				}
+			} else {
 				d.activateHongguoOnlineModule(bundled)
 				active=bundled
-				// Bundled package has already passed signature, hash and worker checks.
-				if err:=writeHongguoPublicModuleCache(d.cfg.dataDir,bundledHongguoPublicPackage);err!=nil {
-					d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.online_public_module",Source:sourceHongguo,Message:"內建簽章模組快取寫入失敗；繼續使用內建模組"})
-				}
 			}
 		}
 	}
@@ -224,7 +238,7 @@ func (d *Downloader) refreshHongguoPublicModule(ctx context.Context) error {
 
 func (d *Downloader) hongguoSelectedPublicModuleMedia(ctx context.Context, req hongguoPlaybackRequest, approved providerMedia, bundled, version string) (providerMedia,string,error) {
 	// An explicit native/v1 selection in the signed compatibility manifest
-	// remains authoritative. Only the default v2 path opts into online updates.
+	// remains authoritative. Only the default v2 path uses the signed local adapter.
 	if version=="bundled-v2" {
 		p:=d.activeHongguoOnlineModule()
 		if p.version>=hongguoOnlineModuleMinVersion {

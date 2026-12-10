@@ -46,3 +46,23 @@ func TestHongguoPublicModuleCachePath(t *testing.T) {
 		t.Fatal("unexpected raw executable source")
 	}
 }
+
+func TestShouldImportBundledHongguoPublicPackage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		active, bundled int
+		want bool
+	}{
+		{"first launch", 0, 3, true},
+		{"newer bundled version", 3, 4, true},
+		{"same version", 3, 3, false},
+		{"newer local version", 4, 3, false},
+		{"invalid bundled version", 0, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldImportBundledHongguoPublicPackage(hongguoSignedPublicPackage{version: tc.active}, hongguoSignedPublicPackage{version: tc.bundled}); got != tc.want {
+				t.Fatalf("import = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
