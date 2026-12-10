@@ -1,5 +1,5 @@
 package jsworker
-import("context";"encoding/json";"net/netip";"testing")
+import("context";"encoding/json";"errors";"net/netip";"strings";"testing";"time")
 
 func TestGenericMethods(t *testing.T){
  script:=`module.exports={init:async()=>true,home:()=>({class:[]}),category:(id,page,filter,ext)=>({id,page}),detail:id=>({id}),search:(key,quick,page)=>({key,page}),play:(flag,id,flags)=>({parse:0,url:"https://example.test/sample.mp4"})}`
@@ -107,4 +107,39 @@ func TestCanceledWorkerRequest(t *testing.T){
  raw,_:=json.Marshal(Request{Script:`module.exports.home=()=>({class:[]})`,Method:"home"})
  got,err:=Evaluate(ctx,raw,false)
  if err!=context.Canceled||got!=""{t.Fatalf("canceled worker returned %q, %v",got,err)}
+}
+
+func TestWorkerPromiseDiagnostics(t *testing.T) {
+ for _, tc := range []struct{
+  script string
+  want error
+ }{
+  {`module.exports.home=()=>new Promise(()=>{})`,errWorkerPromisePending},
+  {`module.exports.home=async()=>{throw Error("private-error-body")}`,errWorkerPromiseRejected},
+  {`module.exports.init=()=>Promise.reject("private-error-body");module.exports.home=()=>({})`,errWorkerPromiseRejected},
+ }{
+  raw,_:=json.Marshal(Request{Script:tc.script,Method:"home"})
+  got,err:=Evaluate(context.Background(),raw,false)
+  if got!=""||!errors.Is(err,tc.want)||strings.Contains(err.Error(),"private-error-body"){
+   t.Fatalf("unexpected promise diagnostic: %q %v",got,err)
+  }
+ }
+ raw,_:=json.Marshal(Request{Script:`module.exports.home=async()=>{await Promise.resolve();return {ready:true}}`,Method:"home"})
+ got,err:=Evaluate(context.Background(),raw,false)
+ if err!=nil||got!=`{"ready":true}`{t.Fatalf("fulfilled promise: %q %v",got,err)}
+}
+
+func TestWorkerDeadlineInterruptAndFreshRuntime(t *testing.T) {
+ for _,script:=range []string{`while(true){}`,`module.exports.home=()=>{while(true){}}`}{
+  ctx,cancel:=context.WithTimeout(context.Background(),50*time.Millisecond)
+  raw,_:=json.Marshal(Request{Script:script,Method:"home"})
+  got,err:=Evaluate(ctx,raw,false)
+  cancel()
+  if got!=""||!errors.Is(err,context.DeadlineExceeded){
+   t.Fatalf("worker deadline: %q %v",got,err)
+  }
+ }
+ raw,_:=json.Marshal(Request{Script:`module.exports.home=()=>({ready:true})`,Method:"home"})
+ got,err:=Evaluate(context.Background(),raw,false)
+ if err!=nil||got!=`{"ready":true}`{t.Fatalf("fresh runtime after interrupt: %q %v",got,err)}
 }

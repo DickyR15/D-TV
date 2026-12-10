@@ -35,6 +35,12 @@ type Request struct {
 	PublicPages     map[string]string `json:"publicPages,omitempty"`
 }
 
+// Keep failure classes stable without exposing arbitrary JS rejection data.
+var (
+	errWorkerPromisePending = errors.New("片源 JS 非同步工作尚未完成")
+	errWorkerPromiseRejected = errors.New("片源 JS 非同步工作遭拒或執行失敗")
+)
+
 var hostPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
@@ -214,9 +220,6 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 			result, err = "", ctx.Err()
 		}
 	}()
-		if _, err = vm.RunString("var module={exports:{}};var exports=module.exports;"); err != nil {
-		return "", err
-	}
 	if _, err = vm.RunString("var module={exports:{}};var exports=module.exports;"); err != nil {
 		return "", err
 	}
@@ -321,10 +324,19 @@ return "", errors.New("片源 JS 執行失敗")
 }
 if obj, ok := v.(*goja.Object); ok && obj.ExportType() == reflect.TypeOf((*goja.Promise)(nil)) {
 p, ok := obj.Export().(*goja.Promise)
-if !ok || p.State() != goja.PromiseStateFulfilled {
-return "", errors.New("片源非同步工作失敗或未完成")
+if !ok || p == nil {
+return "", errors.New("片源 JS 非同步回傳格式無效")
 }
+switch p.State() {
+case goja.PromiseStatePending:
+return "", errWorkerPromisePending
+case goja.PromiseStateRejected:
+return "", errWorkerPromiseRejected
+case goja.PromiseStateFulfilled:
 v = p.Result()
+default:
+return "", errors.New("片源 JS 非同步狀態無效")
+}
 }
 str, ok := v.(goja.String)
 if !ok || str.Length() > ResultLimit {
