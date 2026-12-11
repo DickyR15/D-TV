@@ -18,7 +18,8 @@ import (
 
 // Signed, owner-published public-media adapters are separate from the built-in
 // SDK and the required compatibility manifest. Never run downloaded scripts
-// inside the application process. Mobile continues using bundled adapters.
+// inside the application process. Mobile verifies and activates only the exact
+// reviewed adapter already compiled into the application.
 const hongguoOnlineModuleMinVersion = 3
 const hongguoOnlineModuleCache = "hongguo-public-module.release.json"
 const hongguoOnlineModuleMaxBytes = providerCompatibilityMaxBytes
@@ -119,12 +120,16 @@ func runIsolatedHongguoPublicModule(parent context.Context, req hongguoPlaybackR
 }
 
 func probeIsolatedHongguoPublicModule(ctx context.Context, p hongguoSignedPublicPackage) error {
+	return probeHongguoPublicModuleWithRunner(ctx, p, runIsolatedHongguoPublicModule)
+}
+
+func probeHongguoPublicModuleWithRunner(ctx context.Context, p hongguoSignedPublicPackage, runner hongguoPublicModuleRunner) error {
 	req:=hongguoPlaybackRequest{seriesID:"7710822671759461438",videoID:"7710822671759461439"}
 	first:=providerMedia{URL:"https://example.test/sample.mp4",Quality:1080,Duration:90*time.Second}
 	second:=providerMedia{URL:"https://example.test/backup.mp4",Quality:720,Duration:90*time.Second}
 	approved:=first
 	approved.Variants=[]providerMedia{first,second}
-	_,err:=hongguoPublicModuleMediaWithRunner(ctx,req,approved,p.Script,runIsolatedHongguoPublicModule)
+	_,err:=hongguoPublicModuleMediaWithRunner(ctx,req,approved,p.Script,runner)
 	return err
 }
 
@@ -169,12 +174,56 @@ func (d *Downloader) checkHongguoPublicModuleUpdate() {
 	} else { d.setHongguoPublicModuleUpdateError(nil) }
 }
 
+// Mobile accepts only the exact signed adapter compiled into this app.
+// It never imports executable scripts from disk or the network.
+func activatePackagedHongguoPublicModule(ctx context.Context, key ed25519.PublicKey) (hongguoSignedPublicPackage, error) {
+	if err := ctx.Err(); err != nil {
+		return hongguoSignedPublicPackage{}, err
+	}
+	p, err := decodeBundledHongguoPublicPackage(key)
+	if err != nil {
+		return hongguoSignedPublicPackage{}, err
+	}
+	if err := probeHongguoPublicModuleWithRunner(ctx, p, runBundledHongguoPublicModule); err != nil {
+		return hongguoSignedPublicPackage{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return hongguoSignedPublicPackage{}, err
+	}
+	return p, nil
+}
+
+func hongguoActivePublicRunner(platform string, p hongguoSignedPublicPackage) (hongguoPublicModuleRunner, string) {
+	if p.version < hongguoOnlineModuleMinVersion {
+		return nil, ""
+	}
+	switch platform {
+	case "windows", "darwin":
+		return runIsolatedHongguoPublicModule, "signed_public_adapter"
+	case "android", "ios":
+		// Only the exact reviewed embedded code can use the mobile runtime.
+		if p.version == hongguoOnlineModuleMinVersion && p.Script == hongguoPublicModuleV2 {
+			return runBundledHongguoPublicModule, "signed_packaged_adapter"
+		}
+	}
+	return nil, ""
+}
+
 func (d *Downloader) refreshHongguoPublicModule(ctx context.Context) error {
 	d.hongguoRemoteRefreshMu.Lock()
 	defer d.hongguoRemoteRefreshMu.Unlock()
-	if _,err:=hongguoPublicWorkerPath();err!=nil{return err}
 	key,err:=hex.DecodeString(providerCompatibilityPublicKeyHex)
 	if err!=nil{return err}
+	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+		p, err := activatePackagedHongguoPublicModule(ctx, ed25519.PublicKey(key))
+		if err != nil {
+			return err
+		}
+		d.activateHongguoOnlineModule(p)
+		d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.online_public_module",Source:sourceHongguo,Message:"已啟用內建簽章資料轉接模組"})
+		return nil
+	}
+	if _,err:=hongguoPublicWorkerPath();err!=nil{return err}
 	if d.cfg.dataDir=="" {return errors.New("紅果模組快取目錄無效")}
 	cachePath:=hongguoPublicModuleCachePath(d.cfg.dataDir)
 	legacyCachePath:=filepath.Join(d.cfg.dataDir,hongguoOnlineModuleCache)
@@ -241,11 +290,14 @@ func (d *Downloader) hongguoSelectedPublicModuleMedia(ctx context.Context, req h
 	// remains authoritative. Only the default v2 path uses the signed local adapter.
 	if version=="bundled-v2" {
 		p:=d.activeHongguoOnlineModule()
-		if p.version>=hongguoOnlineModuleMinVersion {
+		if runner,origin:=hongguoActivePublicRunner(runtime.GOOS,p);runner!=nil {
 			start:=time.Now()
-			media,err:=hongguoPublicModuleMediaWithRunner(ctx,req,approved,p.Script,runIsolatedHongguoPublicModule)
-			d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.adapter_selection",Source:sourceHongguo,Message:fmt.Sprintf("origin=signed_public_adapter version=%d %s result=%s elapsedMs=%d",p.version,hongguoModuleFingerprint(p.Script),hongguoStageResult(err),time.Since(start).Milliseconds())})
-			if err==nil{return media,fmt.Sprintf("online-v%d",p.version),nil}
+			media,err:=hongguoPublicModuleMediaWithRunner(ctx,req,approved,p.Script,runner)
+			d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.adapter_selection",Source:sourceHongguo,Message:fmt.Sprintf("origin=%s version=%d %s result=%s elapsedMs=%d",origin,p.version,hongguoModuleFingerprint(p.Script),hongguoStageResult(err),time.Since(start).Milliseconds())})
+			if err==nil {
+				if origin=="signed_packaged_adapter" {return media,version,nil}
+				return media,fmt.Sprintf("online-v%d",p.version),nil
+			}
 			if ctx.Err()!=nil{return providerMedia{},version,ctx.Err()}
 			d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.online_public_module",Source:sourceHongguo,Message:"線上 JS 模組未通過播放資料驗證；保留內建模組及原始授權資料"})
 		}

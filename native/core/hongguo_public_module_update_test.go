@@ -1,10 +1,13 @@
 package core
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -64,5 +67,55 @@ func TestShouldImportBundledHongguoPublicPackage(t *testing.T) {
 				t.Fatalf("import = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPackagedPublicModuleActivation(t *testing.T) {
+	key, err := hex.DecodeString(providerCompatibilityPublicKeyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := activatePackagedHongguoPublicModule(context.Background(), ed25519.PublicKey(key))
+	if err != nil || p.version != hongguoOnlineModuleMinVersion || p.Script != hongguoPublicModuleV2 {
+		t.Fatalf("packaged activation failed: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := activatePackagedHongguoPublicModule(ctx, ed25519.PublicKey(key)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled activation returned %v", err)
+	}
+	other, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activatePackagedHongguoPublicModule(context.Background(), other); err == nil {
+		t.Fatal("untrusted packaged adapter accepted")
+	}
+	for _, platform := range []string{"android", "ios"} {
+		runner, origin := hongguoActivePublicRunner(platform, p)
+		if runner == nil || origin != "signed_packaged_adapter" {
+			t.Fatalf("%s did not select the reviewed packaged adapter", platform)
+		}
+		if err := probeHongguoPublicModuleWithRunner(context.Background(), p, runner); err != nil {
+			t.Fatalf("%s contract failed: %v", platform, err)
+		}
+		changed := p
+		changed.Script += "\n"
+		if runner, _ := hongguoActivePublicRunner(platform, changed); runner != nil {
+			t.Fatal("modified mobile script selected")
+		}
+		changed = p
+		changed.version++
+		if runner, _ := hongguoActivePublicRunner(platform, changed); runner != nil {
+			t.Fatal("unknown mobile version selected")
+		}
+	}
+	for _, platform := range []string{"windows", "darwin"} {
+		if runner, origin := hongguoActivePublicRunner(platform, p); runner == nil || origin != "signed_public_adapter" {
+			t.Fatalf("%s isolated runner missing", platform)
+		}
+	}
+	if runner, _ := hongguoActivePublicRunner("linux", p); runner != nil {
+		t.Fatal("unsupported platform selected")
 	}
 }
