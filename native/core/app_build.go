@@ -97,6 +97,15 @@ func nativeAuthorizeInput(input nativeInput) error {
 		switch input.Action {
 		case "cover", "prepareCover", "localPlayback":
 			// Falls through to drama validation below.
+		case "pureCoreInvoke", "pureCoreSetEnabled", "pureCoreSources":
+			// The JS module IS the Hongguo source: Dart sends
+			// source="hongguo" (the module id) on these formal module
+			// entry points, so they must not be mistaken for retired
+			// native provider actions. Trusted-hash, signing, session
+			// and access-control checks still run inside the module
+			// layer. The legacy hongguo-js identity stays rejected
+			// above, including for these actions.
+			return nil
 		default:
 			return errNativeBuildSource
 		}

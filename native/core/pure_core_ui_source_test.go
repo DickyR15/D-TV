@@ -256,3 +256,98 @@ func TestHongguoJSNativeGuardAndCoverAlias(t *testing.T) {
 		t.Fatalf("other source detail must stay allowed: %v", err)
 	}
 }
+
+// Regression: Dart _pureInvoke sends the exact payload shape
+// {action:"pureCoreInvoke", source:"hongguo", customMethod, customArgs}
+// (module id == source id). The native-Hongguo retirement gate must not
+// reject the formal JS module entry points, or every home/rankings/
+// search/detail/play invoke fails closed with errNativeBuildSource.
+func TestPureCoreModuleActionsPassNativeGateWithDartPayload(t *testing.T) {
+	for _, method := range []string{
+		"meta", "home", "category", "search", "suggestions", "detail",
+		"seriesSeasons", "play", "rankingBoards", "rankings",
+		"recommendations", "feed", "danmaku",
+	} {
+		input := nativeInput{
+			Action:       "pureCoreInvoke",
+			Source:       "hongguo",
+			CustomMethod: method,
+			CustomArgs:   []any{},
+		}
+		if err := nativeAuthorizeInput(input); err != nil {
+			t.Fatalf("pureCoreInvoke %s with Dart payload rejected: %v", method, err)
+		}
+	}
+	for _, command := range []string{"enable", "disable"} {
+		if err := nativeAuthorizeInput(nativeInput{
+			Action: "pureCoreSetEnabled", Source: "hongguo", Command: command,
+		}); err != nil {
+			t.Fatalf("pureCoreSetEnabled %s rejected: %v", command, err)
+		}
+	}
+	if err := nativeAuthorizeInput(nativeInput{Action: "pureCoreSources"}); err != nil {
+		t.Fatalf("pureCoreSources rejected: %v", err)
+	}
+	// Retired native provider actions for Hongguo still fail closed.
+	for _, action := range []string{
+		"catalog", "categories", "detail", "seasons", "resolve",
+		"preload", "prepareHandoff", "metadata", "followCheck",
+		"sourceStatus", "sourceJob", "cancelSourceJob",
+		"enqueueDownloads", "recommendations", "suggestions",
+	} {
+		if err := nativeAuthorizeInput(nativeInput{
+			Action: action, Source: "hongguo",
+			Drama: nativeDrama{ID: "hongguo:1234567890", Source: "hongguo"},
+		}); err == nil {
+			t.Fatalf("native hongguo action must stay rejected: %s", action)
+		}
+	}
+	// The legacy hongguo-js identity stays rejected even on module actions.
+	for _, action := range []string{"pureCoreInvoke", "pureCoreSetEnabled"} {
+		if err := nativeAuthorizeInput(nativeInput{
+			Action: action, Source: "hongguo-js", CustomMethod: "home",
+		}); err == nil {
+			t.Fatalf("hongguo-js %s must stay rejected", action)
+		}
+	}
+}
+
+// Dispatch-level: a Dart-shaped pureCoreInvoke must reach module
+// execution (meta needs no network), and pureCoreSetEnabled must reach
+// the module layer, instead of dying at the authorization gate.
+func TestPureCoreDispatchReachesModuleExecution(t *testing.T) {
+	useFakeBuiltinSigning(t)
+	root := t.TempDir()
+	downloader := &Downloader{}
+	downloader.compatibilityStartupVerified.Store(true)
+	nativeState.Lock()
+	previous := nativeState.engine
+	nativeState.engine = &nativeEngine{directory: root, downloader: downloader}
+	nativeState.Unlock()
+	t.Cleanup(func() {
+		nativeState.Lock()
+		nativeState.engine = previous
+		nativeState.Unlock()
+	})
+	result, err := nativeDispatch(nativeInput{
+		Action: "pureCoreInvoke", Source: "hongguo",
+		CustomMethod: "meta", CustomArgs: []any{},
+	})
+	if err != nil {
+		t.Fatalf("dispatch pureCoreInvoke meta failed: %v", err)
+	}
+	meta, ok := result.(map[string]any)
+	if !ok || meta["name"] == nil {
+		t.Fatalf("unexpected meta result: %#v", result)
+	}
+	if _, err := nativeDispatch(nativeInput{
+		Action: "pureCoreSetEnabled", Source: "hongguo", Command: "disable",
+	}); err != nil {
+		t.Fatalf("dispatch pureCoreSetEnabled failed: %v", err)
+	}
+	if _, err := nativeDispatch(nativeInput{
+		Action: "catalog", Source: "hongguo",
+	}); err == nil {
+		t.Fatal("dispatch native hongguo catalog must stay rejected")
+	}
+}
