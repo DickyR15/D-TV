@@ -12,6 +12,7 @@ class SourceSite {
   bool get onlineSearch => id == 'hongguo' || pagedSearch;
   bool get pagedSearch =>
       id == 'hongguo' ||
+      id == 'hongguo-js' ||
       id == 'guipian' ||
       id == 'huangju' ||
       id == 'yeguo' ||
@@ -20,7 +21,7 @@ class SourceSite {
       id == 'hanxiaoquan' ||
       id == 'heitao' ||
       id == 'missav' || id == 'supjav' || id == 'ppp' || id == 'madou' || id == 'ikanbot' || id == 'chaoliu';
-  bool get searchSuggestions => id == 'hongguo';
+  bool get searchSuggestions => id == 'hongguo' || id == 'hongguo-js';
   // These providers must remain independent in
   // source switching and ranking filters.
   String get groupId => id;
@@ -41,6 +42,15 @@ class SourceSite {
   };
 
   static const hongguo = SourceSite('hongguo', '紅果', '短劇 · 漫劇 · AI 劇');
+
+  /// Formal UI entry for the bundled pure_core JS module. It is a separate
+  /// source identity (`hongguo-js:<seriesId>`) and never replaces or falls
+  /// back to the native Hongguo provider.
+  static const hongguoJs = SourceSite(
+    'hongguo-js',
+    '官方免費短劇',
+    '內建 JS 模組 · 分類 · 搜尋 · 播放',
+  );
   static const dsd = SourceSite('dsd', '帝果', '影片分類 · 線上搜尋');
   static const duoduo = SourceSite(
     'duoduo',
@@ -66,8 +76,15 @@ class SourceSite {
     adult: true,
   );
 
-  /// 預設開啟的一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。
-  static const primaryValues = [hongguo, hanxiaoquan, guipian, duoduo, ikanbot];
+  /// 預設開啟的一般片源：紅果、官方免費短劇、韓小圈、鬼片、多多追劇、愛看機器人。
+  static const primaryValues = [
+    hongguo,
+    hongguoJs,
+    hanxiaoquan,
+    guipian,
+    duoduo,
+    ikanbot,
+  ];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   static const restrictedValues = [
@@ -205,7 +222,8 @@ class Drama {
   final int episodes;
   final bool episodesVerified;
   bool get canShowEpisodeCount =>
-      episodes > 0 && (source != 'hongguo' || episodesVerified);
+      episodes > 0 &&
+      ((source != 'hongguo' && source != 'hongguo-js') || episodesVerified);
   final String category;
   final String doubanId;
   final String imdbId;
@@ -415,7 +433,9 @@ class Drama {
           ? false
           : episodesVerified ||
                 fresh.episodesVerified ||
-                (fresh.episodes > 0 && fresh.source != 'hongguo'),
+                (fresh.episodes > 0 &&
+                    fresh.source != 'hongguo' &&
+                    fresh.source != 'hongguo-js'),
       category:
           fresh.category.isEmpty ||
               genericCategories.contains(fresh.category) &&

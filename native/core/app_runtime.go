@@ -581,6 +581,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		if err := engine.downloader.refreshProviderCompatibility(refreshContext); err != nil {
 			return nil, fmt.Errorf("必須先更新 D-TV 片源相容性設定才能繼續使用：%w", err)
 		}
+		pureCoreStatus := importPureCorePresets(engine.directory)
 		engine.downloader.checkHongguoPublicModuleUpdate()
 		engine.downloader.checkHongguoCandidateOnce()
 		engine.startHongguoManifestCloud()
@@ -599,6 +600,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 			"standalone": true,
 			"allSources": buildAllSources == "true",
 			"providerCompatibility": engine.downloader.providerCompatibilityStatus(),
+			"pureCoreSources":       pureCoreStatus,
 		}, nil
 	}
 	engine := nativeState.engine
@@ -626,7 +628,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
-	if input.Action == "preload" || input.Action == "prepareHandoff" || input.Session != "" && (input.Action == "catalog" || input.Action == "cached" || input.Action == "cachedPreview" || input.Action == "categories" || input.Action == "suggestions" || input.Action == "recommendations" || input.Action == "metadata" || input.Action == "seasons") {
+	if input.Action == "preload" || input.Action == "prepareHandoff" || input.Session != "" && (input.Action == "catalog" || input.Action == "cached" || input.Action == "cachedPreview" || input.Action == "categories" || input.Action == "suggestions" || input.Action == "recommendations" || input.Action == "metadata" || input.Action == "seasons" || input.Action == "pureCoreInvoke") {
 		work, finish, err := engine.beginRead(ctx, input)
 		if err != nil {
 			return nil, err
@@ -655,6 +657,14 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return previewCustomSource(ctx, input.CustomScript)
 	case "customSourceInvoke":
 		return invokeCustomSourceWorker(ctx,input.CustomScript,input.CustomMethod,input.CustomArgs,input.CustomHost,input.CustomPublicPages)
+	case "customSourceVerifiedPreview":
+		return engine.previewVerifiedExternalModule(ctx, input)
+	case "pureCoreSources":
+		return importPureCorePresets(engine.directory), nil
+	case "pureCoreInvoke":
+		return invokePureCoreModule(ctx, engine.directory, input.Source, input.CustomMethod, input.CustomArgs)
+	case "pureCoreSetEnabled":
+		return pureCoreSetEnabledCommand(engine.directory, input.Source, input.Command)
 	case "hongguoManifestCategories":
 		return verifiedHongguoManifestCategories(ctx, input.CustomScript)
 	case "providerCompatibility":

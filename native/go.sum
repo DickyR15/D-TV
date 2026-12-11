@@ -1,3 +1,5 @@
+github.com/J3n5en/openhongguo v0.0.0-20261124180309-09a0160f6f72 h1:f3jI1cvYULVBPBNA4lgmD3cmnNyeoKWMI2fThdy+4Vc=
+github.com/J3n5en/openhongguo v0.0.0-20261124180309-09a0160f6f72/go.mod h1:nAautkNEOVC2f+F67eexbxvLWZcquy7rW5RkOCauA3s=
 github.com/andybalholm/brotli v1.2.0 h1:ukwgCxwYrmACq68yiUqwIWnGY0cTPox/M94sVwToPjQ=
 github.com/andybalholm/brotli v1.2.0/go.mod h1:rzTDkvFWvIrjDXZHkuS16NPggd91W3kUSvPlQ1pLaKY=
 github.com/bdandy/go-errors v1.2.2 h1:WdFv/oukjTJCLa79UfkGmwX7ZxONAihKu4V0mLIs11Q=

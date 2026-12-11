@@ -238,6 +238,9 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 	if err = installWorkerConsole(vm); err != nil {
 		return "", errors.New("片源 JS 診斷介面初始化失敗")
 	}
+	if err = installHostShims(ctx, vm); err != nil {
+		return "", err
+	}
 	if _, err = vm.RunString("var module={exports:{}};var exports=module.exports;"); err != nil {
 		return "", err
 	}

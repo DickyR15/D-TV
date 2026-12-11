@@ -151,6 +151,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool get _onlineSearch => _group.sources.any((source) => source.onlineSearch);
   bool get _searchSuggestions =>
       _group.sources.any((source) => source.searchSuggestions);
+
+  /// Suggestions follow the single selected source (native Hongguo or the
+  /// pure hongguo-js module); a multi-source group keeps native suggestions.
+  Future<List<String>> Function(String)? get _suggestionsClosure {
+    if (!_searchSuggestions) return null;
+    final sources = _group.sources;
+    if (sources.length == 1) {
+      final source = sources.single.id;
+      return (query) => widget.repository.suggestions(query, source: source);
+    }
+    return widget.repository.suggestions;
+  }
   String get _searchHint {
     final online = _group.sources
         .where((source) => source.onlineSearch)
@@ -719,7 +731,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onPhoneSearch: () => unawaited(_openPhoneSearch()),
         onClearRecentSearches: () =>
             unawaited(widget.store.clearRecentSearches()),
-        suggestions: _searchSuggestions ? widget.repository.suggestions : null,
+        suggestions: _suggestionsClosure,
       ),
     );
     _resetBackConfirmation(ignoreTrailingBack: true);
@@ -3111,9 +3123,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               focusNode: _desktopSearchFocus,
               autofocus: true,
               hint: _searchHint,
-              suggestions: _searchSuggestions
-                  ? widget.repository.suggestions
-                  : null,
+              suggestions: _suggestionsClosure,
               onChanged: _searchChanged,
               onCancel: () => unawaited(widget.repository.cancelSuggestions()),
               onSearch: _submitSearch,

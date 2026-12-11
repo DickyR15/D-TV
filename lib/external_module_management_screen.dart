@@ -7,7 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'catalog_browser.dart';
 import 'core_bridge.dart';
+import 'pure_core_adapter.dart';
 import 'app_build.dart';
 import 'external_module_capability_review.dart';
 import 'local_store.dart';
@@ -33,6 +35,7 @@ class _ExternalModuleManagementScreenState
   bool _busy = false;
   String _message = '';
   List<ImportedSourceModule> _items = [];
+  PureCoreModuleStatus? _pureStatus;
   ExternalModuleCapabilityReviews get _reviews =>
       ExternalModuleCapabilityReviews(widget.store.preferences);
 
@@ -70,7 +73,107 @@ class _ExternalModuleManagementScreenState
     }
   }
 
+  Future<void> _loadPureStatus() async {
+    final repository = widget.repository;
+    if (repository is! NativeRepository) return;
+    try {
+      final status = await repository.pureCoreStatus(force: true);
+      if (_allowed) setState(() => _pureStatus = status);
+    } catch (_) {
+      if (_allowed) {
+        setState(
+          () => _pureStatus = const PureCoreModuleStatus(
+            present: false,
+            enabled: false,
+            signingConfigured: false,
+            conflict: false,
+            error: '無法取得模組狀態',
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _setPureEnabled(bool enabled) async {
+    final repository = widget.repository;
+    if (repository is! NativeRepository || !_allowed) return;
+    await repository.pureCoreSetEnabled(PureCoreAdapter.moduleId, enabled);
+    if (!_allowed) return;
+    // Drop catalogue/detail snapshots so the home source reflects the new
+    // module state immediately instead of serving stale entries.
+    CatalogBrowser.shared(repository).clearMemoryCache();
+    await _loadPureStatus();
+    if (_allowed) {
+      setState(
+        () => _message = enabled
+            ? '官方免費短劇模組已啟用'
+            : '官方免費短劇模組已停用，首頁該片源將顯示停用狀態',
+      );
+    }
+  }
+
+  Widget _pureModuleCard() {
+    final status = _pureStatus;
+    final repository = widget.repository;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.extension_outlined),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    status?.name ?? PureCoreAdapter.displayName,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                Switch(
+                  value: status?.enabled ?? false,
+                  onChanged:
+                      _busy || repository is! NativeRepository || status == null
+                      ? null
+                      : (value) => _run(() => _setPureEnabled(value)),
+                ),
+              ],
+            ),
+            Text(
+              status == null
+                  ? '正在讀取內建模組狀態…'
+                  : '版本 ${status.version.isEmpty ? '未知' : status.version} · '
+                        '${status.enabled ? '已啟用' : '已停用'} · '
+                        '簽章${status.signingConfigured ? '已注入（本機）' : '本機未注入'}'
+                        '${status.conflict ? ' · 版本衝突' : ''}',
+            ),
+            if (status != null && status.conflict)
+              const Text(
+                '本機模組檔案與記錄摘要不一致，已拒絕執行；請檢查 pure_core/sources 後重新啟動。',
+              ),
+            if (status != null && !status.signingConfigured)
+              const Text(
+                '未注入簽章時此片源會顯示正式失敗狀態，不會改用原生紅果。'
+                '授權簽章設定僅能放在本機 pure_core/sources/.signing/hongguo.json，'
+                '不會上傳或寫入公開 repo。',
+              ),
+            if (status != null && status.error.isNotEmpty)
+              Text('狀態訊息：${status.error}'),
+            const Text(
+              '內建 preset 模組首次啟動自動匯入 pure_core/sources 並預設啟用，'
+              '已接入首頁「官方免費短劇」片源（分類／搜尋／詳情／播放）；'
+              '與原生紅果為不同片源身分，收藏與紀錄互不混用。',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _refresh() async {
+    await _loadPureStatus();
     final dir = await _directory();
     if (!_allowed) return;
     final items = <ImportedSourceModule>[];
@@ -481,6 +584,7 @@ class _ExternalModuleManagementScreenState
       appBar: AppBar(title: const Text('模組管理')),
       body: !_allowed ? const Center(child: Text('需要管理員權限')) :
         ListView(padding: const EdgeInsets.all(16), children: [
+          _pureModuleCard(),
           const Text('啟動時檢查已設定的授權發布端點；不需輸入 GitHub 憑據。快取驗證與播放啟用是不同狀態。'),
           ListTile(
             leading: const Icon(Icons.verified_outlined),
@@ -553,7 +657,7 @@ class _ExternalModuleManagementScreenState
           ),
           ],
           const SizedBox(height: 8),
-          const Text('僅支援本機 JS 檔案匯入／更新、離線分類／搜尋／詳情預覽及刪除；尚未接入主首頁及播放。'),
+          const Text('外部 JS 模組僅支援本機檔案匯入／更新、離線分類／搜尋／詳情預覽及刪除，尚未接入主首頁及播放；上方內建 preset 模組則已接入「官方免費短劇」片源。'),
           const SizedBox(height: 12),
           FilledButton.icon(onPressed: _busy ? null : () => _run(_import),
             icon: const Icon(Icons.file_upload_outlined), label: const Text('匯入 JS 模組')),

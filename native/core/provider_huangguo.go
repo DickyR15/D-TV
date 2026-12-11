@@ -119,7 +119,11 @@ func canonicalProviderSource(source string) string {
 		return sourceHuangguoVideo
 	case "huangdou", "tideember.cc", "xqjurgek.top":
 		return sourceHuangdou
-	case "hongguo", "hongguoduanju.com":
+	case "hongguo", "hongguoduanju.com", "hongguo-js":
+		// hongguo-js is the pure_core UI source. The alias exists only so
+		// cover/prepareCover reuse the native cover cache; nativeAuthorizeInput
+		// explicitly rejects this identity for every other native action so it
+		// can never fall back to the native Hongguo provider.
 		return sourceHongguo
 	case "huangju", "huangju.net", "api.huangju.net":
 		return sourceHuangju

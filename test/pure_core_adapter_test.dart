@@ -1,0 +1,218 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/models.dart';
+import 'package:hgtv/pure_core_adapter.dart';
+
+const seriesId = '1234567890';
+const requested = Drama(
+  id: 'hongguo-js:$seriesId',
+  source: 'hongguo-js',
+  sourceId: seriesId,
+  title: '合成短劇',
+);
+
+Map<String, dynamic> vodRow({
+  String id = seriesId,
+  String playUrl = '',
+  String status = 'finished',
+}) => {
+  'vod_id': id,
+  'vod_name': '合成短劇',
+  'vod_pic': 'https://example.com/cover.jpg',
+  'vod_content': '合成簡介',
+  'vod_remarks': '更新至第2集',
+  'vod_episodes': 2,
+  'vod_play_from': '官方直链',
+  'vod_play_url': playUrl,
+  'vod_release_status': status,
+  'vod_category': '都市',
+  'vod_tag': '逆襲,爽劇',
+  'vod_views': '123萬',
+  'vod_year': '2026',
+  'accessible_count': 0,
+};
+
+void main() {
+  test('categories parse home class list behind 全部', () {
+    final categories = PureCoreAdapter.categories({
+      'class': [
+        {'type_id': 'app:discover:urban', 'type_name': '都市'},
+        {'type_id': 'app:discover:urban', 'type_name': '重複'},
+        {'type_id': '', 'type_name': '無效'},
+      ],
+      'filters': <String, dynamic>{},
+    });
+    expect(categories.map((c) => c.id), ['', 'app:discover:urban']);
+    expect(categories.last.name, '都市');
+  });
+
+  test('catalog isolates identity and keeps vip unknown', () {
+    final page = PureCoreAdapter.catalog({
+      'page': 1,
+      'pagecount': 3,
+      'hasMore': true,
+      'list': [vodRow(), vodRow(id: 'not-numeric')],
+    }, 1);
+    expect(page.hasMore, isTrue);
+    expect(page.items, hasLength(1));
+    final drama = page.items.single;
+    expect(drama.id, 'hongguo-js:$seriesId');
+    expect(drama.source, 'hongguo-js');
+    expect(drama.sourceId, seriesId);
+    expect(drama.vipStatus, isNull);
+    expect(drama.episodesVerified, isFalse);
+    expect(drama.canShowEpisodeCount, isFalse);
+    expect(drama.tags, ['逆襲', '爽劇']);
+    expect(drama.views, '123萬');
+    expect(drama.onlineDate, '2026');
+  });
+
+  test('search pagecount drives hasMore without hasMore field', () {
+    final page = PureCoreAdapter.catalog({
+      'page': 2,
+      'pagecount': 2,
+      'list': [vodRow()],
+    }, 2);
+    expect(page.hasMore, isFalse);
+    expect(page.page, 2);
+  });
+
+  test('suggestions dedupe and trim', () {
+    expect(
+      PureCoreAdapter.suggestions({
+        'items': ['合成', '合成', '', '短劇'],
+      }),
+      ['合成', '短劇'],
+    );
+  });
+
+  test('detail strictly parses play url and stores no media url', () {
+    final detail = PureCoreAdapter.detail({
+      'list': [
+        vodRow(
+          playUrl:
+              '第1集\$https://hongguoduanju.com/player/$seriesId/111#'
+              '第2集\$https://hongguoduanju.com/player/$seriesId/222#'
+              '壞集\$https://example.com/player/$seriesId/333#'
+              '錯劇\$https://hongguoduanju.com/player/9999999999/444#'
+              '壞路徑\$https://hongguoduanju.com/video/$seriesId/555',
+        ),
+      ],
+    }, requested);
+    expect(detail.episodes, hasLength(2));
+    expect(detail.episodes.first.id, '111');
+    expect(detail.episodes.first.playLine, '官方直链');
+    expect(detail.episodes.first.raw.keys, isNot(contains('url')));
+    expect(detail.drama.episodes, 2);
+    expect(detail.drama.episodesVerified, isTrue);
+    expect(detail.drama.canShowEpisodeCount, isTrue);
+    expect(detail.drama.vipStatus, isNull);
+  });
+
+  test('upcoming detail has no fabricated episodes', () {
+    final detail = PureCoreAdapter.detail({
+      'list': [vodRow(playUrl: '', status: 'upcoming')],
+    }, requested);
+    expect(detail.episodes, isEmpty);
+    expect(detail.drama.releaseStatus, 'upcoming');
+    expect(detail.drama.episodesVerified, isFalse);
+  });
+
+  test('detail with empty list throws a formal error', () {
+    expect(
+      () => PureCoreAdapter.detail({'list': []}, requested),
+      throwsFormatException,
+    );
+    expect(
+      () => PureCoreAdapter.detail({
+        'list': [vodRow(id: '9999999999')],
+      }, requested),
+      throwsFormatException,
+    );
+  });
+
+  test('seasons keep hongguo-js identity and upcoming state', () {
+    final seasons = PureCoreAdapter.seasons({
+      'list': [
+        {...vodRow(), 'season': 1, 'playable': true, 'status': '已完結'},
+        {
+          ...vodRow(id: '2222222222', status: 'upcoming'),
+          'season': 2,
+          'playable': true,
+          'status': '即將上線',
+        },
+      ],
+    });
+    expect(seasons, hasLength(2));
+    expect(seasons.first.drama.source, 'hongguo-js');
+    expect(seasons.last.upcoming, isTrue);
+    expect(seasons.last.playable, isFalse);
+  });
+
+  test('playback plan uses only verified plan and drops key', () {
+    final plan = PureCoreAdapter.playbackPlan({
+      'url': 'https://example.com/raw.m3u8',
+      'header': {'Authorization': 'Bearer synthetic'},
+      'decryptionKey': 'synthetic-key',
+      'playbackPlan': {
+        'url': 'https://media.hongguoduanju.com/video.m3u8',
+        'headers': {'Referer': 'https://hongguoduanju.com/'},
+        'decryptionKey': 'synthetic-plan-key',
+        'quality': 720,
+        'qualities': [1080, 720],
+        'expiresAt': 1893456000000,
+      },
+    });
+    expect(plan.url, 'https://media.hongguoduanju.com/video.m3u8');
+    expect(plan.headers, {'Referer': 'https://hongguoduanju.com/'});
+    expect(plan.decryptionKey, isEmpty);
+    expect(plan.quality, 720);
+    expect(plan.qualities, [1080, 720]);
+    expect(plan.expiresAt, 1893456000000);
+    expect(plan.session, isEmpty);
+    expect(plan.hasAlternative, isFalse);
+  });
+
+  test('playback plan without verified plan throws', () {
+    expect(
+      () => PureCoreAdapter.playbackPlan({
+        'url': 'https://example.com/raw.m3u8',
+      }),
+      throwsFormatException,
+    );
+  });
+
+  test('module status mapping and preflight states', () {
+    final ready = PureCoreModuleStatus.fromSourcesReply({
+      'modules': [
+        {
+          'id': 'hongguo',
+          'name': '官方免費短劇',
+          'version': '1.1.0-dev.23',
+          'enabled': true,
+          'signingConfigured': true,
+        },
+      ],
+    });
+    expect(ready.ready, isTrue);
+    expect(PureCoreAdapter.status(ready.raw).stage, '模組已啟用');
+
+    final missing = PureCoreModuleStatus.fromSourcesReply({
+      'modules': [
+        {'id': 'hongguo', 'enabled': true, 'signingConfigured': false},
+      ],
+    });
+    expect(missing.ready, isFalse);
+    expect(PureCoreAdapter.status(missing.raw).stage, '本機未注入簽章');
+    expect(PureCoreAdapter.status(missing.raw).source, 'hongguo-js');
+  });
+
+  test('series id extraction rejects native hongguo identity', () {
+    expect(PureCoreAdapter.seriesIdOf(requested), seriesId);
+    expect(
+      PureCoreAdapter.seriesIdOf(
+        const Drama(id: 'hongguo:$seriesId', source: 'hongguo', title: 'x'),
+      ),
+      isEmpty,
+    );
+  });
+}

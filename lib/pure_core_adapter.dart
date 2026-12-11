@@ -1,0 +1,360 @@
+import 'models.dart';
+import 'source_status.dart';
+
+/// Pure Map-to-model adapter for the bundled pure_core JS module exposed as
+/// the formal UI source `hongguo-js` (官方免費短劇). It never fabricates
+/// data, never grants playback permission by itself, and never forwards a
+/// module decryption key: playback uses only the native verified
+/// `playbackPlan` produced by the Go core.
+class PureCoreAdapter {
+  static const sourceId = 'hongguo-js';
+  static const moduleId = 'hongguo';
+  static const displayName = '官方免費短劇';
+
+  static final _seriesId = RegExp(r'^[1-9][0-9]{9,29}$');
+  static final _videoId = RegExp(r'^[1-9][0-9]{0,29}$');
+
+  static bool isPureSource(String source) => source == sourceId;
+
+  /// Extracts the pure series id from a drama identity, or '' when the drama
+  /// does not belong to this source. Native Hongguo identities never match.
+  static String seriesIdOf(Drama drama) {
+    if (drama.source != sourceId) return '';
+    final candidate = drama.sourceId.isNotEmpty
+        ? drama.sourceId
+        : drama.id.startsWith('$sourceId:')
+        ? drama.id.substring(sourceId.length + 1)
+        : '';
+    return _seriesId.hasMatch(candidate) ? candidate : '';
+  }
+
+  static String _text(Object? value, [int limit = 200]) {
+    if (value is! String) return '';
+    final clean = value.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ').trim();
+    return clean.length <= limit ? clean : clean.substring(0, limit);
+  }
+
+  static int _number(Object? value, int max) {
+    final parsed = value is num
+        ? value.toInt()
+        : int.tryParse(value?.toString() ?? '') ?? 0;
+    return parsed >= 0 && parsed <= max ? parsed : 0;
+  }
+
+  static String _cover(Object? value) {
+    final raw = _text(value, 2048);
+    final uri = Uri.tryParse(raw);
+    return uri != null &&
+            uri.scheme == 'https' &&
+            uri.host.isNotEmpty &&
+            uri.userInfo.isEmpty &&
+            !uri.hasFragment
+        ? raw
+        : '';
+  }
+
+  static List<Map> _rows(Map<String, dynamic> root, String key) {
+    final list = root[key];
+    if (list is! List || list.length > 500) {
+      throw const FormatException('官方免費短劇目錄清單格式無效');
+    }
+    return list.whereType<Map>().toList(growable: false);
+  }
+
+  static Drama? _drama(Map row, {bool episodesVerified = false}) {
+    final id = row['vod_id'];
+    final title = _text(row['vod_name']);
+    if (id is! String || !_seriesId.hasMatch(id) || title.isEmpty) return null;
+    final status = _text(row['vod_release_status'], 24);
+    final remarks = _text(row['vod_remarks'], 200);
+    return Drama(
+      id: '$sourceId:$id',
+      source: sourceId,
+      sourceId: id,
+      title: title,
+      description: _text(row['vod_content'], 4000),
+      cover: _cover(row['vod_pic']),
+      episodes: _number(row['vod_episodes'], 10000),
+      // A catalog count is not a verified episode list; only detail sets it.
+      episodesVerified: episodesVerified,
+      category: _text(row['vod_category'], 80),
+      // accessible_count is hard-coded 0 by the module and carries no VIP
+      // information, so vip stays unknown rather than claiming free access.
+      heat: _text(row['vod_heat'], 80).isNotEmpty
+          ? _text(row['vod_heat'], 80)
+          : remarks,
+      views: _text(row['vod_views'], 80),
+      onlineDate: _text(row['vod_year'], 32),
+      tags: _text(row['vod_tag'], 500)
+          .split(RegExp(r'[,，]'))
+          .map((tag) => tag.trim())
+          .where((tag) => tag.isNotEmpty)
+          .take(20)
+          .toList(growable: false),
+      releaseStatus:
+          const ['upcoming', 'ongoing', 'finished', 'completed'].contains(status)
+          ? status
+          : '',
+    );
+  }
+
+  /// home() -> {class: [{type_id, type_name}], filters: {}}
+  static List<CatalogCategory> categories(Map<String, dynamic> reply) {
+    final rows = reply['class'];
+    if (rows is! List || rows.length > 200) {
+      throw const FormatException('官方免費短劇分類格式無效');
+    }
+    final seen = <String>{};
+    final result = <CatalogCategory>[CatalogCategory.all];
+    for (final row in rows.whereType<Map>()) {
+      final id = _text(row['type_id'], 200);
+      final name = _text(row['type_name'], 80);
+      if (id.isEmpty || name.isEmpty || !seen.add(id)) continue;
+      result.add(CatalogCategory(id, name));
+    }
+    return result;
+  }
+
+  static CatalogPage catalog(Map<String, dynamic> reply, int page) {
+    final seen = <String>{};
+    final items = <Drama>[];
+    for (final row in _rows(reply, 'list')) {
+      final drama = _drama(row);
+      if (drama != null && seen.add(drama.id)) items.add(drama);
+    }
+    final pageCount = _number(reply['pagecount'], 100000);
+    final hasMore =
+        items.isNotEmpty &&
+        (reply['hasMore'] == true ||
+            (reply['hasMore'] == null && pageCount > page));
+    return CatalogPage(items, page: page, hasMore: hasMore);
+  }
+
+  static List<String> suggestions(Map<String, dynamic> reply) {
+    final values = reply['items'];
+    if (values is! List || values.length > 100) {
+      throw const FormatException('官方免費短劇搜尋建議格式無效');
+    }
+    return values
+        .map((value) => _text(value, 100))
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .take(10)
+        .toList(growable: false);
+  }
+
+  /// Strictly parses vod_play_url: `#` separates episodes, `$` separates the
+  /// title from a player URL whose host/path/series/video ids must all match.
+  /// Non-conforming episodes are dropped; nothing is invented for upcoming
+  /// titles whose play URL is empty.
+  static List<Episode> _episodes(Map row, String seriesId, String playLine) {
+    final raw = row['vod_play_url'];
+    if (raw is! String || raw.trim().isEmpty || raw.length > 262144) {
+      return const [];
+    }
+    final episodes = <Episode>[];
+    final seenVideos = <String>{};
+    for (final part in raw.split('#')) {
+      final separator = part.indexOf(r'$');
+      if (separator <= 0) continue;
+      final title = _text(part.substring(0, separator), 80);
+      final url = part.substring(separator + 1).trim();
+      final uri = Uri.tryParse(url);
+      if (title.isEmpty ||
+          uri == null ||
+          uri.scheme != 'https' ||
+          uri.host != 'hongguoduanju.com' ||
+          uri.userInfo.isNotEmpty) {
+        continue;
+      }
+      final segments = uri.pathSegments;
+      if (segments.length != 3 ||
+          segments[0] != 'player' ||
+          segments[1] != seriesId ||
+          !_videoId.hasMatch(segments[2]) ||
+          !seenVideos.add(segments[2])) {
+        continue;
+      }
+      final number = episodes.length + 1;
+      episodes.add(
+        Episode({
+          'id': segments[2],
+          'title': title,
+          'currentEpisode': number,
+          'playLine': playLine,
+        }, number),
+      );
+      if (episodes.length >= 10000) break;
+    }
+    return episodes;
+  }
+
+  static DramaDetail detail(Map<String, dynamic> reply, Drama requested) {
+    final seriesId = seriesIdOf(requested);
+    for (final row in _rows(reply, 'list')) {
+      final drama = _drama(row, episodesVerified: true);
+      if (drama == null || drama.sourceId != seriesId) continue;
+      final playLine = _text(row['vod_play_from'], 80);
+      final episodes = _episodes(row, seriesId, playLine);
+      final verified = Drama(
+        id: drama.id,
+        source: drama.source,
+        sourceId: drama.sourceId,
+        title: drama.title,
+        description: drama.description.isEmpty
+            ? requested.description
+            : drama.description,
+        cover: drama.cover.isEmpty ? requested.cover : drama.cover,
+        episodes: episodes.isNotEmpty ? episodes.length : drama.episodes,
+        // Only an actually parsed episode list verifies the count.
+        episodesVerified: episodes.isNotEmpty,
+        category: drama.category.isEmpty ? requested.category : drama.category,
+        heat: drama.heat,
+        views: drama.views,
+        onlineDate: drama.onlineDate,
+        tags: drama.tags.isEmpty ? requested.tags : drama.tags,
+        releaseStatus: drama.releaseStatus,
+      );
+      return DramaDetail(verified, episodes);
+    }
+    throw const FormatException('官方免費短劇查無此作品');
+  }
+
+  static List<DramaSeason> seasons(Map<String, dynamic> reply) {
+    final seen = <String>{};
+    final result = <DramaSeason>[];
+    for (final row in _rows(reply, 'list')) {
+      final drama = _drama(row);
+      final number = _number(row['season'], 200);
+      if (drama == null || number == 0 || !seen.add(drama.id)) continue;
+      final upcoming = drama.releaseStatus == 'upcoming';
+      result.add(
+        DramaSeason(
+          drama: drama,
+          number: number,
+          label: '第$number季',
+          subtitle: _text(row['status'], 80),
+          upcoming: upcoming,
+          playable: row['playable'] == true && !upcoming,
+        ),
+      );
+    }
+    result.sort((a, b) => a.number.compareTo(b.number));
+    return result;
+  }
+
+  /// Playback comes only from the native verified plan. Top-level module
+  /// url/header/decryptionKey fields are ignored even if present.
+  static PlaybackPlan playbackPlan(Map<String, dynamic> reply) {
+    final plan = reply['playbackPlan'];
+    if (plan is! Map) {
+      throw const FormatException('官方免費短劇未回傳已驗證的播放計畫');
+    }
+    final parsed = PlaybackPlan.fromJson(Map<String, dynamic>.from(plan));
+    if (parsed.url.trim().isEmpty) {
+      throw const FormatException('官方免費短劇未回傳已驗證的播放計畫');
+    }
+    // Rebuild without any decryption key: the plan must never carry one.
+    return PlaybackPlan(
+      url: parsed.url,
+      headers: parsed.headers,
+      quality: parsed.quality,
+      qualities: parsed.qualities,
+      expiresAt: parsed.expiresAt,
+    );
+  }
+
+  /// Maps module state to the existing source-status UI shape.
+  static SourceStatus status(
+    Map<String, dynamic>? module, {
+    String operation = '',
+    String error = '',
+  }) {
+    final enabled = module?['enabled'] == true;
+    final signing = module?['signingConfigured'] == true;
+    final conflict = module?['conflict'] == true;
+    final moduleError = _text(module?['error'], 200);
+    final stage = conflict
+        ? '模組版本衝突'
+        : !enabled
+        ? '模組已停用'
+        : !signing
+        ? '本機未注入簽章'
+        : '模組已啟用';
+    return SourceStatus.fromJson({
+      'source': sourceId,
+      'operation': operation,
+      'stage': stage,
+      'error': error.isNotEmpty
+          ? error
+          : conflict
+          ? '模組版本衝突，請至設定→模組管理處理'
+          : moduleError,
+      'health': {
+        'state': enabled && signing && !conflict && error.isEmpty
+            ? 'ok'
+            : 'failed',
+        'sample': stage,
+        'steps': [
+          {
+            'name': displayName,
+            'state': enabled && signing && !conflict ? 'ok' : 'failed',
+            'message': stage,
+          },
+        ],
+      },
+    });
+  }
+}
+
+/// Snapshot of the bundled pure module state used for preflight checks.
+class PureCoreModuleStatus {
+  const PureCoreModuleStatus({
+    required this.present,
+    required this.enabled,
+    required this.signingConfigured,
+    required this.conflict,
+    this.name = PureCoreAdapter.displayName,
+    this.version = '',
+    this.error = '',
+    this.raw,
+  });
+
+  final bool present;
+  final bool enabled;
+  final bool signingConfigured;
+  final bool conflict;
+  final String name;
+  final String version;
+  final String error;
+  final Map<String, dynamic>? raw;
+
+  bool get ready => present && enabled && signingConfigured && !conflict;
+
+  factory PureCoreModuleStatus.fromSourcesReply(Map<String, dynamic> reply) {
+    final modules = reply['modules'];
+    if (modules is List) {
+      for (final row in modules.whereType<Map>()) {
+        if (row['id'] != PureCoreAdapter.moduleId) continue;
+        final map = Map<String, dynamic>.from(row);
+        return PureCoreModuleStatus(
+          present: true,
+          enabled: map['enabled'] == true,
+          signingConfigured: map['signingConfigured'] == true,
+          conflict: map['conflict'] == true,
+          name: map['name'] as String? ?? PureCoreAdapter.displayName,
+          version: map['version'] as String? ?? '',
+          error: map['error'] as String? ?? '',
+          raw: map,
+        );
+      }
+    }
+    return PureCoreModuleStatus(
+      present: false,
+      enabled: false,
+      signingConfigured: false,
+      conflict: false,
+      error: reply['error'] as String? ?? '',
+    );
+  }
+}

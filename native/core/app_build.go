@@ -1,6 +1,9 @@
 package core
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 var buildAllSources = "false"
 
@@ -44,7 +47,30 @@ func nativeDownloadAvailable(job nativeDownloadJob) bool {
 	return nativeChapterAvailable(job.Drama, job.Chapter)
 }
 
+// hongguoJSIdentity reports whether any identity field carries the pure_core
+// UI source id. canonicalProviderSource aliases it to Hongguo solely for the
+// cover cache, so authorization must reject it explicitly everywhere else:
+// a missed Dart route must fail closed, never fall back to native Hongguo.
+func hongguoJSIdentity(input nativeInput) bool {
+	isJS := func(value string) bool {
+		return strings.EqualFold(strings.TrimSpace(value), "hongguo-js")
+	}
+	hasPrefix := func(value string) bool {
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), "hongguo-js:")
+	}
+	return isJS(input.Source) || isJS(input.Drama.Source) || hasPrefix(input.Drama.ID) ||
+		isJS(input.Chapter.Source) || hasPrefix(input.Chapter.ID)
+}
+
 func nativeAuthorizeInput(input nativeInput) error {
+	if hongguoJSIdentity(input) {
+		switch input.Action {
+		case "cover", "prepareCover":
+			// Cover cache reuse only; falls through to drama validation below.
+		default:
+			return errNativeBuildSource
+		}
+	}
 	switch input.Action {
 	case "recommendations", "cachedRecommendations", "suggestions":
 		if !nativeSourceAvailable(sourceHongguo) {
@@ -55,7 +81,7 @@ func nativeAuthorizeInput(input nativeInput) error {
 		if !found || !nativeSourceAvailable(board.Source) {
 			return errNativeBuildSource
 		}
-	case "catalog", "cached", "categories", "sourceStatus", "sourceJob", "cancelSourceJob":
+	case "catalog", "cached", "cachedPreview", "categories", "sourceStatus", "sourceJob", "cancelSourceJob":
 		if !nativeSourceAvailable(input.Source) {
 			return errNativeBuildSource
 		}
@@ -67,7 +93,7 @@ func nativeAuthorizeInput(input nativeInput) error {
 		if !nativeDramaAvailable(input.Drama) {
 			return errNativeBuildSource
 		}
-	case "detail", "metadata", "followCheck", "resolve", "preload", "prepareHandoff", "enqueueDownloads", "localPlayback":
+	case "detail", "seasons", "metadata", "followCheck", "resolve", "preload", "prepareHandoff", "enqueueDownloads", "localPlayback":
 		if !nativeDramaAvailable(input.Drama) {
 			return errNativeBuildSource
 		}

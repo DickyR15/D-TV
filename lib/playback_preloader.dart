@@ -81,7 +81,9 @@ class PlaybackPreloader extends ChangeNotifier {
   }) {
     if (_closed) return;
     final identity = _key(drama, episode, quality, online);
-    final unavailable = detailPage && drama.source == 'hongguo'
+    final unavailable =
+        detailPage &&
+            (drama.source == 'hongguo' || drama.source == 'hongguo-js')
         ? 'foreground_playback_required'
         : repository.preloadUnavailableReason(drama);
     if (unavailable != null) {

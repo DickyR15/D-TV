@@ -64,3 +64,21 @@ license and upstream notice are retained in
 `native/core/third_party/HGCurrentPlayer-NOTICE.md`. The included protocol
 fixtures are synthetic test vectors and do not contain captured device
 credentials. Live server acceptance may change independently of this code.
+
+## Bundled CatPaw preset module
+
+`native/core/source_modules/hongguo_preset.js` is the Hongguo CatPawOpen
+spider module (meta version 1.1.0-dev.23, placeholder build SHA-256
+`10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe`)
+bundled with only its signing configuration replaced by placeholders; see
+`docs/pure-core-sources.md`. The module source is the project owner's
+authorized Hongguo module, bundled with the owner's approval for the
+「官方免費短劇」 (`hongguo-js`) source; real signing material is not included
+and is only injected locally on the user's device. D-TV is GPL-3.0 and the
+module's GPL-3.0-only block is compatible with that distribution.
+The script retains its in-file notices, including a GPL-3.0-only block
+(App signing and Spade attribution) and MIT/BSD notices for bundled
+buffer/base64-js/ieee754/crypto-js components. THLRedGuo
+(never88gone/THLRedGuo) and CatPawOpen (CatPawApp/CatPawOpen) were used
+as architecture/interface references only; neither repository carries a
+root LICENSE, and no host code was copied from them.

@@ -1,0 +1,215 @@
+package core
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeSyntheticSigning(t *testing.T, root string) string {
+	t.Helper()
+	dir := pureCoreSourcesDir(root)
+	if err := os.MkdirAll(filepath.Join(dir, ".signing"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := localSigningConfig{
+		ID:       base64.StdEncoding.EncodeToString([]byte("123456789")),
+		Material: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+	}
+	body, _ := json.Marshal(cfg)
+	if err := os.WriteFile(filepath.Join(dir, ".signing", "hongguo.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestPureCoreSigningInjectedTamperRefused(t *testing.T) {
+	root := t.TempDir()
+	dir := writeSyntheticSigning(t, root)
+	status := importPureCorePresets(root)
+	entry, _ := status["modules"].([]any)[0].(map[string]any)
+	if entry["signingConfigured"] != true {
+		t.Fatalf("entry = %v", entry)
+	}
+	// Tampering with the signing-injected install must be detected by
+	// recomputing the expected bytes; injected installs are never skipped.
+	scriptPath := filepath.Join(dir, "hongguo.js")
+	body, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scriptPath, append(body, []byte("\n// tampered\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err == nil {
+		t.Fatal("tampered signing-injected module must not execute")
+	}
+	status = importPureCorePresets(root)
+	entry, _ = status["modules"].([]any)[0].(map[string]any)
+	if entry["conflict"] != true {
+		t.Fatalf("tampered injected install must flag conflict: %v", entry)
+	}
+}
+
+func TestPureCoreLocalNewerDigestMismatchRefused(t *testing.T) {
+	root := t.TempDir()
+	importPureCorePresets(root)
+	dir := pureCoreSourcesDir(root)
+	state := readPureCoreState(dir)
+	state.Modules["hongguo"].Version = "9.9.9"
+	state.Modules["hongguo"].InstalledSHA256 = strings.Repeat("0", 64)
+	body, _ := json.Marshal(state)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	status := importPureCorePresets(root)
+	entry, _ := status["modules"].([]any)[0].(map[string]any)
+	if entry["origin"] != "local-newer" || entry["conflict"] != true {
+		t.Fatalf("entry = %v", entry)
+	}
+	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err == nil {
+		t.Fatal("local-newer module with mismatched digest must not execute")
+	}
+}
+
+func TestPureCoreSetEnabledCommandValidation(t *testing.T) {
+	root := t.TempDir()
+	importPureCorePresets(root)
+	if _, err := pureCoreSetEnabledCommand(root, "hongguo", "enabel"); err == nil {
+		t.Fatal("typo command must error, not disable")
+	}
+	state := readPureCoreState(pureCoreSourcesDir(root))
+	if !state.Modules["hongguo"].Enabled {
+		t.Fatal("typo command changed enabled state")
+	}
+	if _, err := pureCoreSetEnabledCommand(root, "hongguo", "disable"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pureCoreSetEnabledCommand(root, "hongguo", "enable"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPureCorePlayReplyScrubsURLAndKey(t *testing.T) {
+	reply := map[string]any{
+		"parse":         float64(0),
+		"url":           "https://media.hongguoduanju.com/video.m3u8?token=synthetic",
+		"header":        map[string]any{"Referer": "https://hongguoduanju.com/"},
+		"decryptionKey": "synthetic-key",
+		"quality":       float64(720),
+		"qualities":     []any{float64(1080), float64(720), float64(720)},
+		"expiresAt":     float64(1893456000000),
+		"nested":        map[string]any{"decryptionKey": "synthetic-nested"},
+	}
+	if err := pureCorePlayReply(reply, []string{"hongguoduanju.com"}); err != nil {
+		t.Fatal(err)
+	}
+	scrubPureCoreReply(reply)
+	for _, key := range []string{"url", "header", "headers", "decryptionKey"} {
+		if _, present := reply[key]; present {
+			t.Fatalf("play reply still contains %q: %v", key, reply)
+		}
+	}
+	plan, ok := reply["playbackPlan"].(verifiedPlaybackPlan)
+	if !ok || plan.URL == "" || plan.Quality != 720 ||
+		len(plan.Qualities) != 2 || plan.ExpiresAt != 1893456000000 ||
+		plan.Headers["Referer"] == "" {
+		t.Fatalf("plan = %+v", reply["playbackPlan"])
+	}
+	nested, _ := reply["nested"].(map[string]any)
+	if _, present := nested["decryptionKey"]; present {
+		t.Fatal("nested decryptionKey must be scrubbed")
+	}
+	encoded, _ := json.Marshal(reply)
+	if strings.Contains(string(encoded), "synthetic-key") ||
+		strings.Contains(string(encoded), "synthetic-nested") {
+		t.Fatal("decryption key leaked into encoded reply")
+	}
+}
+
+func TestBuildVerifiedPlaybackPlanHeadersAndURLGuards(t *testing.T) {
+	domains := []string{"hongguoduanju.com"}
+	plan, err := buildVerifiedPlaybackPlan(map[string]any{
+		"url": "https://media.hongguoduanju.com/video.m3u8",
+		"header": map[string]any{
+			"Referer":       "https://hongguoduanju.com/",
+			"Authorization": "Bearer synthetic",
+			"Cookie":        "session=synthetic",
+			"X-Custom":      "synthetic",
+		},
+		"headers": map[string]any{"user-agent": "SyntheticAgent/1.0"},
+		"quality": float64(480),
+	}, domains)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Headers["Referer"] == "" || plan.Headers["User-Agent"] == "" {
+		t.Fatalf("allowlisted headers missing: %v", plan.Headers)
+	}
+	for _, name := range []string{"Authorization", "Cookie", "X-Custom"} {
+		if _, present := plan.Headers[name]; present {
+			t.Fatalf("header %q must not be forwarded", name)
+		}
+	}
+	for _, rawURL := range []string{
+		"https://user:pass@media.hongguoduanju.com/video.m3u8",
+		"https://media.hongguoduanju.com/video.m3u8#fragment",
+		"http://media.hongguoduanju.com/video.m3u8",
+		"https://example.com/video.m3u8",
+	} {
+		if _, err := buildVerifiedPlaybackPlan(
+			map[string]any{"url": rawURL}, domains,
+		); err == nil {
+			t.Fatalf("URL must be rejected: %s", rawURL)
+		}
+	}
+}
+
+func TestHongguoJSNativeGuardAndCoverAlias(t *testing.T) {
+	if canonicalProviderSource("hongguo-js") != sourceHongguo {
+		t.Fatal("hongguo-js must alias to Hongguo for the cover cache")
+	}
+	drama := nativeDrama{ID: "hongguo-js:1234567890", Source: "hongguo-js"}
+	for _, action := range []string{
+		"catalog", "cached", "cachedPreview", "categories", "detail",
+		"seasons", "metadata", "followCheck", "resolve", "preload",
+		"prepareHandoff", "enqueueDownloads", "localPlayback",
+		"sourceStatus", "sourceJob", "cancelSourceJob",
+	} {
+		input := nativeInput{Action: action, Source: "hongguo-js", Drama: drama}
+		if err := nativeAuthorizeInput(input); err == nil {
+			t.Fatalf("hongguo-js identity must be rejected for %s", action)
+		}
+	}
+	if err := nativeAuthorizeInput(nativeInput{
+		Action: "cast", Command: "play", Drama: drama,
+	}); err == nil {
+		t.Fatal("hongguo-js cast must be rejected")
+	}
+	// Identity hidden only in the drama id is still rejected.
+	if err := nativeAuthorizeInput(nativeInput{
+		Action: "detail",
+		Drama:  nativeDrama{ID: "hongguo-js:1234567890"},
+	}); err == nil {
+		t.Fatal("hongguo-js drama id must be rejected for detail")
+	}
+	// Cover actions reuse the native cover cache through the alias.
+	for _, action := range []string{"cover", "prepareCover"} {
+		if err := nativeAuthorizeInput(nativeInput{
+			Action: action, Drama: drama,
+		}); err != nil {
+			t.Fatalf("%s must be allowed for hongguo-js cover: %v", action, err)
+		}
+	}
+	// Native Hongguo remains available and unaffected.
+	if err := nativeAuthorizeInput(nativeInput{
+		Action: "detail",
+		Drama:  nativeDrama{ID: "hongguo:1234567890", Source: "hongguo"},
+	}); err != nil {
+		t.Fatalf("native hongguo detail must stay allowed: %v", err)
+	}
+}

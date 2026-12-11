@@ -123,6 +123,36 @@ void main() {
     expect(DiaryService.fullText, contains('reason=foreground_playback_required'));
   });
 
+  testWidgets('hongguo-js detail warming defers, next episode preloads', (
+    tester,
+  ) async {
+    const pure = Drama(
+      id: 'hongguo-js:1234567890',
+      source: 'hongguo-js',
+      sourceId: '1234567890',
+      title: '官方免費短劇合成劇',
+    );
+    final repository = DetailPreloadRepository(
+      const PlaybackPlan(url: 'https://example.test/pure-next.m3u8'),
+    );
+    final detailPreloader = PlaybackPreloader(repository, detailPage: true);
+    addTearDown(detailPreloader.dispose);
+    detailPreloader.prepare(pure, episode(1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(repository.preloadCalls, 0);
+
+    final playerPreloader = PlaybackPreloader(repository);
+    addTearDown(playerPreloader.dispose);
+    playerPreloader.prepare(pure, episode(2));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(repository.preloadCalls, 1);
+    expect(
+      playerPreloader.take(pure, episode(2))?.url,
+      'https://example.test/pure-next.m3u8',
+    );
+  });
+
   testWidgets('hongguo next-episode warming remains enabled in the player', (
     tester,
   ) async {

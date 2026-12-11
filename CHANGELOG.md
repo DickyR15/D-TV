@@ -1,5 +1,11 @@
 ## 1.0.8（候選版，2026-11-17；開發中，尚未正式發布）
 
+### pure_core/sources 內建 JS 模組（2026-12-11；待 CI 與實機驗收）
+- 比照 THLRedGuo preset：CatPaw spider 模組隨共用核心內建，首次啟動自動匯入 `pure_core/sources` 並預設啟用；本機較新版本保留、同版本摘要衝突不覆蓋。import 與執行前均雜湊實際檔案驗證 SHA-256，簽章注入版以內建腳本加本機設定重算預期內容比對，不跳過驗證。
+- 新增正式 UI 片源「官方免費短劇」（`hongguo-js`，與原生紅果身分隔離）：首頁切換、分類、搜尋（含建議）、詳情、分集、seasons、播放器與下一集預載走既有 UI 元件，資料經 NativeRepository 路由至模組；設定→模組管理可啟停並顯示簽章／衝突狀態。停用、未注入簽章、conflict 或 JS 失敗顯示正式失敗 UI，不 fallback 原生紅果。
+- Goja 宿主補齊通用 shim（受控 fetch、timers、TextEncoder/Decoder、atob/btoa、URL/URLSearchParams），`play` 結果僅以原生驗證 playback plan 供 libmpv 與下一集預載共用，模組回傳的原始 URL／標頭／解密金鑰不轉交播放器或 Flutter。
+- 內建腳本僅含簽章佔位符，真實簽章材料不進公開 repo，僅能由使用者裝置本機注入；未注入時該片源失敗關閉，原生紅果路徑不變。詳見 `docs/pure-core-sources.md`。
+
 ### 候選版方向（尚未完成）
 - 以 D TV 1.0.7 為基礎，集中改善片源完整度、海報載入速度、播放失敗備援、Android TV 操作穩定性及跨平台體驗一致性。
 - 優先修正各片源可重現的目錄、分類、搜尋、詳情、海報、重新導向、Referer、相對網址及播放解析問題；避免不必要地重寫全域片庫與播放器架構。

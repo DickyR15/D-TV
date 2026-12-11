@@ -23,6 +23,7 @@ import 'resource_settings.dart';
 import 'diary_service.dart';
 import 'ranking_search_cache.dart';
 import 'private_module_credentials.dart';
+import 'pure_core_adapter.dart';
 import 'ui_localization.dart';
 
 typedef _NativeRequest = Pointer<Utf8> Function(Pointer<Utf8>);
@@ -78,7 +79,7 @@ String automaticSourceCheckOperation(String source) =>
     source == 'hongguo' ? 'checkCatalog' : 'check';
 
 bool supportsNativeSeriesSeasons(String source) =>
-    source == 'hongguo' || source == 'duoduo';
+    source == 'hongguo' || source == 'duoduo' || source == 'hongguo-js';
 
 class AppFailure implements Exception {
   AppFailure(String message, {this.code = ''})
@@ -160,7 +161,8 @@ abstract class AppRepository {
       startSourceJob(source, automaticSourceCheckOperation(source));
   Future<SourceStatus> cancelSourceJob(String source) async =>
       throw AppFailure('目前環境不支援片源管理');
-  Future<List<String>> suggestions(String query) async => const [];
+  Future<List<String>> suggestions(String query, {String? source}) async =>
+      const [];
   Future<Map<String, dynamic>> storage() async => {};
   Future<String> downloadDirectory() async =>
       (await storage())['directory'] as String? ?? '';
@@ -259,8 +261,14 @@ class _SeriesSeasonsCacheEntry {
 class NativeRepository extends AppRepository {
   static final _coverDecoder = CoverDecoder();
   static final _coverPaths = <String, String>{};
-  NativeRepository({this.background = false});
+  NativeRepository({this.background = false, this.testCallOverride});
   final bool background;
+
+  /// Test-only fake bridge. Production code never sets this; when present it
+  /// replaces the FFI round trip after the same authorization checks, so
+  /// routing and preflight behavior can be verified without a native core.
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic> input)?
+  testCallOverride;
   LocalStore? access;
   final _readOwner = DateTime.now().microsecondsSinceEpoch.toString();
   int _readSequence = 0;
@@ -270,6 +278,10 @@ class NativeRepository extends AppRepository {
   final _seriesSeasonsCache = <String, _SeriesSeasonsCacheEntry>{};
   final _seriesSeasonsInFlight = <String, Future<List<DramaSeason>>>{};
   int _seriesCacheGeneration = 0;
+  Map<String, dynamic>? _pureSourcesReply;
+  DateTime? _pureStatusAt;
+  Future<Map<String, dynamic>>? _pureStatusInFlight;
+  static const _pureStatusTtl = Duration(minutes: 5);
 
   @override
   Future<Map<String, dynamic>> lan(
@@ -285,7 +297,11 @@ class NativeRepository extends AppRepository {
     Episode? episode,
     int quality = 0,
     int startMs = 0,
-  }) => _call({
+  }) {
+    if (drama != null && PureCoreAdapter.isPureSource(drama.source)) {
+      throw AppFailure('官方免費短劇不支援投屏');
+    }
+    return _call({
     'action': 'cast',
     'command': command,
     if (device.isNotEmpty) 'device': device,
@@ -294,7 +310,8 @@ class NativeRepository extends AppRepository {
     if (episode != null) 'index': episode.number,
     'quality': quality,
     'startMs': startMs,
-  });
+    });
+  }
 
   @override
   Future<PlaybackPlan?> prepareHandoff(
@@ -303,6 +320,9 @@ class NativeRepository extends AppRepository {
     int quality = 0,
   }) async {
     _authorize(drama.source);
+    if (PureCoreAdapter.isPureSource(drama.source)) {
+      return _purePlay(drama, episode, quality: quality, readScope: 'handoff');
+    }
     final data = await _read('handoff', {
       'action': 'prepareHandoff',
       'drama': drama.toJson(),
@@ -356,6 +376,7 @@ class NativeRepository extends AppRepository {
     await _coverDecoder.prepareForCacheClear();
     await _call({'action': 'clearSourceCache'});
     _coverPaths.clear();
+    _invalidatePureStatus();
     _detailCache.clear();
     _seriesCacheGeneration++;
     _seriesSeasonsCache.clear();
@@ -413,6 +434,15 @@ class NativeRepository extends AppRepository {
     _authorize(drama.source);
     final generation = ++_preloadGeneration;
     if (generation != _preloadGeneration) return null;
+    if (PureCoreAdapter.isPureSource(drama.source)) {
+      final plan = await _purePlay(
+        drama,
+        episode,
+        quality: quality,
+        readScope: 'preload',
+      );
+      return generation == _preloadGeneration ? plan : null;
+    }
     return PlaybackPlan.fromJson(
       await _read('preload', {
         'action': 'preload',
@@ -460,6 +490,7 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<Drama?> supplementMetadata(Drama drama) async {
+    if (PureCoreAdapter.isPureSource(drama.source)) return null;
     if (!(drama.source == 'hongguo' && drama.onlineDate.isEmpty ||
         drama.source == 'huangdou' &&
             (drama.heat.isEmpty || drama.vipStatus == null))) {
@@ -475,6 +506,9 @@ class NativeRepository extends AppRepository {
   @override
   Future<Drama> followCheck(Drama drama) async {
     _authorize(drama.source);
+    if (PureCoreAdapter.isPureSource(drama.source)) {
+      return (await detail(drama)).drama;
+    }
     final result = await _call({
       'action': 'followCheck',
       'drama': drama.toJson(),
@@ -534,10 +568,16 @@ class NativeRepository extends AppRepository {
       );
 
   @override
-  Future<SourceStatus> sourceStatus(String source) async =>
-      SourceStatus.fromJson(
-        await _call({'action': 'sourceStatus', 'source': source}),
-      );
+  Future<SourceStatus> sourceStatus(String source) async {
+    if (PureCoreAdapter.isPureSource(source)) {
+      _authorize(source);
+      final status = await pureCoreStatus();
+      return PureCoreAdapter.status(status.raw);
+    }
+    return SourceStatus.fromJson(
+      await _call({'action': 'sourceStatus', 'source': source}),
+    );
+  }
 
   @override
   Future<SourceStatus> startSourceJob(
@@ -547,6 +587,9 @@ class NativeRepository extends AppRepository {
   }) async {
     _authorize(source);
     if (drama != null && drama.source != source) throw AppFailure('片源與劇集不相符');
+    if (PureCoreAdapter.isPureSource(source)) {
+      return _pureSourceJob(operation);
+    }
     final epoch = access?.profileEpoch;
     await BackgroundDownloads.ensureStarted();
     if (epoch != access?.profileEpoch) throw AppFailure('使用者已切換，請重新操作');
@@ -563,6 +606,9 @@ class NativeRepository extends AppRepository {
   @override
   Future<SourceStatus> startAutomaticSourceCheck(String source) async {
     _authorize(source);
+    if (PureCoreAdapter.isPureSource(source)) {
+      return _pureSourceJob('checkCatalog');
+    }
     // Do not start the foreground download service just to run a lightweight
     // health probe; the native source task is already asynchronous.
     return SourceStatus.fromJson(
@@ -575,10 +621,50 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<SourceStatus> cancelSourceJob(String source) async =>
-      SourceStatus.fromJson(
-        await _call({'action': 'cancelSourceJob', 'source': source}),
+  Future<SourceStatus> cancelSourceJob(String source) async {
+    if (PureCoreAdapter.isPureSource(source)) {
+      _authorize(source);
+      final status = await pureCoreStatus();
+      return PureCoreAdapter.status(status.raw);
+    }
+    return SourceStatus.fromJson(
+      await _call({'action': 'cancelSourceJob', 'source': source}),
+    );
+  }
+
+  /// Pure module source jobs map to module state; update/check operations
+  /// probe home() once. Failures are reported as status, never by falling
+  /// back to the native Hongguo provider or spamming background errors.
+  Future<SourceStatus> _pureSourceJob(String operation) async {
+    if (!const {'update', 'check', 'checkCatalog'}.contains(operation)) {
+      final status = await pureCoreStatus();
+      return PureCoreAdapter.status(status.raw, operation: operation);
+    }
+    try {
+      final reply = await _pureInvoke(
+        'home',
+        const [],
+        readScope: 'catalog-${PureCoreAdapter.sourceId}',
       );
+      PureCoreAdapter.categories(reply);
+      final status = await pureCoreStatus();
+      return PureCoreAdapter.status(status.raw, operation: operation);
+    } on AppFailure catch (error) {
+      final status = await pureCoreStatus();
+      return PureCoreAdapter.status(
+        status.raw,
+        operation: operation,
+        error: error.message,
+      );
+    } on FormatException catch (error) {
+      final status = await pureCoreStatus();
+      return PureCoreAdapter.status(
+        status.raw,
+        operation: operation,
+        error: error.message,
+      );
+    }
+  }
 
   void _authorize(String source, {bool download = false}) {
     if (!SourceSite.isAvailable(source)) {
@@ -600,7 +686,21 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<List<String>> suggestions(String query) async {
+  Future<List<String>> suggestions(String query, {String? source}) async {
+    if (source != null && PureCoreAdapter.isPureSource(source)) {
+      _authorize(source);
+      try {
+        final reply = await _pureInvoke(
+          'suggestions',
+          [query],
+          readScope: 'suggestions',
+        );
+        return PureCoreAdapter.suggestions(reply);
+      } on FormatException catch (error) {
+        throw AppFailure(error.message);
+      }
+    }
+    if (source != null && source != 'hongguo') return const [];
     _authorize('hongguo');
     final result = await _read('suggestions', {
       'action': 'suggestions',
@@ -714,6 +814,157 @@ class NativeRepository extends AppRepository {
 
   Future<Map<String,dynamic>> authorizedSourceFeedStatus() =>
       _call({'action': 'authorizedSourceFeedStatus'});
+
+  /// Bundled preset JS modules imported into pure_core/sources on first
+  /// launch and enabled by default (see docs/pure-core-sources.md).
+  ///
+  /// The native action re-runs the import (rewriting files), so Dart caches
+  /// the snapshot: seeded by initialize, reused within a short TTL, and
+  /// invalidated after setEnabled. It is never called before every invoke.
+  Future<Map<String, dynamic>> pureCoreSources({bool force = false}) async {
+    final cached = _pureSourcesReply;
+    final cachedAt = _pureStatusAt;
+    if (!force &&
+        cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < _pureStatusTtl) {
+      return cached;
+    }
+    final pending = _pureStatusInFlight;
+    if (!force && pending != null) return pending;
+    final request = _call({'action': 'pureCoreSources'}).then((reply) {
+      _pureSourcesReply = reply;
+      _pureStatusAt = DateTime.now();
+      return reply;
+    });
+    _pureStatusInFlight = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_pureStatusInFlight, request)) {
+        _pureStatusInFlight = null;
+      }
+    }
+  }
+
+  Future<PureCoreModuleStatus> pureCoreStatus({bool force = false}) async =>
+      PureCoreModuleStatus.fromSourcesReply(
+        await pureCoreSources(force: force),
+      );
+
+  void _invalidatePureStatus() {
+    _pureSourcesReply = null;
+    _pureStatusAt = null;
+  }
+
+  /// JS error codes are swallowed at the Goja boundary, so disabled /
+  /// unconfigured / conflict states are preflighted from module status and
+  /// surfaced as formal failures. No JS runs and nothing falls back to the
+  /// native Hongguo provider or an offline preview.
+  Future<PureCoreModuleStatus> _purePreflight() async {
+    final status = await pureCoreStatus();
+    if (status.conflict) {
+      throw AppFailure(
+        '官方免費短劇模組版本衝突，請至設定→模組管理處理',
+        code: 'pure_core_conflict',
+      );
+    }
+    if (!status.present || !status.enabled) {
+      throw AppFailure(
+        '官方免費短劇模組已停用，請至設定→模組管理啟用',
+        code: 'pure_core_disabled',
+      );
+    }
+    if (!status.signingConfigured) {
+      throw AppFailure(
+        '官方免費短劇本機未注入簽章，請至設定→模組管理查看說明',
+        code: 'pure_core_signing_missing',
+      );
+    }
+    if (status.error.isNotEmpty) {
+      throw AppFailure(
+        '官方免費短劇模組狀態異常，請至設定→模組管理查看',
+        code: 'pure_core_conflict',
+      );
+    }
+    return status;
+  }
+
+  Future<Map<String, dynamic>> _pureInvoke(
+    String method,
+    List<dynamic> args, {
+    String? readScope,
+    bool preflight = true,
+  }) async {
+    _authorize(PureCoreAdapter.sourceId);
+    if (preflight) await _purePreflight();
+    final input = {
+      'action': 'pureCoreInvoke',
+      'source': PureCoreAdapter.moduleId,
+      'customMethod': method,
+      'customArgs': args,
+    };
+    return readScope == null ? _call(input) : _read(readScope, input);
+  }
+
+  Future<PlaybackPlan> _purePlay(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+    String? readScope,
+  }) async {
+    final seriesId = PureCoreAdapter.seriesIdOf(drama);
+    if (seriesId.isEmpty || !RegExp(r'^[1-9][0-9]{0,29}$').hasMatch(episode.id)) {
+      throw AppFailure('官方免費短劇分集資訊無效，請重新整理詳情');
+    }
+    final reply = await _pureInvoke(
+      'play',
+      [
+        episode.playLine.isEmpty ? '官方直链' : episode.playLine,
+        '${seriesId}_${episode.id}',
+        [
+          {'seriesId': seriesId, 'quality': quality},
+        ],
+      ],
+      readScope: readScope,
+    );
+    try {
+      return PureCoreAdapter.playbackPlan(reply);
+    } on FormatException catch (error) {
+      throw AppFailure(error.message);
+    }
+  }
+
+  Future<Map<String, dynamic>> pureCoreInvoke(
+    String moduleId,
+    String method,
+    List<dynamic> args,
+  ) async {
+    if (moduleId != PureCoreAdapter.moduleId) {
+      throw AppFailure('未知模組');
+    }
+    // Authorize the UI source, not the native Hongguo provider.
+    return _pureInvoke(method, args, preflight: method != 'meta');
+  }
+
+  Future<Map<String, dynamic>> pureCoreSetEnabled(
+    String moduleId,
+    bool enabled,
+  ) async {
+    if (access == null) throw AppFailure('需要已登入的管理員權限');
+    _adminPermission();
+    final result = await _call({
+      'action': 'pureCoreSetEnabled',
+      'source': moduleId,
+      'command': enabled ? 'enable' : 'disable',
+    });
+    _invalidatePureStatus();
+    _detailCache.clear();
+    _seriesCacheGeneration++;
+    _seriesSeasonsCache.clear();
+    _seriesSeasonsInFlight.clear();
+    return result;
+  }
 
   Future<Map<String,dynamic>> privateSourceCache({
     String? token, bool refresh = false, bool remember = false,
@@ -853,8 +1104,16 @@ class NativeRepository extends AppRepository {
           action == 'customSourcePreview' || action == 'customSourceVerifiedPreview' ||
           action == 'customSourceInvoke' || action == 'customSourceHTTP' ||
           action == 'hongguoManifestCategories' ||
-          action == 'privateSourceCache') _adminPermission();
+          action == 'privateSourceCache' ||
+          action == 'pureCoreSetEnabled') {
+        _adminPermission();
+      }
       if (action == 'hongguoUpdateStatus') _authorize('hongguo');
+      if (action == 'pureCoreInvoke') {
+        // The wire source is the module id; authorization is for the
+        // hongguo-js UI source identity, never native Hongguo.
+        _authorize(PureCoreAdapter.sourceId);
+      }
       if (action == 'rankings') {
         _authorize(RankingBoard.sourceForID(input['board'] as String));
       }
@@ -906,6 +1165,14 @@ class NativeRepository extends AppRepository {
       if (action == 'resolve' && access != null && !access!.canDownload) {
         input['force'] = true;
       }
+      final override = testCallOverride;
+      if (override != null) {
+        final result = await override(Map<String, dynamic>.from(input));
+        if (!unrestricted && epoch != access?.profileEpoch) {
+          throw AppFailure('使用者已切換，請重新操作');
+        }
+        return result;
+      }
       final body = jsonEncode(input);
       final response =
           await Isolate.run(
@@ -949,6 +1216,7 @@ class NativeRepository extends AppRepository {
             'metadata',
             'preload',
             'prepareHandoff',
+            'pureCoreInvoke',
           }.contains(input['action'])) {
         unawaited(
           _call({
@@ -974,6 +1242,11 @@ class NativeRepository extends AppRepository {
       'action': 'initialize',
       'directory': directory.path,
     });
+    final pureSnapshot = build['pureCoreSources'];
+    if (pureSnapshot is Map) {
+      _pureSourcesReply = Map<String, dynamic>.from(pureSnapshot);
+      _pureStatusAt = DateTime.now();
+    }
     if (build['allSources'] != allSourcesEnabled) {
       throw AppFailure('應用程式與原生核心的片源版本不一致，請使用完整安裝包重新安裝');
     }
@@ -991,6 +1264,20 @@ class NativeRepository extends AppRepository {
     String source, {
     bool force = false,
   }) async {
+    if (PureCoreAdapter.isPureSource(source)) {
+      _authorize(source);
+      if (force) await pureCoreStatus(force: true);
+      try {
+        final reply = await _pureInvoke(
+          'home',
+          const [],
+          readScope: 'categories-$source',
+        );
+        return PureCoreAdapter.categories(reply);
+      } on FormatException catch (error) {
+        throw AppFailure(error.message);
+      }
+    }
     final result = await _read('categories-$source', {
       'action': 'categories',
       'source': source,
@@ -1033,6 +1320,28 @@ class NativeRepository extends AppRepository {
     if (!identical(store, access) || store?.profileEpoch != epoch) {
       throw AppFailure('使用者已切換，請重新操作');
     }
+    if (PureCoreAdapter.isPureSource(source)) {
+      if (force) await pureCoreStatus(force: true);
+      try {
+        final reply = query.trim().isEmpty
+            ? await _pureInvoke(
+                'category',
+                [category, page, <String, dynamic>{}, <String, dynamic>{}],
+                readScope: 'catalog-$source',
+              )
+            : await _pureInvoke(
+                'search',
+                [query.trim(), false, page],
+                readScope: 'catalog-$source',
+              );
+        if (store?.profileEpoch != epoch) {
+          throw AppFailure('使用者已切換，請重新操作');
+        }
+        return PureCoreAdapter.catalog(reply, page);
+      } on FormatException catch (error) {
+        throw AppFailure(error.message);
+      }
+    }
     return CatalogPage.fromJson(await _read('catalog-$source', {
       'action': 'catalog',
       'source': source,
@@ -1044,26 +1353,37 @@ class NativeRepository extends AppRepository {
     }));
   }
   @override
-  Future<CatalogPage> cached(String source, {String category = ''}) async =>
-      CatalogPage.fromJson(
-        await _read('cached-$source-$category', {
-          'action': 'cached',
-          'source': source,
-          'category': category,
-        }),
-      );
+  Future<CatalogPage> cached(String source, {String category = ''}) async {
+    if (PureCoreAdapter.isPureSource(source)) {
+      _authorize(source);
+      return CatalogPage(const []);
+    }
+    return CatalogPage.fromJson(
+      await _read('cached-$source-$category', {
+        'action': 'cached',
+        'source': source,
+        'category': category,
+      }),
+    );
+  }
 
   @override
   Future<CatalogPage?> cachedPreview(
     String source, {
     String category = '',
-  }) async => CatalogPage.fromJson(
-    await _read('cachedPreview-$source-$category', {
-      'action': 'cachedPreview',
-      'source': source,
-      'category': category,
-    }),
-  );
+  }) async {
+    if (PureCoreAdapter.isPureSource(source)) {
+      _authorize(source);
+      return CatalogPage(const []);
+    }
+    return CatalogPage.fromJson(
+      await _read('cachedPreview-$source-$category', {
+        'action': 'cachedPreview',
+        'source': source,
+        'category': category,
+      }),
+    );
+  }
 
   String _coverCacheKey(Drama drama) =>
       '${drama.stableId}\u0000${drama.cover}\u0000${drama.coverCandidates.join('\u0001')}';
@@ -1140,27 +1460,49 @@ class NativeRepository extends AppRepository {
     int? epoch,
     int generation,
   ) async {
-    final result = await _read('seasons-${drama.id}', {
-      'action': 'seasons',
-      'drama': drama.toJson(),
-    });
+    final List<DramaSeason> items;
+    var warning = '';
+    if (PureCoreAdapter.isPureSource(drama.source)) {
+      final seriesId = PureCoreAdapter.seriesIdOf(drama);
+      if (seriesId.isEmpty) throw AppFailure('官方免費短劇作品資訊無效');
+      try {
+        // Pure series id only: never the hongguo-js: prefixed identity.
+        final reply = await _pureInvoke(
+          'seriesSeasons',
+          [seriesId],
+          readScope: 'seasons-${drama.id}',
+        );
+        items = List<DramaSeason>.unmodifiable(
+          PureCoreAdapter.seasons(reply),
+        );
+      } on FormatException catch (error) {
+        throw AppFailure(error.message);
+      }
+    } else {
+      final result = await _read('seasons-${drama.id}', {
+        'action': 'seasons',
+        'drama': drama.toJson(),
+      });
+      warning = result['warning']?.toString() ?? '';
+      items = List<DramaSeason>.unmodifiable([
+        for (final row in result['items'] as List? ?? const [])
+          DramaSeason.fromJson(Map<String, dynamic>.from(row as Map)),
+      ]);
+    }
     _authorize(drama.source);
     if (epoch != access?.profileEpoch) {
       throw AppFailure('使用者已切換，請重新操作');
     }
-    final items = List<DramaSeason>.unmodifiable([
-      for (final row in result['items'] as List? ?? const [])
-        DramaSeason.fromJson(Map<String, dynamic>.from(row as Map)),
-    ]);
     // Do not cache a temporary native fallback or incomplete relationship.
     if (generation == _seriesCacheGeneration &&
-        (result['warning']?.toString().trim().isEmpty ?? true) &&
+        warning.trim().isEmpty &&
         items.any((season) => season.drama.id == drama.id) &&
         items.every((season) => season.drama.source == drama.source)) {
       final entry = _SeriesSeasonsCacheEntry(items);
       _seriesSeasonsCache[_seriesCacheKey(epoch, drama.source, drama.id)] = entry;
       // Redfruit's verified sibling list is shared by the official season IDs.
-      if (drama.source == SourceSite.hongguo.id) {
+      if (drama.source == SourceSite.hongguo.id ||
+          PureCoreAdapter.isPureSource(drama.source)) {
         for (final season in items) {
           _seriesSeasonsCache[_seriesCacheKey(epoch, drama.source, season.drama.id)] = entry;
         }
@@ -1195,10 +1537,21 @@ class NativeRepository extends AppRepository {
         if (!identical(store, access) || (store?.profileEpoch ?? -1) != epoch) {
           throw AppFailure('使用者已切換，請重新操作');
         }
-        final value = DramaDetail.fromJson(
-          await _call({'action': 'detail', 'drama': drama.toJson(),
-          }),
-        );
+        final DramaDetail value;
+        if (PureCoreAdapter.isPureSource(drama.source)) {
+          final seriesId = PureCoreAdapter.seriesIdOf(drama);
+          if (seriesId.isEmpty) throw AppFailure('官方免費短劇作品資訊無效');
+          try {
+            final reply = await _pureInvoke('detail', [seriesId]);
+            value = PureCoreAdapter.detail(reply, drama);
+          } on FormatException catch (error) {
+            throw AppFailure(error.message);
+          }
+        } else {
+          value = DramaDetail.fromJson(
+            await _call({'action': 'detail', 'drama': drama.toJson()}),
+          );
+        }
         if ((access?.profileEpoch ?? -1) != epoch) {
           throw AppFailure('使用者已切換，請重新操作');
         }
@@ -1239,6 +1592,9 @@ class NativeRepository extends AppRepository {
     _authorize(drama.source);
     final sequence = ++_playbackSequence;
     if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
+    if (PureCoreAdapter.isPureSource(drama.source)) {
+      return _purePlay(drama, episode, quality: quality);
+    }
     if (drama.source == 'hongguo') {
       DiaryService.add('[HongguoManifest] stage=resolver_selection mode=verified_js_only sdkFallback=false forceRefresh=false');
     }
@@ -1289,6 +1645,10 @@ class NativeRepository extends AppRepository {
     List<Episode> episodes, {
     int quality = 0,
   }) async {
+    if (PureCoreAdapter.isPureSource(detail.drama.source)) {
+      _authorize(detail.drama.source);
+      throw AppFailure('官方免費短劇不支援下載，僅供線上播放');
+    }
     _authorize(detail.drama.source, download: true);
     final epoch = access?.profileEpoch;
     await BackgroundDownloads.ensureStarted();
@@ -1310,6 +1670,10 @@ class NativeRepository extends AppRepository {
     List<Episode> episodes, {
     int quality = 0,
   }) async {
+    if (PureCoreAdapter.isPureSource(detail.drama.source)) {
+      _authorize(detail.drama.source);
+      throw AppFailure('官方免費短劇不支援下載，僅供線上播放');
+    }
     _authorize(detail.drama.source, download: true);
     final epoch = access?.profileEpoch;
     await BackgroundDownloads.ensureStarted();
@@ -1384,6 +1748,7 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<PlaybackPlan?> localPlayback(Drama drama, Episode episode) async {
+    if (PureCoreAdapter.isPureSource(drama.source)) return null;
     final result = await _call({
       'action': 'localPlayback',
       'drama': drama.toJson(),
@@ -1402,6 +1767,9 @@ class NativeRepository extends AppRepository {
     _authorize(drama.source);
     final sequence = ++_playbackSequence;
     if (sequence != _playbackSequence) throw AppFailure('播放要求已取消');
+    if (PureCoreAdapter.isPureSource(drama.source)) {
+      return _purePlay(drama, episode, quality: quality);
+    }
     if (drama.source == 'hongguo') {
       DiaryService.add('[HongguoManifest] stage=resolver_selection mode=verified_js_only sdkFallback=false forceRefresh=true');
     }

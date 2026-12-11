@@ -6,12 +6,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -27,10 +29,13 @@ type externalModuleReview struct {
 }
 
 type verifiedPlaybackPlan struct {
-	URL     string            `json:"url"`
-	Headers map[string]string `json:"headers,omitempty"`
-	Title   string            `json:"title,omitempty"`
-	Format  string            `json:"format,omitempty"`
+	URL       string            `json:"url"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Title     string            `json:"title,omitempty"`
+	Format    string            `json:"format,omitempty"`
+	Quality   int               `json:"quality,omitempty"`
+	Qualities []int             `json:"qualities,omitempty"`
+	ExpiresAt int64             `json:"expiresAt,omitempty"`
 }
 
 var externalReviewDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
@@ -100,19 +105,6 @@ func (r externalModuleReview) validate() error {
 	return r.validateScope()
 }
 
-func (r externalModuleReview) validateVerifiedExecution() error {
-	if err := r.validate(); err != nil {
-		return err
-	}
-	if !r.confirmed || !r.mediaAuthConfirmed {
-		return errors.New("必須先確認網域清單與合法存取授權聲明")
-	}
-	if len(r.requestedDomains) == 0 {
-		return errors.New("請至少提供一個核准網域")
-	}
-	return nil
-}
-
 func readVerifiedExternalModule(root string, review externalModuleReview) (string, error) {
 	if err := review.validate(); err != nil {
 		return "", err
@@ -157,6 +149,33 @@ func readVerifiedExternalModule(root string, review externalModuleReview) (strin
 	return string(body), nil
 }
 
+// verifiedPlaybackHeaderAllowlist is the complete set of media headers a
+// module may contribute. Credential headers (Authorization, Cookie, ...)
+// are never forwarded; the controlled fetch is not widened by playback.
+var verifiedPlaybackHeaderAllowlist = map[string]string{
+	"referer":         "Referer",
+	"origin":          "Origin",
+	"user-agent":      "User-Agent",
+	"accept":          "Accept",
+	"accept-language": "Accept-Language",
+}
+
+func verifiedPlanNumber(value any) (float64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return typed, true
+	case int:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case json.Number:
+		number, err := typed.Float64()
+		return number, err == nil
+	default:
+		return 0, false
+	}
+}
+
 func buildVerifiedPlaybackPlan(reply map[string]any, approvedDomains []string) (verifiedPlaybackPlan, error) {
 	rawURL, _ := reply["url"].(string)
 	rawURL = strings.TrimSpace(rawURL)
@@ -167,27 +186,68 @@ func buildVerifiedPlaybackPlan(reply map[string]any, approvedDomains []string) (
 	if err != nil || strings.ToLower(parsed.Scheme) != "https" || parsed.Host == "" {
 		return verifiedPlaybackPlan{}, errors.New("播放網址協定或主機無效")
 	}
+	if parsed.User != nil || parsed.Fragment != "" {
+		return verifiedPlaybackPlan{}, errors.New("播放網址不得包含使用者資訊或片段")
+	}
 	if !jsworker.HostMatchesApprovedDomains(parsed.Hostname(), approvedDomains) {
 		return verifiedPlaybackPlan{}, errors.New("播放網址主機不在管理員核准的網域清單內")
 	}
 	headers := map[string]string{}
-	if rawHeaders, ok := reply["headers"].(map[string]any); ok {
-		for k, v := range rawHeaders {
-			key := strings.TrimSpace(k)
-			val, _ := v.(string)
-			val = strings.TrimSpace(val)
-			if key != "" && val != "" && !strings.ContainsAny(val, "\r\n\x00") {
-				headers[key] = val
+	// Modules use either "header" (CatPaw play shape) or "headers".
+	for _, key := range []string{"header", "headers"} {
+		rawHeaders, ok := reply[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		for name, rawValue := range rawHeaders {
+			canonical, allowed := verifiedPlaybackHeaderAllowlist[strings.ToLower(strings.TrimSpace(name))]
+			value, isString := rawValue.(string)
+			value = strings.TrimSpace(value)
+			if !allowed || !isString || value == "" || len(value) > 2048 ||
+				strings.ContainsAny(value, "\r\n\x00") {
+				continue
+			}
+			headers[canonical] = value
+		}
+	}
+	quality := 0
+	if number, ok := verifiedPlanNumber(reply["quality"]); ok &&
+		number > 0 && number <= 10000 && number == float64(int(number)) {
+		quality = int(number)
+	}
+	qualities := []int{}
+	if rows, ok := reply["qualities"].([]any); ok {
+		seen := map[int]bool{}
+		for _, row := range rows {
+			number, valid := verifiedPlanNumber(row)
+			if !valid || number <= 0 || number > 10000 || number != float64(int(number)) {
+				continue
+			}
+			if value := int(number); !seen[value] {
+				seen[value] = true
+				qualities = append(qualities, value)
 			}
 		}
+		sort.Sort(sort.Reverse(sort.IntSlice(qualities)))
+		if len(qualities) > 16 {
+			qualities = qualities[:16]
+		}
+	}
+	var expiresAt int64
+	if number, ok := verifiedPlanNumber(reply["expiresAt"]); ok &&
+		number > 0 && number < 4102444800000 && number == float64(int64(number)) {
+		expiresAt = int64(number)
 	}
 	title, _ := reply["title"].(string)
 	format, _ := reply["format"].(string)
 	return verifiedPlaybackPlan{
-		URL:     parsed.String(),
-		Headers: headers,
-		Title:   strings.TrimSpace(title),
-		Format:  strings.TrimSpace(format),
+		URL:       parsed.String(),
+		Headers:   headers,
+		Title:     strings.TrimSpace(title),
+		Format:    strings.TrimSpace(format),
+		Quality:   quality,
+		Qualities: qualities,
+		ExpiresAt: expiresAt,
 	}, nil
 }
 
@@ -221,53 +281,5 @@ func (engine *nativeEngine) previewVerifiedExternalModule(ctx context.Context, i
 	reply["digest"] = review.digest
 	reply["capabilityStatus"] = "review_only"
 	reply["grantedCapabilities"] = []string{}
-	return reply, nil
-}
-
-func (engine *nativeEngine) customSourceVerifiedExecute(ctx context.Context, input nativeInput) (map[string]any, error) {
-	switch input.CustomMethod {
-	case "home", "category", "detail", "search", "play", "danmaku":
-	default:
-		return nil, errors.New("不支援的外部模組執行方法")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	review := externalModuleReview{
-		digest:             input.CustomModuleDigest,
-		requested:          input.CustomRequestedCapabilities,
-		confirmed:          input.CustomReviewConfirmed,
-		requestedDomains:   input.CustomRequestedDomains,
-		mediaAuthConfirmed: input.CustomMediaAuthConfirmed,
-	}
-	if err := review.validateVerifiedExecution(); err != nil {
-		return nil, err
-	}
-	approvedDomains, err := normalizeApprovedDomains(review.requestedDomains)
-	if err != nil {
-		return nil, err
-	}
-	script, err := readVerifiedExternalModule(engine.directory, review)
-	if err != nil {
-		return nil, err
-	}
-
-	// 將已核准網域清單交由 Goja Runtime 掛載的受控 fetch 與 offline_web_random 執行
-	execCtx := jsworker.WithApprovedDomains(ctx, approvedDomains)
-	reply, err := invokeVerifiedExternalModuleWorker(execCtx, script, input.CustomMethod, input.CustomArgs, approvedDomains)
-	if err != nil {
-		return nil, err
-	}
-	if input.CustomMethod == "play" {
-		plan, err := buildVerifiedPlaybackPlan(reply, approvedDomains)
-		if err != nil {
-			return nil, err
-		}
-		reply["playbackPlan"] = plan
-	}
-	reply["digest"] = review.digest
-	reply["capabilityStatus"] = "verified_admin_grant"
-	reply["grantedCapabilities"] = append([]string(nil), review.requested...)
-	reply["approvedDomains"] = append([]string(nil), approvedDomains...)
 	return reply, nil
 }

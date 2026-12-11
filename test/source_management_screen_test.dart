@@ -74,7 +74,7 @@ void main() {
     expect(find.textContaining('Bad state:'), findsNothing);
   });
 
-  testWidgets('four primary sources and guidance are visible in every edition', (
+  testWidgets('six primary sources and guidance are visible in every edition', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -101,7 +101,7 @@ void main() {
     expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsOneWidget);
     expect(
       find.textContaining(
-        '預設開啟 5 個一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。',
+        '預設開啟 6 個一般片源：紅果、官方免費短劇、韓小圈、鬼片、多多追劇、愛看機器人。',
       ),
       findsOneWidget,
     );
@@ -300,7 +300,7 @@ void main() {
     expect(find.text('進階片源'), findsNothing);
     expect(
       find.textContaining(
-        '預設開啟 5 個一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。',
+        '預設開啟 6 個一般片源：紅果、官方免費短劇、韓小圈、鬼片、多多追劇、愛看機器人。',
       ),
       findsOneWidget,
     );
