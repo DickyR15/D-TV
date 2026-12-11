@@ -287,7 +287,7 @@ func hongguoCurrentBuildPB(seconds uint32, did, version string, nonce uint32, fa
 	})
 	return hongguoV5Proto([]hongguoV5Field{
 		b(1, p.header),
-		n(2, 5), n(3, int64(nonce)), s(4, "8662"), s(5, did), s(6, "646637794"),
+		n(2, 5), n(3, int64(nonce)), s(4, "8662"), s(5, did), s(6, hongguoV5LicenseID),
 		s(7, version), s(8, "v04.10.03-ml-android"), n(9, 135529984/2),
 		b(10, make([]byte, 8)), n(12, int64(seconds)),
 		b(13, factor), b(14, hash6),
@@ -610,7 +610,7 @@ func signHongguoCurrentPlayer(pairs []hongguoQueryPair, nowMillis int64, did, ve
 		pb := hongguoCurrentBuildPB(seconds, did, version, nonce, factor, queryHash[:6])
 		headers, _, err := hongguoCurrentCompute(hongguoCurrentComputeInput{
 			Query: query, Digest: bodyMD5[:], PB: pb, Material: hongguoCurrentProfileData.material,
-			License: "646637794", AID: "8662", Seconds: uint64(seconds),
+			License: hongguoV5LicenseID, AID: "8662", Seconds: uint64(seconds),
 			Nonce: binary.LittleEndian.Uint16(entropy[:2]), Flags: 0x101,
 			HeliosRandom: binary.LittleEndian.Uint32(entropy[4:8]),
 			Random1: binary.LittleEndian.Uint32(entropy[8:12]),

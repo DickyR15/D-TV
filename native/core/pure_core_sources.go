@@ -27,12 +27,14 @@ import (
 //
 // The bundled Hongguo script is the original module with only its signing
 // configuration replaced by placeholders (the script itself treats an id
-// starting with "__THL_" as unconfigured). Real signing material is never
-// committed to this public repository; it may be injected locally from
-// pure_core/sources/.signing/<id>.json on the user's own device, mirroring
-// THLRedGuo's local-debug transformer. Without local material the module
-// reports SOURCE_CONFIGURATION_MISSING for signed App API calls and the
-// native provider remains authoritative.
+// starting with "__THL_" as unconfigured). The host supplies the signing
+// configuration out of the box from the same license/material constants the
+// native Hongguo signer already uses, injected only into the hash-verified
+// bundled script; a local pure_core/sources/.signing/<id>.json on the
+// user's own device still takes precedence when present and valid. Signing
+// values are never logged or returned through status actions; only the
+// source ("builtin" or "local") is reported. Hongguo is always enabled:
+// it is the source itself, not an optional module.
 
 //go:embed source_modules/hongguo_preset.js
 var hongguoPresetScript string
@@ -80,6 +82,7 @@ type pureCoreModuleState struct {
 	InstalledSHA256   string `json:"installedSha256,omitempty"`
 	Enabled           bool   `json:"enabled"`
 	SigningConfigured bool   `json:"signingConfigured"`
+	SigningSource     string `json:"signingSource,omitempty"`
 	Conflict          bool   `json:"conflict,omitempty"`
 }
 
@@ -176,22 +179,24 @@ func writePureCoreFile(path string, body []byte, perm os.FileMode) error {
 	return os.Rename(tmp, path)
 }
 
-// localSigningConfig is read only from the user's device. Values are never
-// logged or returned through status actions.
+// localSigningConfig carries the signing id/material pair substituted into
+// the bundled script's placeholders. Values are never logged or returned
+// through status actions; only the source is reported.
 type localSigningConfig struct {
 	ID       string `json:"id"`
 	Material string `json:"material"`
 }
 
-func injectLocalSigning(script, dir, id string) (string, bool) {
-	body, err := os.ReadFile(filepath.Join(dir, ".signing", id+".json"))
-	if err != nil || len(body) > 8<<10 {
-		return script, false
-	}
-	var cfg localSigningConfig
-	if json.Unmarshal(body, &cfg) != nil {
-		return script, false
-	}
+// builtinHongguoSigningConfig is the host-supplied signing configuration,
+// derived from the same license/material constants the native Hongguo V5
+// signer uses, so the JS module works out of the box with no manual local
+// injection. It is a var so tests can substitute synthetic values.
+var builtinHongguoSigningConfig = localSigningConfig{
+	ID:       base64.StdEncoding.EncodeToString([]byte(hongguoV5LicenseID)),
+	Material: base64.StdEncoding.EncodeToString(hongguoV5SignKey),
+}
+
+func applySigningConfig(script string, cfg localSigningConfig) (string, bool) {
 	rawID, err1 := base64.StdEncoding.DecodeString(cfg.ID)
 	rawMaterial, err2 := base64.StdEncoding.DecodeString(cfg.Material)
 	if err1 != nil || err2 != nil || len(rawID) == 0 || len(rawID) > 64 || len(rawMaterial) != 32 {
@@ -213,6 +218,29 @@ func injectLocalSigning(script, dir, id string) (string, bool) {
 		return script, false
 	}
 	return out, true
+}
+
+// injectSigning substitutes the signing configuration into the bundled
+// script and reports its source: a valid local
+// pure_core/sources/.signing/<id>.json wins ("local"), otherwise the
+// host-supplied builtin configuration is used ("builtin"). It returns an
+// empty source when neither applies.
+func injectSigning(script, dir, id string) (string, string) {
+	if body, err := os.ReadFile(filepath.Join(dir, ".signing", id+".json")); err == nil &&
+		len(body) <= 8<<10 {
+		var cfg localSigningConfig
+		if json.Unmarshal(body, &cfg) == nil {
+			if out, ok := applySigningConfig(script, cfg); ok {
+				return out, "local"
+			}
+		}
+	}
+	if id == sourceHongguo {
+		if out, ok := applySigningConfig(script, builtinHongguoSigningConfig); ok {
+			return out, "builtin"
+		}
+	}
+	return script, ""
 }
 
 func pureCoreFileSHA256(path string) (string, []byte, bool) {
@@ -275,7 +303,11 @@ func importPureCorePresets(root string) map[string]any {
 		}
 		bundledScript, bundledOK := verifiedBundledScript(preset)
 		if !bundledOK {
-			entry["enabled"] = false
+			// Hongguo is always enabled; integrity failure is reported as a
+			// formal error state, never as a user-disableable module.
+			entry["enabled"] = true
+			entry["signingConfigured"] = false
+			entry["signingSource"] = ""
 			entry["error"] = "bundled module integrity check failed"
 			modules = append(modules, entry)
 			continue
@@ -284,9 +316,11 @@ func importPureCorePresets(root string) map[string]any {
 		scriptPath := filepath.Join(dir, preset.ID+".js")
 		actualSHA, actualBody, exists := pureCoreFileSHA256(scriptPath)
 		// Expected installed bytes are recomputed from the embedded script plus
-		// the local signing config, so a signing-injected install is verified
-		// exactly like the placeholder install; nothing is skipped.
-		expectedScript, configured := injectLocalSigning(bundledScript, dir, preset.ID)
+		// the signing config (local override, else host builtin), so a
+		// signing-injected install is verified exactly like the placeholder
+		// install; nothing is skipped.
+		expectedScript, signingSource := injectSigning(bundledScript, dir, preset.ID)
+		configured := signingSource != ""
 		expectedSum := sha256.Sum256([]byte(expectedScript))
 		expectedSHA := hex.EncodeToString(expectedSum[:])
 		// Auto-repair for installs damaged by the Windows CRLF checkout bug:
@@ -318,10 +352,19 @@ func importPureCorePresets(root string) map[string]any {
 				current.Conflict = !verified
 				dirty = true
 			}
+			if !current.Enabled {
+				// Hongguo cannot be disabled; migrate legacy state back.
+				current.Enabled = true
+				dirty = true
+			}
 			entry["version"] = current.Version
-			entry["enabled"] = current.Enabled
+			entry["enabled"] = true
 			entry["signingConfigured"] = current.SigningConfigured &&
 				!strings.Contains(string(actualBody), "__THL_HONGGUO_SIGNING_")
+			entry["signingSource"] = ""
+			if entry["signingConfigured"] == true {
+				entry["signingSource"] = current.SigningSource
+			}
 			entry["origin"] = "local-newer"
 			if !verified {
 				entry["conflict"] = true
@@ -340,25 +383,38 @@ func importPureCorePresets(root string) map[string]any {
 				current.Conflict = true
 				dirty = true
 			}
-			entry["enabled"] = current.Enabled
+			if !current.Enabled {
+				current.Enabled = true
+				dirty = true
+			}
+			entry["enabled"] = true
 			entry["signingConfigured"] = current.SigningConfigured &&
 				!strings.Contains(string(actualBody), "__THL_HONGGUO_SIGNING_")
+			entry["signingSource"] = ""
+			if entry["signingConfigured"] == true {
+				entry["signingSource"] = current.SigningSource
+			}
 			entry["conflict"] = true
 			entry["origin"] = "local-conflict-kept"
 			entry["error"] = "local module digest conflict"
 		default:
-			enabled := preset.DefaultEnabled
-			if current != nil && !repair {
-				enabled = current.Enabled
-			}
+			// Hongguo is the source itself and always enabled; a legacy
+			// Enabled:false state migrates back to true.
+			enabled := true
 			if exists && actualSHA == expectedSHA && current != nil &&
 				current.Version == preset.Version &&
 				current.InstalledSHA256 == expectedSHA &&
-				current.SigningConfigured == configured && !current.Conflict {
+				current.SigningConfigured == configured &&
+				current.SigningSource == signingSource && !current.Conflict {
 				// Already imported exactly as expected: status reads must not
 				// rewrite the module files on every poll.
+				if !current.Enabled {
+					current.Enabled = true
+					dirty = true
+				}
 				entry["enabled"] = enabled
 				entry["signingConfigured"] = configured
+				entry["signingSource"] = signingSource
 				entry["origin"] = "bundled-preset"
 				modules = append(modules, entry)
 				continue
@@ -367,6 +423,9 @@ func importPureCorePresets(root string) map[string]any {
 			if configured {
 				perm = 0600
 			}
+			entry["enabled"] = enabled
+			entry["signingConfigured"] = configured
+			entry["signingSource"] = signingSource
 			if err := writePureCoreFile(scriptPath, []byte(expectedScript), perm); err != nil {
 				entry["error"] = "cannot import bundled module"
 				modules = append(modules, entry)
@@ -385,10 +444,12 @@ func importPureCorePresets(root string) map[string]any {
 				Version: preset.Version, SHA256: preset.SHA256,
 				InstalledSHA256: expectedSHA,
 				Enabled:         enabled, SigningConfigured: configured,
+				SigningSource: signingSource,
 			}
 			dirty = true
 			entry["enabled"] = enabled
 			entry["signingConfigured"] = configured
+			entry["signingSource"] = signingSource
 			entry["origin"] = "bundled-preset"
 			if repair {
 				entry["origin"] = "bundled-preset-repaired"
@@ -403,7 +464,7 @@ func importPureCorePresets(root string) map[string]any {
 	}
 	// Host-bridge status (no session or signing values, only presence):
 	// trusted means the installed bytes are exactly the bundled preset
-	// (placeholder or locally signing-injected), which is the only state
+	// (signing-injected by the host), which is the only state
 	// that receives a guest session or account access.
 	for _, raw := range modules {
 		entry, _ := raw.(map[string]any)
@@ -420,7 +481,7 @@ func importPureCorePresets(root string) map[string]any {
 		accountSupported := false
 		if exists {
 			if bundled, bundledOK := verifiedBundledScript(preset); bundledOK {
-				expected, _ := injectLocalSigning(bundled, dir, preset.ID)
+				expected, _ := injectSigning(bundled, dir, preset.ID)
 				trusted = sha256Hex(body) == sha256Hex([]byte(expected))
 			}
 			accountSupported = strings.Contains(string(body), "accountRequest") &&
@@ -469,7 +530,11 @@ func setPureCoreModuleEnabled(root, id string, enabled bool) (map[string]any, er
 	if current == nil {
 		return nil, errors.New("模組尚未匯入")
 	}
-	current.Enabled = enabled
+	// Hongguo is the source itself and cannot be disabled: a disable
+	// request is a no-op that reports enabled:true and repairs any legacy
+	// disabled state.
+	_ = enabled
+	current.Enabled = true
 	body, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return nil, err
@@ -477,7 +542,7 @@ func setPureCoreModuleEnabled(root, id string, enabled bool) (map[string]any, er
 	if err := writePureCoreFile(filepath.Join(dir, "state.json"), body, 0600); err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": id, "enabled": enabled}, nil
+	return map[string]any{"id": id, "enabled": true}, nil
 }
 
 // invokePureCoreModule executes an enabled preset through the shared Goja
@@ -497,10 +562,11 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 		return nil, errors.New("未知模組")
 	}
 	// Signing-cache refresh (THLRedGuo _refreshSigningCache equivalent):
-	// re-running the import re-reads the local signing config and re-injects
-	// it into the hash-verified bundled script only, so adding or rotating
-	// pure_core/sources/.signing/<id>.json takes effect without a restart.
-	// A tampered or newer local script never receives injected signing.
+	// re-running the import re-reads the signing config (local override,
+	// else host builtin) and re-injects it into the hash-verified bundled
+	// script only, so adding or rotating a local override takes effect
+	// without a restart. A tampered or newer local script never receives
+	// injected signing.
 	importPureCorePresets(root)
 	dir := pureCoreSourcesDir(root)
 	state := readPureCoreState(dir)
@@ -516,8 +582,9 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 		return nil, errors.New("模組檔案無效")
 	}
 	script := string(body)
+	signingSource := ""
 	// Always hash the actual file. For the bundled version the expected bytes
-	// are recomputed from the embedded script plus the local signing config,
+	// are recomputed from the embedded script plus the signing config,
 	// so signing-injected installs are verified too; for a strictly newer
 	// local module the file must match the digest recorded in state.
 	switch {
@@ -534,7 +601,8 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 		if !bundledOK {
 			return nil, errors.New("模組 SHA-256 不符，已拒絕執行")
 		}
-		expectedScript, _ := injectLocalSigning(bundledScript, dir, preset.ID)
+		var expectedScript string
+		expectedScript, signingSource = injectSigning(bundledScript, dir, preset.ID)
 		sum := sha256.Sum256([]byte(expectedScript))
 		if actualSHA != hex.EncodeToString(sum[:]) {
 			return nil, errors.New("模組 SHA-256 不符，已拒絕執行")
@@ -542,17 +610,26 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 	default:
 		return nil, errors.New("模組版本無效，已拒絕執行")
 	}
-	if current.SigningConfigured && strings.Contains(script, "__THL_HONGGUO_SIGNING_") {
+	signingConfigured := signingSource != ""
+	if current.Version != preset.Version {
+		// A newer local module carries its own signing state.
+		signingConfigured = current.SigningConfigured &&
+			!strings.Contains(script, "__THL_HONGGUO_SIGNING_")
+		if signingConfigured {
+			signingSource = current.SigningSource
+		}
+	}
+	if signingConfigured && strings.Contains(script, "__THL_HONGGUO_SIGNING_") {
 		return nil, errors.New("模組簽章設定不完整")
 	}
-	// Trusted = installed bytes are exactly the bundled preset (placeholder
-	// or locally signing-injected). Only a trusted script receives the
+	// Trusted = installed bytes are exactly the bundled preset
+	// (signing-injected by the host). Only a trusted script receives the
 	// guest device session or account access, mirroring THLRedGuo's
 	// bundled-hash check; a newer local module still runs, but sessionless.
 	trusted := false
 	if current.Version == preset.Version {
 		if bundled, bundledOK := verifiedBundledScript(preset); bundledOK {
-			expected, _ := injectLocalSigning(bundled, dir, preset.ID)
+			expected, _ := injectSigning(bundled, dir, preset.ID)
 			trusted = actualSHA == sha256Hex([]byte(expected))
 		}
 	}
@@ -579,6 +656,11 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 		return nil, errors.New("模組輸入無效")
 	}
 	execCtx := jsworker.WithApprovedDomains(ctx, domains)
+	if trusted {
+		// Only the trusted bundled script may send the signed App API
+		// headers its signer produces, and only to approved domains.
+		execCtx = jsworker.WithSignedRequestHeaders(execCtx)
+	}
 	run := func(withSession bool) (string, error) {
 		var host *jsworker.HostBridge
 		if trusted {
@@ -594,7 +676,7 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 		return raw, runErr
 	}
 	raw, err := run(true)
-	if err != nil && trusted && current.SigningConfigured &&
+	if err != nil && trusted &&
 		loadGuestDeviceSession(dir, id) != "" && pureCoreRetryWithoutSession(method) {
 		// Guest-session refresh on failure (THLRedGuo refresh path): drop
 		// the cached device once and let the module re-register; the new
@@ -621,7 +703,8 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 	scrubPureCoreReply(reply)
 	reply["module"] = id
 	reply["version"] = current.Version
-	reply["signingConfigured"] = current.SigningConfigured
+	reply["signingConfigured"] = signingConfigured
+	reply["signingSource"] = signingSource
 	reply["trusted"] = trusted
 	return reply, nil
 }

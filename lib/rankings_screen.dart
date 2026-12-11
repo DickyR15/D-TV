@@ -116,8 +116,34 @@ class _RankingsScreenState extends State<RankingsScreen> {
 
   bool get _isHotBoardPreloading =>
       _board != null &&
-      _redFruitHotBoardIds.contains(_board!.id) &&
+      _isRedFruitHotBoard(_board!) &&
       _memory.top100RefreshFuture != null;
+
+  /// The four hot boards, whether they carry legacy native ids or the JS
+  /// module board ids the legacy ids resolve to.
+  bool _isRedFruitHotBoard(RankingBoard board) {
+    if (_redFruitHotBoardIds.contains(board.id)) return true;
+    final boards = _boards.isNotEmpty
+        ? _boards
+        : (_memory.boards ?? const <RankingBoard>[]);
+    return _redFruitHotBoardIds.any(
+      (legacyId) =>
+          RankingBoard.resolveLegacyHongguoBoard(legacyId, boards)?.id ==
+          board.id,
+    );
+  }
+
+  List<RankingBoard> _redFruitHotBoards(List<RankingBoard> boards) {
+    final result = <RankingBoard>[];
+    final seen = <String>{};
+    for (final legacyId in _redFruitHotBoardIds) {
+      final resolved =
+          RankingBoard.resolveLegacyHongguoBoard(legacyId, boards) ??
+          boards.where((board) => board.id == legacyId).firstOrNull;
+      if (resolved != null && seen.add(resolved.id)) result.add(resolved);
+    }
+    return result;
+  }
 
   String _userFacingError(Object error) {
     final message = error.toString();
@@ -243,7 +269,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
   }
 
   void _prefetchNextPage(RankingBoard board, RankingPage current) {
-    if (!_redFruitHotBoardIds.contains(board.id) ||
+    if (!_isRedFruitHotBoard(board) ||
         board.source != 'hongguo' ||
         current.page != 1 ||
         current.items.isEmpty ||
@@ -336,13 +362,8 @@ class _RankingsScreenState extends State<RankingsScreen> {
     _memory.top100PreloadIncomplete = false;
     List<RankingBoard> boards;
     try {
-      boards = (await _loadBoardsCached())
-          .where(
-            (board) =>
-                board.source == 'hongguo' &&
-                _redFruitHotBoardIds.contains(board.id) &&
-                widget.store.allowsSource(board.source),
-          )
+      boards = _redFruitHotBoards(await _loadBoardsCached())
+          .where((board) => widget.store.allowsSource(board.source))
           .toList();
     } catch (_) {
       _memory.top100PreloadIncomplete = true;
@@ -438,8 +459,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
     var items = rows.values.toList()
       ..sort((a, b) => a.rank.compareTo(b.rank));
     if (items.length > 100) items = items.take(100).toList();
-    if (board.source == 'hongguo' &&
-        _redFruitHotBoardIds.contains(board.id)) {
+    if (board.source == 'hongguo' && _isRedFruitHotBoard(board)) {
       RankingSearchCache.remember(items.map((item) => item.drama));
     }
     var page = firstPage.page;
@@ -524,8 +544,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       items = rows.values.toList()
         ..sort((a, b) => a.rank.compareTo(b.rank));
       if (items.length > 100) items = items.take(100).toList();
-      if (board.source == 'hongguo' &&
-          _redFruitHotBoardIds.contains(board.id)) {
+      if (board.source == 'hongguo' && _isRedFruitHotBoard(board)) {
         RankingSearchCache.remember(items.map((item) => item.drama));
       }
       page = result.page;
@@ -540,8 +559,13 @@ class _RankingsScreenState extends State<RankingsScreen> {
     if (force) publishSnapshot();
   }
 
-  Future<List<RankingBoard>> _loadBoardsCached() {
+  Future<List<RankingBoard>> _loadBoardsCached({bool force = false}) {
     final memory = _memory;
+    if (force) {
+      // A retry must really refetch, not serve the cached board list.
+      memory.boards = null;
+      memory.boardsFuture = null;
+    }
     final boards = memory.boards;
     if (boards != null) return Future.value(boards);
     final pending = memory.boardsFuture;
@@ -561,13 +585,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
   }
 
   Future<void> _restoreCachedHotBoards(List<RankingBoard> boards) async {
-    final hotBoards = boards
-        .where(
-          (board) =>
-              board.source == 'hongguo' &&
-              _redFruitHotBoardIds.contains(board.id),
-        )
-        .toList();
+    final hotBoards = _redFruitHotBoards(boards);
     await Future.wait([
       for (final board in hotBoards)
         () async {
@@ -651,14 +669,14 @@ class _RankingsScreenState extends State<RankingsScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _initialize() async {
+  Future<void> _initialize({bool force = false}) async {
     final generation = ++_generation;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final boards = (await _loadBoardsCached())
+      final boards = (await _loadBoardsCached(force: force))
           .where((board) => widget.store.allowsSource(board.source))
           .toList();
       if (!mounted || generation != _generation) return;
@@ -671,25 +689,16 @@ class _RankingsScreenState extends State<RankingsScreen> {
 
       // Never fall back to an unrelated provider's first board. A source
       // without a registered ranking board should show the empty-state message.
-      // Legacy native board ids from the home tabs map onto the first JS
-      // board of the corresponding group (all/human/ai/comic).
-      final legacyGroup = switch (widget.initialBoardId) {
-        'hongguo-hot' => 'all',
-        'hongguo-real' => 'human',
-        'hongguo-ai' => 'ai_playlet',
-        'hongguo-comic' => 'comic_series_rank',
-        _ => null,
-      };
+      // Legacy native board ids from the home tabs resolve through the
+      // shared mapping onto the JS board of the corresponding group.
       final selectedBoard =
           boards.where((board) => board.id == widget.initialBoardId).firstOrNull ??
-          (legacyGroup == null
+          (widget.initialBoardId == null
               ? null
-              : boards
-                    .where(
-                      (board) =>
-                          board.id.startsWith('hongguo-app:$legacyGroup:'),
-                    )
-                    .firstOrNull) ??
+              : RankingBoard.resolveLegacyHongguoBoard(
+                  widget.initialBoardId!,
+                  boards,
+                )) ??
           boards.where((board) => board.groupId == widget.initialGroup).firstOrNull;
       final cached = selectedBoard == null
           ? null
@@ -709,7 +718,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       if (_board != null) {
         if (cached == null || cached.items.isEmpty) {
           await _load();
-        } else if (_redFruitHotBoardIds.contains(_board!.id)) {
+        } else if (_isRedFruitHotBoard(_board!)) {
           if (!cached.isFresh) {
             // Keep every cached poster visible while all four boards refresh.
             unawaited(_scheduleTop100Refresh(force: true));
@@ -742,8 +751,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
             (_loading ||
                 _more ||
                 !_hasMore ||
-                (_isHotBoardPreloading &&
-                    _redFruitHotBoardIds.contains(board.id)))) {
+                (_isHotBoardPreloading && _isRedFruitHotBoard(board)))) {
       return;
     }
     final generation = ++_generation;
@@ -771,7 +779,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       if (!mounted || generation != _generation) return;
       final preserveCachedTop100 =
           !more &&
-          _redFruitHotBoardIds.contains(board.id) &&
+          _isRedFruitHotBoard(board) &&
           _items.length > result.items.length;
       final rows = <int, RankingItem>{
         if (more || preserveCachedTop100)
@@ -815,7 +823,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
           force &&
           !more &&
           !result.stale &&
-          _redFruitHotBoardIds.contains(board.id)) {
+          _isRedFruitHotBoard(board)) {
         unawaited(
           _scheduleTop100Refresh(
             force: true,
@@ -893,13 +901,25 @@ class _RankingsScreenState extends State<RankingsScreen> {
     }
   }
 
-  String _boardTitle(RankingBoard? board) => switch (board?.id) {
-    'hongguo-hot' => '紅果熱播榜',
-    'hongguo-real' => '真人熱播榜',
-    'hongguo-ai' => 'AI熱播榜',
-    'hongguo-comic' => '漫劇熱播榜',
-    _ => uiTraditional(board?.name ?? '榜單'),
-  };
+  String _boardTitle(RankingBoard? board) {
+    if (board == null) return '榜單';
+    const titles = {
+      'hongguo-hot': '紅果熱播榜',
+      'hongguo-real': '真人熱播榜',
+      'hongguo-ai': 'AI熱播榜',
+      'hongguo-comic': '漫劇熱播榜',
+    };
+    final direct = titles[board.id];
+    if (direct != null) return direct;
+    // A JS board reached through a legacy entry keeps the legacy title.
+    for (final legacyId in _redFruitHotBoardIds) {
+      if (RankingBoard.resolveLegacyHongguoBoard(legacyId, _boards)?.id ==
+          board.id) {
+        return titles[legacyId]!;
+      }
+    }
+    return uiTraditional(board.name);
+  }
 
   bool _detailRouteActive = false;
 
@@ -1375,7 +1395,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
           RefreshAction(
             loading: _loading || _more,
             tooltip: '更新榜單',
-            onPressed: _board == null ? _initialize : () => _load(force: true),
+            onPressed: _board == null
+                      ? () => _initialize(force: true)
+                      : () => _load(force: true),
           ),
         ],
       ),
@@ -1416,7 +1438,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
                       RefreshAction(
                         loading: _loading || _more,
                         tooltip: '更新榜單',
-                        onPressed: _board == null ? _initialize : () => _load(force: true),
+                        onPressed: _board == null
+                      ? () => _initialize(force: true)
+                      : () => _load(force: true),
                       ),
                   ],
                 ),
@@ -1487,18 +1511,24 @@ class _RankingsScreenState extends State<RankingsScreen> {
                     )
                   : items.isEmpty
                   ? StatusPanel(
-                      title: _board == null
+                      // A board-load failure is a formal error state with
+                      // retry; "no independent board" is only for sources
+                      // that genuinely have none.
+                      title: _error != null
+                          ? '榜單暫時無法載入'
+                          : _board == null
                           ? '此片源沒有獨立榜單'
-                          : _error == null
-                          ? '暫無榜單內容'
-                          : '榜單暫時無法載入',
+                          : '暫無榜單內容',
                       message: uiTraditional(
-                        _board == null
-                            ? '目前片源沒有獨立熱門榜單，請切換至有提供榜單的片源。'
-                            : _error ?? '目前片源沒有可顯示的排行榜。',
+                        _error ??
+                            (_board == null
+                                ? '目前片源沒有獨立熱門榜單，請切換至有提供榜單的片源。'
+                                : '目前片源沒有可顯示的排行榜。'),
                       ),
                       onRetry: _board == null
-                          ? null
+                          ? (_error == null
+                                ? null
+                                : () => _initialize(force: true))
                           : () => _load(force: true),
                     )
                   : LayoutBuilder(

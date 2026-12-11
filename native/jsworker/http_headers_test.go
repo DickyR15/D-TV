@@ -31,3 +31,24 @@ func TestPublicRedirectDoesNotExposeOtherOriginOrQuery(t *testing.T){
   if err!=nil||calls!=1||out.Status!=302||out.Headers["location"]!=""{t.Fatal("unsafe redirect exposed or followed")}
  }
 }
+
+func TestSignedRequestHeadersRequireTrustedFlag(t *testing.T){
+ headers:=`{"x-gorgon":"synthetic","x-khronos":"123","x-ladon":"synthetic","x-argus":"synthetic","x-helios":"synthetic","x-medusa":"synthetic","x-ss-stub":"synthetic","x-ss-req-ticket":"123","x-xs-from-web":"1","x-tt-request-tag":"synthetic","x-tt-dt":"synthetic","sdk-version":"1","passport-sdk-version":"1","x-vc-bdturing-sdk-version":"1","lc":"1"}`
+ raw:=`{"url":"https://example.com/resource","method":"POST","headers":`+headers+`,"body":"{}"}`
+ // No flag: the general public path rejects signing headers.
+ if _,cancel,err:=buildPublicFetch(WithApprovedDomains(context.Background(),[]string{"example.com"}),"example.com",raw);err==nil{cancel();t.Fatal("signed headers accepted without trusted flag")}else{cancel()}
+ // Flag without approved-domains mode is not enough.
+ if _,cancel,err:=buildPublicFetch(WithSignedRequestHeaders(context.Background()),"example.com",raw);err==nil{cancel();t.Fatal("signed headers accepted outside approved-domains mode")}else{cancel()}
+ // Trusted flag + approved domains: single-value signing headers pass.
+ ctx:=WithSignedRequestHeaders(WithApprovedDomains(context.Background(),[]string{"example.com"}))
+ request,cancel,err:=buildPublicFetch(ctx,"example.com",raw)
+ if err!=nil{cancel();t.Fatal(err)}
+ if request.Header.Get("X-Gorgon")!="synthetic"||request.Header.Get("X-Medusa")!="synthetic"||request.Header.Get("Lc")!="1"{cancel();t.Fatal("signed headers missing",request.Header)}
+ cancel()
+ // Multi-value signing headers stay rejected even with the flag.
+ multi:=`{"url":"https://example.com/resource","headers":[["x-gorgon","a"],["x-gorgon","b"]]}`
+ if _,cancel,err:=buildPublicFetch(ctx,"example.com",multi);err==nil{cancel();t.Fatal("multi-value signed header accepted")}else{cancel()}
+ // Unrelated headers stay rejected even with the flag.
+ other:=`{"url":"https://example.com/resource","headers":{"Cookie":"synthetic"}}`
+ if _,cancel,err:=buildPublicFetch(ctx,"example.com",other);err==nil{cancel();t.Fatal("cookie accepted with signed-header flag")}else{cancel()}
+}

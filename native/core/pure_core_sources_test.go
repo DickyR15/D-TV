@@ -10,7 +10,22 @@ import (
 	"testing"
 )
 
+// useFakeBuiltinSigning swaps the host builtin signing config for synthetic
+// values so tests never assert on (or write) real signing material.
+func useFakeBuiltinSigning(t *testing.T) localSigningConfig {
+	t.Helper()
+	fake := localSigningConfig{
+		ID:       base64.StdEncoding.EncodeToString([]byte("123456789")),
+		Material: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+	}
+	previous := builtinHongguoSigningConfig
+	builtinHongguoSigningConfig = fake
+	t.Cleanup(func() { builtinHongguoSigningConfig = previous })
+	return fake
+}
+
 func TestPureCoreFirstLaunchImportAndDefaultEnable(t *testing.T) {
+	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	status := importPureCorePresets(root)
 	modules, _ := status["modules"].([]any)
@@ -21,27 +36,58 @@ func TestPureCoreFirstLaunchImportAndDefaultEnable(t *testing.T) {
 	if entry["enabled"] != true || entry["origin"] != "bundled-preset" {
 		t.Fatalf("entry = %v", entry)
 	}
-	if entry["signingConfigured"] != false {
-		t.Fatalf("signing must default to placeholder: %v", entry)
+	// Signing is supplied by the host out of the box: no local
+	// .signing/hongguo.json exists in this root.
+	if entry["signingConfigured"] != true || entry["signingSource"] != "builtin" {
+		t.Fatalf("signing must be host-supplied builtin: %v", entry)
+	}
+	if entry["trusted"] != true {
+		t.Fatalf("builtin-injected install must be trusted: %v", entry)
 	}
 	body, err := os.ReadFile(filepath.Join(root, "pure_core", "sources", "hongguo.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), "__THL_HONGGUO_SIGNING_ID__") {
-		t.Fatal("bundled script must keep signing placeholder")
+	if strings.Contains(string(body), "__THL_HONGGUO_SIGNING_") {
+		t.Fatal("placeholder must be substituted by the host builtin config")
 	}
-	// Second launch is idempotent and preserves a user disable.
-	if _, err := setPureCoreModuleEnabled(root, "hongguo", false); err != nil {
+	info, err := os.Stat(filepath.Join(root, "pure_core", "sources", "hongguo.js"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("signing-injected script perm = %v", info.Mode().Perm())
+	}
+	// Hongguo cannot be disabled: disable is a no-op reporting enabled.
+	result, err := setPureCoreModuleEnabled(root, "hongguo", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["enabled"] != true {
+		t.Fatalf("disable must report enabled:true: %v", result)
 	}
 	status = importPureCorePresets(root)
 	entry, _ = status["modules"].([]any)[0].(map[string]any)
-	if entry["enabled"] != false {
-		t.Fatalf("disable not preserved: %v", entry)
+	if entry["enabled"] != true {
+		t.Fatalf("hongguo must stay enabled: %v", entry)
 	}
-	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err == nil {
-		t.Fatal("disabled module must not execute")
+	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err != nil {
+		t.Fatalf("hongguo must execute after disable attempt: %v", err)
+	}
+	// A legacy Enabled:false state migrates back to true and is written back.
+	dir := pureCoreSourcesDir(root)
+	state := readPureCoreState(dir)
+	state.Modules["hongguo"].Enabled = false
+	stateBody, _ := json.Marshal(state)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), stateBody, 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ = importPureCorePresets(root)["modules"].([]any)[0].(map[string]any)
+	if entry["enabled"] != true {
+		t.Fatalf("legacy disable must migrate to enabled: %v", entry)
+	}
+	if !readPureCoreState(dir).Modules["hongguo"].Enabled {
+		t.Fatal("migrated enabled state must be written back")
 	}
 }
 
@@ -51,6 +97,7 @@ func TestPureCoreVersionAndConflictRules(t *testing.T) {
 		compareModuleVersions("1.1.0", "1.1.0") != 0 {
 		t.Fatal("version comparison broken")
 	}
+	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	importPureCorePresets(root)
 	dir := pureCoreSourcesDir(root)
@@ -67,7 +114,8 @@ func TestPureCoreVersionAndConflictRules(t *testing.T) {
 	}
 	status := importPureCorePresets(root)
 	entry, _ := status["modules"].([]any)[0].(map[string]any)
-	if entry["conflict"] != true || entry["origin"] != "local-conflict-kept" {
+	if entry["conflict"] != true || entry["origin"] != "local-conflict-kept" ||
+		entry["enabled"] != true {
 		t.Fatalf("conflict entry = %v", entry)
 	}
 	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err == nil {
@@ -91,14 +139,19 @@ func TestPureCoreVersionAndConflictRules(t *testing.T) {
 }
 
 func TestPureCoreLocalSigningInjection(t *testing.T) {
+	fake := useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	dir := pureCoreSourcesDir(root)
 	if err := os.MkdirAll(filepath.Join(dir, ".signing"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	localMaterial := make([]byte, 32)
+	for i := range localMaterial {
+		localMaterial[i] = byte(i + 1)
+	}
 	cfg := localSigningConfig{
-		ID:       base64.StdEncoding.EncodeToString([]byte("123456789")),
-		Material: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		ID:       base64.StdEncoding.EncodeToString([]byte("987654321")),
+		Material: base64.StdEncoding.EncodeToString(localMaterial),
 	}
 	body, _ := json.Marshal(cfg)
 	if err := os.WriteFile(filepath.Join(dir, ".signing", "hongguo.json"), body, 0600); err != nil {
@@ -106,8 +159,8 @@ func TestPureCoreLocalSigningInjection(t *testing.T) {
 	}
 	status := importPureCorePresets(root)
 	entry, _ := status["modules"].([]any)[0].(map[string]any)
-	if entry["signingConfigured"] != true {
-		t.Fatalf("entry = %v", entry)
+	if entry["signingConfigured"] != true || entry["signingSource"] != "local" {
+		t.Fatalf("local signing must win over builtin: %v", entry)
 	}
 	script, err := os.ReadFile(filepath.Join(dir, "hongguo.js"))
 	if err != nil {
@@ -115,6 +168,10 @@ func TestPureCoreLocalSigningInjection(t *testing.T) {
 	}
 	if strings.Contains(string(script), "__THL_HONGGUO_SIGNING_") {
 		t.Fatal("placeholder must be substituted in the local copy only")
+	}
+	if !strings.Contains(string(script), cfg.ID) ||
+		strings.Contains(string(script), fake.ID) {
+		t.Fatal("local signing values must be injected, not the builtin ones")
 	}
 	info, err := os.Stat(filepath.Join(dir, "hongguo.js"))
 	if err != nil {
@@ -126,6 +183,7 @@ func TestPureCoreLocalSigningInjection(t *testing.T) {
 }
 
 func TestPureCoreInvokeMeta(t *testing.T) {
+	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	importPureCorePresets(root)
 	meta, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil)
@@ -135,8 +193,8 @@ func TestPureCoreInvokeMeta(t *testing.T) {
 	if meta["id"] != "hongguo" || meta["version"] != "1.1.0-dev.23" {
 		t.Fatalf("meta = %v", meta)
 	}
-	if meta["signingConfigured"] != false {
-		t.Fatalf("placeholder module must report unconfigured signing: %v", meta)
+	if meta["signingConfigured"] != true || meta["signingSource"] != "builtin" {
+		t.Fatalf("invoke reply must report builtin signing: %v", meta)
 	}
 }
 
@@ -157,6 +215,7 @@ func TestPureCoreCRLFCheckoutAndDamagedInstallRepair(t *testing.T) {
 	// An install damaged by the CRLF bug (mangled copy, conflict flag,
 	// disabled) is re-imported and restored to default-enabled on upgrade,
 	// without the user deleting anything by hand.
+	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	importPureCorePresets(root)
 	dir := pureCoreSourcesDir(root)
@@ -189,23 +248,30 @@ func TestPureCoreCRLFCheckoutAndDamagedInstallRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sha256Hex(repaired) != hongguoPresetSHA256 {
-		t.Fatal("repaired install must match the pinned digest")
+	// The repaired install is the pinned preset with host signing injected:
+	// no placeholder remains and the file is private.
+	if strings.Contains(string(repaired), "__THL_HONGGUO_SIGNING_") ||
+		entry["signingConfigured"] != true || entry["signingSource"] != "builtin" {
+		t.Fatalf("repaired install must carry builtin signing: %v", entry)
+	}
+	if info, err := os.Stat(scriptPath); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("repaired script perm = %v %v", info, err)
 	}
 	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err != nil {
 		t.Fatalf("repaired module must execute: %v", err)
 	}
-	// A later intentional disable is still preserved.
+	// Hongguo still cannot be disabled after repair.
 	if _, err := setPureCoreModuleEnabled(root, "hongguo", false); err != nil {
 		t.Fatal(err)
 	}
 	entry, _ = importPureCorePresets(root)["modules"].([]any)[0].(map[string]any)
-	if entry["enabled"] != false {
-		t.Fatalf("intentional disable after repair not preserved: %v", entry)
+	if entry["enabled"] != true {
+		t.Fatalf("disable after repair must be a no-op: %v", entry)
 	}
 }
 
 func TestGuestDeviceSessionBridge(t *testing.T) {
+	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	importPureCorePresets(root)
 	dir := pureCoreSourcesDir(root)
@@ -242,6 +308,7 @@ func TestGuestDeviceSessionBridge(t *testing.T) {
 }
 
 func TestPureCoreAccountGateAndFeedNetwork(t *testing.T) {
+	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	importPureCorePresets(root)
 	// The bundled 1.1.0-dev.23 preset exports no account interface: the
@@ -251,8 +318,9 @@ func TestPureCoreAccountGateAndFeedNetwork(t *testing.T) {
 		!strings.Contains(err.Error(), "不支援帳號介面") {
 		t.Fatalf("expected account-unsupported error, got %v", err)
 	}
-	// Feed is a network method now: without local signing it fails closed
-	// inside the module instead of being rejected as offline-only.
+	// Feed is a network method now: with host builtin signing it reaches
+	// the module (and fails on the network here) instead of being rejected
+	// as offline-only or unconfigured.
 	if _, err := invokePureCoreModule(context.Background(), root, sourceHongguo,
 		"feed", []any{1, ""}); err == nil ||
 		strings.Contains(err.Error(), "離線") {

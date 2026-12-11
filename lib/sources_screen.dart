@@ -208,18 +208,21 @@ class _SourcesScreenState extends State<SourcesScreen> {
           const SizedBox(height: 8),
           Text('版本：${module.version.isEmpty ? '未知' : module.version}'),
           Text(
-            '狀態：${module.enabled ? '已啟用' : '已停用'}'
+            '狀態：${module.enabled ? '已啟用' : '未就緒'}'
             '${module.conflict ? ' · 版本衝突' : ''}',
           ),
-          Text('簽章：${module.signingConfigured ? '已注入（本機）' : '本機未注入'}'),
           Text(
-            '裝置 session：${module.guestSessionPresent ? '已建立' : '尚未建立'}'
+            '簽章：由宿主提供'
+            '${module.signingSource.isEmpty ? '' : '（${module.signingSource}）'}',
+          ),
+          Text(
+            '裝置 session：${module.guestSessionPresent ? '已建立' : '建立中（首次請求時註冊）'}'
             ' · 帳號介面：${module.accountSupported ? '支援' : '目前模組版本不支援'}',
           ),
           if (module.error.isNotEmpty) Text('狀態訊息：${module.error}'),
         ],
         const SizedBox(height: 4),
-        const Text('紅果片源由內建 JS 模組提供；未注入簽章時顯示正式失敗狀態。'),
+        const Text('紅果片源由內建 JS 模組提供並預設啟用，簽章與裝置 session 由宿主管理。'),
       ],
     );
   }
@@ -277,8 +280,10 @@ class _SourcesScreenState extends State<SourcesScreen> {
     if (module != null) {
       text.writeln('紅果 JS 模組');
       text.writeln(
-        '版本 ${module.version} · ${module.enabled ? '已啟用' : '已停用'}'
-        ' · 簽章${module.signingConfigured ? '已注入' : '未注入'}'
+        '版本 ${module.version} · ${module.enabled ? '已啟用' : '未就緒'}'
+        ' · 簽章由宿主提供'
+        '${module.signingSource.isEmpty ? '' : '（${module.signingSource}）'}'
+        ' · session ${module.guestSessionPresent ? '已建立' : '建立中'}'
         '${module.conflict ? ' · 版本衝突' : ''}',
       );
       if (module.error.isNotEmpty) text.writeln(module.error);

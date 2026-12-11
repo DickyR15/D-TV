@@ -284,6 +284,10 @@ class NativeRepository extends AppRepository {
   int _seriesCacheGeneration = 0;
   Map<String, dynamic>? _pureSourcesReply;
   DateTime? _pureStatusAt;
+  List<RankingBoard>? _hongguoBoards;
+  DateTime? _hongguoBoardsAt;
+  int? _hongguoBoardsEpoch;
+  static const _hongguoBoardsTtl = Duration(minutes: 5);
   Future<Map<String, dynamic>>? _pureStatusInFlight;
   static const _pureStatusTtl = Duration(minutes: 5);
 
@@ -578,6 +582,39 @@ class NativeRepository extends AppRepository {
   @override
   bool get supportsSourceManagement => true;
 
+  /// JS Hongguo ranking boards, cached briefly for legacy-board
+  /// resolution. Errors are formal failures and always propagate: a
+  /// Hongguo board load failure must never look like "no boards".
+  Future<List<RankingBoard>> _hongguoRankingBoards({
+    bool force = false,
+  }) async {
+    final epoch = access?.profileEpoch;
+    final cached = _hongguoBoards;
+    final cachedAt = _hongguoBoardsAt;
+    if (!force &&
+        cached != null &&
+        cachedAt != null &&
+        _hongguoBoardsEpoch == epoch &&
+        DateTime.now().difference(cachedAt) < _hongguoBoardsTtl) {
+      return cached;
+    }
+    final List<RankingBoard> boards;
+    try {
+      final reply = await _pureInvoke(
+        'rankingBoards',
+        const [],
+        readScope: 'ranking-boards',
+      );
+      boards = PureCoreAdapter.rankingBoards(reply);
+    } on FormatException catch (error) {
+      throw AppFailure(error.message, code: 'pure_core_ranking_boards');
+    }
+    _hongguoBoards = boards;
+    _hongguoBoardsAt = DateTime.now();
+    _hongguoBoardsEpoch = epoch;
+    return boards;
+  }
+
   @override
   Future<List<RankingBoard>> rankingBoards() async {
     final result = await _call({'action': 'rankingBoards'});
@@ -597,20 +634,10 @@ class NativeRepository extends AppRepository {
             .toList();
     if (SourceSite.isAvailable('hongguo') &&
         (access?.allowsSource('hongguo') ?? true)) {
-      try {
-        final reply = await _pureInvoke(
-          'rankingBoards',
-          const [],
-          readScope: 'ranking-boards',
-        );
-        boards.insertAll(0, PureCoreAdapter.rankingBoards(reply));
-      } on AppFailure {
-        // Module disabled/unconfigured: Hongguo boards are formally absent
-        // while other sources' boards remain available. Opening the
-        // Hongguo source itself still shows the module error state.
-      } on FormatException {
-        // Same formal absence for a malformed module reply.
-      }
+      // Always refetch on an explicit boards load so a retry really
+      // retries; a Hongguo failure propagates as a formal error instead
+      // of silently dropping the boards.
+      boards.insertAll(0, await _hongguoRankingBoards(force: true));
     }
     return boards;
   }
@@ -630,11 +657,27 @@ class NativeRepository extends AppRepository {
     }
     if (source == 'hongguo') {
       if (force) await pureCoreStatus(force: true);
+      var jsBoard = board;
+      if (RankingBoard.isLegacyHongguoBoard(board)) {
+        // Legacy native board ids resolve through the shared mapping;
+        // they are never sent to the JS module as-is.
+        final resolved = RankingBoard.resolveLegacyHongguoBoard(
+          board,
+          await _hongguoRankingBoards(force: force),
+        );
+        if (resolved == null) {
+          throw AppFailure(
+            '紅果榜單暫時無法載入，請稍後重試',
+            code: 'pure_core_ranking_boards',
+          );
+        }
+        jsBoard = resolved.id;
+      }
       try {
         final reply = await _pureInvoke('rankings', [
-          board,
+          jsBoard,
           page,
-        ], readScope: 'rankings-$board');
+        ], readScope: 'rankings-$jsBoard');
         return PureCoreAdapter.rankings(reply, page);
       } on FormatException catch (error) {
         throw AppFailure(error.message);
@@ -963,28 +1006,36 @@ class NativeRepository extends AppRepository {
   void _invalidatePureStatus() {
     _pureSourcesReply = null;
     _pureStatusAt = null;
+    _hongguoBoards = null;
+    _hongguoBoardsAt = null;
+    _hongguoBoardsEpoch = null;
   }
 
-  /// JS error codes are swallowed at the Goja boundary, so disabled /
-  /// unconfigured / conflict states are preflighted from module status and
-  /// surfaced as formal failures. No JS runs and nothing falls back to the
-  /// a native provider or an offline preview.
+  /// JS error codes are swallowed at the Goja boundary, so conflict /
+  /// not-ready states are preflighted from module status and surfaced as
+  /// formal failures. Signing is supplied by the host out of the box and
+  /// Hongguo is always enabled, so neither gates execution. No JS runs on
+  /// failure and nothing falls back to a native provider or an offline
+  /// preview.
   Future<PureCoreModuleStatus> _purePreflight() async {
     final status = await pureCoreStatus();
     if (status.conflict) {
-      throw AppFailure('紅果模組版本衝突，請至設定→模組管理處理', code: 'pure_core_conflict');
+      throw AppFailure(
+        '紅果模組版本衝突，請稍後重試或查看片源診斷',
+        code: 'pure_core_conflict',
+      );
     }
     if (!status.present || !status.enabled) {
-      throw AppFailure('紅果模組已停用，請至設定→模組管理啟用', code: 'pure_core_disabled');
-    }
-    if (!status.signingConfigured) {
       throw AppFailure(
-        '紅果本機未注入簽章，請至設定→模組管理查看說明',
-        code: 'pure_core_signing_missing',
+        '紅果片源暫時無法使用，請稍後重試或查看片源診斷',
+        code: 'pure_core_disabled',
       );
     }
     if (status.error.isNotEmpty) {
-      throw AppFailure('紅果模組狀態異常，請至設定→模組管理查看', code: 'pure_core_conflict');
+      throw AppFailure(
+        '紅果模組狀態異常，請稍後重試或查看片源診斷',
+        code: 'pure_core_conflict',
+      );
     }
     return status;
   }
@@ -1040,13 +1091,15 @@ class NativeRepository extends AppRepository {
       throw AppFailure('未知模組');
     }
     // Authorize the Hongguo source the module serves. Account methods are
-    // gated natively on the trusted bundled hash and do not require the
-    // signing injection; secondary-verification/challenge states surface
-    // as formal errors from the native bridge.
+    // gated natively on the trusted bundled hash; secondary-verification/
+    // challenge states surface as formal errors from the native bridge.
     if (method == 'accountRequest' || method == 'accountParse') {
       final status = await pureCoreStatus();
       if (!status.present || !status.enabled || status.conflict) {
-        throw AppFailure('紅果模組未就緒，請至設定→模組管理查看', code: 'pure_core_disabled');
+        throw AppFailure(
+          '紅果片源暫時無法使用，請稍後重試或查看片源診斷',
+          code: 'pure_core_disabled',
+        );
       }
       if (!status.accountSupported) {
         throw AppFailure(

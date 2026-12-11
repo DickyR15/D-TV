@@ -23,6 +23,7 @@ import (
 // existing App API signing path.
 const hongguoPlaybackBaseURL = "https://api5-normal-sinfonlinea.fqnovel.com"
 const hongguoPlaybackPath = "/novel/player/multi_video_model/player/v1"
+const hongguoV5LicenseID = "646637794"
 const hongguoPlaybackUserAgent = "com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
 
 var (
@@ -368,7 +369,7 @@ func hongguoV5Helios(timestamp uint32) string {
 		right=queue[0]
 		queue=queue[1:]
 	}
-	data:=hongguoV5Pad16([]byte(strconv.FormatUint(uint64(timestamp),10)+"-646637794-8662"))
+	data:=hongguoV5Pad16([]byte(strconv.FormatUint(uint64(timestamp),10)+"-"+hongguoV5LicenseID+"-8662"))
 	for offset:=0;offset<len(data);offset+=16 {
 		a,b:=hongguoV5ReadU64(data,offset),hongguoV5ReadU64(data,offset+8)
 		for _,key:=range keys {
@@ -399,7 +400,7 @@ func hongguoV5Medusa(queryHash,f13 []byte,timestamp uint32,values map[string]str
 	env:=hongguoV5Proto([]hongguoV5Field{{6,"v04.10.03.04-bugfix"},{8,values["channel"]},{12,deviceInfo},{14,values["version_name"]}})
 	message:=hongguoV5Proto([]hongguoV5Field{
 		{1,hongguoV5Magic},{2,5},{3,hongguoV5U32LE(hongguoV5RandomBytes(4),0)},{4,"8662"},
-		{5,values["device_id"]},{6,"646637794"},{7,values["version_name"]},{8,"v04.10.03-ml-android"},
+		{5,values["device_id"]},{6,hongguoV5LicenseID},{7,values["version_name"]},{8,"v04.10.03-ml-android"},
 		{9,0x040a0300},{10,flags},{12,timestamp},{13,f13},{14,hongguoV5Slice(queryHash,0,6)},
 		{15,hongguoV5Proto([]hongguoV5Field{{1,1},{2,1},{3,1},{5,1}})},
 		{17,timestamp},{20,"none"},{21,377},{23,env},

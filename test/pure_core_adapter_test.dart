@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/models.dart';
 import 'package:hgtv/pure_core_adapter.dart';
+import 'package:hgtv/ranking_models.dart';
 
 const seriesId = '1234567890';
 const requested = Drama(
@@ -192,20 +193,108 @@ void main() {
           'version': '1.1.0-dev.23',
           'enabled': true,
           'signingConfigured': true,
+          'signingSource': 'builtin',
         },
       ],
     });
     expect(ready.ready, isTrue);
+    expect(ready.signingSource, 'builtin');
     expect(PureCoreAdapter.status(ready.raw).stage, '模組已啟用');
 
+    // Signing is host-supplied: an older reply without signing fields (or
+    // reporting it unconfigured) does not block readiness.
     final missing = PureCoreModuleStatus.fromSourcesReply({
       'modules': [
         {'id': 'hongguo', 'enabled': true, 'signingConfigured': false},
       ],
     });
-    expect(missing.ready, isFalse);
-    expect(PureCoreAdapter.status(missing.raw).stage, '本機未注入簽章');
+    expect(missing.ready, isTrue);
+    expect(missing.signingSource, isEmpty);
+    expect(PureCoreAdapter.status(missing.raw).stage, '模組已啟用');
     expect(PureCoreAdapter.status(missing.raw).source, 'hongguo');
+
+    final local = PureCoreModuleStatus.fromSourcesReply({
+      'modules': [
+        {
+          'id': 'hongguo',
+          'enabled': true,
+          'signingConfigured': true,
+          'signingSource': 'local',
+        },
+      ],
+    });
+    expect(local.signingSource, 'local');
+    final bogus = PureCoreModuleStatus.fromSourcesReply({
+      'modules': [
+        {'id': 'hongguo', 'enabled': true, 'signingSource': 'synthetic'},
+      ],
+    });
+    expect(bogus.signingSource, isEmpty);
+  });
+
+  test('rankingBoards all-dropped reply is a formal error', () {
+    expect(
+      () => PureCoreAdapter.rankingBoards({
+        'items': [
+          {'id': 'bogus', 'name': 'x', 'source': 'hongguo'},
+          {'id': 'hongguo-app:all:ranklist_hot_sc', 'name': '', 'source': 'hongguo'},
+        ],
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => PureCoreAdapter.rankingBoards({'items': <dynamic>[]}),
+      throwsFormatException,
+    );
+    final boards = PureCoreAdapter.rankingBoards({
+      'items': [
+        {
+          'id': 'hongguo-app:all:ranklist_hot_sc',
+          'name': '熱播榜',
+          'source': 'hongguo',
+        },
+      ],
+    });
+    expect(boards.single.id, 'hongguo-app:all:ranklist_hot_sc');
+  });
+
+  test('legacy hongguo board ids resolve with hot-board preference', () {
+    RankingBoard board(String id) =>
+        RankingBoard(id: id, source: 'hongguo', name: id);
+    final boards = [
+      board('hongguo-app:all:ranklist_new_sc'),
+      board('hongguo-app:all:ranklist_hot_sc'),
+      board('hongguo-app:human:human_new_sc'),
+      board('hongguo-app:human:human_hot_sc'),
+      board('hongguo-app:ai_playlet:ai_new_sc'),
+      board('hongguo-app:ai_playlet:ai_hot_sc'),
+      board('hongguo-app:comic_series_rank:comic_new_sc'),
+    ];
+    expect(
+      RankingBoard.resolveLegacyHongguoBoard('hongguo-hot', boards)?.id,
+      'hongguo-app:all:ranklist_hot_sc',
+    );
+    expect(
+      RankingBoard.resolveLegacyHongguoBoard('hongguo-real', boards)?.id,
+      'hongguo-app:human:human_hot_sc',
+    );
+    expect(
+      RankingBoard.resolveLegacyHongguoBoard('hongguo-ai', boards)?.id,
+      'hongguo-app:ai_playlet:ai_hot_sc',
+    );
+    // No *_hot_sc board in the group: first board wins.
+    expect(
+      RankingBoard.resolveLegacyHongguoBoard('hongguo-comic', boards)?.id,
+      'hongguo-app:comic_series_rank:comic_new_sc',
+    );
+    expect(
+      RankingBoard.resolveLegacyHongguoBoard('hongguo-hot', const []),
+      isNull,
+    );
+    expect(
+      RankingBoard.resolveLegacyHongguoBoard('huangdou-all', boards),
+      isNull,
+    );
   });
 
   test('series id extraction accepts hongguo and legacy identities', () {

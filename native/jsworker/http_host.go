@@ -23,6 +23,36 @@ defaultFetchMS    = 4000
 
 type approvedDomainsKey struct{}
 
+type signedRequestHeadersKey struct{}
+
+// signedRequestHeaders are the single-value App API signing headers the
+// trusted bundled pure_core module's signer produces. They are allowed
+// only when the host explicitly marks the context (trusted invoke) and
+// the request stays inside approved-domains mode; the general public
+// fetch path keeps rejecting them.
+var signedRequestHeaders = map[string]bool{
+"x-gorgon": true, "x-khronos": true, "x-ladon": true, "x-argus": true,
+"x-helios": true, "x-medusa": true, "x-ss-stub": true,
+"x-ss-req-ticket": true, "x-xs-from-web": true, "x-tt-request-tag": true,
+"x-tt-dt": true, "sdk-version": true, "passport-sdk-version": true,
+"x-vc-bdturing-sdk-version": true, "lc": true,
+}
+
+// WithSignedRequestHeaders marks a context whose fetch calls may carry
+// signedRequestHeaders. Only the host sets this, for the trusted bundled
+// pure_core module invoke; scripts cannot set it themselves.
+func WithSignedRequestHeaders(ctx context.Context) context.Context {
+return context.WithValue(ctx, signedRequestHeadersKey{}, true)
+}
+
+func signedRequestHeadersAllowed(ctx context.Context) bool {
+if ctx == nil {
+return false
+}
+allowed, _ := ctx.Value(signedRequestHeadersKey{}).(bool)
+return allowed && len(ApprovedDomainsFromContext(ctx)) > 0
+}
+
 type publicFetchRequest struct {
 URL       string          `json:"url"`
 Method    string          `json:"method"`
@@ -168,8 +198,16 @@ if err != nil {
 cancel()
 return fail()
 }
+allowSigned := signedRequestHeadersAllowed(parent)
 for key, values := range headers {
 for _, value := range values {
+if allowSigned && signedRequestHeaders[key] {
+if len(values) != 1 {
+cancel()
+return fail()
+}
+continue
+}
 switch key {
 case "accept", "accept-language", "cache-control", "pragma", "if-none-match", "if-modified-since":
 case "user-agent":

@@ -410,7 +410,7 @@ class _DetailScreenState extends State<DetailScreen> {
       return;
     }
     // Do not create an MPV/VideoController merely to report a known
-    // disabled/unconfigured Hongguo JS module.
+    // not-ready Hongguo module.
     if (detail.drama.source == 'hongguo' &&
         widget.repository is NativeRepository) {
       if (_checkingHongguoModule) return;
@@ -434,10 +434,8 @@ class _DetailScreenState extends State<DetailScreen> {
               title: const Text('紅果模組尚未就緒'),
               content: Text(
                 module!.conflict
-                    ? '紅果 JS 模組版本衝突，請至設定→模組管理處理。'
-                    : !module.enabled
-                    ? '紅果 JS 模組已停用，請至設定→模組管理啟用。'
-                    : '紅果 JS 模組本機未注入簽章，請至設定→模組管理查看說明。',
+                    ? '紅果模組版本衝突，請稍後重試或查看片源診斷。'
+                    : '紅果片源暫時無法使用，請稍後重試或查看片源診斷。',
               ),
               actions: [
                 TextButton(

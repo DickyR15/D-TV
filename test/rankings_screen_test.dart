@@ -6,6 +6,7 @@ import 'package:hgtv/app_layout.dart';
 import 'package:hgtv/models.dart';
 import 'package:hgtv/ranking_models.dart';
 import 'package:hgtv/rankings_screen.dart';
+import 'package:hgtv/widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -46,9 +47,52 @@ class _RankingRepository extends FixtureRepository {
   ];
 
   final rankingCallsByBoardPage = <String, int>{};
+  List<RankingBoard>? boardsOverride;
+  int boardsCalls = 0;
+  int boardsFailures = 0;
+
+  static const jsBoards = [
+    RankingBoard(
+      id: 'hongguo-app:all:ranklist_new_sc',
+      source: 'hongguo',
+      name: '新劇榜',
+    ),
+    RankingBoard(
+      id: 'hongguo-app:all:ranklist_hot_sc',
+      source: 'hongguo',
+      name: '熱播榜',
+    ),
+    RankingBoard(
+      id: 'hongguo-app:human:human_new_sc',
+      source: 'hongguo',
+      name: '真人新劇榜',
+    ),
+    RankingBoard(
+      id: 'hongguo-app:human:human_hot_sc',
+      source: 'hongguo',
+      name: '真人熱播榜',
+    ),
+    RankingBoard(
+      id: 'hongguo-app:ai_playlet:ai_hot_sc',
+      source: 'hongguo',
+      name: 'AI熱播榜',
+    ),
+    RankingBoard(
+      id: 'hongguo-app:comic_series_rank:comic_hot_sc',
+      source: 'hongguo',
+      name: '漫劇熱播榜',
+    ),
+  ];
 
   @override
-  Future<List<RankingBoard>> rankingBoards() async => hotBoards;
+  Future<List<RankingBoard>> rankingBoards() async {
+    boardsCalls++;
+    if (boardsFailures > 0) {
+      boardsFailures--;
+      throw StateError('紅果榜單請求失敗（合成）');
+    }
+    return boardsOverride ?? hotBoards;
+  }
 
   @override
   Future<RankingPage?> cachedRankingTop100(String board) async {
@@ -123,6 +167,12 @@ class _RankingRepository extends FixtureRepository {
           ),
       ],
     );
+  }
+}
+
+void _resumeBackground() {
+  while (CoverRequestScheduler.backgroundPaused) {
+    CoverRequestScheduler.resumeBackground();
   }
 }
 
@@ -594,5 +644,92 @@ void main() {
       expect(find.text('播放'), findsOneWidget);
     },
   );
+
+  for (final (legacyId, jsBoardId, title) in [
+    ('hongguo-hot', 'hongguo-app:all:ranklist_hot_sc', '紅果熱播榜'),
+    ('hongguo-real', 'hongguo-app:human:human_hot_sc', '真人熱播榜'),
+    ('hongguo-ai', 'hongguo-app:ai_playlet:ai_hot_sc', 'AI熱播榜'),
+    ('hongguo-comic', 'hongguo-app:comic_series_rank:comic_hot_sc', '漫劇熱播榜'),
+  ]) {
+    testWidgets('legacy $legacyId selects JS board $jsBoardId', (tester) async {
+      _resumeBackground();
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      await tester.binding.setSurfaceSize(const Size(960, 540));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final repository = _RankingRepository()
+        ..boardsOverride = _RankingRepository.jsBoards;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RankingsScreen(
+            repository: repository,
+            store: store,
+            initialGroup: 'hongguo',
+            initialBoardId: legacyId,
+            embedded: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text(title), findsOneWidget);
+      expect(find.text('此片源沒有獨立榜單'), findsNothing);
+      // Rankings were requested for the resolved JS board, never the
+      // legacy id.
+      expect(
+        repository.rankingCallsByBoardPage.keys
+            .where((key) => key.startsWith('$jsBoardId:')),
+        isNotEmpty,
+      );
+      expect(
+        repository.rankingCallsByBoardPage.keys
+            .where((key) => key.startsWith('$legacyId:')),
+        isEmpty,
+      );
+    });
+  }
+
+  testWidgets('hongguo boards failure shows error state and retry refetches', (
+    tester,
+  ) async {
+    _resumeBackground();
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await tester.binding.setSurfaceSize(const Size(960, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final repository = _RankingRepository()
+      ..boardsOverride = _RankingRepository.jsBoards
+      ..boardsFailures = 1;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RankingsScreen(
+          repository: repository,
+          store: store,
+          initialGroup: 'hongguo',
+          initialBoardId: 'hongguo-hot',
+          embedded: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('榜單暫時無法載入'), findsOneWidget);
+    expect(find.textContaining('紅果榜單請求失敗'), findsOneWidget);
+    expect(find.text('此片源沒有獨立榜單'), findsNothing);
+    expect(repository.boardsCalls, 1);
+
+    await tester.tap(find.text('重試'));
+    await tester.pumpAndSettle();
+
+    // Retry really refetched the boards and the ranking now loads.
+    expect(repository.boardsCalls, 2);
+    expect(find.text('榜單暫時無法載入'), findsNothing);
+    expect(find.text('紅果熱播榜'), findsOneWidget);
+    expect(repository.rankingCalls, greaterThan(0));
+  });
 
 }

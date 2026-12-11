@@ -32,6 +32,46 @@ class RankingBoard {
     'dsd-catalog' => 'dsd',
     _ => '',
   };
+  /// Legacy native Hongguo board ids (home tabs / deep links) and the JS
+  /// module board group each maps onto. Shared by the rankings UI and the
+  /// core bridge so a legacy id is never sent to the JS module as-is.
+  static const legacyHongguoGroups = <String, String>{
+    'hongguo-hot': 'all',
+    'hongguo-real': 'human',
+    'hongguo-ai': 'ai_playlet',
+    'hongguo-comic': 'comic_series_rank',
+  };
+
+  static bool isLegacyHongguoBoard(String id) =>
+      legacyHongguoGroups.containsKey(id);
+
+  /// Resolves a legacy Hongguo board id to the JS module board for its
+  /// group: `all` prefers `ranklist_hot_sc`, other groups prefer a
+  /// `*_hot_sc` slug, otherwise the first board of the group. Returns null
+  /// when the group has no board.
+  static RankingBoard? resolveLegacyHongguoBoard(
+    String legacyId,
+    Iterable<RankingBoard> boards,
+  ) {
+    final group = legacyHongguoGroups[legacyId];
+    if (group == null) return null;
+    final prefix = 'hongguo-app:$group:';
+    final candidates = boards
+        .where((board) => board.id.startsWith(prefix))
+        .toList(growable: false);
+    if (candidates.isEmpty) return null;
+    String slug(RankingBoard board) => board.id.substring(prefix.length);
+    if (group == 'all') {
+      for (final board in candidates) {
+        if (slug(board) == 'ranklist_hot_sc') return board;
+      }
+    }
+    for (final board in candidates) {
+      if (slug(board).endsWith('_hot_sc')) return board;
+    }
+    return candidates.first;
+  }
+
   factory RankingBoard.fromJson(Map<String, dynamic> json) => RankingBoard(
     id: json['id'] as String? ?? '',
     source:

@@ -12,6 +12,7 @@ import (
 
 func writeSyntheticSigning(t *testing.T, root string) string {
 	t.Helper()
+	useFakeBuiltinSigning(t)
 	dir := pureCoreSourcesDir(root)
 	if err := os.MkdirAll(filepath.Join(dir, ".signing"), 0700); err != nil {
 		t.Fatal(err)
@@ -32,7 +33,7 @@ func TestPureCoreSigningInjectedTamperRefused(t *testing.T) {
 	dir := writeSyntheticSigning(t, root)
 	status := importPureCorePresets(root)
 	entry, _ := status["modules"].([]any)[0].(map[string]any)
-	if entry["signingConfigured"] != true {
+	if entry["signingConfigured"] != true || entry["signingSource"] != "local" {
 		t.Fatalf("entry = %v", entry)
 	}
 	// Tampering with the signing-injected install must be detected by
@@ -56,6 +57,7 @@ func TestPureCoreSigningInjectedTamperRefused(t *testing.T) {
 }
 
 func TestPureCoreLocalNewerDigestMismatchRefused(t *testing.T) {
+	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	importPureCorePresets(root)
 	dir := pureCoreSourcesDir(root)
@@ -77,6 +79,7 @@ func TestPureCoreLocalNewerDigestMismatchRefused(t *testing.T) {
 }
 
 func TestPureCoreSetEnabledCommandValidation(t *testing.T) {
+	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	importPureCorePresets(root)
 	if _, err := pureCoreSetEnabledCommand(root, "hongguo", "enabel"); err == nil {
@@ -86,8 +89,14 @@ func TestPureCoreSetEnabledCommandValidation(t *testing.T) {
 	if !state.Modules["hongguo"].Enabled {
 		t.Fatal("typo command changed enabled state")
 	}
-	if _, err := pureCoreSetEnabledCommand(root, "hongguo", "disable"); err != nil {
+	// Disable is a no-op: Hongguo is always enabled.
+	result, err := pureCoreSetEnabledCommand(root, "hongguo", "disable")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if result["enabled"] != true ||
+		!readPureCoreState(pureCoreSourcesDir(root)).Modules["hongguo"].Enabled {
+		t.Fatalf("disable must keep hongguo enabled: %v", result)
 	}
 	if _, err := pureCoreSetEnabledCommand(root, "hongguo", "enable"); err != nil {
 		t.Fatal(err)

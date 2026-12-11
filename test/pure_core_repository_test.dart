@@ -15,11 +15,15 @@ class FakeBridge {
     this.enabled = true,
     this.signingConfigured = true,
     this.conflict = false,
+    this.rankingBoardsFail = false,
+    this.rankingBoardsMalformed = false,
   });
 
   final bool enabled;
   final bool signingConfigured;
   final bool conflict;
+  bool rankingBoardsFail;
+  final bool rankingBoardsMalformed;
   final calls = <Map<String, dynamic>>[];
 
   List<String> get actions =>
@@ -60,6 +64,9 @@ class FakeBridge {
           ],
         };
       case 'pureCoreInvoke':
+        if (rankingBoardsFail && input['customMethod'] == 'rankingBoards') {
+          throw AppFailure('紅果榜單請求失敗（合成）', code: 'pure_core_failed');
+        }
         return switch (input['customMethod']) {
           'home' => {
             'class': [
@@ -75,16 +82,34 @@ class FakeBridge {
           'suggestions' => {
             'items': ['合成'],
           },
-          'rankingBoards' => {
-            'items': [
-              {
-                'id': 'hongguo-app:all:ranklist_hot_sc',
-                'name': '熱播榜',
-                'description': '',
-                'source': 'hongguo',
-              },
-            ],
-          },
+          'rankingBoards' => rankingBoardsMalformed
+              ? {
+                  'items': [
+                    {'id': 'bogus', 'name': 'x', 'source': 'hongguo'},
+                  ],
+                }
+              : {
+                  'items': [
+                    {
+                      'id': 'hongguo-app:all:ranklist_new_sc',
+                      'name': '新劇榜',
+                      'description': '',
+                      'source': 'hongguo',
+                    },
+                    {
+                      'id': 'hongguo-app:all:ranklist_hot_sc',
+                      'name': '熱播榜',
+                      'description': '',
+                      'source': 'hongguo',
+                    },
+                    {
+                      'id': 'hongguo-app:human:human_hot_sc',
+                      'name': '真人熱播榜',
+                      'description': '',
+                      'source': 'hongguo',
+                    },
+                  ],
+                },
           'rankings' => {
             'page': 1,
             'pagecount': 1,
@@ -250,7 +275,10 @@ void main() {
     final boards = await repo.rankingBoards();
     // JS Hongguo boards come first; native Hongguo boards are filtered
     // out (other sources' boards remain, edition permitting).
-    expect(boards.first.id, 'hongguo-app:all:ranklist_hot_sc');
+    expect(
+      boards.map((board) => board.id),
+      contains('hongguo-app:all:ranklist_hot_sc'),
+    );
     expect(boards.map((board) => board.id), isNot(contains('hongguo-hot')));
     final page = await repo.rankings('hongguo-app:all:ranklist_hot_sc');
     expect(page.items.single.rank, 1);
@@ -292,24 +320,65 @@ void main() {
     expect(cancelled.source, 'hongguo');
   });
 
-  test('signing missing preflight fails formally without invoking JS', () async {
+  test('signing is host-supplied: no preflight gate on signing state', () async {
     final bridge = FakeBridge(signingConfigured: false);
     final repo = repository(bridge);
+    // Even a status reply reporting signing unconfigured (older core) must
+    // not block: the host supplies signing and the JS runs.
+    final page = await repo.catalog('hongguo');
+    expect(page.items.single.id, 'hongguo:$seriesId');
+    expect(bridge.methods, contains('category'));
+    final job = await repo.startSourceJob('hongguo', 'checkCatalog');
+    expect(job.error, isNot(contains('未注入')));
+  });
+
+  test('rankingBoards hongguo failure propagates as formal error', () async {
+    final bridge = FakeBridge(rankingBoardsFail: true);
+    final repo = repository(bridge);
     await expectLater(
-      repo.catalog('hongguo'),
+      repo.rankingBoards(),
       throwsA(
         isA<AppFailure>().having(
-          (error) => error.code,
-          'code',
-          'pure_core_signing_missing',
+          (error) => error.message,
+          'message',
+          contains('紅果榜單請求失敗'),
         ),
       ),
     );
-    expect(bridge.methods, isEmpty);
-    // Background job reports status instead of throwing repeatedly.
-    final job = await repo.startSourceJob('hongguo', 'checkCatalog');
-    expect(job.error, contains('未注入簽章'));
-    expect(bridge.methods, isEmpty);
+    // Retry really refetches once the module recovers.
+    bridge.rankingBoardsFail = false;
+    final boards = await repo.rankingBoards();
+    expect(boards.first.id, 'hongguo-app:all:ranklist_new_sc');
+    expect(
+      bridge.methods.where((method) => method == 'rankingBoards').length,
+      2,
+    );
+  });
+
+  test('rankingBoards malformed JS reply is a formal error', () async {
+    final repo = repository(FakeBridge(rankingBoardsMalformed: true));
+    await expectLater(repo.rankingBoards(), throwsA(isA<AppFailure>()));
+  });
+
+  test('legacy board id rankings resolve to the JS board', () async {
+    final bridge = FakeBridge();
+    final repo = repository(bridge);
+    final page = await repo.rankings('hongguo-hot');
+    expect(page.items.single.rank, 1);
+    final rankingsCall = bridge.calls.firstWhere(
+      (call) => call['customMethod'] == 'rankings',
+    );
+    // The legacy id is never sent to the JS module; ranklist_hot_sc wins.
+    expect(rankingsCall['customArgs'], [
+      'hongguo-app:all:ranklist_hot_sc',
+      1,
+    ]);
+    final real = await repo.rankings('hongguo-real');
+    expect(real.items.single.rank, 1);
+    final realCall = bridge.calls.lastWhere(
+      (call) => call['customMethod'] == 'rankings',
+    );
+    expect(realCall['customArgs'], ['hongguo-app:human:human_hot_sc', 1]);
   });
 
   test('disabled and conflict preflight error codes', () async {

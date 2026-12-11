@@ -1,11 +1,11 @@
 ## 1.0.8（候選版，2026-11-17；開發中，尚未正式發布）
 
 ### pure_core/sources 內建 JS 模組（2026-12-11；待 CI 與實機驗收）
-- 比照 THLRedGuo preset：CatPaw spider 模組隨共用核心內建，首次啟動自動匯入 `pure_core/sources` 並預設啟用；本機較新版本保留、同版本摘要衝突不覆蓋。import 與執行前均雜湊實際檔案驗證 SHA-256，簽章注入版以內建腳本加本機設定重算預期內容比對，不跳過驗證。
-- 內建 JS 模組取代原內建紅果，成為同名「紅果」片源本身（片源清單只出現一個紅果）：首頁切換、分類、搜尋（含建議）、詳情、分集、seasons、播放器、下一集預載、榜單與推薦走既有 UI 元件，資料經 NativeRepository 路由至模組；收藏與觀看紀錄沿用紅果身分，短暫的 `hongguo-js` 紀錄自動遷移。設定→模組管理可啟停並顯示簽章／衝突狀態。停用、未注入簽章、conflict 或 JS 失敗顯示正式失敗 UI，不 fallback 其他路徑。新下載與投屏不支援，既有下載檔案仍可本機播放。
+- 比照 THLRedGuo preset：CatPaw spider 模組隨共用核心內建，首次啟動自動匯入 `pure_core/sources` 並預設啟用；本機較新版本保留、同版本摘要衝突不覆蓋。import 與執行前均雜湊實際檔案驗證 SHA-256，簽章注入版以內建腳本加簽章設定（本機覆寫優先，否則宿主內建）重算預期內容比對，不跳過驗證。
+- 內建 JS 模組取代原內建紅果，成為同名「紅果」片源本身（片源清單只出現一個紅果）：首頁切換、分類、搜尋（含建議）、詳情、分集、seasons、播放器、下一集預載、榜單與推薦走既有 UI 元件，資料經 NativeRepository 路由至模組；收藏與觀看紀錄沿用紅果身分，短暫的 `hongguo-js` 紀錄自動遷移。紅果強制啟用，模組管理不顯示紅果，版本／session／簽章來源見片源診斷。conflict 或 JS 失敗顯示正式失敗 UI，不 fallback 其他路徑。新下載與投屏不支援，既有下載檔案仍可本機播放。
 - 修復 Windows 版模組完整性檢查失敗：`.gitattributes` 對 `*.js`/`*.json` 固定 LF，Go 端對 CRLF 損壞的 embed/本機副本在正規化雜湊與釘住 SHA-256 一致時自動修復並恢復預設啟用；任意竄改仍拒絕執行。
 - Goja 宿主補齊通用 shim（受控 fetch、timers、TextEncoder/Decoder、atob/btoa、URL/URLSearchParams），`play` 結果僅以原生驗證 playback plan 供 libmpv 與下一集預載共用，模組回傳的原始 URL／標頭／解密金鑰不轉交播放器或 Flutter。
-- 內建腳本僅含簽章佔位符，真實簽章材料不進公開 repo，僅能由使用者裝置本機注入；未注入時紅果片源失敗關閉並顯示正式錯誤。詳見 `docs/pure-core-sources.md`。
+- 內建腳本僅含簽章佔位符，簽章由宿主開箱注入（與 native 紅果 signer 共用常數，本機覆寫優先），材料不入 log／報告；榜單載入失敗顯示正式錯誤與重試，不再誤報無榜單。詳見 `docs/pure-core-sources.md`。
 - 補齊簽章/session 宿主橋接（比照 THLRedGuo）：僅雜湊與內建 preset 一致的可信腳本取得 guest device session（本機 0600 保存、預載、失敗時清除重註冊）與帳號介面；簽章設定每次 invoke 前刷新注入，新增/輪替不需重啟。feed 以「推薦流」分類、danmaku 以播放器彈幕開關接通。目前模組版本無帳號匯出，帳號介面明示不支援，二次驗證/挑戰狀態正式呈現、不繞過。
 
 ### 候選版方向（尚未完成）

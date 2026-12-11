@@ -18,14 +18,13 @@ D TV 1.0.8 採 THLRedGuo 的 preset 方式整合 CatPawOpen/CatVodOpen spider
   rankings）與推薦（recommendations）亦由模組提供；feed 以「推薦流」
   分類接通（scope-offset 分頁），danmaku 以播放器彈幕開關/overlay 接通
   （依 nextMs 分頁載入，失敗時 overlay 為空、不捏造）。
-- 停用、未注入簽章、版本 conflict 或 JS 失敗時顯示正式失敗 UI
-  （既有 StatusPanel 等），錯誤碼 `pure_core_disabled` /
-  `pure_core_signing_missing` / `pure_core_conflict` 並指引
-  設定→模組管理；不捏造資料、不 fallback 其他路徑、不退回離線預覽。
-  背景片源任務與追劇檢查亦映射模組狀態，不持續報錯。
-- 設定→模組管理頂部顯示模組名稱/版本/啟用開關/簽章狀態/conflict/
-  錯誤；切換啟用後清除目錄與詳情快取。外部 JS 模組仍僅離線預覽，
-  與內建 preset 是不同狀態。
+- 紅果強制啟用、簽章由宿主開箱提供，不需任何手動設定；版本
+  conflict 或 JS 失敗時顯示正式失敗 UI（既有 StatusPanel 等），
+  錯誤碼 `pure_core_disabled` / `pure_core_conflict`，文案指引稍後
+  重試或查看片源診斷；不捏造資料、不 fallback 其他路徑、不退回
+  離線預覽。背景片源任務與追劇檢查亦映射模組狀態，不持續報錯。
+- 設定→模組管理不顯示紅果（無卡片、無開關），僅管理外部 JS 模組
+  （仍僅離線預覽）；紅果版本/session/簽章來源事實顯示於片源診斷。
 - 封面走既有封面快取；native 守衛拒絕所有紅果原生 provider action
   （catalog/detail/resolve/下載/投屏/榜單/推薦/建議等），僅放行封面與
   既有下載檔案的本機播放，Dart 路由漏接時失敗關閉，永不 fallback。
@@ -45,14 +44,16 @@ D TV 1.0.8 採 THLRedGuo 的 preset 方式整合 CatPawOpen/CatVodOpen spider
   啟用狀態、簽章設定狀態、conflict）。
 - 版本規則比照 THLRedGuo preset：本機版本嚴格較新時保留本機版；同版本
   但實際檔案與預期安裝內容不同時保留既有檔案並標記 conflict，不靜默
-  覆蓋；其餘情況以內建版原子更新。使用者停用狀態跨啟動保留，預設啟用。
+  覆蓋；其餘情況以內建版原子更新。紅果恆啟用：舊版停用狀態遷移回
+  啟用並寫回，disable 請求為 no-op。
 - 完整性驗證：import 與每次 invoke 都雜湊實際檔案。簽章注入版不跳過
-  驗證——由內建腳本加本機 `.signing` 設定即時重算注入後預期內容並
+  驗證——由內建腳本加簽章設定（本機覆寫優先，否則宿主內建）即時
+  重算注入後預期內容並
   比對檔案；本機較新版與 conflict 分支比對實際檔案雜湊與 `state.json`
   記錄一致才可執行。永不執行未驗證腳本。
 - Dart 端快取模組狀態（initialize 快照 + 短 TTL + 啟停後失效），不會在
-  每次 invoke 前重跑 native import；停用/未注入/conflict 由狀態預檢
-  攔截，不打 JS。
+  每次 invoke 前重跑 native import；conflict/未就緒由狀態預檢攔截，
+  不打 JS。簽章狀態不作預檢閘門。
 
 ## 執行與宿主介面
 
@@ -75,7 +76,7 @@ D TV 1.0.8 採 THLRedGuo 的 preset 方式整合 CatPawOpen/CatVodOpen spider
 
 ## 簽章/session/帳號宿主橋接（比照 THLRedGuo）
 
-- 可信判定：安裝位元組與內建 preset（佔位符版或本機簽章注入版）雜湊
+- 可信判定：安裝位元組與內建 preset（宿主簽章注入版）雜湊
   完全一致才為 trusted，比照原作者 bundled-hash 檢查。僅 trusted 腳本
   取得 guest device session 與帳號介面；本機較新版模組照常執行但無
   session、無帳號能力，被竄改腳本不執行。
@@ -85,16 +86,21 @@ D TV 1.0.8 採 THLRedGuo 的 preset 方式整合 CatPawOpen/CatVodOpen spider
   狀態回報），後續 invoke 預載為 `__hongguoCachedDevice` 並提供
   `__hongguoEntropy`，使裝置身分跨 Goja VM 穩定。讀取類 invoke 失敗
   且已有 session 時，宿主清除 session 並重試一次讓模組重新註冊
-  （play 不在此重試）。啟動 import 即預載/驗證 session，模組管理頁
-  顯示 session 是否已建立（不顯示值）。
-- 簽章快取刷新：每次 invoke 前重跑 import，重讀本機
-  `.signing/hongguo.json` 並僅注入雜湊驗證通過的內建腳本；新增/輪替
-  簽章設定不需重啟即生效。非內建/被竄改腳本永不取得簽章注入。
+  （play 不在此重試）。啟動 import 即預載/驗證 session，片源診斷
+  顯示 session 已建立/建立中（不顯示值）。首次請求無 session 時
+  模組自行註冊。
+- 簽章開箱即用：宿主以 native 紅果 signer 既有的 license/material
+  常數組出內建簽章設定，僅注入雜湊驗證通過的內建腳本，狀態回報
+  `signingConfigured=true` 與 `signingSource`（`builtin`/`local`，
+  不含值）。本機 `.signing/hongguo.json` 覆寫仍優先；每次 invoke 前
+  重跑 import 重讀，新增/輪替覆寫不需重啟。非 trusted/被竄改腳本
+  永不取得簽章注入、session 或簽章 headers；簽章 headers 僅在
+  trusted invoke 的核准網域模式下放行單值。
 - 帳號橋接：`accountRequest`/`accountParse` 僅 trusted 且模組有匯出
   時可用；二次驗證（SECONDARY_VERIFICATION_REQUIRED）與挑戰
   （CHALLENGE_REQUIRED）以正式錯誤呈現，不繞過。目前內建
   1.1.0-dev.23 preset 無帳號匯出，D-TV 亦無既有紅果帳號流程，
-  模組管理頁明示「目前模組版本不支援」，不留死入口、不捏造帳號資料。
+  片源診斷明示「目前模組版本不支援」，不留死入口、不捏造帳號資料。
   與原作者差距：THLRedGuo 另有 QR 掃碼登入與帳號資料 UI，待模組
   提供帳號匯出後再接。
 - `play` 結果僅以原生 verified playback plan 回傳 Flutter（URL 主機須
@@ -110,19 +116,17 @@ D TV 1.0.8 採 THLRedGuo 的 preset 方式整合 CatPawOpen/CatVodOpen spider
 SHA-256 `10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe`）
 僅將 `builtInConfiguration` 的 id/material 換成
 `__THL_HONGGUO_SIGNING_ID__` / `__THL_HONGGUO_SIGNING_MATERIAL__`
-佔位符，其餘內容不變。腳本本身將 `__THL_` 開頭的 id 視為未設定，
-簽章呼叫會回報設定缺失。THLRedGuo 公開版同樣只內建佔位符，僅本機
-debug 以 transformer 注入本機簽章；真實簽章材料不進入公開 repo、
-log 或報告。
+佔位符，其餘內容不變。執行時宿主將簽章設定注入本機副本的佔位符
+（注入後腳本權限 0600），材料不寫入 log、狀態回報或報告；狀態僅
+回報來源 `signingSource`。
 
-本機注入方式：將授權取得的設定放在使用者裝置的
-`pure_core/sources/.signing/hongguo.json`（`{"id":"<base64>",
+簽章來源優先序：使用者裝置的
+`pure_core/sources/.signing/hongguo.json` 覆寫（`{"id":"<base64>",
 "material":"<base64, 32 bytes>"}`，僅接受 canonical base64 且兩個
-佔位符都存在才注入）。請將 `.signing` 目錄權限設為 0700、
-`hongguo.json` 設為 0600（Windows 請限制為本人帳戶可讀），不要同步
-或分享該檔案。下次啟動匯入時只替換本機副本的佔位符，注入後腳本
-權限設為 0600，材料不寫入 log 或狀態回報。未注入時紅果片源失敗關閉
-並顯示正式錯誤（模組 meta 仍可查詢），不改用其他路徑。
+佔位符都存在才採用；請將 `.signing` 目錄權限設為 0700、
+`hongguo.json` 設為 0600，不要同步或分享該檔案），否則使用宿主
+內建設定（與 native 紅果 signer 共用同一組常數），開箱即用、
+不需手動注入。
 
 ## Windows CRLF 完整性修復
 
@@ -130,7 +134,7 @@ log 或報告。
 checkout 將 embed 腳本轉為 CRLF 而改變位元組。Go 端另有防禦：embed
 內容或本機副本僅在 CRLF 正規化後雜湊與釘住 SHA-256 完全一致時才
 採用/修復；已損壞的匯入（衝突標記、被停用）會在升級後自動重新匯入
-並恢復預設啟用。任意竄改仍標記 conflict 並拒絕執行，檢查不放寬。
+並恢復啟用。任意竄改仍標記 conflict 並拒絕執行，檢查不放寬。
 
 ## 授權
 

@@ -358,6 +358,11 @@ class PureCoreAdapter {
         );
       }
     }
+    if (result.isEmpty) {
+      // Every row was dropped (or none arrived): that is a formal module
+      // failure, never a silent "no boards" empty state.
+      throw const FormatException('紅果榜單清單格式無效');
+    }
     return result;
   }
 
@@ -393,15 +398,14 @@ class PureCoreAdapter {
     String error = '',
   }) {
     final enabled = module?['enabled'] == true;
-    final signing = module?['signingConfigured'] == true;
     final conflict = module?['conflict'] == true;
     final moduleError = _text(module?['error'], 200);
+    // Signing is supplied by the host out of the box and Hongguo is always
+    // enabled; neither is a user-actionable state.
     final stage = conflict
         ? '模組版本衝突'
         : !enabled
-        ? '模組已停用'
-        : !signing
-        ? '本機未注入簽章'
+        ? '模組未就緒'
         : '模組已啟用';
     return SourceStatus.fromJson({
       'source': sourceId,
@@ -410,17 +414,15 @@ class PureCoreAdapter {
       'error': error.isNotEmpty
           ? error
           : conflict
-          ? '模組版本衝突，請至設定→模組管理處理'
+          ? '紅果模組版本衝突，請查看片源診斷或稍後重試'
           : moduleError,
       'health': {
-        'state': enabled && signing && !conflict && error.isEmpty
-            ? 'ok'
-            : 'failed',
+        'state': enabled && !conflict && error.isEmpty ? 'ok' : 'failed',
         'sample': stage,
         'steps': [
           {
             'name': displayName,
-            'state': enabled && signing && !conflict ? 'ok' : 'failed',
+            'state': enabled && !conflict ? 'ok' : 'failed',
             'message': stage,
           },
         ],
@@ -436,6 +438,7 @@ class PureCoreModuleStatus {
     required this.enabled,
     required this.signingConfigured,
     required this.conflict,
+    this.signingSource = '',
     this.trusted = false,
     this.guestSessionPresent = false,
     this.accountSupported = false,
@@ -448,6 +451,11 @@ class PureCoreModuleStatus {
   final bool present;
   final bool enabled;
   final bool signingConfigured;
+
+  /// Where the host got the signing configuration: 'builtin' (supplied by
+  /// the host) or 'local' (device override). Empty on older replies. The
+  /// signing values themselves are never exposed.
+  final String signingSource;
   final bool conflict;
   final bool trusted;
   final bool guestSessionPresent;
@@ -457,7 +465,9 @@ class PureCoreModuleStatus {
   final String error;
   final Map<String, dynamic>? raw;
 
-  bool get ready => present && enabled && signingConfigured && !conflict;
+  // Signing is host-supplied, so readiness does not gate on it; older
+  // replies without signing fields stay compatible.
+  bool get ready => present && enabled && !conflict;
 
   factory PureCoreModuleStatus.fromSourcesReply(Map<String, dynamic> reply) {
     final modules = reply['modules'];
@@ -469,6 +479,11 @@ class PureCoreModuleStatus {
           present: true,
           enabled: map['enabled'] == true,
           signingConfigured: map['signingConfigured'] == true,
+          signingSource: switch (map['signingSource']) {
+            'builtin' => 'builtin',
+            'local' => 'local',
+            _ => '',
+          },
           conflict: map['conflict'] == true,
           trusted: map['trusted'] == true,
           guestSessionPresent: map['guestSessionPresent'] == true,
