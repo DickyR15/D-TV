@@ -17,6 +17,12 @@ func TestNativeBuildAuthorization(t *testing.T) {
 			input := nativeInput{Action: action, Source: source, Drama: nativeDrama{ID: source + ":123", Source: source}}
 			err := nativeAuthorizeInput(input)
 			actionAllowed := allowed
+			if source == sourceHongguo {
+				// The JS module replaced native Hongguo: only cover cache
+				// reuse and existing-download local playback remain native.
+				actionAllowed = allowed &&
+					(action == "cover" || action == "prepareCover" || action == "localPlayback")
+			}
 			if (err == nil) != actionAllowed {
 				t.Fatalf("%s %s: allowed=%v, error=%v", action, source, actionAllowed, err)
 			}
@@ -33,8 +39,9 @@ func TestNativeBuildAuthorization(t *testing.T) {
 		err := nativeAuthorizeInput(nativeInput{Action: "cast", Command: "play",
 			Drama: nativeDrama{ID: source + ":123", Source: source},
 			Chapter: Chapter{ID: "episode-1", Source: source}})
-		if (err == nil) != allowed {
-			t.Fatalf("DLNA cast authorization for %s: allowed=%v, error=%v", source, allowed, err)
+		castAllowed := allowed && source != sourceHongguo
+		if (err == nil) != castAllowed {
+			t.Fatalf("DLNA cast authorization for %s: allowed=%v, error=%v", source, castAllowed, err)
 		}
 	}
 	if err := nativeAuthorizeInput(nativeInput{Action: "cast", Command: "discover"}); err != nil {

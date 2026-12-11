@@ -47,10 +47,10 @@ func nativeDownloadAvailable(job nativeDownloadJob) bool {
 	return nativeChapterAvailable(job.Drama, job.Chapter)
 }
 
-// hongguoJSIdentity reports whether any identity field carries the pure_core
-// UI source id. canonicalProviderSource aliases it to Hongguo solely for the
-// cover cache, so authorization must reject it explicitly everywhere else:
-// a missed Dart route must fail closed, never fall back to native Hongguo.
+// hongguoJSIdentity reports whether any identity field carries the legacy
+// stage-2 pure_core UI source id. canonicalProviderSource aliases it to
+// Hongguo solely for the cover cache, so authorization must reject it
+// explicitly everywhere else: unmigrated records fail closed.
 func hongguoJSIdentity(input nativeInput) bool {
 	isJS := func(value string) bool {
 		return strings.EqualFold(strings.TrimSpace(value), "hongguo-js")
@@ -62,12 +62,54 @@ func hongguoJSIdentity(input nativeInput) bool {
 		isJS(input.Chapter.Source) || hasPrefix(input.Chapter.ID)
 }
 
+// hongguoNativeIdentity reports whether any identity field names the
+// Hongguo source, whose content is now served only by the JS module.
+func hongguoNativeIdentity(input nativeInput) bool {
+	if canonicalProviderSource(input.Source) == sourceHongguo && input.Source != "" {
+		return true
+	}
+	if canonicalProviderSource(input.Drama.Source) == sourceHongguo && input.Drama.Source != "" {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(input.Drama.ID)), "hongguo:") {
+		return true
+	}
+	if canonicalProviderSource(input.Chapter.Source) == sourceHongguo && input.Chapter.Source != "" {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(input.Chapter.ID)), "hongguo:")
+}
+
 func nativeAuthorizeInput(input nativeInput) error {
 	if hongguoJSIdentity(input) {
 		switch input.Action {
 		case "cover", "prepareCover":
 			// Cover cache reuse only; falls through to drama validation below.
 		default:
+			return errNativeBuildSource
+		}
+	}
+	// The bundled JS module is the Hongguo source. Native provider actions
+	// for Hongguo are retired and must fail closed rather than serve as a
+	// fallback when the module is disabled or unconfigured. Cover cache
+	// reuse and playback of already-downloaded files remain available.
+	if hongguoNativeIdentity(input) {
+		switch input.Action {
+		case "cover", "prepareCover", "localPlayback":
+			// Falls through to drama validation below.
+		default:
+			return errNativeBuildSource
+		}
+	}
+	switch input.Action {
+	case "hongguoDevices", "hongguoUpdateStatus", "hongguoManifestCategories",
+		"recommendations", "cachedRecommendations", "suggestions":
+		// Retired native Hongguo entry points; Dart routes these to the
+		// JS module (pureCoreInvoke) instead.
+		return errNativeBuildSource
+	case "rankings":
+		if board, found := findRankingBoard(input.Board); found &&
+			board.Source == sourceHongguo {
 			return errNativeBuildSource
 		}
 	}

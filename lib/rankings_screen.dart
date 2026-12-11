@@ -211,8 +211,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
           result.items.isNotEmpty &&
           !result.stale &&
           result.warning.isEmpty) {
-        if (board.source == 'hongguo' &&
-            _redFruitHotBoardIds.contains(board.id)) {
+        if (board.source == 'hongguo') {
           RankingSearchCache.remember(result.items.map((item) => item.drama));
         }
         if (page == 1) {
@@ -672,8 +671,25 @@ class _RankingsScreenState extends State<RankingsScreen> {
 
       // Never fall back to an unrelated provider's first board. A source
       // without a registered ranking board should show the empty-state message.
+      // Legacy native board ids from the home tabs map onto the first JS
+      // board of the corresponding group (all/human/ai/comic).
+      final legacyGroup = switch (widget.initialBoardId) {
+        'hongguo-hot' => 'all',
+        'hongguo-real' => 'human',
+        'hongguo-ai' => 'ai_playlet',
+        'hongguo-comic' => 'comic_series_rank',
+        _ => null,
+      };
       final selectedBoard =
           boards.where((board) => board.id == widget.initialBoardId).firstOrNull ??
+          (legacyGroup == null
+              ? null
+              : boards
+                    .where(
+                      (board) =>
+                          board.id.startsWith('hongguo-app:$legacyGroup:'),
+                    )
+                    .firstOrNull) ??
           boards.where((board) => board.groupId == widget.initialGroup).firstOrNull;
       final cached = selectedBoard == null
           ? null
@@ -792,8 +808,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       );
       if (result.warning.isEmpty &&
           !result.stale &&
-          board.source == 'hongguo' &&
-          _redFruitHotBoardIds.contains(board.id)) {
+          board.source == 'hongguo') {
         RankingSearchCache.remember(mergedItems.map((item) => item.drama));
       }
       if (result.warning.isEmpty &&

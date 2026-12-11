@@ -86,8 +86,8 @@ func TestOfflineMetaAndFeedContract(t *testing.T){
   got,err:=Evaluate(context.Background(),raw,false)
   if err!=nil||got!=tc.want{t.Fatalf("%s: got %q want %q err=%v",tc.method,got,tc.want,err)}
  }
- for _,method:=range []string{"meta","feed"}{
-  raw,_:=json.Marshal(Request{Script:`module.exports={meta:{id:"fixture"},feed:()=>({list:[]})}`,Method:method,AllowedHost:"example.com"})
+ for _,method:=range []string{"meta","accountParse"}{
+  raw,_:=json.Marshal(Request{Script:`module.exports={meta:{id:"fixture"},accountParse:()=>({})}`,Method:method,AllowedHost:"example.com"})
   if _,err:=Evaluate(context.Background(),raw,true);err==nil{t.Fatal("offline method received network grant",method)}
  }
  for _,tc:=range []Request{

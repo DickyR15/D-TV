@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"duanjuapp/native/jsworker"
 )
@@ -53,7 +54,7 @@ type pureCorePreset struct {
 func pureCorePresets() []pureCorePreset {
 	return []pureCorePreset{{
 		ID:      sourceHongguo,
-		Name:    "官方免費短劇",
+		Name:    "紅果",
 		Version: "1.1.0-dev.23",
 		SHA256:  hongguoPresetSHA256,
 		Features: []string{"search", "suggestions", "rankingBoards", "rankings",
@@ -223,6 +224,34 @@ func pureCoreFileSHA256(path string) (string, []byte, bool) {
 	return hex.EncodeToString(sum[:]), body, true
 }
 
+func sha256Hex(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+// normalizeScriptLineEndings converts CRLF to LF. A Windows checkout with
+// autocrlf used to change the embedded preset bytes and fail the pinned
+// SHA-256 check; .gitattributes now pins *.js to eol=lf, and this is the
+// belt-and-braces path for checkouts made before that rule existed. The
+// normalized bytes must still match the pinned digest exactly, so this
+// never weakens integrity verification.
+func normalizeScriptLineEndings(script string) string {
+	return strings.ReplaceAll(script, "\r\n", "\n")
+}
+
+// verifiedBundledScript returns the embedded preset bytes only when they
+// (or their CRLF-normalized form) match the pinned digest.
+func verifiedBundledScript(preset pureCorePreset) (string, bool) {
+	if sha256Hex([]byte(preset.script)) == preset.SHA256 {
+		return preset.script, true
+	}
+	normalized := normalizeScriptLineEndings(preset.script)
+	if normalized != preset.script && sha256Hex([]byte(normalized)) == preset.SHA256 {
+		return normalized, true
+	}
+	return "", false
+}
+
 // importPureCorePresets performs the first-launch auto-import and returns a
 // status snapshot. Failures are reported per module, never fatal to startup.
 func importPureCorePresets(root string) map[string]any {
@@ -244,8 +273,9 @@ func importPureCorePresets(root string) map[string]any {
 			"id": preset.ID, "name": preset.Name, "version": preset.Version,
 			"features": preset.Features, "approvedDomains": preset.ApprovedDomains,
 		}
-		sum := sha256.Sum256([]byte(preset.script))
-		if hex.EncodeToString(sum[:]) != preset.SHA256 {
+		bundledScript, bundledOK := verifiedBundledScript(preset)
+		if !bundledOK {
+			entry["enabled"] = false
 			entry["error"] = "bundled module integrity check failed"
 			modules = append(modules, entry)
 			continue
@@ -256,9 +286,25 @@ func importPureCorePresets(root string) map[string]any {
 		// Expected installed bytes are recomputed from the embedded script plus
 		// the local signing config, so a signing-injected install is verified
 		// exactly like the placeholder install; nothing is skipped.
-		expectedScript, configured := injectLocalSigning(preset.script, dir, preset.ID)
+		expectedScript, configured := injectLocalSigning(bundledScript, dir, preset.ID)
 		expectedSum := sha256.Sum256([]byte(expectedScript))
 		expectedSHA := hex.EncodeToString(expectedSum[:])
+		// Auto-repair for installs damaged by the Windows CRLF checkout bug:
+		// a local copy whose CRLF-normalized bytes hash to the expected,
+		// placeholder, or previously recorded install is provably our own
+		// import with mangled line endings, so it is re-imported below and
+		// the default-enabled state is restored. Anything else that does
+		// not match stays a conflict and is never overwritten or executed.
+		normalizedSHA := ""
+		if exists {
+			normalizedSHA = sha256Hex([]byte(normalizeScriptLineEndings(string(actualBody))))
+		}
+		ownCopy := exists && (actualSHA == expectedSHA || actualSHA == preset.SHA256 ||
+			current != nil && current.InstalledSHA256 != "" && actualSHA == current.InstalledSHA256 ||
+			normalizedSHA == expectedSHA || normalizedSHA == preset.SHA256 ||
+			current != nil && current.InstalledSHA256 != "" && normalizedSHA == current.InstalledSHA256)
+		repair := ownCopy && current != nil && current.Version == preset.Version &&
+			(actualSHA != expectedSHA || current.Conflict)
 		switch {
 		case current != nil && exists && compareModuleVersions(current.Version, preset.Version) > 0:
 			// A strictly newer local module wins, as in THLRedGuo presets, but
@@ -281,7 +327,7 @@ func importPureCorePresets(root string) map[string]any {
 				entry["conflict"] = true
 				entry["error"] = "local module digest does not match recorded state"
 			}
-		case current != nil && exists && current.Version == preset.Version &&
+		case current != nil && exists && current.Version == preset.Version && !ownCopy &&
 			actualSHA != expectedSHA && actualSHA != preset.SHA256 &&
 			actualSHA != current.InstalledSHA256:
 			// Same version but the actual file matches neither the expected
@@ -302,7 +348,7 @@ func importPureCorePresets(root string) map[string]any {
 			entry["error"] = "local module digest conflict"
 		default:
 			enabled := preset.DefaultEnabled
-			if current != nil {
+			if current != nil && !repair {
 				enabled = current.Enabled
 			}
 			if exists && actualSHA == expectedSHA && current != nil &&
@@ -344,6 +390,9 @@ func importPureCorePresets(root string) map[string]any {
 			entry["enabled"] = enabled
 			entry["signingConfigured"] = configured
 			entry["origin"] = "bundled-preset"
+			if repair {
+				entry["origin"] = "bundled-preset-repaired"
+			}
 		}
 		modules = append(modules, entry)
 	}
@@ -351,6 +400,35 @@ func importPureCorePresets(root string) map[string]any {
 		if body, err := json.MarshalIndent(state, "", "  "); err == nil {
 			_ = writePureCoreFile(filepath.Join(dir, "state.json"), body, 0600)
 		}
+	}
+	// Host-bridge status (no session or signing values, only presence):
+	// trusted means the installed bytes are exactly the bundled preset
+	// (placeholder or locally signing-injected), which is the only state
+	// that receives a guest session or account access.
+	for _, raw := range modules {
+		entry, _ := raw.(map[string]any)
+		if entry == nil {
+			continue
+		}
+		id, _ := entry["id"].(string)
+		preset, ok := pureCorePresetByID(id)
+		if !ok {
+			continue
+		}
+		_, body, exists := pureCoreFileSHA256(filepath.Join(dir, id+".js"))
+		trusted := false
+		accountSupported := false
+		if exists {
+			if bundled, bundledOK := verifiedBundledScript(preset); bundledOK {
+				expected, _ := injectLocalSigning(bundled, dir, preset.ID)
+				trusted = sha256Hex(body) == sha256Hex([]byte(expected))
+			}
+			accountSupported = strings.Contains(string(body), "accountRequest") &&
+				strings.Contains(string(body), "accountParse")
+		}
+		entry["trusted"] = trusted
+		entry["guestSessionPresent"] = loadGuestDeviceSession(dir, id) != ""
+		entry["accountSupported"] = trusted && accountSupported
 	}
 	status["modules"] = modules
 	return status
@@ -410,7 +488,7 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 	switch method {
 	case "meta", "home", "homeVod", "category", "search", "detail", "play",
 		"suggestions", "rankingBoards", "rankings", "recommendations",
-		"seriesSeasons", "danmaku", "feed":
+		"seriesSeasons", "danmaku", "feed", "accountRequest", "accountParse":
 	default:
 		return nil, errors.New("不支援的模組函式")
 	}
@@ -418,6 +496,12 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 	if !ok {
 		return nil, errors.New("未知模組")
 	}
+	// Signing-cache refresh (THLRedGuo _refreshSigningCache equivalent):
+	// re-running the import re-reads the local signing config and re-injects
+	// it into the hash-verified bundled script only, so adding or rotating
+	// pure_core/sources/.signing/<id>.json takes effect without a restart.
+	// A tampered or newer local script never receives injected signing.
+	importPureCorePresets(root)
 	dir := pureCoreSourcesDir(root)
 	state := readPureCoreState(dir)
 	current := state.Modules[id]
@@ -446,7 +530,11 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 			return nil, errors.New("模組 SHA-256 不符，已拒絕執行")
 		}
 	case current.Version == preset.Version:
-		expectedScript, _ := injectLocalSigning(preset.script, dir, preset.ID)
+		bundledScript, bundledOK := verifiedBundledScript(preset)
+		if !bundledOK {
+			return nil, errors.New("模組 SHA-256 不符，已拒絕執行")
+		}
+		expectedScript, _ := injectLocalSigning(bundledScript, dir, preset.ID)
 		sum := sha256.Sum256([]byte(expectedScript))
 		if actualSHA != hex.EncodeToString(sum[:]) {
 			return nil, errors.New("模組 SHA-256 不符，已拒絕執行")
@@ -457,12 +545,31 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 	if current.SigningConfigured && strings.Contains(script, "__THL_HONGGUO_SIGNING_") {
 		return nil, errors.New("模組簽章設定不完整")
 	}
+	// Trusted = installed bytes are exactly the bundled preset (placeholder
+	// or locally signing-injected). Only a trusted script receives the
+	// guest device session or account access, mirroring THLRedGuo's
+	// bundled-hash check; a newer local module still runs, but sessionless.
+	trusted := false
+	if current.Version == preset.Version {
+		if bundled, bundledOK := verifiedBundledScript(preset); bundledOK {
+			expected, _ := injectLocalSigning(bundled, dir, preset.ID)
+			trusted = actualSHA == sha256Hex([]byte(expected))
+		}
+	}
+	if method == "accountRequest" || method == "accountParse" {
+		if !trusted {
+			return nil, errors.New("目前模組非內建可信版本，不支援安全帳號接入")
+		}
+		if !strings.Contains(script, method) {
+			return nil, errors.New("目前模組版本不支援帳號介面")
+		}
+	}
 	domains, err := normalizeApprovedDomains(preset.ApprovedDomains)
 	if err != nil {
 		return nil, err
 	}
 	requestDomains := domains
-	if method == "meta" || method == "feed" {
+	if method == "meta" || method == "accountParse" {
 		requestDomains = nil
 	}
 	input, err := json.Marshal(jsworker.Request{
@@ -472,8 +579,34 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 		return nil, errors.New("模組輸入無效")
 	}
 	execCtx := jsworker.WithApprovedDomains(ctx, domains)
-	raw, err := jsworker.Evaluate(execCtx, input, true)
+	run := func(withSession bool) (string, error) {
+		var host *jsworker.HostBridge
+		if trusted {
+			host = &jsworker.HostBridge{}
+			if withSession {
+				host.DeviceJSON = loadGuestDeviceSession(dir, id)
+			}
+		}
+		raw, runErr := jsworker.EvaluateWithHost(execCtx, input, true, nil, host)
+		if host != nil && host.SavedDevice != "" {
+			saveGuestDeviceSession(dir, id, host.SavedDevice)
+		}
+		return raw, runErr
+	}
+	raw, err := run(true)
+	if err != nil && trusted && current.SigningConfigured &&
+		loadGuestDeviceSession(dir, id) != "" && pureCoreRetryWithoutSession(method) {
+		// Guest-session refresh on failure (THLRedGuo refresh path): drop
+		// the cached device once and let the module re-register; the new
+		// device is persisted through __native_save_device. Play is never
+		// retried here because resolve/preload already own retry policy.
+		clearGuestDeviceSession(dir, id)
+		raw, err = run(false)
+	}
 	if err != nil {
+		if method == "accountParse" || method == "accountRequest" {
+			return nil, pureCoreAccountError(err)
+		}
 		return nil, err
 	}
 	var reply map[string]any
@@ -489,6 +622,7 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 	reply["module"] = id
 	reply["version"] = current.Version
 	reply["signingConfigured"] = current.SigningConfigured
+	reply["trusted"] = trusted
 	return reply, nil
 }
 
@@ -530,4 +664,124 @@ func pureCorePlayReply(reply map[string]any, mediaDomains []string) error {
 	delete(reply, "decryptionKey")
 	reply["playbackPlan"] = plan
 	return nil
+}
+
+// --- Guest device session host bridge -------------------------------------
+//
+// Mirrors THLRedGuo's HongguoGuestSession: the module registers its own
+// guest device and hands it to the host through __native_save_device; the
+// host persists it locally (0600, never logged or returned) and preloads it
+// as __hongguoCachedDevice on later invokes so the device identity is
+// stable across the disposable Goja VMs. Only trusted bundled scripts
+// receive or save a session.
+
+var guestDeviceIDPattern = regexp.MustCompile(`^[1-9][0-9]{9,23}$`)
+
+func guestDeviceSessionPath(dir, id string) string {
+	return filepath.Join(dir, ".session", id+"-device.json")
+}
+
+// validGuestDeviceJSON accepts only a flat primitive device object with
+// numeric iid/device_id, matching the module's own cached-device check.
+func validGuestDeviceJSON(raw string) (map[string]any, bool) {
+	if len(raw) == 0 || len(raw) > 8192 {
+		return nil, false
+	}
+	var device map[string]any
+	if json.Unmarshal([]byte(raw), &device) != nil || device == nil {
+		return nil, false
+	}
+	for _, key := range []string{"iid", "device_id"} {
+		value, _ := device[key].(string)
+		if !guestDeviceIDPattern.MatchString(value) {
+			return nil, false
+		}
+	}
+	for key, value := range device {
+		switch value.(type) {
+		case string, float64, bool:
+		default:
+			delete(device, key)
+		}
+	}
+	return device, true
+}
+
+func loadGuestDeviceSession(dir, id string) string {
+	body, err := os.ReadFile(guestDeviceSessionPath(dir, id))
+	if err != nil || len(body) > 16384 {
+		return ""
+	}
+	var stored struct {
+		Device    json.RawMessage `json:"device"`
+		CreatedAt int64           `json:"createdAt"`
+	}
+	if json.Unmarshal(body, &stored) != nil {
+		return ""
+	}
+	device, ok := validGuestDeviceJSON(string(stored.Device))
+	if !ok {
+		return ""
+	}
+	clean, err := json.Marshal(device)
+	if err != nil {
+		return ""
+	}
+	return string(clean)
+}
+
+func saveGuestDeviceSession(dir, id, raw string) {
+	device, ok := validGuestDeviceJSON(raw)
+	if !ok {
+		return
+	}
+	if existing := loadGuestDeviceSession(dir, id); existing != "" {
+		var current map[string]any
+		if json.Unmarshal([]byte(existing), &current) == nil &&
+			current["iid"] == device["iid"] && current["device_id"] == device["device_id"] {
+			return
+		}
+	}
+	body, err := json.Marshal(map[string]any{
+		"device": device, "createdAt": time.Now().UnixMilli(),
+	})
+	if err != nil {
+		return
+	}
+	if os.MkdirAll(filepath.Join(dir, ".session"), 0700) != nil {
+		return
+	}
+	_ = writePureCoreFile(guestDeviceSessionPath(dir, id), body, 0600)
+}
+
+func clearGuestDeviceSession(dir, id string) {
+	_ = os.Remove(guestDeviceSessionPath(dir, id))
+}
+
+func pureCoreRetryWithoutSession(method string) bool {
+	switch method {
+	case "home", "homeVod", "category", "search", "detail", "suggestions",
+		"rankingBoards", "rankings", "recommendations", "seriesSeasons",
+		"danmaku", "feed":
+		return true
+	}
+	return false
+}
+
+// pureCoreAccountError maps the stable account failure classes the JS
+// boundary surfaces to formal user-facing states. Secondary verification
+// and challenges are presented, never bypassed.
+func pureCoreAccountError(err error) error {
+	switch {
+	case strings.Contains(err.Error(), "ACCOUNT_SECONDARY_VERIFICATION_REQUIRED"):
+		return errors.New("請在紅果 App 完成帳號安全驗證後再使用掃碼登入（SECONDARY_VERIFICATION_REQUIRED）")
+	case strings.Contains(err.Error(), "ACCOUNT_CHALLENGE_REQUIRED"):
+		return errors.New("紅果要求額外安全驗證，請使用紅果 App 掃碼登入（CHALLENGE_REQUIRED）")
+	case strings.Contains(err.Error(), "ACCOUNT_BUSINESS_"):
+		code := err.Error()[strings.Index(err.Error(), "ACCOUNT_BUSINESS_")+len("ACCOUNT_BUSINESS_"):]
+		if regexp.MustCompile(`^-?[0-9]{1,9}$`).MatchString(code) {
+			return fmt.Errorf("官方帳號請求失敗（錯誤碼 %s）", code)
+		}
+	}
+	return errors.New("帳號介面執行失敗，請稍後重試")
 }

@@ -12,7 +12,9 @@ class RankingBoard {
   final String name;
   final String description;
   String get groupId => SourceSite.byId(source).groupId;
-  static String sourceForID(String id) => switch (id) {
+  static String sourceForID(String id) => id.startsWith('hongguo-app:')
+      ? 'hongguo'
+      : switch (id) {
     'hongguo-hot' ||
     'hongguo-real' ||
     'hongguo-comic' ||

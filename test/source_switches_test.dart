@@ -107,21 +107,20 @@ void main() {
     expect(heitao.onlineSearch, isTrue);
   });
 
-  test('six primary sources start enabled and restricted sources start switched off', () async {
+  test('five primary sources start enabled and restricted sources start switched off', () async {
     final store = await create();
     expect(
       store.sources.map((site) => site.id),
-      ['hongguo', 'hongguo-js', 'hanxiaoquan', 'guipian', 'duoduo', 'ikanbot'],
+      ['hongguo', 'hanxiaoquan', 'guipian', 'duoduo', 'ikanbot'],
     );
     expect(store.permittedSources.length, SourceSite.values.length);
     expect(store.sourceEnabled('hongguo'), isTrue);
-    expect(store.sourceEnabled('hongguo-js'), isTrue);
-    expect(store.allowsSource('hongguo-js'), isTrue);
-    expect(SourceSite.byId('hongguo-js').name, '官方免費短劇');
-    expect(SourceSite.isRestricted('hongguo-js'), isFalse);
-    expect(SourceSite.byId('hongguo-js').pagedSearch, isTrue);
-    expect(SourceSite.byId('hongguo-js').searchSuggestions, isTrue);
-    expect(SourceSite.byId('hongguo-js').hasRankings, isFalse);
+    expect(store.allowsSource('hongguo'), isTrue);
+    expect(SourceSite.byId('hongguo').name, '紅果');
+    expect(SourceSite.isRestricted('hongguo'), isFalse);
+    expect(SourceSite.byId('hongguo').pagedSearch, isTrue);
+    expect(SourceSite.byId('hongguo').searchSuggestions, isTrue);
+    expect(SourceSite.byId('hongguo').hasRankings, isTrue);
     expect(store.sourceEnabled('hanxiaoquan'), isTrue);
     expect(store.sourceEnabled('guipian'), isTrue);
     expect(store.sourceEnabled('duoduo'), isTrue);

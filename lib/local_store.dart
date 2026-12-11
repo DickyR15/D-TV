@@ -669,6 +669,10 @@ class LocalStore extends ChangeNotifier {
       if (oldAggregateEnabled != null) {
         migrated.putIfAbsent('duoduo', () => oldAggregateEnabled);
       }
+      final oldJsEnabled = stored['hongguo-js'];
+      if (oldJsEnabled != null) {
+        migrated.putIfAbsent('hongguo', () => oldJsEnabled);
+      }
       // Removed source switches are filtered out; only current sources survive.
       _sourceSwitches = migrated;
     } catch (_) {
@@ -759,8 +763,12 @@ class LocalStore extends ChangeNotifier {
     } catch (_) {}
     for (final drama in _favorites.values) {
       try {
+        final storedState = states[drama.id] ??
+            (drama.source == 'hongguo' && drama.id.startsWith('hongguo:')
+                ? states['hongguo-js:${drama.id.substring('hongguo:'.length)}']
+                : null);
         _followStates[drama.id] = FollowState.fromJson(
-          Map<String, dynamic>.from(states[drama.id] as Map),
+          Map<String, dynamic>.from(storedState as Map),
         );
       } catch (_) {
         _followStates[drama.id] = FollowState.initial(
@@ -1034,7 +1042,8 @@ class LocalStore extends ChangeNotifier {
 
   String get source {
     if (locked) return '';
-    final value = _string(_key('source')) ?? '';
+    final stored = _string(_key('source')) ?? '';
+    final value = stored == 'hongguo-js' ? 'hongguo' : stored;
     return sources.any((site) => site.id == value)
         ? value
         : sources.firstOrNull?.id ?? '';

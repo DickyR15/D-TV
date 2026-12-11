@@ -5,6 +5,8 @@ package jsworker
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,7 +21,7 @@ import (
 
 	"duanjuapp/native/internal/catpawhtml"
 	"duanjuapp/native/internal/catpawjson"
-    "github.com/dop251/goja"
+	"github.com/dop251/goja"
 )
 
 const InputLimit = 1 << 20
@@ -37,7 +39,7 @@ type Request struct {
 
 // Keep failure classes stable without exposing arbitrary JS rejection data.
 var (
-	errWorkerPromisePending = errors.New("片源 JS 非同步工作尚未完成")
+	errWorkerPromisePending  = errors.New("片源 JS 非同步工作尚未完成")
 	errWorkerPromiseRejected = errors.New("片源 JS 非同步工作遭拒或執行失敗")
 )
 
@@ -151,7 +153,24 @@ func Evaluate(parent context.Context, input []byte, networkEnabled bool) (string
 	return EvaluateWithBroker(parent, input, networkEnabled, nil)
 }
 
-func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled bool, broker func(string) (string, error)) (result string, err error) {
+func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled bool, broker func(string) (string, error)) (string, error) {
+	return EvaluateWithHost(parent, input, networkEnabled, broker, nil)
+}
+
+// HostBridge carries the trusted-module host session into one evaluation,
+// mirroring THLRedGuo's _injectGlobals/_syncDeviceSession: the guest device
+// session is preloaded as __hongguoCachedDevice, entropy is provided, and a
+// device the module registers itself is captured through
+// __native_save_device for the host to persist. Callers must only pass a
+// bridge for a script whose hash matches the bundled preset (trusted);
+// untrusted or newer local scripts never receive a session.
+type HostBridge struct {
+	DeviceJSON    string
+	AccountActive bool
+	SavedDevice   string
+}
+
+func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool, broker func(string) (string, error), host *HostBridge) (result string, err error) {
 	var req Request
 	if len(input) == 0 || len(input) > InputLimit {
 		return "", errors.New("JS 工作輸入大小無效")
@@ -168,8 +187,8 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 	}
 
 	switch req.Method {
-	case "home", "homeVod", "category", "detail", "search", "play", "player", "suggestions", "rankingBoards", "rankings", "recommendations", "seriesSeasons", "danmaku":
-	case "meta", "feed":
+	case "home", "homeVod", "category", "detail", "search", "play", "player", "suggestions", "rankingBoards", "rankings", "recommendations", "seriesSeasons", "danmaku", "feed", "accountRequest":
+	case "meta", "accountParse":
 		if req.AllowedHost != "" || hasApprovedDomains || len(req.PublicPages) > 0 {
 			return "", errors.New("此片源函式僅支援離線資料解析")
 		}
@@ -328,51 +347,110 @@ func EvaluateWithBroker(parent context.Context, input []byte, networkEnabled boo
 			return "", err
 		}
 	}
+	if host != nil {
+		if err = installHostBridge(vm, host); err != nil {
+			return "", err
+		}
+	}
 	if _, err = vm.RunString(req.Script); err != nil {
 		return "", errors.New("片源 JS 初始化失敗")
 	}
 	fn, err := vm.RunString("(async function(method,raw){const candidates=[module.exports,module.exports&&module.exports.default,typeof spider===\"undefined\"?null:spider,globalThis];if(method===\"meta\"){const value=typeof spider!==\"undefined\"&&spider&&spider.meta!=null?spider.meta:(typeof meta!==\"undefined\"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);if(!value||typeof value!==\"object\"||Array.isArray(value))throw Error(\"invalid metadata\");return JSON.stringify(value);}const names=({home:[\"home\",\"homeContent\"],homeVod:[\"homeVod\",\"homeVideoContent\"],category:[\"category\",\"categoryContent\"],detail:[\"detail\",\"detailContent\"],search:[\"search\",\"searchContent\"],play:[\"play\",\"player\",\"playerContent\"],player:[\"player\",\"play\",\"playerContent\"]})[method]||[method];let api=null,selected=\"\";for(const name of names){api=candidates.find(x=>x&&typeof x[name]===\"function\");if(api){selected=name;break;}}if(!api)throw Error(\"缺少片源函式\");if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");const args=JSON.parse(raw);if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];if(selected===\"homeContent\"&&args.length===0)args.push(true);const value=await api[selected](...args);return typeof value===\"string\"?value:JSON.stringify(value);})")
-if err != nil {
-return "", err
+	if err != nil {
+		return "", err
+	}
+	call, ok := goja.AssertFunction(fn)
+	if !ok {
+		return "", errors.New("片源介面無效")
+	}
+	v, err := call(goja.Undefined(), vm.ToValue(req.Method), vm.ToValue(string(args)))
+	if err != nil {
+		return "", errors.New("片源 JS 執行失敗")
+	}
+	if obj, ok := v.(*goja.Object); ok && obj.ExportType() == reflect.TypeOf((*goja.Promise)(nil)) {
+		p, ok := obj.Export().(*goja.Promise)
+		if !ok || p == nil {
+			return "", errors.New("片源 JS 非同步回傳格式無效")
+		}
+		switch p.State() {
+		case goja.PromiseStatePending:
+			return "", errWorkerPromisePending
+		case goja.PromiseStateRejected:
+			if req.Method == "accountParse" || req.Method == "accountRequest" {
+				if code := accountErrorCode(p.Result()); code != "" {
+					return "", errors.New(code)
+				}
+			}
+			return "", errWorkerPromiseRejected
+		case goja.PromiseStateFulfilled:
+			v = p.Result()
+		default:
+			return "", errors.New("片源 JS 非同步狀態無效")
+		}
+	}
+	str, ok := v.(goja.String)
+	if !ok || str.Length() > ResultLimit {
+		return "", errors.New("片源結果格式無效")
+	}
+	result = str.String()
+	if len(result) > ResultLimit || !json.Valid([]byte(result)) {
+		return "", errors.New("片源回傳非 JSON 或超過上限")
+	}
+	switch req.Method {
+	case "meta", "feed", "home", "homeVod", "category", "detail", "search", "play", "player", "danmaku", "accountRequest", "accountParse":
+		var envelope map[string]json.RawMessage
+		if json.Unmarshal([]byte(result), &envelope) != nil || envelope == nil {
+			return "", errors.New("片源模組必須回傳 JSON 物件")
+		}
+	}
+	return result, nil
 }
-call, ok := goja.AssertFunction(fn)
-if !ok {
-return "", errors.New("片源介面無效")
+
+var accountErrorCodePattern = regexp.MustCompile(`ACCOUNT_(?:SECONDARY_VERIFICATION_REQUIRED|CHALLENGE_REQUIRED|BUSINESS_-?[0-9]{1,9})`)
+
+// accountErrorCode extracts only the stable account failure class from a JS
+// rejection, mirroring THLRedGuo's accountParse mapping. Arbitrary JS error
+// text never crosses the boundary.
+func accountErrorCode(value goja.Value) string {
+	if value == nil {
+		return ""
+	}
+	text := value.String()
+	if len(text) > 4096 {
+		text = text[:4096]
+	}
+	return accountErrorCodePattern.FindString(text)
 }
-v, err := call(goja.Undefined(), vm.ToValue(req.Method), vm.ToValue(string(args)))
-if err != nil {
-return "", errors.New("片源 JS 執行失敗")
-}
-if obj, ok := v.(*goja.Object); ok && obj.ExportType() == reflect.TypeOf((*goja.Promise)(nil)) {
-p, ok := obj.Export().(*goja.Promise)
-if !ok || p == nil {
-return "", errors.New("片源 JS 非同步回傳格式無效")
-}
-switch p.State() {
-case goja.PromiseStatePending:
-return "", errWorkerPromisePending
-case goja.PromiseStateRejected:
-return "", errWorkerPromiseRejected
-case goja.PromiseStateFulfilled:
-v = p.Result()
-default:
-return "", errors.New("片源 JS 非同步狀態無效")
-}
-}
-str, ok := v.(goja.String)
-if !ok || str.Length() > ResultLimit {
-return "", errors.New("片源結果格式無效")
-}
-result = str.String()
-if len(result) > ResultLimit || !json.Valid([]byte(result)) {
-return "", errors.New("片源回傳非 JSON 或超過上限")
-}
-switch req.Method {
-case "meta", "feed", "home", "homeVod", "category", "detail", "search", "play", "player", "danmaku":
-var envelope map[string]json.RawMessage
-if json.Unmarshal([]byte(result), &envelope) != nil || envelope == nil {
-return "", errors.New("片源模組必須回傳 JSON 物件")
-}
-}
-return result, nil
+
+func installHostBridge(vm *goja.Runtime, host *HostBridge) error {
+	entropy := make([]byte, 64)
+	if _, err := rand.Read(entropy); err != nil {
+		return errors.New("宿主熵來源不可用")
+	}
+	if err := vm.Set("__dtvHostEntropy", hex.EncodeToString(entropy)); err != nil {
+		return errors.New("宿主橋接初始化失敗")
+	}
+	if err := vm.Set("__native_save_device", func(raw string) {
+		if len(raw) > 0 && len(raw) <= 8192 {
+			host.SavedDevice = raw
+		}
+	}); err != nil {
+		return errors.New("宿主橋接初始化失敗")
+	}
+	device := "null"
+	if host.DeviceJSON != "" && len(host.DeviceJSON) <= 8192 && json.Valid([]byte(host.DeviceJSON)) {
+		device = host.DeviceJSON
+	}
+	accountActive := "false"
+	if host.AccountActive {
+		accountActive = "true"
+	}
+	_, err := vm.RunString("globalThis.__hongguoEntropy=__dtvHostEntropy;delete globalThis.__dtvHostEntropy;" +
+		"globalThis.__hongguoAccountActive=" + accountActive + ";" +
+		"globalThis.__hongguoCachedDevice=" + device + ";" +
+		"if(globalThis.__hongguoCachedDevice===null)delete globalThis.__hongguoCachedDevice;")
+	if err != nil {
+		return errors.New("宿主橋接初始化失敗")
+	}
+	return nil
 }

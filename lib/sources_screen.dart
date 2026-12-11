@@ -9,6 +9,7 @@ import 'app_layout.dart';
 import 'core_bridge.dart';
 import 'local_store.dart';
 import 'models.dart';
+import 'pure_core_adapter.dart';
 import 'source_status.dart';
 import 'ui_localization.dart';
 
@@ -47,17 +48,20 @@ class _SourcesScreenState extends State<SourcesScreen> {
   Timer? _timer;
   bool _polling = false;
   int _ticks = 0;
-  HongguoUpdateStatus? _moduleStatus;
+  PureCoreModuleStatus? _moduleStatus;
   int? _moduleEpoch;
   bool _moduleStatusError = false;
 
-  bool get _canReadModuleStatus => !widget.store.locked &&
+  bool get _canReadModuleStatus =>
+      !widget.store.locked &&
       widget.store.sources.any((source) => source.id == 'hongguo') &&
-      widget.store.allowsSource('hongguo') && widget.repository is NativeRepository;
+      widget.store.allowsSource('hongguo') &&
+      widget.repository is NativeRepository;
 
-  HongguoUpdateStatus? get _visibleModuleStatus =>
+  PureCoreModuleStatus? get _visibleModuleStatus =>
       _canReadModuleStatus && _moduleEpoch == widget.store.profileEpoch
-          ? _moduleStatus : null;
+      ? _moduleStatus
+      : null;
 
   ScrollController _healthScrollController(String id) =>
       _healthScrollControllers.putIfAbsent(id, ScrollController.new);
@@ -67,10 +71,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
     () => FocusNode(debugLabel: 'source-health-$id'),
   );
 
-  KeyEventResult _scrollHealthWithRemote(
-    String id,
-    KeyEvent event,
-  ) {
+  KeyEventResult _scrollHealthWithRemote(String id, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
@@ -109,7 +110,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
       _ticks++;
       if (_ticks % 2 == 0 &&
           (_statuses.values.any((status) => status.running) ||
-              _visibleModuleStatus?.checking == true ||
+              _visibleModuleStatus == null ||
               _ticks % 10 == 0)) {
         unawaited(_refresh());
       }
@@ -165,15 +166,22 @@ class _SourcesScreenState extends State<SourcesScreen> {
 
   Future<void> _refreshModuleStatus(int epoch) async {
     try {
-      final result = await (widget.repository as NativeRepository).hongguoUpdateStatus();
-      if (!mounted || !_canReadModuleStatus || epoch != widget.store.profileEpoch) return;
+      final result = await (widget.repository as NativeRepository)
+          .pureCoreStatus(force: true);
+      if (!mounted ||
+          !_canReadModuleStatus ||
+          epoch != widget.store.profileEpoch)
+        return;
       setState(() {
         _moduleEpoch = epoch;
-        _moduleStatus = HongguoUpdateStatus.fromJson(result);
+        _moduleStatus = result;
         _moduleStatusError = false;
       });
     } catch (_) {
-      if (!mounted || !_canReadModuleStatus || epoch != widget.store.profileEpoch) return;
+      if (!mounted ||
+          !_canReadModuleStatus ||
+          epoch != widget.store.profileEpoch)
+        return;
       setState(() {
         _moduleEpoch = epoch;
         _moduleStatus = null;
@@ -185,27 +193,33 @@ class _SourcesScreenState extends State<SourcesScreen> {
   Widget _moduleDiagnostics() {
     final module = _visibleModuleStatus;
     return Column(
-      key: const ValueKey('hongguo-update-diagnostics'),
+      key: const ValueKey('hongguo-module-diagnostics'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Divider(height: 28),
-        Text('JS 自動更新狀態', style: Theme.of(context).textTheme.titleMedium),
+        Text('紅果 JS 模組', style: Theme.of(context).textTheme.titleMedium),
         if (module == null)
-          Text(_moduleEpoch == widget.store.profileEpoch && _moduleStatusError
-              ? '無法取得更新狀態' : '讀取更新狀態中')
+          Text(
+            _moduleEpoch == widget.store.profileEpoch && _moduleStatusError
+                ? '無法取得模組狀態'
+                : '讀取模組狀態中',
+          )
         else ...[
           const SizedBox(height: 8),
-          Text('更新服務：${module.configurationLabel}'),
-          Text('更新探針：${module.probeLabel}'),
-          Text('單檔 JS：${module.reviewLabel}'),
-          if (module.reviewReasonLabel.isNotEmpty)
-            Text('審查診斷：${module.reviewReasonLabel}'),
-          Text('舊版清除：${module.cleanupLabel}'),
-          Text('播放模組：${module.activationLabel}'),
-          if (module.checking) const LinearProgressIndicator(),
+          Text('版本：${module.version.isEmpty ? '未知' : module.version}'),
+          Text(
+            '狀態：${module.enabled ? '已啟用' : '已停用'}'
+            '${module.conflict ? ' · 版本衝突' : ''}',
+          ),
+          Text('簽章：${module.signingConfigured ? '已注入（本機）' : '本機未注入'}'),
+          Text(
+            '裝置 session：${module.guestSessionPresent ? '已建立' : '尚未建立'}'
+            ' · 帳號介面：${module.accountSupported ? '支援' : '目前模組版本不支援'}',
+          ),
+          if (module.error.isNotEmpty) Text('狀態訊息：${module.error}'),
         ],
         const SizedBox(height: 4),
-        const Text('探針及離線審查通過不代表正片播放已啟用。'),
+        const Text('紅果片源由內建 JS 模組提供；未注入簽章時顯示正式失敗狀態。'),
       ],
     );
   }
@@ -261,15 +275,13 @@ class _SourcesScreenState extends State<SourcesScreen> {
     }
     final module = source.id == 'hongguo' ? _visibleModuleStatus : null;
     if (module != null) {
-      text.writeln('JS 自動更新狀態');
-      text.writeln(module.configurationLabel);
-      text.writeln(module.probeLabel);
-      text.writeln(module.reviewLabel);
-      if (module.reviewReasonLabel.isNotEmpty) {
-        text.writeln('審查診斷：${module.reviewReasonLabel}');
-      }
-      text.writeln(module.cleanupLabel);
-      text.writeln(module.activationLabel);
+      text.writeln('紅果 JS 模組');
+      text.writeln(
+        '版本 ${module.version} · ${module.enabled ? '已啟用' : '已停用'}'
+        ' · 簽章${module.signingConfigured ? '已注入' : '未注入'}'
+        '${module.conflict ? ' · 版本衝突' : ''}',
+      );
+      if (module.error.isNotEmpty) text.writeln(module.error);
     }
     if (status.error.isNotEmpty) text.writeln(status.error);
     if (status.storageError.isNotEmpty) text.writeln(status.storageError);
@@ -295,12 +307,12 @@ class _SourcesScreenState extends State<SourcesScreen> {
       if (Platform.isAndroid) {
         final result = await const MethodChannel('duanju/device')
             .invokeMapMethod<String, dynamic>(
-          'exportDiagnosticText',
-          <String, dynamic>{
-            'text': '$content\n',
-            'fileNamePrefix': 'DTV-片源診斷-${source.id}',
-          },
-        );
+              'exportDiagnosticText',
+              <String, dynamic>{
+                'text': '$content\n',
+                'fileNamePrefix': 'DTV-片源診斷-${source.id}',
+              },
+            );
         savedPath = result?['path'] as String?;
       } else {
         final directory = await getApplicationDocumentsDirectory();
@@ -363,15 +375,16 @@ class _SourcesScreenState extends State<SourcesScreen> {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: widget.store,
     builder: (context, _) {
-      final sources = sourceDiagnosticsSources(
-        enabledSources: widget.store.sources,
-        administratorPasswordConfigured:
-            widget.store.administratorPasswordConfigured,
-      )..sort((a, b) {
-          final aFirst = a.id == widget.initialSource ? 0 : 1;
-          final bFirst = b.id == widget.initialSource ? 0 : 1;
-          return aFirst.compareTo(bFirst);
-        });
+      final sources =
+          sourceDiagnosticsSources(
+            enabledSources: widget.store.sources,
+            administratorPasswordConfigured:
+                widget.store.administratorPasswordConfigured,
+          )..sort((a, b) {
+            final aFirst = a.id == widget.initialSource ? 0 : 1;
+            final bFirst = b.id == widget.initialSource ? 0 : 1;
+            return aFirst.compareTo(bFirst);
+          });
       final sourceGroups = SourceGroup.fromSources(sources);
       final viewPaddingBottom = MediaQuery.viewPaddingOf(context).bottom;
       final paddingBottom = MediaQuery.paddingOf(context).bottom;
@@ -411,7 +424,8 @@ class _SourcesScreenState extends State<SourcesScreen> {
                         ),
                         childrenPadding: const EdgeInsets.all(8),
                         children: [
-                          for (final source in group.sources) _sourceCard(source),
+                          for (final source in group.sources)
+                            _sourceCard(source),
                         ],
                       ),
                     )
@@ -485,7 +499,9 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 child: SelectableText(
                   '${taskErrorLabel}${uiTraditional(taskError)}',
                   style: TextStyle(
-                    color: taskErrorIsPlaybackCheck ? colors.error : colors.tertiary,
+                    color: taskErrorIsPlaybackCheck
+                        ? colors.error
+                        : colors.tertiary,
                   ),
                 ),
               ),
@@ -533,7 +549,9 @@ class _SourcesScreenState extends State<SourcesScreen> {
                                     Text(uiTraditional(health.label)),
                                     Text(
                                       sourceTimestamp(health.checkedAt),
-                                      style: Theme.of(context).textTheme.bodySmall,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.bodySmall,
                                     ),
                                   ],
                                 ),
@@ -620,9 +638,9 @@ class _SourcesScreenState extends State<SourcesScreen> {
                                               step.httpStatus > 0)
                                             Text(
                                               '${step.host}${step.httpStatus > 0 ? ' · HTTP ${step.httpStatus}' : ''} · ${step.elapsedMs} ms',
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .bodySmall,
+                                              style: Theme.of(
+                                                context,
+                                              ).textTheme.bodySmall,
                                             ),
                                         ],
                                       ),

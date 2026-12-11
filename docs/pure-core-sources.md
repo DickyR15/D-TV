@@ -1,34 +1,37 @@
 # pure_core/sources 內建 JS 模組
 
 D TV 1.0.8 採 THLRedGuo 的 preset 方式整合 CatPawOpen/CatVodOpen spider
-模組：模組隨程式內建，首次啟動自動匯入本機目錄並預設啟用，並以正式
-UI 片源「官方免費短劇」（`hongguo-js`）接入主首頁與播放，不取代原生
-紅果。
+模組：模組隨程式內建，首次啟動自動匯入本機目錄並預設啟用。模組就是
+紅果片源本身，取代原內建紅果 provider，同 id、同名，片源清單只出現
+一個「紅果」。
 
-## UI 片源「官方免費短劇」
+## UI 片源「紅果」（JS 模組）
 
-- 片源身分 `hongguo-js:<seriesId>` 與原生紅果 `hongguo:<seriesId>`
-  完全隔離：收藏、觀看紀錄、預載與詳情快取互不混用；非管理員使用者
-  需經片源授權才可使用（比照一般片源，預設開啟）。
+- 片源身分 `hongguo:<seriesId>` 與原內建紅果相同：收藏、觀看紀錄、
+  續播與預載身分延續；短暫存在的 `hongguo-js` 身分紀錄會遷移為
+  `hongguo`。非管理員使用者需經片源授權才可使用（預設開啟）。
 - 首頁切換、分類 chips、搜尋（含建議）、詳情、分集、seasons、播放器
   與下一集預載全部走既有 UI 元件；資料由 `NativeRepository` 路由到
   `pureCoreInvoke('hongguo', …)`，經 `lib/pure_core_adapter.dart`
   嚴格解析（詳情分集驗證 player URL 主機/路徑/series/video id）。
-  詳情頁不做投機預載（比照原生紅果），播放器下一集預載照常。
+  詳情頁不做投機預載，播放器下一集預載照常。榜單（rankingBoards/
+  rankings）與推薦（recommendations）亦由模組提供；feed 以「推薦流」
+  分類接通（scope-offset 分頁），danmaku 以播放器彈幕開關/overlay 接通
+  （依 nextMs 分頁載入，失敗時 overlay 為空、不捏造）。
 - 停用、未注入簽章、版本 conflict 或 JS 失敗時顯示正式失敗 UI
   （既有 StatusPanel 等），錯誤碼 `pure_core_disabled` /
   `pure_core_signing_missing` / `pure_core_conflict` 並指引
-  設定→模組管理；不捏造資料、不 fallback 原生紅果、不退回離線預覽。
+  設定→模組管理；不捏造資料、不 fallback 其他路徑、不退回離線預覽。
   背景片源任務與追劇檢查亦映射模組狀態，不持續報錯。
 - 設定→模組管理頂部顯示模組名稱/版本/啟用開關/簽章狀態/conflict/
   錯誤；切換啟用後清除目錄與詳情快取。外部 JS 模組仍僅離線預覽，
   與內建 preset 是不同狀態。
-- 封面走既有原生封面快取（native 僅對 cover/prepareCover 將
-  `hongguo-js` alias 至紅果封面路徑）；其餘原生 action 明確拒絕
-  `hongguo-js` 身分，Dart 路由漏接時失敗關閉，永不 fallback 原生紅果。
+- 封面走既有封面快取；native 守衛拒絕所有紅果原生 provider action
+  （catalog/detail/resolve/下載/投屏/榜單/推薦/建議等），僅放行封面與
+  既有下載檔案的本機播放，Dart 路由漏接時失敗關閉，永不 fallback。
 - `accessible_count` 為模組硬編碼 0、無 VIP 資訊，UI 保持 VIP 狀態
-  未知，不宣稱免費；下載與投屏不支援並回報正式錯誤。榜單/推薦/
-  danmaku 本階段不接（`hasRankings` 為 false）。
+  未知，不宣稱免費；新下載與投屏不支援並回報正式錯誤，既有下載檔案
+  仍可本機播放。
 
 ## 目錄與生命週期
 
@@ -57,7 +60,9 @@ UI 片源「官方免費短劇」（`hongguo-js`）接入主首頁與播放，�
   `meta/home/homeVod/category/search/detail/play/suggestions/
   rankingBoards/rankings/recommendations/seriesSeasons/danmaku/feed`，
   結果經 Core Bridge（`pureCoreInvoke`）回傳 Flutter；UI 目前接線
-  home/category/search/suggestions/detail/seriesSeasons/play。
+  home/category/search/suggestions/detail/seriesSeasons/play/
+  rankingBoards/rankings/recommendations/feed/danmaku。每次 invoke 為新 Goja VM，
+  模組分頁游標不跨 invoke 保留，深分頁（第 3 頁起）可能回空。
   目錄/分類/搜尋建議/預載的 invoke 納入既有 read 取消機制。
 - 宿主 shim（`native/jsworker/host_shims.go`）補齊通用介面，僅在模組
   執行環境內安裝、不改變其他 JS 路徑的權限：`fetch`（僅核准網域
@@ -65,8 +70,33 @@ UI 片源「官方免費短劇」（`hongguo-js`）接入主首頁與播放，�
   （靜默）、`setTimeout/clearTimeout/setInterval/clearInterval`（有界）、
   `TextEncoder/TextDecoder`、`atob/btoa`、`URL/URLSearchParams`、
   `crypto.getRandomValues`、HTML/JSON 長整數相容。`Buffer`/crypto-js
-  由模組自行打包。宿主不提供檔案系統、程序、帳號憑證或解密橋接，
-  不繞過登入/付費牆/DRM/簽章。
+  由模組自行打包。宿主不提供檔案系統、程序或解密橋接，
+  不繞過登入/付費牆/DRM/簽章/二次驗證。
+
+## 簽章/session/帳號宿主橋接（比照 THLRedGuo）
+
+- 可信判定：安裝位元組與內建 preset（佔位符版或本機簽章注入版）雜湊
+  完全一致才為 trusted，比照原作者 bundled-hash 檢查。僅 trusted 腳本
+  取得 guest device session 與帳號介面；本機較新版模組照常執行但無
+  session、無帳號能力，被竄改腳本不執行。
+- Guest device session：模組自行註冊裝置後經 `__native_save_device`
+  交給宿主，宿主驗證 iid/device_id 格式後存於
+  `pure_core/sources/.session/hongguo-device.json`（0600，不入 log/
+  狀態回報），後續 invoke 預載為 `__hongguoCachedDevice` 並提供
+  `__hongguoEntropy`，使裝置身分跨 Goja VM 穩定。讀取類 invoke 失敗
+  且已有 session 時，宿主清除 session 並重試一次讓模組重新註冊
+  （play 不在此重試）。啟動 import 即預載/驗證 session，模組管理頁
+  顯示 session 是否已建立（不顯示值）。
+- 簽章快取刷新：每次 invoke 前重跑 import，重讀本機
+  `.signing/hongguo.json` 並僅注入雜湊驗證通過的內建腳本；新增/輪替
+  簽章設定不需重啟即生效。非內建/被竄改腳本永不取得簽章注入。
+- 帳號橋接：`accountRequest`/`accountParse` 僅 trusted 且模組有匯出
+  時可用；二次驗證（SECONDARY_VERIFICATION_REQUIRED）與挑戰
+  （CHALLENGE_REQUIRED）以正式錯誤呈現，不繞過。目前內建
+  1.1.0-dev.23 preset 無帳號匯出，D-TV 亦無既有紅果帳號流程，
+  模組管理頁明示「目前模組版本不支援」，不留死入口、不捏造帳號資料。
+  與原作者差距：THLRedGuo 另有 QR 掃碼登入與帳號資料 UI，待模組
+  提供帳號匯出後再接。
 - `play` 結果僅以原生 verified playback plan 回傳 Flutter（URL 主機須
   在模組媒體網域清單內、拒絕 userinfo/fragment、媒體標頭 allowlist
   且排除 Authorization/Cookie、帶入經驗證的 quality/qualities/
@@ -91,9 +121,16 @@ log 或報告。
 佔位符都存在才注入）。請將 `.signing` 目錄權限設為 0700、
 `hongguo.json` 設為 0600（Windows 請限制為本人帳戶可讀），不要同步
 或分享該檔案。下次啟動匯入時只替換本機副本的佔位符，注入後腳本
-權限設為 0600，材料不寫入 log 或狀態回報。未注入時「官方免費短劇」
-片源失敗關閉並顯示正式錯誤（模組 meta 仍可查詢），原生紅果目錄/
-詳情/播放不受影響。
+權限設為 0600，材料不寫入 log 或狀態回報。未注入時紅果片源失敗關閉
+並顯示正式錯誤（模組 meta 仍可查詢），不改用其他路徑。
+
+## Windows CRLF 完整性修復
+
+`.gitattributes` 對 `*.js`/`*.json` 固定 `eol=lf`，避免 Windows
+checkout 將 embed 腳本轉為 CRLF 而改變位元組。Go 端另有防禦：embed
+內容或本機副本僅在 CRLF 正規化後雜湊與釘住 SHA-256 完全一致時才
+採用/修復；已損壞的匯入（衝突標記、被停用）會在升級後自動重新匯入
+並恢復預設啟用。任意竄改仍標記 conflict 並拒絕執行，檢查不放寬。
 
 ## 授權
 

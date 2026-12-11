@@ -139,3 +139,123 @@ func TestPureCoreInvokeMeta(t *testing.T) {
 		t.Fatalf("placeholder module must report unconfigured signing: %v", meta)
 	}
 }
+
+func TestPureCoreCRLFCheckoutAndDamagedInstallRepair(t *testing.T) {
+	// A CRLF-mangled embedded script is accepted only when its normalized
+	// bytes match the pinned digest exactly.
+	lf := "line1\nline2\n"
+	preset := pureCorePreset{script: strings.ReplaceAll(lf, "\n", "\r\n"),
+		SHA256: sha256Hex([]byte(lf))}
+	if script, ok := verifiedBundledScript(preset); !ok || script != lf {
+		t.Fatalf("CRLF embedded script not normalized: %q %v", script, ok)
+	}
+	preset.script = "line1\r\ntampered\r\n"
+	if _, ok := verifiedBundledScript(preset); ok {
+		t.Fatal("tampered CRLF script must fail integrity")
+	}
+
+	// An install damaged by the CRLF bug (mangled copy, conflict flag,
+	// disabled) is re-imported and restored to default-enabled on upgrade,
+	// without the user deleting anything by hand.
+	root := t.TempDir()
+	importPureCorePresets(root)
+	dir := pureCoreSourcesDir(root)
+	scriptPath := filepath.Join(dir, "hongguo.js")
+	original, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mangled := strings.ReplaceAll(string(original), "\n", "\r\n")
+	if err := os.WriteFile(scriptPath, []byte(mangled), 0644); err != nil {
+		t.Fatal(err)
+	}
+	state := readPureCoreState(dir)
+	state.Modules["hongguo"].Enabled = false
+	state.Modules["hongguo"].Conflict = true
+	body, _ := json.Marshal(state)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	status := importPureCorePresets(root)
+	entry, _ := status["modules"].([]any)[0].(map[string]any)
+	if entry["enabled"] != true || entry["origin"] != "bundled-preset-repaired" ||
+		entry["conflict"] == true || entry["error"] != nil {
+		t.Fatalf("repair entry = %v", entry)
+	}
+	if entry["name"] != "紅果" {
+		t.Fatalf("module must carry the Hongguo name: %v", entry)
+	}
+	repaired, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sha256Hex(repaired) != hongguoPresetSHA256 {
+		t.Fatal("repaired install must match the pinned digest")
+	}
+	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err != nil {
+		t.Fatalf("repaired module must execute: %v", err)
+	}
+	// A later intentional disable is still preserved.
+	if _, err := setPureCoreModuleEnabled(root, "hongguo", false); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ = importPureCorePresets(root)["modules"].([]any)[0].(map[string]any)
+	if entry["enabled"] != false {
+		t.Fatalf("intentional disable after repair not preserved: %v", entry)
+	}
+}
+
+func TestGuestDeviceSessionBridge(t *testing.T) {
+	root := t.TempDir()
+	importPureCorePresets(root)
+	dir := pureCoreSourcesDir(root)
+	if loadGuestDeviceSession(dir, sourceHongguo) != "" {
+		t.Fatal("session should start empty")
+	}
+	saveGuestDeviceSession(dir, sourceHongguo, `{"iid":"bad","device_id":"12345678902"}`)
+	if loadGuestDeviceSession(dir, sourceHongguo) != "" {
+		t.Fatal("invalid device must not persist")
+	}
+	saveGuestDeviceSession(dir, sourceHongguo,
+		`{"iid":"12345678901","device_id":"12345678902","cdid":"abc","nested":{"x":1}}`)
+	loaded := loadGuestDeviceSession(dir, sourceHongguo)
+	if !strings.Contains(loaded, "12345678901") || strings.Contains(loaded, "nested") {
+		t.Fatalf("unexpected stored session %s", loaded)
+	}
+	info, err := os.Stat(guestDeviceSessionPath(dir, sourceHongguo))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("session file must be 0600: %v %v", info, err)
+	}
+	status := importPureCorePresets(root)
+	modules, _ := status["modules"].([]any)
+	entry, _ := modules[0].(map[string]any)
+	if entry["trusted"] != true || entry["guestSessionPresent"] != true {
+		t.Fatalf("status bridge fields wrong: %v", entry)
+	}
+	if entry["accountSupported"] != false {
+		t.Fatalf("bundled preset has no account exports: %v", entry)
+	}
+	clearGuestDeviceSession(dir, sourceHongguo)
+	if loadGuestDeviceSession(dir, sourceHongguo) != "" {
+		t.Fatal("session should clear")
+	}
+}
+
+func TestPureCoreAccountGateAndFeedNetwork(t *testing.T) {
+	root := t.TempDir()
+	importPureCorePresets(root)
+	// The bundled 1.1.0-dev.23 preset exports no account interface: the
+	// bridge must fail formally instead of fabricating an account flow.
+	if _, err := invokePureCoreModule(context.Background(), root, sourceHongguo,
+		"accountParse", []any{"profile", "{}"}); err == nil ||
+		!strings.Contains(err.Error(), "不支援帳號介面") {
+		t.Fatalf("expected account-unsupported error, got %v", err)
+	}
+	// Feed is a network method now: without local signing it fails closed
+	// inside the module instead of being rejected as offline-only.
+	if _, err := invokePureCoreModule(context.Background(), root, sourceHongguo,
+		"feed", []any{1, ""}); err == nil ||
+		strings.Contains(err.Error(), "離線") {
+		t.Fatalf("feed must reach the module and fail closed, got %v", err)
+	}
+}

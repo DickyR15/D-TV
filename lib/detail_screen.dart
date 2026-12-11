@@ -16,7 +16,7 @@ import 'remote_widgets.dart';
 import 'widgets.dart';
 import 'ui_localization.dart';
 import 'sources_screen.dart';
-import 'source_status.dart';
+import 'pure_core_adapter.dart';
 import 'episode_browser.dart';
 import 'playback_preloader.dart';
 
@@ -410,30 +410,35 @@ class _DetailScreenState extends State<DetailScreen> {
       return;
     }
     // Do not create an MPV/VideoController merely to report a known
-    // missing playback module. The native resolver remains authoritative.
+    // disabled/unconfigured Hongguo JS module.
     if (detail.drama.source == 'hongguo' &&
         widget.repository is NativeRepository) {
       if (_checkingHongguoModule) return;
       _checkingHongguoModule = true;
       try {
-        HongguoUpdateStatus? module;
+        PureCoreModuleStatus? module;
         try {
-          module = HongguoUpdateStatus.fromJson(
-            await (widget.repository as NativeRepository).hongguoUpdateStatus(),
-          );
+          module = await (widget.repository as NativeRepository)
+              .pureCoreStatus();
         } catch (_) {
-          // Older or unavailable status interface: retain normal resolver
-          // behavior rather than misreporting module state.
+          // Unavailable status interface: retain normal resolver behavior
+          // rather than misreporting module state.
         }
         if (!mounted || _profileEpoch != widget.store.profileEpoch ||
             widget.store.locked || !widget.store.allowsSource('hongguo') ||
             !identical(_detail, detail)) return;
-        if (module?.playbackInactive == true) {
+        if (module != null && !module.ready) {
           final showDiagnostics = await showDialog<bool>(
             context: context,
             builder: (dialogContext) => AlertDialog(
-              title: const Text('紅果播放模組尚未啟用'),
-              content: Text(module!.playbackUnavailableMessage),
+              title: const Text('紅果模組尚未就緒'),
+              content: Text(
+                module!.conflict
+                    ? '紅果 JS 模組版本衝突，請至設定→模組管理處理。'
+                    : !module.enabled
+                    ? '紅果 JS 模組已停用，請至設定→模組管理啟用。'
+                    : '紅果 JS 模組本機未注入簽章，請至設定→模組管理查看說明。',
+              ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(dialogContext, false),

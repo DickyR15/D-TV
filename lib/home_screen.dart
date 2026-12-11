@@ -152,8 +152,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool get _searchSuggestions =>
       _group.sources.any((source) => source.searchSuggestions);
 
-  /// Suggestions follow the single selected source (native Hongguo or the
-  /// pure hongguo-js module); a multi-source group keeps native suggestions.
+  /// Suggestions follow the single selected source; a multi-source group
+  /// keeps Hongguo (JS module) suggestions.
   Future<List<String>> Function(String)? get _suggestionsClosure {
     if (!_searchSuggestions) return null;
     final sources = _group.sources;

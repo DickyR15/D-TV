@@ -16,6 +16,7 @@ import 'player_fullscreen_layout_policy.dart';
 import 'app_theme.dart';
 import 'back_safe_dialog.dart';
 import 'core_bridge.dart';
+import 'danmaku_overlay.dart';
 import 'cast_screen.dart';
 import 'google_cast.dart';
 import 'desktop_mini_window_policy.dart';
@@ -181,6 +182,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   DateTime? _lastNestedRoutePopAt;
   int _mobileTab = 0;
   bool _autoAdvance = true;
+  bool _danmakuEnabled = false;
   bool _advancingOfficialSeason = false;
   bool _showTelevisionClock = true;
   Timer? _sleepTimer;
@@ -4998,8 +5000,38 @@ class _PlayerScreenState extends State<PlayerScreen>
     final layeredControls = Stack(
       fit: StackFit.expand,
       children: [
-        if (!hideOverlayForPictureInPicture)
-        controls,
+        if (!hideOverlayForPictureInPicture &&
+            widget.detail.drama.source == 'hongguo' &&
+            widget.repository is NativeRepository)
+          Positioned.fill(
+            child: DanmakuOverlay(
+              repository: widget.repository as NativeRepository,
+              drama: widget.detail.drama,
+              episode: widget.detail.episodes[_index],
+              position: _player.stream.position,
+              enabled: _danmakuEnabled,
+            ),
+          ),
+        if (!hideOverlayForPictureInPicture) controls,
+        if (!hideOverlayForPictureInPicture &&
+            widget.detail.drama.source == 'hongguo')
+          Positioned(
+            top: 8,
+            right: 8,
+            child: SafeArea(
+              child: IconButton(
+                tooltip: _danmakuEnabled ? '關閉彈幕' : '開啟彈幕',
+                icon: Icon(
+                  _danmakuEnabled
+                      ? Icons.subtitles_rounded
+                      : Icons.subtitles_off_rounded,
+                  color: Colors.white,
+                ),
+                onPressed: () =>
+                    setState(() => _danmakuEnabled = !_danmakuEnabled),
+              ),
+            ),
+          ),
       ],
     );
     return Theme(

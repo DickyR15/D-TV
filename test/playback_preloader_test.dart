@@ -123,14 +123,14 @@ void main() {
     expect(DiaryService.fullText, contains('reason=foreground_playback_required'));
   });
 
-  testWidgets('hongguo-js detail warming defers, next episode preloads', (
+  testWidgets('hongguo detail warming defers, next episode preloads', (
     tester,
   ) async {
     const pure = Drama(
-      id: 'hongguo-js:1234567890',
-      source: 'hongguo-js',
+      id: 'hongguo:1234567890',
+      source: 'hongguo',
       sourceId: '1234567890',
-      title: '官方免費短劇合成劇',
+      title: '紅果合成劇',
     );
     final repository = DetailPreloadRepository(
       const PlaybackPlan(url: 'https://example.test/pure-next.m3u8'),

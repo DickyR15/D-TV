@@ -1,29 +1,47 @@
 import 'models.dart';
+import 'ranking_models.dart';
 import 'source_status.dart';
 
-/// Pure Map-to-model adapter for the bundled pure_core JS module exposed as
-/// the formal UI source `hongguo-js` (官方免費短劇). It never fabricates
+/// Pure Map-to-model adapter for the bundled pure_core JS module, which
+/// is the Hongguo source itself (`hongguo`, 紅果). It never fabricates
 /// data, never grants playback permission by itself, and never forwards a
 /// module decryption key: playback uses only the native verified
 /// `playbackPlan` produced by the Go core.
+class DanmakuItem {
+  const DanmakuItem(this.timeMs, this.text, this.color);
+  final int timeMs;
+  final String text;
+  final int color;
+}
+
+class DanmakuPage {
+  const DanmakuPage(this.items, this.nextMs);
+  final List<DanmakuItem> items;
+  final int nextMs;
+}
+
 class PureCoreAdapter {
-  static const sourceId = 'hongguo-js';
+  static const sourceId = 'hongguo';
+  static const feedCategoryId = '__feed';
   static const moduleId = 'hongguo';
-  static const displayName = '官方免費短劇';
+  static const displayName = '紅果';
 
   static final _seriesId = RegExp(r'^[1-9][0-9]{9,29}$');
   static final _videoId = RegExp(r'^[1-9][0-9]{0,29}$');
 
   static bool isPureSource(String source) => source == sourceId;
 
-  /// Extracts the pure series id from a drama identity, or '' when the drama
-  /// does not belong to this source. Native Hongguo identities never match.
+  /// Extracts the series id from a Hongguo drama identity, or '' when the
+  /// drama does not belong to this source. Legacy hongguo-js identities
+  /// from stage-2 installs are accepted and treated as Hongguo.
   static String seriesIdOf(Drama drama) {
-    if (drama.source != sourceId) return '';
+    if (drama.source != sourceId && drama.source != 'hongguo-js') return '';
     final candidate = drama.sourceId.isNotEmpty
         ? drama.sourceId
         : drama.id.startsWith('$sourceId:')
         ? drama.id.substring(sourceId.length + 1)
+        : drama.id.startsWith('hongguo-js:')
+        ? drama.id.substring('hongguo-js:'.length)
         : '';
     return _seriesId.hasMatch(candidate) ? candidate : '';
   }
@@ -56,7 +74,7 @@ class PureCoreAdapter {
   static List<Map> _rows(Map<String, dynamic> root, String key) {
     final list = root[key];
     if (list is! List || list.length > 500) {
-      throw const FormatException('官方免費短劇目錄清單格式無效');
+      throw const FormatException('紅果目錄清單格式無效');
     }
     return list.whereType<Map>().toList(growable: false);
   }
@@ -92,7 +110,12 @@ class PureCoreAdapter {
           .take(20)
           .toList(growable: false),
       releaseStatus:
-          const ['upcoming', 'ongoing', 'finished', 'completed'].contains(status)
+          const [
+            'upcoming',
+            'ongoing',
+            'finished',
+            'completed',
+          ].contains(status)
           ? status
           : '',
     );
@@ -102,10 +125,13 @@ class PureCoreAdapter {
   static List<CatalogCategory> categories(Map<String, dynamic> reply) {
     final rows = reply['class'];
     if (rows is! List || rows.length > 200) {
-      throw const FormatException('官方免費短劇分類格式無效');
+      throw const FormatException('紅果分類格式無效');
     }
     final seen = <String>{};
-    final result = <CatalogCategory>[CatalogCategory.all];
+    final result = <CatalogCategory>[
+      CatalogCategory.all,
+      const CatalogCategory(feedCategoryId, '推薦流'),
+    ];
     for (final row in rows.whereType<Map>()) {
       final id = _text(row['type_id'], 200);
       final name = _text(row['type_name'], 80);
@@ -130,10 +156,27 @@ class PureCoreAdapter {
     return CatalogPage(items, page: page, hasMore: hasMore);
   }
 
+  /// danmaku() -> {episodeId, startMs, nextMs, items:[{timeMs,text,color}]}
+  static DanmakuPage danmaku(Map<String, dynamic> reply) {
+    final rows = reply['items'];
+    if (rows is! List || rows.length > 2000) {
+      throw const FormatException('紅果彈幕格式無效');
+    }
+    final items = <DanmakuItem>[];
+    for (final row in rows.whereType<Map>()) {
+      final text = _text(row['text'], 200);
+      final timeMs = _number(row['timeMs'], 86400000);
+      if (text.isEmpty) continue;
+      items.add(DanmakuItem(timeMs, text, _number(row['color'], 0xFFFFFF)));
+    }
+    items.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    return DanmakuPage(items, _number(reply['nextMs'], 86400000));
+  }
+
   static List<String> suggestions(Map<String, dynamic> reply) {
     final values = reply['items'];
     if (values is! List || values.length > 100) {
-      throw const FormatException('官方免費短劇搜尋建議格式無效');
+      throw const FormatException('紅果搜尋建議格式無效');
     }
     return values
         .map((value) => _text(value, 100))
@@ -217,16 +260,42 @@ class PureCoreAdapter {
       );
       return DramaDetail(verified, episodes);
     }
-    throw const FormatException('官方免費短劇查無此作品');
+    throw const FormatException('紅果查無此作品');
   }
 
   static List<DramaSeason> seasons(Map<String, dynamic> reply) {
     final seen = <String>{};
-    final result = <DramaSeason>[];
+    final rows = <(Drama, int, Map)>[];
     for (final row in _rows(reply, 'list')) {
       final drama = _drama(row);
       final number = _number(row['season'], 200);
       if (drama == null || number == 0 || !seen.add(drama.id)) continue;
+      rows.add((drama, number, row));
+    }
+    rows.sort((a, b) => a.$2.compareTo(b.$2));
+    // Shared series identity so season favorites/history merge exactly
+    // like the former built-in provider's records.
+    final groupId = rows.isEmpty ? '' : rows.first.$1.sourceId;
+    final result = <DramaSeason>[];
+    for (final (base, number, row) in rows) {
+      final drama = Drama(
+        id: base.id,
+        source: base.source,
+        sourceId: base.sourceId,
+        seriesGroupId: groupId,
+        seriesSeasonNumber: number,
+        title: base.title,
+        description: base.description,
+        cover: base.cover,
+        episodes: base.episodes,
+        episodesVerified: base.episodesVerified,
+        category: base.category,
+        heat: base.heat,
+        views: base.views,
+        onlineDate: base.onlineDate,
+        tags: base.tags,
+        releaseStatus: base.releaseStatus,
+      );
       final upcoming = drama.releaseStatus == 'upcoming';
       result.add(
         DramaSeason(
@@ -239,7 +308,6 @@ class PureCoreAdapter {
         ),
       );
     }
-    result.sort((a, b) => a.number.compareTo(b.number));
     return result;
   }
 
@@ -248,11 +316,11 @@ class PureCoreAdapter {
   static PlaybackPlan playbackPlan(Map<String, dynamic> reply) {
     final plan = reply['playbackPlan'];
     if (plan is! Map) {
-      throw const FormatException('官方免費短劇未回傳已驗證的播放計畫');
+      throw const FormatException('紅果未回傳已驗證的播放計畫');
     }
     final parsed = PlaybackPlan.fromJson(Map<String, dynamic>.from(plan));
     if (parsed.url.trim().isEmpty) {
-      throw const FormatException('官方免費短劇未回傳已驗證的播放計畫');
+      throw const FormatException('紅果未回傳已驗證的播放計畫');
     }
     // Rebuild without any decryption key: the plan must never carry one.
     return PlaybackPlan(
@@ -261,6 +329,60 @@ class PureCoreAdapter {
       quality: parsed.quality,
       qualities: parsed.qualities,
       expiresAt: parsed.expiresAt,
+    );
+  }
+
+  static final _boardId = RegExp(
+    r'^hongguo-app:(all|human|comic_series_rank|ai_playlet):[a-z0-9_]{1,80}$',
+  );
+
+  /// rankingBoards() -> {items: [{id, name, description, source}]}
+  static List<RankingBoard> rankingBoards(Map<String, dynamic> reply) {
+    final seen = <String>{};
+    final result = <RankingBoard>[];
+    for (final row in _rows(reply, 'items')) {
+      final id = row['id'];
+      final name = _text(row['name'], 80);
+      if (id is String &&
+          _boardId.hasMatch(id) &&
+          row['source'] == sourceId &&
+          name.isNotEmpty &&
+          seen.add(id)) {
+        result.add(
+          RankingBoard(
+            id: id,
+            source: sourceId,
+            name: name,
+            description: _text(row['description'], 200),
+          ),
+        );
+      }
+    }
+    return result;
+  }
+
+  /// rankings(board, page) -> {list: [vod rows with vod_rank/vod_metric]}
+  static RankingPage rankings(Map<String, dynamic> reply, int page) {
+    final seen = <String>{};
+    final items = <RankingItem>[];
+    for (final row in _rows(reply, 'list')) {
+      final drama = _drama(row);
+      final rank = _number(row['vod_rank'], 100000);
+      if (drama != null && rank > 0 && seen.add(drama.id)) {
+        items.add(
+          RankingItem(rank, drama, metric: _text(row['vod_metric'], 80)),
+        );
+      }
+    }
+    final pageCount = _number(reply['pagecount'], 100000);
+    return RankingPage(
+      items: items,
+      page: page,
+      hasMore:
+          items.isNotEmpty &&
+          (reply['hasMore'] == true ||
+              (reply['hasMore'] == null && pageCount > page)),
+      updatedText: _text(reply['updatedText'], 100),
     );
   }
 
@@ -314,6 +436,9 @@ class PureCoreModuleStatus {
     required this.enabled,
     required this.signingConfigured,
     required this.conflict,
+    this.trusted = false,
+    this.guestSessionPresent = false,
+    this.accountSupported = false,
     this.name = PureCoreAdapter.displayName,
     this.version = '',
     this.error = '',
@@ -324,6 +449,9 @@ class PureCoreModuleStatus {
   final bool enabled;
   final bool signingConfigured;
   final bool conflict;
+  final bool trusted;
+  final bool guestSessionPresent;
+  final bool accountSupported;
   final String name;
   final String version;
   final String error;
@@ -342,6 +470,9 @@ class PureCoreModuleStatus {
           enabled: map['enabled'] == true,
           signingConfigured: map['signingConfigured'] == true,
           conflict: map['conflict'] == true,
+          trusted: map['trusted'] == true,
+          guestSessionPresent: map['guestSessionPresent'] == true,
+          accountSupported: map['accountSupported'] == true,
           name: map['name'] as String? ?? PureCoreAdapter.displayName,
           version: map['version'] as String? ?? '',
           error: map['error'] as String? ?? '',

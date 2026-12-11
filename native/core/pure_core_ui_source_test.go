@@ -205,11 +205,45 @@ func TestHongguoJSNativeGuardAndCoverAlias(t *testing.T) {
 			t.Fatalf("%s must be allowed for hongguo-js cover: %v", action, err)
 		}
 	}
-	// Native Hongguo remains available and unaffected.
+	// The JS module replaced the built-in Hongguo provider: native actions
+	// for the hongguo identity fail closed, with no native fallback.
+	hongguoDrama := nativeDrama{ID: "hongguo:1234567890", Source: "hongguo"}
+	for _, action := range []string{
+		"catalog", "cached", "cachedPreview", "categories", "detail",
+		"seasons", "metadata", "followCheck", "resolve", "preload",
+		"prepareHandoff", "enqueueDownloads",
+		"sourceStatus", "sourceJob", "cancelSourceJob",
+		"recommendations", "cachedRecommendations", "suggestions",
+		"hongguoDevices", "hongguoUpdateStatus", "hongguoManifestCategories",
+	} {
+		input := nativeInput{Action: action, Source: "hongguo", Drama: hongguoDrama}
+		if err := nativeAuthorizeInput(input); err == nil {
+			t.Fatalf("native hongguo action must be rejected: %s", action)
+		}
+	}
+	if err := nativeAuthorizeInput(nativeInput{
+		Action: "cast", Command: "play", Drama: hongguoDrama,
+	}); err == nil {
+		t.Fatal("native hongguo cast must be rejected")
+	}
+	if err := nativeAuthorizeInput(nativeInput{
+		Action: "rankings", Board: "hongguo-hot",
+	}); err == nil {
+		t.Fatal("native hongguo ranking board must be rejected")
+	}
+	// Cover cache and already-downloaded local playback remain available.
+	for _, action := range []string{"cover", "prepareCover", "localPlayback"} {
+		if err := nativeAuthorizeInput(nativeInput{
+			Action: action, Drama: hongguoDrama,
+		}); err != nil {
+			t.Fatalf("%s must stay allowed for hongguo: %v", action, err)
+		}
+	}
+	// Other sources are unaffected.
 	if err := nativeAuthorizeInput(nativeInput{
 		Action: "detail",
-		Drama:  nativeDrama{ID: "hongguo:1234567890", Source: "hongguo"},
+		Drama:  nativeDrama{ID: "duoduo:123", Source: "duoduo"},
 	}); err != nil {
-		t.Fatalf("native hongguo detail must stay allowed: %v", err)
+		t.Fatalf("other source detail must stay allowed: %v", err)
 	}
 }

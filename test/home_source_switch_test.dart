@@ -51,12 +51,16 @@ void main() {
         FormFactor.television => const ValueKey('home-source-switch-tv'),
       };
       expect(find.byKey(key), findsOneWidget);
-      // The pure hongguo-js source is a formal primary home entry.
+      // The JS module is the Hongguo source itself: one entry, same name.
       expect(
         store.sources.map((source) => source.id),
-        contains('hongguo-js'),
+        contains('hongguo'),
       );
-      expect(SourceSite.byId('hongguo-js').name, '官方免費短劇');
+      expect(
+        store.sources.map((source) => source.id),
+        isNot(contains('hongguo-js')),
+      );
+      expect(SourceSite.byId('hongguo').name, '紅果');
       if (factor == FormFactor.window) {
         expect(find.byIcon(Icons.public_rounded), findsOneWidget);
       }

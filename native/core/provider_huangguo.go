@@ -20,14 +20,14 @@ import (
 )
 
 const (
-	sourceHuangguoAI    = "huangguoai"
-	sourceHuangguoVideo = "huangguo-video"
-	sourceHuangdou      = "huangdou"
-	sourceHongguo       = "hongguo"
-	sourceHuangju       = "huangju"
-	sourceYeguo         = "yeguo"
-	sourceDSD           = "dsd"
-	sourceCloudFront    = "cloudfront"
+	sourceHuangguoAI      = "huangguoai"
+	sourceHuangguoVideo   = "huangguo-video"
+	sourceHuangdou        = "huangdou"
+	sourceHongguo         = "hongguo"
+	sourceHuangju         = "huangju"
+	sourceYeguo           = "yeguo"
+	sourceDSD             = "dsd"
+	sourceCloudFront      = "cloudfront"
 	legacyKanmMovieSource = "kanmovie"
 	sourceDuoduo          = "duoduo"
 	sourceHanxiaoquan     = "hanxiaoquan"
@@ -37,9 +37,9 @@ const (
 	sourceIkanBot         = "ikanbot"
 	sourceSupJav          = "supjav"
 	sourcePPP             = "ppp"
-	sourceMadou            = "madou"
-	source91Porna          = "91porna"
-	sourceChaoliu          = "chaoliu"
+	sourceMadou           = "madou"
+	source91Porna         = "91porna"
+	sourceChaoliu         = "chaoliu"
 
 	providerMaxBodyBytes = 20 * 1024 * 1024
 	providerTimeout      = 12 * time.Second
@@ -120,10 +120,10 @@ func canonicalProviderSource(source string) string {
 	case "huangdou", "tideember.cc", "xqjurgek.top":
 		return sourceHuangdou
 	case "hongguo", "hongguoduanju.com", "hongguo-js":
-		// hongguo-js is the pure_core UI source. The alias exists only so
-		// cover/prepareCover reuse the native cover cache; nativeAuthorizeInput
-		// explicitly rejects this identity for every other native action so it
-		// can never fall back to the native Hongguo provider.
+		// hongguo-js was the stage-2 pure_core UI source id. The alias
+		// exists only so legacy records reuse the cover cache;
+		// nativeAuthorizeInput rejects this identity for every other
+		// native action.
 		return sourceHongguo
 	case "huangju", "huangju.net", "api.huangju.net":
 		return sourceHuangju

@@ -4,8 +4,8 @@ import 'package:hgtv/pure_core_adapter.dart';
 
 const seriesId = '1234567890';
 const requested = Drama(
-  id: 'hongguo-js:$seriesId',
-  source: 'hongguo-js',
+  id: 'hongguo:$seriesId',
+  source: 'hongguo',
   sourceId: seriesId,
   title: '合成短劇',
 );
@@ -41,7 +41,8 @@ void main() {
       ],
       'filters': <String, dynamic>{},
     });
-    expect(categories.map((c) => c.id), ['', 'app:discover:urban']);
+    expect(categories.map((c) => c.id), ['', '__feed', 'app:discover:urban']);
+    expect(categories[1].name, '推薦流');
     expect(categories.last.name, '都市');
   });
 
@@ -55,8 +56,8 @@ void main() {
     expect(page.hasMore, isTrue);
     expect(page.items, hasLength(1));
     final drama = page.items.single;
-    expect(drama.id, 'hongguo-js:$seriesId');
-    expect(drama.source, 'hongguo-js');
+    expect(drama.id, 'hongguo:$seriesId');
+    expect(drama.source, 'hongguo');
     expect(drama.sourceId, seriesId);
     expect(drama.vipStatus, isNull);
     expect(drama.episodesVerified, isFalse);
@@ -130,7 +131,7 @@ void main() {
     );
   });
 
-  test('seasons keep hongguo-js identity and upcoming state', () {
+  test('seasons keep hongguo identity and upcoming state', () {
     final seasons = PureCoreAdapter.seasons({
       'list': [
         {...vodRow(), 'season': 1, 'playable': true, 'status': '已完結'},
@@ -143,7 +144,8 @@ void main() {
       ],
     });
     expect(seasons, hasLength(2));
-    expect(seasons.first.drama.source, 'hongguo-js');
+    expect(seasons.first.drama.source, 'hongguo');
+    expect(seasons.first.drama.seriesGroupId, seriesId);
     expect(seasons.last.upcoming, isTrue);
     expect(seasons.last.playable, isFalse);
   });
@@ -186,7 +188,7 @@ void main() {
       'modules': [
         {
           'id': 'hongguo',
-          'name': '官方免費短劇',
+          'name': '紅果',
           'version': '1.1.0-dev.23',
           'enabled': true,
           'signingConfigured': true,
@@ -203,16 +205,38 @@ void main() {
     });
     expect(missing.ready, isFalse);
     expect(PureCoreAdapter.status(missing.raw).stage, '本機未注入簽章');
-    expect(PureCoreAdapter.status(missing.raw).source, 'hongguo-js');
+    expect(PureCoreAdapter.status(missing.raw).source, 'hongguo');
   });
 
-  test('series id extraction rejects native hongguo identity', () {
+  test('series id extraction accepts hongguo and legacy identities', () {
     expect(PureCoreAdapter.seriesIdOf(requested), seriesId);
     expect(
       PureCoreAdapter.seriesIdOf(
-        const Drama(id: 'hongguo:$seriesId', source: 'hongguo', title: 'x'),
+        const Drama(id: 'hongguo-js:$seriesId', source: 'hongguo-js', title: 'x'),
+      ),
+      seriesId,
+    );
+    expect(
+      PureCoreAdapter.seriesIdOf(
+        const Drama(id: 'duoduo:$seriesId', source: 'duoduo', title: 'x'),
       ),
       isEmpty,
     );
+  });
+
+  test('danmaku parses items sorted and nextMs', () {
+    final page = PureCoreAdapter.danmaku({
+      'episodeId': '123',
+      'startMs': 0,
+      'nextMs': 60000,
+      'items': [
+        {'timeMs': 5000, 'text': '後', 'color': 16711680},
+        {'timeMs': 1000, 'text': '先', 'color': 0},
+        {'timeMs': 2000, 'text': '  ', 'color': 0},
+      ],
+    });
+    expect(page.nextMs, 60000);
+    expect(page.items.map((i) => i.text), ['先', '後']);
+    expect(page.items.last.color, 16711680);
   });
 }

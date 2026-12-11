@@ -12,7 +12,6 @@ class SourceSite {
   bool get onlineSearch => id == 'hongguo' || pagedSearch;
   bool get pagedSearch =>
       id == 'hongguo' ||
-      id == 'hongguo-js' ||
       id == 'guipian' ||
       id == 'huangju' ||
       id == 'yeguo' ||
@@ -21,7 +20,7 @@ class SourceSite {
       id == 'hanxiaoquan' ||
       id == 'heitao' ||
       id == 'missav' || id == 'supjav' || id == 'ppp' || id == 'madou' || id == 'ikanbot' || id == 'chaoliu';
-  bool get searchSuggestions => id == 'hongguo' || id == 'hongguo-js';
+  bool get searchSuggestions => id == 'hongguo';
   // These providers must remain independent in
   // source switching and ranking filters.
   String get groupId => id;
@@ -41,16 +40,11 @@ class SourceSite {
     _ => name,
   };
 
+  /// The Hongguo source is the bundled pure_core JS module itself: same
+  /// id, same name, same `hongguo:<seriesId>` drama identity as the former
+  /// built-in provider, so favorites and history carry over. There is no
+  /// separate JS source entry and no native fallback.
   static const hongguo = SourceSite('hongguo', '紅果', '短劇 · 漫劇 · AI 劇');
-
-  /// Formal UI entry for the bundled pure_core JS module. It is a separate
-  /// source identity (`hongguo-js:<seriesId>`) and never replaces or falls
-  /// back to the native Hongguo provider.
-  static const hongguoJs = SourceSite(
-    'hongguo-js',
-    '官方免費短劇',
-    '內建 JS 模組 · 分類 · 搜尋 · 播放',
-  );
   static const dsd = SourceSite('dsd', '帝果', '影片分類 · 線上搜尋');
   static const duoduo = SourceSite(
     'duoduo',
@@ -76,10 +70,9 @@ class SourceSite {
     adult: true,
   );
 
-  /// 預設開啟的一般片源：紅果、官方免費短劇、韓小圈、鬼片、多多追劇、愛看機器人。
+  /// 預設開啟的一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。
   static const primaryValues = [
     hongguo,
-    hongguoJs,
     hanxiaoquan,
     guipian,
     duoduo,
@@ -223,7 +216,7 @@ class Drama {
   final bool episodesVerified;
   bool get canShowEpisodeCount =>
       episodes > 0 &&
-      ((source != 'hongguo' && source != 'hongguo-js') || episodesVerified);
+      (source != 'hongguo' || episodesVerified);
   final String category;
   final String doubanId;
   final String imdbId;
@@ -248,8 +241,17 @@ class Drama {
 
 
   factory Drama.fromJson(Map<String, dynamic> json) {
-    final originalId = json['id'] as String? ?? '';
-    final originalSource = json['source'] as String? ?? 'hongguo';
+    var originalId = json['id'] as String? ?? '';
+    var originalSource = json['source'] as String? ?? 'hongguo';
+    // Stage-2 installs briefly stored the JS module under a separate
+    // hongguo-js identity; it is the Hongguo source now, so saved
+    // favorites/history migrate onto the hongguo identity.
+    if (originalSource == 'hongguo-js') {
+      originalSource = 'hongguo';
+      if (originalId.startsWith('hongguo-js:')) {
+        originalId = 'hongguo:${originalId.substring('hongguo-js:'.length)}';
+      }
+    }
     final originalSourceId = json['sourceId'] as String? ?? '';
     return Drama(
       id: originalId,
@@ -434,8 +436,7 @@ class Drama {
           : episodesVerified ||
                 fresh.episodesVerified ||
                 (fresh.episodes > 0 &&
-                    fresh.source != 'hongguo' &&
-                    fresh.source != 'hongguo-js'),
+                    fresh.source != 'hongguo'),
       category:
           fresh.category.isEmpty ||
               genericCategories.contains(fresh.category) &&
