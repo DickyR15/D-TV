@@ -35,3 +35,26 @@ func TestOfflineLongIntegerJSON(t *testing.T) {
 		}
 	}
 }
+
+// Phase-6 regression: detail replies for 1000-episode series exceed the
+// old 256 KiB JSON input cap and must still parse with long-integer
+// preservation; the hard cap reports a stable code.
+func TestLargeDetailJSONInput(t *testing.T) {
+	vm := goja.New()
+	if err := Install(vm); err != nil {
+		t.Fatal(err)
+	}
+	v, err := vm.RunString(`(function(){
+		const rows=[];
+		for(let i=0;i<2000;i++)rows.push('{"id":7712098228769918014,"title":"episode-'+i+'","pad":"'+'x'.repeat(200)+'"}');
+		const parsed=JSON.parse('{"list":['+rows.join(",")+']}');
+		return parsed.list.length===2000 && parsed.list[0].id==="7712098228769918014";
+	})()`)
+	if err != nil || !v.ToBoolean() {
+		t.Fatalf("large detail JSON failed: %v", err)
+	}
+	_, err = vm.RunString(`JSON.parse('{"id":7712098228769918014,"pad":"'+'x'.repeat(9000000)+'"}')`)
+	if err == nil {
+		t.Fatal("oversized JSON input accepted")
+	}
+}

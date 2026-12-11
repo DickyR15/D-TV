@@ -26,7 +26,10 @@ import (
 
 const InputLimit = 1 << 20
 const ScriptLimit = 512 << 10
-const ResultLimit = 256 << 10
+
+// ResultLimit bounds a module reply. Detail replies for long series
+// (1000+ episodes) legitimately exceed the old 256 KiB cap.
+const ResultLimit = 4 << 20
 
 type Request struct {
 	Script          string            `json:"script"`
@@ -168,6 +171,14 @@ type HostBridge struct {
 	DeviceJSON    string
 	AccountActive bool
 	SavedDevice   string
+	// Transport, when set by the host, performs approved-domain fetch
+	// requests through the application's own network stack (system/manual
+	// proxy routing and DNS fallback), exactly like native providers.
+	// Without it the worker falls back to a pinned public-IP dialer, which
+	// cannot work behind a proxy or fake-IP/RPZ DNS. URL, header, domain,
+	// redirect and size validation still happen in buildPublicFetch /
+	// performPublicFetch regardless of transport.
+	Transport http.RoundTripper
 }
 
 func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool, broker func(string) (string, error), host *HostBridge) (result string, err error) {
@@ -269,6 +280,10 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 
 	if len(activeDomains) > 0 {
 		client := publicClient(activeDomains...)
+		if host != nil && host.Transport != nil {
+			client = &http.Client{Transport: host.Transport, Timeout: 16 * time.Second,
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		}
 		defer client.CloseIdleConnections()
 		calls, total := 0, 0
 		maxCalls := 8
@@ -297,7 +312,7 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 				reply, e = performPublicFetch(ctx, client, activeDomains[0], raw)
 			}
 			if e != nil {
-				panic(vm.NewTypeError("公開網路請求失敗或不符合宿主限制"))
+				panic(fetchFailureValue(vm, e))
 			}
 			total += len(reply.Body)
 			if total > maxTotalBytes || ctx.Err() != nil {
@@ -381,7 +396,7 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 					return "", errors.New(code)
 				}
 			}
-			return "", errWorkerPromiseRejected
+			return "", promiseRejectedError(p.Result())
 		case goja.PromiseStateFulfilled:
 			v = p.Result()
 		default:
@@ -389,11 +404,17 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 		}
 	}
 	str, ok := v.(goja.String)
-	if !ok || str.Length() > ResultLimit {
+	if !ok {
 		return "", errors.New("片源結果格式無效")
 	}
+	if str.Length() > ResultLimit {
+		return "", &codedError{base: errors.New("片源回傳超過上限"), code: "DTV_RESULT_TOO_LARGE"}
+	}
 	result = str.String()
-	if len(result) > ResultLimit || !json.Valid([]byte(result)) {
+	if len(result) > ResultLimit {
+		return "", &codedError{base: errors.New("片源回傳超過上限"), code: "DTV_RESULT_TOO_LARGE"}
+	}
+	if !json.Valid([]byte(result)) {
 		return "", errors.New("片源回傳非 JSON 或超過上限")
 	}
 	switch req.Method {
@@ -420,6 +441,66 @@ func accountErrorCode(value goja.Value) string {
 		text = text[:4096]
 	}
 	return accountErrorCodePattern.FindString(text)
+}
+
+var jsErrorCodePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
+var jsErrorCodeSearch = regexp.MustCompile(`\b(?:ACCOUNT_[A-Z0-9_]+|SOURCE_[A-Z0-9_]+|LOCAL_[A-Z0-9_]+|DTV_FETCH_[A-Z0-9_]+|INVALID_RESPONSE|SECURITY_BLOCKED|GUEST_REGISTRATION_FAILED|DETAIL_REJECTED|DISCOVERY_REJECTED|SEARCH_REJECTED|EMPTY_RESPONSE|ETIMEDOUT|CANCELLED)\b`)
+
+// rejectionCode extracts only a stable, sanitized error code from a JS
+// rejection: the error's own `code` property when it is a plain uppercase
+// token, otherwise a known code mentioned in the message. Arbitrary JS
+// error text (which may embed URLs, tokens or account data) never crosses.
+// RejectionCode exposes rejectionCode for the shared source-module runtime.
+func RejectionCode(value goja.Value) string { return rejectionCode(value) }
+
+func rejectionCode(value goja.Value) string {
+	if value == nil {
+		return ""
+	}
+	if obj, ok := value.(*goja.Object); ok {
+		if code := obj.Get("code"); code != nil {
+			if text, ok := code.Export().(string); ok && jsErrorCodePattern.MatchString(text) {
+				return text
+			}
+		}
+	}
+	text := value.String()
+	if len(text) > 4096 {
+		text = text[:4096]
+	}
+	return jsErrorCodeSearch.FindString(text)
+}
+
+// promiseRejectedError keeps the stable failure class and appends the
+// sanitized JS error code when one is available, so UI/diagnostics show
+// e.g. 片源 JS 非同步工作遭拒或執行失敗（GUEST_REGISTRATION_FAILED）
+// instead of an undiagnosable generic message.
+func promiseRejectedError(value goja.Value) error {
+	if code := rejectionCode(value); code != "" {
+		return &codedError{base: errWorkerPromiseRejected, code: code}
+	}
+	return errWorkerPromiseRejected
+}
+
+type codedError struct {
+	base error
+	code string
+}
+
+func (e *codedError) Error() string { return e.base.Error() + "（" + e.code + "）" }
+func (e *codedError) Unwrap() error { return e.base }
+
+// fetchFailureValue turns a host fetch failure into a JS TypeError carrying
+// only the sanitized DTV_FETCH_* classification code.
+func fetchFailureValue(vm *goja.Runtime, err error) goja.Value {
+	code := "DTV_FETCH_FAILED"
+	var coded *fetchCodedError
+	if errors.As(err, &coded) {
+		code = coded.code
+	}
+	obj := vm.NewTypeError("公開網路請求失敗或不符合宿主限制（" + code + "）")
+	_ = obj.Set("code", code)
+	return obj
 }
 
 func installHostBridge(vm *goja.Runtime, host *HostBridge) error {

@@ -2,8 +2,10 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 
+	"duanjuapp/native/jsworker"
 	"github.com/dop251/goja"
 )
 
@@ -14,7 +16,7 @@ var sourceModulePromiseType = reflect.TypeOf((*goja.Promise)(nil))
 // Pending promises are not allowed to block or access a host event loop.
 // This is not a network bridge or a sandbox for untrusted code.
 var (
-	errSourceModulePromisePending = errors.New("片源 JS 模組非同步工作尚未完成")
+	errSourceModulePromisePending  = errors.New("片源 JS 模組非同步工作尚未完成")
 	errSourceModulePromiseRejected = errors.New("片源 JS 模組非同步工作遭拒或執行失敗")
 )
 
@@ -28,7 +30,11 @@ func sourceModuleJSONResult(value goja.Value, maxBytes int) (string, error) {
 		case goja.PromiseStatePending:
 			return "", errSourceModulePromisePending
 		case goja.PromiseStateRejected:
-			// Never expose arbitrary rejection payloads or provider credentials.
+			// Never expose arbitrary rejection payloads or provider
+			// credentials; only the sanitized stable error code crosses.
+			if code := jsworker.RejectionCode(promise.Result()); code != "" {
+				return "", fmt.Errorf("%w（%s）", errSourceModulePromiseRejected, code)
+			}
 			return "", errSourceModulePromiseRejected
 		case goja.PromiseStateFulfilled:
 			value = promise.Result()

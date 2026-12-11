@@ -660,7 +660,11 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "pureCoreSources":
 		return importPureCorePresets(engine.directory), nil
 	case "pureCoreInvoke":
-		return invokePureCoreModule(ctx, engine.directory, input.Source, input.CustomMethod, input.CustomArgs)
+		var transport http.RoundTripper
+		if engine.downloader != nil && engine.downloader.client != nil {
+			transport = engine.downloader.client.Transport
+		}
+		return invokePureCoreModuleWithTransport(ctx, engine.directory, input.Source, input.CustomMethod, input.CustomArgs, transport)
 	case "pureCoreSetEnabled":
 		return pureCoreSetEnabledCommand(engine.directory, input.Source, input.Command)
 	case "hongguoManifestCategories":

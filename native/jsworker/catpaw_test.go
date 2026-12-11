@@ -191,7 +191,7 @@ func TestWorkerAdditionalDisplayContracts(t *testing.T) {
   {"init pending",`module.exports={init:()=>new Promise(()=>{}),home:()=>({})}`,"home",nil},
   {"invalid json",`module.exports.home=()=>"not JSON"`,"home",nil},
   {"scalar json",`module.exports.home=()=>"42"`,"home",nil},
-  {"oversized result",`module.exports.home=()=>({text:"繁".repeat(100000)})`,"home",nil},
+  {"oversized result",`module.exports.home=()=>({text:"繁".repeat(2000000)})`,"home",nil},
   {"too many args",`module.exports.home=()=>({})`,"home",[]any{1,2,3,4,5}},
  }{
   t.Run(tc.name,func(t *testing.T){

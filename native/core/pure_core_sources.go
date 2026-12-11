@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -63,9 +64,13 @@ func pureCorePresets() []pureCorePreset {
 			"recommendations", "categories", "danmaku", "seriesSeasons", "feed"},
 		ApprovedDomains: []string{
 			"hongguoduanju.com", "fqnovel.com", "snssdk.com", "byteimg.com",
+			// Media CDN hosts the module itself filters play URLs to; its
+			// play flow HEAD-probes the media URL through fetch.
+			"qznovelvod.com", "fqnovelvod.com", "douyinvod.com",
 		},
 		MediaDomains: []string{
 			"hongguoduanju.com", "fqnovel.com", "snssdk.com", "byteimg.com",
+			"qznovelvod.com", "fqnovelvod.com", "douyinvod.com",
 		},
 		DefaultEnabled: true,
 		script:         hongguoPresetScript,
@@ -550,6 +555,15 @@ func setPureCoreModuleEnabled(root, id string, enabled bool) (map[string]any, er
 // to the same verified playback plan shape the player/preloader consume;
 // decryption keys returned by a module are never forwarded.
 func invokePureCoreModule(ctx context.Context, root, id, method string, args []any) (map[string]any, error) {
+	return invokePureCoreModuleWithTransport(ctx, root, id, method, args, nil)
+}
+
+// invokePureCoreModuleWithTransport additionally routes approved-domain
+// fetch through the application network stack (proxy routing + DNS
+// fallback) so the module works in the same network environments as the
+// native providers instead of a pinned public-IP dialer that fails behind
+// proxies and fake-IP/RPZ DNS.
+func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method string, args []any, transport http.RoundTripper) (map[string]any, error) {
 	switch method {
 	case "meta", "home", "homeVod", "category", "search", "detail", "play",
 		"suggestions", "rankingBoards", "rankings", "recommendations",
@@ -664,7 +678,7 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 	run := func(withSession bool) (string, error) {
 		var host *jsworker.HostBridge
 		if trusted {
-			host = &jsworker.HostBridge{}
+			host = &jsworker.HostBridge{Transport: transport}
 			if withSession {
 				host.DeviceJSON = loadGuestDeviceSession(dir, id)
 			}
@@ -676,7 +690,7 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 		return raw, runErr
 	}
 	raw, err := run(true)
-	if err != nil && trusted &&
+	if err != nil && trusted && pureCoreSessionFailure(err) &&
 		loadGuestDeviceSession(dir, id) != "" && pureCoreRetryWithoutSession(method) {
 		// Guest-session refresh on failure (THLRedGuo refresh path): drop
 		// the cached device once and let the module re-register; the new
@@ -839,6 +853,23 @@ func saveGuestDeviceSession(dir, id, raw string) {
 
 func clearGuestDeviceSession(dir, id string) {
 	_ = os.Remove(guestDeviceSessionPath(dir, id))
+}
+
+// pureCoreSessionFailure reports whether a failure plausibly comes from a
+// stale guest device session. Only then is the cached session dropped and
+// the invoke retried once; unrelated failures (invalid board, header or
+// network classification, JSON limits) must not destroy a valid session.
+func pureCoreSessionFailure(err error) bool {
+	msg := err.Error()
+	for _, marker := range []string{
+		"GUEST_REGISTRATION_FAILED", "LOCAL_PROFILE", "ACCOUNT_",
+		"HTTP_401", "HTTP_403", "SESSION",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func pureCoreRetryWithoutSession(method string) bool {
