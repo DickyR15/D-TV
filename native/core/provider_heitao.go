@@ -22,11 +22,11 @@ const (
 )
 
 var (
-	reHeitaoEpisodeHref  = regexp.MustCompile(`(?i)/index\.php/vod/play/id/(\d+)/sid/(\d+)/nid/(\d+)\.html`)
-	reHeitaoPlayerRoute  = regexp.MustCompile(`(?i)/index\.php/vod/player/id/\d+/nid/(\d+)/sid/(\d+)\.html`)
+	reHeitaoEpisodeHref   = regexp.MustCompile(`(?i)/index\.php/vod/play/id/(\d+)/sid/(\d+)/nid/(\d+)\.html`)
+	reHeitaoPlayerRoute   = regexp.MustCompile(`(?i)/index\.php/vod/player/id/\d+/nid/(\d+)/sid/(\d+)\.html`)
 	reHeitaoPlayerRouteID = regexp.MustCompile(`(?i)/index\.php/vod/player/id/(\d+)/nid/(\d+)/sid/(\d+)\.html`)
-	reHeitaoEpisodeCount = regexp.MustCompile(`^(\d+)集$`)
-	reHeitaoSearchPage   = regexp.MustCompile(`(?i)/vod/search/page/(\d+)/wd/`)
+	reHeitaoEpisodeCount  = regexp.MustCompile(`^(\d+)集$`)
+	reHeitaoSearchPage    = regexp.MustCompile(`(?i)/vod/search/page/(\d+)/wd/`)
 )
 
 type heitaoSeriesMeta struct {
@@ -632,6 +632,9 @@ func heitaoReadPlayerConfig(body string) (heitaoPlayerEntry, error) {
 	var entry heitaoPlayerEntry
 	index := strings.Index(body, "player_aaaa")
 	if index < 0 {
+		if strings.Contains(body, "pw-gate") || strings.Contains(body, "data-pw-quota-vip") {
+			return entry, errors.New("黑桃此內容為會員專享，無法播放")
+		}
 		return entry, errors.New("黑桃播放器未提供設定")
 	}
 	text := body[index:]

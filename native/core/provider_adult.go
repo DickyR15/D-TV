@@ -126,7 +126,8 @@ func adultSafeURL(base, raw, source string) string {
 	case sourceSupJav:
 		if host != "supjav.blog" && !strings.HasSuffix(host, ".supjav.blog") &&
 			host != "supjav.com" && !strings.HasSuffix(host, ".supjav.com") &&
-			host != "lk1.supremejav.com" {
+			host != "lk1.supremejav.com" &&
+			host != "playrandom.click" && !strings.HasSuffix(host, ".playrandom.click") {
 			return ""
 		}
 	case sourcePPP:

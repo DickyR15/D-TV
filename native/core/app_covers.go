@@ -656,15 +656,24 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 	if coverSource == "" {
 		coverSource = sourceFromDramaID(drama.ID)
 	}
-	// Duoduo image mirrors can spend a long time on dead hosts or Referer
-	// retries. Bound the initial poster path so the repair pipeline can start
-	// sooner; other providers retain the existing 25-second budget.
-	ctx, cancel := context.WithTimeout(context.Background(), nativeCoverFetchTimeout(coverSource))
-	defer cancel()
+	// Queueing for a download slot must not consume the download budget:
+	// a full first grid (24-42 posters, 6 slots) otherwise lets later
+	// posters time out before their first byte is even requested, which
+	// shows up as blank cards that only appear after scrolling/retry.
+	// Slot holders are each bounded by their own download budget, so the
+	// queue always drains; the generous queue bound only guards against a
+	// wedged slot holder.
+	queueCtx, queueCancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer queueCancel()
 	var data []byte
 	var err error
 	select {
 	case cache.slots <- struct{}{}:
+		// Duoduo image mirrors can spend a long time on dead hosts or Referer
+		// retries. Bound the initial poster path so the repair pipeline can start
+		// sooner; other providers retain the existing 25-second budget.
+		ctx, cancel := context.WithTimeout(context.Background(), nativeCoverFetchTimeout(coverSource))
+		defer cancel()
 		attempts := []duoduoPosterAttempt{{address: drama.Cover, referer: referer}}
 		if coverSource == sourceDuoduo {
 			attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
@@ -732,8 +741,8 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 		// before the actual fallback pipeline could even start.
 
 		<-cache.slots
-	case <-ctx.Done():
-		err = ctx.Err()
+	case <-queueCtx.Done():
+		err = queueCtx.Err()
 	}
 	path := filepath.Join(cache.directory, key+".img")
 	cache.mu.Lock()

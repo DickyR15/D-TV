@@ -98,6 +98,11 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 			}
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 || catalogResponseBlockReason(resp, body) != "" {
 				lastErr = d.catalogResponseError(req, resp, body)
+				if strings.Contains(string(body), "接口已停用") {
+					// Upstream retired this edge interface on every mirror;
+					// trying the remaining domains only multiplies the wait.
+					break
+				}
 				if catalogResponseBlockReason(resp, body) != "" || resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 {
 					break
 				}
@@ -183,8 +188,8 @@ func (d *Downloader) fetchHuangguoAIDetail(ctx context.Context, sourceID string)
 func huangguoAIChapter(base, sourceID string, episode int, title string) Chapter {
 	key, pageURL := "auto-1", base+"/video/"+sourceID+"/"
 	if episode > 1 {
-		key = "ep-"+strconv.Itoa(episode)
-		pageURL += key+"/"
+		key = "ep-" + strconv.Itoa(episode)
+		pageURL += key + "/"
 	}
 	return Chapter{ID: providerChapterID(sourceHuangguoAI, sourceID, key), Source: sourceHuangguoAI,
 		Title: firstNonEmpty(title, fmt.Sprintf("第%d集", episode)), PageURL: pageURL, CurrentEpisode: rawEpisode(episode)}
@@ -223,7 +228,7 @@ func (d *Downloader) searchHuangguoAI(ctx context.Context, page int, query strin
 			Pages int `json:"pages"`
 		} `json:"pagination"`
 	}
-	path := "/api/search?"+url.Values{"q": {query}, "page": {strconv.Itoa(page)}, "size": {strconv.Itoa(huangguoAISearchPageSize)}}.Encode()
+	path := "/api/search?" + url.Values{"q": {query}, "page": {strconv.Itoa(page)}, "size": {strconv.Itoa(huangguoAISearchPageSize)}}.Encode()
 	if err := d.huangguoAIAPI(ctx, path, &result); err != nil {
 		return nil, false, err
 	}
@@ -261,7 +266,7 @@ func huangguoRankingMetric(row map[string]any) string {
 		return ""
 	}
 	if value >= 10000 {
-		return label+" "+strconv.FormatFloat(value/10000, 'f', 1, 64)+"萬"
+		return label + " " + strconv.FormatFloat(value/10000, 'f', 1, 64) + "萬"
 	}
-	return label+" "+strconv.FormatFloat(value, 'f', -1, 64)
+	return label + " " + strconv.FormatFloat(value, 'f', -1, 64)
 }

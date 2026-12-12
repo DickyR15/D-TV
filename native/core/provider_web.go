@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/net/html"
 )
@@ -133,7 +134,21 @@ func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media provider
 		if media.credentials != nil {
 			ctx = providerMediaContext(ctx, media.credentials)
 		}
-		media.Playlist, media.URL, err = d.fetchProviderMediaPlaylist(ctx, media, media.URL)
+		// Bound each playlist attempt and retry once on a transient
+		// timeout: some CDNs intermittently stall on response headers
+		// (observed madou ~26s), and a single slow reply should not
+		// consume the whole resolve budget.
+		for attempt := 0; attempt < 2; attempt++ {
+			attemptCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			media.Playlist, media.URL, err = d.fetchProviderMediaPlaylist(attemptCtx, media, media.URL)
+			cancel()
+			if err == nil || ctx.Err() != nil {
+				break
+			}
+			if !errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "timeout") {
+				break
+			}
+		}
 		if err != nil {
 			return providerMedia{}, fmt.Errorf("取得%s播放清單失敗：%w", sourceName, err)
 		}
