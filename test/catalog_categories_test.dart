@@ -136,6 +136,43 @@ class CategoryRepository extends FixtureRepository {
 
 void main() {
   test(
+    'Hongguo categories match 1.0.7: all, types, then genre chips in order',
+    () async {
+      final repository = CategoryRepository();
+      final browser = CatalogBrowser(repository);
+      const group = SourceGroup('hongguo', '紅果', [SourceSite.hongguo]);
+
+      await browser.loadCategories(group);
+      final names = browser
+          .categories(group)
+          .map((category) => category.name)
+          .toList();
+      expect(names.take(14), [
+        '全部',
+        '真人劇',
+        '漫劇',
+        'AI 劇',
+        '劇情',
+        '動作',
+        '反轉',
+        '古裝',
+        '奇幻',
+        '家庭',
+        '年代',
+        '愛情',
+        '懸疑',
+        '成長',
+      ]);
+      // Genre chips are local filters; the type chips keep source ids.
+      final genre = browser.categories(group).singleWhere(
+        (category) => category.name == '古裝',
+      );
+      expect(genre.id, 'local:古裝');
+      expect(genre.local, isTrue);
+    },
+  );
+
+  test(
     'Duoduo sort choices are passed to the native catalog requests',
     () async {
       final repository = CategoryRepository();

@@ -20,6 +20,20 @@ String categoryName(String name) {
   };
 }
 
+/// Hongguo genre chips as shown by formal 1.0.7, in order.
+const hongguoGenreChips = [
+  '劇情',
+  '動作',
+  '反轉',
+  '古裝',
+  '奇幻',
+  '家庭',
+  '年代',
+  '愛情',
+  '懸疑',
+  '成長',
+];
+
 class _CatalogChoice {
   _CatalogChoice(this.category);
   final CatalogCategory category;
@@ -285,6 +299,20 @@ class CatalogBrowser {
           () => _CatalogChoice(CatalogCategory('category:$name', name)),
         );
         choice.requests[source.id] = category.id;
+      }
+    }
+    // 1.0.7 Hongguo genre chips, in the formal version's order. They are
+    // local filters over loaded/cached dramas (whose genre the host now
+    // restores from the module's API responses); seeding them keeps the
+    // row stable instead of genres appearing only after enough pages
+    // happen to load. Discovered genres beyond this list follow sorted.
+    if (group.sources.any((source) => source.id == 'hongguo')) {
+      for (final name in hongguoGenreChips) {
+        choices.putIfAbsent(
+          name,
+          () =>
+              _CatalogChoice(CatalogCategory('local:$name', name, local: true)),
+        );
       }
     }
     final names = {

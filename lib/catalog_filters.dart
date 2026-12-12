@@ -41,14 +41,34 @@ class CatalogFilters extends StatefulWidget {
 
 class _CatalogFiltersState extends State<CatalogFilters> {
   final _anchors = <String, GlobalKey>{};
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(covariant CatalogFilters oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.category != widget.category) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        // Selecting 全部 (empty id, first chip) must scroll back to the
+        // start so it is never left off-screen after browsing genres.
+        if (widget.category.isEmpty) {
+          if (_scroll.hasClients && _scroll.offset > 0) {
+            _scroll.animateTo(
+              0,
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+            );
+          }
+          return;
+        }
         final anchor = _anchors[widget.category]?.currentContext;
-        if (mounted && anchor != null) {
+        if (anchor != null) {
           Scrollable.ensureVisible(
             anchor,
             alignment: .4,
@@ -73,6 +93,7 @@ class _CatalogFiltersState extends State<CatalogFilters> {
               behavior: const CatalogFilterScrollBehavior(),
               child: SingleChildScrollView(
                 key: const ValueKey('catalog-categories'),
+                controller: _scroll,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Row(

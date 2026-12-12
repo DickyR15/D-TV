@@ -191,6 +191,10 @@ type HostBridge struct {
 	// redirect and size validation still happen in buildPublicFetch /
 	// performPublicFetch regardless of transport.
 	Transport http.RoundTripper
+	// OnFetchBody, when set by the host, observes each approved-domain
+	// fetch response body (e.g. to restore metadata the module drops
+	// from its reply). It must not log or forward the body.
+	OnFetchBody func(body string)
 }
 
 func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool, broker func(string) (string, error), host *HostBridge) (result string, err error) {
@@ -367,6 +371,9 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 			total += len(reply.Body)
 			if total > maxTotalBytes || ctx.Err() != nil {
 				panic(vm.NewTypeError("網路回應超過限制"))
+			}
+			if host != nil && host.OnFetchBody != nil {
+				host.OnFetchBody(reply.Body)
 			}
 			payload, _ := json.Marshal(reply)
 			return string(payload)

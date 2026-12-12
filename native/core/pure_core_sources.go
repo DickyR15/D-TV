@@ -688,10 +688,22 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		// headers its signer produces, and only to approved domains.
 		execCtx = jsworker.WithSignedRequestHeaders(execCtx)
 	}
+	// Restore genre metadata the module drops from catalog rows (see
+	// hongguo_genre_enrich.go) from its own API responses.
+	var genreCollector *hongguoGenreCollector
+	if trusted && id == sourceHongguo {
+		switch method {
+		case "category", "search", "recommendations", "feed", "homeVod", "rankings":
+			genreCollector = newHongguoGenreCollector()
+		}
+	}
 	run := func(withSession bool) (string, error) {
 		var host *jsworker.HostBridge
 		if trusted {
 			host = &jsworker.HostBridge{Transport: transport}
+			if genreCollector != nil {
+				host.OnFetchBody = genreCollector.observe
+			}
 			if withSession {
 				host.DeviceJSON = loadGuestDeviceSession(dir, id)
 			}
@@ -727,6 +739,7 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 			return nil, err
 		}
 	}
+	genreCollector.enrich(reply)
 	scrubPureCoreReply(reply)
 	reply["module"] = id
 	reply["version"] = current.Version
