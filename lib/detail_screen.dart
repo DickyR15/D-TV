@@ -15,7 +15,6 @@ import 'player_screen.dart';
 import 'remote_widgets.dart';
 import 'widgets.dart';
 import 'ui_localization.dart';
-import 'sources_screen.dart';
 import 'pure_core_adapter.dart';
 import 'episode_browser.dart';
 import 'playback_preloader.dart';
@@ -85,16 +84,6 @@ class _DetailScreenState extends State<DetailScreen> {
       );
     }
   }
-
-  Widget? get _sourceDiagnostics => widget.repository.supportsSourceManagement
-      ? SourceDiagnosticsButton(
-          repository: widget.repository,
-          store: widget.store,
-          drama: _activeDrama,
-        )
-      : null;
-
-  Widget? get _secondaryStatusActions => _sourceDiagnostics;
 
   @override
   void initState() {
@@ -428,38 +417,23 @@ class _DetailScreenState extends State<DetailScreen> {
             widget.store.locked || !widget.store.allowsSource('hongguo') ||
             !identical(_detail, detail)) return;
         if (module != null && !module.ready) {
-          final showDiagnostics = await showDialog<bool>(
+          await showDialog<void>(
             context: context,
             builder: (dialogContext) => AlertDialog(
               title: const Text('紅果模組尚未就緒'),
               content: Text(
                 module!.conflict
-                    ? '紅果模組版本衝突，請稍後重試或查看片源診斷。'
-                    : '紅果片源暫時無法使用，請稍後重試或查看片源診斷。',
+                    ? '紅果模組版本衝突，請稍後重試。'
+                    : '紅果片源暫時無法使用，請稍後重試。',
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(dialogContext, false),
+                  onPressed: () => Navigator.pop(dialogContext),
                   child: const Text('關閉'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(dialogContext, true),
-                  child: const Text('片源診斷'),
                 ),
               ],
             ),
           );
-          if (showDiagnostics == true && mounted &&
-              _profileEpoch == widget.store.profileEpoch &&
-              !widget.store.locked && widget.store.allowsSource('hongguo')) {
-            await Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => SourcesScreen(
-                repository: widget.repository,
-                store: widget.store,
-                initialSource: 'hongguo',
-              ),
-            ));
-          }
           return;
         }
       } finally {
@@ -912,7 +886,6 @@ class _DetailScreenState extends State<DetailScreen> {
               : '可以更新劇集資訊後重試。')
           : uiTraditional(_error!),
       onRetry: _load,
-      secondaryAction: _secondaryStatusActions,
     );
   }
 

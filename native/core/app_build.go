@@ -116,12 +116,12 @@ func nativeAuthorizeInput(input nativeInput) error {
 		// Retired native Hongguo entry points; Dart routes these to the
 		// JS module (pureCoreInvoke) instead.
 		return errNativeBuildSource
-	case "rankings":
-		if board, found := findRankingBoard(input.Board); found &&
-			board.Source == sourceHongguo {
-			return errNativeBuildSource
-		}
 	}
+	// The four legacy Hongguo hot boards are the one native exception:
+	// they are served from the official website ranking (exactly 100
+	// rows) because the JS App API boards drop rows. Detail/playback of
+	// ranked dramas still go through the JS module; every other native
+	// Hongguo content action above stays retired.
 	switch input.Action {
 	case "recommendations", "cachedRecommendations", "suggestions":
 		if !nativeSourceAvailable(sourceHongguo) {

@@ -119,31 +119,15 @@ class _RankingsScreenState extends State<RankingsScreen> {
       _isRedFruitHotBoard(_board!) &&
       _memory.top100RefreshFuture != null;
 
-  /// The four hot boards, whether they carry legacy native ids or the JS
-  /// module board ids the legacy ids resolve to.
-  bool _isRedFruitHotBoard(RankingBoard board) {
-    if (_redFruitHotBoardIds.contains(board.id)) return true;
-    final boards = _boards.isNotEmpty
-        ? _boards
-        : (_memory.boards ?? const <RankingBoard>[]);
-    return _redFruitHotBoardIds.any(
-      (legacyId) =>
-          RankingBoard.resolveLegacyHongguoBoard(legacyId, boards)?.id ==
-          board.id,
-    );
-  }
+  /// The four legacy hot boards, served by the native official
+  /// website ranking.
+  bool _isRedFruitHotBoard(RankingBoard board) =>
+      _redFruitHotBoardIds.contains(board.id);
 
-  List<RankingBoard> _redFruitHotBoards(List<RankingBoard> boards) {
-    final result = <RankingBoard>[];
-    final seen = <String>{};
-    for (final legacyId in _redFruitHotBoardIds) {
-      final resolved =
-          RankingBoard.resolveLegacyHongguoBoard(legacyId, boards) ??
-          boards.where((board) => board.id == legacyId).firstOrNull;
-      if (resolved != null && seen.add(resolved.id)) result.add(resolved);
-    }
-    return result;
-  }
+  List<RankingBoard> _redFruitHotBoards(List<RankingBoard> boards) => [
+    for (final legacyId in _redFruitHotBoardIds)
+      ...boards.where((board) => board.id == legacyId),
+  ];
 
   String _userFacingError(Object error) {
     final message = error.toString();
@@ -161,9 +145,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
     'hongguo-ai',
     'hongguo-comic',
   };
-  // JS rankings return 10 rows per page, so preloading the top 100
-  // needs up to 10 pages (the loop stops once 100 rows are merged).
-  static const _redFruitPreloadPageCount = 10;
+  // Official website boards are five 20-row pages; the native layer
+  // returns all of them in the page-1 reply.
+  static const _redFruitPreloadPageCount = 5;
   static const _top100RefreshInterval = Duration(minutes: 15);
 
   Timer? _top100RefreshTimer;
@@ -254,7 +238,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
                   items: List<RankingItem>.unmodifiable(result.items),
                   page: 1,
                   hasMore: result.hasMore,
-                  updatedText: result.updatedText,
+                  updatedText: result.displayUpdated,
                   checkedAt: DateTime.now(),
                 );
               }
@@ -454,8 +438,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
     };
 
     void mergePage(RankingPage incoming) {
-      // JS page sizes vary (e.g. 10 then 40 per page); never assume a
-      // fixed page size when merging by rank.
+      // Never assume a fixed page size when merging by rank.
       for (final item in incoming.items) {
         rows[item.rank] = item;
       }
@@ -475,7 +458,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
     }
     var page = firstPage.page;
     var hasMore = firstPage.hasMore;
-    var updatedText = firstPage.updatedText;
+    var updatedText = firstPage.displayUpdated;
 
     int displayPage() {
       if (items.length >= 100) return _redFruitPreloadPageCount;
@@ -559,7 +542,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       }
       page = result.page;
       hasMore = result.hasMore;
-      if (result.updatedText.isNotEmpty) updatedText = result.updatedText;
+      if (result.displayUpdated.isNotEmpty) updatedText = result.displayUpdated;
 
       // Show progress page-by-page without ever collapsing a cached 100-item
       // list back to 20 while the remaining cached ranges are being refreshed.
@@ -617,7 +600,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
               items: List<RankingItem>.unmodifiable(result.items),
               page: result.page,
               hasMore: result.hasMore,
-              updatedText: result.updatedText,
+              updatedText: result.displayUpdated,
               checkedAt: result.stale || result.warning.isNotEmpty
                   ? DateTime.now().subtract(const Duration(minutes: 5))
                   : DateTime.now(),
@@ -703,18 +686,10 @@ class _RankingsScreenState extends State<RankingsScreen> {
 
       // Never fall back to an unrelated provider's first board. A source
       // without a registered ranking board should show the empty-state message.
-      // Legacy native board ids from the home tabs resolve through the
-      // shared mapping onto the JS board of the corresponding group.
       final selectedBoard =
           boards
               .where((board) => board.id == widget.initialBoardId)
               .firstOrNull ??
-          (widget.initialBoardId == null
-              ? null
-              : RankingBoard.resolveLegacyHongguoBoard(
-                  widget.initialBoardId!,
-                  boards,
-                )) ??
           boards
               .where((board) => board.groupId == widget.initialGroup)
               .firstOrNull;
@@ -761,11 +736,12 @@ class _RankingsScreenState extends State<RankingsScreen> {
     }
   }
 
-  /// Hongguo rankings load the full top-100 in one foreground refresh:
-  /// pages are fetched sequentially until 100 rows are merged or the
-  /// module reports hasMore == false, then presented once. The user never
-  /// has to scroll to accumulate the ranking. A failure on any page
-  /// propagates as the formal error state with retry.
+  /// Hongguo rankings load the full board in one foreground refresh:
+  /// the native official board returns all five pages in the page-1
+  /// reply (JS boards page sequentially until 100 rows or
+  /// hasMore == false), then it is presented once. The user never has
+  /// to scroll to accumulate the ranking. A failure propagates as the
+  /// formal error state with retry.
   Future<RankingPage> _loadHongguoTop100(
     RankingBoard board, {
     required bool force,
@@ -774,8 +750,8 @@ class _RankingsScreenState extends State<RankingsScreen> {
     var updatedText = '';
     var lastPage = 1;
     var hasMore = false;
-    // JS returns ~10 rows per page; 20 pages bounds pathological boards
-    // while still reaching 100 rows for any sane page size.
+    // 20 pages bounds pathological JS boards while still reaching 100
+    // rows for any sane page size.
     for (var page = 1; page <= 20; page++) {
       final result = await widget.repository.rankings(
         board.id,
@@ -795,7 +771,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       }
       lastPage = result.page;
       hasMore = result.hasMore;
-      if (result.updatedText.isNotEmpty) updatedText = result.updatedText;
+      if (result.displayUpdated.isNotEmpty) updatedText = result.displayUpdated;
       if (rows.length >= 100 || !hasMore) break;
     }
     var items = rows.values.toList()..sort((a, b) => a.rank.compareTo(b.rank));
@@ -862,7 +838,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
         _items = mergedItems;
         _page = displayedPage;
         _hasMore = displayedHasMore;
-        _updated = result.updatedText;
+        _updated = result.displayUpdated;
         _error = result.warning.isEmpty ? null : result.warning;
         _loading = false;
         _more = false;
@@ -871,7 +847,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
         items: List<RankingItem>.unmodifiable(mergedItems),
         page: displayedPage,
         hasMore: displayedHasMore,
-        updatedText: result.updatedText,
+        updatedText: result.displayUpdated,
         // Keep partial stale snapshots marked stale until every cached page
         // has been refreshed in the background.
         checkedAt: result.stale || preserveCachedTop100
@@ -983,16 +959,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       'hongguo-ai': 'AI熱播榜',
       'hongguo-comic': '漫劇熱播榜',
     };
-    final direct = titles[board.id];
-    if (direct != null) return direct;
-    // A JS board reached through a legacy entry keeps the legacy title.
-    for (final legacyId in _redFruitHotBoardIds) {
-      if (RankingBoard.resolveLegacyHongguoBoard(legacyId, _boards)?.id ==
-          board.id) {
-        return titles[legacyId]!;
-      }
-    }
-    return uiTraditional(board.name);
+    return titles[board.id] ?? uiTraditional(board.name);
   }
 
   bool _detailRouteActive = false;

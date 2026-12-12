@@ -95,27 +95,4 @@ void main() {
     );
   });
 
-  test('diagnostics hide advanced sources without an administrator password', () {
-    final visible = sourceDiagnosticsSources(
-      enabledSources: [
-        SourceSite.hongguo,
-        SourceSite.hanxiaoquan,
-        SourceSite.duoduo,
-        SourceSite.dsd,
-      ],
-      administratorPasswordConfigured: false,
-    );
-    expect(
-      visible.map((source) => source.id),
-      ['hongguo', 'hanxiaoquan', 'duoduo'],
-    );
-  });
-
-  test('diagnostics include advanced sources only when password is configured', () {
-    final visible = sourceDiagnosticsSources(
-      enabledSources: [SourceSite.hongguo, SourceSite.dsd],
-      administratorPasswordConfigured: true,
-    );
-    expect(visible.map((source) => source.id), ['hongguo', 'dsd']);
-  });
 }

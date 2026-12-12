@@ -292,7 +292,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(repository.rankingCalls, greaterThanOrEqualTo(2));
-    expect(find.text('合成榜單1'), findsOneWidget);
+    expect(find.text('合成榜單1'), findsAtLeastNWidgets(1));
     expect(find.text('榜單請求逾時，請重試或稍後再試。'), findsNothing);
   });
 
@@ -402,7 +402,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
     expect(repository.rankingCalls, callsBeforeReentry);
-    expect(find.text('合成榜單1'), findsOneWidget);
+    expect(find.text('合成榜單1'), findsAtLeastNWidgets(1));
   });
 
   testWidgets(
@@ -440,7 +440,7 @@ void main() {
       await tester.pump(const Duration(minutes: 15));
       await tester.pumpAndSettle();
 
-      expect(find.text('合成榜單1-v2'), findsOneWidget);
+      expect(find.text('合成榜單1-v2'), findsAtLeastNWidgets(1));
       for (final board in _RankingRepository.hotBoards) {
         for (var page = 1; page <= 5; page++) {
           expect(
@@ -650,17 +650,15 @@ void main() {
     },
   );
 
-  for (final (legacyId, jsBoardId, title) in [
-    ('hongguo-hot', 'hongguo-app:all:ranklist_hot_play_sc', '紅果熱播榜'),
-    ('hongguo-real', 'hongguo-app:human:human_hot_play', '真人熱播榜'),
-    ('hongguo-ai', 'hongguo-app:ai_playlet:ai_playlet_hot_play', 'AI熱播榜'),
-    (
-      'hongguo-comic',
-      'hongguo-app:comic_series_rank:comic_series_hot_play',
-      '漫劇熱播榜',
-    ),
+  for (final (legacyId, title) in [
+    ('hongguo-hot', '紅果熱播榜'),
+    ('hongguo-real', '真人熱播榜'),
+    ('hongguo-ai', 'AI熱播榜'),
+    ('hongguo-comic', '漫劇熱播榜'),
   ]) {
-    testWidgets('legacy $legacyId selects JS board $jsBoardId', (tester) async {
+    testWidgets('legacy $legacyId selects native official board', (
+      tester,
+    ) async {
       _resumeBackground();
       SharedPreferences.setMockInitialValues({});
       final store = testStore(await SharedPreferences.getInstance());
@@ -668,8 +666,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(960, 540));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final repository = _RankingRepository()
-        ..boardsOverride = _RankingRepository.jsBoards;
+      final repository = _RankingRepository();
       await tester.pumpWidget(
         MaterialApp(
           home: RankingsScreen(
@@ -685,17 +682,17 @@ void main() {
 
       expect(find.text(title), findsOneWidget);
       expect(find.text('此片源沒有獨立榜單'), findsNothing);
-      // Rankings were requested for the resolved JS board, never the
-      // legacy id.
+      // Rankings were requested for the legacy native board itself,
+      // never a JS App API board.
       expect(
         repository.rankingCallsByBoardPage.keys.where(
-          (key) => key.startsWith('$jsBoardId:'),
+          (key) => key.startsWith('$legacyId:'),
         ),
         isNotEmpty,
       );
       expect(
         repository.rankingCallsByBoardPage.keys.where(
-          (key) => key.startsWith('$legacyId:'),
+          (key) => key.startsWith('hongguo-app:'),
         ),
         isEmpty,
       );
@@ -712,9 +709,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(960, 540));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    final repository = _RankingRepository()
-      ..boardsOverride = _RankingRepository.jsBoards
-      ..boardsFailures = 1;
+    final repository = _RankingRepository()..boardsFailures = 1;
     await tester.pumpWidget(
       MaterialApp(
         home: RankingsScreen(

@@ -255,10 +255,15 @@ func TestHongguoJSNativeGuardAndCoverAlias(t *testing.T) {
 	}); err == nil {
 		t.Fatal("native hongguo cast must be rejected")
 	}
-	if err := nativeAuthorizeInput(nativeInput{
-		Action: "rankings", Board: "hongguo-hot",
-	}); err == nil {
-		t.Fatal("native hongguo ranking board must be rejected")
+	// The four legacy hot boards are the one native exception: the
+	// official website ranking (exactly 100 rows). Detail/playback of
+	// ranked dramas still go through the JS module.
+	for _, board := range []string{"hongguo-hot", "hongguo-real", "hongguo-ai", "hongguo-comic"} {
+		if err := nativeAuthorizeInput(nativeInput{
+			Action: "rankings", Board: board,
+		}); err != nil {
+			t.Fatalf("official hongguo ranking board must be allowed: %s: %v", board, err)
+		}
 	}
 	// Cover cache and already-downloaded local playback remain available.
 	for _, action := range []string{"cover", "prepareCover", "localPlayback"} {

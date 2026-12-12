@@ -259,6 +259,17 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 			return path, err
 		}
 		primaryErr = err
+		// A transient Hongguo CDN failure (already retried once in
+		// fetch) must not enter the long repair chain of metadata /
+		// external lookups; surface it so the UI auto-retry simply
+		// re-requests the main cover URL.
+		source := canonicalProviderSource(drama.Source)
+		if source == "" {
+			source = sourceFromDramaID(drama.ID)
+		}
+		if source == sourceHongguo && nativeCoverTransientError(err) {
+			return "", err
+		}
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()

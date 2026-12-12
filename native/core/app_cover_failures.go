@@ -120,6 +120,25 @@ func (cache *nativeCoverCache) coverOnCooldown(address, referer string) bool {
 	return false
 }
 
+// nativeCoverTransientError reports failures worth an immediate retry:
+// timeouts, network errors, 429 and 5xx. Permanent HTTP answers
+// (401/403/404/410) and validation failures are not transient.
+func nativeCoverTransientError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var statusErr *nativeCoverHTTPStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode == 429 ||
+			statusErr.StatusCode >= 500 && statusErr.StatusCode <= 599
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var networkErr net.Error
+	return errors.As(err, &networkErr)
+}
+
 func isPermanentMissingCover(err error) bool {
 	var statusErr *nativeCoverHTTPStatusError
 	return errors.As(err, &statusErr) && (statusErr.StatusCode == 404 || statusErr.StatusCode == 410)
@@ -166,7 +185,6 @@ func (cache *nativeCoverCache) clearCoverFailure(address, referer string) {
 	}
 	cache.mu.Unlock()
 }
-
 
 // nativeCoverNodeKey groups requests by image host, so a transient outage on a
 // CDN edge is not retried independently for every poster URL.
@@ -241,6 +259,16 @@ func (cache *nativeCoverCache) noteCoverNodeFailure(address string, err error) {
 	if cache.nodeFailures == nil {
 		cache.nodeFailures = make(map[string]time.Time)
 	}
+	if cache.nodeStreaks == nil {
+		cache.nodeStreaks = make(map[string]int)
+	}
+	// One slow edge response must not blank every poster on the host:
+	// cool the node only after three consecutive failures. A success
+	// (clearCoverNodeFailure) resets the streak.
+	cache.nodeStreaks[key]++
+	if cache.nodeStreaks[key] < 3 {
+		return
+	}
 	if len(cache.nodeFailures) >= 256 {
 		for candidate, until := range cache.nodeFailures {
 			if !now.Before(until) {
@@ -271,5 +299,6 @@ func (cache *nativeCoverCache) clearCoverNodeFailure(address string) {
 	}
 	cache.mu.Lock()
 	delete(cache.nodeFailures, key)
+	delete(cache.nodeStreaks, key)
 	cache.mu.Unlock()
 }

@@ -368,12 +368,14 @@ class PureCoreAdapter {
 
   /// rankings(board, page) -> {list: [vod rows with vod_rank/vod_metric]}
   static RankingPage rankings(Map<String, dynamic> reply, int page) {
-    final seen = <String>{};
+    // Rank is the row identity: a repeated drama ID at another rank is
+    // a distinct board row and must not shrink the board.
+    final seen = <int>{};
     final items = <RankingItem>[];
     for (final row in _rows(reply, 'list')) {
       final drama = _drama(row);
       final rank = _number(row['vod_rank'], 100000);
-      if (drama != null && rank > 0 && seen.add(drama.id)) {
+      if (drama != null && rank > 0 && seen.add(rank)) {
         items.add(
           RankingItem(rank, drama, metric: _text(row['vod_metric'], 80)),
         );
@@ -414,7 +416,7 @@ class PureCoreAdapter {
       'error': error.isNotEmpty
           ? error
           : conflict
-          ? '紅果模組版本衝突，請查看片源診斷或稍後重試'
+          ? '紅果模組版本衝突，請稍後重試'
           : moduleError,
       'health': {
         'state': enabled && !conflict && error.isEmpty ? 'ok' : 'failed',

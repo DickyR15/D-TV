@@ -284,10 +284,6 @@ class NativeRepository extends AppRepository {
   int _seriesCacheGeneration = 0;
   Map<String, dynamic>? _pureSourcesReply;
   DateTime? _pureStatusAt;
-  List<RankingBoard>? _hongguoBoards;
-  DateTime? _hongguoBoardsAt;
-  int? _hongguoBoardsEpoch;
-  static const _hongguoBoardsTtl = Duration(minutes: 5);
   Future<Map<String, dynamic>>? _pureStatusInFlight;
   static const _pureStatusTtl = Duration(minutes: 5);
 
@@ -504,6 +500,61 @@ class NativeRepository extends AppRepository {
 
   final _feedOffsets = <int, int>{1: 0};
 
+  // Next-chunk category prefetch: aggregating a >=48-row chunk takes
+  // seconds of sequential cursor fetches, so the next chunk is fetched
+  // in the background while the user browses the current one.
+  final _categoryPrefetch = <String, Future<CatalogPage>>{};
+  final _categoryPrefetchAt = <String, DateTime>{};
+
+  Future<CatalogPage> _pureCategory(
+    String category,
+    int page, {
+    bool prefetch = false,
+  }) async {
+    final reply = await _pureInvoke(
+      'category',
+      [
+        category,
+        page,
+        false,
+        // The module fetches until initialBatch rows on page 1
+        // (THLRedGuo passes 12); without it a category page is
+        // only ~6 rows. 24 restores a full first screen. Later pages
+        // are host-aggregated into >=48-row chunks.
+        page == 1 ? <String, dynamic>{'initialBatch': 24} : <String, dynamic>{},
+      ],
+      readScope: prefetch
+          ? 'catalog-prefetch-${PureCoreAdapter.sourceId}'
+          : 'catalog-${PureCoreAdapter.sourceId}',
+    );
+    return PureCoreAdapter.catalog(reply, page);
+  }
+
+  void _prefetchCategory(String category, int page, int? epoch) {
+    final key = '$category|$page';
+    if (_categoryPrefetch.containsKey(key)) return;
+    final future = _pureCategory(category, page, prefetch: true);
+    _categoryPrefetch[key] = future;
+    _categoryPrefetchAt[key] = DateTime.now();
+    unawaited(
+      future.then<void>(
+        (_) {
+          if (access?.profileEpoch != epoch) {
+            _categoryPrefetch.remove(key);
+            _categoryPrefetchAt.remove(key);
+          }
+        },
+        onError: (_) {
+          // A failed prefetch must not poison the foreground load.
+          if (identical(_categoryPrefetch[key], future)) {
+            _categoryPrefetch.remove(key);
+            _categoryPrefetchAt.remove(key);
+          }
+        },
+      ),
+    );
+  }
+
   /// JS feed() as the 推薦流 category. Each invoke is a fresh Goja VM, so
   /// pagination uses the module's scope-offset form feed(1, 'feed_<offset>')
   /// instead of its in-VM cursor; offsets are tracked per page here.
@@ -556,62 +607,23 @@ class NativeRepository extends AppRepository {
   @override
   bool get supportsSourceManagement => true;
 
-  /// JS Hongguo ranking boards, cached briefly for legacy-board
-  /// resolution. Errors are formal failures and always propagate: a
-  /// Hongguo board load failure must never look like "no boards".
-  Future<List<RankingBoard>> _hongguoRankingBoards({bool force = false}) async {
-    final epoch = access?.profileEpoch;
-    final cached = _hongguoBoards;
-    final cachedAt = _hongguoBoardsAt;
-    if (!force &&
-        cached != null &&
-        cachedAt != null &&
-        _hongguoBoardsEpoch == epoch &&
-        DateTime.now().difference(cachedAt) < _hongguoBoardsTtl) {
-      return cached;
-    }
-    final List<RankingBoard> boards;
-    try {
-      final reply = await _pureInvoke(
-        'rankingBoards',
-        const [],
-        readScope: 'ranking-boards',
-      );
-      boards = PureCoreAdapter.rankingBoards(reply);
-    } on FormatException catch (error) {
-      throw AppFailure(error.message, code: 'pure_core_ranking_boards');
-    }
-    _hongguoBoards = boards;
-    _hongguoBoardsAt = DateTime.now();
-    _hongguoBoardsEpoch = epoch;
-    return boards;
-  }
-
   @override
   Future<List<RankingBoard>> rankingBoards() async {
     final result = await _call({'action': 'rankingBoards'});
-    final boards =
-        [
-              for (final row in result['items'] as List? ?? [])
-                RankingBoard.fromJson(Map<String, dynamic>.from(row as Map)),
-            ]
-            .where(
-              (board) =>
-                  // Hongguo boards come from the JS module below, never the
-                  // retired native provider boards.
-                  board.source != 'hongguo' &&
-                  SourceSite.isAvailable(board.source) &&
-                  (access?.allowsSource(board.source) ?? true),
-            )
-            .toList();
-    if (SourceSite.isAvailable('hongguo') &&
-        (access?.allowsSource('hongguo') ?? true)) {
-      // Always refetch on an explicit boards load so a retry really
-      // retries; a Hongguo failure propagates as a formal error instead
-      // of silently dropping the boards.
-      boards.insertAll(0, await _hongguoRankingBoards(force: true));
-    }
-    return boards;
+    // The four legacy Hongguo hot boards come from the native official
+    // website ranking (exactly 100 rows). The JS App API boards drop
+    // rows and re-rank, so they are not listed here; the JS rankings
+    // invoke itself is retained for hongguo-app board ids.
+    return [
+          for (final row in result['items'] as List? ?? [])
+            RankingBoard.fromJson(Map<String, dynamic>.from(row as Map)),
+        ]
+        .where(
+          (board) =>
+              SourceSite.isAvailable(board.source) &&
+              (access?.allowsSource(board.source) ?? true),
+        )
+        .toList();
   }
 
   @override
@@ -627,29 +639,16 @@ class NativeRepository extends AppRepository {
     if (!identical(store, access) || store?.profileEpoch != epoch) {
       throw AppFailure('使用者已切換，請重新整理');
     }
-    if (source == 'hongguo') {
+    if (source == 'hongguo' && !RankingBoard.isLegacyHongguoBoard(board)) {
+      // Non-legacy JS boards (hongguo-app:*) still go through the
+      // module. The four legacy hot boards fall through to the native
+      // official website ranking below.
       if (force) await pureCoreStatus(force: true);
-      var jsBoard = board;
-      if (RankingBoard.isLegacyHongguoBoard(board)) {
-        // Legacy native board ids resolve through the shared mapping;
-        // they are never sent to the JS module as-is.
-        final resolved = RankingBoard.resolveLegacyHongguoBoard(
-          board,
-          await _hongguoRankingBoards(force: force),
-        );
-        if (resolved == null) {
-          throw AppFailure(
-            '紅果榜單暫時無法載入，請稍後重試',
-            code: 'pure_core_ranking_boards',
-          );
-        }
-        jsBoard = resolved.id;
-      }
       try {
         final reply = await _pureInvoke('rankings', [
-          jsBoard,
+          board,
           page,
-        ], readScope: 'rankings-$jsBoard');
+        ], readScope: 'rankings-$board');
         return PureCoreAdapter.rankings(reply, page);
       } on FormatException catch (error) {
         throw AppFailure(error.message);
@@ -667,9 +666,12 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<RankingPage?> cachedRankingTop100(String board) async {
-    // Hongguo rankings are served live by the JS module; there is no
-    // native cached board to paint first.
-    if (RankingBoard.sourceForID(board) == 'hongguo') return null;
+    // JS boards have no native cached board to paint first; the four
+    // legacy hot boards use the native rankings.json cache.
+    if (RankingBoard.sourceForID(board) == 'hongguo' &&
+        !RankingBoard.isLegacyHongguoBoard(board)) {
+      return null;
+    }
     return RankingPage.fromJson(
       await _call({
         'action': 'rankings',
@@ -978,9 +980,6 @@ class NativeRepository extends AppRepository {
   void _invalidatePureStatus() {
     _pureSourcesReply = null;
     _pureStatusAt = null;
-    _hongguoBoards = null;
-    _hongguoBoardsAt = null;
-    _hongguoBoardsEpoch = null;
   }
 
   /// JS error codes are swallowed at the Goja boundary, so conflict /
@@ -992,13 +991,13 @@ class NativeRepository extends AppRepository {
   Future<PureCoreModuleStatus> _purePreflight() async {
     final status = await pureCoreStatus();
     if (status.conflict) {
-      throw AppFailure('紅果模組版本衝突，請稍後重試或查看片源診斷', code: 'pure_core_conflict');
+      throw AppFailure('紅果模組版本衝突，請稍後重試', code: 'pure_core_conflict');
     }
     if (!status.present || !status.enabled) {
-      throw AppFailure('紅果片源暫時無法使用，請稍後重試或查看片源診斷', code: 'pure_core_disabled');
+      throw AppFailure('紅果片源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
     }
     if (status.error.isNotEmpty) {
-      throw AppFailure('紅果模組狀態異常，請稍後重試或查看片源診斷', code: 'pure_core_conflict');
+      throw AppFailure('紅果模組狀態異常，請稍後重試', code: 'pure_core_conflict');
     }
     return status;
   }
@@ -1059,7 +1058,7 @@ class NativeRepository extends AppRepository {
     if (method == 'accountRequest' || method == 'accountParse') {
       final status = await pureCoreStatus();
       if (!status.present || !status.enabled || status.conflict) {
-        throw AppFailure('紅果片源暫時無法使用，請稍後重試或查看片源診斷', code: 'pure_core_disabled');
+        throw AppFailure('紅果片源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
       }
       if (!status.accountSupported) {
         throw AppFailure(
@@ -1501,33 +1500,46 @@ class NativeRepository extends AppRepository {
       throw AppFailure('使用者已切換，請重新操作');
     }
     if (PureCoreAdapter.isPureSource(source)) {
-      if (force) await pureCoreStatus(force: true);
+      if (force) {
+        await pureCoreStatus(force: true);
+        _categoryPrefetch.removeWhere((key, _) => key.startsWith('$category|'));
+        _categoryPrefetchAt.removeWhere(
+          (key, _) => key.startsWith('$category|'),
+        );
+      }
       try {
         if (query.trim().isEmpty &&
             category == PureCoreAdapter.feedCategoryId) {
           return await _pureFeed(page);
         }
-        final reply = query.trim().isEmpty
-            ? await _pureInvoke('category', [
-                category,
-                page,
-                false,
-                // The module fetches until initialBatch rows on page 1
-                // (THLRedGuo passes 12); without it a category page is
-                // only ~6 rows. 24 restores a full first screen.
-                page == 1
-                    ? <String, dynamic>{'initialBatch': 24}
-                    : <String, dynamic>{},
-              ], readScope: 'catalog-$source')
-            : await _pureInvoke('search', [
-                query.trim(),
-                false,
-                page,
-              ], readScope: 'catalog-$source');
+        final CatalogPage result;
+        if (query.trim().isNotEmpty) {
+          final reply = await _pureInvoke('search', [
+            query.trim(),
+            false,
+            page,
+          ], readScope: 'catalog-$source');
+          result = PureCoreAdapter.catalog(reply, page);
+        } else {
+          final key = '$category|$page';
+          final prefetched = force ? null : _categoryPrefetch.remove(key);
+          final prefetchedAt = _categoryPrefetchAt.remove(key);
+          if (prefetched != null &&
+              prefetchedAt != null &&
+              DateTime.now().difference(prefetchedAt) <
+                  const Duration(minutes: 5)) {
+            result = await prefetched;
+          } else {
+            result = await _pureCategory(category, page);
+          }
+          if (result.hasMore && result.items.isNotEmpty) {
+            _prefetchCategory(category, page + 1, epoch);
+          }
+        }
         if (store?.profileEpoch != epoch) {
           throw AppFailure('使用者已切換，請重新操作');
         }
-        return PureCoreAdapter.catalog(reply, page);
+        return result;
       } on FormatException catch (error) {
         throw AppFailure(error.message);
       }

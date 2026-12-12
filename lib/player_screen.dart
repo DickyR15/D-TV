@@ -40,7 +40,6 @@ import 'player_menu.dart';
 import 'television_controls.dart';
 import 'widgets.dart';
 import 'ui_localization.dart';
-import 'sources_screen.dart';
 import 'lan_controller.dart';
 import 'video_enhancement.dart';
 import 'video_enhancement_preferences.dart';
@@ -5275,14 +5274,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                             icon: const Icon(Icons.cloud_outlined),
                             label: const Text('改為線上播放'),
                           )
-                        else if (!_localFailure &&
-                            !widget.localOnly &&
-                            widget.repository.supportsSourceManagement)
-                          SourceDiagnosticsButton(
-                            repository: widget.repository,
-                            store: widget.store,
-                            drama: widget.detail.drama,
-                          ),
                       ],
                     ),
                     icon: Icons.play_disabled_rounded,

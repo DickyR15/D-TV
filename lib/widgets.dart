@@ -121,10 +121,32 @@ class DramaCover extends StatelessWidget {
         ),
       ),
       child: Center(
-        child: Icon(
-          Icons.movie_creation_outlined,
-          size: 40,
-          color: colors.onSurfaceVariant,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.movie_creation_outlined,
+                size: 40,
+                color: colors.onSurfaceVariant,
+              ),
+              if (drama.title.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  uiTraditional(drama.title),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: colors.onSurfaceVariant,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );
@@ -295,6 +317,8 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   bool _retryOnFailure = false;
   bool _retryQueued = false;
   String? _failedPath;
+  int _autoRetries = 0;
+  Timer? _autoRetryTimer;
 
   String get _dramaId => widget.drama.stableId;
 
@@ -351,6 +375,8 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         oldWidget.drama.source != widget.drama.source) {
       _coverFailed = _retryOnFailure = false;
       _failedPath = null;
+      _autoRetries = 0;
+      _autoRetryTimer?.cancel();
       _coverRevision = widget.repository.catalogUpdates.coverRevision(
         _dramaId,
       );
@@ -383,11 +409,13 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   @override
   void dispose() {
     _cancelRequest();
+    _autoRetryTimer?.cancel();
     widget.repository.catalogUpdates.removeListener(_metadataChanged);
     super.dispose();
   }
 
-  Future<void> _retry(String? path) async {
+  Future<void> _retry(String? path, {bool manual = false}) async {
+    if (manual) _autoRetries = 0;
     if (path != null) {
       await ResizeImage.resizeIfNeeded(
         440,
@@ -412,10 +440,23 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     _coverFailed = true;
     _failedPath = path;
     if (_retryOnFailure) _queueRetry();
+    // Transient CDN failures recover on their own: retry twice
+    // automatically (2s, then 5s) before leaving the manual button.
+    if (_autoRetries < 2 && _autoRetryTimer == null) {
+      final delay = _autoRetries == 0
+          ? const Duration(seconds: 2)
+          : const Duration(seconds: 5);
+      _autoRetryTimer = Timer(delay, () {
+        _autoRetryTimer = null;
+        if (!mounted || !_coverFailed) return;
+        _autoRetries++;
+        unawaited(_retry(_failedPath));
+      });
+    }
     return Center(
       child: IconButton(
         tooltip: '重試海報',
-        onPressed: () => _retry(path),
+        onPressed: () => _retry(path, manual: true),
         icon: Icon(
           Icons.refresh_rounded,
           color: Theme.of(context).colorScheme.onSurfaceVariant,

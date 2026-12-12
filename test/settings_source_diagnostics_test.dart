@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hgtv/core_bridge.dart';
 import 'package:hgtv/settings_screen.dart';
-import 'package:hgtv/sources_screen.dart';
 
 import 'fixtures.dart';
 
@@ -16,7 +15,7 @@ void main() {
     expect(automaticSourceCheckOperation('ikanbot'), 'check');
   });
 
-  testWidgets('source diagnostics is directly accessible from Settings', (
+  testWidgets('Settings has no module management or diagnostics entry', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -33,19 +32,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final diagnostics = find.byKey(
-      const ValueKey('source-diagnostics-setting'),
-    );
-    expect(diagnostics, findsOneWidget);
-    expect(find.text('片源診斷'), findsOneWidget);
-
-    await tester.tap(diagnostics);
-    await tester.pumpAndSettle();
-
-    expect(find.byType(SourcesScreen), findsOneWidget);
+    // Module management (JS import / external modules / auto-update
+    // status) and source diagnostics are removed entirely; Hongguo is
+    // built in and always on.
     expect(
-      find.text('顯示目前可用片源的狀態與最近一次自動檢查紀錄。'),
-      findsOneWidget,
+      find.byKey(const ValueKey('module-management-setting')),
+      findsNothing,
     );
+    expect(
+      find.byKey(const ValueKey('source-diagnostics-setting')),
+      findsNothing,
+    );
+    expect(find.text('模組管理'), findsNothing);
+    expect(find.text('片源診斷'), findsNothing);
+    expect(find.textContaining('匯入'), findsNothing);
   });
 }

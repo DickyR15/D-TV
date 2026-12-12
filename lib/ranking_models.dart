@@ -33,9 +33,11 @@ class RankingBoard {
           _ => '',
         };
 
-  /// Legacy native Hongguo board ids (home tabs / deep links) and the JS
-  /// module board group each maps onto. Shared by the rankings UI and the
-  /// core bridge so a legacy id is never sent to the JS module as-is.
+  /// Legacy Hongguo hot board ids (home tabs / deep links), served by
+  /// the native official website ranking, and the JS module board group
+  /// each corresponds to. The mapping is retained only to resolve a JS
+  /// board id back to its legacy entry; legacy ids are never sent to
+  /// the JS module.
   static const legacyHongguoGroups = <String, String>{
     'hongguo-hot': 'all',
     'hongguo-real': 'human',
@@ -103,6 +105,7 @@ class RankingPage {
     this.warning = '',
     this.updatedText = '',
     this.stale = false,
+    this.fetchedAt,
   });
   final List<RankingItem> items;
   final int page;
@@ -110,6 +113,22 @@ class RankingPage {
   final String warning;
   final String updatedText;
   final bool stale;
+
+  /// When the native layer fetched (or cached) this board, if reported.
+  final DateTime? fetchedAt;
+
+  /// Update label for the UI: the board's own update text when present,
+  /// otherwise the fetch/cache time so a painted cache is never passed
+  /// off as fresh.
+  String get displayUpdated {
+    if (updatedText.isNotEmpty) return updatedText;
+    final at = fetchedAt?.toLocal();
+    if (at == null) return '';
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '更新於 ${at.month}/${at.day} ${two(at.hour)}:${two(at.minute)}'
+        '${stale ? '（快取）' : ''}';
+  }
+
   factory RankingPage.fromJson(Map<String, dynamic> json) => RankingPage(
     items: [
       for (final row in json['items'] as List? ?? [])
@@ -120,5 +139,6 @@ class RankingPage {
     warning: json['warning'] as String? ?? '',
     updatedText: json['updatedText'] as String? ?? '',
     stale: json['stale'] == true,
+    fetchedAt: DateTime.tryParse(json['fetchedAt'] as String? ?? ''),
   );
 }

@@ -91,19 +91,6 @@ class SourceStatus {
   }
 }
 
-/// Returns only currently enabled sources for the diagnostic screen.
-/// Restricted sources are hidden when no administrator password exists,
-/// including stale switch preferences left by older app versions.
-List<SourceSite> sourceDiagnosticsSources({
-  required Iterable<SourceSite> enabledSources,
-  required bool administratorPasswordConfigured,
-}) => [
-  for (final source in enabledSources)
-    if (!SourceSite.isRestricted(source.id) ||
-        administratorPasswordConfigured)
-      source,
-];
-
 /// Read-only startup diagnostics, independent of playback health.
 class HongguoUpdateStatus {
   HongguoUpdateStatus.fromJson(Map<String, dynamic> json)
@@ -160,7 +147,7 @@ class HongguoUpdateStatus {
     if (endpointMissing && probe == 'verified') {
       return '更新探針驗證正常，但$reviewReasonLabel。審查端點並非播放端點；目前未啟用播放模組，重新啟動不會啟用模組。';
     }
-    return '紅果尚無已啟用的播放模組，請查看片源診斷。離線審查通過不代表可播放。';
+    return '紅果尚無已啟用的播放模組，請稍後重試。離線審查通過不代表可播放。';
   }
 
   bool get checking => probe == 'checking' || review == 'checking';

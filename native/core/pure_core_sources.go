@@ -671,9 +671,13 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	// module cursor) instead of one disposable VM per page replaying
 	// all earlier pages.
 	aggregateRankings := method == "rankings" && pureCoreArgIsOne(args, 1)
+	// Category raw pages are ~6 rows; aggregate each requested page
+	// into a >=48-row chunk in the same VM (page 1 keeps its
+	// initialBatch) so scrolling does not stall on tiny pages.
+	aggregateCategory := method == "category"
 	input, err := json.Marshal(jsworker.Request{
 		Script: script, Method: method, Args: args, ApprovedDomains: requestDomains,
-		AggregateRankings: aggregateRankings,
+		AggregateRankings: aggregateRankings, AggregateCategory: aggregateCategory,
 	})
 	if err != nil || len(input) > jsworker.InputLimit {
 		return nil, errors.New("模組輸入無效")

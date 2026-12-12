@@ -267,6 +267,21 @@ void main() {
     expect(boards.single.id, 'hongguo-app:all:ranklist_hot_sc');
   });
 
+  test('rankings adapter dedups by rank, not drama id', () {
+    Map<String, dynamic> row(int rank) => {
+      'vod_id': seriesId,
+      'vod_name': '合成短劇',
+      'vod_rank': rank,
+    };
+    final page = PureCoreAdapter.rankings({
+      'list': [row(1), row(2), row(2), row(3)],
+      'hasMore': false,
+    }, 1);
+    // Same drama at ranks 1 and 2 keeps both rows; duplicate rank 2
+    // collapses to one.
+    expect(page.items.map((item) => item.rank), [1, 2, 3]);
+  });
+
   test('legacy hongguo board ids resolve with hot-board preference', () {
     RankingBoard board(String id) =>
         RankingBoard(id: id, source: 'hongguo', name: id);

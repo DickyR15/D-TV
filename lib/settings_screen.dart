@@ -13,7 +13,6 @@ import 'app_layout.dart';
 import 'local_store.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
-import 'external_module_management_screen.dart';
 import 'app_build.dart';
 import 'ui_localization.dart';
 import 'widgets.dart';
@@ -21,7 +20,6 @@ import 'resource_settings_screen.dart';
 import 'lan_screen.dart';
 import 'diary_service.dart';
 import 'playback_settings_screen.dart';
-import 'sources_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -483,22 +481,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
-              ListTile(
-                key: const ValueKey('source-diagnostics-setting'),
-                leading: const Icon(Icons.network_check_rounded),
-                title: const Text('片源診斷'),
-                subtitle: const Text('查看片源目錄狀態、自動檢查紀錄與連線診斷'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) => SourcesScreen(
-                      repository: widget.repository,
-                      store: widget.store,
-                    ),
-                  ),
-                ),
-              ),
               if (widget.store.profile.admin)
                 ListTile(
                   key: const ValueKey('source-management-setting'),
@@ -511,21 +493,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     MaterialPageRoute<void>(
                       builder: (_) => SourceManagementScreen(store: widget.store),
                     ),
-                  ),
-                ),
-              if (!widget.store.locked && widget.store.profile.admin)
-                ListTile(
-                  key: const ValueKey('module-management-setting'),
-                  leading: const Icon(Icons.extension_outlined),
-                  title: const Text('模組管理'),
-                  subtitle: const Text('匯入及管理其他外部 JS 片源模組'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => Navigator.push<void>(
-                    context,
-                    MaterialPageRoute<void>(builder: (_) => ExternalModuleManagementScreen(
-                      store: widget.store,
-                      repository: widget.repository,
-                    )),
                   ),
                 ),
               ListTile(

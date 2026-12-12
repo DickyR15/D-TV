@@ -33,11 +33,11 @@ func TestNativeCoverLoadReusesCachedExternalFallbackAfterCacheRecreationBeforeAn
 		case "img9.doubanio.com":
 			fallbackRequests++
 			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-				Body: io.NopCloser(bytes.NewReader(fixture)),
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(fixture)),
 				ContentLength: int64(len(fixture)),
-				Request: request,
+				Request:       request,
 			}, nil
 		case "fujicreative.co.jp":
 			officialRequests++
@@ -48,8 +48,8 @@ func TestNativeCoverLoadReusesCachedExternalFallbackAfterCacheRecreationBeforeAn
 		}
 	})}
 	downloader := &Downloader{
-		client: client,
-		cfg: defaultConfig(),
+		client:        client,
+		cfg:           defaultConfig(),
 		providerHosts: map[string]string{sourceDuoduo: "https://323433ssdfd.top"},
 	}
 	directory := t.TempDir()
@@ -114,11 +114,11 @@ func TestDuoduoYongshengReusesCachedVerifiedFallbackBeforeOfficialOrOriginNetwor
 		case "img9.doubanio.com":
 			fallbackRequests++
 			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-				Body: io.NopCloser(bytes.NewReader(fixture)),
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(fixture)),
 				ContentLength: int64(len(fixture)),
-				Request: request,
+				Request:       request,
 			}, nil
 		case "i0.hdslb.com":
 			officialRequests++
@@ -129,8 +129,8 @@ func TestDuoduoYongshengReusesCachedVerifiedFallbackBeforeOfficialOrOriginNetwor
 		}
 	})}
 	downloader := &Downloader{
-		client: client,
-		cfg: defaultConfig(),
+		client:        client,
+		cfg:           defaultConfig(),
 		providerHosts: map[string]string{sourceDuoduo: "https://323433ssdfd.top"},
 	}
 	directory := t.TempDir()
@@ -234,14 +234,13 @@ func TestDuoduoPosterAttemptsReserveTimeForResizedProxy(t *testing.T) {
 	if got := nativeCoverAttemptTimeout(sourceDuoduo, "https://wsrv.nl/?url=example.test/poster.jpg"); got != 6*time.Second {
 		t.Fatalf("resized proxy timeout = %s, want 6s", got)
 	}
-	if got := nativeCoverAttemptTimeout(sourceHongguo, "https://img.example.test/poster.jpg"); got != 12*time.Second {
-		t.Fatalf("other source timeout = %s, want unchanged 12s", got)
+	if got := nativeCoverAttemptTimeout(sourceHongguo, "https://img.example.test/poster.jpg"); got != 3*time.Second {
+		t.Fatalf("hongguo attempt timeout = %s, want fail-fast 3s", got)
 	}
 	if got := nativeCoverAttemptTimeout(sourceDuoduo, "https://img9.doubanio.com/poster.jpg", "external"); got != 4*time.Second {
 		t.Fatalf("Duoduo external fallback timeout = %s, want 4s", got)
 	}
 }
-
 
 func TestNativeCoverExternalFallbackCacheSurvivesCacheRecreation(t *testing.T) {
 	fixture, err := os.ReadFile("../../test/fixtures/cover.jpg")
@@ -255,11 +254,11 @@ func TestNativeCoverExternalFallbackCacheSurvivesCacheRecreation(t *testing.T) {
 	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
 		requests++
 		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-			Body: io.NopCloser(bytes.NewReader(fixture)),
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:          io.NopCloser(bytes.NewReader(fixture)),
 			ContentLength: int64(len(fixture)),
-			Request: request,
+			Request:       request,
 		}, nil
 	})}
 	downloader := &Downloader{client: client, cfg: defaultConfig()}
@@ -297,7 +296,6 @@ func TestNativeCoverExternalFallbackCacheSurvivesCacheRecreation(t *testing.T) {
 		t.Fatalf("restarted cache performed %d total requests, want the original single request", requests)
 	}
 }
-
 
 func TestDuoduoPosterAttemptDiagnosticsAreUsefulAndRedacted(t *testing.T) {
 	engine, err := newNativeEngine(t.TempDir())
@@ -375,13 +373,13 @@ func TestYongshengOfficialPosterRequiresExactAnimeYearAndTitle(t *testing.T) {
 
 func TestDuoduoPosterRefererUsesBilibiliOriginButKeepsDuoduoDetailForDouban(t *testing.T) {
 	downloader := &Downloader{
-		cfg: defaultConfig(),
+		cfg:           defaultConfig(),
 		providerHosts: map[string]string{sourceDuoduo: "https://323433ssdfd.top"},
 	}
 	drama := nativeDrama{ID: "duoduo:12345", Source: sourceDuoduo, SourceID: "12345"}
 	cases := []struct {
 		address string
-		want string
+		want    string
 	}{
 		{"https://i0.hdslb.com/bfs/bangumi/image/poster.png", "https://www.bilibili.com/"},
 		{"https://img9.doubanio.com/view/photo/s_ratio_poster/public/poster.jpg", "https://323433ssdfd.top/play/12345"},
@@ -413,11 +411,11 @@ func TestPreferredYongshengPosterOverridesPreviouslyCachedHotlinkPlaceholder(t *
 			return nil, errors.New("unexpected poster host: " + request.URL.Hostname())
 		}
 		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-			Body: io.NopCloser(bytes.NewReader(fixture)),
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:          io.NopCloser(bytes.NewReader(fixture)),
 			ContentLength: int64(len(fixture)),
-			Request: request,
+			Request:       request,
 		}, nil
 	})}
 	downloader := &Downloader{
@@ -448,7 +446,6 @@ func TestPreferredYongshengPosterOverridesPreviouslyCachedHotlinkPlaceholder(t *
 	}
 }
 
-
 func TestAllRepairedDuoduoPostersReuseExternalFallbackBeforeSourceCache(t *testing.T) {
 	fixture, err := os.ReadFile("../../test/fixtures/cover.jpg")
 	if err != nil {
@@ -467,11 +464,11 @@ func TestAllRepairedDuoduoPostersReuseExternalFallbackBeforeSourceCache(t *testi
 			return posterLookupJSONResponse(request, "unexpected request"), nil
 		}
 		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-			Body: io.NopCloser(bytes.NewReader(fixture)),
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:          io.NopCloser(bytes.NewReader(fixture)),
 			ContentLength: int64(len(fixture)),
-			Request: request,
+			Request:       request,
 		}, nil
 	})}
 	downloader := &Downloader{
@@ -519,7 +516,6 @@ func TestAllRepairedDuoduoPostersReuseExternalFallbackBeforeSourceCache(t *testi
 	}
 }
 
-
 func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
 	fixture, err := os.ReadFile("../../test/fixtures/cover.jpg")
 	if err != nil {
@@ -533,11 +529,11 @@ func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
 		case "img.example.test":
 			originRequests++
 			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-				Body: io.NopCloser(bytes.NewReader(fixture)),
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(fixture)),
 				ContentLength: int64(len(fixture)),
-				Request: request,
+				Request:       request,
 			}, nil
 		case "wsrv.nl":
 			edgeRequests++
@@ -549,7 +545,9 @@ func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
 	})}
 	downloader := &Downloader{client: client, cfg: defaultConfig()}
 	cache := newNativeCoverCache(t.TempDir(), downloader)
-	cache.noteCoverNodeFailure(proxyURL, &nativeCoverHTTPStatusError{StatusCode: http.StatusServiceUnavailable})
+	for i := 0; i < 3; i++ {
+		cache.noteCoverNodeFailure(proxyURL, &nativeCoverHTTPStatusError{StatusCode: http.StatusServiceUnavailable})
+	}
 
 	data, nextIndex, err := cache.downloadDuoduoPosterPair(
 		context.Background(),
@@ -575,7 +573,6 @@ func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
 		t.Fatal("successful origin request incorrectly cleared the unrelated edge node cooldown")
 	}
 }
-
 
 func TestDuoduoProviderPosterValidationRejectsTinyAntiHotlinkPlaceholder(t *testing.T) {
 	if err := nativeValidateDuoduoProviderPoster(posterTestJPEG(t)); err == nil {
@@ -626,28 +623,28 @@ func TestDuoduoProviderPosterTinyPlaceholderFallsBackToOrigin(t *testing.T) {
 		case "wsrv.nl":
 			edgeCalls++
 			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-				Body: io.NopCloser(bytes.NewReader(placeholder)),
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(placeholder)),
 				ContentLength: int64(len(placeholder)),
-				Request: request,
+				Request:       request,
 			}, nil
 		case "img.example.test":
 			originCalls++
 			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-				Body: io.NopCloser(bytes.NewReader(poster)),
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(poster)),
 				ContentLength: int64(len(poster)),
-				Request: request,
+				Request:       request,
 			}, nil
 		default:
 			return posterLookupJSONResponse(request, "unexpected poster request"), nil
 		}
 	})}
 	downloader := &Downloader{
-		client: client,
-		cfg: defaultConfig(),
+		client:        client,
+		cfg:           defaultConfig(),
 		providerHosts: map[string]string{sourceDuoduo: "https://323433ssdfd.top"},
 	}
 	cache := newNativeCoverCache(t.TempDir(), downloader)

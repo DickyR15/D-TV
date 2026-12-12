@@ -27,11 +27,11 @@ D TV 1.0.8 採 THLRedGuo 的 preset 方式整合 CatPawOpen/CatVodOpen spider
   錯誤碼 `pure_core_disabled` / `pure_core_conflict`，文案指引稍後
   重試或查看片源診斷；不捏造資料、不 fallback 其他路徑、不退回
   離線預覽。背景片源任務與追劇檢查亦映射模組狀態，不持續報錯。
-- 設定→模組管理不顯示紅果（無卡片、無開關），僅管理外部 JS 模組
-  （仍僅離線預覽）；紅果版本/session/簽章來源事實顯示於片源診斷。
-- 封面走既有封面快取；native 守衛拒絕所有紅果原生 provider action
-  （catalog/detail/resolve/下載/投屏/榜單/推薦/建議等），僅放行封面與
-  既有下載檔案的本機播放，Dart 路由漏接時失敗關閉，永不 fallback。
+- 設定無模組管理、無片源診斷入口；紅果內建整合預設啟用
+- 封面走既有封面快取；native 守衛拒絕紅果原生 provider action
+  （catalog/detail/resolve/下載/投屏/推薦/建議等），僅放行封面、既有
+  下載檔案的本機播放，以及四個熱播榜的官網榜（恰 100 名，詳情/播放
+  仍走 JS 模組），Dart 路由漏接時失敗關閉，永不 fallback。
 - `accessible_count` 為模組硬編碼 0、無 VIP 資訊，UI 保持 VIP 狀態
   未知，不宣稱免費；新下載與投屏不支援並回報正式錯誤，既有下載檔案
   仍可本機播放。

@@ -50,6 +50,11 @@ func nativeCoverAlternativeTimeout(source, cacheClass string) time.Duration {
 	return 0
 }
 func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) time.Duration {
+	if source == sourceHongguo {
+		// Single byteimg CDN with a long tail: fail fast and retry
+		// once immediately instead of holding a blank poster for 12s.
+		return 3 * time.Second
+	}
 	if source == sourceDuoduo {
 		parsed, err := url.Parse(strings.TrimSpace(address))
 		if err == nil && strings.EqualFold(parsed.Hostname(), "wsrv.nl") {
@@ -83,18 +88,19 @@ type nativeCoverCall struct {
 }
 
 type nativeCoverCache struct {
-	directory   string
-	downloader  *Downloader
-	mu          sync.Mutex
-	entries     map[string]nativeCoverEntry
-	pending     map[string]*nativeCoverCall
+	directory    string
+	downloader   *Downloader
+	mu           sync.Mutex
+	entries      map[string]nativeCoverEntry
+	pending      map[string]*nativeCoverCall
 	failures     map[string]time.Time
 	nodeFailures map[string]time.Time
+	nodeStreaks  map[string]int
 	slots        chan struct{}
-	repairSlots chan struct{}
-	repairs     map[string]*nativeCoverRepair
-	size        int64
-	limit       int64
+	repairSlots  chan struct{}
+	repairs      map[string]*nativeCoverRepair
+	size         int64
+	limit        int64
 }
 
 func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverCache {
@@ -103,6 +109,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
 		failures:     map[string]time.Time{},
 		nodeFailures: map[string]time.Time{},
+		nodeStreaks:  map[string]int{},
 		// Match the six-request Flutter scheduler for the first visible grid.
 		slots: make(chan struct{}, 6), limit: nativeCoverCacheBytes,
 		repairSlots: make(chan struct{}, nativeCoverRepairConcurrency), repairs: map[string]*nativeCoverRepair{},
@@ -380,7 +387,7 @@ func duoduoPosterAttemptsForDrama(address string, downloader *Downloader, drama 
 	}
 	rootReferer := nativeCoverReferer(downloader, source, address)
 	if rootReferer != "" && rootReferer != referer {
-		attempts = append(attempts, duoduoPosterAttempts(address, rootReferer)... )
+		attempts = append(attempts, duoduoPosterAttempts(address, rootReferer)...)
 	}
 
 	seen := make(map[string]bool, len(attempts))
@@ -681,25 +688,40 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 					err = errors.New("海報網址暫時冷卻，略過重複請求")
 					continue
 				}
-				started := time.Now()
-				attemptCtx, attemptCancel := context.WithTimeout(
-					ctx, nativeCoverAttemptTimeout(coverSource, attempt.address),
-				)
 				cacheClass := ""
 				if coverSource == sourceDuoduo {
 					cacheClass = "provider"
 				}
-				data, err = cache.downloadAttempt(
-					attemptCtx, attempt.address, attempt.referer, coverSource, cacheClass,
-				)
-				attemptCancel()
-				cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, err)
+				// Hongguo covers retry a transient failure once
+				// immediately (3s attempt budget) before giving up.
+				maxTries := 1
+				if coverSource == sourceHongguo {
+					maxTries = 2
+				}
+				for try := 0; try < maxTries; try++ {
+					started := time.Now()
+					attemptCtx, attemptCancel := context.WithTimeout(
+						ctx, nativeCoverAttemptTimeout(coverSource, attempt.address),
+					)
+					data, err = cache.downloadAttempt(
+						attemptCtx, attempt.address, attempt.referer, coverSource, cacheClass,
+					)
+					attemptCancel()
+					cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, err)
+					if err == nil || !nativeCoverTransientError(err) || ctx.Err() != nil {
+						break
+					}
+				}
 				if err == nil {
 					cache.clearCoverFailure(attempt.address, attempt.referer)
 					cache.clearCoverNodeFailure(attempt.address)
 					break
 				}
-				cache.noteCoverFailure(attempt.address, attempt.referer, err)
+				if !(coverSource == sourceHongguo && nativeCoverTransientError(err)) {
+					// A transient Hongguo failure must not cool this
+					// URL for 90s; the UI auto-retry re-requests it.
+					cache.noteCoverFailure(attempt.address, attempt.referer, err)
+				}
 				cache.noteCoverNodeFailure(attempt.address, err)
 			}
 		}

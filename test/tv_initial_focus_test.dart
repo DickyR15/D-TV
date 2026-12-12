@@ -8,7 +8,6 @@ import 'package:hgtv/local_store.dart';
 import 'package:hgtv/profiles_screen.dart';
 import 'package:hgtv/resource_settings_screen.dart';
 import 'package:hgtv/settings_screen.dart';
-import 'package:hgtv/sources_screen.dart';
 
 import 'fixtures.dart';
 
@@ -66,25 +65,6 @@ void main() {
     );
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
-    store.dispose();
-  });
-
-  testWidgets('source diagnostics has no manual update or check actions', (
-    tester,
-  ) async {
-    final store = await makeStore();
-    await pumpTv(
-      tester,
-      SourcesScreen(
-        repository: _SourceManagementRepository(),
-        store: store,
-      ),
-    );
-    expect(find.text('片源診斷'), findsOneWidget);
-    expect(find.byKey(const ValueKey('update-hongguo')), findsNothing);
-    expect(find.text('更新'), findsNothing);
-    expect(find.text('檢測連線與播放'), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
     store.dispose();
   });
 

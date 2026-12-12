@@ -163,12 +163,38 @@ class FakeBridge {
           _ => <String, dynamic>{},
         };
       case 'rankingBoards':
-        // Native boards: legacy Hongguo boards must be filtered out and
-        // replaced by the JS module boards.
+        if (rankingBoardsFail) {
+          throw AppFailure('紅果榜單請求失敗（合成）', code: 'pure_core_failed');
+        }
+        // Native boards: the four legacy Hongguo hot boards are the
+        // official website ranking; JS App API boards are not listed.
         return {
           'items': [
             {'id': 'hongguo-hot', 'source': 'hongguo', 'name': '總熱播榜'},
+            {'id': 'hongguo-real', 'source': 'hongguo', 'name': '真人劇榜'},
+            {'id': 'hongguo-ai', 'source': 'hongguo', 'name': 'AI劇榜'},
+            {'id': 'hongguo-comic', 'source': 'hongguo', 'name': '漫劇榜'},
             {'id': 'huangdou-all', 'source': 'huangdou', 'name': '總榜'},
+          ],
+        };
+      case 'rankings':
+        return {
+          'boardId': input['board'],
+          'page': input['cacheOnly'] == true ? 5 : input['page'],
+          'hasMore': false,
+          'fetchedAt': '2026-12-12T00:00:00Z',
+          'stale': input['cacheOnly'] == true,
+          'items': [
+            {
+              'rank': 1,
+              'metric': '1亿热度',
+              'drama': {
+                'id': 'hongguo:$seriesId',
+                'source': 'hongguo',
+                'sourceId': seriesId,
+                'title': '合成短劇',
+              },
+            },
           ],
         };
       case 'localPlayback':
@@ -285,17 +311,18 @@ void main() {
     expect(bridge.actions, ['localPlayback']);
   });
 
-  test('rankings and recommendations route to the JS module', () async {
+  test('hot boards are native official; JS boards still route to JS', () async {
     final bridge = FakeBridge();
     final repo = repository(bridge);
     final boards = await repo.rankingBoards();
-    // JS Hongguo boards come first; native Hongguo boards are filtered
-    // out (other sources' boards remain, edition permitting).
+    // The four legacy hot boards come from the native official
+    // website ranking; JS App API boards are not listed.
+    expect(boards.map((board) => board.id), contains('hongguo-hot'));
+    expect(boards.map((board) => board.id), contains('hongguo-ai'));
     expect(
       boards.map((board) => board.id),
-      contains('hongguo-app:all:ranklist_hot_sc'),
+      isNot(contains('hongguo-app:all:ranklist_hot_sc')),
     );
-    expect(boards.map((board) => board.id), isNot(contains('hongguo-hot')));
     final page = await repo.rankings('hongguo-app:all:ranklist_hot_sc');
     expect(page.items.single.rank, 1);
     expect(page.items.single.drama.id, 'hongguo:$seriesId');
@@ -304,12 +331,7 @@ void main() {
     expect(recommendations.items.single.source, 'hongguo');
     final more = await repo.recommendations('short_play', more: true);
     expect(more.page, 2);
-    expect(bridge.methods, [
-      'rankingBoards',
-      'rankings',
-      'recommendations',
-      'recommendations',
-    ]);
+    expect(bridge.methods, ['rankings', 'recommendations', 'recommendations']);
   });
 
   test('legacy hongguo-js records migrate to the hongguo identity', () {
@@ -364,37 +386,46 @@ void main() {
         ),
       ),
     );
-    // Retry really refetches once the module recovers.
+    // Retry really refetches once the native board list recovers.
     bridge.rankingBoardsFail = false;
     final boards = await repo.rankingBoards();
-    expect(boards.first.id, 'hongguo-app:all:ranklist_new_sc');
+    expect(boards.first.id, 'hongguo-hot');
     expect(
-      bridge.methods.where((method) => method == 'rankingBoards').length,
+      bridge.actions.where((action) => action == 'rankingBoards').length,
       2,
     );
   });
 
-  test('rankingBoards malformed JS reply is a formal error', () async {
-    final repo = repository(FakeBridge(rankingBoardsMalformed: true));
-    await expectLater(repo.rankingBoards(), throwsA(isA<AppFailure>()));
+  test('cachedRankingTop100 paints legacy boards, not JS boards', () async {
+    final bridge = FakeBridge();
+    final repo = repository(bridge);
+    final cached = await repo.cachedRankingTop100('hongguo-ai');
+    expect(cached?.items.single.rank, 1);
+    expect(cached?.stale, isTrue);
+    expect(cached?.displayUpdated, contains('快取'));
+    expect(
+      await repo.cachedRankingTop100('hongguo-app:all:ranklist_hot_sc'),
+      isNull,
+    );
   });
 
-  test('legacy board id rankings resolve to the JS board', () async {
+  test('legacy board id rankings use the native official board', () async {
     final bridge = FakeBridge();
     final repo = repository(bridge);
     final page = await repo.rankings('hongguo-hot');
     expect(page.items.single.rank, 1);
-    final rankingsCall = bridge.calls.firstWhere(
-      (call) => call['customMethod'] == 'rankings',
-    );
-    // The legacy id is never sent to the JS module; ranklist_hot_sc wins.
-    expect(rankingsCall['customArgs'], ['hongguo-app:all:ranklist_hot_sc', 1]);
+    expect(page.items.single.drama.id, 'hongguo:$seriesId');
     final real = await repo.rankings('hongguo-real');
     expect(real.items.single.rank, 1);
-    final realCall = bridge.calls.lastWhere(
-      (call) => call['customMethod'] == 'rankings',
+    // No JS rankings invoke for legacy boards; native action carries
+    // the legacy board id.
+    expect(bridge.methods, isNot(contains('rankings')));
+    expect(
+      bridge.calls
+          .where((call) => call['action'] == 'rankings')
+          .map((call) => call['board']),
+      ['hongguo-hot', 'hongguo-real'],
     );
-    expect(realCall['customArgs'], ['hongguo-app:human:human_hot_sc', 1]);
   });
 
   test('disabled and conflict preflight error codes', () async {
