@@ -7,19 +7,6 @@ import 'source_status.dart';
 /// data, never grants playback permission by itself, and never forwards a
 /// module decryption key: playback uses only the native verified
 /// `playbackPlan` produced by the Go core.
-class DanmakuItem {
-  const DanmakuItem(this.timeMs, this.text, this.color);
-  final int timeMs;
-  final String text;
-  final int color;
-}
-
-class DanmakuPage {
-  const DanmakuPage(this.items, this.nextMs);
-  final List<DanmakuItem> items;
-  final int nextMs;
-}
-
 class PureCoreAdapter {
   static const sourceId = 'hongguo';
   static const feedCategoryId = '__feed';
@@ -127,16 +114,39 @@ class PureCoreAdapter {
     if (rows is! List || rows.length > 200) {
       throw const FormatException('紅果分類格式無效');
     }
-    final seen = <String>{};
+    final present = <String>{
+      for (final row in rows.whereType<Map>()) _text(row['type_id'], 200),
+    };
+    // 1.0.7 visible categories: 全部 / 真人劇 / 漫劇 / AI 劇, in that
+    // order. The JS home class list also carries its own 全部 entry
+    // (which duplicated the chip) and 新劇預約; neither is shown, and
+    // no synthetic 推薦流 chip is inserted (home already has 推薦).
+    const canonical = [
+      CatalogCategory('app:discover:playlet', '真人劇'),
+      CatalogCategory('app:discover:motion_comic', '漫劇'),
+      CatalogCategory('app:discover:ai_playlet', 'AI 劇'),
+    ];
     final result = <CatalogCategory>[
       CatalogCategory.all,
-      const CatalogCategory(feedCategoryId, '推薦流'),
+      for (final category in canonical)
+        if (present.contains(category.id)) category,
     ];
-    for (final row in rows.whereType<Map>()) {
-      final id = _text(row['type_id'], 200);
-      final name = _text(row['type_name'], 80);
-      if (id.isEmpty || name.isEmpty || !seen.add(id)) continue;
-      result.add(CatalogCategory(id, name));
+    if (result.length == 1) {
+      // Module class list changed shape: keep its entries (minus the
+      // duplicated all/subscribe entries) instead of showing nothing.
+      final seen = <String>{};
+      for (final row in rows.whereType<Map>()) {
+        final id = _text(row['type_id'], 200);
+        final name = _text(row['type_name'], 80);
+        if (id.isEmpty ||
+            name.isEmpty ||
+            id == 'app:discover:all' ||
+            id == 'app:discover:subscribe' ||
+            !seen.add(id)) {
+          continue;
+        }
+        result.add(CatalogCategory(id, name));
+      }
     }
     return result;
   }
@@ -154,23 +164,6 @@ class PureCoreAdapter {
         (reply['hasMore'] == true ||
             (reply['hasMore'] == null && pageCount > page));
     return CatalogPage(items, page: page, hasMore: hasMore);
-  }
-
-  /// danmaku() -> {episodeId, startMs, nextMs, items:[{timeMs,text,color}]}
-  static DanmakuPage danmaku(Map<String, dynamic> reply) {
-    final rows = reply['items'];
-    if (rows is! List || rows.length > 2000) {
-      throw const FormatException('紅果彈幕格式無效');
-    }
-    final items = <DanmakuItem>[];
-    for (final row in rows.whereType<Map>()) {
-      final text = _text(row['text'], 200);
-      final timeMs = _number(row['timeMs'], 86400000);
-      if (text.isEmpty) continue;
-      items.add(DanmakuItem(timeMs, text, _number(row['color'], 0xFFFFFF)));
-    }
-    items.sort((a, b) => a.timeMs.compareTo(b.timeMs));
-    return DanmakuPage(items, _number(reply['nextMs'], 86400000));
   }
 
   static List<String> suggestions(Map<String, dynamic> reply) {

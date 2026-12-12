@@ -6,7 +6,7 @@
 - 修復 Windows 版模組完整性檢查失敗：`.gitattributes` 對 `*.js`/`*.json` 固定 LF，Go 端對 CRLF 損壞的 embed/本機副本在正規化雜湊與釘住 SHA-256 一致時自動修復並恢復預設啟用；任意竄改仍拒絕執行。
 - Goja 宿主補齊通用 shim（受控 fetch、timers、TextEncoder/Decoder、atob/btoa、URL/URLSearchParams），`play` 結果僅以原生驗證 playback plan 供 libmpv 與下一集預載共用，模組回傳的原始 URL／標頭／解密金鑰不轉交播放器或 Flutter。
 - 內建腳本僅含簽章佔位符，簽章由宿主開箱注入（與 native 紅果 signer 共用常數，本機覆寫優先），材料不入 log／報告；榜單載入失敗顯示正式錯誤與重試，不再誤報無榜單。詳見 `docs/pure-core-sources.md`。
-- 補齊簽章/session 宿主橋接（比照 THLRedGuo）：僅雜湊與內建 preset 一致的可信腳本取得 guest device session（本機 0600 保存、預載、失敗時清除重註冊）與帳號介面；簽章設定每次 invoke 前刷新注入，新增/輪替不需重啟。feed 以「推薦流」分類、danmaku 以播放器彈幕開關接通。目前模組版本無帳號匯出，帳號介面明示不支援，二次驗證/挑戰狀態正式呈現、不繞過。
+- 補齊簽章/session 宿主橋接（比照 THLRedGuo）：僅雜湊與內建 preset 一致的可信腳本取得 guest device session（本機 0600 保存、預載、失敗時清除重註冊）與帳號介面；簽章設定每次 invoke 前刷新注入，新增/輪替不需重啟。feed 以「推薦流」分類接通；彈幕維持先前版本已完全移除的狀態，宿主不呼叫 JS danmaku()、播放器無彈幕開關。紅果排行榜開啟/刷新一次載滿約 100 名，熱播榜入口對應官方熱播榜（*hot_play*，非推薦榜 *_hot_sc）；分類回到 1.0.7 的全部／真人劇／漫劇／AI 劇並一次載滿首屏；系列季別官方查詢拒絕時只保留目前作品、不顯示紅字錯誤。目前模組版本無帳號匯出，帳號介面明示不支援，二次驗證/挑戰狀態正式呈現、不繞過。
 
 ### 候選版方向（尚未完成）
 - 以 D TV 1.0.7 為基礎，集中改善片源完整度、海報載入速度、播放失敗備援、Android TV 操作穩定性及跨平台體驗一致性。

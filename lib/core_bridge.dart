@@ -525,32 +525,6 @@ class NativeRepository extends AppRepository {
     }
   }
 
-  /// JS danmaku() for one episode window. Formal failure when the module
-  /// is disabled/unconfigured; never fabricated.
-  Future<DanmakuPage> hongguoDanmaku(
-    Drama drama,
-    Episode episode, {
-    int startMs = 0,
-    int durationMs = 60000,
-  }) async {
-    _authorize('hongguo');
-    final seriesId = PureCoreAdapter.seriesIdOf(drama);
-    if (seriesId.isEmpty ||
-        !RegExp(r'^[1-9][0-9]{0,29}$').hasMatch(episode.id)) {
-      throw AppFailure('紅果分集資訊無效，無法載入彈幕');
-    }
-    try {
-      final reply = await _pureInvoke('danmaku', [
-        'hongguo:$seriesId:${episode.id}',
-        startMs,
-        durationMs,
-      ], readScope: 'danmaku-${episode.id}');
-      return PureCoreAdapter.danmaku(reply);
-    } on FormatException catch (error) {
-      throw AppFailure(error.message);
-    }
-  }
-
   @override
   Future<Drama?> supplementMetadata(Drama drama) async {
     if (PureCoreAdapter.isPureSource(drama.source)) return null;
@@ -585,9 +559,7 @@ class NativeRepository extends AppRepository {
   /// JS Hongguo ranking boards, cached briefly for legacy-board
   /// resolution. Errors are formal failures and always propagate: a
   /// Hongguo board load failure must never look like "no boards".
-  Future<List<RankingBoard>> _hongguoRankingBoards({
-    bool force = false,
-  }) async {
+  Future<List<RankingBoard>> _hongguoRankingBoards({bool force = false}) async {
     final epoch = access?.profileEpoch;
     final cached = _hongguoBoards;
     final cachedAt = _hongguoBoardsAt;
@@ -1020,22 +992,13 @@ class NativeRepository extends AppRepository {
   Future<PureCoreModuleStatus> _purePreflight() async {
     final status = await pureCoreStatus();
     if (status.conflict) {
-      throw AppFailure(
-        '紅果模組版本衝突，請稍後重試或查看片源診斷',
-        code: 'pure_core_conflict',
-      );
+      throw AppFailure('紅果模組版本衝突，請稍後重試或查看片源診斷', code: 'pure_core_conflict');
     }
     if (!status.present || !status.enabled) {
-      throw AppFailure(
-        '紅果片源暫時無法使用，請稍後重試或查看片源診斷',
-        code: 'pure_core_disabled',
-      );
+      throw AppFailure('紅果片源暫時無法使用，請稍後重試或查看片源診斷', code: 'pure_core_disabled');
     }
     if (status.error.isNotEmpty) {
-      throw AppFailure(
-        '紅果模組狀態異常，請稍後重試或查看片源診斷',
-        code: 'pure_core_conflict',
-      );
+      throw AppFailure('紅果模組狀態異常，請稍後重試或查看片源診斷', code: 'pure_core_conflict');
     }
     return status;
   }
@@ -1096,10 +1059,7 @@ class NativeRepository extends AppRepository {
     if (method == 'accountRequest' || method == 'accountParse') {
       final status = await pureCoreStatus();
       if (!status.present || !status.enabled || status.conflict) {
-        throw AppFailure(
-          '紅果片源暫時無法使用，請稍後重試或查看片源診斷',
-          code: 'pure_core_disabled',
-        );
+        throw AppFailure('紅果片源暫時無法使用，請稍後重試或查看片源診斷', code: 'pure_core_disabled');
       }
       if (!status.accountSupported) {
         throw AppFailure(
@@ -1551,8 +1511,13 @@ class NativeRepository extends AppRepository {
             ? await _pureInvoke('category', [
                 category,
                 page,
-                <String, dynamic>{},
-                <String, dynamic>{},
+                false,
+                // The module fetches until initialBatch rows on page 1
+                // (THLRedGuo passes 12); without it a category page is
+                // only ~6 rows. 24 restores a full first screen.
+                page == 1
+                    ? <String, dynamic>{'initialBatch': 24}
+                    : <String, dynamic>{},
               ], readScope: 'catalog-$source')
             : await _pureInvoke('search', [
                 query.trim(),
@@ -1691,7 +1656,7 @@ class NativeRepository extends AppRepository {
     int? epoch,
     int generation,
   ) async {
-    final List<DramaSeason> items;
+    late List<DramaSeason> items;
     var warning = '';
     if (PureCoreAdapter.isPureSource(drama.source)) {
       final seriesId = PureCoreAdapter.seriesIdOf(drama);
@@ -1704,6 +1669,26 @@ class NativeRepository extends AppRepository {
         items = List<DramaSeason>.unmodifiable(PureCoreAdapter.seasons(reply));
       } on FormatException catch (error) {
         throw AppFailure(error.message);
+      } on AppFailure catch (error) {
+        // The official same-IP series lookup rejects some series
+        // (DISCOVERY_REJECTED / SERIES_REJECTED) even though detail and
+        // playback work. Like the 1.0.7 native fallback, keep the
+        // current season only and never fabricate siblings; the detail
+        // page then shows no season selector instead of a red error.
+        if (!error.message.contains('DISCOVERY_REJECTED') &&
+            !error.message.contains('SERIES_REJECTED')) {
+          rethrow;
+        }
+        items = List<DramaSeason>.unmodifiable([
+          DramaSeason(
+            drama: drama,
+            number: drama.seriesSeasonNumber,
+            label: drama.seriesSeasonNumber > 0
+                ? '第${drama.seriesSeasonNumber}季'
+                : '目前作品',
+            playable: drama.episodes > 0,
+          ),
+        ]);
       }
     } else {
       final result = await _read('seasons-${drama.id}', {

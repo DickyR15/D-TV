@@ -17,6 +17,7 @@ class FakeBridge {
     this.conflict = false,
     this.rankingBoardsFail = false,
     this.rankingBoardsMalformed = false,
+    this.seasonsDiscoveryRejected = false,
   });
 
   final bool enabled;
@@ -24,6 +25,7 @@ class FakeBridge {
   final bool conflict;
   bool rankingBoardsFail;
   final bool rankingBoardsMalformed;
+  final bool seasonsDiscoveryRejected;
   final calls = <Map<String, dynamic>>[];
 
   List<String> get actions =>
@@ -64,13 +66,24 @@ class FakeBridge {
           ],
         };
       case 'pureCoreInvoke':
+        if (seasonsDiscoveryRejected &&
+            input['customMethod'] == 'seriesSeasons') {
+          throw AppFailure(
+            '片源 JS 非同步工作遭拒或執行失敗（DISCOVERY_REJECTED）',
+            code: 'pure_core_failed',
+          );
+        }
         if (rankingBoardsFail && input['customMethod'] == 'rankingBoards') {
           throw AppFailure('紅果榜單請求失敗（合成）', code: 'pure_core_failed');
         }
         return switch (input['customMethod']) {
           'home' => {
             'class': [
-              {'type_id': 'app:discover:urban', 'type_name': '都市'},
+              {'type_id': 'app:discover:all', 'type_name': '全部'},
+              {'type_id': 'app:discover:playlet', 'type_name': '真人剧'},
+              {'type_id': 'app:discover:motion_comic', 'type_name': '漫剧'},
+              {'type_id': 'app:discover:ai_playlet', 'type_name': 'AI剧'},
+              {'type_id': 'app:discover:subscribe', 'type_name': '新剧预约'},
             ],
             'filters': <String, dynamic>{},
           },
@@ -82,34 +95,35 @@ class FakeBridge {
           'suggestions' => {
             'items': ['合成'],
           },
-          'rankingBoards' => rankingBoardsMalformed
-              ? {
-                  'items': [
-                    {'id': 'bogus', 'name': 'x', 'source': 'hongguo'},
-                  ],
-                }
-              : {
-                  'items': [
-                    {
-                      'id': 'hongguo-app:all:ranklist_new_sc',
-                      'name': '新劇榜',
-                      'description': '',
-                      'source': 'hongguo',
-                    },
-                    {
-                      'id': 'hongguo-app:all:ranklist_hot_sc',
-                      'name': '熱播榜',
-                      'description': '',
-                      'source': 'hongguo',
-                    },
-                    {
-                      'id': 'hongguo-app:human:human_hot_sc',
-                      'name': '真人熱播榜',
-                      'description': '',
-                      'source': 'hongguo',
-                    },
-                  ],
-                },
+          'rankingBoards' =>
+            rankingBoardsMalformed
+                ? {
+                    'items': [
+                      {'id': 'bogus', 'name': 'x', 'source': 'hongguo'},
+                    ],
+                  }
+                : {
+                    'items': [
+                      {
+                        'id': 'hongguo-app:all:ranklist_new_sc',
+                        'name': '新劇榜',
+                        'description': '',
+                        'source': 'hongguo',
+                      },
+                      {
+                        'id': 'hongguo-app:all:ranklist_hot_sc',
+                        'name': '熱播榜',
+                        'description': '',
+                        'source': 'hongguo',
+                      },
+                      {
+                        'id': 'hongguo-app:human:human_hot_sc',
+                        'name': '真人熱播榜',
+                        'description': '',
+                        'source': 'hongguo',
+                      },
+                    ],
+                  },
           'rankings' => {
             'page': 1,
             'pagecount': 1,
@@ -128,14 +142,6 @@ class FakeBridge {
             'pagecount': 2,
             'hasMore': true,
             'list': [_vod()],
-          },
-          'danmaku' => {
-            'episodeId': '111',
-            'startMs': 0,
-            'nextMs': 60000,
-            'items': [
-              {'timeMs': 1000, 'text': '合成彈幕', 'color': 0},
-            ],
           },
           'detail' => {
             'list': [_vod()],
@@ -182,21 +188,23 @@ void main() {
     final repo = repository(bridge);
 
     final categories = await repo.categories('hongguo');
-    expect(categories.map((c) => c.id), ['', '__feed', 'app:discover:urban']);
+    expect(categories.map((c) => c.id), [
+      '',
+      'app:discover:playlet',
+      'app:discover:motion_comic',
+      'app:discover:ai_playlet',
+    ]);
 
     final page = await repo.catalog(
       'hongguo',
-      category: 'app:discover:urban',
+      category: 'app:discover:playlet',
     );
     expect(page.items.single.id, 'hongguo:$seriesId');
 
     final search = await repo.catalog('hongguo', query: '合成');
     expect(search.items.single.source, 'hongguo');
 
-    expect(
-      await repo.suggestions('合', source: 'hongguo'),
-      ['合成'],
-    );
+    expect(await repo.suggestions('合', source: 'hongguo'), ['合成']);
     expect(bridge.methods, ['home', 'category', 'search', 'suggestions']);
     // No native provider action was ever sent.
     expect(
@@ -207,10 +215,10 @@ void main() {
       (call) => call['customMethod'] == 'category',
     );
     expect(categoryCall['customArgs'], [
-      'app:discover:urban',
+      'app:discover:playlet',
       1,
-      <String, dynamic>{},
-      <String, dynamic>{},
+      false,
+      <String, dynamic>{'initialBatch': 24},
     ]);
     final searchCall = bridge.calls.firstWhere(
       (call) => call['customMethod'] == 'search',
@@ -250,6 +258,14 @@ void main() {
     expect(preloaded?.url, plan.url);
     final followed = await repo.followCheck(pureDrama);
     expect(followed.id, pureDrama.id);
+  });
+
+  test('seasons discovery rejection falls back to current season', () async {
+    final bridge = FakeBridge(seasonsDiscoveryRejected: true);
+    final repo = repository(bridge);
+    final seasons = await repo.seasons(pureDrama);
+    expect(seasons, hasLength(1));
+    expect(seasons.single.drama.id, pureDrama.id);
   });
 
   test('cached/local/supplement/download mappings never hit native', () async {
@@ -320,17 +336,20 @@ void main() {
     expect(cancelled.source, 'hongguo');
   });
 
-  test('signing is host-supplied: no preflight gate on signing state', () async {
-    final bridge = FakeBridge(signingConfigured: false);
-    final repo = repository(bridge);
-    // Even a status reply reporting signing unconfigured (older core) must
-    // not block: the host supplies signing and the JS runs.
-    final page = await repo.catalog('hongguo');
-    expect(page.items.single.id, 'hongguo:$seriesId');
-    expect(bridge.methods, contains('category'));
-    final job = await repo.startSourceJob('hongguo', 'checkCatalog');
-    expect(job.error, isNot(contains('未注入')));
-  });
+  test(
+    'signing is host-supplied: no preflight gate on signing state',
+    () async {
+      final bridge = FakeBridge(signingConfigured: false);
+      final repo = repository(bridge);
+      // Even a status reply reporting signing unconfigured (older core) must
+      // not block: the host supplies signing and the JS runs.
+      final page = await repo.catalog('hongguo');
+      expect(page.items.single.id, 'hongguo:$seriesId');
+      expect(bridge.methods, contains('category'));
+      final job = await repo.startSourceJob('hongguo', 'checkCatalog');
+      expect(job.error, isNot(contains('未注入')));
+    },
+  );
 
   test('rankingBoards hongguo failure propagates as formal error', () async {
     final bridge = FakeBridge(rankingBoardsFail: true);
@@ -369,10 +388,7 @@ void main() {
       (call) => call['customMethod'] == 'rankings',
     );
     // The legacy id is never sent to the JS module; ranklist_hot_sc wins.
-    expect(rankingsCall['customArgs'], [
-      'hongguo-app:all:ranklist_hot_sc',
-      1,
-    ]);
+    expect(rankingsCall['customArgs'], ['hongguo-app:all:ranklist_hot_sc', 1]);
     final real = await repo.rankings('hongguo-real');
     expect(real.items.single.rank, 1);
     final realCall = bridge.calls.lastWhere(
@@ -406,7 +422,7 @@ void main() {
     );
   });
 
-  test('feed category and danmaku route to JS module', () async {
+  test('feed category routes to JS module', () async {
     final bridge = FakeBridge();
     final repo = repository(bridge);
     final feed = await repo.catalog('hongguo', category: '__feed');
@@ -419,12 +435,6 @@ void main() {
         .toList();
     expect(feedCalls.length, 2);
     expect((feedCalls[1]['customArgs'] as List)[1], 'feed_1');
-    final danmaku = await repo.hongguoDanmaku(
-      pureDrama,
-      Episode({'id': '111', 'currentEpisode': 1}, 1),
-    );
-    expect(danmaku.items.single.text, '合成彈幕');
-    expect(danmaku.nextMs, 60000);
   });
 
   test('account interface formally unsupported by bundled module', () async {

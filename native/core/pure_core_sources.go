@@ -61,7 +61,7 @@ func pureCorePresets() []pureCorePreset {
 		Version: "1.1.0-dev.23",
 		SHA256:  hongguoPresetSHA256,
 		Features: []string{"search", "suggestions", "rankingBoards", "rankings",
-			"recommendations", "categories", "danmaku", "seriesSeasons", "feed"},
+			"recommendations", "categories", "seriesSeasons", "feed"},
 		ApprovedDomains: []string{
 			"hongguoduanju.com", "fqnovel.com", "snssdk.com", "byteimg.com",
 			// Media CDN hosts the module itself filters play URLs to; its
@@ -564,10 +564,13 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 // native providers instead of a pinned public-IP dialer that fails behind
 // proxies and fake-IP/RPZ DNS.
 func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method string, args []any, transport http.RoundTripper) (map[string]any, error) {
+	// Danmaku was removed from D-TV in an earlier version and must not
+	// be reintroduced: the JS danmaku() interface is deliberately not
+	// in this allowlist, so it can never be invoked by the host.
 	switch method {
 	case "meta", "home", "homeVod", "category", "search", "detail", "play",
 		"suggestions", "rankingBoards", "rankings", "recommendations",
-		"seriesSeasons", "danmaku", "feed", "accountRequest", "accountParse":
+		"seriesSeasons", "feed", "accountRequest", "accountParse":
 	default:
 		return nil, errors.New("不支援的模組函式")
 	}
@@ -663,8 +666,14 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	if method == "meta" || method == "accountParse" {
 		requestDomains = nil
 	}
+	// A Hongguo ranking refresh loads the full top-100 in one invoke:
+	// the worker fetches pages sequentially in the same VM (reusing the
+	// module cursor) instead of one disposable VM per page replaying
+	// all earlier pages.
+	aggregateRankings := method == "rankings" && pureCoreArgIsOne(args, 1)
 	input, err := json.Marshal(jsworker.Request{
 		Script: script, Method: method, Args: args, ApprovedDomains: requestDomains,
+		AggregateRankings: aggregateRankings,
 	})
 	if err != nil || len(input) > jsworker.InputLimit {
 		return nil, errors.New("模組輸入無效")
@@ -880,7 +889,7 @@ func pureCoreRetryWithoutSession(method string) bool {
 	switch method {
 	case "home", "homeVod", "category", "search", "detail", "suggestions",
 		"rankingBoards", "rankings", "recommendations", "seriesSeasons",
-		"danmaku", "feed":
+		"feed":
 		return true
 	}
 	return false
@@ -902,4 +911,21 @@ func pureCoreAccountError(err error) error {
 		}
 	}
 	return errors.New("帳號介面執行失敗，請稍後重試")
+}
+
+func pureCoreArgIsOne(args []any, index int) bool {
+	if index >= len(args) {
+		return false
+	}
+	switch value := args[index].(type) {
+	case float64:
+		return value == 1
+	case int:
+		return value == 1
+	case int64:
+		return value == 1
+	case json.Number:
+		return value.String() == "1"
+	}
+	return false
 }

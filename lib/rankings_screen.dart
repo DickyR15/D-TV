@@ -232,40 +232,46 @@ class _RankingsScreenState extends State<RankingsScreen> {
     if (pendingRequest != null) return pendingRequest;
 
     late final Future<RankingPage> pending;
-    pending = widget.repository.rankings(board.id, page: page).then((result) {
-      final versionIsCurrent =
-          (_memory.boardRefreshVersions[board.id] ?? 0) == boardRefreshVersion;
-      if (versionIsCurrent &&
-          result.items.isNotEmpty &&
-          !result.stale &&
-          result.warning.isEmpty) {
-        if (board.source == 'hongguo') {
-          RankingSearchCache.remember(result.items.map((item) => item.drama));
-        }
-        if (page == 1) {
-          final previous = _memory.pages[board.id];
-          if (previous == null || !previous.isFresh) {
-            _memory.pages[board.id] = _RankingSnapshot(
-              items: List<RankingItem>.unmodifiable(result.items),
-              page: 1,
-              hasMore: result.hasMore,
-              updatedText: result.updatedText,
-              checkedAt: DateTime.now(),
-            );
+    pending = widget.repository
+        .rankings(board.id, page: page)
+        .then((result) {
+          final versionIsCurrent =
+              (_memory.boardRefreshVersions[board.id] ?? 0) ==
+              boardRefreshVersion;
+          if (versionIsCurrent &&
+              result.items.isNotEmpty &&
+              !result.stale &&
+              result.warning.isEmpty) {
+            if (board.source == 'hongguo') {
+              RankingSearchCache.remember(
+                result.items.map((item) => item.drama),
+              );
+            }
+            if (page == 1) {
+              final previous = _memory.pages[board.id];
+              if (previous == null || !previous.isFresh) {
+                _memory.pages[board.id] = _RankingSnapshot(
+                  items: List<RankingItem>.unmodifiable(result.items),
+                  page: 1,
+                  hasMore: result.hasMore,
+                  updatedText: result.updatedText,
+                  checkedAt: DateTime.now(),
+                );
+              }
+            } else {
+              _memory.prefetchedPages[key] = _RankingPageSnapshot(
+                page: result,
+                checkedAt: DateTime.now(),
+              );
+            }
           }
-        } else {
-          _memory.prefetchedPages[key] = _RankingPageSnapshot(
-            page: result,
-            checkedAt: DateTime.now(),
-          );
-        }
-      }
-      return result;
-    }).whenComplete(() {
-      if (identical(_memory.prefetchingPages[key], pending)) {
-        _memory.prefetchingPages.remove(key);
-      }
-    });
+          return result;
+        })
+        .whenComplete(() {
+          if (identical(_memory.prefetchingPages[key], pending)) {
+            _memory.prefetchingPages.remove(key);
+          }
+        });
     _memory.prefetchingPages[key] = pending;
     return pending;
   }
@@ -327,31 +333,32 @@ class _RankingsScreenState extends State<RankingsScreen> {
     RankingPage? activeFirstPage,
   }) {
     late final Future<void> pending;
-    pending = _refreshTop100ForAllHotBoards(
-      force: force,
-      activeBoard: activeBoard,
-      activeFirstPage: activeFirstPage,
-    ).whenComplete(() {
-      if (mounted) {
-        _memory.top100LastRefreshAt = DateTime.now();
-        if (_memory.top100PreloadIncomplete) {
-          _memory.top100PrefetchStarted = false;
-          if (_memory.top100AutomaticRetryCount == 0) {
-            _memory.top100AutomaticRetryCount = 1;
-            _top100RetryTimer?.cancel();
-            _top100RetryTimer = Timer(const Duration(seconds: 3), () {
-              if (mounted) unawaited(_scheduleTop100Refresh(force: false));
-            });
+    pending =
+        _refreshTop100ForAllHotBoards(
+          force: force,
+          activeBoard: activeBoard,
+          activeFirstPage: activeFirstPage,
+        ).whenComplete(() {
+          if (mounted) {
+            _memory.top100LastRefreshAt = DateTime.now();
+            if (_memory.top100PreloadIncomplete) {
+              _memory.top100PrefetchStarted = false;
+              if (_memory.top100AutomaticRetryCount == 0) {
+                _memory.top100AutomaticRetryCount = 1;
+                _top100RetryTimer?.cancel();
+                _top100RetryTimer = Timer(const Duration(seconds: 3), () {
+                  if (mounted) unawaited(_scheduleTop100Refresh(force: false));
+                });
+              }
+            } else {
+              _memory.top100AutomaticRetryCount = 0;
+            }
           }
-        } else {
-          _memory.top100AutomaticRetryCount = 0;
-        }
-      }
-      if (identical(_memory.top100RefreshFuture, pending)) {
-        _memory.top100RefreshFuture = null;
-      }
-      if (mounted) setState(() {});
-    });
+          if (identical(_memory.top100RefreshFuture, pending)) {
+            _memory.top100RefreshFuture = null;
+          }
+          if (mounted) setState(() {});
+        });
     _memory.top100RefreshFuture = pending;
     return pending;
   }
@@ -364,9 +371,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
     _memory.top100PreloadIncomplete = false;
     List<RankingBoard> boards;
     try {
-      boards = _redFruitHotBoards(await _loadBoardsCached())
-          .where((board) => widget.store.allowsSource(board.source))
-          .toList();
+      boards = _redFruitHotBoards(
+        await _loadBoardsCached(),
+      ).where((board) => widget.store.allowsSource(board.source)).toList();
     } catch (_) {
       _memory.top100PreloadIncomplete = true;
       return;
@@ -393,19 +400,22 @@ class _RankingsScreenState extends State<RankingsScreen> {
   }) async {
     if (!mounted) return;
     RankingPage firstPage;
+    // The active board may already have been loaded in the foreground to
+    // the full top-100 (page > 1, hasMore == false); accept it as supplied
+    // so the background refresh only fills the other hot boards.
     final suppliedFirstPage =
-        board.id == activeBoard?.id && activeFirstPage?.page == 1;
+        board.id == activeBoard?.id &&
+        activeFirstPage != null &&
+        (activeFirstPage.page == 1 ||
+            activeFirstPage.items.length >= 100 ||
+            !activeFirstPage.hasMore);
     if (suppliedFirstPage) {
-      firstPage = activeFirstPage!;
+      firstPage = activeFirstPage;
     } else {
       try {
         if (!await _waitForPlaybackPriority()) return;
         firstPage = force
-            ? await widget.repository.rankings(
-                board.id,
-                page: 1,
-                force: true,
-              )
+            ? await widget.repository.rankings(board.id, page: 1, force: true)
             : await _requestAndCacheRankingPage(board, 1);
       } catch (_) {
         // A failed board must not block the other hot boards from preloading.
@@ -458,8 +468,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
     }
 
     mergePage(firstPage);
-    var items = rows.values.toList()
-      ..sort((a, b) => a.rank.compareTo(b.rank));
+    var items = rows.values.toList()..sort((a, b) => a.rank.compareTo(b.rank));
     if (items.length > 100) items = items.take(100).toList();
     if (board.source == 'hongguo' && _isRedFruitHotBoard(board)) {
       RankingSearchCache.remember(items.map((item) => item.drama));
@@ -470,9 +479,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
 
     int displayPage() {
       if (items.length >= 100) return _redFruitPreloadPageCount;
-      if (preserveCachedRows &&
-          hasMore &&
-          previousSnapshot.page > page) {
+      if (preserveCachedRows && hasMore && previousSnapshot.page > page) {
         return previousSnapshot.page;
       }
       return page;
@@ -512,9 +519,11 @@ class _RankingsScreenState extends State<RankingsScreen> {
     // snapshot to preserve, then refresh each 20-item range in the background.
     if (force) publishSnapshot();
 
-    for (var nextPage = 2;
-        nextPage <= _redFruitPreloadPageCount && hasMore;
-        nextPage++) {
+    for (
+      var nextPage = 2;
+      nextPage <= _redFruitPreloadPageCount && hasMore;
+      nextPage++
+    ) {
       RankingPage result;
       try {
         if (!await _waitForPlaybackPriority()) return;
@@ -543,8 +552,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
             _RankingPageSnapshot(page: result, checkedAt: DateTime.now());
       }
       mergePage(result);
-      items = rows.values.toList()
-        ..sort((a, b) => a.rank.compareTo(b.rank));
+      items = rows.values.toList()..sort((a, b) => a.rank.compareTo(b.rank));
       if (items.length > 100) items = items.take(100).toList();
       if (board.source == 'hongguo' && _isRedFruitHotBoard(board)) {
         RankingSearchCache.remember(items.map((item) => item.drama));
@@ -574,14 +582,17 @@ class _RankingsScreenState extends State<RankingsScreen> {
     if (pending != null) return pending;
 
     late final Future<List<RankingBoard>> future;
-    future = widget.repository.rankingBoards().then((result) {
-      memory.boards = List<RankingBoard>.unmodifiable(result);
-      return memory.boards!;
-    }).whenComplete(() {
-      if (identical(memory.boardsFuture, future)) {
-        memory.boardsFuture = null;
-      }
-    });
+    future = widget.repository
+        .rankingBoards()
+        .then((result) {
+          memory.boards = List<RankingBoard>.unmodifiable(result);
+          return memory.boards!;
+        })
+        .whenComplete(() {
+          if (identical(memory.boardsFuture, future)) {
+            memory.boardsFuture = null;
+          }
+        });
     memory.boardsFuture = future;
     return future;
   }
@@ -592,8 +603,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
       for (final board in hotBoards)
         () async {
           try {
-            final result =
-                await widget.repository.cachedRankingTop100(board.id);
+            final result = await widget.repository.cachedRankingTop100(
+              board.id,
+            );
             if (!mounted || result == null || result.items.isEmpty) return;
             final current = _memory.pages[board.id];
             if (current != null &&
@@ -610,9 +622,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
                   ? DateTime.now().subtract(const Duration(minutes: 5))
                   : DateTime.now(),
             );
-            RankingSearchCache.remember(
-              result.items.map((item) => item.drama),
-            );
+            RankingSearchCache.remember(result.items.map((item) => item.drama));
           } catch (_) {
             // Cache restoration is opportunistic. A missing snapshot falls
             // back to the normal first-page load and background prefetch.
@@ -626,14 +636,16 @@ class _RankingsScreenState extends State<RankingsScreen> {
     super.initState();
     _scroll.addListener(_onScroll);
     widget.repository.catalogUpdates.addListener(_metadataChanged);
-    unawaited(_initialize().then((_) {
-      final lastRefresh = _memory.top100LastRefreshAt;
-      if (mounted &&
-          lastRefresh != null &&
-          DateTime.now().difference(lastRefresh) >= _top100RefreshInterval) {
-        unawaited(_scheduleTop100Refresh(force: true));
-      }
-    }));
+    unawaited(
+      _initialize().then((_) {
+        final lastRefresh = _memory.top100LastRefreshAt;
+        if (mounted &&
+            lastRefresh != null &&
+            DateTime.now().difference(lastRefresh) >= _top100RefreshInterval) {
+          unawaited(_scheduleTop100Refresh(force: true));
+        }
+      }),
+    );
     _top100RefreshTimer = Timer.periodic(_top100RefreshInterval, (_) {
       if (mounted) unawaited(_scheduleTop100Refresh(force: true));
     });
@@ -678,9 +690,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
       _error = null;
     });
     try {
-      final boards = (await _loadBoardsCached(force: force))
-          .where((board) => widget.store.allowsSource(board.source))
-          .toList();
+      final boards = (await _loadBoardsCached(
+        force: force,
+      )).where((board) => widget.store.allowsSource(board.source)).toList();
       if (!mounted || generation != _generation) return;
 
       // Pull cached 100-item snapshots from the native disk cache before
@@ -694,14 +706,18 @@ class _RankingsScreenState extends State<RankingsScreen> {
       // Legacy native board ids from the home tabs resolve through the
       // shared mapping onto the JS board of the corresponding group.
       final selectedBoard =
-          boards.where((board) => board.id == widget.initialBoardId).firstOrNull ??
+          boards
+              .where((board) => board.id == widget.initialBoardId)
+              .firstOrNull ??
           (widget.initialBoardId == null
               ? null
               : RankingBoard.resolveLegacyHongguoBoard(
                   widget.initialBoardId!,
                   boards,
                 )) ??
-          boards.where((board) => board.groupId == widget.initialGroup).firstOrNull;
+          boards
+              .where((board) => board.groupId == widget.initialGroup)
+              .firstOrNull;
       final cached = selectedBoard == null
           ? null
           : _memory.pages[selectedBoard.id];
@@ -714,19 +730,22 @@ class _RankingsScreenState extends State<RankingsScreen> {
           _hasMore = cached.hasMore;
           _updated = cached.updatedText;
         }
-        _loading = selectedBoard != null &&
-            (cached == null || cached.items.isEmpty);
+        _loading =
+            selectedBoard != null && (cached == null || cached.items.isEmpty);
       });
       if (_board != null) {
         if (cached == null || cached.items.isEmpty) {
+          await _load();
+        } else if (_board!.source == 'hongguo' &&
+            cached.items.length < 100 &&
+            cached.hasMore) {
+          // A partial Hongguo ranking must be completed in one refresh,
+          // not left for the user to scroll page by page.
           await _load();
         } else if (_isRedFruitHotBoard(_board!)) {
           if (!cached.isFresh) {
             // Keep every cached poster visible while all four boards refresh.
             unawaited(_scheduleTop100Refresh(force: true));
-          } else if (cached.items.length < 100 && cached.hasMore) {
-            // A fresh partial cache is useful immediately; finish it silently.
-            unawaited(_scheduleTop100Refresh(force: false));
           }
         } else if (!cached.isFresh) {
           await _load();
@@ -740,6 +759,53 @@ class _RankingsScreenState extends State<RankingsScreen> {
         });
       }
     }
+  }
+
+  /// Hongguo rankings load the full top-100 in one foreground refresh:
+  /// pages are fetched sequentially until 100 rows are merged or the
+  /// module reports hasMore == false, then presented once. The user never
+  /// has to scroll to accumulate the ranking. A failure on any page
+  /// propagates as the formal error state with retry.
+  Future<RankingPage> _loadHongguoTop100(
+    RankingBoard board, {
+    required bool force,
+  }) async {
+    final rows = <int, RankingItem>{};
+    var updatedText = '';
+    var lastPage = 1;
+    var hasMore = false;
+    // JS returns ~10 rows per page; 20 pages bounds pathological boards
+    // while still reaching 100 rows for any sane page size.
+    for (var page = 1; page <= 20; page++) {
+      final result = await widget.repository.rankings(
+        board.id,
+        page: page,
+        force: force,
+      );
+      if (page == 1 &&
+          (result.warning.isNotEmpty || result.stale || result.items.isEmpty)) {
+        return result;
+      }
+      if (result.items.isEmpty) {
+        hasMore = false;
+        break;
+      }
+      for (final item in result.items) {
+        rows[item.rank] = item;
+      }
+      lastPage = result.page;
+      hasMore = result.hasMore;
+      if (result.updatedText.isNotEmpty) updatedText = result.updatedText;
+      if (rows.length >= 100 || !hasMore) break;
+    }
+    var items = rows.values.toList()..sort((a, b) => a.rank.compareTo(b.rank));
+    if (items.length > 100) items = items.take(100).toList();
+    return RankingPage(
+      items: items,
+      page: lastPage,
+      hasMore: items.length >= 100 ? false : hasMore,
+      updatedText: updatedText,
+    );
   }
 
   Future<void> _load({
@@ -767,12 +833,10 @@ class _RankingsScreenState extends State<RankingsScreen> {
     });
     try {
       final requestedPage = more ? _page + 1 : 1;
-      final result = more && !force
-          ? await _loadRankingPage(
-              board,
-              requestedPage,
-              preferPrefetch: true,
-            )
+      final result = !more && board.source == 'hongguo'
+          ? await _loadHongguoTop100(board, force: force)
+          : more && !force
+          ? await _loadRankingPage(board, requestedPage, preferPrefetch: true)
           : await widget.repository.rankings(
               board.id,
               page: requestedPage,
@@ -793,9 +857,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       final displayedPage = preserveCachedTop100 && _page > result.page
           ? _page
           : result.page;
-      final displayedHasMore = preserveCachedTop100
-          ? _hasMore
-          : result.hasMore;
+      final displayedHasMore = preserveCachedTop100 ? _hasMore : result.hasMore;
       setState(() {
         _items = mergedItems;
         _page = displayedPage;
@@ -822,13 +884,14 @@ class _RankingsScreenState extends State<RankingsScreen> {
         RankingSearchCache.remember(mergedItems.map((item) => item.drama));
       }
       if (result.warning.isEmpty &&
-          force &&
           !more &&
           !result.stale &&
           _isRedFruitHotBoard(board)) {
+        // The visible board is already complete; background-fill the
+        // other hot boards without refetching this one.
         unawaited(
           _scheduleTop100Refresh(
-            force: true,
+            force: force,
             activeBoard: board,
             activeFirstPage: result,
           ),
@@ -894,10 +957,19 @@ class _RankingsScreenState extends State<RankingsScreen> {
       _error = null;
       _failedMore = false;
       _more = false;
-      _loading = cached == null || !cached.isFresh;
+      _loading =
+          cached == null ||
+          !cached.isFresh ||
+          (board.source == 'hongguo' &&
+              cached.items.length < 100 &&
+              cached.hasMore);
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    if (cached == null || !cached.isFresh) {
+    if (cached == null ||
+        !cached.isFresh ||
+        (board.source == 'hongguo' &&
+            cached.items.length < 100 &&
+            cached.hasMore)) {
       // Keep old rows onscreen instead of clearing the grid while fetching.
       _load();
     }
@@ -961,10 +1033,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
 
   Widget _loadMoreFooter() => Center(
     child: _isHotBoardPreloading
-        ? const Padding(
-            padding: EdgeInsets.all(16),
-            child: Text('正在準備完整榜單…'),
-          )
+        ? const Padding(padding: EdgeInsets.all(16), child: Text('正在準備完整榜單…'))
         : _more
         ? const Padding(
             padding: EdgeInsets.all(16),
@@ -976,16 +1045,12 @@ class _RankingsScreenState extends State<RankingsScreen> {
             icon: const Icon(Icons.expand_more_rounded),
             label: const Text('載入更多'),
           )
-        : const Padding(
-            padding: EdgeInsets.all(16),
-            child: Text('已顯示全部榜單'),
-          ),
+        : const Padding(padding: EdgeInsets.all(16), child: Text('已顯示全部榜單')),
   );
 
   Future<void> _refreshRankingList() {
-    // Refresh the visible board's first page in the foreground. _load()
-    // schedules the four-board/100-item refresh in the background, so the
-    // pull-to-refresh indicator ends as soon as the visible page is updated.
+    // One pull-to-refresh reloads the full Hongguo top-100 in the
+    // foreground; the indicator ends when the complete ranking is shown.
     return _load(force: true);
   }
 
@@ -1113,9 +1178,15 @@ class _RankingsScreenState extends State<RankingsScreen> {
                   top: 8,
                   left: 8,
                   child: Container(
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
                     alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
                       color: badgeBackground,
                       borderRadius: BorderRadius.circular(7),
@@ -1137,7 +1208,10 @@ class _RankingsScreenState extends State<RankingsScreen> {
                     child: Align(
                       alignment: Alignment.bottomRight,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 6,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xE61A1118),
                           borderRadius: BorderRadius.circular(8),
@@ -1151,7 +1225,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
                             color: Colors.white,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
-                            shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
+                            shadows: [
+                              Shadow(color: Colors.black54, blurRadius: 4),
+                            ],
                           ),
                         ),
                       ),
@@ -1227,7 +1303,11 @@ class _RankingsScreenState extends State<RankingsScreen> {
         final columns = ((width + 18) / 178).floor();
         return columns < 2 ? 2 : columns;
       case FormFactor.television:
-        return width >= 620 ? 5 : width >= 420 ? 3 : 2;
+        return width >= 620
+            ? 5
+            : width >= 420
+            ? 3
+            : 2;
     }
   }
 
@@ -1248,9 +1328,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
         key: ValueKey('ranking-grid-${_board!.id}'),
         // Rank is part of the key because upstream pagination may repeat a
         // drama ID; each rank slot must still have independent focus state.
-        itemKeys: items
-            .map((item) => '${item.rank}:${item.drama.id}')
-            .toList(),
+        itemKeys: items.map((item) => '${item.rank}:${item.drama.id}').toList(),
         columns: columns,
         itemExtent: itemExtent,
         spacing: spacing,
@@ -1327,7 +1405,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
         decoration: BoxDecoration(
           color: theme.colorScheme.surface,
-          border: Border(top: BorderSide(color: theme.colorScheme.outlineVariant)),
+          border: Border(
+            top: BorderSide(color: theme.colorScheme.outlineVariant),
+          ),
         ),
         child: Center(
           child: Text(
@@ -1348,7 +1428,6 @@ class _RankingsScreenState extends State<RankingsScreen> {
   Widget build(BuildContext context) {
     final wide = AppLayout.formFactorOf(context) != FormFactor.phone;
     final groups = SourceGroup.fromSources(
-
       _boards.map((board) => SourceSite.byId(board.source)).toSet(),
     );
     final boards = _boards
@@ -1371,38 +1450,45 @@ class _RankingsScreenState extends State<RankingsScreen> {
         )
         .toList();
     return Scaffold(
-      appBar: widget.embedded ? null : AppBar(
-        title: PopupMenuButton<SourceGroup>(
-          tooltip: '切換榜單片源',
-          enabled: groups.length > 1,
-          onSelected: (group) =>
-              _select(_boards.firstWhere((board) => board.groupId == group.id)),
-          itemBuilder: (_) => [
-            for (final group in groups)
-              PopupMenuItem(value: group, child: Text(uiTraditional(group.name))),
-          ],
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                _board == null
-                    ? '榜單'
-                    : '${uiTraditional(SourceSite.byId(_board!.source).groupName)}榜單',
+      appBar: widget.embedded
+          ? null
+          : AppBar(
+              title: PopupMenuButton<SourceGroup>(
+                tooltip: '切換榜單片源',
+                enabled: groups.length > 1,
+                onSelected: (group) => _select(
+                  _boards.firstWhere((board) => board.groupId == group.id),
+                ),
+                itemBuilder: (_) => [
+                  for (final group in groups)
+                    PopupMenuItem(
+                      value: group,
+                      child: Text(uiTraditional(group.name)),
+                    ),
+                ],
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _board == null
+                          ? '榜單'
+                          : '${uiTraditional(SourceSite.byId(_board!.source).groupName)}榜單',
+                    ),
+                    if (groups.length > 1)
+                      const Icon(Icons.expand_more_rounded),
+                  ],
+                ),
               ),
-              if (groups.length > 1) const Icon(Icons.expand_more_rounded),
-            ],
-          ),
-        ),
-        actions: [
-          RefreshAction(
-            loading: _loading || _more,
-            tooltip: '更新榜單',
-            onPressed: _board == null
+              actions: [
+                RefreshAction(
+                  loading: _loading || _more,
+                  tooltip: '更新榜單',
+                  onPressed: _board == null
                       ? () => _initialize(force: true)
                       : () => _load(force: true),
-          ),
-        ],
-      ),
+                ),
+              ],
+            ),
       bottomNavigationBar: wide ? _wideFooter(items.length) : null,
       body: SafeArea(
         top: false,
@@ -1422,16 +1508,18 @@ class _RankingsScreenState extends State<RankingsScreen> {
                             _boardTitle(_board),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
+                            style: Theme.of(context).textTheme.headlineSmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             '已載入 ${items.length} 部短劇',
-                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
-                            ),
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
                           ),
                         ],
                       ),
@@ -1441,8 +1529,8 @@ class _RankingsScreenState extends State<RankingsScreen> {
                         loading: _loading || _more,
                         tooltip: '更新榜單',
                         onPressed: _board == null
-                      ? () => _initialize(force: true)
-                      : () => _load(force: true),
+                            ? () => _initialize(force: true)
+                            : () => _load(force: true),
                       ),
                   ],
                 ),
@@ -1541,7 +1629,6 @@ class _RankingsScreenState extends State<RankingsScreen> {
                         return _rankingList(items);
                       },
                     ),
-
             ),
           ],
         ),

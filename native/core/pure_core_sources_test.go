@@ -327,3 +327,21 @@ func TestPureCoreAccountGateAndFeedNetwork(t *testing.T) {
 		t.Fatalf("feed must reach the module and fail closed, got %v", err)
 	}
 }
+
+// Danmaku was removed from D-TV in an earlier version; the host must
+// never invoke the JS danmaku() interface again.
+func TestPureCoreDanmakuInvokeRejected(t *testing.T) {
+	useFakeBuiltinSigning(t)
+	root := t.TempDir()
+	importPureCorePresets(root)
+	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "danmaku", []any{"hongguo:1:2", 0, 60000}); err == nil {
+		t.Fatal("danmaku invoke must be rejected")
+	}
+	for _, preset := range pureCorePresets() {
+		for _, feature := range preset.Features {
+			if feature == "danmaku" {
+				t.Fatal("preset features must not advertise danmaku")
+			}
+		}
+	}
+}

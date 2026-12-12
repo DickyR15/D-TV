@@ -52,3 +52,45 @@ module.exports = {
 		}
 	}
 }
+
+// A rankings refresh aggregates pages inside one VM: the module cursor
+// advances page by page without replaying earlier pages per invoke.
+func TestAggregateRankingsOneVM(t *testing.T) {
+	script := `
+let expectedPage = 1;
+module.exports = {
+  rankings: async (board, page) => {
+    if (page !== expectedPage) return {page, hasMore:false, list:[]};
+    expectedPage++;
+    const count = page === 10 ? 9 : 10;
+    const list = [];
+    for (let i = 1; i <= count; i++) {
+      list.push({vod_id: String((page - 1) * 10 + i), vod_rank: (page - 1) * 10 + i});
+    }
+    return {page, hasMore: page < 10, list};
+  },
+};`
+	raw, _ := json.Marshal(Request{
+		Script: script, Method: "rankings", Args: []any{"board", 1},
+		AggregateRankings: true,
+	})
+	got, err := Evaluate(context.Background(), raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		HasMore bool `json:"hasMore"`
+		List    []struct {
+			Rank int `json:"vod_rank"`
+		} `json:"list"`
+	}
+	if json.Unmarshal([]byte(got), &reply) != nil {
+		t.Fatalf("invalid reply: %s", got)
+	}
+	if len(reply.List) != 99 || reply.HasMore {
+		t.Fatalf("expected 99 rows hasMore=false, got %d hasMore=%v", len(reply.List), reply.HasMore)
+	}
+	if reply.List[0].Rank != 1 || reply.List[98].Rank != 99 {
+		t.Fatalf("ranks not merged in order: %d..%d", reply.List[0].Rank, reply.List[98].Rank)
+	}
+}

@@ -20,11 +20,14 @@ class _RankingRepository extends FixtureRepository {
     final file = File('${Directory.systemTemp.path}/d-tv-test-cover.png');
     if (!await file.exists()) {
       await file.writeAsBytes(
-        base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/G7sAAAAASUVORK5CYII='),
+        base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/G7sAAAAASUVORK5CYII=',
+        ),
       );
     }
     return file.path;
   }
+
   int rankingCalls = 0;
   bool useCachedTop100 = false;
   bool duplicateCrossPageIDs = false;
@@ -60,6 +63,11 @@ class _RankingRepository extends FixtureRepository {
     RankingBoard(
       id: 'hongguo-app:all:ranklist_hot_sc',
       source: 'hongguo',
+      name: '推薦榜',
+    ),
+    RankingBoard(
+      id: 'hongguo-app:all:ranklist_hot_play_sc',
+      source: 'hongguo',
       name: '熱播榜',
     ),
     RankingBoard(
@@ -68,17 +76,17 @@ class _RankingRepository extends FixtureRepository {
       name: '真人新劇榜',
     ),
     RankingBoard(
-      id: 'hongguo-app:human:human_hot_sc',
+      id: 'hongguo-app:human:human_hot_play',
       source: 'hongguo',
       name: '真人熱播榜',
     ),
     RankingBoard(
-      id: 'hongguo-app:ai_playlet:ai_hot_sc',
+      id: 'hongguo-app:ai_playlet:ai_playlet_hot_play',
       source: 'hongguo',
       name: 'AI熱播榜',
     ),
     RankingBoard(
-      id: 'hongguo-app:comic_series_rank:comic_hot_sc',
+      id: 'hongguo-app:comic_series_rank:comic_series_hot_play',
       source: 'hongguo',
       name: '漫劇熱播榜',
     ),
@@ -136,7 +144,7 @@ class _RankingRepository extends FixtureRepository {
       throw StateError('context deadline exceeded');
     }
     final gate = rankingPageGate;
-    if (gate != null && page > 1) {
+    if (gate != null && page > 1 && board != 'hongguo-hot') {
       activeGatedRankingCalls++;
       if (activeGatedRankingCalls > maxConcurrentGatedRankingCalls) {
         maxConcurrentGatedRankingCalls = activeGatedRankingCalls;
@@ -445,138 +453,137 @@ void main() {
     },
   );
 
-  testWidgets(
-    'preloads 100 items for all four Red Fruit hot-ranking boards',
-    (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      final store = testStore(await SharedPreferences.getInstance());
-      addTearDown(store.dispose);
-      await tester.binding.setSurfaceSize(const Size(960, 540));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+  testWidgets('preloads 100 items for all four Red Fruit hot-ranking boards', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await tester.binding.setSurfaceSize(const Size(960, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final repository = _RankingRepository();
-      await tester.pumpWidget(
-        MaterialApp(
-          home: AppLayout(
-            television: true,
-            child: RankingsScreen(
-              repository: repository,
-              store: store,
-              initialGroup: 'hongguo',
-              initialBoardId: 'hongguo-hot',
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(
-        find.text('共 12 集'),
-        findsWidgets,
-        reason: 'ranking posters should show verified Red Fruit episode totals',
-      );
-
-      // All four Red Fruit hot boards should be populated with 100 items,
-      // rather than leaving the active board stuck at the first 20.
-      await tester.pump(const Duration(milliseconds: 50));
-      await tester.pumpAndSettle();
-      for (final board in _RankingRepository.hotBoards) {
-        for (var page = 1; page <= 5; page++) {
-          expect(
-            repository.rankingCallsByBoardPage['${board.id}:$page'],
-            1,
-            reason: '${board.id} page $page should be cached once',
-          );
-        }
-      }
-      // The fifth-page call is recorded before its Future completion is
-      // delivered, so pump the final result through the widget tree as well.
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pumpAndSettle();
-      expect(
-        find.textContaining('已載入 100 部短劇'),
-        findsAtLeastNWidgets(1),
-        reason: 'the visible hot board should publish all 100 preloaded items',
-      );
-
-      // Re-entering each board should immediately show its own 100-item cache.
-      for (final board in _RankingRepository.hotBoards) {
-        await tester.pumpWidget(
-          MaterialApp(
-            home: AppLayout(
-              television: true,
-              child: RankingsScreen(
-                key: ValueKey('cached-${board.id}'),
-                repository: repository,
-                store: store,
-                initialGroup: 'hongguo',
-                initialBoardId: board.id,
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.textContaining('已載入 100 部短劇'),
-          findsAtLeastNWidgets(1),
-          reason: '${board.id} should reopen with all 100 cached items',
-        );
-      }
-    },
-  );
-
-
-  testWidgets(
-    'preloads the four hot boards concurrently instead of serially',
-    (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      final store = testStore(await SharedPreferences.getInstance());
-      addTearDown(store.dispose);
-      await tester.binding.setSurfaceSize(const Size(960, 540));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-
-      final repository = _RankingRepository();
-      final gate = Completer<void>();
-      repository.rankingPageGate = gate;
-      addTearDown(() {
-        if (!gate.isCompleted) gate.complete();
-      });
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: RankingsScreen(
+    final repository = _RankingRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppLayout(
+          television: true,
+          child: RankingsScreen(
             repository: repository,
             store: store,
             initialGroup: 'hongguo',
             initialBoardId: 'hongguo-hot',
           ),
         ),
-      );
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      for (var attempt = 0;
-          attempt < 10 && repository.maxConcurrentGatedRankingCalls < 2;
-          attempt++) {
-        await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      find.text('共 12 集'),
+      findsWidgets,
+      reason: 'ranking posters should show verified Red Fruit episode totals',
+    );
+
+    // All four Red Fruit hot boards should be populated with 100 items,
+    // rather than leaving the active board stuck at the first 20.
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pumpAndSettle();
+    for (final board in _RankingRepository.hotBoards) {
+      for (var page = 1; page <= 5; page++) {
+        expect(
+          repository.rankingCallsByBoardPage['${board.id}:$page'],
+          1,
+          reason: '${board.id} page $page should be cached once',
+        );
       }
-      expect(
-        repository.maxConcurrentGatedRankingCalls,
-        greaterThanOrEqualTo(2),
-        reason: 'independent hot boards should preload pages concurrently',
-      );
+    }
+    // The fifth-page call is recorded before its Future completion is
+    // delivered, so pump the final result through the widget tree as well.
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('已載入 100 部短劇'),
+      findsAtLeastNWidgets(1),
+      reason: 'the visible hot board should publish all 100 preloaded items',
+    );
 
-      gate.complete();
+    // Re-entering each board should immediately show its own 100-item cache.
+    for (final board in _RankingRepository.hotBoards) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppLayout(
+            television: true,
+            child: RankingsScreen(
+              key: ValueKey('cached-${board.id}'),
+              repository: repository,
+              store: store,
+              initialGroup: 'hongguo',
+              initialBoardId: board.id,
+            ),
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
-      for (final board in _RankingRepository.hotBoards) {
-        for (var page = 1; page <= 5; page++) {
-          expect(
-            repository.rankingCallsByBoardPage['${board.id}:$page'],
-            1,
-            reason: '${board.id} page $page should be cached once',
-          );
-        }
+      expect(
+        find.textContaining('已載入 100 部短劇'),
+        findsAtLeastNWidgets(1),
+        reason: '${board.id} should reopen with all 100 cached items',
+      );
+    }
+  });
+
+  testWidgets('preloads the four hot boards concurrently instead of serially', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await tester.binding.setSurfaceSize(const Size(960, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final repository = _RankingRepository();
+    final gate = Completer<void>();
+    repository.rankingPageGate = gate;
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RankingsScreen(
+          repository: repository,
+          store: store,
+          initialGroup: 'hongguo',
+          initialBoardId: 'hongguo-hot',
+        ),
+      ),
+    );
+
+    for (
+      var attempt = 0;
+      attempt < 10 && repository.maxConcurrentGatedRankingCalls < 2;
+      attempt++
+    ) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(
+      repository.maxConcurrentGatedRankingCalls,
+      greaterThanOrEqualTo(2),
+      reason: 'independent hot boards should preload pages concurrently',
+    );
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    for (final board in _RankingRepository.hotBoards) {
+      for (var page = 1; page <= 5; page++) {
+        expect(
+          repository.rankingCallsByBoardPage['${board.id}:$page'],
+          1,
+          reason: '${board.id} page $page should be cached once',
+        );
       }
-    },
-  );
+    }
+  });
 
   testWidgets('source without its own ranking board shows an empty state', (
     tester,
@@ -629,9 +636,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final firstPoster = find.byKey(
-        const ValueKey('rank-1-hongguo:rank-1'),
-      );
+      final firstPoster = find.byKey(const ValueKey('rank-1-hongguo:rank-1'));
       expect(firstPoster, findsOneWidget);
       await tester.tap(firstPoster);
       await tester.pump();
@@ -646,10 +651,14 @@ void main() {
   );
 
   for (final (legacyId, jsBoardId, title) in [
-    ('hongguo-hot', 'hongguo-app:all:ranklist_hot_sc', '紅果熱播榜'),
-    ('hongguo-real', 'hongguo-app:human:human_hot_sc', '真人熱播榜'),
-    ('hongguo-ai', 'hongguo-app:ai_playlet:ai_hot_sc', 'AI熱播榜'),
-    ('hongguo-comic', 'hongguo-app:comic_series_rank:comic_hot_sc', '漫劇熱播榜'),
+    ('hongguo-hot', 'hongguo-app:all:ranklist_hot_play_sc', '紅果熱播榜'),
+    ('hongguo-real', 'hongguo-app:human:human_hot_play', '真人熱播榜'),
+    ('hongguo-ai', 'hongguo-app:ai_playlet:ai_playlet_hot_play', 'AI熱播榜'),
+    (
+      'hongguo-comic',
+      'hongguo-app:comic_series_rank:comic_series_hot_play',
+      '漫劇熱播榜',
+    ),
   ]) {
     testWidgets('legacy $legacyId selects JS board $jsBoardId', (tester) async {
       _resumeBackground();
@@ -679,13 +688,15 @@ void main() {
       // Rankings were requested for the resolved JS board, never the
       // legacy id.
       expect(
-        repository.rankingCallsByBoardPage.keys
-            .where((key) => key.startsWith('$jsBoardId:')),
+        repository.rankingCallsByBoardPage.keys.where(
+          (key) => key.startsWith('$jsBoardId:'),
+        ),
         isNotEmpty,
       );
       expect(
-        repository.rankingCallsByBoardPage.keys
-            .where((key) => key.startsWith('$legacyId:')),
+        repository.rankingCallsByBoardPage.keys.where(
+          (key) => key.startsWith('$legacyId:'),
+        ),
         isEmpty,
       );
     });
@@ -732,4 +743,42 @@ void main() {
     expect(repository.rankingCalls, greaterThan(0));
   });
 
+  testWidgets(
+    'hongguo ranking loads full top-100 in one refresh without scrolling',
+    (tester) async {
+      _resumeBackground();
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      await tester.binding.setSurfaceSize(const Size(960, 540));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      // A non-hot JS board: no background hot-board preload can fill it,
+      // so the 100 rows must come from the foreground one-shot load.
+      final repository = _RankingRepository()
+        ..boardsOverride = _RankingRepository.jsBoards;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RankingsScreen(
+            repository: repository,
+            store: store,
+            initialGroup: 'hongguo',
+            initialBoardId: 'hongguo-app:all:ranklist_new_sc',
+            embedded: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('已載入 100 部短劇'), findsAtLeastNWidgets(1));
+      for (var page = 1; page <= 5; page++) {
+        expect(
+          repository
+              .rankingCallsByBoardPage['hongguo-app:all:ranklist_new_sc:$page'],
+          1,
+          reason: 'page $page should be fetched once in the one-shot load',
+        );
+      }
+    },
+  );
 }

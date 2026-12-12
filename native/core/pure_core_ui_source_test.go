@@ -286,7 +286,7 @@ func TestPureCoreModuleActionsPassNativeGateWithDartPayload(t *testing.T) {
 	for _, method := range []string{
 		"meta", "home", "category", "search", "suggestions", "detail",
 		"seriesSeasons", "play", "rankingBoards", "rankings",
-		"recommendations", "feed", "danmaku",
+		"recommendations", "feed",
 	} {
 		input := nativeInput{
 			Action:       "pureCoreInvoke",

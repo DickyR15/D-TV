@@ -15,9 +15,13 @@ D TV 1.0.8 採 THLRedGuo 的 preset 方式整合 CatPawOpen/CatVodOpen spider
   `pureCoreInvoke('hongguo', …)`，經 `lib/pure_core_adapter.dart`
   嚴格解析（詳情分集驗證 player URL 主機/路徑/series/video id）。
   詳情頁不做投機預載，播放器下一集預載照常。榜單（rankingBoards/
-  rankings）與推薦（recommendations）亦由模組提供；feed 以「推薦流」
-  分類接通（scope-offset 分頁），danmaku 以播放器彈幕開關/overlay 接通
-  （依 nextMs 分頁載入，失敗時 overlay 為空、不捏造）。
+  rankings）與推薦（recommendations）亦由模組提供。分類 chips 回到
+  1.0.7 可見清單：全部／真人劇／漫劇／AI 劇（不重複全部、不加推薦流
+  與新劇預約 chip）；分類第 1 頁傳 extend.initialBatch=24 一次載滿
+  首屏。彈幕已於先前版本完全移除，宿主不呼叫 JS danmaku() 介面
+  （allowlist 不含 danmaku）、播放器無彈幕顯示與開關。系列季別官方
+  same-IP 查詢拒絕（DISCOVERY_REJECTED/SERIES_REJECTED）時比照 1.0.7
+  原生 fallback 只保留目前作品、不捏造兄弟季，詳情頁不顯示紅字錯誤。
 - 紅果強制啟用、簽章由宿主開箱提供，不需任何手動設定；版本
   conflict 或 JS 失敗時顯示正式失敗 UI（既有 StatusPanel 等），
   錯誤碼 `pure_core_disabled` / `pure_core_conflict`，文案指引稍後
@@ -59,11 +63,17 @@ D TV 1.0.8 採 THLRedGuo 的 preset 方式整合 CatPawOpen/CatVodOpen spider
 
 - 執行走既有 Goja runtime（`native/jsworker`），方法含
   `meta/home/homeVod/category/search/detail/play/suggestions/
-  rankingBoards/rankings/recommendations/seriesSeasons/danmaku/feed`，
+  rankingBoards/rankings/recommendations/seriesSeasons/feed`，
   結果經 Core Bridge（`pureCoreInvoke`）回傳 Flutter；UI 目前接線
   home/category/search/suggestions/detail/seriesSeasons/play/
-  rankingBoards/rankings/recommendations/feed/danmaku。每次 invoke 為新 Goja VM，
-  模組分頁游標不跨 invoke 保留，深分頁（第 3 頁起）可能回空。
+  rankingBoards/rankings/recommendations/feed。每次 invoke 為新 Goja VM，
+  模組分頁游標不跨 invoke 保留；宿主對 rankings/category/recommendations
+  的 page>1 在同一 VM 內重播前頁重建游標。紅果排行榜開啟/刷新時一次
+  載滿約 100 名後一次呈現，不靠捲動逐頁載入：宿主對 rankings page 1
+  在同一 VM 內連續取頁聚合（AggregateRankings），UI 前景等待完整榜單。
+  legacy 熱播榜入口對應官方熱播榜 slug（*hot_play*：
+  ranklist_hot_play_sc/human_hot_play/ai_playlet_hot_play/
+  comic_series_hot_play）；*_hot_sc 為官方推薦榜，不得選作熱播榜。
   目錄/分類/搜尋建議/預載的 invoke 納入既有 read 取消機制。
 - 宿主 shim（`native/jsworker/host_shims.go`）補齊通用介面，僅在模組
   執行環境內安裝、不改變其他 JS 路徑的權限：`fetch`（僅核准網域

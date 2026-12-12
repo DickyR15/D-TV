@@ -38,6 +38,11 @@ type Request struct {
 	AllowedHost     string            `json:"allowedHost,omitempty"`
 	ApprovedDomains []string          `json:"approvedDomains,omitempty"`
 	PublicPages     map[string]string `json:"publicPages,omitempty"`
+	// AggregateRankings makes a rankings page-1 invoke fetch pages
+	// sequentially inside the same VM (reusing the module's in-memory
+	// pagination cursor) until ~100 rows or hasMore == false, returning
+	// one merged reply. Only the trusted pure-core host sets it.
+	AggregateRankings bool `json:"aggregateRankings,omitempty"`
 }
 
 // Keep failure classes stable without exposing arbitrary JS rejection data.
@@ -197,6 +202,9 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 		return "", errors.New("網路設定衝突")
 	}
 
+	if req.AggregateRankings && req.Method != "rankings" {
+		return "", errors.New("榜單聚合僅支援 rankings")
+	}
 	switch req.Method {
 	case "home", "homeVod", "category", "detail", "search", "play", "player", "suggestions", "rankingBoards", "rankings", "recommendations", "seriesSeasons", "danmaku", "feed", "accountRequest":
 	case "meta", "accountParse":
@@ -242,6 +250,10 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 		return "", errors.New("片源參數無效")
 	}
 	replayPages := 0
+	if req.AggregateRankings {
+		// Up to ~10 sequential pages in one VM.
+		replayPages = 9
+	}
 	switch req.Method {
 	case "rankings", "category", "recommendations":
 		if len(req.Args) > 1 {
@@ -393,7 +405,7 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 	// invoke is a disposable VM, so page>1 replays earlier pages in the
 	// same VM first to rebuild the cursor chain; otherwise page>=3
 	// silently returns an empty list.
-	fn, err := vm.RunString("(async function(method,raw){const candidates=[module.exports,module.exports&&module.exports.default,typeof spider===\"undefined\"?null:spider,globalThis];if(method===\"meta\"){const value=typeof spider!==\"undefined\"&&spider&&spider.meta!=null?spider.meta:(typeof meta!==\"undefined\"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);if(!value||typeof value!==\"object\"||Array.isArray(value))throw Error(\"invalid metadata\");return JSON.stringify(value);}const names=({home:[\"home\",\"homeContent\"],homeVod:[\"homeVod\",\"homeVideoContent\"],category:[\"category\",\"categoryContent\"],detail:[\"detail\",\"detailContent\"],search:[\"search\",\"searchContent\"],play:[\"play\",\"player\",\"playerContent\"],player:[\"player\",\"play\",\"playerContent\"]})[method]||[method];let api=null,selected=\"\";for(const name of names){api=candidates.find(x=>x&&typeof x[name]===\"function\");if(api){selected=name;break;}}if(!api)throw Error(\"缺少片源函式\");if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");const args=JSON.parse(raw);if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];if(selected===\"homeContent\"&&args.length===0)args.push(true);const pagedMethods={rankings:1,category:1,categoryContent:1,recommendations:1};let value;if(pagedMethods[selected]&&Number.isInteger(args[1])&&args[1]>1){const target=Math.min(args[1],50);for(let p=1;p<target;p++){const replayArgs=args.slice();replayArgs[1]=p;await api[selected](...replayArgs);}const finalArgs=args.slice();finalArgs[1]=target;value=await api[selected](...finalArgs);}else{value=await api[selected](...args);}return typeof value===\"string\"?value:JSON.stringify(value);})")
+	fn, err := vm.RunString("(async function(method,raw,aggregate){const candidates=[module.exports,module.exports&&module.exports.default,typeof spider===\"undefined\"?null:spider,globalThis];if(method===\"meta\"){const value=typeof spider!==\"undefined\"&&spider&&spider.meta!=null?spider.meta:(typeof meta!==\"undefined\"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);if(!value||typeof value!==\"object\"||Array.isArray(value))throw Error(\"invalid metadata\");return JSON.stringify(value);}const names=({home:[\"home\",\"homeContent\"],homeVod:[\"homeVod\",\"homeVideoContent\"],category:[\"category\",\"categoryContent\"],detail:[\"detail\",\"detailContent\"],search:[\"search\",\"searchContent\"],play:[\"play\",\"player\",\"playerContent\"],player:[\"player\",\"play\",\"playerContent\"]})[method]||[method];let api=null,selected=\"\";for(const name of names){api=candidates.find(x=>x&&typeof x[name]===\"function\");if(api){selected=name;break;}}if(!api)throw Error(\"缺少片源函式\");if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");const args=JSON.parse(raw);if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];if(selected===\"homeContent\"&&args.length===0)args.push(true);const pagedMethods={rankings:1,category:1,categoryContent:1,recommendations:1};let value;if(aggregate&&selected===\"rankings\"){const rows=new Map();let last=null;for(let p=1;p<=20;p++){const pageArgs=args.slice();pageArgs[1]=p;let pageValue=await api[selected](...pageArgs);if(typeof pageValue===\"string\")pageValue=JSON.parse(pageValue);last=pageValue;const list=Array.isArray(pageValue&&pageValue.list)?pageValue.list:[];for(const row of list){const rank=Number(row&&row.vod_rank);rows.set(Number.isFinite(rank)&&rank>0?rank:rows.size+1,row);}if(rows.size>=100||!pageValue||pageValue.hasMore!==true||list.length===0)break;}const merged=Object.assign({},last||{});merged.list=[...rows.entries()].sort((a,b)=>a[0]-b[0]).slice(0,100).map(entry=>entry[1]);merged.hasMore=merged.list.length<100&&!!(last&&last.hasMore);value=merged;}else if(pagedMethods[selected]&&Number.isInteger(args[1])&&args[1]>1){const target=Math.min(args[1],50);for(let p=1;p<target;p++){const replayArgs=args.slice();replayArgs[1]=p;await api[selected](...replayArgs);}const finalArgs=args.slice();finalArgs[1]=target;value=await api[selected](...finalArgs);}else{value=await api[selected](...args);}return typeof value===\"string\"?value:JSON.stringify(value);})")
 	if err != nil {
 		return "", err
 	}
@@ -401,7 +413,7 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 	if !ok {
 		return "", errors.New("片源介面無效")
 	}
-	v, err := call(goja.Undefined(), vm.ToValue(req.Method), vm.ToValue(string(args)))
+	v, err := call(goja.Undefined(), vm.ToValue(req.Method), vm.ToValue(string(args)), vm.ToValue(req.AggregateRankings))
 	if err != nil {
 		return "", errors.New("片源 JS 執行失敗")
 	}

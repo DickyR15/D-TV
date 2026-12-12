@@ -33,18 +33,24 @@ Map<String, dynamic> vodRow({
 };
 
 void main() {
-  test('categories parse home class list behind 全部', () {
+  test('categories match the 1.0.7 visible list without duplicates', () {
     final categories = PureCoreAdapter.categories({
       'class': [
-        {'type_id': 'app:discover:urban', 'type_name': '都市'},
-        {'type_id': 'app:discover:urban', 'type_name': '重複'},
-        {'type_id': '', 'type_name': '無效'},
+        {'type_id': 'app:discover:all', 'type_name': '全部'},
+        {'type_id': 'app:discover:playlet', 'type_name': '真人剧'},
+        {'type_id': 'app:discover:motion_comic', 'type_name': '漫剧'},
+        {'type_id': 'app:discover:ai_playlet', 'type_name': 'AI剧'},
+        {'type_id': 'app:discover:subscribe', 'type_name': '新剧预约'},
       ],
       'filters': <String, dynamic>{},
     });
-    expect(categories.map((c) => c.id), ['', '__feed', 'app:discover:urban']);
-    expect(categories[1].name, '推薦流');
-    expect(categories.last.name, '都市');
+    expect(categories.map((c) => c.id), [
+      '',
+      'app:discover:playlet',
+      'app:discover:motion_comic',
+      'app:discover:ai_playlet',
+    ]);
+    expect(categories.map((c) => c.name), ['全部', '真人劇', '漫劇', 'AI 劇']);
   });
 
   test('catalog isolates identity and keeps vip unknown', () {
@@ -177,9 +183,8 @@ void main() {
 
   test('playback plan without verified plan throws', () {
     expect(
-      () => PureCoreAdapter.playbackPlan({
-        'url': 'https://example.com/raw.m3u8',
-      }),
+      () =>
+          PureCoreAdapter.playbackPlan({'url': 'https://example.com/raw.m3u8'}),
       throwsFormatException,
     );
   });
@@ -237,7 +242,11 @@ void main() {
       () => PureCoreAdapter.rankingBoards({
         'items': [
           {'id': 'bogus', 'name': 'x', 'source': 'hongguo'},
-          {'id': 'hongguo-app:all:ranklist_hot_sc', 'name': '', 'source': 'hongguo'},
+          {
+            'id': 'hongguo-app:all:ranklist_hot_sc',
+            'name': '',
+            'source': 'hongguo',
+          },
         ],
       }),
       throwsFormatException,
@@ -261,31 +270,32 @@ void main() {
   test('legacy hongguo board ids resolve with hot-board preference', () {
     RankingBoard board(String id) =>
         RankingBoard(id: id, source: 'hongguo', name: id);
+    // Real JS board slugs: *_hot_sc is 推薦榜, *hot_play* is 熱播榜.
     final boards = [
-      board('hongguo-app:all:ranklist_new_sc'),
       board('hongguo-app:all:ranklist_hot_sc'),
-      board('hongguo-app:human:human_new_sc'),
+      board('hongguo-app:all:ranklist_hot_play_sc'),
       board('hongguo-app:human:human_hot_sc'),
-      board('hongguo-app:ai_playlet:ai_new_sc'),
-      board('hongguo-app:ai_playlet:ai_hot_sc'),
-      board('hongguo-app:comic_series_rank:comic_new_sc'),
+      board('hongguo-app:human:human_hot_play'),
+      board('hongguo-app:ai_playlet:ai_playlet_hot_sc'),
+      board('hongguo-app:ai_playlet:ai_playlet_hot_play'),
+      board('hongguo-app:comic_series_rank:comic_series_hot_rank'),
+      board('hongguo-app:comic_series_rank:comic_series_hot_play'),
     ];
     expect(
       RankingBoard.resolveLegacyHongguoBoard('hongguo-hot', boards)?.id,
-      'hongguo-app:all:ranklist_hot_sc',
+      'hongguo-app:all:ranklist_hot_play_sc',
     );
     expect(
       RankingBoard.resolveLegacyHongguoBoard('hongguo-real', boards)?.id,
-      'hongguo-app:human:human_hot_sc',
+      'hongguo-app:human:human_hot_play',
     );
     expect(
       RankingBoard.resolveLegacyHongguoBoard('hongguo-ai', boards)?.id,
-      'hongguo-app:ai_playlet:ai_hot_sc',
+      'hongguo-app:ai_playlet:ai_playlet_hot_play',
     );
-    // No *_hot_sc board in the group: first board wins.
     expect(
       RankingBoard.resolveLegacyHongguoBoard('hongguo-comic', boards)?.id,
-      'hongguo-app:comic_series_rank:comic_new_sc',
+      'hongguo-app:comic_series_rank:comic_series_hot_play',
     );
     expect(
       RankingBoard.resolveLegacyHongguoBoard('hongguo-hot', const []),
@@ -301,7 +311,11 @@ void main() {
     expect(PureCoreAdapter.seriesIdOf(requested), seriesId);
     expect(
       PureCoreAdapter.seriesIdOf(
-        const Drama(id: 'hongguo-js:$seriesId', source: 'hongguo-js', title: 'x'),
+        const Drama(
+          id: 'hongguo-js:$seriesId',
+          source: 'hongguo-js',
+          title: 'x',
+        ),
       ),
       seriesId,
     );
@@ -311,21 +325,5 @@ void main() {
       ),
       isEmpty,
     );
-  });
-
-  test('danmaku parses items sorted and nextMs', () {
-    final page = PureCoreAdapter.danmaku({
-      'episodeId': '123',
-      'startMs': 0,
-      'nextMs': 60000,
-      'items': [
-        {'timeMs': 5000, 'text': '後', 'color': 16711680},
-        {'timeMs': 1000, 'text': '先', 'color': 0},
-        {'timeMs': 2000, 'text': '  ', 'color': 0},
-      ],
-    });
-    expect(page.nextMs, 60000);
-    expect(page.items.map((i) => i.text), ['先', '後']);
-    expect(page.items.last.color, 16711680);
   });
 }
