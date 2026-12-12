@@ -312,7 +312,10 @@ class PureCoreAdapter {
   }
 
   /// Playback comes only from the native verified plan. Top-level module
-  /// url/header/decryptionKey fields are ignored even if present.
+  /// url/header/decryptionKey fields are ignored even if present. The
+  /// Hongguo stream is CENC-encrypted MP4: the verified plan's validated
+  /// decryption key is kept inside the plan for the player demuxer
+  /// (same internal channel as native plans), never displayed or logged.
   static PlaybackPlan playbackPlan(Map<String, dynamic> reply) {
     final plan = reply['playbackPlan'];
     if (plan is! Map) {
@@ -322,10 +325,14 @@ class PureCoreAdapter {
     if (parsed.url.trim().isEmpty) {
       throw const FormatException('紅果未回傳已驗證的播放計畫');
     }
-    // Rebuild without any decryption key: the plan must never carry one.
+    final key = parsed.decryptionKey.trim().toLowerCase();
+    if (key.isNotEmpty && !RegExp(r'^[0-9a-f]{32}$').hasMatch(key)) {
+      throw const FormatException('紅果播放解密金鑰格式無效');
+    }
     return PlaybackPlan(
       url: parsed.url,
       headers: parsed.headers,
+      decryptionKey: key,
       quality: parsed.quality,
       qualities: parsed.qualities,
       expiresAt: parsed.expiresAt,

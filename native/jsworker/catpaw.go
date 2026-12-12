@@ -241,9 +241,24 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 	if err != nil || len(args) > 64<<10 {
 		return "", errors.New("片源參數無效")
 	}
+	replayPages := 0
+	switch req.Method {
+	case "rankings", "category", "recommendations":
+		if len(req.Args) > 1 {
+			if page, ok := req.Args[1].(float64); ok && page > 1 {
+				replayPages = int(page) - 1
+				if replayPages > 49 {
+					replayPages = 49
+				}
+			}
+		}
+	}
 	limit := 2 * time.Second
 	if len(activeDomains) > 0 {
-		limit = 32 * time.Second
+		limit = 32*time.Second + time.Duration(replayPages)*15*time.Second
+		if limit > 240*time.Second {
+			limit = 240 * time.Second
+		}
 	}
 	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
@@ -289,7 +304,10 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 		maxCalls := 8
 		maxTotalBytes := 768 << 10
 		if hasApprovedDomains {
-			maxCalls = 16
+			maxCalls = 16 + replayPages*8
+			if maxCalls > 256 {
+				maxCalls = 256
+			}
 			maxTotalBytes = HTTPBodyLimit
 		}
 		if err = vm.Set("__dtvFetch", func(raw string) string {
@@ -370,7 +388,12 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 	if _, err = vm.RunString(req.Script); err != nil {
 		return "", errors.New("片源 JS 初始化失敗")
 	}
-	fn, err := vm.RunString("(async function(method,raw){const candidates=[module.exports,module.exports&&module.exports.default,typeof spider===\"undefined\"?null:spider,globalThis];if(method===\"meta\"){const value=typeof spider!==\"undefined\"&&spider&&spider.meta!=null?spider.meta:(typeof meta!==\"undefined\"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);if(!value||typeof value!==\"object\"||Array.isArray(value))throw Error(\"invalid metadata\");return JSON.stringify(value);}const names=({home:[\"home\",\"homeContent\"],homeVod:[\"homeVod\",\"homeVideoContent\"],category:[\"category\",\"categoryContent\"],detail:[\"detail\",\"detailContent\"],search:[\"search\",\"searchContent\"],play:[\"play\",\"player\",\"playerContent\"],player:[\"player\",\"play\",\"playerContent\"]})[method]||[method];let api=null,selected=\"\";for(const name of names){api=candidates.find(x=>x&&typeof x[name]===\"function\");if(api){selected=name;break;}}if(!api)throw Error(\"缺少片源函式\");if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");const args=JSON.parse(raw);if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];if(selected===\"homeContent\"&&args.length===0)args.push(true);const value=await api[selected](...args);return typeof value===\"string\"?value:JSON.stringify(value);})")
+	// Paged methods (rankings/category/recommendations) keep their cursor
+	// state in JS memory (THLRedGuo keeps one runtime alive). Each D-TV
+	// invoke is a disposable VM, so page>1 replays earlier pages in the
+	// same VM first to rebuild the cursor chain; otherwise page>=3
+	// silently returns an empty list.
+	fn, err := vm.RunString("(async function(method,raw){const candidates=[module.exports,module.exports&&module.exports.default,typeof spider===\"undefined\"?null:spider,globalThis];if(method===\"meta\"){const value=typeof spider!==\"undefined\"&&spider&&spider.meta!=null?spider.meta:(typeof meta!==\"undefined\"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);if(!value||typeof value!==\"object\"||Array.isArray(value))throw Error(\"invalid metadata\");return JSON.stringify(value);}const names=({home:[\"home\",\"homeContent\"],homeVod:[\"homeVod\",\"homeVideoContent\"],category:[\"category\",\"categoryContent\"],detail:[\"detail\",\"detailContent\"],search:[\"search\",\"searchContent\"],play:[\"play\",\"player\",\"playerContent\"],player:[\"player\",\"play\",\"playerContent\"]})[method]||[method];let api=null,selected=\"\";for(const name of names){api=candidates.find(x=>x&&typeof x[name]===\"function\");if(api){selected=name;break;}}if(!api)throw Error(\"缺少片源函式\");if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");const args=JSON.parse(raw);if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];if(selected===\"homeContent\"&&args.length===0)args.push(true);const pagedMethods={rankings:1,category:1,categoryContent:1,recommendations:1};let value;if(pagedMethods[selected]&&Number.isInteger(args[1])&&args[1]>1){const target=Math.min(args[1],50);for(let p=1;p<target;p++){const replayArgs=args.slice();replayArgs[1]=p;await api[selected](...replayArgs);}const finalArgs=args.slice();finalArgs[1]=target;value=await api[selected](...finalArgs);}else{value=await api[selected](...args);}return typeof value===\"string\"?value:JSON.stringify(value);})")
 	if err != nil {
 		return "", err
 	}

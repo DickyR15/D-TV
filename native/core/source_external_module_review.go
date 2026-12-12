@@ -1,10 +1,10 @@
-﻿package core
+package core
 
 import (
-	"duanjuapp/native/jsworker"
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"duanjuapp/native/jsworker"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -36,6 +36,10 @@ type verifiedPlaybackPlan struct {
 	Quality   int               `json:"quality,omitempty"`
 	Qualities []int             `json:"qualities,omitempty"`
 	ExpiresAt int64             `json:"expiresAt,omitempty"`
+	// DecryptionKey is the CENC content key for encrypted media. It only
+	// ever travels inside the plan to the player demuxer, mirroring native
+	// plans and THLRedGuo; never logged or displayed.
+	DecryptionKey string `json:"decryptionKey,omitempty"`
 }
 
 var externalReviewDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
@@ -176,7 +180,9 @@ func verifiedPlanNumber(value any) (float64, bool) {
 	}
 }
 
-func buildVerifiedPlaybackPlan(reply map[string]any, approvedDomains []string) (verifiedPlaybackPlan, error) {
+var verifiedDecryptionKeyPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func buildVerifiedPlaybackPlan(reply map[string]any, approvedDomains []string, allowDecryptionKey bool) (verifiedPlaybackPlan, error) {
 	rawURL, _ := reply["url"].(string)
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -238,16 +244,29 @@ func buildVerifiedPlaybackPlan(reply map[string]any, approvedDomains []string) (
 		number > 0 && number < 4102444800000 && number == float64(int64(number)) {
 		expiresAt = int64(number)
 	}
+	decryptionKey := ""
+	if rawKey, present := reply["decryptionKey"]; present {
+		key, isString := rawKey.(string)
+		key = strings.ToLower(strings.TrimSpace(key))
+		if !isString || (key != "" && !allowDecryptionKey) {
+			return verifiedPlaybackPlan{}, errors.New("播放解密金鑰來源不受信任")
+		}
+		if key != "" && !verifiedDecryptionKeyPattern.MatchString(key) {
+			return verifiedPlaybackPlan{}, errors.New("播放解密金鑰格式無效")
+		}
+		decryptionKey = key
+	}
 	title, _ := reply["title"].(string)
 	format, _ := reply["format"].(string)
 	return verifiedPlaybackPlan{
-		URL:       parsed.String(),
-		Headers:   headers,
-		Title:     strings.TrimSpace(title),
-		Format:    strings.TrimSpace(format),
-		Quality:   quality,
-		Qualities: qualities,
-		ExpiresAt: expiresAt,
+		URL:           parsed.String(),
+		Headers:       headers,
+		Title:         strings.TrimSpace(title),
+		Format:        strings.TrimSpace(format),
+		Quality:       quality,
+		Qualities:     qualities,
+		ExpiresAt:     expiresAt,
+		DecryptionKey: decryptionKey,
 	}, nil
 }
 

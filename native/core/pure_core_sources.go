@@ -710,7 +710,7 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		return nil, errors.New("模組回傳格式必須為 JSON 物件")
 	}
 	if method == "play" {
-		if err := pureCorePlayReply(reply, preset.MediaDomains); err != nil {
+		if err := pureCorePlayReply(reply, preset.MediaDomains, trusted); err != nil {
 			return nil, err
 		}
 	}
@@ -742,16 +742,20 @@ func scrubPureCoreReply(value any) {
 }
 
 // pureCorePlayReply converts a module play reply into a verified playback
-// plan in place. Only the plan crosses to Dart: the raw module URL/headers
-// and any decryption key are removed, never forwarded to the player.
-func pureCorePlayReply(reply map[string]any, mediaDomains []string) error {
+// plan in place. Only the plan crosses to Dart: raw module URL/headers are
+// removed. The Hongguo media stream is CENC-encrypted MP4, so a trusted
+// bundled module's validated decryption key stays inside the plan (the
+// same internal channel native plans use) for the player's demuxer
+// decryption_key option; it is never shown in UI or logs. Untrusted
+// modules may not contribute a key.
+func pureCorePlayReply(reply map[string]any, mediaDomains []string, trusted bool) error {
 	if code, _ := reply["error"].(string); code != "" {
 		if pureCoreErrorCodePattern.MatchString(code) {
 			return fmt.Errorf("播放解析失敗（%s）", code)
 		}
 		return errors.New("播放解析失敗")
 	}
-	plan, err := buildVerifiedPlaybackPlan(reply, mediaDomains)
+	plan, err := buildVerifiedPlaybackPlan(reply, mediaDomains, trusted)
 	if err != nil {
 		return err
 	}

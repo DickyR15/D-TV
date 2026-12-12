@@ -108,13 +108,13 @@ func TestPureCorePlayReplyScrubsURLAndKey(t *testing.T) {
 		"parse":         float64(0),
 		"url":           "https://media.hongguoduanju.com/video.m3u8?token=synthetic",
 		"header":        map[string]any{"Referer": "https://hongguoduanju.com/"},
-		"decryptionKey": "synthetic-key",
+		"decryptionKey": "00112233445566778899aabbccddeeff",
 		"quality":       float64(720),
 		"qualities":     []any{float64(1080), float64(720), float64(720)},
 		"expiresAt":     float64(1893456000000),
 		"nested":        map[string]any{"decryptionKey": "synthetic-nested"},
 	}
-	if err := pureCorePlayReply(reply, []string{"hongguoduanju.com"}); err != nil {
+	if err := pureCorePlayReply(reply, []string{"hongguoduanju.com"}, true); err != nil {
 		t.Fatal(err)
 	}
 	scrubPureCoreReply(reply)
@@ -134,9 +134,29 @@ func TestPureCorePlayReplyScrubsURLAndKey(t *testing.T) {
 		t.Fatal("nested decryptionKey must be scrubbed")
 	}
 	encoded, _ := json.Marshal(reply)
-	if strings.Contains(string(encoded), "synthetic-key") ||
-		strings.Contains(string(encoded), "synthetic-nested") {
-		t.Fatal("decryption key leaked into encoded reply")
+	if strings.Contains(string(encoded), "synthetic-nested") {
+		t.Fatal("nested decryption key leaked into encoded reply")
+	}
+	// The validated key survives only inside the verified plan.
+	if plan.DecryptionKey != "00112233445566778899aabbccddeeff" {
+		t.Fatalf("plan decryption key missing: %+v", plan)
+	}
+	// Untrusted modules may not contribute a key; malformed keys rejected.
+	for _, tc := range []struct {
+		key     string
+		trusted bool
+	}{
+		{"00112233445566778899aabbccddeeff", false},
+		{"synthetic-key", true},
+		{"00112233", true},
+	} {
+		bad := map[string]any{
+			"url":           "https://media.hongguoduanju.com/video.mp4",
+			"decryptionKey": tc.key,
+		}
+		if err := pureCorePlayReply(bad, []string{"hongguoduanju.com"}, tc.trusted); err == nil {
+			t.Fatalf("key %q trusted=%v must be rejected", tc.key, tc.trusted)
+		}
 	}
 }
 
@@ -152,7 +172,7 @@ func TestBuildVerifiedPlaybackPlanHeadersAndURLGuards(t *testing.T) {
 		},
 		"headers": map[string]any{"user-agent": "SyntheticAgent/1.0"},
 		"quality": float64(480),
-	}, domains)
+	}, domains, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +191,7 @@ func TestBuildVerifiedPlaybackPlanHeadersAndURLGuards(t *testing.T) {
 		"https://example.com/video.m3u8",
 	} {
 		if _, err := buildVerifiedPlaybackPlan(
-			map[string]any{"url": rawURL}, domains,
+			map[string]any{"url": rawURL}, domains, false,
 		); err == nil {
 			t.Fatalf("URL must be rejected: %s", rawURL)
 		}

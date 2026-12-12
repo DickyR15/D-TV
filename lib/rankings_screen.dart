@@ -161,7 +161,9 @@ class _RankingsScreenState extends State<RankingsScreen> {
     'hongguo-ai',
     'hongguo-comic',
   };
-  static const _redFruitPreloadPageCount = 5;
+  // JS rankings return 10 rows per page, so preloading the top 100
+  // needs up to 10 pages (the loop stops once 100 rows are merged).
+  static const _redFruitPreloadPageCount = 10;
   static const _top100RefreshInterval = Duration(minutes: 15);
 
   Timer? _top100RefreshTimer;
@@ -442,16 +444,16 @@ class _RankingsScreenState extends State<RankingsScreen> {
     };
 
     void mergePage(RankingPage incoming) {
-      if (preserveCachedRows) {
-        final firstRank = (incoming.page - 1) * 20 + 1;
-        final lastRank = incoming.page * 20;
-        rows.removeWhere((rank, _) => rank >= firstRank && rank <= lastRank);
-      }
+      // JS page sizes vary (e.g. 10 then 40 per page); never assume a
+      // fixed page size when merging by rank.
       for (final item in incoming.items) {
         rows[item.rank] = item;
       }
-      if (!incoming.hasMore) {
-        rows.removeWhere((rank, _) => rank > incoming.page * 20);
+      if (!incoming.hasMore && incoming.items.isNotEmpty) {
+        final maxRank = incoming.items
+            .map((item) => item.rank)
+            .reduce((a, b) => a > b ? a : b);
+        rows.removeWhere((rank, _) => rank > maxRank);
       }
     }
 
@@ -470,7 +472,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
       if (items.length >= 100) return _redFruitPreloadPageCount;
       if (preserveCachedRows &&
           hasMore &&
-          previousSnapshot!.page > page) {
+          previousSnapshot.page > page) {
         return previousSnapshot.page;
       }
       return page;

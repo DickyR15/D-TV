@@ -151,7 +151,7 @@ void main() {
     expect(seasons.last.playable, isFalse);
   });
 
-  test('playback plan uses only verified plan and drops key', () {
+  test('playback plan uses only verified plan and keeps validated key', () {
     final plan = PureCoreAdapter.playbackPlan({
       'url': 'https://example.com/raw.m3u8',
       'header': {'Authorization': 'Bearer synthetic'},
@@ -159,7 +159,7 @@ void main() {
       'playbackPlan': {
         'url': 'https://media.hongguoduanju.com/video.m3u8',
         'headers': {'Referer': 'https://hongguoduanju.com/'},
-        'decryptionKey': 'synthetic-plan-key',
+        'decryptionKey': '00112233445566778899AABBCCDDEEFF',
         'quality': 720,
         'qualities': [1080, 720],
         'expiresAt': 1893456000000,
@@ -167,7 +167,7 @@ void main() {
     });
     expect(plan.url, 'https://media.hongguoduanju.com/video.m3u8');
     expect(plan.headers, {'Referer': 'https://hongguoduanju.com/'});
-    expect(plan.decryptionKey, isEmpty);
+    expect(plan.decryptionKey, '00112233445566778899aabbccddeeff');
     expect(plan.quality, 720);
     expect(plan.qualities, [1080, 720]);
     expect(plan.expiresAt, 1893456000000);
