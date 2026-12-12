@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -216,6 +218,9 @@ func nativeCoverNodeCooldown(err error) time.Duration {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return 90 * time.Second
 	}
+	if nativeCoverEOFOrTLSError(err) {
+		return 90 * time.Second
+	}
 	var networkErr net.Error
 	if errors.As(err, &networkErr) {
 		return 90 * time.Second
@@ -223,12 +228,58 @@ func nativeCoverNodeCooldown(err error) time.Duration {
 	return 0
 }
 
+// nativeCoverEOFOrTLSError reports connection-level EOF/TLS failures.
+// These almost always mean the edge node itself is broken (not one
+// poster), so they cool the node after fewer consecutive failures.
+func nativeCoverEOFOrTLSError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var recordErr tls.RecordHeaderError
+	if errors.As(err, &recordErr) {
+		return true
+	}
+	var certErr *tls.CertificateVerificationError
+	if errors.As(err, &certErr) {
+		return true
+	}
+	var hostErr x509.HostnameError
+	if errors.As(err, &hostErr) {
+		return true
+	}
+	var authorityErr x509.UnknownAuthorityError
+	if errors.As(err, &authorityErr) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "unexpected eof") ||
+		strings.HasSuffix(strings.TrimSpace(message), ": eof") ||
+		strings.Contains(message, "tls:") ||
+		strings.Contains(message, "x509:")
+}
+
+// nativeCoverNodeStreakThreshold is how many consecutive host-wide
+// failures cool a node: two for EOF/TLS edge breakage, three otherwise
+// so one slow response never blanks every poster on a host.
+func nativeCoverNodeStreakThreshold(err error) int {
+	if nativeCoverEOFOrTLSError(err) {
+		return 2
+	}
+	return 3
+}
+
 func (cache *nativeCoverCache) coverNodeOnCooldown(address string) bool {
 	if cache == nil {
 		return false
 	}
 	key := nativeCoverNodeKey(address)
-	if key == "" {
+	if key == "" || key == "wsrv.nl" {
+		// The shared image proxy serves every origin through one host;
+		// cooling it would blank all proxied posters at once, and its
+		// per-URL failure cooldown already bounds retries.
 		return false
 	}
 	cache.mu.Lock()
@@ -250,7 +301,7 @@ func (cache *nativeCoverCache) noteCoverNodeFailure(address string, err error) {
 	}
 	key := nativeCoverNodeKey(address)
 	cooldown := nativeCoverNodeCooldown(err)
-	if key == "" || cooldown <= 0 {
+	if key == "" || key == "wsrv.nl" || cooldown <= 0 {
 		return
 	}
 	now := time.Now()
@@ -263,10 +314,11 @@ func (cache *nativeCoverCache) noteCoverNodeFailure(address string, err error) {
 		cache.nodeStreaks = make(map[string]int)
 	}
 	// One slow edge response must not blank every poster on the host:
-	// cool the node only after three consecutive failures. A success
+	// cool the node only after a short streak of consecutive failures
+	// (two for EOF/TLS, three otherwise). A success
 	// (clearCoverNodeFailure) resets the streak.
 	cache.nodeStreaks[key]++
-	if cache.nodeStreaks[key] < 3 {
+	if cache.nodeStreaks[key] < nativeCoverNodeStreakThreshold(err) {
 		return
 	}
 	if len(cache.nodeFailures) >= 256 {

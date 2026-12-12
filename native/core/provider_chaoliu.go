@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	htmlparser "golang.org/x/net/html"
@@ -519,42 +520,232 @@ func (d *Downloader) fetchChaoliuDetail(ctx context.Context,sourceID string)(Dra
 	chapter:=Chapter{ID:providerChapterID(sourceChaoliu,sourceID,final),Source:sourceChaoliu,Title:"正片",PageURL:final,Referer:final,VideoURL:"chaoliu-page://"+final,CurrentEpisode:json.RawMessage("1")}
 	return drama,[]Chapter{chapter},nil
 }
-func (d *Downloader) resolveChaoliuMedia(ctx context.Context,task Task)(providerMedia,error) {
-	source,sourceID,ok:=splitProviderDramaID(task.DramaID)
-	if !ok||source!=sourceChaoliu||!validChaoliuID(sourceID)||!strings.HasPrefix(task.Chapter.ID,providerChapterID(sourceChaoliu,sourceID,"")){return providerMedia{},errors.New("chaoliu 分集資訊無效，請重新整理作品詳情")}
-	pageURL:=strings.TrimSpace(task.Chapter.PageURL);if pageURL==""{pageURL=strings.TrimPrefix(task.Chapter.VideoURL,"chaoliu-page://")}
-	parsed,e:=url.Parse(pageURL);if e!=nil||parsed.Scheme!="https"||!isChaoliuSiteHost(parsed.Hostname()){return providerMedia{},errors.New("chaoliu 播放頁網址無效")}
-	body,final,e:=d.fetchChaoliuText(ctx,pageURL,firstNonEmpty(task.Chapter.Referer,parsed.Scheme+"://"+parsed.Host+"/"));if e!=nil{return providerMedia{},fmt.Errorf("chaoliu 播放頁讀取失敗：%w",e)}
-	qualities:=parseChaoliuQualities(body);if len(qualities)==0{return providerMedia{},errors.New("chaoliu 作品沒有可用的播放密文")}
-	constants:=chaoliuParseConstants(body);var lastErr error
-	for _,quality:=range qualities {
-		if !chaoliuQualityAllowed(quality.Resolution) { continue }
-		playID,decodeErr:=chaoliuDecodePlayID(quality.Encrypted,constants);if decodeErr!=nil{lastErr=decodeErr;continue}
-		baseParsed,_:=url.Parse(final);playPath:=fmt.Sprintf("/js/player/play.php?numresolution=%d&id=%s",quality.Resolution,url.QueryEscape(playID))
-		playerURL:=baseParsed.Scheme+"://"+baseParsed.Host+playPath
-		playerBody,playerFinal,fetchErr:=d.fetchChaoliuText(ctx,playerURL,final);if fetchErr!=nil{lastErr=fetchErr;continue}
-		sources:=parseChaoliuSources(playerBody,playerFinal);if len(sources)==0{lastErr=errors.New("chaoliu 播放頁沒有提供有效的 HLS 或 MP4 網址");continue}
-		orderedURLs:=make([]string,0,len(sources))
-		sourceByURL:=make(map[string]chaoliuMediaSource,len(sources))
-		for _,candidate:=range sources{orderedURLs=append(orderedURLs,candidate.URL);sourceByURL[candidate.URL]=candidate}
-		orderedURLs=d.orderProviderEndpoints(sourceChaoliu,"media",orderedURLs)
-		var prepared providerMedia
-		preparedOK:=false
-		for index,mediaURL:=range orderedURLs {
-			started:=time.Now()
-			candidate,prepareErr:=d.prepareWebProviderMedia(ctx,providerMedia{URL:mediaURL,Referer:baseParsed.Scheme+"://"+baseParsed.Host+"/"},"chaoliu")
-			candidate.Quality=quality.Resolution
-			d.recordProviderEndpoint(sourceChaoliu,"media",mediaURL,time.Since(started),prepareErr)
-			if prepareErr!=nil {lastErr=prepareErr;if ctx.Err()!=nil{return providerMedia{},ctx.Err()};continue}
-			for _,fallbackURL:=range orderedURLs[index+1:] {
-				fallback:=sourceByURL[fallbackURL]
-				candidate.Variants=append(candidate.Variants,providerMedia{URL:fallback.URL,Referer:baseParsed.Scheme+"://"+baseParsed.Host+"/",Quality:quality.Resolution})
-			}
-			prepared=candidate
-			preparedOK=true
-			break
+// chaoliu quality hedging (phase 11): qualities used to be resolved strictly
+// serially (player page + per-line playlist validation), worst case ~71s
+// before a lower quality was even tried. Now the highest quality starts
+// first; if it has not produced a playable route within the hedge delay,
+// the next quality starts in parallel and the first success wins. A fast
+// failure also launches the next quality immediately. The winning
+// quality's lines are cached for 10 minutes so a replay skips the page and
+// player fetches (playlist validation still runs, so a dead cached line
+// falls back to a full resolve).
+var chaoliuHedgeDelay = 2500 * time.Millisecond // var: tests shorten it
+const chaoliuRouteCacheTTL = 10 * time.Minute
+
+type chaoliuRouteCacheEntry struct {
+	resolution int
+	urls       []string
+	referer    string
+	expires    time.Time
+}
+
+var chaoliuRouteCache sync.Map // map[string]chaoliuRouteCacheEntry, key: downloader pointer + sourceID
+
+func chaoliuRouteCacheKey(d *Downloader, sourceID string) string {
+	return fmt.Sprintf("%p|%s", d, sourceID)
+}
+
+type chaoliuQualityAttempt struct {
+	resolution int
+	playID     string
+	// cachedURLs, when set, skips the player-page fetch.
+	cachedURLs []string
+	referer    string
+}
+
+type chaoliuAttemptResult struct {
+	index  int
+	media  providerMedia
+	urls   []string
+	referer string
+	err    error
+}
+
+// tryChaoliuQuality resolves one quality: player page (unless cached lines
+// are supplied), then per-line playlist validation in host-health order.
+// prepareWebProviderMedia caps each line at 6s for chaoliu and records
+// host health.
+func (d *Downloader) tryChaoliuQuality(ctx context.Context, attempt chaoliuQualityAttempt, pageURL, siteReferer string) chaoliuAttemptResult {
+	urls := attempt.cachedURLs
+	referer := attempt.referer
+	if len(urls) == 0 {
+		baseParsed, _ := url.Parse(pageURL)
+		playerURL := baseParsed.Scheme + "://" + baseParsed.Host +
+			fmt.Sprintf("/js/player/play.php?numresolution=%d&id=%s", attempt.resolution, url.QueryEscape(attempt.playID))
+		playerBody, playerFinal, err := d.fetchChaoliuText(ctx, playerURL, pageURL)
+		if err != nil {
+			return chaoliuAttemptResult{err: err}
 		}
-		if preparedOK{return prepared,nil}
+		sources := parseChaoliuSources(playerBody, playerFinal)
+		if len(sources) == 0 {
+			return chaoliuAttemptResult{err: errors.New("chaoliu 播放頁沒有提供有效的 HLS 或 MP4 網址")}
+		}
+		for _, candidate := range sources {
+			urls = append(urls, candidate.URL)
+		}
+		referer = siteReferer
 	}
-	if lastErr==nil { lastErr=errors.New("chaoliu 所有畫質線路皆無法解析") };return providerMedia{},lastErr
+	orderedURLs := d.orderProviderEndpoints(sourceChaoliu, "media", urls)
+	var lastErr error
+	for index, mediaURL := range orderedURLs {
+		candidate, prepareErr := d.prepareWebProviderMedia(ctx, providerMedia{URL: mediaURL, Referer: referer}, "chaoliu")
+		if prepareErr != nil {
+			lastErr = prepareErr
+			if ctx.Err() != nil {
+				return chaoliuAttemptResult{err: ctx.Err()}
+			}
+			continue
+		}
+		candidate.Quality = attempt.resolution
+		for _, fallbackURL := range orderedURLs[index+1:] {
+			candidate.Variants = append(candidate.Variants, providerMedia{URL: fallbackURL, Referer: referer, Quality: attempt.resolution})
+		}
+		return chaoliuAttemptResult{media: candidate, urls: urls, referer: referer}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("chaoliu 所有線路皆無法解析")
+	}
+	return chaoliuAttemptResult{err: lastErr}
+}
+
+// hedgeChaoliuQualities runs attempts in quality order with staggered
+// parallel starts; first success wins and cancels the rest.
+func (d *Downloader) hedgeChaoliuQualities(ctx context.Context, attempts []chaoliuQualityAttempt, pageURL, siteReferer string) (providerMedia, chaoliuAttemptResult, error) {
+	if len(attempts) == 0 {
+		return providerMedia{}, chaoliuAttemptResult{}, errors.New("chaoliu 所有畫質線路皆無法解析")
+	}
+	hedgeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan chaoliuAttemptResult, len(attempts))
+	launched, finished := 0, 0
+	var lastErr error
+	launch := func() {
+		index := launched
+		launched++
+		go func() {
+			result := d.tryChaoliuQuality(hedgeCtx, attempts[index], pageURL, siteReferer)
+			result.index = index
+			results <- result
+		}()
+	}
+	launch()
+	timer := time.NewTimer(chaoliuHedgeDelay)
+	defer timer.Stop()
+	for finished < len(attempts) {
+		select {
+		case result := <-results:
+			finished++
+			if result.err == nil {
+				return result.media, result, nil
+			}
+			lastErr = result.err
+			if ctx.Err() != nil {
+				return providerMedia{}, chaoliuAttemptResult{}, ctx.Err()
+			}
+			// A quality failed outright: start the next one now instead
+			// of waiting out the hedge delay.
+			if launched < len(attempts) && launched <= finished {
+				launch()
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(chaoliuHedgeDelay)
+			}
+		case <-timer.C:
+			if launched < len(attempts) {
+				launch()
+				timer.Reset(chaoliuHedgeDelay)
+			}
+		case <-ctx.Done():
+			return providerMedia{}, chaoliuAttemptResult{}, ctx.Err()
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("chaoliu 所有畫質線路皆無法解析")
+	}
+	return providerMedia{}, chaoliuAttemptResult{}, lastErr
+}
+
+func (d *Downloader) resolveChaoliuMedia(ctx context.Context, task Task) (providerMedia, error) {
+	source, sourceID, ok := splitProviderDramaID(task.DramaID)
+	if !ok || source != sourceChaoliu || !validChaoliuID(sourceID) || !strings.HasPrefix(task.Chapter.ID, providerChapterID(sourceChaoliu, sourceID, "")) {
+		return providerMedia{}, errors.New("chaoliu 分集資訊無效，請重新整理作品詳情")
+	}
+	pageURL := strings.TrimSpace(task.Chapter.PageURL)
+	if pageURL == "" {
+		pageURL = strings.TrimPrefix(task.Chapter.VideoURL, "chaoliu-page://")
+	}
+	parsed, e := url.Parse(pageURL)
+	if e != nil || parsed.Scheme != "https" || !isChaoliuSiteHost(parsed.Hostname()) {
+		return providerMedia{}, errors.New("chaoliu 播放頁網址無效")
+	}
+	siteReferer := parsed.Scheme + "://" + parsed.Host + "/"
+
+	// Cached winning lines (10m): validate playlists directly; on failure
+	// drop the entry and fall through to a full resolve.
+	cacheKey := chaoliuRouteCacheKey(d, sourceID)
+	if cached, found := chaoliuRouteCache.Load(cacheKey); found {
+		entry := cached.(chaoliuRouteCacheEntry)
+		if time.Now().Before(entry.expires) && len(entry.urls) > 0 {
+			attempt := chaoliuQualityAttempt{resolution: entry.resolution, cachedURLs: entry.urls, referer: entry.referer}
+			result := d.tryChaoliuQuality(ctx, attempt, pageURL, siteReferer)
+			if result.err == nil {
+				return result.media, nil
+			}
+			if ctx.Err() != nil {
+				return providerMedia{}, ctx.Err()
+			}
+		}
+		chaoliuRouteCache.Delete(cacheKey)
+	}
+
+	body, final, e := d.fetchChaoliuText(ctx, pageURL, firstNonEmpty(task.Chapter.Referer, siteReferer))
+	if e != nil {
+		return providerMedia{}, fmt.Errorf("chaoliu 播放頁讀取失敗：%w", e)
+	}
+	qualities := parseChaoliuQualities(body)
+	if len(qualities) == 0 {
+		return providerMedia{}, errors.New("chaoliu 作品沒有可用的播放密文")
+	}
+	constants := chaoliuParseConstants(body)
+	attempts := make([]chaoliuQualityAttempt, 0, len(qualities))
+	var lastErr error
+	for _, quality := range qualities {
+		if !chaoliuQualityAllowed(quality.Resolution) {
+			continue
+		}
+		playID, decodeErr := chaoliuDecodePlayID(quality.Encrypted, constants)
+		if decodeErr != nil {
+			lastErr = decodeErr
+			continue
+		}
+		attempts = append(attempts, chaoliuQualityAttempt{resolution: quality.Resolution, playID: playID})
+	}
+	if len(attempts) == 0 {
+		if lastErr == nil {
+			lastErr = errors.New("chaoliu 所有畫質線路皆無法解析")
+		}
+		return providerMedia{}, lastErr
+	}
+	finalParsed, _ := url.Parse(final)
+	finalReferer := siteReferer
+	if finalParsed != nil && finalParsed.Host != "" {
+		finalReferer = finalParsed.Scheme + "://" + finalParsed.Host + "/"
+	}
+	media, result, err := d.hedgeChaoliuQualities(ctx, attempts, final, finalReferer)
+	if err != nil {
+		return providerMedia{}, err
+	}
+	if len(result.urls) > 0 {
+		chaoliuRouteCache.Store(cacheKey, chaoliuRouteCacheEntry{
+			resolution: media.Quality,
+			urls:       append([]string(nil), result.urls...),
+			referer:    result.referer,
+			expires:    time.Now().Add(chaoliuRouteCacheTTL),
+		})
+	}
+	return media, nil
 }

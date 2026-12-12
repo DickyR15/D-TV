@@ -55,17 +55,52 @@ class WindowsEglRecovery {
 }
 
 /// Process-local rendering hint. The caller records at most one explicit
-/// pre-media EGL surface failure per hardware controller. A single warning
-/// does not change the automatic mode. Never persist this preference or
-/// use it to authorize/retry a media source.
+/// EGL surface failure per hardware controller, and only when a media plan
+/// existed and playback actually failed; a resolve failure without a plan
+/// must never count. A single warning does not change the automatic mode.
+/// Never persist this preference or use it to authorize/retry a media source.
+///
+/// [preferSoftware] is recoverable (half-open): after
+/// [softwareSuccessesToRetryHardware] successful software playbacks the
+/// next controller tries hardware again. A hardware success clears all
+/// state; a new failure re-arms software and restarts the success count.
 class WindowsStartupSurfaceFailures {
+  static const softwareSuccessesToRetryHardware = 3;
+
   int _count = 0;
+  int _softwareSuccesses = 0;
   int get count => _count;
-  bool get preferSoftware => _count >= 2;
+  int get softwareSuccesses => _softwareSuccesses;
+  bool get preferSoftware =>
+      _count >= 2 && _softwareSuccesses < softwareSuccessesToRetryHardware;
+
+  /// True once enough software successes accumulated that the next
+  /// controller should trial hardware rendering again.
+  bool get halfOpenTrial =>
+      _count > 0 && _softwareSuccesses >= softwareSuccessesToRetryHardware;
 
   void recordFailure() {
     if (_count < 2) _count++;
+    // A failed hardware trial (or any new failure) returns to software
+    // until another run of software successes earns a new trial.
+    _softwareSuccesses = 0;
   }
 
-  void reset() => _count = 0;
+  /// Count one successful software playback (once per controller).
+  /// Counts whenever a failure is on record, including the single
+  /// definitive no-video failure that forces software for this run, so
+  /// that path can also earn its way back to a hardware trial.
+  void recordSoftwareSuccess() {
+    if (_count > 0 && _softwareSuccesses < softwareSuccessesToRetryHardware) {
+      _softwareSuccesses++;
+    }
+  }
+
+  /// Hardware rendered real video: clear failures and successes.
+  void recordHardwareSuccess() => reset();
+
+  void reset() {
+    _count = 0;
+    _softwareSuccesses = 0;
+  }
 }

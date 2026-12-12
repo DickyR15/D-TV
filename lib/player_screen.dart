@@ -56,7 +56,7 @@ const _androidPlayerEngine = String.fromEnvironment(
 
 // Never leave the loading overlay spinning indefinitely if MPV does not
 // complete the file-open future for an unavailable or stalled upstream stream.
-const _playbackOpenTimeout = Duration(seconds: 15);
+const _playbackOpenTimeout = Duration(seconds: 10);
 const _playbackCleanupTimeout = Duration(seconds: 5);
 const _playbackStopTimeout = Duration(seconds: 4);
 const _playbackReleaseTimeout = Duration(seconds: 3);
@@ -238,6 +238,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   static bool _windowsEglStartupFailedThisRun = false;
   static final _windowsStartupSurfaceFailures = WindowsStartupSurfaceFailures();
   bool _countedStartupSurfaceFailure = false;
+  bool _countedSoftwareSuccess = false;
+  // The user's saved enhancement choice, kept while software rendering
+  // forces GLSL enhancement off for this controller only.
+  VideoEnhancementPreferences _savedEnhancementPreferences =
+      const VideoEnhancementPreferences();
   bool _tvDecoderPolicyMigrated = false;
   bool _portraitBlurDefaultMigrationRequested = false;
   // Android MPV Embed renders MediaCodec frames into the Flutter Texture
@@ -286,7 +291,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     quality: _requestedQuality,
     autoAdvance: _autoAdvance,
     preload: _preloadEnabled,
-    enhancement: _enhancement.preferences,
+    enhancement: _windowsSoftwareRendering
+        ? _savedEnhancementPreferences
+        : _enhancement.preferences,
     portraitBlurBackground: _portraitBlurBackground,
     televisionDecoder: _televisionDecoder,
     autoPictureInPicture: widget.store.playbackPreferences.autoPictureInPicture,
@@ -341,6 +348,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             }),
       );
     }
+    _savedEnhancementPreferences = preferences.enhancement;
     _speed = preferences.speed;
     _requestedQuality = preferences.quality;
     _autoAdvance = preferences.autoAdvance;
@@ -441,9 +449,14 @@ class _PlayerScreenState extends State<PlayerScreen>
               log.prefix.toLowerCase().contains('dxva2-egl') &&
               log.text.toLowerCase().contains('failed to create egl surface')) {
             _windowsEglFailure = true;
+            // Count only an actual playback failure: a media plan must
+            // exist. A resolve failure without a plan (paywall, browser
+            // verification, dead source) must not push later, unrelated
+            // playback into software rendering.
             if (!_closed &&
                 !_windowsSoftwareRendering &&
-                _plan == null &&
+                _plan != null &&
+                _plan!.url.isNotEmpty &&
                 !_countedStartupSurfaceFailure &&
                 widget.playerFactory == null &&
                 widget.videoBuilder == null &&
@@ -506,7 +519,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       // Keep the independently resizable mini-player on native MPV output
       // sizing. Its Flutter texture scales with the window; shader/output-size
       // reconfiguration during WM_SIZE is not needed in this compact surface.
-      preferences: widget.desktopMiniPlayer
+      // Software rendering also forces GLSL enhancement off (striping /
+      // CPU cost); the saved choice is preserved in
+      // _savedEnhancementPreferences and restored on hardware rendering.
+      preferences: widget.desktopMiniPlayer || _windowsSoftwareRendering
           ? const VideoEnhancementPreferences()
           : preferences.enhancement,
       category: widget.detail.drama.category,
@@ -745,10 +761,23 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
       final state = _player.state;
       if (Platform.isWindows &&
-          !_windowsSoftwareRendering &&
           state.playing &&
           windowsHasCompleteVideoDimensions(state.width, state.height)) {
-        _windowsStartupSurfaceFailures.reset();
+        if (!_windowsSoftwareRendering) {
+          // Hardware trial (or normal hardware) rendered real video.
+          _windowsStartupSurfaceFailures.recordHardwareSuccess();
+          _windowsEglStartupFailedThisRun = false;
+        } else if (!_countedSoftwareSuccess) {
+          _countedSoftwareSuccess = true;
+          _windowsStartupSurfaceFailures.recordSoftwareSuccess();
+          if (_windowsStartupSurfaceFailures.halfOpenTrial) {
+            // Enough software successes: next controller trials hardware.
+            _windowsEglStartupFailedThisRun = false;
+          }
+          DiaryService.add(
+            '[VideoOutput] windows_software_success successes=${_windowsStartupSurfaceFailures.softwareSuccesses} prefer_software=${_windowsStartupSurfaceFailures.preferSoftware} half_open=${_windowsStartupSurfaceFailures.halfOpenTrial}',
+          );
+        }
       }
       final now = DateTime.now();
       if (_windowsEglRecovery.observe(
@@ -805,6 +834,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         foreground: _foreground,
         now: now,
         routeIndex: routeIndex,
+        source: widget.detail.drama.source,
       )) {
         final startup =
             state.position == Duration.zero && state.duration == Duration.zero;
@@ -2848,6 +2878,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     final position = _currentPosition;
     if (reason == 'windows_egl_no_video' && _canRecoverWindowsEgl) {
       _windowsEglStartupFailedThisRun = true;
+      if (!_countedStartupSurfaceFailure) {
+        _countedStartupSurfaceFailure = true;
+        _windowsStartupSurfaceFailures.recordFailure();
+      }
       DiaryService.add(
         '[Recovery] recreate_player reason=windows_egl_no_video software=true generation=$_generation',
       );
@@ -2903,6 +2937,10 @@ class _PlayerScreenState extends State<PlayerScreen>
             _player.state.width,
             _player.state.height,
           );
+      if (useSoftware && !_countedStartupSurfaceFailure) {
+        _countedStartupSurfaceFailure = true;
+        _windowsStartupSurfaceFailures.recordFailure();
+      }
       await _recreatePlayerForRecovery(
         current,
         position,
@@ -3383,6 +3421,15 @@ class _PlayerScreenState extends State<PlayerScreen>
           if (hwdec != null) {
             await _setPlaybackProperty(platform, 'hwdec', hwdec);
           }
+          if (Platform.isWindows && _windowsSoftwareRendering) {
+            // Progressive streams must not be deinterlaced or scaled with
+            // heavy filters in software rendering (visible striping);
+            // GLSL enhancement is forced off for this controller above.
+            await _setPlaybackProperty(platform, 'scale', 'bilinear');
+            await _setPlaybackProperty(platform, 'cscale', 'bilinear');
+            await _setPlaybackProperty(platform, 'dscale', 'bilinear');
+            await _setPlaybackProperty(platform, 'deinterlace', 'no');
+          }
           if (Platform.isAndroid) {
             if (_television) {
               final optimized =
@@ -3592,9 +3639,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             !_windowsSoftwareRendering &&
             _plan == null &&
             prepared == null) {
-          // Keep the source error separate; never retry or alter its media plan.
-          // Repeated failures across separate controllers can only affect
-          // subsequent automatic rendering selection in this process.
+          // Keep the source error separate; never retry or alter its media
+          // plan. Without a media plan this resolve failure is not counted
+          // toward software rendering.
           DiaryService.add(
             '[VideoOutput] windows_egl_no_media_plan prefer_software=${_windowsStartupSurfaceFailures.preferSoftware}',
           );
@@ -4030,7 +4077,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     final qualityChanged = nextPreferences.quality != _requestedQuality;
     final decoderChanged =
         nextPreferences.televisionDecoder != _televisionDecoder;
-    _enhancement.setPreferences(nextPreferences.enhancement);
+    _savedEnhancementPreferences = nextPreferences.enhancement;
+    _enhancement.setPreferences(
+      _windowsSoftwareRendering
+          ? const VideoEnhancementPreferences()
+          : nextPreferences.enhancement,
+    );
     _playbackAspectRatio = nextPreferences.aspectRatio;
     setState(() {
       _speed = nextPreferences.speed;
@@ -5273,7 +5325,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                             onPressed: _switchOnline,
                             icon: const Icon(Icons.cloud_outlined),
                             label: const Text('改為線上播放'),
-                          )
+                          ),
                       ],
                     ),
                     icon: Icons.play_disabled_rounded,

@@ -312,6 +312,21 @@ func duoduoSynopsisFromRow(row map[string]any) string {
 	return ""
 }
 
+// duoduoCleanYear drops dirty vod_year values ("0", "999", "未知",
+// pre-1900) that would otherwise poison external poster year matching
+// and display. Only a bare four-digit year from 1900 on is kept.
+func duoduoCleanYear(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) != 4 {
+		return ""
+	}
+	year, err := strconv.Atoi(value)
+	if err != nil || year < 1900 {
+		return ""
+	}
+	return value
+}
+
 func duoduoDramaFromRow(row map[string]any) Drama {
 	id := firstNonEmpty(duoduoString(row["vod_id"]), duoduoString(row["id"]))
 	title := firstNonEmpty(duoduoString(row["vod_name"]), duoduoString(row["title"]), duoduoString(row["name"]))
@@ -329,7 +344,7 @@ func duoduoDramaFromRow(row map[string]any) Drama {
 	}
 	description := duoduoSynopsisFromRow(row)
 	category := duoduoString(row["type_name"])
-	year := duoduoString(row["vod_year"])
+	year := duoduoCleanYear(duoduoString(row["vod_year"]))
 	remarks := duoduoString(row["vod_remarks"])
 	tags := duoduoStrings(row["vod_class"])
 	areas := duoduoStrings(row["vod_area"])
@@ -967,21 +982,30 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 	// this keeps playback working when the API mirror becomes temporarily busy.
 	if duoduoDirectMediaURL(task.Chapter.VideoURL) {
 		referer := firstNonEmpty(task.Chapter.Referer, d.providerBaseURL(sourceDuoduo)+"/")
-		primary := providerMedia{
-			URL: task.Chapter.VideoURL, Referer: referer, StandardHTTP: false,
-		}
-		seen := map[string]bool{primary.URL: true}
+		// Host success/failure is consistent across titles: order every
+		// candidate (including the detail page's first route, which was
+		// repeatedly dead in the field) by persisted media-host health
+		// instead of trusting the provider's listing order.
+		addresses := []string{task.Chapter.VideoURL}
+		seen := map[string]bool{task.Chapter.VideoURL: true}
 		for _, address := range task.Chapter.PlaybackVariants {
 			if !duoduoDirectMediaURL(address) || seen[address] {
 				continue
 			}
 			seen[address] = true
+			addresses = append(addresses, address)
+			if len(addresses) >= 12 {
+				break
+			}
+		}
+		addresses = d.orderProviderEndpoints(sourceDuoduo, "media", addresses)
+		primary := providerMedia{
+			URL: addresses[0], Referer: referer, StandardHTTP: false,
+		}
+		for _, address := range addresses[1:] {
 			primary.Variants = append(primary.Variants, providerMedia{
 				URL: address, Referer: referer, StandardHTTP: false,
 			})
-			if len(primary.Variants) >= 11 {
-				break
-			}
 		}
 		return primary, nil
 	}
@@ -1042,6 +1066,19 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 	}
 	if len(options) == 0 {
 		return providerMedia{}, errors.New("多多追劇目前找不到這一集可直接播放的線路")
+	}
+	optionURLs := make([]string, 0, len(options))
+	for _, option := range options {
+		optionURLs = append(optionURLs, option.URL)
+	}
+	orderedURLs := d.orderProviderEndpoints(sourceDuoduo, "media", optionURLs)
+	byURL := make(map[string]providerMedia, len(options))
+	for _, option := range options {
+		byURL[option.URL] = option
+	}
+	options = options[:0]
+	for _, address := range orderedURLs {
+		options = append(options, byURL[address])
 	}
 	primary := options[0]
 	if len(options) > 1 {

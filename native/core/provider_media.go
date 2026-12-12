@@ -206,6 +206,9 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == "" {
 		chapter.Source = sourceFromDramaID(task.DramaID)
 	}
+	if retiredCatalogSource(chapter.Source) {
+		return providerMedia{}, retiredSourceError(chapter.Source)
+	}
 	if chapter.Source == sourceCloudFront {
 		return d.resolveLegacyMedia(ctx, task)
 	}
@@ -261,6 +264,11 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 		}
 	}
 	media := providerMedia{URL: chapter.VideoURL, Referer: firstNonEmpty(chapter.Referer, d.providerBaseURL(chapter.Source)+"/")}
+	if chapter.Source == sourceHuangguoVideo {
+		// Single-route source: a transient segment failure has no other
+		// route to fail over to, so retry segments in-stream (phase 11).
+		media.retryTransientSegments = true
+	}
 	if chapter.Source == sourceHuangdou {
 		_, sourceID, valid := splitProviderDramaID(task.DramaID)
 		if valid {
@@ -306,7 +314,11 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	}
 	parsed, _ := url.Parse(media.URL)
 	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
+		playlistStarted := time.Now()
 		playlist, finalURL, err := d.fetchMediaPlaylist(ctx, media.URL, media.Referer)
+		if chapter.Source == sourceHuangguoVideo && ctx.Err() == nil {
+			d.recordProviderEndpoint(sourceHuangguoVideo, "media", media.URL, time.Since(playlistStarted), err)
+		}
 		if err != nil {
 			return providerMedia{}, fmt.Errorf("取得播放清單失敗：%w", err)
 		}

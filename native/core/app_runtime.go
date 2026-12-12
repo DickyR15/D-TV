@@ -1126,6 +1126,9 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	}
 	drama.ID = providerDramaID(source, sourceID)
 	drama.Source, drama.SourceID = source, sourceID
+	if retiredCatalogSource(source) {
+		return nil, retiredSourceError(source)
+	}
 
 	now := time.Now()
 	engine.mu.Lock()

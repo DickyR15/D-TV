@@ -72,6 +72,43 @@ func ikanbotCategoryPath(page int,category string)(string,error){
 	if page==1{return "/hot/index-"+category+".html",nil}
 	return fmt.Sprintf("/hot/index-%s-p-%d.html",category,page),nil
 }
+// ikanbotCoverAddressUsable rejects site chrome (SVG icons, logo paths)
+// that detail pages mix into their <img> list; neither is a poster and
+// the native cover validator cannot decode SVG.
+func ikanbotCoverAddressUsable(address string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed == nil {
+		return false
+	}
+	path := strings.ToLower(parsed.Path)
+	if strings.HasSuffix(path, ".svg") {
+		return false
+	}
+	for _, segment := range strings.Split(path, "/") {
+		if strings.Contains(segment, "logo") {
+			return false
+		}
+	}
+	return true
+}
+
+// ikanbotCoverVariants rewrites Douban's img9 CDN host to img3 (img9
+// frequently resets poster requests) and keeps the original address
+// as the next candidate.
+func ikanbotCoverVariants(address string) []string {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed == nil ||
+		!strings.EqualFold(parsed.Hostname(), "img9.doubanio.com") {
+		return []string{address}
+	}
+	rewritten := *parsed
+	rewritten.Host = "img3.doubanio.com"
+	if parsed.Port() != "" {
+		rewritten.Host += ":" + parsed.Port()
+	}
+	return []string{rewritten.String(), address}
+}
+
 func ikanbotImageCandidates(node *htmlnet.Node, pageURL string) []string {
 	if node == nil {
 		return nil
@@ -86,11 +123,16 @@ func ikanbotImageCandidates(node *htmlnet.Node, pageURL string) []string {
 			return
 		}
 		address := resolveProviderURL(pageURL, raw)
-		if !isProviderHTTPMediaURL(address) || seen[address] {
+		if !isProviderHTTPMediaURL(address) || !ikanbotCoverAddressUsable(address) {
 			return
 		}
-		seen[address] = true
-		result = append(result, address)
+		for _, variant := range ikanbotCoverVariants(address) {
+			if seen[variant] {
+				continue
+			}
+			seen[variant] = true
+			result = append(result, variant)
+		}
 	}
 	// Posters may be on an <img>, its source element, or a wrapper with a
 	// CSS background/data-bg. Walk the selected card subtree instead of only
@@ -587,21 +629,54 @@ func ikanbotMovieSourceFlagBase(flag string) string {
 	return strings.TrimSpace(value)
 }
 
-// Movie listings are not episodes. Keep one selectable entry per explicit
-// audio language; treat every unlabelled CDN/source row as an automatic fallback.
-func (d *Downloader) fetchIkanbotDetail(ctx context.Context,sourceID string)(Drama,[]Chapter,error){
-	if !ikanbotNumericID(sourceID){return Drama{},nil,errors.New("愛看機器人作品識別碼無效")}
-	pageURL:=ikanbotBaseURL+"/play/"+sourceID
-	doc,body,final,err:=fetchIkanbotPage(ctx,d,pageURL,ikanbotBaseURL+"/");if err!=nil{return Drama{},nil,fmt.Errorf("愛看機器人作品詳情讀取失敗：%w",err)}
-	title:="";for _,n:=range providerHTMLNodes(doc,func(n *htmlnet.Node)bool{return n.Type==htmlnet.ElementNode&&n.Data=="h1"&&providerHTMLAttr(n,"id")=="video_title"}){title=providerHTMLText(n);break}
-	if title==""{title=providerHTMLPlainText(adultMetaValue(body,"og:title"))};if title==""{return Drama{},nil,errors.New("愛看機器人詳情缺少標題")}
+// ikanbotDetailPage is the parsed detail page shared by the full
+// detail flow and the cover-only repair flow.
+type ikanbotDetailPage struct {
+	drama     Drama
+	currentID string
+	token     string
+	mtype     string
+	finalURL  string
+}
+
+// fetchIkanbotDetailPage parses title, cover candidates and matching
+// metadata (year/tags/category) without touching playback lines.
+func (d *Downloader) fetchIkanbotDetailPage(ctx context.Context, sourceID string) (ikanbotDetailPage, error) {
+	if !ikanbotNumericID(sourceID) {
+		return ikanbotDetailPage{}, errors.New("愛看機器人作品識別碼無效")
+	}
+	pageURL := ikanbotBaseURL + "/play/" + sourceID
+	doc, body, final, err := fetchIkanbotPage(ctx, d, pageURL, ikanbotBaseURL+"/")
+	if err != nil {
+		return ikanbotDetailPage{}, fmt.Errorf("愛看機器人作品詳情讀取失敗：%w", err)
+	}
+	title := ""
+	for _, n := range providerHTMLNodes(doc, func(n *htmlnet.Node) bool {
+		return n.Type == htmlnet.ElementNode && n.Data == "h1" && providerHTMLAttr(n, "id") == "video_title"
+	}) {
+		title = providerHTMLText(n)
+		break
+	}
+	if title == "" {
+		title = providerHTMLPlainText(adultMetaValue(body, "og:title"))
+	}
+	if title == "" {
+		return ikanbotDetailPage{}, errors.New("愛看機器人詳情缺少標題")
+	}
 	var coverCandidates []string
 	seenCover := map[string]bool{}
 	addCover := func(address string) {
 		address = strings.TrimSpace(address)
-		if address != "" && isProviderHTTPMediaURL(address) && !seenCover[address] {
-			seenCover[address] = true
-			coverCandidates = append(coverCandidates, address)
+		if address == "" || !isProviderHTTPMediaURL(address) ||
+			!ikanbotCoverAddressUsable(address) {
+			return
+		}
+		for _, variant := range ikanbotCoverVariants(address) {
+			if seenCover[variant] {
+				continue
+			}
+			seenCover[variant] = true
+			coverCandidates = append(coverCandidates, variant)
 		}
 	}
 	for _, node := range providerHTMLNodes(doc, func(n *htmlnet.Node) bool {
@@ -624,7 +699,9 @@ func (d *Downloader) fetchIkanbotDetail(ctx context.Context,sourceID string)(Dra
 	for _, node := range providerHTMLNodes(doc, func(n *htmlnet.Node) bool {
 		return n.Type == htmlnet.ElementNode && n.Data == "img"
 	}) {
-		for _, address := range ikanbotImageCandidates(node, final) { addCover(address) }
+		for _, address := range ikanbotImageCandidates(node, final) {
+			addCover(address)
+		}
 	}
 	cover := ""
 	var coverFallbacks []string
@@ -634,23 +711,89 @@ func (d *Downloader) fetchIkanbotDetail(ctx context.Context,sourceID string)(Dra
 			coverFallbacks = append([]string(nil), coverCandidates[1:]...)
 		}
 	}
-	currentID:=ikanbotInput(doc,"current_id");if currentID==""{currentID=sourceID};token:=ikanbotInput(doc,"e_token");mtype:=ikanbotInput(doc,"mtype");if token==""{return Drama{},nil,errors.New("愛看機器人缺少播放驗證資訊")}
-	lines,err:=d.fetchIkanbotLines(ctx,sourceID,currentID,token,mtype,final);if err!=nil{return Drama{},nil,err}
-	meta:=[]string{};for _,n:=range providerHTMLNodes(doc,func(n *htmlnet.Node)bool{return n.Type==htmlnet.ElementNode&&n.Data=="h3"&&providerHTMLClass(n,"meta")}){v:=providerHTMLText(n);if v!=""{meta=append(meta,v)}}
-	tags:=[]string{};year:="";for _,v:=range meta{if year==""&&regexp.MustCompile("^(19|20)[0-9]{2}$").MatchString(v){year=v};if strings.Contains(v,"/"){tags=append(tags,truncate(v,64))}}
-	description := strings.Join(meta," · ")
+	currentID := ikanbotInput(doc, "current_id")
+	if currentID == "" {
+		currentID = sourceID
+	}
+	token := ikanbotInput(doc, "e_token")
+	mtype := ikanbotInput(doc, "mtype")
+	meta := []string{}
+	for _, n := range providerHTMLNodes(doc, func(n *htmlnet.Node) bool {
+		return n.Type == htmlnet.ElementNode && n.Data == "h3" && providerHTMLClass(n, "meta")
+	}) {
+		if v := providerHTMLText(n); v != "" {
+			meta = append(meta, v)
+		}
+	}
+	tags := []string{}
+	year := ""
+	for _, v := range meta {
+		if year == "" && regexp.MustCompile("^(19|20)[0-9]{2}$").MatchString(v) {
+			year = v
+		}
+		if strings.Contains(v, "/") {
+			tags = append(tags, truncate(v, 64))
+		}
+	}
+	description := strings.Join(meta, " · ")
 	if d.bundledSourceModuleEnabled(sourceIkanBot) {
 		if result, moduleErr := sourceMetadataText(ctx, ikanbotMetadataModuleV1, meta, " · "); moduleErr == nil {
 			description = result
-		} else if ctx.Err() != nil { return Drama{},nil,ctx.Err() }
+		} else if ctx.Err() != nil {
+			return ikanbotDetailPage{}, ctx.Err()
+		}
 	}
-	isMovie := ikanbotIsMovieMType(mtype)
-	chapters := ikanbotBuildChapters(sourceID, final, lines, isMovie)
-	if len(chapters)==0{return Drama{},nil,errors.New("愛看機器人目前沒有可播放分集")}
 	categoryName := "影集"
-	if isMovie { categoryName = "電影" }
-	drama:=Drama{ID:providerDramaID(sourceIkanBot,sourceID),Source:sourceIkanBot,SourceID:sourceID,Title:truncate(providerHTMLPlainText(title),512),Name:truncate(providerHTMLPlainText(title),512),Desc:truncate(description,12000),Intro:truncate(description,12000),Cover:cover,CoverURL:cover,CoverCandidates:coverFallbacks,OnlineDate:year,Tags:tags,TotalEpisode:ikanbotDisplayEpisodeCount(isMovie,len(chapters)),EpisodeCount:ikanbotDisplayEpisodeCount(isMovie,len(chapters)),ChannelName:"愛看機器人",CategoryName:categoryName}
-	return drama,chapters,nil
+	if ikanbotIsMovieMType(mtype) {
+		categoryName = "電影"
+	}
+	drama := Drama{
+		ID: providerDramaID(sourceIkanBot, sourceID), Source: sourceIkanBot, SourceID: sourceID,
+		Title: truncate(providerHTMLPlainText(title), 512), Name: truncate(providerHTMLPlainText(title), 512),
+		Desc: truncate(description, 12000), Intro: truncate(description, 12000),
+		Cover: cover, CoverURL: cover, CoverCandidates: coverFallbacks,
+		OnlineDate: year, Tags: tags, ChannelName: "愛看機器人", CategoryName: categoryName,
+	}
+	return ikanbotDetailPage{
+		drama: drama, currentID: currentID, token: token, mtype: mtype, finalURL: final,
+	}, nil
+}
+
+// fetchIkanbotCoverDetail is the cover-repair entry point: it returns
+// the detail metadata and poster candidates without requesting the
+// playback lines, which poster repair never uses and which can fail
+// (or stall) independently of the artwork.
+func (d *Downloader) fetchIkanbotCoverDetail(ctx context.Context, sourceID string) (Drama, error) {
+	page, err := d.fetchIkanbotDetailPage(ctx, sourceID)
+	if err != nil {
+		return Drama{}, err
+	}
+	return page.drama, nil
+}
+
+// Movie listings are not episodes. Keep one selectable entry per explicit
+// audio language; treat every unlabelled CDN/source row as an automatic fallback.
+func (d *Downloader) fetchIkanbotDetail(ctx context.Context, sourceID string) (Drama, []Chapter, error) {
+	page, err := d.fetchIkanbotDetailPage(ctx, sourceID)
+	if err != nil {
+		return Drama{}, nil, err
+	}
+	if page.token == "" {
+		return Drama{}, nil, errors.New("愛看機器人缺少播放驗證資訊")
+	}
+	lines, err := d.fetchIkanbotLines(ctx, sourceID, page.currentID, page.token, page.mtype, page.finalURL)
+	if err != nil {
+		return Drama{}, nil, err
+	}
+	isMovie := ikanbotIsMovieMType(page.mtype)
+	chapters := ikanbotBuildChapters(sourceID, page.finalURL, lines, isMovie)
+	if len(chapters) == 0 {
+		return Drama{}, nil, errors.New("愛看機器人目前沒有可播放分集")
+	}
+	drama := page.drama
+	drama.TotalEpisode = ikanbotDisplayEpisodeCount(isMovie, len(chapters))
+	drama.EpisodeCount = ikanbotDisplayEpisodeCount(isMovie, len(chapters))
+	return drama, chapters, nil
 }
 func (d *Downloader) resolveIkanbotMedia(ctx context.Context,task Task)(providerMedia,error){
 	source,id,ok:=splitProviderDramaID(task.DramaID);prefix:=providerChapterID(sourceIkanBot,id,"");if !ok||source!=sourceIkanBot||!ikanbotNumericID(id)||!strings.HasPrefix(task.Chapter.ID,prefix){return providerMedia{},errors.New("愛看機器人播放分集資訊無效，請重新整理")}

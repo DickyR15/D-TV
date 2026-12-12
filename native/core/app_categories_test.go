@@ -11,7 +11,7 @@ import (
 
 func TestNativeCategoryPaginationStaysIndependent(t *testing.T) {
 	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
-		target := huangguoEdgeTarget(t, request)
+		target := huangguoDirectTarget(t, request)
 		if !strings.HasPrefix(target.Path, "/api/videos/category/ai-") {
 			return nil, errors.New("only catalog API requests are permitted")
 		}
@@ -96,7 +96,6 @@ func TestLegacyResource404KeepsHealthyEndpoint(t *testing.T) {
 	}
 }
 
-
 func TestHongguoCategoriesUseCurrentBuiltInList(t *testing.T) {
 	engine := &nativeEngine{
 		categoryOptions: map[string][]nativeCategory{
@@ -115,5 +114,36 @@ func TestHongguoCategoriesUseCurrentBuiltInList(t *testing.T) {
 		if got.ID != genre.key || got.Name != genre.name {
 			t.Fatalf("Red Fruit category %d = %#v, want %s/%s", index, got, genre.key, genre.name)
 		}
+	}
+}
+
+func TestRetiredHeitaoSupJavCatalogAndCategoriesFailFormally(t *testing.T) {
+	requests := 0
+	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("retired source must not reach the network")
+	})
+	for _, source := range []string{sourceHeitao, sourceSupJav} {
+		if validNativeCategory(source, "") {
+			t.Fatalf("%s category still valid", source)
+		}
+		if _, err := engine.nativeCategories(context.Background(), source, false); err == nil ||
+			!strings.Contains(err.Error(), "已停止提供新目錄") {
+			t.Fatalf("%s categories error = %v", source, err)
+		}
+		if _, err := engine.nativeCatalog(context.Background(), nativeInput{Source: source, Page: 1}); err == nil {
+			t.Fatalf("%s catalog did not fail formally", source)
+		}
+		if _, _, err := engine.downloader.GetHuangguoChapters(context.Background(), source, "1"); err == nil ||
+			!strings.Contains(err.Error(), "已停止提供新目錄") {
+			t.Fatalf("%s detail error = %v", source, err)
+		}
+		// Identity stays recognizable for saved records.
+		if canonicalProviderSource(source) != source || !isHuangguoProviderSource(source) {
+			t.Fatalf("%s identity was dropped", source)
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("retired sources reached the network: %d requests", requests)
 	}
 }

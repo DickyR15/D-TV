@@ -121,8 +121,8 @@ func TestNativeCoverNodeCooldownClassifiesOnlyTransientHostFailures(t *testing.T
 
 func TestNativeCoverNodeCooldownIsSharedByHostAndCanBeCleared(t *testing.T) {
 	cache := &nativeCoverCache{nodeFailures: make(map[string]time.Time)}
-	first := "https://wsrv.nl/?url=cdn.example.test/first.jpg"
-	second := "https://wsrv.nl/?url=cdn.example.test/second.jpg"
+	first := "https://edge.example.test/first.jpg"
+	second := "https://edge.example.test/second.jpg"
 	other := "https://origin.example.test/poster.jpg"
 
 	// One or two transient failures must not blank the whole host;
@@ -137,7 +137,7 @@ func TestNativeCoverNodeCooldownIsSharedByHostAndCanBeCleared(t *testing.T) {
 		t.Fatal("a second URL on the same image node did not inherit the cooldown")
 	}
 	if cache.coverNodeOnCooldown(other) {
-		t.Fatal("a different image node inherited the wsrv.nl cooldown")
+		t.Fatal("a different image node inherited the edge cooldown")
 	}
 	cache.clearCoverNodeFailure(second)
 	if cache.coverNodeOnCooldown(first) {
@@ -147,12 +147,12 @@ func TestNativeCoverNodeCooldownIsSharedByHostAndCanBeCleared(t *testing.T) {
 
 func TestNativeCoverNodeCooldownExpires(t *testing.T) {
 	cache := &nativeCoverCache{nodeFailures: map[string]time.Time{
-		"wsrv.nl": time.Now().Add(-time.Second),
+		"edge.example.test": time.Now().Add(-time.Second),
 	}}
-	if cache.coverNodeOnCooldown("https://wsrv.nl/?url=example.test/poster.jpg") {
+	if cache.coverNodeOnCooldown("https://edge.example.test/poster.jpg") {
 		t.Fatal("expired node failure remained on cooldown")
 	}
-	if _, ok := cache.nodeFailures["wsrv.nl"]; ok {
+	if _, ok := cache.nodeFailures["edge.example.test"]; ok {
 		t.Fatal("expired node failure was not removed")
 	}
 }

@@ -125,6 +125,23 @@ func (d *Downloader) fetchProviderPage(ctx context.Context, address, referer, ag
 	return document, address, err
 }
 
+// webProviderPreparePolicy bounds playlist pre-validation per source
+// (phase 11): madou gets 8s x2 instead of 20s x2, chaoliu a single 6s
+// attempt per line so hedged qualities are not stuck behind one slow line.
+// The mapped source also enables host-health recording for the attempt.
+func webProviderPreparePolicy(sourceName string) (source string, timeout time.Duration, attempts int) {
+	switch sourceName {
+	case "madou":
+		return sourceMadou, 8 * time.Second, 2
+	case "chaoliu":
+		return sourceChaoliu, 6 * time.Second, 1
+	case "PPP":
+		return sourcePPP, 20 * time.Second, 2
+	default:
+		return "", 20 * time.Second, 2
+	}
+}
+
 func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media providerMedia, sourceName string) (providerMedia, error) {
 	address, err := url.Parse(media.URL)
 	if err != nil || !isProviderHTTPMediaURL(media.URL) || address.User != nil {
@@ -134,12 +151,15 @@ func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media provider
 		if media.credentials != nil {
 			ctx = providerMediaContext(ctx, media.credentials)
 		}
+		source, timeout, attempts := webProviderPreparePolicy(sourceName)
 		// Bound each playlist attempt and retry once on a transient
 		// timeout: some CDNs intermittently stall on response headers
 		// (observed madou ~26s), and a single slow reply should not
 		// consume the whole resolve budget.
-		for attempt := 0; attempt < 2; attempt++ {
-			attemptCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		started := time.Now()
+		originalURL := media.URL
+		for attempt := 0; attempt < attempts; attempt++ {
+			attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 			media.Playlist, media.URL, err = d.fetchProviderMediaPlaylist(attemptCtx, media, media.URL)
 			cancel()
 			if err == nil || ctx.Err() != nil {
@@ -148,6 +168,13 @@ func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media provider
 			if !errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "timeout") {
 				break
 			}
+			media.URL = originalURL
+		}
+		if source != "" && ctx.Err() == nil {
+			// Record against the original host: a redirect target is the
+			// same route's evidence either way, and the original host is
+			// what future ordering sees.
+			d.recordProviderEndpoint(source, "media", originalURL, time.Since(started), err)
 		}
 		if err != nil {
 			return providerMedia{}, fmt.Errorf("取得%s播放清單失敗：%w", sourceName, err)
@@ -164,6 +191,29 @@ func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media provider
 
 func (d *Downloader) prepareWebProviderMediaWithFallback(ctx context.Context, media providerMedia, sourceName string) (providerMedia, error) {
 	candidates := append([]providerMedia{media}, media.Variants...)
+	if source, _, _ := webProviderPreparePolicy(sourceName); source != "" && len(candidates) > 1 {
+		// Try hosts with a proven record first (ppp routes especially:
+		// the first listed stream is often the dead one).
+		urls := make([]string, 0, len(candidates))
+		for _, candidate := range candidates {
+			urls = append(urls, candidate.URL)
+		}
+		ordered := d.orderProviderEndpoints(source, "media", urls)
+		queues := make(map[string][]providerMedia, len(candidates))
+		for _, candidate := range candidates {
+			queues[candidate.URL] = append(queues[candidate.URL], candidate)
+		}
+		reordered := make([]providerMedia, 0, len(candidates))
+		for _, address := range ordered {
+			if queue := queues[address]; len(queue) > 0 {
+				reordered = append(reordered, queue[0])
+				queues[address] = queue[1:]
+			}
+		}
+		if len(reordered) == len(candidates) {
+			candidates = reordered
+		}
+	}
 	seen := map[string]bool{}
 	var lastErr error
 	for index, candidate := range candidates {

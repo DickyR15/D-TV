@@ -407,8 +407,12 @@ func TestBangumiPosterAddressRejectsAmbiguousAndNonExactTitles(t *testing.T) {
 
 func TestBangumiPosterAddressRejectsMismatchedReleaseYear(t *testing.T) {
 	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
+		// Phase 11: a unique exact title+type match is accepted despite a
+		// one-year catalog discrepancy; with two exact candidates the year
+		// must still disambiguate, and neither matches here.
 		return posterLookupJSONResponse(request, `{"data":[
-			{"id":301,"type":6,"name_cn":"測試電影","date":"2024-01-01","images":{"large":"https://lain.bgm.tv/301.jpg"}}
+			{"id":301,"type":6,"name_cn":"測試電影","date":"2024-01-01","images":{"large":"https://lain.bgm.tv/301.jpg"}},
+			{"id":302,"type":6,"name_cn":"測試電影","date":"2023-01-01","images":{"large":"https://lain.bgm.tv/302.jpg"}}
 		]}`), nil
 	})}
 	downloader := &Downloader{client: client, cfg: defaultConfig()}

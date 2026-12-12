@@ -51,7 +51,9 @@ var (
 	huangguoAIMirrorDomains = []string{"lbvrhyir.cc", "xxbgwypx.cc", "ediayikma.cc", "agdkczeyx.cc"}
 	huangguoVideoBaseURL    = "https://huangguo.video"
 
-	huangguoAISlugs     = []string{"recommend", "newest", "ai-duanju", "ai-manju", "ai-huanlian", "ai-mogai", "ranks/hot"}
+	huangguoAISlugs = []string{"recommend", "newest", "ai-duanju", "ai-manju", "ranks/hot"}
+	// ai-huanlian/ai-mogai entries below are legacy-record name mappings only;
+	// those categories are offline upstream and no longer requested.
 	huangguoAITypeNames = map[string]string{"recommend": "精选推荐", "newest": "最近上新", "ai-duanju": "AI成人短剧", "ai-manju": "AI成人漫剧", "ai-huanlian": "AI换脸", "ai-mogai": "AI魔改", "ranks/hot": "排行榜"}
 
 	reDetailHref      = regexp.MustCompile(`(?is)<a\b[^>]*href=["']([^"']*/detail/([^"'/?#]+)[^"']*)["'][^>]*>.*?</a>`)
@@ -248,6 +250,9 @@ func valueEmpty(v any) bool {
 }
 
 func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID string) (string, []Chapter, error) {
+	if retiredCatalogSource(source) {
+		return "", nil, retiredSourceError(source)
+	}
 	switch canonicalProviderSource(source) {
 	case sourceHuangguoAI:
 		return d.fetchHuangguoAIChapters(ctx, sourceID)
@@ -272,16 +277,13 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceHanxiaoquan:
 		drama, chapters, err := d.fetchHanxiaoquanDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourceHeitao:
-		drama, chapters, err := d.fetchHeitaoDetail(ctx, sourceID)
-		return drama.DisplayTitle(), chapters, err
 	case sourceGuipian:
 		drama, chapters, err := d.fetchGuipianDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceChaoliu:
 		drama, chapters, err := d.fetchChaoliuDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceMissAV, sourcePPP, sourceMadou, source91Porna:
 		drama, chapters, err := d.fetchAdultDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceIkanBot:

@@ -32,7 +32,7 @@ func TestAdultProviderRegistrationAndCategories(t *testing.T) {
 		t.Fatalf("current MissAV domain = %q", got)
 	}
 	if got := canonicalProviderSource("supjav"); got != sourceSupJav {
-		t.Fatalf("canonicalProviderSource(%q) = %q, want active SupJav", "supjav", got)
+		t.Fatalf("canonicalProviderSource(%q) = %q, want SupJav identity retained for legacy records", "supjav", got)
 	}
 	if got := providerSourceForURL("https://supjav.blog/"); got != sourceSupJav {
 		t.Fatalf("providerSourceForURL(%q) = %q, want SupJav", "https://supjav.blog/", got)
@@ -309,7 +309,6 @@ func TestAdultProviderRejectsUntrustedURLsAndParsesPlaybackHints(t *testing.T) {
 		t.Fatalf("M3U8 extraction = %q", got)
 	}
 }
-
 
 func TestGetHuangguoChaptersDispatchesAdultProvider(t *testing.T) {
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {

@@ -284,7 +284,10 @@ func (engine *nativeEngine) nativeNextPlayback(ctx context.Context, session stri
 	// the viewer wait through ten serial opens. Untried prior routes are kept.
 	if !choice.earlyRefreshUsed &&
 		choice.task.DramaID != "" &&
-		choice.index+1 >= nativeEarlyPlaybackRefreshAfterFailedRoutes {
+		(choice.index+1 >= nativeEarlyPlaybackRefreshAfterFailedRoutes || len(choice.media) == 1) {
+		// A single-route source gets one refresh too: a fresh token may
+		// fix it. nativeRefreshPlaybackAfterFailures refuses to replay
+		// the identical route if the refresh returns the same identity.
 		return engine.nativeRefreshPlaybackAfterFailures(ctx, choice)
 	}
 	choice = nativeAdvancePlaybackChoice(
@@ -341,6 +344,27 @@ func (engine *nativeEngine) nativeRefreshPlaybackAfterFailures(
 		freshChoice.media = nativeExcludeAttemptedPlaybackRoutes(freshChoice.media, attempted)
 		freshChoice.qualities = nativeMergePlaybackQualities(freshChoice.qualities, previous.qualities)
 		freshCount = len(freshChoice.media)
+		if freshCount > 0 && len(remaining) == 0 && nativeAllRoutesAttempted(freshChoice.media, attempted) {
+			// Same URL+keys as already tried; only the Referer changed,
+			// which does not make it a new route.
+			freshCount = 0
+			freshChoice.media = nil
+		}
+		if freshCount == 0 && len(remaining) == 0 {
+			// Phase 11: the refresh returned only routes already tried
+			// (the single-route source re-issued the identical URL).
+			// Replaying it would loop the same failure; report instead.
+			engine.downloader.recordDiagnostic(diagnosticEvent{
+				Level:      "info",
+				Event:      "playback.route_refresh",
+				Source:     sourceFromDramaID(previous.task.DramaID),
+				DramaID:    previous.task.DramaID,
+				DramaTitle: previous.task.DramaTitle,
+				Episode:    previous.task.Index,
+				Message:    fmt.Sprintf("state=identical failed_routes=%d fresh_routes=0 preserved_routes=0", attemptedEnd),
+			})
+			return nativePlan{}, errors.New("重新解析後仍是同一條已失敗的播放線路，請稍後再試或切換片源")
+		}
 		if len(freshChoice.media) > 0 {
 			freshChoice = engine.rankNativePlaybackRoutes(ctx, freshChoice, previous.task)
 		}
@@ -378,6 +402,27 @@ func (engine *nativeEngine) nativeRefreshPlaybackAfterFailures(
 		),
 	})
 	return engine.nativeOpenPlayback(ctx, freshChoice)
+}
+
+// nativeAllRoutesAttempted reports whether every candidate is the same
+// route (URL + decryption keys, ignoring Referer) as one already tried.
+func nativeAllRoutesAttempted(candidates, attempted []providerMedia) bool {
+	if len(candidates) == 0 {
+		return false
+	}
+	identity := func(option providerMedia) string {
+		return option.URL + "\x00" + hex.EncodeToString(option.CENCKey) + "\x00" + hex.EncodeToString(option.HLSKey)
+	}
+	used := make(map[string]bool, len(attempted))
+	for _, option := range attempted {
+		used[identity(option)] = true
+	}
+	for _, option := range candidates {
+		if !used[identity(option)] {
+			return false
+		}
+	}
+	return true
 }
 
 func nativePlaybackMediaIdentity(option providerMedia) string {

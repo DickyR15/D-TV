@@ -14,10 +14,12 @@ type providerEndpointHealth struct {
 	ConsecutiveFailure uint32
 	CooldownUntil time.Time
 	LastSuccess time.Time
+	LastSeen time.Time
 }
 
 func (d *Downloader) orderProviderEndpoints(source, role string, candidates []string) []string {
 	if d == nil || len(candidates) < 2 { return append([]string(nil), candidates...) }
+	d.ensureRouteHealthLoaded()
 	type ranked struct { value string; index int; health providerEndpointHealth; class int }
 	rows := make([]ranked, 0, len(candidates))
 	now := time.Now()
@@ -57,12 +59,14 @@ func (d *Downloader) orderProviderHostNames(source, role string, hosts []string)
 
 func (d *Downloader) recordProviderEndpoint(source, role, rawURL string, elapsed time.Duration, requestErr error) {
 	if d==nil {return}
+	d.ensureRouteHealthLoaded()
 	host:=providerEndpointHost(rawURL);if host==""||source=="" {return}
 	key:=canonicalProviderSource(source)+"|"+role+"|"+host
 	now:=time.Now();if elapsed<0 {elapsed=0}
 	d.providerHealthMu.Lock()
 	if d.providerHealth==nil {d.providerHealth=make(map[string]providerEndpointHealth)}
 	state:=d.providerHealth[key]
+	state.LastSeen=now
 	if requestErr==nil {
 		if state.Successes==0||state.AverageLatency<=0 {state.AverageLatency=elapsed} else {state.AverageLatency=(state.AverageLatency*3+elapsed)/4}
 		state.Successes++;state.ConsecutiveFailure=0;state.CooldownUntil=time.Time{};state.LastSuccess=now
@@ -74,7 +78,9 @@ func (d *Downloader) recordProviderEndpoint(source, role, rawURL string, elapsed
 		state.CooldownUntil=now.Add(backoff)
 	}
 	d.providerHealth[key]=state
+	if len(d.providerHealth)>routeHealthMaxEntries { pruneProviderHealthLocked(d.providerHealth,now) }
 	d.providerHealthMu.Unlock()
+	d.scheduleRouteHealthPersist()
 }
 
 func providerEndpointHost(raw string) string {

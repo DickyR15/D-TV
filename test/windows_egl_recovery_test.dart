@@ -23,6 +23,46 @@ void main() {
     expect(hints.count, 0);
     expect(hints.preferSoftware, isFalse);
   });
+  test('preferSoftware recovers after three software successes (half-open)', () {
+    final hints = WindowsStartupSurfaceFailures();
+    hints.recordFailure();
+    hints.recordFailure();
+    expect(hints.preferSoftware, isTrue);
+    hints.recordSoftwareSuccess();
+    hints.recordSoftwareSuccess();
+    expect(hints.preferSoftware, isTrue);
+    expect(hints.halfOpenTrial, isFalse);
+    hints.recordSoftwareSuccess();
+    expect(hints.softwareSuccesses, 3);
+    expect(hints.preferSoftware, isFalse);
+    expect(hints.halfOpenTrial, isTrue);
+    hints.recordHardwareSuccess();
+    expect(hints.count, 0);
+    expect(hints.softwareSuccesses, 0);
+    expect(hints.halfOpenTrial, isFalse);
+  });
+  test('failed hardware trial re-arms software and restarts success count', () {
+    final hints = WindowsStartupSurfaceFailures();
+    hints.recordFailure();
+    hints.recordFailure();
+    for (var i = 0; i < 3; i++) {
+      hints.recordSoftwareSuccess();
+    }
+    expect(hints.halfOpenTrial, isTrue);
+    hints.recordFailure();
+    expect(hints.preferSoftware, isTrue);
+    expect(hints.softwareSuccesses, 0);
+    expect(hints.halfOpenTrial, isFalse);
+  });
+  test('single definitive failure can also earn a hardware trial', () {
+    final hints = WindowsStartupSurfaceFailures();
+    hints.recordFailure();
+    expect(hints.preferSoftware, isFalse);
+    for (var i = 0; i < 3; i++) {
+      hints.recordSoftwareSuccess();
+    }
+    expect(hints.halfOpenTrial, isTrue);
+  });
   test('one recovery after five seconds of advancing playback without video', () {
     final policy = WindowsEglRecovery();
     bool tick(int second, {bool eligible = true, bool video = false, int? position}) =>

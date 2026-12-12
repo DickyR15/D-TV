@@ -516,7 +516,7 @@ func TestAllRepairedDuoduoPostersReuseExternalFallbackBeforeSourceCache(t *testi
 	}
 }
 
-func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
+func TestDuoduoPosterPairEdgeProxyNeverNodeCooled(t *testing.T) {
 	fixture, err := os.ReadFile("../../test/fixtures/cover.jpg")
 	if err != nil {
 		t.Fatal(err)
@@ -563,14 +563,17 @@ func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
 	if nextIndex != 2 {
 		t.Fatalf("next fallback index = %d, want 2", nextIndex)
 	}
-	if edgeRequests != 0 || originRequests != 1 {
-		t.Fatalf("requests = edge:%d origin:%d, want edge:0 origin:1", edgeRequests, originRequests)
+	// Phase 11: wsrv.nl never accumulates a node cooldown (it is the
+	// shared proxy for every origin), so the edge is still attempted
+	// after repeated failures and the origin remains the fallback.
+	if edgeRequests != 1 || originRequests != 1 {
+		t.Fatalf("requests = edge:%d origin:%d, want edge:1 origin:1", edgeRequests, originRequests)
 	}
 	if string(data) == "" {
 		t.Fatal("origin fallback returned an empty poster")
 	}
-	if !cache.coverNodeOnCooldown(proxyURL) {
-		t.Fatal("successful origin request incorrectly cleared the unrelated edge node cooldown")
+	if cache.coverNodeOnCooldown(proxyURL) {
+		t.Fatal("wsrv.nl accumulated a node cooldown")
 	}
 }
 

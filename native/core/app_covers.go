@@ -230,6 +230,19 @@ func nativeCoverRefererForDrama(downloader *Downloader, drama nativeDrama, addre
 type duoduoPosterAttempt struct {
 	address string
 	referer string
+	// rootRefererRetry marks the homepage-Referer compatibility group.
+	// It only runs after a 401/403 (hotlink policy) answer; timeouts,
+	// EOF and 404s cannot be fixed by changing the Referer, so the
+	// group is skipped for those failures.
+	rootRefererRetry bool
+}
+
+// nativeCoverAuthError reports a 401/403 hotlink-policy answer, the
+// only failure a different Referer can plausibly fix.
+func nativeCoverAuthError(err error) bool {
+	var statusErr *nativeCoverHTTPStatusError
+	return errors.As(err, &statusErr) &&
+		(statusErr.StatusCode == 401 || statusErr.StatusCode == 403)
 }
 
 // recordDuoduoPosterAttempt captures origin-vs-edge latency without writing
@@ -387,7 +400,10 @@ func duoduoPosterAttemptsForDrama(address string, downloader *Downloader, drama 
 	}
 	rootReferer := nativeCoverReferer(downloader, source, address)
 	if rootReferer != "" && rootReferer != referer {
-		attempts = append(attempts, duoduoPosterAttempts(address, rootReferer)...)
+		for _, attempt := range duoduoPosterAttempts(address, rootReferer) {
+			attempt.rootRefererRetry = true
+			attempts = append(attempts, attempt)
+		}
 	}
 
 	seen := make(map[string]bool, len(attempts))
@@ -547,12 +563,29 @@ func duoduoPosterAttempts(address, referer string) []duoduoPosterAttempt {
 			referer: firstNonEmpty(candidateReferer, referer),
 		})
 	}
-	add(address, referer)
+	// An http:// poster usually also answers on https://; try the secure
+	// variant (and its edge proxy, keeping the pair layout attempts[0]=
+	// origin, attempts[1]=wsrv) before the plain-http origin, which some
+	// networks reset or downgrade.
+	primary := address
+	if parsed, err := url.Parse(strings.TrimSpace(address)); err == nil &&
+		strings.EqualFold(parsed.Scheme, "http") && validNativeCoverURL(parsed) {
+		secure := *parsed
+		secure.Scheme = "https"
+		primary = secure.String()
+	}
+	add(primary, referer)
 	// Keep the original poster and its globally cached WebP edge variant at
 	// the front of the route list; the pair downloader prefers the edge and
 	// immediately falls back to the origin on an edge error.
-	if proxyURL := duoduoPosterProxyURL(address); proxyURL != "" {
+	if proxyURL := duoduoPosterProxyURL(primary); proxyURL != "" {
 		add(proxyURL, "https://wsrv.nl/")
+	}
+	if primary != address {
+		add(address, referer)
+		if proxyURL := duoduoPosterProxyURL(address); proxyURL != "" {
+			add(proxyURL, "https://wsrv.nl/")
+		}
 	}
 	if sourceURL := duoduoBaiduPosterSourceURL(address); sourceURL != "" {
 		add(address, "https://www.baidu.com/")
@@ -683,12 +716,16 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			data, startIndex, err = cache.downloadDuoduoPosterPair(ctx, drama, attempts)
 		}
 		if startIndex == 0 || err != nil {
+			sawAuthError := nativeCoverAuthError(err)
 			for index := startIndex; index < len(attempts); index++ {
 				if ctx.Err() != nil {
 					err = ctx.Err()
 					break
 				}
 				attempt := attempts[index]
+				if attempt.rootRefererRetry && !sawAuthError {
+					continue
+				}
 				if cache.coverNodeOnCooldown(attempt.address) {
 					err = errors.New("海報節點暫時冷卻，略過重複請求")
 					continue
@@ -725,6 +762,9 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 					cache.clearCoverFailure(attempt.address, attempt.referer)
 					cache.clearCoverNodeFailure(attempt.address)
 					break
+				}
+				if nativeCoverAuthError(err) {
+					sawAuthError = true
 				}
 				if !(coverSource == sourceHongguo && nativeCoverTransientError(err)) {
 					// A transient Hongguo failure must not cool this
@@ -776,7 +816,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 	}
 }
 
-func (cache *nativeCoverCache) download(ctx context.Context, address, referer string) ([]byte, error) {
+func (cache *nativeCoverCache) download(ctx context.Context, address, referer, source string) ([]byte, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(context.WithValue(attemptCtx, nativeCoverNetworkKey{}, true), http.MethodGet, address, nil)
@@ -817,7 +857,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer st
 	if len(data) > nativeCoverMaxBytes {
 		return nil, errors.New("海報檔案過大")
 	}
-	data = nativeDecodeCover(data)
+	data = nativeDecodeCover(data, source)
 	if err := nativeValidateCoverImage(data); err != nil {
 		return nil, err
 	}
@@ -867,7 +907,7 @@ func (cache *nativeCoverCache) downloadAttempt(
 	ctx context.Context,
 	address, referer, source, cacheClass string,
 ) ([]byte, error) {
-	data, err := cache.download(ctx, address, referer)
+	data, err := cache.download(ctx, address, referer, source)
 	if err != nil {
 		return nil, err
 	}
@@ -909,9 +949,57 @@ func nativeCoverResponseComplete(response *http.Response) bool {
 		start == 0 && total > 0 && end >= 0 && end+1 == total
 }
 
-func nativeDecodeCover(data []byte) []byte {
+// Huangdou posters are AES-ECB encrypted with no padding, as declared
+// by the public guoapp-modules/huangdou module (coverDecrypt). The key
+// is written inline like the existing CBC cover keys below.
+const huangdouCoverECBKeyHex = "35323532303266393134396530363164"
+
+// huangdouCoverECBDecrypt probe-decrypts the first 256 bytes and only
+// decrypts the whole body when the probe carries an image signature,
+// so a plain or differently-encoded body is never mangled.
+func huangdouCoverECBDecrypt(data []byte) ([]byte, bool) {
+	if len(data) == 0 || len(data)%aes.BlockSize != 0 {
+		return nil, false
+	}
+	key, err := hex.DecodeString(huangdouCoverECBKeyHex)
+	if err != nil {
+		return nil, false
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, false
+	}
+	probe := data
+	if len(probe) > 256 {
+		probe = probe[:256]
+	}
+	probePlain := make([]byte, len(probe))
+	for offset := 0; offset < len(probe); offset += aes.BlockSize {
+		block.Decrypt(probePlain[offset:], probe[offset:])
+	}
+	if !nativeIsCoverImage(probePlain) {
+		return nil, false
+	}
+	plain := make([]byte, len(data))
+	for offset := 0; offset < len(data); offset += aes.BlockSize {
+		block.Decrypt(plain[offset:], data[offset:])
+	}
+	// Padding is "none"; a zero-padded tail is not part of the image.
+	plain = bytes.TrimRight(plain, "\x00")
+	if !nativeIsCoverImage(plain) {
+		return nil, false
+	}
+	return plain, true
+}
+
+func nativeDecodeCover(data []byte, source ...string) []byte {
 	if nativeIsCoverImage(data) {
 		return data
+	}
+	if len(source) > 0 && source[0] == sourceHuangdou {
+		if plain, ok := huangdouCoverECBDecrypt(data); ok {
+			return plain
+		}
 	}
 	// Some poster CDNs return a gzip-wrapped image body while still labelling
 	// it as image/jpeg or image/png. Go only transparently decompresses HTTP

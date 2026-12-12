@@ -626,6 +626,70 @@ func extraAdultPPPStreamURL(body, page string) string {
 	return candidates[0]
 }
 
+// pppFrameResult is one fetched iframe page, kept in frame order so route
+// preference does not depend on network completion order.
+type pppFrameResult struct {
+	body string
+	url  string
+	ok   bool
+}
+
+// fetchPPPFrames fetches iframe pages in parallel (phase 11: serial iframe
+// chasing dominated ppp resolve time) and cancels the rest as soon as
+// enoughPreferred reports that the pages seen so far already expose at
+// least two full (non-preview, non-low-resolution) streams.
+func (d *Downloader) fetchPPPFrames(ctx context.Context, frames []string, referer string, enoughPreferred func([]pppFrameResult) bool) []pppFrameResult {
+	results := make([]pppFrameResult, len(frames))
+	if len(frames) == 0 {
+		return results
+	}
+	fetchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type outcome struct {
+		index int
+		body  string
+		url   string
+		err   error
+	}
+	outcomes := make(chan outcome, len(frames))
+	semaphore := make(chan struct{}, 4)
+	for index, frame := range frames {
+		go func(index int, frame string) {
+			select {
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			case <-fetchCtx.Done():
+				outcomes <- outcome{index: index, err: fetchCtx.Err()}
+				return
+			}
+			body, finalURL, err := extraAdultFetch(fetchCtx, d, sourcePPP, frame, referer)
+			outcomes <- outcome{index: index, body: body, url: finalURL, err: err}
+		}(index, frame)
+	}
+	for received := 0; received < len(frames); received++ {
+		result := <-outcomes
+		if result.err == nil {
+			results[result.index] = pppFrameResult{body: result.body, url: result.url, ok: true}
+			if enoughPreferred != nil && enoughPreferred(results) {
+				cancel()
+				// Drain so no goroutine outlives the resolve; canceled
+				// fetches return promptly.
+				for received++; received < len(frames); received++ {
+					extra := <-outcomes
+					if extra.err == nil {
+						results[extra.index] = pppFrameResult{body: extra.body, url: extra.url, ok: true}
+					}
+				}
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			cancel()
+		}
+	}
+	return results
+}
+
 func (d *Downloader) resolveExtraAdultPPPStreams(ctx context.Context, body, page string) ([]providerMedia, error) {
 	var routes []extraAdultPPPStreamRoute
 	seen := map[string]bool{}
@@ -653,40 +717,101 @@ func (d *Downloader) resolveExtraAdultPPPStreams(ctx context.Context, body, page
 		}
 		return count
 	}
-	addPage := func(sourceBody, sourcePage string) {
+	pageCandidates := func(sourceBody, sourcePage string) []string {
 		candidates := extraAdultPPPStreamURLs(sourceBody, sourcePage)
 		if len(candidates) == 0 {
 			if candidate := extraAdultHLS(sourceBody, sourcePage); candidate != "" {
 				candidates = append(candidates, candidate)
 			}
 		}
-		for _, address := range candidates {
+		return candidates
+	}
+	addPage := func(sourceBody, sourcePage string) {
+		for _, address := range pageCandidates(sourceBody, sourcePage) {
 			add(address, sourcePage)
 		}
 	}
-	addPage(body, page)
-	for _, frame := range extraAdultFrames(page, body, sourcePPP) {
-		if preferredRouteCount() >= 12 {
-			break
+	// Count preferred streams a set of fetched pages would add, without
+	// mutating routes, for the early-stop check during parallel fetching.
+	enoughPreferred := func(pages []pppFrameResult) bool {
+		if preferredRouteCount() >= 2 {
+			return true
 		}
-		embed, embedURL, err := extraAdultFetch(ctx, d, sourcePPP, frame, page)
-		if err != nil {
-			continue
+		counted := map[string]bool{}
+		count := preferredRouteCount()
+		for _, candidate := range routes {
+			counted[candidate.address] = true
 		}
-		beforePreferred := preferredRouteCount()
-		addPage(embed, embedURL)
-		// A short 180p preview must not stop the parser from following the
-		// actual player iframe (and its nested iframe) to the full stream.
-		if preferredRouteCount() == beforePreferred {
-			for _, nestedFrame := range extraAdultFrames(embedURL, embed, sourcePPP) {
-				if preferredRouteCount() >= 12 {
-					break
-				}
-				nested, nestedURL, nestedErr := extraAdultFetch(ctx, d, sourcePPP, nestedFrame, embedURL)
-				if nestedErr != nil {
+		for _, fetched := range pages {
+			if !fetched.ok {
+				continue
+			}
+			for _, address := range pageCandidates(fetched.body, fetched.url) {
+				address = strings.TrimSpace(address)
+				parsed, err := url.Parse(address)
+				if err != nil || counted[address] || extraAdultPPPIsPreviewMediaURL(address) ||
+					extraAdultPPPLowResolutionMediaURL(address) ||
+					!strings.Contains(strings.ToLower(parsed.Path), "/stream/") ||
+					!strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
 					continue
 				}
-				addPage(nested, nestedURL)
+				counted[address] = true
+				count++
+				if count >= 2 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	addPage(body, page)
+	// Two proven full streams are enough for playback + failover; chasing
+	// every remaining iframe only added seconds.
+	if preferredRouteCount() < 2 {
+		frames := extraAdultFrames(page, body, sourcePPP)
+		fetched := d.fetchPPPFrames(ctx, frames, page, enoughPreferred)
+		var nestedFrames []string
+		nestedReferers := map[string]string{}
+		for index, result := range fetched {
+			if !result.ok {
+				continue
+			}
+			beforePreferred := preferredRouteCount()
+			addPage(result.body, result.url)
+			// A short 180p preview must not stop the parser from following
+			// the actual player iframe (and its nested iframe) to the full
+			// stream.
+			if preferredRouteCount() == beforePreferred && preferredRouteCount() < 2 {
+				for _, nestedFrame := range extraAdultFrames(result.url, result.body, sourcePPP) {
+					if _, exists := nestedReferers[nestedFrame]; !exists {
+						nestedReferers[nestedFrame] = result.url
+						nestedFrames = append(nestedFrames, nestedFrame)
+					}
+				}
+			}
+			_ = index
+		}
+		if preferredRouteCount() < 2 && len(nestedFrames) > 0 {
+			// Nested frames may sit behind different referers; fetch them
+			// in parallel grouped by referer (usually a single group).
+			groups := map[string][]string{}
+			var groupOrder []string
+			for _, frame := range nestedFrames {
+				referer := nestedReferers[frame]
+				if _, exists := groups[referer]; !exists {
+					groupOrder = append(groupOrder, referer)
+				}
+				groups[referer] = append(groups[referer], frame)
+			}
+			for _, referer := range groupOrder {
+				if preferredRouteCount() >= 2 {
+					break
+				}
+				for _, result := range d.fetchPPPFrames(ctx, groups[referer], referer, enoughPreferred) {
+					if result.ok {
+						addPage(result.body, result.url)
+					}
+				}
 			}
 		}
 	}
@@ -1268,6 +1393,67 @@ func extraAdultHLS(body,page string)string{
 	patterns:=[]*regexp.Regexp{regexp.MustCompile("(?i)setVideoHLS\\s*\\(\\s*['\\x22]([^'\\x22]+)['\\x22]"),regexp.MustCompile("(?i)\\bvar\\s+m3u8\\s*=\\s*['\\x22]([^'\\x22]+)['\\x22]"),regexp.MustCompile("(?i)['\\x22](?:m3u8|hls|file)['\\x22]\\s*:\\s*['\\x22]([^'\\x22]*\\.m3u8[^'\\x22]*)['\\x22]")}
 	for _,p:=range patterns{m:=p.FindStringSubmatch(body);if len(m)>1{if v:=adultResolvePlaybackURL(page,m[1]);v!=""{return v}}};if m:=adultM3U8Pattern.FindString(body);m!=""{return adultResolvePlaybackURL(page,m)};return ""
 }
+// resolveMadouMedia resolves the dash share page to a playlist (phase 11).
+// A playlist 404/410 usually means the share token rotated: re-fetch the
+// share page once for a fresh token and retry, instead of failing with no
+// fallback. Playlist validation is capped at 8s x2 by
+// webProviderPreparePolicy, and transient segment failures retry in-stream.
+func (d *Downloader) resolveMadouMedia(ctx context.Context, frame, referer string) (providerMedia, error) {
+	parsed, err := url.Parse(frame)
+	if err != nil || parsed.Scheme != "https" || !strings.EqualFold(parsed.Hostname(), "dash.madou.club") || parsed.User != nil {
+		return providerMedia{}, errors.New("madou 播放器分享網址無效")
+	}
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		share, shareURL, fetchErr := extraAdultFetch(ctx, d, sourceMadou, frame, referer)
+		if fetchErr != nil {
+			return providerMedia{}, fetchErr
+		}
+		token := ""
+		if match := regexp.MustCompile(`(?i)\bvar\s+token\s*=\s*['"]([^'"]*)['"]`).FindStringSubmatch(share); len(match) > 1 {
+			token = match[1]
+		}
+		media := ""
+		if match := regexp.MustCompile(`(?i)\bvar\s+m3u8\s*=\s*['"]([^'"]+)['"]`).FindStringSubmatch(share); len(match) > 1 {
+			media = adultResolvePlaybackURL(shareURL, match[1])
+		}
+		if media == "" {
+			if match := regexp.MustCompile(`(?i)['"](/videos/[^'"]+\.m3u8[^'"]*)['"]`).FindStringSubmatch(share); len(match) > 1 {
+				media = adultResolvePlaybackURL(madouDashBaseURL+"/", match[1])
+			}
+		}
+		if media == "" {
+			return providerMedia{}, errors.New("madou 分享頁沒有提供 HLS 播放網址")
+		}
+		if token != "" {
+			if mediaURL, parseErr := url.Parse(media); parseErr == nil {
+				query := mediaURL.Query()
+				if query.Get("token") == "" {
+					query.Set("token", token)
+					mediaURL.RawQuery = query.Encode()
+					media = mediaURL.String()
+				}
+			}
+		}
+		credentials := &providerMediaCredentials{referer: shareURL, userAgent: adultUserAgent}
+		prepared, prepareErr := d.prepareWebProviderMedia(ctx, providerMedia{
+			URL: media, Referer: shareURL, credentials: credentials,
+			StandardHTTP: runtime.GOOS == "android", retryTransientSegments: true,
+		}, "madou")
+		if prepareErr == nil {
+			return prepared, nil
+		}
+		lastErr = prepareErr
+		var statusErr *playlistHTTPStatusError
+		if attempt == 0 && errors.As(prepareErr, &statusErr) &&
+			(statusErr.status == http.StatusNotFound || statusErr.status == http.StatusGone) &&
+			ctx.Err() == nil {
+			continue // fresh share page, fresh token
+		}
+		return providerMedia{}, prepareErr
+	}
+	return providerMedia{}, lastErr
+}
 func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(providerMedia,error){
 	source,id,ok:=splitProviderDramaID(task.DramaID);prefix:=providerChapterID(source,id,"");if !ok||!extraAdultValidID(source,id)||!strings.HasPrefix(task.Chapter.ID,prefix){return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
 	userAgent:=extraAdultUserAgent(source)
@@ -1282,7 +1468,8 @@ func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(provi
 		primary.Variants = append([]providerMedia(nil), routes[1:]...)
 		return d.prepareWebProviderMediaWithFallback(ctx, primary, "PPP")
 	case sourceMadou:
-		frame:=extraAdultFrame(final,body);u,err:=url.Parse(frame);if err!=nil||u.Scheme!="https"||!strings.EqualFold(u.Hostname(),"dash.madou.club")||u.User!=nil{return providerMedia{},errors.New("madou 播放器分享網址無效")};share,surl,err:=extraAdultFetch(ctx,d,source,frame,final);if err!=nil{return providerMedia{},err};token:="";if m:=regexp.MustCompile("(?i)\\bvar\\s+token\\s*=\\s*['\\x22]([^'\\x22]*)['\\x22]").FindStringSubmatch(share);len(m)>1{token=m[1]};media:="";if m:=regexp.MustCompile("(?i)\\bvar\\s+m3u8\\s*=\\s*['\\x22]([^'\\x22]+)['\\x22]").FindStringSubmatch(share);len(m)>1{media=adultResolvePlaybackURL(surl,m[1])};if media==""{if m:=regexp.MustCompile("(?i)['\\x22](/videos/[^'\\x22]+\\.m3u8[^'\\x22]*)['\\x22]").FindStringSubmatch(share);len(m)>1{media=adultResolvePlaybackURL(madouDashBaseURL+"/",m[1])}};if media==""{return providerMedia{},errors.New("madou 分享頁沒有提供 HLS 播放網址")};if token!=""{u,_:=url.Parse(media);q:=u.Query();if q.Get("token")==""{q.Set("token",token);u.RawQuery=q.Encode();media=u.String()}};cred:=&providerMediaCredentials{referer:surl,userAgent:adultUserAgent};return d.prepareWebProviderMedia(ctx,providerMedia{URL:media,Referer:surl,credentials:cred,StandardHTTP:runtime.GOOS=="android"},"madou")
+		frame := extraAdultFrame(final, body)
+		return d.resolveMadouMedia(ctx, frame, final)
 	case sourceSupJav:
 		media:=extraAdultHLS(body,final);referer:=final
 		if media==""{

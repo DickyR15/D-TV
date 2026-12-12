@@ -15,7 +15,12 @@ import (
 
 type nativePreloadKey struct{}
 
-const nativePreloadLimit = 4 << 20
+// Phase 11: cap next-episode prefetch at 1MiB / 3s (was 4MiB / 6s). On a
+// single-route source the old budget spent seconds warming bytes the
+// player may never reach, delaying the preload result itself; 1MiB still
+// covers the playlist, key and the start of the first segment.
+const nativePreloadLimit = 1 << 20
+const nativePreloadTimeout = 3 * time.Second
 
 func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput) (nativePlan, error) {
 	ctx = context.WithValue(ctx, backgroundCatalogKey{}, true)
@@ -33,7 +38,7 @@ func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput
 	stream := engine.stream
 	engine.mu.Unlock()
 	if exists && stream != nil && choice.streamSession != "" {
-		warming, cancel := context.WithTimeout(ctx, 6*time.Second)
+		warming, cancel := context.WithTimeout(ctx, nativePreloadTimeout)
 		plan.PrefetchedBytes = stream.nativePrefetch(warming, choice.streamSession, plan.URL, input.Quality)
 		cancel()
 	}

@@ -436,13 +436,23 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     }
   }
 
-  Widget _failed(String? path) {
+  // A confirmed-missing poster (404/410) or a native cooldown answer
+  // cannot succeed on an immediate automatic retry; only transient
+  // failures auto-retry. The manual button (force) always remains.
+  bool _autoRetryable(Object? error) {
+    final message = error?.toString() ?? '';
+    return !message.contains('HTTP 404') &&
+        !message.contains('HTTP 410') &&
+        !message.contains('冷卻');
+  }
+
+  Widget _failed(String? path, [Object? error]) {
     _coverFailed = true;
     _failedPath = path;
     if (_retryOnFailure) _queueRetry();
     // Transient CDN failures recover on their own: retry twice
     // automatically (2s, then 5s) before leaving the manual button.
-    if (_autoRetries < 2 && _autoRetryTimer == null) {
+    if (_autoRetryable(error) && _autoRetries < 2 && _autoRetryTimer == null) {
       final delay = _autoRetries == 0
           ? const Duration(seconds: 2)
           : const Duration(seconds: 5);
@@ -453,15 +463,33 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         unawaited(_retry(_failedPath));
       });
     }
-    return Center(
-      child: IconButton(
-        tooltip: '重試海報',
-        onPressed: () => _retry(path, manual: true),
-        icon: Icon(
-          Icons.refresh_rounded,
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
+    // Keep the placeholder (icon + title) visible and offer only a
+    // small retry affordance, instead of replacing the whole card
+    // with a bare refresh icon.
+    final colors = Theme.of(context).colorScheme;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.placeholder,
+        Positioned(
+          right: 4,
+          top: 4,
+          child: IconButton(
+            tooltip: '重試海報',
+            onPressed: () => _retry(path, manual: true),
+            iconSize: 18,
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            style: IconButton.styleFrom(
+              backgroundColor: colors.surface.withValues(alpha: .72),
+            ),
+            icon: Icon(
+              Icons.refresh_rounded,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
         ),
-      ),
+      ],
     );
   }
 
@@ -475,7 +503,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
               return widget.placeholder;
             }
             if (snapshot.hasError || !snapshot.hasData) {
-              return _failed(null);
+              return _failed(null, snapshot.error);
             }
             return Image.file(
               File(snapshot.data!),

@@ -11,22 +11,21 @@ import (
 	"testing"
 )
 
+// huangguoDirectTarget asserts the request is a direct GET of the public
+// API path (no /api/edge/request envelope) and returns its URL.
+func huangguoDirectTarget(t *testing.T, request *http.Request) *url.URL {
+	t.Helper()
+	if request.Method != http.MethodGet || request.URL.Path == "/api/edge/request" || request.Body != nil && request.ContentLength > 0 {
+		t.Errorf("request is not a direct GET: %s %s", request.Method, request.URL)
+		return &url.URL{}
+	}
+	return request.URL
+}
+
+// Legacy name kept for fixtures in other test files; same direct-GET check.
 func huangguoEdgeTarget(t *testing.T, request *http.Request) *url.URL {
 	t.Helper()
-	var envelope struct {
-		Method string `json:"method"`
-		Path   string `json:"path"`
-	}
-	if request.Method != http.MethodPost || request.URL.Path != "/api/edge/request" || json.NewDecoder(request.Body).Decode(&envelope) != nil || envelope.Method != http.MethodGet {
-		t.Errorf("request bypassed the edge envelope: %s %s", request.Method, request.URL)
-		return &url.URL{}
-	}
-	target, err := url.Parse(envelope.Path)
-	if err != nil {
-		t.Errorf("invalid envelope path %q", envelope.Path)
-		return &url.URL{}
-	}
-	return target
+	return huangguoDirectTarget(t, request)
 }
 
 func huangguoEdgeReply(data any) string {
@@ -60,12 +59,12 @@ func TestHuangguoAIJSONLDFallbackCarriesPosterCandidates(t *testing.T) {
 	}
 }
 
-func TestHuangguoAIDetailUsesEdgeAPI(t *testing.T) {
+func TestHuangguoAIDetailUsesDirectGET(t *testing.T) {
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		if request.URL.Hostname() != "huangguoai.com" {
 			return nil, errors.New("only synthetic huangguoai requests are allowed")
 		}
-		target := huangguoEdgeTarget(t, request)
+		target := huangguoDirectTarget(t, request)
 		switch target.Path {
 		case "/api/videos/12":
 			return sourceFixtureResponse(request, 200, huangguoEdgeReply(map[string]any{
@@ -92,13 +91,13 @@ func TestHuangguoAIDetailUsesEdgeAPI(t *testing.T) {
 
 func TestHuangguoAISearchUsesSitePagination(t *testing.T) {
 	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
-		target := huangguoEdgeTarget(t, request)
+		target := huangguoDirectTarget(t, request)
 		if target.Path != "/api/search" || target.Query().Get("q") != "合成 关键词" {
 			return nil, errors.New("only synthetic search requests are allowed")
 		}
 		page, _ := strconv.Atoi(target.Query().Get("page"))
 		return sourceFixtureResponse(request, 200, huangguoEdgeReply(map[string]any{
-			"items": []any{map[string]any{"id": 50 + page, "title": "合成結果" + strconv.Itoa(page), "episode_count": 3}},
+			"items":      []any{map[string]any{"id": 50 + page, "title": "合成結果" + strconv.Itoa(page), "episode_count": 3}},
 			"pagination": map[string]any{"page": page, "pages": 2, "size": 20, "total": 2},
 		})), nil
 	})
@@ -112,9 +111,9 @@ func TestHuangguoAISearchUsesSitePagination(t *testing.T) {
 	}
 }
 
-func TestHuangguoAICategoryAndRankingUseEdgeAPI(t *testing.T) {
+func TestHuangguoAICategoryAndRankingUseDirectGET(t *testing.T) {
 	transport := func(request *http.Request) (*http.Response, error) {
-		target := huangguoEdgeTarget(t, request)
+		target := huangguoDirectTarget(t, request)
 		switch target.Path {
 		case "/api/videos/category/ai-duanju":
 			return sourceFixtureResponse(request, 200, huangguoEdgeReply(map[string]any{
@@ -125,7 +124,7 @@ func TestHuangguoAICategoryAndRankingUseEdgeAPI(t *testing.T) {
 				"items": []any{map[string]any{"video_id": 71, "title": "熱播劇", "rank": 1, "metric_label": "播放", "metric_value": 12000}},
 			})), nil
 		default:
-			return nil, errors.New("unexpected synthetic endpoint: "+target.Path)
+			return nil, errors.New("unexpected synthetic endpoint: " + target.Path)
 		}
 	}
 	d := sourceFixtureDownloader(t, transport)
@@ -184,10 +183,10 @@ func TestHuangguoAIDetailKeepsJSONLDPosterBackups(t *testing.T) {
 		"thumbnailUrl":"/images/thumb.jpg"
 	}</script>`
 	patch := Drama{
-		ID: providerDramaID(sourceHuangguoAI, "905"),
-		Source: sourceHuangguoAI,
+		ID:       providerDramaID(sourceHuangguoAI, "905"),
+		Source:   sourceHuangguoAI,
 		SourceID: "905",
-		Title: "AI 詳情海報測試",
+		Title:    "AI 詳情海報測試",
 		// Provider JSON may retain a structured cover value. It must be
 		// converted into a URL before it is appended to []string fallbacks.
 		Cover: map[string]any{"url": "/images/previous.webp"},
@@ -207,5 +206,84 @@ func TestHuangguoAIDetailKeepsJSONLDPosterBackups(t *testing.T) {
 		got.CoverCandidates[1] != want[2] ||
 		got.CoverCandidates[2] != want[3] {
 		t.Fatalf("Huangguo AI detail poster candidates = %#v", got)
+	}
+}
+
+func TestHuangguoAI410FailsFastWithoutDomainRetry(t *testing.T) {
+	requests := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		return sourceFixtureResponse(request, http.StatusGone, `{"status":0,"msg":"内容已下线"}`), nil
+	})
+	var out map[string]any
+	err := d.huangguoAIAPI(context.Background(), "/api/videos/category/ai-huanlian", &out)
+	if !errors.Is(err, errProviderContentGone) {
+		t.Fatalf("410 error = %v, want content-gone formal error", err)
+	}
+	if requests != 1 {
+		t.Fatalf("410 retried across domains: %d requests, want 1", requests)
+	}
+}
+
+func TestHuangguoAIRetiredInterfaceFailsFast(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusForbidden} {
+		requests := 0
+		d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+			requests++
+			if status == http.StatusOK {
+				return sourceFixtureResponse(request, status, `{"status":0,"msg":"接口已停用"}`), nil
+			}
+			return sourceFixtureResponse(request, status, "接口已停用"), nil
+		})
+		var out map[string]any
+		err := d.huangguoAIAPI(context.Background(), "/api/search?q=x", &out)
+		if !errors.Is(err, errProviderInterfaceRetired) {
+			t.Fatalf("status %d error = %v, want interface-retired formal error", status, err)
+		}
+		if requests != 1 {
+			t.Fatalf("status %d: retired interface sent %d requests, want 1", status, requests)
+		}
+	}
+}
+
+func TestHuangguoAIRetiredCategoriesAreNotRequested(t *testing.T) {
+	if len(nativeAICategories) != 2 || nativeAICategories[0].ID != "ai-duanju" || nativeAICategories[1].ID != "ai-manju" {
+		t.Fatalf("AI categories = %#v, want only ai-duanju/ai-manju", nativeAICategories)
+	}
+	for _, slug := range huangguoAISlugs {
+		if slug == "ai-huanlian" || slug == "ai-mogai" {
+			t.Fatalf("retired slug still listed: %s", slug)
+		}
+	}
+	requests := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("unexpected network request")
+	})
+	for _, category := range []string{"ai-huanlian", "ai-mogai"} {
+		if validNativeCategory(sourceHuangguoAI, category) {
+			t.Fatalf("retired category %s still valid", category)
+		}
+		if _, _, err := d.fetchHuangguoAICatalogPage(context.Background(), 1, category); !errors.Is(err, errProviderContentGone) {
+			t.Fatalf("retired category %s error = %v, want content-gone", category, err)
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("retired categories reached the network: %d requests", requests)
+	}
+	// The all-categories aggregate only requests the two remaining ones.
+	seen := map[string]int{}
+	d = sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		target := huangguoDirectTarget(t, request)
+		seen[target.Path]++
+		return sourceFixtureResponse(request, 200, huangguoEdgeReply(map[string]any{
+			"items": []any{map[string]any{"id": 71, "title": "分類劇", "episode_count": 4}},
+		})), nil
+	})
+	if _, _, err := d.fetchHuangguoAICatalogPage(context.Background(), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen["/api/videos/category/ai-duanju"] != 1 || seen["/api/videos/category/ai-manju"] != 1 {
+		t.Fatalf("aggregate requested %#v, want exactly the two live categories", seen)
 	}
 }

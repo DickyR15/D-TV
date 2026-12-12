@@ -371,14 +371,14 @@ func TestProviderDSDMediaSigningPropagatesFetchErrors(t *testing.T) {
 
 func TestHuangguoAIPublishedMirrorLinesAreRecognizedAndRotated(t *testing.T) {
 	addresses := []string{
-		"https://huangguoai.com/api/edge/request",
-		"https://thu.lbvrhyir.cc/api/edge/request",
-		"https://pku.xxbgwypx.cc/api/edge/request",
-		"https://ttvoij.ediayikma.cc/api/edge/request",
-		"https://thu.ediayikma.cc/api/edge/request",
-		"https://pku.ediayikma.cc/api/edge/request",
-		"https://fdu.ediayikma.cc/api/edge/request",
-		"https://thu.agdkczeyx.cc/api/edge/request",
+		"https://huangguoai.com/api/videos/category/ai-duanju",
+		"https://thu.lbvrhyir.cc/api/videos/category/ai-duanju",
+		"https://pku.xxbgwypx.cc/api/videos/category/ai-duanju",
+		"https://ttvoij.ediayikma.cc/api/videos/category/ai-duanju",
+		"https://thu.ediayikma.cc/api/videos/category/ai-duanju",
+		"https://pku.ediayikma.cc/api/videos/category/ai-duanju",
+		"https://fdu.ediayikma.cc/api/videos/category/ai-duanju",
+		"https://thu.agdkczeyx.cc/api/videos/category/ai-duanju",
 	}
 	for _, address := range addresses {
 		if got := providerSourceForURL(address); got != sourceHuangguoAI {
@@ -394,7 +394,7 @@ func TestHuangguoAIPublishedMirrorLinesAreRecognizedAndRotated(t *testing.T) {
 			t.Fatalf("黃果 AI 備援候選未識別：%s", candidate)
 		}
 	}
-	generated := generatedHuangguoAIMirrors("https://huangguoai.com/api/edge/request", 8)
+	generated := generatedHuangguoAIMirrors("https://huangguoai.com/api/videos/category/ai-duanju", 8)
 	seen := map[string]bool{}
 	for _, mirror := range generated {
 		parsed, err := url.Parse(mirror)

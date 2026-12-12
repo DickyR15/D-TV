@@ -468,6 +468,7 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	matches := map[string]string{}
+	allMatches := map[string]string{}
 	var lastErr error
 	for _, keyword := range posterTitleVariants(drama.Title) {
 		if err := searchCtx.Err(); err != nil {
@@ -527,18 +528,24 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 				!nativePosterTitleMatches(drama.Title, title) {
 				continue
 			}
-			sourceYear := bangumiPosterYear(drama.OnlineDate)
-			candidateYear := bangumiPosterYear(year)
-			if sourceYear != "" && candidateYear != "" && sourceYear != candidateYear {
-				continue
-			}
 			address := validDoubanPosterAddress(firstNonEmpty(
 				duoduoString(row["img"]), duoduoString(row["pic"]),
 			))
-			if address != "" {
+			if address == "" {
+				continue
+			}
+			allMatches[id] = address
+			sourceYear := bangumiPosterYear(drama.OnlineDate)
+			candidateYear := bangumiPosterYear(year)
+			if sourceYear == "" || candidateYear == "" || sourceYear == candidateYear {
 				matches[id] = address
 			}
 		}
+	}
+	// A dirty source year must not discard the only exact title/type
+	// hit; ambiguity (multiple hits) still requires the year to agree.
+	if len(matches) == 0 && len(allMatches) == 1 {
+		matches = allMatches
 	}
 	if len(matches) == 1 {
 		for showID, address := range matches {
@@ -552,7 +559,7 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 			return address, nil
 		}
 	}
-	if len(matches) > 1 {
+	if len(matches) > 1 || (len(matches) == 0 && len(allMatches) > 1) {
 		return "", errors.New("豆瓣片名搜尋有多個同名候選，為避免錯配已略過")
 	}
 	if lastErr != nil {
@@ -932,6 +939,7 @@ func (d *Downloader) aniListPosterAddress(ctx context.Context, drama nativeDrama
 	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	matches := map[string]string{}
+	allMatches := map[string]string{}
 	var lastErr error
 	for _, keyword := range posterTitleVariants(drama.Title) {
 		if err := searchCtx.Err(); err != nil {
@@ -992,27 +1000,31 @@ func (d *Downloader) aniListPosterAddress(ctx context.Context, drama nativeDrama
 			if id == "" || !nativePosterTitleMatches(drama.Title, aliases...) {
 				continue
 			}
-			date := nestedMap(candidate, "startDate")
-			sourceYear := bangumiPosterYear(drama.OnlineDate)
-			candidateYear := bangumiPosterYear(duoduoString(date["year"]))
-			if sourceYear != "" && candidateYear != "" && sourceYear != candidateYear {
-				continue
-			}
 			cover := nestedMap(candidate, "coverImage")
 			address := validAniListPosterAddress(firstNonEmpty(
 				duoduoString(cover["extraLarge"]), duoduoString(cover["large"]),
 			))
-			if address != "" {
+			if address == "" {
+				continue
+			}
+			allMatches[id] = address
+			date := nestedMap(candidate, "startDate")
+			sourceYear := bangumiPosterYear(drama.OnlineDate)
+			candidateYear := bangumiPosterYear(duoduoString(date["year"]))
+			if sourceYear == "" || candidateYear == "" || sourceYear == candidateYear {
 				matches[id] = address
 			}
 		}
+	}
+	if len(matches) == 0 && len(allMatches) == 1 {
+		matches = allMatches
 	}
 	if len(matches) == 1 {
 		for _, address := range matches {
 			return address, nil
 		}
 	}
-	if len(matches) > 1 {
+	if len(matches) > 1 || (len(matches) == 0 && len(allMatches) > 1) {
 		return "", errors.New("AniList 有多個同名候選，為避免錯配已略過")
 	}
 	if lastErr != nil {
@@ -1095,6 +1107,7 @@ func (d *Downloader) tvMazePosterAddress(ctx context.Context, drama nativeDrama)
 	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	matches := map[string]string{}
+	allMatches := map[string]string{}
 	var lastErr error
 	for _, keyword := range posterTitleVariants(drama.Title) {
 		if err := searchCtx.Err(); err != nil {
@@ -1147,19 +1160,23 @@ func (d *Downloader) tvMazePosterAddress(ctx context.Context, drama nativeDrama)
 			if id == "" || id == "0" || !nativePosterTitleMatches(drama.Title, duoduoString(show["name"])) {
 				continue
 			}
-			sourceYear := bangumiPosterYear(drama.OnlineDate)
-			candidateYear := bangumiPosterYear(duoduoString(show["premiered"]))
-			if sourceYear != "" && candidateYear != "" && sourceYear != candidateYear {
-				continue
-			}
 			image := nestedMap(show, "image")
 			address := validTVMazePosterAddress(firstNonEmpty(
 				duoduoString(image["original"]), duoduoString(image["medium"]),
 			))
-			if address != "" {
+			if address == "" {
+				continue
+			}
+			allMatches[id] = address
+			sourceYear := bangumiPosterYear(drama.OnlineDate)
+			candidateYear := bangumiPosterYear(duoduoString(show["premiered"]))
+			if sourceYear == "" || candidateYear == "" || sourceYear == candidateYear {
 				matches[id] = address
 			}
 		}
+	}
+	if len(matches) == 0 && len(allMatches) == 1 {
+		matches = allMatches
 	}
 	if len(matches) == 1 {
 		for showID, address := range matches {
@@ -1175,7 +1192,7 @@ func (d *Downloader) tvMazePosterAddress(ctx context.Context, drama nativeDrama)
 			return address, nil
 		}
 	}
-	if len(matches) > 1 {
+	if len(matches) > 1 || (len(matches) == 0 && len(allMatches) > 1) {
 		return "", errors.New("TVmaze 有多個同名候選，為避免錯配已略過")
 	}
 	if lastErr != nil {
@@ -1366,6 +1383,10 @@ func (d *Downloader) bangumiPosterAddress(ctx context.Context, drama nativeDrama
 			matches = yearMatches
 		case len(unknownYearMatches) > 0:
 			matches = unknownYearMatches
+		case len(matches) == 1:
+			// Unique exact title/type hit: a dirty source year (the
+			// common Duoduo vod_year failure) must not discard it.
+			// Multiple hits still require the year to disambiguate.
 		default:
 			if len(matches) == 0 && lastErr != nil {
 				return "", lastErr
@@ -1574,9 +1595,19 @@ func normalizeBangumiPosterTitle(value string) string {
 	return normalized.String()
 }
 
+// bangumiPosterYear extracts a plausible release year. Digit-boundary
+// checks reject dirty values such as "12025", "20255" or an ID that
+// merely contains a year-like substring; "0"/"9999" yield no year and
+// are treated as unknown rather than as a conflicting year.
 func bangumiPosterYear(value string) string {
 	value = strings.TrimSpace(value)
 	for index := 0; index+4 <= len(value); index++ {
+		if index > 0 && value[index-1] >= '0' && value[index-1] <= '9' {
+			continue
+		}
+		if index+4 < len(value) && value[index+4] >= '0' && value[index+4] <= '9' {
+			continue
+		}
 		year := value[index : index+4]
 		if (strings.HasPrefix(year, "19") || strings.HasPrefix(year, "20")) &&
 			year[2] >= '0' && year[2] <= '9' &&

@@ -171,7 +171,9 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 	case sourceChaoliu:
 		fresh, _, err = d.fetchChaoliuDetail(ctx, id)
 	case sourceIkanBot:
-		fresh, _, err = d.fetchIkanbotDetail(ctx, id)
+		// Cover repair needs only metadata/poster candidates; the
+		// playback-lines request can fail independently of artwork.
+		fresh, err = d.fetchIkanbotCoverDetail(ctx, id)
 	case sourceMissAV:
 		fresh, _, err = d.fetchAdultDetail(ctx, source, id)
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
@@ -367,7 +369,7 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 		fresh, _, err := d.fetchHanxiaoquanDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceIkanBot:
-		fresh, _, err := d.fetchIkanbotDetail(ctx, id)
+		fresh, err := d.fetchIkanbotCoverDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceHeitao:
 		lookupID := id

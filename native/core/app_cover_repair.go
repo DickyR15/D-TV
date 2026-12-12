@@ -589,6 +589,7 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 		attempts = duoduoPosterAttemptsForDrama(address, cache.downloader, drama)
 	}
 	startIndex := 0
+	sawAuthError := false
 	if source == sourceDuoduo && cacheClass == "provider" {
 		if force {
 			for _, attempt := range attempts {
@@ -597,6 +598,7 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 			}
 		}
 		data, startIndex, downloadErr = cache.downloadDuoduoPosterPair(requestCtx, drama, attempts)
+		sawAuthError = nativeCoverAuthError(downloadErr)
 	}
 	if startIndex == 0 || downloadErr != nil {
 		for index := startIndex; index < len(attempts); index++ {
@@ -605,6 +607,9 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 				break
 			}
 			attempt := attempts[index]
+			if attempt.rootRefererRetry && !sawAuthError {
+				continue
+			}
 			if force {
 				cache.clearCoverFailure(attempt.address, attempt.referer)
 			}
@@ -629,6 +634,9 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 				cache.clearCoverFailure(attempt.address, attempt.referer)
 				cache.clearCoverNodeFailure(attempt.address)
 				break
+			}
+			if nativeCoverAuthError(downloadErr) {
+				sawAuthError = true
 			}
 			cache.noteCoverFailure(attempt.address, attempt.referer, downloadErr)
 			cache.noteCoverNodeFailure(attempt.address, downloadErr)
@@ -676,15 +684,20 @@ type nativeCoverExternalPosterResult struct {
 	err     error
 }
 
-// startNativeCoverExternalPosterLookup overlaps the known exact Douban lookup
-// with the provider-detail request. The provider poster is still downloaded
-// and selected first; this only removes a serial metadata round trip.
+// startNativeCoverExternalPosterLookup overlaps the external catalogue
+// lookup (exact Douban ID when present, otherwise strict title match)
+// with the provider-detail request. The provider poster is still
+// downloaded and selected first; this only removes a serial metadata
+// round trip. If the detail page later supplies a year or Douban ID
+// the catalogue row lacked and this lookup missed, repair re-queries
+// once with the supplemented metadata.
 func startNativeCoverExternalPosterLookup(
 	ctx context.Context,
 	downloader *Downloader,
 	drama nativeDrama,
 ) <-chan nativeCoverExternalPosterResult {
-	if downloader == nil || !validDoubanSubjectID(drama.DoubanID) {
+	if downloader == nil ||
+		(!validDoubanSubjectID(drama.DoubanID) && strings.TrimSpace(drama.Title) == "") {
 		return nil
 	}
 	result := make(chan nativeCoverExternalPosterResult, 1)
@@ -739,10 +752,12 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 			work, cancel := context.WithTimeout(ctx, 22*time.Second)
 			defer cancel()
 
-			// When the catalogue already contains a valid exact Douban ID,
-			// resolve its poster metadata while the official provider detail
-			// request is in flight. Provider artwork remains higher priority.
+			// Resolve external poster metadata while the official provider
+			// detail request is in flight. Provider artwork remains higher
+			// priority; the external result is only used on provider miss.
 			externalLookup := (<-chan nativeCoverExternalPosterResult)(nil)
+			initialYear := bangumiPosterYear(drama.OnlineDate)
+			initialDoubanID := strings.TrimSpace(drama.DoubanID)
 			if searchExternal {
 				externalLookup = startNativeCoverExternalPosterLookup(work, cache.downloader, drama)
 			}
@@ -784,9 +799,20 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 					case <-work.Done():
 						externalErr = work.Err()
 					}
+					// The parallel lookup ran with catalogue metadata. If it
+					// missed and the detail page supplemented the release
+					// year or Douban ID, re-query once with the richer
+					// metadata instead of accepting the earlier miss.
+					supplemented := bangumiPosterYear(drama.OnlineDate) != initialYear ||
+						(!validDoubanSubjectID(initialDoubanID) && validDoubanSubjectID(drama.DoubanID))
+					if externalAddress == "" && supplemented && work.Err() == nil {
+						if retryAddress, retryErr := cache.downloader.externalPosterAddress(work, drama); retryErr == nil && retryAddress != "" {
+							externalAddress, externalErr = retryAddress, nil
+						} else if externalErr == nil {
+							externalErr = retryErr
+						}
+					}
 				} else {
-					// No exact Douban ID was present in the catalogue. This path
-					// must wait for provider detail metadata, which may supply one.
 					externalAddress, externalErr = cache.downloader.externalPosterAddress(work, drama)
 				}
 				if externalErr == nil && externalAddress != "" && externalAddress != drama.Cover {
