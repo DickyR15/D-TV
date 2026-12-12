@@ -28,7 +28,31 @@ TRANSIENT_PATTERNS = [
     r"rate limit",
     r"resource temporarily unavailable",
     r"download.*(?:failed|timed out)",
+    # Gradle dependency resolution / download failures (cold-cache release builds).
+    r"could not (?:resolve|get|download|transfer)",
+    r"failed to (?:resolve|download) (?:all )?dependencies",
+    r"read timed out",
+    r"received status code (?:429|5\d\d)",
+    r"status code (?:429|5\d\d) from server",
+    r"could not (?:find|fetch) .*?(?:timed out|status code)",
+    # curl transient errors: 7 connect, 22 HTTP error, 28 timeout,
+    # 35 SSL connect, 47 redirect loop limit, 56 receive failure.
+    r"curl: \((?:7|22|28|35|47|56)\)",
+    r"unable to stage verified official mpv jar",
+    r"mpv jar download or integrity check failed",
+    r"broken pipe",
+    r"connection aborted",
+    r"eof occurred in violation of protocol",
+    r"ssl(?:error| connect error|_error)",
+    r"the requested url returned error: (?:403|429|5\d\d)",
 ]
+
+
+def is_transient(output):
+    return any(
+        re.search(pattern, output, flags=re.IGNORECASE | re.MULTILINE)
+        for pattern in TRANSIENT_PATTERNS
+    )
 
 def main():
     parser = argparse.ArgumentParser(
@@ -85,10 +109,7 @@ def main():
             print(f"[retry] command succeeded on attempt {attempt}.", flush=True)
             return 0
 
-        transient = any(
-            re.search(pattern, output, flags=re.IGNORECASE | re.MULTILINE)
-            for pattern in TRANSIENT_PATTERNS
-        )
+        transient = is_transient(output)
         if not transient:
             print(
                 "[retry] deterministic build/test failure detected; "
