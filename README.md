@@ -25,16 +25,22 @@
 - 使用者管理、設定備份與還原
 - 不提供影片下載功能
 
-依照裝置下載對應檔案：
+## 下載正式版
 
-- **Android／Android TV**：`DTV-1.0.6-Android.apk`（單一 Universal APK，包含 ARM64、ARMv7 與 x86_64）
-- **Windows x64**：`DTV-1.0.6-Windows-Portable.zip`（解壓縮後執行，無須安裝）
-- **macOS**：`DTV-1.0.6-macOS.dmg`（支援 Apple Silicon 與 Intel）
-- **iOS**：`DTV-1.0.6-iOS.ipa`（未簽章，需使用 AltStore、Sideloadly 等工具自行簽署後側載安裝）
+最新正式版為 **D TV 1.0.8（2026-12-12）**，支援 Android／Android TV、Windows x64、macOS 與 iOS。請前往 [D TV 1.0.8 正式版 Releases](https://github.com/DickyR15/D-TV/releases/tag/v1.0.8)，依照裝置下載對應檔案：
 
-Releases 同時提供 `SHA256SUMS.txt`，可用來核對下載檔案的 SHA-256 完整性。Android Universal APK 包含 `arm64-v8a`、`armeabi-v7a` 與 `x86_64` 三種 ABI，更新時使用正式簽署金鑰；若安裝時出現簽章不相容，請勿先移除舊版，以免遺失本機資料，應先確認安裝檔來源及簽署憑證。
+- **Android／Android TV**：`DTV-1.0.8-Android.apk`（單一 Universal APK，包含 ARM64、ARMv7 與 x86_64）
+- **Windows x64**：`DTV-1.0.8-Windows-Portable.zip`（解壓縮後執行，無須安裝）
+- **macOS**：`DTV-1.0.8-macOS.dmg`（支援 Apple Silicon 與 Intel）
+- **iOS**：`DTV-1.0.8-iOS.ipa`（未簽章，需使用 AltStore、Sideloadly 等工具自行簽署後側載安裝）
+
+Releases 同時提供 `DTV-Updater.exe`（Windows 獨立更新器）與 `SHA256SUMS.txt`，可用來核對下載檔案的 SHA-256 完整性。Android Universal APK 包含 `arm64-v8a`、`armeabi-v7a` 與 `x86_64` 三種 ABI，更新時使用正式簽署金鑰；若安裝時出現簽章不相容，請勿先移除舊版，以免遺失本機資料，應先確認安裝檔來源及簽署憑證。
 
 本版四平台自動化建置與封裝檢查已通過。播放器功能仍應以實際裝置測試結果為準；CI 建置成功不等同所有電視盒與手機型號均已完成播放驗證。完整更新內容請參閱 [CHANGELOG](CHANGELOG.md)。
+
+## Windows 線上更新
+
+Windows 免安裝版使用獨立的 `DTV-Updater.exe` 更新程序，但每次仍會下載並替換完整 Portable ZIP，以確保 Flutter 執行環境及原生 DLL 一致。更新器會驗證 SHA-256、備份舊檔，並要求新版回報正確版本後才清除備份；更新失敗時會嘗試還原舊版。詳細流程請參閱 [Windows 獨立更新器說明](docs/WINDOWS-UPDATER.md)。
 
 ## 開發與建置
 
