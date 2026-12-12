@@ -310,6 +310,17 @@ class CoverRequestScheduler {
 }
 
 class _CachedCoverImageState extends State<CachedCoverImage> {
+  // Last resolved poster path per drama, kept across widget remounts
+  // (scrolling a grid back into view). The cover future always
+  // resolves asynchronously, so without this every remount painted
+  // the placeholder for at least a frame even for disk-cached
+  // posters. A stale path whose file was cleared falls back to the
+  // placeholder via errorBuilder while the fresh future resolves.
+  static final Map<String, String> _lastCoverPaths = {};
+
+  String get _lastCoverKey =>
+      '${widget.drama.stableId}\u0000${widget.drama.source}\u0000${widget.drama.cover}';
+
   Future<String>? _file;
   Timer? _delay;
   int _coverRevision = 0;
@@ -493,24 +504,44 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     );
   }
 
+  Widget _lastCoverOrPlaceholder() {
+    final last = _lastCoverPaths[_lastCoverKey];
+    if (last == null) return widget.placeholder;
+    return Image.file(
+      File(last),
+      fit: BoxFit.cover,
+      cacheWidth: 440,
+      gaplessPlayback: true,
+      excludeFromSemantics: true,
+      errorBuilder: (_, error, stack) => widget.placeholder,
+    );
+  }
+
   @override
   Widget build(BuildContext context) => _file == null
-      ? widget.placeholder
+      ? _lastCoverOrPlaceholder()
       : FutureBuilder<String>(
           future: _file,
           builder: (context, snapshot) {
             if (snapshot.connectionState != ConnectionState.done) {
-              return widget.placeholder;
+              return _lastCoverOrPlaceholder();
             }
             if (snapshot.hasError || !snapshot.hasData) {
               return _failed(null, snapshot.error);
             }
+            final path = snapshot.data!;
+            _lastCoverPaths.remove(_lastCoverKey);
+            _lastCoverPaths[_lastCoverKey] = path;
+            if (_lastCoverPaths.length > 512) {
+              _lastCoverPaths.remove(_lastCoverPaths.keys.first);
+            }
             return Image.file(
-              File(snapshot.data!),
+              File(path),
               fit: BoxFit.cover,
               cacheWidth: 440,
+              gaplessPlayback: true,
               excludeFromSemantics: true,
-              errorBuilder: (_, error, stack) => _failed(snapshot.data),
+              errorBuilder: (_, error, stack) => _failed(path),
             );
           },
         );

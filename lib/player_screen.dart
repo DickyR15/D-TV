@@ -2467,7 +2467,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _preloader.pause();
       return;
     }
-    // Use the final 20 seconds of real playback time, adjusting for speed.
+    // Use the final 30 seconds of real playback time, adjusting for speed.
     // Retain the buffer safety gate and native bounded media prefetch, so the
     // next episode does not compete with the currently playing episode.
     if (!PlaybackPreloader.shouldPrepareNext(

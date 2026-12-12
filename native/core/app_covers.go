@@ -79,6 +79,12 @@ type nativeCoverEntry struct {
 	size      int64
 	updatedAt time.Time
 	usedAt    time.Time
+	// validated memoizes the on-disk image check for this process.
+	// Duoduo provider hits otherwise re-read and re-decode the whole
+	// file under cache.mu on every grid repaint; the size check on
+	// each hit still catches truncation or replacement, and a fresh
+	// process always re-validates once after scanning the directory.
+	validated bool
 }
 
 type nativeCoverCall struct {
@@ -97,6 +103,10 @@ type nativeCoverCache struct {
 	nodeFailures map[string]time.Time
 	nodeStreaks  map[string]int
 	slots        chan struct{}
+	// refreshSlots bounds background stale-while-revalidate downloads
+	// so a screen full of expired posters cannot occupy every
+	// download slot ahead of foreground misses.
+	refreshSlots chan struct{}
 	repairSlots  chan struct{}
 	repairs      map[string]*nativeCoverRepair
 	size         int64
@@ -112,7 +122,8 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		nodeStreaks:  map[string]int{},
 		// Match the six-request Flutter scheduler for the first visible grid.
 		slots: make(chan struct{}, 6), limit: nativeCoverCacheBytes,
-		repairSlots: make(chan struct{}, nativeCoverRepairConcurrency), repairs: map[string]*nativeCoverRepair{},
+		refreshSlots: make(chan struct{}, 2),
+		repairSlots:  make(chan struct{}, nativeCoverRepairConcurrency), repairs: map[string]*nativeCoverRepair{},
 	}
 	files, _ := os.ReadDir(cache.directory)
 	for _, file := range files {
@@ -136,6 +147,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		cache.size += info.Size()
 	}
 	cache.loadCoverFailures()
+	cache.loadCoverRepairs()
 	cache.prune("")
 	return cache
 }
@@ -642,8 +654,10 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	fallback := ""
 	if entry, found := cache.entries[key]; found {
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() &&
-			info.Size() == entry.size && nativeCoverCacheImageValid(source, "provider", path) {
+			info.Size() == entry.size &&
+			(entry.validated || nativeCoverCacheImageValid(source, "provider", path)) {
 			entry.usedAt = time.Now()
+			entry.validated = true
 			cache.entries[key] = entry
 			age := time.Since(entry.updatedAt)
 			if !force && age >= 0 && age < nativeCoverTTL {
@@ -667,7 +681,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 		}
 		call = &nativeCoverCall{done: make(chan struct{})}
 		cache.pending[key] = call
-		go cache.fetch(key, drama, referer, call)
+		go cache.fetch(key, drama, referer, fallback != "" && !force, call)
 	}
 	cache.mu.Unlock()
 	// If an expired but verified image exists, show it immediately. The
@@ -684,7 +698,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 	}
 }
 
-func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer string, call *nativeCoverCall) {
+func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer string, background bool, call *nativeCoverCall) {
 	coverSource := canonicalProviderSource(drama.Source)
 	if coverSource == "" {
 		coverSource = sourceFromDramaID(drama.ID)
@@ -700,89 +714,101 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 	defer queueCancel()
 	var data []byte
 	var err error
-	select {
-	case cache.slots <- struct{}{}:
-		// Duoduo image mirrors can spend a long time on dead hosts or Referer
-		// retries. Bound the initial poster path so the repair pipeline can start
-		// sooner; other providers retain the existing 25-second budget.
-		ctx, cancel := context.WithTimeout(context.Background(), nativeCoverFetchTimeout(coverSource))
-		defer cancel()
-		attempts := []duoduoPosterAttempt{{address: drama.Cover, referer: referer}}
-		if coverSource == sourceDuoduo {
-			attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
+	if background && cache.refreshSlots != nil {
+		// Stale-while-revalidate refreshes yield download slots to
+		// foreground misses; at most two run at once.
+		select {
+		case cache.refreshSlots <- struct{}{}:
+			defer func() { <-cache.refreshSlots }()
+		case <-queueCtx.Done():
+			err = queueCtx.Err()
 		}
-		startIndex := 0
-		if coverSource == sourceDuoduo {
-			data, startIndex, err = cache.downloadDuoduoPosterPair(ctx, drama, attempts)
-		}
-		if startIndex == 0 || err != nil {
-			sawAuthError := nativeCoverAuthError(err)
-			for index := startIndex; index < len(attempts); index++ {
-				if ctx.Err() != nil {
-					err = ctx.Err()
-					break
-				}
-				attempt := attempts[index]
-				if attempt.rootRefererRetry && !sawAuthError {
-					continue
-				}
-				if cache.coverNodeOnCooldown(attempt.address) {
-					err = errors.New("海報節點暫時冷卻，略過重複請求")
-					continue
-				}
-				if cache.coverOnCooldown(attempt.address, attempt.referer) {
-					err = errors.New("海報網址暫時冷卻，略過重複請求")
-					continue
-				}
-				cacheClass := ""
-				if coverSource == sourceDuoduo {
-					cacheClass = "provider"
-				}
-				// Hongguo covers retry a transient failure once
-				// immediately (3s attempt budget) before giving up.
-				maxTries := 1
-				if coverSource == sourceHongguo {
-					maxTries = 2
-				}
-				for try := 0; try < maxTries; try++ {
-					started := time.Now()
-					attemptCtx, attemptCancel := context.WithTimeout(
-						ctx, nativeCoverAttemptTimeout(coverSource, attempt.address),
-					)
-					data, err = cache.downloadAttempt(
-						attemptCtx, attempt.address, attempt.referer, coverSource, cacheClass,
-					)
-					attemptCancel()
-					cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, err)
-					if err == nil || !nativeCoverTransientError(err) || ctx.Err() != nil {
+	}
+	if err == nil {
+		select {
+		case cache.slots <- struct{}{}:
+			// Duoduo image mirrors can spend a long time on dead hosts or Referer
+			// retries. Bound the initial poster path so the repair pipeline can start
+			// sooner; other providers retain the existing 25-second budget.
+			ctx, cancel := context.WithTimeout(context.Background(), nativeCoverFetchTimeout(coverSource))
+			defer cancel()
+			attempts := []duoduoPosterAttempt{{address: drama.Cover, referer: referer}}
+			if coverSource == sourceDuoduo {
+				attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
+			}
+			startIndex := 0
+			if coverSource == sourceDuoduo {
+				data, startIndex, err = cache.downloadDuoduoPosterPair(ctx, drama, attempts)
+			}
+			if startIndex == 0 || err != nil {
+				sawAuthError := nativeCoverAuthError(err)
+				for index := startIndex; index < len(attempts); index++ {
+					if ctx.Err() != nil {
+						err = ctx.Err()
 						break
 					}
+					attempt := attempts[index]
+					if attempt.rootRefererRetry && !sawAuthError {
+						continue
+					}
+					if cache.coverNodeOnCooldown(attempt.address) {
+						err = errors.New("海報節點暫時冷卻，略過重複請求")
+						continue
+					}
+					if cache.coverOnCooldown(attempt.address, attempt.referer) {
+						err = errors.New("海報網址暫時冷卻，略過重複請求")
+						continue
+					}
+					cacheClass := ""
+					if coverSource == sourceDuoduo {
+						cacheClass = "provider"
+					}
+					// Hongguo covers retry a transient failure once
+					// immediately (3s attempt budget) before giving up.
+					maxTries := 1
+					if coverSource == sourceHongguo {
+						maxTries = 2
+					}
+					for try := 0; try < maxTries; try++ {
+						started := time.Now()
+						attemptCtx, attemptCancel := context.WithTimeout(
+							ctx, nativeCoverAttemptTimeout(coverSource, attempt.address),
+						)
+						data, err = cache.downloadAttempt(
+							attemptCtx, attempt.address, attempt.referer, coverSource, cacheClass,
+						)
+						attemptCancel()
+						cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, err)
+						if err == nil || !nativeCoverTransientError(err) || ctx.Err() != nil {
+							break
+						}
+					}
+					if err == nil {
+						cache.clearCoverFailure(attempt.address, attempt.referer)
+						cache.clearCoverNodeFailure(attempt.address)
+						break
+					}
+					if nativeCoverAuthError(err) {
+						sawAuthError = true
+					}
+					if !(coverSource == sourceHongguo && nativeCoverTransientError(err)) {
+						// A transient Hongguo failure must not cool this
+						// URL for 90s; the UI auto-retry re-requests it.
+						cache.noteCoverFailure(attempt.address, attempt.referer, err)
+					}
+					cache.noteCoverNodeFailure(attempt.address, err)
 				}
-				if err == nil {
-					cache.clearCoverFailure(attempt.address, attempt.referer)
-					cache.clearCoverNodeFailure(attempt.address)
-					break
-				}
-				if nativeCoverAuthError(err) {
-					sawAuthError = true
-				}
-				if !(coverSource == sourceHongguo && nativeCoverTransientError(err)) {
-					// A transient Hongguo failure must not cool this
-					// URL for 90s; the UI auto-retry re-requests it.
-					cache.noteCoverFailure(attempt.address, attempt.referer, err)
-				}
-				cache.noteCoverNodeFailure(attempt.address, err)
 			}
+
+			// Provider-detail alternatives are checked once by load() -> repair().
+			// Do not repeat the same detail API request here after the primary
+			// catalogue poster fails; that used to add one full network round trip
+			// before the actual fallback pipeline could even start.
+
+			<-cache.slots
+		case <-queueCtx.Done():
+			err = queueCtx.Err()
 		}
-
-		// Provider-detail alternatives are checked once by load() -> repair().
-		// Do not repeat the same detail API request here after the primary
-		// catalogue poster fails; that used to add one full network round trip
-		// before the actual fallback pipeline could even start.
-
-		<-cache.slots
-	case <-queueCtx.Done():
-		err = queueCtx.Err()
 	}
 	path := filepath.Join(cache.directory, key+".img")
 	cache.mu.Lock()
@@ -792,7 +818,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 		if err == nil {
 			cache.size -= cache.entries[key].size
 			now := time.Now()
-			cache.entries[key] = nativeCoverEntry{size: int64(len(data)), updatedAt: now, usedAt: now}
+			cache.entries[key] = nativeCoverEntry{size: int64(len(data)), updatedAt: now, usedAt: now, validated: true}
 			cache.size += int64(len(data))
 			cache.prune(key)
 			call.path = path

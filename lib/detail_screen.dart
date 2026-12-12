@@ -19,7 +19,6 @@ import 'pure_core_adapter.dart';
 import 'episode_browser.dart';
 import 'playback_preloader.dart';
 
-
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
     super.key,
@@ -90,7 +89,13 @@ class _DetailScreenState extends State<DetailScreen> {
     super.initState();
     _profileEpoch = widget.store.profileEpoch;
     _activeDrama = widget.drama;
-    _detailPreloader = PlaybackPreloader(widget.repository, detailPage: true);
+    // Phase 12: start detail warming sooner (was the 600ms default) so a
+    // typical read-then-play dwell covers more of the 1.5-4.3s resolve;
+    // leaving the page still clears it before any plan is handed out.
+    _detailPreloader = PlaybackPreloader(
+      widget.repository,
+      prepareDelay: const Duration(milliseconds: 200),
+    );
     widget.store.addListener(_onStoreChanged);
     _load();
   }
@@ -135,7 +140,8 @@ class _DetailScreenState extends State<DetailScreen> {
     final generation = ++_generation;
     final requestedDrama = _activeDrama;
     _detailPreloader.clear();
-    final keepSeasons = _profileEpoch == widget.store.profileEpoch &&
+    final keepSeasons =
+        _profileEpoch == widget.store.profileEpoch &&
         _seriesSeasons.any((season) => season.drama.id == requestedDrama.id);
     if (!keepSeasons) _syncSeasonFocusNodes(const []);
     setState(() {
@@ -235,11 +241,7 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
-  void _prepareDetailPlayback(
-    Drama drama,
-    List<Episode> episodes,
-    int index,
-  ) {
+  void _prepareDetailPlayback(Drama drama, List<Episode> episodes, int index) {
     _detailPreloader.clear();
     if (widget.resumeOnOpen ||
         episodes.isEmpty ||
@@ -364,8 +366,7 @@ class _DetailScreenState extends State<DetailScreen> {
       episodes,
       warning: detail.warning,
     );
-    if (episodes[index].vip &&
-        detail.drama.source != SourceSite.dsd.id) {
+    if (episodes[index].vip && detail.drama.source != SourceSite.dsd.id) {
       final accepted = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -390,9 +391,7 @@ class _DetailScreenState extends State<DetailScreen> {
     }
     final saved = widget.store.watched(detail.drama.id);
     final position =
-        resume &&
-            saved?.episode == episodes[index].number &&
-            !saved!.finished
+        resume && saved?.episode == episodes[index].number && !saved!.finished
         ? saved.position
         : 0.0;
     if (!mounted || _profileEpoch != widget.store.profileEpoch) {
@@ -413,18 +412,19 @@ class _DetailScreenState extends State<DetailScreen> {
           // Unavailable status interface: retain normal resolver behavior
           // rather than misreporting module state.
         }
-        if (!mounted || _profileEpoch != widget.store.profileEpoch ||
-            widget.store.locked || !widget.store.allowsSource('hongguo') ||
-            !identical(_detail, detail)) return;
+        if (!mounted ||
+            _profileEpoch != widget.store.profileEpoch ||
+            widget.store.locked ||
+            !widget.store.allowsSource('hongguo') ||
+            !identical(_detail, detail))
+          return;
         if (module != null && !module.ready) {
           await showDialog<void>(
             context: context,
             builder: (dialogContext) => AlertDialog(
               title: const Text('紅果模組尚未就緒'),
               content: Text(
-                module!.conflict
-                    ? '紅果模組版本衝突，請稍後重試。'
-                    : '紅果片源暫時無法使用，請稍後重試。',
+                module!.conflict ? '紅果模組版本衝突，請稍後重試。' : '紅果片源暫時無法使用，請稍後重試。',
               ),
               actions: [
                 TextButton(
@@ -440,14 +440,24 @@ class _DetailScreenState extends State<DetailScreen> {
         _checkingHongguoModule = false;
       }
     }
-    final preparedPlan = _detailPreloader.take(
+    // Join an in-flight detail preload with a meaningful head start
+    // instead of starting a duplicate foreground resolve; otherwise stop
+    // the speculative preload (every source, not only Hanxiaoquan) so it
+    // cannot compete with the foreground player's own requests.
+    final preparedPlan = await _detailPreloader.takeWhenReady(
       detail.drama,
       episodes[index],
       quality: widget.store.playbackPreferences.quality,
     );
-    // When the speculative Hanxiaoquan preload has not completed, stop it
-    // before the foreground player starts its own segment requests.
-    if (detail.drama.source == 'hanxiaoquan' && preparedPlan == null) {
+    if (!mounted || _profileEpoch != widget.store.profileEpoch) {
+      if (preparedPlan != null && preparedPlan.session.isNotEmpty) {
+        unawaited(
+          widget.repository.release(preparedPlan.session).catchError((_) {}),
+        );
+      }
+      return;
+    }
+    if (preparedPlan == null) {
       _detailPreloader.clear();
     }
     await Navigator.of(context).push(
@@ -531,7 +541,10 @@ class _DetailScreenState extends State<DetailScreen> {
       child: Scaffold(
         appBar: AppBar(
           toolbarHeight: television ? 64 : null,
-          title: Text(uiTraditional(drama.title), overflow: TextOverflow.ellipsis),
+          title: Text(
+            uiTraditional(drama.title),
+            overflow: TextOverflow.ellipsis,
+          ),
           actions: [
             RefreshAction(
               loading: _loading,
@@ -576,11 +589,18 @@ class _DetailScreenState extends State<DetailScreen> {
                                 controller: _overviewScroll,
                                 thumbVisibility: true,
                                 child: SingleChildScrollView(
-                                  key: const ValueKey('tv-detail-synopsis-scroll'),
+                                  key: const ValueKey(
+                                    'tv-detail-synopsis-scroll',
+                                  ),
                                   controller: _overviewScroll,
                                   primary: false,
                                   physics: const ClampingScrollPhysics(),
-                                  padding: const EdgeInsets.fromLTRB(20, 20, 24, 28),
+                                  padding: const EdgeInsets.fromLTRB(
+                                    20,
+                                    20,
+                                    24,
+                                    28,
+                                  ),
                                   child: _overview(drama),
                                 ),
                               ),
@@ -590,28 +610,30 @@ class _DetailScreenState extends State<DetailScreen> {
                         const VerticalDivider(width: 1),
                         Expanded(
                           child: Column(
-                                  children: [
-                                    _seriesSelector(drama),
-                                    if (_loading || _error != null || episodes.isEmpty)
-                                      Expanded(child: _episodeStatus())
-                                    else ...[
-                                      if (drama.source != SourceSite.ikanbot.id)
-                                        _playLineSelector(playLines),
-                                      Expanded(
-                                        child: EpisodeBrowser(
-                                          episodes: episodes,
-                                          currentNumber: resumeEpisodeNumber,
-                                          title: movieOptions ? '片源' : '分組',
-                                          movieOptions: movieOptions,
-                                          onSelected: (index) => _play(index),
-                                          onExitLeft: television
-                                              ? () => _favoriteFocus.requestFocus()
-                                              : null,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
+                            children: [
+                              _seriesSelector(drama),
+                              if (_loading ||
+                                  _error != null ||
+                                  episodes.isEmpty)
+                                Expanded(child: _episodeStatus())
+                              else ...[
+                                if (drama.source != SourceSite.ikanbot.id)
+                                  _playLineSelector(playLines),
+                                Expanded(
+                                  child: EpisodeBrowser(
+                                    episodes: episodes,
+                                    currentNumber: resumeEpisodeNumber,
+                                    title: movieOptions ? '片源' : '分組',
+                                    movieOptions: movieOptions,
+                                    onSelected: (index) => _play(index),
+                                    onExitLeft: television
+                                        ? () => _favoriteFocus.requestFocus()
+                                        : null,
+                                  ),
                                 ),
+                              ],
+                            ],
+                          ),
                         ),
                       ],
                     );
@@ -644,7 +666,9 @@ class _DetailScreenState extends State<DetailScreen> {
                           )
                         else ...[
                           if (drama.source != SourceSite.ikanbot.id)
-                            SliverToBoxAdapter(child: _playLineSelector(playLines)),
+                            SliverToBoxAdapter(
+                              child: _playLineSelector(playLines),
+                            ),
                           SliverToBoxAdapter(
                             child: _episodeSummary(
                               episodes,
@@ -691,9 +715,12 @@ class _DetailScreenState extends State<DetailScreen> {
                                 return RemoteEpisodeButton(
                                   key: ValueKey('episode-${episode.number}'),
                                   number: episode.number,
-                                  displayLabel: movieOptions ? episode.title : null,
+                                  displayLabel: movieOptions
+                                      ? episode.title
+                                      : null,
                                   vip: episode.vip,
-                                  current: episode.number == resumeEpisodeNumber,
+                                  current:
+                                      episode.number == resumeEpisodeNumber,
                                   onPressed: () => _play(start + index),
                                 );
                               }, childCount: visible.length),
@@ -727,7 +754,8 @@ class _DetailScreenState extends State<DetailScreen> {
                           onKeyEvent: (node, event) {
                             if (television &&
                                 event is KeyDownEvent &&
-                                event.logicalKey == LogicalKeyboardKey.arrowLeft &&
+                                event.logicalKey ==
+                                    LogicalKeyboardKey.arrowLeft &&
                                 allowed &&
                                 !_loading) {
                               _favoriteFocus.requestFocus();
@@ -736,30 +764,33 @@ class _DetailScreenState extends State<DetailScreen> {
                             return KeyEventResult.ignored;
                           },
                           child: FilledButton.icon(
-                          key: const ValueKey('start-play'),
-                          focusNode: playAutofocus ? _startPlayFocus : null,
-                          autofocus: playAutofocus,
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(0, 52),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 12,
+                            key: const ValueKey('start-play'),
+                            focusNode: playAutofocus ? _startPlayFocus : null,
+                            autofocus: playAutofocus,
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 52),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
                             ),
-                          ),
-                          onPressed: !allowed || _loading || episodes.isEmpty
-                              ? null
-                              : () => _play(resumeIndex, resume: true),
-                          icon: const Icon(Icons.play_arrow_rounded, size: 26),
-                          label: Text(
-                            watched != null && episodes.isNotEmpty
-                                ? movieOptions
-                                    ? '繼續播放 · ${episodes[resumeIndex].title}'
-                                    : '繼續播放 · 第 ${episodes[resumeIndex].number} 集'
-                                : movieOptions
-                                ? '播放電影'
-                                : '播放',
-                            textAlign: TextAlign.center,
-                          ),
+                            onPressed: !allowed || _loading || episodes.isEmpty
+                                ? null
+                                : () => _play(resumeIndex, resume: true),
+                            icon: const Icon(
+                              Icons.play_arrow_rounded,
+                              size: 26,
+                            ),
+                            label: Text(
+                              watched != null && episodes.isNotEmpty
+                                  ? movieOptions
+                                        ? '繼續播放 · ${episodes[resumeIndex].title}'
+                                        : '繼續播放 · 第 ${episodes[resumeIndex].number} 集'
+                                  : movieOptions
+                                  ? '播放電影'
+                                  : '播放',
+                              textAlign: TextAlign.center,
+                            ),
                           ),
                         ),
                       ),
@@ -835,10 +866,7 @@ class _DetailScreenState extends State<DetailScreen> {
             decoration: const InputDecoration(
               labelText: '播放線路',
               border: OutlineInputBorder(),
-              contentPadding: EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 4,
-              ),
+              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             ),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
@@ -882,8 +910,8 @@ class _DetailScreenState extends State<DetailScreen> {
           : (_error != null ? '劇集資訊暫時不可用' : '暫時沒有可播放的集數'),
       message: _error == null
           ? (_isIkanbotMovie(_detail?.drama ?? _activeDrama)
-              ? '可以更新電影片源後重試。'
-              : '可以更新劇集資訊後重試。')
+                ? '可以更新電影片源後重試。'
+                : '可以更新劇集資訊後重試。')
           : uiTraditional(_error!),
       onRetry: _load,
     );
@@ -922,14 +950,12 @@ class _DetailScreenState extends State<DetailScreen> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  movieOptions
-                      ? current
-                      : '選集 · ${episodes.length} 集$current',
+                  movieOptions ? current : '選集 · ${episodes.length} 集$current',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
             ],
@@ -1013,10 +1039,8 @@ class _DetailScreenState extends State<DetailScreen> {
     }
     final step = math.max(160.0, position.viewportDimension * .72);
     final num? rawTarget = switch (event.logicalKey) {
-      LogicalKeyboardKey.arrowDown =>
-        position.pixels + step,
-      LogicalKeyboardKey.arrowUp =>
-        position.pixels - step,
+      LogicalKeyboardKey.arrowDown => position.pixels + step,
+      LogicalKeyboardKey.arrowUp => position.pixels - step,
       LogicalKeyboardKey.pageDown =>
         position.pixels + position.viewportDimension * .9,
       LogicalKeyboardKey.pageUp =>
@@ -1117,9 +1141,11 @@ class _DetailScreenState extends State<DetailScreen> {
             padding: const EdgeInsets.only(top: 10),
             child: Text(
               [
-                if (drama.onlineDate.isNotEmpty) '${uiTraditional(drama.onlineDate)} 上線',
+                if (drama.onlineDate.isNotEmpty)
+                  '${uiTraditional(drama.onlineDate)} 上線',
                 if (drama.heat.isNotEmpty) '熱度 ${uiTraditional(drama.heat)}',
-                if (drama.displayViews.isNotEmpty) '播放 ${uiTraditional(drama.displayViews)}',
+                if (drama.displayViews.isNotEmpty)
+                  '播放 ${uiTraditional(drama.displayViews)}',
               ].join(' · '),
               style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
             ),
@@ -1195,9 +1221,7 @@ class _DetailScreenState extends State<DetailScreen> {
             TextButton.icon(
               onPressed: _seriesSeasonsLoading
                   ? null
-                  : () => unawaited(
-                      _loadSeriesSeasons(drama, _generation),
-                    ),
+                  : () => unawaited(_loadSeriesSeasons(drama, _generation)),
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('重試'),
             ),
@@ -1273,17 +1297,16 @@ class _DetailScreenState extends State<DetailScreen> {
       if (AppLayout.isTelevision(context) && season.subtitle.isNotEmpty)
         uiTraditional(season.subtitle),
     ];
-    final text = [
-      label,
-      ...details,
-    ].join(' · ');
+    final text = [label, ...details].join(' · ');
     if (AppLayout.isTelevision(context)) {
       return RemoteButton(
         key: ValueKey('official-season-${season.drama.id}'),
         focusNode: _seasonFocusNodes[season.drama.id],
         autofocus: current,
         label: text,
-        icon: current ? Icons.check_circle_outline_rounded : Icons.movie_outlined,
+        icon: current
+            ? Icons.check_circle_outline_rounded
+            : Icons.movie_outlined,
         selected: current,
         onPressed: current ? () {} : () => _openSeriesDrama(season.drama),
       );
@@ -1301,11 +1324,7 @@ class _DetailScreenState extends State<DetailScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
               if (season.subtitle.isNotEmpty)
                 Text(
                   uiTraditional(season.subtitle),

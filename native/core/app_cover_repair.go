@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -36,7 +38,7 @@ func (cache *nativeCoverCache) cachedCoverPath(key, source, cacheClass string) (
 	}
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != entry.size ||
-		!nativeCoverCacheImageValid(source, cacheClass, path) {
+		(!entry.validated && !nativeCoverCacheImageValid(source, cacheClass, path)) {
 		_ = os.Remove(path)
 		delete(cache.entries, key)
 		cache.size -= entry.size
@@ -47,6 +49,7 @@ func (cache *nativeCoverCache) cachedCoverPath(key, source, cacheClass string) (
 		return "", false
 	}
 	entry.usedAt = time.Now()
+	entry.validated = true
 	cache.entries[key] = entry
 	return path, true
 }
@@ -467,6 +470,124 @@ func (cache *nativeCoverCache) loadExternalPoster(
 	return fallbackPath, bangumiAddress, nil
 }
 
+const nativeCoverRepairCacheFile = "repairs-v1.json"
+const nativeCoverRepairCacheMaxBytes = 1 << 20
+const nativeCoverRepairCacheEntries = 512
+
+type nativeCoverRepairRecord struct {
+	ProviderAddress string    `json:"providerAddress,omitempty"`
+	Address         string    `json:"address,omitempty"`
+	RetryAt         time.Time `json:"retryAt"`
+	Failed          bool      `json:"failed,omitempty"`
+}
+
+// loadCoverRepairs restores verified fallback addresses (and the
+// short failure cooldown) from the previous process. Without it, a
+// repaired poster whose drama is not in the persisted catalogue had
+// to re-run the whole metadata/external repair chain after every
+// restart before its already-cached fallback image could be found.
+// The addresses are the same poster URLs the catalogue cache already
+// persists as FallbackCover/ProviderFallbackCover.
+func (cache *nativeCoverCache) loadCoverRepairs() {
+	if cache == nil || cache.directory == "" {
+		return
+	}
+	file, err := os.Open(filepath.Join(cache.directory, nativeCoverRepairCacheFile))
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, nativeCoverRepairCacheMaxBytes+1))
+	if err != nil || len(body) == 0 || len(body) > nativeCoverRepairCacheMaxBytes {
+		return
+	}
+	var saved map[string]nativeCoverRepairRecord
+	if json.Unmarshal(body, &saved) != nil {
+		return
+	}
+	now := time.Now()
+	for id, record := range saved {
+		if id == "" || len(id) > 256 || len(cache.repairs) >= nativeCoverRepairCacheEntries {
+			continue
+		}
+		// Addresses stay useful while their cached image can live;
+		// a bare failure cooldown is only worth its retry window.
+		if record.RetryAt.Before(now.Add(-nativeCoverTTL)) ||
+			record.RetryAt.After(now.Add(nativeCoverTTL)) {
+			continue
+		}
+		if record.ProviderAddress == "" && record.Address == "" &&
+			(!record.Failed || !now.Before(record.RetryAt)) {
+			continue
+		}
+		valid := true
+		for _, address := range []string{record.ProviderAddress, record.Address} {
+			if address == "" {
+				continue
+			}
+			parsed, parseErr := url.Parse(address)
+			if parseErr != nil || !validNativeCoverURL(parsed) {
+				valid = false
+			}
+		}
+		if !valid {
+			continue
+		}
+		repair := &nativeCoverRepair{
+			done:            make(chan struct{}),
+			providerAddress: record.ProviderAddress,
+			address:         record.Address,
+			retryAt:         record.RetryAt,
+		}
+		if record.Failed && record.ProviderAddress == "" && record.Address == "" {
+			repair.err = errors.New("海報修復暫時失敗，請稍後重試")
+		}
+		close(repair.done)
+		cache.repairs[id] = repair
+	}
+}
+
+// persistCoverRepairsLocked stores completed repair outcomes only;
+// in-flight repairs (retryAt unset) are never written.
+func (cache *nativeCoverCache) persistCoverRepairsLocked() {
+	if cache == nil || cache.directory == "" {
+		return
+	}
+	now := time.Now()
+	records := make(map[string]nativeCoverRepairRecord, len(cache.repairs))
+	for id, repair := range cache.repairs {
+		if repair == nil || repair.retryAt.IsZero() || id == "" || len(id) > 256 {
+			continue
+		}
+		if repair.retryAt.Before(now.Add(-nativeCoverTTL)) {
+			continue
+		}
+		if repair.providerAddress == "" && repair.address == "" &&
+			!now.Before(repair.retryAt) {
+			continue
+		}
+		records[id] = nativeCoverRepairRecord{
+			ProviderAddress: repair.providerAddress,
+			Address:         repair.address,
+			RetryAt:         repair.retryAt,
+			Failed:          repair.err != nil,
+		}
+	}
+	path := filepath.Join(cache.directory, nativeCoverRepairCacheFile)
+	if len(records) == 0 {
+		_ = os.Remove(path)
+		return
+	}
+	body, err := json.Marshal(records)
+	if err != nil || len(body) > nativeCoverRepairCacheMaxBytes {
+		return
+	}
+	if os.MkdirAll(cache.directory, 0700) != nil {
+		return
+	}
+	_ = nativeDownloadWrite(path, body)
+}
+
 func (cache *nativeCoverCache) cachedRepair(id string) (string, string) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -547,8 +668,10 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 	var stalePath string
 	if entry, found := cache.entries[key]; found {
 		if info, statErr := os.Stat(path); statErr == nil && info.Mode().IsRegular() &&
-			info.Size() == entry.size && nativeCoverCacheImageValid(source, cacheClass, path) {
+			info.Size() == entry.size &&
+			(entry.validated || nativeCoverCacheImageValid(source, cacheClass, path)) {
 			entry.usedAt = time.Now()
+			entry.validated = true
 			cache.entries[key] = entry
 			age := time.Since(entry.updatedAt)
 			if !force && age >= 0 && age < nativeCoverTTL {
@@ -564,19 +687,68 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 			cache.size -= entry.size
 		}
 	}
+	// Share one in-flight download per alternative address, matching
+	// the primary cover path: a grid can request the same fallback
+	// poster from several cards, and each duplicate used to occupy a
+	// download slot and re-fetch the same bytes.
+	call := cache.pending[key]
+	if call == nil {
+		if len(cache.pending) >= 256 {
+			cache.mu.Unlock()
+			if stalePath != "" {
+				return stalePath, nil
+			}
+			return "", errors.New("海報正在載入，請稍後重試")
+		}
+		call = &nativeCoverCall{done: make(chan struct{})}
+		cache.pending[key] = call
+		go cache.fetchAlternativeAddress(
+			key, path, drama, address, referer, source, cacheClass, force, stalePath, call,
+		)
+	}
 	cache.mu.Unlock()
+	// Unlike the primary poster, an expired alternative still waits
+	// for its refresh: a confirmed 404/410 must evict the stale
+	// bytes and let load() fall through to the next fallback in the
+	// same open (TestLoadAlternativeAddressHTTP404EvictsExpiredStaleBytes).
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-call.done:
+		return call.path, call.err
+	}
+}
 
-	requestCtx := ctx
+func (cache *nativeCoverCache) fetchAlternativeAddress(
+	key, path string,
+	drama nativeDrama,
+	address, referer, source, cacheClass string,
+	force bool,
+	stalePath string,
+	call *nativeCoverCall,
+) {
+	finish := func(result string, err error) {
+		cache.mu.Lock()
+		call.path, call.err = result, err
+		delete(cache.pending, key)
+		close(call.done)
+		cache.mu.Unlock()
+	}
+	// The shared download outlives any single caller (scroll-away or
+	// a repair timeout must not cancel bytes other cards await); it
+	// stays bounded by the alternative/attempt timeouts below.
+	requestCtx := context.Background()
 	cancel := func() {}
 	if timeout := nativeCoverAlternativeTimeout(source, cacheClass); timeout > 0 {
-		requestCtx, cancel = context.WithTimeout(ctx, timeout)
+		requestCtx, cancel = context.WithTimeout(requestCtx, timeout)
 	}
 	defer cancel()
 
 	select {
 	case cache.slots <- struct{}{}:
 	case <-requestCtx.Done():
-		return "", requestCtx.Err()
+		finish("", requestCtx.Err())
+		return
 	}
 	var data []byte
 	var downloadErr error
@@ -646,7 +818,8 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 	if downloadErr != nil {
 		if isPermanentMissingCover(downloadErr) {
 			// Remove stale bytes for a URL that the server has explicitly
-			// retired. Temporary network failures still retain stale-if-error.
+			// retired so load() can fall through to the next fallback.
+			// Temporary network failures still retain stale-if-error below.
 			cache.mu.Lock()
 			if entry, found := cache.entries[key]; found {
 				_ = os.Remove(path)
@@ -655,24 +828,30 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 			}
 			cache.mu.Unlock()
 		} else if stalePath != "" {
+			// Stale-if-error: a temporary failure keeps showing the
+			// expired but verified alternative image.
 			if _, statErr := os.Stat(stalePath); statErr == nil {
-				return stalePath, nil
+				finish(stalePath, nil)
+				return
 			}
 		}
-		return "", downloadErr
+		finish("", downloadErr)
+		return
 	}
 
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
 	if err := writeNativeCacheFile(path, data); err != nil {
-		return "", err
+		cache.mu.Unlock()
+		finish("", err)
+		return
 	}
 	cache.size -= cache.entries[key].size
 	now := time.Now()
-	cache.entries[key] = nativeCoverEntry{size: int64(len(data)), updatedAt: now, usedAt: now}
+	cache.entries[key] = nativeCoverEntry{size: int64(len(data)), updatedAt: now, usedAt: now, validated: true}
 	cache.size += int64(len(data))
 	cache.prune(key)
-	return path, nil
+	cache.mu.Unlock()
+	finish(path, nil)
 }
 
 func filepathJoinCover(directory, name string) string {
@@ -841,6 +1020,7 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 	call.providerAddress, call.address, call.err = providerAddress, externalAddress, err
 	call.retryAt = time.Now().Add(5 * time.Minute)
 	close(call.done)
+	cache.persistCoverRepairsLocked()
 	cache.mu.Unlock()
 	return providerAddress, externalAddress, err
 }

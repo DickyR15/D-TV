@@ -33,20 +33,36 @@ func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput
 		engine.nativeReleasePlayback(plan.Session)
 		return nativePlan{}, fmt.Errorf("公開影片尚未確認為完整正片，不進行預載")
 	}
-	engine.mu.Lock()
-	choice, exists := engine.playbacks[plan.Session]
-	stream := engine.stream
-	engine.mu.Unlock()
-	if exists && stream != nil && choice.streamSession != "" {
-		warming, cancel := context.WithTimeout(ctx, nativePreloadTimeout)
-		plan.PrefetchedBytes = stream.nativePrefetch(warming, choice.streamSession, plan.URL, input.Quality)
-		cancel()
-	}
 	if err := ctx.Err(); err != nil {
 		engine.nativeReleasePlayback(plan.Session)
 		return nativePlan{}, err
 	}
+	engine.startPreloadWarming(ctx, plan, input.Quality)
 	return plan, nil
+}
+
+// startPreloadWarming warms the prepared plan's stream session in the
+// background. Phase 12 measurement: synchronous warming delayed the
+// prepared plan by 0.2-1.8s after the resolve itself had finished, so a
+// next-episode tap in that window missed the preload and resolved again.
+// The plan is returned immediately; warming keeps the same 1MiB/3s budget,
+// releasing the session cancels it via session.ctx, and the player reads
+// warmed assets through the same session. PrefetchedBytes therefore stays
+// 0 in the returned plan. Returns whether warming was launched.
+func (engine *nativeEngine) startPreloadWarming(ctx context.Context, plan nativePlan, quality int) bool {
+	engine.mu.Lock()
+	choice, exists := engine.playbacks[plan.Session]
+	stream := engine.stream
+	engine.mu.Unlock()
+	if !exists || stream == nil || choice.streamSession == "" {
+		return false
+	}
+	warming, cancel := context.WithTimeout(context.WithoutCancel(ctx), nativePreloadTimeout)
+	go func() {
+		defer cancel()
+		stream.nativePrefetch(warming, choice.streamSession, plan.URL, quality)
+	}()
+	return true
 }
 
 func (stream *nativeStreamServer) nativePrefetch(ctx context.Context, token, entry string, quality int) int64 {

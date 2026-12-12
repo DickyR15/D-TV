@@ -2,14 +2,13 @@
 
 本目錄存放版本規劃、架構評估及使用維護文件。
 
-## 1.0.8 候選版
-- [D TV 1.0.8 候選版規劃與驗收規格](RELEASE-1.0.8-CANDIDATE.md)：MissAV 原生片源、列表與詳情海報、圖片載入及播放解析改善；目前開發中，尚未正式發布。
-
 ## 已發布版本
+- [D TV 1.0.8 正式版](https://github.com/DickyR15/D-TV/releases/tag/v1.0.8)：紅果改走內建 JS 模組、官網四榜、進階片源修復與 Windows 獨立更新器；完整內容見 [CHANGELOG](../CHANGELOG.md)。
 - [D TV 1.0.7 正式版](https://github.com/DickyR15/D-TV/releases/tag/v1.0.7)：四平台正式版、紅果播放修正、進階片源與跨平台更新。
 - [D TV 1.0.6 發布說明](RELEASE-1.0.6.md)：本版功能、平台差異、驗證範圍及已知限制。
 
 ## 歷史候選規劃
+- [D TV 1.0.8 候選版規劃與驗收規格](RELEASE-1.0.8-CANDIDATE.md)：1.0.8 開發期間的規劃紀錄；實際正式發布內容以 CHANGELOG 與 v1.0.8 Release 為準。
 - [D TV 1.0.7 候選版規劃](RELEASE-1.0.7-CANDIDATE.md)：1.0.7 開發期間的規劃紀錄；實際正式發布內容以 CHANGELOG 與 v1.0.7 Release 為準。
 
 ## 開發與架構

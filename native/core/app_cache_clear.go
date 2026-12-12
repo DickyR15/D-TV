@@ -113,6 +113,7 @@ func (engine *nativeEngine) clearSourceCache() error {
 	covers.pending = map[string]*nativeCoverCall{}
 	covers.failures = map[string]time.Time{}
 	covers.nodeFailures = map[string]time.Time{}
+	covers.nodeStreaks = map[string]int{}
 	covers.repairs = map[string]*nativeCoverRepair{}
 	covers.size = 0
 
