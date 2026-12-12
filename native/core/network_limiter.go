@@ -126,10 +126,19 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 			limiter.mu.Unlock()
 		}()
 	}
-	gate := limiter.gates[source]
+	// Official ranking pages are five independent documents; letting
+	// each page hold its own gate allows the board's pages 2-5 to load
+	// in parallel instead of serializing behind one source gate. Host
+	// backoff below still applies to every page.
+	gateKey := source
+	rankingPage := strings.HasPrefix(request.URL.Path, "/rank/")
+	if rankingPage {
+		gateKey = source + "|" + request.URL.Path + "|" + request.URL.Query().Get("page")
+	}
+	gate := limiter.gates[gateKey]
 	if gate == nil {
 		gate = &requestGate{}
-		limiter.gates[source] = gate
+		limiter.gates[gateKey] = gate
 	}
 	limiter.mu.Unlock()
 	for {
@@ -153,7 +162,7 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 			}
 		}
 		lowPriorityReady := !background || limiter.foregroundWaiting == 0 && limiter.active == 0
-		if lowPriorityReady && !gate.busy && limiter.active < limiter.concurrency && delay <= 0 {
+		if lowPriorityReady && !gate.busy && (rankingPage || limiter.active < limiter.concurrency) && delay <= 0 {
 			gate.busy = true
 			gate.lastStart = time.Now()
 			limiter.active++
@@ -276,7 +285,9 @@ func (d *Downloader) doPreparedCatalogRequest(request *http.Request, timeout tim
 }
 
 func (d *Downloader) doPreparedCatalogRequestWithClient(request *http.Request, timeout time.Duration, prepare func(*http.Request), client *http.Client) (*http.Response, error) {
-	if client == nil { client = d.client }
+	if client == nil {
+		client = d.client
+	}
 	if background, _ := request.Context().Value(backgroundCatalogKey{}).(bool); background && (timeout <= 0 || timeout > 8*time.Second) {
 		timeout = 8 * time.Second
 	}

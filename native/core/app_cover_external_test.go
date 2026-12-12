@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	stdimage "image"
 	"image/color"
@@ -57,6 +58,40 @@ func posterTestJPEGVariant(t *testing.T, seed uint8) []byte {
 
 func posterTestJPEG(t *testing.T) []byte {
 	return posterTestJPEGVariant(t, 42)
+}
+
+func posterTestJPEGSize(t *testing.T, width, height int) []byte {
+	t.Helper()
+	canvas := stdimage.NewRGBA(stdimage.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			canvas.SetRGBA(x, y, color.RGBA{
+				R: uint8(60 + x%80), G: uint8(80 + y%80), B: 120, A: 255,
+			})
+		}
+	}
+	var buffer bytes.Buffer
+	if err := jpeg.Encode(&buffer, canvas, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
+}
+
+func posterTestPNGSize(t *testing.T, width, height int) []byte {
+	t.Helper()
+	canvas := stdimage.NewRGBA(stdimage.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			canvas.SetRGBA(x, y, color.RGBA{
+				R: uint8(70 + x%70), G: uint8(90 + y%70), B: 130, A: 255,
+			})
+		}
+	}
+	var buffer bytes.Buffer
+	if err := png.Encode(&buffer, canvas); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
 }
 
 func posterTestPNGVariant(t *testing.T, seed uint8) []byte {
@@ -194,6 +229,80 @@ func TestBangumiPosterAddressUsesExactTitleAndCategoryType(t *testing.T) {
 	}
 }
 
+func TestDuoduoYongshengFifthSeasonAliasesUseExactBangumiArtwork(t *testing.T) {
+	const expected = "https://lain.bgm.tv/pic/cover/yongsheng-fifth-season.jpg"
+	for _, title := range []string{"永生之大道歸一", "永生之太元仙府"} {
+		t.Run(title, func(t *testing.T) {
+			requests := 0
+			client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
+				requests++
+				var payload bangumiPosterSearchRequest
+				if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.Keyword != "永生 第五季" ||
+					len(payload.Filter.Type) != 1 || payload.Filter.Type[0] != 2 {
+					t.Fatalf("unexpected season-alias search: %+v", payload)
+				}
+				// The old parent entry must never be used as the fifth-season
+				// poster, even if it appears beside the exact season result.
+				return posterLookupJSONResponse(request, `{"data":[
+					{"id":487853,"type":2,"name_cn":"永生 第五季","date":"2025-12-20","images":{"large":"https://lain.bgm.tv/pic/cover/yongsheng-fifth-season.jpg"}},
+					{"id":264,"type":2,"name_cn":"永生","date":"2022-01-01","images":{"large":"https://lain.bgm.tv/pic/cover/yongsheng-old-season.jpg"}}
+				]}`), nil
+			})}
+			downloader := &Downloader{client: client, cfg: defaultConfig()}
+			address, err := downloader.bangumiPosterAddress(context.Background(), nativeDrama{
+				ID: "duoduo:99001", Source: sourceDuoduo, Title: title,
+				Category: "動漫", OnlineDate: "2026",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if address != expected {
+				t.Fatalf("Bangumi poster = %q, want fifth-season artwork %q", address, expected)
+			}
+			if requests != 1 {
+				t.Fatalf("Bangumi requests = %d, want one canonical-season lookup", requests)
+			}
+		})
+	}
+}
+
+func TestBangumiPosterAddressSearchesTitleWithoutTrailingYear(t *testing.T) {
+	const expected = "https://lain.bgm.tv/pic/cover/death-note-2026.jpg"
+	requests := 0
+	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
+		requests++
+		var payload bangumiPosterSearchRequest
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		switch payload.Keyword {
+		case "死亡筆記 2026":
+			return posterLookupJSONResponse(request, `{"data":[]}`), nil
+		case "死亡筆記":
+			return posterLookupJSONResponse(request, `{"data":[{"id":902026,"type":6,"name_cn":"死亡筆記","date":"2026-03-01","images":{"large":"https://lain.bgm.tv/pic/cover/death-note-2026.jpg"}}]}`), nil
+		default:
+			t.Fatalf("unexpected poster search keyword %q", payload.Keyword)
+			return nil, errors.New("unexpected keyword")
+		}
+	})}
+	downloader := &Downloader{client: client, cfg: defaultConfig()}
+	address, err := downloader.bangumiPosterAddress(context.Background(), nativeDrama{
+		Title: "死亡筆記 2026", Category: "劇集", OnlineDate: "2026",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if address != expected {
+		t.Fatalf("Bangumi poster = %q, want %q", address, expected)
+	}
+	if requests != 2 {
+		t.Fatalf("Bangumi requests = %d, want original title plus year-free title", requests)
+	}
+}
+
 func TestBangumiPosterAddressSupportsVarietyAndSeasonSpecificSeries(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -298,8 +407,12 @@ func TestBangumiPosterAddressRejectsAmbiguousAndNonExactTitles(t *testing.T) {
 
 func TestBangumiPosterAddressRejectsMismatchedReleaseYear(t *testing.T) {
 	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
+		// Phase 11: a unique exact title+type match is accepted despite a
+		// one-year catalog discrepancy; with two exact candidates the year
+		// must still disambiguate, and neither matches here.
 		return posterLookupJSONResponse(request, `{"data":[
-			{"id":301,"type":6,"name_cn":"測試電影","date":"2024-01-01","images":{"large":"https://lain.bgm.tv/301.jpg"}}
+			{"id":301,"type":6,"name_cn":"測試電影","date":"2024-01-01","images":{"large":"https://lain.bgm.tv/301.jpg"}},
+			{"id":302,"type":6,"name_cn":"測試電影","date":"2023-01-01","images":{"large":"https://lain.bgm.tv/302.jpg"}}
 		]}`), nil
 	})}
 	downloader := &Downloader{client: client, cfg: defaultConfig()}
@@ -340,6 +453,11 @@ func TestNativeVerifiedOfficialPosterUsesExactTitleTypeAndYear(t *testing.T) {
 			want: xiyouURL,
 		},
 		{
+			name: "Duoduo 2026 anime 萬人之上 uses verified iQIYI artwork",
+			drama: nativeDrama{ID: "duoduo:123456", Title: "萬人之上", Category: "動漫", OnlineDate: "2026"},
+			want: "https://pic2.iqiyipic.com/image/20251205/9b/cd/a_100570559_m_601_m4_400_400.jpg",
+		},
+		{
 			name: "Duoduo 87221 Single's Inferno Season 5 uses Netflix key art",
 			drama: nativeDrama{ID: "duoduo:87221", Title: "单身即地狱 第五季", Category: "剧集", OnlineDate: "2026"},
 			want: "https://resource02.ulifestyle.com.hk/ulcms/content/article/image/w1280/2026/01/20260106180130_adf32c82e8e9ede7a5f96d795e9f224666da43bd.jpg",
@@ -362,7 +480,7 @@ func TestNativeVerifiedOfficialPosterUsesExactTitleTypeAndYear(t *testing.T) {
 		{
 			name: "Duoduo 1192 奉子成婚 uses the official 2025 anime key visual",
 			drama: nativeDrama{ID: "duoduo:1192", Title: "奉子成婚", Category: "動漫", Tags: []string{"日本動漫"}, OnlineDate: "2025"},
-			want: "https://dekichaumade-kon.af-original.com/wp-content/themes/template/img/visual.jpg",
+			want: "https://image.pmgstatic.com/cache/resized/w663/files/images/film/posters/170/203/170203811_rde8py.jpg",
 		},
 		{
 			name: "Duoduo 66452 逆愛2後會無期 uses exact-record archive artwork as fallback",
@@ -382,6 +500,117 @@ func TestNativeVerifiedOfficialPosterUsesExactTitleTypeAndYear(t *testing.T) {
 				t.Fatalf("external poster = %q, err=%v; want %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestDuoduoKnownMissingAnimeTitlesUseVerifiedKeyArt(t *testing.T) {
+	cases := []struct {
+		name  string
+		title string
+		year  string
+		want  string
+	}{
+		{
+			name: "Takamine-san",
+			title: "鷹峰同學請穿上衣服",
+			year: "2025",
+			want: "https://thetv.jp/i/pgw/series_images/0001051910_k.jpg?w=716",
+		},
+		{
+			name: "Share House's Secret Rule",
+			title: "只能觸控一分鐘哦",
+			year: "2025",
+			want: "https://nami.news/wordpress/wp-content/uploads/2024/11/1-funkan-Dake-Iretemo-Ii-yo%E2%80%A6Share-House-no-Himitsu-Rule-Anime-Key-Visual.webp",
+		},
+		{
+			name: "Attack on Titan Season 1",
+			title: "進擊的巨人第一季",
+			year: "2013",
+			want: "https://images.justwatch.com/poster/130288291/s718/season-1.jpg",
+		},
+		{
+			name: "Soul Land 2",
+			title: "斗羅大陸第二季",
+			year: "2023",
+			want: "https://storage.moegirl.org.cn/moegirl/commons/9/93/Dldl2jstm.jpg",
+		},
+		{
+			name: "Wan Ren Zhi Shang 2026",
+			title: "萬人之上",
+			year: "2026",
+			want: "https://pic2.iqiyipic.com/image/20251205/9b/cd/a_100570559_m_601_m4_400_400.jpg",
+		},
+		{
+			name: "Death Note 2026 Duoduo item",
+			title: "死亡筆記-1",
+			year: "2026",
+			want: "https://m.iqiyipic.com/u1/image/20260416/d8/20/pv_8099969920810500_d_601_720_405.webp",
+		},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			drama := nativeDrama{
+				ID: fmt.Sprintf("duoduo:%d", 99000+i), Source: sourceDuoduo,
+				Title: tc.title, Category: "動漫", OnlineDate: tc.year,
+			}
+			addresses := nativePreferredOfficialPosterAddresses(drama)
+			if len(addresses) == 0 || addresses[0] != tc.want {
+				t.Fatalf("preferred artwork = %#v, want first address %q", addresses, tc.want)
+			}
+			wrongSource := drama
+			wrongSource.ID = fmt.Sprintf("ikanbot:%d", 99000+i)
+			if _, ok := nativeVerifiedOfficialPosterEntry(wrongSource); ok {
+				t.Fatalf("title %q unexpectedly matched outside Duoduo", tc.title)
+			}
+		})
+	}
+}
+
+func TestDuoduoOfficialPosterRetriesVerifiedMirrorWhenOfficialHostFails(t *testing.T) {
+	image := posterTestJPEG(t)
+	var requestedHosts []string
+	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
+		requestedHosts = append(requestedHosts, request.URL.Host)
+		switch request.URL.Host {
+		case "image.pmgstatic.com", "dekichaumade-kon.af-original.com":
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header: make(http.Header),
+				Body: io.NopCloser(strings.NewReader("poster mirror unavailable")),
+				Request: request,
+			}, nil
+		case "images.anime-sommelier.com":
+			return posterLookupJSONResponse(request, string(image)), nil
+		default:
+			return nil, errors.New("unexpected poster host: " + request.URL.Host)
+		}
+	})}
+	downloader := &Downloader{client: client, cfg: defaultConfig()}
+	cache := newNativeCoverCache(t.TempDir(), downloader)
+	path, err := cache.load(context.Background(), nativeDrama{
+		ID: "duoduo:99124", Source: sourceDuoduo, Title: "奉子成婚",
+		Category: "動漫", Tags: []string{"日本動漫"}, OnlineDate: "2025",
+		Cover: "https://provider.example.test/invalid-cover.jpg",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(body, image) {
+		t.Fatalf("verified mirror artwork was not cached: %v", err)
+	}
+	wantHosts := []string{
+		"image.pmgstatic.com",
+		"dekichaumade-kon.af-original.com",
+		"images.anime-sommelier.com",
+	}
+	if len(requestedHosts) != len(wantHosts) {
+		t.Fatalf("poster fallback hosts = %#v, want %#v", requestedHosts, wantHosts)
+	}
+	for i, host := range wantHosts {
+		if requestedHosts[i] != host {
+			t.Fatalf("poster fallback host %d = %q, want %q", i, requestedHosts[i], host)
+		}
 	}
 }
 
@@ -414,7 +643,27 @@ func TestNativePreferredOfficialPosterIsRestrictedToExactUserReportedRecords(t *
 		{
 			name: "奉子成婚 2025 Japanese anime",
 			drama: nativeDrama{ID: "duoduo:1192", Title: "奉子成婚", Category: "動漫", Tags: []string{"日本動漫"}, OnlineDate: "2025"},
-			want: "https://dekichaumade-kon.af-original.com/wp-content/themes/template/img/visual.jpg",
+			want: "https://image.pmgstatic.com/cache/resized/w663/files/images/film/posters/170/203/170203811_rde8py.jpg",
+		},
+		{
+			name: "奉子成婚 duplicate Duoduo ID with verified title/type/year",
+			drama: nativeDrama{ID: "duoduo:99123", Title: "奉子成婚", Category: "動漫", Tags: []string{"日本動漫"}, OnlineDate: "2025"},
+			want: "https://image.pmgstatic.com/cache/resized/w663/files/images/film/posters/170/203/170203811_rde8py.jpg",
+		},
+		{
+			name: "奉子成婚 accepts missing Duoduo catalogue year with exact anime title",
+			drama: nativeDrama{ID: "duoduo:99124", Title: "デキちゃうまで婚", Category: "動漫", Tags: []string{"日本動漫"}},
+			want: "https://image.pmgstatic.com/cache/resized/w663/files/images/film/posters/170/203/170203811_rde8py.jpg",
+		},
+		{
+			name: "萬人之上 exact Duoduo 2026 anime",
+			drama: nativeDrama{ID: "duoduo:99201", Title: "萬人之上", Category: "動漫", OnlineDate: "2026"},
+			want: "https://pic2.iqiyipic.com/image/20251205/9b/cd/a_100570559_m_601_m4_400_400.jpg",
+		},
+		{
+			name: "死亡筆記-1 exact Duoduo 2026 item",
+			drama: nativeDrama{ID: "duoduo:99202", Title: "死亡筆記-1", OnlineDate: "2026"},
+			want: "https://m.iqiyipic.com/u1/image/20260416/d8/20/pv_8099969920810500_d_601_720_405.webp",
 		},
 	}
 	for _, tc := range tests {
@@ -449,7 +698,6 @@ func TestNativeVerifiedOfficialPosterRejectsWrongTitleTypeAndYear(t *testing.T) 
 		{ID: "duoduo:1193", Title: "奉子成婚", Category: "劇集", OnlineDate: "2001"},
 		{ID: "duoduo:1192", Title: "奉子成婚", Category: "劇集", OnlineDate: "2025"},
 		{ID: "duoduo:1192", Title: "奉子成婚", Category: "動漫", Tags: []string{"日本動漫"}, OnlineDate: "2001"},
-		{ID: "duoduo:1192", Title: "奉子成婚", Category: "動漫", Tags: []string{"日本動漫"}},
 		{ID: "duoduo:87222", Title: "單身即地獄 第五季", Category: "劇集", OnlineDate: "2026"},
 		{ID: "duoduo:87221", Title: "單身即地獄 第四季", Category: "劇集", OnlineDate: "2025"},
 		{ID: "duoduo:59903", Title: "明星大偵探 第二季", Category: "綜藝", OnlineDate: "2017"},
@@ -463,6 +711,14 @@ func TestNativeVerifiedOfficialPosterRejectsWrongTitleTypeAndYear(t *testing.T) 
 		{ID: "duoduo:1192", Title: "奉子不成婚", Category: "電影", OnlineDate: "2016"},
 		{ID: "duoduo:66453", Title: "逆愛2後會無期", Category: "愛情", OnlineDate: "2014"},
 		{ID: "duoduo:66452", Title: "其他作品", Category: "愛情", OnlineDate: "2014"},
+		{ID: "duoduo:99200", Title: "死亡筆記-1", OnlineDate: "2006"},
+		{ID: "duoduo:99200", Title: "死亡筆記-1"},
+		{ID: "duoduo:99200", Title: "死亡筆記 2026", OnlineDate: "2025"},
+		{ID: "ikanbot:99200", Title: "死亡筆記-1", OnlineDate: "2026"},
+		{ID: "retired-source:99200", Title: "死亡筆記", OnlineDate: "2026"},
+		{ID: "ikanbot:99201", Title: "萬人之上", Category: "動漫", OnlineDate: "2026"},
+		{ID: "duoduo:99201", Title: "萬人之上", Category: "電影", OnlineDate: "2026"},
+		{ID: "duoduo:99201", Title: "萬人之上", Category: "動漫", OnlineDate: "2025"},
 	}
 	for _, drama := range cases {
 		if address, ok := nativeVerifiedOfficialPosterAddress(drama); ok {
@@ -502,7 +758,7 @@ func TestNativeNormalizeRetainsAlternativePosterFields(t *testing.T) {
 }
 
 func TestNativeCoverLoadTriesCatalogueVariantBeforeMetadataRepair(t *testing.T) {
-	image := posterTestPNG(t)
+	image := posterTestPNGSize(t, 120, 180)
 	var requests []string
 	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
 		requests = append(requests, request.URL.Host)
@@ -798,7 +1054,7 @@ func TestDuoduoExternalDoubanPosterKeepsDoubanReferer(t *testing.T) {
 func TestDuoduoSatanTheDarkPosterLoadsThroughNativeCache(t *testing.T) {
 	const poster = "https://img9.doubanio.com/view/photo/s_ratio_poster/public/p2932687546.jpg"
 	edge := duoduoPosterProxyURL(poster)
-	imageBytes := posterTestJPEG(t)
+	imageBytes := posterTestJPEGSize(t, 120, 180)
 	var seenReferer, seenAddress string
 	var originCalls, edgeCalls int
 	var unexpectedURLs []string
@@ -1044,7 +1300,7 @@ func TestExternalPosterAddressFallsBackToBangumiWhenDoubanIsDenied(t *testing.T)
 
 func TestDuoduoPosterDecodeFailureFallsBackFromEdgeToOrigin(t *testing.T) {
 	const poster = "https://img.example.test/poster.jpg"
-	validImage := posterTestJPEG(t)
+	validImage := posterTestJPEGSize(t, 120, 180)
 	invalidEdgeImage := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
 	var edgeCalls, originCalls int
 	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
@@ -1248,6 +1504,17 @@ func TestValidNativeCoverURLRejectsZXKIImageAPI(t *testing.T) {
 	}
 	if validNativeCoverURL(address) {
 		t.Fatal("paid API gateway must not be treated as a public image CDN")
+	}
+}
+
+func TestNativeVerifiedOfficialPosterRejectsWrongTypeOrYear(t *testing.T) {
+	for _, invalid := range []nativeDrama{
+		{ID: "duoduo:123456", Title: "萬人之上", Category: "劇集", OnlineDate: "2026"},
+		{ID: "duoduo:123456", Title: "萬人之上", Category: "動漫", OnlineDate: "2025"},
+	} {
+		if _, ok := nativeVerifiedOfficialPosterAddress(invalid); ok {
+			t.Fatalf("unverified category/year received the 萬人之上 artwork: %+v", invalid)
+		}
 	}
 }
 
@@ -1601,5 +1868,270 @@ func TestDuoduoYongshengOfficialArtworkOverridesAntiHotlinkCache(t *testing.T) {
 	}
 	if originalRequests != 0 {
 		t.Fatalf("anti-hotlink provider image was requested %d times before official override", originalRequests)
+	}
+}
+
+
+func TestPosterTitleVariantsIncludeVerifiedLocalizedAnimeAliases(t *testing.T) {
+	cases := []struct {
+		title   string
+		aliases []string
+	}{
+		{
+			title: "鷹峰同學請穿上衣服",
+			aliases: []string{"鹰峰同学请穿上衣服", "拜託請穿上，鷹峰同學", "履いてください、鷹峰さん", "Please Put Them On, Takamine-san"},
+		},
+		{
+			title: "只能觸控一分鐘哦",
+			aliases: []string{"只能触摸一分钟哦", "「1分間だけ触れてもいいよ...」シェアハウスの秘密ルール。", "The Share House's Secret Rule"},
+		},
+		{
+			title: "進擊的巨人第一季",
+			aliases: []string{"進撃の巨人", "Attack on Titan", "Shingeki no Kyojin"},
+		},
+		{
+			title: "斗羅大陸第二季",
+			aliases: []string{"斗罗大陆", "Soul Land", "Douluo Dalu"},
+		},
+		{
+			title: "奉子成婚",
+			aliases: []string{"デキちゃうまで婚", "Deki Chau Made Kon", "Marry Me, Let's Have a Baby!"},
+		},
+		{
+			title: "永生之大道歸一",
+			aliases: []string{"永生之大道归一", "永生大道归一", "Immortality: Tao Returns to One"},
+		},
+		{
+			title: "25歲的女高中生",
+			aliases: []string{"25岁的女高中生", "25歳の女子高生", "25-sai no Joshi Kousei"},
+		},
+		{
+			title: "蘇東坡與杭州的故事",
+			aliases: []string{"苏东坡与杭州的故事", "Su Dongpo and the Story of Hangzhou"},
+		},
+		{
+			title: "電鋸人",
+			aliases: []string{"电锯人", "鏈鋸人", "チェンソーマン", "Chainsaw Man"},
+		},
+		{
+			title: "死亡筆記 2006",
+			aliases: []string{"死亡筆記", "死亡笔记", "デスノート", "Death Note", "Death Note (2006)"},
+		},
+		{
+			title: "凡人修先傳：虛天戰紀",
+			aliases: []string{"凡人修仙傳：虛天戰紀", "凡人修仙传：虚天战纪", "凡人修仙傳之虛天戰紀"},
+		},
+		{
+			title: "凡人修仙傳(重製版)",
+			aliases: []string{"凡人修仙傳（重製版）", "凡人修仙传(重制版)"},
+		},
+		{
+			title: "相親物件是自己的學生",
+			aliases: []string{"相親對象是自己的學生", "相亲对象是自己的学生"},
+		},
+		{
+			title: "強勢的問題兒童",
+			aliases: []string{"强势的问题儿童", "強勢問題兒童"},
+		},
+	}
+	for _, test := range cases {
+		variants := posterTitleVariants(test.title)
+		for _, alias := range test.aliases {
+			found := false
+			for _, variant := range variants {
+				if normalizeBangumiPosterTitle(variant) == normalizeBangumiPosterTitle(alias) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("posterTitleVariants(%q) is missing exact alias %q: %#v", test.title, alias, variants)
+			}
+			if !nativePosterTitleMatches(test.title, alias) {
+				t.Errorf("exact localized alias %q did not match source title %q", alias, test.title)
+			}
+		}
+	}
+}
+
+func TestBangumiPosterAddressRetriesVerifiedJapaneseTitleAlias(t *testing.T) {
+	const expected = "https://lain.bgm.tv/pic/cover/takamine.jpg"
+	var requested []string
+	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
+		var payload bangumiPosterSearchRequest
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		requested = append(requested, payload.Keyword)
+		if len(payload.Filter.Type) != 1 || payload.Filter.Type[0] != 2 {
+			t.Fatalf("anime type filter was not retained: %#v", payload.Filter.Type)
+		}
+		if payload.Keyword != "履いてください、鷹峰さん" {
+			return posterLookupJSONResponse(request, `{"data":[]}`), nil
+		}
+		return posterLookupJSONResponse(request, `{
+			"data":[{
+				"id":525733,
+				"type":2,
+				"name":"履いてください、鷹峰さん",
+				"date":"2025-04-02",
+				"images":{"large":"`+expected+`"}
+			}]
+		}`), nil
+	})}
+	downloader := &Downloader{client: client, cfg: defaultConfig()}
+	address, err := downloader.bangumiPosterAddress(context.Background(), nativeDrama{
+		Title: "鷹峰同學請穿上衣服", Category: "動漫", OnlineDate: "2025",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if address != expected {
+		t.Fatalf("Bangumi poster = %q, want %q", address, expected)
+	}
+	foundJapaneseQuery := false
+	for _, keyword := range requested {
+		if keyword == "履いてください、鷹峰さん" {
+			foundJapaneseQuery = true
+		}
+	}
+	if !foundJapaneseQuery {
+		t.Fatalf("Bangumi lookup did not try the verified Japanese title alias: %#v", requested)
+	}
+}
+
+
+func TestNativeCoverOriginRefererSupportsAFOriginalImages(t *testing.T) {
+	for _, host := range []string{
+		"dekichaumade-kon.af-original.com",
+		"ipufure.af-original.com",
+	} {
+		address := "https://" + host + "/wp-content/themes/template/img/visual.jpg"
+		if got, want := nativeCoverOriginReferer(address), "https://"+host+"/"; got != want {
+			t.Errorf("AF Original Referer for %s = %q, want %q", host, got, want)
+		}
+		if got, want := nativeCoverRefererForDrama(&Downloader{}, nativeDrama{
+			ID: "duoduo:1192", Source: sourceDuoduo, Title: "奉子成婚",
+		}, address), "https://"+host+"/"; got != want {
+			t.Errorf("Duoduo AF Original Referer for %s = %q, want %q", host, got, want)
+		}
+	}
+}
+
+
+func TestDuoduoSimplifiedAnimeCategoryEnablesPosterRecovery(t *testing.T) {
+	drama := nativeDrama{
+		ID: "duoduo:1192", Title: "奉子成婚",
+		Category: "動漫", OnlineDate: "2025",
+	}
+	if !nativePosterIsAnime(drama) {
+		t.Fatal("simplified Duoduo anime category was not recognized")
+	}
+	types := bangumiPosterSubjectTypes(drama)
+	if len(types) != 1 || types[0] != 2 {
+		t.Fatalf("Bangumi subject types = %#v, want anime-only type [2]", types)
+	}
+	const expectedPrimary = "https://image.pmgstatic.com/cache/resized/w663/files/images/film/posters/170/203/170203811_rde8py.jpg"
+	const expectedOfficialFallback = "https://dekichaumade-kon.af-original.com/wp-content/themes/template/img/visual.jpg"
+	addresses := nativePreferredOfficialPosterAddresses(drama)
+	if len(addresses) == 0 || addresses[0] != expectedPrimary {
+		t.Fatalf("preferred official anime poster addresses = %#v; want primary %q", addresses, expectedPrimary)
+	}
+	hasOfficialFallback := false
+	for _, address := range addresses[1:] {
+		if address == expectedOfficialFallback {
+			hasOfficialFallback = true
+			break
+		}
+	}
+	if !hasOfficialFallback {
+		t.Fatalf("official anime image missing from fallback addresses: %#v", addresses)
+	}
+}
+
+
+func TestExternalPosterAddressUsesAniListBeforeBroadDoubanAnimeSearch(t *testing.T) {
+	const expected = "https://anilist.co/file/anilistcdn/media/anime/cover/large/frieren.jpg"
+	var bangumiCalls, aniListCalls int
+	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Host {
+		case "api.bgm.tv":
+			bangumiCalls++
+			return posterLookupJSONResponse(request, `{"data":[]}`), nil
+		case "graphql.anilist.co":
+			aniListCalls++
+			return posterLookupJSONResponse(request, `{
+				"data":{"Page":{"media":[{
+					"id":154587,
+					"title":{"native":"葬送のフリーレン","romaji":"Sousou no Frieren","english":"Frieren: Beyond Journey's End"},
+					"synonyms":["葬送的芙莉莲"],
+					"startDate":{"year":2023},
+					"coverImage":{"extraLarge":"https://anilist.co/file/anilistcdn/media/anime/cover/large/frieren.jpg"}
+				}]}}
+			}`), nil
+		case "movie.douban.com":
+			t.Fatal("anime-specific AniList lookup should run before broad Douban suggestions")
+		}
+		return nil, fmt.Errorf("unexpected poster lookup host: %s", request.URL.Host)
+	})}
+	downloader := &Downloader{client: client, cfg: defaultConfig()}
+	address, err := downloader.externalPosterAddress(context.Background(), nativeDrama{
+		ID: "duoduo:154587", Source: sourceDuoduo,
+		Title: "葬送的芙莉蓮", Category: "動漫", OnlineDate: "2023",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if address != expected {
+		t.Fatalf("external anime poster = %q, want %q", address, expected)
+	}
+	if bangumiCalls == 0 || aniListCalls == 0 {
+		t.Fatalf("anime poster fallback order was not exercised: Bangumi=%d AniList=%d", bangumiCalls, aniListCalls)
+	}
+}
+
+
+func TestNativePosterMatcherRecognizesTaiwanSeriesCategoryAliases(t *testing.T) {
+	for _, category := range []string{"影集", "連續劇", "韓劇", "日劇", "劇集"} {
+		drama := nativeDrama{Title: "測試影集", Category: category}
+		if !nativePosterIsTVSeries(drama) {
+			t.Errorf("category %q was not recognized as a TV series", category)
+		}
+		if !nativePosterTypeCompatible(drama, "tv") {
+			t.Errorf("category %q was rejected as a TV poster type", category)
+		}
+	}
+}
+
+
+func TestProviderCoverPlaceholderFilterIsSourceScoped(t *testing.T) {
+	for _, address := range []string{
+		"https://img.example.test/loading.gif",
+		"https://img.example.test/placeholder.png",
+		"https://img.example.test/default-cover.jpg",
+		"https://img.example.test/blank.gif",
+	} {
+		if !providerCoverLooksLikePlaceholder(address) {
+			t.Errorf("placeholder address %q was not recognized", address)
+		}
+	}
+	for _, address := range []string{
+		"https://img.example.test/anime-poster.webp",
+		"https://img.example.test/poster-2026.jpg?token=loading",
+	} {
+		if providerCoverLooksLikePlaceholder(address) {
+			t.Errorf("valid artwork address %q was rejected", address)
+		}
+	}
+	// Shared metadata normalization must remain neutral: only an individual
+	// provider parser may decide whether a URL is a known placeholder.
+	got := providerCoverAddresses([]any{
+		"https://img.example.test/loading.gif",
+		"https://img.example.test/poster.webp",
+	}, "https://img.example.test/")
+	if len(got) != 2 ||
+		got[0] != "https://img.example.test/loading.gif" ||
+		got[1] != "https://img.example.test/poster.webp" {
+		t.Fatalf("shared cover URL normalization filtered provider data: %#v", got)
 	}
 }

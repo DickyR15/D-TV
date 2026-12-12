@@ -41,8 +41,24 @@ class PlaybackLoader {
   Future<PlaybackPlan?> fallback(PlaybackPlan current) =>
       _load(() => repository.fallback(current));
 
-  Future<PlaybackPlan?> use(PlaybackPlan prepared) =>
-      _load(() async => prepared);
+  /// Takes ownership even if cancellation prevents the prepared resolver
+  /// from running. Once handed to _load, its late-result cleanup owns it.
+  Future<PlaybackPlan?> use(PlaybackPlan prepared) async {
+    var handedToResolver = false;
+    try {
+      return await _load(() async {
+        handedToResolver = true;
+        return prepared;
+      });
+    } finally {
+      if (!handedToResolver) {
+        // Cleanup must not extend the failed resolution deadline.
+        unawaited(Future<void>.sync(
+          () => repository.release(prepared.session),
+        ).catchError((Object _) {}));
+      }
+    }
+  }
 
   Future<PlaybackPlan?> _load(Future<PlaybackPlan> Function() resolve) async {
     if (_closed) {

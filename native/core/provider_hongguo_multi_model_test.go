@@ -74,6 +74,51 @@ func TestHongguoFallbackResponseSelectsPlayableMedia(t *testing.T) {
 	}
 }
 
+func TestResolveHongguoMultiModelResultUsesValidatedFallbackAPIWhenVideoListCannotPlay(t *testing.T) {
+	const videoID = "123456"
+	const fallbackURL = "https://api5-normal-sinfonlineb.fqnovel.com/aweme/v1/play/?force_fids=legacy"
+	var fallbackCalls int
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		fallbackCalls++
+		if request.URL.Host != "api5-normal-sinfonlineb.fqnovel.com" ||
+			request.URL.Path != "/aweme/v1/play/" {
+			t.Errorf("unexpected fallback host/path: %s", request.URL)
+		}
+		query := request.URL.Query()
+		if query.Get("force_fids") != "" || query.Get("format_type") != "mp4" || query.Get("codec_type") != "1" {
+			t.Errorf("fallback query was not normalized: %v", query)
+		}
+		body := `{"code":0,"video_info":{"data":{"video_list":[{"main_url":"https://media.test/from-fallback.mp4","video_meta":{"codec_type":"h264","definition":"720p"}}]}}}`
+		return sourceFixtureResponse(request, http.StatusOK, body), nil
+	})
+	response := map[string]any{
+		"code": 0,
+		"data": map[string]any{
+			videoID: map[string]any{
+				"video_model": map[string]any{
+					"fallback_api": fallbackURL,
+					"video_list": []any{
+						map[string]any{
+							"main_url": "https://media.test/h266-only.mp4",
+							"video_meta": map[string]any{"codec_type": "bytevc2"},
+						},
+					},
+				},
+			},
+		},
+	}
+	media, err := d.resolveHongguoMultiModelResult(context.Background(), response, videoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if media.URL != "https://media.test/from-fallback.mp4" {
+		t.Fatalf("fallback media URL=%q", media.URL)
+	}
+	if fallbackCalls != 1 {
+		t.Fatalf("fallback API calls=%d, want one", fallbackCalls)
+	}
+}
+
 func TestResolveHongguoMultiModelMediaUsesDocumentedV1Endpoint(t *testing.T) {
 	const videoID = "123456"
 	var calls []string
@@ -221,4 +266,35 @@ func TestHongguoMediaSelectionDistinguishesH266FromOtherUnavailableMedia(t *test
 		map[string]any{"video_meta":map[string]any{"codec_type":"h264"}},
 	}})
 	if errors.Is(err,errHongguoH266Only){t.Fatalf("missing-address result must not look like H266: %v",err)}
+}
+
+func TestHongguoV108ScopedModelEnvelopes(t *testing.T) {
+	const vid = "7710822671759461439"
+	const other = "7710822671759461440"
+	model := map[string]any{"video_list": []any{map[string]any{
+		"main_url": "https://media.test/full.mp4",
+		"video_meta": map[string]any{"codec_type": "h264", "definition": "1080p"},
+	}}}
+	entry := map[string]any{"video_model": model}
+	for _, scope := range []string{"video_model_data", "1004"} {
+		t.Run(scope, func(t *testing.T) {
+			response := map[string]any{"data": map[string]any{scope: map[string]any{vid: entry}}}
+			got, err := hongguoMultiModelFromResponse(response, vid)
+			if err != nil || !reflect.DeepEqual(got, model) {
+				t.Fatalf("scoped episode model not parsed: %v", err)
+			}
+			if !reflect.DeepEqual(hongguoPlaybackEpisodeEntry(response, vid, false), entry) {
+				t.Fatal("V5 parser lost scoped episode")
+			}
+			wrong := map[string]any{"data": map[string]any{
+				scope: map[string]any{other: entry}, "video_model": model,
+			}}
+			if _, err := hongguoMultiModelFromResponse(wrong, vid); err == nil {
+				t.Fatal("wrong episode accepted through unscoped fallback")
+			}
+			if len(hongguoPlaybackEpisodeEntry(wrong, vid, true)) != 0 {
+				t.Fatal("single model parser accepted wrong scoped episode")
+			}
+		})
+	}
 }

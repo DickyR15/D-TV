@@ -658,10 +658,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      final poster = find.ancestor(
-        of: find.text('測試短劇'),
-        matching: find.byType(RemoteTarget),
-      );
+      // The cover placeholder also carries the title; all matches are
+      // the same poster target.
+      final poster = find
+          .ancestor(
+            of: find.text('測試短劇'),
+            matching: find.byType(RemoteTarget),
+          )
+          .first;
       expect(poster, findsOneWidget);
       final target = tester.widget<RemoteTarget>(poster);
 

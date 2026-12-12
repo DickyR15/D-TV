@@ -15,7 +15,12 @@ import (
 
 type nativePreloadKey struct{}
 
-const nativePreloadLimit = 4 << 20
+// Phase 11: cap next-episode prefetch at 1MiB / 3s (was 4MiB / 6s). On a
+// single-route source the old budget spent seconds warming bytes the
+// player may never reach, delaying the preload result itself; 1MiB still
+// covers the playlist, key and the start of the first segment.
+const nativePreloadLimit = 1 << 20
+const nativePreloadTimeout = 3 * time.Second
 
 func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput) (nativePlan, error) {
 	ctx = context.WithValue(ctx, backgroundCatalogKey{}, true)
@@ -24,20 +29,40 @@ func (engine *nativeEngine) nativePreload(ctx context.Context, input nativeInput
 	if err != nil || plan.Local {
 		return plan, err
 	}
-	engine.mu.Lock()
-	choice, exists := engine.playbacks[plan.Session]
-	stream := engine.stream
-	engine.mu.Unlock()
-	if exists && stream != nil && choice.streamSession != "" {
-		warming, cancel := context.WithTimeout(ctx, 6*time.Second)
-		plan.PrefetchedBytes = stream.nativePrefetch(warming, choice.streamSession, plan.URL, input.Quality)
-		cancel()
+	if plan.FullEpisodeUnverified {
+		engine.nativeReleasePlayback(plan.Session)
+		return nativePlan{}, fmt.Errorf("公開影片尚未確認為完整正片，不進行預載")
 	}
 	if err := ctx.Err(); err != nil {
 		engine.nativeReleasePlayback(plan.Session)
 		return nativePlan{}, err
 	}
+	engine.startPreloadWarming(ctx, plan, input.Quality)
 	return plan, nil
+}
+
+// startPreloadWarming warms the prepared plan's stream session in the
+// background. Phase 12 measurement: synchronous warming delayed the
+// prepared plan by 0.2-1.8s after the resolve itself had finished, so a
+// next-episode tap in that window missed the preload and resolved again.
+// The plan is returned immediately; warming keeps the same 1MiB/3s budget,
+// releasing the session cancels it via session.ctx, and the player reads
+// warmed assets through the same session. PrefetchedBytes therefore stays
+// 0 in the returned plan. Returns whether warming was launched.
+func (engine *nativeEngine) startPreloadWarming(ctx context.Context, plan nativePlan, quality int) bool {
+	engine.mu.Lock()
+	choice, exists := engine.playbacks[plan.Session]
+	stream := engine.stream
+	engine.mu.Unlock()
+	if !exists || stream == nil || choice.streamSession == "" {
+		return false
+	}
+	warming, cancel := context.WithTimeout(context.WithoutCancel(ctx), nativePreloadTimeout)
+	go func() {
+		defer cancel()
+		stream.nativePrefetch(warming, choice.streamSession, plan.URL, quality)
+	}()
+	return true
 }
 
 func (stream *nativeStreamServer) nativePrefetch(ctx context.Context, token, entry string, quality int) int64 {
@@ -60,7 +85,7 @@ func (stream *nativeStreamServer) nativePrefetch(ctx context.Context, token, ent
 		}
 		visited[local] = true
 		parsed, err := url.Parse(local)
-		if err != nil || !strings.HasPrefix(local, stream.address+"/"+token+"/") {
+		if err != nil || !strings.HasPrefix(local, session.origin+"/"+token+"/") {
 			return false
 		}
 		id := strings.TrimPrefix(parsed.Path, "/"+token+"/")

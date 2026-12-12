@@ -49,6 +49,77 @@ func TestHongguoBackupAddressesAndCodecAlternatives(t *testing.T) {
 	}
 }
 
+func TestNativePlaybackChoicesKeepAllQualitiesForEveryProvider(t *testing.T) {
+	media := providerMedia{
+		URL: "https://provider.test/360p.m3u8",
+		Quality: 360,
+		Variants: []providerMedia{
+			{URL: "https://provider.test/480p.m3u8", Quality: 480},
+			{URL: "https://provider.test/720p.m3u8", Quality: 720},
+			{URL: "https://provider.test/1080p.m3u8", Quality: 1080},
+			{URL: "https://provider.test/unknown.m3u8"},
+		},
+	}
+	choice := nativePlaybackChoices(media, 0)
+	var got []int
+	for _, option := range choice.media {
+		got = append(got, option.Quality)
+	}
+	if !reflect.DeepEqual(got, []int{1080, 720, 480, 360, 0}) {
+		t.Fatalf("playback qualities=%v, want [1080 720 480 360 0]", got)
+	}
+	if !reflect.DeepEqual(choice.qualities, []int{1080, 720, 480, 360}) {
+		t.Fatalf("quality menu=%v, want [1080 720 480 360]", choice.qualities)
+	}
+	if selected := nativePlaybackChoices(media, 480); len(selected.media) != 1 || selected.media[0].Quality != 480 {
+		t.Fatalf("a saved 480p preference should select 480p, got %+v", selected.media)
+	}
+	if selected := nativePlaybackChoices(media, 720); len(selected.media) != 1 || selected.media[0].Quality != 720 {
+		t.Fatalf("manual 720p selection was not preserved: %+v", selected.media)
+	}
+}
+
+func TestNativePlaybackChoicesInferQualityFromDirectProviderURLs(t *testing.T) {
+	choice := nativePlaybackChoices(providerMedia{
+		URL: "https://cdn.test/360p/video.mp4",
+		Variants: []providerMedia{
+			{URL: "https://cdn.test/480p/video.mp4"},
+			{URL: "https://cdn.test/720p/video.mp4"},
+			{URL: "https://cdn.test/video_1080p.mp4"},
+			{URL: "https://cdn.test/adaptive/video.mp4"},
+		},
+	}, 0)
+	var got []int
+	for _, option := range choice.media {
+		got = append(got, option.Quality)
+	}
+	if !reflect.DeepEqual(got, []int{1080, 720, 480, 360, 0}) {
+		t.Fatalf("direct URL qualities=%v, want [1080 720 480 360 0]", got)
+	}
+	if !reflect.DeepEqual(choice.qualities, []int{1080, 720, 480, 360}) {
+		t.Fatalf("direct URL quality menu=%v, want [1080 720 480 360]", choice.qualities)
+	}
+}
+
+func TestNativePlaybackRefreshRetainsAllRoutes(t *testing.T) {
+	primary := []providerMedia{
+		{URL: "https://fresh.test/480p.m3u8", Quality: 480},
+		{URL: "https://fresh.test/1080p.m3u8", Quality: 1080},
+	}
+	fallback := []providerMedia{
+		{URL: "https://old.test/360p.m3u8", Quality: 360},
+		{URL: "https://old.test/720p.m3u8", Quality: 720},
+	}
+	merged := nativeMergePlaybackRoutes(primary, fallback)
+	if len(merged) != 4 || merged[0].Quality != 480 || merged[1].Quality != 1080 || merged[2].Quality != 360 || merged[3].Quality != 720 {
+		t.Fatalf("refreshed routes lost quality variants: %+v", merged)
+	}
+	qualities := nativeMergePlaybackQualities([]int{480, 1080}, []int{360, 720})
+	if !reflect.DeepEqual(qualities, []int{1080, 720, 480, 360}) {
+		t.Fatalf("refreshed quality menu=%v, want [1080 720 480 360]", qualities)
+	}
+}
+
 func TestNativeInitialPlaybackChoiceKeepsProviderPreferredRoute(t *testing.T) {
 	media := providerMedia{
 		URL: "https://provider-first.test/episode.mp4",
@@ -278,5 +349,81 @@ func TestNativePlaybackRefreshDoesNotDropOldRoutesWhenRefreshAddsNothing(t *test
 	merged := nativeMergeRefreshedPlaybackChoice(previous, fresh, previous.media[1:])
 	if len(merged.media) != 1 || merged.media[0].URL != "https://old.test/still-available.mp4" {
 		t.Fatalf("refresh discarded the only untried old route: %+v", merged.media)
+	}
+}
+
+func TestNativeAdvancePlaybackChoicePreservesCoolingRoutes(t *testing.T) {
+	original := nativePlaybackChoice{media: []providerMedia{
+		{URL: "https://first.test/0.mp4", Quality: 1080},
+		{URL: "https://cool.test/1.mp4", Quality: 1080},
+		{URL: "https://cool.test/2.mp4", Quality: 720},
+		{URL: "https://healthy.test/3.mp4", Quality: 720},
+	}}
+	cooling := func(address string) bool { return strings.Contains(address, "cool.test") }
+	first := nativeAdvancePlaybackChoice(original, cooling)
+	if first.index != 1 || first.media[1].URL != original.media[3].URL {
+		t.Fatalf("healthy route was not prioritized: %+v", first)
+	}
+	if original.media[1].URL != "https://cool.test/1.mp4" {
+		t.Fatal("original session was mutated")
+	}
+	second := nativeAdvancePlaybackChoice(first, cooling)
+	third := nativeAdvancePlaybackChoice(second, cooling)
+	if second.index != 2 || second.media[2].URL != original.media[1].URL ||
+		third.index != 3 || third.media[3].URL != original.media[2].URL {
+		t.Fatalf("untried cooling routes were lost: %+v %+v", second, third)
+	}
+	if exhausted := nativeAdvancePlaybackChoice(third, cooling); exhausted.index != len(original.media) {
+		t.Fatal("exhausted route list did not terminate")
+	}
+}
+
+func TestHongguoAutomaticQualityKeepsHigherRoutesBeforeDowngrade(t *testing.T) {
+	choice := nativePlaybackChoice{
+		task: Task{DramaID: "hongguo:7710822671759461438"},
+		media: []providerMedia{
+			{URL: "https://first.test/video.mp4", Quality: 1080},
+			{URL: "https://cool.test/video.mp4", Quality: 1080},
+			{URL: "https://healthy-high.test/video.mp4", Quality: 1080},
+			{URL: "https://healthy-low.test/video.mp4", Quality: 720},
+		},
+	}
+	cooling := func(address string) bool { return strings.Contains(address, "cool.test") }
+	first := nativeAdvancePlaybackChoice(choice, cooling)
+	if first.index != 1 || first.media[first.index].URL != choice.media[2].URL {
+		t.Fatalf("healthy 1080p route was not preferred: %+v", first)
+	}
+	second := nativeAdvancePlaybackChoice(first, cooling)
+	if second.index != 2 || second.media[second.index].Quality != 1080 {
+		t.Fatalf("untried 1080p route was skipped: %+v", second)
+	}
+	third := nativeAdvancePlaybackChoice(second, cooling)
+	if third.index != 3 || third.media[third.index].Quality != 720 {
+		t.Fatalf("720p should be reached only after 1080p routes: %+v", third)
+	}
+	if choice.media[1].URL != "https://cool.test/video.mp4" {
+		t.Fatal("original session route ordering was mutated")
+	}
+}
+
+func TestHongguoAutomaticQualityRefreshPreservesHighestAvailable(t *testing.T) {
+	previous := nativePlaybackChoice{
+		task: Task{DramaID: "hongguo:7710822671759461438"},
+		qualities: []int{1080, 720},
+	}
+	fresh := nativePlaybackChoice{
+		media: []providerMedia{
+			{URL: "https://new.test/video.mp4", Quality: 720},
+		},
+		qualities: []int{720},
+	}
+	remaining := []providerMedia{
+		{URL: "https://old.test/video.mp4", Quality: 1080},
+		{URL: "https://other.test/video.mp4", Quality: 720},
+	}
+	merged := nativeMergeRefreshedPlaybackChoice(previous, fresh, remaining)
+	if len(merged.media) != 3 || merged.media[0].Quality != 1080 ||
+		merged.media[1].URL != fresh.media[0].URL {
+		t.Fatalf("highest available quality was lost across refresh: %+v", merged.media)
 	}
 }

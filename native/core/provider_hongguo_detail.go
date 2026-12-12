@@ -23,12 +23,19 @@ type hongguoDetailCall struct {
 }
 
 func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID string) (hongguoDetailEntry, error) {
-	if !hongguoNumericID.MatchString(seriesID) {
+	if err := ctx.Err(); err != nil {
+		return hongguoDetailEntry{}, err
+	}
+	if hongguoExactID(seriesID) == "" {
 		return hongguoDetailEntry{}, errors.New("紅果劇集 ID 無效")
 	}
 	client := downloader.hongguoClient()
 	client.mu.Lock()
-	if cached, found := client.details[seriesID]; found && time.Now().Before(cached.ExpiresAt) {
+	if err := ctx.Err(); err != nil {
+		client.mu.Unlock()
+		return hongguoDetailEntry{}, err
+	}
+	if cached, found := client.details[seriesID]; found && time.Now().Before(cached.ExpiresAt) && hongguoChaptersValid(seriesID, cached.Chapters) {
 		client.mu.Unlock()
 		return cached, nil
 	}
@@ -38,6 +45,9 @@ func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID str
 		case <-ctx.Done():
 			return hongguoDetailEntry{}, ctx.Err()
 		case <-pending.done:
+			if err := ctx.Err(); err != nil {
+				return hongguoDetailEntry{}, err
+			}
 			if (errors.Is(pending.err, context.Canceled) || errors.Is(pending.err, context.DeadlineExceeded)) && ctx.Err() == nil {
 				return downloader.hongguoAppDetail(ctx, seriesID)
 			}
@@ -51,8 +61,24 @@ func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID str
 	var entry hongguoDetailEntry
 	if err == nil {
 		entry, err = parseHongguoAppDetail(result, seriesID)
+		if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok && err==nil{
+			raw,jsErr:=manifestMetadataParse(ctx,script,"detailExport",manifestMetadataDetailProjection(result),seriesID)
+			if jsErr==nil{
+				parsed,e:=decodeManifestV1Detail(raw,seriesID,entry.Chapters)
+				jsErr=e
+				if e==nil && parsed.Drama.Title==entry.Drama.DisplayTitle(){
+					if entry.Drama.Desc==""{entry.Drama.Desc=parsed.Drama.Desc}
+					if entry.Drama.Intro==""{entry.Drama.Intro=parsed.Drama.Intro}
+				}else if e==nil{jsErr=errors.New("detail title mismatch")}
+			}
+			if jsErr==nil{downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=manifest_v1 native_snapshot=validated"})}else{downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=native fallback=parser_failed"})}
+			if ctx.Err()!=nil{err=ctx.Err()}
+		}
 	}
 	client.mu.Lock()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		entry, err = hongguoDetailEntry{}, ctxErr
+	}
 	if err == nil {
 		if len(client.details) >= 128 {
 			client.details = map[string]hongguoDetailEntry{}
@@ -78,9 +104,9 @@ func parseHongguoAppDetail(result map[string]any, seriesID string) (hongguoDetai
 	episodes := map[int]bool{}
 	for _, row := range anyList(detail["video_list"]) {
 		video, _ := row.(map[string]any)
-		videoID := mapString(video, "vid")
+		videoID := hongguoWebChapterID(video)
 		index, err := strconv.Atoi(mapString(video, "vid_index"))
-		if err != nil || index < 1 || !hongguoNumericID.MatchString(videoID) {
+		if err != nil || index < 1 || videoID == "" {
 			return entry, errors.New("紅果 App 集數編號或影片 ID 無效")
 		}
 		if identifier := mapString(video, "series_id"); identifier != "" && identifier != seriesID {

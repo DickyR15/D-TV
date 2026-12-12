@@ -79,6 +79,8 @@ subprocess.run(
     check=True,
 )
 subprocess.run([flutter, "pub", "get"], cwd=root, env=env, check=True)
+# Pre-stage official SHA-256-verified MPV JARs; Gradle retains its upstream MD5 checks.
+subprocess.run([sys.executable, str(root / "scripts" / "prepare_android_mpv.py")], cwd=root, env=env, check=True)
 
 build_args = [
     flutter,

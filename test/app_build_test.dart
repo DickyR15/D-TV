@@ -16,11 +16,11 @@ void main() {
     SharedPreferences.setMockInitialValues({'source': 'huangdou'});
     final store = testStore(await SharedPreferences.getInstance());
     expect(appSlug, 'dtv');
-    // 一般版與全片源版都預設開啟紅果、韓小圈及多多追劇。
-    expect(store.sources.length, 4);
+    // 一般版與全片源版都預設開啟紅果、韓小圈、鬼片、多多追劇及愛看機器人。
+    expect(store.sources.length, SourceSite.primaryValues.length);
     expect(
       store.sources.map((source) => source.id),
-      ['hongguo', 'hanxiaoquan', 'guipian', 'duoduo'],
+      ['hongguo', 'hanxiaoquan', 'guipian', 'duoduo', 'ikanbot'],
     );
     expect(
       SourceSite.values.any((source) => source.id == 'dsd'),
@@ -41,7 +41,11 @@ void main() {
       );
       await store.unlockAdvancedSources('source-pass-123');
       await store.setSourceEnabled('dsd', true);
-      expect(store.sources.length, 5);
+      expect(store.sources.length, SourceSite.primaryValues.length + 1);
+      expect(
+        store.sources.map((source) => source.id),
+        contains('dsd'),
+      );
       expect(store.allowsSource('dsd'), isTrue);
     } else {
       await expectLater(store.setSourceEnabled('dsd', true), throwsStateError);

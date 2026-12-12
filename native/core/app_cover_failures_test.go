@@ -8,7 +8,10 @@ import (
 )
 
 func TestNativeCoverFailureCooldownClassifiesHTTPStatus(t *testing.T) {
-	tests := []struct{ status int; want time.Duration }{
+	tests := []struct {
+		status int
+		want   time.Duration
+	}{
 		{404, 30 * time.Minute}, {410, 30 * time.Minute},
 		{403, 5 * time.Minute}, {429, 2 * time.Minute}, {503, 90 * time.Second},
 	}
@@ -27,12 +30,20 @@ func TestNativeCoverFailureCooldownIsScopedByRefererAndCanBeCleared(t *testing.T
 	cache := &nativeCoverCache{failures: make(map[string]time.Time)}
 	address := "https://images.example.test/poster.jpg"
 	referer := "https://source.example.test/play/1"
-	if cache.coverOnCooldown(address, referer) { t.Fatal("new cover URL unexpectedly cooled down") }
+	if cache.coverOnCooldown(address, referer) {
+		t.Fatal("new cover URL unexpectedly cooled down")
+	}
 	cache.noteCoverFailure(address, referer, &nativeCoverHTTPStatusError{StatusCode: 404})
-	if !cache.coverOnCooldown(address, referer) { t.Fatal("failed cover URL was not cooled down") }
-	if cache.coverOnCooldown(address, "https://other.example.test/") { t.Fatal("different Referer should have its own retry opportunity") }
+	if !cache.coverOnCooldown(address, referer) {
+		t.Fatal("failed cover URL was not cooled down")
+	}
+	if cache.coverOnCooldown(address, "https://other.example.test/") {
+		t.Fatal("different Referer should have its own retry opportunity")
+	}
 	cache.clearCoverFailure(address, referer)
-	if cache.coverOnCooldown(address, referer) { t.Fatal("successful retry did not clear cooldown") }
+	if cache.coverOnCooldown(address, referer) {
+		t.Fatal("successful retry did not clear cooldown")
+	}
 }
 
 func TestNativeCoverFailureCooldownPersistsAcrossCacheRestart(t *testing.T) {
@@ -62,10 +73,13 @@ func TestNativeCoverFailureCooldownExpires(t *testing.T) {
 	address, referer := "https://images.example.test/poster.jpg", "https://source.example.test/"
 	key := nativeCoverFailureKey(address, referer)
 	cache.failures[key] = time.Now().Add(-time.Second)
-	if cache.coverOnCooldown(address, referer) { t.Fatal("expired failure remained on cooldown") }
-	if _, ok := cache.failures[key]; ok { t.Fatal("expired failure was not removed") }
+	if cache.coverOnCooldown(address, referer) {
+		t.Fatal("expired failure remained on cooldown")
+	}
+	if _, ok := cache.failures[key]; ok {
+		t.Fatal("expired failure was not removed")
+	}
 }
-
 
 func TestPermanentMissingCoverOnlyTreatsNotFoundAsPermanent(t *testing.T) {
 	for _, status := range []int{404, 410} {
@@ -83,11 +97,10 @@ func TestPermanentMissingCoverOnlyTreatsNotFoundAsPermanent(t *testing.T) {
 	}
 }
 
-
 func TestNativeCoverNodeCooldownClassifiesOnlyTransientHostFailures(t *testing.T) {
 	tests := []struct {
 		name string
-		err error
+		err  error
 		want time.Duration
 	}{
 		{name: "not found is URL-specific", err: &nativeCoverHTTPStatusError{StatusCode: 404}, want: 0},
@@ -108,16 +121,23 @@ func TestNativeCoverNodeCooldownClassifiesOnlyTransientHostFailures(t *testing.T
 
 func TestNativeCoverNodeCooldownIsSharedByHostAndCanBeCleared(t *testing.T) {
 	cache := &nativeCoverCache{nodeFailures: make(map[string]time.Time)}
-	first := "https://wsrv.nl/?url=cdn.example.test/first.jpg"
-	second := "https://wsrv.nl/?url=cdn.example.test/second.jpg"
+	first := "https://edge.example.test/first.jpg"
+	second := "https://edge.example.test/second.jpg"
 	other := "https://origin.example.test/poster.jpg"
 
+	// One or two transient failures must not blank the whole host;
+	// the node cools only after three consecutive failures.
+	cache.noteCoverNodeFailure(first, &nativeCoverHTTPStatusError{StatusCode: 503})
+	cache.noteCoverNodeFailure(first, &nativeCoverHTTPStatusError{StatusCode: 503})
+	if cache.coverNodeOnCooldown(second) {
+		t.Fatal("node cooled before three consecutive failures")
+	}
 	cache.noteCoverNodeFailure(first, &nativeCoverHTTPStatusError{StatusCode: 503})
 	if !cache.coverNodeOnCooldown(second) {
 		t.Fatal("a second URL on the same image node did not inherit the cooldown")
 	}
 	if cache.coverNodeOnCooldown(other) {
-		t.Fatal("a different image node inherited the wsrv.nl cooldown")
+		t.Fatal("a different image node inherited the edge cooldown")
 	}
 	cache.clearCoverNodeFailure(second)
 	if cache.coverNodeOnCooldown(first) {
@@ -127,12 +147,12 @@ func TestNativeCoverNodeCooldownIsSharedByHostAndCanBeCleared(t *testing.T) {
 
 func TestNativeCoverNodeCooldownExpires(t *testing.T) {
 	cache := &nativeCoverCache{nodeFailures: map[string]time.Time{
-		"wsrv.nl": time.Now().Add(-time.Second),
+		"edge.example.test": time.Now().Add(-time.Second),
 	}}
-	if cache.coverNodeOnCooldown("https://wsrv.nl/?url=example.test/poster.jpg") {
+	if cache.coverNodeOnCooldown("https://edge.example.test/poster.jpg") {
 		t.Fatal("expired node failure remained on cooldown")
 	}
-	if _, ok := cache.nodeFailures["wsrv.nl"]; ok {
+	if _, ok := cache.nodeFailures["edge.example.test"]; ok {
 		t.Fatal("expired node failure was not removed")
 	}
 }

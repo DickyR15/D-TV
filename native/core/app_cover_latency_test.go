@@ -33,11 +33,11 @@ func TestNativeCoverLoadReusesCachedExternalFallbackAfterCacheRecreationBeforeAn
 		case "img9.doubanio.com":
 			fallbackRequests++
 			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-				Body: io.NopCloser(bytes.NewReader(fixture)),
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(fixture)),
 				ContentLength: int64(len(fixture)),
-				Request: request,
+				Request:       request,
 			}, nil
 		case "fujicreative.co.jp":
 			officialRequests++
@@ -48,8 +48,8 @@ func TestNativeCoverLoadReusesCachedExternalFallbackAfterCacheRecreationBeforeAn
 		}
 	})}
 	downloader := &Downloader{
-		client: client,
-		cfg: defaultConfig(),
+		client:        client,
+		cfg:           defaultConfig(),
 		providerHosts: map[string]string{sourceDuoduo: "https://323433ssdfd.top"},
 	}
 	directory := t.TempDir()
@@ -114,11 +114,11 @@ func TestDuoduoYongshengReusesCachedVerifiedFallbackBeforeOfficialOrOriginNetwor
 		case "img9.doubanio.com":
 			fallbackRequests++
 			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-				Body: io.NopCloser(bytes.NewReader(fixture)),
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(fixture)),
 				ContentLength: int64(len(fixture)),
-				Request: request,
+				Request:       request,
 			}, nil
 		case "i0.hdslb.com":
 			officialRequests++
@@ -129,8 +129,8 @@ func TestDuoduoYongshengReusesCachedVerifiedFallbackBeforeOfficialOrOriginNetwor
 		}
 	})}
 	downloader := &Downloader{
-		client: client,
-		cfg: defaultConfig(),
+		client:        client,
+		cfg:           defaultConfig(),
 		providerHosts: map[string]string{sourceDuoduo: "https://323433ssdfd.top"},
 	}
 	directory := t.TempDir()
@@ -234,14 +234,13 @@ func TestDuoduoPosterAttemptsReserveTimeForResizedProxy(t *testing.T) {
 	if got := nativeCoverAttemptTimeout(sourceDuoduo, "https://wsrv.nl/?url=example.test/poster.jpg"); got != 6*time.Second {
 		t.Fatalf("resized proxy timeout = %s, want 6s", got)
 	}
-	if got := nativeCoverAttemptTimeout(sourceHongguo, "https://img.example.test/poster.jpg"); got != 12*time.Second {
-		t.Fatalf("other source timeout = %s, want unchanged 12s", got)
+	if got := nativeCoverAttemptTimeout(sourceHongguo, "https://img.example.test/poster.jpg"); got != 3*time.Second {
+		t.Fatalf("hongguo attempt timeout = %s, want fail-fast 3s", got)
 	}
-	if got := nativeCoverAttemptTimeout(sourceDuoduo, "https://img9.doubanio.com/poster.jpg", "external"); got != 12*time.Second {
-		t.Fatalf("Duoduo external fallback timeout = %s, want 12s", got)
+	if got := nativeCoverAttemptTimeout(sourceDuoduo, "https://img9.doubanio.com/poster.jpg", "external"); got != 4*time.Second {
+		t.Fatalf("Duoduo external fallback timeout = %s, want 4s", got)
 	}
 }
-
 
 func TestNativeCoverExternalFallbackCacheSurvivesCacheRecreation(t *testing.T) {
 	fixture, err := os.ReadFile("../../test/fixtures/cover.jpg")
@@ -255,11 +254,11 @@ func TestNativeCoverExternalFallbackCacheSurvivesCacheRecreation(t *testing.T) {
 	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
 		requests++
 		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-			Body: io.NopCloser(bytes.NewReader(fixture)),
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:          io.NopCloser(bytes.NewReader(fixture)),
 			ContentLength: int64(len(fixture)),
-			Request: request,
+			Request:       request,
 		}, nil
 	})}
 	downloader := &Downloader{client: client, cfg: defaultConfig()}
@@ -297,7 +296,6 @@ func TestNativeCoverExternalFallbackCacheSurvivesCacheRecreation(t *testing.T) {
 		t.Fatalf("restarted cache performed %d total requests, want the original single request", requests)
 	}
 }
-
 
 func TestDuoduoPosterAttemptDiagnosticsAreUsefulAndRedacted(t *testing.T) {
 	engine, err := newNativeEngine(t.TempDir())
@@ -375,13 +373,13 @@ func TestYongshengOfficialPosterRequiresExactAnimeYearAndTitle(t *testing.T) {
 
 func TestDuoduoPosterRefererUsesBilibiliOriginButKeepsDuoduoDetailForDouban(t *testing.T) {
 	downloader := &Downloader{
-		cfg: defaultConfig(),
+		cfg:           defaultConfig(),
 		providerHosts: map[string]string{sourceDuoduo: "https://323433ssdfd.top"},
 	}
 	drama := nativeDrama{ID: "duoduo:12345", Source: sourceDuoduo, SourceID: "12345"}
 	cases := []struct {
 		address string
-		want string
+		want    string
 	}{
 		{"https://i0.hdslb.com/bfs/bangumi/image/poster.png", "https://www.bilibili.com/"},
 		{"https://img9.doubanio.com/view/photo/s_ratio_poster/public/poster.jpg", "https://323433ssdfd.top/play/12345"},
@@ -413,11 +411,11 @@ func TestPreferredYongshengPosterOverridesPreviouslyCachedHotlinkPlaceholder(t *
 			return nil, errors.New("unexpected poster host: " + request.URL.Hostname())
 		}
 		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-			Body: io.NopCloser(bytes.NewReader(fixture)),
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:          io.NopCloser(bytes.NewReader(fixture)),
 			ContentLength: int64(len(fixture)),
-			Request: request,
+			Request:       request,
 		}, nil
 	})}
 	downloader := &Downloader{
@@ -448,7 +446,6 @@ func TestPreferredYongshengPosterOverridesPreviouslyCachedHotlinkPlaceholder(t *
 	}
 }
 
-
 func TestAllRepairedDuoduoPostersReuseExternalFallbackBeforeSourceCache(t *testing.T) {
 	fixture, err := os.ReadFile("../../test/fixtures/cover.jpg")
 	if err != nil {
@@ -467,11 +464,11 @@ func TestAllRepairedDuoduoPostersReuseExternalFallbackBeforeSourceCache(t *testi
 			return posterLookupJSONResponse(request, "unexpected request"), nil
 		}
 		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-			Body: io.NopCloser(bytes.NewReader(fixture)),
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:          io.NopCloser(bytes.NewReader(fixture)),
 			ContentLength: int64(len(fixture)),
-			Request: request,
+			Request:       request,
 		}, nil
 	})}
 	downloader := &Downloader{
@@ -519,8 +516,7 @@ func TestAllRepairedDuoduoPostersReuseExternalFallbackBeforeSourceCache(t *testi
 	}
 }
 
-
-func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
+func TestDuoduoPosterPairEdgeProxyNeverNodeCooled(t *testing.T) {
 	fixture, err := os.ReadFile("../../test/fixtures/cover.jpg")
 	if err != nil {
 		t.Fatal(err)
@@ -533,11 +529,11 @@ func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
 		case "img.example.test":
 			originRequests++
 			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": []string{"image/jpeg"}},
-				Body: io.NopCloser(bytes.NewReader(fixture)),
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(fixture)),
 				ContentLength: int64(len(fixture)),
-				Request: request,
+				Request:       request,
 			}, nil
 		case "wsrv.nl":
 			edgeRequests++
@@ -549,7 +545,9 @@ func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
 	})}
 	downloader := &Downloader{client: client, cfg: defaultConfig()}
 	cache := newNativeCoverCache(t.TempDir(), downloader)
-	cache.noteCoverNodeFailure(proxyURL, &nativeCoverHTTPStatusError{StatusCode: http.StatusServiceUnavailable})
+	for i := 0; i < 3; i++ {
+		cache.noteCoverNodeFailure(proxyURL, &nativeCoverHTTPStatusError{StatusCode: http.StatusServiceUnavailable})
+	}
 
 	data, nextIndex, err := cache.downloadDuoduoPosterPair(
 		context.Background(),
@@ -565,13 +563,109 @@ func TestDuoduoPosterPairSkipsCooledEdgeNodeAndUsesOrigin(t *testing.T) {
 	if nextIndex != 2 {
 		t.Fatalf("next fallback index = %d, want 2", nextIndex)
 	}
-	if edgeRequests != 0 || originRequests != 1 {
-		t.Fatalf("requests = edge:%d origin:%d, want edge:0 origin:1", edgeRequests, originRequests)
+	// Phase 11: wsrv.nl never accumulates a node cooldown (it is the
+	// shared proxy for every origin), so the edge is still attempted
+	// after repeated failures and the origin remains the fallback.
+	if edgeRequests != 1 || originRequests != 1 {
+		t.Fatalf("requests = edge:%d origin:%d, want edge:1 origin:1", edgeRequests, originRequests)
 	}
 	if string(data) == "" {
 		t.Fatal("origin fallback returned an empty poster")
 	}
-	if !cache.coverNodeOnCooldown(proxyURL) {
-		t.Fatal("successful origin request incorrectly cleared the unrelated edge node cooldown")
+	if cache.coverNodeOnCooldown(proxyURL) {
+		t.Fatal("wsrv.nl accumulated a node cooldown")
+	}
+}
+
+func TestDuoduoProviderPosterValidationRejectsTinyAntiHotlinkPlaceholder(t *testing.T) {
+	if err := nativeValidateDuoduoProviderPoster(posterTestJPEG(t)); err == nil {
+		t.Fatal("tiny but syntactically valid image should be rejected as a placeholder")
+	}
+	if err := nativeValidateDuoduoProviderPoster(posterTestJPEGSize(t, 120, 180)); err != nil {
+		t.Fatalf("normal poster dimensions should pass: %v", err)
+	}
+}
+
+func TestDuoduoCachedProviderPlaceholderIsEvicted(t *testing.T) {
+	downloader := &Downloader{client: &http.Client{}, cfg: defaultConfig()}
+	cache := newNativeCoverCache(t.TempDir(), downloader)
+	if err := os.MkdirAll(cache.directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("a", 64)
+	path := filepathJoinCover(cache.directory, key+".img")
+	placeholder := posterTestJPEG(t)
+	if err := os.WriteFile(path, placeholder, 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cache.entries[key] = nativeCoverEntry{
+		size: int64(len(placeholder)), updatedAt: now, usedAt: now,
+	}
+	cache.size = int64(len(placeholder))
+
+	if _, ok := cache.cachedCoverPath(key, sourceDuoduo, "provider"); ok {
+		t.Fatal("cached anti-hotlink placeholder should not be returned")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("invalid cached placeholder was not removed: %v", err)
+	}
+	if cache.size != 0 {
+		t.Fatalf("cache size after placeholder eviction = %d, want 0", cache.size)
+	}
+}
+
+func TestDuoduoProviderPosterTinyPlaceholderFallsBackToOrigin(t *testing.T) {
+	const originURL = "https://img.example.test/poster.jpg"
+	edgeURL := duoduoPosterProxyURL(originURL)
+	placeholder := posterTestJPEG(t)
+	poster := posterTestJPEGSize(t, 120, 180)
+	var edgeCalls, originCalls int
+	client := &http.Client{Transport: posterLookupRoundTripper(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Host {
+		case "wsrv.nl":
+			edgeCalls++
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(placeholder)),
+				ContentLength: int64(len(placeholder)),
+				Request:       request,
+			}, nil
+		case "img.example.test":
+			originCalls++
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:          io.NopCloser(bytes.NewReader(poster)),
+				ContentLength: int64(len(poster)),
+				Request:       request,
+			}, nil
+		default:
+			return posterLookupJSONResponse(request, "unexpected poster request"), nil
+		}
+	})}
+	downloader := &Downloader{
+		client:        client,
+		cfg:           defaultConfig(),
+		providerHosts: map[string]string{sourceDuoduo: "https://323433ssdfd.top"},
+	}
+	cache := newNativeCoverCache(t.TempDir(), downloader)
+	path, err := cache.load(context.Background(), nativeDrama{
+		ID: "duoduo:10998", Source: sourceDuoduo, SourceID: "10998",
+		Title: "佔位海報備援測試", Cover: originURL,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, poster) {
+		t.Fatal("Duoduo cached the tiny edge placeholder instead of the original poster")
+	}
+	if edgeCalls != 1 || originCalls != 1 {
+		t.Fatalf("Duoduo poster attempts edge=%d origin=%d; want one each (edge URL %s)", edgeCalls, originCalls, edgeURL)
 	}
 }

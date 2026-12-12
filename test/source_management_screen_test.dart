@@ -17,7 +17,9 @@ void main() {
 
   test('adult metadata is independent from advanced source membership', () {
     expect(SourceSite.missav.adult, isTrue);
-    expect(SourceSite.supjav.adult, isTrue);
+    expect(SourceSite.isAvailable('supjav'), isFalse);
+    expect(SourceSite.isLegacyRecordOnly('supjav'), isTrue);
+    expect(SourceSite.byId('supjav').adult, isTrue);
     expect(SourceSite.isKnown('guipian'), isTrue);
     expect(SourceSite.isAvailable('guipian'), isTrue);
     expect(SourceSite.byId('guipian').adult, isFalse);
@@ -25,21 +27,17 @@ void main() {
   });
 
   test('source management removes the Dart Bad state prefix', () {
-    expect(
-      sourceManagementErrorMessage(StateError('密碼不正確')),
-      '密碼不正確',
-    );
-    expect(
-      sourceManagementErrorMessage(Exception('連線失敗')),
-      contains('連線失敗'),
-    );
+    expect(sourceManagementErrorMessage(StateError('密碼不正確')), '密碼不正確');
+    expect(sourceManagementErrorMessage(Exception('連線失敗')), contains('連線失敗'));
     expect(
       sourceManagementErrorMessage(StateError('Bad state: 密碼不正確')),
       '密碼不正確',
     );
   });
 
-  testWidgets('wrong admin password never displays the Dart Bad state prefix', (tester) async {
+  testWidgets('wrong admin password never displays the Dart Bad state prefix', (
+    tester,
+  ) async {
     if (!allSourcesEnabled) return;
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
@@ -72,7 +70,7 @@ void main() {
     expect(find.textContaining('Bad state:'), findsNothing);
   });
 
-  testWidgets('four primary sources and guidance are visible in every edition', (
+  testWidgets('six primary sources and guidance are visible in every edition', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -93,13 +91,16 @@ void main() {
     expect(find.text('韓小圈'), findsOneWidget);
     expect(find.text('鬼片'), findsOneWidget);
     expect(find.text('多多追劇'), findsOneWidget);
+    expect(find.text('愛看機器人'), findsOneWidget);
+    expect(find.text('電影 · 電影 · 動漫 · 綜藝'), findsNothing);
+    expect(find.text('電影 · 影集 · 動畫 · 綜藝'), findsOneWidget);
     expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsOneWidget);
     expect(
-      find.textContaining(
-        '預設開啟 4 個一般片源：紅果、韓小圈、鬼片、多多追劇。',
-      ),
+      find.textContaining('預設開啟 5 個一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。'),
       findsOneWidget,
     );
+    expect(find.byKey(const ValueKey('hongguo-module-settings')), findsNothing);
+    expect(find.text('紅果 JS 模組'), findsNothing);
     expect(store.sourceEnabled('hongguo'), isTrue);
     expect(store.sourceEnabled('hanxiaoquan'), isTrue);
     expect(store.sourceEnabled('guipian'), isTrue);
@@ -208,17 +209,16 @@ void main() {
       );
       expect(firstRow.decoration, isA<BoxDecoration>());
       expect((firstRow.decoration as BoxDecoration).border, isNotNull);
-      expect(
-        find.textContaining('目前焦點：黃豆'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('目前焦點：黃豆'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     },
   );
 
-  testWidgets('TV password gate exposes a visible D-pad unlock action', (tester) async {
+  testWidgets('TV password gate exposes a visible D-pad unlock action', (
+    tester,
+  ) async {
     if (!allSourcesEnabled) return;
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
@@ -260,138 +260,146 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('advanced source toggles are hidden until admin password is verified', (
-    tester,
-  ) async {
-    if (!allSourcesEnabled) return;
+  testWidgets(
+    'advanced source toggles are hidden until admin password is verified',
+    (tester) async {
+      if (!allSourcesEnabled) return;
 
-    SharedPreferences.setMockInitialValues({});
-    final store = testStore(await SharedPreferences.getInstance());
-    addTearDown(store.dispose);
-    await store.saveProfile(
-      id: 'default',
-      name: '管理員',
-      sources: const [],
-      download: true,
-      pin: 'source-pass-123',
-    );
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      await store.saveProfile(
+        id: 'default',
+        name: '管理員',
+        sources: const [],
+        download: true,
+        pin: 'source-pass-123',
+      );
 
-    await tester.pumpWidget(
-      MaterialApp(home: SourceManagementScreen(store: store)),
-    );
-    expect(find.text('紅果'), findsOneWidget);
-    expect(find.text('韓小圈'), findsOneWidget);
-    expect(find.text('鬼片'), findsOneWidget);
-    expect(find.text('多多追劇'), findsOneWidget);
-    expect(find.text('暴風'), findsNothing);
-    expect(find.text('極速'), findsNothing);
-    expect(find.text('360'), findsNothing);
-    expect(find.text('虎牙'), findsNothing);
+      await tester.pumpWidget(
+        MaterialApp(home: SourceManagementScreen(store: store)),
+      );
+      expect(find.text('紅果'), findsOneWidget);
+      expect(find.text('韓小圈'), findsOneWidget);
+      expect(find.text('鬼片'), findsOneWidget);
+      expect(find.text('多多追劇'), findsOneWidget);
+      expect(find.text('暴風'), findsNothing);
+      expect(find.text('極速'), findsNothing);
+      expect(find.text('360'), findsNothing);
+      expect(find.text('虎牙'), findsNothing);
 
-    expect(find.text('西瓜影視'), findsNothing);
-    expect(find.text('管理功能已上鎖'), findsOneWidget);
-    expect(find.text('進階片源'), findsNothing);
-    expect(
-      find.textContaining(
-        '預設開啟 4 個一般片源：紅果、韓小圈、鬼片、多多追劇。',
-      ),
-      findsOneWidget,
-    );
-    expect(find.textContaining('七個進階片源'), findsNothing);
-    expect(find.textContaining('忘記管理員密碼'), findsNothing);
-    expect(find.textContaining('shared_preferences'), findsNothing);
-    expect(find.text('黃豆'), findsNothing);
+      expect(find.text('西瓜影視'), findsNothing);
+      expect(find.text('管理功能已上鎖'), findsOneWidget);
+      expect(find.text('進階片源'), findsNothing);
+      expect(
+        find.textContaining('預設開啟 5 個一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('七個進階片源'), findsNothing);
+      expect(find.textContaining('忘記管理員密碼'), findsNothing);
+      expect(find.textContaining('shared_preferences'), findsNothing);
+      expect(find.text('黃豆'), findsNothing);
 
-    await tester.enterText(
-      find.byKey(const ValueKey('advanced-source-password')),
-      'source-pass-123',
-    );
-    final unlockButton = find.byKey(const ValueKey('unlock-advanced-sources'));
-    await tester.ensureVisible(unlockButton);
-    await tester.pumpAndSettle();
-    await tester.tap(unlockButton);
-    await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('advanced-source-password')),
+        'source-pass-123',
+      );
+      final unlockButton = find.byKey(
+        const ValueKey('unlock-advanced-sources'),
+      );
+      await tester.ensureVisible(unlockButton);
+      await tester.pumpAndSettle();
+      await tester.tap(unlockButton);
+      await tester.pumpAndSettle();
 
-    expect(store.advancedSourcesUnlocked, isTrue);
-    expect(find.text('進階片源'), findsOneWidget);
-    // This test covers the password gate and the first advanced switch.
-    // The complete source registry and all source permissions are covered by
-    // source_switches_test.dart; do not assert lazy ListView children here.
-    final huangdouSwitch = find.byKey(const ValueKey('source-switch-huangdou'));
-    await tester.ensureVisible(huangdouSwitch);
-    await tester.pumpAndSettle();
-    expect(huangdouSwitch, findsOneWidget);
-    expect(store.sourceEnabled('huangdou'), isFalse);
+      expect(store.advancedSourcesUnlocked, isTrue);
+      expect(find.text('進階片源'), findsOneWidget);
+      expect(find.text('黃果舊版'), findsNothing);
+      // This test covers the password gate and the first advanced switch.
+      // The complete source registry and all source permissions are covered by
+      // source_switches_test.dart; do not assert lazy ListView children here.
+      final huangdouSwitch = find.byKey(
+        const ValueKey('source-switch-huangdou'),
+      );
+      await tester.ensureVisible(huangdouSwitch);
+      await tester.pumpAndSettle();
+      expect(huangdouSwitch, findsOneWidget);
+      expect(store.sourceEnabled('huangdou'), isFalse);
 
-    await tester.tap(huangdouSwitch);
-    await tester.pumpAndSettle();
-    expect(store.sourceEnabled('huangdou'), isTrue);
+      await tester.tap(huangdouSwitch);
+      await tester.pumpAndSettle();
+      expect(store.sourceEnabled('huangdou'), isTrue);
 
+      await tester.pumpWidget(const MaterialApp(home: Text('已離開片源管理')));
+      await tester.pumpAndSettle();
+      expect(store.advancedSourcesUnlocked, isFalse);
+      await expectLater(
+        store.setSourceEnabled('huangdou', false),
+        throwsStateError,
+      );
+    },
+  );
 
-    await tester.pumpWidget(const MaterialApp(home: Text('已離開片源管理')));
-    await tester.pumpAndSettle();
-    expect(store.advancedSourcesUnlocked, isFalse);
-    await expectLater(
-      store.setSourceEnabled('huangdou', false),
-      throwsStateError,
-    );
-  });
+  testWidgets(
+    'iPhone-sized source list keeps other switches active during one pending write',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      final pendingWrite = Completer<void>();
+      addTearDown(() {
+        if (!pendingWrite.isCompleted) pendingWrite.complete();
+      });
 
-  testWidgets('iPhone-sized source list keeps other switches active during one pending write', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final store = testStore(await SharedPreferences.getInstance());
-    addTearDown(store.dispose);
-    final pendingWrite = Completer<void>();
-    addTearDown(() {
-      if (!pendingWrite.isCompleted) pendingWrite.complete();
-    });
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    await tester.pumpWidget(
-      AppLayout(
-        television: false,
-        formFactor: FormFactor.phone,
-        child: MaterialApp(
-          theme: ThemeData(platform: TargetPlatform.iOS),
-          home: SourceManagementScreen(
-            store: store,
-            updateSourceEnabled: (sourceId, enabled) async {
-              if (sourceId == 'hongguo') await pendingWrite.future;
-              await store.setSourceEnabled(sourceId, enabled);
-            },
+      await tester.pumpWidget(
+        AppLayout(
+          television: false,
+          formFactor: FormFactor.phone,
+          child: MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.iOS),
+            home: SourceManagementScreen(
+              store: store,
+              updateSourceEnabled: (sourceId, enabled) async {
+                if (sourceId == 'hongguo') await pendingWrite.future;
+                await store.setSourceEnabled(sourceId, enabled);
+              },
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    final first = find.byKey(const ValueKey('source-switch-hongguo'));
-    final other = find.byKey(const ValueKey('source-switch-hanxiaoquan'));
-    await tester.ensureVisible(first);
-    await tester.pumpAndSettle();
-    final otherElement = tester.element(other);
+      final first = find.byKey(const ValueKey('source-switch-hongguo'));
+      final other = find.byKey(const ValueKey('source-switch-hanxiaoquan'));
+      await tester.ensureVisible(first);
+      await tester.pumpAndSettle();
+      final otherElement = tester.element(other);
 
-    await tester.tap(first);
-    await tester.pump();
+      await tester.tap(first);
+      await tester.pump();
 
-    expect(tester.widget<SwitchListTile>(first).onChanged, isNull);
-    expect(tester.widget<SwitchListTile>(other).onChanged, isNotNull);
-    expect(tester.widget<SwitchListTile>(other).value, isTrue);
-    expect(identical(tester.element(other), otherElement), isTrue);
-    expect(store.sourceEnabled('hongguo'), isTrue);
+      expect(tester.widget<SwitchListTile>(first).onChanged, isNull);
+      expect(tester.widget<SwitchListTile>(other).onChanged, isNotNull);
+      expect(tester.widget<SwitchListTile>(other).value, isTrue);
+      expect(identical(tester.element(other), otherElement), isTrue);
+      expect(store.sourceEnabled('hongguo'), isTrue);
 
-    pendingWrite.complete();
-    await tester.pumpAndSettle();
-    expect(store.sourceEnabled('hongguo'), isFalse);
-    expect(tester.widget<SwitchListTile>(other).onChanged, isNotNull);
-    expect(tester.takeException(), isNull);
-  });
+      pendingWrite.complete();
+      await tester.pumpAndSettle();
+      expect(store.sourceEnabled('hongguo'), isFalse);
+      expect(tester.widget<SwitchListTile>(other).onChanged, isNotNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
-  testWidgets('all advanced sources display the restricted badge', (tester) async {
+  testWidgets('all advanced sources display the restricted badge', (
+    tester,
+  ) async {
     if (!allSourcesEnabled) return;
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
@@ -421,16 +429,34 @@ void main() {
 
     // Every advanced source receives the same label, regardless of its
     // provider-level adult metadata. General sources (including Guipian) do not.
-    final scrollable = find.byType(Scrollable).last;
+    final scrollable = find
+        .descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     for (final source in SourceSite.restrictedValues) {
       final title = find.text(source.name);
-      await tester.scrollUntilVisible(
-        title,
-        220,
-        scrollable: scrollable,
+      final badge = find.byKey(ValueKey('restricted-badge-${source.id}'));
+      // The lazy sliver may not build a far-off row yet. Scroll by a bounded
+      // distance and retry until both the row and its badge are in the tree.
+      var found = title.evaluate().isNotEmpty;
+      for (var attempt = 0; !found && attempt < 24; attempt++) {
+        await tester.drag(
+          find.byType(CustomScrollView).first,
+          const Offset(0, -220),
+        );
+        await tester.pumpAndSettle();
+        found = title.evaluate().isNotEmpty;
+      }
+      expect(
+        found,
+        isTrue,
+        reason:
+            '${source.name} should be reachable in the advanced source list',
       );
       expect(
-        find.byKey(ValueKey('restricted-badge-${source.id}')),
+        badge,
         findsOneWidget,
         reason: '${source.name} should display 限制級',
       );
@@ -439,201 +465,205 @@ void main() {
     expect(SourceSite.byId('guipian').adult, isFalse);
   });
 
-  test('advanced source order persists and controls permitted source ordering', () async {
-    if (!allSourcesEnabled) return;
-    SharedPreferences.setMockInitialValues({});
-    final preferences = await SharedPreferences.getInstance();
-    final store = testStore(preferences);
-    addTearDown(store.dispose);
-    await store.saveProfile(
-      id: 'default',
-      name: '管理員',
-      sources: const [],
-      download: true,
-      pin: 'source-pass-123',
-    );
-    await store.unlockAdvancedSources('source-pass-123');
+  test(
+    'advanced source order persists and controls permitted source ordering',
+    () async {
+      if (!allSourcesEnabled) return;
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      final store = testStore(preferences);
+      addTearDown(store.dispose);
+      await store.saveProfile(
+        id: 'default',
+        name: '管理員',
+        sources: const [],
+        download: true,
+        pin: 'source-pass-123',
+      );
+      await store.unlockAdvancedSources('source-pass-123');
 
-    final order = store.advancedSourceOrder.reversed.toList();
-    await store.setAdvancedSourceOrder(order);
-    expect(store.advancedSourceOrder, order);
-    expect(
-      store.permittedSources
-          .where((source) => SourceSite.isRestricted(source.id))
-          .map((source) => source.id)
-          .toList(),
-      order,
-    );
+      final order = store.advancedSourceOrder.reversed.toList();
+      await store.setAdvancedSourceOrder(order);
+      expect(store.advancedSourceOrder, order);
+      expect(
+        store.permittedSources
+            .where((source) => SourceSite.isRestricted(source.id))
+            .map((source) => source.id)
+            .toList(),
+        order,
+      );
 
-    final restored = testStore(preferences);
-    addTearDown(restored.dispose);
-    expect(restored.advancedSourceOrder, order);
-    await restored.switchProfile('default', pin: 'source-pass-123');
-    expect(
-      restored.permittedSources
-          .where((source) => SourceSite.isRestricted(source.id))
-          .map((source) => source.id)
-          .toList(),
-      order,
-    );
-  });
+      final restored = testStore(preferences);
+      addTearDown(restored.dispose);
+      expect(restored.advancedSourceOrder, order);
+      await restored.switchProfile('default', pin: 'source-pass-123');
+      expect(
+        restored.permittedSources
+            .where((source) => SourceSite.isRestricted(source.id))
+            .map((source) => source.id)
+            .toList(),
+        order,
+      );
+    },
+  );
 
-  testWidgets('TV advanced sources use hold-to-select, D-pad reorder and short-press toggle', (
-    tester,
-  ) async {
-    if (!allSourcesEnabled) return;
-    SharedPreferences.setMockInitialValues({});
-    final store = testStore(await SharedPreferences.getInstance());
-    addTearDown(store.dispose);
-    await store.saveProfile(
-      id: 'default',
-      name: '管理員',
-      sources: const [],
-      download: true,
-      pin: 'source-pass-123',
-    );
+  testWidgets(
+    'TV advanced sources use hold-to-select, D-pad reorder and short-press toggle',
+    (tester) async {
+      if (!allSourcesEnabled) return;
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      await store.saveProfile(
+        id: 'default',
+        name: '管理員',
+        sources: const [],
+        download: true,
+        pin: 'source-pass-123',
+      );
 
-    await tester.pumpWidget(
-      AppLayout(
-        television: true,
-        formFactor: FormFactor.television,
-        child: MaterialApp(home: SourceManagementScreen(store: store)),
-      ),
-    );
-    await tester.pump();
-    await tester.enterText(
-      find.byKey(const ValueKey('advanced-source-password')),
-      'source-pass-123',
-    );
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.pumpAndSettle();
-
-    final initial = store.advancedSourceOrder;
-    final firstSource = initial.first;
-    final firstTile = find.byKey(ValueKey('source-switch-$firstSource'));
-    await tester.ensureVisible(firstTile);
-    await tester.pumpAndSettle();
-    final firstFocus = tester
-        .widget<Focus>(find.byKey(ValueKey('source-row-focus-$firstSource')))
-        .focusNode!;
-    firstFocus.requestFocus();
-    await tester.pump();
-
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
-    await tester.pump();
-    expect(find.text('已選取排序：使用遙控器方向鍵移動，按確認完成'), findsOneWidget);
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pumpAndSettle();
-    expect(
-      store.advancedSourceOrder.take(2).toList(),
-      [initial[1], initial[0]],
-    );
-    expect(
-      find.byKey(ValueKey('source-move-down-$firstSource')),
-      findsNothing,
-    );
-
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
-    expect(find.text('已選取排序：使用遙控器方向鍵移動，按確認完成'), findsNothing);
-
-    final shortPressSource = store.advancedSourceOrder.first;
-    expect(store.sourceEnabled(shortPressSource), isFalse);
-    final shortPressTile = find.byKey(
-      ValueKey('source-switch-$shortPressSource'),
-    );
-    await tester.ensureVisible(shortPressTile);
-    final shortPressFocus = tester.widget<Switch>(shortPressTile).focusNode!;
-    shortPressFocus.requestFocus();
-    await tester.pump();
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
-    expect(store.sourceEnabled(shortPressSource), isTrue);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('advanced source whole row is draggable while right switch toggles', (
-    tester,
-  ) async {
-    if (!allSourcesEnabled) return;
-    tester.view.physicalSize = const Size(1280, 1200);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    SharedPreferences.setMockInitialValues({});
-    final store = testStore(await SharedPreferences.getInstance());
-    addTearDown(store.dispose);
-    await store.saveProfile(
-      id: 'default',
-      name: '管理員',
-      sources: const [],
-      download: true,
-      pin: 'source-pass-123',
-    );
-
-    await tester.pumpWidget(
-      AppLayout(
-        television: false,
-        formFactor: FormFactor.phone,
-        child: MaterialApp(
-          home: SourceManagementScreen(store: store),
+      await tester.pumpWidget(
+        AppLayout(
+          television: true,
+          formFactor: FormFactor.television,
+          child: MaterialApp(home: SourceManagementScreen(store: store)),
         ),
-      ),
-    );
-    await tester.enterText(
-      find.byKey(const ValueKey('advanced-source-password')),
-      'source-pass-123',
-    );
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pumpAndSettle();
-    expect(store.advancedSourcesUnlocked, isTrue);
+      );
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const ValueKey('advanced-source-password')),
+        'source-pass-123',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
 
-    final initialOrder = store.advancedSourceOrder;
-    final firstId = initialOrder.first;
-    final firstRow = find.byKey(ValueKey('reorderable-source-$firstId'));
-    final firstSwitch = find.byKey(ValueKey('source-switch-$firstId'));
-    final title = find.descendant(
-      of: firstRow,
-      matching: find.text(SourceSite.byId(firstId).name),
-    );
-    await tester.ensureVisible(firstRow);
-    await tester.pumpAndSettle();
+      final initial = store.advancedSourceOrder;
+      final firstSource = initial.first;
+      final firstTile = find.byKey(ValueKey('source-switch-$firstSource'));
+      await tester.ensureVisible(firstTile);
+      await tester.pumpAndSettle();
+      final firstFocus = tester
+          .widget<Focus>(find.byKey(ValueKey('source-row-focus-$firstSource')))
+          .focusNode!;
+      firstFocus.requestFocus();
+      await tester.pump();
 
-    // The delayed drag recognizer wraps the complete row, not just a handle.
-    final listener =
-        tester.widget<ReorderableDelayedDragStartListener>(firstRow);
-    expect(listener.index, 0);
-    expect(listener.child, isA<Focus>());
-    final focus = listener.child as Focus;
-    expect(focus.child, isA<AnimatedContainer>());
-    final rowContainer = focus.child as AnimatedContainer;
-    expect(rowContainer.child, isA<ListTile>());
-    final listTile = rowContainer.child as ListTile;
-    expect(listTile.title, isA<Text>());
-    expect(listTile.subtitle, isA<Wrap>());
-    expect(listTile.trailing, isA<Switch>());
-    expect(find.byIcon(Icons.drag_indicator_rounded), findsNothing);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(find.text('已選取排序：使用遙控器方向鍵移動，按確認完成'), findsOneWidget);
 
-    // A short tap on the title does not alter order or source state.
-    await tester.tap(title);
-    await tester.pumpAndSettle();
-    expect(store.sourceEnabled(firstId), isFalse);
-    expect(store.advancedSourceOrder, initialOrder);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(store.advancedSourceOrder.take(2).toList(), [
+        initial[1],
+        initial[0],
+      ]);
+      expect(
+        find.byKey(ValueKey('source-move-down-$firstSource')),
+        findsNothing,
+      );
 
-    // A short tap on the right-hand switch toggles the source.
-    expect(tester.widget<Switch>(firstSwitch).value, isFalse);
-    await tester.tap(firstSwitch);
-    await tester.pumpAndSettle();
-    expect(store.sourceEnabled(firstId), isTrue);
-    expect(store.advancedSourceOrder, initialOrder);
-    expect(tester.takeException(), isNull);
-  });
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('已選取排序：使用遙控器方向鍵移動，按確認完成'), findsNothing);
+
+      final shortPressSource = store.advancedSourceOrder.first;
+      expect(store.sourceEnabled(shortPressSource), isFalse);
+      final shortPressTile = find.byKey(
+        ValueKey('source-switch-$shortPressSource'),
+      );
+      await tester.ensureVisible(shortPressTile);
+      final shortPressFocus = tester.widget<Switch>(shortPressTile).focusNode!;
+      shortPressFocus.requestFocus();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(store.sourceEnabled(shortPressSource), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'advanced source whole row is draggable while right switch toggles',
+    (tester) async {
+      if (!allSourcesEnabled) return;
+      tester.view.physicalSize = const Size(1280, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      await store.saveProfile(
+        id: 'default',
+        name: '管理員',
+        sources: const [],
+        download: true,
+        pin: 'source-pass-123',
+      );
+
+      await tester.pumpWidget(
+        AppLayout(
+          television: false,
+          formFactor: FormFactor.phone,
+          child: MaterialApp(home: SourceManagementScreen(store: store)),
+        ),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('advanced-source-password')),
+        'source-pass-123',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(store.advancedSourcesUnlocked, isTrue);
+
+      final initialOrder = store.advancedSourceOrder;
+      final firstId = initialOrder.first;
+      final firstRow = find.byKey(ValueKey('reorderable-source-$firstId'));
+      final firstSwitch = find.byKey(ValueKey('source-switch-$firstId'));
+      final title = find.descendant(
+        of: firstRow,
+        matching: find.text(SourceSite.byId(firstId).name),
+      );
+      await tester.ensureVisible(firstRow);
+      await tester.pumpAndSettle();
+
+      // The delayed drag recognizer wraps the complete row, not just a handle.
+      final listener = tester.widget<ReorderableDelayedDragStartListener>(
+        firstRow,
+      );
+      expect(listener.index, 0);
+      expect(listener.child, isA<Focus>());
+      final focus = listener.child as Focus;
+      expect(focus.child, isA<AnimatedContainer>());
+      final rowContainer = focus.child as AnimatedContainer;
+      expect(rowContainer.child, isA<ListTile>());
+      final listTile = rowContainer.child as ListTile;
+      expect(listTile.title, isA<Text>());
+      expect(listTile.subtitle, isA<Wrap>());
+      expect(listTile.trailing, isA<Switch>());
+      expect(find.byIcon(Icons.drag_indicator_rounded), findsNothing);
+
+      // A short tap on the title does not alter order or source state.
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(store.sourceEnabled(firstId), isFalse);
+      expect(store.advancedSourceOrder, initialOrder);
+
+      // A short tap on the right-hand switch toggles the source.
+      expect(tester.widget<Switch>(firstSwitch).value, isFalse);
+      await tester.tap(firstSwitch);
+      await tester.pumpAndSettle();
+      expect(store.sourceEnabled(firstId), isTrue);
+      expect(store.advancedSourceOrder, initialOrder);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

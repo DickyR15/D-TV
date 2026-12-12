@@ -203,6 +203,11 @@ class LanPlaybackIntent {
   String get identity => lanHash([drama.id, episodeID, episode]);
 }
 
+// A public clip must never acknowledge an episode handoff as successful.
+String? lanHandoffPlanError(PlaybackPlan plan) => plan.fullEpisodeUnverified
+    ? '接收端尚未取得經確認的完整正片，無法交接播放'
+    : null;
+
 class LanIncomingPlayback {
   LanIncomingPlayback({
     required this.id,
@@ -232,6 +237,11 @@ class LanIncomingPlayback {
 
   void acknowledge(double position) {
     if (!cancelled && !started.isCompleted) {
+      final error = lanHandoffPlanError(plan);
+      if (error != null) {
+        fail(error);
+        return;
+      }
       started.complete({'state': 'playing', 'position': position});
     }
   }

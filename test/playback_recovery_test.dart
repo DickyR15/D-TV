@@ -3,6 +3,26 @@ import 'package:hgtv/playback_recovery.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('manual restart discards the failed seek; ordinary retry resumes', () {
+    expect(playbackRetryPosition(42.5), 42.5);
+    expect(playbackRetryPosition(42.5, fromBeginning: true), 0.0);
+    expect(playbackRetryPosition(0, fromBeginning: true), 0.0);
+  });
+
+  test('unverified public media does not inherit full episode resume', () {
+    final clip = PlaybackPlan.fromJson({
+      'url': 'https://media.test/clip.mp4',
+      'fullEpisodeUnverified': true,
+    });
+    final ordinary = PlaybackPlan.fromJson({
+      'url': 'https://media.test/episode.mp4',
+    });
+    expect(clip.fullEpisodeUnverified, isTrue);
+    expect(ordinary.fullEpisodeUnverified, isFalse);
+    expect(playbackInitialPosition(clip, 42.5), 0.0);
+    expect(playbackInitialPosition(ordinary, 42.5), 42.5);
+  });
+
   test('unknown-duration completion is valid after playback has progressed', () {
     expect(
       playbackCompletionNeedsRecovery(
@@ -249,7 +269,11 @@ void main() {
     );
 
     expect(PlaybackHealth.startupTimeoutForRoute(0), const Duration(seconds: 16));
-    expect(PlaybackHealth.startupTimeoutForRoute(1), const Duration(seconds: 14));
+    expect(PlaybackHealth.startupTimeoutForRoute(1), const Duration(seconds: 8));
+    expect(PlaybackHealth.startupTimeoutForSource('duoduo', 0), const Duration(seconds: 8));
+    expect(PlaybackHealth.startupTimeoutForSource('guipian', 0), const Duration(seconds: 16));
+    expect(PlaybackHealth.startupTimeoutForSource('other', 0), const Duration(seconds: 16));
+    expect(PlaybackHealth.startupTimeoutForSource('duoduo', 1), const Duration(seconds: 8));
     expect(stalled(0), isFalse);
     expect(stalled(10), isFalse);
     expect(stalled(15), isFalse);
@@ -258,14 +282,13 @@ void main() {
     health.reset();
     expect(stalled(100, routeIndex: 1), isFalse);
     expect(stalled(107, routeIndex: 1), isFalse);
-    expect(stalled(113, routeIndex: 1), isFalse);
-    expect(stalled(114, routeIndex: 1), isTrue);
+    expect(stalled(108, routeIndex: 1), isTrue);
 
     health.reset();
     expect(stalled(200, routeIndex: 1), isFalse);
     expect(stalled(207, buffer: 1, routeIndex: 1), isFalse);
-    expect(stalled(220, buffer: 1, routeIndex: 1), isFalse);
-    expect(stalled(221, buffer: 1, routeIndex: 1), isTrue);
+    expect(stalled(214, buffer: 1, routeIndex: 1), isFalse);
+    expect(stalled(215, buffer: 1, routeIndex: 1), isTrue);
 
     health.reset();
     expect(stalled(300, duration: 120), isFalse); // Duration discovery is progress.
@@ -477,6 +500,74 @@ void main() {
       ),
       PlaybackRecoveryAction.stop,
     );
+  });
+
+
+  test('Duoduo and Guipian get bounded retries then one clean player recreation', () {
+    for (final source in ['多多追劇', '鬼片網']) {
+      final recovery = PlaybackRecovery();
+      const alternativeLimit = 2;
+      const durationLimit = Duration(seconds: 60);
+
+      expect(
+        recovery.next(
+          route(0, count: 5),
+          alternativeAttemptLimit: alternativeLimit,
+          recoveryDurationLimit: durationLimit,
+          allowPlayerRecreate: true,
+        ),
+        PlaybackRecoveryAction.alternative,
+        reason: '$source first alternate',
+      );
+      expect(
+        recovery.next(
+          route(1, count: 5),
+          alternativeAttemptLimit: alternativeLimit,
+          recoveryDurationLimit: durationLimit,
+          allowPlayerRecreate: true,
+        ),
+        PlaybackRecoveryAction.alternative,
+        reason: '$source second alternate',
+      );
+      expect(
+        recovery.next(
+          route(2, count: 5),
+          alternativeAttemptLimit: alternativeLimit,
+          recoveryDurationLimit: durationLimit,
+          allowPlayerRecreate: true,
+        ),
+        PlaybackRecoveryAction.refresh,
+        reason: '$source refreshes URLs once',
+      );
+      expect(
+        recovery.next(
+          route(0, count: 5),
+          alternativeAttemptLimit: alternativeLimit,
+          recoveryDurationLimit: durationLimit,
+          allowPlayerRecreate: true,
+        ),
+        PlaybackRecoveryAction.alternative,
+      );
+      expect(
+        recovery.next(
+          route(1, count: 5),
+          alternativeAttemptLimit: alternativeLimit,
+          recoveryDurationLimit: durationLimit,
+          allowPlayerRecreate: true,
+        ),
+        PlaybackRecoveryAction.alternative,
+      );
+      expect(
+        recovery.next(
+          route(2, count: 5),
+          alternativeAttemptLimit: alternativeLimit,
+          recoveryDurationLimit: durationLimit,
+          allowPlayerRecreate: true,
+        ),
+        PlaybackRecoveryAction.recreatePlayer,
+        reason: '$source recreates once after refreshed routes fail',
+      );
+    }
   });
 
 }

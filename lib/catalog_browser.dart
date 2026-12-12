@@ -20,6 +20,20 @@ String categoryName(String name) {
   };
 }
 
+/// Hongguo genre chips as shown by formal 1.0.7, in order.
+const hongguoGenreChips = [
+  '劇情',
+  '動作',
+  '反轉',
+  '古裝',
+  '奇幻',
+  '家庭',
+  '年代',
+  '愛情',
+  '懸疑',
+  '成長',
+];
+
 class _CatalogChoice {
   _CatalogChoice(this.category);
   final CatalogCategory category;
@@ -75,11 +89,19 @@ class CatalogBrowser {
 
   Future<CatalogPage> cached(String source, {String category = ''}) {
     final key = '$source|$category';
-    return _cachedReads[key] ??= repository
-        .cached(source, category: category)
-        .whenComplete(() {
-          _cachedReads.remove(key);
-        });
+    final existing = _cachedReads[key];
+    if (existing != null) return existing;
+
+    late final Future<CatalogPage> request;
+    request = repository.cached(source, category: category).whenComplete(() {
+      // A cache clear may remove this entry and a fresh read may reuse the same
+      // key before this older request completes. Only retire our own Future.
+      if (identical(_cachedReads[key], request)) {
+        _cachedReads.remove(key);
+      }
+    });
+    _cachedReads[key] = request;
+    return request;
   }
 
   Future<void> cancel() {
@@ -88,6 +110,23 @@ class CatalogBrowser {
       session.generation++;
     }
     return _cancelCatalogSerially();
+  }
+
+  /// Drops process-local catalogue state after the native disk caches are cleared.
+  /// User-owned favorites, watch history and playback progress live elsewhere.
+  void clearMemoryCache() {
+    _generation++;
+    for (final session in _sessions.values) {
+      session.generation++;
+    }
+    _menus.clear();
+    _library.clear();
+    _sessions.clear();
+    _cachedReads.clear();
+    _rememberedBaseCaches.clear();
+    _choicesCache.clear();
+    _localCategoryNames.clear();
+    RankingSearchCache.clear();
   }
 
   void _invalidateChoices() => _choicesCache.clear();
@@ -262,6 +301,20 @@ class CatalogBrowser {
         choice.requests[source.id] = category.id;
       }
     }
+    // 1.0.7 Hongguo genre chips, in the formal version's order. They are
+    // local filters over loaded/cached dramas (whose genre the host now
+    // restores from the module's API responses); seeding them keeps the
+    // row stable instead of genres appearing only after enough pages
+    // happen to load. Discovered genres beyond this list follow sorted.
+    if (group.sources.any((source) => source.id == 'hongguo')) {
+      for (final name in hongguoGenreChips) {
+        choices.putIfAbsent(
+          name,
+          () =>
+              _CatalogChoice(CatalogCategory('local:$name', name, local: true)),
+        );
+      }
+    }
     final names = {
       for (final source in group.sources)
         if ((source.id != 'duoduo' && source.id != 'hanxiaoquan') ||
@@ -269,7 +322,16 @@ class CatalogBrowser {
                 .any((category) => category.id.isNotEmpty))
           ...?_localCategoryNames[source.id],
     }.toList()..sort();
+    final hongguoGroup = group.sources.any(
+      (source) => source.id == 'hongguo',
+    );
     for (final name in names) {
+      // Type labels from pre-enrichment cached rows (短劇/真人劇/…) are
+      // not genres and must not reappear as chips next to the type row.
+      if (hongguoGroup &&
+          const {'短劇', '真人劇', '漫劇', 'AI 劇', 'AI劇'}.contains(name)) {
+        continue;
+      }
       choices.putIfAbsent(
         name,
         () => _CatalogChoice(CatalogCategory('local:$name', name, local: true)),

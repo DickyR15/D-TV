@@ -16,6 +16,18 @@ import (
 
 type nativeMediaRequestKey struct{}
 
+// playlistHTTPStatusError carries the HTTP status of a failed playlist
+// fetch so callers can distinguish a dead route (403/404/410: retrying
+// through another transport only wastes time and can trigger host
+// backoff) from a transport-level failure worth a second attempt.
+type playlistHTTPStatusError struct {
+	status int
+	err    error
+}
+
+func (e *playlistHTTPStatusError) Error() string { return e.err.Error() }
+func (e *playlistHTTPStatusError) Unwrap() error { return e.err }
+
 type huangguoPreviewSession struct {
 	mu      sync.Mutex
 	token   string
@@ -176,16 +188,53 @@ func (d *Downloader) doMediaRequestWithClient(request *http.Request, client *htt
 	return nil, errors.New("播放憑證重新整理失敗")
 }
 
+func (d *Downloader) fetchProviderMediaPlaylist(ctx context.Context, media providerMedia, address string) (string, string, error) {
+	playlist, finalURL, err := d.fetchMediaPlaylistWithClient(ctx, address, media.Referer, d.client)
+	if err == nil || media.StandardHTTP || d.streamClient == nil || d.streamClient == d.client {
+		return playlist, finalURL, err
+	}
+	// A definitive HTTP denial means the route itself is dead; the stream
+	// transport would get the same answer, doubling the wait before the
+	// next fallback route is tried (and can trip host backoff).
+	var statusErr *playlistHTTPStatusError
+	if errors.As(err, &statusErr) {
+		switch statusErr.status {
+		case http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+			return "", "", err
+		}
+	}
+	// Preserve the established manifest transport first. If that path fails
+	// (for example a CDN/TLS edge denial), try the dedicated stream transport
+	// before treating the selected source route as unavailable.
+	fallbackPlaylist, fallbackURL, fallbackErr := d.fetchMediaPlaylistWithClient(ctx, address, media.Referer, d.streamClient)
+	if fallbackErr == nil {
+		return fallbackPlaylist, fallbackURL, nil
+	}
+	// Both transports usually fail identically (e.g. playlist HTTP 404);
+	// joining them repeats the same line twice in the user-facing error.
+	if err.Error() == fallbackErr.Error() {
+		return "", "", err
+	}
+	return "", "", errors.Join(err, fallbackErr)
+}
+
 func (d *Downloader) fetchMediaPlaylist(ctx context.Context, address, referer string) (string, string, error) {
+	return d.fetchMediaPlaylistWithClient(ctx, address, referer, d.client)
+}
+
+func (d *Downloader) fetchMediaPlaylistWithClient(ctx context.Context, address, referer string, client *http.Client) (string, string, error) {
 	if !isProviderHTTPMediaURL(address) {
 		return "", "", errors.New("播放清單網址無效")
+	}
+	if client == nil {
+		client = d.client
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return "", "", err
 	}
 	request.Header.Set("Referer", referer)
-	response, err := d.doMediaRequest(request)
+	response, err := d.doMediaRequestWithClient(request, client)
 	if err != nil {
 		return "", "", err
 	}
@@ -195,7 +244,7 @@ func (d *Downloader) fetchMediaPlaylist(ctx context.Context, address, referer st
 		return "", "", errors.New("播放清單過大或讀取失敗")
 	}
 	if response.StatusCode != http.StatusOK || catalogResponseBlockReason(response, body) != "" {
-		return "", "", d.catalogResponseError(request, response, body)
+		return "", "", &playlistHTTPStatusError{status: response.StatusCode, err: d.catalogResponseError(request, response, body)}
 	}
 	text := strings.TrimSpace(strings.TrimPrefix(string(body), "\ufeff"))
 	if !strings.HasPrefix(text, "#EXTM3U") {

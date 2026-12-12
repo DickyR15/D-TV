@@ -986,3 +986,64 @@ func TestDuoduoDirectHLSPlaybackUsesDedicatedStreamTransportAndRewritesSegments(
 	}
 }
 
+func TestNativeSegmentRetryClassification(t *testing.T) {
+	for _, code := range []int{502, 503, 504} {
+		if !nativeSegmentRetryable(&http.Response{StatusCode: code}, nil) {
+			t.Fatalf("transient status %d should retry", code)
+		}
+		if nativeSegmentRetryable(&http.Response{StatusCode: code, Header: http.Header{"Retry-After": []string{"10"}}}, nil) {
+			t.Fatalf("status %d with Retry-After must not retry immediately", code)
+		}
+	}
+	for _, code := range []int{200, 401, 403, 404, 429} {
+		if nativeSegmentRetryable(&http.Response{StatusCode: code}, nil) {
+			t.Fatalf("status %d must not retry", code)
+		}
+	}
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded} {
+		if nativeSegmentRetryable(nil, err) {
+			t.Fatalf("canceled or expired request must not retry: %v", err)
+		}
+	}
+}
+
+func TestNativeHanxiaoquanRetriesTransientSegmentBeforeForwarding(t *testing.T) {
+	var attempts atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp2t")
+		_, _ = io.WriteString(w, "synthetic-segment-data")
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil { t.Fatal(err) }
+	stream, err := newNativeStreamServer(engine.downloader)
+	if err != nil { t.Fatal(err) }
+	defer stream.server.Close()
+	address, token := stream.nativeOpen(providerMedia{
+		URL: upstream.URL + "/index.m3u8",
+		Playlist: "#EXTM3U\n#EXTINF:5,\nvideo.ts\n#EXT-X-ENDLIST\n",
+		retryTransientSegments: true,
+	})
+	defer stream.nativeRelease(token)
+	playlist, err := http.Get(address)
+	if err != nil { t.Fatal(err) }
+	raw, err := io.ReadAll(playlist.Body)
+	playlist.Body.Close()
+	if err != nil { t.Fatal(err) }
+	var segment string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "http://") { segment = line; break }
+	}
+	if segment == "" { t.Fatalf("no rewritten segment: %s", raw) }
+	response, err := http.Get(segment)
+	if err != nil { t.Fatal(err) }
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK || string(body) != "synthetic-segment-data" || attempts.Load() != 2 {
+		t.Fatalf("retry failed: status=%d attempts=%d body=%q err=%v", response.StatusCode, attempts.Load(), body, err)
+	}
+}

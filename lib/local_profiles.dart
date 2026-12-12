@@ -52,6 +52,9 @@ class LocalProfile {
     for (final source in storedSources) {
       if (source == 'kanmovie') {
         sources.add('duoduo');
+      } else if (source == 'hongguo-js') {
+        // The JS module is the Hongguo source now.
+        sources.add('hongguo');
       } else if (SourceSite.isKnown(source)) {
         sources.add(source);
       }

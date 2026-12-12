@@ -47,6 +47,58 @@ void main() {
       Episode({'id': '$number', 'currentEpisode': number}, number);
   Future<void> tick() => Future<void>.delayed(Duration.zero);
 
+  test('a prepared detail handoff is reused without a second resolve', () async {
+    final repository = DeferredRepository();
+    final loader = PlaybackLoader(repository);
+    const prepared = PlaybackPlan(
+      url: 'https://example.test/prepared.m3u8',
+      session: 'detail-handoff',
+    );
+
+    final result = await loader.use(prepared);
+    expect(result?.session, 'detail-handoff');
+    expect(repository.pending, isEmpty);
+    expect(repository.cancellations, 0);
+    await loader.close();
+  });
+
+  test('a closed loader releases an unused prepared handoff', () async {
+    final repository = DeferredRepository();
+    final loader = PlaybackLoader(repository);
+    await loader.close();
+    const prepared = PlaybackPlan(
+      url: 'https://example.test/prepared.mp4',
+      session: 'unused-handoff',
+    );
+    expect(await loader.use(prepared), isNull);
+    expect(repository.released, ['unused-handoff']);
+  });
+
+  test('a prepared handoff is released once when cancellation times out', () async {
+    final repository = DeferredRepository();
+    final loader = PlaybackLoader(
+      repository,
+      resolveTimeout: const Duration(milliseconds: 10),
+    );
+    const first = PlaybackPlan(
+      url: 'https://example.test/first.mp4',
+      session: 'first',
+    );
+    expect(await loader.use(first), same(first));
+    repository.cancellationGate = Completer<void>();
+    const prepared = PlaybackPlan(
+      url: 'https://example.test/prepared.mp4',
+      session: 'unused-handoff',
+    );
+    await expectLater(loader.use(prepared), throwsA(isA<TimeoutException>()));
+    expect(repository.released, ['unused-handoff']);
+    repository.cancellationGate!.complete();
+    await tick();
+    await tick();
+    expect(repository.released, ['unused-handoff']);
+    await loader.close();
+  });
+
   test('a later episode can start before an old resolver completes', () async {
     final repository = DeferredRepository();
     final loader = PlaybackLoader(repository);
@@ -64,6 +116,37 @@ void main() {
     expect(await old, isNull);
     expect(repository.released, ['first']);
     expect(repository.cancellations, 1);
+    await loader.close();
+  });
+
+  test('a late fixture plan cannot replace a newer clear episode', () async {
+    final repository = DeferredRepository();
+    final loader = PlaybackLoader(repository);
+    final first = loader.load(FixtureRepository.free, episode(1));
+    await tick();
+    final next = loader.load(FixtureRepository.free, episode(2));
+    await tick();
+
+    const clear = PlaybackPlan(
+      url: 'http://127.0.0.1:51037/fixture-two/media.mp4',
+      session: 'clear-session',
+    );
+    repository.pending[2]!.complete(clear);
+    final current = await next;
+    expect(current, same(clear));
+
+    repository.pending[1]!.complete(
+      const PlaybackPlan(
+        url: 'http://127.0.0.1:51037/fixture-one/media.mp4',
+        headers: {'User-Agent': 'DTV-generated-fixture'},
+        decryptionKey: '00112233445566778899aabbccddeeff',
+        session: 'stale-fixture',
+      ),
+    );
+    expect(await first, isNull);
+    expect(current?.decryptionKey, isEmpty);
+    expect(current?.headers, isEmpty);
+    expect(repository.released, ['stale-fixture']);
     await loader.close();
   });
 

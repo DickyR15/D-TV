@@ -6,12 +6,22 @@ import 'package:hgtv/app_layout.dart';
 import 'package:hgtv/home_screen.dart';
 import 'package:hgtv/remote_widgets.dart';
 import 'package:hgtv/local_store.dart';
+import 'package:hgtv/models.dart';
 
 import 'fixtures.dart';
 
 class _SourceManagementRepository extends FixtureRepository {
   @override
   bool get supportsSourceManagement => true;
+
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    bool force = false,
+  }) async => CatalogPage([]);
 }
 
 void main() {
@@ -72,6 +82,27 @@ void main() {
 
       expect(find.text('熱門榜單・收藏追劇・隨選即播'), findsOneWidget);
 
+      // The app starts on the Hot board; switch to the TV Category tab before
+      // asserting the catalog-only refresh action.
+      final categoryNavigation = find.byKey(const ValueKey('side-nav-8'));
+      expect(categoryNavigation, findsOneWidget);
+      await tester.ensureVisible(categoryNavigation);
+      await tester.pump();
+      await tester.tap(categoryNavigation);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      final refreshButton = find.byKey(const ValueKey('home-refresh'));
+      expect(refreshButton, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: refreshButton,
+          matching: find.byType(PopupMenuButton<String>),
+        ),
+        findsNothing,
+        reason: 'catalog refresh must stay visible outside the overflow menu',
+      );
+
       final moreButton = find.byTooltip('更多');
       expect(moreButton, findsOneWidget);
       // find.byTooltip resolves to the internal RawTooltip rather than the
@@ -88,6 +119,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.text('片源管理'), findsNothing);
+      expect(find.text('重新整理目錄'), findsNothing);
       expect(find.text('更新劇庫'), findsNothing);
       expect(find.text('檢測連線與播放'), findsNothing);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);

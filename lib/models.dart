@@ -7,6 +7,7 @@ class SourceSite {
   final String id;
   final String name;
   final String description;
+
   /// True only when the provider itself is explicitly adult-oriented.
   final bool adult;
   bool get onlineSearch => id == 'hongguo' || pagedSearch;
@@ -18,9 +19,11 @@ class SourceSite {
       id == 'dsd' ||
       id == 'duoduo' ||
       id == 'hanxiaoquan' ||
-      id == 'heitao' ||
       id == 'missav' ||
-      id == 'supjav';
+      id == 'ppp' ||
+      id == 'madou' ||
+      id == 'ikanbot' ||
+      id == 'chaoliu';
   bool get searchSuggestions => id == 'hongguo';
   // These providers must remain independent in
   // source switching and ranking filters.
@@ -41,22 +44,25 @@ class SourceSite {
     _ => name,
   };
 
+  /// The Hongguo source is the bundled pure_core JS module itself: same
+  /// id, same name, same `hongguo:<seriesId>` drama identity as the former
+  /// built-in provider, so favorites and history carry over. There is no
+  /// separate JS source entry and no native fallback.
   static const hongguo = SourceSite('hongguo', '紅果', '短劇 · 漫劇 · AI 劇');
   static const dsd = SourceSite('dsd', '帝果', '影片分類 · 線上搜尋');
-  static const duoduo = SourceSite(
-    'duoduo',
-    '多多追劇',
-    '電影 · 電視劇 · 動漫 · 綜藝',
-  );
+  static const duoduo = SourceSite('duoduo', '多多追劇', '電影 · 電視劇 · 動漫 · 綜藝');
   static const hanxiaoquan = SourceSite(
     'hanxiaoquan',
     '韓小圈',
     '韓劇 · 韓國電影 · 綜藝節目 · 動畫',
   );
-  static const guipian = SourceSite(
-    'guipian',
-    '鬼片',
-    '恐怖片 · 電影 · 電視劇 · 動畫',
+  static const guipian = SourceSite('guipian', '鬼片', '恐怖片 · 電影 · 電視劇 · 動畫');
+  static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 影集 · 動畫 · 綜藝');
+  static const chaoliu = SourceSite(
+    'chaoliu',
+    'chaoliu',
+    '分類 · 搜尋 · 多畫質播放',
+    adult: true,
   );
   static const missav = SourceSite(
     'missav',
@@ -64,15 +70,9 @@ class SourceSite {
     '分類 · 搜尋 · 播放',
     adult: true,
   );
-  static const supjav = SourceSite(
-    'supjav',
-    'SupJav',
-    '分類 · 搜尋 · 播放',
-    adult: true,
-  );
 
-  /// 預設開啟的一般片源：紅果、韓小圈、鬼片、多多追劇。
-  static const primaryValues = [hongguo, hanxiaoquan, guipian, duoduo];
+  /// 預設開啟的一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。
+  static const primaryValues = [hongguo, hanxiaoquan, guipian, duoduo, ikanbot];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   static const restrictedValues = [
@@ -83,19 +83,34 @@ class SourceSite {
     SourceSite('huangguo-video', '黃果影片', '影片與劇集'),
     SourceSite('huangguoai', '黃果 AI', 'AI 短劇'),
     missav,
-    supjav,
-    SourceSite('heitao', '黑桃', '分類短劇 · 線上搜尋'),
-    SourceSite('cloudfront', '黃果舊版', '舊版 API 片庫'),
+    SourceSite('ppp', 'ppp', '分類 · 搜尋 · 播放', adult: true),
+    SourceSite('madou', 'madou', '分類 · 搜尋 · 多線播放', adult: true),
+    chaoliu,
   ];
-  static const knownValues = [...primaryValues, ...restrictedValues];
-  static const allValues = [...primaryValues, ...restrictedValues];
-  static const values = allSourcesEnabled ? knownValues : primaryValues;
+
+  /// Retired providers remain recognizable for saved library records only.
+  /// They are not available for new catalog browsing or source management.
+  static const legacyValues = [
+    SourceSite('cloudfront', '黃果舊版', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 黑桃全站付費牆、SupJav 播放全數瀏覽器驗證，皆不繞過；停用新目錄，
+    // 僅保留舊紀錄的身分與名稱對照。
+    SourceSite('heitao', '黑桃', '已停止提供新目錄；保留舊紀錄相容性'),
+    SourceSite('supjav', 'SupJav', '已停止提供新目錄；保留舊紀錄相容性', adult: true),
+  ];
+  static const currentValues = [...primaryValues, ...restrictedValues];
+  static const knownValues = [...currentValues, ...legacyValues];
+  static const allValues = knownValues;
+  static const values = allSourcesEnabled ? currentValues : primaryValues;
   static bool isAvailable(String id) => values.any((site) => site.id == id);
   static bool isKnown(String id) => allValues.any((site) => site.id == id);
+  static bool isLegacyRecordOnly(String id) =>
+      legacyValues.any((site) => site.id == id);
   static bool isRestricted(String id) =>
       restrictedValues.any((site) => site.id == id);
-  static SourceSite byId(String id) =>
-      allValues.firstWhere((site) => site.id == id, orElse: () => hongguo);
+  static const customDirect = SourceSite('custom-direct', '自訂直接串流', '管理員匯入清單');
+  static SourceSite byId(String id) => id == customDirect.id
+      ? customDirect
+      : allValues.firstWhere((site) => site.id == id, orElse: () => hongguo);
 }
 
 class SourceGroup {
@@ -137,9 +152,7 @@ bool _isZeroMetric(String value) {
   if (normalized.isEmpty) return true;
 
   // Provider data may append localized units to a bare numeric value.
-  const suffixes = [
-    '次播放', '播放量', '播放', '人次', '次', '人', '萬', '万', '億', '亿',
-  ];
+  const suffixes = ['次播放', '播放量', '播放', '人次', '次', '人', '萬', '万', '億', '亿'];
   var changed = true;
   while (changed) {
     changed = false;
@@ -182,10 +195,12 @@ class Drama {
   final String id;
   final String source;
   final String sourceId;
+
   /// Stable provider identity shared by every season of a series.
   final String seriesGroupId;
   final int seriesSeasonNumber;
   final String seriesSeasonUnit;
+
   /// Stable identity for catalog items whose legacy JSON only has source + ID.
   String get stableId => id.isNotEmpty
       ? id
@@ -207,6 +222,7 @@ class Drama {
   bool get vip => vipStatus == true;
   final String heat;
   final String views;
+
   /// Returns the playback count only when it contains a non-zero value.
   /// Older cache files may store this field as either a number or a string;
   /// [Drama.fromJson] normalizes both forms to text before this check.
@@ -222,10 +238,18 @@ class Drama {
     _ => '狀態未知',
   };
 
-
   factory Drama.fromJson(Map<String, dynamic> json) {
-    final originalId = json['id'] as String? ?? '';
-    final originalSource = json['source'] as String? ?? 'hongguo';
+    var originalId = json['id'] as String? ?? '';
+    var originalSource = json['source'] as String? ?? 'hongguo';
+    // Stage-2 installs briefly stored the JS module under a separate
+    // hongguo-js identity; it is the Hongguo source now, so saved
+    // favorites/history migrate onto the hongguo identity.
+    if (originalSource == 'hongguo-js') {
+      originalSource = 'hongguo';
+      if (originalId.startsWith('hongguo-js:')) {
+        originalId = 'hongguo:${originalId.substring('hongguo-js:'.length)}';
+      }
+    }
     final originalSourceId = json['sourceId'] as String? ?? '';
     return Drama(
       id: originalId,
@@ -245,7 +269,8 @@ class Drama {
           .toList(growable: false),
       episodes: intValue(json['episodes']),
       episodesVerified: json['episodesVerified'] == true,
-      category: originalSource == 'duoduo' &&
+      category:
+          originalSource == 'duoduo' &&
               const {'影視', '影视'}.contains(json['category'])
           ? ''
           : json['category'] as String? ?? '',
@@ -360,8 +385,8 @@ class Drama {
       'AI漫劇',
       'AI 漫劇',
     };
-    final currentCategory = source == 'duoduo' &&
-            const {'影視', '影视'}.contains(category)
+    final currentCategory =
+        source == 'duoduo' && const {'影視', '影视'}.contains(category)
         ? ''
         : category;
     final mergedCoverCandidates = <String>[];
@@ -377,6 +402,14 @@ class Drama {
         mergedCoverCandidates.add(normalized);
       }
     }
+    final freshIsIkanbotMovie =
+        fresh.source == 'ikanbot' &&
+        const {
+          '電影',
+          '电影',
+          'movie',
+          'film',
+        }.contains(fresh.category.trim().toLowerCase());
     return Drama(
       id: id.isEmpty ? fresh.id : id,
       source: fresh.source.isEmpty ? source : fresh.source,
@@ -394,11 +427,18 @@ class Drama {
       description: fresh.description.isEmpty ? description : fresh.description,
       cover: fresh.cover.isEmpty ? cover : fresh.cover,
       coverCandidates: mergedCoverCandidates,
-      episodes: fresh.episodes > 0 ? fresh.episodes : episodes,
-      episodesVerified:
-          episodesVerified ||
-          fresh.episodesVerified ||
-          (fresh.episodes > 0 && fresh.source != 'hongguo'),
+      // Older cached Ikanbot movie records may contain the number of
+      // selectable tracks as an episode count. Clear that stale TV metadata.
+      episodes: freshIsIkanbotMovie
+          ? 0
+          : fresh.episodes > 0
+          ? fresh.episodes
+          : episodes,
+      episodesVerified: freshIsIkanbotMovie
+          ? false
+          : episodesVerified ||
+                fresh.episodesVerified ||
+                (fresh.episodes > 0 && fresh.source != 'hongguo'),
       category:
           fresh.category.isEmpty ||
               genericCategories.contains(fresh.category) &&
@@ -511,6 +551,51 @@ class CatalogPage {
   );
 }
 
+/// Sanitize native playback headers without granting new transport credentials.
+/// Null and non-string values must not become literal HTTP header values.
+Map<String, String> playbackMediaHeaders(Object? raw) {
+  if (raw is! Map) return <String, String>{};
+  final result = <String, String>{};
+  final seen = <String>{};
+  final validName = RegExp(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$");
+  final control = RegExp(r'[\x00-\x1f\x7f]');
+  for (final entry in raw.entries) {
+    final name = entry.key;
+    final value = entry.value;
+    if (name is! String || value is! String) continue;
+    if (name.isEmpty || !validName.hasMatch(name) || control.hasMatch(name)) {
+      continue;
+    }
+    if (value.trim().isEmpty || control.hasMatch(value)) continue;
+    if (!seen.add(name.toLowerCase())) continue;
+    result[name] = value;
+  }
+  return result;
+}
+
+/// Rebuild the complete demuxer option list for every native playback plan.
+/// Only an existing native-provided hexadecimal key may enter this option;
+/// plugin results are not a source of media authorization.
+String playbackDemuxerOptions(PlaybackPlan plan) {
+  final key = plan.decryptionKey;
+  if (key.isNotEmpty &&
+      (key.length > 128 ||
+          key.length.isOdd ||
+          !RegExp(r'^[0-9a-fA-F]+$').hasMatch(key) ||
+          RegExp(r'[^0-9a-fA-F]').hasMatch(key))) {
+    throw const FormatException('原生播放金鑰格式無效');
+  }
+  return [
+    'seg_max_retry=3',
+    'strict=experimental',
+    'allowed_extensions=ALL',
+    plan.local
+        ? 'protocol_whitelist=[file,crypto,data]'
+        : 'protocol_whitelist=[http,https,tcp,tls,crypto,data,file]',
+    if (key.isNotEmpty) 'decryption_key=$key',
+  ].join(',');
+}
+
 class PlaybackPlan {
   const PlaybackPlan({
     required this.url,
@@ -524,6 +609,7 @@ class PlaybackPlan {
     this.routeIndex = 0,
     this.routeCount = 1,
     this.local = false,
+    this.fullEpisodeUnverified = false,
   });
   final String url;
   final Map<String, String> headers;
@@ -536,13 +622,13 @@ class PlaybackPlan {
   final int routeIndex;
   final int routeCount;
   final bool local;
+  final bool fullEpisodeUnverified;
   bool get hasAlternative => session.isNotEmpty && routeIndex + 1 < routeCount;
   factory PlaybackPlan.fromJson(Map<String, dynamic> json) => PlaybackPlan(
     url: json['url'] as String? ?? '',
     local: json['local'] == true,
-    headers: (json['headers'] as Map? ?? {}).map(
-      (key, value) => MapEntry(key.toString(), value.toString()),
-    ),
+    fullEpisodeUnverified: json['fullEpisodeUnverified'] == true,
+    headers: playbackMediaHeaders(json['headers']),
     decryptionKey: json['decryptionKey'] as String? ?? '',
     quality: intValue(json['quality']),
     qualities: (json['qualities'] as List? ?? []).map(intValue).toSet().toList()

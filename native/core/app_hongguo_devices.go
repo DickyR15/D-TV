@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"errors"
-	"time"
 )
 
 func (engine *nativeEngine) hongguoDevices(ctx context.Context, register bool) (map[string]any, error) {
@@ -20,10 +19,6 @@ func (engine *nativeEngine) hongguoDevices(ctx context.Context, register bool) (
 		return err
 	}
 	if register {
-		client.deviceMu.Lock()
-		client.registerPausedUntil = time.Time{}
-		client.registerPauseErr = nil
-		client.deviceMu.Unlock()
 		for _, helper := range []bool{false, true} {
 			if err := downloader.ensureHongguoDeviceFor(ctx, helper, ""); err != nil {
 				if saveErr := persist(); saveErr != nil {

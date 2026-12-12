@@ -9,7 +9,6 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
-
 import 'app_layout.dart';
 import 'app_orientation.dart';
 import 'player_fullscreen_layout_policy.dart';
@@ -21,13 +20,16 @@ import 'google_cast.dart';
 import 'desktop_mini_window_policy.dart';
 import 'diary_service.dart';
 import 'playback_diagnostics.dart';
+import 'hongguo_official_link.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'playback_loader.dart';
 import 'playback_preloader.dart';
 import 'playback_recovery.dart';
+import 'windows_egl_recovery.dart';
 import 'playback_controls_visibility.dart';
 import 'playback_preferences.dart';
+import 'playback_startup_visibility.dart';
 import 'playback_lifecycle_policy.dart';
 import 'portrait_blur_policy.dart';
 import 'luna_exo_player.dart';
@@ -38,7 +40,6 @@ import 'player_menu.dart';
 import 'television_controls.dart';
 import 'widgets.dart';
 import 'ui_localization.dart';
-import 'sources_screen.dart';
 import 'lan_controller.dart';
 import 'video_enhancement.dart';
 import 'video_enhancement_preferences.dart';
@@ -55,7 +56,7 @@ const _androidPlayerEngine = String.fromEnvironment(
 
 // Never leave the loading overlay spinning indefinitely if MPV does not
 // complete the file-open future for an unavailable or stalled upstream stream.
-const _playbackOpenTimeout = Duration(seconds: 15);
+const _playbackOpenTimeout = Duration(seconds: 10);
 const _playbackCleanupTimeout = Duration(seconds: 5);
 const _playbackStopTimeout = Duration(seconds: 4);
 const _playbackReleaseTimeout = Duration(seconds: 3);
@@ -78,6 +79,7 @@ class PlayerScreen extends StatefulWidget {
     this.videoBuilder,
     this.handoff,
     this.recoveryRestarted = false,
+    this.windowsSoftwareRenderingOverride = false,
     this.desktopMiniPlayer = false,
     this.onBackOverride,
     this.onProgress,
@@ -86,6 +88,7 @@ class PlayerScreen extends StatefulWidget {
   final DramaDetail detail;
   final int initialIndex;
   final double initialPosition;
+
   /// A detail-page pre-resolved plan transferred to the playback screen.
   final PlaybackPlan? preparedPlan;
   final bool localOnly;
@@ -94,17 +97,24 @@ class PlayerScreen extends StatefulWidget {
   final AppRepository repository;
   final LocalStore store;
   final LanIncomingPlayback? handoff;
+
   /// True when this screen is hosted in the independent desktop mini-player.
   final bool desktopMiniPlayer;
+
   /// Allows the mini-player host to restore the paused main window.
   final VoidCallback? onBackOverride;
+
   /// Reports the current episode and playback position to the paired window.
   final void Function(int index, double position)? onProgress;
+
   /// Called only after this screen's native player has been fully disposed.
   /// Desktop PiP uses it to avoid starting the main MPV instance too early.
   final VoidCallback? onPlaybackDisposed;
+
   /// True after the one automatic clean-player restart has already been used.
   final bool recoveryRestarted;
+  // A one-session fallback; do not permanently change the user's decoder setting.
+  final bool windowsSoftwareRenderingOverride;
   @visibleForTesting
   final Player Function()? playerFactory;
   @visibleForTesting
@@ -207,6 +217,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
   String _loadingMessage = '正在準備播放';
   String? _error;
+  String _hongguoAuthorizationCode = '';
   String? _lastPlaybackError;
   String? _saveWarning;
   PlaybackPlan? _plan;
@@ -220,6 +231,20 @@ class _PlayerScreenState extends State<PlayerScreen>
   FormFactor _formFactor = FormFactor.phone;
   TelevisionDecoder _televisionDecoder = TelevisionDecoder.automatic;
   late final bool _useMpvEmbedForThisPlayer;
+  late final bool _windowsSoftwareRendering;
+  bool _windowsEglFailure = false;
+  bool _windowsEglFailureLogged = false;
+  bool _windowsHwdecInteropDisabled = false;
+  final _windowsEglRecovery = WindowsEglRecovery();
+  static const _windowsSoftwareRenderingKey = 'windowsSoftwareVideoRendering';
+  static bool _windowsEglStartupFailedThisRun = false;
+  static final _windowsStartupSurfaceFailures = WindowsStartupSurfaceFailures();
+  bool _countedStartupSurfaceFailure = false;
+  bool _countedSoftwareSuccess = false;
+  // The user's saved enhancement choice, kept while software rendering
+  // forces GLSL enhancement off for this controller only.
+  VideoEnhancementPreferences _savedEnhancementPreferences =
+      const VideoEnhancementPreferences();
   bool _tvDecoderPolicyMigrated = false;
   bool _portraitBlurDefaultMigrationRequested = false;
   // Android MPV Embed renders MediaCodec frames into the Flutter Texture
@@ -268,13 +293,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     quality: _requestedQuality,
     autoAdvance: _autoAdvance,
     preload: _preloadEnabled,
-    enhancement: _enhancement.preferences,
+    enhancement: _windowsSoftwareRendering
+        ? _savedEnhancementPreferences
+        : _enhancement.preferences,
     portraitBlurBackground: _portraitBlurBackground,
     televisionDecoder: _televisionDecoder,
     autoPictureInPicture: widget.store.playbackPreferences.autoPictureInPicture,
     aspectRatio: _playbackAspectRatio,
     desktopAlwaysOnTop: widget.store.playbackPreferences.desktopAlwaysOnTop,
     showTelevisionClock: _showTelevisionClock,
+    autoFullscreen: widget.store.playbackPreferences.autoFullscreen,
   );
   int get _actualVideoQuality =>
       videoQualityShortEdge(videoDisplaySize(_player.state.videoParams)) ?? 0;
@@ -289,6 +317,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if ((plan?.quality ?? 0) > 0) return '${plan!.quality}P';
     return _requestedQuality > 0 ? '指定 ${_requestedQuality}P' : '自動';
   }
+
   String get _session => _plan?.session ?? '';
   double get _currentPosition =>
       _openedIndex == _index && _player.state.position.inMilliseconds > 0
@@ -306,19 +335,22 @@ class _PlayerScreenState extends State<PlayerScreen>
       save: widget.store.setPlayerVolume,
     );
     final preferences = widget.store.playbackPreferences;
+    _fullscreen = preferences.autoFullscreen;
+    _automaticFullscreenSuppressed = !preferences.autoFullscreen;
     if (Platform.isWindows || Platform.isMacOS) {
       unawaited(
-        windowManager.setAlwaysOnTop(
-          widget.desktopMiniPlayer ? true : preferences.desktopAlwaysOnTop,
-        ).catchError(
-          (Object error) {
-            DiaryService.add(
-              '[Window] always_on_top_apply_failed error=${playbackDiagnosticError(error)}',
-            );
-          },
-        ),
+        windowManager
+            .setAlwaysOnTop(
+              widget.desktopMiniPlayer ? true : preferences.desktopAlwaysOnTop,
+            )
+            .catchError((Object error) {
+              DiaryService.add(
+                '[Window] always_on_top_apply_failed error=${playbackDiagnosticError(error)}',
+              );
+            }),
       );
     }
+    _savedEnhancementPreferences = preferences.enhancement;
     _speed = preferences.speed;
     _requestedQuality = preferences.quality;
     _autoAdvance = preferences.autoAdvance;
@@ -334,18 +366,18 @@ class _PlayerScreenState extends State<PlayerScreen>
             inheritedLayout?.television == true);
     final isAndroidEmulator =
         Platform.isAndroid && inheritedLayout?.detectedEmulator == true;
-    final useEmulatorDirectSurface = isAndroidEmulator &&
+    final useEmulatorDirectSurface =
+        isAndroidEmulator &&
         _androidPlayerEngine != 'exo' &&
         widget.playerFactory == null &&
         widget.videoBuilder == null;
-    _preloadEnabled = preferences.preloads(
-      television: isTelevisionLayout,
-    );
+    _preloadEnabled = preferences.preloads(television: isTelevisionLayout);
     // Keep MPV Embed + MediaCodec for Android TV even when blur is enabled.
     // The blur is composed from the same Flutter Texture Registry output;
     // it must never force the mediacodec-copy path that caused TV A/V drift.
     _portraitBlurBackground = preferences.portraitBlurBackground;
-    _useMpvEmbedForThisPlayer = useEmulatorDirectSurface ||
+    _useMpvEmbedForThisPlayer =
+        useEmulatorDirectSurface ||
         shouldUseMpvEmbedForPlayback(
           android: Platform.isAndroid,
           television: isTelevisionLayout,
@@ -356,7 +388,10 @@ class _PlayerScreenState extends State<PlayerScreen>
               widget.playerFactory != null || widget.videoBuilder != null,
         );
     _loader = PlaybackLoader(widget.repository);
-    _preloader = PlaybackPreloader(widget.repository);
+    _preloader = PlaybackPreloader(
+      widget.repository,
+      prepareDelay: const Duration(milliseconds: 50),
+    );
     widget.store.addListener(_accessChanged);
     final useMpvEmbed = _mpvEmbedBackend;
     final useExoPlayer = shouldUseExoPlayerForAndroidPlayback(
@@ -370,18 +405,24 @@ class _PlayerScreenState extends State<PlayerScreen>
         (useExoPlayer
             ? LunaExoPlayer()
             : Player(
-                configuration: const PlayerConfiguration(
+                configuration: PlayerConfiguration(
                   bufferSize: 32 * 1024 * 1024,
                   logLevel: MPVLogLevel.error,
+                  // Windows hwdec is d3d11va-copy (copy-back) or software;
+                  // neither needs a hwdec interop backend. Disable interop
+                  // probing before VideoController creates the render
+                  // context (post-frame), so libmpv does not probe
+                  // dxva2-egl and log "Failed to create EGL surface" on
+                  // ANGLE/driver combinations where that probe fails
+                  // despite normal playback.
+                  ready: _disableWindowsHwdecInterop,
                 ),
               ));
     _initialVolumeReady = _television
         ? Future<void>.value()
         : _player.setVolume(widget.store.playerVolume);
     if (!_television) {
-      _subscriptions.add(
-        _player.stream.volume.listen(_rememberVolume),
-      );
+      _subscriptions.add(_player.stream.volume.listen(_rememberVolume));
     }
     final exoPlayer = _player is LunaExoPlayer;
     DiaryService.add(
@@ -393,17 +434,78 @@ class _PlayerScreenState extends State<PlayerScreen>
       'android-surface-after-video-params=${Platform.isAndroid ? false : 'default'} '
       'emulatorDirectSurface=$useEmulatorDirectSurface',
     );
+    _windowsSoftwareRendering =
+        Platform.isWindows &&
+        (widget.windowsSoftwareRenderingOverride ||
+            windowsSoftwareRenderingForStartup(
+              savedPreference: widget.store.preferences.getBool(
+                _windowsSoftwareRenderingKey,
+              ),
+              previousStartupEglFailure:
+                  _windowsEglStartupFailedThisRun ||
+                  _windowsStartupSurfaceFailures.preferSoftware,
+            ));
+    if (Platform.isWindows) {
+      DiaryService.add(
+        '[VideoOutput] windows_rendering=${_windowsSoftwareRendering ? 'software' : 'hardware'} initial_hwdec=${_windowsSoftwareRendering ? 'no' : 'd3d11va-copy'}',
+      );
+    }
+    // Subscribe before VideoController can initialize its native EGL surface.
+    // Keep this Windows-only observation independent of the general log handler.
+    if (Platform.isWindows) {
+      _subscriptions.add(
+        _player.stream.log.listen((log) {
+          if (!_closed &&
+              windowsEglProbeFailureLog(prefix: log.prefix, text: log.text)) {
+            _windowsEglFailure = true;
+            // Count only an actual playback failure: a media plan must
+            // exist. A resolve failure without a plan (paywall, browser
+            // verification, dead source) must not push later, unrelated
+            // playback into software rendering.
+            if (!_closed &&
+                !_windowsSoftwareRendering &&
+                _plan != null &&
+                _plan!.url.isNotEmpty &&
+                !_countedStartupSurfaceFailure &&
+                widget.playerFactory == null &&
+                widget.videoBuilder == null &&
+                !widget.desktopMiniPlayer) {
+              _countedStartupSurfaceFailure = true;
+              _windowsStartupSurfaceFailures.recordFailure();
+              DiaryService.add(
+                '[VideoOutput] windows_startup_surface_failure count=${_windowsStartupSurfaceFailures.count} prefer_software=${_windowsStartupSurfaceFailures.preferSoftware}',
+              );
+            }
+            if (!_windowsEglFailureLogged) {
+              _windowsEglFailureLogged = true;
+              DiaryService.add(
+                '[VideoOutput] windows_egl_probe_failure generation=$_generation phase=${_plan == null ? 'before_media' : 'media_prepared'} interop_disabled=$_windowsHwdecInteropDisabled',
+              );
+            }
+          }
+        }),
+      );
+    }
     _video = widget.videoBuilder == null && !exoPlayer
         ? VideoController(
             _player,
             configuration: VideoControllerConfiguration(
-              enableHardwareAcceleration: !Platform.isIOS,
+              enableHardwareAcceleration:
+                  !Platform.isIOS && !_windowsSoftwareRendering,
               vo: useMpvEmbed ? 'mediacodec_embed' : null,
-              hwdec: useMpvEmbed ? 'mediacodec' : null,
+              // Set the existing Windows D3D11VA copy policy at controller
+              // initialization, not only later when opening media. The
+              // stock renderer's EGL surface still needs real-device validation.
+              hwdec: useMpvEmbed
+                  ? 'mediacodec'
+                  : Platform.isWindows
+                  ? (_windowsSoftwareRendering ? 'no' : 'd3d11va-copy')
+                  : null,
               // Prevent Android video decoding from racing a late Surface.
               // The real-device log showed the codec start before Surface availability.
-              androidAttachSurfaceAfterVideoParameters:
-                  Platform.isAndroid ? false : null,
+              androidAttachSurfaceAfterVideoParameters: Platform.isAndroid
+                  ? false
+                  : null,
             ),
           )
         : null;
@@ -417,9 +519,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         _video!,
         onFailure: () => DiaryService.add('[MPV] output-size-update=failed'),
       );
-      unawaited(_videoOutputSize!.initialize().catchError((Object error) {
-        DiaryService.add('[MPV] output-size-initialize=failed error=$error');
-      }));
+      unawaited(
+        _videoOutputSize!.initialize().catchError((Object error) {
+          DiaryService.add('[MPV] output-size-initialize=failed error=$error');
+        }),
+      );
     }
     _enhancement = VideoEnhancementController(
       player: _player,
@@ -427,7 +531,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       // Keep the independently resizable mini-player on native MPV output
       // sizing. Its Flutter texture scales with the window; shader/output-size
       // reconfiguration during WM_SIZE is not needed in this compact surface.
-      preferences: widget.desktopMiniPlayer
+      // Software rendering also forces GLSL enhancement off (striping /
+      // CPU cost); the saved choice is preserved in
+      // _savedEnhancementPreferences and restored on hardware rendering.
+      preferences: widget.desktopMiniPlayer || _windowsSoftwareRendering
           ? const VideoEnhancementPreferences()
           : preferences.enhancement,
       category: widget.detail.drama.category,
@@ -522,11 +629,28 @@ class _PlayerScreenState extends State<PlayerScreen>
             _acceptErrors &&
             _error == null) {
           final duration = _player.state.duration;
+          DiaryService.add(
+            '[Play] media_completed generation=$_generation '
+            'source=${widget.detail.drama.source} '
+            'durationMs=${duration.inMilliseconds} '
+            'positionMs=${_player.state.position.inMilliseconds}',
+          );
           if (playbackCompletionNeedsRecovery(
             duration: duration,
             position: _player.state.position,
           )) {
             _queueRecovery(reason: 'early_completion');
+          } else if (_plan?.fullEpisodeUnverified == true) {
+            DiaryService.add(
+              '[Play] auto_advance_skipped reason=full_episode_unverified',
+            );
+            _preloader.clear();
+            _playIntent = false;
+            _interactions.cancel();
+            if (_sleepAtEpisodeEnd) _clearSleepTimer();
+            unawaited(_player.pause());
+            _menuRevision.value++;
+            _notice('公開影片已播完，尚未確認為完整正片');
           } else if (_sleepAtEpisodeEnd) {
             _clearSleepTimer();
             _playIntent = false;
@@ -561,11 +685,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
     _subscriptions.add(
       _player.stream.position.listen((position) {
-        if (!_closed && _openedIndex == _index && position > Duration.zero) {
+        if (!_closed &&
+            _openedIndex == _index &&
+            _plan?.fullEpisodeUnverified != true &&
+            position > Duration.zero) {
           _resumePosition = position.inMilliseconds / 1000;
           widget.onProgress?.call(_index, _resumePosition);
         }
         _syncPreload();
+        _finishStartupOverlayWhenVideoIsVisible('position');
         _acknowledgeHandoff();
       }),
     );
@@ -580,13 +708,16 @@ class _PlayerScreenState extends State<PlayerScreen>
       _subscriptions.add(
         stream.listen((_) {
           _syncPreload();
+          _finishStartupOverlayWhenVideoIsVisible('player_state');
           _acknowledgeHandoff();
         }),
       );
     }
     _subscriptions.add(
       _player.stream.buffering.listen((buffering) {
-        if (_closed || _loading || _openedIndex != _index ||
+        if (_closed ||
+            _loading ||
+            _openedIndex != _index ||
             _lastPlaybackBuffering == buffering) {
           return;
         }
@@ -627,6 +758,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           _scheduleSystemUi();
           _syncPictureInPicture();
         }
+        _finishStartupOverlayWhenVideoIsVisible('video_params');
         unawaited(_logVideoOutput(parameters));
       }),
     );
@@ -635,9 +767,55 @@ class _PlayerScreenState extends State<PlayerScreen>
       (_) => _saveProgress(),
     );
     _healthTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_closed || !_acceptErrors || _loading || _error != null) return;
+      if (_closed || !_acceptErrors || _loading || _error != null) {
+        _windowsEglRecovery.reset();
+        return;
+      }
       final state = _player.state;
+      if (Platform.isWindows &&
+          state.playing &&
+          windowsHasCompleteVideoDimensions(state.width, state.height)) {
+        if (!_windowsSoftwareRendering) {
+          // Hardware trial (or normal hardware) rendered real video.
+          _windowsStartupSurfaceFailures.recordHardwareSuccess();
+          _windowsEglStartupFailedThisRun = false;
+        } else if (!_countedSoftwareSuccess) {
+          _countedSoftwareSuccess = true;
+          _windowsStartupSurfaceFailures.recordSoftwareSuccess();
+          if (_windowsStartupSurfaceFailures.halfOpenTrial) {
+            // Enough software successes: next controller trials hardware.
+            _windowsEglStartupFailedThisRun = false;
+          }
+          DiaryService.add(
+            '[VideoOutput] windows_software_success successes=${_windowsStartupSurfaceFailures.softwareSuccesses} prefer_software=${_windowsStartupSurfaceFailures.preferSoftware} half_open=${_windowsStartupSurfaceFailures.halfOpenTrial}',
+          );
+        }
+      }
       final now = DateTime.now();
+      if (_windowsEglRecovery.observe(
+        eligible:
+            _canRecoverWindowsEgl &&
+            _foreground &&
+            _playIntent &&
+            state.playing &&
+            !state.buffering &&
+            !state.completed &&
+            _openedIndex == _index &&
+            widget.store.profileEpoch == _profileEpoch &&
+            !widget.store.locked,
+        hasVideoDimensions: windowsHasCompleteVideoDimensions(
+          state.width,
+          state.height,
+        ),
+        position: state.position,
+        now: now,
+      )) {
+        DiaryService.add(
+          '[VideoOutput] windows_egl_no_video_recovery generation=$_generation',
+        );
+        unawaited(_recover(reason: 'windows_egl_no_video'));
+        return;
+      }
       if (_recoveryBudgetPendingReset &&
           _recoveryStability.observe(
             position: state.position,
@@ -668,11 +846,14 @@ class _PlayerScreenState extends State<PlayerScreen>
         foreground: _foreground,
         now: now,
         routeIndex: routeIndex,
+        source: widget.detail.drama.source,
       )) {
-        final startup = state.position == Duration.zero &&
-            state.duration == Duration.zero;
-        final startupSeconds =
-            PlaybackHealth.startupTimeoutForRoute(routeIndex).inSeconds;
+        final startup =
+            state.position == Duration.zero && state.duration == Duration.zero;
+        final startupSeconds = PlaybackHealth.startupTimeoutForSource(
+          widget.detail.drama.source,
+          routeIndex,
+        ).inSeconds;
         unawaited(
           _recover(
             reason: startup
@@ -698,14 +879,41 @@ class _PlayerScreenState extends State<PlayerScreen>
       _loading = false;
       _error = '播放接收已取消';
     } else {
-      _play(
-        _index,
-        position: widget.initialPosition,
-        handoffPlan: handoff?.plan ?? widget.preparedPlan,
-        // A clean-player restart is part of automatic recovery; don't flash
-        // the control overlay while the replacement stream begins.
-        showControlsOnReady: !widget.recoveryRestarted,
+      final initialIndex = _index;
+      final initialPosition = widget.initialPosition;
+      final initialPlan = handoff?.plan ?? widget.preparedPlan;
+      // Wait for the first Flutter UI frame, not a decoded video frame.
+      // Cold iOS MPV startup can race an open() from initState; entering the
+      // same player again works because its output is already initialized.
+      DiaryService.add(
+        '[PlayStartup] waiting_ui_frame platform=${Platform.operatingSystem} '
+        'preparedPlan=${initialPlan != null}',
       );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _closed ||
+            _profileEpoch != widget.store.profileEpoch ||
+            handoff?.cancelled == true) {
+          if (initialPlan != null) {
+            unawaited(
+              _releasePlayback(initialPlan.session, 'initial_frame_cancelled'),
+            );
+          }
+          return;
+        }
+        DiaryService.add(
+          '[PlayStartup] ui_frame_ready media_verified=false platform=${Platform.operatingSystem} '
+          'preparedPlan=${initialPlan != null}',
+        );
+        _play(
+          initialIndex,
+          position: initialPosition,
+          handoffPlan: initialPlan,
+          // A clean-player restart is part of automatic recovery; don't flash
+          // the control overlay while the replacement stream begins.
+          showControlsOnReady: !widget.recoveryRestarted,
+        );
+      });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_closed) {
@@ -715,6 +923,31 @@ class _PlayerScreenState extends State<PlayerScreen>
         );
       }
     });
+  }
+
+  /// PlayerConfiguration.ready: libmpv context exists, VideoController has
+  /// not created the render context yet (it defers to post-frame). Setting
+  /// gpu-hwdec-interop=no here stops libmpv probing dxva2-egl/d3d11-egl
+  /// interop backends that Windows copy-back/software decoding never uses.
+  /// waitForInitialization must be false: the default waits for the video
+  /// controller, which is exactly the probing this prevents.
+  void _disableWindowsHwdecInterop() {
+    if (!Platform.isWindows || _closed) return;
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    unawaited(
+      platform
+          .setProperty('gpu-hwdec-interop', 'no', waitForInitialization: false)
+          .then((_) {
+            _windowsHwdecInteropDisabled = true;
+            DiaryService.add('[VideoOutput] windows_hwdec_interop=disabled');
+          })
+          .catchError((Object error) {
+            DiaryService.add(
+              '[VideoOutput] windows_hwdec_interop_disable_failed error=${playbackDiagnosticError(error)}',
+            );
+          }),
+    );
   }
 
   void _accessChanged() {
@@ -743,8 +976,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!_closed &&
         (widget.store.profileEpoch != _profileEpoch ||
             widget.store.locked ||
-            !widget.store.allowsSource('hongguo'))) {
-    }
+            !widget.store.allowsSource('hongguo'))) {}
   }
 
   Future<void> _switchIosToSoftwareVideoDecoding({
@@ -803,9 +1035,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       } else if (call.method == 'pictureInPictureError') {
         final message = call.arguments?.toString();
-        _notice(message == null || message.isEmpty
-            ? '子母畫面啟動失敗'
-            : '子母畫面啟動失敗：$message');
+        _notice(
+          message == null || message.isEmpty ? '子母畫面啟動失敗' : '子母畫面啟動失敗：$message',
+        );
         _pendingPictureInPictureRestorePositionMs =
             (_pictureInPictureResumePosition * 1000).round();
         _setPictureInPictureStatus(active: false, requested: false);
@@ -845,7 +1077,9 @@ class _PlayerScreenState extends State<PlayerScreen>
               }
               await _notifyIosSampleBufferPiPPlaybackState(playing: playing);
             } catch (error) {
-              DiaryService.add('[PiP] MPV playback command failed error=$error');
+              DiaryService.add(
+                '[PiP] MPV playback command failed error=$error',
+              );
             }
             break;
           case 'seekBy':
@@ -853,7 +1087,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ? (arguments['seconds'] as num?)?.toDouble() ?? 0
                 : 0.0;
             if (seconds.isFinite && seconds != 0) {
-              final durationSeconds = _player.state.duration.inMilliseconds / 1000;
+              final durationSeconds =
+                  _player.state.duration.inMilliseconds / 1000;
               final upperBound = durationSeconds > 0
                   ? durationSeconds
                   : double.infinity;
@@ -921,7 +1156,15 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     _pictureInPictureRestoreBusy = true;
-    final positionMs = _pendingPictureInPictureRestorePositionMs ??
+    final ticket = _generation;
+    bool stillCurrent() =>
+        mounted &&
+        !_closed &&
+        ticket == _generation &&
+        widget.store.profileEpoch == _profileEpoch &&
+        !widget.store.locked;
+    final positionMs =
+        _pendingPictureInPictureRestorePositionMs ??
         (_pictureInPictureResumePosition * 1000).round();
     try {
       if (Platform.isIOS) {
@@ -931,10 +1174,12 @@ class _PlayerScreenState extends State<PlayerScreen>
               .timeout(const Duration(seconds: 3));
         } catch (_) {}
       }
+      if (!stillCurrent()) return;
       _playIntent = _pictureInPictureResumePlaying;
       await _player
           .seek(Duration(milliseconds: positionMs.clamp(0, 1 << 31).toInt()))
           .timeout(const Duration(seconds: 5));
+      if (!stillCurrent()) return;
       if (_pictureInPictureResumePlaying) {
         await _player.play().timeout(const Duration(seconds: 5));
       } else {
@@ -945,7 +1190,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
     } catch (error) {
       DiaryService.add('[PiP] restore_failed error=$error');
-      _notice('子母畫面已關閉，但主播放器恢復失敗，請重新開啟播放頁');
+      if (stillCurrent()) {
+        _notice('子母畫面已關閉，但主播放器恢復失敗，請重新開啟播放頁');
+      }
     } finally {
       _pictureInPictureHandoff = false;
       _pictureInPictureRestoreBusy = false;
@@ -985,9 +1232,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           message: '無法取得目前 MPV 播放器識別碼',
         );
       }
-      final handle = await platform.handle.timeout(
-        const Duration(seconds: 4),
-      );
+      final handle = await platform.handle.timeout(const Duration(seconds: 4));
       DiaryService.add('[PiP] iOS MPV handle acquired handle=$handle');
       DiaryService.add('[PiP] invoking DTVPiP.Start');
       final status = await _iosSampleBufferPipChannel
@@ -1022,9 +1267,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     } catch (error) {
       DiaryService.add('[PiP] iOS Sample Buffer attempt failed error=$error');
       _setPictureInPictureStatus(active: false, requested: false);
-      await _fallbackFromIosSampleBufferPiP(
-        playbackDiagnosticError(error),
-      );
+      await _fallbackFromIosSampleBufferPiP(playbackDiagnosticError(error));
     }
   }
 
@@ -1060,10 +1303,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       final handle = await _player.platform?.handle;
       if (handle != null) {
-        await _iosSampleBufferPipChannel.invokeMethod<void>(
-          'DTVPiP.Stop',
-          {'handle': handle},
-        );
+        await _iosSampleBufferPipChannel.invokeMethod<void>('DTVPiP.Stop', {
+          'handle': handle,
+        });
       }
     } catch (_) {}
 
@@ -1098,13 +1340,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     _setPictureInPictureStatus(requested: true);
     try {
       await _player.pause().timeout(const Duration(seconds: 3));
-      await AppDevice.channel.invokeMethod<void>('preparePictureInPicture', {
-        'url': plan.url,
-        'headers': plan.headers,
-        'positionMs': (position * 1000).round(),
-        'width': width,
-        'height': height,
-      }).timeout(const Duration(seconds: 13));
+      await AppDevice.channel
+          .invokeMethod<void>('preparePictureInPicture', {
+            'url': plan.url,
+            'headers': plan.headers,
+            'positionMs': (position * 1000).round(),
+            'width': width,
+            'height': height,
+          })
+          .timeout(const Duration(seconds: 13));
       final status = await AppDevice.channel
           .invokeMapMethod<String, dynamic>('enterPictureInPicture')
           .timeout(const Duration(seconds: 3));
@@ -1168,20 +1412,23 @@ class _PlayerScreenState extends State<PlayerScreen>
       enabled: widget.store.playbackPreferences.autoPictureInPicture,
       television: _television,
     );
-    final signature = '$width:$height:$playing:$hasPrevious:$hasNext:$autoEnter';
+    final signature =
+        '$width:$height:$playing:$hasPrevious:$hasNext:$autoEnter';
     if (_pictureInPictureStateSignature == signature) return;
     _pictureInPictureStateSignature = signature;
     unawaited(
-      AppDevice.channel.invokeMethod<void>('updatePictureInPicture', {
-        'width': width,
-        'height': height,
-        'playing': playing,
-        'hasPrevious': hasPrevious,
-        'hasNext': hasNext,
-        'autoEnter': autoEnter,
-      }).catchError((Object _) {
-        _pictureInPictureStateSignature = null;
-      }),
+      AppDevice.channel
+          .invokeMethod<void>('updatePictureInPicture', {
+            'width': width,
+            'height': height,
+            'playing': playing,
+            'hasPrevious': hasPrevious,
+            'hasNext': hasNext,
+            'autoEnter': autoEnter,
+          })
+          .catchError((Object _) {
+            _pictureInPictureStateSignature = null;
+          }),
     );
   }
 
@@ -1236,8 +1483,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_iosPictureInPicturePreparationSignature == signature) return;
     _iosPictureInPicturePreparationSignature = signature;
     final epoch = ++_iosPictureInPicturePreparationEpoch;
-    _iosAutomaticPipPreparationQueue =
-        _iosAutomaticPipPreparationQueue.then((_) async {
+    _iosAutomaticPipPreparationQueue = _iosAutomaticPipPreparationQueue
+        .then((_) async {
           if (epoch != _iosPictureInPicturePreparationEpoch ||
               !_shouldPrepareIosAutomaticPictureInPicture) {
             DiaryService.add(
@@ -1251,7 +1498,8 @@ class _PlayerScreenState extends State<PlayerScreen>
             width: width,
             height: height,
           );
-        }).catchError((Object error) {
+        })
+        .catchError((Object error) {
           DiaryService.add(
             '[PiP] automatic preparation queue failed error=$error',
           );
@@ -1292,10 +1540,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (epoch != _iosPictureInPicturePreparationEpoch ||
           !_shouldRetainIosAutomaticPictureInPicture) {
         if (!_pictureInPictureActive && !_pictureInPictureRequested) {
-          await _iosSampleBufferPipChannel.invokeMethod<void>(
-            'DTVPiP.Stop',
-            {'handle': handle},
-          );
+          await _iosSampleBufferPipChannel.invokeMethod<void>('DTVPiP.Stop', {
+            'handle': handle,
+          });
         }
         return;
       }
@@ -1325,14 +1572,15 @@ class _PlayerScreenState extends State<PlayerScreen>
         const Duration(seconds: 2),
       );
       if (handle != null) {
-        await _iosSampleBufferPipChannel.invokeMethod<void>(
-          'DTVPiP.Stop',
-          {'handle': handle},
-        ).timeout(const Duration(seconds: 3));
+        await _iosSampleBufferPipChannel
+            .invokeMethod<void>('DTVPiP.Stop', {'handle': handle})
+            .timeout(const Duration(seconds: 3));
       }
       DiaryService.add('[PiP] iOS automatic preparation stopped');
     } catch (error) {
-      DiaryService.add('[PiP] iOS automatic preparation stop failed error=$error');
+      DiaryService.add(
+        '[PiP] iOS automatic preparation stop failed error=$error',
+      );
     }
   }
 
@@ -1344,11 +1592,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
       final status = Platform.isIOS
           ? await _iosSampleBufferPipChannel
-              .invokeMapMethod<String, dynamic>('DTVPiP.Status')
-              .timeout(const Duration(seconds: 5))
-          : await AppDevice.channel.invokeMapMethod<String, dynamic>(
-              'pictureInPictureStatus',
-            ).timeout(const Duration(seconds: 5));
+                .invokeMapMethod<String, dynamic>('DTVPiP.Status')
+                .timeout(const Duration(seconds: 5))
+          : await AppDevice.channel
+                .invokeMapMethod<String, dynamic>('pictureInPictureStatus')
+                .timeout(const Duration(seconds: 5));
       DiaryService.add(
         '[PiP] status query result supported=${status?["supported"]} active=${status?["active"]}',
       );
@@ -1359,12 +1607,16 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
       _syncPictureInPicture();
     } on PlatformException catch (error) {
-      DiaryService.add('[PiP] status query PlatformException code=${error.code} message=${error.message}');
+      DiaryService.add(
+        '[PiP] status query PlatformException code=${error.code} message=${error.message}',
+      );
       if (mounted && !_closed) {
         _setPictureInPictureStatus(supported: false, active: false);
       }
     } on MissingPluginException catch (error) {
-      DiaryService.add('[PiP] status query MissingPluginException error=$error');
+      DiaryService.add(
+        '[PiP] status query MissingPluginException error=$error',
+      );
       if (mounted && !_closed) {
         _setPictureInPictureStatus(supported: false, active: false);
       }
@@ -1384,14 +1636,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       final handle = await _player.platform?.handle;
       if (handle == null) return;
-      await _iosSampleBufferPipChannel.invokeMethod<void>(
-        'DTVPiP.PlaybackStateChanged',
-        {
-          'handle': handle,
-          'playing': playing ?? _player.state.playing,
-          'positionMs': (_currentPosition * 1000).round(),
-        },
-      );
+      await _iosSampleBufferPipChannel
+          .invokeMethod<void>('DTVPiP.PlaybackStateChanged', {
+            'handle': handle,
+            'playing': playing ?? _player.state.playing,
+            'positionMs': (_currentPosition * 1000).round(),
+          });
       if (completePendingSkip) {
         await _iosSampleBufferPipChannel.invokeMethod<void>(
           'DTVPiP.SeekCompleted',
@@ -1409,6 +1659,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     bool? requested,
     bool delayHiddenPause = false,
   }) {
+    // Late native PiP callbacks must not touch disposed playback resources.
+    if (_closed || !mounted) return;
     final nextSupported = supported ?? _pictureInPictureSupported;
     final nextActive = active ?? _pictureInPictureActive;
     final nextRequested =
@@ -1452,6 +1704,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _enhancement.setForeground(_foreground);
     _syncPreload();
     _health.reset();
+    _windowsEglRecovery.reset();
     if (!visible) _interactions.cancel();
     if (pauseWhenHidden &&
         !visible &&
@@ -1815,7 +2068,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                               children: [
                                 Text(
                                   _desktopMiniClock(
-                                    Duration(milliseconds: currentValue.round()),
+                                    Duration(
+                                      milliseconds: currentValue.round(),
+                                    ),
                                   ),
                                   style: const TextStyle(
                                     color: Colors.white,
@@ -1843,13 +2098,15 @@ class _PlayerScreenState extends State<PlayerScreen>
                                       onChanged: durationMs <= 0 || _loading
                                           ? null
                                           : (value) => setState(
-                                              () => _desktopMiniSeekValue = value,
+                                              () =>
+                                                  _desktopMiniSeekValue = value,
                                             ),
                                       onChangeEnd: durationMs <= 0
                                           ? null
                                           : (value) {
                                               setState(
-                                                () => _desktopMiniSeekValue = null,
+                                                () => _desktopMiniSeekValue =
+                                                    null,
                                               );
                                               unawaited(
                                                 _seekTo(
@@ -1901,7 +2158,21 @@ class _PlayerScreenState extends State<PlayerScreen>
         _panelOpen) {
       DiaryService.add(
         '[PiP] button ignored reason='
-        '${_pictureInPictureRequested ? "already-requested" : _pictureInPictureActive ? "already-active" : !_canUsePictureInPicture ? "unsupported" : _closed ? "closed" : _loading ? "loading" : _error != null ? "playback-error" : _panelOpen ? "panel-open" : "unknown"}',
+        '${_pictureInPictureRequested
+            ? "already-requested"
+            : _pictureInPictureActive
+            ? "already-active"
+            : !_canUsePictureInPicture
+            ? "unsupported"
+            : _closed
+            ? "closed"
+            : _loading
+            ? "loading"
+            : _error != null
+            ? "playback-error"
+            : _panelOpen
+            ? "panel-open"
+            : "unknown"}',
       );
       if (!_canUsePictureInPicture && !_closed && mounted) {
         _notice('iOS 尚未回報子母畫面支援，請重新開啟播放頁後再試');
@@ -2012,6 +2283,13 @@ class _PlayerScreenState extends State<PlayerScreen>
         widget.store.profileEpoch != _profileEpoch) {
       return;
     }
+    final currentPlan = _plan;
+    if (currentPlan == null) return;
+    final planError = lanHandoffPlanError(currentPlan);
+    if (planError != null) {
+      handoff.fail(planError);
+      return;
+    }
     final state = _player.state;
     final position = state.position.inMilliseconds / 1000;
     final duration = state.duration.inMilliseconds / 1000;
@@ -2044,15 +2322,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       _health.reset();
       await _player.pause().timeout(
         _playbackStopTimeout,
-        onTimeout: () => throw TimeoutException(
-          '暫停播放器逾時（區域播放交接）',
-          _playbackStopTimeout,
-        ),
+        onTimeout: () =>
+            throw TimeoutException('暫停播放器逾時（區域播放交接）', _playbackStopTimeout),
       );
-      await _saveProgressForPlayback(
-        flush: true,
-        reason: 'lan_handoff',
-      );
+      await _saveProgressForPlayback(flush: true, reason: 'lan_handoff');
     });
   }
 
@@ -2098,13 +2371,30 @@ class _PlayerScreenState extends State<PlayerScreen>
           }
           if (Platform.isAndroid || Platform.isWindows) {
             try {
-              googleCastItems =
-                  await GoogleCastController.instance.discover();
+              googleCastItems = await GoogleCastController.instance.discover();
             } catch (error) {
               DiaryService.add(
                 '[Cast] google_cast_discovery_failed error=${playbackDiagnosticError(error)}',
               );
             }
+          }
+          DiaryService.add(
+            '[Cast] discovery_summary dlna=${dlnaItems.length} google_cast=${googleCastItems.length}',
+          );
+          for (final item in dlnaItems.whereType<Map>()) {
+            DiaryService.add(
+              '[Cast] dlna_receiver name=${item['name'] ?? ''} id=${item['id'] ?? ''}',
+            );
+          }
+          for (final item in googleCastItems) {
+            final metadata = item['metadata'] is Map
+                ? Map<String, dynamic>.from(item['metadata'] as Map)
+                : const <String, dynamic>{};
+            DiaryService.add(
+              '[Cast] google_cast_receiver name=${item['name'] ?? ''} '
+              'id=${item['id'] ?? ''} address=${item['address'] ?? ''} '
+              'port=${item['port'] ?? ''} model=${metadata['md'] ?? ''}',
+            );
           }
           final items = <dynamic>[...dlnaItems, ...googleCastItems];
           items.sort((a, b) {
@@ -2183,9 +2473,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     } catch (error) {
       if (mounted && !_closed) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(uiTraditional(error.toString()))));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(uiTraditional(error.toString()))),
+        );
       }
     } finally {
       if (mounted && !_closed) setState(() => _panelOpen = false);
@@ -2199,6 +2489,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         !_foreground ||
         widget.localOnly ||
         _plan?.local == true ||
+        _plan?.fullEpisodeUnverified == true ||
         _loading ||
         _error != null ||
         _openedIndex != _index ||
@@ -2213,13 +2504,15 @@ class _PlayerScreenState extends State<PlayerScreen>
       _preloader.pause();
       return;
     }
-    final duration = state.duration.inMilliseconds;
-    final position = state.position.inMilliseconds;
-    // Prepare the next episode once playback is stable and has buffer headroom,
-    // instead of waiting until the final 45 seconds of the current episode.
-    if (duration <= 0 ||
-        position < 5000 ||
-        state.buffer.inMilliseconds - position < 8000) {
+    // Use the final 30 seconds of real playback time, adjusting for speed.
+    // Retain the buffer safety gate and native bounded media prefetch, so the
+    // next episode does not compete with the currently playing episode.
+    if (!PlaybackPreloader.shouldPrepareNext(
+      duration: state.duration,
+      position: state.position,
+      bufferedUntil: state.buffer,
+      rate: _speed,
+    )) {
       return;
     }
     _preloader.prepare(
@@ -2237,7 +2530,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_formFactor != formFactor) {
       // Opening a player is an explicit fullscreen action on every platform.
       // Keep that state when device metrics settle or the layout family changes.
-      _automaticFullscreenSuppressed = false;
+      if (widget.store.playbackPreferences.autoFullscreen) {
+        _automaticFullscreenSuppressed = false;
+      }
       _interactions.cancel();
     }
     _formFactor = formFactor;
@@ -2287,7 +2582,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       _portraitBlurBackground = true;
       unawaited(widget.store.migratePortraitBlurLandscapeDefault());
     }
-    if (_lastOrientation != null && _lastOrientation != orientation) {
+    if (_lastOrientation != null &&
+        _lastOrientation != orientation &&
+        widget.store.playbackPreferences.autoFullscreen) {
       _automaticFullscreenSuppressed = false;
       _interactions.cancel();
     }
@@ -2321,7 +2618,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     if (_mobile || _formFactor == FormFactor.pad || Platform.isIOS) {
-      final future = _orientationController?.setPlayback(
+      final future =
+          _orientationController?.setPlayback(
             this,
             fullscreen: true,
             aspectRatio: _aspectRatio,
@@ -2351,7 +2649,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         !(Platform.isIOS || _mobile || _formFactor == FormFactor.pad)) {
       return;
     }
-    final future = _orientationController?.setPlayback(
+    final future =
+        _orientationController?.setPlayback(
           this,
           fullscreen: true,
           aspectRatio: _aspectRatio,
@@ -2413,15 +2712,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     // can therefore report paused before onPictureInPictureModeChanged(true).
     // Detect the same state that enabled native auto-enter and mark the PiP
     // transition pending before ordinary background handling can pause MPV.
-    final androidAutoPipTransition = state == AppLifecycleState.paused &&
+    final androidAutoPipTransition =
+        state == AppLifecycleState.paused &&
         !_pictureInPictureActive &&
         playbackLifecycleShouldRetainAndroidPictureInPicture(
           android: Platform.isAndroid,
           systemSupported: _pictureInPictureSupported,
-          playing: !_loading &&
-              _error == null &&
-              _playIntent &&
-              playerState.playing,
+          playing:
+              !_loading && _error == null && _playIntent && playerState.playing,
           enabled: widget.store.playbackPreferences.autoPictureInPicture,
           television: _television,
         );
@@ -2437,12 +2735,21 @@ class _PlayerScreenState extends State<PlayerScreen>
         _iosAutoPictureInPicturePrepared &&
         !_pictureInPictureActive) {
       _setPictureInPictureStatus(requested: true);
-      DiaryService.add('[PiP] iOS background transition with automatic PiP prepared');
+      DiaryService.add(
+        '[PiP] iOS background transition with automatic PiP prepared',
+      );
     } else if (Platform.isIOS &&
         state == AppLifecycleState.resumed &&
         _pictureInPictureRequested &&
         !_pictureInPictureActive) {
       _setPictureInPictureStatus(requested: false);
+    }
+    // A preloaded URL can refer to the loopback listener invalidated while
+    // iOS was suspended. Release only the standby plan, not active PiP.
+    if (Platform.isIOS &&
+        state == AppLifecycleState.resumed &&
+        previous != AppLifecycleState.resumed) {
+      _preloader.clear();
     }
     _applyLifecycleVisibility();
     if (state == AppLifecycleState.resumed &&
@@ -2462,9 +2769,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       '[Recovery] release reason=$reason generation=$_generation session=${playbackDiagnosticId(session)}',
     );
     try {
-      await widget.repository
-          .release(session)
-          .timeout(_playbackReleaseTimeout);
+      await widget.repository.release(session).timeout(_playbackReleaseTimeout);
     } on TimeoutException {
       // Session cleanup must not block switching/reloading the next episode.
       DiaryService.add(
@@ -2518,10 +2823,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       await _player.stop().timeout(
         _playbackStopTimeout,
-        onTimeout: () => throw TimeoutException(
-          '停止舊播放器逾時（$reason）',
-          _playbackStopTimeout,
-        ),
+        onTimeout: () =>
+            throw TimeoutException('停止舊播放器逾時（$reason）', _playbackStopTimeout),
       );
     } catch (error) {
       DiaryService.add(
@@ -2537,13 +2840,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     String value,
   ) async {
     try {
-      await platform.setProperty(property, value).timeout(
-        _playbackPropertyTimeout,
-        onTimeout: () => throw TimeoutException(
-          '設定播放器參數逾時：$property',
-          _playbackPropertyTimeout,
-        ),
-      );
+      await platform
+          .setProperty(property, value)
+          .timeout(
+            _playbackPropertyTimeout,
+            onTimeout: () => throw TimeoutException(
+              '設定播放器參數逾時：$property',
+              _playbackPropertyTimeout,
+            ),
+          );
     } catch (error) {
       // Do not log property values; some properties include signed/decryption
       // data. Only the safe setting name is needed for diagnostics.
@@ -2581,6 +2886,27 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
+  // With interop probing disabled the dxva2-egl probe error no longer
+  // arrives, so the no-video watchdog must not depend on it: hardware
+  // rendering with interop disabled gets the same bounded software
+  // recovery if playback advances without ever showing dimensions.
+  bool get _windowsRenderRecoveryArmed =>
+      _windowsEglFailure || _windowsHwdecInteropDisabled;
+
+  bool get _canRecoverWindowsEgl =>
+      Platform.isWindows &&
+      _windowsRenderRecoveryArmed &&
+      !_windowsSoftwareRendering &&
+      !widget.recoveryRestarted &&
+      widget.handoff == null &&
+      !widget.desktopMiniPlayer &&
+      !_desktopMiniActive &&
+      widget.playerFactory == null &&
+      widget.videoBuilder == null &&
+      _plan != null &&
+      _plan!.url.isNotEmpty &&
+      !_plan!.local;
+
   Future<void> _recover({required String reason}) async {
     final current = _plan;
     if (_closed ||
@@ -2594,34 +2920,76 @@ class _PlayerScreenState extends State<PlayerScreen>
     _errorTimer?.cancel();
     _pendingError = false;
     final position = _currentPosition;
-    final androidRedFruit = Platform.isAndroid &&
+    if (reason == 'windows_egl_no_video' && _canRecoverWindowsEgl) {
+      _windowsEglStartupFailedThisRun = true;
+      if (!_countedStartupSurfaceFailure) {
+        _countedStartupSurfaceFailure = true;
+        _windowsStartupSurfaceFailures.recordFailure();
+      }
+      DiaryService.add(
+        '[Recovery] recreate_player reason=windows_egl_no_video software=true generation=$_generation',
+      );
+      await _recreatePlayerForRecovery(
+        current,
+        position,
+        windowsSoftware: true,
+      );
+      return;
+    }
+    final androidRedFruit =
+        Platform.isAndroid &&
         const {'hongguo', 'redfruit'}.contains(widget.detail.drama.source);
     final duoduoSource = widget.detail.drama.source == 'duoduo';
+    final guipianSource = widget.detail.drama.source == 'guipian';
+    final multiRouteRecovery = duoduoSource || guipianSource;
     final action = current.local
         ? PlaybackRecoveryAction.stop
         : _recovery.next(
             current,
-            // Duoduo aggregates can expose many routes. Keep one alternate and
-            // one refresh, then surface a retryable error instead of cycling
-            // through a long route list while the viewer cannot easily exit.
-            allowPlayerRecreate: !androidRedFruit &&
-                !duoduoSource &&
+            // Duoduo and Guipian can retain a stale stream session after
+            // route changes. Try two alternates, refresh once, then recreate
+            // the player once; recoveryRestarted prevents a restart loop.
+            allowPlayerRecreate:
+                !androidRedFruit &&
                 !widget.recoveryRestarted &&
                 widget.handoff == null &&
                 widget.playerFactory == null &&
                 widget.videoBuilder == null,
-            alternativeAttemptLimit: androidRedFruit ? 2 : duoduoSource ? 1 : null,
+            alternativeAttemptLimit: androidRedFruit
+                ? 2
+                : multiRouteRecovery
+                ? 2
+                : null,
             recoveryDurationLimit: androidRedFruit
                 ? const Duration(seconds: 75)
-                : duoduoSource
-                ? const Duration(seconds: 35)
+                : multiRouteRecovery
+                ? const Duration(seconds: 60)
                 : null,
           );
     DiaryService.add(
       '[Recovery] start reason=$reason action=${action.name} generation=$_generation route=${current.routeIndex}/${current.routeCount} session=${playbackDiagnosticId(current.session)} position=${_player.state.position.inMilliseconds} duration=${_player.state.duration.inMilliseconds} buffering=${_player.state.buffering}',
     );
     if (action == PlaybackRecoveryAction.recreatePlayer) {
-      await _recreatePlayerForRecovery(current, position);
+      // An EGL initialization warning alone is not sufficient evidence: many
+      // streams subsequently decode successfully. Use software only on the
+      // existing bounded recovery restart if a valid media plan never showed video.
+      final useSoftware =
+          Platform.isWindows &&
+          _windowsRenderRecoveryArmed &&
+          !_windowsSoftwareRendering &&
+          !windowsHasCompleteVideoDimensions(
+            _player.state.width,
+            _player.state.height,
+          );
+      if (useSoftware && !_countedStartupSurfaceFailure) {
+        _countedStartupSurfaceFailure = true;
+        _windowsStartupSurfaceFailures.recordFailure();
+      }
+      await _recreatePlayerForRecovery(
+        current,
+        position,
+        windowsSoftware: useSoftware,
+      );
       return;
     }
     if (action == PlaybackRecoveryAction.stop) {
@@ -2674,16 +3042,14 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _recreatePlayerForRecovery(
     PlaybackPlan current,
-    double position,
-  ) async {
+    double position, {
+    bool windowsSoftware = false,
+  }) async {
     final ticket = _generation;
     try {
       await _serialize(() async {
         if (_closed || ticket != _generation) return;
-        await _saveProgressForPlayback(
-          flush: true,
-          reason: 'recreate_player',
-        );
+        await _saveProgressForPlayback(flush: true, reason: 'recreate_player');
         await _beforeMediaForPlayback(reason: 'recreate_player');
         if (_closed || ticket != _generation) return;
         _openedIndex = -1;
@@ -2722,11 +3088,42 @@ class _PlayerScreenState extends State<PlayerScreen>
         repository: widget.repository,
         store: widget.store,
         recoveryRestarted: true,
+        windowsSoftwareRenderingOverride:
+            windowsSoftware || widget.windowsSoftwareRenderingOverride,
       ),
       transitionsBuilder: (context, animation, secondaryAnimation, child) =>
           child,
     );
     unawaited(Navigator.of(context).pushReplacement<void, void>(route));
+  }
+
+  void _finishStartupOverlayWhenVideoIsVisible(String signal) {
+    if (_closed || !mounted || !_loading || _error != null || _plan == null) {
+      return;
+    }
+    final state = _player.state;
+    if (!playbackStartupVideoIsVisible(
+      playing: state.playing,
+      buffering: state.buffering,
+      playIntent: _playIntent,
+      foreground: _foreground,
+      width: state.width,
+      height: state.height,
+    )) {
+      return;
+    }
+
+    _loadingOverlayTimer?.cancel();
+    setState(() {
+      _loading = false;
+      _showLoadingOverlay = false;
+    });
+    DiaryService.add(
+      '[Play] startup_overlay_dismissed generation=$_generation '
+      'episode=$_index signal=$signal positionMs=${state.position.inMilliseconds}',
+    );
+    _acknowledgeHandoff();
+    _menuRevision.value++;
   }
 
   void _togglePlayback() {
@@ -2737,6 +3134,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _playIntent = !_player.state.playing;
     if (_playIntent) _enhancement.mediaReady();
     _health.reset();
+    _windowsEglRecovery.reset();
     if (_playIntent && _player.state.completed) {
       unawaited(_play(_index));
       return;
@@ -2746,7 +3144,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _saveProgress({bool flush = false}) async {
-    if (_openedIndex < 0 || widget.store.profileEpoch != _profileEpoch) {
+    if (_openedIndex < 0 ||
+        _plan?.fullEpisodeUnverified == true ||
+        widget.store.profileEpoch != _profileEpoch) {
       return;
     }
     final position = _player.state.position.inMilliseconds / 1000;
@@ -2815,6 +3215,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     var resolveMs = 0;
     var setupMs = 0;
     var openMs = 0;
+    var playbackStage = 'prepare';
     _interactions.cancel();
     if (widget.handoff != null &&
         handoffPlan == null &&
@@ -2827,6 +3228,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     PlaybackPlan? warmed;
     var preloadBypassReason = '';
     if (handoffPlan != null) {
+      // The detail page transfers ownership of an already-resolved session.
+      // Consume it directly instead of resolving a second session for the
+      // same episode. Ignoring this plan can leave the original proxy session
+      // released while the player is still using the newly-resolved one.
+      warmed = handoffPlan;
       preloadBypassReason = 'handoff';
     } else if (recoveryAction != null) {
       preloadBypassReason = 'recovery';
@@ -2857,6 +3263,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         : 'api';
     _preloader.clear();
     final ticket = ++_generation;
+    _windowsEglRecovery.reset();
     if (recoveryAction == null) _lastPlaybackError = null;
     _enhancement.suspend();
     _seekSequence++;
@@ -2892,6 +3299,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _loading = true;
       _showLoadingOverlay = false;
       _error = null;
+      _hongguoAuthorizationCode = '';
       _localFailure = false;
       _loadingMessage = switch (recoveryAction) {
         PlaybackRecoveryAction.alternative => '正在切換備用線路',
@@ -2901,6 +3309,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
     // Don't flash a spinner for streams that start quickly.
     _loadingOverlayTimer = Timer(const Duration(milliseconds: 350), () {
+      // The native open Future can lag behind MPV's first decoded video frame
+      // on a cold app install. Re-check player state before showing a stale
+      // startup spinner over a picture that is already playing.
+      _finishStartupOverlayWhenVideoIsVisible('overlay_timer');
       if (mounted &&
           !_closed &&
           ticket == _generation &&
@@ -2914,6 +3326,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _attachLanPlayback();
     PlaybackPlan? prepared;
     PlaybackPlan? retained;
+    var warmedTransferred = false;
     bool installed = false;
     var openTimedOut = false;
     try {
@@ -2950,9 +3363,16 @@ class _PlayerScreenState extends State<PlayerScreen>
         return;
       }
       final resolveClock = Stopwatch()..start();
-      if (retained != null) {
+      if (handoffPlan != null) {
+        // DetailScreen already resolved this exact episode. Consume the
+        // transferred plan instead of resolving it a second time on Android
+        // and iOS, where an unnecessary API round-trip can add seconds.
+        warmedTransferred = true;
+        prepared = await _loader.use(handoffPlan);
+      } else if (retained != null) {
         prepared = await _loader.fallback(retained!);
       } else if (warmed != null) {
+        warmedTransferred = true;
         prepared = await _loader.use(warmed);
       } else {
         final forceRefresh = recoveryAction == PlaybackRecoveryAction.refresh;
@@ -2989,6 +3409,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         return;
       }
       final plan = prepared;
+      playbackStage = 'native_plan_received';
+      DiaryService.add(
+        '[PlaybackStage] generation=$ticket stage=$playbackStage result=ok session=${playbackDiagnosticId(plan.session)} quality=${plan.quality} fullEpisodeUnverified=${plan.fullEpisodeUnverified}',
+      );
       await _serialize(() async {
         if (_closed || ticket != _generation) {
           await _releasePlayback(plan.session, 'stale_generation');
@@ -3005,7 +3429,10 @@ class _PlayerScreenState extends State<PlayerScreen>
             previous.session,
             'fallback_previous_before_open',
           );
-          if (_closed || ticket != _generation) return;
+          if (_closed || ticket != _generation) {
+            await _releasePlayback(plan.session, 'stale_after_route_release');
+            return;
+          }
         }
         if (plan.url.isEmpty) {
           throw AppFailure('片源未提供播放網址，請重試');
@@ -3013,9 +3440,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         final setupClock = Stopwatch()..start();
         final platform = _player.platform;
         if (platform is NativePlayer) {
-          if (Platform.isWindows) {
-            // The Windows log repeatedly reports file-cache creation failures.
-            // Keep short-form streaming cache in RAM and use display-clock pacing.
+          if (Platform.isWindows || Platform.isIOS) {
+            // Windows and iOS traces report MPV file-cache creation failures.
+            // Keep streaming cache in RAM on these sandboxes.
             try {
               await _setPlaybackProperty(platform, 'cache-on-disk', 'no');
               DiaryService.add('[MPV] cache_on_disk=no');
@@ -3025,16 +3452,27 @@ class _PlayerScreenState extends State<PlayerScreen>
               );
             }
           }
-          final hwdec = playbackHwdecFor(
-            decoder: _televisionDecoder,
-            android: Platform.isAndroid,
-            ios: Platform.isIOS,
-            macos: Platform.isMacOS,
-            windows: Platform.isWindows,
-            mpvEmbed: _mpvEmbedBackend,
-          );
+          final hwdec = _windowsSoftwareRendering
+              ? 'no'
+              : playbackHwdecFor(
+                  decoder: _televisionDecoder,
+                  android: Platform.isAndroid,
+                  ios: Platform.isIOS,
+                  macos: Platform.isMacOS,
+                  windows: Platform.isWindows,
+                  mpvEmbed: _mpvEmbedBackend,
+                );
           if (hwdec != null) {
             await _setPlaybackProperty(platform, 'hwdec', hwdec);
+          }
+          if (Platform.isWindows && _windowsSoftwareRendering) {
+            // Progressive streams must not be deinterlaced or scaled with
+            // heavy filters in software rendering (visible striping);
+            // GLSL enhancement is forced off for this controller above.
+            await _setPlaybackProperty(platform, 'scale', 'bilinear');
+            await _setPlaybackProperty(platform, 'cscale', 'bilinear');
+            await _setPlaybackProperty(platform, 'dscale', 'bilinear');
+            await _setPlaybackProperty(platform, 'deinterlace', 'no');
           }
           if (Platform.isAndroid) {
             if (_television) {
@@ -3071,7 +3509,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                 await _setPlaybackProperty(platform, 'scale', 'bilinear');
                 await _setPlaybackProperty(platform, 'cscale', 'bilinear');
                 await _setPlaybackProperty(platform, 'dscale', 'bilinear');
-                await _setPlaybackProperty(platform, 'correct-downscaling', 'no');
+                await _setPlaybackProperty(
+                  platform,
+                  'correct-downscaling',
+                  'no',
+                );
                 await _setPlaybackProperty(
                   platform,
                   'vd-lavc-skiploopfilter',
@@ -3105,7 +3547,11 @@ class _PlayerScreenState extends State<PlayerScreen>
             } else {
               await _setPlaybackProperty(platform, 'hwdec-codecs', 'all');
               if (!_mpvEmbedBackend) {
-                await _setPlaybackProperty(platform, 'vd-lavc-skiploopfilter', 'nonkey');
+                await _setPlaybackProperty(
+                  platform,
+                  'vd-lavc-skiploopfilter',
+                  'nonkey',
+                );
               }
               await _setPlaybackProperty(platform, 'vd-lavc-threads', '4');
             }
@@ -3127,55 +3573,53 @@ class _PlayerScreenState extends State<PlayerScreen>
           await _setPlaybackProperty(
             platform,
             'demuxer-lavf-o',
-            [
-              'seg_max_retry=3',
-              'strict=experimental',
-              'allowed_extensions=ALL',
-              plan.local
-                  ? 'protocol_whitelist=[file,crypto,data]'
-                  : 'protocol_whitelist=[http,https,tcp,tls,crypto,data,file]',
-              if (plan.decryptionKey.isNotEmpty)
-                'decryption_key=${plan.decryptionKey}',
-            ].join(','),
+            playbackDemuxerOptions(plan),
           );
           await _setPlaybackProperty(platform, 'network-timeout', '20');
         }
         setupMs = setupClock.elapsedMilliseconds;
+        // Native setup awaits can finish after a new episode has been selected.
+        // Do not open a superseded URL or install its session on the player.
+        if (_closed || ticket != _generation) {
+          await _releasePlayback(plan.session, 'stale_after_player_setup');
+          return;
+        }
+        final mediaHeaders = playbackMediaHeaders(plan.headers);
         _plan = plan;
         installed = true;
         DiaryService.add(
-          '[Play] open generation=$ticket route=${plan.routeIndex}/${plan.routeCount} session=${playbackDiagnosticId(plan.session)} url=${playbackDiagnosticUrl(plan.url)} headers=${plan.headers.keys.toList()}',
+          '[Play] open generation=$ticket route=${plan.routeIndex}/${plan.routeCount} session=${playbackDiagnosticId(plan.session)} url=${playbackDiagnosticUrl(plan.url)} headers=${mediaHeaders.keys.toList()}',
         );
+        playbackStage = 'player_open';
         final openClock = Stopwatch()..start();
+        final initialPosition = playbackInitialPosition(plan, position);
         _suppressVolumePersistence = !_television;
         try {
           await _player
-            .open(
-              Media(
-                plan.url,
-                httpHeaders: plan.headers,
-                start: position > 0
-                    ? Duration(milliseconds: (position * 1000).round())
-                    : null,
-              ),
-              play: _foreground && _playIntent,
-            )
-            .timeout(
-              _playbackOpenTimeout,
-              onTimeout: () async {
-                openTimedOut = true;
-                // Stop the pending native load before the existing recovery
-                // pipeline switches routes or recreates the player.
-                try {
-                  await _player
-                      .stop()
-                      .timeout(const Duration(seconds: 2));
-                } catch (_) {}
-                throw TimeoutException(
-                  'MPV 開啟串流超過 ${_playbackOpenTimeout.inSeconds} 秒',
-                );
-              },
-            );
+              .open(
+                Media(
+                  plan.url,
+                  httpHeaders: mediaHeaders,
+                  start: initialPosition > 0
+                      ? Duration(milliseconds: (initialPosition * 1000).round())
+                      : null,
+                ),
+                play: _foreground && _playIntent,
+              )
+              .timeout(
+                _playbackOpenTimeout,
+                onTimeout: () async {
+                  openTimedOut = true;
+                  // Stop the pending native load before the existing recovery
+                  // pipeline switches routes or recreates the player.
+                  try {
+                    await _player.stop().timeout(const Duration(seconds: 2));
+                  } catch (_) {}
+                  throw TimeoutException(
+                    'MPV 開啟串流超過 ${_playbackOpenTimeout.inSeconds} 秒',
+                  );
+                },
+              );
           if (volumeBeforeOpen != null && !_closed && ticket == _generation) {
             await _player.setVolume(volumeBeforeOpen);
           }
@@ -3183,7 +3627,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           // replacement media has completed its open operation. A genuine
           // startup failure is still covered by the open timeout and health
           // watchdog below.
-          _acceptErrors = true;
+          if (!_closed && ticket == _generation) {
+            _acceptErrors = true;
+          }
         } finally {
           _suppressVolumePersistence = false;
         }
@@ -3191,6 +3637,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (_closed || ticket != _generation) {
           return;
         }
+        playbackStage = 'player_open_returned';
+        DiaryService.add(
+          '[PlaybackStage] generation=$ticket stage=$playbackStage result=ok elapsedMs=$openMs firstFrameVerified=false',
+        );
         final effectiveResolverMs = warmed != null
             ? preloadResolveMs
             : resolveMs;
@@ -3205,17 +3655,13 @@ class _PlayerScreenState extends State<PlayerScreen>
         try {
           await _interactions.applySpeed().timeout(
             _playbackSpeedTimeout,
-            onTimeout: () => throw TimeoutException(
-              '套用播放速度逾時',
-              _playbackSpeedTimeout,
-            ),
+            onTimeout: () =>
+                throw TimeoutException('套用播放速度逾時', _playbackSpeedTimeout),
           );
         } on TimeoutException {
           // Rate application should not keep the loading overlay on top of a
           // stream that has already opened successfully.
-          DiaryService.add(
-            '[Play] speed_apply_timeout generation=$ticket',
-          );
+          DiaryService.add('[Play] speed_apply_timeout generation=$ticket');
         }
         if (mounted && !_closed && ticket == _generation) {
           _loadingOverlayTimer?.cancel();
@@ -3229,9 +3675,21 @@ class _PlayerScreenState extends State<PlayerScreen>
       });
     } catch (error) {
       DiaryService.add(
-        '[Play] flow_error generation=$ticket error=${playbackDiagnosticError(error)}',
+        '[Play] flow_error generation=$ticket stage=$playbackStage error=${playbackDiagnosticError(error)}',
       );
       if (!_closed && mounted && ticket == _generation) {
+        if (Platform.isWindows &&
+            _windowsEglFailure &&
+            !_windowsSoftwareRendering &&
+            _plan == null &&
+            prepared == null) {
+          // Keep the source error separate; never retry or alter its media
+          // plan. Without a media plan this resolve failure is not counted
+          // toward software rendering.
+          DiaryService.add(
+            '[VideoOutput] windows_egl_no_media_plan prefer_software=${_windowsStartupSurfaceFailures.preferSoftware}',
+          );
+        }
         if (prepared != null && identical(_plan, prepared)) {
           _acceptErrors = true;
           if (openTimedOut) {
@@ -3256,6 +3714,20 @@ class _PlayerScreenState extends State<PlayerScreen>
               _localFailure =
                   (error is AppFailure && error.code == 'local_media') ||
                   (widget.localOnly && !_forceOnline);
+              _hongguoAuthorizationCode =
+                  widget.detail.drama.source == 'hongguo' &&
+                      error is AppFailure &&
+                      const {
+                        'hongguo_signature_rejected',
+                        'hongguo_authentication_required',
+                        'hongguo_verification_required',
+                        'hongguo_protected_media',
+                        'hongguo_access_rejected',
+                        'hongguo_full_episode_unverified',
+                        'hongguo_full_episode_unavailable',
+                      }.contains(error.code)
+                  ? error.code
+                  : '';
               _error = error is AppFailure
                   ? error.message
                   : error is TimeoutException
@@ -3269,7 +3741,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         await _releasePlayback(prepared.session, 'failed_preparation');
       }
     } finally {
-      if (warmed != null && !installed && !identical(prepared, warmed)) {
+      if (warmed != null && !warmedTransferred) {
         await _releasePlayback(warmed.session, 'unused_preload');
       }
       if (retained != null) {
@@ -3314,7 +3786,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _logPlaybackSyncHealth() async {
     final platform = _player.platform;
-    if (_closed || !_displaySyncDiagnosticsApplies || platform is! NativePlayer) {
+    if (_closed ||
+        !_displaySyncDiagnosticsApplies ||
+        platform is! NativePlayer) {
       return;
     }
     final generation = _generation;
@@ -3422,7 +3896,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       position: state.position,
       bufferedEnd: state.buffer > Duration.zero ? state.buffer : null,
     );
-    final bufferingTransition = _framePacingLastBuffering != null &&
+    final bufferingTransition =
+        _framePacingLastBuffering != null &&
         _framePacingLastBuffering != state.buffering;
     _framePacingLastPosition = state.position;
     _framePacingLastBuffering = state.buffering;
@@ -3496,8 +3971,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     await _retry();
   }
 
-  Future<void> _retry({int? quality}) async {
-    final position = _currentPosition;
+  Future<void> _retry({int? quality, bool fromBeginning = false}) async {
+    final position = playbackRetryPosition(
+      _currentPosition,
+      fromBeginning: fromBeginning,
+    );
+    if (fromBeginning) {
+      DiaryService.add('[Recovery] manual_restart_from_beginning');
+    }
     if (quality != null) {
       _requestedQuality = quality;
     }
@@ -3640,7 +4121,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     final qualityChanged = nextPreferences.quality != _requestedQuality;
     final decoderChanged =
         nextPreferences.televisionDecoder != _televisionDecoder;
-    _enhancement.setPreferences(nextPreferences.enhancement);
+    _savedEnhancementPreferences = nextPreferences.enhancement;
+    _enhancement.setPreferences(
+      _windowsSoftwareRendering
+          ? const VideoEnhancementPreferences()
+          : nextPreferences.enhancement,
+    );
     _playbackAspectRatio = nextPreferences.aspectRatio;
     setState(() {
       _speed = nextPreferences.speed;
@@ -3676,59 +4162,137 @@ class _PlayerScreenState extends State<PlayerScreen>
     _lastNestedRoutePopAt = DateTime.now();
   }
 
-  Widget _guardPlayerDialog(Widget child) => BackSafeDialog(
-    onDismissed: _recordNestedRoutePop,
-    child: child,
-  );
+  Widget _guardPlayerDialog(Widget child) =>
+      BackSafeDialog(onDismissed: _recordNestedRoutePop, child: child);
+
+  Widget _buildPlayerMenu(
+    BuildContext menuContext,
+    PlayerMenuSection section, {
+    bool compactPopover = false,
+  }) {
+    final menuTheme = _showFullscreen ? AppTheme.dark : Theme.of(context);
+    return AnimatedBuilder(
+      animation: Listenable.merge([_menuRevision, widget.store, _preloader]),
+      builder: (_, _) => Theme(
+        data: menuTheme,
+        child: PlayerMenu(
+          section: section,
+          compactPopover: compactPopover,
+          episodes: widget.detail.episodes,
+          currentIndex: _index,
+          preferences: _preferences,
+          qualities: _plan?.qualities ?? [],
+          actualQuality: _actualVideoQuality > 0
+              ? _actualVideoQuality
+              : (_plan?.quality ?? 0),
+          local: _plan?.local == true,
+          favorite: widget.store.isFavorite(widget.detail.drama.id),
+          mobile: _mobile,
+          onEpisode: (index) => Navigator.pop(menuContext, index),
+          onPreferences: (preferences) async {
+            await _setPreferences(preferences);
+            if (compactPopover && menuContext.mounted) {
+              Navigator.pop(menuContext);
+            }
+          },
+          sleepMinutes: _sleepMinutes,
+          sleepAtEpisodeEnd: _sleepAtEpisodeEnd,
+          onSleepTimer: (minutes, episodeEnd) async {
+            await _setSleepTimer(minutes, episodeEnd);
+            if (compactPopover && menuContext.mounted) {
+              Navigator.pop(menuContext);
+            }
+          },
+          preloadStatus: _preloader.status,
+          enhancement: _enhancementForUi,
+          onCompareEnhancement: () {
+            unawaited(_enhancement.toggleCompare());
+            Navigator.pop(menuContext);
+          },
+          windowsRenderingLabel: Platform.isWindows
+              ? (_windowsSoftwareRendering ? '目前：軟體渲染' : '目前：硬體渲染')
+              : null,
+          onWindowsRendering: Platform.isWindows
+              ? _switchWindowsVideoRendering
+              : null,
+          onFavorite: () => widget.store.toggleFavorite(widget.detail.drama),
+        ),
+      ),
+    );
+  }
 
   Future<void> _openPanel(PlayerMenuSection section) async {
     if (_panelOpen || _closed) return;
     _interactions.cancel();
     setState(() => _panelOpen = true);
-    final menuTheme = _showFullscreen ? AppTheme.dark : Theme.of(context);
     try {
       final index = await showDialog<int>(
         context: context,
-        builder: (menuContext) => _guardPlayerDialog(
-          AnimatedBuilder(
-          animation: Listenable.merge([
-            _menuRevision,
-            widget.store,
-            _preloader,
-          ]),
-          builder: (_, _) => Theme(
-            data: menuTheme,
-            child: PlayerMenu(
-              section: section,
-              episodes: widget.detail.episodes,
-              currentIndex: _index,
-              preferences: _preferences,
-              qualities: _plan?.qualities ?? [],
-              actualQuality: _actualVideoQuality > 0 ? _actualVideoQuality : (_plan?.quality ?? 0),
-              local: _plan?.local == true,
-              favorite: widget.store.isFavorite(widget.detail.drama.id),
-              mobile: _mobile,
-              onEpisode: (index) => Navigator.pop(menuContext, index),
-              onPreferences: _setPreferences,
-              sleepMinutes: _sleepMinutes,
-              sleepAtEpisodeEnd: _sleepAtEpisodeEnd,
-              onSleepTimer: _setSleepTimer,
-              preloadStatus: _preloader.status,
-              enhancement: _enhancementForUi,
-              onCompareEnhancement: () {
-                unawaited(_enhancement.toggleCompare());
-                Navigator.pop(menuContext);
-              },
-              onFavorite: () =>
-                  widget.store.toggleFavorite(widget.detail.drama),
-            ),
-          ),
-        ),
-        ),
+        builder: (menuContext) =>
+            _guardPlayerDialog(_buildPlayerMenu(menuContext, section)),
       );
       if (mounted && !_closed && index != null && index != _index) {
         await _play(index);
       }
+    } finally {
+      if (mounted && !_closed) {
+        setState(() => _panelOpen = false);
+        _playerFocus.requestFocus();
+      }
+    }
+  }
+
+  Future<void> _openPopoverPanel(PlayerMenuSection section, Rect anchor) async {
+    if (_panelOpen || _closed || !mounted) return;
+    _interactions.cancel();
+    setState(() => _panelOpen = true);
+    try {
+      await showGeneralDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: '關閉播放選單',
+        barrierColor: Colors.transparent,
+        transitionDuration: const Duration(milliseconds: 130),
+        pageBuilder: (menuContext, _, _) {
+          final viewport = MediaQuery.sizeOf(menuContext);
+          final requestedHeight = PlayerMenu.compactPopoverHeight(section, [
+            ...(_plan?.qualities ?? const <int>[]),
+            _preferences.quality,
+          ]);
+          final rect = playerMenuPopoverRect(
+            anchor: anchor,
+            viewport: viewport,
+            menuSize: Size(154, requestedHeight),
+          );
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fromRect(
+                rect: rect,
+                child: _buildPlayerMenu(
+                  menuContext,
+                  section,
+                  compactPopover: true,
+                ),
+              ),
+            ],
+          );
+        },
+        transitionBuilder: (_, animation, __, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: .96, end: 1).animate(curved),
+              alignment: Alignment.bottomCenter,
+              child: child,
+            ),
+          );
+        },
+      );
     } finally {
       if (mounted && !_closed) {
         setState(() => _panelOpen = false);
@@ -3767,11 +4331,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
       final next = seasons[currentIndex + 1];
       if (next.upcoming || !next.playable) {
-        _notice(
-          next.upcoming
-              ? '本季已播放完畢，下一季尚未上線。'
-              : '本季已播放完畢，下一季目前無法播放。',
-        );
+        _notice(next.upcoming ? '本季已播放完畢，下一季尚未上線。' : '本季已播放完畢，下一季目前無法播放。');
         return;
       }
 
@@ -3836,8 +4396,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     } catch (_) {
       _notice('跳轉失敗，請重試');
     } finally {
-      if (!_closed && ticket == _seekSequence && generation == _generation) {
-      }
+      if (!_closed && ticket == _seekSequence && generation == _generation) {}
     }
   }
 
@@ -3850,12 +4409,12 @@ class _PlayerScreenState extends State<PlayerScreen>
         context: context,
         builder: (_) => _guardPlayerDialog(
           Theme(
-          data: televisionTheme(AppTheme.dark),
-          child: TelevisionEpisodeDialog(
-            episodes: widget.detail.episodes,
-            currentIndex: _index,
+            data: televisionTheme(AppTheme.dark),
+            child: TelevisionEpisodeDialog(
+              episodes: widget.detail.episodes,
+              currentIndex: _index,
+            ),
           ),
-        ),
         ),
       );
     } finally {
@@ -3879,30 +4438,30 @@ class _PlayerScreenState extends State<PlayerScreen>
         context: context,
         builder: (menuContext) => _guardPlayerDialog(
           AnimatedBuilder(
-          animation: _preloader,
-          builder: (_, _) => Theme(
-            data: televisionTheme(AppTheme.dark),
-            child: TelevisionSettingsDialog(
-              speed: _speed,
-              quality: _requestedQuality,
-              qualities: _plan?.qualities ?? [],
-              favorite: widget.store.isFavorite(widget.detail.drama.id),
-              onFavorite: _toggleFavorite,
-              autoAdvance: _autoAdvance,
-              preload: _preloadEnabled,
-              preloadStatus: _preloader.status,
-              enhancement: _enhancementForUi,
-              onCompareEnhancement: () {
-                unawaited(_enhancement.toggleCompare());
-                Navigator.pop(menuContext);
-              },
-              decoder: _televisionDecoderApplies && !_mpvEmbedBackend
-                  ? _televisionDecoder
-                  : null,
-              compatibleRendering: compatibleRendering,
+            animation: _preloader,
+            builder: (_, _) => Theme(
+              data: televisionTheme(AppTheme.dark),
+              child: TelevisionSettingsDialog(
+                speed: _speed,
+                quality: _requestedQuality,
+                qualities: _plan?.qualities ?? [],
+                favorite: widget.store.isFavorite(widget.detail.drama.id),
+                onFavorite: _toggleFavorite,
+                autoAdvance: _autoAdvance,
+                preload: _preloadEnabled,
+                preloadStatus: _preloader.status,
+                enhancement: _enhancementForUi,
+                onCompareEnhancement: () {
+                  unawaited(_enhancement.toggleCompare());
+                  Navigator.pop(menuContext);
+                },
+                decoder: _televisionDecoderApplies && !_mpvEmbedBackend
+                    ? _televisionDecoder
+                    : null,
+                compatibleRendering: compatibleRendering,
+              ),
             ),
           ),
-        ),
         ),
       );
     } finally {
@@ -3933,28 +4492,73 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  Future<void> _switchWindowsVideoRendering() async {
+    final enabled = !_windowsSoftwareRendering;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(enabled ? '改用軟體渲染？' : '恢復硬體渲染？'),
+        content: const Text(
+          '此設定只影響 Windows 影片播放器，重新進入播放器後生效。軟體渲染可能增加 CPU 使用率，不會改善片源未提供影片網址的問題。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('套用'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted || _closed) return;
+    try {
+      if (!await widget.store.preferences.setBool(
+        _windowsSoftwareRenderingKey,
+        enabled,
+      )) {
+        _notice('渲染模式未能儲存，請重試');
+        return;
+      }
+      if (!mounted || _closed) return;
+      _notice('渲染模式已儲存，請退出後重新進入播放器');
+    } catch (_) {
+      if (mounted && !_closed) _notice('渲染模式未能儲存，請重試');
+    }
+  }
+
+  Future<void> _openCompatibleRenderingRecovery() async {
+    final enabled = await AppDevice.compatibleRendering();
+    if (!mounted || _closed) return;
+    await _switchCompatibleRendering(!enabled);
+  }
+
   Future<void> _switchCompatibleRendering(bool enabled) async {
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => _guardPlayerDialog(
         Theme(
-        data: televisionTheme(AppTheme.dark),
-        child: AlertDialog(
-          title: Text(enabled ? '開啟相容渲染模式？' : '關閉相容渲染模式？'),
-          content: const Text('需要重新啟動 App 才會生效，播放會中斷。'),
-          actions: [
-            TextButton(
-              autofocus: true,
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('取消'),
+          data: televisionTheme(AppTheme.dark),
+          child: AlertDialog(
+            title: Text(enabled ? '開啟相容渲染模式？' : '關閉相容渲染模式？'),
+            content: const Text(
+              '偏色、黑畫面或花屏時可嘗試切換；需要重新啟動 App 才會生效，播放會中斷。若無改善，可切回原模式。',
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('立即重啟'),
-            ),
-          ],
+            actions: [
+              TextButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('立即重啟'),
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
     if (accepted != true || !mounted || _closed) return;
@@ -3963,7 +4567,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  void _exitPlayback() {
+  void _exitPlayback({bool force = false}) {
     if (Platform.isIOS &&
         _pictureInPictureRequested &&
         !_pictureInPictureActive) {
@@ -3976,6 +4580,19 @@ class _PlayerScreenState extends State<PlayerScreen>
     final override = widget.onBackOverride;
     if (override != null) {
       override();
+      return;
+    }
+    if (_panelOpen && force) {
+      final navigator = Navigator.of(context);
+      // Dismiss an active episode/settings dialog first, then pop the player
+      // route on the next frame. If no dialog is present the first pop exits
+      // this screen, and the mounted guard prevents a second pop.
+      if (navigator.canPop()) navigator.pop();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _closed || !navigator.mounted) return;
+        if (_panelOpen) setState(() => _panelOpen = false);
+        if (navigator.canPop()) navigator.pop();
+      });
       return;
     }
     if (_panelOpen) return;
@@ -3994,7 +4611,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       loading: _loading,
       hasError: _error != null,
     )) {
-      _exitPlayback();
+      _exitPlayback(force: _error != null || _loading);
       return;
     }
     if (_television) {
@@ -4065,12 +4682,13 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   void dispose() {
-    widget.onProgress?.call(_index, _currentPosition);
+    if (_plan?.fullEpisodeUnverified != true) {
+      widget.onProgress?.call(_index, _currentPosition);
+    }
     _closed = true;
     _volumeMemory.dispose();
     final enhancementClosed = _enhancement.close();
-    final outputSizeClosed =
-        _videoOutputSize?.close() ?? Future<void>.value();
+    final outputSizeClosed = _videoOutputSize?.close() ?? Future<void>.value();
     LanController.current?.detachPlayback(_lanIdentity);
     widget.handoff?.fail('接收端已退出播放');
     widget.store.removeListener(_accessChanged);
@@ -4089,7 +4707,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     _androidPipSurfaceRefreshTimer?.cancel();
     if (_pictureInPictureHandlerInstalled) {
       unawaited(
-        AppDevice.channel.invokeMethod<void>('updatePictureInPicture', null)
+        AppDevice.channel
+            .invokeMethod<void>('updatePictureInPicture', null)
             .catchError((Object _) {}),
       );
       AppDevice.channel.setMethodCallHandler(null);
@@ -4185,7 +4804,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     // pictureInPictureControllerDidStartPictureInPicture.
     final pictureInPicture = _pictureInPictureActive;
     final iosPiPPending =
-        Platform.isIOS && _pictureInPictureRequested && !_pictureInPictureActive;
+        Platform.isIOS &&
+        _pictureInPictureRequested &&
+        !_pictureInPictureActive;
     return PopScope(
       // A failed playback must always allow an explicit return to the detail page.
       // An iOS PiP request that has not actually started must never trap the route.
@@ -4248,7 +4869,10 @@ class _PlayerScreenState extends State<PlayerScreen>
           skipTraversal: _television,
           child: Scaffold(
             backgroundColor:
-                fullscreen || pictureInPicture || _desktopMiniActive || _cinemaMode
+                fullscreen ||
+                    pictureInPicture ||
+                    _desktopMiniActive ||
+                    _cinemaMode
                 ? Colors.black
                 : theme.scaffoldBackgroundColor,
             appBar:
@@ -4376,7 +5000,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           Positioned.fill(
             child: _zoomVideoSurface(
               LunaExoVideoView(
-                key: ValueKey('pip-exo-surface-$_pictureInPictureSurfaceRevision'),
+                key: ValueKey(
+                  'pip-exo-surface-$_pictureInPictureSurfaceRevision',
+                ),
                 player: _player as LunaExoPlayer,
                 fit: fit,
                 controls: (_) => const SizedBox.shrink(),
@@ -4407,7 +5033,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           Positioned.fill(
             child: _zoomVideoSurface(
               Video(
-                key: ValueKey('pip-video-surface-$_pictureInPictureSurfaceRevision'),
+                key: ValueKey(
+                  'pip-video-surface-$_pictureInPictureSurfaceRevision',
+                ),
                 controller: _video!,
                 fit: fit,
                 fill: Colors.black,
@@ -4433,13 +5061,16 @@ class _PlayerScreenState extends State<PlayerScreen>
               child: Transform.scale(
                 scale: 1.08,
                 child: Video(
-                  key: ValueKey('pip-video-blur-$_pictureInPictureSurfaceRevision'),
+                  key: ValueKey(
+                    'pip-video-blur-$_pictureInPictureSurfaceRevision',
+                  ),
                   controller: _video!,
                   fit: BoxFit.cover,
                   fill: Colors.black,
                   controls: null,
-                  subtitleViewConfiguration:
-                      const SubtitleViewConfiguration(visible: false),
+                  subtitleViewConfiguration: const SubtitleViewConfiguration(
+                    visible: false,
+                  ),
                   wakelock: false,
                   pauseUponEnteringBackgroundMode: false,
                 ),
@@ -4518,11 +5149,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                 : null,
             onEpisodes: () => _televisionEpisodes(context),
             onSettings: () => _televisionSettings(context),
-            onPictureInPicture: _canUsePictureInPicture
-                ? _enterPictureInPicture
-                : _desktopMiniPlayerSupported
-                ? _openDesktopMiniPlayer
-                : null,
             onBack: _back,
           )
         : PlayerControls(
@@ -4553,17 +5179,23 @@ class _PlayerScreenState extends State<PlayerScreen>
             speed: _speed,
             qualityLabel: _qualityLabel,
             onEpisodes: () => _openPanel(PlayerMenuSection.episodes),
-            onSpeed: () => _openPanel(PlayerMenuSection.speed),
-            onQuality: () => _openPanel(PlayerMenuSection.quality),
+            onSpeed: (anchor) =>
+                _openPopoverPanel(PlayerMenuSection.speed, anchor),
+            onQuality: (anchor) =>
+                _openPopoverPanel(PlayerMenuSection.quality, anchor),
             onSettings: () => _openPanel(PlayerMenuSection.settings),
-            onAspectRatio: () => _openPanel(PlayerMenuSection.aspectRatio),
-            onSleepTimer: () => _openPanel(PlayerMenuSection.sleepTimer),
-            onCinemaMode:
-                Platform.isWindows || Platform.isMacOS ? _toggleCinemaMode : null,
+            onAspectRatio: (anchor) =>
+                _openPopoverPanel(PlayerMenuSection.aspectRatio, anchor),
+            onSleepTimer: (anchor) =>
+                _openPopoverPanel(PlayerMenuSection.sleepTimer, anchor),
+            onCinemaMode: Platform.isWindows || Platform.isMacOS
+                ? _toggleCinemaMode
+                : null,
             aspectRatioLabel: playbackAspectRatioLabel(_playbackAspectRatio),
             sleepTimerLabel: _sleepTimerLabel,
             cinemaMode: _cinemaMode,
-            onPush: !Platform.isIOS &&
+            onPush:
+                !Platform.isIOS &&
                     widget.mediaId == null &&
                     !widget.desktopMiniPlayer
                 ? _pushToDevice
@@ -4581,10 +5213,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           );
     final layeredControls = Stack(
       fit: StackFit.expand,
-      children: [
-        if (!hideOverlayForPictureInPicture)
-        controls,
-      ],
+      children: [if (!hideOverlayForPictureInPicture) controls],
     );
     return Theme(
       data: videoTheme,
@@ -4604,15 +5233,22 @@ class _PlayerScreenState extends State<PlayerScreen>
                         widget.desktopMiniPlayer || _desktopMiniActive,
                   ) &&
                   _videoOutputSize != null) {
-                final target = pixels.width.isFinite &&
+                final target =
+                    pixels.width.isFinite &&
                         pixels.height.isFinite &&
                         pixels.width > 0 &&
                         pixels.height > 0
                     ? pixels
                     : null;
-                unawaited(_videoOutputSize!.setTarget(target).catchError((Object error) {
-                  DiaryService.add('[MPV] output-size-update=failed error=$error');
-                }));
+                unawaited(
+                  _videoOutputSize!.setTarget(target).catchError((
+                    Object error,
+                  ) {
+                    DiaryService.add(
+                      '[MPV] output-size-update=failed error=$error',
+                    );
+                  }),
+                );
               }
             }
           });
@@ -4655,9 +5291,22 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ColoredBox(
                   color: Colors.black.withValues(alpha: .9),
                   child: StatusPanel(
-                    title: '暫時無法播放',
+                    title: switch (_hongguoAuthorizationCode) {
+                      'hongguo_protected_media' => '需要平台授權播放',
+                      'hongguo_signature_rejected' => '紅果 API 驗證未通過',
+                      'hongguo_full_episode_unverified' ||
+                      'hongguo_full_episode_unavailable' => '目前沒有完整正片來源',
+                      _ => '暫時無法播放',
+                    },
                     message: uiTraditional(_error!),
-                    onRetry: () => _retry(),
+                    onRetry:
+                        _hongguoAuthorizationCode.isEmpty ||
+                            _hongguoAuthorizationCode ==
+                                'hongguo_full_episode_unverified' ||
+                            _hongguoAuthorizationCode ==
+                                'hongguo_full_episode_unavailable'
+                        ? () => _retry()
+                        : null,
                     action: _localFailure ? '重試本機播放' : '重試播放',
                     secondaryAction: Wrap(
                       spacing: 12,
@@ -4673,19 +5322,53 @@ class _PlayerScreenState extends State<PlayerScreen>
                           icon: const Icon(Icons.receipt_long_rounded),
                           label: const Text('檢視播放紀錄'),
                         ),
+                        if (!widget.localOnly &&
+                            hongguoOfficialDetailUri(widget.detail.drama) !=
+                                null)
+                          FilledButton.tonalIcon(
+                            onPressed: () async {
+                              final uri = hongguoOfficialDetailUri(
+                                widget.detail.drama,
+                              );
+                              if (uri == null) return;
+                              try {
+                                await AppDevice.openExternalUrl(uri.toString());
+                              } catch (_) {
+                                if (mounted && !_closed) {
+                                  _notice('無法開啟紅果官網，請確認裝置已安裝瀏覽器');
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.open_in_new),
+                            label: const Text('前往紅果官網'),
+                          ),
+                        if (_currentPosition > 0 &&
+                            _hongguoAuthorizationCode.isEmpty)
+                          FilledButton.tonalIcon(
+                            onPressed: () => _retry(fromBeginning: true),
+                            icon: const Icon(Icons.restart_alt_rounded),
+                            label: const Text('從頭播放'),
+                          ),
+                        if (Platform.isWindows &&
+                            (_windowsEglFailure || _windowsSoftwareRendering))
+                          FilledButton.tonalIcon(
+                            onPressed: _switchWindowsVideoRendering,
+                            icon: const Icon(Icons.display_settings),
+                            label: Text(
+                              _windowsSoftwareRendering ? '恢復硬體渲染' : '改用軟體渲染',
+                            ),
+                          ),
+                        if (_televisionRenderingApplies)
+                          FilledButton.tonalIcon(
+                            onPressed: _openCompatibleRenderingRecovery,
+                            icon: const Icon(Icons.display_settings),
+                            label: const Text('切換相容渲染'),
+                          ),
                         if (_localFailure && widget.allowOnlineFallback)
                           TextButton.icon(
                             onPressed: _switchOnline,
                             icon: const Icon(Icons.cloud_outlined),
                             label: const Text('改為線上播放'),
-                          )
-                        else if (!_localFailure &&
-                            !widget.localOnly &&
-                            widget.repository.supportsSourceManagement)
-                          SourceDiagnosticsButton(
-                            repository: widget.repository,
-                            store: widget.store,
-                            drama: widget.detail.drama,
                           ),
                       ],
                     ),
@@ -4703,9 +5386,13 @@ class _PlayerScreenState extends State<PlayerScreen>
                       children: [
                         IconButton(
                           tooltip: _error != null ? '返回上一頁' : '退出全螢幕',
-                          onPressed: _error != null ? _exitPlayback : _rotate,
+                          onPressed: _error != null
+                              ? () => _exitPlayback(force: true)
+                              : _rotate,
                           style: IconButton.styleFrom(
-                            backgroundColor: Colors.white.withValues(alpha: .18),
+                            backgroundColor: Colors.white.withValues(
+                              alpha: .18,
+                            ),
                             foregroundColor: Colors.white,
                             minimumSize: const Size(44, 44),
                           ),
@@ -4789,10 +5476,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     child: SizedBox(
       height: 42,
       child: Row(
-        children: [
-          _mobileTabButton(0, '選集'),
-          _mobileTabButton(1, '簡介'),
-        ],
+        children: [_mobileTabButton(0, '選集'), _mobileTabButton(1, '簡介')],
       ),
     ),
   );
@@ -4837,7 +5521,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         drama.releaseLabel,
       if (drama.category.isNotEmpty) uiTraditional(drama.category),
     ];
-    final body = drama.description.trim().isEmpty ? '暫無簡介' : uiTraditional(drama.description);
+    final body = drama.description.trim().isEmpty
+        ? '暫無簡介'
+        : uiTraditional(drama.description);
     return ColoredBox(
       color: colors.surface,
       child: ListView(
@@ -4897,7 +5583,10 @@ class _PlayerScreenState extends State<PlayerScreen>
               runSpacing: 6,
               children: [
                 for (final tag in drama.tags.take(12))
-                  Chip(label: Text(uiTraditional(tag)), visualDensity: VisualDensity.compact),
+                  Chip(
+                    label: Text(uiTraditional(tag)),
+                    visualDensity: VisualDensity.compact,
+                  ),
               ],
             ),
           ],
@@ -4905,7 +5594,10 @@ class _PlayerScreenState extends State<PlayerScreen>
           Text(body, style: const TextStyle(height: 1.55)),
           if (widget.detail.warning.isNotEmpty) ...[
             const SizedBox(height: 12),
-            Text(uiTraditional(widget.detail.warning), style: TextStyle(color: colors.error)),
+            Text(
+              uiTraditional(widget.detail.warning),
+              style: TextStyle(color: colors.error),
+            ),
           ],
         ],
       ),
@@ -4918,10 +5610,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       key: const ValueKey('player-favorite-toggle'),
       onPressed: () async {
         if (_profileEpoch != widget.store.profileEpoch) return;
-        await saveUserChange(
-          context,
-          () => widget.store.toggleFavorite(drama),
-        );
+        await saveUserChange(context, () => widget.store.toggleFavorite(drama));
         if (mounted && !_closed) setState(() {});
       },
       icon: Icon(

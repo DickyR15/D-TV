@@ -62,6 +62,8 @@ open class MainActivity : FlutterActivity() {
     private var headroomReadAt = 0L
     private var thermalHeadroom: Double? = null
     private var deviceChannel: MethodChannel? = null
+    private var jsWorkerChannel: MethodChannel? = null
+    private var jsWorkerClient: DtvJsWorkerClient? = null
     private var castMulticastLock: WifiManager.MulticastLock? = null
     private val cryptoExecutor = Executors.newSingleThreadExecutor()
     private var pictureInPicture: PlayerPictureInPicture? = null
@@ -606,6 +608,15 @@ open class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        jsWorkerClient = DtvJsWorkerClient(applicationContext)
+        jsWorkerChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/js-worker").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                val request = call.arguments as? String
+                if (call.method != "evaluate") result.notImplemented()
+                else if (request == null) result.error("JS_REQUEST", "JS 工作輸入無效", null)
+                else jsWorkerClient?.evaluate(request, result, channel) ?: result.error("JS_WORKER", "JS 工作程序未就緒", null)
+            }
+        }
         deviceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/device")
             .also { channel ->
                 registerPictureInPictureReceiver()
@@ -1035,6 +1046,10 @@ open class MainActivity : FlutterActivity() {
             castMulticastLock?.takeIf { it.isHeld }?.release()
             castMulticastLock = null
         }
+        jsWorkerChannel?.setMethodCallHandler(null)
+        jsWorkerChannel = null
+        jsWorkerClient?.close()
+        jsWorkerClient = null
         deviceChannel?.setMethodCallHandler(null)
         deviceChannel = null
         cryptoExecutor.shutdownNow()

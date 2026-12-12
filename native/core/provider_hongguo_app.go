@@ -17,7 +17,7 @@ import (
 
 const hongguoAppBaseURL = "https://api5-normal-sinfonlineb.fqnovel.com"
 
-const hongguoAppUserAgent = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
+const hongguoAppUserAgent = "com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
 
 type hongguoCatalogCursor struct {
 	Offset        int       `json:"offset"`
@@ -154,8 +154,8 @@ func hongguoCatalogHasMore(state *hongguoCatalogState) bool {
 
 func hongguoAppQuery(deviceID, installID string) url.Values {
 	return url.Values{
-		"aid": {"8662"}, "app_name": {"novelread"}, "version_code": {"73532"}, "version_name": {"7.3.5.32"},
-		"manifest_version_code": {"73532"}, "update_version_code": {"73532"}, "channel": {"update_64"},
+		"aid": {"8662"}, "app_name": {"novelread"}, "version_code": {"74332"}, "version_name": {"7.4.3.32"},
+		"manifest_version_code": {"74332"}, "update_version_code": {"74332"}, "channel": {"update_64"},
 		"device_platform": {"android"}, "os": {"android"}, "ssmix": {"a"}, "device_type": {"25053RT47C"},
 		"device_brand": {"Redmi"}, "language": {"zh"}, "os_api": {"36"}, "os_version": {"16"},
 		"resolution": {"1280*2772"}, "dpi": {"520"}, "ac": {"wifi"}, "device_id": {deviceID}, "iid": {installID},
@@ -173,22 +173,63 @@ func (downloader *Downloader) hongguoHelperAppRequest(ctx context.Context, metho
 	return downloader.hongguoAppRequest(helperCtx, method, path, extra, payload)
 }
 
+func (downloader *Downloader) hongguoCompatibilityPath(path string) string {
+	name := ""
+	switch path {
+	case "/novel/player/video_detail/v1/":
+		name = "videoDetail"
+	case "/novel/player/video_model/v1/":
+		name = "videoModel"
+	case hongguoPlaybackPath:
+		name = "playback"
+	case hongguoSearchTabPath:
+		name = "searchTab"
+	}
+	if name == "" {
+		return path
+	}
+	return downloader.providerCompatibilityPath(sourceHongguo, name, nil, path)
+}
+
 func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, path string, extra url.Values, payload any) (map[string]any, error) {
+	return downloader.hongguoAppRequestMode(ctx, method, path, extra, payload, false)
+}
+
+// hongguoAppCatalogRequest is the category landpage request. The legacy
+// player signer no longer produces an accepted signature for it (HTTP 200
+// with an empty body), so the category path signs with the same host V5
+// signer as playback. This is scoped to the catalog caller only: every
+// other native App request keeps its existing signing mode and is not
+// revived by this change. Signing material stays in the host; it is never
+// logged or returned.
+func (downloader *Downloader) hongguoAppCatalogRequest(ctx context.Context, method, path string, extra url.Values, payload any) (map[string]any, error) {
+	return downloader.hongguoAppRequestMode(ctx, method, path, extra, payload, true)
+}
+
+func (downloader *Downloader) hongguoAppRequestMode(ctx context.Context, method, path string, extra url.Values, payload any, catalogV5 bool) (map[string]any, error) {
 	client := downloader.hongguoClient()
 	helper, _ := ctx.Value(hongguoHelperDeviceKey{}).(bool)
 	signed := path != hongguoBookmallTabPath
 	playback := path == hongguoPlaybackPath
-	var registerErr error
+	v5 := playback || catalogV5
+	path = downloader.hongguoCompatibilityPath(path)
 	if signed {
-		// 暫時性註冊失敗仍可沿用既有設備識別碼；首次啟動閘門會要求完成雙設備註冊。
-		registerErr = downloader.ensureHongguoDeviceFor(ctx, helper, "")
+		// Never issue a signed request using an unregistered or rejected
+		// identity after registration has failed.
+		if err := downloader.ensureHongguoDeviceFor(ctx, helper, ""); err != nil {
+			return nil, err
+		}
 	}
 	client.mu.Lock()
 	base := client.baseURL
 	deviceID, installID, registered := client.deviceLocked(helper)
 	client.mu.Unlock()
+	base = downloader.providerCompatibilityAPIBaseURL(
+		sourceHongguo,
+		downloader.providerCompatibilityBaseURL(sourceHongguo, base),
+	)
 	if playback {
-		base = hongguoPlaybackBaseURL
+		base = downloader.providerCompatibilityPlaybackBaseURL(sourceHongguo, hongguoPlaybackBaseURL)
 	}
 	if helper && (!signed || !registered || !hongguoNumericID.MatchString(deviceID) || !hongguoNumericID.MatchString(installID) || deviceID == "0" || installID == "0") {
 		return nil, errors.New("紅果輔助設備尚未完成註冊")
@@ -219,7 +260,6 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		attempts = 3
 	}
 	var lastErr error
-	rotations := 0
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
 			select {
@@ -230,7 +270,7 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		}
 		requestURL := strings.TrimRight(base, "/") + path
 		var v5Headers http.Header
-		if playback {
+		if v5 {
 			values := make(map[string]string, len(query))
 			for key, items := range query {
 				if len(items) > 0 {
@@ -247,8 +287,15 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		if err != nil {
 			return nil, err
 		}
-		if playback {
-			request.Header.Set("User-Agent", hongguoPlaybackUserAgent)
+		if v5 {
+			// Playback keeps its player UA; the category landpage keeps
+			// the App UA. The V5 header set (Accept/Content-Type/X-XS…)
+			// overwrites the defaults below it.
+			if playback {
+				request.Header.Set("User-Agent", hongguoPlaybackUserAgent)
+			} else {
+				request.Header.Set("User-Agent", hongguoAppUserAgent)
+			}
 			request.Header.Set("Accept", "application/json")
 			for key, values := range v5Headers {
 				request.Header[key] = append([]string(nil), values...)
@@ -263,7 +310,9 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 			}
 		}
 		response, err := downloader.doPreparedCatalogRequest(request, 20*time.Second, func(prepared *http.Request) {
-			if playback {
+			if v5 {
+				// The V5 signature covers the exact query and ticket;
+				// never rewrite them or add the legacy signature.
 				return
 			}
 			now := time.Now()
@@ -289,46 +338,14 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		}
 		if response.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("紅果 App 接口 HTTP %d", response.StatusCode)
-			// 401/403 且不是 Cloudflare 挑戰時，才有限次更換遭拒的設備識別碼。
-			if signed &&
-				(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) &&
-				catalogResponseBlockReason(response, content) == "" &&
-				rotations < hongguoDeviceRotations {
-				registerErr = downloader.ensureHongguoDeviceFor(ctx, helper, deviceID)
-				if registerErr == nil {
-					rotations++
-					deviceID, installID, _ = client.device(helper)
-					query.Set("device_id", deviceID)
-					query.Set("iid", installID)
-					if response.StatusCode == http.StatusForbidden && downloader.limiter != nil {
-						downloader.limiter.clearDeviceRejectionBackoff(request.URL.Hostname())
-					}
-					attempt--
-					continue
-				}
-				lastErr = fmt.Errorf("%w（裝置註冊失敗：%v）", lastErr, registerErr)
-			}
 			if response.StatusCode >= 400 && response.StatusCode < 500 {
 				return nil, lastErr
 			}
 			continue
 		}
-		if len(content) == 0 {
-			lastErr = errors.New("紅果 App 接口未返回有效資料")
-			if signed && rotations < hongguoDeviceRotations {
-				registerErr = downloader.ensureHongguoDeviceFor(ctx, helper, deviceID)
-				if registerErr == nil {
-					rotations++
-					deviceID, installID, _ = client.device(helper)
-					query.Set("device_id", deviceID)
-					query.Set("iid", installID)
-					attempt--
-				}
-			}
-			if registerErr != nil {
-				lastErr = fmt.Errorf("紅果 App 介面未提供有效資料（裝置註冊失敗：%v）", registerErr)
-			}
-			continue
+		if len(bytes.TrimSpace(content)) == 0 {
+			// A missing response is not proof that a new device is required.
+			return nil, errors.New("紅果 App 接口未返回有效資料")
 		}
 		if len(content) > providerMaxBodyBytes {
 			return nil, errors.New("紅果 App 介面未提供有效資料")

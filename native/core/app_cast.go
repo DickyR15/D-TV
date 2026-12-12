@@ -19,10 +19,11 @@ import (
 )
 
 type castDevice struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	control string
-	service string
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	control      string
+	service      string
+	identityKeys []string
 }
 
 type nativeCast struct {
@@ -34,7 +35,11 @@ type nativeCast struct {
 }
 
 type castDescriptionDevice struct {
-	Name     string `xml:"friendlyName"`
+	Name         string `xml:"friendlyName"`
+	UDN          string `xml:"UDN"`
+	Manufacturer string `xml:"manufacturer"`
+	ModelName    string `xml:"modelName"`
+	ModelNumber  string `xml:"modelNumber"`
 	Services []struct {
 		Type    string `xml:"serviceType"`
 		Control string `xml:"controlURL"`
@@ -49,20 +54,60 @@ type castDescription struct {
 
 var castClient = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{}}
 
-const castSearch = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:schemas-upnp-org:service:AVTransport:1\r\n\r\n"
+var castSearchTargets = []string{
+	"urn:schemas-upnp-org:service:AVTransport:1",
+	"urn:schemas-upnp-org:device:MediaRenderer:1",
+	"upnp:rootdevice",
+	"ssdp:all",
+}
 
-func castSearchLocations(ctx context.Context) []string {
+func castSearchRequest(searchTarget string) []byte {
+	return []byte("M-SEARCH * HTTP/1.1\r\n" + "HOST: 239.255.255.250:1900\r\n" + "MAN: \"ssdp:discover\"\r\n" + "MX: 2\r\nST: " + searchTarget + "\r\n\r\n")
+}
+
+func castSearchBindAddresses() []net.IP {
 	bind := []net.IP{nil}
-	if addresses, err := net.InterfaceAddrs(); err == nil {
+	seen := map[string]bool{}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return bind
+	}
+	for _, networkInterface := range interfaces {
+		if networkInterface.Flags&net.FlagUp == 0 || networkInterface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := networkInterface.Addrs()
+		if err != nil {
+			continue
+		}
 		for _, address := range addresses {
-			if network, ok := address.(*net.IPNet); ok {
-				if ip := network.IP.To4(); ip != nil && !ip.IsLoopback() {
-					bind = append(bind, ip)
-				}
+			var ip net.IP
+			switch value := address.(type) {
+			case *net.IPNet:
+				ip = value.IP.To4()
+			case *net.IPAddr:
+				ip = value.IP.To4()
 			}
+			if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
+				continue
+			}
+			key := ip.String()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			bind = append(bind, append(net.IP(nil), ip...))
 		}
 	}
+	return bind
+}
+
+func castSearchLocations(ctx context.Context) []string {
+	bind := castSearchBindAddresses()
 	deadline := time.Now().Add(3 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
 	target := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
 	var mu sync.Mutex
 	var group sync.WaitGroup
@@ -73,18 +118,23 @@ func castSearchLocations(ctx context.Context) []string {
 			continue
 		}
 		group.Add(1)
-		go func() {
+		go func(connection *net.UDPConn) {
 			defer group.Done()
-			defer conn.Close()
-			stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+			defer connection.Close()
+			stop := context.AfterFunc(ctx, func() { _ = connection.SetReadDeadline(time.Now()) })
 			defer stop()
-			_ = conn.SetReadDeadline(deadline)
+			_ = connection.SetReadDeadline(deadline)
 			for range 2 {
-				_, _ = conn.WriteToUDP([]byte(castSearch), target)
+				for _, searchTarget := range castSearchTargets {
+					if ctx.Err() != nil {
+						return
+					}
+					_, _ = connection.WriteToUDP(castSearchRequest(searchTarget), target)
+				}
 			}
 			buffer := make([]byte, 4096)
 			for {
-				size, _, err := conn.ReadFromUDP(buffer)
+				size, _, err := connection.ReadFromUDP(buffer)
 				if err != nil {
 					return
 				}
@@ -93,21 +143,89 @@ func castSearchLocations(ctx context.Context) []string {
 					continue
 				}
 				location := response.Header.Get("Location")
+				statusOK := response.StatusCode == http.StatusOK
 				_ = response.Body.Close()
-				if parsed, err := url.Parse(location); err == nil && parsed.Scheme == "http" && parsed.Host != "" {
+				parsed, parseErr := url.Parse(strings.TrimSpace(location))
+				if statusOK && parseErr == nil && parsed.Scheme == "http" && parsed.Host != "" && parsed.User == nil {
 					mu.Lock()
-					found[location] = true
+					found[parsed.String()] = true
 					mu.Unlock()
 				}
 			}
-		}()
+		}(conn)
 	}
 	group.Wait()
 	locations := make([]string, 0, len(found))
 	for location := range found {
 		locations = append(locations, location)
 	}
+	sort.Strings(locations)
 	return locations
+}
+
+func castDescriptionUDN(device castDescriptionDevice) string {
+	if value := strings.TrimSpace(device.UDN); value != "" {
+		return strings.ToLower(value)
+	}
+	for _, child := range device.Devices {
+		if value := castDescriptionUDN(child); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func castDescriptionModel(device castDescriptionDevice) string {
+	manufacturer := strings.TrimSpace(device.Manufacturer)
+	modelName := strings.TrimSpace(device.ModelName)
+	modelNumber := strings.TrimSpace(device.ModelNumber)
+	if modelName != "" || modelNumber != "" {
+		parts := []string{manufacturer, modelName, modelNumber}
+		return strings.ToLower(strings.Join(strings.Fields(strings.Join(parts, " ")), " "))
+	}
+	for _, child := range device.Devices {
+		if value := castDescriptionModel(child); value != "" {
+			if manufacturer != "" && !strings.Contains(value, strings.ToLower(manufacturer)) {
+				return strings.ToLower(manufacturer + " " + value)
+			}
+			return value
+		}
+	}
+	return strings.ToLower(manufacturer)
+}
+
+// UDN is the strongest renderer identity. Some boxes expose several UDNs
+// for the same UPnP renderer; same-host manufacturer/model is a safe alias.
+func castDeviceIdentityKeys(location string, device castDescriptionDevice) []string {
+	keys := make([]string, 0, 2)
+	if udn := castDescriptionUDN(device); udn != "" {
+		keys = append(keys, "udn:"+udn)
+	}
+	parsed, err := url.Parse(location)
+	if err == nil && parsed.Hostname() != "" {
+		if model := castDescriptionModel(device); model != "" {
+			keys = append(keys, "model:"+strings.ToLower(parsed.Hostname())+"|"+model)
+		}
+	}
+	if len(keys) == 0 && strings.TrimSpace(location) != "" {
+		keys = append(keys, "location:"+strings.TrimSpace(location))
+	}
+	return keys
+}
+
+func castDeviceIdentity(location string, device castDescriptionDevice) string {
+	keys := castDeviceIdentityKeys(location, device)
+	if len(keys) == 0 {
+		return strings.TrimSpace(location)
+	}
+	if udn := castDescriptionUDN(device); udn != "" {
+		if parsed, err := url.Parse(location); err == nil && parsed.Hostname() != "" {
+			// Keep the public ID unique across separate hosts while identityKeys
+			// still collapse the same UDN advertised by multiple locations.
+			return "udn:" + udn + "@" + strings.ToLower(parsed.Hostname())
+		}
+	}
+	return keys[0]
 }
 
 func castTransportService(device castDescriptionDevice) (string, string, bool) {
@@ -157,7 +275,9 @@ func castDescribe(ctx context.Context, location string) (castDevice, error) {
 	if name == "" {
 		name = base.Hostname()
 	}
-	return castDevice{ID: location, Name: name, control: base.ResolveReference(reference).String(), service: service}, nil
+	keys := castDeviceIdentityKeys(location, description.Device)
+	return castDevice{ID: castDeviceIdentity(location, description.Device), Name: name,
+		control: base.ResolveReference(reference).String(), service: service, identityKeys: keys}, nil
 }
 
 func (engine *nativeEngine) castDiscover(ctx context.Context) []castDevice {
@@ -175,12 +295,36 @@ func (engine *nativeEngine) castDiscover(ctx context.Context) []castDevice {
 	known := map[string]castDevice{}
 	items := []castDevice{}
 	for _, device := range devices {
-		if device.ID != "" {
-			known[device.ID] = device
-			items = append(items, device)
+		if device.ID == "" {
+			continue
 		}
+		keys := device.identityKeys
+		if len(keys) == 0 {
+			keys = []string{device.ID}
+		}
+		duplicate := false
+		for _, key := range keys {
+			if _, exists := known[key]; exists {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		for _, key := range keys {
+			known[key] = device
+		}
+		known[device.ID] = device
+		items = append(items, device)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+	if engine.downloader != nil {
+		engine.downloader.recordDiagnostic(diagnosticEvent{
+			Level: "info", Event: "cast.ssdp_discovery", Source: "cast",
+			Message: fmt.Sprintf("SSDP 探索完成：搜尋目標 %d 個、回應位置 %d 個、可播放裝置 %d 個", len(castSearchTargets), len(locations), len(items)),
+		})
+	}
 	engine.cast.mu.Lock()
 	if engine.cast.active {
 		known[engine.cast.device.ID] = engine.cast.device
@@ -336,12 +480,20 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 	if err != nil {
 		return nil, err
 	}
+	if err := stream.ensureLoopback(ctx); err != nil {
+		return nil, err
+	}
 	local, token := stream.nativeOpen(*media)
+	localURL, err := url.Parse(local)
+	if err != nil {
+		stream.nativeRelease(token)
+		return nil, err
+	}
 	if len(media.CENCKey) > 0 {
 		stream.nativeRelease(token)
 		return nil, errors.New("此片源使用的加密格式暫不支援 DLNA 投屏")
 	}
-	address := origin + strings.TrimPrefix(local, stream.address)
+	address := origin + localURL.EscapedPath()
 	contentType := "video/mp4"
 	if strings.HasSuffix(local, ".m3u8") {
 		contentType = "application/vnd.apple.mpegurl"
@@ -432,7 +584,7 @@ func (stream *nativeStreamServer) lanOrigin(device string) (string, error) {
 			return "", fmt.Errorf("無法啟動區域網路投屏服務：%w", err)
 		}
 		stream.lan = &http.Server{
-			Handler: stream.server.Handler, ReadHeaderTimeout: 5 * time.Second,
+			Handler: http.HandlerFunc(stream.nativeServe), ReadHeaderTimeout: 5 * time.Second,
 			IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
 		}
 		stream.lanPort = listener.Addr().(*net.TCPAddr).Port
@@ -451,10 +603,10 @@ func (stream *nativeStreamServer) lanClose() {
 	}
 }
 
-func (stream *nativeStreamServer) lanPlaylist(request *http.Request, body string) string {
+func (session *nativeStreamSession) lanPlaylist(request *http.Request, body string) string {
 	origin := "http://" + request.Host
-	if origin != stream.address {
-		return strings.ReplaceAll(body, stream.address+"/", origin+"/")
+	if origin != session.origin {
+		return strings.ReplaceAll(body, session.origin+"/", origin+"/")
 	}
 	return body
 }

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -311,6 +312,21 @@ func duoduoSynopsisFromRow(row map[string]any) string {
 	return ""
 }
 
+// duoduoCleanYear drops dirty vod_year values ("0", "999", "未知",
+// pre-1900) that would otherwise poison external poster year matching
+// and display. Only a bare four-digit year from 1900 on is kept.
+func duoduoCleanYear(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) != 4 {
+		return ""
+	}
+	year, err := strconv.Atoi(value)
+	if err != nil || year < 1900 {
+		return ""
+	}
+	return value
+}
+
 func duoduoDramaFromRow(row map[string]any) Drama {
 	id := firstNonEmpty(duoduoString(row["vod_id"]), duoduoString(row["id"]))
 	title := firstNonEmpty(duoduoString(row["vod_name"]), duoduoString(row["title"]), duoduoString(row["name"]))
@@ -328,7 +344,7 @@ func duoduoDramaFromRow(row map[string]any) Drama {
 	}
 	description := duoduoSynopsisFromRow(row)
 	category := duoduoString(row["type_name"])
-	year := duoduoString(row["vod_year"])
+	year := duoduoCleanYear(duoduoString(row["vod_year"]))
 	remarks := duoduoString(row["vod_remarks"])
 	tags := duoduoStrings(row["vod_class"])
 	areas := duoduoStrings(row["vod_area"])
@@ -380,6 +396,7 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 			}
 		}
 	}
+	hosts = d.orderProviderHostNames(sourceDuoduo, "api", duoduoUniqueStrings(hosts))
 	var lastErr error
 	for _, host := range duoduoUniqueStrings(hosts) {
 		if err := ctx.Err(); err != nil {
@@ -400,27 +417,33 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 		request.Header.Set("web-sign", duoduoWebSign)
 		request.Header.Set("Origin", base)
 		request.Header.Set("Referer", base+"/")
+		started := time.Now()
 		response, err := d.doCatalogRequestWithTimeout(request, providerTimeout)
 		if err != nil {
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), err)
 			lastErr = err
 			continue
 		}
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, 4<<20+1))
 		closeErr := response.Body.Close()
 		if readErr != nil {
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), readErr)
 			lastErr = readErr
 			continue
 		}
 		if closeErr != nil {
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), closeErr)
 			lastErr = closeErr
 			continue
 		}
 		if len(body) > 4<<20 {
 			lastErr = errors.New("多多追劇 API 回應超過大小限制")
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			lastErr = fmt.Errorf("多多追劇 API HTTP %d", response.StatusCode)
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
 		var payload map[string]any
@@ -428,12 +451,20 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 		decoder.UseNumber()
 		if err := decoder.Decode(&payload); err != nil {
 			lastErr = fmt.Errorf("多多追劇 API JSON 格式錯誤：%w", err)
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
 		if duoduoString(payload["code"]) != "200" {
 			lastErr = fmt.Errorf("多多追劇 API：%s", firstNonEmpty(duoduoString(payload["msg"]), "回應失敗"))
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
+		if _, ok := payload["data"]; !ok {
+			lastErr = errors.New("多多追劇 API 缺少 data 欄位")
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
+			continue
+		}
+		d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), nil)
 		d.providerMu.Lock()
 		if d.providerHosts == nil {
 			d.providerHosts = map[string]string{}
@@ -505,12 +536,19 @@ func duoduoCategoryName(category string) string {
 // duoduoHomeSupplement returns the curated videos shown by the source website's
 // home page. Those rows are separate from /filter/vod pagination and otherwise
 // never appear in D TV's catalog, even though they are visible on the website.
+func duoduoApplyCatalogCategory(drama Drama, categoryName string) Drama {
+	if strings.TrimSpace(drama.CategoryName) == "" {
+		drama.CategoryName = strings.TrimSpace(categoryName)
+	}
+	return drama
+}
+
 func duoduoHomeSupplement(data map[string]any, category string) []Drama {
 	seen := map[string]bool{}
 	var items []Drama
-	addRows := func(rows []map[string]any) {
+	addRows := func(rows []map[string]any, fallbackCategory string) {
 		for _, row := range rows {
-			drama := duoduoDramaFromRow(row)
+			drama := duoduoApplyCatalogCategory(duoduoDramaFromRow(row), fallbackCategory)
 			if drama.ID == "" || seen[drama.ID] {
 				continue
 			}
@@ -519,14 +557,20 @@ func duoduoHomeSupplement(data map[string]any, category string) []Drama {
 		}
 	}
 	for _, group := range duoduoRows(data["categories"]) {
-		if category != "" && duoduoString(group["type_id"]) != category {
+		groupID := duoduoString(group["type_id"])
+		if category != "" && groupID != category {
 			continue
 		}
-		addRows(duoduoRows(group["videos"]))
+		groupCategory := firstNonEmpty(
+			duoduoString(group["type_name"]),
+			duoduoString(group["typeName"]),
+			duoduoCategoryName(groupID),
+		)
+		addRows(duoduoRows(group["videos"]), groupCategory)
 	}
 	if category == "" {
-		addRows(duoduoRows(data["recommend"]))
-		addRows(duoduoRows(data["videos"]))
+		addRows(duoduoRows(data["recommend"]), "")
+		addRows(duoduoRows(data["videos"]), "")
 	}
 	return items
 }
@@ -552,6 +596,15 @@ func (d *Downloader) fetchDuoduoCatalogPage(ctx context.Context, page int, categ
 		// catalog page, even when its independent category endpoint omits them.
 		homeData, _ = d.fetchDuoduoHomeData(ctx)
 	}
+	catalogCategoryName := duoduoCategoryName(category)
+	if category != "" && homeData != nil {
+		for _, item := range duoduoCategoriesFromHome(homeData) {
+			if item.ID == category {
+				catalogCategoryName = item.Name
+				break
+			}
+		}
+	}
 	if query != "" {
 		route = "/api.php/web/search/index"
 		params.Set("wd", query)
@@ -563,19 +616,10 @@ func (d *Downloader) fetchDuoduoCatalogPage(ctx context.Context, page int, categ
 		if category != "" {
 			// The upstream web API filters by type_name; type_id is only the
 			// identifier used by its category menu and is ignored by the filter.
-			name := duoduoCategoryName(category)
-			if homeData != nil {
-				for _, item := range duoduoCategoriesFromHome(homeData) {
-					if item.ID == category {
-						name = item.Name
-						break
-					}
-				}
-			}
-			if name == "" {
+			if catalogCategoryName == "" {
 				return nil, false, errors.New("多多追劇分類名稱無效")
 			}
-			params.Set("type_name", name)
+			params.Set("type_name", catalogCategoryName)
 		}
 	}
 	payload, _, err := d.fetchDuoduoAPI(ctx, route, params)
@@ -587,7 +631,7 @@ func (d *Downloader) fetchDuoduoCatalogPage(ctx context.Context, page int, categ
 	seen := make(map[string]bool, len(rows)+24)
 	appendRows := func(values []map[string]any) {
 		for _, row := range values {
-			drama := duoduoDramaFromRow(row)
+			drama := duoduoApplyCatalogCategory(duoduoDramaFromRow(row), catalogCategoryName)
 			if drama.ID == "" || seen[drama.ID] {
 				continue
 			}
@@ -938,21 +982,30 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 	// this keeps playback working when the API mirror becomes temporarily busy.
 	if duoduoDirectMediaURL(task.Chapter.VideoURL) {
 		referer := firstNonEmpty(task.Chapter.Referer, d.providerBaseURL(sourceDuoduo)+"/")
-		primary := providerMedia{
-			URL: task.Chapter.VideoURL, Referer: referer, StandardHTTP: false,
-		}
-		seen := map[string]bool{primary.URL: true}
+		// Host success/failure is consistent across titles: order every
+		// candidate (including the detail page's first route, which was
+		// repeatedly dead in the field) by persisted media-host health
+		// instead of trusting the provider's listing order.
+		addresses := []string{task.Chapter.VideoURL}
+		seen := map[string]bool{task.Chapter.VideoURL: true}
 		for _, address := range task.Chapter.PlaybackVariants {
 			if !duoduoDirectMediaURL(address) || seen[address] {
 				continue
 			}
 			seen[address] = true
+			addresses = append(addresses, address)
+			if len(addresses) >= 12 {
+				break
+			}
+		}
+		addresses = d.orderProviderEndpoints(sourceDuoduo, "media", addresses)
+		primary := providerMedia{
+			URL: addresses[0], Referer: referer, StandardHTTP: false,
+		}
+		for _, address := range addresses[1:] {
 			primary.Variants = append(primary.Variants, providerMedia{
 				URL: address, Referer: referer, StandardHTTP: false,
 			})
-			if len(primary.Variants) >= 11 {
-				break
-			}
 		}
 		return primary, nil
 	}
@@ -1013,6 +1066,19 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 	}
 	if len(options) == 0 {
 		return providerMedia{}, errors.New("多多追劇目前找不到這一集可直接播放的線路")
+	}
+	optionURLs := make([]string, 0, len(options))
+	for _, option := range options {
+		optionURLs = append(optionURLs, option.URL)
+	}
+	orderedURLs := d.orderProviderEndpoints(sourceDuoduo, "media", optionURLs)
+	byURL := make(map[string]providerMedia, len(options))
+	for _, option := range options {
+		byURL[option.URL] = option
+	}
+	options = options[:0]
+	for _, address := range orderedURLs {
+		options = append(options, byURL[address])
 	}
 	primary := options[0]
 	if len(options) > 1 {

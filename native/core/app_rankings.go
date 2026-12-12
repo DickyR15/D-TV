@@ -73,7 +73,15 @@ func (engine *nativeEngine) nativeRanking(ctx context.Context, input nativeInput
 		if input.Page < 1 || input.Page > 500 {
 			return nil, errors.New("榜單頁碼無效")
 		}
-		page, err = engine.downloader.loadRankingPage(ctx, board, input.Page, input.Force)
+		if board.Source == sourceHongguo && input.Page == 1 {
+			// Official website board: fetch the five 20-row pages and
+			// return the full board in one reply (pages 2-5 in
+			// parallel), instead of the JS App API board whose rows
+			// are missing and re-ranked.
+			page, err = engine.downloader.loadHongguoRankingTop100(ctx, board, input.Force)
+		} else {
+			page, err = engine.downloader.loadRankingPage(ctx, board, input.Page, input.Force)
+		}
 		if err != nil {
 			return nil, err
 		}

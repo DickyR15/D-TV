@@ -1,0 +1,51 @@
+name: Sign Hongguo Public Module
+
+on:
+  push:
+    branches:
+      - main
+      - release/v1.0.8-candidate
+    paths:
+      - "config/hongguo-public-module.js"
+      - "config/hongguo-public-module.version"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dtv-hongguo-public-module-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v1.0.8-candidate'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - name: Test data-only JS worker
+        working-directory: native
+        run: go test ./cmd/hongguo-js-worker
+      - name: Install signing dependency
+        run: python -m pip install --disable-pip-version-check "cryptography>=42,<47"
+      - name: Sign reviewed public module
+        env:
+          DTV_PROVIDER_COMPAT_SIGNING_PRIVATE_KEY: ${{ secrets.DTV_PROVIDER_COMPAT_SIGNING_PRIVATE_KEY }}
+        run: python scripts/sign_hongguo_public_module.py
+      - name: Publish signed module package only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add config/hongguo-public-module.release.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "chore: publish signed Hongguo public module"
+          git push

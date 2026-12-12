@@ -66,6 +66,43 @@ func TestProviderSourceParsesTextFixturesAndRejectsMismatchedIdentity(t *testing
 	}
 }
 
+func TestChaoliuSourceAliasesAndModuleHosts(t *testing.T) {
+	if canonicalProviderSource("chaoliu") != sourceChaoliu || canonicalProviderSource("mjv011.com") != sourceChaoliu {
+		t.Fatal("chaoliu source aliases are not canonicalized")
+	}
+	for _, host := range []string{
+		"https://mjv001.com/zh/chinese_list/all/1.html",
+		"https://mjv015.com/zh/chinese_content/1/sample.html",
+		"https://imgstream1.com/poster.jpg",
+		"https://streamfastpro.com/video/index.m3u8",
+	} {
+		if got := providerSourceForURL(host); got != sourceChaoliu {
+			t.Fatalf("chaoliu host was not mapped: %s -> %s", host, got)
+		}
+	}
+	if got := (&Downloader{cfg: defaultConfig()}).providerBaseURL(sourceChaoliu); got != chaoliuSites[0] {
+		t.Fatalf("chaoliu default main site = %q", got)
+	}
+}
+
+func TestSupJavLegacyDomainsRemainRecognized(t *testing.T) {
+	for _, alias := range []string{"supjav", "supjav.blog", "www.supjav.blog", "supjav.com", "www.supjav.com", "lk1.supremejav.com"} {
+		if got := canonicalProviderSource(alias); got != sourceSupJav {
+			t.Fatalf("SupJav source alias %q = %q, want %q", alias, got, sourceSupJav)
+		}
+	}
+	for _, address := range []string{
+		"https://supjav.blog/",
+		"https://www.supjav.com/video/legacy",
+		"https://lk1.supremejav.com/playlist.m3u8",
+		"https://cdn.supjav.com/stream/playlist.m3u8",
+	} {
+		if got := providerSourceForURL(address); got != sourceSupJav {
+			t.Fatalf("SupJav legacy/current host %q = %q, want %q", address, got, sourceSupJav)
+		}
+	}
+}
+
 func TestYeguoDomainAliasesAndDefaultEndpoint(t *testing.T) {
 	if got := (&Downloader{cfg: defaultConfig()}).providerBaseURL(sourceYeguo); got != "https://attract.vgbyziuz.cc" {
 		t.Fatalf("unexpected default yeguo endpoint: %s", got)
@@ -334,14 +371,14 @@ func TestProviderDSDMediaSigningPropagatesFetchErrors(t *testing.T) {
 
 func TestHuangguoAIPublishedMirrorLinesAreRecognizedAndRotated(t *testing.T) {
 	addresses := []string{
-		"https://huangguoai.com/api/edge/request",
-		"https://thu.lbvrhyir.cc/api/edge/request",
-		"https://pku.xxbgwypx.cc/api/edge/request",
-		"https://ttvoij.ediayikma.cc/api/edge/request",
-		"https://thu.ediayikma.cc/api/edge/request",
-		"https://pku.ediayikma.cc/api/edge/request",
-		"https://fdu.ediayikma.cc/api/edge/request",
-		"https://thu.agdkczeyx.cc/api/edge/request",
+		"https://huangguoai.com/api/videos/category/ai-duanju",
+		"https://thu.lbvrhyir.cc/api/videos/category/ai-duanju",
+		"https://pku.xxbgwypx.cc/api/videos/category/ai-duanju",
+		"https://ttvoij.ediayikma.cc/api/videos/category/ai-duanju",
+		"https://thu.ediayikma.cc/api/videos/category/ai-duanju",
+		"https://pku.ediayikma.cc/api/videos/category/ai-duanju",
+		"https://fdu.ediayikma.cc/api/videos/category/ai-duanju",
+		"https://thu.agdkczeyx.cc/api/videos/category/ai-duanju",
 	}
 	for _, address := range addresses {
 		if got := providerSourceForURL(address); got != sourceHuangguoAI {
@@ -357,7 +394,7 @@ func TestHuangguoAIPublishedMirrorLinesAreRecognizedAndRotated(t *testing.T) {
 			t.Fatalf("黃果 AI 備援候選未識別：%s", candidate)
 		}
 	}
-	generated := generatedHuangguoAIMirrors("https://huangguoai.com/api/edge/request", 8)
+	generated := generatedHuangguoAIMirrors("https://huangguoai.com/api/videos/category/ai-duanju", 8)
 	seen := map[string]bool{}
 	for _, mirror := range generated {
 		parsed, err := url.Parse(mirror)

@@ -16,6 +16,13 @@ import (
 
 const huangguoAISearchPageSize = 20
 
+// Upstream retired this content/interface on every mirror: retrying the
+// remaining domains cannot succeed, so callers fail fast on these.
+var (
+	errProviderContentGone      = errors.New("片源內容已下線")
+	errProviderInterfaceRetired = errors.New("片源接口已停用")
+)
+
 func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer string, payload []byte) (string, error) {
 	retries := d.cfg.Retries
 	if retries <= 0 {
@@ -58,8 +65,8 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 			}
 			if payload != nil {
 				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("Accept", "application/json")
 			}
+			req.Header.Set("Accept", "application/json")
 			req.Header.Set("User-Agent", userAgent)
 			if agent, ok := ctx.Value(providerTextUserAgentKey{}).(string); ok && agent != "" {
 				req.Header.Set("User-Agent", agent)
@@ -97,6 +104,16 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 				continue
 			}
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 || catalogResponseBlockReason(resp, body) != "" {
+				if strings.Contains(string(body), "接口已停用") {
+					// Retired on every mirror; fail fast instead of
+					// multiplying the wait across all candidate domains.
+					return "", fmt.Errorf("%w：上游接口已停用，不再重試其他網域", errProviderInterfaceRetired)
+				}
+				if resp.StatusCode == http.StatusGone {
+					// 410: the content itself is offline upstream, not a
+					// per-domain failure; do not retry other domains.
+					return "", fmt.Errorf("%w（HTTP 410）：上游內容已下線，不再重試其他網域", errProviderContentGone)
+				}
 				lastErr = d.catalogResponseError(req, resp, body)
 				if catalogResponseBlockReason(resp, body) != "" || resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 {
 					break
@@ -122,13 +139,13 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 	return "", lastErr
 }
 
+// huangguoAIAPI reads the site's public JSON API with a direct GET
+// (base+path). The former /api/edge/request envelope interface was retired
+// upstream; the direct endpoints return the same {status,msg,data} shape.
+// Playback keeps its separate encrypted channel and is unaffected.
 func (d *Downloader) huangguoAIAPI(ctx context.Context, path string, out any) error {
-	envelope, err := json.Marshal(map[string]string{"method": http.MethodGet, "path": path, "body": "", "content_type": ""})
-	if err != nil {
-		return err
-	}
 	base := d.providerBaseURL(sourceHuangguoAI)
-	body, err := d.fetchProviderRequest(ctx, base+"/api/edge/request", base+"/", envelope)
+	body, err := d.fetchProviderRequest(ctx, base+path, base+"/", nil)
 	if err != nil {
 		return err
 	}
@@ -141,6 +158,12 @@ func (d *Downloader) huangguoAIAPI(ctx context.Context, path string, out any) er
 		return fmt.Errorf("黃果 API 回傳格式無效：%w", err)
 	}
 	if reply.Status != 1 {
+		if strings.Contains(reply.Msg, "接口已停用") {
+			return fmt.Errorf("%w：%s", errProviderInterfaceRetired, reply.Msg)
+		}
+		if strings.Contains(reply.Msg, "已下线") || strings.Contains(reply.Msg, "已下線") {
+			return fmt.Errorf("%w：%s", errProviderContentGone, reply.Msg)
+		}
 		return fmt.Errorf("黃果 API 回傳失敗：%s", firstNonEmpty(reply.Msg, "未知錯誤"))
 	}
 	if err := json.Unmarshal(reply.Data, out); err != nil {
@@ -183,8 +206,8 @@ func (d *Downloader) fetchHuangguoAIDetail(ctx context.Context, sourceID string)
 func huangguoAIChapter(base, sourceID string, episode int, title string) Chapter {
 	key, pageURL := "auto-1", base+"/video/"+sourceID+"/"
 	if episode > 1 {
-		key = "ep-"+strconv.Itoa(episode)
-		pageURL += key+"/"
+		key = "ep-" + strconv.Itoa(episode)
+		pageURL += key + "/"
 	}
 	return Chapter{ID: providerChapterID(sourceHuangguoAI, sourceID, key), Source: sourceHuangguoAI,
 		Title: firstNonEmpty(title, fmt.Sprintf("第%d集", episode)), PageURL: pageURL, CurrentEpisode: rawEpisode(episode)}
@@ -223,7 +246,7 @@ func (d *Downloader) searchHuangguoAI(ctx context.Context, page int, query strin
 			Pages int `json:"pages"`
 		} `json:"pagination"`
 	}
-	path := "/api/search?"+url.Values{"q": {query}, "page": {strconv.Itoa(page)}, "size": {strconv.Itoa(huangguoAISearchPageSize)}}.Encode()
+	path := "/api/search?" + url.Values{"q": {query}, "page": {strconv.Itoa(page)}, "size": {strconv.Itoa(huangguoAISearchPageSize)}}.Encode()
 	if err := d.huangguoAIAPI(ctx, path, &result); err != nil {
 		return nil, false, err
 	}
@@ -261,7 +284,7 @@ func huangguoRankingMetric(row map[string]any) string {
 		return ""
 	}
 	if value >= 10000 {
-		return label+" "+strconv.FormatFloat(value/10000, 'f', 1, 64)+"萬"
+		return label + " " + strconv.FormatFloat(value/10000, 'f', 1, 64) + "萬"
 	}
-	return label+" "+strconv.FormatFloat(value, 'f', -1, 64)
+	return label + " " + strconv.FormatFloat(value, 'f', -1, 64)
 }

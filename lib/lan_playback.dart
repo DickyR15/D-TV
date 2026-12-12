@@ -237,6 +237,8 @@ extension LanPlayback on LanController {
         quality: store.playbackPreferences.quality,
       );
       if (plan == null || plan.url.isEmpty) throw StateError('接收端未能取得播放資源');
+      final planError = lanHandoffPlanError(plan);
+      if (planError != null) throw StateError(planError);
       if (pending.cancelled ||
           _preparedPlayback != pending ||
           _run != run ||

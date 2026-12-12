@@ -127,7 +127,7 @@ void main() {
       await tester.tap(find.text('紅果熱播榜').first);
       await tester.pumpAndSettle();
       expect(find.byType(RankingsScreen), findsOneWidget);
-      expect(find.text('保留的榜單項目'), findsOneWidget);
+      expect(find.text('保留的榜單項目'), findsAtLeastNWidgets(1));
 
       await tester.tap(find.byKey(const ValueKey('tv-search-trigger')));
       await tester.pumpAndSettle();
@@ -141,7 +141,7 @@ void main() {
 
       expect(repository.queries, contains('關鍵字'));
       expect(find.text('搜尋結果：關鍵字'), findsOneWidget);
-      expect(find.text('搜尋命中短劇'), findsOneWidget);
+      expect(find.text('搜尋命中短劇'), findsAtLeastNWidgets(1));
       expect(find.byType(RankingsScreen), findsNothing);
 
       await tester.tap(
@@ -149,19 +149,21 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(RankingsScreen), findsOneWidget);
-      expect(find.text('保留的榜單項目'), findsOneWidget);
+      expect(find.text('保留的榜單項目'), findsAtLeastNWidgets(1));
       expect(find.text('搜尋命中短劇'), findsNothing);
 
       // A single Android TV Back closes only the top dialog first.
       await tester.tap(find.byKey(const ValueKey('tv-search-trigger')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('tv-drama-search-input')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('tv-drama-search-input')),
+        findsOneWidget,
+      );
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('tv-drama-search-input')), findsNothing);
       expect(find.byType(RankingsScreen), findsOneWidget);
-      expect(find.text('保留的榜單項目'), findsOneWidget);
-
+      expect(find.text('保留的榜單項目'), findsAtLeastNWidgets(1));
     },
   );
 }

@@ -15,6 +15,7 @@ import 'diary_service.dart';
 import 'television_playback_info.dart';
 import 'contained_slider.dart';
 import 'playback_controls_visibility.dart';
+import 'playback_buffering_indicator.dart';
 import 'player_interactions.dart';
 
 class TelevisionControls extends StatefulWidget {
@@ -32,7 +33,6 @@ class TelevisionControls extends StatefulWidget {
     required this.onEpisodes,
     required this.onSettings,
     required this.onBack,
-    this.onPictureInPicture,
     this.enhancement,
     this.playbackGeneration = 0,
     this.showClock = true,
@@ -49,7 +49,6 @@ class TelevisionControls extends StatefulWidget {
   final Future<void> Function() onEpisodes;
   final Future<void> Function() onSettings;
   final VoidCallback onBack;
-  final Future<void> Function()? onPictureInPicture;
   final VideoEnhancementController? enhancement;
   final int playbackGeneration;
   final bool showClock;
@@ -64,7 +63,6 @@ class TelevisionControlsState extends State<TelevisionControls> {
   final _play = FocusNode(debugLabel: 'tv-player-play');
   final _episodes = FocusNode(debugLabel: 'tv-player-episodes');
   final _diary = FocusNode(debugLabel: 'tv-player-diary');
-  final _pictureInPicture = FocusNode(debugLabel: 'tv-player-picture-in-picture');
   final _settings = FocusNode(debugLabel: 'tv-player-settings');
   final _progress = FocusNode(debugLabel: 'tv-player-progress');
   final _subscriptions = <StreamSubscription<dynamic>>[];
@@ -401,7 +399,6 @@ class TelevisionControlsState extends State<TelevisionControls> {
       _play,
       _episodes,
       _diary,
-      _pictureInPicture,
       _settings,
       _progress,
     ]) {
@@ -455,8 +452,10 @@ class TelevisionControlsState extends State<TelevisionControls> {
                   child: const SizedBox.expand(),
                 ),
               ),
-              if (state.buffering && widget.enabled)
-                const Center(child: CircularProgressIndicator()),
+              PlaybackBufferingIndicator(
+                player: widget.player,
+                enabled: widget.enabled,
+              ),
               if (widget.interactions.feedback.isNotEmpty)
                 IgnorePointer(
                   child: Center(
@@ -687,17 +686,6 @@ class TelevisionControlsState extends State<TelevisionControls> {
                                   );
                                 },
                               ),
-                            if (widget.onPictureInPicture != null)
-                              RemoteButton(
-                                key: const ValueKey('tv-picture-in-picture'),
-                                label: '畫中畫',
-                                icon: Icons.picture_in_picture_alt_rounded,
-                                focusNode: _pictureInPicture,
-                                onPressed: () => _openPanel(
-                                  widget.onPictureInPicture!,
-                                  _pictureInPicture,
-                                ),
-                              ),
                             RemoteButton(
                               key: const ValueKey('tv-settings'),
                               label: '播放設定',
@@ -910,7 +898,7 @@ class TelevisionSettingsDialog extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               const Text(
-                '切換解碼方式仍沒畫面時可嘗試，需重啟應用生效',
+                '偏色、黑畫面或花屏時可嘗試，需重啟應用生效',
                 style: TextStyle(fontSize: 14),
               ),
               const SizedBox(height: 20),

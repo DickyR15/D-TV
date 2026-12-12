@@ -6,8 +6,12 @@ on:
   push:
     branches:
       - main
-      - build/pre-missav-supjav-and-advanced-reorder
+      - build/pre-missav-and-advanced-reorder
       - feature/advanced-source-reorder-cross-platform
+      - release/v1.0.8-candidate
+      - review/goja-integration
+      - fix/**
+      - hotfix/**
     paths:
       - ".github/workflows/cross-platform-build.yml"
       - "CHANGELOG.md"
@@ -20,6 +24,7 @@ on:
       - "test/app_update_service_test.dart"
       - "test/catalog_sort_test.dart"
       - "scripts/**"
+      - "windows_updater/**"
       - "lib/**"
       - "native/**"
       - "test/**"
@@ -34,6 +39,7 @@ on:
       - ready_for_review
     branches:
       - main
+      - release/**
     paths:
       - ".github/workflows/cross-platform-build.yml"
       - ".github/workflows/duoduo-entry-probe.yml"
@@ -44,6 +50,7 @@ on:
       - "macos/**"
       - "windows/**"
       - "scripts/**"
+      - "windows_updater/**"
       - "assets/**"
       - "test/**"
       - "pubspec.yaml"
@@ -57,12 +64,15 @@ on:
         default: all
         options:
           - all
+          - verify-hongguo
           - ios
           - android
           - windows
           - macos
 
-# Keep each commit's cross-platform build alive while newer commits are queued.
+# Review branch pushes run shared validation only unless explicitly marked [windows-test].
+# The marker enables only Windows artifacts, never release publishing.
+# Keep each requested cross-platform build alive while newer commits are queued.
 concurrency:
   group: dtv-cross-platform-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
@@ -72,9 +82,42 @@ permissions:
 
 env:
   FLUTTER_VERSION: "3.47.9"
+  # Installation packages use local signed adapters; no external module feed.
+  DTV_AUTHORIZED_SOURCE_FEED_BASE: ""
+  DTV_DEVELOPER_PRIVATE_SOURCE_ACCESS: "false"
+  # Retired legacy Cloudflare update/review endpoints are not used by builds.
+  DTV_HONGGUO_MODULE_UPDATE_URL: ""
+  DTV_HONGGUO_MODULE_UPDATE_KEY_HEX: ""
 
 jobs:
+  hongguo-deploy-verification:
+    if: github.repository == 'DickyR15/D-TV' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/v1.0.8-candidate' && inputs.platform == 'verify-hongguo'
+    name: Verify Hongguo read-only deploy key (no artifacts)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check out pinned authorized Hongguo module
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: DickyR15/hongguo-private
+          ref: c88e1d731702fb2cd99647bfc079fb0c60569a3c
+          ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+          path: .private-hongguo-checkout
+          sparse-checkout: hongguo
+      - name: Verify signed private archive (read-only)
+        run: python scripts/verify_private_source_archive.py
+
+
   core-validation:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'verify-hongguo'
     name: Shared Go and Flutter validation
     runs-on: ubuntu-26.04
     timeout-minutes: 45
@@ -83,19 +126,60 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
+      - name: Check out pinned authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: DickyR15/hongguo-private
+          ref: e5d6bd14597253430e6243c937ca5e9cf32ef783
+          ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+          path: .private-hongguo-checkout
+          sparse-checkout: hongguo
+      - name: Verify SHA-256 and stage authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        run: python scripts/stage_private_hongguo.py
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache-dependency-path: native/go.sum
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache-dependency-path: |
+            native/go.mod
+            native/go.sum
+      - name: Resolve and verify pinned Go SDK
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: true
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
       - name: Resolve Flutter dependencies (retry transient network errors)
-        run: python scripts/retry_command.py --attempts 3 -- flutter pub get
+        run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
+      - name: Test Android MPV download integrity and retries
+        run: python -m unittest discover -s scripts -p test_prepare_android_mpv.py
       - name: Test Flutter suite
         run: flutter test --dart-define=ALL_SOURCES=true
+      - name: Install local headless playback test tools
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/review/goja-integration' || github.ref == 'refs/heads/release/v1.0.8-candidate')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmpv-dev mpv ffmpeg
+      - name: Verify generated local media through Flutter media_kit
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/review/goja-integration' || github.ref == 'refs/heads/release/v1.0.8-candidate')
+        env:
+          DTV_LOCAL_MEDIA_KIT_TEST: '1'
+        run: flutter test test/playback_generated_media_test.dart --reporter expanded
+      - name: Verify authorized generated three-episode CatPaw media through MPV
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/review/goja-integration' || github.ref == 'refs/heads/release/v1.0.8-candidate')
+        working-directory: native
+        run: |
+          fixture="$RUNNER_TEMP/dtv-1080p-full-fixture.mp4"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=1920x1080:rate=25 -t 30 -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p -movflags +faststart "$fixture"
+          DTV_MPV_1080P_FIXTURE="$fixture" go test ./core -run '^TestManifestMediaThreeEpisodeCatPawHandoff$' -count=1 -v
       - name: Test standard edition primary sources
         run: >-
           flutter test --dart-define=ALL_SOURCES=false
@@ -107,33 +191,61 @@ jobs:
         run: python ../scripts/retry_command.py --attempts 3 -- go test ./...
 
   windows-x64:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-supjav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows')) || (github.repository == 'DickyR15/D-TV' && github.event_name == 'push' && github.ref == 'refs/heads/review/goja-integration' && contains(github.event.head_commit.message, '[windows-test]'))
     name: Windows x64 Portable ZIP
     needs: core-validation
     runs-on: windows-2022
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
+      - name: Check out pinned authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: DickyR15/hongguo-private
+          ref: e5d6bd14597253430e6243c937ca5e9cf32ef783
+          ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+          path: .private-hongguo-checkout
+          sparse-checkout: hongguo
+      - name: Verify SHA-256 and stage authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        run: python scripts/stage_private_hongguo.py
       - name: Install Pillow for platform icons
         run: python -m pip install --disable-pip-version-check "Pillow>=10.4,<13"
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache-dependency-path: native/go.sum
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache-dependency-path: |
+            native/go.mod
+            native/go.sum
+      - name: Resolve and verify pinned Go SDK
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: true
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+      - name: Resolve Flutter dependencies (retry transient network errors)
+        run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
+
       - name: Download and verify FFmpegKit Windows x64 bundle
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $assetUrl = "https://github.com/sk3llo/ffmpeg_kit_flutter/releases/download/8.1.2-min-gpl/ffmpeg-kit-windows-x86_64-min-gpl-8.1.2.zip"
-          $expectedSha256 = "c3a69388f32ff86e4622baada470d2acc55d577a51b6ec15b68560c1f1b6e37b"
+          $expectedSha256 = "e2af1f8bece5e6dcb1956128b31ffb9313b9b57aa314b52f52909557f8689b12"
           $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-kit-windows-x86_64-min-gpl-8.1.2.zip"
           $bundleDir = Join-Path $env:RUNNER_TEMP "ffmpeg-kit-windows-x86_64-min-gpl-8.1.2"
 
@@ -226,7 +338,7 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3' && 7 || 3 }}
   android-universal:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-supjav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android'))
     name: Android Universal APK (3 ABIs)
     needs: core-validation
     runs-on: ubuntu-26.04
@@ -243,6 +355,20 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
+      - name: Check out pinned authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: DickyR15/hongguo-private
+          ref: e5d6bd14597253430e6243c937ca5e9cf32ef783
+          ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+          path: .private-hongguo-checkout
+          sparse-checkout: hongguo
+      - name: Verify SHA-256 and stage authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        run: python scripts/stage_private_hongguo.py
       - name: Install Pillow for platform icons
         run: python -m pip install --disable-pip-version-check "Pillow>=10.4,<13"
       - uses: actions/setup-java@v6.3.0
@@ -254,16 +380,28 @@ jobs:
         with:
           # Cache Gradle dependencies and reusable task outputs between branch builds.
           cache-provider: basic
+          cache-disabled: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache-dependency-path: native/go.sum
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache-dependency-path: |
+            native/go.mod
+            native/go.sum
+      - name: Resolve and verify pinned Go SDK
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: true
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+      - name: Resolve Flutter dependencies (retry transient network errors)
+        run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
+
       - uses: android-actions/setup-android@v4.0.4
         with:
           packages: "platforms;android-36 build-tools;36.0.0 platform-tools ndk;28.2.13676358"
@@ -341,26 +479,44 @@ jobs:
           path: dist/android/DTV-*.apk
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3' && 7 || 3 }}
-      # Emulator startup is best-effort on GitHub's Linux runners: this runner
-      # has no KVM access and x86_64 cold boots can remain ADB-offline. APK
-      # integrity/signature/package/ABI checks above remain required.
+      # GitHub-hosted Linux runners may not expose KVM. Detect it before
+      # starting QEMU: without hardware acceleration, x86_64 cold boots can
+      # time out before ADB creates emulator-5554. APK checks above stay required.
+      - name: Check Android emulator hardware acceleration
+        id: android-emulator-kvm
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "KVM is available; the Android emulator smoke test can run."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping Android emulator smoke test because this Linux runner does not expose usable KVM. Universal APK signature, package ID and all three ABI checks remain required and have already passed."
+          fi
       - name: Best-effort install and launch on x86_64 Android emulator
+        if: steps.android-emulator-kvm.outputs.available == 'true'
         uses: reactivecircus/android-emulator-runner@v2
         continue-on-error: true
-        timeout-minutes: 15
+        # APK build/signature/ABI verification and artifact upload are required;
+        # emulator boot is a best-effort smoke test on shared, non-KVM runners.
+        # Allow a slower cold boot without failing or blocking the release APK.
+        timeout-minutes: 25
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
           profile: pixel_7
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
             adb install -r "dist/android/DTV-${{ steps.build-universal.outputs.app_version }}-Android.apk"
             adb shell am start -n com.dickyr15.dtv/.MainActivity
             sleep 15
             adb shell pidof com.dickyr15.dtv
   ios-ipa:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-supjav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'ios'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'ios'))
     name: iOS device IPA and iPhone Duo simulator build
     needs: core-validation
     runs-on: xcode-27
@@ -370,12 +526,34 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
+      - name: Check out pinned authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: DickyR15/hongguo-private
+          ref: e5d6bd14597253430e6243c937ca5e9cf32ef783
+          ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+          path: .private-hongguo-checkout
+          sparse-checkout: hongguo
+      - name: Verify SHA-256 and stage authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        run: python scripts/stage_private_hongguo.py
       - name: Install Pillow for platform icons
         run: python -m pip install --disable-pip-version-check "Pillow>=10.4,<13"
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache-dependency-path: native/go.sum
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache-dependency-path: |
+            native/go.mod
+            native/go.sum
+      - name: Resolve and verify pinned Go SDK
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
@@ -383,7 +561,10 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: true
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+      - name: Resolve Flutter dependencies (retry transient network errors)
+        run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
+
       - name: Install CocoaPods
         run: gem install cocoapods --no-document
       - name: Select Xcode 27.2 and verify iPhone Duo simulator
@@ -446,7 +627,7 @@ jobs:
           overwrite: true
           retention-days: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3' && 7 || 3 }}
   macos-universal:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-supjav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'macos'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'macos'))
     name: macOS Universal DMG (arm64 + x86_64)
     needs: core-validation
     runs-on: macos-26
@@ -456,12 +637,34 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
+      - name: Check out pinned authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: DickyR15/hongguo-private
+          ref: e5d6bd14597253430e6243c937ca5e9cf32ef783
+          ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+          path: .private-hongguo-checkout
+          sparse-checkout: hongguo
+      - name: Verify SHA-256 and stage authorized Hongguo module
+        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        run: python scripts/stage_private_hongguo.py
       - name: Install Pillow for platform icons
         run: python -m pip install --disable-pip-version-check "Pillow>=10.4,<13"
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache-dependency-path: native/go.sum
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache-dependency-path: |
+            native/go.mod
+            native/go.sum
+      - name: Resolve and verify pinned Go SDK
+        working-directory: native
+        run: go mod download -json github.com/beilunyang/openhongguo
+        env:
+          GOSUMDB: sum.golang.org
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
@@ -469,7 +672,10 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: true
+          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && github.event_name == 'push' && ((github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+      - name: Resolve Flutter dependencies (retry transient network errors)
+        run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
+
       - name: Install CocoaPods
         run: gem install cocoapods --no-document
       - name: Build universal Go core, Flutter app and DMG
@@ -529,6 +735,11 @@ jobs:
           ios_ipa="release-artifacts/DTV-iOS-IPA/DTV-${version}-iOS.ipa"
 
           test -d "$windows_dir"
+          windows_updater="$windows_dir/DTV-Updater.exe"
+          if [[ ! -s "$windows_updater" ]]; then
+            echo "Windows Portable bundle 缺少獨立更新器：$windows_updater" >&2
+            exit 1
+          fi
           for package in "$android_apk" "$macos_dmg" "$ios_ipa"; do
             if [[ ! -s "$package" ]]; then
               echo "缺少正式發布檔案或檔案為空：$package" >&2
@@ -542,6 +753,7 @@ jobs:
             zip -qr "$GITHUB_WORKSPACE/release-files/DTV-${version}-Windows-Portable.zip" .
           )
           cp "$android_apk" "$macos_dmg" "$ios_ipa" release-files/
+          cp "$windows_updater" release-files/DTV-Updater.exe
 
           # Match checksum order to GitHub's alphabetical Release Assets order.
           (
@@ -551,6 +763,7 @@ jobs:
               "DTV-${version}-iOS.ipa" \
               "DTV-${version}-macOS.dmg" \
               "DTV-${version}-Windows-Portable.zip" \
+              "DTV-Updater.exe" \
               > SHA256SUMS.txt
           )
 
@@ -561,7 +774,7 @@ jobs:
             fi
             ls -lh "$package"
           done
-          test "$(find release-files -maxdepth 1 -type f | wc -l)" -eq 5
+          test "$(find release-files -maxdepth 1 -type f | wc -l)" -eq 6
           checksums="$(cat release-files/SHA256SUMS.txt)"
           delimiter="DTV_SHA256_$(date +%s)"
           {
@@ -599,7 +812,7 @@ jobs:
 
             ### 下載檔案
             - Android／Android TV：Universal APK（ARM64、ARMv7、x86_64）
-            - Windows x64：免安裝 ZIP（解壓後即可執行）
+            - Windows x64：免安裝 ZIP（解壓後即可執行），另附獨立 DTV-Updater.exe 自動更新程序
             - macOS：Apple Silicon／Intel Universal DMG
             - iOS：未簽章 IPA，需自行簽署後側載安裝
 
@@ -620,8 +833,11 @@ jobs:
             release-files/DTV-${{ steps.release-files.outputs.version }}-iOS.ipa
             release-files/DTV-${{ steps.release-files.outputs.version }}-macOS.dmg
             release-files/DTV-${{ steps.release-files.outputs.version }}-Windows-Portable.zip
+            release-files/DTV-Updater.exe
             release-files/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 # validation-retrigger-1
+
+# CI retrigger: verify D-TV 1.0.8 candidate across all platforms

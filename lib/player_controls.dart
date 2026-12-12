@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'player_interactions.dart';
 import 'playback_controls_visibility.dart';
+import 'playback_buffering_indicator.dart';
 import 'widgets.dart';
 import 'contained_slider.dart';
 import 'video_enhancement.dart';
@@ -60,8 +61,8 @@ class PlayerControls extends StatefulWidget {
   final String title;
   final VoidCallback onTogglePlayback;
   final Future<void> Function() onEpisodes;
-  final Future<void> Function() onSpeed;
-  final Future<void> Function() onQuality;
+  final Future<void> Function(Rect anchorRect) onSpeed;
+  final Future<void> Function(Rect anchorRect) onQuality;
   final double speed;
   final String qualityLabel;
   final VoidCallback onFocusSurface;
@@ -71,8 +72,8 @@ class PlayerControls extends StatefulWidget {
   final Future<void> Function()? onPush;
   final Future<void> Function()? onPictureInPicture;
   final Future<void> Function()? onSettings;
-  final Future<void> Function()? onAspectRatio;
-  final Future<void> Function()? onSleepTimer;
+  final Future<void> Function(Rect anchorRect)? onAspectRatio;
+  final Future<void> Function(Rect anchorRect)? onSleepTimer;
   final VoidCallback? onCinemaMode;
   final String aspectRatioLabel;
   final String sleepTimerLabel;
@@ -99,6 +100,10 @@ class _PlayerControlsState extends State<PlayerControls> {
       PlaybackAutoAdvanceVisibility();
   bool _lastPlaying = false;
   double? _seekValue;
+  final GlobalKey _speedAnchorKey = GlobalKey(debugLabel: 'player-speed-anchor');
+  final GlobalKey _qualityAnchorKey = GlobalKey(debugLabel: 'player-quality-anchor');
+  final GlobalKey _aspectRatioAnchorKey = GlobalKey(debugLabel: 'player-aspect-anchor');
+  final GlobalKey _sleepTimerAnchorKey = GlobalKey(debugLabel: 'player-sleep-anchor');
 
   bool get _hideForCompletedAutoAdvance =>
       _autoAdvanceVisibility.suppressOverlay;
@@ -307,6 +312,25 @@ class _PlayerControlsState extends State<PlayerControls> {
     _scheduleHide();
   }
 
+  Rect? _anchorRect(GlobalKey key) {
+    final renderObject = key.currentContext?.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return null;
+    final topLeft = renderObject.localToGlobal(Offset.zero);
+    return topLeft & renderObject.size;
+  }
+
+  Future<void> _anchoredPanel(
+    GlobalKey anchorKey,
+    Future<void> Function(Rect anchorRect) open,
+  ) async {
+    _hideTimer?.cancel();
+    widget.interactions.cancel();
+    final anchor = _anchorRect(anchorKey);
+    if (anchor == null) return;
+    await open(anchor);
+    _show();
+  }
+
   Future<void> _panel(Future<void> Function() open) async {
     _hideTimer?.cancel();
     widget.interactions.cancel();
@@ -392,10 +416,10 @@ class _PlayerControlsState extends State<PlayerControls> {
                     : null,
               ),
             ),
-            if (state.buffering && widget.enabled)
-              const IgnorePointer(
-                child: Center(child: CircularProgressIndicator()),
-              ),
+            PlaybackBufferingIndicator(
+              player: widget.player,
+              enabled: widget.enabled,
+            ),
             IgnorePointer(
               ignoring: !visible,
               child: ExcludeFocus(
@@ -721,11 +745,13 @@ class _PlayerControlsState extends State<PlayerControls> {
     required IconData icon,
     required VoidCallback? onPressed,
     bool selected = false,
+    GlobalKey? anchorKey,
   }) => _toolButton(
     key: key,
     tooltip: tooltip,
     onPressed: onPressed,
     selected: selected,
+    anchorKey: anchorKey,
     child: Icon(icon, size: 22),
   );
 
@@ -735,10 +761,12 @@ class _PlayerControlsState extends State<PlayerControls> {
     required String label,
     required VoidCallback? onPressed,
     double width = 52,
+    GlobalKey? anchorKey,
   }) => _toolButton(
     key: key,
     tooltip: tooltip,
     onPressed: onPressed,
+    anchorKey: anchorKey,
     visualWidth: width,
     child: Text(
       label,
@@ -755,6 +783,7 @@ class _PlayerControlsState extends State<PlayerControls> {
     required VoidCallback? onPressed,
     bool selected = false,
     double visualWidth = 36,
+    GlobalKey? anchorKey,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final enabled = onPressed != null;
@@ -769,6 +798,7 @@ class _PlayerControlsState extends State<PlayerControls> {
         : Colors.white.withValues(alpha: .08);
     final targetWidth = visualWidth < 40 ? 48.0 : visualWidth + 8;
     return Tooltip(
+      key: anchorKey,
       message: tooltip,
       child: Semantics(
         button: true,
@@ -850,16 +880,18 @@ class _PlayerControlsState extends State<PlayerControls> {
       if (showSpeedQuality) ...[
         _toolText(
           key: const ValueKey('player-speed'),
+          anchorKey: _speedAnchorKey,
           tooltip: '倍速',
           label: '${widget.speed}x',
-          onPressed: widget.enabled ? () => _panel(widget.onSpeed) : null,
+          onPressed: widget.enabled ? () => _anchoredPanel(_speedAnchorKey, widget.onSpeed) : null,
           width: 50,
         ),
         _toolText(
           key: const ValueKey('player-quality'),
+          anchorKey: _qualityAnchorKey,
           tooltip: '畫質',
           label: widget.qualityLabel,
-          onPressed: widget.enabled ? () => _panel(widget.onQuality) : null,
+          onPressed: widget.enabled ? () => _anchoredPanel(_qualityAnchorKey, widget.onQuality) : null,
           width: 52,
         ),
       ],
@@ -867,19 +899,21 @@ class _PlayerControlsState extends State<PlayerControls> {
       if (widget.onAspectRatio != null)
         _toolIcon(
           key: const ValueKey('player-aspect-ratio'),
+          anchorKey: _aspectRatioAnchorKey,
           tooltip: '畫面比例：${widget.aspectRatioLabel}',
           icon: Icons.aspect_ratio_rounded,
           onPressed: widget.enabled
-              ? () => _panel(widget.onAspectRatio!)
+              ? () => _anchoredPanel(_aspectRatioAnchorKey, widget.onAspectRatio!)
               : null,
         ),
       if (widget.onSleepTimer != null)
         _toolIcon(
           key: const ValueKey('player-sleep-timer'),
+          anchorKey: _sleepTimerAnchorKey,
           tooltip: '睡眠計時：${widget.sleepTimerLabel}',
           icon: Icons.bedtime_rounded,
           onPressed: widget.enabled
-              ? () => _panel(widget.onSleepTimer!)
+              ? () => _anchoredPanel(_sleepTimerAnchorKey, widget.onSleepTimer!)
               : null,
         ),
       if (widget.onCinemaMode != null)
@@ -937,16 +971,18 @@ class _PlayerControlsState extends State<PlayerControls> {
     final tools = [
       _toolText(
         key: const ValueKey('player-speed'),
+          anchorKey: _speedAnchorKey,
         tooltip: '倍速',
         label: '${widget.speed}x',
-        onPressed: widget.enabled ? () => _panel(widget.onSpeed) : null,
+        onPressed: widget.enabled ? () => _anchoredPanel(_speedAnchorKey, widget.onSpeed) : null,
         width: 50,
       ),
       _toolText(
         key: const ValueKey('player-quality'),
+          anchorKey: _qualityAnchorKey,
         tooltip: '畫質',
         label: widget.qualityLabel,
-        onPressed: widget.enabled ? () => _panel(widget.onQuality) : null,
+        onPressed: widget.enabled ? () => _anchoredPanel(_qualityAnchorKey, widget.onQuality) : null,
         width: 52,
       ),
       if (widget.onPush != null)
@@ -954,19 +990,21 @@ class _PlayerControlsState extends State<PlayerControls> {
       if (widget.onAspectRatio != null)
         _toolIcon(
           key: const ValueKey('player-aspect-ratio'),
+          anchorKey: _aspectRatioAnchorKey,
           tooltip: '畫面比例：${widget.aspectRatioLabel}',
           icon: Icons.aspect_ratio_rounded,
           onPressed: widget.enabled
-              ? () => _panel(widget.onAspectRatio!)
+              ? () => _anchoredPanel(_aspectRatioAnchorKey, widget.onAspectRatio!)
               : null,
         ),
       if (widget.onSleepTimer != null)
         _toolIcon(
           key: const ValueKey('player-sleep-timer'),
+          anchorKey: _sleepTimerAnchorKey,
           tooltip: '睡眠計時：${widget.sleepTimerLabel}',
           icon: Icons.bedtime_rounded,
           onPressed: widget.enabled
-              ? () => _panel(widget.onSleepTimer!)
+              ? () => _anchoredPanel(_sleepTimerAnchorKey, widget.onSleepTimer!)
               : null,
         ),
       if (fullscreen)

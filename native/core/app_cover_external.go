@@ -230,6 +230,83 @@ func validDoubanPosterAddress(raw string) string {
 	}
 }
 
+// These are verified localized/original-title groups used only as exact
+// aliases. They widen catalogue lookup without enabling fuzzy title matching.
+var nativePosterTitleAliasGroups = [][]string{
+	{
+		"鷹峰同學請穿上衣服", "鹰峰同学请穿上衣服", "拜託請穿上，鷹峰同學", "拜托请穿上，鹰峰同学",
+		"履いてください、鷹峰さん", "Haite Kudasai, Takamine-san",
+		"Please Put Them On, Takamine-san", "Please Put These On, Takamine-san",
+	},
+	{
+		"只能觸控一分鐘哦", "只能觸摸一分鐘哦", "只能触摸一分钟哦",
+		"「只能触摸一分钟哦...」合租房的秘密规则。",
+		"「1分間だけ触れてもいいよ...」シェアハウスの秘密ルール。",
+		"Ippunkan dake Furete mo Ii yo... Share House no Himitsu Rule",
+		"The Share House's Secret Rule",
+	},
+	{
+		"進擊的巨人", "進撃の巨人", "Attack on Titan", "Shingeki no Kyojin",
+	},
+	{
+		"斗羅大陸", "斗罗大陆", "Douluo Dalu", "Soul Land",
+	},
+	{
+		"奉子成婚", "デキちゃうまで婚", "Deki Chau Made Kon", "Marry Me, Let's Have a Baby!",
+	},
+	{
+		"永生之大道歸一", "永生之大道归一", "永生大道归一",
+		"永生之太元仙府", "Immortality: Tao Returns to One",
+	},
+	{
+		"25歲的女高中生", "25岁的女高中生", "25歳の女子高生",
+		"25-sai no Joshi Kousei", "A 25-Year-Old High School Girl",
+	},
+	{
+		"蘇東坡與杭州的故事", "苏东坡与杭州的故事",
+		"Su Dongpo and the Story of Hangzhou",
+	},
+	{
+		"電鋸人", "电锯人", "鏈鋸人", "链锯人",
+		"チェンソーマン", "Chainsaw Man",
+	},
+	{
+		"死亡筆記 2006", "死亡筆記", "死亡笔记", "デスノート",
+		"Death Note", "Death Note (2006)",
+	},
+	{
+		"凡人修仙傳：虛天戰紀", "凡人修仙传：虚天战纪",
+		"凡人修仙傳之虛天戰紀", "凡人修仙传之虚天战纪",
+		"凡人修先傳：虛天戰紀",
+	},
+	{
+		"凡人修仙傳（重製版）", "凡人修仙传（重制版）",
+		"凡人修仙傳(重製版)", "凡人修仙传(重制版)",
+	},
+	{
+		"相親物件是自己的學生", "相親對象是自己的學生",
+		"相亲对象是自己的学生", "相親對象是自己的學生！",
+	},
+	{
+		"強勢的問題兒童", "强势的问题儿童",
+		"強勢問題兒童", "强势问题儿童",
+	},
+}
+
+func nativePosterTitleAliasGroup(value string) []string {
+	wanted := normalizeBangumiPosterTitle(value)
+	base := normalizeBangumiPosterTitle(bangumiPosterBaseTitle(value))
+	for _, group := range nativePosterTitleAliasGroups {
+		for _, alias := range group {
+			key := normalizeBangumiPosterTitle(alias)
+			if key != "" && (key == wanted || key == base) {
+				return group
+			}
+		}
+	}
+	return nil
+}
+
 // posterTitleVariants adds only conservative, title-like alternatives. It
 // does not accept fuzzy similarity: every external candidate must still equal
 // one of these normalized variants exactly.
@@ -250,8 +327,20 @@ func posterTitleVariants(value string) []string {
 			break
 		}
 	}
+	// Duoduo may append a bare release year, e.g. "死亡筆記 2026".
+	// Search the title without that suffix too; the result still passes year checks.
+	if withoutYear == value {
+		separator := strings.LastIndexAny(value, " _-")
+		if separator >= 0 {
+			suffix := strings.TrimSpace(value[separator+1:])
+			if len(suffix) == 4 && bangumiPosterYear(suffix) == suffix {
+				withoutYear = strings.TrimSpace(value[:separator])
+			}
+		}
+	}
 	baseTitle := bangumiPosterBaseTitle(value)
 	candidates := []string{value, baseTitle, withoutYear}
+	candidates = append(candidates, nativePosterTitleAliasGroup(value)...)
 	baseKey := normalizeBangumiPosterTitle(baseTitle)
 	if baseKey == normalizeBangumiPosterTitle("緊急呼救") ||
 		baseKey == normalizeBangumiPosterTitle("紧急呼救") {
@@ -275,11 +364,63 @@ func posterTitleVariants(value string) []string {
 		}
 		seen[normalized] = true
 		result = append(result, strings.TrimSpace(candidate))
-		if len(result) >= 4 {
+		if len(result) >= 10 {
 			break
 		}
 	}
 	return result
+}
+
+
+func normalizeBangumiPosterExactTitle(value string) string {
+	// Keep season suffixes here. normalizeBangumiPosterTitle intentionally
+	// removes them for parent-series search, but curated artwork matching must
+	// distinguish season one from season two and similar catalogue entries.
+	value = bangumiPosterChineseVariants.Replace(strings.TrimSpace(value))
+	var normalized strings.Builder
+	for _, character := range strings.ToLower(strings.TrimSpace(value)) {
+		if unicode.IsLetter(character) || unicode.IsDigit(character) {
+			normalized.WriteRune(character)
+		}
+	}
+	return normalized.String()
+}
+
+// Duoduo labels the fifth 永生 season with episode-arc subtitles. Bind only
+// those exact source titles to the verified fifth-season Bangumi subject.
+func nativeDuoduoBangumiPosterAlias(drama nativeDrama) (string, bool) {
+	source, _, valid := splitProviderDramaID(drama.ID)
+	if !valid || source != sourceDuoduo || !nativePosterIsAnime(drama) {
+		return "", false
+	}
+	switch normalizeBangumiPosterExactTitle(drama.Title) {
+	case normalizeBangumiPosterExactTitle("永生之大道歸一"),
+		normalizeBangumiPosterExactTitle("永生之太元仙府"):
+		year := bangumiPosterYear(drama.OnlineDate)
+		if year != "" && year != "2025" && year != "2026" {
+			return "", false
+		}
+		return "永生 第五季", true
+	default:
+		return "", false
+	}
+}
+
+func nativeDuoduoBangumiPosterAliasMatches(drama nativeDrama, candidate bangumiPosterSubject) bool {
+	canonicalTitle, ok := nativeDuoduoBangumiPosterAlias(drama)
+	if !ok || candidate.ID != 487853 || candidate.Type != 2 {
+		return false
+	}
+	expected := normalizeBangumiPosterExactTitle(canonicalTitle)
+	return normalizeBangumiPosterExactTitle(candidate.NameCN) == expected ||
+		normalizeBangumiPosterExactTitle(candidate.Name) == expected
+}
+
+func bangumiPosterSearchKeywords(drama nativeDrama) []string {
+	if canonicalTitle, ok := nativeDuoduoBangumiPosterAlias(drama); ok {
+		return []string{canonicalTitle}
+	}
+	return posterTitleVariants(drama.Title)
 }
 
 func nativePosterTitleMatches(sourceTitle string, candidates ...string) bool {
@@ -302,8 +443,8 @@ func nativePosterTypeCompatible(drama nativeDrama, kind string) bool {
 	}
 	category := strings.ToLower(strings.TrimSpace(drama.Category + " " + strings.Join(drama.Tags, " ")))
 	isMovie := bangumiPosterContainsAny(category, "電影", "电影", "movie", "film")
-	isTV := bangumiPosterContainsAny(category, "劇集", "剧集", "電視劇", "电视剧", "真人劇", "真人剧", "韓劇", "韩剧", "日劇", "日剧", "美劇", "美剧", "短劇", "短剧", "series", "tv")
-	isAnime := bangumiPosterContainsAny(category, "動漫", "動畫", "动画", "番劇", "番剧", "漫劇", "漫剧", "anime")
+	isTV := bangumiPosterContainsAny(category, "劇集", "剧集", "影集", "連續劇", "连续剧", "電視劇", "电视剧", "真人劇", "真人剧", "韓劇", "韩剧", "日劇", "日剧", "美劇", "美剧", "短劇", "短剧", "series", "tv")
+	isAnime := bangumiPosterContainsAny(category, "動漫", "动漫", "動畫", "动画", "番劇", "番剧", "漫劇", "漫剧", "anime")
 	isVariety := bangumiPosterContainsAny(category, "綜藝", "综艺", "真人秀", "實境秀", "真人實境", "variety")
 	if isAnime || isVariety || (!isMovie && !isTV) {
 		return true
@@ -327,6 +468,7 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	matches := map[string]string{}
+	allMatches := map[string]string{}
 	var lastErr error
 	for _, keyword := range posterTitleVariants(drama.Title) {
 		if err := searchCtx.Err(); err != nil {
@@ -386,18 +528,24 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 				!nativePosterTitleMatches(drama.Title, title) {
 				continue
 			}
-			sourceYear := bangumiPosterYear(drama.OnlineDate)
-			candidateYear := bangumiPosterYear(year)
-			if sourceYear != "" && candidateYear != "" && sourceYear != candidateYear {
-				continue
-			}
 			address := validDoubanPosterAddress(firstNonEmpty(
 				duoduoString(row["img"]), duoduoString(row["pic"]),
 			))
-			if address != "" {
+			if address == "" {
+				continue
+			}
+			allMatches[id] = address
+			sourceYear := bangumiPosterYear(drama.OnlineDate)
+			candidateYear := bangumiPosterYear(year)
+			if sourceYear == "" || candidateYear == "" || sourceYear == candidateYear {
 				matches[id] = address
 			}
 		}
+	}
+	// A dirty source year must not discard the only exact title/type
+	// hit; ambiguity (multiple hits) still requires the year to agree.
+	if len(matches) == 0 && len(allMatches) == 1 {
+		matches = allMatches
 	}
 	if len(matches) == 1 {
 		for showID, address := range matches {
@@ -411,7 +559,7 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 			return address, nil
 		}
 	}
-	if len(matches) > 1 {
+	if len(matches) > 1 || (len(matches) == 0 && len(allMatches) > 1) {
 		return "", errors.New("豆瓣片名搜尋有多個同名候選，為避免錯配已略過")
 	}
 	if lastErr != nil {
@@ -430,6 +578,9 @@ type nativeVerifiedOfficialPoster struct {
 	overrideProvider bool
 	workType        string
 	titleAliases    []string
+	fallbackAddresses []string
+	allowMissingYear bool
+	requireYearMatch bool
 }
 
 // These two assets were independently identified from programme-owner /
@@ -441,8 +592,9 @@ type nativeVerifiedOfficialPoster struct {
 var nativeVerifiedOfficialPosters = []nativeVerifiedOfficialPoster{
 	{
 		// Duoduo's image for 永生 returns a valid anti-hotlink notice graphic.
-		// Override only the exact Duoduo anime title and 2022 series record with
-		// Bilibili's official programme artwork.
+		// Override only the exact Duoduo anime title, type and 2022 year with
+		// Bilibili's official programme artwork. Duplicate catalogue IDs can
+		// refer to the same work, so do not pin this title to one numeric ID.
 		title: "永生",
 		titleAliases: []string{"永生之無盡仙途", "永生之无尽仙途"},
 		source: sourceDuoduo,
@@ -507,16 +659,131 @@ var nativeVerifiedOfficialPosters = []nativeVerifiedOfficialPoster{
 		address: "https://static.tvmaze.com/uploads/images/medium_portrait/213/533462.jpg",
 	},
 	{
-		// Duoduo ID 1192 is the 2025 Japanese anime デキちゃうまで婚.
-		// Use the official programme site's key visual because the source CDN
-		// has no public DNS record. Require the exact ID, anime category and year.
+		// Duoduo's 2025 Japanese anime デキちゃうまで婚.
+		// Duplicate catalogue IDs are common, so match the exact title, Duoduo
+		// source, anime type and year rather than pinning one catalogue ID.
 		title: "奉子成婚",
+		titleAliases: []string{"デキちゃうまで婚", "Deki Chau Made Kon", "Marry Me, Let's Have a Baby!"},
 		source: sourceDuoduo,
-		sourceID: "1192",
 		year: "2025",
 		workType: "anime",
 		preferred: true,
-		address: "https://dekichaumade-kon.af-original.com/wp-content/themes/template/img/visual.jpg",
+		overrideProvider: true,
+		allowMissingYear: true,
+		// Prefer a responsive poster mirror; the original official host can
+		// take several seconds to answer from some networks.
+		address: "https://image.pmgstatic.com/cache/resized/w663/files/images/film/posters/170/203/170203811_rde8py.jpg",
+		fallbackAddresses: []string{
+			"https://dekichaumade-kon.af-original.com/wp-content/themes/template/img/visual.jpg",
+			"https://images.anime-sommelier.com/img/PK1rLZIoZ2eoqvWk0XXG8Q/7530-ODM5MWUwMjIxOG-10610899209241630/pub",
+		},
+	},
+	{
+		// Duoduo anime: Please Put Them On, Takamine-san (2025).
+		// The artwork is the verified Japanese series key visual.
+		title: "鷹峰同學請穿上衣服",
+		titleAliases: []string{
+			"鹰峰同学请穿上衣服", "拜託請穿上，鷹峰同學", "拜托请穿上，鹰峰同学",
+			"履いてください、鷹峰さん", "Please Put Them On, Takamine-san",
+			"Please Put These On, Takamine-san",
+		},
+		source: sourceDuoduo,
+		year: "2025",
+		workType: "anime",
+		preferred: true,
+		overrideProvider: true,
+		allowMissingYear: true,
+		address: "https://thetv.jp/i/pgw/series_images/0001051910_k.jpg?w=716",
+	},
+	{
+		// Duoduo anime: The Share House's Secret Rule (2025).
+		// The image is the on-air key visual published by Anime! Anime!.
+		title: "只能觸控一分鐘哦",
+		titleAliases: []string{
+			"只能觸摸一分鐘哦", "只能触摸一分钟哦",
+			"「只能触摸一分钟哦...」合租房的秘密规则。",
+			"「1分間だけ触れてもいいよ...」シェアハウスの秘密ルール。",
+			"「１分間だけ触れてもいいよ…」シェアハウスの秘密ルール｡",
+			"The Share House's Secret Rule",
+		},
+		source: sourceDuoduo,
+		year: "2025",
+		workType: "anime",
+		preferred: true,
+		overrideProvider: true,
+		allowMissingYear: true,
+		// NamiComi links the original 2024 Suiseisha broadcast key visual
+		// directly. Prefer its WebP asset, then use the other verified mirrors.
+		address: "https://nami.news/wordpress/wp-content/uploads/2024/11/1-funkan-Dake-Iretemo-Ii-yo%E2%80%A6Share-House-no-Himitsu-Rule-Anime-Key-Visual.webp",
+		fallbackAddresses: []string{
+			"https://image.tmdb.org/t/p/w500/pJ8ls5yuBPPYdS7kbZd3yzJdxKx.jpg",
+			"https://animeanime.jp/imgs/p/jtKDOVlKAvjRrNw8SXAVejagI61Nrq_oqaqr/722848.jpg",
+			"https://d28s5ztqvkii64.cloudfront.net/images/anime/5586/tY1J5NJscN.webp",
+		},
+	},
+	{
+		// Duoduo anime: Attack on Titan Season 1 (2013).
+		// Keep every alias season-specific so later seasons cannot inherit it.
+		title: "進擊的巨人第一季",
+		titleAliases: []string{
+			"进击的巨人第一季", "進撃の巨人 Season 1",
+			"Attack on Titan Season 1", "Shingeki no Kyojin Season 1",
+		},
+		source: sourceDuoduo,
+		year: "2013",
+		workType: "anime",
+		preferred: true,
+		overrideProvider: true,
+		allowMissingYear: true,
+		address: "https://images.justwatch.com/poster/130288291/s718/season-1.jpg",
+	},
+	{
+		// Duoduo anime: Soul Land 2 / The Peerless Tang Clan (2023).
+		// Use season-two key art and do not match the original Soul Land title.
+		title: "斗羅大陸第二季",
+		titleAliases: []string{
+			"斗罗大陆第二季", "斗羅大陸2 絕世唐門", "斗罗大陆2 绝世唐门",
+			"Soul Land 2: The Peerless Tang Clan", "Douluo Dalu 2: The Peerless Tang Clan",
+		},
+		source: sourceDuoduo,
+		year: "2023",
+		workType: "anime",
+		preferred: true,
+		overrideProvider: true,
+		allowMissingYear: true,
+		// Use a compressed season-two key visual rather than a 3840px image.
+		address: "https://storage.moegirl.org.cn/moegirl/commons/9/93/Dldl2jstm.jpg",
+		fallbackAddresses: []string{
+			"https://pbcdnw.aoneroom.com/image/2026/01/21/ce0f71fe51952fc228aba96c7e3b943b.jpg",
+		},
+	},
+	{
+		// iQIYI's exact 2026 Duoduo catalogue title is 死亡筆記-1.
+		// Keep this match source- and year-specific; never reuse it for the
+		// original 2006 Death Note film or another similarly named short.
+		title: "死亡筆記-1",
+		titleAliases: []string{
+			"死亡笔记-1", "死亡筆記", "死亡笔记",
+			"死亡筆記2026", "死亡笔记2026", "死亡筆記 2026", "死亡笔记 2026",
+		},
+		source: sourceDuoduo,
+		year: "2026",
+		preferred: true,
+		overrideProvider: true,
+		requireYearMatch: true,
+		address: "https://m.iqiyipic.com/u1/image/20260416/d8/20/pv_8099969920810500_d_601_720_405.webp",
+	},
+	{
+		// iQIYI's 2026, 14-episode anime catalogue artwork for 萬人之上.
+		title: "萬人之上",
+		titleAliases: []string{"万人之上"},
+		source: sourceDuoduo,
+		year: "2026",
+		workType: "anime",
+		preferred: true,
+		overrideProvider: true,
+		allowMissingYear: true,
+		address: "https://pic2.iqiyipic.com/image/20251205/9b/cd/a_100570559_m_601_m4_400_400.jpg",
 	},
 	{
 		// Duoduo ID 66452 is the 2014 micro-film 逆愛2後會無期.
@@ -530,18 +797,8 @@ var nativeVerifiedOfficialPosters = []nativeVerifiedOfficialPoster{
 	},
 }
 
-func normalizeBangumiPosterExactTitle(value string) string {
-	value = bangumiPosterChineseVariants.Replace(strings.TrimSpace(value))
-	var normalized strings.Builder
-	for _, character := range strings.ToLower(value) {
-		if unicode.IsLetter(character) || unicode.IsDigit(character) {
-			normalized.WriteRune(character)
-		}
-	}
-	return normalized.String()
-}
-
 func nativeVerifiedOfficialPosterEntry(drama nativeDrama) (nativeVerifiedOfficialPoster, bool) {
+	source, sourceID, hasSourceID := splitProviderDramaID(drama.ID)
 	title := normalizeBangumiPosterExactTitle(drama.Title)
 	year := bangumiPosterYear(drama.OnlineDate)
 	category := strings.ToLower(strings.TrimSpace(drama.Category + " " + strings.Join(drama.Tags, " ")))
@@ -551,7 +808,6 @@ func nativeVerifiedOfficialPosterEntry(drama nativeDrama) (nativeVerifiedOfficia
 		"真人秀", "實境秀", "真人實境", "真人实境",
 		"脫口秀", "脱口秀", "variety",
 	)
-	source, sourceID, hasSourceID := splitProviderDramaID(drama.ID)
 	for _, candidate := range nativeVerifiedOfficialPosters {
 		matchesTitle := title == normalizeBangumiPosterExactTitle(candidate.title)
 		if !matchesTitle {
@@ -571,10 +827,18 @@ func nativeVerifiedOfficialPosterEntry(drama nativeDrama) (nativeVerifiedOfficia
 		if candidate.sourceID != "" && (!hasSourceID || sourceID != candidate.sourceID) {
 			continue
 		}
+		if candidate.requireYearMatch && (year == "" || year != candidate.year) {
+			continue
+		}
 		if candidate.workType == "anime" {
 			// Anime artwork must match the exact source, programme title,
 			// category and release year to avoid selecting a different season.
-			if !nativePosterIsAnime(drama) || year == "" || year != candidate.year {
+			// Some Duoduo rows omit vod_year. An exact title, Duoduo
+			// source and anime category still identify this verified artwork;
+			// reject any conflicting year when the catalogue does provide one.
+			if !nativePosterIsAnime(drama) ||
+				(year == "" && !candidate.allowMissingYear) ||
+				(year != "" && year != candidate.year) {
 				continue
 			}
 		} else if candidate.workType == "tv" {
@@ -609,17 +873,25 @@ func nativeVerifiedOfficialPosterAddress(drama nativeDrama) (string, bool) {
 	return candidate.address, true
 }
 
-func nativePreferredOfficialPosterAddress(drama nativeDrama) (string, bool) {
+func nativePreferredOfficialPosterAddresses(drama nativeDrama) []string {
 	candidate, ok := nativeVerifiedOfficialPosterEntry(drama)
 	if !ok || !candidate.preferred {
+		return nil
+	}
+	return nativeUniqueCoverAddresses(append([]string{candidate.address}, candidate.fallbackAddresses...)...)
+}
+
+func nativePreferredOfficialPosterAddress(drama nativeDrama) (string, bool) {
+	addresses := nativePreferredOfficialPosterAddresses(drama)
+	if len(addresses) == 0 {
 		return "", false
 	}
-	return candidate.address, true
+	return addresses[0], true
 }
 
 func nativePosterIsAnime(drama nativeDrama) bool {
 	category := strings.ToLower(strings.TrimSpace(drama.Category + " " + strings.Join(drama.Tags, " ")))
-	return bangumiPosterContainsAny(category, "動漫", "動畫", "动画", "番劇", "番剧", "漫劇", "漫剧", "anime")
+	return bangumiPosterContainsAny(category, "動漫", "动漫", "動畫", "动画", "番劇", "番剧", "漫劇", "漫剧", "anime")
 }
 
 func nativePosterIsTVSeries(drama nativeDrama) bool {
@@ -635,7 +907,7 @@ func nativePosterIsTVSeries(drama nativeDrama) bool {
 	}
 	return bangumiPosterContainsAny(
 		category,
-		"劇集", "剧集", "電視劇", "电视剧", "真人劇", "真人剧",
+		"劇集", "剧集", "影集", "連續劇", "连续剧", "電視劇", "电视剧", "真人劇", "真人剧",
 		"韓劇", "韩剧", "日劇", "日剧", "美劇", "美剧",
 		"台劇", "台剧", "港劇", "港剧", "短劇", "短剧",
 		"綜藝", "综艺", "真人秀", "實境秀", "variety", "series", "tv",
@@ -667,6 +939,7 @@ func (d *Downloader) aniListPosterAddress(ctx context.Context, drama nativeDrama
 	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	matches := map[string]string{}
+	allMatches := map[string]string{}
 	var lastErr error
 	for _, keyword := range posterTitleVariants(drama.Title) {
 		if err := searchCtx.Err(); err != nil {
@@ -727,27 +1000,31 @@ func (d *Downloader) aniListPosterAddress(ctx context.Context, drama nativeDrama
 			if id == "" || !nativePosterTitleMatches(drama.Title, aliases...) {
 				continue
 			}
-			date := nestedMap(candidate, "startDate")
-			sourceYear := bangumiPosterYear(drama.OnlineDate)
-			candidateYear := bangumiPosterYear(duoduoString(date["year"]))
-			if sourceYear != "" && candidateYear != "" && sourceYear != candidateYear {
-				continue
-			}
 			cover := nestedMap(candidate, "coverImage")
 			address := validAniListPosterAddress(firstNonEmpty(
 				duoduoString(cover["extraLarge"]), duoduoString(cover["large"]),
 			))
-			if address != "" {
+			if address == "" {
+				continue
+			}
+			allMatches[id] = address
+			date := nestedMap(candidate, "startDate")
+			sourceYear := bangumiPosterYear(drama.OnlineDate)
+			candidateYear := bangumiPosterYear(duoduoString(date["year"]))
+			if sourceYear == "" || candidateYear == "" || sourceYear == candidateYear {
 				matches[id] = address
 			}
 		}
+	}
+	if len(matches) == 0 && len(allMatches) == 1 {
+		matches = allMatches
 	}
 	if len(matches) == 1 {
 		for _, address := range matches {
 			return address, nil
 		}
 	}
-	if len(matches) > 1 {
+	if len(matches) > 1 || (len(matches) == 0 && len(allMatches) > 1) {
 		return "", errors.New("AniList 有多個同名候選，為避免錯配已略過")
 	}
 	if lastErr != nil {
@@ -830,6 +1107,7 @@ func (d *Downloader) tvMazePosterAddress(ctx context.Context, drama nativeDrama)
 	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	matches := map[string]string{}
+	allMatches := map[string]string{}
 	var lastErr error
 	for _, keyword := range posterTitleVariants(drama.Title) {
 		if err := searchCtx.Err(); err != nil {
@@ -882,19 +1160,23 @@ func (d *Downloader) tvMazePosterAddress(ctx context.Context, drama nativeDrama)
 			if id == "" || id == "0" || !nativePosterTitleMatches(drama.Title, duoduoString(show["name"])) {
 				continue
 			}
-			sourceYear := bangumiPosterYear(drama.OnlineDate)
-			candidateYear := bangumiPosterYear(duoduoString(show["premiered"]))
-			if sourceYear != "" && candidateYear != "" && sourceYear != candidateYear {
-				continue
-			}
 			image := nestedMap(show, "image")
 			address := validTVMazePosterAddress(firstNonEmpty(
 				duoduoString(image["original"]), duoduoString(image["medium"]),
 			))
-			if address != "" {
+			if address == "" {
+				continue
+			}
+			allMatches[id] = address
+			sourceYear := bangumiPosterYear(drama.OnlineDate)
+			candidateYear := bangumiPosterYear(duoduoString(show["premiered"]))
+			if sourceYear == "" || candidateYear == "" || sourceYear == candidateYear {
 				matches[id] = address
 			}
 		}
+	}
+	if len(matches) == 0 && len(allMatches) == 1 {
+		matches = allMatches
 	}
 	if len(matches) == 1 {
 		for showID, address := range matches {
@@ -910,7 +1192,7 @@ func (d *Downloader) tvMazePosterAddress(ctx context.Context, drama nativeDrama)
 			return address, nil
 		}
 	}
-	if len(matches) > 1 {
+	if len(matches) > 1 || (len(matches) == 0 && len(allMatches) > 1) {
 		return "", errors.New("TVmaze 有多個同名候選，為避免錯配已略過")
 	}
 	if lastErr != nil {
@@ -947,17 +1229,21 @@ func (d *Downloader) externalPosterAddress(ctx context.Context, drama nativeDram
 	} else {
 		failures = append(failures, fmt.Errorf("Bangumi 備援查詢失敗：%w", err))
 	}
-	if address, err := d.doubanSuggestedPosterAddress(ctx, drama); err == nil {
-		return address, nil
-	} else {
-		failures = append(failures, fmt.Errorf("豆瓣片名備援查詢失敗：%w", err))
-	}
+	// AniList is anime-specific and often indexes the original Japanese title
+	// and Chinese synonyms more reliably than Douban's general suggestion
+	// endpoint. Try it before the broader title search so missing anime posters
+	// do not spend the full Douban-search budget first.
 	if nativePosterIsAnime(drama) {
 		if address, err := d.aniListPosterAddress(ctx, drama); err == nil {
 			return address, nil
 		} else {
 			failures = append(failures, fmt.Errorf("AniList 備援查詢失敗：%w", err))
 		}
+	}
+	if address, err := d.doubanSuggestedPosterAddress(ctx, drama); err == nil {
+		return address, nil
+	} else {
+		failures = append(failures, fmt.Errorf("豆瓣片名備援查詢失敗：%w", err))
 	}
 	if nativePosterIsTVSeries(drama) {
 		if address, err := d.tvMazePosterAddress(ctx, drama); err == nil {
@@ -991,60 +1277,87 @@ func (d *Downloader) bangumiPosterAddress(ctx context.Context, drama nativeDrama
 	query.Set("offset", "0")
 	endpoint.RawQuery = query.Encode()
 
-	payload := bangumiPosterSearchRequest{Keyword: title, Sort: "match"}
-	payload.Filter.Type = types
-	payload.Filter.NSFW = false
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	searchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	searchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(
-		context.WithValue(searchCtx, nativeCoverNetworkKey{}, true),
-		http.MethodPost,
-		endpoint.String(),
-		strings.NewReader(string(body)),
-	)
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("User-Agent", userAgent)
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Content-Type", "application/json")
-
-	client := *d.client
-	response, err := client.Do(request)
-	if err != nil {
-		return "", err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("外部海報搜尋回應 HTTP %d", response.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
-	if err != nil {
-		return "", err
-	}
-	var result bangumiPosterSearchResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return "", errors.New("外部海報搜尋回應格式無效")
-	}
-
-	queryTitle := normalizeBangumiPosterTitle(title)
-	matches := make([]bangumiPosterSubject, 0, len(result.Data))
 	allowedTypes := make(map[int]bool, len(types))
 	for _, subjectType := range types {
 		allowedTypes[subjectType] = true
 	}
-	for _, candidate := range result.Data {
-		if candidate.ID <= 0 || !allowedTypes[candidate.Type] {
+	matchesByID := make(map[int]bangumiPosterSubject)
+	var lastErr error
+	for _, keyword := range bangumiPosterSearchKeywords(drama) {
+		if err := searchCtx.Err(); err != nil {
+			lastErr = err
+			break
+		}
+		payload := bangumiPosterSearchRequest{Keyword: keyword, Sort: "match"}
+		payload.Filter.Type = types
+		payload.Filter.NSFW = false
+		body, marshalErr := json.Marshal(payload)
+		if marshalErr != nil {
+			return "", marshalErr
+		}
+		request, requestErr := http.NewRequestWithContext(
+			context.WithValue(searchCtx, nativeCoverNetworkKey{}, true),
+			http.MethodPost,
+			endpoint.String(),
+			strings.NewReader(string(body)),
+		)
+		if requestErr != nil {
+			return "", requestErr
+		}
+		request.Header.Set("User-Agent", userAgent)
+		request.Header.Set("Accept", "application/json")
+		request.Header.Set("Content-Type", "application/json")
+
+		client := *d.client
+		response, requestErr := client.Do(request)
+		if requestErr != nil {
+			lastErr = requestErr
 			continue
 		}
-		if normalizeBangumiPosterTitle(candidate.NameCN) != queryTitle &&
-			normalizeBangumiPosterTitle(candidate.Name) != queryTitle {
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+		response.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
 			continue
 		}
+		if response.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("外部海報搜尋回應 HTTP %d", response.StatusCode)
+			continue
+		}
+		var result bangumiPosterSearchResponse
+		if err := json.Unmarshal(data, &result); err != nil {
+			lastErr = errors.New("外部海報搜尋回應格式無效")
+			continue
+		}
+		knownDuoduoAlias := false
+		if _, ok := nativeDuoduoBangumiPosterAlias(drama); ok {
+			knownDuoduoAlias = true
+		}
+		for _, candidate := range result.Data {
+			if candidate.ID <= 0 || !allowedTypes[candidate.Type] {
+				continue
+			}
+			if knownDuoduoAlias {
+				if nativeDuoduoBangumiPosterAliasMatches(drama, candidate) {
+					matchesByID[candidate.ID] = candidate
+				}
+				continue
+			}
+			if !nativePosterTitleMatches(title, candidate.NameCN, candidate.Name) {
+				continue
+			}
+			matchesByID[candidate.ID] = candidate
+		}
+		// The first keyword yielding exact title matches is sufficient. Do not
+		// poll every alias after an authoritative exact result is available.
+		if len(matchesByID) > 0 {
+			break
+		}
+	}
+	matches := make([]bangumiPosterSubject, 0, len(matchesByID))
+	for _, candidate := range matchesByID {
 		matches = append(matches, candidate)
 	}
 
@@ -1053,6 +1366,10 @@ func (d *Downloader) bangumiPosterAddress(ctx context.Context, drama nativeDrama
 	if year := bangumiPosterYear(drama.OnlineDate); year != "" {
 		var yearMatches, unknownYearMatches []bangumiPosterSubject
 		for _, candidate := range matches {
+			if nativeDuoduoBangumiPosterAliasMatches(drama, candidate) {
+				yearMatches = append(yearMatches, candidate)
+				continue
+			}
 			candidateYear := bangumiPosterYear(candidate.Date)
 			switch candidateYear {
 			case year:
@@ -1066,12 +1383,22 @@ func (d *Downloader) bangumiPosterAddress(ctx context.Context, drama nativeDrama
 			matches = yearMatches
 		case len(unknownYearMatches) > 0:
 			matches = unknownYearMatches
+		case len(matches) == 1:
+			// Unique exact title/type hit: a dirty source year (the
+			// common Duoduo vod_year failure) must not discard it.
+			// Multiple hits still require the year to disambiguate.
 		default:
+			if len(matches) == 0 && lastErr != nil {
+				return "", lastErr
+			}
 			return "", errors.New("外部作品年份與原片資料不符")
 		}
 	}
 	if len(matches) != 1 {
 		if len(matches) == 0 {
+			if lastErr != nil {
+				return "", lastErr
+			}
 			return "", errors.New("找不到片名與類型完全相符的外部海報")
 		}
 		return "", errors.New("外部海報有多個同名候選，為避免錯配已略過")
@@ -1268,9 +1595,19 @@ func normalizeBangumiPosterTitle(value string) string {
 	return normalized.String()
 }
 
+// bangumiPosterYear extracts a plausible release year. Digit-boundary
+// checks reject dirty values such as "12025", "20255" or an ID that
+// merely contains a year-like substring; "0"/"9999" yield no year and
+// are treated as unknown rather than as a conflicting year.
 func bangumiPosterYear(value string) string {
 	value = strings.TrimSpace(value)
 	for index := 0; index+4 <= len(value); index++ {
+		if index > 0 && value[index-1] >= '0' && value[index-1] <= '9' {
+			continue
+		}
+		if index+4 < len(value) && value[index+4] >= '0' && value[index+4] <= '9' {
+			continue
+		}
 		year := value[index : index+4]
 		if (strings.HasPrefix(year, "19") || strings.HasPrefix(year, "20")) &&
 			year[2] >= '0' && year[2] <= '9' &&

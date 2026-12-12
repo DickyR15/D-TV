@@ -121,10 +121,32 @@ class DramaCover extends StatelessWidget {
         ),
       ),
       child: Center(
-        child: Icon(
-          Icons.movie_creation_outlined,
-          size: 40,
-          color: colors.onSurfaceVariant,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.movie_creation_outlined,
+                size: 40,
+                color: colors.onSurfaceVariant,
+              ),
+              if (drama.title.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  uiTraditional(drama.title),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: colors.onSurfaceVariant,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );
@@ -288,6 +310,17 @@ class CoverRequestScheduler {
 }
 
 class _CachedCoverImageState extends State<CachedCoverImage> {
+  // Last resolved poster path per drama, kept across widget remounts
+  // (scrolling a grid back into view). The cover future always
+  // resolves asynchronously, so without this every remount painted
+  // the placeholder for at least a frame even for disk-cached
+  // posters. A stale path whose file was cleared falls back to the
+  // placeholder via errorBuilder while the fresh future resolves.
+  static final Map<String, String> _lastCoverPaths = {};
+
+  String get _lastCoverKey =>
+      '${widget.drama.stableId}\u0000${widget.drama.source}\u0000${widget.drama.cover}';
+
   Future<String>? _file;
   Timer? _delay;
   int _coverRevision = 0;
@@ -295,6 +328,8 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   bool _retryOnFailure = false;
   bool _retryQueued = false;
   String? _failedPath;
+  int _autoRetries = 0;
+  Timer? _autoRetryTimer;
 
   String get _dramaId => widget.drama.stableId;
 
@@ -351,6 +386,8 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         oldWidget.drama.source != widget.drama.source) {
       _coverFailed = _retryOnFailure = false;
       _failedPath = null;
+      _autoRetries = 0;
+      _autoRetryTimer?.cancel();
       _coverRevision = widget.repository.catalogUpdates.coverRevision(
         _dramaId,
       );
@@ -383,11 +420,13 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   @override
   void dispose() {
     _cancelRequest();
+    _autoRetryTimer?.cancel();
     widget.repository.catalogUpdates.removeListener(_metadataChanged);
     super.dispose();
   }
 
-  Future<void> _retry(String? path) async {
+  Future<void> _retry(String? path, {bool manual = false}) async {
+    if (manual) _autoRetries = 0;
     if (path != null) {
       await ResizeImage.resizeIfNeeded(
         440,
@@ -408,40 +447,101 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     }
   }
 
-  Widget _failed(String? path) {
+  // A confirmed-missing poster (404/410) or a native cooldown answer
+  // cannot succeed on an immediate automatic retry; only transient
+  // failures auto-retry. The manual button (force) always remains.
+  bool _autoRetryable(Object? error) {
+    final message = error?.toString() ?? '';
+    return !message.contains('HTTP 404') &&
+        !message.contains('HTTP 410') &&
+        !message.contains('冷卻');
+  }
+
+  Widget _failed(String? path, [Object? error]) {
     _coverFailed = true;
     _failedPath = path;
     if (_retryOnFailure) _queueRetry();
-    return Center(
-      child: IconButton(
-        tooltip: '重試海報',
-        onPressed: () => _retry(path),
-        icon: Icon(
-          Icons.refresh_rounded,
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
+    // Transient CDN failures recover on their own: retry twice
+    // automatically (2s, then 5s) before leaving the manual button.
+    if (_autoRetryable(error) && _autoRetries < 2 && _autoRetryTimer == null) {
+      final delay = _autoRetries == 0
+          ? const Duration(seconds: 2)
+          : const Duration(seconds: 5);
+      _autoRetryTimer = Timer(delay, () {
+        _autoRetryTimer = null;
+        if (!mounted || !_coverFailed) return;
+        _autoRetries++;
+        unawaited(_retry(_failedPath));
+      });
+    }
+    // Keep the placeholder (icon + title) visible and offer only a
+    // small retry affordance, instead of replacing the whole card
+    // with a bare refresh icon.
+    final colors = Theme.of(context).colorScheme;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.placeholder,
+        Positioned(
+          right: 4,
+          top: 4,
+          child: IconButton(
+            tooltip: '重試海報',
+            onPressed: () => _retry(path, manual: true),
+            iconSize: 18,
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            style: IconButton.styleFrom(
+              backgroundColor: colors.surface.withValues(alpha: .72),
+            ),
+            icon: Icon(
+              Icons.refresh_rounded,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
         ),
-      ),
+      ],
+    );
+  }
+
+  Widget _lastCoverOrPlaceholder() {
+    final last = _lastCoverPaths[_lastCoverKey];
+    if (last == null) return widget.placeholder;
+    return Image.file(
+      File(last),
+      fit: BoxFit.cover,
+      cacheWidth: 440,
+      gaplessPlayback: true,
+      excludeFromSemantics: true,
+      errorBuilder: (_, error, stack) => widget.placeholder,
     );
   }
 
   @override
   Widget build(BuildContext context) => _file == null
-      ? widget.placeholder
+      ? _lastCoverOrPlaceholder()
       : FutureBuilder<String>(
           future: _file,
           builder: (context, snapshot) {
             if (snapshot.connectionState != ConnectionState.done) {
-              return widget.placeholder;
+              return _lastCoverOrPlaceholder();
             }
             if (snapshot.hasError || !snapshot.hasData) {
-              return _failed(null);
+              return _failed(null, snapshot.error);
+            }
+            final path = snapshot.data!;
+            _lastCoverPaths.remove(_lastCoverKey);
+            _lastCoverPaths[_lastCoverKey] = path;
+            if (_lastCoverPaths.length > 512) {
+              _lastCoverPaths.remove(_lastCoverPaths.keys.first);
             }
             return Image.file(
-              File(snapshot.data!),
+              File(path),
               fit: BoxFit.cover,
               cacheWidth: 440,
+              gaplessPlayback: true,
               excludeFromSemantics: true,
-              errorBuilder: (_, error, stack) => _failed(snapshot.data),
+              errorBuilder: (_, error, stack) => _failed(path),
             );
           },
         );

@@ -599,16 +599,27 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         ];
         final isAdmin = !widget.store.locked && widget.store.profile.admin;
         return Scaffold(
-          appBar: AppBar(title: const Text('片源管理')),
+          appBar: AppBar(
+            title: const Text('片源管理'),
+          ),
           body: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
               child: CustomScrollView(
+                // Keep the password gate and first advanced tiles built so
+                // TV focus targets exist below the general source list.
+                cacheExtent: 1600,
                 slivers: [
+                  // Build the general list and password gate eagerly: TV
+                  // initial focus targets the gate below the general
+                  // sources, which a lazy sliver may not have built.
                   SliverPadding(
                     padding: const EdgeInsets.all(20),
-                    sliver: SliverList(
-                      delegate: SliverChildListDelegate(mainContent),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: mainContent,
+                      ),
                     ),
                   ),
                   if (isAdmin && unlocked && advanced.isNotEmpty)

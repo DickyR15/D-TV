@@ -1,8 +1,8 @@
 package core
 
 import (
-	"encoding/json"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -18,11 +18,32 @@ type nativeCategory struct {
 	Name string `json:"name"`
 }
 
+// Only these two AI categories remain upstream; ai-huanlian/ai-mogai were
+// taken offline (HTTP 410) and must not be requested or aggregated.
 var nativeAICategories = []nativeCategory{
 	{ID: "ai-duanju", Name: "AI 短剧"},
 	{ID: "ai-manju", Name: "AI 漫剧"},
-	{ID: "ai-huanlian", Name: "AI 换脸"},
-	{ID: "ai-mogai", Name: "AI 魔改"},
+}
+
+// Retired providers stay recognizable for saved records (identity and
+// provider code are retained, mirroring the cloudfront legacy pattern in
+// the UI), but no new catalog/category/detail requests are served: the
+// upstream content is paywalled (heitao) or behind browser verification
+// (supjav), neither of which may be bypassed.
+func retiredCatalogSource(source string) bool {
+	switch canonicalProviderSource(source) {
+	case sourceHeitao, sourceSupJav:
+		return true
+	}
+	return false
+}
+
+func retiredSourceError(source string) error {
+	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav"}[canonicalProviderSource(source)]
+	if name == "" {
+		name = "此片源"
+	}
+	return fmt.Errorf("%s已停止提供新目錄，僅保留舊紀錄相容性", name)
 }
 
 func nativeCatalogKey(source, category string) string {
@@ -34,6 +55,9 @@ func nativeCatalogKey(source, category string) string {
 }
 
 func validNativeCategory(source, category string) bool {
+	if retiredCatalogSource(source) {
+		return false
+	}
 	if category == "" {
 		return true
 	}
@@ -68,18 +92,23 @@ func validNativeCategory(source, category string) bool {
 		return category == "1" || category == "2" || category == "3" || category == "4"
 	case sourceHanxiaoquan:
 		return validHanxiaoquanCategory(category)
-	case sourceHeitao:
-		return validHeitaoCategory(category)
 	case sourceGuipian:
 		return validGuipianCategory(category)
-	case sourceMissAV, sourceSupJav:
+	case sourceIkanBot:
+		return validIkanbotCategory(category)
+	case sourceMissAV, sourcePPP, sourceMadou, source91Porna:
 		return validAdultProviderCategory(source, category)
+	case sourceChaoliu:
+		return validChaoliuCategory(category)
 	}
 	return false
 }
 
 func (engine *nativeEngine) nativeCategories(ctx context.Context, source string, force bool) ([]nativeCategory, error) {
 	source = canonicalProviderSource(source)
+	if retiredCatalogSource(source) {
+		return nil, retiredSourceError(source)
+	}
 	all := []nativeCategory{{Name: "全部"}}
 	switch source {
 	case sourceHongguo:
@@ -91,8 +120,32 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return append(all, nativeAICategories...), nil
 	case sourceHuangdou:
 		return all, nil
-	case sourceMissAV, sourceSupJav:
-		return append(all, adultProviderCategories(source)...), nil
+	case sourceIkanBot:
+		return append(all, ikanbotCategories...), nil
+	case sourcePPP, sourceMadou, source91Porna:
+		return append(all, parseExtraAdultCategories(source)...), nil
+	case sourceChaoliu:
+		return append(all, chaoliuCategories...), nil
+	case sourceMissAV:
+		engine.mu.Lock()
+		cached := append([]nativeCategory{}, engine.categoryOptions[source]...)
+		engine.mu.Unlock()
+		if len(cached) > 1 && !force {
+			return cached, nil
+		}
+		categories, err := engine.downloader.fetchAdultCategories(ctx, source)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, categories...)
+		engine.mu.Lock()
+		if engine.categoryOptions == nil {
+			engine.categoryOptions = map[string][]nativeCategory{}
+		}
+		engine.categoryOptions[source] = all
+		engine.writeCatalogDiskLocked()
+		engine.mu.Unlock()
+		return all, nil
 	}
 	engine.mu.Lock()
 	cached := append([]nativeCategory{}, engine.categoryOptions[source]...)
@@ -144,12 +197,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		}
 	case sourceHanxiaoquan:
 		all = append(all, d.fetchHanxiaoquanCategories()...)
-	case sourceHeitao:
-		var categories []nativeCategory
-		categories, err = d.fetchHeitaoCategories(ctx)
-		if err == nil {
-			all = append(all, categories...)
-		}
 	case sourceGuipian:
 		all = append(all, d.fetchGuipianCategories()...)
 	default:
@@ -197,11 +244,18 @@ func parseHuangguoVideoCategories(body string) []nativeCategory {
 func (d *Downloader) fetchHuangguoAICatalogPage(ctx context.Context, page int, category string) ([]Drama, bool, error) {
 	categories := nativeAICategories
 	if category != "" {
+		found := false
 		for _, entry := range categories {
 			if entry.ID == category {
 				categories = []nativeCategory{entry}
+				found = true
 				break
 			}
+		}
+		if !found {
+			// Includes the retired ai-huanlian/ai-mogai categories: formal
+			// offline error instead of silently aggregating the rest.
+			return nil, false, fmt.Errorf("%w：黃果 AI 分類 %s 已下線", errProviderContentGone, category)
 		}
 	}
 	type categoryResult struct {

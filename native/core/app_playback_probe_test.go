@@ -215,12 +215,15 @@ func TestNativePlaybackProbeDiversifiesSameQualityHostsWhenAllFail(t *testing.T)
 	choice := nativePlaybackChoices(media, 0)
 	engine := &nativeEngine{downloader: &Downloader{client: client}}
 	ranked := engine.rankNativePlaybackRoutes(context.Background(), choice, Task{DramaID: "hongguo:fixture", Index: 1})
+	// Phase 11: the probe budget covers eight routes, so every
+	// same-quality route here is probed; with all failing (503 is not
+	// proven-dead) the diversified original order is retained.
 	want := []string{
-		"https://cdn-b.example.test/four.mp4",
 		"https://cdn-a.example.test/one.mp4",
 		"https://cdn-b.example.test/three.mp4",
 		"https://cdn-c.example.test/five.mp4",
 		"https://cdn-a.example.test/two.mp4",
+		"https://cdn-b.example.test/four.mp4",
 	}
 	if len(ranked.media) != len(want)+1 {
 		t.Fatalf("route count changed: %d", len(ranked.media))
@@ -274,7 +277,11 @@ func TestNativePlaybackRouteProbeMovesUntestedRoutesAheadOfTimedOutRoutes(t *tes
 		{URL: "https://cdn-c.example.test/three.mp4", Quality: 1080},
 		{URL: "https://cdn-d.example.test/four.mp4", Quality: 1080},
 		{URL: "https://cdn-e.example.test/five.mp4", Quality: 1080},
-		{URL: "https://cdn-f.example.test/720p.mp4", Quality: 720},
+		{URL: "https://cdn-f.example.test/six.mp4", Quality: 1080},
+		{URL: "https://cdn-g.example.test/seven.mp4", Quality: 1080},
+		{URL: "https://cdn-h.example.test/eight.mp4", Quality: 1080},
+		{URL: "https://cdn-i.example.test/nine.mp4", Quality: 1080},
+		{URL: "https://cdn-j.example.test/720p.mp4", Quality: 720},
 	}
 	client := &http.Client{Transport: playbackProbeFixtureTransport(func(request *http.Request) (*http.Response, error) {
 		return nil, context.DeadlineExceeded
@@ -285,15 +292,82 @@ func TestNativePlaybackRouteProbeMovesUntestedRoutesAheadOfTimedOutRoutes(t *tes
 	ranked := engine.rankNativePlaybackRoutes(context.Background(), choice, Task{
 		DramaID: "hongguo:fixture", DramaTitle: "synthetic playback", Index: 1,
 	})
-	if ranked.media[0].URL != routes[4].URL {
-		t.Fatalf("untested same-quality route should be first after the four probes time out, got %s", ranked.media[0].URL)
+	if ranked.media[0].URL != routes[8].URL {
+		t.Fatalf("untested same-quality route should be first after the eight probes time out, got %s", ranked.media[0].URL)
 	}
 	if ranked.media[len(ranked.media)-1].Quality != 720 {
 		t.Fatal("route ranking changed quality preference")
 	}
-	for index := 0; index < 4; index++ {
+	for index := 0; index < 8; index++ {
 		if !downloader.nativeStreamHostCoolingDown(routes[index].URL) {
 			t.Errorf("timed-out route %d was not cooled down", index+1)
 		}
+	}
+}
+
+
+func TestNativePlaybackRouteProbePolicyIncludesHongguoAndPreservesOtherSourceScope(t *testing.T) {
+	for _, source := range []string{
+		sourceIkanBot, sourcePPP, sourceDuoduo, sourceHongguo,
+	} {
+		if !nativePlaybackRouteProbeEnabled(source) {
+			t.Errorf("previously supported source %q lost bounded route ranking", source)
+		}
+	}
+	for _, source := range []string{
+		sourceMissAV, sourceSupJav, sourceMadou, source91Porna,
+		sourceChaoliu, sourceHanxiaoquan, sourceGuipian, sourceHeitao, sourceDSD,
+		sourceHuangdou, sourceHuangju, sourceYeguo,
+		sourceHuangguoAI, sourceHuangguoVideo,
+	} {
+		if nativePlaybackRouteProbeEnabled(source) {
+			t.Errorf("source %q unexpectedly enabled route probing", source)
+		}
+	}
+}
+
+func TestHongguoRouteRankingPreservesMediaMetadataAndQuality(t *testing.T) {
+	const slow = "https://slow.example.test/episode.mp4"
+	const fast = "https://fast.example.test/episode.mp4"
+	const lower = "https://lower.example.test/episode.mp4"
+	const low = "https://low.example.test/episode.mp4"
+	client := &http.Client{Transport: playbackProbeFixtureTransport(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host == "lower.example.test" || request.URL.Host == "low.example.test" {
+			t.Errorf("lower quality candidate should not be probed: %s", request.URL.Host)
+		}
+		if request.URL.Host == "slow.example.test" {
+			<-request.Context().Done()
+			return nil, request.Context().Err()
+		}
+		if request.Header.Get("Referer") != "https://player.example.test/" {
+			t.Errorf("missing route referer")
+		}
+		return &http.Response{
+			StatusCode: http.StatusPartialContent,
+			Header: http.Header{"Content-Type": []string{"video/mp4"}},
+			Body: io.NopCloser(strings.NewReader("synthetic-media-prefix")),
+			Request: request,
+		}, nil
+	})}
+	choice := nativePlaybackChoices(providerMedia{
+		URL: slow, Quality: 1080, Referer: "https://player.example.test/",
+		Variants: []providerMedia{
+			{URL: fast, Quality: 1080, Referer: "https://player.example.test/", CENCKey: []byte{1, 2, 3}},
+			{URL: lower, Quality: 720},
+			{URL: low, Quality: 180},
+		},
+	}, 0)
+	engine := &nativeEngine{downloader: &Downloader{client: client}}
+	ranked := engine.rankNativePlaybackRoutes(context.Background(), choice, Task{
+		DramaID: "hongguo:7710822671759461438", Index: 1,
+	})
+	if len(ranked.media) != 4 || ranked.media[0].URL != fast ||
+		ranked.media[0].Quality != 1080 || ranked.media[1].URL != slow ||
+		ranked.media[2].URL != lower || ranked.media[2].Quality != 720 ||
+		ranked.media[3].URL != low || ranked.media[3].Quality != 180 {
+		t.Fatalf("unexpected route ordering: %+v", ranked.media)
+	}
+	if string(ranked.media[0].CENCKey) != string([]byte{1, 2, 3}) {
+		t.Fatal("route ranking changed the media metadata")
 	}
 }

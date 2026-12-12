@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,94 +46,129 @@ type Config struct {
 }
 
 type Downloader struct {
-	rankings              rankingCache
-	cfg                   Config
-	client                *http.Client
-	streamClient          *http.Client
-	streamHostMu          sync.Mutex
-	streamHostFailures    map[string]nativeStreamHostFailureState
-	huangdouDetails       map[string]huangdouDetailEntry
-	huangdouDetailPending map[string]*huangdouDetailCall
-	providerMu            sync.Mutex
-	providerHosts         map[string]string
-	huangguoEdgeMu        sync.Mutex
-	huangguoEdgeSession   *huangguoEdgeSession
-	limiter               *requestLimiter
-	proxyRouter           *proxyRouter
-	hongguoOnce           sync.Once
-	hongguo               *hongguoAppClient
-	huangjuOnce           sync.Once
-	huangju               *huangjuAPIClient
-	yeguoOnce             sync.Once
-	yeguo                 *yeguoAPIClient
-	dsdCatalog            dsdCatalogState
-	diagnostics           *diagnosticLog
-	apiMu                 sync.Mutex
-	apiBase               string
-	apiFailures           map[string]time.Time
-	legacyOnce            sync.Once
-	legacy                *legacyAPIClient
-	previewMu             sync.Mutex
-	previewSessions       map[string]*huangguoPreviewSession
+	rankings                      rankingCache
+	cfg                           Config
+	client                        *http.Client
+	streamClient                  *http.Client
+	streamHostMu                  sync.Mutex
+	streamHostFailures            map[string]nativeStreamHostFailureState
+	huangdouDetails               map[string]huangdouDetailEntry
+	huangdouDetailPending         map[string]*huangdouDetailCall
+	providerMu                    sync.Mutex
+	providerHosts                 map[string]string
+	providerHealthMu              sync.Mutex
+	providerHealth                map[string]providerEndpointHealth
+	huangguoEdgeMu                sync.Mutex
+	huangguoEdgeSession           *huangguoEdgeSession
+	limiter                       *requestLimiter
+	proxyRouter                   *proxyRouter
+	hongguoOnce                   sync.Once
+	hongguo                       *hongguoAppClient
+	hongguoSDKOnce                sync.Once
+	hongguoSDKSession             hongguoSDKClientSession
+	huangjuOnce                   sync.Once
+	huangju                       *huangjuAPIClient
+	yeguoOnce                     sync.Once
+	yeguo                         *yeguoAPIClient
+	dsdCatalog                    dsdCatalogState
+	diagnostics                   *diagnosticLog
+	apiMu                         sync.Mutex
+	apiBase                       string
+	apiFailures                   map[string]time.Time
+	legacyOnce                    sync.Once
+	legacy                        *legacyAPIClient
+	previewMu                     sync.Mutex
+	previewSessions               map[string]*huangguoPreviewSession
+	compatibilityMu               sync.RWMutex
+	compatibilityRefreshMu        sync.Mutex
+	compatibilityRefreshOnce      sync.Once
+	compatibilityManifest         *providerCompatibilityManifest
+	compatibilityLastFetch        time.Time
+	compatibilityLastError        string
+	compatibilityOrigin           string
+	compatibilityStartupVerified  atomic.Bool
+	hongguoRemoteMu               sync.RWMutex
+	hongguoRemoteRefreshMu        sync.Mutex
+	hongguoRemotePackage          hongguoSignedPublicPackage
+	hongguoRemoteError            string
+	hongguoCandidateMu            sync.Mutex
+	hongguoCandidateStartup       sync.Once
+	hongguoPlaybackMu             sync.Mutex
+	hongguoPlaybackPreferredRoute string
+	hongguoPlaybackPreferredUntil time.Time
+	hongguoPlaybackModels         map[string]hongguoPlaybackModelCacheEntry
 }
 
 func defaultConfig() Config { return Config{MaxPagesPerSort: 50, PageSize: 30, Retries: 2} }
 
 type nativeDrama struct {
-	MetadataSchema int      `json:"metadataSchema"`
-	ID             string   `json:"id"`
-	Source         string   `json:"source"`
-	SourceID       string   `json:"sourceId"`
-	SeriesGroupID  string   `json:"seriesGroupId,omitempty"`
-	SeriesSeasonNumber int `json:"seriesSeasonNumber,omitempty"`
-	SeriesSeasonUnit string `json:"seriesSeasonUnit,omitempty"`
-	DoubanID       string   `json:"doubanId,omitempty"`
-	IMDbID         string   `json:"imdbId,omitempty"`
-	Title          string   `json:"title"`
-	Description    string   `json:"description"`
-	Cover          string   `json:"cover"`
-	CoverCandidates []string `json:"coverCandidates,omitempty"`
-	FallbackCover  string   `json:"fallbackCover,omitempty"`
-	ProviderFallbackCover string `json:"providerFallbackCover,omitempty"`
-	Episodes         int      `json:"episodes"`
-	EpisodesVerified bool     `json:"episodesVerified,omitempty"`
-	Category         string   `json:"category"`
-	VIP            *bool    `json:"vip"`
-	Heat           string   `json:"heat,omitempty"`
-	Views          string   `json:"views,omitempty"`
-	OnlineDate     string   `json:"onlineDate,omitempty"`
-	Tags           []string `json:"tags,omitempty"`
-	ReleaseStatus  string   `json:"releaseStatus,omitempty"`
-	Badge          string   `json:"badge,omitempty"`
+	MetadataSchema        int      `json:"metadataSchema"`
+	ID                    string   `json:"id"`
+	Source                string   `json:"source"`
+	SourceID              string   `json:"sourceId"`
+	SeriesGroupID         string   `json:"seriesGroupId,omitempty"`
+	SeriesSeasonNumber    int      `json:"seriesSeasonNumber,omitempty"`
+	SeriesSeasonUnit      string   `json:"seriesSeasonUnit,omitempty"`
+	DoubanID              string   `json:"doubanId,omitempty"`
+	IMDbID                string   `json:"imdbId,omitempty"`
+	Title                 string   `json:"title"`
+	Description           string   `json:"description"`
+	Cover                 string   `json:"cover"`
+	CoverCandidates       []string `json:"coverCandidates,omitempty"`
+	FallbackCover         string   `json:"fallbackCover,omitempty"`
+	ProviderFallbackCover string   `json:"providerFallbackCover,omitempty"`
+	Episodes              int      `json:"episodes"`
+	EpisodesVerified      bool     `json:"episodesVerified,omitempty"`
+	Category              string   `json:"category"`
+	VIP                   *bool    `json:"vip"`
+	Heat                  string   `json:"heat,omitempty"`
+	Views                 string   `json:"views,omitempty"`
+	OnlineDate            string   `json:"onlineDate,omitempty"`
+	Tags                  []string `json:"tags,omitempty"`
+	ReleaseStatus         string   `json:"releaseStatus,omitempty"`
+	Badge                 string   `json:"badge,omitempty"`
 }
 
 type nativeInput struct {
-	LAN              json.RawMessage         `json:"lan"`
-	ExpectedVersions map[string]string       `json:"expectedVersions"`
-	SystemProxy      nativeSystemProxy       `json:"systemProxy"`
-	Settings         nativeResourceSettings  `json:"settings"`
-	JobIDs           []string                `json:"jobIds"`
-	Board            string                  `json:"board"`
-	Entries          []nativeDownloadEpisode `json:"entries"`
-	JobID            string                  `json:"jobId"`
-	Command          string                  `json:"command"`
-	Action           string                  `json:"action"`
-	Directory        string                  `json:"directory"`
-	Source           string                  `json:"source"`
-	Page             int                     `json:"page"`
-	Query            string                  `json:"query"`
-	Category         string                  `json:"category"`
-	Sort             string                  `json:"sort"`
-	Drama            nativeDrama             `json:"drama"`
-	Chapter          Chapter                 `json:"chapter"`
-	Index            int                     `json:"index"`
-	Quality          int                     `json:"quality"`
-	Session          string                  `json:"session"`
-	Sequence         int64                   `json:"sequence"`
-	Device            string                  `json:"device"`
-	StartMS           int64                   `json:"startMs"`
-	Force            bool                    `json:"force"`
-	CacheOnly        bool                    `json:"cacheOnly"`
+	PrivateSourceToken          string                  `json:"privateSourceToken"`
+	CustomModuleDigest          string                  `json:"customModuleDigest"`
+	CustomRequestedCapabilities []string                `json:"customRequestedCapabilities"`
+	CustomReviewConfirmed       bool                    `json:"customReviewConfirmed"`
+	CustomRequestedDomains      []string                `json:"customRequestedDomains"`
+	CustomMediaAuthConfirmed    bool                    `json:"customMediaAuthConfirmed"`
+	CustomScript                string                  `json:"customScript"`
+	ImportedHongguoURL          string                  `json:"importedHongguoURL"`
+	CustomMethod                string                  `json:"customMethod"`
+	CustomArgs                  []any                   `json:"customArgs"`
+	CustomHost                  string                  `json:"customHost"`
+	CustomHTTP                  string                  `json:"customHTTP"`
+	CustomPublicPages           map[string]string       `json:"customPublicPages"`
+	LAN                         json.RawMessage         `json:"lan"`
+	ExpectedVersions            map[string]string       `json:"expectedVersions"`
+	SystemProxy                 nativeSystemProxy       `json:"systemProxy"`
+	Settings                    nativeResourceSettings  `json:"settings"`
+	JobIDs                      []string                `json:"jobIds"`
+	Board                       string                  `json:"board"`
+	Entries                     []nativeDownloadEpisode `json:"entries"`
+	JobID                       string                  `json:"jobId"`
+	Command                     string                  `json:"command"`
+	Action                      string                  `json:"action"`
+	Directory                   string                  `json:"directory"`
+	Source                      string                  `json:"source"`
+	Page                        int                     `json:"page"`
+	Query                       string                  `json:"query"`
+	Category                    string                  `json:"category"`
+	Sort                        string                  `json:"sort"`
+	Drama                       nativeDrama             `json:"drama"`
+	Chapter                     Chapter                 `json:"chapter"`
+	Index                       int                     `json:"index"`
+	Quality                     int                     `json:"quality"`
+	Session                     string                  `json:"session"`
+	Sequence                    int64                   `json:"sequence"`
+	Device                      string                  `json:"device"`
+	StartMS                     int64                   `json:"startMs"`
+	Force                       bool                    `json:"force"`
+	CacheOnly                   bool                    `json:"cacheOnly"`
 }
 
 type nativeCatalogResult struct {
@@ -147,17 +183,18 @@ type nativeCatalogResult struct {
 }
 
 type nativePlan struct {
-	ExpiresAt       int64             `json:"expiresAt,omitempty"`
-	PrefetchedBytes int64             `json:"prefetchedBytes,omitempty"`
-	Local           bool              `json:"local"`
-	URL             string            `json:"url"`
-	Headers         map[string]string `json:"headers"`
-	Key             string            `json:"decryptionKey,omitempty"`
-	Quality         int               `json:"quality"`
-	Qualities       []int             `json:"qualities"`
-	Session         string            `json:"session,omitempty"`
-	RouteIndex      int               `json:"routeIndex"`
-	RouteCount      int               `json:"routeCount"`
+	FullEpisodeUnverified bool              `json:"fullEpisodeUnverified,omitempty"`
+	ExpiresAt             int64             `json:"expiresAt,omitempty"`
+	PrefetchedBytes       int64             `json:"prefetchedBytes,omitempty"`
+	Local                 bool              `json:"local"`
+	URL                   string            `json:"url"`
+	Headers               map[string]string `json:"headers"`
+	Key                   string            `json:"decryptionKey,omitempty"`
+	Quality               int               `json:"quality"`
+	Qualities             []int             `json:"qualities"`
+	Session               string            `json:"session,omitempty"`
+	RouteIndex            int               `json:"routeIndex"`
+	RouteCount            int               `json:"routeCount"`
 }
 
 type nativeDetailCacheEntry struct {
@@ -171,37 +208,42 @@ const nativeDetailCacheTTL = 5 * time.Minute
 const nativeStaleDetailTTL = 30 * time.Second
 
 type nativeEngine struct {
-	lanMu            sync.Mutex
-	lan              *nativeLANServer
-	settingsMu       sync.Mutex
-	settings         nativeResourceSettings
-	readMu           sync.Mutex
-	reads            map[string]nativeReadRequest
-	readCount        int
-	work             map[string]bool
-	downloads        *nativeDownloads
-	downloader       *Downloader
-	directory        string
-	mu               sync.Mutex
-	catalogs         map[string][]nativeDrama
-	catalogStates    map[string]nativeCatalogState
-	categoryOptions  map[string][]nativeCategory
-	hongguoCatalog   *hongguoCatalogState
-	recommendations  map[string]nativeRecommendationState
-	catalogSaveError error
-	sourceSaveError  error
-	covers           *nativeCoverCache
-	stream           *nativeStreamServer
-	cast             nativeCast
-	playbacks        map[string]nativePlaybackChoice
-	playbackMu       sync.Mutex
-	playbackSequence int64
-	playbackCancel   context.CancelFunc
-	sourceTasks      map[string]*nativeSourceTask
-	sourceRecords    map[string]nativeSourceRecord
-	sourceCatalogMu  sync.Mutex
-	sourceCatalogs   map[string]chan struct{}
-	detailCache      map[string]nativeDetailCacheEntry
+	manifestCatalogState     *manifestStateStore
+	manifestMetadataCache    *manifestMetadataCache
+	hongguoManifestCloud     hongguoManifestCloudState
+	hongguoPrivateReviewOnce sync.Once
+	privateSourceMu          sync.Mutex
+	lanMu                    sync.Mutex
+	lan                      *nativeLANServer
+	settingsMu               sync.Mutex
+	settings                 nativeResourceSettings
+	readMu                   sync.Mutex
+	reads                    map[string]nativeReadRequest
+	readCount                int
+	work                     map[string]bool
+	downloads                *nativeDownloads
+	downloader               *Downloader
+	directory                string
+	mu                       sync.Mutex
+	catalogs                 map[string][]nativeDrama
+	catalogStates            map[string]nativeCatalogState
+	categoryOptions          map[string][]nativeCategory
+	hongguoCatalog           *hongguoCatalogState
+	recommendations          map[string]nativeRecommendationState
+	catalogSaveError         error
+	sourceSaveError          error
+	covers                   *nativeCoverCache
+	stream                   *nativeStreamServer
+	cast                     nativeCast
+	playbacks                map[string]nativePlaybackChoice
+	playbackMu               sync.Mutex
+	playbackSequence         int64
+	playbackCancel           context.CancelFunc
+	sourceTasks              map[string]*nativeSourceTask
+	sourceRecords            map[string]nativeSourceRecord
+	sourceCatalogMu          sync.Mutex
+	sourceCatalogs           map[string]chan struct{}
+	detailCache              map[string]nativeDetailCacheEntry
 }
 
 var nativeState struct {
@@ -368,13 +410,13 @@ func nativeNormalize(drama Drama) nativeDrama {
 		onlineDate = strings.TrimSpace(drama.OnlineDate)
 	}
 	return nativeDrama{MetadataSchema: 1, ID: id, Source: source, SourceID: sourceID,
-		SeriesGroupID: strings.TrimSpace(drama.SeriesGroupID),
+		SeriesGroupID:      strings.TrimSpace(drama.SeriesGroupID),
 		SeriesSeasonNumber: drama.SeriesSeasonNumber,
-		SeriesSeasonUnit: strings.TrimSpace(drama.SeriesSeasonUnit),
-		DoubanID: strings.TrimSpace(drama.DoubanID), IMDbID: duoduoNormalizeIMDbID(drama.IMDbID), Title: drama.DisplayTitle(),
+		SeriesSeasonUnit:   strings.TrimSpace(drama.SeriesSeasonUnit),
+		DoubanID:           strings.TrimSpace(drama.DoubanID), IMDbID: duoduoNormalizeIMDbID(drama.IMDbID), Title: drama.DisplayTitle(),
 		Description: firstNonEmpty(drama.Desc, drama.Intro), Cover: cover, CoverCandidates: candidates, Episodes: episodes,
 		EpisodesVerified: drama.EpisodesVerified || episodes > 0,
-		Category: nativeDramaCategory(drama), VIP: drama.VIP,
+		Category:         nativeDramaCategory(drama), VIP: drama.VIP,
 		Heat: drama.Heat, Views: drama.Views, OnlineDate: onlineDate,
 		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge}
 }
@@ -403,20 +445,25 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 	router := &proxyRouter{}
 	d := &Downloader{cfg: cfg, providerHosts: map[string]string{}, proxyRouter: router,
 		limiter: newRequestLimiter(3, 250*time.Millisecond), diagnostics: newDiagnosticLog(directory)}
+	d.loadProviderCompatibilityCache()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	transport.MaxIdleConnsPerHost = 8
 	transport.ResponseHeaderTimeout = 20 * time.Second
 	transport.Proxy = router.proxy
-	cdn := newCDNTransport(transport, newDNSResolver(transport))
+	resolver := newDNSResolver(transport)
+	cdn := newCDNTransport(transport, resolver)
 	// Media requests may be redirected to a DNS-RPZ landing IP by the system
 	// resolver. Only requests marked by doMediaRequestWithClient retry unknown-
 	// authority TLS failures via public DoH, without weakening certificate checks.
 	cdn.fallbackOnUnknownAuthority = true
-	// Keep the normal CDN-aware transport for every supported first-party
-	// provider route. The retired third-party Hongguo playback host no longer
-	// needs a dedicated HTTP/1.1 ALPN fallback.
-	providerTransport := cdn
+	// Registration is a POST, so route only the two known Redfruit aliases
+	// through a host-scoped verified DoH fallback. All other requests keep the
+	// normal CDN-aware transport and proxy behaviour.
+	providerTransport := &hostDoHTransport{
+		base: transport, resolver: resolver, router: router,
+		hosts: hongguoHTTPRegistrationHosts(), upstream: cdn,
+	}
 	checkRedirect := func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("片源重新導向次數過多")
@@ -427,19 +474,19 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 		return nil
 	}
 	d.client = &http.Client{
-		Transport: newHuangguoBrowserTransport(providerTransport, d),
-		Timeout: 45 * time.Second,
+		Transport:     newHuangguoBrowserTransport(providerTransport, d),
+		Timeout:       45 * time.Second,
 		CheckRedirect: checkRedirect,
 	}
 	streamTransport := newNativeStreamTransport(transport)
 	streamCDN := newCDNTransport(streamTransport, newDNSResolver(streamTransport))
 	streamCDN.fallbackOnUnknownAuthority = true
 	d.streamClient = &http.Client{
-		Transport: newHuangguoBrowserTransport(streamCDN, d),
-		Timeout: 45 * time.Second,
+		Transport:     newHuangguoBrowserTransport(streamCDN, d),
+		Timeout:       45 * time.Second,
 		CheckRedirect: checkRedirect,
 	}
-	engine := &nativeEngine{downloader: d, directory: directory, catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
+	engine := &nativeEngine{manifestMetadataCache: newManifestMetadataCache(), manifestCatalogState: &manifestStateStore{directory: directory}, downloader: d, directory: directory, catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
 	engine.loadResourceSettings()
 	d.loadRankingCache()
 	engine.loadCatalogCache()
@@ -474,6 +521,14 @@ func NativeRequest(raw string) (result string) {
 		source := canonicalProviderSource(input.Source)
 		if source == "" {
 			source = sourceFromDramaID(input.Drama.ID)
+		}
+		if source == sourceHongguo && (input.Action == "resolve" || input.Action == "prepareHandoff" || input.Action == "preload") {
+			if code := hongguoAuthorizationFailureCode(err); code != "" {
+				envelope["code"] = code
+				// Only a fixed, redacted explanation crosses the UI boundary.
+				_, explanation := hongguoPlaybackAccessStatus(err)
+				envelope["error"] = explanation
+			}
 		}
 		if !errors.Is(err, context.Canceled) && (input.Action == "catalog" || input.Action == "detail" || input.Action == "resolve") {
 			nativeState.Lock()
@@ -515,13 +570,50 @@ func nativeDispatch(input nativeInput) (any, error) {
 			}
 			nativeState.engine = engine
 		}
+		engine := nativeState.engine
 		nativeState.Unlock()
-		return map[string]any{"version": "0.2.17", "standalone": true, "allSources": buildAllSources == "true"}, nil
+
+		// D-TV blocks the main application until a fresh, signed compatibility
+		// manifest has been downloaded from the owner's GitHub repository.
+		// A cached manifest never bypasses this startup check.
+		refreshContext, cancel := context.WithTimeout(context.Background(), 24*time.Second)
+		defer cancel()
+		if err := engine.downloader.refreshProviderCompatibility(refreshContext); err != nil {
+			return nil, fmt.Errorf("必須先更新 D-TV 片源相容性設定才能繼續使用：%w", err)
+		}
+		pureCoreStatus := importPureCorePresets(engine.directory)
+		// The JS module is the Hongguo source; the retired native module
+		// update machinery no longer runs at startup.
+		engine.hongguoPrivateReviewOnce.Do(func() {
+			// Optional cache updates get their own bounded context. A failed
+			// download must not block the other sources from opening.
+			updateCtx, stop := context.WithTimeout(context.Background(), 8*time.Second)
+			defer stop()
+			engine.checkAuthorizedSourceFeed(updateCtx)
+		})
+		return map[string]any{
+			"version":               "0.2.17",
+			"standalone":            true,
+			"allSources":            buildAllSources == "true",
+			"providerCompatibility": engine.downloader.providerCompatibilityStatus(),
+			"pureCoreSources":       pureCoreStatus,
+		}, nil
 	}
 	engine := nativeState.engine
 	nativeState.Unlock()
 	if engine == nil {
 		return nil, errors.New("应用核心尚未就绪，请重新打开应用")
+	}
+	if buildStreamingOnly == "true" {
+		switch input.Action {
+		case "downloads":
+			return map[string]any{"jobs": []nativeDownloadJob{}}, nil
+		case "enqueueDownloads", "controlDownloads", "controlDownloadBatch", "moveDownloads", "downloadDirectory", "storage", "localPlayback":
+			return nil, errors.New("D-TV 僅支援線上播放")
+		}
+	}
+	if !engine.downloader.compatibilityStartupVerified.Load() {
+		return nil, errors.New("必須先完成 D-TV GitHub 片源相容性設定更新，才能使用片源與播放功能")
 	}
 	duration := 60 * time.Second
 	if input.Action == "moveDownloads" {
@@ -532,7 +624,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
-	if input.Action == "preload" || input.Action == "prepareHandoff" || input.Session != "" && (input.Action == "catalog" || input.Action == "categories" || input.Action == "suggestions" || input.Action == "recommendations" || input.Action == "metadata" || input.Action == "seasons") {
+	if input.Action == "preload" || input.Action == "prepareHandoff" || input.Session != "" && (input.Action == "catalog" || input.Action == "cached" || input.Action == "cachedPreview" || input.Action == "categories" || input.Action == "suggestions" || input.Action == "recommendations" || input.Action == "metadata" || input.Action == "seasons" || input.Action == "pureCoreInvoke") {
 		work, finish, err := engine.beginRead(ctx, input)
 		if err != nil {
 			return nil, err
@@ -541,6 +633,49 @@ func nativeDispatch(input nativeInput) (any, error) {
 		ctx = work
 	}
 	switch input.Action {
+	case "catPawRuntimeProbe":
+		return catPawRuntimeProbe(ctx)
+	case "hongguoUpdateStatus":
+		return engine.hongguoManifestCloud.updateStatus.snapshot(), nil
+	case "authorizedSourceFeedStatus":
+		return engine.authorizedSourceFeedStatus(), nil
+	case "privateSourceCache":
+		if developerPrivateSourceAccess != "true" {
+			return nil, errors.New("僅開發測試版本提供私有庫管理")
+		}
+		switch input.Command {
+		case "status":
+			return engine.privateSourceStatus(), nil
+		case "refresh":
+			return engine.refreshPrivateSourceCache(ctx, input.PrivateSourceToken), nil
+		default:
+			return nil, errors.New("不支援的私有模組快取操作")
+		}
+	case "customSourcePreview":
+		return previewCustomSource(ctx, input.CustomScript)
+	case "customSourceInvoke":
+		return invokeCustomSourceWorker(ctx, input.CustomScript, input.CustomMethod, input.CustomArgs, input.CustomHost, input.CustomPublicPages)
+	case "customSourceVerifiedPreview":
+		return engine.previewVerifiedExternalModule(ctx, input)
+	case "pureCoreSources":
+		return importPureCorePresets(engine.directory), nil
+	case "pureCoreInvoke":
+		var transport http.RoundTripper
+		if engine.downloader != nil && engine.downloader.client != nil {
+			transport = engine.downloader.client.Transport
+		}
+		return invokePureCoreModuleWithTransport(ctx, engine.directory, input.Source, input.CustomMethod, input.CustomArgs, transport)
+	case "pureCoreSetEnabled":
+		return pureCoreSetEnabledCommand(engine.directory, input.Source, input.Command)
+	case "hongguoManifestCategories":
+		return verifiedHongguoManifestCategories(ctx, input.CustomScript)
+	case "providerCompatibility":
+		if input.Command == "refresh" {
+			if err := engine.downloader.refreshProviderCompatibility(ctx); err != nil {
+				return engine.downloader.providerCompatibilityStatus(), err
+			}
+		}
+		return engine.downloader.providerCompatibilityStatus(), nil
 	case "lan":
 		return engine.nativeLAN(ctx, input.Command, input.LAN)
 	case "cast":
@@ -551,6 +686,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.resourceSettings(), nil
 	case "saveResourceSettings":
 		return engine.saveResourceSettings(input.Settings)
+	case "testResourceConnection":
+		return engine.testResourceConnection(ctx)
+	case "clearSourceCache":
+		return map[string]bool{"cleared": true}, engine.clearSourceCache()
 	case "controlDownloadBatch":
 		return engine.downloads.controlBatchExpected(ctx, input.JobIDs, input.Command, input.ExpectedVersions)
 	case "preload":
@@ -628,6 +767,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "prepareCover":
 		return engine.prepareCover(ctx, input.Drama)
 	case "detail":
+		if input.Drama.Source == sourceHongguo {
+			ctx = engine.manifestModuleContext(ctx, input.CustomScript)
+		}
 		return engine.nativeDetail(ctx, input.Drama)
 	case "seasons":
 		return engine.nativeSeasons(ctx, input.Drama)
@@ -698,9 +840,13 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			return cached, nil
 		}
 	}
+	if source == sourceHongguo && query == "" {
+		ctx = engine.catPawPublicCatalogContext(ctx)
+	}
 	d := engine.downloader
 	result := nativeCatalogResult{Items: []nativeDrama{}, Page: page}
 	if query != "" && source == sourceHongguo {
+		ctx = engine.manifestModuleContext(ctx, input.CustomScript)
 		var entry hongguoSearchEntry
 		var err error
 		if page == 1 {
@@ -785,7 +931,29 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceMissAV || source == sourceSupJav) {
+	if query != "" && source == sourceIkanBot {
+		items, more, err := d.fetchIkanbotCatalogPage(ctx, page, "", query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
+	if query != "" && source == sourceChaoliu {
+		items, more, err := d.fetchChaoliuCatalogPage(ctx, page, "", query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
+	if query != "" && (source == sourceMissAV || source == sourceSupJav || source == sourcePPP || source == sourceMadou || source == source91Porna) {
 		items, more, err := d.fetchAdultCatalog(ctx, source, page, "", query)
 		if err != nil {
 			return result, err
@@ -869,11 +1037,10 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		}
 		result.hongguo = state
 		result.HasMore = hongguoCatalogHasMoreForContext(ctx, category, state)
-		if len(items) == 0 && err != nil && ctx.Err() == nil && (category == "" || category == "short_play") {
-			var totalPages int
-			items, totalPages, err = d.fetchHongguoCategoryPage(ctx, "real-drama?page="+strconv.Itoa(page), "真人剧")
-			result.HasMore = page < totalPages
-		}
+		// No silent public-website fallback when the App landpage fails:
+		// the error surfaces formally (stale cache paints first in the
+		// UI). The website history continuation above only runs after
+		// the App cursor is exhausted, as in 1.0.7.
 	case sourceHuangdou:
 		client := newHuangdouAPIClient(d)
 		var decoded any
@@ -903,8 +1070,12 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
 	case sourceGuipian:
 		items, result.HasMore, err = d.fetchGuipianCatalogPage(ctx, page, category, "")
-	case sourceMissAV, sourceSupJav:
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
+	case sourceIkanBot:
+		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
+	case sourceChaoliu:
+		items, result.HasMore, err = d.fetchChaoliuCatalogPage(ctx, page, category, "")
 	case sourceHuangguoVideo:
 		address := fmt.Sprintf("%s/videos?page=%d", d.providerBaseURL(source), page)
 		if category != "" {
@@ -952,10 +1123,17 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	}
 	drama.ID = providerDramaID(source, sourceID)
 	drama.Source, drama.SourceID = source, sourceID
+	if retiredCatalogSource(source) {
+		return nil, retiredSourceError(source)
+	}
 
 	now := time.Now()
 	engine.mu.Lock()
 	cached, hasCached := engine.detailCache[drama.ID]
+	if hasCached && source == sourceHongguo && !hongguoChaptersValid(sourceID, cached.Chapters) {
+		delete(engine.detailCache, drama.ID)
+		hasCached = false
+	}
 	if hasCached && now.Before(cached.ExpiresAt) {
 		cachedDrama := mergeNativeDrama(cached.Drama, drama)
 		chapters := append([]Chapter(nil), cached.Chapters...)
@@ -1000,8 +1178,10 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		)
 	case sourceGuipian:
 		raw, chapters, err = engine.downloader.fetchGuipianDetail(ctx, sourceID)
-	case sourceMissAV, sourceSupJav:
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
+	case sourceIkanBot:
+		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)
 	default:
 		title, chapters, err = engine.downloader.GetHuangguoChapters(ctx, source, sourceID)
 	}
@@ -1018,9 +1198,9 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 				}
 			}
 			return map[string]any{
-				"drama": drama,
+				"drama":    drama,
 				"chapters": []Chapter{},
-				"warning": publicError(err).Error(),
+				"warning":  publicError(err).Error(),
 			}, nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -1035,9 +1215,9 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 				engine.detailCache[drama.ID] = stale
 				engine.mu.Unlock()
 				return map[string]any{
-					"drama": stale.Drama,
+					"drama":    stale.Drama,
 					"chapters": append([]Chapter(nil), stale.Chapters...),
-					"warning": stale.Warning,
+					"warning":  stale.Warning,
 				}, nil
 			}
 			return nil, errors.New("取得劇集清單逾時；請重試，若持續發生請改用其他片源。")
@@ -1092,9 +1272,9 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	}
 
 	entry := nativeDetailCacheEntry{
-		Drama: drama,
-		Chapters: append([]Chapter(nil), chapters...),
-		Warning: warning,
+		Drama:     drama,
+		Chapters:  append([]Chapter(nil), chapters...),
+		Warning:   warning,
 		ExpiresAt: time.Now().Add(nativeDetailCacheTTL),
 	}
 	engine.mu.Lock()
@@ -1124,9 +1304,9 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	engine.detailCache[drama.ID] = entry
 	engine.mu.Unlock()
 	return map[string]any{
-		"drama": drama,
+		"drama":    drama,
 		"chapters": append([]Chapter(nil), chapters...),
-		"warning": warning,
+		"warning":  warning,
 	}, nil
 }
 
@@ -1146,21 +1326,78 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 	}
 	input.Drama.ID = providerDramaID(source, sourceID)
 	input.Drama.Source, input.Drama.SourceID = source, sourceID
-	if !input.Force && engine.downloads != nil {
+	if buildStreamingOnly != "true" && !input.Force && engine.downloads != nil {
 		if plan, found, err := engine.downloads.localPlan(input.Drama.ID, input.Index); found || err != nil {
 			if input.Action != "prepareHandoff" || !errors.Is(err, errNativeLocalFile) {
 				return plan, err
 			}
 		}
 	}
-	task := Task{DramaID: input.Drama.ID, DramaTitle: input.Drama.Title, Chapter: input.Chapter, Index: input.Index}
+	task := Task{DramaID: input.Drama.ID, DramaTitle: input.Drama.Title, Chapter: input.Chapter, Index: input.Index, Total: input.Drama.Episodes, ReleaseStatus: input.Drama.ReleaseStatus}
+	if source == sourceHongguo {
+		ctx = context.WithValue(ctx, hongguoPlaybackOriginKey{}, input.Action)
+	}
+	if input.Command == "importedHongguoPublic" {
+		return nativePlan{}, errors.New("舊版紅果模組已停用")
+	}
+	ctx = engine.manifestPlaybackActionContext(ctx, source, input.Action, input.CustomScript)
+	resolveStart := time.Now()
 	media, err := engine.downloader.resolveProviderMedia(ctx, task)
+	if source == sourceHongguo {
+		engine.downloader.recordHongguoPlaybackStage("provider_resolve", err, time.Since(resolveStart))
+	}
 	if err != nil {
 		return nativePlan{}, err
 	}
-	// Open the provider-preferred route immediately. Probing every signed
-	// CDN candidate here can add up to 1.5 seconds before video even starts.
-	// Keep route ranking for recovery after real playback failures.
 	choice := nativeInitialPlaybackChoice(media, input.Quality, task)
-	return engine.nativeOpenPlayback(ctx, choice)
+	if source == sourceHongguo {
+		choice.manifestScript, _ = ctx.Value(manifestRankingScriptKey{}).(string)
+	}
+	if nativePlaybackRouteProbeEnabled(source) {
+		// Supported sources, including Red Fruit, may return multiple
+		// same-quality CDN routes. Probe concurrently before MPV opens,
+		// so an unresponsive first URL is less likely to trigger repeated
+		// loading overlays and serial player restarts.
+		choice = engine.rankNativePlaybackRoutes(ctx, choice, task)
+	}
+	planStart := time.Now()
+	plan, err := engine.nativeOpenPlayback(ctx, choice)
+	if source == sourceHongguo {
+		engine.downloader.recordHongguoPlaybackStage("native_plan", err, time.Since(planStart))
+	}
+	return plan, err
+}
+
+// Use the same verified module for every interactive media resolution entry.
+// The verification and media-access boundaries are unchanged.
+func (engine *nativeEngine) manifestPlaybackActionContext(ctx context.Context, source, action, script string) context.Context {
+	if source != sourceHongguo {
+		return ctx
+	}
+	switch action {
+	case "resolve", "prepareHandoff", "preload":
+		selected := engine.manifestModuleContext(ctx, script)
+		if verified, _ := selected.Value(manifestRankingScriptKey{}).(string); verified == "" {
+			engine.hongguoManifestCloud.waitRefresh(ctx)
+			selected = engine.manifestModuleContext(ctx, script)
+		}
+		if engine.downloader != nil {
+			message := "status=missing origin=none"
+			if verified, _ := selected.Value(manifestRankingScriptKey{}).(string); verified != "" {
+				active := engine.hongguoManifestCloud.current()
+				if active.script != "" && active.script == verified {
+					message = "status=verified origin=signed_cloud_or_cache version=" + active.release.Version
+				} else {
+					message = "status=verified origin=legacy_pair version=" + hongguoManifestBaseVersion
+				}
+			}
+			if verified, _ := selected.Value(manifestRankingScriptKey{}).(string); verified != "" {
+				message += " " + hongguoModuleFingerprint(verified) + " execution=not_started"
+			}
+			engine.downloader.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.manifest_playback_module", Source: sourceHongguo, Message: message})
+		}
+		return selected
+	default:
+		return ctx
+	}
 }

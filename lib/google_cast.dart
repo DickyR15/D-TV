@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:nsd/nsd.dart' as nsd;
 
 import 'models.dart';
+import 'diary_service.dart';
 
 enum GoogleCastMediaKind { hls, mp4, mkv, mpegTs }
 
@@ -30,50 +31,34 @@ GoogleCastMediaKind googleCastMediaKindForUrl(
   return GoogleCastMediaKind.mp4;
 }
 
-/// Converts a resolved Windows DNS-SD Google Cast service into the same
-/// payload used by dart_cast. Windows NSD uses the OS DNS-SD API, which follows
-/// the same discovery path used by Chromium-based browsers.
-Map<String, dynamic>? googleCastPayloadFromNsdService(nsd.Service service) {
-  final port = service.port;
-  if (port == null || port <= 0 || port > 65535) return null;
-
-  InternetAddress? address;
-  for (final candidate in service.addresses ?? const <InternetAddress>[]) {
-    if (candidate.type == InternetAddressType.IPv4 &&
-        !candidate.isLoopback &&
-        !candidate.isMulticast) {
-      address = candidate;
-      break;
-    }
-  }
-  address ??= service.host == null
-      ? null
-      : InternetAddress.tryParse(service.host!);
-  if (address == null ||
+/// Converts a resolved Google Cast endpoint into the payload consumed by
+/// dart_cast. Invalid, loopback, multicast and non-IPv4 endpoints are rejected.
+Map<String, dynamic>? googleCastPayloadFromAddress({
+  required InternetAddress address,
+  required int port,
+  String? advertisedName,
+  String? modelName,
+  String? serviceName,
+  String? advertisedId,
+  Map<String, String> metadata = const {},
+}) {
+  if (port <= 0 ||
+      port > 65535 ||
       address.type != InternetAddressType.IPv4 ||
       address.isLoopback ||
       address.isMulticast) {
     return null;
   }
 
-  final metadata = <String, String>{};
-  for (final entry in service.txt?.entries ?? const []) {
-    final bytes = entry.value;
-    if (bytes == null) continue;
-    final value = utf8.decode(bytes, allowMalformed: true).trim();
-    if (value.isNotEmpty) metadata[entry.key] = value;
-  }
-
-  final advertisedName = metadata['fn']?.trim();
-  final serviceName = service.name?.trim();
-  final name = advertisedName != null && advertisedName.isNotEmpty
-      ? advertisedName
-      : serviceName != null && serviceName.isNotEmpty
-      ? serviceName
+  final name = advertisedName?.trim().isNotEmpty == true
+      ? advertisedName!.trim()
+      : modelName?.trim().isNotEmpty == true
+      ? modelName!.trim()
+      : serviceName?.trim().isNotEmpty == true
+      ? serviceName!.trim()
       : address.address;
-  final advertisedId = metadata['id']?.trim();
-  final id = advertisedId != null && advertisedId.isNotEmpty
-      ? advertisedId
+  final id = advertisedId?.trim().isNotEmpty == true
+      ? advertisedId!.trim()
       : '${address.address}:$port';
   final device = dc.CastDevice(
     id: id,
@@ -87,6 +72,152 @@ Map<String, dynamic>? googleCastPayloadFromNsdService(nsd.Service service) {
     ...device.toJson(),
     'transport': 'google_cast',
   };
+}
+
+/// Converts a Windows DNS-SD Google Cast service into a dart_cast payload.
+///
+/// Some receivers expose their address in the DNS-SD host record but the
+/// NSD plugin does not populate [nsd.Service.addresses]. Resolve that host
+/// before dropping the receiver; this is important for Google TV devices
+/// whose service record is present but whose A record arrives separately.
+Future<Map<String, dynamic>?> googleCastPayloadFromNsdService(
+  nsd.Service service,
+) async {
+  var currentService = service;
+  var port = currentService.port;
+  InternetAddress? address;
+
+  bool acceptable(InternetAddress candidate) =>
+      candidate.type == InternetAddressType.IPv4 &&
+      !candidate.isLoopback &&
+      !candidate.isMulticast;
+
+  for (final candidate
+      in currentService.addresses ?? const <InternetAddress>[]) {
+    if (acceptable(candidate)) {
+      address = candidate;
+      break;
+    }
+  }
+
+  // Auto-resolve can still leave the port or address list incomplete on
+  // Windows when the PTR/SRV record arrives before its A record. Ask the
+  // platform resolver for a fresh DNS-SD result before rejecting the device.
+  if (port == null || port <= 0 || port > 65535 || address == null) {
+    try {
+      currentService = await nsd
+          .resolve(currentService)
+          .timeout(const Duration(seconds: 3));
+      port = currentService.port ?? port;
+      for (final candidate
+          in currentService.addresses ?? const <InternetAddress>[]) {
+        if (acceptable(candidate)) {
+          address = candidate;
+          break;
+        }
+      }
+    } catch (error) {
+      debugPrint('[GoogleCast] DNS-SD resolve failed error=$error');
+    }
+  }
+
+  if (port == null || port <= 0 || port > 65535) return null;
+
+  final host = currentService.host ?? service.host;
+  if (address == null && host != null) {
+    var normalizedHost = host.trim();
+    if (normalizedHost.endsWith('.')) {
+      normalizedHost = normalizedHost.substring(0, normalizedHost.length - 1);
+    }
+    address = InternetAddress.tryParse(normalizedHost);
+    if (address == null && normalizedHost.isNotEmpty) {
+      try {
+        final resolved = await InternetAddress.lookup(
+          normalizedHost,
+          type: InternetAddressType.IPv4,
+        ).timeout(const Duration(seconds: 2));
+        for (final candidate in resolved) {
+          if (acceptable(candidate)) {
+            address = candidate;
+            break;
+          }
+        }
+      } catch (error) {
+        debugPrint(
+          '[GoogleCast] host resolve failed host=$normalizedHost error=$error',
+        );
+      }
+    }
+  }
+  if (address == null) return null;
+
+  final metadata = <String, String>{};
+  for (final entry in currentService.txt?.entries ?? const []) {
+    final bytes = entry.value;
+    if (bytes == null) continue;
+    final value = utf8.decode(bytes, allowMalformed: true).trim();
+    if (value.isNotEmpty) metadata[entry.key] = value;
+  }
+
+  return googleCastPayloadFromAddress(
+    address: address,
+    port: port,
+    advertisedName: metadata['fn'],
+    modelName: metadata['md'],
+    serviceName: currentService.name,
+    advertisedId: metadata['id'],
+    metadata: metadata,
+  );
+}
+
+List<String> googleCastDiscoveryIdentities(Map<String, dynamic> payload) {
+  final identities = <String>[];
+  final id = payload['id']?.toString().trim() ?? '';
+  if (id.isNotEmpty) identities.add('id:${id.toLowerCase()}');
+  final address = payload['address']?.toString().trim() ?? '';
+  final port = payload['port']?.toString().trim() ?? '';
+  if (address.isNotEmpty && port.isNotEmpty) {
+    identities.add('endpoint:${address.toLowerCase()}:$port');
+  }
+  return identities;
+}
+
+String googleCastDiscoveryIdentity(Map<String, dynamic> payload) {
+  final identities = googleCastDiscoveryIdentities(payload);
+  return identities.isEmpty ? '' : identities.first;
+}
+
+List<Map<String, dynamic>> mergeGoogleCastPayloads(
+  Iterable<Map<String, dynamic>> payloads,
+) {
+  final byIdentity = <String, Map<String, dynamic>>{};
+  final merged = <Map<String, dynamic>>[];
+  for (final payload in payloads) {
+    final identities = googleCastDiscoveryIdentities(payload);
+    if (identities.isEmpty) continue;
+    Map<String, dynamic>? existing;
+    for (final identity in identities) {
+      existing = byIdentity[identity];
+      if (existing != null) break;
+    }
+    if (existing != null) {
+      // A receiver can advertise different TXT IDs through different
+      // interfaces while retaining the same address and port. Keep one row
+      // and register every alias against the same selected device.
+      for (final identity in identities) {
+        byIdentity.putIfAbsent(identity, () => existing!);
+      }
+      continue;
+    }
+    merged.add(payload);
+    for (final identity in identities) {
+      byIdentity[identity] = payload;
+    }
+  }
+  return merged
+    ..sort((a, b) => (a['name']?.toString() ?? '')
+        .toLowerCase()
+        .compareTo((b['name']?.toString() ?? '').toLowerCase()));
 }
 
 /// Chromecast V2 sender. Only Google Cast is registered here; AirPlay is
@@ -128,19 +259,11 @@ class GoogleCastController {
       }),
     ]);
 
-    final devices = <String, Map<String, dynamic>>{};
-    for (final payload in results.expand((items) => items)) {
-      final address = payload['address']?.toString() ?? '';
-      final port = payload['port']?.toString() ?? '';
-      final key = address.isNotEmpty && port.isNotEmpty
-          ? '$address:$port'
-          : payload['id']?.toString() ?? '';
-      if (key.isNotEmpty) devices.putIfAbsent(key, () => payload);
-    }
-    final merged = devices.values.toList(growable: false)
-      ..sort((a, b) => (a['name'] as String)
-          .toLowerCase()
-          .compareTo((b['name'] as String).toLowerCase()));
+    final merged = mergeGoogleCastPayloads(results.expand((items) => items));
+    final summary = '[GoogleCast] discovery_summary dnsSd=${results[0].length} '
+        'mDNS=${results[1].length} merged=${merged.length}';
+    debugPrint(summary);
+    DiaryService.add(summary);
     return merged;
   }
 
@@ -155,17 +278,40 @@ class GoogleCastController {
       // Windows NSD reports discoveries asynchronously. Keep the browse alive
       // for the same window as the existing Chromecast search before reading
       // the fully resolved host, port and TXT data.
-      await Future<void>.delayed(const Duration(seconds: 10));
-      final devices = <String, Map<String, dynamic>>{};
-      for (final service in discovery.services) {
-        final payload = googleCastPayloadFromNsdService(service);
-        if (payload == null) continue;
-        devices[payload['id'] as String] = payload;
+      await Future<void>.delayed(const Duration(seconds: 15));
+      final services = discovery.services.toList(growable: false);
+      debugPrint('[GoogleCast] Windows DNS-SD services=${services.length}');
+      DiaryService.add('[GoogleCast] windows_dnssd_services count=${services.length}');
+      for (final service in services) {
+        final addresses = (service.addresses ?? const <InternetAddress>[])
+            .map((address) => address.address)
+            .join(',');
+        final txtKeys = service.txt?.keys.join(',') ?? '';
+        debugPrint(
+          '[GoogleCast] DNS-SD entry name=${service.name} host=${service.host ?? ''} '
+          'port=${service.port ?? 0} addresses=$addresses txtKeys=$txtKeys',
+        );
+        DiaryService.add(
+          '[GoogleCast] dnssd_entry name=${service.name} host=${service.host ?? ''} '
+          'port=${service.port ?? 0} addresses=$addresses txtKeys=$txtKeys',
+        );
       }
-      final result = devices.values.toList(growable: false)
-        ..sort((a, b) => (a['name'] as String)
-            .toLowerCase()
-            .compareTo((b['name'] as String).toLowerCase()));
+      final resolved = await Future.wait(
+        services.map(googleCastPayloadFromNsdService),
+      );
+      final result = mergeGoogleCastPayloads(resolved.whereType<Map<String, dynamic>>());
+      debugPrint('[GoogleCast] Windows DNS-SD resolved=${result.length}');
+      DiaryService.add('[GoogleCast] windows_dnssd_resolved count=${result.length}');
+      for (final device in result) {
+        final metadata = device['metadata'] is Map
+            ? Map<String, dynamic>.from(device['metadata'] as Map)
+            : const <String, dynamic>{};
+        final message = '[GoogleCast] dnssd_receiver name=${device['name']} '
+            'id=${device['id']} address=${device['address']} '
+            'port=${device['port']} model=${metadata['md'] ?? ''}';
+        debugPrint(message);
+        DiaryService.add(message);
+      }
       return result;
     } finally {
       if (discovery != null) {
@@ -175,26 +321,28 @@ class GoogleCastController {
   }
 
   Future<List<Map<String, dynamic>>> _discoverWithDartCast() async {
-    var latestDevices = <dc.CastDevice>[];
+    final discovered = <Map<String, dynamic>>[];
     final discovery = _service
-        .startDiscovery(timeout: const Duration(seconds: 10))
+        .startDiscovery(timeout: const Duration(seconds: 15))
         .timeout(
-          const Duration(seconds: 12),
+          const Duration(seconds: 17),
           onTimeout: (sink) => sink.close(),
         );
     await for (final devices in discovery) {
-      // The provider emits a new snapshot whenever another Cast receiver is
-      // found. Keep the latest snapshot instead of stopping at the first TV.
-      latestDevices = devices;
+      // Keep every partial discovery snapshot; TXT receiver IDs are more
+      // stable than a network-interface-specific endpoint.
+      for (final device in devices) {
+        if (device.protocol != dc.CastProtocol.chromecast) continue;
+        final payload = Map<String, dynamic>.from(device.toJson());
+        payload['transport'] = 'google_cast';
+        final message = '[GoogleCast] mdns_receiver name=${payload['name']} '
+            'id=${payload['id']} address=${payload['address']} port=${payload['port']}';
+        debugPrint(message);
+        DiaryService.add(message);
+        discovered.add(payload);
+      }
     }
-    return latestDevices
-        .where((device) => device.protocol == dc.CastProtocol.chromecast)
-        .map((device) {
-          final payload = Map<String, dynamic>.from(device.toJson());
-          payload['transport'] = 'google_cast';
-          return payload;
-        })
-        .toList(growable: false);
+    return mergeGoogleCastPayloads(discovered);
   }
 
   Future<void> play({

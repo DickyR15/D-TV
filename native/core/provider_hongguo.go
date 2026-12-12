@@ -122,13 +122,92 @@ func (d *Downloader) fetchHongguoCategoryPage(ctx context.Context, route, catego
 		}
 	}
 	pages, _ := strconv.Atoi(mapString(nestedMap(page, "pagination"), "totalPages"))
+	if len(out)>0 && d.bundledSourceModuleEnabled(sourceHongguo) {
+		if reviewed, moduleErr := reconcileDownloadedCatPawCatalog(ctx, route, out); moduleErr == nil {
+			d.recordDiagnostic(diagnosticEvent{Level:"info", Event:"hongguo.catpaw_public_catalog", Source:sourceHongguo, Message:"status=original_metadata_verified"})
+			return reviewed,pages,nil
+		} else if ctx.Err()!=nil {
+			return nil,0,ctx.Err()
+		}
+		if reviewed, moduleErr := hongguoCatPawPublicPage(ctx,page,out); moduleErr==nil {
+			out=reviewed
+		} else if ctx.Err()!=nil {
+			return nil,0,ctx.Err()
+		}
+	}
 	return out, pages, nil
+}
+
+// Preserve exact decimal IDs without rounding JSON numbers or accepting objects.
+func hongguoExactID(value any) string {
+	var id string
+	switch value := value.(type) {
+	case string:
+		id = strings.TrimSpace(value)
+	case json.Number:
+		id = string(value)
+	default:
+		return ""
+	}
+	if id == "0" || !hongguoNumericID.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
+func hongguoChapterVideoID(seriesID string, chapter Chapter) string {
+	if hongguoExactID(seriesID) == "" {
+		return ""
+	}
+	const scheme = "hongguo-cenc://"
+	if strings.HasPrefix(chapter.VideoURL, scheme) {
+		if id := hongguoExactID(strings.TrimPrefix(chapter.VideoURL, scheme)); id != "" {
+			return id
+		}
+	}
+	// Recover only an exact canonical chapter identity for the same series.
+	// Never substitute an episode ordinal or an unrelated provider ID.
+	prefix := providerChapterID(sourceHongguo, seriesID, "")
+	if strings.HasPrefix(chapter.ID, prefix) {
+		id := hongguoExactID(strings.TrimPrefix(chapter.ID, prefix))
+		if id != "" && chapter.ID == providerChapterID(sourceHongguo, seriesID, id) {
+			return id
+		}
+	}
+	return ""
+}
+
+func hongguoChaptersValid(seriesID string, chapters []Chapter) bool {
+	if len(chapters) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(chapters))
+	for _, chapter := range chapters {
+		id := hongguoChapterVideoID(seriesID, chapter)
+		if id == "" || seen[id] || chapter.ID != providerChapterID(sourceHongguo, seriesID, id) {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
+func hongguoWebChapterID(value any) string {
+	if row, ok := value.(map[string]any); ok {
+		for _, key := range []string{"vid", "vid_str", "video_id", "video_id_str"} {
+			if id := hongguoExactID(row[key]); id != "" {
+				return id
+			}
+		}
+		return ""
+	}
+	return hongguoExactID(value)
 }
 
 func (d *Downloader) fetchHongguoChapters(ctx context.Context, sourceID string) (string, []Chapter, error) {
 	sourceID = strings.TrimPrefix(strings.TrimSpace(sourceID), "hg-series-v1:")
-	if sourceID == "" {
-		return "", nil, fmt.Errorf("empty hongguo sourceID")
+	if hongguoExactID(sourceID) == "" {
+		return "", nil, errors.New("紅果劇集 ID 無效")
 	}
 	// Bound the slow App API route separately. If it stalls, keep enough of
 	// the overall detail deadline for the website fallback to respond.
@@ -136,7 +215,32 @@ func (d *Downloader) fetchHongguoChapters(ctx context.Context, sourceID string) 
 	entry, appErr := d.hongguoAppDetail(appCtx, sourceID)
 	cancelApp()
 	if appErr == nil {
-		return entry.Drama.DisplayTitle(), append([]Chapter(nil), entry.Chapters...), nil
+		if hongguoChaptersValid(sourceID, entry.Chapters) {
+			return entry.Drama.DisplayTitle(), append([]Chapter(nil), entry.Chapters...), nil
+		}
+		appErr = errors.New("紅果 App 分集識別資料無效")
+	}
+	if ctx.Err() != nil {
+		return "", nil, ctx.Err()
+	}
+	// The public SDK's typed episode list avoids the legacy web parser's
+	// ambiguous IDs. Keep App detail metadata when available, and keep the
+	// website fallback for ordinary metadata compatibility failures.
+	sdkCtx, cancelSDK := context.WithTimeout(ctx, 10*time.Second)
+	chapters, sdkErr := d.fetchHongguoSDKEpisodes(sdkCtx, sourceID)
+	cancelSDK()
+	if sdkErr == nil {
+		title := entry.Drama.DisplayTitle()
+		if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok {
+			jsErr:=manifestSDKDetailCheck(ctx,script,sourceID,title,chapters)
+			if ctx.Err()!=nil{return "",nil,ctx.Err()}
+			if jsErr==nil {
+				d.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=manifest_v1 sdk_snapshot=validated"})
+			}else{
+				d.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=native fallback=sdk_snapshot_parser_failed"})
+			}
+		}
+		return title, chapters, nil
 	}
 	if ctx.Err() != nil {
 		return "", nil, ctx.Err()
@@ -145,7 +249,7 @@ func (d *Downloader) fetchHongguoChapters(ctx context.Context, sourceID string) 
 	if webErr == nil {
 		return title, chapters, nil
 	}
-	return "", nil, fmt.Errorf("App 详情失败: %v；网页详情失败: %w", publicError(appErr), webErr)
+	return "", nil, fmt.Errorf("App 詳情失敗：%v；SDK 分集失敗：%v；網頁詳情失敗：%w", publicError(appErr), publicError(sdkErr), webErr)
 }
 
 func (d *Downloader) fetchHongguoWebChapters(ctx context.Context, sourceID string) (string, []Chapter, error) {
@@ -162,97 +266,51 @@ func (d *Downloader) fetchHongguoWebChapters(ctx context.Context, sourceID strin
 	title := firstNonEmpty(mapString(detail, "series_name", "series_title", "name"), sourceID)
 	vids := anyList(detail["vid_list"])
 	chapters := make([]Chapter, 0, len(vids))
+	seen := make(map[string]bool, len(vids))
 	for i, v := range vids {
-		vid := strings.TrimSpace(fmt.Sprint(v))
-		if vid == "" || vid == "<nil>" {
-			continue
+		vid := hongguoWebEpisodeIdentity(sourceID, v)
+		if vid == "" || seen[vid] {
+			return title, nil, fmt.Errorf("紅果網頁第 %d 集影片 ID 無效或重複", i+1)
 		}
+		seen[vid] = true
 		idx := i + 1
 		chapters = append(chapters, Chapter{ID: providerChapterID(sourceHongguo, sourceID, vid), Source: sourceHongguo, Title: fmt.Sprintf("第%d集", idx), VideoURL: "hongguo-cenc://" + vid, CurrentEpisode: rawEpisode(idx)})
 	}
 	if len(chapters) == 0 {
-		return title, nil, errors.New("红果详情没有返回剧集 ID")
+		return title, nil, errors.New("紅果詳情未回傳分集影片 ID")
 	}
 	return title, chapters, nil
 }
 
+var hongguoRouterDataMarker = regexp.MustCompile(`(?s)(?:window\.)?_ROUTER_DATA\s*=\s*`)
+var hongguoNextDataScript = regexp.MustCompile(`(?is)<script\b[^>]*\bid\s*=\s*["']__NEXT_DATA__["'][^>]*>(.*?)</script\s*>`)
+
 func parseRouterData(raw string) map[string]any {
-	idx := regexp.MustCompile(`(?s)(?:window\.)?_ROUTER_DATA\s*=\s*`).FindStringIndex(raw)
-	if idx == nil {
-		return nil
+	if idx := hongguoRouterDataMarker.FindStringIndex(raw); idx != nil {
+		// Preserve the primary response's meaning; never replace an
+		// explicitly supplied but invalid router object with another one.
+		return decodeHongguoRouterObject(raw[idx[1]:])
 	}
+	// Some public pages embed data as JSON rather than a JS assignment.
+	// Accept only the same root loaderData contract. Access and episode
+	// checks remain the responsibility of the existing callers.
+	if matches := hongguoNextDataScript.FindAllStringSubmatch(raw, 2); len(matches) == 1 {
+		data := decodeHongguoRouterObject(matches[0][1])
+		if loader, ok := data["loaderData"].(map[string]any); ok && len(loader) > 0 {
+			return data
+		}
+	}
+	return nil
+}
+
+func decodeHongguoRouterObject(raw string) map[string]any {
 	var data map[string]any
-	dec := json.NewDecoder(strings.NewReader(raw[idx[1]:]))
+	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&data); err != nil {
 		return nil
 	}
 	return data
-}
-
-func (d *Downloader) resolveHongguoMedia(ctx context.Context, task Task) (providerMedia, error) {
-	source, seriesID, ok := splitProviderDramaID(task.DramaID)
-	if !ok || source != sourceHongguo {
-		return providerMedia{}, fmt.Errorf("紅果章節缺少劇集 ID，請重新整理片庫後再試")
-	}
-	videoID := strings.TrimPrefix(task.Chapter.VideoURL, "hongguo-cenc://")
-	if !hongguoNumericID.MatchString(videoID) || !hongguoNumericID.MatchString(seriesID) {
-		return providerMedia{}, fmt.Errorf("紅果章節 ID 無效，請重新取得章節")
-	}
-
-	// Current Hongguo v1.0.2 playback uses the dedicated V5 endpoint and
-	// Medusa/Helios signatures. Keep older first-party paths as fallbacks
-	// for episodes or devices that the newer endpoint does not serve.
-	media, v5Err := d.resolveHongguoV5Media(ctx, videoID)
-	if v5Err == nil {
-		return media, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return providerMedia{}, err
-	}
-	media, quickWebErr := d.resolveHongguoQuickAppMedia(ctx, seriesID, videoID)
-	if quickWebErr == nil {
-		return media, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return providerMedia{}, err
-	}
-	media, nativeErr := d.resolveHongguoAppMedia(ctx, videoID)
-	if nativeErr == nil {
-		return media, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return providerMedia{}, err
-	}
-	media, multiModelErr := d.resolveHongguoMultiModelMedia(ctx, videoID)
-	if multiModelErr == nil {
-		return media, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return providerMedia{}, err
-	}
-	if errors.Is(nativeErr, errHongguoH266Only) || errors.Is(multiModelErr, errHongguoH266Only) {
-		helperMedia, helperErr := d.resolveHongguoHelperMedia(ctx, seriesID, videoID)
-		if helperErr == nil {
-			return helperMedia, nil
-		}
-		multiModelErr = fmt.Errorf("%w；輔助設備 H.265 備援失敗：%v", errHongguoH266Only, publicError(helperErr))
-	}
-	media, pageErr := d.resolveHongguoWebMedia(ctx, seriesID, videoID)
-	if pageErr == nil {
-		return media, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return providerMedia{}, err
-	}
-	return providerMedia{}, fmt.Errorf(
-		"紅果取流失敗：新版 V5 App：%v；快捷網頁：%v；舊版 App：%v；多清晰度：%v；官網網頁：%w",
-		publicError(v5Err),
-		publicError(quickWebErr),
-		publicError(nativeErr),
-		publicError(multiModelErr),
-		pageErr,
-	)
 }
 
 func (d *Downloader) resolveHongguoQuickAppMedia(ctx context.Context, seriesID, videoID string) (providerMedia, error) {
@@ -274,7 +332,7 @@ func hongguoQuickAppMediaFromPage(body string) (providerMedia, error) {
 	body = html.UnescapeString(body)
 	index := strings.Index(body, "video_player_info")
 	if index < 0 {
-		return providerMedia{}, errors.New("红果快捷网页未提供 video_player_info")
+		return providerMedia{}, errors.New("紅果快捷網頁未提供 video_player_info")
 	}
 	end := min(len(body), index+8192)
 	match := hongguoQuickAppMainURLPattern.FindStringSubmatch(body[index:end])
@@ -332,7 +390,9 @@ func hongguoDramaFromAny(v any, category string) Drama {
 		return Drama{}
 	}
 	title := firstNonEmpty(mapString(vd, "series_title", "series_name", "title"), mapString(m, "series_name", "name"), sourceID)
-	cover := firstNonEmpty(mapString(vd, "series_cover", "cover"), mapString(m, "series_cover"))
+	coverCandidates := append(providerCoverAddresses(vd, hongguoBaseURL+"/"), providerCoverAddresses(m, hongguoBaseURL+"/")...)
+	coverCandidates = nativeUniqueCoverAddresses(coverCandidates...)
+	cover := firstNonEmpty(coverCandidates...)
 	intro := firstNonEmpty(mapString(vd, "series_intro", "video_desc"), mapString(m, "series_intro"))
 	count := firstNonEmpty(mapString(vd, "episode_cnt"), mapString(m, "episode_cnt"))
 	remark := firstNonEmpty(mapString(vd, "episode_right_text"), mapString(m, "episode_right_text"))
@@ -366,7 +426,7 @@ func hongguoDramaFromAny(v any, category string) Drama {
 	if genre == "" && len(tags) > 0 {
 		genre = tags[0]
 	}
-	return Drama{ID: providerDramaID(sourceHongguo, sourceID), Source: sourceHongguo, SourceID: sourceID, Title: title, Name: title, Desc: intro, Intro: intro, Cover: cover, CoverURL: cover, CategoryName: firstNonEmpty(genre, category), ChannelName: "红果", Remark: remark, TotalEpisode: count, EpisodeCount: count, Tags: tags, ReleaseStatus: releaseStatus, Score: mapString(vd, "score"), Views: mapString(vd, "series_play_cnt", "play_cnt"), Heat: hongguoHeat(vd), OnlineDate: hongguoOnlineDate(vd, time.Now())}
+	return Drama{ID: providerDramaID(sourceHongguo, sourceID), Source: sourceHongguo, SourceID: sourceID, Title: title, Name: title, Desc: intro, Intro: intro, Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates), CategoryName: firstNonEmpty(genre, category), ChannelName: "红果", Remark: remark, TotalEpisode: count, EpisodeCount: count, Tags: tags, ReleaseStatus: releaseStatus, Score: mapString(vd, "score"), Views: mapString(vd, "series_play_cnt", "play_cnt"), Heat: hongguoHeat(vd), OnlineDate: hongguoOnlineDate(vd, time.Now())}
 }
 
 func nestedMap(v any, keys ...string) map[string]any {

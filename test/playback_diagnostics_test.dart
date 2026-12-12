@@ -5,6 +5,27 @@ import 'package:hgtv/playback_diagnostics.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('generated fixture keys are redacted from MPV diagnostics', () {
+    const key = '00112233445566778899aabbccddeeff';
+    const token = '1234567890abcdef1234567890abcdef1234567890abcdef';
+    final message = playbackDiagnosticLogText(
+      'demuxer-lavf-o=decryption_key=$key '
+      'http://127.0.0.1:51037/$token/media.mp4',
+    );
+    expect(message, contains('[redacted-id]'));
+    expect(message, contains('media.mp4'));
+    expect(message, isNot(contains(key)));
+    expect(message, isNot(contains(token)));
+    expect(playbackDiagnosticError('fixture failure $key'), isNot(contains(key)));
+  });
+
+  test('Windows startup rendering hint never overrides an explicit choice', () {
+    expect(windowsSoftwareRenderingForStartup(savedPreference: null, previousStartupEglFailure: false), isFalse);
+    expect(windowsSoftwareRenderingForStartup(savedPreference: null, previousStartupEglFailure: true), isTrue);
+    expect(windowsSoftwareRenderingForStartup(savedPreference: false, previousStartupEglFailure: true), isFalse);
+    expect(windowsSoftwareRenderingForStartup(savedPreference: true, previousStartupEglFailure: false), isTrue);
+  });
+
   test('MPV sync and frame-drop policy matches official 1.0.1 defaults', () {
     expect(playbackVideoSyncModeFor(android: true), 'audio');
     expect(playbackVideoSyncModeFor(android: false), isNull);
@@ -134,6 +155,73 @@ void main() {
     expect(text, isNot(contains('0123456789abcdef')));
     expect(text, isNot(contains('secret')));
     expect(text, isNot(contains('private')));
+  });
+
+  test('windows dxva2-egl probe failure is not general diagnostic noise', () {
+    // libmpv probes hwdec interop backends at render-context creation;
+    // this error appears before media on some ANGLE/driver combinations
+    // while d3d11va-copy playback works. The dedicated Windows handler
+    // records it once; the general log must not repeat it as an error.
+    expect(
+      windowsEglProbeFailureLog(
+        prefix: 'libmpv_render/dxva2-egl',
+        text: 'Failed to create EGL surface',
+      ),
+      isTrue,
+    );
+    expect(
+      playbackDiagnosticLogRelevant(
+        level: 'error',
+        prefix: 'libmpv_render/dxva2-egl',
+        text: 'Failed to create EGL surface',
+      ),
+      isFalse,
+    );
+    // Other EGL/render errors stay visible.
+    expect(
+      playbackDiagnosticLogRelevant(
+        level: 'error',
+        prefix: 'libmpv_render',
+        text: 'Failed to create EGL context',
+      ),
+      isTrue,
+    );
+    expect(
+      windowsEglProbeFailureLog(
+        prefix: 'ffmpeg/video',
+        text: 'Failed to create EGL surface',
+      ),
+      isFalse,
+    );
+  });
+
+  test('warning-level source and MPV diagnostics are not classified as errors', () {
+    const samples = [
+      '[MPV] level=warn prefix=lavf text=Failed to create file cache.',
+      '{"level":"warn","event":"stream.host_cooldown","message":"reason=timeout"}',
+      '{"level":"warning","event":"source.health","message":"temporary catalog warning"}',
+    ];
+    for (final sample in samples) {
+      expect(
+        DiaryService.matchesFilter(sample, 'errors'),
+        isFalse,
+        reason: sample,
+      );
+    }
+    expect(
+      DiaryService.matchesFilter(
+        '[Play] flow_error generation=3 error=HTTP 403',
+        'errors',
+      ),
+      isTrue,
+    );
+    expect(
+      DiaryService.matchesFilter(
+        '{"level":"error","event":"playback.route_refresh","message":"state=failed"}',
+        'errors',
+      ),
+      isTrue,
+    );
   });
 
   test('fatal MPV demuxer failures trigger fast route recovery', () {

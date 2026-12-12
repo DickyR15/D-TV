@@ -20,21 +20,26 @@ import (
 )
 
 const (
-	sourceHuangguoAI    = "huangguoai"
-	sourceHuangguoVideo = "huangguo-video"
-	sourceHuangdou      = "huangdou"
-	sourceHongguo       = "hongguo"
-	sourceHuangju       = "huangju"
-	sourceYeguo         = "yeguo"
-	sourceDSD           = "dsd"
-	sourceCloudFront    = "cloudfront"
+	sourceHuangguoAI      = "huangguoai"
+	sourceHuangguoVideo   = "huangguo-video"
+	sourceHuangdou        = "huangdou"
+	sourceHongguo         = "hongguo"
+	sourceHuangju         = "huangju"
+	sourceYeguo           = "yeguo"
+	sourceDSD             = "dsd"
+	sourceCloudFront      = "cloudfront"
 	legacyKanmMovieSource = "kanmovie"
 	sourceDuoduo          = "duoduo"
 	sourceHanxiaoquan     = "hanxiaoquan"
 	sourceHeitao          = "heitao"
 	sourceGuipian         = "guipian"
 	sourceMissAV          = "missav"
+	sourceIkanBot         = "ikanbot"
 	sourceSupJav          = "supjav"
+	sourcePPP             = "ppp"
+	sourceMadou           = "madou"
+	source91Porna         = "91porna"
+	sourceChaoliu         = "chaoliu"
 
 	providerMaxBodyBytes = 20 * 1024 * 1024
 	providerTimeout      = 12 * time.Second
@@ -46,7 +51,9 @@ var (
 	huangguoAIMirrorDomains = []string{"lbvrhyir.cc", "xxbgwypx.cc", "ediayikma.cc", "agdkczeyx.cc"}
 	huangguoVideoBaseURL    = "https://huangguo.video"
 
-	huangguoAISlugs     = []string{"recommend", "newest", "ai-duanju", "ai-manju", "ai-huanlian", "ai-mogai", "ranks/hot"}
+	huangguoAISlugs = []string{"recommend", "newest", "ai-duanju", "ai-manju", "ranks/hot"}
+	// ai-huanlian/ai-mogai entries below are legacy-record name mappings only;
+	// those categories are offline upstream and no longer requested.
 	huangguoAITypeNames = map[string]string{"recommend": "精选推荐", "newest": "最近上新", "ai-duanju": "AI成人短剧", "ai-manju": "AI成人漫剧", "ai-huanlian": "AI换脸", "ai-mogai": "AI魔改", "ranks/hot": "排行榜"}
 
 	reDetailHref      = regexp.MustCompile(`(?is)<a\b[^>]*href=["']([^"']*/detail/([^"'/?#]+)[^"']*)["'][^>]*>.*?</a>`)
@@ -99,7 +106,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceMissAV, sourceSupJav:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu:
 		return true
 	default:
 		return false
@@ -114,7 +121,11 @@ func canonicalProviderSource(source string) string {
 		return sourceHuangguoVideo
 	case "huangdou", "tideember.cc", "xqjurgek.top":
 		return sourceHuangdou
-	case "hongguo", "hongguoduanju.com":
+	case "hongguo", "hongguoduanju.com", "hongguo-js":
+		// hongguo-js was the stage-2 pure_core UI source id. The alias
+		// exists only so legacy records reuse the cover cache;
+		// nativeAuthorizeInput rejects this identity for every other
+		// native action.
 		return sourceHongguo
 	case "huangju", "huangju.net", "api.huangju.net":
 		return sourceHuangju
@@ -134,10 +145,20 @@ func canonicalProviderSource(source string) string {
 		return sourceHeitao
 	case "guipian", "guipianwu.com", "www.guipianwu.com":
 		return sourceGuipian
+	case "ikanbot", "ikanbot.com", "www.ikanbot.com", "www1.ikanbot.com", "admin-api.aikanbot.com":
+		return sourceIkanBot
+	case "supjav", "supjav.blog", "www.supjav.blog", "supjav.com", "www.supjav.com", "lk1.supremejav.com":
+		return sourceSupJav
+	case "ppp", "ppp.porn", "www.ppp.porn", "cdnlab.live":
+		return sourcePPP
+	case "madou", "madou.club", "www.madou.club", "dash.madou.club":
+		return sourceMadou
+	case "91porna", "91porna.com", "www.91porna.com":
+		return source91Porna
+	case "chaoliu", "潮流av", "18av", "mjv001.com", "mjv002.com", "mjv003.com", "mjv004.com", "mjv005.com", "mjv006.com", "mjv007.com", "mjv008.com", "mjv009.com", "mjv010.com", "mjv011.com", "mjv012.com", "mjv013.com", "mjv014.com", "mjv015.com":
+		return sourceChaoliu
 	case "missav", "missav.ai", "www.missav.ai", "missav.ws", "www.missav.ws", "missav.live", "www.missav.live", "missav123.com", "www.missav123.com":
 		return sourceMissAV
-	case "supjav", "supjav.com", "www.supjav.com":
-		return sourceSupJav
 	default:
 		return strings.TrimSpace(source)
 	}
@@ -229,6 +250,9 @@ func valueEmpty(v any) bool {
 }
 
 func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID string) (string, []Chapter, error) {
+	if retiredCatalogSource(source) {
+		return "", nil, retiredSourceError(source)
+	}
 	switch canonicalProviderSource(source) {
 	case sourceHuangguoAI:
 		return d.fetchHuangguoAIChapters(ctx, sourceID)
@@ -253,8 +277,17 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceHanxiaoquan:
 		drama, chapters, err := d.fetchHanxiaoquanDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourceHeitao:
-		drama, chapters, err := d.fetchHeitaoDetail(ctx, sourceID)
+	case sourceGuipian:
+		drama, chapters, err := d.fetchGuipianDetail(ctx, sourceID)
+		return drama.DisplayTitle(), chapters, err
+	case sourceChaoliu:
+		drama, chapters, err := d.fetchChaoliuDetail(ctx, sourceID)
+		return drama.DisplayTitle(), chapters, err
+	case sourceMissAV, sourcePPP, sourceMadou, source91Porna:
+		drama, chapters, err := d.fetchAdultDetail(ctx, canonicalProviderSource(source), sourceID)
+		return drama.DisplayTitle(), chapters, err
+	case sourceIkanBot:
+		drama, chapters, err := d.fetchIkanbotDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceCloudFront:
 		return d.fetchLegacyChapters(ctx, sourceID)
@@ -324,6 +357,7 @@ func (d *Downloader) fetchHuangguoVideoDetail(ctx context.Context, sourceID stri
 }
 
 func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer string) (string, error) {
+	source := providerSourceForURL(rawURL)
 	retries := d.cfg.Retries
 	if retries <= 0 {
 		retries = 3
@@ -351,12 +385,20 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 					return "", ctx.Err()
 				}
 			}
+			started := time.Now()
+			recordAttempt := func(requestErr error) {
+				if source == sourceChaoliu {
+					d.recordProviderEndpoint(sourceChaoliu, "site", candidate, time.Since(started), requestErr)
+				}
+			}
 			timeout := providerTimeout
 			if len(candidates) > 1 {
 				timeout = 5 * time.Second
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
 			if err != nil {
+				lastErr = err
+				recordAttempt(err)
 				return "", err
 			}
 			req.Header.Set("User-Agent", userAgent)
@@ -378,6 +420,7 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			resp, err := d.doCatalogRequestWithTimeout(req, timeout)
 			if err != nil {
 				lastErr = err
+				recordAttempt(err)
 				var backoff *requestBackoff
 				if errors.As(err, &backoff) {
 					break
@@ -388,38 +431,70 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			closeErr := resp.Body.Close()
 			if readErr != nil {
 				lastErr = readErr
+				recordAttempt(readErr)
 				continue
 			}
 			if closeErr != nil {
 				lastErr = closeErr
+				recordAttempt(closeErr)
 				continue
 			}
 			if len(body) > providerMaxBodyBytes {
 				lastErr = fmt.Errorf("response exceeds %d bytes", providerMaxBodyBytes)
+				recordAttempt(lastErr)
 				continue
 			}
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 || catalogResponseBlockReason(resp, body) != "" {
+			blockReason := catalogResponseBlockReason(resp, body)
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 || blockReason != "" {
 				lastErr = d.catalogResponseError(req, resp, body)
-				if catalogResponseBlockReason(resp, body) != "" || resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 {
+				recordAttempt(lastErr)
+				// Chaoliu mirrors can differ in availability: retry temporary
+				// access denials against the next explicitly allow-listed site.
+				temporaryDenial := source == sourceChaoliu &&
+					(resp.StatusCode == http.StatusForbidden ||
+						resp.StatusCode == http.StatusTooManyRequests ||
+						resp.StatusCode == http.StatusServiceUnavailable)
+				if blockReason != "" || (resp.StatusCode >= 400 && resp.StatusCode < 500 &&
+					resp.StatusCode != http.StatusRequestTimeout && !temporaryDenial) {
 					break
 				}
 				continue
 			}
-			if source := providerSourceForURL(rawURL); source != "" {
-				effectiveURL := req.URL
-				if resp.Request != nil {
-					effectiveURL = resp.Request.URL
+			if validator, ok := ctx.Value(providerTextValidatorKey{}).(providerTextValidator); ok && validator != nil {
+				if validationErr := validator(candidate, resp.StatusCode, body); validationErr != nil {
+					lastErr = validationErr
+					recordAttempt(validationErr)
+					continue
 				}
+			}
+			effectiveURL := req.URL
+			if resp.Request != nil && resp.Request.URL != nil {
+				effectiveURL = resp.Request.URL
+			}
+			if source == sourceChaoliu && !isChaoliuSiteHost(effectiveURL.Hostname()) {
+				lastErr = fmt.Errorf("chaoliu 請求重新導向至未允許的站點：%s", effectiveURL.Hostname())
+				recordAttempt(lastErr)
+				continue
+			}
+			if source != "" {
 				d.providerMu.Lock()
+				if d.providerHosts == nil {
+					d.providerHosts = map[string]string{}
+				}
 				d.providerHosts[source] = effectiveURL.Scheme + "://" + effectiveURL.Host
 				d.providerMu.Unlock()
 			}
+			recordAttempt(nil)
 			rememberPlaybackResponseURL(ctx, rawURL, resp)
 			return string(body), nil
 		}
 	}
 	if len(candidates) > 1 && lastErr != nil {
-		return "", fmt.Errorf("黃果來源要求失敗：已嘗試 %d 個網域，最後錯誤：%w", tried, lastErr)
+		sourceName := "黃果來源"
+		if source == sourceChaoliu {
+			sourceName = "chaoliu"
+		}
+		return "", fmt.Errorf("%s 要求失敗：已嘗試 %d 個網域，最後錯誤：%w", sourceName, tried, lastErr)
 	}
 	return "", lastErr
 }
@@ -501,6 +576,56 @@ func providerRefererForURL(candidate, fallback string) string {
 	return previous.String()
 }
 
+var (
+	huangguoImageTagPattern = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	huangguoVideoTagPattern = regexp.MustCompile(`(?is)<video\b[^>]*>`)
+)
+
+func huangguoPosterCandidates(fragment, pageURL string) []string {
+	var addresses []string
+	add := func(raw string) {
+		addresses = append(addresses, providerCoverAddresses(raw, pageURL)...)
+	}
+	for _, tag := range huangguoImageTagPattern.FindAllString(fragment, -1) {
+		for _, attribute := range []string{
+			"data-original", "data-original-src", "data-lazy-src", "data-src",
+			"data-lazyload", "data-url", "data-image", "data-srcset", "srcset", "src",
+		} {
+			raw := extractAttr(tag, attribute)
+			if raw == "" {
+				continue
+			}
+			if strings.Contains(attribute, "srcset") {
+				for _, entry := range strings.Split(raw, ",") {
+					if fields := strings.Fields(strings.TrimSpace(entry)); len(fields) > 0 {
+						add(fields[0])
+					}
+				}
+			} else {
+				add(raw)
+			}
+		}
+		if style := providerHTMLStyle(tag); style != "" {
+			addrs := providerCSSImageAddresses(style, pageURL)
+			addresses = append(addresses, addrs...)
+		}
+	}
+	for _, tag := range huangguoVideoTagPattern.FindAllString(fragment, -1) {
+		add(firstNonEmpty(extractAttr(tag, "poster"), extractAttr(tag, "data-poster")))
+	}
+	// Some of the AI cards put the lazy image URL on a picture/source element
+	// or directly on the card as a background/data attribute.
+	for _, tag := range huangguoHTMLTag.FindAllString(fragment, -1) {
+		for _, attribute := range []string{"data-poster", "data-cover", "data-image", "data-background-image", "data-bg"} {
+			add(extractAttr(tag, attribute))
+		}
+		if style := providerHTMLStyle(tag); style != "" {
+			addresses = append(addresses, providerCSSImageAddresses(style, pageURL)...)
+		}
+	}
+	return nativeUniqueCoverAddresses(addresses...)
+}
+
 func parseHuangguoAIDramaCards(rawHTML, pageURL, category string) []Drama {
 	positions := map[string]int{}
 	var out []Drama
@@ -527,7 +652,8 @@ func parseHuangguoAIDramaCards(rawHTML, pageURL, category string) []Drama {
 			continue
 		}
 		title := huangguoCardTitle(block, sourceID)
-		cover := resolveProviderURL(pageURL, firstNonEmpty(extractAttr(block, "data-src"), extractAttr(block, "data-original"), extractAttr(block, "src")))
+		coverCandidates := huangguoPosterCandidates(block, pageURL)
+		cover := firstNonEmpty(coverCandidates...)
 		desc := firstNonEmpty(extractByClassText(block, "hg-drama-card__desc"), extractDescription(block))
 		score := firstNonEmpty(extractByClassText(block, "hg-drama-card__score"), firstMatchText(reScoreText, block))
 		episodeBlock := huangguoClassBlock(block, "hg-drama-card__episode")
@@ -544,7 +670,7 @@ func parseHuangguoAIDramaCards(rawHTML, pageURL, category string) []Drama {
 		if title == "" {
 			title = sourceID
 		}
-		dr := Drama{ID: providerDramaID(sourceHuangguoAI, sourceID), Source: sourceHuangguoAI, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CategoryName: typeName, ChannelName: "huangguoai.com", Remark: remark, Score: score, Views: views, OnlineDate: online, Tags: tags}
+		dr := Drama{ID: providerDramaID(sourceHuangguoAI, sourceID), Source: sourceHuangguoAI, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates), CategoryName: typeName, ChannelName: "huangguoai.com", Remark: remark, Score: score, Views: views, OnlineDate: online, Tags: tags}
 		if n := episodeIndex(episode, 0); n > 0 {
 			dr.TotalEpisode = n
 			dr.EpisodeCount = n
@@ -561,10 +687,11 @@ func parseHuangguoAIDramaCards(rawHTML, pageURL, category string) []Drama {
 		if title == "" {
 			continue
 		}
-		cover := resolveProviderURL(pageURL, extractAttr(block, "data-src", "data-original", "src"))
-		add(Drama{ID: providerDramaID(sourceHuangguoAI, sourceID), Source: sourceHuangguoAI, SourceID: sourceID, Title: title, Name: title, Cover: cover, CoverURL: cover, CategoryName: category, ChannelName: "huangguoai.com"})
+		coverCandidates := huangguoPosterCandidates(block, pageURL)
+		cover := firstNonEmpty(coverCandidates...)
+		add(Drama{ID: providerDramaID(sourceHuangguoAI, sourceID), Source: sourceHuangguoAI, SourceID: sourceID, Title: title, Name: title, Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates), CategoryName: category, ChannelName: "huangguoai.com"})
 	}
-	for _, dr := range parseHuangguoAIJSONLDDramas(rawHTML, category) {
+	for _, dr := range parseHuangguoAIJSONLDDramas(rawHTML, category, pageURL) {
 		add(dr)
 	}
 	return out
@@ -583,7 +710,11 @@ func splitHuangguoAICardBlocks(raw string) []string {
 	return blocks
 }
 
-func parseHuangguoAIJSONLDDramas(raw, category string) []Drama {
+func parseHuangguoAIJSONLDDramas(raw, category string, pageURLs ...string) []Drama {
+	pageURL := ""
+	if len(pageURLs) > 0 {
+		pageURL = pageURLs[0]
+	}
 	var out []Drama
 	seen := map[string]bool{}
 	for _, block := range regexp.MustCompile(`(?is)<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>`).FindAllStringSubmatch(raw, -1) {
@@ -608,7 +739,24 @@ func parseHuangguoAIJSONLDDramas(raw, category string) []Drama {
 				if id != "" && !huangguoTitleNeedsRepair(name, id) && !seen[id] {
 					seen[id] = true
 					title := cleanText(name)
-					out = append(out, Drama{ID: providerDramaID(sourceHuangguoAI, id), Source: sourceHuangguoAI, SourceID: id, Title: title, Name: title, CategoryName: category, ChannelName: "huangguoai.com"})
+					var coverAddresses []string
+					for _, key := range []string{"image", "thumbnailUrl", "thumbnail", "poster"} {
+						if image, ok := x[key]; ok {
+							coverAddresses = append(coverAddresses, providerCoverAddresses(image, pageURL)...)
+						}
+					}
+					coverAddresses = nativeUniqueCoverAddresses(coverAddresses...)
+					cover := ""
+					var candidates []string
+					if len(coverAddresses) > 0 {
+						cover = coverAddresses[0]
+						candidates = append(candidates, coverAddresses[1:]...)
+					}
+					out = append(out, Drama{
+						ID: providerDramaID(sourceHuangguoAI, id), Source: sourceHuangguoAI, SourceID: id,
+						Title: title, Name: title, Cover: cover, CoverURL: cover, CoverCandidates: candidates,
+						CategoryName: category, ChannelName: "huangguoai.com",
+					})
 				}
 				for _, child := range x {
 					walk(child)
@@ -674,7 +822,8 @@ func dramaFromAIMap(m map[string]any, pageURL, category string) (Drama, bool) {
 	if huangguoTitleNeedsRepair(title, sourceID) {
 		return Drama{}, false
 	}
-	cover := resolveProviderURL(pageURL, firstNonEmpty(mapString(m, "cover"), mapString(m, "coverUrl"), mapString(m, "cover_url"), mapString(m, "coverImage"), mapString(m, "cover_image"), mapString(m, "image"), mapString(m, "imageUrl"), mapString(m, "thumbnail"), mapString(m, "poster"), mapString(m, "posterUrl")))
+	coverCandidates := providerCoverAddresses(m, pageURL)
+	cover := firstNonEmpty(coverCandidates...)
 	desc := firstNonEmpty(mapString(m, "desc"), mapString(m, "description"), mapString(m, "intro"), mapString(m, "summary"))
 	eps := huangguoMapEpisodes(m)
 	status := ""
@@ -699,7 +848,7 @@ func dramaFromAIMap(m map[string]any, pageURL, category string) (Drama, bool) {
 	views := normalizeViews(firstNonEmpty(mapString(m, "views"), mapString(m, "view_count"), mapString(m, "viewCount"), mapString(m, "view_num"), mapString(m, "viewNum"), mapString(m, "views_text"), mapString(m, "view_count_text"), mapString(m, "play_count"), mapString(m, "playCount"), mapString(m, "play_num"), mapString(m, "playNum"), mapString(m, "play_count_text"), mapString(m, "hits"), mapString(m, "hit_count"), mapString(m, "plays"), mapString(m, "play")))
 	online := providerReleaseDate(firstNonEmpty(mapString(m, "onlineDate"), mapString(m, "online_date"), mapString(m, "online_time"), mapString(m, "onlineTime"), mapString(m, "publish_date"), mapString(m, "publishDate"), mapString(m, "publish_time"), mapString(m, "publishTime"), mapString(m, "release_date"), mapString(m, "releaseDate")))
 	tags := mapStringSlice(m, "tags", "tag", "categories", "category")
-	return Drama{ID: providerDramaID(sourceHuangguoAI, sourceID), Source: sourceHuangguoAI, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, TotalEpisode: eps, EpisodeCount: eps, CategoryName: category, ChannelName: "huangguoai.com", Remark: remark, Score: score, Views: views, OnlineDate: online, Tags: tags, ReleaseStatus: status}, true
+	return Drama{ID: providerDramaID(sourceHuangguoAI, sourceID), Source: sourceHuangguoAI, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates), TotalEpisode: eps, EpisodeCount: eps, CategoryName: category, ChannelName: "huangguoai.com", Remark: remark, Score: score, Views: views, OnlineDate: online, Tags: tags, ReleaseStatus: status}, true
 }
 
 func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
@@ -724,13 +873,14 @@ func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
 		}
 		seen[sourceID] = true
 		title := firstNonEmpty(extractClosestAttr(block, 0, len(block), "title", "alt", "aria-label"), cleanText(block))
-		cover := resolveProviderURL(pageURL, extractClosestAttr(block, 0, len(block), "data-src", "data-original", "src"))
+		coverCandidates := huangguoPosterCandidates(block, pageURL)
+		cover := firstNonEmpty(coverCandidates...)
 		category := "video"
 		if strings.HasPrefix(path, "series/") {
 			category = "series"
 		}
 		desc := firstNonEmpty(extractClosestAttr(block, 0, len(block), "data-description", "description"), extractDescription(block))
-		out = append(out, Drama{ID: providerDramaID(sourceHuangguoVideo, sourceID), Source: sourceHuangguoVideo, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CategoryName: category, ChannelName: "huangguo.video", Remark: firstNonEmpty(extractByClassText(block, "bg-black/55"), extractByClassText(block, "text-gold-dim"))})
+		out = append(out, Drama{ID: providerDramaID(sourceHuangguoVideo, sourceID), Source: sourceHuangguoVideo, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates), CategoryName: category, ChannelName: "huangguo.video", Remark: firstNonEmpty(extractByClassText(block, "bg-black/55"), extractByClassText(block, "text-gold-dim"))})
 	}
 	return out
 }

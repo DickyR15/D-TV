@@ -34,6 +34,8 @@ type nativeStreamAsset struct {
 }
 
 type nativeStreamSession struct {
+	retryTransientSegments bool
+	origin       string
 	credentials  *providerMediaCredentials
 	mu           sync.Mutex
 	assets       map[string]nativeStreamAsset
@@ -49,6 +51,7 @@ type nativeStreamSession struct {
 
 type nativeStreamServer struct {
 	mu         sync.Mutex
+	listenerMu sync.Mutex
 	downloader *Downloader
 	address    string
 	sessions   map[string]*nativeStreamSession
@@ -276,18 +279,162 @@ func (stream *nativeStreamServer) nativeRequest(request *http.Request, standardH
 	return response, nil
 }
 
+func nativeSegmentRetryable(response *http.Response, err error) bool {
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false
+		}
+		switch nativeStreamError(err) {
+		case "timeout", "connect", "io_error", "unexpected_eof":
+			return true
+		}
+		return false
+	}
+	if response == nil || response.Header.Get("Retry-After") != "" {
+		return false
+	}
+	switch response.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
 var nativePlaylistURI = regexp.MustCompile(`URI="([^"]+)"`)
 
+var (
+	nativeHLSResolutionPattern    = regexp.MustCompile(`(?i)RESOLUTION\s*=\s*([0-9]+)x([0-9]+)`)
+	nativeHLSURLQualityPattern    = regexp.MustCompile(`(?i)(?:^|[^0-9])([0-9]{3,4})p(?:[^a-z0-9]|$)`)
+	nativeHLSURLDimensionsPattern = regexp.MustCompile(`(?i)(?:^|[^0-9])([0-9]{3,4})x([0-9]{3,4})(?:[^0-9]|$)`)
+)
+
+func nativeHLSQualityFromValue(value string) int {
+	value = strings.TrimSpace(value)
+	if match := nativeHLSURLDimensionsPattern.FindStringSubmatch(value); len(match) == 3 {
+		width, widthErr := strconv.Atoi(match[1])
+		height, heightErr := strconv.Atoi(match[2])
+		if widthErr == nil && heightErr == nil && width > 0 && height > 0 {
+			return min(width, height)
+		}
+	}
+	if match := nativeHLSURLQualityPattern.FindStringSubmatch(value); len(match) == 2 {
+		if quality, err := strconv.Atoi(match[1]); err == nil && quality > 0 {
+			return quality
+		}
+	}
+	if quality, err := strconv.Atoi(value); err == nil && quality >= 100 && quality <= 9999 {
+		return quality
+	}
+	return 0
+}
+
+// nativeHLSVariantQuality returns the visible pixel height for a master-playlist
+// variant. Portrait streams use their shorter edge. Only explicit resolution
+// query parameter names are inspected; opaque signed-token values are ignored.
+func nativeHLSVariantQuality(streamInfo, uri string) int {
+	if match := nativeHLSResolutionPattern.FindStringSubmatch(streamInfo); len(match) == 3 {
+		width, widthErr := strconv.Atoi(match[1])
+		height, heightErr := strconv.Atoi(match[2])
+		if widthErr == nil && heightErr == nil && width > 0 && height > 0 {
+			return min(width, height)
+		}
+	}
+
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		return 0
+	}
+	pathValue := parsed.EscapedPath()
+	if match := nativeHLSURLDimensionsPattern.FindStringSubmatch(pathValue); len(match) == 3 {
+		width, widthErr := strconv.Atoi(match[1])
+		height, heightErr := strconv.Atoi(match[2])
+		if widthErr == nil && heightErr == nil && width > 0 && height > 0 {
+			return min(width, height)
+		}
+	}
+	if match := nativeHLSURLQualityPattern.FindStringSubmatch(pathValue); len(match) == 2 {
+		if quality, err := strconv.Atoi(match[1]); err == nil && quality > 0 {
+			return quality
+		}
+	}
+
+	// Query maps have randomized iteration order. Prefer explicit resolution
+	// over quality/definition, then height. Conflicting values in one group
+	// are treated as unknown rather than arbitrarily rejecting a usable route.
+	values := parsed.Query()
+	for _, group := range [][]string{
+		{"resolution", "video_resolution"},
+		{"quality", "video_quality", "definition", "video_definition"},
+		{"height", "video_height"},
+	} {
+		quality := 0
+		for key, candidates := range values {
+			for _, name := range group {
+				if !strings.EqualFold(key, name) {
+					continue
+				}
+				for _, candidate := range candidates {
+					got := nativeHLSQualityFromValue(candidate)
+					if got <= 0 {
+						continue
+					}
+					if quality > 0 && quality != got {
+						return 0
+					}
+					quality = got
+				}
+			}
+		}
+		if quality > 0 {
+			return quality
+		}
+	}
+	return 0
+}
+
 func newNativeStreamServer(d *Downloader) (*nativeStreamServer, error) {
+	stream := &nativeStreamServer{downloader: d, sessions: map[string]*nativeStreamSession{}}
+	if err := stream.startLoopback(); err != nil {
+		return nil, err
+	}
+	return stream, nil
+}
+
+// startLoopback requires listenerMu once the stream has been published.
+func (stream *nativeStreamServer) startLoopback() error {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return nil, errors.New("无法初始化本机播放器")
+		return errors.New("無法初始化本機播放器")
 	}
-	stream := &nativeStreamServer{downloader: d, address: "http://" + listener.Addr().String(), sessions: map[string]*nativeStreamSession{}}
 	server := &http.Server{Handler: http.HandlerFunc(stream.nativeServe), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	previous := stream.server
 	stream.server = server
+	stream.address = "http://" + listener.Addr().String()
 	go func() { _ = server.Serve(listener) }()
-	return stream, nil
+	if previous != nil {
+		_ = previous.Close()
+	}
+	return nil
+}
+
+// iOS may invalidate a suspended application's listener. Probe only the
+// loopback address before handing a new URL to the player.
+func (stream *nativeStreamServer) ensureLoopback(ctx context.Context) error {
+	stream.listenerMu.Lock()
+	defer stream.listenerMu.Unlock()
+	dialer := net.Dialer{Timeout: 500 * time.Millisecond}
+	conn, err := dialer.DialContext(ctx, "tcp4", strings.TrimPrefix(stream.address, "http://"))
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil {
+		return nil
+	}
+	stream.nativeLog(nativeStreamDiagnostic{started: time.Now()}, "loopback_recovery", "", "error="+nativeStreamError(err), 0, "")
+	return stream.startLoopback()
 }
 
 func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, string) {
@@ -297,7 +444,10 @@ func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, strin
 	}
 	token := hex.EncodeToString(tokenBytes)
 	ctx, cancel := context.WithCancel(providerMediaContext(context.Background(), media.credentials))
-	session := &nativeStreamSession{assets: map[string]nativeStreamAsset{}, referer: media.Referer, standardHTTP: media.StandardHTTP, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, diagnosticID: nativeStreamID(token), created: time.Now()}
+	stream.listenerMu.Lock()
+	origin := stream.address
+	stream.listenerMu.Unlock()
+	session := &nativeStreamSession{retryTransientSegments: media.retryTransientSegments, origin: origin, assets: map[string]nativeStreamAsset{}, referer: media.Referer, standardHTTP: media.StandardHTTP, key: media.HLSKey, ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.credentials, diagnosticID: nativeStreamID(token), created: time.Now()}
 	stream.mu.Lock()
 	for id, old := range stream.sessions {
 		if time.Since(old.lastUsed) > 10*time.Minute {
@@ -377,14 +527,17 @@ func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStrea
 		session.assets[id] = asset
 	}
 	session.mu.Unlock()
-	return stream.address + "/" + token + "/" + id
+	return session.origin + "/" + token + "/" + id
 }
 
 func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStreamSession, body, base string) (string, error) {
 	var output []string
 	nextPlaylist := false
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	for lineIndex := 0; lineIndex < len(lines); lineIndex++ {
+		line := lines[lineIndex]
 		text := strings.TrimSpace(line)
+
 		rewrite := func(reference string, key bool, contentType string) string {
 			if strings.HasPrefix(reference, "data:") {
 				return reference
@@ -521,7 +674,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 				http.Error(writer, err.Error(), http.StatusBadGateway)
 				return
 			}
-			body = stream.lanPlaylist(request, body)
+			body = session.lanPlaylist(request, body)
 			writer.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			if request.Method == http.MethodGet {
 				_, _ = io.WriteString(writer, body)
@@ -548,7 +701,30 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		}
 	}
 	response, err := stream.nativeRequest(upstream, session.standardHTTP)
+	// A single retry of an idempotent segment GET is safe before any
+	// response bytes have been forwarded. Never retry a canceled session,
+	// authorization failure, rate limit or an explicit Retry-After.
+	if session.retryTransientSegments && asset.kind == "segment" &&
+		request.Method == http.MethodGet && ctx.Err() == nil &&
+		nativeSegmentRetryable(response, err) {
+		if response != nil && response.Body != nil {
+			response.Body.Close()
+		}
+		stream.nativeLog(info, "segment_retry", asset.address, "attempt=2", 0, "")
+		timer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		response, err = stream.nativeRequest(upstream.Clone(ctx), session.standardHTTP)
+	}
 	if err != nil {
+		if session.retryTransientSegments && ctx.Err() != nil {
+			http.Error(writer, "播放已結束", http.StatusGone)
+			return
+		}
 		http.Error(writer, "讀取媒體失敗，請重試", http.StatusBadGateway)
 		return
 	}
@@ -609,7 +785,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		}
 		stream.downloader.clearNativeStreamHostFailure(finalURL.String())
 		writer.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		_, _ = io.WriteString(writer, rewritten)
+		_, _ = io.WriteString(writer, session.lanPlaylist(request, rewritten))
 		return
 	}
 	for _, name := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {

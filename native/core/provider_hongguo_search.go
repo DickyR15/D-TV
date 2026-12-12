@@ -359,6 +359,7 @@ func (downloader *Downloader) fetchHongguoSearchPage(ctx context.Context, keywor
 		}
 	}
 	recognized := 0
+	var manifestRows []map[string]any
 	for _, cell := range cells {
 		row, _ := cell.(map[string]any)
 		for _, video := range anyList(row["video_data"]) {
@@ -373,7 +374,17 @@ func (downloader *Downloader) fetchHongguoSearchPage(ctx context.Context, keywor
 			seen[drama.ID] = true
 			seenIDs = append(seenIDs, drama.ID)
 			entry.Dramas = append(entry.Dramas, drama)
+			if row,ok:=video.(map[string]any);ok {manifestRows=append(manifestRows,manifestMetadataRow(row))}
 		}
+	}
+	if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok && len(entry.Dramas)>0 {
+		if raw,parseErr:=manifestMetadataParse(ctx,script,"searchRows",manifestRows,"");parseErr==nil {
+			if rows,reconcileErr:=manifestSearchReconcile(raw,entry.Dramas);reconcileErr==nil {
+				entry.Dramas=rows
+				downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_search",Source:sourceHongguo,Message:"backend=manifest_v1 native_snapshot=validated"})
+			}else{downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_search",Source:sourceHongguo,Message:"backend=native fallback=identity_mismatch"})}
+		}else{downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_search",Source:sourceHongguo,Message:"backend=native fallback=parser_failed"})}
+		if ctx.Err()!=nil{return hongguoSearchEntry{},ctx.Err()}
 	}
 	if len(cells) > 0 && recognized == 0 {
 		return hongguoSearchEntry{}, errors.New("紅果搜尋結果中沒有可辨識的劇集")

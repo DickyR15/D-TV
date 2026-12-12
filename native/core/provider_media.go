@@ -11,6 +11,10 @@ import (
 )
 
 type providerMedia struct {
+	fullEpisodeUnverified bool
+	retryTransientSegments bool
+	guipianPage string
+	guipianPendingPages []string
 	credentials *providerMediaCredentials
 	URL         string
 	Referer     string
@@ -45,8 +49,15 @@ func (d *Downloader) providerBaseURL(source string) string {
 		configured, fallback = d.cfg.GuipianURL, guipianSiteBaseURL
 	case sourceMissAV:
 		fallback = missAVBaseURL
-	case sourceSupJav:
-		fallback = supJavBaseURL
+	case sourceIkanBot:
+		fallback = ikanbotBaseURL
+	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+		fallback = extraAdultBaseURL(source)
+	case sourceChaoliu:
+		d.providerMu.Lock()
+		configured = strings.TrimRight(d.providerHosts[sourceChaoliu], "/")
+		d.providerMu.Unlock()
+		fallback = chaoliuSites[0]
 	case sourceDuoduo:
 		d.providerMu.Lock()
 		configured = strings.TrimRight(d.providerHosts[sourceDuoduo], "/")
@@ -92,13 +103,25 @@ func providerSourceForURL(raw string) string {
 		return sourceHeitao
 	case host == "guipianwu.com" || host == "www.guipianwu.com":
 		return sourceGuipian
+	case host == "www1.ikanbot.com" || host == "www.ikanbot.com" || host == "ikanbot.com" || strings.HasSuffix(host, ".ikanbot.com") || host == "admin-api.aikanbot.com":
+		return sourceIkanBot
+	case host == "supjav.blog" || strings.HasSuffix(host, ".supjav.blog") ||
+		host == "supjav.com" || strings.HasSuffix(host, ".supjav.com") ||
+		host == "lk1.supremejav.com":
+		return sourceSupJav
+	case host == "ppp.porn" || strings.HasSuffix(host, ".ppp.porn") || host == "cdnlab.live" || strings.HasSuffix(host, ".cdnlab.live"):
+		return sourcePPP
+	case host == "madou.club" || strings.HasSuffix(host, ".madou.club"):
+		return sourceMadou
+	case host == "91porna.com" || strings.HasSuffix(host, ".91porna.com"):
+		return source91Porna
+	case isChaoliuHost(host):
+		return sourceChaoliu
 	case host == "missav.ai" || host == "www.missav.ai" ||
 		host == "missav.ws" || host == "www.missav.ws" ||
 		host == "missav.live" || host == "www.missav.live" ||
 		host == "missav123.com" || host == "www.missav123.com":
 		return sourceMissAV
-	case host == "supjav.com" || host == "www.supjav.com":
-		return sourceSupJav
 	default:
 		return ""
 	}
@@ -115,13 +138,41 @@ func isHuangguoAIMirrorHost(host string) bool {
 
 func (d *Downloader) providerURLCandidates(raw string) []string {
 	source := providerSourceForURL(raw)
-	if source == "" || source == sourceHuangju || source == sourceYeguo {
+	parsed, parseErr := url.Parse(raw)
+	if parseErr == nil && source == sourceChaoliu {
+		if !isChaoliuSiteHost(strings.ToLower(parsed.Hostname())) { return []string{raw} }
+		candidates := make([]string, 0, len(chaoliuSites)+1)
+		d.providerMu.Lock()
+		preferred := d.providerHosts[sourceChaoliu]
+		d.providerMu.Unlock()
+		for _, root := range append([]string{preferred}, chaoliuSites...) {
+			if root == "" { continue }
+			candidate := rehostProviderURL(parsed, root)
+			if candidate != "" && !containsString(candidates, candidate) { candidates = append(candidates, candidate) }
+		}
+		return d.orderProviderEndpoints(sourceChaoliu, "site", candidates)
+	}
+	if parseErr == nil && source == sourceHuangguoAI {
+		candidates := make([]string, 0, len(huangguoAIBaseMirrors)+1)
+		d.providerMu.Lock()
+		preferred := d.providerHosts[sourceHuangguoAI]
+		d.providerMu.Unlock()
+		for _, root := range append([]string{preferred}, huangguoAIBaseMirrors...) {
+			if root == "" { continue }
+			candidate := rehostProviderURL(parsed, root)
+			if candidate != "" && !containsString(candidates, candidate) { candidates = append(candidates, candidate) }
+		}
+		return d.orderProviderEndpoints(sourceHuangguoAI, "site", candidates)
+	}
+	if source == "" || source == sourceHuangju || source == sourceYeguo ||
+		source == sourceIkanBot || source == sourceSupJav || source == sourcePPP ||
+		source == sourceMadou || source == source91Porna {
 		return []string{raw}
 	}
-	parsed, _ := url.Parse(raw)
 	d.providerMu.Lock()
 	preferred := d.providerHosts[source]
 	d.providerMu.Unlock()
+	parsed, _ = url.Parse(raw)
 	var candidates []string
 	seen := map[string]bool{}
 	add := func(candidate string) {
@@ -139,11 +190,24 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	return candidates
 }
 
+func huangguoVideoPageMediaURL(currentURL, pageBody, pageURL string) string {
+	// The detail resolver may already have extracted a valid HLS URL from the
+	// episode card. Only replace it when the fetched page yields another valid
+	// media URL; a markup change must not erase the known-good candidate.
+	if refreshed := parseDataHLS(pageBody, pageURL); refreshed != "" {
+		return refreshed
+	}
+	return currentURL
+}
+
 func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (providerMedia, error) {
 	chapter := task.Chapter
 	chapter.Source = canonicalProviderSource(chapter.Source)
 	if chapter.Source == "" {
 		chapter.Source = sourceFromDramaID(task.DramaID)
+	}
+	if retiredCatalogSource(chapter.Source) {
+		return providerMedia{}, retiredSourceError(chapter.Source)
 	}
 	if chapter.Source == sourceCloudFront {
 		return d.resolveLegacyMedia(ctx, task)
@@ -169,11 +233,16 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceGuipian {
 		return d.resolveGuipianMedia(ctx, task)
 	}
-	if chapter.Source == sourceMissAV || chapter.Source == sourceSupJav {
+	if chapter.Source == sourceMissAV {
 		return d.resolveAdultMedia(ctx, task)
 	}
-	if strings.HasPrefix(chapter.VideoURL, "hongguo-cenc://") {
-		return d.resolveHongguoMedia(ctx, task)
+	if chapter.Source == sourceIkanBot { return d.resolveIkanbotMedia(ctx, task) }
+	if chapter.Source == sourceChaoliu { return d.resolveChaoliuMedia(ctx, task) }
+	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou || chapter.Source == source91Porna {
+		return d.resolveAdultMedia(ctx, task)
+	}
+	if chapter.Source == sourceHongguo || strings.HasPrefix(chapter.VideoURL, "hongguo-cenc://") {
+		return d.resolveHongguoManifestProvider(ctx, task)
 	}
 	if chapter.PageURL == "" && (chapter.Source == sourceHuangguoAI || chapter.Source == sourceHuangguoVideo) {
 		if source, sourceID, valid := splitProviderDramaID(task.DramaID); valid {
@@ -195,6 +264,11 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 		}
 	}
 	media := providerMedia{URL: chapter.VideoURL, Referer: firstNonEmpty(chapter.Referer, d.providerBaseURL(chapter.Source)+"/")}
+	if chapter.Source == sourceHuangguoVideo {
+		// Single-route source: a transient segment failure has no other
+		// route to fail over to, so retry segments in-stream (phase 11).
+		media.retryTransientSegments = true
+	}
 	if chapter.Source == sourceHuangdou {
 		_, sourceID, valid := splitProviderDramaID(task.DramaID)
 		if valid {
@@ -232,7 +306,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 		if actual, ok := responses.values.Load(chapter.PageURL); ok {
 			pageURL = actual.(string)
 		}
-		media.URL = parseDataHLS(body, pageURL)
+		media.URL = huangguoVideoPageMediaURL(media.URL, body, pageURL)
 		media.Referer = pageURL
 	}
 	if !isProviderHTTPMediaURL(media.URL) {
@@ -240,7 +314,11 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	}
 	parsed, _ := url.Parse(media.URL)
 	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
+		playlistStarted := time.Now()
 		playlist, finalURL, err := d.fetchMediaPlaylist(ctx, media.URL, media.Referer)
+		if chapter.Source == sourceHuangguoVideo && ctx.Err() == nil {
+			d.recordProviderEndpoint(sourceHuangguoVideo, "media", media.URL, time.Since(playlistStarted), err)
+		}
 		if err != nil {
 			return providerMedia{}, fmt.Errorf("取得播放清單失敗：%w", err)
 		}

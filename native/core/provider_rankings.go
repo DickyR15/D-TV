@@ -201,7 +201,11 @@ func (d *Downloader) loadRankingPage(ctx context.Context, board rankingBoard, pa
 		cache.mu.Unlock()
 		if !refreshAlreadyRunning {
 			go func() {
-				refreshCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				background := context.Background()
+				if script, ok := ctx.Value(manifestRankingScriptKey{}).(string); ok {
+					background = manifestRankingScript(background, script)
+				}
+				refreshCtx, cancel := context.WithTimeout(background, 60*time.Second)
 				defer cancel()
 				_, _ = d.loadRankingPage(refreshCtx, board, page, true)
 			}()
@@ -329,6 +333,79 @@ func (d *Downloader) fetchCatalogRankingPage(ctx context.Context, board rankingB
 	result := rankingPage{Items: make([]rankingItem, 0, len(items)), HasMore: more}
 	for index, drama := range items {
 		result.Items = append(result.Items, rankingItem{Rank: (page-1)*20 + index + 1, Drama: rankingDramaWithoutImages(drama)})
+	}
+	return result, nil
+}
+
+// loadHongguoRankingTop100 returns the full official website board in one
+// reply: page 1 first (it decides whether the board continues), then pages
+// 2-5 in parallel. Rows merge by rank, never by drama ID. A page failure
+// with no usable cache is a formal error; cached pages keep their stale
+// flag and warning so the UI can paint them with their update time.
+func (d *Downloader) loadHongguoRankingTop100(ctx context.Context, board rankingBoard, force bool) (rankingPage, error) {
+	first, err := d.loadRankingPage(ctx, board, 1, force)
+	if err != nil || !first.HasMore {
+		return first, err
+	}
+	type outcome struct {
+		page rankingPage
+		err  error
+	}
+	outcomes := make([]outcome, 6)
+	var wg sync.WaitGroup
+	for pageNo := 2; pageNo <= 5; pageNo++ {
+		wg.Add(1)
+		go func(pageNo int) {
+			defer wg.Done()
+			page, err := d.loadRankingPage(ctx, board, pageNo, force)
+			outcomes[pageNo] = outcome{page: page, err: err}
+		}(pageNo)
+	}
+	wg.Wait()
+
+	pages := []rankingPage{first}
+	for pageNo := 2; pageNo <= 5; pageNo++ {
+		if !pages[len(pages)-1].HasMore {
+			break
+		}
+		outcome := outcomes[pageNo]
+		if outcome.err != nil {
+			return rankingPage{}, outcome.err
+		}
+		pages = append(pages, outcome.page)
+	}
+	rows := map[int]rankingItem{}
+	result := rankingPage{BoardID: board.ID, Page: 1}
+	for _, page := range pages {
+		for _, item := range page.Items {
+			if item.Rank >= 1 && item.Rank <= 100 {
+				rows[item.Rank] = item
+			}
+		}
+		result.Page = page.Page
+		result.HasMore = page.HasMore
+		result.TotalPages = page.TotalPages
+		if page.UpdatedText != "" && result.UpdatedText == "" {
+			result.UpdatedText = page.UpdatedText
+		}
+		if result.FetchedAt.IsZero() || page.FetchedAt.Before(result.FetchedAt) {
+			result.FetchedAt = page.FetchedAt
+		}
+		if page.Stale {
+			result.Stale = true
+		}
+		if page.Warning != "" && result.Warning == "" {
+			result.Warning = page.Warning
+		}
+	}
+	result.Items = make([]rankingItem, 0, len(rows))
+	for _, item := range rows {
+		result.Items = append(result.Items, item)
+	}
+	sort.Slice(result.Items, func(i, j int) bool { return result.Items[i].Rank < result.Items[j].Rank })
+	if len(result.Items) >= 100 {
+		result.Items = result.Items[:100]
+		result.HasMore = false
 	}
 	return result, nil
 }

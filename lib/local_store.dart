@@ -8,6 +8,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_build.dart';
 import 'local_profiles.dart';
 import 'local_files.dart';
 import 'local_snapshot.dart';
@@ -118,6 +119,17 @@ class LocalStore extends ChangeNotifier {
       if (legacyVolume != null && !migrated.containsKey(volumeKey)) {
         migrated[volumeKey] = legacyVolume.clamp(1.0, 100.0).toString();
         auxiliaryChanged = true;
+      }
+      // Retire old CatPaw selections for every local profile.
+      // Original module files, viewing history and downloads are untouched.
+      for (final key in migrated.keys.toList()) {
+        if (key == 'hongguoImportedPlayback' || key == 'hongguoImportedHome' ||
+            (key.startsWith('profile.') &&
+                (key.endsWith('.hongguoImportedPlayback') ||
+                 key.endsWith('.hongguoImportedHome')))) {
+          migrated.remove(key);
+          auxiliaryChanged = true;
+        }
       }
       try {
         if (auxiliaryChanged) await snapshot.commit(migrated);
@@ -489,12 +501,54 @@ class LocalStore extends ChangeNotifier {
     return _bool('forceLogin') ?? admin.protected;
   }
 
-  bool get canDownload => !locked && (profile.admin || profile.download);
+  /// Profile-local administrator selection; never sync to peers.
+  Map<String, String> get activeDirectSources {
+    if (locked || !profile.admin) return const {};
+    try {
+      final raw = jsonDecode(_string(_key('activeDirectSources')) ?? '{}');
+      if (raw is! Map) return const {};
+      return Map.unmodifiable(<String, String>{
+        for (final entry in raw.entries)
+          if (entry.key is String && entry.value is String &&
+              RegExp(r'^[A-Za-z0-9_.-]{1,80}$').hasMatch(entry.key as String) &&
+              RegExp(r'^[a-f0-9]{64}$').hasMatch(entry.value as String))
+            entry.key as String: entry.value as String,
+      });
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> setDirectSourceEnabled(String id, String digest, bool enabled) {
+    final epoch = _epoch;
+    return _queue(() async {
+      _requireAdmin();
+      if (epoch != _epoch) throw StateError('目前使用者已變更');
+      if (!RegExp(r'^[A-Za-z0-9_.-]{1,80}$').hasMatch(id) ||
+          !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
+        throw const FormatException('自訂片源識別無效');
+      }
+      final active = Map<String, String>.of(activeDirectSources);
+      if (enabled) {
+        if (!active.containsKey(id) && active.length >= 16) {
+          throw StateError('最多啟用 16 個自訂片源');
+        }
+        active[id] = digest;
+      } else if (active[id] == digest) {
+        active.remove(id);
+      }
+      await _commit({_key('activeDirectSources'): jsonEncode(active)}, trackSync: false);
+      _notify();
+    });
+  }
+
+  bool get canDownload => !streamingOnly && !locked && (profile.admin || profile.download);
   bool allowsSource(String source) =>
       !locked &&
-      SourceSite.isAvailable(source) &&
+      (SourceSite.isAvailable(source) ||
+          SourceSite.isLegacyRecordOnly(source)) &&
       profile.allows(source) &&
-      sourceEnabled(source);
+      (SourceSite.isLegacyRecordOnly(source) || sourceEnabled(source));
   List<SourceSite> get sources => _orderSources(
     SourceSite.values.where((site) => allowsSource(site.id)),
   );
@@ -615,6 +669,10 @@ class LocalStore extends ChangeNotifier {
       if (oldAggregateEnabled != null) {
         migrated.putIfAbsent('duoduo', () => oldAggregateEnabled);
       }
+      final oldJsEnabled = stored['hongguo-js'];
+      if (oldJsEnabled != null) {
+        migrated.putIfAbsent('hongguo', () => oldJsEnabled);
+      }
       // Removed source switches are filtered out; only current sources survive.
       _sourceSwitches = migrated;
     } catch (_) {
@@ -705,8 +763,12 @@ class LocalStore extends ChangeNotifier {
     } catch (_) {}
     for (final drama in _favorites.values) {
       try {
+        final storedState = states[drama.id] ??
+            (drama.source == 'hongguo' && drama.id.startsWith('hongguo:')
+                ? states['hongguo-js:${drama.id.substring('hongguo:'.length)}']
+                : null);
         _followStates[drama.id] = FollowState.fromJson(
-          Map<String, dynamic>.from(states[drama.id] as Map),
+          Map<String, dynamic>.from(storedState as Map),
         );
       } catch (_) {
         _followStates[drama.id] = FollowState.initial(
@@ -980,7 +1042,8 @@ class LocalStore extends ChangeNotifier {
 
   String get source {
     if (locked) return '';
-    final value = _string(_key('source')) ?? '';
+    final stored = _string(_key('source')) ?? '';
+    final value = stored == 'hongguo-js' ? 'hongguo' : stored;
     return sources.any((site) => site.id == value)
         ? value
         : sources.firstOrNull?.id ?? '';
@@ -2143,7 +2206,10 @@ class LocalStore extends ChangeNotifier {
     }
     if (data.containsKey('advancedSourceOrder')) {
       final rawOrder = data['advancedSourceOrder'];
-      final allowed = SourceSite.restrictedValues.map((site) => site.id).toSet();
+      final allowed = {
+        ...SourceSite.restrictedValues.map((site) => site.id),
+        ...SourceSite.legacyValues.map((site) => site.id),
+      };
       if (rawOrder is! List ||
           rawOrder.length > allowed.length ||
           rawOrder.any((id) => id is! String || !allowed.contains(id)) ||

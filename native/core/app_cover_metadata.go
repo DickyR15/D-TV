@@ -11,6 +11,35 @@ import (
 
 var providerDoubanSubjectPattern = regexp.MustCompile(`(?i)(?:douban\.com/(?:movie/)?subject/|/(?:douban|subject)/)(\d{6,12})(?:\.[a-z0-9]{2,5})?(?:[/?#]|$)`)
 
+// providerCoverLooksLikePlaceholder rejects common CMS loading/default artwork
+// so a 1x1 placeholder never outranks a real srcset or CSS poster candidate.
+func providerCoverLooksLikePlaceholder(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	value := strings.ToLower(parsed.Path)
+	for _, marker := range []string{
+		"placeholder", "loading", "no-image", "no_image", "noimage",
+		"default-cover", "default_cover", "transparent", "spacer",
+	} {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	base := value
+	if index := strings.LastIndex(base, "/"); index >= 0 {
+		base = base[index+1:]
+	}
+	switch base {
+	case "default.jpg", "default.jpeg", "default.png", "default.webp", "default.gif",
+		"blank.gif", "pixel.gif", "1x1.gif", "1x1.png", "no.jpg", "no.png":
+		return true
+	default:
+		return false
+	}
+}
+
 func providerDoubanSubjectID(values ...string) string {
 	for _, value := range values {
 		for _, match := range providerDoubanSubjectPattern.FindAllStringSubmatch(value, -1) {
@@ -22,7 +51,32 @@ func providerDoubanSubjectID(values ...string) string {
 	return ""
 }
 
-var coverMetaTag = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+var (
+	coverMetaTag = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	coverStyleAttribute = regexp.MustCompile(`(?is)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	coverCSSImageURL = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+?)['"]?\s*\)`)
+)
+
+// providerHTMLStyle reads a complete style attribute even when CSS url() values
+// use the opposite quote type inside the HTML attribute.
+func providerHTMLStyle(tag string) string {
+	match := coverStyleAttribute.FindStringSubmatch(tag)
+	if len(match) < 3 {
+		return ""
+	}
+	return firstNonEmpty(match[1], match[2])
+}
+
+func providerCSSImageAddresses(style, pageURL string) []string {
+	var addresses []string
+	for _, match := range coverCSSImageURL.FindAllStringSubmatch(style, 12) {
+		if len(match) > 1 {
+			raw := strings.Trim(strings.TrimSpace(match[1]), `"'`)
+			addresses = append(addresses, providerCoverAddresses(raw, pageURL)...)
+		}
+	}
+	return nativeUniqueCoverAddresses(addresses...)
+}
 
 func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) (string, error) {
 	addresses, err := d.nativeCoverAddresses(ctx, drama)
@@ -30,6 +84,15 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 		return "", err
 	}
 	return addresses[0], nil
+}
+
+// nativeCoverBackupAddresses returns fallback posters after the preferred image.
+ // An empty or single-item list is valid and must never panic.
+func nativeCoverBackupAddresses(addresses []string) []string {
+	if len(addresses) < 2 {
+		return nil
+	}
+	return append([]string(nil), addresses[1:]...)
 }
 
 func nativeCoverAddressesFromDrama(drama Drama) []string {
@@ -105,6 +168,16 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, _, err = d.fetchHanxiaoquanDetail(ctx, id)
 	case sourceGuipian:
 		fresh, _, err = d.fetchGuipianDetail(ctx, id)
+	case sourceChaoliu:
+		fresh, _, err = d.fetchChaoliuDetail(ctx, id)
+	case sourceIkanBot:
+		// Cover repair needs only metadata/poster candidates; the
+		// playback-lines request can fail independently of artwork.
+		fresh, err = d.fetchIkanbotCoverDetail(ctx, id)
+	case sourceMissAV:
+		fresh, _, err = d.fetchAdultDetail(ctx, source, id)
+	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+		fresh, _, err = d.fetchExtraAdultDetail(ctx, source, id)
 	case sourceHeitao:
 		// Use the same exact-title stale-ID recovery as the detail/player path.
 		// A retired Heitao catalogue ID should not block poster repair when
@@ -295,8 +368,27 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceHanxiaoquan:
 		fresh, _, err := d.fetchHanxiaoquanDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceIkanBot:
+		fresh, err := d.fetchIkanbotCoverDetail(ctx, id)
+		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceHeitao:
+		lookupID := id
+		if candidate := strings.TrimSpace(drama.SourceID); webProviderNumericID.MatchString(candidate) {
+			lookupID = candidate
+		}
+		fresh, _, err := d.fetchHeitaoDetailWithFallback(ctx, id, lookupID, drama.Title)
+		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceGuipian:
 		fresh, _, err := d.fetchGuipianDetail(ctx, id)
+		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceChaoliu:
+		fresh, _, err := d.fetchChaoliuDetail(ctx, id)
+		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceMissAV:
+		fresh, _, err := d.fetchAdultDetail(ctx, source, id)
+		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+		fresh, _, err := d.fetchExtraAdultDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceCloudFront:
 		if !rankingSourceID.MatchString(id) {
@@ -362,9 +454,11 @@ func providerCoverAddresses(value any, pageURL string) []string {
 			}
 		case map[string]any:
 			for _, key := range []string{
-				"url", "contentUrl", "thumbnailUrl", "src", "cover", "cover_url",
-				"image", "imageUrl", "image_url", "pic", "poster", "thumbnail",
-				"large", "medium", "small", "original", "origin", "common", "grid",
+				"url", "contentUrl", "thumbnailUrl", "thumbnail_url", "src",
+				"series_cover", "img_y", "img_x", "img", "cover", "coverUrl", "cover_url",
+				"coverImage", "cover_image", "image", "imageUrl", "image_url",
+				"pic", "picture", "poster", "posterUrl", "poster_url", "thumb",
+				"thumbnail", "large", "medium", "small", "original", "origin", "common", "grid",
 			} {
 				if child, ok := typed[key]; ok {
 					collect(child, depth+1)

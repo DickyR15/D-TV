@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'app_layout.dart';
 import 'app_update_service.dart';
+import 'update_notes_scroll_view.dart';
 import 'app_bottom_navigation.dart';
 import 'core_bridge.dart';
 import 'catalog_filters.dart';
@@ -36,7 +37,12 @@ import 'ui_localization.dart';
 import 'phone_search_dialog.dart';
 import 'app_navigation.dart';
 
-enum _UpdatePromptAction { remindLater, ignoreVersion, disableStartupChecks, download }
+enum _UpdatePromptAction {
+  remindLater,
+  ignoreVersion,
+  disableStartupChecks,
+  download,
+}
 
 const _androidPlayerEngine = String.fromEnvironment(
   'DTV_ANDROID_PLAYER',
@@ -56,9 +62,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _manageSourcesMenuValue = '__manage_sources__';
   static const _revealBatch = 60;
   final _search = TextEditingController();
-  final FocusNode _desktopSearchFocus = FocusNode(
-    debugLabel: 'desktop-search',
-  );
+  final FocusNode _desktopSearchFocus = FocusNode(debugLabel: 'desktop-search');
   final _scroll = ScrollController();
   final Map<int, FocusNode> _navigationFocusNodes = {};
   final RemoteGridFocusController _savedGridFocus = RemoteGridFocusController();
@@ -111,10 +115,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _exitConfirmationShowing = false;
   bool _homePopupOpen = false;
   bool _hasChildRoute = false;
-  final FocusNode _homePopupUsersFocus =
-      FocusNode(debugLabel: 'home-more-users');
-  final FocusNode _desktopShortcutFocus =
-      FocusNode(debugLabel: 'desktop-shortcuts');
+  final FocusNode _homePopupUsersFocus = FocusNode(
+    debugLabel: 'home-more-users',
+  );
+  final FocusNode _desktopShortcutFocus = FocusNode(
+    debugLabel: 'desktop-shortcuts',
+  );
   Timer? _startupFocusRetry;
   Timer? _appUpdateCheckTimer;
   bool _updateDialogOpen = false;
@@ -150,6 +156,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool get _onlineSearch => _group.sources.any((source) => source.onlineSearch);
   bool get _searchSuggestions =>
       _group.sources.any((source) => source.searchSuggestions);
+
+  /// Suggestions follow the single selected source; a multi-source group
+  /// keeps Hongguo (JS module) suggestions.
+  Future<List<String>> Function(String)? get _suggestionsClosure {
+    if (!_searchSuggestions) return null;
+    final sources = _group.sources;
+    if (sources.length == 1) {
+      final source = sources.single.id;
+      return (query) => widget.repository.suggestions(query, source: source);
+    }
+    return widget.repository.suggestions;
+  }
+
   String get _searchHint {
     final online = _group.sources
         .where((source) => source.onlineSearch)
@@ -178,11 +197,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // The supplied site URLs use year only for Movies. Series, Anime and
       // Variety intentionally use the site's score endpoint for this option.
       CatalogSort.year => _duoduoCategoryId == '1' ? 'year' : 'score',
-      CatalogSort.popular || CatalogSort.source || CatalogSort.date ||
-      CatalogSort.name || CatalogSort.season || CatalogSort.heat ||
+      CatalogSort.popular ||
+      CatalogSort.source ||
+      CatalogSort.date ||
+      CatalogSort.name ||
+      CatalogSort.season ||
+      CatalogSort.heat ||
       CatalogSort.views => 'hits',
     };
   }
+
   List<CatalogCategory> get _categories => _browser.categories(_group);
   String get _displayCategory =>
       _showRecommendations ? _recommendationCategory : _category;
@@ -374,9 +398,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           setState(() {
             _items = [
               for (final item in _items)
-                updates[item.id] == null
-                    ? item
-                    : item.merge(updates[item.id]!),
+                updates[item.id] == null ? item : item.merge(updates[item.id]!),
             ];
           });
           await saveUserChange(
@@ -440,7 +462,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _debounce?.cancel();
     setState(() {
       _showRecommendations = false;
-          _categorySelections[_group.id] = category;
+      _categorySelections[_group.id] = category;
       if (_onlineSearch) {
         _search.clear();
         _submittedQuery = '';
@@ -567,17 +589,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final starting = _phoneSearchServerStarting;
     if (starting != null) return starting;
 
-    final future = PhoneSearchServer.start().then((server) {
-      if (!mounted) {
-        unawaited(server.close());
-        throw StateError('D TV 已關閉');
-      }
-      _phoneSearchServer = server;
-      _phoneSearchSubscription = server.queries.listen(_onPhoneSearchQuery);
-      return server;
-    }).whenComplete(() {
-      _phoneSearchServerStarting = null;
-    });
+    final future = PhoneSearchServer.start()
+        .then((server) {
+          if (!mounted) {
+            unawaited(server.close());
+            throw StateError('D TV 已關閉');
+          }
+          _phoneSearchServer = server;
+          _phoneSearchSubscription = server.queries.listen(_onPhoneSearchQuery);
+          return server;
+        })
+        .whenComplete(() {
+          _phoneSearchServerStarting = null;
+        });
     _phoneSearchServerStarting = future;
     return future;
   }
@@ -635,7 +659,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           repository: widget.repository,
           store: widget.store,
           initialGroup: _group.id == 'all'
-              ? (_group.sources.where((source) => source.hasRankings).firstOrNull?.groupId ?? _group.id)
+              ? (_group.sources
+                        .where((source) => source.hasRankings)
+                        .firstOrNull
+                        ?.groupId ??
+                    _group.id)
               : _group.id,
         ),
       ),
@@ -651,9 +679,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             builder: (_) => SourceManagementScreen(store: widget.store),
           ),
         )
-        .whenComplete(
-          () => _resetBackConfirmation(ignoreTrailingBack: true),
-        );
+        .whenComplete(() => _resetBackConfirmation(ignoreTrailingBack: true));
   }
 
   Future<void> _chooseDisplayMode() async {
@@ -718,7 +744,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onPhoneSearch: () => unawaited(_openPhoneSearch()),
         onClearRecentSearches: () =>
             unawaited(widget.store.clearRecentSearches()),
-        suggestions: _searchSuggestions ? widget.repository.suggestions : null,
+        suggestions: _suggestionsClosure,
       ),
     );
     _resetBackConfirmation(ignoreTrailingBack: true);
@@ -1144,7 +1170,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     final position = _scroll.position;
-    final threshold = (position.viewportDimension * 1.5).clamp(320.0, 900.0);
+    // Hongguo category chunks take a few seconds to aggregate; start
+    // the next chunk well before the user reaches the end (phase 15:
+    // earlier trigger, prefetched chunks usually make this instant).
+    final threshold = (position.viewportDimension * 4).clamp(900.0, 2600.0);
     if (position.extentAfter > threshold || _catalogLoadScheduled) return;
     _catalogLoadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1391,8 +1420,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ).whenComplete(() {
         _playbackRouteActive = false;
         _lastBackAt = null;
-        _ignoreExitPromptUntil =
-            DateTime.now().add(const Duration(milliseconds: 500));
+        _ignoreExitPromptUntil = DateTime.now().add(
+          const Duration(milliseconds: 500),
+        );
         if (mounted) {
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
         }
@@ -1415,7 +1445,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _updater.startWatching();
     });
   }
-
 
   void _scheduleCatalogCacheWarmup() {
     if (!mounted ||
@@ -1452,7 +1481,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-
   void _ensureCatalogInitialized() {
     if (!mounted || widget.store.sources.isEmpty) return;
     _scheduleSourceWatcher();
@@ -1461,7 +1489,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(_load(useCache: true));
     unawaited(_loadCategories());
   }
-
 
   Future<void> _checkForAppUpdate({bool manual = false}) async {
     if (!mounted || _updateDialogOpen) return;
@@ -1475,9 +1502,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (manual && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(
-                '目前已是最新版本（' + AppLayout.versionOf(context) + '）',
-              ),
+              content: Text('目前已是最新版本（' + AppLayout.versionOf(context) + '）'),
             ),
           );
         }
@@ -1500,81 +1525,88 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final asset = update.assetForPlatform(Platform.operatingSystem);
       final platformNote = switch (Platform.operatingSystem) {
         'android' => '將下載 APK，接著由 Android 系統安裝程式確認更新。',
-        'windows' => '將下載免安裝 ZIP，關閉 D TV 後自動替換檔案並重新啟動。',
+        'windows' =>
+          '將下載更新 ZIP，使用獨立 DTV-Updater.exe 完成檔案替換；新版啟動驗證成功才會清除備份，失敗會自動還原。',
         'macos' => '將下載 DMG 並開啟安裝映像檔，請將新版 D TV 拖曳至「應用程式」替換。',
-        'ios' => '將開啟該版本 GitHub Releases 頁面；查看更新內容與 SHA-256 校驗碼後，再自行下載 IPA 側載安裝。',
+        'ios' =>
+          '將開啟該版本 GitHub Releases 頁面；查看更新內容與 SHA-256 校驗碼後，再自行下載 IPA 側載安裝。',
         _ => '將依目前裝置提供可用的更新檔案。',
       };
       final contentText = [
         '目前版本：' + AppLayout.versionOf(context),
         '新版本：' + update.version,
         '',
-        update.notes.trim().isEmpty
-            ? '有新版本可供下載。'
-            : update.notes.trim().characters.take(1500).toString(),
+        update.notes.trim().isEmpty ? '有新版本可供下載。' : update.notes.trim(),
         '',
-        asset == null
-            ? '目前尚未找到此平台的安裝檔，將開啟版本頁面供手動下載。'
-            : platformNote,
+        asset == null ? '目前尚未找到此平台的安裝檔，將開啟版本頁面供手動下載。' : platformNote,
       ].join('\n');
 
       final action = await showDialog<_UpdatePromptAction>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text('發現 D TV 新版本 ' + update.version),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: SingleChildScrollView(child: Text(contentText)),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(
-                dialogContext,
-                _UpdatePromptAction.disableStartupChecks,
+        builder: (dialogContext) {
+          final screenHeight = MediaQuery.sizeOf(dialogContext).height;
+          final isTelevision = AppLayout.isTelevision(dialogContext);
+          return AlertDialog(
+            title: Text('發現 D TV 新版本 ' + update.version),
+            content: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 520,
+                maxHeight: screenHeight * 0.56,
               ),
-              child: const Text('不再提醒'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(
-                dialogContext,
-                _UpdatePromptAction.ignoreVersion,
+              child: UpdateNotesScrollView(
+                text: contentText,
+                maxHeight: screenHeight * 0.54,
+                autofocus: isTelevision,
               ),
-              child: const Text('忽略此版本'),
             ),
-            TextButton(
-              onPressed: () => Navigator.pop(
-                dialogContext,
-                _UpdatePromptAction.remindLater,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(
+                  dialogContext,
+                  _UpdatePromptAction.disableStartupChecks,
+                ),
+                child: const Text('不再提醒'),
               ),
-              child: const Text('忽略'),
-            ),
-            FilledButton(
-              autofocus: true,
-              onPressed: () => Navigator.pop(
-                dialogContext,
-                _UpdatePromptAction.download,
+              TextButton(
+                onPressed: () => Navigator.pop(
+                  dialogContext,
+                  _UpdatePromptAction.ignoreVersion,
+                ),
+                child: const Text('忽略此版本'),
               ),
-              child: const Text('更新'),
-            ),
-          ],
-        ),
+              TextButton(
+                onPressed: () => Navigator.pop(
+                  dialogContext,
+                  _UpdatePromptAction.remindLater,
+                ),
+                child: const Text('忽略'),
+              ),
+              FilledButton(
+                autofocus: !isTelevision,
+                onPressed: () =>
+                    Navigator.pop(dialogContext, _UpdatePromptAction.download),
+                child: const Text('更新'),
+              ),
+            ],
+          );
+        },
       );
 
       if (!mounted) return;
       if (action == _UpdatePromptAction.ignoreVersion) {
         await widget.store.ignoreUpdateVersion(update.version);
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('已忽略版本 ' + update.version)),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('已忽略版本 ' + update.version)));
         }
         DiaryService.add('[Update] ignored_version=' + update.version);
       } else if (action == _UpdatePromptAction.disableStartupChecks) {
         await widget.store.setCheckForUpdatesOnStartup(false);
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('已關閉啟動時自動檢查更新；仍可手動檢查。')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('已關閉啟動時自動檢查更新；仍可手動檢查。')));
         }
         DiaryService.add('[Update] startup_check_disabled');
       } else if (action == _UpdatePromptAction.download) {
@@ -1615,15 +1647,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           '[Update] release_page_copied=iOS error=${error.toString()}',
         );
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('無法開啟版本頁，已複製更新頁網址。')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('無法開啟版本頁，已複製更新頁網址。')));
         }
       }
       return;
     }
     if (asset == null) {
       await AppDevice.openExternalUrl(update.releaseUrl);
+      return;
+    }
+
+    if (Platform.isWindows && asset.sha256 == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('此 Windows Release 沒有提供 ZIP SHA-256，已停止自動更新以保護現有程式。'),
+          ),
+        );
+      }
       return;
     }
 
@@ -1661,11 +1704,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await AppDevice.installApk(file.path);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('更新檔已下載；如系統要求權限，請允許 D TV 安裝應用程式，返回後會接續開啟安裝畫面。')),
+            const SnackBar(
+              content: Text('更新檔已下載；如系統要求權限，請允許 D TV 安裝應用程式，返回後會接續開啟安裝畫面。'),
+            ),
           );
         }
       } else if (Platform.isWindows) {
-        await service.launchWindowsUpdater(file, releaseUrl: update.releaseUrl);
+        final bundledUpdater = File(
+          File(Platform.resolvedExecutable).parent.path +
+              Platform.pathSeparator +
+              'DTV-Updater.exe',
+        );
+        File? downloadedUpdater;
+        if (!await bundledUpdater.exists()) {
+          final updaterAsset = update.windowsUpdaterAsset;
+          if (updaterAsset == null || updaterAsset.sha256 == null) {
+            throw const FormatException(
+              '此 Windows Release 缺少可驗證的 DTV-Updater.exe，已停止更新以保護現有程式。',
+            );
+          }
+          downloadedUpdater = await service.downloadAsset(updaterAsset);
+        }
+        await service.launchWindowsUpdater(
+          file,
+          updaterFile: downloadedUpdater,
+          expectedVersion: update.version,
+          releaseUrl: update.releaseUrl,
+        );
         exit(0);
       } else if (Platform.isMacOS) {
         await service.openMacDmg(file);
@@ -1688,21 +1753,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              '下載或啟動更新失敗：${uiTraditional(error.toString())}',
-            ),
+            content: Text('下載或啟動更新失敗：${uiTraditional(error.toString())}'),
             action: SnackBarAction(
               label: '開啟更新頁',
               onPressed: () {
                 unawaited(
-                  AppDevice.openExternalUrl(update.releaseUrl).catchError(
-                    (Object openError) {
-                      DiaryService.add(
-                        '[Update] fallback_release_page_failed=' +
-                            openError.toString(),
-                      );
-                    },
-                  ),
+                  AppDevice.openExternalUrl(update.releaseUrl).catchError((
+                    Object openError,
+                  ) {
+                    DiaryService.add(
+                      '[Update] fallback_release_page_failed=' +
+                          openError.toString(),
+                    );
+                  }),
                 );
               },
             ),
@@ -1823,8 +1886,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           .whenComplete(() {
             _playbackRouteActive = false;
             _lastBackAt = null;
-            _ignoreExitPromptUntil =
-                DateTime.now().add(const Duration(milliseconds: 500));
+            _ignoreExitPromptUntil = DateTime.now().add(
+              const Duration(milliseconds: 500),
+            );
             if (mounted) {
               ScaffoldMessenger.of(context).hideCurrentSnackBar();
             }
@@ -1887,26 +1951,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final savedView = widget.store.catalogView;
     final current = isDuoduo
         ? savedView.copyWith(sort: savedView.duoduoSort, release: '')
-        : effectiveCatalogView(
-            savedView,
-            items,
-            duoduoCatalog: false,
-          );
+        : effectiveCatalogView(savedView, items, duoduoCatalog: false);
     final selected = await chooseCatalogView(
       context,
       current,
       availableSorts: isDuoduo
           ? duoduoSorts
-          : availableCatalogSorts(
-              items,
-              duoduoCatalog: false,
-            ),
+          : availableCatalogSorts(items, duoduoCatalog: false),
       showReleaseFilter: !isDuoduo && hasCatalogReleaseStatus(items),
       loadedCount: items.length,
     );
     if (!mounted || selected == null) return;
-    final remoteSortChanged =
-        isDuoduo && selected.sort != savedView.duoduoSort;
+    final remoteSortChanged = isDuoduo && selected.sort != savedView.duoduoSort;
     final unchanged = isDuoduo
         ? !remoteSortChanged
         : selected.sort == savedView.sort &&
@@ -1916,10 +1972,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final nextView = isDuoduo
         ? savedView.copyWith(duoduoSort: selected.sort)
         : selected;
-    await saveUserChange(
-      context,
-      () => widget.store.setCatalogView(nextView),
-    );
+    await saveUserChange(context, () => widget.store.setCatalogView(nextView));
     if (!mounted) return;
     setState(() {
       _visibleCacheItems = null;
@@ -1939,9 +1992,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final category = _category;
     final hideVip = _hideVip;
     final onlineSearch = _onlineSearch;
-    final groupSources = _group.sources
-        .map((source) => source.id)
-        .join(',');
+    final groupSources = _group.sources.map((source) => source.id).join(',');
     final cacheKey = Object.hash(
       _group.id,
       groupSources,
@@ -1956,38 +2007,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       widget.store.catalogView.allSources,
       widget.store.profileEpoch,
     );
-    if (identical(_visibleCacheItems, _items) &&
-        _visibleCacheKey == cacheKey) {
+    if (identical(_visibleCacheItems, _items) && _visibleCacheKey == cacheKey) {
       return _visibleCache;
     }
 
     final candidates = _items.where((drama) {
-        if (!widget.store.allowsSource(drama.source)) return false;
-        if (category.startsWith('local:') &&
-            categoryName(drama.category) != category.substring(6)) {
-          return false;
-        }
-        if (hideVip && drama.source == 'huangdou' && drama.vip) {
-          return false;
-        }
-        return onlineSearch || query.isEmpty || matchesDramaQuery(drama, query);
-      }).toList();
+      if (!widget.store.allowsSource(drama.source)) return false;
+      if (category.startsWith('local:') &&
+          categoryName(drama.category) != category.substring(6)) {
+        return false;
+      }
+      if (hideVip && drama.source == 'huangdou' && drama.vip) {
+        return false;
+      }
+      return onlineSearch || query.isEmpty || matchesDramaQuery(drama, query);
+    }).toList();
     final storedView = widget.store.catalogView;
     final view = _isDuoduoCatalog
         ? effectiveCatalogView(
-            storedView.copyWith(
-              sort: storedView.duoduoSort,
-              release: '',
-            ),
+            storedView.copyWith(sort: storedView.duoduoSort, release: ''),
             candidates,
             fallbackSort: storedView.duoduoSort,
             duoduoCatalog: true,
           )
-        : effectiveCatalogView(
-            storedView,
-            candidates,
-            duoduoCatalog: false,
-          );
+        : effectiveCatalogView(storedView, candidates, duoduoCatalog: false);
     final result = sortCatalog(candidates, view);
     _visibleCacheItems = _items;
     _visibleCacheKey = cacheKey;
@@ -2004,20 +2047,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final television = formFactor == FormFactor.television;
         final desktop =
             formFactor == FormFactor.pad || formFactor == FormFactor.window;
-        final compactBrandBar =
-            television || (Platform.isAndroid && desktop);
+        final compactBrandBar = television || (Platform.isAndroid && desktop);
         final wide = television || desktop;
         final wideControls = wide && constraints.maxWidth >= 840;
         final compactTelevisionHeader =
             television && constraints.maxWidth < 700;
-        final brandHeaderWidth = (
-          constraints.maxWidth -
-          (compactTelevisionHeader
-              ? 128.0
-              : desktop && constraints.maxWidth < 840
-              ? 360.0
-              : 220.0)
-        ).clamp(compactTelevisionHeader ? 150.0 : 260.0, 460.0).toDouble();
+        final brandHeaderWidth =
+            (constraints.maxWidth -
+                    (compactTelevisionHeader
+                        ? 128.0
+                        : desktop && constraints.maxWidth < 840
+                        ? 360.0
+                        : 220.0))
+                .clamp(compactTelevisionHeader ? 150.0 : 260.0, 460.0)
+                .toDouble();
         final bannerHeight = _brandBannerHeight(constraints.maxWidth);
         final fullWidthBrandBar = wide && !compactBrandBar;
         final scaffold = Scaffold(
@@ -2039,134 +2082,145 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 : fullWidthBrandBar
                 ? const SizedBox.shrink()
                 : widget.store.sources.isNotEmpty
-                ? _sourceSwitcher(keyName: 'home-source-switch-mobile', branded: true)
+                ? _sourceSwitcher(
+                    keyName: 'home-source-switch-mobile',
+                    branded: true,
+                  )
                 : _brandTitle(),
             actions: [
-                // Desktop source selection belongs in the AppBar action row,
-                // not floating in the middle of the brand banner.
-                if ((desktop || television) && widget.store.sources.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: _sourceSwitcher(
-                      keyName: television
-                          ? 'home-source-switch-tv'
-                          : 'home-source-switch-desktop',
-                      compact: desktop,
-                      iconOnly:
-                          desktop && !compactBrandBar ||
-                          (television && constraints.maxWidth < 700),
-                    ),
+              // Desktop source selection belongs in the AppBar action row,
+              // not floating in the middle of the brand banner.
+              if ((desktop || television) && widget.store.sources.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: _sourceSwitcher(
+                    keyName: television
+                        ? 'home-source-switch-tv'
+                        : 'home-source-switch-desktop',
+                    compact: desktop,
+                    iconOnly:
+                        desktop && !compactBrandBar ||
+                        (television && constraints.maxWidth < 700),
                   ),
-                if (wideControls && (_isCatalogTab || _isRankingTab)) ...[
-                  SizedBox(
-                    width: constraints.maxWidth >= 1450 ? 340 : 260,
-                    height: 48,
-                    child: television
-                        ? RemoteTarget(
-                            key: const ValueKey('tv-search-trigger'),
-                            label: '搜尋短劇',
-                            onPressed: _televisionSearch,
-                            padding: EdgeInsets.zero,
-                            radius: 14,
-                            borderWidth: 2,
-                            outlined: true,
-                            child: Container(
-                              height: 48,
-                              padding: const EdgeInsets.symmetric(horizontal: 14),
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: Row(
-                                children: [
-                                  const Icon(Icons.search_rounded),
-                                  const SizedBox(width: 10),
-                                  Text(
-                                    '搜尋短劇',
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                ),
+              if (wideControls && (_isCatalogTab || _isRankingTab)) ...[
+                SizedBox(
+                  width: constraints.maxWidth >= 1450 ? 340 : 260,
+                  height: 48,
+                  child: television
+                      ? RemoteTarget(
+                          key: const ValueKey('tv-search-trigger'),
+                          label: '搜尋短劇',
+                          onPressed: _televisionSearch,
+                          padding: EdgeInsets.zero,
+                          radius: 14,
+                          borderWidth: 2,
+                          outlined: true,
+                          child: Container(
+                            height: 48,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.surfaceContainerHigh,
+                              borderRadius: BorderRadius.circular(14),
                             ),
-                          )
-                        : TextField(
-                            controller: _search,
-                            textInputAction: TextInputAction.search,
-                            onChanged: _searchChanged,
-                            onSubmitted: _submitHeaderSearch,
-                            decoration: InputDecoration(
-                              hintText: '搜尋短劇',
-                              prefixIcon: const Icon(Icons.search_rounded),
-                              isDense: true,
-                              filled: true,
-                              fillColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: BorderSide.none,
-                              ),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: BorderSide.none,
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: BorderSide(
-                                  color: Theme.of(context).colorScheme.primary,
-                                  width: 1.5,
+                            child: Row(
+                              children: [
+                                const Icon(Icons.search_rounded),
+                                const SizedBox(width: 10),
+                                Text(
+                                  '搜尋短劇',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
+                                  ),
                                 ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : TextField(
+                          controller: _search,
+                          textInputAction: TextInputAction.search,
+                          onChanged: _searchChanged,
+                          onSubmitted: _submitHeaderSearch,
+                          decoration: InputDecoration(
+                            hintText: '搜尋短劇',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            isDense: true,
+                            filled: true,
+                            fillColor: Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerHigh,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide.none,
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide.none,
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide(
+                                color: Theme.of(context).colorScheme.primary,
+                                width: 1.5,
                               ),
                             ),
                           ),
-                  ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    height: 48,
-                    child: FilledButton.tonalIcon(
-                      onPressed: _openPhoneSearch,
-                      icon: const Icon(Icons.qr_code_2_rounded),
-                      label: const Text('手機掃碼'),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 48),
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
                         ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 48,
+                  child: FilledButton.tonalIcon(
+                    onPressed: _openPhoneSearch,
+                    icon: const Icon(Icons.qr_code_2_rounded),
+                    label: const Text('手機掃碼'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                ],
-                if (_tab == 1)
+                ),
+                const SizedBox(width: 8),
+              ],
+              if (_tab == 1)
+                IconButton(
+                  key: const ValueKey('follow-lan-sync'),
+                  tooltip: '收藏同步',
+                  onPressed: () {
+                    _resetBackConfirmation();
+                    openLanSync(
+                      context,
+                      onReturn: () =>
+                          _resetBackConfirmation(ignoreTrailingBack: true),
+                    );
+                  },
+                  icon: const Icon(Icons.sync_rounded),
+                ),
+              if (_isCatalogTab) ...[
+                if (!television &&
+                    (!desktop || constraints.maxWidth < 840) &&
+                    _group.sources.any((source) => source.hasRankings))
                   IconButton(
-                    key: const ValueKey('follow-lan-sync'),
-                    tooltip: '收藏同步',
-                    onPressed: () {
-                      _resetBackConfirmation();
-                      openLanSync(
-                        context,
-                        onReturn: () => _resetBackConfirmation(
-                          ignoreTrailingBack: true,
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.sync_rounded),
+                    key: const ValueKey('open-rankings'),
+                    tooltip: '熱播榜單',
+                    onPressed: _openRankings,
+                    icon: const Icon(Icons.leaderboard_outlined),
                   ),
-                if (_isCatalogTab) ...[
-                  if (!television &&
-                      (!desktop || constraints.maxWidth < 840) &&
-                      _group.sources.any((source) => source.hasRankings))
-                    IconButton(
-                      key: const ValueKey('open-rankings'),
-                      tooltip: '熱播榜單',
-                      onPressed: _openRankings,
-                      icon: const Icon(Icons.leaderboard_outlined),
-                    ),
-                  if (!wideControls)
-                    IconButton(
+                if (!wideControls)
+                  IconButton(
                     key: const ValueKey('toggle-search'),
                     tooltip: _searchVisible ? '收起搜尋' : '搜尋',
                     icon: Icon(
@@ -2178,88 +2232,107 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ? null
                         : _toggleSearch,
                   ),
-                  if (television && !wideControls)
-                    IconButton(
-                      key: const ValueKey('phone-qr-search'),
-                      tooltip: '手機掃描 QR Code',
-                      icon: const Icon(Icons.qr_code_2_rounded),
-                      onPressed: widget.store.sources.isEmpty
-                          ? null
-                          : _openPhoneSearch,
-                    ),
-                ],
-                PopupMenuButton<String>(
-                  key: const ValueKey('home-more-menu'),
-                  tooltip: '更多',
-                  // Explicitly focus the user-management entry on first open.
-                  initialValue: 'users',
-                  requestFocus: true,
-                  onOpened: _homePopupOpened,
-                  onCanceled: _homePopupCanceled,
-                  onSelected: (value) {
-                    _homePopupSelected();
-                    if (value == 'settings') {
-                      Navigator.push<void>(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => SettingsScreen(
-                            repository: widget.repository,
-                            store: widget.store,
-                          ),
-                        ),
-                      ).whenComplete(
-                        () => _resetBackConfirmation(ignoreTrailingBack: true),
-                      );
-                    } else if (value == 'users') {
-                      Navigator.push<void>(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => ProfilesScreen(store: widget.store),
-                        ),
-                      ).whenComplete(
-                        () => _resetBackConfirmation(ignoreTrailingBack: true),
-                      );
-                    } else if (value == 'display') {
-                      _chooseDisplayMode();
-                    } else if (value == 'about') {
-                      unawaited(_showAboutDtv());
-                    }
+                if (television && !wideControls)
+                  IconButton(
+                    key: const ValueKey('phone-qr-search'),
+                    tooltip: '手機掃描 QR Code',
+                    icon: const Icon(Icons.qr_code_2_rounded),
+                    onPressed: widget.store.sources.isEmpty
+                        ? null
+                        : _openPhoneSearch,
+                  ),
+              ],
+              if (_isCatalogTab && !_showRecommendations)
+                IconButton(
+                  key: const ValueKey('home-refresh'),
+                  tooltip: '重新整理',
+                  onPressed: () {
+                    DiaryService.add(
+                      '[Catalog] manual_refresh group=${_group.id} '
+                      'category=$_category',
+                    );
+                    unawaited(_load(force: true));
+                    unawaited(_loadCategories(force: true));
                   },
-                  itemBuilder: (_) => [
-                    PopupMenuItem(
-                      value: 'users',
-                      child: Focus(
-                        key: const ValueKey('home-more-users-focus'),
-                        focusNode: _homePopupUsersFocus,
-                        onKeyEvent: (node, event) {
-                          final key = event.logicalKey;
-                          if (event is KeyDownEvent &&
-                              (key == LogicalKeyboardKey.select ||
-                                  key == LogicalKeyboardKey.enter ||
-                                  key == LogicalKeyboardKey.numpadEnter ||
-                                  key == LogicalKeyboardKey.space)) {
-                            Navigator.of(context).pop('users');
-                            return KeyEventResult.handled;
-                          }
-                          return KeyEventResult.ignored;
-                        },
-                        child: const Text('使用者管理'),
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'settings',
-                      child: Text('設定與備份'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'display',
-                      child: Text('介面模式'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'about',
-                      child: Text('關於$appName'),
-                    ),
-                  ],
+                  icon: const Icon(Icons.refresh_rounded),
                 ),
+              PopupMenuButton<String>(
+                key: const ValueKey('home-more-menu'),
+                tooltip: '更多',
+                // Explicitly focus the user-management entry on first open.
+                initialValue: 'users',
+                requestFocus: true,
+                onOpened: _homePopupOpened,
+                onCanceled: _homePopupCanceled,
+                onSelected: (value) {
+                  _homePopupSelected();
+                  if (value == 'settings') {
+                    Navigator.push<bool>(
+                          context,
+                          MaterialPageRoute<bool>(
+                            builder: (_) => SettingsScreen(
+                              repository: widget.repository,
+                              store: widget.store,
+                            ),
+                          ),
+                        )
+                        .then<void>((cacheCleared) {
+                          if (cacheCleared == true &&
+                              mounted &&
+                              _isCatalogTab &&
+                              !_showRecommendations) {
+                            unawaited(_load(force: true));
+                            unawaited(_loadCategories(force: true));
+                          }
+                        })
+                        .whenComplete(
+                          () =>
+                              _resetBackConfirmation(ignoreTrailingBack: true),
+                        );
+                  } else if (value == 'users') {
+                    Navigator.push<void>(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => ProfilesScreen(store: widget.store),
+                      ),
+                    ).whenComplete(
+                      () => _resetBackConfirmation(ignoreTrailingBack: true),
+                    );
+                  } else if (value == 'display') {
+                    _chooseDisplayMode();
+                  } else if (value == 'about') {
+                    unawaited(_showAboutDtv());
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'users',
+                    child: Focus(
+                      key: const ValueKey('home-more-users-focus'),
+                      focusNode: _homePopupUsersFocus,
+                      onKeyEvent: (node, event) {
+                        final key = event.logicalKey;
+                        if (event is KeyDownEvent &&
+                            (key == LogicalKeyboardKey.select ||
+                                key == LogicalKeyboardKey.enter ||
+                                key == LogicalKeyboardKey.numpadEnter ||
+                                key == LogicalKeyboardKey.space)) {
+                          Navigator.of(context).pop('users');
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: const Text('使用者管理'),
+                    ),
+                  ),
+                  const PopupMenuItem(value: 'settings', child: Text('設定與備份')),
+                  const PopupMenuItem(value: 'display', child: Text('介面模式')),
+                  const PopupMenuItem(
+                    value: 'about',
+                    child: Text('關於$appName'),
+                  ),
+                ],
+              ),
               const SizedBox(width: 8),
             ],
           ),
@@ -2273,8 +2346,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   const VerticalDivider(width: 1, thickness: 1),
                 ],
                 Expanded(
-                  child: (_isCatalogTab ||
-                          _searchResultsOnCurrentTab)
+                  child: (_isCatalogTab || _searchResultsOnCurrentTab)
                       ? widget.store.sources.isEmpty
                             ? const StatusPanel(
                                 title: '暫無可用片源',
@@ -2333,20 +2405,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (!AppLayout.isDesktopPlatform) return scaffold;
           return CallbackShortcuts(
             bindings: {
-              const SingleActivator(LogicalKeyboardKey.digit1, control: true):
-                  () => _desktopNavigate(0),
-              const SingleActivator(LogicalKeyboardKey.digit2, control: true):
-                  () => _desktopNavigate(1),
-              const SingleActivator(LogicalKeyboardKey.digit3, control: true):
-                  () => _desktopNavigate(2),
-              const SingleActivator(LogicalKeyboardKey.digit4, control: true):
-                  () => _desktopNavigate(4),
-              const SingleActivator(LogicalKeyboardKey.digit5, control: true):
-                  () => _desktopNavigate(5),
-              const SingleActivator(LogicalKeyboardKey.digit6, control: true):
-                  () => _desktopNavigate(6),
-              const SingleActivator(LogicalKeyboardKey.digit7, control: true):
-                  () => _desktopNavigate(7),
+              const SingleActivator(
+                LogicalKeyboardKey.digit1,
+                control: true,
+              ): () =>
+                  _desktopNavigate(0),
+              const SingleActivator(
+                LogicalKeyboardKey.digit2,
+                control: true,
+              ): () =>
+                  _desktopNavigate(1),
+              const SingleActivator(
+                LogicalKeyboardKey.digit3,
+                control: true,
+              ): () =>
+                  _desktopNavigate(2),
+              const SingleActivator(
+                LogicalKeyboardKey.digit4,
+                control: true,
+              ): () =>
+                  _desktopNavigate(4),
+              const SingleActivator(
+                LogicalKeyboardKey.digit5,
+                control: true,
+              ): () =>
+                  _desktopNavigate(5),
+              const SingleActivator(
+                LogicalKeyboardKey.digit6,
+                control: true,
+              ): () =>
+                  _desktopNavigate(6),
+              const SingleActivator(
+                LogicalKeyboardKey.digit7,
+                control: true,
+              ): () =>
+                  _desktopNavigate(7),
               const SingleActivator(LogicalKeyboardKey.keyF, control: true):
                   _focusDesktopSearch,
               const SingleActivator(LogicalKeyboardKey.keyK, control: true):
@@ -2404,9 +2497,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final currentName = uiTraditional(_group.name);
     return PopupMenuButton<Object>(
       key: ValueKey(keyName),
-      tooltip: canSwitch || canManage
-          ? '切換片源／片源管理'
-          : '目前片源：$currentName',
+      tooltip: canSwitch || canManage ? '切換片源／片源管理' : '目前片源：$currentName',
       enabled: canSwitch || canManage,
       onOpened: _homePopupOpened,
       onCanceled: _homePopupCanceled,
@@ -2461,7 +2552,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                  if (canSwitch || canManage) const Icon(Icons.expand_more_rounded),
+                  if (canSwitch || canManage)
+                    const Icon(Icons.expand_more_rounded),
                 ],
               ),
             )
@@ -2495,9 +2587,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(width: 6),
                   ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: compact ? 112 : 160,
-                    ),
+                    constraints: BoxConstraints(maxWidth: compact ? 112 : 160),
                     child: Text(
                       currentName,
                       maxLines: 1,
@@ -2637,11 +2727,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: const Color(0x5538C7FF), width: 1),
         boxShadow: const [
-          BoxShadow(
-            color: Color(0x222E9BFF),
-            blurRadius: 20,
-            spreadRadius: 1,
-          ),
+          BoxShadow(color: Color(0x222E9BFF), blurRadius: 20, spreadRadius: 1),
         ],
       ),
       child: ClipRRect(
@@ -2677,7 +2763,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: const Color(0xFFD7EAF4),
-                            fontSize: (height * .09).clamp(12.0, 17.0).toDouble(),
+                            fontSize: (height * .09)
+                                .clamp(12.0, 17.0)
+                                .toDouble(),
                             fontWeight: FontWeight.w700,
                             letterSpacing: 0.5,
                           ),
@@ -2689,7 +2777,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: const Color(0xFF70CFFF),
-                            fontSize: (height * .072).clamp(10.0, 13.5).toDouble(),
+                            fontSize: (height * .072)
+                                .clamp(10.0, 13.5)
+                                .toDouble(),
                             fontWeight: FontWeight.w600,
                             letterSpacing: 0.2,
                           ),
@@ -2725,7 +2815,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _selectCatalogTab(int tab) {
     final wasSearchResults = _searchResultsOnCurrentTab;
-    final shouldReload = _catalogNeedsReload ||
+    final shouldReload =
+        _catalogNeedsReload ||
         _items.isEmpty ||
         wasSearchResults ||
         _category.isNotEmpty ||
@@ -2811,8 +2902,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final theme = Theme.of(context);
 
     KeyEventResult handleNavigationKey(FocusNode node, KeyEvent event) {
-      if (!television ||
-          (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+      if (!television || (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
         return KeyEventResult.ignored;
       }
       final activeIndex = entries.indexWhere(
@@ -2867,9 +2957,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           key: ValueKey('side-nav-${entry.tab}'),
           focusNode: _navigationFocusNodes.putIfAbsent(
             entry.tab,
-            () => FocusNode(
-              debugLabel: 'D TV navigation ${entry.tab}',
-            ),
+            () => FocusNode(debugLabel: 'D TV navigation ${entry.tab}'),
           ),
           autofocus: television && selected,
           selected: selected,
@@ -2915,8 +3003,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         style: TextStyle(
                           fontSize: labelSize,
                           height: 1.12,
-                          fontWeight:
-                              selected ? FontWeight.w800 : FontWeight.w500,
+                          fontWeight: selected
+                              ? FontWeight.w800
+                              : FontWeight.w500,
                           color: selected
                               ? theme.colorScheme.onPrimaryContainer
                               : theme.colorScheme.onSurface,
@@ -2944,8 +3033,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           style: TextStyle(
                             fontSize: labelSize,
                             height: 1.1,
-                            fontWeight:
-                                selected ? FontWeight.w700 : FontWeight.w500,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w500,
                             color: selected
                                 ? theme.colorScheme.onPrimaryContainer
                                 : theme.colorScheme.onSurface,
@@ -2979,10 +3069,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: SizedBox(
             width: sideWidth,
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 7,
-                vertical: 6,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
               child: television
                   ? SingleChildScrollView(
                       child: Column(
@@ -3044,9 +3131,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               focusNode: _desktopSearchFocus,
               autofocus: true,
               hint: _searchHint,
-              suggestions: _searchSuggestions
-                  ? widget.repository.suggestions
-                  : null,
+              suggestions: _suggestionsClosure,
               onChanged: _searchChanged,
               onCancel: () => unawaited(widget.repository.cancelSuggestions()),
               onSearch: _submitSearch,
@@ -3119,7 +3204,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             key: ValueKey('filters-${_group.id}'),
             categories: _displayCategories,
             category: _displayCategory,
-            error: _categoriesError == null ? null : uiTraditional(_categoriesError!),
+            error: _categoriesError == null
+                ? null
+                : uiTraditional(_categoriesError!),
             onCategory: _changeCategory,
             onRetry: () => _loadCategories(force: true),
             trailing: Row(
@@ -3127,7 +3214,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: [
                 IconButton(
                   key: const ValueKey('catalog-sort-button'),
-                  tooltip: catalogSortButtonTooltip(widget.store.catalogView, _items, duoduoCatalog: _isDuoduoCatalog),
+                  tooltip: catalogSortButtonTooltip(
+                    widget.store.catalogView,
+                    _items,
+                    duoduoCatalog: _isDuoduoCatalog,
+                  ),
                   onPressed: _chooseCatalogView,
                   icon: const Icon(Icons.sort_rounded),
                 ),
@@ -3157,6 +3248,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         else ...[
           if (_loading && _items.isNotEmpty)
             const LinearProgressIndicator(minHeight: 2),
+          // Stale cache paints first; a failed refresh must still surface
+          // as a formal error with retry instead of silently looking
+          // current.
+          if (!_loading && _items.isNotEmpty && _error != null)
+            Container(
+              key: const ValueKey('catalog-warning-banner'),
+              width: double.infinity,
+              color: Theme.of(context).colorScheme.errorContainer,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.wifi_off_rounded,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.onErrorContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      uiTraditional(_error!),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _load(force: true),
+                    child: const Text('重試'),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: GestureDetector(
               onHorizontalDragEnd: television ? null : _swipeCategory,
@@ -3176,7 +3301,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       title: '暫時無法載入',
                       message: uiTraditional(_error!),
                       onRetry: () => _load(force: true),
-                      secondaryAction: null,
                       icon: Icons.wifi_off_rounded,
                     )
                   : items.isEmpty
@@ -3228,71 +3352,70 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ? 16.0
                             : 24.0;
                         final gridWidth = constraints.maxWidth - 2 * padding;
-                        final gridColumns = _posterColumns(constraints.maxWidth);
+                        final gridColumns = _posterColumns(
+                          constraints.maxWidth,
+                        );
                         const gridSpacing = 14.0;
                         final tileWidth =
                             (gridWidth - (gridColumns - 1) * gridSpacing) /
-                                gridColumns;
+                            gridColumns;
                         return CustomScrollView(
-                            controller: _scroll,
-                            physics: const AlwaysScrollableScrollPhysics(),
-                            slivers: [
-                              SliverPadding(
-                                padding: EdgeInsets.fromLTRB(
-                                  padding,
-                                  0,
-                                  padding,
-                                  16,
-                                ),
-                                sliver: SliverGrid(
-                                  gridDelegate: desktopWide
-                                      ? SliverGridDelegateWithFixedCrossAxisCount(
-                                          crossAxisCount: gridColumns,
-                                          mainAxisExtent: DramaTile.extentFor(
-                                            context,
-                                            tileWidth,
-                                          ),
-                                          crossAxisSpacing: gridSpacing,
-                                          mainAxisSpacing: gridSpacing,
-                                        )
-                                      : dramaGridDelegate(
+                          controller: _scroll,
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          slivers: [
+                            SliverPadding(
+                              padding: EdgeInsets.fromLTRB(
+                                padding,
+                                0,
+                                padding,
+                                16,
+                              ),
+                              sliver: SliverGrid(
+                                gridDelegate: desktopWide
+                                    ? SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: gridColumns,
+                                        mainAxisExtent: DramaTile.extentFor(
                                           context,
-                                          gridWidth,
+                                          tileWidth,
                                         ),
-                                  delegate: SliverChildBuilderDelegate(
-                                    (_, index) => _catalogTile(items[index]),
-                                    childCount: items.length,
-                                  ),
+                                        crossAxisSpacing: gridSpacing,
+                                        mainAxisSpacing: gridSpacing,
+                                      )
+                                    : dramaGridDelegate(context, gridWidth),
+                                delegate: SliverChildBuilderDelegate(
+                                  (_, index) => _catalogTile(items[index]),
+                                  childCount: items.length,
                                 ),
                               ),
-                              SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(bottom: 24),
-                                  child: Center(
-                                    child: _loadingMore
-                                        ? const CircularProgressIndicator()
-                                        : _hiddenItems || _hasMore
-                                        ? OutlinedButton.icon(
-                                            onPressed: _showMore,
-                                            icon: const Icon(
-                                              Icons.expand_more_rounded,
-                                            ),
-                                            label: const Text('載入更多'),
-                                          )
-                                        : Text(
-                                            '已經看到這裡的全部劇集',
-                                            style: TextStyle(
-                                              color: Theme.of(
-                                                context,
-                                              ).colorScheme.onSurfaceVariant,
-                                              fontSize: 12,
-                                            ),
+                            ),
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 24),
+                                child: Center(
+                                  child: _loadingMore
+                                      ? const CircularProgressIndicator()
+                                      : _hiddenItems || _hasMore
+                                      ? OutlinedButton.icon(
+                                          onPressed: _showMore,
+                                          icon: const Icon(
+                                            Icons.expand_more_rounded,
                                           ),
-                                  ),
+                                          label: const Text('載入更多'),
+                                        )
+                                      : Text(
+                                          '已經看到這裡的全部劇集',
+                                          style: TextStyle(
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.onSurfaceVariant,
+                                            fontSize: 12,
+                                          ),
+                                        ),
                                 ),
                               ),
-                            ],
-                          );
+                            ),
+                          ],
+                        );
                       },
                     ),
             ),
@@ -3312,7 +3435,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       case FormFactor.window:
         return desktopPosterColumnsForWidth(width);
       case FormFactor.television:
-        return width >= 620 ? 5 : width >= 420 ? 3 : 2;
+        return width >= 620
+            ? 5
+            : width >= 420
+            ? 3
+            : 2;
     }
   }
 
@@ -3340,7 +3467,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 }
 
-
 class _DtvBannerBackdropPainter extends CustomPainter {
   const _DtvBannerBackdropPainter();
 
@@ -3360,16 +3486,27 @@ class _DtvBannerBackdropPainter extends CustomPainter {
       ..moveTo(size.width * .46, 0)
       ..lineTo(size.width, 0)
       ..lineTo(size.width, size.height * .43)
-      ..cubicTo(size.width * .80, size.height * .28,
-          size.width * .64, size.height * .21, size.width * .46, 0)
+      ..cubicTo(
+        size.width * .80,
+        size.height * .28,
+        size.width * .64,
+        size.height * .21,
+        size.width * .46,
+        0,
+      )
       ..close();
     canvas.drawPath(upperGlow, Paint()..color = const Color(0x1838A9FF));
 
     final wave = Path()
       ..moveTo(size.width * .30, size.height * 1.06)
-      ..cubicTo(size.width * .55, size.height * .98,
-          size.width * .66, size.height * .24,
-          size.width * 1.06, size.height * .12);
+      ..cubicTo(
+        size.width * .55,
+        size.height * .98,
+        size.width * .66,
+        size.height * .24,
+        size.width * 1.06,
+        size.height * .12,
+      );
     canvas.drawPath(
       wave,
       Paint()
@@ -3381,9 +3518,14 @@ class _DtvBannerBackdropPainter extends CustomPainter {
 
     final thinWave = Path()
       ..moveTo(size.width * .43, size.height * 1.04)
-      ..cubicTo(size.width * .70, size.height * .87,
-          size.width * .77, size.height * .42,
-          size.width * 1.04, size.height * .34);
+      ..cubicTo(
+        size.width * .70,
+        size.height * .87,
+        size.width * .77,
+        size.height * .42,
+        size.width * 1.04,
+        size.height * .34,
+      );
     canvas.drawPath(
       thinWave,
       Paint()
@@ -3394,9 +3536,14 @@ class _DtvBannerBackdropPainter extends CustomPainter {
 
     final lowerGlow = Path()
       ..moveTo(size.width * .52, size.height)
-      ..cubicTo(size.width * .72, size.height * .88,
-          size.width * .80, size.height * .62,
-          size.width, size.height * .58)
+      ..cubicTo(
+        size.width * .72,
+        size.height * .88,
+        size.width * .80,
+        size.height * .62,
+        size.width,
+        size.height * .58,
+      )
       ..lineTo(size.width, size.height)
       ..close();
     canvas.drawPath(

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,11 +19,14 @@ class _SeriesFixtureRepository extends FixtureRepository {
   final List<DramaSeason> seasonRows;
   final List<Episode> episodes;
   String lastDetailId = '';
+  Completer<void>? detailGate;
 
   @override
   Future<DramaDetail> detail(Drama drama) async {
     detailCalls++;
     lastDetailId = drama.id;
+    final gate = detailGate;
+    if (gate != null) await gate.future;
     return DramaDetail(drama, episodes);
   }
 
@@ -34,6 +39,63 @@ class _SeriesFixtureRepository extends FixtureRepository {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Ikanbot movie merge clears stale episode count metadata', () {
+    const cached = Drama(
+      id: 'ikanbot:movie-1',
+      source: 'ikanbot',
+      title: '電影測試',
+      episodes: 31,
+      episodesVerified: true,
+      category: '電影',
+    );
+    const fresh = Drama(
+      id: 'ikanbot:movie-1',
+      source: 'ikanbot',
+      title: '電影測試',
+      category: '電影',
+    );
+    final merged = cached.merge(fresh);
+    expect(merged.episodes, 0);
+    expect(merged.episodesVerified, isFalse);
+  });
+
+  testWidgets('Ikanbot movie choices use source labels instead of episode numbers', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const movie = Drama(
+      id: 'ikanbot:movie-ui-test',
+      source: 'ikanbot',
+      title: '測試電影',
+      category: '電影',
+      episodes: 31,
+    );
+    final repository = _SeriesFixtureRepository(const [], episodes: [
+      Episode({'title': '國語版', 'currentEpisode': 1}, 1),
+      Episode({'title': '日語版', 'currentEpisode': 2}, 2),
+      Episode({'title': '片源 2（來源乙）', 'currentEpisode': 3}, 3),
+    ]);
+    await tester.pumpWidget(
+      AppLayout(
+        television: false,
+        formFactor: FormFactor.phone,
+        child: MaterialApp(
+          home: DetailScreen(drama: movie, repository: repository, store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('片源 · 3 個選項'), findsOneWidget);
+    expect(find.text('國語版'), findsOneWidget);
+    expect(find.text('日語版'), findsOneWidget);
+    expect(find.text('片源 2（來源乙）'), findsOneWidget);
+    expect(find.text('選集 · 3 集'), findsNothing);
+    expect(find.text('共 31 集'), findsNothing);
+    expect(find.text('第 1 集'), findsNothing);
+    expect(find.text('播放電影'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'TV can select an upcoming Redfruit season when current season has no episodes',
@@ -230,7 +292,39 @@ void main() {
     },
   );
 
-  test('native season lookup is currently limited to Redfruit and Duoduo', () {
+  testWidgets('Redfruit seasons appear before the episode list finishes', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const first = Drama(id: 'hongguo:1001', source: 'hongguo', title: '第一季');
+    const second = Drama(id: 'hongguo:1002', source: 'hongguo', title: '第二季');
+    final repository = _SeriesFixtureRepository(const [
+      DramaSeason(drama: first, number: 1, label: '第1季'),
+      DramaSeason(drama: second, number: 2, label: '第2季'),
+    ]);
+    final gate = Completer<void>();
+    repository.detailGate = gate;
+    await tester.pumpWidget(
+      AppLayout(
+        television: true,
+        formFactor: FormFactor.television,
+        child: MaterialApp(
+          home: DetailScreen(drama: first, repository: repository, store: store),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(gate.isCompleted, isFalse);
+    expect(find.byKey(const ValueKey('official-season-hongguo:1002')), findsOneWidget);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('official-season-hongguo:1002')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('season lookup is limited to Redfruit, Duoduo and the JS module', () {
+    expect(supportsNativeSeriesSeasons('hongguo'), isTrue);
     expect(supportsNativeSeriesSeasons('hongguo'), isTrue);
     expect(supportsNativeSeriesSeasons('duoduo'), isTrue);
     for (final source in SourceSite.knownValues) {
@@ -242,4 +336,71 @@ void main() {
       );
     }
   });
+  testWidgets(
+    'iKanBot keeps all episodes and hides manual playback-line selection',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      const drama = Drama(
+        id: 'ikanbot:1023900',
+        source: 'ikanbot',
+        title: '愛看多線測試',
+        episodes: 3,
+      );
+      final repository = _SeriesFixtureRepository(
+        const [],
+        episodes: [
+          Episode({
+            'id': 'ikanbot:1023900:1',
+            'title': '第1集',
+            'currentEpisode': 1,
+            'playLine': '1080P',
+          }, 1),
+          Episode({
+            'id': 'ikanbot:1023900:2',
+            'title': '第2集',
+            'currentEpisode': 2,
+            'playLine': '720P',
+          }, 2),
+          Episode({
+            'id': 'ikanbot:1023900:3',
+            'title': '第3集',
+            'currentEpisode': 3,
+            'playLine': '480P',
+          }, 3),
+        ],
+      );
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        AppLayout(
+          television: true,
+          formFactor: FormFactor.television,
+          child: MaterialApp(
+            home: DetailScreen(
+              drama: drama,
+              repository: repository,
+              store: store,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('播放線路'), findsNothing);
+      for (final episode in [1, 2, 3]) {
+        expect(
+          find.byKey(ValueKey('episode-$episode')),
+          findsOneWidget,
+          reason: 'episode $episode must remain visible across source lines',
+        );
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
+
 }

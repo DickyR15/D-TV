@@ -54,8 +54,27 @@ func parseHuangguoSortDetail(body, pageURL string, patch Drama) (Drama, error) {
 			}
 			matched = true
 			patch.Title = row.Name
-			if address := firstNonEmpty(providerCoverAddress(row.Image, pageURL), providerCoverAddress(row.Thumbnail, pageURL)); address != "" {
-				patch.Cover, patch.CoverURL = address, address
+			posterAddresses := append(
+				providerCoverAddresses(row.Image, pageURL),
+				providerCoverAddresses(row.Thumbnail, pageURL)...,
+			)
+			posterAddresses = nativeUniqueCoverAddresses(posterAddresses...)
+			if len(posterAddresses) > 0 {
+				// Cover is intentionally an any value because provider APIs may
+				// return a URL string, a nested image object, or a list. Resolve
+				// the existing value before replacing it so every valid prior
+				// poster remains a string fallback candidate.
+				previousCovers := providerCoverAddresses(patch.Cover, pageURL)
+				primaryCover := posterAddresses[0]
+				patch.Cover, patch.CoverURL = primaryCover, primaryCover
+				candidates := nativeCoverBackupAddresses(posterAddresses)
+				candidates = append(candidates, patch.CoverCandidates...)
+				for _, previousCover := range previousCovers {
+					if previousCover != "" && previousCover != primaryCover {
+						candidates = append(candidates, previousCover)
+					}
+				}
+				patch.CoverCandidates = nativeUniqueCoverAddresses(candidates...)
 			}
 			if date := providerReleaseDate(firstNonEmpty(row.Uploaded, row.Published)); date != "" && (patch.OnlineDate == "" || row.Type == "VideoObject") {
 				patch.OnlineDate = date

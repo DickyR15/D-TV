@@ -2,6 +2,16 @@ import 'models.dart';
 
 enum PlaybackRecoveryAction { alternative, refresh, recreatePlayer, stop }
 
+/// Manual restart must not inherit the failed stream's saved seek position.
+double playbackRetryPosition(
+  double currentPosition, {
+  bool fromBeginning = false,
+}) => fromBeginning ? 0.0 : currentPosition;
+
+/// A public clip must not inherit the resume point of a full episode.
+double playbackInitialPosition(PlaybackPlan plan, double requestedPosition) =>
+    plan.fullEpisodeUnverified ? 0.0 : requestedPosition;
+
 /// A completion event without duration metadata is not automatically a failure.
 /// Some short-drama sources omit duration but still report a valid final position.
 bool playbackCompletionNeedsRecovery({
@@ -13,12 +23,10 @@ bool playbackCompletionNeedsRecovery({
 }
 
 class PlaybackRecovery {
-  PlaybackRecovery({
-    DateTime Function()? now,
-    int? maxAlternativeAttempts,
-  }) : _now = now ?? DateTime.now,
-       _maxAlternativeAttempts =
-           maxAlternativeAttempts ?? PlaybackRecovery.maxAlternativeAttempts;
+  PlaybackRecovery({DateTime Function()? now, int? maxAlternativeAttempts})
+    : _now = now ?? DateTime.now,
+      _maxAlternativeAttempts =
+          maxAlternativeAttempts ?? PlaybackRecovery.maxAlternativeAttempts;
 
   // Desktop retains the broader route sweep. Android ExoPlayer gets a short,
   // bounded sweep so unsupported or consistently failing routes cannot keep
@@ -101,7 +109,8 @@ class PlaybackRecoveryStability {
     required bool completed,
     required DateTime now,
   }) {
-    final healthy = position > Duration.zero &&
+    final healthy =
+        position > Duration.zero &&
         playing &&
         !buffering &&
         intendedToPlay &&
@@ -119,8 +128,7 @@ class PlaybackRecoveryStability {
     }
     _lastPosition = position;
     final lastProgress = _lastProgressAt;
-    if (lastProgress == null ||
-        now.difference(lastProgress) > maxNoProgress) {
+    if (lastProgress == null || now.difference(lastProgress) > maxNoProgress) {
       _healthySince = null;
       return false;
     }
@@ -141,10 +149,24 @@ class PlaybackHealth {
   // alternate timeout before MPV could initialize. Parser/open errors still
   // trigger immediate recovery, so this grace period is for slow, live routes.
   static const startupStallTimeout = Duration(seconds: 16);
-  static const alternativeStartupStallTimeout = Duration(seconds: 14);
+  // Multi-route sources fail over sooner: an alternate route (or a
+  // multi-line source's first route) that yields nothing in 8 seconds is
+  // replaced instead of holding the loading overlay for 12-14 seconds.
+  static const alternativeStartupStallTimeout = Duration(seconds: 8);
 
   static Duration startupTimeoutForRoute(int routeIndex) =>
       routeIndex <= 0 ? startupStallTimeout : alternativeStartupStallTimeout;
+
+  static Duration startupTimeoutForSource(String source, int routeIndex) {
+    final normalized = source.trim().toLowerCase();
+    if (routeIndex <= 0 && normalized == 'duoduo') {
+      // This provider can return a syntactically valid first URL that never
+      // yields playable bytes. It has alternate routes, so keep only a
+      // short grace window, then let the same-episode route fallback run.
+      return alternativeStartupStallTimeout;
+    }
+    return startupTimeoutForRoute(routeIndex);
+  }
 
   Duration? _position;
   Duration? _highestBuffer;
@@ -168,6 +190,7 @@ class PlaybackHealth {
     required bool foreground,
     required DateTime now,
     int routeIndex = 0,
+    String source = '',
   }) {
     if (!intendedToPlay || !foreground) {
       _position = position;
@@ -183,10 +206,8 @@ class PlaybackHealth {
     // duration metadata can be revised while a stream is stuck; treating every
     // value change as progress can suppress failover indefinitely.
     final positionChanged = _position != null && position != _position;
-    final discoveredDuration =
-        !_durationDiscovered && duration > Duration.zero;
-    final bufferAdvanced =
-        _highestBuffer == null || buffer > _highestBuffer!;
+    final discoveredDuration = !_durationDiscovered && duration > Duration.zero;
+    final bufferAdvanced = _highestBuffer == null || buffer > _highestBuffer!;
 
     if (positionChanged) _lastPositionProgress = now;
     if (positionChanged || discoveredDuration || bufferAdvanced) {
@@ -205,7 +226,7 @@ class PlaybackHealth {
     final waitingForInitialMedia =
         position == Duration.zero && duration == Duration.zero;
     final timeout = waitingForInitialMedia
-        ? startupTimeoutForRoute(routeIndex)
+        ? startupTimeoutForSource(source, routeIndex)
         : stallTimeout;
     return noPositionProgress || now.difference(_lastProgress!) >= timeout;
   }

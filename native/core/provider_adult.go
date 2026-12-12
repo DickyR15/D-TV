@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -17,8 +17,7 @@ import (
 )
 
 const (
-	missAVBaseURL  = "https://missav.ws"
-	supJavBaseURL  = "https://supjav.com"
+	missAVBaseURL  = "https://missav.live"
 	adultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
@@ -28,144 +27,64 @@ var (
 	adultMetaPattern   = regexp.MustCompile("(?is)<meta\\b[^>]*>")
 	adultTagPattern    = regexp.MustCompile("(?is)<[^>]+>")
 	adultM3U8Pattern   = regexp.MustCompile("(?i)https?://[^\"'<>\\s]+\\.m3u8(?:\\?[^\"'<>\\s]*)?")
-	adultPackerPattern = regexp.MustCompile("(?s)eval\\(function\\(p,a,c,k,e,d\\)\\{.*?\\}\\('([^']*)',\\s*(\\d+),\\s*(\\d+),\\s*'([^']*)'\\.split\\('\\|'\\)")
+	adultMissAVMediaPattern = regexp.MustCompile("(?i)https?://surrit\\.com/[0-9a-f-]{36}/playlist\\.m3u8(?:\\?[^\\\"'<>\\s]*)?")
+	adultPackerPattern = regexp.MustCompile("(?s)eval\\(function\\(p,a,c,k,e,(?:d|r)\\)\\{.*?\\}\\('((?:[^'\\\\]|\\\\.)*)',\\s*(\\d+),\\s*(\\d+),\\s*'((?:[^'\\\\]|\\\\.)*)'\\.split\\('\\|'\\)")
 	adultWordPattern   = regexp.MustCompile("\\b([0-9a-zA-Z_]+)\\b")
-	adultSlugPattern   = regexp.MustCompile("(?i)^[a-z0-9][a-z0-9_-]{0,127}$")
+	adultCSSImagePattern = regexp.MustCompile("(?i)url\\(([^)]+)\\)")
+	adultMissAVGenrePath = regexp.MustCompile("(?i)/(?:dm[0-9]+/)?cn/genres/([^/?#]+)/?$")
+	adultSlugPattern   = regexp.MustCompile("(?i)^[a-z0-9][a-z0-9._-]{0,127}$")
 )
 
 func adultSourceName(source string) string {
-	switch canonicalProviderSource(source) {
-	case sourceMissAV:
-		return "MissAV"
-	case sourceSupJav:
-		return "SupJav"
-	default:
-		return "進階片源"
-	}
+	if canonicalProviderSource(source) == sourceMissAV { return "MissAV" }
+	return extraAdultSourceName(source)
 }
 
 func adultProviderBaseURL(source string) string {
-	switch canonicalProviderSource(source) {
-	case sourceMissAV:
-		return missAVBaseURL
-	case sourceSupJav:
-		return supJavBaseURL
-	default:
-		return ""
-	}
+	if canonicalProviderSource(source) == sourceMissAV { return missAVBaseURL }
+	return extraAdultBaseURL(source)
 }
 
 func adultProviderCategories(source string) []nativeCategory {
-	switch canonicalProviderSource(source) {
-	case sourceMissAV:
-		return []nativeCategory{
-			{ID: "today-hot", Name: "今日熱門"},
-			{ID: "weekly-hot", Name: "本週熱門"},
-			{ID: "monthly-hot", Name: "本月熱門"},
-			{ID: "chinese-subtitle", Name: "中文字幕"},
-			{ID: "new", Name: "最近更新"},
-			{ID: "release", Name: "新作上市"},
-			{ID: "uncensored-leak", Name: "無碼流出"},
-		}
-	case sourceSupJav:
-		return []nativeCategory{
-			{ID: "popular", Name: "熱門總榜"},
-			{ID: "weekly-hot", Name: "本週熱門"},
-			{ID: "monthly-hot", Name: "本月熱門"},
-			{ID: "uncensored-jav", Name: "無碼"},
-			{ID: "censored-jav", Name: "有碼"},
-			{ID: "amateur", Name: "素人"},
-			{ID: "chinese-subtitles", Name: "中文字幕"},
-			{ID: "english-subtitles", Name: "英文字幕"},
-			{ID: "reducing-mosaic", Name: "破壞版"},
-		}
-	default:
-		return nil
+	if canonicalProviderSource(source) != sourceMissAV { return extraAdultCategoriesFor(source) }
+	return []nativeCategory{
+		{ID: "today-hot", Name: "今日熱門"},
+		{ID: "weekly-hot", Name: "本週熱門"},
+		{ID: "monthly-hot", Name: "本月熱門"},
+		{ID: "chinese-subtitle", Name: "中文字幕"},
+		{ID: "new", Name: "最近更新"},
+		{ID: "release", Name: "新作上市"},
+		{ID: "uncensored-leak", Name: "無碼流出"},
 	}
 }
 
 func validAdultProviderCategory(source, category string) bool {
-	if category == "" {
-		return true
-	}
-	for _, item := range adultProviderCategories(source) {
-		if item.ID == category {
-			return true
-		}
-	}
-	return false
+	source = canonicalProviderSource(source)
+	if source != sourceMissAV { return extraAdultValidCategory(source, category) }
+	return category == "" || adultSlugPattern.MatchString(category)
 }
 
 func adultDetailURL(source, sourceID string) string {
 	base := adultProviderBaseURL(source)
 	sourceID = strings.TrimSpace(sourceID)
-	if base == "" || !adultSlugPattern.MatchString(sourceID) {
+	if base == "" || canonicalProviderSource(source) != sourceMissAV ||
+		!adultSlugPattern.MatchString(sourceID) {
 		return ""
 	}
-	switch canonicalProviderSource(source) {
-	case sourceMissAV:
-		if !strings.ContainsAny(sourceID, "0123456789") {
-			return ""
-		}
-		// Current MissAV detail links include a language segment (/en/<code>).
-		// The previous root-level /<code> route no longer consistently
-		// serves the player page.
-		return base + "/en/" + url.PathEscape(sourceID)
-	case sourceSupJav:
-		if _, err := strconv.Atoi(sourceID); err != nil {
-			return ""
-		}
-		return base + "/zh/" + url.PathEscape(sourceID) + ".html"
-	default:
-		return ""
+	for _, category := range adultProviderCategories(sourceMissAV) {
+		if sourceID == category.ID { return "" }
 	}
+	return base + "/cn/" + url.PathEscape(sourceID)
 }
 
 func adultCategoryURL(source, category string) (string, error) {
 	base := adultProviderBaseURL(source)
-	if base == "" || !validAdultProviderCategory(source, category) {
+	if base == "" || canonicalProviderSource(source) != sourceMissAV ||
+		!validAdultProviderCategory(source, category) {
 		return "", errors.New("片源分類無效")
 	}
-	if category == "" {
-		if source == sourceSupJav {
-			return base + "/zh/", nil
-		}
-		return base + "/", nil
-	}
-	if source == sourceMissAV {
-		paths := map[string]string{
-			"today-hot": "/dm298/today-hot",
-			"weekly-hot": "/dm170/weekly-hot",
-			"monthly-hot": "/dm270/monthly-hot",
-			"chinese-subtitle": "/dm278/chinese-subtitle",
-			"new": "/dm539/new",
-			"release": "/dm634/release",
-			"uncensored-leak": "/dm817/uncensored-leak",
-		}
-		if path, ok := paths[category]; ok {
-			return base + path, nil
-		}
-	}
-	if source == sourceSupJav {
-		paths := map[string]string{
-			"popular": "/popular",
-			"weekly-hot": "/popular?sort=week",
-			"monthly-hot": "/popular?sort=month",
-			"uncensored-jav": "/category/uncensored-jav",
-			"censored-jav": "/category/censored-jav",
-			"amateur": "/category/amateur",
-			"chinese-subtitles": "/category/chinese-subtitles",
-			"english-subtitles": "/category/english-subtitles",
-			"reducing-mosaic": "/category/reducing-mosaic",
-		}
-		if path, ok := paths[category]; ok {
-			if strings.HasPrefix(path, "/popular") {
-				return base + path, nil
-			}
-			return base + "/zh" + path, nil
-		}
-	}
-	return "", errors.New("片源分類目前沒有對應網址")
+	if category == "" { return base + "/cn/new", nil }
+	return base + "/cn/genres/" + url.PathEscape(category), nil
 }
 
 func adultAttribute(tag, wanted string) string {
@@ -203,16 +122,20 @@ func adultSafeURL(base, raw, source string) string {
 	host := strings.ToLower(resolved.Hostname())
 	switch canonicalProviderSource(source) {
 	case sourceMissAV:
-		if host != "missav.ai" && host != "www.missav.ai" &&
-			host != "missav.ws" && host != "www.missav.ws" &&
-			host != "missav.live" && host != "www.missav.live" &&
-			host != "missav123.com" && host != "www.missav123.com" {
-			return ""
-		}
+		if host != "missav.ai" && host != "www.missav.ai" && host != "missav.ws" && host != "www.missav.ws" && host != "missav.live" && host != "www.missav.live" && host != "missav123.com" && host != "www.missav123.com" { return "" }
 	case sourceSupJav:
-		if host != "supjav.com" && host != "www.supjav.com" {
+		if host != "supjav.blog" && !strings.HasSuffix(host, ".supjav.blog") &&
+			host != "supjav.com" && !strings.HasSuffix(host, ".supjav.com") &&
+			host != "lk1.supremejav.com" &&
+			host != "playrandom.click" && !strings.HasSuffix(host, ".playrandom.click") {
 			return ""
 		}
+	case sourcePPP:
+		if host != "ppp.porn" && !strings.HasSuffix(host, ".ppp.porn") && host != "cdnlab.live" && !strings.HasSuffix(host, ".cdnlab.live") { return "" }
+	case sourceMadou:
+		if host != "madou.club" && !strings.HasSuffix(host, ".madou.club") { return "" }
+	case source91Porna:
+		if host != "91porna.com" && !strings.HasSuffix(host, ".91porna.com") { return "" }
 	default:
 		return ""
 	}
@@ -237,20 +160,11 @@ func adultSafeImageURL(base, raw string) string {
 }
 
 func adultImageCandidates(fragment, base, source string) []string {
-	seen := map[string]bool{}
-	var result []string
-	for _, tag := range adultImagePattern.FindAllString(fragment, -1) {
-		for _, attr := range []string{"data-original", "data-src", "data-lazy-src", "data-lazyload", "src"} {
-			if raw := adultAttribute(tag, attr); raw != "" {
-				address := adultSafeImageURL(base, raw)
-				if address != "" && !seen[address] {
-					seen[address] = true
-					result = append(result, address)
-				}
-			}
-		}
+	document, err := htmlnet.Parse(strings.NewReader(fragment))
+	if err != nil {
+		return nil
 	}
-	return result
+	return adultNodeImages(document, base, source)
 }
 
 func adultMetaValue(body, wanted string) string {
@@ -298,39 +212,284 @@ func adultHTMLFirst(node *htmlnet.Node, match func(*htmlnet.Node) bool) *htmlnet
 	return found
 }
 
+func adultMissAVDMPathPrefix(value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if !strings.HasPrefix(value, "dm") || len(value) <= 2 {
+		return false
+	}
+	for _, character := range value[2:] {
+		if character < '0' || character > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func adultSourceIDFromHref(raw, base, source string) (string, string) {
+	address := adultSafeURL(base, raw, source)
+	if address == "" {
+		return "", ""
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return "", ""
+	}
+	segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	var slug string
+	switch {
+	case len(segments) == 2 && strings.EqualFold(segments[0], "cn"):
+		slug = segments[1]
+	case len(segments) == 3 && adultMissAVDMPathPrefix(segments[0]) &&
+		strings.EqualFold(segments[1], "cn"):
+		slug = segments[2]
+	default:
+		return "", ""
+	}
+	if !adultSlugPattern.MatchString(slug) {
+		return "", ""
+	}
+	switch strings.ToLower(slug) {
+	case "genres", "search", "new", "videos", "release", "today-hot",
+		"weekly-hot", "monthly-hot":
+		return "", ""
+	}
+	return slug, address
+}
+
 func adultHTMLCardNodes(document *htmlnet.Node, source string) []*htmlnet.Node {
 	var cards []*htmlnet.Node
+	seen := map[*htmlnet.Node]bool{}
 	adultHTMLWalk(document, func(node *htmlnet.Node) {
-		if node.Type != htmlnet.ElementNode {
-			return
-		}
-		if source == sourceSupJav && adultHTMLClass(node, "post") ||
-			source == sourceMissAV && (adultHTMLClass(node, "thumbnail") ||
-				adultHTMLClass(node, "video-item") || adultHTMLClass(node, "group")) {
+		if source == sourceMissAV && node.Type == htmlnet.ElementNode &&
+			node.Data == "div" && adultHTMLClass(node, "thumbnail") && adultHTMLClass(node, "group") &&
+			!seen[node] {
+			seen[node] = true
 			cards = append(cards, node)
 		}
 	})
 	return cards
 }
 
-func adultNodeImages(card *htmlnet.Node, base, source string) []string {
-	seen := map[string]bool{}
-	var covers []string
-	adultHTMLWalk(card, func(node *htmlnet.Node) {
-		if node.Type != htmlnet.ElementNode || node.Data != "img" {
+// adultMissAVCardCandidates keeps the known selector first, then discovers
+// cards from exact detail links when the site's wrapper classes change.
+// Every fallback candidate must contain an image, so navigation and genre
+// links cannot be mistaken for video cards.
+func adultMissAVCardCandidates(document *htmlnet.Node, base string) []*htmlnet.Node {
+	cards := adultHTMLCardNodes(document, sourceMissAV)
+	seen := make(map[*htmlnet.Node]bool, len(cards))
+	for _, card := range cards {
+		seen[card] = true
+	}
+	for _, anchor := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "a"
+	}) {
+		if slug, _ := adultSourceIDFromHref(providerHTMLAttr(anchor, "href"), base, sourceMissAV); slug == "" {
+			continue
+		}
+		candidate := anchor
+		for parent := anchor.Parent; parent != nil; parent = parent.Parent {
+			if parent.Type != htmlnet.ElementNode {
+				continue
+			}
+			switch parent.Data {
+			case "div", "article", "li":
+				if len(adultNodeImages(parent, base, sourceMissAV)) > 0 {
+					candidate = parent
+					break
+				}
+			}
+			if candidate != anchor {
+				break
+			}
+		}
+		if len(adultNodeImages(candidate, base, sourceMissAV)) == 0 || seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		cards = append(cards, candidate)
+	}
+	return cards
+}
+
+func adultImageSrcsetCandidates(raw string) []string {
+	var result []string
+	for _, entry := range strings.Split(raw, ",") {
+		fields := strings.Fields(strings.TrimSpace(entry))
+		if len(fields) == 0 || strings.HasPrefix(strings.ToLower(fields[0]), "data:") {
+			continue
+		}
+		result = append(result, strings.Trim(fields[0], "\\\"'"))
+	}
+	return result
+}
+
+type adultImageChoice struct {
+	address string
+	score   int
+}
+
+var adultImageDimensionPattern = regexp.MustCompile(`^[^0-9]*([0-9]{1,5})`)
+
+func adultImageDimension(value string) int {
+	match := adultImageDimensionPattern.FindStringSubmatch(strings.TrimSpace(value))
+	if len(match) != 2 {
+		return 0
+	}
+	number, _ := strconv.Atoi(match[1])
+	return number
+}
+
+func adultImageCandidateScore(address string, width, height int, context string) int {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return -1
+	}
+	pathValue := strings.ToLower(parsed.EscapedPath())
+	for _, marker := range []string{
+		"flag", "country", "language", "logo", "avatar", "placeholder",
+		"default-cover", "default_cover", "no-image", "no_image", "noimage",
+		"empty", "loading", "sprite", "favicon", "/icons/", "/icon/",
+	} {
+		if strings.Contains(pathValue, marker) {
+			return -1
+		}
+	}
+	if strings.HasSuffix(pathValue, ".svg") {
+		return -1
+	}
+	context = strings.ToLower(context)
+	for _, marker := range []string{
+		"flag", "country", "language", "logo", "avatar", "placeholder",
+		"default-cover", "default_cover", "no-image", "no_image", "noimage",
+		"empty", "loading", "sprite", "favicon", "icon", "badge",
+	} {
+		if strings.Contains(context, marker) {
+			return -1
+		}
+	}
+	score := 0
+	for _, marker := range []string{"poster", "cover", "thumbnail", "thumb", "video-image", "video_cover"} {
+		if strings.Contains(context, marker) {
+			score += 12
+			break
+		}
+	}
+	if width > 0 && height > 0 {
+		if width < 72 || height < 96 {
+			return -1
+		}
+		if height >= width {
+			score += 8
+		} else if width*10 > height*14 {
+			score -= 4
+		}
+	}
+	return score
+}
+
+func adultAppendImageChoice(choices *[]adultImageChoice, base, raw, context string, width, height int) {
+	address := adultSafeImageURL(base, raw)
+	if address == "" {
+		return
+	}
+	score := adultImageCandidateScore(address, width, height, context)
+	if score < 0 {
+		return
+	}
+	for index := range *choices {
+		if (*choices)[index].address == address {
+			if score > (*choices)[index].score {
+				(*choices)[index].score = score
+			}
 			return
 		}
-		for _, attr := range []string{"data-original", "data-src", "data-lazy-src", "data-lazyload", "src"} {
-			if raw := providerHTMLAttr(node, attr); raw != "" {
-				address := adultSafeImageURL(base, raw)
-				if address != "" && !seen[address] {
-					seen[address] = true
-					covers = append(covers, address)
+	}
+	*choices = append(*choices, adultImageChoice{address: address, score: score})
+}
+
+func adultImageChoicesToURLs(choices []adultImageChoice) []string {
+	sort.SliceStable(choices, func(left, right int) bool {
+		return choices[left].score > choices[right].score
+	})
+	result := make([]string, 0, len(choices))
+	for _, choice := range choices {
+		result = append(result, choice.address)
+	}
+	return result
+}
+
+func adultNodeImages(card *htmlnet.Node, base, source string) []string {
+	var choices []adultImageChoice
+	adultHTMLWalk(card, func(node *htmlnet.Node) {
+		if node.Type != htmlnet.ElementNode {
+			return
+		}
+		contextParts := []string{
+			providerHTMLAttr(node, "class"),
+			providerHTMLAttr(node, "id"),
+			providerHTMLAttr(node, "alt"),
+			providerHTMLAttr(node, "title"),
+		}
+		for parent, depth := node.Parent, 0; parent != nil && depth < 3; parent, depth = parent.Parent, depth+1 {
+			contextParts = append(contextParts, providerHTMLAttr(parent, "class"), providerHTMLAttr(parent, "id"))
+		}
+		context := strings.Join(contextParts, " ")
+		width := adultImageDimension(providerHTMLAttr(node, "width"))
+		height := adultImageDimension(providerHTMLAttr(node, "height"))
+		attrs := []string{
+			"data-original", "data-src", "data-lazy-src", "data-lazyload",
+			"data-srcset", "srcset", "data-image", "data-url",
+			"data-background-image", "data-bg", "src",
+		}
+		for _, attr := range attrs {
+			raw := providerHTMLAttr(node, attr)
+			if raw == "" {
+				continue
+			}
+			values := []string{raw}
+			if strings.Contains(attr, "srcset") {
+				values = adultImageSrcsetCandidates(raw)
+			}
+			for _, candidate := range values {
+				adultAppendImageChoice(&choices, base, candidate, context, width, height)
+			}
+		}
+		if style := providerHTMLAttr(node, "style"); style != "" {
+			for _, match := range adultCSSImagePattern.FindAllStringSubmatch(style, -1) {
+				if len(match) > 1 {
+					raw := strings.Trim(strings.TrimSpace(match[1]), "\\\"'")
+					adultAppendImageChoice(&choices, base, raw, context, width, height)
 				}
 			}
 		}
 	})
-	return covers
+	return adultImageChoicesToURLs(choices)
+}
+
+
+func adultImageAlt(card *htmlnet.Node) string {
+	var alt string
+	adultHTMLWalk(card, func(node *htmlnet.Node) {
+		if alt == "" && node.Type == htmlnet.ElementNode && node.Data == "img" {
+			alt = strings.TrimSpace(providerHTMLAttr(node, "alt"))
+		}
+	})
+	return alt
+}
+
+func adultVideoPoster(body, base string) string {
+	document, err := htmlnet.Parse(strings.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	for _, node := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "video"
+	}) {
+		if raw := providerHTMLAttr(node, "data-poster"); raw != "" {
+			return adultSafeImageURL(base, raw)
+		}
+	}
+	return ""
 }
 
 func adultParseCards(body, base, source string) []Drama {
@@ -340,46 +499,71 @@ func adultParseCards(body, base, source string) []Drama {
 	}
 	var items []Drama
 	seen := map[string]bool{}
-	for _, card := range adultHTMLCardNodes(document, source) {
-		anchor := adultHTMLFirst(card, func(node *htmlnet.Node) bool {
-			return node.Type == htmlnet.ElementNode && node.Data == "a" && providerHTMLAttr(node, "href") != ""
-		})
+	cards := adultHTMLCardNodes(document, source)
+	if source == sourceMissAV {
+		cards = adultMissAVCardCandidates(document, base)
+	}
+	for _, card := range cards {
+		var anchor *htmlnet.Node
+		var slug string
+		if card.Type == htmlnet.ElementNode && card.Data == "a" {
+			slug, _ = adultSourceIDFromHref(providerHTMLAttr(card, "href"), base, source)
+			if slug != "" {
+				anchor = card
+			}
+		}
 		if anchor == nil {
-			continue
-		}
-		address := adultSafeURL(base, providerHTMLAttr(anchor, "href"), source)
-		if address == "" {
-			continue
-		}
-		parsed, err := url.Parse(address)
-		if err != nil {
-			continue
-		}
-		slug := strings.TrimSuffix(parsed.Path[strings.LastIndex(parsed.Path, "/")+1:], ".html")
-		if !adultSlugPattern.MatchString(slug) || seen[slug] {
-			continue
-		}
-		if source == sourceMissAV {
-			if !strings.ContainsAny(slug, "0123456789") || strings.HasPrefix(strings.ToLower(slug), "dm") {
-				continue
+			for _, candidate := range providerHTMLNodes(card, func(node *htmlnet.Node) bool {
+				return node.Type == htmlnet.ElementNode && node.Data == "a"
+			}) {
+				candidateSlug, _ := adultSourceIDFromHref(providerHTMLAttr(candidate, "href"), base, source)
+				if candidateSlug != "" {
+					anchor, slug = candidate, candidateSlug
+					break
+				}
 			}
-		} else if source == sourceSupJav {
-			if !strings.HasSuffix(strings.ToLower(parsed.Path), ".html") {
-				continue
-			}
-			if _, err := strconv.Atoi(slug); err != nil {
-				continue
-			}
+		}
+		if anchor == nil || seen[slug] {
+			continue
 		}
 		title := providerHTMLAttr(anchor, "title")
 		if title == "" {
 			title = providerHTMLAttr(anchor, "aria-label")
 		}
-		if title == "" {
+		if source == sourceMissAV {
+			titleNode := adultHTMLFirst(card, func(node *htmlnet.Node) bool {
+				return node.Type == htmlnet.ElementNode && adultHTMLClass(node, "my-2")
+			})
+			if titleNode != nil {
+				title = providerHTMLText(titleNode)
+			}
+			if title == "" {
+				for _, headingTag := range []string{"h2", "h3", "h4"} {
+					titleNode := adultHTMLFirst(card, func(node *htmlnet.Node) bool {
+						return node.Type == htmlnet.ElementNode && node.Data == headingTag
+					})
+					if titleNode != nil {
+						title = providerHTMLText(titleNode)
+						if title != "" {
+							break
+						}
+					}
+				}
+			}
+			if title == "" {
+				title = adultImageAlt(card)
+			}
+			if title == "" {
+				title = providerHTMLText(anchor)
+			}
+			if title == "" {
+				title = slug
+			}
+		} else if title == "" {
 			title = providerHTMLText(anchor)
-		}
-		if title == "" {
-			title = providerHTMLText(card)
+			if title == "" {
+				title = providerHTMLText(card)
+			}
 		}
 		title = adultClean(title)
 		if title == "" {
@@ -398,15 +582,114 @@ func adultParseCards(body, base, source string) []Drama {
 			ChannelName: adultSourceName(source), CategoryName: adultSourceName(source),
 			TotalEpisode: 1, EpisodeCount: 1,
 		})
-		if len(items) >= 100 {
+		// Match the upstream MissAV module's 500-card page limit.
+		// A 100-card cap silently drops valid entries from larger pages.
+		if len(items) >= 500 {
 			break
 		}
 	}
 	return items
 }
 
+func adultParseMissAVCategories(body, base string) []nativeCategory {
+	document, err := htmlnet.Parse(strings.NewReader(body))
+	if err != nil {
+		return nil
+	}
+	categories := make([]nativeCategory, 0, 32)
+	positions := map[string]int{}
+	for _, anchor := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "a"
+	}) {
+		address := adultSafeURL(base, providerHTMLAttr(anchor, "href"), sourceMissAV)
+		parsed, parseErr := url.Parse(address)
+		if parseErr != nil || address == "" {
+			continue
+		}
+		match := adultMissAVGenrePath.FindStringSubmatch(parsed.Path)
+		if len(match) < 2 {
+			continue
+		}
+		slug, unescapeErr := url.PathUnescape(match[1])
+		if unescapeErr != nil || !adultSlugPattern.MatchString(slug) {
+			continue
+		}
+		name := strings.TrimSpace(providerHTMLText(anchor))
+		if name == "" || len([]rune(name)) > 48 {
+			continue
+		}
+		if index, exists := positions[slug]; exists {
+			if len([]rune(name)) < len([]rune(categories[index].Name)) {
+				categories[index].Name = name
+			}
+			continue
+		}
+		positions[slug] = len(categories)
+		categories = append(categories, nativeCategory{ID: slug, Name: name})
+		if len(categories) >= 200 {
+			break
+		}
+	}
+	return categories
+}
+
+func (d *Downloader) fetchAdultCategories(ctx context.Context, source string) ([]nativeCategory, error) {
+	source = canonicalProviderSource(source)
+	if source != sourceMissAV { return parseExtraAdultCategories(source), nil }
+	base := adultProviderBaseURL(source)
+	requestContext := context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
+	referer := base + "/cn/"
+	body, err := d.fetchProviderText(requestContext, base+"/cn/genres", referer)
+	if err != nil {
+		return nil, fmt.Errorf("MissAV 分類讀取失敗：%w", err)
+	}
+	categories := adultParseMissAVCategories(body, base)
+	if len(categories) == 0 {
+		return nil, errors.New("MissAV 尚未提供可辨識的分類")
+	}
+	return categories, nil
+}
+
+// adultHasMorePages follows MissAV's published pagination links (?page=N).
+// Do not infer this from the number of parsed cards: valid pages can contain
+// fewer than 20 cards, and markup changes must not silently stop pagination.
+func adultHasMorePages(body string, page int) bool {
+	document, err := htmlnet.Parse(strings.NewReader(body))
+	if err != nil {
+		return false
+	}
+	maxPage := 0
+	for _, anchor := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "a"
+	}) {
+		href := strings.TrimSpace(providerHTMLAttr(anchor, "href"))
+		if href == "" {
+			continue
+		}
+		parsed, parseErr := url.Parse(href)
+		if parseErr != nil {
+			continue
+		}
+		query := parsed.Query()
+		pageValue := firstNonEmpty(query.Get("page"), query.Get("p"))
+		pageNumber, parseErr := strconv.Atoi(pageValue)
+		if parseErr == nil && pageNumber > maxPage {
+			maxPage = pageNumber
+		}
+	}
+	return maxPage > page
+}
+
+func adultCatalogHasMorePages(body string, page, parsedItemCount int) bool {
+	// Prefer the site's explicit paginator. A full page is a safe fallback for
+	// page variants that omit paginator links; one final empty request simply
+	// closes the list instead of hiding later videos.
+	return adultHasMorePages(body, page) || parsedItemCount >= 20
+}
+
 func (d *Downloader) fetchAdultCatalog(ctx context.Context, source string, page int, category, query string) ([]Drama, bool, error) {
 	source = canonicalProviderSource(source)
+	if source != sourceMissAV { return d.fetchExtraAdultCatalog(ctx, source, page, category, query) }
 	if page < 1 || page > 100000 {
 		return nil, false, errors.New("目錄頁碼無效")
 	}
@@ -416,11 +699,7 @@ func (d *Downloader) fetchAdultCatalog(ctx context.Context, source string, page 
 		if len(query) > 256 {
 			return nil, false, errors.New("搜尋關鍵字過長")
 		}
-		if source == sourceMissAV {
-			address = base + "/search/" + url.PathEscape(strings.TrimSpace(query))
-		} else {
-			address = base + "/zh/?s=" + url.QueryEscape(strings.TrimSpace(query))
-		}
+		address = base + "/cn/search/" + url.PathEscape(strings.TrimSpace(query))
 	} else {
 		var err error
 		address, err = adultCategoryURL(source, category)
@@ -433,32 +712,36 @@ func (d *Downloader) fetchAdultCatalog(ctx context.Context, source string, page 
 		if err != nil {
 			return nil, false, err
 		}
-		if source == sourceMissAV {
-			q := parsed.Query()
-			q.Set("page", strconv.Itoa(page))
-			parsed.RawQuery = q.Encode()
-		} else {
-			parsed.Path = strings.TrimRight(parsed.Path, "/") + "/page/" + strconv.Itoa(page)
-		}
+		q := parsed.Query()
+		q.Set("page", strconv.Itoa(page))
+		parsed.RawQuery = q.Encode()
 		address = parsed.String()
 	}
 	requestContext := context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
-	body, err := d.fetchProviderText(requestContext, address, base+"/")
+	referer := base + "/cn/"
+	body, err := d.fetchProviderText(requestContext, address, referer)
 	if err != nil {
 		return nil, false, fmt.Errorf("%s 目錄讀取失敗：%w", adultSourceName(source), err)
 	}
 	items := adultParseCards(body, base, source)
-	return items, len(items) >= 20, nil
+	return items, adultCatalogHasMorePages(body, page, len(items)), nil
 }
 
 func adultEncodeBase(value, base int) string {
-	const digits = "0123456789abcdefghijklmnopqrstuvwxyz"
 	if value == 0 {
 		return "0"
 	}
 	var result []byte
 	for value > 0 {
-		result = append(result, digits[value%base])
+		digit := value % base
+		switch {
+		case digit > 35:
+			result = append(result, byte(digit+29))
+		case digit < 10:
+			result = append(result, byte('0'+digit))
+		default:
+			result = append(result, byte('a'+digit-10))
+		}
 		value /= base
 	}
 	for left, right := 0, len(result)-1; left < right; left, right = left+1, right-1 {
@@ -474,9 +757,10 @@ func adultUnpackPacker(script string) string {
 	}
 	packed := strings.ReplaceAll(match[1], "\\'", "'")
 	packed = strings.ReplaceAll(packed, "\\/", "/")
+	packed = strings.ReplaceAll(packed, "\\\\", "\\")
 	base, err1 := strconv.Atoi(match[2])
 	count, err2 := strconv.Atoi(match[3])
-	if err1 != nil || err2 != nil || base < 2 || base > 36 || count < 0 || count > 200000 {
+	if err1 != nil || err2 != nil || base < 2 || base > 62 || count < 0 || count > 200000 {
 		return ""
 	}
 	keys := strings.Split(match[4], "|")
@@ -523,6 +807,36 @@ func adultResolvePlaybackURL(baseAddress, raw string) string {
 		return ""
 	}
 	return resolved.String()
+}
+
+// adultFindMissAVMedia mirrors the upstream MissAV module's media selector:
+// unpack Packer scripts and prefer the site's current Surrit playlist URL.
+// Keep the generic HLS parser as a fallback for older player responses.
+func adultFindMissAVMedia(body, pageURL string) string {
+	body = strings.ReplaceAll(body, "\\/", "/")
+	scriptPattern := regexp.MustCompile("(?is)<script\\b[^>]*>(.*?)</script\\s*>")
+	for _, match := range scriptPattern.FindAllStringSubmatch(body, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		content := match[1]
+		if strings.Contains(content, "eval(function") {
+			content = adultUnpackPacker(content)
+		}
+		if found := adultMissAVMediaPattern.FindString(content); found != "" {
+			found = strings.TrimRight(found, ".,;:)]}")
+			if resolved := adultResolvePlaybackURL(pageURL, found); resolved != "" {
+				return resolved
+			}
+		}
+	}
+	if found := adultMissAVMediaPattern.FindString(body); found != "" {
+		found = strings.TrimRight(found, ".,;:)]}")
+		if resolved := adultResolvePlaybackURL(pageURL, found); resolved != "" {
+			return resolved
+		}
+	}
+	return adultFindM3U8(body, pageURL)
 }
 
 func adultM3U8FromText(body, pageURL string) string {
@@ -572,184 +886,20 @@ func adultFindM3U8(body string, pageURLs ...string) string {
 	return ""
 }
 
-func adultRot13(value string) string {
-	data := []byte(value)
-	for index, character := range data {
-		switch {
-		case character >= 'a' && character <= 'z':
-			data[index] = 'a' + (character-'a'+13)%26
-		case character >= 'A' && character <= 'Z':
-			data[index] = 'A' + (character-'A'+13)%26
-		}
-	}
-	return string(data)
-}
-
-// adultSupJavVOEHLS decodes VOE's static JSON player payload without running
-// remote JavaScript. The returned URL must still be a public HTTPS media URL.
-func adultSupJavVOEHLS(body, embedURL string) string {
-	scriptPattern := regexp.MustCompile("(?is)<script\\b([^>]*)>(.*?)</script\\s*>")
-	for _, match := range scriptPattern.FindAllStringSubmatch(body, -1) {
-		if len(match) < 3 || !strings.EqualFold(adultAttribute("<script "+match[1]+">", "type"), "application/json") {
-			continue
-		}
-		var payload []string
-		if err := json.Unmarshal([]byte(strings.TrimSpace(match[2])), &payload); err != nil || len(payload) == 0 {
-			continue
-		}
-		encoded := adultRot13(payload[0])
-		for _, noise := range []string{"@$", "^^", "~@", "%?", "*~", "!!", "#&", "_"} {
-			encoded = strings.ReplaceAll(encoded, noise, "")
-		}
-		shifted, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			shifted, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded, "="))
-		}
-		if err != nil {
-			continue
-		}
-		for index := range shifted {
-			if shifted[index] < 3 {
-				err = errors.New("invalid VOE shift")
-				break
-			}
-			shifted[index] -= 3
-		}
-		if err != nil {
-			continue
-		}
-		for left, right := 0, len(shifted)-1; left < right; left, right = left+1, right-1 {
-			shifted[left], shifted[right] = shifted[right], shifted[left]
-		}
-		decoded, decodeErr := base64.StdEncoding.DecodeString(string(shifted))
-		if decodeErr != nil {
-			decoded, decodeErr = base64.RawStdEncoding.DecodeString(strings.TrimRight(string(shifted), "="))
-		}
-		if decodeErr != nil {
-			continue
-		}
-		var config map[string]any
-		if json.Unmarshal(decoded, &config) != nil {
-			continue
-		}
-		raw, _ := config["source"].(string)
-		if raw == "" {
-			continue
-		}
-		resolved := adultResolvePlaybackURL(embedURL, raw)
-		if resolved != "" && strings.Contains(strings.ToLower(resolved), ".m3u8") {
-			return resolved
-		}
-	}
-	return ""
-}
-
-// adultSupJavFSTHLS follows the FST player's declared source order.
-// Its primary source can be a relative or extensionless HLS URL, so requiring
-// an absolute .m3u8 URL would silently skip the source selected by the player.
-func adultSupJavFSTHLS(body, embedURL string) string {
-	scriptPattern := regexp.MustCompile("(?is)<script\\b[^>]*>(.*?)</script\\s*>")
-	linksAssignment := regexp.MustCompile("(?is)(?:var|let|const)\\s+links\\s*=\\s*")
-	sourcesPattern := regexp.MustCompile("(?is)(?:sources|['\\\"]sources['\\\"])\\s*:\\s*\\[\\s*\\{([^{}]*)\\}")
-	filePattern := regexp.MustCompile("(?is)(?:file|['\\\"]file['\\\"])\\s*:\\s*(links\\.hls[234](?:\\s*\\|\\|\\s*links\\.hls[234])*)")
-	typePattern := regexp.MustCompile("(?is)(?:type|['\\\"]type['\\\"])\\s*:\\s*['\\\"]hls['\\\"]")
-	keyPattern := regexp.MustCompile("links\\.(hls[234])")
-
-	for _, match := range scriptPattern.FindAllStringSubmatch(body, -1) {
-		if len(match) < 2 {
-			continue
-		}
-		script := match[1]
-		if strings.Contains(script, "eval(function") {
-			script = adultUnpackPacker(script)
-		}
-		if script == "" {
-			continue
-		}
-		assignment := linksAssignment.FindStringIndex(script)
-		if assignment == nil {
-			continue
-		}
-		objectStart := strings.Index(script[assignment[1]:], "{")
-		if objectStart < 0 {
-			continue
-		}
-		remaining := script[assignment[1]+objectStart:]
-		decoder := json.NewDecoder(strings.NewReader(remaining))
-		var links map[string]any
-		if decoder.Decode(&links) != nil || len(links) == 0 {
-			continue
-		}
-		offset := int(decoder.InputOffset())
-		if offset < 0 || offset > len(remaining) {
-			continue
-		}
-		sources := sourcesPattern.FindStringSubmatch(remaining[offset:])
-		if len(sources) < 2 {
-			continue
-		}
-		fields := sources[1]
-		fileMatch := filePattern.FindStringSubmatch(fields)
-		if len(fileMatch) < 2 {
-			continue
-		}
-		explicitHLS := typePattern.MatchString(fields)
-		for _, key := range keyPattern.FindAllStringSubmatch(fileMatch[1], -1) {
-			if len(key) < 2 {
-				continue
-			}
-			raw, ok := links[key[1]].(string)
-			if !ok || strings.TrimSpace(raw) == "" {
-				continue
-			}
-			resolved := adultResolvePlaybackURL(embedURL, raw)
-			if resolved == "" {
-				continue
-			}
-			path := strings.ToLower(strings.SplitN(resolved, "?", 2)[0])
-			if explicitHLS || strings.HasSuffix(path, ".m3u8") {
-				return resolved
-			}
-		}
-	}
-	return ""
-}
-
-func adultReverse(value string) string {
-	runes := []rune(value)
-	for left, right := 0, len(runes)-1; left < right; left, right = left+1, right-1 {
-		runes[left], runes[right] = runes[right], runes[left]
-	}
-	return string(runes)
-}
-
-func adultSupJavDataLinks(body string) map[string]string {
-	result := map[string]string{}
-	pattern := regexp.MustCompile("(?is)<a\\b([^>]*data-link[^>]*)>(.*?)</a>")
-	for _, match := range pattern.FindAllStringSubmatch(body, -1) {
-		if len(match) < 3 {
-			continue
-		}
-		name := strings.ToUpper(adultClean(match[2]))
-		link := adultAttribute("<a "+match[1]+">", "data-link")
-		if name != "" && link != "" {
-			if _, exists := result[name]; !exists {
-				result[name] = link
-			}
-		}
-	}
-	return result
-}
-
 func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID string) (Drama, []Chapter, error) {
 	source = canonicalProviderSource(source)
+	if source != sourceMissAV { return d.fetchExtraAdultDetail(ctx, source, sourceID) }
 	pageURL := adultDetailURL(source, sourceID)
 	if pageURL == "" {
 		return Drama{}, nil, errors.New("作品識別碼無效")
 	}
 	base := adultProviderBaseURL(source)
 	requestContext := context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
-	body, err := d.fetchProviderText(requestContext, pageURL, base+"/")
+	referer := base + "/"
+	if source == sourceMissAV {
+		referer = base + "/cn/"
+	}
+	body, err := d.fetchProviderText(requestContext, pageURL, referer)
 	if err != nil {
 		return Drama{}, nil, fmt.Errorf("%s 作品詳情讀取失敗：%w", adultSourceName(source), err)
 	}
@@ -763,9 +913,20 @@ func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID stri
 		return Drama{}, nil, fmt.Errorf("%s 詳情頁缺少作品標題", adultSourceName(source))
 	}
 	covers := adultImageCandidates(body, base, source)
-	if raw := adultMetaValue(body, "og:image"); raw != "" {
-		if cover := adultSafeImageURL(base, raw); cover != "" {
-			covers = append([]string{cover}, covers...)
+	// Prefer an actual video poster when available, but keep metadata images as
+	// fallbacks: some pages expose generic language flags or site artwork in og:image.
+	if source == sourceMissAV {
+		if cover := adultVideoPoster(body, base); cover != "" &&
+			adultImageCandidateScore(cover, 0, 0, "") >= 0 {
+			covers = append(covers, cover)
+		}
+	}
+	for _, key := range []string{"og:image", "twitter:image"} {
+		if raw := adultMetaValue(body, key); raw != "" {
+			if cover := adultSafeImageURL(base, raw); cover != "" &&
+				adultImageCandidateScore(cover, 0, 0, "") >= 0 {
+				covers = append(covers, cover)
+			}
 		}
 	}
 	unique := make([]string, 0, len(covers))
@@ -789,10 +950,14 @@ func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID stri
 		ChannelName: adultSourceName(source), CategoryName: adultSourceName(source),
 		TotalEpisode: 1, EpisodeCount: 1,
 	}
+	chapterReferer := base + "/"
+	if source == sourceMissAV {
+		chapterReferer = base + "/cn/"
+	}
 	chapter := Chapter{
 		ID: providerChapterID(source, sourceID, pageURL),
 		Source: source, Title: "第1集",
-		PageURL: pageURL, Referer: base + "/",
+		PageURL: pageURL, Referer: chapterReferer,
 		VideoURL: "adult-page://" + pageURL,
 		CurrentEpisode: json.RawMessage("1"),
 	}
@@ -801,7 +966,8 @@ func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID stri
 
 func (d *Downloader) resolveAdultMedia(ctx context.Context, task Task) (providerMedia, error) {
 	source, sourceID, valid := splitProviderDramaID(task.DramaID)
-	if !valid || (source != sourceMissAV && source != sourceSupJav) {
+	if valid && source != sourceMissAV { return d.resolveExtraAdultMedia(ctx, task) }
+	if !valid || source != sourceMissAV {
 		return providerMedia{}, errors.New("進階片源作品資訊無效，請重新整理")
 	}
 	prefix := providerChapterID(source, sourceID, "")
@@ -819,7 +985,11 @@ func (d *Downloader) resolveAdultMedia(ctx context.Context, task Task) (provider
 	pageResponses := &playbackResponseURLs{}
 	requestContext := context.WithValue(ctx, playbackResponseURLsKey{}, pageResponses)
 	requestContext = context.WithValue(requestContext, providerTextUserAgentKey{}, adultUserAgent)
-	body, err := d.fetchProviderText(requestContext, pageURL, base+"/")
+	pageReferer := base + "/"
+	if source == sourceMissAV {
+		pageReferer = base + "/cn/"
+	}
+	body, err := d.fetchProviderText(requestContext, pageURL, pageReferer)
 	if err != nil {
 		return providerMedia{}, fmt.Errorf("%s 播放頁讀取失敗：%w", adultSourceName(source), err)
 	}
@@ -828,59 +998,14 @@ func (d *Downloader) resolveAdultMedia(ctx context.Context, task Task) (provider
 			pageURL = finalURL
 		}
 	}
-	mediaURL := ""
-	referer := pageURL
-	var serverErrors []string
-	if source == sourceMissAV {
-		mediaURL = adultFindM3U8(body, pageURL)
-	} else {
-		servers := adultSupJavDataLinks(body)
-		order := []string{"EVS", "FST", "VAS", "LUC", "VOE", "TV", "ST"}
-		for _, name := range order {
-			link, ok := servers[name]
-			if !ok || mediaURL != "" {
-				continue
-			}
-			embedURL := "https://lk1.supremejav.com/supjav.php?c=" + url.QueryEscape(adultReverse(link))
-			embedResponses := &playbackResponseURLs{}
-			embedContext := context.WithValue(requestContext, playbackResponseURLsKey{}, embedResponses)
-			embed, fetchErr := d.fetchProviderText(embedContext, embedURL, pageURL)
-			if fetchErr != nil {
-				serverErrors = append(serverErrors, name+": "+truncate(fetchErr.Error(), 120))
-				continue
-			}
-			if actual, ok := embedResponses.values.Load(embedURL); ok {
-				if finalURL, valid := actual.(string); valid && finalURL != "" {
-					embedURL = finalURL
-				}
-			}
-			found := ""
-			switch name {
-			case "FST":
-				found = adultSupJavFSTHLS(embed, embedURL)
-			case "VOE":
-				found = adultSupJavVOEHLS(embed, embedURL)
-			}
-			if found == "" {
-				found = adultFindM3U8(embed, embedURL)
-			}
-			if found != "" {
-				mediaURL = found
-				referer = embedURL
-			} else {
-				serverErrors = append(serverErrors, name+": 播放頁未找到可用 HLS 位址")
-			}
-		}
-	}
+
+	mediaURL := adultFindMissAVMedia(body, pageURL)
 	if mediaURL == "" || !isProviderHTTPMediaURL(mediaURL) {
-		if source == sourceSupJav && len(serverErrors) > 0 {
-			return providerMedia{}, fmt.Errorf("%s 沒有可用播放來源：%s", adultSourceName(source), strings.Join(serverErrors, "；"))
-		}
 		return providerMedia{}, fmt.Errorf("%s 目前沒有可用的 HLS 播放網址；站方可能要求驗證、封鎖請求或已變更播放器", adultSourceName(source))
 	}
-	credentials := &providerMediaCredentials{referer: referer, userAgent: adultUserAgent}
+	credentials := &providerMediaCredentials{referer: pageURL, userAgent: adultUserAgent}
 	media := providerMedia{
-		URL: mediaURL, Referer: referer, credentials: credentials,
+		URL: mediaURL, Referer: pageURL, credentials: credentials,
 		StandardHTTP: runtime.GOOS == "android",
 	}
 	parsed, _ := url.Parse(mediaURL)

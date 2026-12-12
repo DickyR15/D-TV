@@ -17,19 +17,19 @@ var hongguoAppGenres = []struct {
 	scene string
 	name  string
 }{
-	{key: "short_play", scene: "default", name: "真人剧"},
-	{key: "comic_series", scene: "comic_series", name: "漫剧"},
-	{key: "ai_series", scene: "ai_series", name: "AI剧"},
+	{key: "short_play", scene: "default", name: "真人劇"},
+	{key: "comic_series", scene: "comic_series", name: "漫劇"},
+	{key: "ai_series", scene: "ai_series", name: "AI 劇"},
 }
 
 var hongguoWebCatalogRoutes = []struct {
 	path string
 	name string
 }{
-	{path: "real-drama", name: "真人剧"},
-	{path: "comic-drama", name: "漫剧"},
-	{path: "ai-drama", name: "AI剧"},
-	{path: "comic", name: "动漫"},
+	{path: "real-drama", name: "真人劇"},
+	{path: "comic-drama", name: "漫劇"},
+	{path: "ai-drama", name: "AI 劇"},
+	{path: "comic", name: "動漫"},
 }
 
 type libraryMoreKey struct{}
@@ -277,7 +277,7 @@ func (downloader *Downloader) fetchHongguoAppCatalogCategory(ctx context.Context
 			var pageErr error
 			newItems := 0
 			for attempt := 0; attempt < 2; attempt++ {
-				result, err := downloader.hongguoAppRequest(ctx, http.MethodPost, "/reading/distribution/category/landpage/v/", nil, payload)
+				result, err := downloader.hongguoAppCatalogRequest(ctx, http.MethodPost, "/reading/distribution/category/landpage/v/", nil, payload)
 				retryable := err == nil || cursor.SessionID != ""
 				items = nil
 				if err == nil {

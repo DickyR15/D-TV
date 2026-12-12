@@ -35,6 +35,10 @@ type hongguoRecommendationPage struct {
 	Saved      bool    `json:"saved"`
 }
 
+func hongguoRecommendationSessionValid(session string) bool {
+	return len(session) <= 4096 && !strings.ContainsAny(session, "\r\n\x00")
+}
+
 func (query hongguoRecommendationQuery) validate() error {
 	known := false
 	for _, genre := range hongguoAppGenres {
@@ -43,7 +47,7 @@ func (query hongguoRecommendationQuery) validate() error {
 	for _, feed := range hongguoRecommendationFeeds {
 		known = known || query.Genre == feed.key
 	}
-	if !known || query.Offset < 0 || query.Offset > 1_000_000 || len(query.SessionID) > 4096 || strings.ContainsAny(query.SessionID, "\r\n\x00") || len(query.Seen) > 540 {
+	if !known || query.Offset < 0 || query.Offset > 1_000_000 || !hongguoRecommendationSessionValid(query.SessionID) || len(query.Seen) > 540 {
 		return errors.New("推薦分類或分頁參數無效，請重新取得")
 	}
 	for _, id := range query.Seen {
@@ -126,7 +130,7 @@ func (downloader *Downloader) fetchHongguoRecommendations(ctx context.Context, q
 	if !hasMore && (next < query.Offset || next > 1_000_000) {
 		page.NextOffset = query.Offset
 	}
-	if len(page.SessionID) > 4096 || strings.ContainsAny(page.SessionID, "\r\n\x00") {
+	if !hongguoRecommendationSessionValid(page.SessionID) {
 		return hongguoRecommendationPage{}, errors.New("紅果推薦分頁標記無效")
 	}
 	return page, ctx.Err()
@@ -140,6 +144,12 @@ func (downloader *Downloader) fetchHongguoFeedRecommendations(ctx context.Contex
 	page := hongguoRecommendationPage{Dramas: []Drama{}, NextOffset: query.Offset, SessionID: query.SessionID, HasMore: true}
 	validRows := 0
 	for attempt := 0; attempt < 3 && len(page.Dramas) == 0; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return hongguoRecommendationPage{}, err
+		}
+		if page.NextOffset > 1_000_000 || !hongguoRecommendationSessionValid(page.SessionID) {
+			return hongguoRecommendationPage{}, errors.New("紅果推薦分頁標記無效")
+		}
 		extra := url.Values{"tab_type": {tabType}, "offset": {strconv.Itoa(page.NextOffset)}, "client_req_type": {"1"}}
 		if bottomTab != "" {
 			extra.Set("bottom_tab_type", bottomTab)
@@ -162,8 +172,10 @@ func (downloader *Downloader) fetchHongguoFeedRecommendations(ctx context.Contex
 		if tab == nil {
 			return hongguoRecommendationPage{}, errors.New("紅果推薦資料格式異常，已保留上次位置")
 		}
-		if page.SessionID == "" {
-			page.SessionID = mapString(tab, "session_id")
+		if nextSession := mapString(tab, "session_id"); !hongguoRecommendationSessionValid(nextSession) {
+			return hongguoRecommendationPage{}, errors.New("紅果推薦分頁標記無效")
+		} else if page.SessionID == "" {
+			page.SessionID = nextSession
 		}
 		page.NextOffset++
 		for _, cell := range anyList(tab["cell_data"]) {
@@ -194,7 +206,7 @@ func (downloader *Downloader) fetchHongguoFeedRecommendations(ctx context.Contex
 	if len(page.Dramas) == 0 || page.NextOffset > 1_000_000 {
 		return hongguoRecommendationPage{}, errors.New("紅果推薦分頁未前進，可重試或重新取得")
 	}
-	if len(page.SessionID) > 4096 || strings.ContainsAny(page.SessionID, "\r\n\x00") {
+	if !hongguoRecommendationSessionValid(page.SessionID) {
 		return hongguoRecommendationPage{}, errors.New("紅果推薦分頁標記無效")
 	}
 	return page, ctx.Err()

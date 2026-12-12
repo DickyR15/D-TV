@@ -20,61 +20,74 @@ void main() {
     return store;
   }
 
-  test('removed Sorani source is unavailable and stale settings are ignored', () async {
-    final store = await create({
-      'sourceSwitches': jsonEncode({'sorani': true}),
-    });
-    expect(SourceSite.isKnown('sorani'), isFalse);
-    expect(SourceSite.isAvailable('sorani'), isFalse);
-    expect(store.allowsSource('sorani'), isFalse);
-    expect(store.sources.map((site) => site.id), isNot(contains('sorani')));
-    await expectLater(store.setSourceEnabled('sorani', true), throwsStateError);
-  });
+  test(
+    'removed Sorani source is unavailable and stale settings are ignored',
+    () async {
+      final store = await create({
+        'sourceSwitches': jsonEncode({'sorani': true}),
+      });
+      expect(SourceSite.isKnown('sorani'), isFalse);
+      expect(SourceSite.isAvailable('sorani'), isFalse);
+      expect(store.allowsSource('sorani'), isFalse);
+      expect(store.sources.map((site) => site.id), isNot(contains('sorani')));
+      await expectLater(
+        store.setSourceEnabled('sorani', true),
+        throwsStateError,
+      );
+    },
+  );
 
-  test('Guipian is restored as a searchable primary source; KANMovie stays retired', () async {
-    final store = await create({
-      'sourceSwitches': jsonEncode({'guipian': true, 'kanmovie': true}),
-    });
-    expect(SourceSite.isKnown('guipian'), isTrue);
-    expect(SourceSite.isAvailable('guipian'), isTrue);
-    expect(SourceSite.isRestricted('guipian'), isFalse);
-    expect(SourceSite.byId('guipian').name, '鬼片');
-    expect(SourceSite.byId('guipian').pagedSearch, isTrue);
-    expect(SourceSite.byId('guipian').onlineSearch, isTrue);
-    expect(SourceSite.isKnown('kanmovie'), isFalse);
-    expect(store.sourceEnabled('duoduo'), isTrue);
-    expect(store.sourceEnabled('guipian'), isTrue);
-    expect(store.allowsSource('guipian'), isTrue);
-    expect(store.allowsSource('baofeng'), isFalse);
-    expect(store.allowsSource('jisu'), isFalse);
-    expect(store.allowsSource('360'), isFalse);
-    expect(store.allowsSource('huya'), isFalse);
-    expect(store.allowsSource('kanmovie'), isFalse);
-  });
+  test(
+    'Guipian is restored as a searchable primary source; KANMovie stays retired',
+    () async {
+      final store = await create({
+        'sourceSwitches': jsonEncode({'guipian': true, 'kanmovie': true}),
+      });
+      expect(SourceSite.isKnown('guipian'), isTrue);
+      expect(SourceSite.isAvailable('guipian'), isTrue);
+      expect(SourceSite.isRestricted('guipian'), isFalse);
+      expect(SourceSite.byId('guipian').name, '鬼片');
+      expect(SourceSite.byId('guipian').pagedSearch, isTrue);
+      expect(SourceSite.byId('guipian').onlineSearch, isTrue);
+      expect(SourceSite.isKnown('kanmovie'), isFalse);
+      expect(store.sourceEnabled('duoduo'), isTrue);
+      expect(store.sourceEnabled('ikanbot'), isTrue);
+      expect(store.sourceEnabled('guipian'), isTrue);
+      expect(store.allowsSource('guipian'), isTrue);
+      expect(store.allowsSource('baofeng'), isFalse);
+      expect(store.allowsSource('jisu'), isFalse);
+      expect(store.allowsSource('360'), isFalse);
+      expect(store.allowsSource('huya'), isFalse);
+      expect(store.allowsSource('kanmovie'), isFalse);
+    },
+  );
 
-  test('legacy profile migration retains Guipian and maps KANMovie to Duoduo', () async {
-    final store = await create({
-      'profiles': jsonEncode([
-        LocalProfile(
-          id: 'default',
-          name: '管理員',
-          admin: true,
-          salt: '0' * 32,
-          pinHash: '1' * 64,
-        ).toJson(),
-        const LocalProfile(
-          id: 'viewer',
-          name: '普通使用者',
-          sources: ['guipian', 'kanmovie'],
-        ).toJson(),
-      ]),
-      'activeProfile': 'viewer',
-    });
-    expect(store.configurationError, isNull);
-    expect(store.profile.sources, containsAll(['duoduo', 'guipian']));
-    expect(store.profile.allows('duoduo'), isTrue);
-    expect(store.profile.allows('guipian'), isTrue);
-  });
+  test(
+    'legacy profile migration retains Guipian and maps KANMovie to Duoduo',
+    () async {
+      final store = await create({
+        'profiles': jsonEncode([
+          LocalProfile(
+            id: 'default',
+            name: '管理員',
+            admin: true,
+            salt: '0' * 32,
+            pinHash: '1' * 64,
+          ).toJson(),
+          const LocalProfile(
+            id: 'viewer',
+            name: '普通使用者',
+            sources: ['guipian', 'kanmovie'],
+          ).toJson(),
+        ]),
+        'activeProfile': 'viewer',
+      });
+      expect(store.configurationError, isNull);
+      expect(store.profile.sources, containsAll(['duoduo', 'guipian']));
+      expect(store.profile.allows('duoduo'), isTrue);
+      expect(store.profile.allows('guipian'), isTrue);
+    },
+  );
 
   test('saved KANMovie records are not remapped to unrelated sources', () {
     final drama = Drama.fromJson({
@@ -88,29 +101,60 @@ void main() {
     expect(drama.sourceId, 'bfzy.tv~12345');
   });
 
-  test('Heitao is registered as an advanced searchable source', () {
-    final heitao = SourceSite.byId('heitao');
-    expect(SourceSite.isKnown('heitao'), isTrue);
-    expect(SourceSite.isRestricted('heitao'), isTrue);
-    expect(heitao.name, '黑桃');
-    expect(heitao.pagedSearch, isTrue);
-    expect(heitao.onlineSearch, isTrue);
+  test('chaoliu uses its canonical source name in the UI', () {
+    final chaoliu = SourceSite.byId('chaoliu');
+    expect(chaoliu.id, 'chaoliu');
+    expect(chaoliu.name, 'chaoliu');
+    expect(chaoliu.adult, isTrue);
+    expect(chaoliu.pagedSearch, isTrue);
+    expect(SourceSite.isKnown('潮流 AV'), isFalse);
   });
 
-  test('four primary sources start enabled and restricted sources start switched off', () async {
-    final store = await create();
-    expect(
-      store.sources.map((site) => site.id),
-      ['hongguo', 'hanxiaoquan', 'guipian', 'duoduo'],
-    );
-    expect(store.permittedSources.length, SourceSite.values.length);
-    expect(store.sourceEnabled('hongguo'), isTrue);
-    expect(store.sourceEnabled('hanxiaoquan'), isTrue);
-    expect(store.sourceEnabled('guipian'), isTrue);
-    expect(store.sourceEnabled('duoduo'), isTrue);
-    expect(store.sourceEnabled('huangdou'), isFalse);
-    expect(store.allowsSource('huangdou'), isFalse);
+  test('Heitao and SupJav are retired legacy-record-only sources', () {
+    for (final id in ['heitao', 'supjav']) {
+      expect(SourceSite.isKnown(id), isTrue, reason: id);
+      expect(SourceSite.isAvailable(id), isFalse, reason: id);
+      expect(SourceSite.isRestricted(id), isFalse, reason: id);
+      expect(SourceSite.isLegacyRecordOnly(id), isTrue, reason: id);
+      expect(
+        SourceSite.restrictedValues.any((source) => source.id == id),
+        isFalse,
+        reason: id,
+      );
+      expect(SourceSite.byId(id).pagedSearch, isFalse, reason: id);
+      expect(SourceSite.byId(id).onlineSearch, isFalse, reason: id);
+    }
+    expect(SourceSite.byId('heitao').name, '黑桃');
+    expect(SourceSite.byId('supjav').name, 'SupJav');
+    expect(SourceSite.byId('supjav').adult, isTrue);
   });
+
+  test(
+    'five primary sources start enabled and restricted sources start switched off',
+    () async {
+      final store = await create();
+      expect(store.sources.map((site) => site.id), [
+        'hongguo',
+        'hanxiaoquan',
+        'guipian',
+        'duoduo',
+        'ikanbot',
+      ]);
+      expect(store.permittedSources.length, SourceSite.values.length);
+      expect(store.sourceEnabled('hongguo'), isTrue);
+      expect(store.allowsSource('hongguo'), isTrue);
+      expect(SourceSite.byId('hongguo').name, '紅果');
+      expect(SourceSite.isRestricted('hongguo'), isFalse);
+      expect(SourceSite.byId('hongguo').pagedSearch, isTrue);
+      expect(SourceSite.byId('hongguo').searchSuggestions, isTrue);
+      expect(SourceSite.byId('hongguo').hasRankings, isTrue);
+      expect(store.sourceEnabled('hanxiaoquan'), isTrue);
+      expect(store.sourceEnabled('guipian'), isTrue);
+      expect(store.sourceEnabled('duoduo'), isTrue);
+      expect(store.sourceEnabled('huangdou'), isFalse);
+      expect(store.allowsSource('huangdou'), isFalse);
+    },
+  );
 
   test('switches persist across restarts', () async {
     final store = await create();
@@ -136,40 +180,43 @@ void main() {
     expect(restarted.allowsSource('huangdou'), allSourcesEnabled);
   });
 
-  test('advanced source switches require an unlocked administrator password', () async {
-    if (!allSourcesEnabled) return;
-    final store = await create();
-    await expectLater(
-      store.setSourceEnabled('huangdou', true),
-      throwsStateError,
-    );
-    await expectLater(
-      store.unlockAdvancedSources('source-pass-123'),
-      throwsStateError,
-    );
-    await store.saveProfile(
-      id: 'default',
-      name: '管理員',
-      sources: const [],
-      download: true,
-      pin: 'source-pass-123',
-    );
-    await expectLater(
-      store.unlockAdvancedSources('incorrect-password'),
-      throwsStateError,
-    );
-    expect(store.advancedSourcesUnlocked, isFalse);
-    await store.unlockAdvancedSources('source-pass-123');
-    expect(store.advancedSourcesUnlocked, isTrue);
-    await store.setSourceEnabled('huangdou', true);
-    expect(store.sourceEnabled('huangdou'), isTrue);
-    store.lockAdvancedSources();
-    expect(store.advancedSourcesUnlocked, isFalse);
-    await expectLater(
-      store.setSourceEnabled('huangdou', false),
-      throwsStateError,
-    );
-  });
+  test(
+    'advanced source switches require an unlocked administrator password',
+    () async {
+      if (!allSourcesEnabled) return;
+      final store = await create();
+      await expectLater(
+        store.setSourceEnabled('huangdou', true),
+        throwsStateError,
+      );
+      await expectLater(
+        store.unlockAdvancedSources('source-pass-123'),
+        throwsStateError,
+      );
+      await store.saveProfile(
+        id: 'default',
+        name: '管理員',
+        sources: const [],
+        download: true,
+        pin: 'source-pass-123',
+      );
+      await expectLater(
+        store.unlockAdvancedSources('incorrect-password'),
+        throwsStateError,
+      );
+      expect(store.advancedSourcesUnlocked, isFalse);
+      await store.unlockAdvancedSources('source-pass-123');
+      expect(store.advancedSourcesUnlocked, isTrue);
+      await store.setSourceEnabled('huangdou', true);
+      expect(store.sourceEnabled('huangdou'), isTrue);
+      store.lockAdvancedSources();
+      expect(store.advancedSourcesUnlocked, isFalse);
+      await expectLater(
+        store.setSourceEnabled('huangdou', false),
+        throwsStateError,
+      );
+    },
+  );
 
   test('only the administrator can switch sources', () async {
     final store = await create({
@@ -232,50 +279,76 @@ void main() {
     expect(store.sourceEnabled('hongguo'), isTrue);
     expect(store.sourceEnabled('huangdou'), isFalse);
   });
-  test('Huangguo providers remain independent source groups', () {
+  test('active Huangguo providers remain independent source groups', () {
     const sources = [
       SourceSite('huangguo-video', '黃果影片', '影片與劇集'),
       SourceSite('huangguoai', '黃果 AI', 'AI 短劇'),
-      SourceSite('cloudfront', '黃果舊版', '舊版 API 片庫'),
     ];
 
     final groups = SourceGroup.fromSources(sources);
     expect(groups.map((group) => group.id).toList(), [
       'huangguo-video',
       'huangguoai',
-      'cloudfront',
     ]);
-    expect(groups.map((group) => group.name).toList(), [
-      '黃果影片',
-      '黃果 AI',
-      '黃果舊版',
-    ]);
-    expect(sources.map((source) => source.hasRankings).toList(), [
-      false,
-      true,
-      false,
-    ]);
+    expect(groups.map((group) => group.name).toList(), ['黃果影片', '黃果 AI']);
+    expect(sources.map((source) => source.hasRankings).toList(), [false, true]);
   });
 
-  test('new-user save is rejected without admin password and preserves existing profiles', () async {
-    final store = await create();
-    final before = store.profiles
-        .map((profile) => jsonEncode(profile.toJson()))
-        .toList();
-    await expectLater(
-      store.saveProfile(
-        name: '一般使用者',
-        sources: SourceSite.values.map((source) => source.id).toList(),
-        download: false,
-      ),
-      throwsA(isA<StateError>()),
-    );
-    expect(store.administratorPasswordConfigured, isFalse);
+  test('retired Huangguo legacy source is hidden but remains recognizable', () {
+    expect(SourceSite.isKnown('cloudfront'), isTrue);
+    expect(SourceSite.isAvailable('cloudfront'), isFalse);
+    expect(SourceSite.isRestricted('cloudfront'), isFalse);
+    expect(SourceSite.isLegacyRecordOnly('cloudfront'), isTrue);
+    expect(SourceSite.byId('cloudfront').name, '黃果舊版');
     expect(
-      store.profiles.map((profile) => jsonEncode(profile.toJson())).toList(),
-      before,
+      SourceSite.restrictedValues.any((source) => source.id == 'cloudfront'),
+      isFalse,
     );
-    expect(store.profiles, hasLength(1));
+    expect(
+      SourceSite.values.any((source) => source.id == 'cloudfront'),
+      isFalse,
+    );
   });
 
+  test(
+    'retired Huangguo source is removed from restored advanced ordering',
+    () async {
+      final storedOrder = [
+        ...SourceSite.restrictedValues.map((site) => site.id),
+        'cloudfront',
+      ];
+      final store = await create({
+        'advancedSourceOrder': jsonEncode(storedOrder),
+      });
+      expect(store.advancedSourceOrder, isNot(contains('cloudfront')));
+      expect(
+        store.advancedSourceOrder.length,
+        SourceSite.restrictedValues.length,
+      );
+    },
+  );
+
+  test(
+    'new-user save is rejected without admin password and preserves existing profiles',
+    () async {
+      final store = await create();
+      final before = store.profiles
+          .map((profile) => jsonEncode(profile.toJson()))
+          .toList();
+      await expectLater(
+        store.saveProfile(
+          name: '一般使用者',
+          sources: SourceSite.values.map((source) => source.id).toList(),
+          download: false,
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect(store.administratorPasswordConfigured, isFalse);
+      expect(
+        store.profiles.map((profile) => jsonEncode(profile.toJson())).toList(),
+        before,
+      );
+      expect(store.profiles, hasLength(1));
+    },
+  );
 }
