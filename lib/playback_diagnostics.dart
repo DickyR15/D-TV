@@ -46,11 +46,26 @@ String playbackDiagnosticLogText(String text) {
   return playbackDiagnosticError(trimmed);
 }
 
+/// libmpv's render VO probes every hwdec interop backend when the render
+/// context is created (`gpu-hwdec-interop=auto` behaves as `all` for the
+/// libmpv VO). On some ANGLE/driver combinations the dxva2-egl probe logs
+/// this error even though Windows playback uses d3d11va-copy (copy-back,
+/// no interop) or software decoding and renders normally. It is a probe
+/// result, not a playback failure; the dedicated Windows handler records
+/// it once, so keep it out of the general diagnostic log.
+bool windowsEglProbeFailureLog({
+  required String prefix,
+  required String text,
+}) =>
+    prefix.toLowerCase().contains('dxva2-egl') &&
+    text.toLowerCase().contains('failed to create egl surface');
+
 bool playbackDiagnosticLogRelevant({
   required String level,
   required String prefix,
   required String text,
 }) {
+  if (windowsEglProbeFailureLog(prefix: prefix, text: text)) return false;
   final value = '$level $prefix $text'.toLowerCase();
   if (RegExp(r'\b(error|fatal|warn)\b').hasMatch(value)) return true;
   return RegExp(

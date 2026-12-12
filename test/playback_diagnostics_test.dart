@@ -157,6 +157,44 @@ void main() {
     expect(text, isNot(contains('private')));
   });
 
+  test('windows dxva2-egl probe failure is not general diagnostic noise', () {
+    // libmpv probes hwdec interop backends at render-context creation;
+    // this error appears before media on some ANGLE/driver combinations
+    // while d3d11va-copy playback works. The dedicated Windows handler
+    // records it once; the general log must not repeat it as an error.
+    expect(
+      windowsEglProbeFailureLog(
+        prefix: 'libmpv_render/dxva2-egl',
+        text: 'Failed to create EGL surface',
+      ),
+      isTrue,
+    );
+    expect(
+      playbackDiagnosticLogRelevant(
+        level: 'error',
+        prefix: 'libmpv_render/dxva2-egl',
+        text: 'Failed to create EGL surface',
+      ),
+      isFalse,
+    );
+    // Other EGL/render errors stay visible.
+    expect(
+      playbackDiagnosticLogRelevant(
+        level: 'error',
+        prefix: 'libmpv_render',
+        text: 'Failed to create EGL context',
+      ),
+      isTrue,
+    );
+    expect(
+      windowsEglProbeFailureLog(
+        prefix: 'ffmpeg/video',
+        text: 'Failed to create EGL surface',
+      ),
+      isFalse,
+    );
+  });
+
   test('warning-level source and MPV diagnostics are not classified as errors', () {
     const samples = [
       '[MPV] level=warn prefix=lavf text=Failed to create file cache.',

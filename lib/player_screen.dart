@@ -233,6 +233,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   late final bool _useMpvEmbedForThisPlayer;
   late final bool _windowsSoftwareRendering;
   bool _windowsEglFailure = false;
+  bool _windowsEglFailureLogged = false;
+  bool _windowsHwdecInteropDisabled = false;
   final _windowsEglRecovery = WindowsEglRecovery();
   static const _windowsSoftwareRenderingKey = 'windowsSoftwareVideoRendering';
   static bool _windowsEglStartupFailedThisRun = false;
@@ -403,9 +405,17 @@ class _PlayerScreenState extends State<PlayerScreen>
         (useExoPlayer
             ? LunaExoPlayer()
             : Player(
-                configuration: const PlayerConfiguration(
+                configuration: PlayerConfiguration(
                   bufferSize: 32 * 1024 * 1024,
                   logLevel: MPVLogLevel.error,
+                  // Windows hwdec is d3d11va-copy (copy-back) or software;
+                  // neither needs a hwdec interop backend. Disable interop
+                  // probing before VideoController creates the render
+                  // context (post-frame), so libmpv does not probe
+                  // dxva2-egl and log "Failed to create EGL surface" on
+                  // ANGLE/driver combinations where that probe fails
+                  // despite normal playback.
+                  ready: _disableWindowsHwdecInterop,
                 ),
               ));
     _initialVolumeReady = _television
@@ -446,8 +456,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _subscriptions.add(
         _player.stream.log.listen((log) {
           if (!_closed &&
-              log.prefix.toLowerCase().contains('dxva2-egl') &&
-              log.text.toLowerCase().contains('failed to create egl surface')) {
+              windowsEglProbeFailureLog(prefix: log.prefix, text: log.text)) {
             _windowsEglFailure = true;
             // Count only an actual playback failure: a media plan must
             // exist. A resolve failure without a plan (paywall, browser
@@ -467,9 +476,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                 '[VideoOutput] windows_startup_surface_failure count=${_windowsStartupSurfaceFailures.count} prefer_software=${_windowsStartupSurfaceFailures.preferSoftware}',
               );
             }
-            DiaryService.add(
-              '[VideoOutput] windows_egl_surface_failure generation=$_generation phase=${_plan == null ? 'before_media' : 'media_prepared'}',
-            );
+            if (!_windowsEglFailureLogged) {
+              _windowsEglFailureLogged = true;
+              DiaryService.add(
+                '[VideoOutput] windows_egl_probe_failure generation=$_generation phase=${_plan == null ? 'before_media' : 'media_prepared'} interop_disabled=$_windowsHwdecInteropDisabled',
+              );
+            }
           }
         }),
       );
@@ -911,6 +923,31 @@ class _PlayerScreenState extends State<PlayerScreen>
         );
       }
     });
+  }
+
+  /// PlayerConfiguration.ready: libmpv context exists, VideoController has
+  /// not created the render context yet (it defers to post-frame). Setting
+  /// gpu-hwdec-interop=no here stops libmpv probing dxva2-egl/d3d11-egl
+  /// interop backends that Windows copy-back/software decoding never uses.
+  /// waitForInitialization must be false: the default waits for the video
+  /// controller, which is exactly the probing this prevents.
+  void _disableWindowsHwdecInterop() {
+    if (!Platform.isWindows || _closed) return;
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    unawaited(
+      platform
+          .setProperty('gpu-hwdec-interop', 'no', waitForInitialization: false)
+          .then((_) {
+            _windowsHwdecInteropDisabled = true;
+            DiaryService.add('[VideoOutput] windows_hwdec_interop=disabled');
+          })
+          .catchError((Object error) {
+            DiaryService.add(
+              '[VideoOutput] windows_hwdec_interop_disable_failed error=${playbackDiagnosticError(error)}',
+            );
+          }),
+    );
   }
 
   void _accessChanged() {
@@ -2849,9 +2886,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
+  // With interop probing disabled the dxva2-egl probe error no longer
+  // arrives, so the no-video watchdog must not depend on it: hardware
+  // rendering with interop disabled gets the same bounded software
+  // recovery if playback advances without ever showing dimensions.
+  bool get _windowsRenderRecoveryArmed =>
+      _windowsEglFailure || _windowsHwdecInteropDisabled;
+
   bool get _canRecoverWindowsEgl =>
       Platform.isWindows &&
-      _windowsEglFailure &&
+      _windowsRenderRecoveryArmed &&
       !_windowsSoftwareRendering &&
       !widget.recoveryRestarted &&
       widget.handoff == null &&
@@ -2931,7 +2975,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       // existing bounded recovery restart if a valid media plan never showed video.
       final useSoftware =
           Platform.isWindows &&
-          _windowsEglFailure &&
+          _windowsRenderRecoveryArmed &&
           !_windowsSoftwareRendering &&
           !windowsHasCompleteVideoDimensions(
             _player.state.width,
