@@ -234,8 +234,11 @@ func TestHongguoJSNativeGuardAndCoverAlias(t *testing.T) {
 			t.Fatalf("%s must be allowed for hongguo-js cover: %v", action, err)
 		}
 	}
-	// The JS module replaced the built-in Hongguo provider: native actions
-	// for the hongguo identity fail closed, with no native fallback.
+	// The JS module replaced the built-in Hongguo provider for search,
+	// detail and playback: native actions for the hongguo identity fail
+	// closed, with no native fallback. Category actions carrying a drama
+	// identity are not the exact Dart catalog payload and stay rejected;
+	// the exact payloads are covered by the phase-16 gate test.
 	hongguoDrama := nativeDrama{ID: "hongguo:1234567890", Source: "hongguo"}
 	for _, action := range []string{
 		"catalog", "cached", "cachedPreview", "categories", "detail",
@@ -370,9 +373,22 @@ func TestPureCoreDispatchReachesModuleExecution(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("dispatch pureCoreSetEnabled failed: %v", err)
 	}
+	// Phase 16: the native category menu dispatch is allowed (no network),
+	// while a native catalog search query stays rejected at the gate.
+	categories, err := nativeDispatch(nativeInput{
+		Action: "categories", Source: "hongguo",
+	})
+	if err != nil {
+		t.Fatalf("dispatch native hongguo categories failed: %v", err)
+	}
+	if items, ok := categories.(map[string]any)["items"].([]nativeCategory); !ok ||
+		len(items) != 4 || items[1].ID != "short_play" ||
+		items[2].ID != "comic_series" || items[3].ID != "ai_series" {
+		t.Fatalf("unexpected native hongguo categories: %#v", categories)
+	}
 	if _, err := nativeDispatch(nativeInput{
-		Action: "catalog", Source: "hongguo",
+		Action: "catalog", Source: "hongguo", Query: "合成",
 	}); err == nil {
-		t.Fatal("dispatch native hongguo catalog must stay rejected")
+		t.Fatal("dispatch native hongguo catalog search must stay rejected")
 	}
 }

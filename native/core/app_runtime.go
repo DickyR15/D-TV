@@ -1037,13 +1037,10 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		}
 		result.hongguo = state
 		result.HasMore = hongguoCatalogHasMoreForContext(ctx, category, state)
-		if len(items) == 0 && err != nil && ctx.Err() == nil {
-			if route, name, ok := hongguoPublicCategoryFallback(category); ok {
-				var totalPages int
-				items, totalPages, err = d.fetchHongguoCategoryPage(ctx, route+"?page="+strconv.Itoa(page), name)
-				result.HasMore = page < totalPages
-			}
-		}
+		// No silent public-website fallback when the App landpage fails:
+		// the error surfaces formally (stale cache paints first in the
+		// UI). The website history continuation above only runs after
+		// the App cursor is exhausted, as in 1.0.7.
 	case sourceHuangdou:
 		client := newHuangdouAPIClient(d)
 		var decoded any

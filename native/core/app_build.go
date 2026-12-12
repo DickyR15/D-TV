@@ -89,14 +89,35 @@ func nativeAuthorizeInput(input nativeInput) error {
 			return errNativeBuildSource
 		}
 	}
-	// The bundled JS module is the Hongguo source. Native provider actions
-	// for Hongguo are retired and must fail closed rather than serve as a
-	// fallback when the module is disabled or unconfigured. Cover cache
-	// reuse and playback of already-downloaded files remain available.
+	// The bundled JS module is the Hongguo source for search, detail and
+	// playback. Native provider actions for Hongguo are retired and must
+	// fail closed rather than serve as a fallback when the module is
+	// disabled or unconfigured. Cover cache reuse and playback of
+	// already-downloaded files remain available. The category catalog is
+	// the second native exception (after the official hot boards): it is
+	// served by the 1.0.7 native App landpage path because the JS module
+	// replays its whole cursor in a disposable VM on every chunk.
 	if hongguoNativeIdentity(input) {
 		switch input.Action {
 		case "cover", "prepareCover", "localPlayback":
 			// Falls through to drama validation below.
+		case "catalog", "cached", "cachedPreview", "categories":
+			// Exact Dart catalog payloads only: source="hongguo", no
+			// drama/chapter identity, and never a search query (native
+			// catalog with a query would revive native search, which
+			// stays on the JS module) or a sort the native path does
+			// not implement. Category validity itself is checked by
+			// the catalog handler.
+			if canonicalProviderSource(input.Source) != sourceHongguo ||
+				input.Drama.ID != "" || input.Drama.Source != "" ||
+				input.Chapter.ID != "" || input.Chapter.Source != "" ||
+				strings.TrimSpace(input.Query) != "" || input.Sort != "" {
+				return errNativeBuildSource
+			}
+			if !nativeSourceAvailable(sourceHongguo) {
+				return errNativeBuildSource
+			}
+			return nil
 		case "pureCoreInvoke", "pureCoreSetEnabled", "pureCoreSources":
 			// The JS module IS the Hongguo source: Dart sends
 			// source="hongguo" (the module id) on these formal module
@@ -117,11 +138,11 @@ func nativeAuthorizeInput(input nativeInput) error {
 		// JS module (pureCoreInvoke) instead.
 		return errNativeBuildSource
 	}
-	// The four legacy Hongguo hot boards are the one native exception:
-	// they are served from the official website ranking (exactly 100
-	// rows) because the JS App API boards drop rows. Detail/playback of
-	// ranked dramas still go through the JS module; every other native
-	// Hongguo content action above stays retired.
+	// The four legacy Hongguo hot boards are a native exception: they are
+	// served from the official website ranking (exactly 100 rows) because
+	// the JS App API boards drop rows. Detail/playback of ranked dramas
+	// still go through the JS module; every other native Hongguo content
+	// action above stays retired.
 	switch input.Action {
 	case "recommendations", "cachedRecommendations", "suggestions":
 		if !nativeSourceAvailable(sourceHongguo) {

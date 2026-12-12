@@ -500,46 +500,58 @@ class NativeRepository extends AppRepository {
 
   final _feedOffsets = <int, int>{1: 0};
 
-  // Next-chunk category prefetch: aggregating a >=24-row chunk takes
-  // seconds of sequential cursor fetches, so the next two chunks are
-  // fetched in the background (sequentially, so the second reuses the
-  // first chunk's host fetch cache) while the user browses.
+  // Hongguo categories use the 1.0.7 native App landpage path (one batch
+  // is ~150 rows with a persisted cursor and accumulating disk cache);
+  // search/detail/playback/recommendations/feed stay on the JS module.
+  // The native batch still takes seconds, so the next batch is prefetched
+  // in the background while the user browses the current one. A prefetched
+  // batch must be consumed by the foreground load: the native cursor has
+  // already advanced past it.
   final _categoryPrefetch = <String, Future<CatalogPage>>{};
   final _categoryPrefetchAt = <String, DateTime>{};
 
-  Future<CatalogPage> _pureCategory(
-    String category,
+  /// Maps a Hongguo category id to the native landpage genre key. The
+  /// JS module's discover ids are accepted for saved selections; anything
+  /// else is invalid and must fail formally instead of silently falling
+  /// back to the JS category path.
+  static String? _nativeHongguoCategoryId(String category) =>
+      switch (category) {
+        '' => '',
+        'short_play' || 'comic_series' || 'ai_series' => category,
+        'app:discover:playlet' => 'short_play',
+        'app:discover:motion_comic' => 'comic_series',
+        'app:discover:ai_playlet' => 'ai_series',
+        _ => null,
+      };
+
+  Future<CatalogPage> _nativeHongguoCategory(
+    String nativeCategory,
     int page, {
+    bool force = false,
     bool prefetch = false,
   }) async {
-    final reply = await _pureInvoke(
-      'category',
-      [
-        category,
-        page,
-        false,
-        // The module fetches until initialBatch rows on page 1
-        // (THLRedGuo passes 12); without it a category page is
-        // only ~6 rows. 24 restores a full first screen. Later pages
-        // are host-aggregated into >=24-row chunks.
-        page == 1 ? <String, dynamic>{'initialBatch': 24} : <String, dynamic>{},
-      ],
-      readScope: prefetch
-          ? 'catalog-prefetch-${PureCoreAdapter.sourceId}'
-          : 'catalog-${PureCoreAdapter.sourceId}',
+    return CatalogPage.fromJson(
+      await _read(
+        prefetch
+            ? 'catalog-prefetch-${PureCoreAdapter.sourceId}'
+            : 'catalog-${PureCoreAdapter.sourceId}',
+        {
+          'action': 'catalog',
+          'source': PureCoreAdapter.sourceId,
+          'page': page,
+          'query': '',
+          'category': nativeCategory,
+          'sort': '',
+          'force': force,
+        },
+      ),
     );
-    return PureCoreAdapter.catalog(reply, page);
   }
 
-  void _prefetchCategory(
-    String category,
-    int page,
-    int? epoch, {
-    int depth = 0,
-  }) {
-    final key = '$category|$page';
+  void _prefetchCategory(String nativeCategory, int page, int? epoch) {
+    final key = '$nativeCategory|$page';
     if (_categoryPrefetch.containsKey(key)) return;
-    final future = _pureCategory(category, page, prefetch: true);
+    final future = _nativeHongguoCategory(nativeCategory, page, prefetch: true);
     _categoryPrefetch[key] = future;
     _categoryPrefetchAt[key] = DateTime.now();
     unawaited(
@@ -548,16 +560,11 @@ class NativeRepository extends AppRepository {
           if (access?.profileEpoch != epoch) {
             _categoryPrefetch.remove(key);
             _categoryPrefetchAt.remove(key);
-            return;
-          }
-          // Phase 15: chain one more chunk so fast scrolling stays
-          // ahead of the sequential cursor fetches.
-          if (depth < 1 && result.hasMore && result.items.isNotEmpty) {
-            _prefetchCategory(category, page + 1, epoch, depth: depth + 1);
           }
         },
         onError: (_) {
-          // A failed prefetch must not poison the foreground load.
+          // A failed prefetch must not poison the foreground load; the
+          // foreground retry surfaces the formal error.
           if (identical(_categoryPrefetch[key], future)) {
             _categoryPrefetch.remove(key);
             _categoryPrefetchAt.remove(key);
@@ -1455,20 +1462,10 @@ class NativeRepository extends AppRepository {
     String source, {
     bool force = false,
   }) async {
-    if (PureCoreAdapter.isPureSource(source)) {
-      _authorize(source);
-      if (force) await pureCoreStatus(force: true);
-      try {
-        final reply = await _pureInvoke(
-          'home',
-          const [],
-          readScope: 'categories-$source',
-        );
-        return PureCoreAdapter.categories(reply);
-      } on FormatException catch (error) {
-        throw AppFailure(error.message);
-      }
-    }
+    // Hongguo categories are the native 1.0.7 menu (全部/真人劇/漫劇/
+    // AI 劇 with short_play/comic_series/ai_series ids); there is no
+    // 推薦 category chip — recommendations are the home JS feed.
+    if (PureCoreAdapter.isPureSource(source)) _authorize(source);
     final result = await _read('categories-$source', {
       'action': 'categories',
       'source': source,
@@ -1512,49 +1509,62 @@ class NativeRepository extends AppRepository {
       throw AppFailure('使用者已切換，請重新操作');
     }
     if (PureCoreAdapter.isPureSource(source)) {
-      if (force) {
-        await pureCoreStatus(force: true);
-        _categoryPrefetch.removeWhere((key, _) => key.startsWith('$category|'));
-        _categoryPrefetchAt.removeWhere(
-          (key, _) => key.startsWith('$category|'),
-        );
-      }
-      try {
-        if (query.trim().isEmpty &&
-            category == PureCoreAdapter.feedCategoryId) {
-          return await _pureFeed(page);
-        }
-        final CatalogPage result;
-        if (query.trim().isNotEmpty) {
+      // Search and the feed stay on the JS module; categories use the
+      // native landpage path and never silently fall back to JS.
+      if (query.trim().isNotEmpty) {
+        try {
           final reply = await _pureInvoke('search', [
             query.trim(),
             false,
             page,
           ], readScope: 'catalog-$source');
-          result = PureCoreAdapter.catalog(reply, page);
-        } else {
-          final key = '$category|$page';
-          final prefetched = force ? null : _categoryPrefetch.remove(key);
-          final prefetchedAt = _categoryPrefetchAt.remove(key);
-          if (prefetched != null &&
-              prefetchedAt != null &&
-              DateTime.now().difference(prefetchedAt) <
-                  const Duration(minutes: 5)) {
-            result = await prefetched;
-          } else {
-            result = await _pureCategory(category, page);
+          final result = PureCoreAdapter.catalog(reply, page);
+          if (store?.profileEpoch != epoch) {
+            throw AppFailure('使用者已切換，請重新操作');
           }
-          if (result.hasMore && result.items.isNotEmpty) {
-            _prefetchCategory(category, page + 1, epoch);
-          }
+          return result;
+        } on FormatException catch (error) {
+          throw AppFailure(error.message);
         }
-        if (store?.profileEpoch != epoch) {
-          throw AppFailure('使用者已切換，請重新操作');
-        }
-        return result;
-      } on FormatException catch (error) {
-        throw AppFailure(error.message);
       }
+      if (category == PureCoreAdapter.feedCategoryId) {
+        return _pureFeed(page);
+      }
+      final nativeCategory = _nativeHongguoCategoryId(category);
+      if (nativeCategory == null) {
+        throw AppFailure('紅果分類無效，請重新整理');
+      }
+      if (force) {
+        _categoryPrefetch.removeWhere(
+          (key, _) => key.startsWith('$nativeCategory|'),
+        );
+        _categoryPrefetchAt.removeWhere(
+          (key, _) => key.startsWith('$nativeCategory|'),
+        );
+      }
+      final key = '$nativeCategory|$page';
+      final prefetched = force ? null : _categoryPrefetch.remove(key);
+      final prefetchedAt = _categoryPrefetchAt.remove(key);
+      final CatalogPage result;
+      if (prefetched != null &&
+          prefetchedAt != null &&
+          DateTime.now().difference(prefetchedAt) <
+              const Duration(minutes: 5)) {
+        result = await prefetched;
+      } else {
+        result = await _nativeHongguoCategory(
+          nativeCategory,
+          page,
+          force: force,
+        );
+      }
+      if (store?.profileEpoch != epoch) {
+        throw AppFailure('使用者已切換，請重新操作');
+      }
+      if (result.hasMore && result.items.isNotEmpty) {
+        _prefetchCategory(nativeCategory, page + 1, epoch);
+      }
+      return result;
     }
     return CatalogPage.fromJson(
       await _read('catalog-$source', {
@@ -1571,15 +1581,20 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<CatalogPage> cached(String source, {String category = ''}) async {
+    // Hongguo paints the accumulating native disk cache first (1.0.7
+    // behavior), then refreshes through the native catalog action.
+    var effectiveCategory = category;
     if (PureCoreAdapter.isPureSource(source)) {
       _authorize(source);
-      return CatalogPage(const []);
+      final mapped = _nativeHongguoCategoryId(category);
+      if (mapped == null) return CatalogPage(const []);
+      effectiveCategory = mapped;
     }
     return CatalogPage.fromJson(
-      await _read('cached-$source-$category', {
+      await _read('cached-$source-$effectiveCategory', {
         'action': 'cached',
         'source': source,
-        'category': category,
+        'category': effectiveCategory,
       }),
     );
   }
@@ -1589,15 +1604,18 @@ class NativeRepository extends AppRepository {
     String source, {
     String category = '',
   }) async {
+    var effectiveCategory = category;
     if (PureCoreAdapter.isPureSource(source)) {
       _authorize(source);
-      return CatalogPage(const []);
+      final mapped = _nativeHongguoCategoryId(category);
+      if (mapped == null) return CatalogPage(const []);
+      effectiveCategory = mapped;
     }
     return CatalogPage.fromJson(
-      await _read('cachedPreview-$source-$category', {
+      await _read('cachedPreview-$source-$effectiveCategory', {
         'action': 'cachedPreview',
         'source': source,
-        'category': category,
+        'category': effectiveCategory,
       }),
     );
   }

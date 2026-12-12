@@ -65,8 +65,9 @@ func TestNativeCategoryDiscoveryUsesSourceLinks(t *testing.T) {
 		if validNativeCategory(source, "../other|source") {
 			t.Fatal("invalid category entered a cache namespace")
 		}
-		// Native Hongguo categories are retired (JS module serves them).
-		wantAllowed := nativeSourceAvailable(source) && source != sourceHongguo
+		// Phase 16: native Hongguo categories are the 1.0.7 landpage
+		// menu again; other sources follow edition availability.
+		wantAllowed := nativeSourceAvailable(source)
 		if err := nativeAuthorizeInput(nativeInput{Action: "categories", Source: source}); (err == nil) != wantAllowed {
 			t.Fatal("categories ignored edition permissions", source, err)
 		}

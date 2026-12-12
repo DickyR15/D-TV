@@ -32,21 +32,6 @@ var hongguoWebCatalogRoutes = []struct {
 	{path: "comic", name: "動漫"},
 }
 
-// Only existing public website category routes are allowed as fallbacks.
-// Do not route account, protected media, audio, or novel operations here.
-func hongguoPublicCategoryFallback(category string) (route, name string, ok bool) {
-	switch category {
-	case "", "short_play":
-		return "real-drama", "真人劇", true
-	case "comic_series":
-		return "comic-drama", "漫劇", true
-	case "ai_series":
-		return "ai-drama", "AI 劇", true
-	default:
-		return "", "", false
-	}
-}
-
 type libraryMoreKey struct{}
 
 type libraryUpdateKey struct{}
@@ -292,7 +277,7 @@ func (downloader *Downloader) fetchHongguoAppCatalogCategory(ctx context.Context
 			var pageErr error
 			newItems := 0
 			for attempt := 0; attempt < 2; attempt++ {
-				result, err := downloader.hongguoAppRequest(ctx, http.MethodPost, "/reading/distribution/category/landpage/v/", nil, payload)
+				result, err := downloader.hongguoAppCatalogRequest(ctx, http.MethodPost, "/reading/distribution/category/landpage/v/", nil, payload)
 				retryable := err == nil || cursor.SessionID != ""
 				items = nil
 				if err == nil {

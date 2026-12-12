@@ -3248,6 +3248,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         else ...[
           if (_loading && _items.isNotEmpty)
             const LinearProgressIndicator(minHeight: 2),
+          // Stale cache paints first; a failed refresh must still surface
+          // as a formal error with retry instead of silently looking
+          // current.
+          if (!_loading && _items.isNotEmpty && _error != null)
+            Container(
+              key: const ValueKey('catalog-warning-banner'),
+              width: double.infinity,
+              color: Theme.of(context).colorScheme.errorContainer,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.wifi_off_rounded,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.onErrorContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      uiTraditional(_error!),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _load(force: true),
+                    child: const Text('重試'),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: GestureDetector(
               onHorizontalDragEnd: television ? null : _swipeCategory,

@@ -18,6 +18,7 @@ class FakeBridge {
     this.rankingBoardsFail = false,
     this.rankingBoardsMalformed = false,
     this.seasonsDiscoveryRejected = false,
+    this.nativeCatalogFail = false,
   });
 
   final bool enabled;
@@ -26,6 +27,7 @@ class FakeBridge {
   bool rankingBoardsFail;
   final bool rankingBoardsMalformed;
   final bool seasonsDiscoveryRejected;
+  bool nativeCatalogFail;
   final calls = <Map<String, dynamic>>[];
 
   List<String> get actions =>
@@ -197,6 +199,36 @@ class FakeBridge {
             },
           ],
         };
+      case 'categories':
+        // Native 1.0.7 category menu.
+        return {
+          'items': [
+            {'id': '', 'name': '全部'},
+            {'id': 'short_play', 'name': '真人劇'},
+            {'id': 'comic_series', 'name': '漫劇'},
+            {'id': 'ai_series', 'name': 'AI 劇'},
+          ],
+        };
+      case 'catalog':
+      case 'cached':
+      case 'cachedPreview':
+        if (nativeCatalogFail && input['action'] == 'catalog') {
+          throw AppFailure('紅果 App 接口未返回有效資料（合成）');
+        }
+        return {
+          'items': [
+            {
+              'id': 'hongguo:$seriesId',
+              'source': 'hongguo',
+              'sourceId': seriesId,
+              'title': '合成短劇',
+              'category': '古裝',
+            },
+          ],
+          'page': input['page'] ?? 1,
+          'hasMore': false,
+          'fresh': true,
+        };
       case 'localPlayback':
         return <String, dynamic>{};
       default:
@@ -209,47 +241,76 @@ NativeRepository repository(FakeBridge bridge) =>
     NativeRepository(testCallOverride: bridge.call);
 
 void main() {
-  test('hongguo routes catalog/search/categories/suggestions to JS', () async {
+  test('hongguo categories native; search/suggestions stay JS', () async {
     final bridge = FakeBridge();
     final repo = repository(bridge);
 
     final categories = await repo.categories('hongguo');
     expect(categories.map((c) => c.id), [
       '',
-      'app:discover:playlet',
-      'app:discover:motion_comic',
-      'app:discover:ai_playlet',
+      'short_play',
+      'comic_series',
+      'ai_series',
     ]);
+    expect(categories.map((c) => c.name), ['全部', '真人劇', '漫劇', 'AI 劇']);
 
+    // Saved JS discover ids map onto the native genre keys.
     final page = await repo.catalog(
       'hongguo',
       category: 'app:discover:playlet',
     );
     expect(page.items.single.id, 'hongguo:$seriesId');
+    final comic = await repo.catalog('hongguo', category: 'comic_series');
+    expect(comic.items.single.category, '古裝');
+    final ai = await repo.catalog(
+      'hongguo',
+      category: 'app:discover:ai_playlet',
+      page: 2,
+    );
+    expect(ai.page, 2);
 
     final search = await repo.catalog('hongguo', query: '合成');
     expect(search.items.single.source, 'hongguo');
 
     expect(await repo.suggestions('合', source: 'hongguo'), ['合成']);
-    expect(bridge.methods, ['home', 'category', 'search', 'suggestions']);
-    // No native provider action was ever sent.
-    expect(
-      bridge.actions.where((action) => action != 'pureCoreInvoke'),
-      everyElement('pureCoreSources'),
-    );
-    final categoryCall = bridge.calls.firstWhere(
-      (call) => call['customMethod'] == 'category',
-    );
-    expect(categoryCall['customArgs'], [
-      'app:discover:playlet',
-      1,
-      false,
-      <String, dynamic>{'initialBatch': 24},
+    // Only search/suggestions went through the JS module; categories
+    // used the native catalog action with mapped ids and no query.
+    expect(bridge.methods, ['search', 'suggestions']);
+    final catalogCalls = bridge.calls
+        .where((call) => call['action'] == 'catalog')
+        .toList();
+    expect(catalogCalls.map((call) => call['category']), [
+      'short_play',
+      'comic_series',
+      'ai_series',
     ]);
+    expect(
+      catalogCalls.every(
+        (call) => call['source'] == 'hongguo' && call['query'] == '',
+      ),
+      isTrue,
+    );
     final searchCall = bridge.calls.firstWhere(
       (call) => call['customMethod'] == 'search',
     );
     expect(searchCall['customArgs'], ['合成', false, 1]);
+  });
+
+  test('hongguo native category failure never falls back to JS', () async {
+    final bridge = FakeBridge(nativeCatalogFail: true);
+    final repo = repository(bridge);
+    await expectLater(
+      repo.catalog('hongguo', category: 'short_play'),
+      throwsA(isA<AppFailure>()),
+    );
+    expect(bridge.methods, isEmpty);
+    // Unknown category ids fail formally without any bridge call.
+    final callsBefore = bridge.calls.length;
+    await expectLater(
+      repo.catalog('hongguo', category: 'app:discover:subscribe'),
+      throwsA(isA<AppFailure>()),
+    );
+    expect(bridge.calls.length, callsBefore);
   });
 
   test('detail/seasons/play use pure ids and verified plan only', () async {
@@ -294,22 +355,42 @@ void main() {
     expect(seasons.single.drama.id, pureDrama.id);
   });
 
-  test('cached/local/supplement/download mappings never hit native', () async {
-    final bridge = FakeBridge();
-    final repo = repository(bridge);
-    expect((await repo.cached('hongguo')).items, isEmpty);
-    expect((await repo.cachedPreview('hongguo'))?.items, isEmpty);
-    final episode = Episode({'id': '111', 'currentEpisode': 1}, 1);
-    expect(await repo.localPlayback(pureDrama, episode), isNull);
-    expect(await repo.supplementMetadata(pureDrama), isNull);
-    await expectLater(
-      repo.enqueueDownloads(DramaDetail(pureDrama, [episode]), [episode]),
-      throwsA(isA<AppFailure>()),
-    );
-    // Only the existing-download local playback lookup touched native;
-    // no native provider catalog/detail/resolve action was sent.
-    expect(bridge.actions, ['localPlayback']);
-  });
+  test(
+    'cached paints native disk cache; local mappings stay native-free',
+    () async {
+      final bridge = FakeBridge();
+      final repo = repository(bridge);
+      expect(
+        (await repo.cached('hongguo')).items.single.id,
+        'hongguo:$seriesId',
+      );
+      expect(
+        (await repo.cachedPreview(
+          'hongguo',
+          category: 'app:discover:motion_comic',
+        ))?.items.single.id,
+        'hongguo:$seriesId',
+      );
+      final cachedCalls = bridge.calls
+          .where(
+            (call) =>
+                call['action'] == 'cached' || call['action'] == 'cachedPreview',
+          )
+          .toList();
+      expect(cachedCalls.map((call) => call['category']), ['', 'comic_series']);
+      bridge.calls.clear();
+      final episode = Episode({'id': '111', 'currentEpisode': 1}, 1);
+      expect(await repo.localPlayback(pureDrama, episode), isNull);
+      expect(await repo.supplementMetadata(pureDrama), isNull);
+      await expectLater(
+        repo.enqueueDownloads(DramaDetail(pureDrama, [episode]), [episode]),
+        throwsA(isA<AppFailure>()),
+      );
+      // Only the existing-download local playback lookup touched native;
+      // no native provider catalog/detail/resolve action was sent.
+      expect(bridge.actions, ['localPlayback']);
+    },
+  );
 
   test('hot boards are native official; JS boards still route to JS', () async {
     final bridge = FakeBridge();
@@ -364,10 +445,12 @@ void main() {
       final bridge = FakeBridge(signingConfigured: false);
       final repo = repository(bridge);
       // Even a status reply reporting signing unconfigured (older core) must
-      // not block: the host supplies signing and the JS runs.
+      // not block: the host supplies signing and the JS runs. Categories
+      // are native now and need no module preflight at all.
       final page = await repo.catalog('hongguo');
       expect(page.items.single.id, 'hongguo:$seriesId');
-      expect(bridge.methods, contains('category'));
+      expect(bridge.actions, contains('catalog'));
+      expect(bridge.methods, isNot(contains('category')));
       final job = await repo.startSourceJob('hongguo', 'checkCatalog');
       expect(job.error, isNot(contains('未注入')));
     },
@@ -430,8 +513,11 @@ void main() {
 
   test('disabled and conflict preflight error codes', () async {
     final disabled = repository(FakeBridge(enabled: false));
+    // Native categories do not depend on the JS module state; JS search
+    // still preflights and fails formally when disabled.
+    expect((await disabled.categories('hongguo')).length, 4);
     await expectLater(
-      disabled.categories('hongguo'),
+      disabled.catalog('hongguo', query: '合成'),
       throwsA(
         isA<AppFailure>().having(
           (error) => error.code,

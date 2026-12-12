@@ -192,10 +192,26 @@ func (downloader *Downloader) hongguoCompatibilityPath(path string) string {
 }
 
 func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, path string, extra url.Values, payload any) (map[string]any, error) {
+	return downloader.hongguoAppRequestMode(ctx, method, path, extra, payload, false)
+}
+
+// hongguoAppCatalogRequest is the category landpage request. The legacy
+// player signer no longer produces an accepted signature for it (HTTP 200
+// with an empty body), so the category path signs with the same host V5
+// signer as playback. This is scoped to the catalog caller only: every
+// other native App request keeps its existing signing mode and is not
+// revived by this change. Signing material stays in the host; it is never
+// logged or returned.
+func (downloader *Downloader) hongguoAppCatalogRequest(ctx context.Context, method, path string, extra url.Values, payload any) (map[string]any, error) {
+	return downloader.hongguoAppRequestMode(ctx, method, path, extra, payload, true)
+}
+
+func (downloader *Downloader) hongguoAppRequestMode(ctx context.Context, method, path string, extra url.Values, payload any, catalogV5 bool) (map[string]any, error) {
 	client := downloader.hongguoClient()
 	helper, _ := ctx.Value(hongguoHelperDeviceKey{}).(bool)
 	signed := path != hongguoBookmallTabPath
 	playback := path == hongguoPlaybackPath
+	v5 := playback || catalogV5
 	path = downloader.hongguoCompatibilityPath(path)
 	if signed {
 		// Never issue a signed request using an unregistered or rejected
@@ -254,7 +270,7 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		}
 		requestURL := strings.TrimRight(base, "/") + path
 		var v5Headers http.Header
-		if playback {
+		if v5 {
 			values := make(map[string]string, len(query))
 			for key, items := range query {
 				if len(items) > 0 {
@@ -271,8 +287,15 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 		if err != nil {
 			return nil, err
 		}
-		if playback {
-			request.Header.Set("User-Agent", hongguoPlaybackUserAgent)
+		if v5 {
+			// Playback keeps its player UA; the category landpage keeps
+			// the App UA. The V5 header set (Accept/Content-Type/X-XS…)
+			// overwrites the defaults below it.
+			if playback {
+				request.Header.Set("User-Agent", hongguoPlaybackUserAgent)
+			} else {
+				request.Header.Set("User-Agent", hongguoAppUserAgent)
+			}
 			request.Header.Set("Accept", "application/json")
 			for key, values := range v5Headers {
 				request.Header[key] = append([]string(nil), values...)
@@ -287,7 +310,9 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 			}
 		}
 		response, err := downloader.doPreparedCatalogRequest(request, 20*time.Second, func(prepared *http.Request) {
-			if playback {
+			if v5 {
+				// The V5 signature covers the exact query and ticket;
+				// never rewrite them or add the legacy signature.
 				return
 			}
 			now := time.Now()
