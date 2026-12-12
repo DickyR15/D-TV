@@ -322,7 +322,16 @@ class CatalogBrowser {
                 .any((category) => category.id.isNotEmpty))
           ...?_localCategoryNames[source.id],
     }.toList()..sort();
+    final hongguoGroup = group.sources.any(
+      (source) => source.id == 'hongguo',
+    );
     for (final name in names) {
+      // Type labels from pre-enrichment cached rows (短劇/真人劇/…) are
+      // not genres and must not reappear as chips next to the type row.
+      if (hongguoGroup &&
+          const {'短劇', '真人劇', '漫劇', 'AI 劇', 'AI劇'}.contains(name)) {
+        continue;
+      }
       choices.putIfAbsent(
         name,
         () => _CatalogChoice(CatalogCategory('local:$name', name, local: true)),

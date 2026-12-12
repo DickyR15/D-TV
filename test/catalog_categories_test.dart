@@ -163,6 +163,7 @@ void main() {
         '懸疑',
         '成長',
       ]);
+      expect(names, isNot(contains('短劇')));
       // Genre chips are local filters; the type chips keep source ids.
       final genre = browser.categories(group).singleWhere(
         (category) => category.name == '古裝',
