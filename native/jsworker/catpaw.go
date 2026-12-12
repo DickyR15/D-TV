@@ -269,8 +269,9 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 		replayPages = 9
 	}
 	if req.AggregateCategory {
-		// One chunk is ~8 raw pages; earlier chunks replay first.
-		replayPages = 12
+		// One chunk is ~4 raw pages; earlier chunks replay first
+		// (served by the host fetch cache, phase 15).
+		replayPages = 8
 	}
 	switch req.Method {
 	case "rankings", "category", "recommendations":
@@ -278,7 +279,7 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 			if page, ok := req.Args[1].(float64); ok && page > 1 {
 				needed := int(page) - 1
 				if req.AggregateCategory {
-					needed = int(page) * 12
+					needed = int(page) * 6
 				}
 				if needed > replayPages {
 					replayPages = needed
@@ -345,6 +346,17 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 				maxCalls = 256
 			}
 			maxTotalBytes = HTTPBodyLimit
+			if req.AggregateCategory || req.AggregateRankings {
+				// Phase 15: aggregate invokes replay earlier raw pages
+				// in the same VM, so cumulative catalog bodies grow
+				// with chunk depth. Scale the cumulative cap with
+				// the replay budget (each body is still capped
+				// individually in performPublicFetch).
+				maxTotalBytes = HTTPBodyLimit + replayPages*(2<<20)
+				if maxTotalBytes > 96<<20 {
+					maxTotalBytes = 96 << 20
+				}
+			}
 		}
 		if err = vm.Set("__dtvFetch", func(raw string) string {
 			calls++
@@ -409,7 +421,18 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 		}
 	}
 	if (len(activeDomains) == 0 && len(req.PublicPages) == 0 && req.Method != "play" && req.Method != "player") || hasApprovedDomains {
-		if err = installOfflineWebRandom(ctx, vm); err != nil {
+		randomCalls, randomBytes := 64, 256<<10
+		if req.AggregateCategory || req.AggregateRankings {
+			randomCalls = 64 + replayPages*16
+			if randomCalls > 4096 {
+				randomCalls = 4096
+			}
+			randomBytes = (256 << 10) + replayPages*(64<<10)
+			if randomBytes > 8<<20 {
+				randomBytes = 8 << 20
+			}
+		}
+		if err = installOfflineWebRandomBudget(ctx, vm, randomCalls, randomBytes); err != nil {
 			return "", err
 		}
 		if err = catpawhtml.Install(ctx, vm); err != nil {
@@ -432,7 +455,7 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 	// invoke is a disposable VM, so page>1 replays earlier pages in the
 	// same VM first to rebuild the cursor chain; otherwise page>=3
 	// silently returns an empty list.
-	fn, err := vm.RunString("(async function(method,raw,aggregate){const candidates=[module.exports,module.exports&&module.exports.default,typeof spider===\"undefined\"?null:spider,globalThis];if(method===\"meta\"){const value=typeof spider!==\"undefined\"&&spider&&spider.meta!=null?spider.meta:(typeof meta!==\"undefined\"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);if(!value||typeof value!==\"object\"||Array.isArray(value))throw Error(\"invalid metadata\");return JSON.stringify(value);}const names=({home:[\"home\",\"homeContent\"],homeVod:[\"homeVod\",\"homeVideoContent\"],category:[\"category\",\"categoryContent\"],detail:[\"detail\",\"detailContent\"],search:[\"search\",\"searchContent\"],play:[\"play\",\"player\",\"playerContent\"],player:[\"player\",\"play\",\"playerContent\"]})[method]||[method];let api=null,selected=\"\";for(const name of names){api=candidates.find(x=>x&&typeof x[name]===\"function\");if(api){selected=name;break;}}if(!api)throw Error(\"缺少片源函式\");if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");const args=JSON.parse(raw);if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];if(selected===\"homeContent\"&&args.length===0)args.push(true);const pagedMethods={rankings:1,category:1,categoryContent:1,recommendations:1};let value;if(aggregate===\"rankings\"&&selected===\"rankings\"){const rows=new Map();let last=null;for(let p=1;p<=20;p++){const pageArgs=args.slice();pageArgs[1]=p;let pageValue=await api[selected](...pageArgs);if(typeof pageValue===\"string\")pageValue=JSON.parse(pageValue);last=pageValue;const list=Array.isArray(pageValue&&pageValue.list)?pageValue.list:[];for(const row of list){const rank=Number(row&&row.vod_rank);rows.set(Number.isFinite(rank)&&rank>0?rank:rows.size+1,row);}if(rows.size>=100||!pageValue||pageValue.hasMore!==true||list.length===0)break;}const merged=Object.assign({},last||{});merged.list=[...rows.entries()].sort((a,b)=>a[0]-b[0]).slice(0,100).map(entry=>entry[1]);merged.hasMore=merged.list.length<100&&!!(last&&last.hasMore);value=merged;}else if(aggregate===\"category\"&&(selected===\"category\"||selected===\"categoryContent\")){const target=Math.max(1,Math.min(Number(args[1])||1,50));const seen=new Set();let rawPage=0;let last=null;let chunk=[];let reached=false;for(let c=1;c<=target;c++){chunk=[];const need=c===1?1:48;while(chunk.length<need&&rawPage<500){rawPage++;const a=args.slice();a[1]=rawPage;if(rawPage>1&&a[3]&&typeof a[3]===\"object\")a[3]={};let v=await api[selected](...a);if(typeof v===\"string\")v=JSON.parse(v);last=v;const list=Array.isArray(v&&v.list)?v.list:[];for(const row of list){const id=row&&row.vod_id;if(id&&!seen.has(id)){seen.add(id);chunk.push(row);}}if(!v||v.hasMore!==true||list.length===0)break;}if(c===target){reached=true;break;}if(!last||last.hasMore!==true)break;}const merged=Object.assign({},last||{});merged.list=reached?chunk:[];merged.page=target;merged.hasMore=!!(last&&last.hasMore)&&merged.list.length>0;merged.pagecount=merged.hasMore?target+1:target;value=merged;}else if(pagedMethods[selected]&&Number.isInteger(args[1])&&args[1]>1){const target=Math.min(args[1],50);for(let p=1;p<target;p++){const replayArgs=args.slice();replayArgs[1]=p;await api[selected](...replayArgs);}const finalArgs=args.slice();finalArgs[1]=target;value=await api[selected](...finalArgs);}else{value=await api[selected](...args);}return typeof value===\"string\"?value:JSON.stringify(value);})")
+	fn, err := vm.RunString("(async function(method,raw,aggregate){const candidates=[module.exports,module.exports&&module.exports.default,typeof spider===\"undefined\"?null:spider,globalThis];if(method===\"meta\"){const value=typeof spider!==\"undefined\"&&spider&&spider.meta!=null?spider.meta:(typeof meta!==\"undefined\"?meta:(candidates.find(item=>item&&item.meta!=null)||{}).meta);if(!value||typeof value!==\"object\"||Array.isArray(value))throw Error(\"invalid metadata\");return JSON.stringify(value);}const names=({home:[\"home\",\"homeContent\"],homeVod:[\"homeVod\",\"homeVideoContent\"],category:[\"category\",\"categoryContent\"],detail:[\"detail\",\"detailContent\"],search:[\"search\",\"searchContent\"],play:[\"play\",\"player\",\"playerContent\"],player:[\"player\",\"play\",\"playerContent\"]})[method]||[method];let api=null,selected=\"\";for(const name of names){api=candidates.find(x=>x&&typeof x[name]===\"function\");if(api){selected=name;break;}}if(!api)throw Error(\"缺少片源函式\");if(typeof api.init===\"function\"&&await api.init({})===false)throw Error(\"初始化失敗\");const args=JSON.parse(raw);if(selected===\"detailContent\"&&typeof args[0]===\"string\")args[0]=[args[0]];if(selected===\"homeContent\"&&args.length===0)args.push(true);const pagedMethods={rankings:1,category:1,categoryContent:1,recommendations:1};let value;if(aggregate===\"rankings\"&&selected===\"rankings\"){const rows=new Map();let last=null;for(let p=1;p<=20;p++){const pageArgs=args.slice();pageArgs[1]=p;let pageValue=await api[selected](...pageArgs);if(typeof pageValue===\"string\")pageValue=JSON.parse(pageValue);last=pageValue;const list=Array.isArray(pageValue&&pageValue.list)?pageValue.list:[];for(const row of list){const rank=Number(row&&row.vod_rank);rows.set(Number.isFinite(rank)&&rank>0?rank:rows.size+1,row);}if(rows.size>=100||!pageValue||pageValue.hasMore!==true||list.length===0)break;}const merged=Object.assign({},last||{});merged.list=[...rows.entries()].sort((a,b)=>a[0]-b[0]).slice(0,100).map(entry=>entry[1]);merged.hasMore=merged.list.length<100&&!!(last&&last.hasMore);value=merged;}else if(aggregate===\"category\"&&(selected===\"category\"||selected===\"categoryContent\")){const target=Math.max(1,Math.min(Number(args[1])||1,50));const seen=new Set();let rawPage=0;let last=null;let chunk=[];let reached=false;for(let c=1;c<=target;c++){chunk=[];const need=c===1?1:24;while(chunk.length<need&&rawPage<500){rawPage++;const a=args.slice();a[1]=rawPage;if(rawPage>1&&a[3]&&typeof a[3]===\"object\")a[3]={};let v=await api[selected](...a);if(typeof v===\"string\")v=JSON.parse(v);last=v;const list=Array.isArray(v&&v.list)?v.list:[];for(const row of list){const id=row&&row.vod_id;if(id&&!seen.has(id)){seen.add(id);chunk.push(row);}}if(!v||v.hasMore!==true||list.length===0)break;}if(c===target){reached=true;break;}if(!last||last.hasMore!==true)break;}const merged=Object.assign({},last||{});merged.list=reached?chunk:[];merged.page=target;merged.hasMore=!!(last&&last.hasMore)&&merged.list.length>0;merged.pagecount=merged.hasMore?target+1:target;value=merged;}else if(pagedMethods[selected]&&Number.isInteger(args[1])&&args[1]>1){const target=Math.min(args[1],50);for(let p=1;p<target;p++){const replayArgs=args.slice();replayArgs[1]=p;await api[selected](...replayArgs);}const finalArgs=args.slice();finalArgs[1]=target;value=await api[selected](...finalArgs);}else{value=await api[selected](...args);}return typeof value===\"string\"?value:JSON.stringify(value);})")
 	if err != nil {
 		return "", err
 	}

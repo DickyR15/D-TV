@@ -500,9 +500,10 @@ class NativeRepository extends AppRepository {
 
   final _feedOffsets = <int, int>{1: 0};
 
-  // Next-chunk category prefetch: aggregating a >=48-row chunk takes
-  // seconds of sequential cursor fetches, so the next chunk is fetched
-  // in the background while the user browses the current one.
+  // Next-chunk category prefetch: aggregating a >=24-row chunk takes
+  // seconds of sequential cursor fetches, so the next two chunks are
+  // fetched in the background (sequentially, so the second reuses the
+  // first chunk's host fetch cache) while the user browses.
   final _categoryPrefetch = <String, Future<CatalogPage>>{};
   final _categoryPrefetchAt = <String, DateTime>{};
 
@@ -520,7 +521,7 @@ class NativeRepository extends AppRepository {
         // The module fetches until initialBatch rows on page 1
         // (THLRedGuo passes 12); without it a category page is
         // only ~6 rows. 24 restores a full first screen. Later pages
-        // are host-aggregated into >=48-row chunks.
+        // are host-aggregated into >=24-row chunks.
         page == 1 ? <String, dynamic>{'initialBatch': 24} : <String, dynamic>{},
       ],
       readScope: prefetch
@@ -530,7 +531,12 @@ class NativeRepository extends AppRepository {
     return PureCoreAdapter.catalog(reply, page);
   }
 
-  void _prefetchCategory(String category, int page, int? epoch) {
+  void _prefetchCategory(
+    String category,
+    int page,
+    int? epoch, {
+    int depth = 0,
+  }) {
     final key = '$category|$page';
     if (_categoryPrefetch.containsKey(key)) return;
     final future = _pureCategory(category, page, prefetch: true);
@@ -538,10 +544,16 @@ class NativeRepository extends AppRepository {
     _categoryPrefetchAt[key] = DateTime.now();
     unawaited(
       future.then<void>(
-        (_) {
+        (result) {
           if (access?.profileEpoch != epoch) {
             _categoryPrefetch.remove(key);
             _categoryPrefetchAt.remove(key);
+            return;
+          }
+          // Phase 15: chain one more chunk so fast scrolling stays
+          // ahead of the sequential cursor fetches.
+          if (depth < 1 && result.hasMore && result.items.isNotEmpty) {
+            _prefetchCategory(category, page + 1, epoch, depth: depth + 1);
           }
         },
         onError: (_) {

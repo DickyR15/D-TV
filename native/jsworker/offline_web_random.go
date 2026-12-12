@@ -11,6 +11,15 @@ import (
 // This helper is never installed in network-enabled or media invocations.
 // No additional host IO, account or playback capability is provided.
 func installOfflineWebRandom(ctx context.Context, vm *goja.Runtime) error {
+	return installOfflineWebRandomBudget(ctx, vm, 64, 256<<10)
+}
+
+// installOfflineWebRandomBudget scales the entropy quota for aggregate
+// category/rankings invokes: each replayed raw page fetch is signed in
+// JS and consumes several getRandomValues calls, so the default
+// 64-call quota was exhausted around category chunk 6 (~150 rows) and
+// scrolling failed outright (phase 15, measured). Budgets stay bounded.
+func installOfflineWebRandomBudget(ctx context.Context, vm *goja.Runtime, callBudget, byteBudget int) error {
 	if err := vm.Set("globalThis", vm.GlobalObject()); err != nil {
 		return err
 	}
@@ -23,7 +32,7 @@ func installOfflineWebRandom(ctx context.Context, vm *goja.Runtime) error {
 			panic(vm.NewTypeError("invalid random request"))
 		}
 		n := call.Argument(0).ToInteger()
-		if ctx.Err() != nil || n < 0 || n > 65536 || calls >= 64 || int64(total)+n > 256<<10 {
+		if ctx.Err() != nil || n < 0 || n > 65536 || calls >= callBudget || int64(total)+n > int64(byteBudget) {
 			panic(vm.NewTypeError("offline random quota exceeded"))
 		}
 		calls++

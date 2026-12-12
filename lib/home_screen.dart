@@ -1171,8 +1171,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final position = _scroll.position;
     // Hongguo category chunks take a few seconds to aggregate; start
-    // the next chunk well before the user reaches the end.
-    final threshold = (position.viewportDimension * 2.5).clamp(600.0, 1600.0);
+    // the next chunk well before the user reaches the end (phase 15:
+    // earlier trigger, prefetched chunks usually make this instant).
+    final threshold = (position.viewportDimension * 4).clamp(900.0, 2600.0);
     if (position.extentAfter > threshold || _catalogLoadScheduled) return;
     _catalogLoadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {

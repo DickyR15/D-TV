@@ -672,8 +672,11 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	// all earlier pages.
 	aggregateRankings := method == "rankings" && pureCoreArgIsOne(args, 1)
 	// Category raw pages are ~6 rows; aggregate each requested page
-	// into a >=48-row chunk in the same VM (page 1 keeps its
+	// into a >=24-row chunk in the same VM (page 1 keeps its
 	// initialBatch) so scrolling does not stall on tiny pages.
+	// Phase 15: 48-row chunks took too long to fill even with the
+	// replay fetch cache; 24 rows halves each chunk's new fetches
+	// and Dart prefetches two chunks ahead.
 	aggregateCategory := method == "category"
 	input, err := json.Marshal(jsworker.Request{
 		Script: script, Method: method, Args: args, ApprovedDomains: requestDomains,
@@ -700,7 +703,9 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	run := func(withSession bool) (string, error) {
 		var host *jsworker.HostBridge
 		if trusted {
-			host = &jsworker.HostBridge{Transport: transport}
+			// Paged catalog invokes replay earlier raw pages in a fresh
+			// VM; the fetch cache makes that replay free (phase 15).
+			host = &jsworker.HostBridge{Transport: wrapHongguoFetchCache(transport, method)}
 			if genreCollector != nil {
 				host.OnFetchBody = genreCollector.observe
 			}
