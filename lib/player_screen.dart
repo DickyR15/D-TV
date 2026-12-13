@@ -3847,10 +3847,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         android: Platform.isAndroid,
         television: _television,
         currentHz: current,
+        supportedHz: supported,
       )) {
         _afrAppliedGeneration = _generation;
         DiaryService.add(
-          '[AFR] not-applicable television=$_television currentHz=$current',
+          '[AFR] not-applicable television=$_television currentHz=$current supported=$supported',
         );
         return;
       }

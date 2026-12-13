@@ -130,7 +130,11 @@ bool playbackAfrApplies({
   required bool android,
   required bool television,
   required double currentHz,
-}) => android && television && currentHz > 60;
+  List<double> supportedHz = const [],
+}) =>
+    android &&
+    television &&
+    (currentHz > 60.5 || supportedHz.any((hz) => hz.isFinite && hz > 60.5));
 
 /// AFR target: smallest supported refresh rate that is an integer
 /// multiple of [fps] (30 -> 60/120, 25 -> 50/100, 24 -> 48/120).
@@ -141,8 +145,9 @@ double? playbackAfrTargetHz({
   required List<double> supportedHz,
   required double currentHz,
 }) {
-  if (fps < 10 || fps > 120 || supportedHz.isEmpty) return null;
+  if (!fps.isFinite || fps < 10 || fps > 120 || supportedHz.isEmpty) return null;
   bool isMultiple(double hz) {
+    if (!hz.isFinite || hz <= 0) return false;
     final ratio = hz / fps;
     return ratio >= 0.99 && (ratio - ratio.round()).abs() < 0.02;
   }

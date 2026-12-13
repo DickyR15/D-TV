@@ -56,7 +56,29 @@ void main() {
     );
   });
 
-  test('AFR picks smallest integer-multiple refresh rate', () {
+  test('AFR checks advertised high-refresh modes, not just active mode', () {
+    expect(
+      playbackAfrApplies(android: true, television: true, currentHz: 60.0000038,
+          supportedHz: const [50, 60, 100, 120, 144]),
+      isTrue,
+    );
+    expect(
+      playbackAfrApplies(android: true, television: true, currentHz: 60.0000038,
+          supportedHz: const [59.94, 60.0000038]),
+      isFalse,
+    );
+    expect(
+      playbackAfrApplies(android: true, television: false, currentHz: 60,
+          supportedHz: const [60, 120]),
+      isFalse,
+    );
+    expect(
+      playbackAfrTargetHz(fps: 25, currentHz: 60, supportedHz: const [50, 60, 100, 120]),
+      50,
+    );
+  });
+
+  test('AFR picks smallest integer-multiple refresh rate only if needed', () {
     const tcl = [50.0, 60.0, 100.0, 120.0, 144.0];
     expect(
       playbackAfrTargetHz(fps: 30, supportedHz: tcl, currentHz: 144),
@@ -68,6 +90,10 @@ void main() {
     );
     expect(
       playbackAfrTargetHz(fps: 24, supportedHz: tcl, currentHz: 144),
+      isNull,
+    );
+    expect(
+      playbackAfrTargetHz(fps: 24, supportedHz: tcl, currentHz: 60),
       120,
     );
     // Already a multiple: no switch (ONN 60Hz playing 30fps).

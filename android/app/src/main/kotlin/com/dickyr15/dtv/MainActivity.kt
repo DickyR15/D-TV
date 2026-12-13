@@ -176,7 +176,9 @@ open class MainActivity : FlutterActivity() {
         val display = windowManager.defaultDisplay
         val attrs = window.attributes
         if (hz <= 0.0) {
-            attrs.preferredDisplayModeId = originalPreferredModeId ?: 0
+            val original = originalPreferredModeId
+                ?: return mapOf("applied" to false, "reason" to "no-afr-override")
+            attrs.preferredDisplayModeId = original
             window.attributes = attrs
             originalPreferredModeId = null
             return mapOf("applied" to true, "restored" to true,
