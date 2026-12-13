@@ -1,5 +1,10 @@
+import os
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
+import retry_command
 from retry_command import is_transient
 
 
@@ -27,6 +32,37 @@ class TransientPatternTests(unittest.TestCase):
         for sample in samples:
             with self.subTest(sample=sample):
                 self.assertTrue(is_transient(sample))
+
+    def test_more_gradle_network_failures_are_transient(self):
+        samples = [
+            "502 Bad Gateway",
+            "java.net.SocketTimeoutException: timeout",
+            "PKIX path building failed",
+            "Gradle build daemon disappeared unexpectedly",
+            "Timeout waiting to lock journal cache",
+        ]
+        for sample in samples:
+            with self.subTest(sample=sample):
+                self.assertTrue(is_transient(sample))
+
+    def test_unknown_failure_retried_once_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            counter = os.path.join(tmp, "count.txt")
+            code = (
+                "import os,sys;"
+                f"p={counter!r};"
+                "n=int(open(p).read()) if os.path.exists(p) else 0;"
+                "open(p,'w').write(str(n+1));"
+                "print('mystery failure');sys.exit(1)"
+            )
+            argv = [
+                "retry_command.py", "--attempts", "3", "--delay", "0",
+                "--", sys.executable, "-c", code,
+            ]
+            with mock.patch.object(sys, "argv", argv):
+                self.assertEqual(retry_command.main(), 1)
+            with open(counter) as fh:
+                self.assertEqual(fh.read(), "2")
 
     def test_deterministic_failures_are_not_transient(self):
         samples = [
