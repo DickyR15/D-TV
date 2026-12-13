@@ -340,7 +340,7 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3' && 7 || 3 }}
   android-universal:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android')) || (github.event_name == 'push' && github.repository == 'DickyR15/D-TV' && github.ref == 'refs/heads/fix/blur-downscale-repaint-boundary')
     name: Android Universal APK (3 ABIs)
     needs: core-validation
     runs-on: ubuntu-26.04
@@ -416,7 +416,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name == 'pull_request' && '' || secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: dtv-release
           ANDROID_KEY_PASSWORD: ${{ github.event_name == 'pull_request' && '' || secrets.ANDROID_KEYSTORE_PASSWORD }}
-          REQUIRE_RELEASE_SIGNING: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+          REQUIRE_RELEASE_SIGNING: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.repository == 'DickyR15/D-TV' && github.ref == 'refs/heads/fix/blur-downscale-repaint-boundary')) || github.event_name == 'workflow_dispatch' && github.repository == 'DickyR15/D-TV' && github.ref == 'refs/heads/fix/blur-downscale-repaint-boundary' }}
         run: |
           set -euo pipefail
           if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
@@ -471,6 +471,20 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
           echo "驗證 Android 套件識別："
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep -F "package: name='com.dickyr15.dtv'"
+          if [[ "$GITHUB_REPOSITORY" == "DickyR15/D-TV" && "$GITHUB_REF" == "refs/heads/fix/blur-downscale-repaint-boundary" && "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            expected="c9d88b54cd7e6abbbc183d8b7c09200c1d054197f29f97e76930dbd6e5cdfe2f"
+            actual="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::APK signing certificate does not match the existing 1.0.9 release."
+              exit 1
+            fi
+            code="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p")"
+            if [[ ! "$code" =~ ^[0-9]+$ ]] || (( code <= 4483 )); then
+              echo "::error::APK versionCode must exceed the previously verified 1.0.9 build (4483)."
+              exit 1
+            fi
+            echo "Verified existing 1.0.9 signing certificate and newer versionCode=$code"
+          fi
           echo "驗證 Universal APK 的三種 ABI："
           entries="$(unzip -Z1 "$apk")"
           for abi in arm64-v8a armeabi-v7a x86_64; do
