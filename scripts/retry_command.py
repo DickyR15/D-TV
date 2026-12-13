@@ -45,6 +45,15 @@ TRANSIENT_PATTERNS = [
     r"eof occurred in violation of protocol",
     r"ssl(?:error| connect error|_error)",
     r"the requested url returned error: (?:403|429|5\d\d)",
+    # Additional Gradle/network transient failures seen in cold-cache CI.
+    r"bad gateway|service unavailable|gateway timeout|too many requests",
+    r"socket ?timeout|unknown ?host|connect ?exception|premature end",
+    r"pkix|ssl ?handshake|certificate.*(?:expired|revoked)",
+    r"gradle build daemon disappeared|daemon.*(?:disappeared|stopped unexpectedly)",
+    r"timeout waiting to lock|cache.*lock.*timeout",
+    r"no space left on device",
+    r"failed to transform .*?(?:download|timed out|status code)",
+    r"could not open .*?(?:cache|lock)",
 ]
 
 
@@ -110,7 +119,7 @@ def main():
             return 0
 
         transient = is_transient(output)
-        if not transient:
+        if not transient and attempt > 1:
             print(
                 "[retry] deterministic build/test failure detected; "
                 "stop retrying so the source error can be fixed.",
@@ -126,8 +135,9 @@ def main():
             )
             return completed.returncode or 1
         wait = options.delay * attempt
+        kind = "transient infrastructure" if transient else "unrecognised (retrying once)"
         print(
-            f"[retry] transient infrastructure failure; retrying in {wait}s.",
+            f"[retry] {kind} failure; retrying in {wait}s.",
             flush=True,
         )
         time.sleep(wait)
