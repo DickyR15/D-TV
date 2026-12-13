@@ -1081,6 +1081,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     void requestDefaultFocus() {
       if (!mounted ||
+          // Never steal focus from the update dialog (or any route covering
+          // Home): on fast networks the dialog opens inside the 750ms retry
+          // window and the retry would move D-pad focus behind it.
+          _updateDialogOpen ||
+          ModalRoute.of(context)?.isCurrent == false ||
           (!AppLayout.isTelevision(context) && !Platform.isWindows) ||
           _tab != 4 ||
           !node.canRequestFocus) {
@@ -1545,7 +1550,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         context: context,
         builder: (dialogContext) {
           final screenHeight = MediaQuery.sizeOf(dialogContext).height;
-          final isTelevision = AppLayout.isTelevision(dialogContext);
           return AlertDialog(
             title: Text('發現 D TV 新版本 ' + update.version),
             content: ConstrainedBox(
@@ -1556,7 +1560,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: UpdateNotesScrollView(
                 text: contentText,
                 maxHeight: screenHeight * 0.54,
-                autofocus: isTelevision,
+                // TV autofocus goes to the Update button below; the notes
+                // viewport stays reachable with D-pad Up from the actions.
+                autofocus: false,
               ),
             ),
             actions: [
@@ -1582,7 +1588,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 child: const Text('忽略'),
               ),
               FilledButton(
-                autofocus: !isTelevision,
+                autofocus: true,
                 onPressed: () =>
                     Navigator.pop(dialogContext, _UpdatePromptAction.download),
                 child: const Text('更新'),

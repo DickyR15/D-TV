@@ -173,6 +173,50 @@ void main() {
     },
   );
   testWidgets(
+    'startup focus retry does not steal focus from a dialog opened over Home',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'sourceSwitches': '{"hongguo": false}',
+      });
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+
+      await tester.pumpWidget(
+        _tvAppWithNavigatorLayout(
+          home: HomeScreen(repository: FixtureRepository(), store: store),
+        ),
+      );
+      await tester.pump();
+
+      // Simulate the update dialog opening inside the 750ms startup retry
+      // window (fast network): its autofocus button must keep D-pad focus.
+      final homeContext = tester.element(find.byType(HomeScreen));
+      showDialog<void>(
+        context: homeContext,
+        builder: (_) => AlertDialog(
+          content: const Text('發現新版本'),
+          actions: [
+            FilledButton(
+              autofocus: true,
+              onPressed: () {},
+              child: const Text('更新'),
+            ),
+          ],
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final dialogFocus = FocusManager.instance.primaryFocus;
+      expect(dialogFocus?.debugLabel, isNot('D TV navigation 4'));
+
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus, same(dialogFocus));
+      expect(find.text('更新'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'transient category focus cannot replace the Red Fruit Hot startup page',
     (tester) async {
       SharedPreferences.setMockInitialValues({
