@@ -117,10 +117,36 @@ String playbackDiagnosticCounterDelta(String currentValue, int? previousValue) {
   return '+${current - previousValue}';
 }
 
-/// Preserve the official 1.0.1 MPV synchronization policy: Android uses
-/// audio-clock sync, while desktop platforms retain MPV's native defaults.
-String? playbackVideoSyncModeFor({required bool android}) =>
-    android ? 'audio' : null;
+/// Android TV uses display-resample so MPV paces frames to the panel
+/// refresh cadence (e.g. 144 Hz TCL) instead of the audio clock, which
+/// produced periodic judder when fps did not divide the refresh rate.
+/// Other Android keeps audio-clock sync; desktop keeps MPV defaults.
+/// Interpolation stays off: it costs GPU and is incompatible with the
+/// mediacodec_embed output. If the VO cannot do display sync, MPV
+/// reports display-sync-active=no in diagnostics and pacing falls back.
+String? playbackVideoSyncModeFor({
+  required bool android,
+  bool television = false,
+}) => android ? (television ? 'display-resample' : 'audio') : null;
+
+/// AFR target: smallest supported refresh rate that is an integer
+/// multiple of [fps] (30 -> 60/120, 25 -> 50/100, 24 -> 48/120).
+/// Returns null when fps is unknown, no multiple is supported, or the
+/// current rate already is a multiple (no switch needed).
+double? playbackAfrTargetHz({
+  required double fps,
+  required List<double> supportedHz,
+  required double currentHz,
+}) {
+  if (fps < 10 || fps > 120 || supportedHz.isEmpty) return null;
+  bool isMultiple(double hz) {
+    final ratio = hz / fps;
+    return ratio >= 0.99 && (ratio - ratio.round()).abs() < 0.02;
+  }
+  if (currentHz > 0 && isMultiple(currentHz)) return null;
+  final candidates = supportedHz.where(isMultiple).toList()..sort();
+  return candidates.isEmpty ? null : candidates.first;
+}
 
 /// Preserve 1.0.1's Android late-frame policy. Android TV uses decoder dropping
 /// to reduce late frames before the embedded video output; phones use VO drop.

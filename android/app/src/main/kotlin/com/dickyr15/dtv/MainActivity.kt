@@ -75,6 +75,7 @@ open class MainActivity : FlutterActivity() {
     private var pendingExportSettingsBackupContent: String? = null
     private var pendingExportSettingsBackupResult: MethodChannel.Result? = null
     private var pendingApkInstallPath: String? = null
+    private var originalPreferredModeId: Int? = null
 
     companion object {
         private const val EXPORT_PLAYBACK_LOG_PERMISSION_REQUEST = 7412
@@ -144,6 +145,57 @@ open class MainActivity : FlutterActivity() {
             "width" to display.width,
             "height" to display.height
         )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun displayModesInfo(): Map<String, Any> {
+        val display = windowManager.defaultDisplay
+        val rates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            display.supportedModes
+                .filter { it.physicalWidth == display.mode.physicalWidth &&
+                    it.physicalHeight == display.mode.physicalHeight }
+                .map { it.refreshRate.toDouble() }
+                .distinct().sorted()
+        } else {
+            listOf(display.refreshRate.toDouble())
+        }
+        return mapOf(
+            "refreshRateHz" to display.refreshRate.toDouble(),
+            "supportedRefreshRatesHz" to rates
+        )
+    }
+
+    // AFR: switch only this window's preferred display mode to a rate
+    // matching the video fps; hz <= 0 restores the original preference.
+    // Never changes system/TV settings. Unsupported devices no-op.
+    @Suppress("DEPRECATION")
+    private fun setPreferredRefreshRate(hz: Double): Map<String, Any> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return mapOf("applied" to false, "reason" to "api")
+        }
+        val display = windowManager.defaultDisplay
+        val attrs = window.attributes
+        if (hz <= 0.0) {
+            attrs.preferredDisplayModeId = originalPreferredModeId ?: 0
+            window.attributes = attrs
+            originalPreferredModeId = null
+            return mapOf("applied" to true, "restored" to true,
+                "refreshRateHz" to display.refreshRate.toDouble())
+        }
+        val mode = display.supportedModes
+            .filter { it.physicalWidth == display.mode.physicalWidth &&
+                it.physicalHeight == display.mode.physicalHeight }
+            .minByOrNull { kotlin.math.abs(it.refreshRate - hz) }
+        if (mode == null || kotlin.math.abs(mode.refreshRate - hz) > 1.0f) {
+            return mapOf("applied" to false, "reason" to "unsupported")
+        }
+        if (originalPreferredModeId == null) {
+            originalPreferredModeId = attrs.preferredDisplayModeId
+        }
+        attrs.preferredDisplayModeId = mode.modeId
+        window.attributes = attrs
+        return mapOf("applied" to true, "modeId" to mode.modeId,
+            "refreshRateHz" to mode.refreshRate.toDouble())
     }
 
     @Suppress("DEPRECATION")
@@ -681,6 +733,13 @@ open class MainActivity : FlutterActivity() {
                         }
                         "displayInfo" -> {
                             result.success(displayDiagnosticInfo())
+                        }
+                        "displayModes" -> {
+                            result.success(displayModesInfo())
+                        }
+                        "setPreferredRefreshRate" -> {
+                            val hz = (call.argument<Number>("hz"))?.toDouble() ?: 0.0
+                            result.success(setPreferredRefreshRate(hz))
                         }
                         "openExternalUrl" -> {
                             val rawUrl = call.argument<String>("url")

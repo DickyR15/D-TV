@@ -28,6 +28,10 @@ void main() {
 
   test('MPV sync and frame-drop policy matches official 1.0.1 defaults', () {
     expect(playbackVideoSyncModeFor(android: true), 'audio');
+    expect(
+      playbackVideoSyncModeFor(android: true, television: true),
+      'display-resample',
+    );
     expect(playbackVideoSyncModeFor(android: false), isNull);
     expect(
       playbackFrameDropModeFor(android: true, television: true),
@@ -39,6 +43,35 @@ void main() {
     );
     expect(
       playbackFrameDropModeFor(android: false, television: false),
+      isNull,
+    );
+  });
+
+  test('AFR picks smallest integer-multiple refresh rate', () {
+    const tcl = [50.0, 60.0, 100.0, 120.0, 144.0];
+    expect(
+      playbackAfrTargetHz(fps: 30, supportedHz: tcl, currentHz: 144),
+      60,
+    );
+    expect(
+      playbackAfrTargetHz(fps: 25, supportedHz: tcl, currentHz: 144),
+      50,
+    );
+    expect(
+      playbackAfrTargetHz(fps: 24, supportedHz: tcl, currentHz: 144),
+      120,
+    );
+    // Already a multiple: no switch (ONN 60Hz playing 30fps).
+    expect(
+      playbackAfrTargetHz(fps: 30, supportedHz: [60.0], currentHz: 60),
+      isNull,
+    );
+    expect(
+      playbackAfrTargetHz(fps: 0, supportedHz: tcl, currentHz: 144),
+      isNull,
+    );
+    expect(
+      playbackAfrTargetHz(fps: 30, supportedHz: [144.0], currentHz: 144),
       isNull,
     );
   });

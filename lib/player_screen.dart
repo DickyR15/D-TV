@@ -228,6 +228,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   double _resumePosition = 0;
   bool _rotating = false;
   bool _television = false;
+  int _afrAppliedGeneration = -1;
   FormFactor _formFactor = FormFactor.phone;
   TelevisionDecoder _televisionDecoder = TelevisionDecoder.automatic;
   late final bool _useMpvEmbedForThisPlayer;
@@ -3568,6 +3569,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             await _setPlaybackProperty(platform, 'vd-lavc-fast', 'yes');
             final videoSyncMode = playbackVideoSyncModeFor(
               android: Platform.isAndroid,
+              television: _television,
             );
             if (videoSyncMode != null) {
               await _setPlaybackProperty(platform, 'video-sync', videoSyncMode);
@@ -3794,7 +3796,54 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Future<void> _applyAfrIfNeeded() async {
+    if (!Platform.isAndroid || !_television || _closed) return;
+    if (_afrAppliedGeneration == _generation) return;
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      final fps = double.tryParse(
+            await platform.getProperty('container-fps'),
+          ) ??
+          0;
+      if (fps <= 0) return; // retry on next sync-health sample
+      final info = await AppDevice.channel
+          .invokeMapMethod<String, dynamic>('displayModes')
+          .timeout(const Duration(milliseconds: 750));
+      if (info == null || _closed) return;
+      final supported = (info['supportedRefreshRatesHz'] as List? ?? const [])
+          .whereType<num>()
+          .map((v) => v.toDouble())
+          .toList();
+      final current = (info['refreshRateHz'] as num?)?.toDouble() ?? 0;
+      final target = playbackAfrTargetHz(
+        fps: fps,
+        supportedHz: supported,
+        currentHz: current,
+      );
+      _afrAppliedGeneration = _generation;
+      if (target == null) {
+        DiaryService.add(
+          '[AFR] fps=$fps currentHz=$current supported=$supported no-switch',
+        );
+        return;
+      }
+      final applied = await AppDevice.channel
+          .invokeMapMethod<String, dynamic>(
+            'setPreferredRefreshRate',
+            {'hz': target},
+          )
+          .timeout(const Duration(milliseconds: 750));
+      DiaryService.add(
+        '[AFR] fps=$fps currentHz=$current targetHz=$target applied=$applied',
+      );
+    } catch (error) {
+      DiaryService.add('[AFR] failed error=$error');
+    }
+  }
+
   Future<void> _logPlaybackSyncHealth() async {
+    unawaited(_applyAfrIfNeeded());
     final platform = _player.platform;
     if (_closed ||
         !_displaySyncDiagnosticsApplies ||
@@ -4698,6 +4747,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     // already left the player screen until that chain finishes.
     unawaited(_player.setVolume(0).catchError((Object _) {}));
     unawaited(_player.pause().catchError((Object _) {}));
+    if (Platform.isAndroid && _afrAppliedGeneration >= 0) {
+      unawaited(
+        AppDevice.channel
+            .invokeMethod<void>('setPreferredRefreshRate', {'hz': 0.0})
+            .catchError((Object _) {}),
+      );
+    }
     if (_plan?.fullEpisodeUnverified != true) {
       widget.onProgress?.call(_index, _currentPosition);
     }
