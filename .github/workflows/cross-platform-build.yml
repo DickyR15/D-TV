@@ -161,6 +161,8 @@ jobs:
         run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
       - name: Test Android MPV download integrity and retries
         run: python -m unittest discover -s scripts -p test_prepare_android_mpv.py
+      - name: Test transient retry classification
+        run: python -m unittest discover -s scripts -p test_retry_command.py
       - name: Test Flutter suite
         run: flutter test --dart-define=ALL_SOURCES=true
       - name: Install local headless playback test tools
@@ -432,6 +434,11 @@ jobs:
           echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+      - name: Cache pinned Android MPV JARs
+        uses: actions/cache@v4
+        with:
+          path: build/media_kit_libs_android_video/v1.1.7
+          key: mpv-android-v1.1.7-${{ hashFiles('scripts/prepare_android_mpv.py') }}
       - name: Build one APK with ARM64, ARMv7 and x86_64
         id: build-universal
         shell: bash
