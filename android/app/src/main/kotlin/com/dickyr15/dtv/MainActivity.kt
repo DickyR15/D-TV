@@ -230,6 +230,23 @@ open class MainActivity : FlutterActivity() {
         return remoteNavigation || packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_TV)
     }
 
+    private fun isMediaTekDevice(): Boolean {
+        val values = mutableListOf(
+            Build.HARDWARE, Build.BOARD, Build.DEVICE, Build.PRODUCT,
+            readSystemProperty("ro.hardware"),
+            readSystemProperty("ro.board.platform"),
+            readSystemProperty("ro.soc.manufacturer"),
+            readSystemProperty("ro.soc.model")
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            values += Build.SOC_MANUFACTURER
+            values += Build.SOC_MODEL
+        }
+        val joined = values.joinToString(" ").lowercase(Locale.ROOT)
+        return joined.contains("mediatek") || joined.contains("mtk") ||
+            Regex("""\bmt\d{4}""").containsMatchIn(joined)
+    }
+
     private fun readSystemProperty(name: String): String {
         return runCatching {
             val properties = Class.forName("android.os.SystemProperties")
@@ -725,6 +742,7 @@ open class MainActivity : FlutterActivity() {
                             result.success(
                                 mapOf(
                                     "television" to isTelevisionDevice(),
+                                    "mediatek" to isMediaTekDevice(),
                                     "emulator" to emulatorSignals.isNotEmpty(),
                                     "emulatorIndicators" to emulatorSignals,
                                     "version" to displayVersion

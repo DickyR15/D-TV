@@ -303,4 +303,14 @@ void main() {
     expect(playbackAspectRatioValue(PlaybackAspectRatio.ratio16x9, sourceAspectRatio: 9 / 16), closeTo(9 / 16, .0001));
     expect(playbackAspectRatioValue(PlaybackAspectRatio.automatic), isNull);
   });
+
+  test('MediaTek operating_rate workaround is device-scoped', () {
+    expect(mediatekOperatingRateApplies(android: true, mediatek: true), isTrue);
+    expect(mediatekOperatingRateApplies(android: true, mediatek: false), isFalse);
+    expect(mediatekOperatingRateApplies(android: false, mediatek: true), isFalse);
+    expect(
+      mediatekOperatingRateApplies(android: true, mediatek: true, emulator: true),
+      isFalse,
+    );
+  });
 }

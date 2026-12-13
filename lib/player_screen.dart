@@ -3476,6 +3476,34 @@ class _PlayerScreenState extends State<PlayerScreen>
           if (hwdec != null) {
             await _setPlaybackProperty(platform, 'hwdec', hwdec);
           }
+          if (Platform.isAndroid) {
+            // Plezy #2654: MediaTek MediaCodec operating-rate mistiming.
+            // Device-scoped, failure-tolerant: unknown options only log.
+            final device = await AppDevice.detect();
+            if (mediatekOperatingRateApplies(
+              android: true,
+              mediatek: device.mediatek,
+              emulator: device.emulator,
+            )) {
+              for (final property in [
+                'vd-lavc-o',
+                'hwdec-mediacodec-operating-rate',
+              ]) {
+                final value =
+                    property == 'vd-lavc-o' ? 'operating_rate=0' : '0';
+                try {
+                  await _setPlaybackProperty(platform, property, value);
+                  DiaryService.add(
+                    '[MediaTek] operating_rate property=$property accepted',
+                  );
+                } catch (error) {
+                  DiaryService.add(
+                    '[MediaTek] operating_rate property=$property failed error=${playbackDiagnosticError(error)}',
+                  );
+                }
+              }
+            }
+          }
           if (Platform.isWindows && _windowsSoftwareRendering) {
             // Progressive streams must not be deinterlaced or scaled with
             // heavy filters in software rendering (visible striping);

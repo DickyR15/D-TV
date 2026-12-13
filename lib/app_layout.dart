@@ -72,11 +72,13 @@ ThemeData televisionTheme(ThemeData theme) {
 class AppDevice {
   const AppDevice({
     this.television = false,
+    this.mediatek = false,
     this.emulator = false,
     this.emulatorIndicators = const [],
     this.version = appVersion,
   });
   final bool television;
+  final bool mediatek;
   final bool emulator;
   final List<String> emulatorIndicators;
   final String version;
@@ -100,12 +102,14 @@ class AppDevice {
           .invokeMapMethod<String, dynamic>('deviceInfo')
           .timeout(const Duration(seconds: 2));
       final television = data?['television'];
+      final mediatek = data?['mediatek'];
       if (television is! bool) return fallback;
       final emulator = data?['emulator'];
       final emulatorIndicators = data?['emulatorIndicators'];
       final version = data?['version'];
       return AppDevice(
         television: television,
+        mediatek: mediatek is bool ? mediatek : fallback.mediatek,
         emulator: emulator is bool ? emulator : fallback.emulator,
         emulatorIndicators: emulatorIndicators is List
             ? emulatorIndicators.whereType<String>().toList(growable: false)

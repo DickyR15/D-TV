@@ -75,6 +75,16 @@ String? playbackHwdecFor({
   return null;
 }
 
+/// Plezy Issue #2654: mpv setting MediaCodec operating-rate (60) makes
+/// MediaTek TV SoCs (MT9655/MT9630, Pentonic) mistime hardware decoding and
+/// drop frames on non-30fps content. Setting operating_rate=0 (do not set)
+/// fixes it. Scoped to MediaTek Android only; other devices unchanged.
+bool mediatekOperatingRateApplies({
+  required bool android,
+  required bool mediatek,
+  bool emulator = false,
+}) => android && mediatek && !emulator;
+
 /// Whether the current Android or iOS device exposes the system Picture-in-Picture API.
 bool supportsPictureInPicture({
   required bool android,
