@@ -92,17 +92,24 @@ void main() {
       bool configured = true,
       bool software = false,
       bool customPlayer = false,
+      bool beelinkGtKingPro = false,
     }) => shouldUseMpvEmbedForPlayback(
       android: android,
       television: television,
       mpvEmbedConfigured: configured,
       softwareDecoderSelected: software,
       customPlayer: customPlayer,
+      beelinkGtKingPro: beelinkGtKingPro,
     );
 
     // Blur is a Flutter composition effect and must not select mediacodec-copy.
     expect(embed(), isTrue);
     expect(embed(television: false), isFalse);
+    expect(embed(television: false, beelinkGtKingPro: true), isTrue);
+    expect(embed(television: false, beelinkGtKingPro: true, software: true), isFalse);
+    expect(embed(television: false, beelinkGtKingPro: true, configured: false), isFalse);
+    expect(embed(television: false, beelinkGtKingPro: true, customPlayer: true), isFalse);
+    expect(embed(android: false, beelinkGtKingPro: true), isFalse);
     expect(embed(software: true), isFalse);
     expect(embed(customPlayer: true), isFalse);
     expect(embed(android: false), isFalse);

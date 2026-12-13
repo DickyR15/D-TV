@@ -232,6 +232,17 @@ open class MainActivity : FlutterActivity() {
         return remoteNavigation || packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_TV)
     }
 
+    // Match only the GT-King Pro family name, not every Amlogic device.
+    private fun isBeelinkGtKingPro(): Boolean {
+        return listOf(Build.MODEL, Build.DEVICE, Build.PRODUCT,
+            readSystemProperty("ro.product.model"),
+            readSystemProperty("ro.product.device"),
+            readSystemProperty("ro.product.name")).any {
+            it.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+                .contains("gtkingpro")
+        }
+    }
+
     private fun isMediaTekDevice(): Boolean {
         val values = mutableListOf(
             Build.HARDWARE, Build.BOARD, Build.DEVICE, Build.PRODUCT,
@@ -745,6 +756,7 @@ open class MainActivity : FlutterActivity() {
                                 mapOf(
                                     "television" to isTelevisionDevice(),
                                     "mediatek" to isMediaTekDevice(),
+                                    "beelinkGtKingPro" to isBeelinkGtKingPro(),
                                     "emulator" to emulatorSignals.isNotEmpty(),
                                     "emulatorIndicators" to emulatorSignals,
                                     "version" to displayVersion

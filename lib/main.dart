@@ -313,6 +313,8 @@ class _AppBootstrapState extends State<AppBootstrap>
     if (!mounted ||
         (device.television == detected.television &&
             device.emulator == detected.emulator &&
+            device.beelinkGtKingPro == detected.beelinkGtKingPro &&
+            device.mediatek == detected.mediatek &&
             listEquals(device.emulatorIndicators, detected.emulatorIndicators) &&
             device.version == detected.version)) {
       return;
@@ -320,7 +322,7 @@ class _AppBootstrapState extends State<AppBootstrap>
     setState(() => device = detected);
     DiaryService.add(
       '[Device] television=${detected.television}, '
-      'emulator=${detected.emulator}, '
+      'emulator=${detected.emulator}, mediatek=${detected.mediatek}, beelinkGtKingPro=${detected.beelinkGtKingPro}, '
       'signals=${detected.emulatorIndicators.join("|")}',
     );
   }
@@ -462,6 +464,7 @@ class _AppBootstrapState extends State<AppBootstrap>
     repositoryReady: repositoryReady,
     television: device.television,
     emulator: device.emulator,
+    beelinkGtKingPro: device.beelinkGtKingPro,
     version: device.version,
     navigatorKey: navigator,
     systemAccentColors: systemAccentColors,
@@ -507,6 +510,7 @@ class DuanjuApp extends StatelessWidget {
     this.repositoryReady = false,
     this.television = false,
     this.emulator = false,
+    this.beelinkGtKingPro = false,
     this.version = appVersion,
     this.navigatorKey,
     this.systemAccentColors = (light: null, dark: null),
@@ -518,6 +522,7 @@ class DuanjuApp extends StatelessWidget {
   final bool repositoryReady;
   final bool television;
   final bool emulator;
+  final bool beelinkGtKingPro;
   final String version;
   final GlobalKey<NavigatorState>? navigatorKey;
   final SystemAccentColors systemAccentColors;
@@ -590,6 +595,7 @@ class DuanjuApp extends StatelessWidget {
               television: tv,
               detectedTelevision: television,
               detectedEmulator: emulator,
+              detectedBeelinkGtKingPro: beelinkGtKingPro,
               formFactor: formFactor,
               version: version,
               child: Theme(

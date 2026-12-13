@@ -15,9 +15,10 @@ bool shouldUseMpvEmbedForPlayback({
   required bool mpvEmbedConfigured,
   required bool softwareDecoderSelected,
   required bool customPlayer,
+  bool beelinkGtKingPro = false,
 }) =>
     android &&
-    television &&
+    (television || beelinkGtKingPro) &&
     mpvEmbedConfigured &&
     !softwareDecoderSelected &&
     !customPlayer;

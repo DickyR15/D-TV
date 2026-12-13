@@ -73,12 +73,14 @@ class AppDevice {
   const AppDevice({
     this.television = false,
     this.mediatek = false,
+    this.beelinkGtKingPro = false,
     this.emulator = false,
     this.emulatorIndicators = const [],
     this.version = appVersion,
   });
   final bool television;
   final bool mediatek;
+  final bool beelinkGtKingPro;
   final bool emulator;
   final List<String> emulatorIndicators;
   final String version;
@@ -103,6 +105,7 @@ class AppDevice {
           .timeout(const Duration(seconds: 2));
       final television = data?['television'];
       final mediatek = data?['mediatek'];
+      final beelinkGtKingPro = data?['beelinkGtKingPro'];
       if (television is! bool) return fallback;
       final emulator = data?['emulator'];
       final emulatorIndicators = data?['emulatorIndicators'];
@@ -110,6 +113,7 @@ class AppDevice {
       return AppDevice(
         television: television,
         mediatek: mediatek is bool ? mediatek : fallback.mediatek,
+        beelinkGtKingPro: beelinkGtKingPro is bool ? beelinkGtKingPro : fallback.beelinkGtKingPro,
         emulator: emulator is bool ? emulator : fallback.emulator,
         emulatorIndicators: emulatorIndicators is List
             ? emulatorIndicators.whereType<String>().toList(growable: false)
@@ -275,6 +279,7 @@ class AppLayout extends InheritedWidget {
     required this.television,
     this.detectedTelevision,
     this.detectedEmulator = false,
+    this.detectedBeelinkGtKingPro = false,
     this.formFactor,
     this.version = appVersion,
     required super.child,
@@ -287,6 +292,7 @@ class AppLayout extends InheritedWidget {
   final bool? detectedTelevision;
   /// Physical Android emulator identity, independent of the selected UI mode.
   final bool detectedEmulator;
+  final bool detectedBeelinkGtKingPro;
   final FormFactor? formFactor;
   final String version;
 
@@ -443,6 +449,7 @@ class AppLayout extends InheritedWidget {
       television != oldWidget.television ||
       detectedTelevision != oldWidget.detectedTelevision ||
       detectedEmulator != oldWidget.detectedEmulator ||
+      detectedBeelinkGtKingPro != oldWidget.detectedBeelinkGtKingPro ||
       formFactor != oldWidget.formFactor ||
       version != oldWidget.version;
 }

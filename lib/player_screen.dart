@@ -232,6 +232,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   FormFactor _formFactor = FormFactor.phone;
   TelevisionDecoder _televisionDecoder = TelevisionDecoder.automatic;
   late final bool _useMpvEmbedForThisPlayer;
+  late final bool _beelinkGtKingPro;
   late final bool _windowsSoftwareRendering;
   bool _windowsEglFailure = false;
   bool _windowsEglFailureLogged = false;
@@ -367,6 +368,8 @@ class _PlayerScreenState extends State<PlayerScreen>
             inheritedLayout?.television == true);
     final isAndroidEmulator =
         Platform.isAndroid && inheritedLayout?.detectedEmulator == true;
+    _beelinkGtKingPro = Platform.isAndroid && !isAndroidEmulator &&
+        inheritedLayout?.detectedBeelinkGtKingPro == true;
     final useEmulatorDirectSurface =
         isAndroidEmulator &&
         _androidPlayerEngine != 'exo' &&
@@ -382,6 +385,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         shouldUseMpvEmbedForPlayback(
           android: Platform.isAndroid,
           television: isTelevisionLayout,
+          beelinkGtKingPro: _beelinkGtKingPro,
           mpvEmbedConfigured: _androidPlayerEngine == 'mpv_embed',
           softwareDecoderSelected:
               preferences.televisionDecoder == TelevisionDecoder.software,
@@ -433,7 +437,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           ? 'media_kit/MPV (mediacodec_embed)'
           : 'media_kit/MPV'} '
       'android-surface-after-video-params=${Platform.isAndroid ? false : 'default'} '
-      'emulatorDirectSurface=$useEmulatorDirectSurface',
+      'emulatorDirectSurface=$useEmulatorDirectSurface beelinkGtKingPro=$_beelinkGtKingPro',
     );
     _windowsSoftwareRendering =
         Platform.isWindows &&
@@ -3476,7 +3480,10 @@ class _PlayerScreenState extends State<PlayerScreen>
           if (hwdec != null) {
             await _setPlaybackProperty(platform, 'hwdec', hwdec);
           }
-          if (Platform.isAndroid) {
+          if (_beelinkGtKingPro) {
+            DiaryService.add('[Beelink] generation=$ticket backend=${_mpvEmbedBackend ? 'mpv_embed' : 'standard'} hwdec_requested=$hwdec video-sync=audio');
+          }
+          if (Platform.isAndroid && !_beelinkGtKingPro) {
             // Plezy #2654: MediaTek MediaCodec operating-rate mistiming.
             // Device-scoped, failure-tolerant: unknown options only log.
             final device = await AppDevice.detect();
@@ -3824,7 +3831,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _applyAfrIfNeeded() async {
-    if (!Platform.isAndroid || !_television || _closed) return;
+    if (!Platform.isAndroid || !_television || _closed || _beelinkGtKingPro) return;
     if (_afrAppliedGeneration == _generation) return;
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
