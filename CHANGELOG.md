@@ -1,6 +1,7 @@
 ## 1.0.9（開發中，尚未正式發布）
 
 ### Android TV 播放卡頓修復
+- Android 測試包改以 push 事件建置，使用正式簽名，可覆蓋安裝正式版。
 - 直式模糊背景改為降解析度合成，4K UI 不再全螢幕逐幀模糊；播放 overlay 以 RepaintBoundary 隔離，進度更新不重建 video texture。
 
 ## 1.0.8（2026-12-12 正式版）
