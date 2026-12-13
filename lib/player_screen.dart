@@ -3569,7 +3569,6 @@ class _PlayerScreenState extends State<PlayerScreen>
             await _setPlaybackProperty(platform, 'vd-lavc-fast', 'yes');
             final videoSyncMode = playbackVideoSyncModeFor(
               android: Platform.isAndroid,
-              television: _television,
             );
             if (videoSyncMode != null) {
               await _setPlaybackProperty(platform, 'video-sync', videoSyncMode);
@@ -3816,6 +3815,17 @@ class _PlayerScreenState extends State<PlayerScreen>
           .map((v) => v.toDouble())
           .toList();
       final current = (info['refreshRateHz'] as num?)?.toDouble() ?? 0;
+      if (!playbackAfrApplies(
+        android: Platform.isAndroid,
+        television: _television,
+        currentHz: current,
+      )) {
+        _afrAppliedGeneration = _generation;
+        DiaryService.add(
+          '[AFR] not-applicable television=$_television currentHz=$current',
+        );
+        return;
+      }
       final target = playbackAfrTargetHz(
         fps: fps,
         supportedHz: supported,
@@ -3834,8 +3844,22 @@ class _PlayerScreenState extends State<PlayerScreen>
             {'hz': target},
           )
           .timeout(const Duration(milliseconds: 750));
+      final ok = applied?['applied'] == true;
+      // display-resample only on this high-refresh TV path; on switch
+      // failure fall back to baseline audio sync and restore the mode.
+      await _setPlaybackProperty(
+        platform,
+        'video-sync',
+        ok ? 'display-resample' : 'audio',
+      );
+      if (!ok) {
+        await AppDevice.channel
+            .invokeMethod<void>('setPreferredRefreshRate', {'hz': 0.0})
+            .catchError((Object _) {});
+      }
       DiaryService.add(
-        '[AFR] fps=$fps currentHz=$current targetHz=$target applied=$applied',
+        '[AFR] fps=$fps currentHz=$current targetHz=$target applied=$applied '
+        'video-sync=${ok ? 'display-resample' : 'audio(fallback)'}',
       );
     } catch (error) {
       DiaryService.add('[AFR] failed error=$error');

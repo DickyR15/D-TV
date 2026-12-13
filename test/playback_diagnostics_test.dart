@@ -29,8 +29,17 @@ void main() {
   test('MPV sync and frame-drop policy matches official 1.0.1 defaults', () {
     expect(playbackVideoSyncModeFor(android: true), 'audio');
     expect(
-      playbackVideoSyncModeFor(android: true, television: true),
-      'display-resample',
+      playbackAfrApplies(android: true, television: true, currentHz: 144),
+      isTrue,
+    );
+    // ONN 60Hz TV and Beelink non-TV never enter the AFR path.
+    expect(
+      playbackAfrApplies(android: true, television: true, currentHz: 60),
+      isFalse,
+    );
+    expect(
+      playbackAfrApplies(android: true, television: false, currentHz: 144),
+      isFalse,
     );
     expect(playbackVideoSyncModeFor(android: false), isNull);
     expect(

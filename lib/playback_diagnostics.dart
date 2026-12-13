@@ -117,17 +117,20 @@ String playbackDiagnosticCounterDelta(String currentValue, int? previousValue) {
   return '+${current - previousValue}';
 }
 
-/// Android TV uses display-resample so MPV paces frames to the panel
-/// refresh cadence (e.g. 144 Hz TCL) instead of the audio clock, which
-/// produced periodic judder when fps did not divide the refresh rate.
-/// Other Android keeps audio-clock sync; desktop keeps MPV defaults.
-/// Interpolation stays off: it costs GPU and is incompatible with the
-/// mediacodec_embed output. If the VO cannot do display sync, MPV
-/// reports display-sync-active=no in diagnostics and pacing falls back.
-String? playbackVideoSyncModeFor({
+/// Baseline sync stays audio-clock on Android (1.0.1 policy). Only the
+/// device-limited AFR path (television + panel refresh > 60 Hz, e.g.
+/// 144 Hz TCL) switches to display-resample at runtime; normal devices
+/// (ONN 60 Hz, Beelink non-TV) never leave the baseline. Desktop keeps
+/// MPV defaults.
+String? playbackVideoSyncModeFor({required bool android}) =>
+    android ? 'audio' : null;
+
+/// AFR/display-resample gate: television only, high-refresh panel only.
+bool playbackAfrApplies({
   required bool android,
-  bool television = false,
-}) => android ? (television ? 'display-resample' : 'audio') : null;
+  required bool television,
+  required double currentHz,
+}) => android && television && currentHz > 60;
 
 /// AFR target: smallest supported refresh rate that is an integer
 /// multiple of [fps] (30 -> 60/120, 25 -> 50/100, 24 -> 48/120).
