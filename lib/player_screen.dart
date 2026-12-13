@@ -500,6 +500,16 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ? 'mediacodec'
                   : Platform.isWindows
                   ? (_windowsSoftwareRendering ? 'no' : 'd3d11va-copy')
+                  : Platform.isAndroid
+                  // Non-embed Android (phones and non-Leanback boxes such
+                  // as Beelink) must not inherit media_kit's auto-safe
+                  // default, which resolves to mediacodec-copy and reads
+                  // every frame back through the CPU. Zero-copy first,
+                  // copy path as fallback, software choice respected.
+                  ? (preferences.televisionDecoder ==
+                            TelevisionDecoder.software
+                        ? 'no'
+                        : 'mediacodec,mediacodec-copy')
                   : null,
               // Prevent Android video decoding from racing a late Surface.
               // The real-device log showed the codec start before Surface availability.
@@ -4682,6 +4692,12 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   void dispose() {
+    // Silence playback immediately. Native dispose below waits for
+    // pending operations, progress saving and loader shutdown first;
+    // without this the audio keeps playing audibly after the user has
+    // already left the player screen until that chain finishes.
+    unawaited(_player.setVolume(0).catchError((Object _) {}));
+    unawaited(_player.pause().catchError((Object _) {}));
     if (_plan?.fullEpisodeUnverified != true) {
       widget.onProgress?.call(_index, _currentPosition);
     }

@@ -56,12 +56,22 @@ String? playbackHwdecFor({
   if (android && mpvEmbed) return 'mediacodec';
 
   if (decoder == TelevisionDecoder.hardware) {
-    if (android) return 'mediacodec-copy';
+    // Zero-copy first: mediacodec keeps decoded frames on the GPU.
+    // mediacodec-copy reads every frame back through the CPU, which
+    // saturates a single core on Amlogic/MediaTek TV boxes and stutters
+    // every few seconds. The copy path stays as the fallback when the
+    // zero-copy interop cannot initialize on a device/stream.
+    if (android) return 'mediacodec,mediacodec-copy';
     if (ios || macos) return 'videotoolbox-copy';
   }
 
   if (windows) return 'd3d11va-copy';
-  if (android || macos) return 'auto-safe';
+  // Android automatic must not use auto-safe: it resolves to
+  // mediacodec-copy (CPU readback per frame). Prefer zero-copy
+  // mediacodec with the copy path as fallback; mpv still falls back to
+  // software decoding when no hardware decoder initializes.
+  if (android) return 'mediacodec,mediacodec-copy';
+  if (macos) return 'auto-safe';
   return null;
 }
 
