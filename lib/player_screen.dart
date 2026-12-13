@@ -5009,7 +5009,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               ),
             ),
           ),
-          Positioned.fill(child: controls),
+          Positioned.fill(child: RepaintBoundary(child: controls)),
         ],
       );
     }
@@ -5044,37 +5044,72 @@ class _PlayerScreenState extends State<PlayerScreen>
               ),
             ),
           ),
-          Positioned.fill(child: controls),
+          Positioned.fill(child: RepaintBoundary(child: controls)),
         ],
       );
     }
 
     // Both Video widgets subscribe to the same VideoController texture ID.
     // MPV decodes once; Flutter composites that one live texture twice.
+    // The backdrop is blurred at 1/4 resolution and scaled back up: a
+    // full-screen sigma-26 blur at 4K UI resolution every frame saturates
+    // weak TV GPUs (periodic stutter on 4K-UI devices, smooth on 1080p-UI
+    // ones). The backdrop is blurred anyway, so this is visually identical
+    // at roughly 1/16 of the blur cost. The 1.08 overscan keeps blur edges
+    // from showing a colour fringe.
     return Stack(
       fit: StackFit.expand,
       children: [
         Positioned.fill(
           child: ClipRect(
-            child: ImageFiltered(
-              imageFilter: ui.ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-              child: Transform.scale(
-                scale: 1.08,
-                child: Video(
-                  key: ValueKey(
-                    'pip-video-blur-$_pictureInPictureSurfaceRevision',
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final downscaledWidth =
+                    constraints.maxWidth / portraitBlurDownscaleFactor;
+                final downscaledHeight =
+                    constraints.maxHeight / portraitBlurDownscaleFactor;
+                if (!downscaledWidth.isFinite ||
+                    !downscaledHeight.isFinite ||
+                    downscaledWidth <= 0 ||
+                    downscaledHeight <= 0) {
+                  return const ColoredBox(color: Colors.black);
+                }
+                return Center(
+                  child: Transform.scale(
+                    scale: portraitBlurDownscaleFactor,
+                    child: SizedBox(
+                      width: downscaledWidth,
+                      height: downscaledHeight,
+                      child: ImageFiltered(
+                        imageFilter: ui.ImageFilter.blur(
+                          sigmaX:
+                              portraitBlurSigma / portraitBlurDownscaleFactor,
+                          sigmaY:
+                              portraitBlurSigma / portraitBlurDownscaleFactor,
+                        ),
+                        child: Transform.scale(
+                          scale: 1.08,
+                          child: Video(
+                            key: ValueKey(
+                              'pip-video-blur-$_pictureInPictureSurfaceRevision',
+                            ),
+                            controller: _video!,
+                            fit: BoxFit.cover,
+                            fill: Colors.black,
+                            controls: null,
+                            subtitleViewConfiguration:
+                                const SubtitleViewConfiguration(
+                                  visible: false,
+                                ),
+                            wakelock: false,
+                            pauseUponEnteringBackgroundMode: false,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  controller: _video!,
-                  fit: BoxFit.cover,
-                  fill: Colors.black,
-                  controls: null,
-                  subtitleViewConfiguration: const SubtitleViewConfiguration(
-                    visible: false,
-                  ),
-                  wakelock: false,
-                  pauseUponEnteringBackgroundMode: false,
-                ),
-              ),
+                );
+              },
             ),
           ),
         ),
@@ -5093,7 +5128,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             ),
           ),
         ),
-        Positioned.fill(child: controls),
+        Positioned.fill(child: RepaintBoundary(child: controls)),
       ],
     );
   }

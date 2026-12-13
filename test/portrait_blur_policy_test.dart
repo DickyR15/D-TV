@@ -108,4 +108,15 @@ void main() {
     expect(embed(android: false), isFalse);
     expect(embed(configured: false), isFalse);
   });
+
+  test('portrait blur backdrop is downscaled before blurring', () {
+    // Regression guard for 4K-UI TV stutter: the backdrop must not go back
+    // to a full-resolution sigma-26 blur every frame.
+    expect(portraitBlurDownscaleFactor, greaterThanOrEqualTo(4));
+    expect(portraitBlurSigma, 26);
+    expect(
+      portraitBlurSigma / portraitBlurDownscaleFactor,
+      lessThan(portraitBlurSigma),
+    );
+  });
 }

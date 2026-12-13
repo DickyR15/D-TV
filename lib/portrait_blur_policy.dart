@@ -22,6 +22,19 @@ bool shouldUseMpvEmbedForPlayback({
     !softwareDecoderSelected &&
     !customPlayer;
 
+/// The blurred backdrop is composited at 1/[portraitBlurDownscaleFactor]
+/// resolution and scaled back up. A full-screen Gaussian blur at 4K UI
+/// resolution (3840x2160, sigma 26, every frame) saturates weak TV GPUs
+/// and causes periodic stutter; the backdrop is blurred anyway, so the
+/// downscale is visually indistinguishable while cutting blur cost by
+/// roughly the square of the factor.
+const double portraitBlurDownscaleFactor = 4;
+
+/// Blur sigma in full-resolution space. Divide by
+/// [portraitBlurDownscaleFactor] when applying it to the downscaled layer
+/// so the visual blur strength stays the same.
+const double portraitBlurSigma = 26;
+
 bool shouldUsePortraitBlurBackground({
   required bool enabled,
   required bool textureRendererAvailable,
