@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as path;
@@ -337,7 +338,7 @@ class AppUpdateService {
 
   Future<void> launchWindowsUpdater(
     File archive, {
-    File? updaterFile,
+    required String expectedArchiveSha256,
     required String expectedVersion,
     required String releaseUrl,
   }) async {
@@ -376,25 +377,12 @@ class AppUpdateService {
       throw const FormatException('目前執行檔不是受支援的 DTV.exe');
     }
 
-    // Prefer the updater already shipped in the portable bundle. A transitional
-    // build without the helper can bootstrap it from the verified Release asset.
+    // Verify against the trusted Release digest before copying or extracting
+    // any executable. Never bootstrap from an unverified archive.
+    final digest = await verifyWindowsArchive(archive, expectedArchiveSha256);
     final bundledUpdater = File(
       path.join(installDirectory, 'DTV-Updater.exe'),
     );
-    final File updaterSource;
-    if (await bundledUpdater.exists()) {
-      updaterSource = bundledUpdater;
-    } else if (updaterFile != null && await updaterFile.exists()) {
-      updaterSource = updaterFile;
-    } else {
-      throw const FileSystemException(
-        '找不到 DTV-Updater.exe；請確認此版本 Release 已附上獨立更新器。',
-      );
-    }
-
-    if (await updaterSource.length() < 1024) {
-      throw const FormatException('DTV-Updater.exe 檔案無效或不完整');
-    }
 
     final localAppData = Platform.environment['LOCALAPPDATA'];
     if (localAppData == null || localAppData.trim().isEmpty) {
@@ -412,12 +400,22 @@ class AppUpdateService {
     );
 
     if (await updaterStaged.exists()) await updaterStaged.delete();
-    await updaterSource.copy(updaterStaged.path);
-    if (await updaterTarget.exists()) await updaterTarget.delete();
-    await updaterStaged.rename(updaterTarget.path);
+    try {
+      if (await bundledUpdater.exists() && await bundledUpdater.length() >= 1024) {
+        await bundledUpdater.copy(updaterStaged.path);
+      } else {
+        await extractWindowsUpdater(
+          archive,
+          updaterStaged,
+          expectedArchiveSha256: digest,
+        );
+      }
+      if (await updaterTarget.exists()) await updaterTarget.delete();
+      await updaterStaged.rename(updaterTarget.path);
+    } finally {
+      if (await updaterStaged.exists()) await updaterStaged.delete();
+    }
 
-    final archiveDigest = await sha256.bind(archive.openRead()).first;
-    final digest = archiveDigest.toString().toLowerCase();
     final arguments = [
       '--process-id=' + pid.toString(),
       '--archive-path=' + archive.absolute.path,
@@ -436,14 +434,197 @@ class AppUpdateService {
       mode: ProcessStartMode.detached,
     );
 
-    if (updaterFile != null &&
-        updaterFile.path != updaterTarget.path &&
-        await updaterFile.exists()) {
-      try {
-        await updaterFile.delete();
-      } catch (_) {
-        // The updater removes the containing download folder after ZIP cleanup.
+  }
+
+  static Future<String> verifyWindowsArchive(
+    File archive,
+    String expectedSha256,
+  ) async {
+    final expected = expectedSha256.toLowerCase();
+    if (!RegExp(r'^[0-9a-f]{64}(File image) async {
+    if (!Platform.isMacOS) {
+      throw UnsupportedError('macOS 更新只支援 macOS');
+    }
+    if (!await image.exists() || !image.path.toLowerCase().endsWith('.dmg')) {
+      throw const FormatException('macOS DMG 檔案無效');
+    }
+    await Process.start(
+      'open',
+      [image.path],
+      mode: ProcessStartMode.detached,
+    );
+  }
+
+  static AppUpdateInfo? parseRelease(
+    Map<String, dynamic> release, {
+    required String currentVersion,
+  }) {
+    if (release['draft'] == true || release['prerelease'] == true) return null;
+    final tag = release['tag_name'];
+    final title = release['name'];
+    final url = Uri.tryParse(release['html_url'] as String? ?? '');
+    if (tag is! String ||
+        tag.trim().isEmpty ||
+        url == null ||
+        url.scheme != 'https' ||
+        url.host != 'github.com' ||
+        !url.path.contains('/releases/tag/')) {
+      return null;
+    }
+    if (!isNewerVersion(currentVersion, tag)) return null;
+
+    final assets = <AppUpdateAsset>[];
+    final rawAssets = release['assets'];
+    if (rawAssets is List) {
+      for (final rawAsset in rawAssets) {
+        if (rawAsset is! Map) continue;
+        final name = rawAsset['name'];
+        final downloadUrl = rawAsset['browser_download_url'];
+        final assetUri = Uri.tryParse(
+          downloadUrl is String ? downloadUrl : '',
+        );
+        if (name is! String ||
+            name.trim().isEmpty ||
+            name.contains('/') ||
+            assetUri == null ||
+            assetUri.scheme != 'https' ||
+            assetUri.host != 'github.com' ||
+            !assetUri.path.contains('/releases/download/')) {
+          continue;
+        }
+        final sizeValue = rawAsset['size'];
+        assets.add(
+          AppUpdateAsset(
+            name: name.trim(),
+            downloadUrl: assetUri.toString(),
+            size: sizeValue is int && sizeValue > 0 ? sizeValue : 0,
+            sha256: _parseSha256(rawAsset['digest']),
+          ),
+        );
       }
+    }
+
+    final published =
+        DateTime.tryParse(release['published_at'] as String? ?? '');
+    return AppUpdateInfo(
+      version: tag.trim(),
+      title: title is String && title.trim().isNotEmpty ? title.trim() : tag.trim(),
+      releaseUrl: url.toString(),
+      notes: release['body'] is String ? release['body'] as String : '',
+      publishedAt: published,
+      assets: List.unmodifiable(assets),
+    );
+  }
+
+  static String? _parseSha256(Object? value) {
+    if (value is! String) return null;
+    final text = value.trim();
+    if (!text.toLowerCase().startsWith('sha256:')) return null;
+    final digest = text.substring(7);
+    if (digest.length != 64) return null;
+    final isHex = digest.codeUnits.every(
+      (unit) =>
+          (unit >= 48 && unit <= 57) ||
+          (unit >= 65 && unit <= 70) ||
+          (unit >= 97 && unit <= 102),
+    );
+    return isHex ? digest.toLowerCase() : null;
+  }
+
+  static bool shouldNotify(
+    AppUpdateInfo? update, {
+    String? ignoredVersion,
+  }) {
+    if (update == null) return false;
+    final ignored = ignoredVersion?.trim() ?? '';
+    return ignored.isEmpty || update.version.trim() != ignored;
+  }
+
+  static bool isNewerVersion(String installed, String available) {
+    final current = _versionParts(installed);
+    final latest = _versionParts(available);
+    if (current == null || latest == null) return false;
+    for (var i = 0; i < 3; i++) {
+      if (latest[i] != current[i]) return latest[i] > current[i];
+    }
+    return false;
+  }
+
+  static List<int>? _versionParts(String value) {
+    final match = RegExp(r'(\d+)\.(\d+)(?:\.(\d+))?').firstMatch(value);
+    if (match == null) return null;
+    return [
+      int.parse(match.group(1)!),
+      int.parse(match.group(2)!),
+      int.parse(match.group(3) ?? '0'),
+    ];
+  }
+}
+).hasMatch(expected)) {
+      throw const FormatException('Windows 更新 ZIP 缺少有效 SHA-256');
+    }
+    final actual = (await sha256.bind(archive.openRead()).first).toString();
+    if (actual != expected) {
+      throw const FormatException('Windows 更新 ZIP SHA-256 校驗失敗');
+    }
+    return actual;
+  }
+
+  /// Extract only the root updater to a caller-controlled staging path.
+  /// The verified ZIP remains intact for installation and rollback.
+  static Future<void> extractWindowsUpdater(
+    File archive,
+    File destination, {
+    required String expectedArchiveSha256,
+  }) async {
+    await verifyWindowsArchive(archive, expectedArchiveSha256);
+    if (await destination.exists()) {
+      throw const FileSystemException('更新器暫存檔已存在');
+    }
+    final input = InputFileStream(archive.path);
+    try {
+      final decoder = ZipDecoder();
+      final entries = decoder.decodeStream(input);
+      final headers = decoder.directory.fileHeaders.where(
+        (header) => header.filename.toLowerCase() == 'dtv-updater.exe',
+      );
+      final matches = entries.where(
+        (entry) => entry.name.toLowerCase() == 'dtv-updater.exe',
+      ).toList();
+      if (headers.length != 1 || matches.length != 1) {
+        throw const FormatException('Windows ZIP 必須包含唯一的根目錄 DTV-Updater.exe');
+      }
+      final entry = matches.single;
+      if (entry.name != 'DTV-Updater.exe' ||
+          !entry.isFile ||
+          entry.isSymbolicLink ||
+          entry.size < 1024 ||
+          entry.size > 256 * 1024 * 1024) {
+        throw const FormatException('Windows ZIP 更新器格式或大小無效');
+      }
+      final output = OutputFileStream(destination.path);
+      try {
+        entry.writeContent(output);
+      } finally {
+        output.closeSync();
+      }
+      if (await destination.length() != entry.size) {
+        throw const FormatException('Windows ZIP 更新器解壓不完整');
+      }
+      final file = await destination.open();
+      try {
+        final magic = await file.read(2);
+        if (magic.length != 2 || magic[0] != 0x4d || magic[1] != 0x5a) {
+          throw const FormatException('Windows ZIP 更新器不是有效 EXE');
+        }
+      } finally {
+        await file.close();
+      }
+    } catch (_) {
+      if (await destination.exists()) await destination.delete();
+      rethrow;
+    } finally {
+      input.closeSync();
     }
   }
 

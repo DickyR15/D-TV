@@ -1,9 +1,72 @@
 import 'dart:io';
 
+import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/app_update_service.dart';
 
 void main() {
+  test('verified portable ZIP can bootstrap updater without separate asset', () async {
+    final directory = await Directory.systemTemp.createTemp('dtv-updater-test');
+    addTearDown(() => directory.delete(recursive: true));
+    final bytes = List<int>.filled(2048, 0)..[0] = 0x4d..[1] = 0x5a;
+    final zip = File('${directory.path}/portable.zip');
+    final archive = Archive()
+      ..addFile(ArchiveFile('DTV-Updater.exe', bytes.length, bytes))
+      ..addFile(ArchiveFile('data/other.txt', 1, [42]));
+    await zip.writeAsBytes(ZipEncoder().encode(archive));
+    final digest = sha256.convert(await zip.readAsBytes()).toString();
+    final destination = File('${directory.path}/staged.exe');
+    await AppUpdateService.extractWindowsUpdater(
+      zip, destination, expectedArchiveSha256: digest,
+    );
+    expect(await destination.readAsBytes(), bytes);
+    expect(await File('${directory.path}/data/other.txt').exists(), isFalse);
+    final rejected = File('${directory.path}/rejected.exe');
+    await expectLater(
+      AppUpdateService.extractWindowsUpdater(
+        zip, rejected, expectedArchiveSha256: List.filled(64, '0').join(),
+      ),
+      throwsFormatException,
+    );
+    expect(await rejected.exists(), isFalse);
+  });
+
+  test('portable ZIP rejects missing or invalid root updater', () async {
+    final directory = await Directory.systemTemp.createTemp('dtv-updater-invalid');
+    addTearDown(() => directory.delete(recursive: true));
+    for (final name in ['nested/DTV-Updater.exe', 'DTV-Updater.exe']) {
+      final bytes = List<int>.filled(2048, 0);
+      final zip = File('${directory.path}/portable.zip');
+      final archive = Archive()..addFile(ArchiveFile(name, bytes.length, bytes));
+      await zip.writeAsBytes(ZipEncoder().encode(archive));
+      final digest = sha256.convert(await zip.readAsBytes()).toString();
+      final destination = File('${directory.path}/staged.exe');
+      await expectLater(
+        AppUpdateService.extractWindowsUpdater(
+          zip, destination, expectedArchiveSha256: digest,
+        ),
+        throwsFormatException,
+      );
+      expect(await destination.exists(), isFalse);
+    }
+  });
+
+  test('Windows release without standalone updater is recognized', () {
+    final update = AppUpdateService.parseRelease({
+      'tag_name': 'v1.0.9',
+      'html_url': 'https://github.com/DickyR15/D-TV/releases/tag/v1.0.9',
+      'assets': [{
+        'name': 'DTV-1.0.9-Windows-Portable.zip',
+        'browser_download_url':
+            'https://github.com/DickyR15/D-TV/releases/download/v1.0.9/DTV-1.0.9-Windows-Portable.zip',
+        'digest': 'sha256:${List.filled(64, 'a').join()}',
+      }],
+    }, currentVersion: '1.0.8');
+    expect(update?.assetForPlatform('windows')?.sha256, List.filled(64, 'a').join());
+    expect(update?.windowsUpdaterAsset, isNull);
+  });
+
   test('Windows TLS fallback only handles certificate verification failure', () {
     const error = HandshakeException('CERTIFICATE_VERIFY_FAILED');
     expect(AppUpdateService.shouldUseWindowsTLSFallback(error, windows: true), isTrue);

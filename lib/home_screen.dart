@@ -1716,24 +1716,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           );
         }
       } else if (Platform.isWindows) {
-        final bundledUpdater = File(
-          File(Platform.resolvedExecutable).parent.path +
-              Platform.pathSeparator +
-              'DTV-Updater.exe',
-        );
-        File? downloadedUpdater;
-        if (!await bundledUpdater.exists()) {
-          final updaterAsset = update.windowsUpdaterAsset;
-          if (updaterAsset == null || updaterAsset.sha256 == null) {
-            throw const FormatException(
-              '此 Windows Release 缺少可驗證的 DTV-Updater.exe，已停止更新以保護現有程式。',
-            );
-          }
-          downloadedUpdater = await service.downloadAsset(updaterAsset);
-        }
         await service.launchWindowsUpdater(
           file,
-          updaterFile: downloadedUpdater,
+          expectedArchiveSha256: asset.sha256!,
           expectedVersion: update.version,
           releaseUrl: update.releaseUrl,
         );
