@@ -57,6 +57,7 @@ class PlayerMenu extends StatefulWidget {
     required this.onPreferences,
     required this.onFavorite,
     this.preloadStatus = '',
+    this.actualPlaybackInfo = '',
     this.enhancement,
     this.onCompareEnhancement,
     this.sleepMinutes = 0,
@@ -77,6 +78,7 @@ class PlayerMenu extends StatefulWidget {
   final bool favorite;
   final bool mobile;
   final String preloadStatus;
+  final String actualPlaybackInfo;
   final VideoEnhancementController? enhancement;
   final VoidCallback? onCompareEnhancement;
   final int sleepMinutes;
@@ -531,6 +533,12 @@ class _PlayerMenuState extends State<PlayerMenu> {
           const SizedBox(height: 8),
         ],
         if (all) ...[
+          if (widget.actualPlaybackInfo.isNotEmpty) ...[
+            const Text('實際播放資訊'),
+            const SizedBox(height: 8),
+            Text(widget.actualPlaybackInfo, style: helperStyle),
+            const SizedBox(height: 20),
+          ],
           SwitchListTile.adaptive(
             key: const ValueKey('player-preload-enabled'),
             contentPadding: EdgeInsets.zero,
