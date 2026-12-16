@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'app_layout.dart';
 import 'app_update_service.dart';
-import 'update_notes_scroll_view.dart';
+import 'update_prompt_dialog.dart';
 import 'app_bottom_navigation.dart';
 import 'core_bridge.dart';
 import 'catalog_filters.dart';
@@ -36,13 +36,6 @@ import 'saved_library.dart';
 import 'ui_localization.dart';
 import 'phone_search_dialog.dart';
 import 'app_navigation.dart';
-
-enum _UpdatePromptAction {
-  remindLater,
-  ignoreVersion,
-  disableStartupChecks,
-  download,
-}
 
 const _androidPlayerEngine = String.fromEnvironment(
   'DTV_ANDROID_PLAYER',
@@ -1546,60 +1539,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         asset == null ? '目前尚未找到此平台的安裝檔，將開啟版本頁面供手動下載。' : platformNote,
       ].join('\n');
 
-      final action = await showDialog<_UpdatePromptAction>(
+      final action = await showDialog<UpdatePromptAction>(
         context: context,
-        builder: (dialogContext) {
-          final screenHeight = MediaQuery.sizeOf(dialogContext).height;
-          return AlertDialog(
-            title: Text('發現 D TV 新版本 ' + update.version),
-            content: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: 520,
-                maxHeight: screenHeight * 0.56,
-              ),
-              child: UpdateNotesScrollView(
-                text: contentText,
-                maxHeight: screenHeight * 0.54,
-                // TV autofocus goes to the Update button below; the notes
-                // viewport stays reachable with D-pad Up from the actions.
-                autofocus: false,
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(
-                  dialogContext,
-                  _UpdatePromptAction.disableStartupChecks,
-                ),
-                child: const Text('不再提醒'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(
-                  dialogContext,
-                  _UpdatePromptAction.ignoreVersion,
-                ),
-                child: const Text('忽略此版本'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(
-                  dialogContext,
-                  _UpdatePromptAction.remindLater,
-                ),
-                child: const Text('忽略'),
-              ),
-              FilledButton(
-                autofocus: true,
-                onPressed: () =>
-                    Navigator.pop(dialogContext, _UpdatePromptAction.download),
-                child: const Text('更新'),
-              ),
-            ],
-          );
-        },
+        builder: (_) => UpdatePromptDialog(
+          television: AppLayout.isTelevision(context),
+          version: update.version,
+          notes: contentText,
+        ),
       );
 
       if (!mounted) return;
-      if (action == _UpdatePromptAction.ignoreVersion) {
+      if (action == UpdatePromptAction.ignoreVersion) {
         await widget.store.ignoreUpdateVersion(update.version);
         if (mounted) {
           ScaffoldMessenger.of(
@@ -1607,7 +1557,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ).showSnackBar(SnackBar(content: Text('已忽略版本 ' + update.version)));
         }
         DiaryService.add('[Update] ignored_version=' + update.version);
-      } else if (action == _UpdatePromptAction.disableStartupChecks) {
+      } else if (action == UpdatePromptAction.disableStartupChecks) {
         await widget.store.setCheckForUpdatesOnStartup(false);
         if (mounted) {
           ScaffoldMessenger.of(
@@ -1615,7 +1565,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ).showSnackBar(const SnackBar(content: Text('已關閉啟動時自動檢查更新；仍可手動檢查。')));
         }
         DiaryService.add('[Update] startup_check_disabled');
-      } else if (action == _UpdatePromptAction.download) {
+      } else if (action == UpdatePromptAction.download) {
         await _downloadAndInstallUpdate(update);
       }
     } catch (error) {

@@ -141,6 +141,28 @@ void main() {
     expect(focused, 'playback-failure-decoder');
   });
 
+  testWidgets('quality choice exposes every requested target and cancel by D-pad', (tester) async {
+    final picked = <String>[];
+    final ids = [
+      for (final quality in playbackFailureQualities([], 0)) 'quality-$quality',
+      'cancel',
+    ];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: PlaybackFailurePanel(
+        television: true, title: '切換畫質',
+        actions: actions(ids, picked.add),
+      )),
+    ));
+    await tester.pumpAndSettle();
+    expect(focused, 'playback-failure-quality-0');
+    for (var i = 0; i < ids.length; i++) {
+      expect(focused, 'playback-failure-${ids[i]}');
+      await key(tester, LogicalKeyboardKey.select);
+      if (i + 1 < ids.length) await key(tester, LogicalKeyboardKey.arrowRight);
+    }
+    expect(picked, ids);
+  });
+
   testWidgets('diagnostic dialog exposes filter and action focus to D-pad', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));

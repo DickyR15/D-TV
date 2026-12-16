@@ -15,11 +15,13 @@ class UpdateNotesScrollView extends StatefulWidget {
     required this.text,
     required this.maxHeight,
     this.autofocus = false,
+    this.focusNode,
   });
 
   final String text;
   final double maxHeight;
   final bool autofocus;
+  final FocusNode? focusNode;
 
   @override
   State<UpdateNotesScrollView> createState() => _UpdateNotesScrollViewState();
@@ -94,7 +96,7 @@ class _UpdateNotesScrollViewState extends State<UpdateNotesScrollView> {
         trackVisibility: true,
         interactive: true,
         child: Focus(
-          focusNode: _focusNode,
+          focusNode: widget.focusNode ?? _focusNode,
           autofocus: widget.autofocus,
           onKeyEvent: _handleKeyEvent,
           child: SingleChildScrollView(
