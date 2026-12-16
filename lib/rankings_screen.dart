@@ -11,6 +11,7 @@ import 'playback_launch_screen.dart';
 import 'drama_actions.dart';
 import 'local_store.dart';
 import 'models.dart';
+import 'diary_service.dart';
 import 'ranking_models.dart';
 import 'ranking_search_cache.dart';
 import 'remote_widgets.dart';
@@ -95,18 +96,21 @@ class _RankingMemory {
 final Expando<_RankingMemory> _rankingMemoryByRepository =
     Expando<_RankingMemory>('D-TV ranking memory');
 
-class _RankingsScreenState extends State<RankingsScreen> {
+class _RankingsScreenState extends State<RankingsScreen>
+    with WidgetsBindingObserver {
   final _scroll = ScrollController();
   List<RankingBoard> _boards = [];
   RankingBoard? _board;
   List<RankingItem> _items = [];
   bool _loading = true;
+  bool _foregroundRequestInProgress = false;
   bool _more = false;
   bool _hasMore = false;
   bool _failedMore = false;
   int _page = 1;
   int _generation = 0;
   int _automaticRetries = 0;
+  static const _maxHongguoRetries = 3;
   Timer? _retryTimer;
   String? _error;
   String _updated = '';
@@ -617,6 +621,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_onScroll);
     widget.repository.catalogUpdates.addListener(_metadataChanged);
     unawaited(
@@ -636,6 +641,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.repository.catalogUpdates.removeListener(_metadataChanged);
     _generation++;
     _retryTimer?.cancel();
@@ -644,6 +650,53 @@ class _RankingsScreenState extends State<RankingsScreen> {
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed ||
+        !mounted ||
+        _board?.source != 'hongguo' ||
+        _loading ||
+        _foregroundRequestInProgress ||
+        _more ||
+        _error == null ||
+        _retryTimer?.isActive == true ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return;
+    }
+    // Resume after standby with a fresh foreground attempt, not a cached
+    // failed response. Do not start another load while one is pending.
+    unawaited(_load(force: true, quiet: _items.isNotEmpty));
+  }
+
+  void _scheduleRankingRetry(
+    RankingBoard board,
+    int generation, {
+    required bool more,
+  }) {
+    final hongguo = board.source == 'hongguo';
+    if (more ||
+        (!hongguo && _items.isNotEmpty) ||
+        _automaticRetries >= (hongguo ? _maxHongguoRetries : 1)) {
+      return;
+    }
+    final attempt = ++_automaticRetries;
+    _retryTimer?.cancel();
+    final delay = Duration(milliseconds: 800 * (1 << (attempt - 1)));
+    DiaryService.add(
+      '[Ranking] retry board=${board.id} attempt=$attempt delayMs=${delay.inMilliseconds}',
+    );
+    _retryTimer = Timer(delay, () {
+      if (!mounted || generation != _generation || _board?.id != board.id) {
+        return;
+      }
+      unawaited(_load(
+        force: hongguo,
+        quiet: _items.isNotEmpty,
+        automatic: true,
+      ));
+    });
   }
 
   void _onScroll() {
@@ -750,6 +803,8 @@ class _RankingsScreenState extends State<RankingsScreen> {
     var updatedText = '';
     var lastPage = 1;
     var hasMore = false;
+    var warning = '';
+    var stale = false;
     // 20 pages bounds pathological JS boards while still reaching 100
     // rows for any sane page size.
     for (var page = 1; page <= 20; page++) {
@@ -758,9 +813,21 @@ class _RankingsScreenState extends State<RankingsScreen> {
         page: page,
         force: force,
       );
-      if (page == 1 &&
-          (result.warning.isNotEmpty || result.stale || result.items.isEmpty)) {
-        return result;
+      if (result.warning.isNotEmpty || result.stale ||
+          (page == 1 && result.items.isEmpty)) {
+        warning = result.warning.isNotEmpty
+            ? result.warning
+            : '紅果榜單資料尚未完整回傳，請稍後重試';
+        stale = true;
+        if (page == 1) {
+          for (final item in result.items) {
+            rows[item.rank] = item;
+          }
+          lastPage = result.page;
+          updatedText = result.displayUpdated;
+        }
+        hasMore = true;
+        break;
       }
       if (result.items.isEmpty) {
         hasMore = false;
@@ -781,6 +848,8 @@ class _RankingsScreenState extends State<RankingsScreen> {
       page: lastPage,
       hasMore: items.length >= 100 ? false : hasMore,
       updatedText: updatedText,
+      warning: warning,
+      stale: stale,
     );
   }
 
@@ -788,16 +857,21 @@ class _RankingsScreenState extends State<RankingsScreen> {
     bool more = false,
     bool force = false,
     bool quiet = false,
+    bool automatic = false,
   }) async {
     final board = _board;
     if (board == null ||
         more &&
             (_loading ||
+                _foregroundRequestInProgress ||
                 _more ||
                 !_hasMore ||
                 (_isHotBoardPreloading && _isRedFruitHotBoard(board)))) {
       return;
     }
+    _retryTimer?.cancel();
+    if (!automatic) _automaticRetries = 0;
+    _foregroundRequestInProgress = true;
     final generation = ++_generation;
     setState(() {
       _loading = !more && !quiet;
@@ -819,9 +893,11 @@ class _RankingsScreenState extends State<RankingsScreen> {
               force: force,
             );
       if (!mounted || generation != _generation) return;
+      final incomplete = result.stale || result.warning.isNotEmpty;
       final preserveCachedTop100 =
           !more &&
-          _isRedFruitHotBoard(board) &&
+          (_isRedFruitHotBoard(board) ||
+              (board.source == 'hongguo' && incomplete)) &&
           _items.length > result.items.length;
       final rows = <int, RankingItem>{
         if (more || preserveCachedTop100)
@@ -834,26 +910,32 @@ class _RankingsScreenState extends State<RankingsScreen> {
           ? _page
           : result.page;
       final displayedHasMore = preserveCachedTop100 ? _hasMore : result.hasMore;
+      final displayedUpdated = result.displayUpdated.isEmpty && incomplete
+          ? _updated
+          : result.displayUpdated;
       setState(() {
         _items = mergedItems;
         _page = displayedPage;
         _hasMore = displayedHasMore;
-        _updated = result.displayUpdated;
+        _updated = displayedUpdated;
         _error = result.warning.isEmpty ? null : result.warning;
         _loading = false;
         _more = false;
       });
-      _memory.pages[board.id] = _RankingSnapshot(
-        items: List<RankingItem>.unmodifiable(mergedItems),
-        page: displayedPage,
-        hasMore: displayedHasMore,
-        updatedText: result.displayUpdated,
-        // Keep partial stale snapshots marked stale until every cached page
-        // has been refreshed in the background.
-        checkedAt: result.stale || preserveCachedTop100
-            ? DateTime.now().subtract(const Duration(minutes: 5))
-            : DateTime.now(),
-      );
+      if (mergedItems.isNotEmpty) {
+        _memory.pages[board.id] = _RankingSnapshot(
+          items: List<RankingItem>.unmodifiable(mergedItems),
+          page: displayedPage,
+          hasMore: displayedHasMore,
+          updatedText: displayedUpdated,
+          // Warnings must never make a failed/partial snapshot fresh.
+          checkedAt: incomplete || preserveCachedTop100
+              ? DateTime.now().subtract(const Duration(minutes: 5))
+              : DateTime.now(),
+        );
+      } else {
+        _memory.pages.remove(board.id);
+      }
       if (result.warning.isEmpty &&
           !result.stale &&
           board.source == 'hongguo') {
@@ -875,52 +957,46 @@ class _RankingsScreenState extends State<RankingsScreen> {
       } else if (result.warning.isEmpty) {
         _prefetchNextPage(board, result);
       }
-      _retryTimer?.cancel();
-      _automaticRetries = 0;
-      if (result.stale && !more && !force) {
-        final staleGeneration = generation;
-        _retryTimer = Timer(const Duration(milliseconds: 250), () {
-          if (!mounted ||
-              staleGeneration != _generation ||
-              _board?.id != board.id) {
-            return;
-          }
-          // The native layer already started a refresh. Join it without
-          // restarting the visible top progress bar over cached posters.
-          unawaited(_load(force: true, quiet: true));
-        });
+      if (incomplete && board.source == 'hongguo') {
+        DiaryService.add(
+          '[Ranking] incomplete board=${board.id} page=${result.page} rows=${result.items.length} stale=${result.stale}',
+        );
+        // A warning is a successful transport response, not an exception.
+        // Force the next attempt so a cached failure cannot trap this screen.
+        _scheduleRankingRetry(board, generation, more: more);
+      } else {
+        _retryTimer?.cancel();
+        _automaticRetries = 0;
+        if (result.stale && !more && !force) {
+          _retryTimer = Timer(const Duration(milliseconds: 250), () {
+            if (!mounted || generation != _generation || _board?.id != board.id) {
+              return;
+            }
+            unawaited(_load(force: true, quiet: true));
+          });
+        }
       }
     } catch (error) {
       if (mounted && generation == _generation) {
-        final shouldRetryAutomatically =
-            !more && _items.isEmpty && _automaticRetries == 0;
         setState(() {
           _error = _userFacingError(error);
           _failedMore = more;
           _loading = false;
           _more = false;
         });
-        // A transient timeout is common on first connection. Retry once
-        // automatically so users don't need to focus the Retry button.
-        if (shouldRetryAutomatically) {
-          _automaticRetries++;
-          _retryTimer?.cancel();
-          _retryTimer = Timer(const Duration(milliseconds: 800), () {
-            if (!mounted ||
-                generation != _generation ||
-                _board?.id != board.id ||
-                _items.isNotEmpty) {
-              return;
-            }
-            unawaited(_load());
-          });
-        }
+        _scheduleRankingRetry(board, generation, more: more);
       }
+    } finally {
+      if (generation == _generation) _foregroundRequestInProgress = false;
     }
   }
 
   void _select(RankingBoard board) {
     if (_board?.id == board.id) return;
+    // Even switching to a fresh cached board invalidates an older foreground
+    // request; its delayed result must not overwrite the newly selected board.
+    _generation++;
+    _foregroundRequestInProgress = false;
     final cached = _memory.pages[board.id];
     _retryTimer?.cancel();
     _automaticRetries = 0;
