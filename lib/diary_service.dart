@@ -125,22 +125,25 @@ class DiaryService {
   static Future<void> _confirmClear(BuildContext context) async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => BackSafeDialog(
+          autofocus: false,
+          child: AlertDialog(
         title: const Text('清空播放除錯紀錄？'),
         content: const Text(
           '只會清除診斷紀錄，不會刪除最近觀看、收藏、播放進度或其他本機資料。',
         ),
         actions: [
           TextButton(
+            autofocus: true,
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: const Text('取消'),
           ),
           FilledButton(
-            autofocus: true,
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: const Text('確認清空'),
           ),
         ],
+        ),
       ),
     );
     if (confirmed == true) await clear();
@@ -156,7 +159,9 @@ class DiaryService {
       // the underlying Scaffold is obscured by the open modal on Android TV.
       await showDialog<void>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
+        builder: (dialogContext) => BackSafeDialog(
+          autofocus: false,
+          child: AlertDialog(
           title: const Text('複製成功'),
           content: const Text('已複製播放紀錄到剪貼簿。'),
           actions: [
@@ -166,6 +171,7 @@ class DiaryService {
               child: const Text('完成'),
             ),
           ],
+          ),
         ),
       );
     }
@@ -212,7 +218,9 @@ class DiaryService {
           : 'Download/D-TV/$fileName';
       await showDialog<void>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
+        builder: (dialogContext) => BackSafeDialog(
+          autofocus: false,
+          child: AlertDialog(
           title: const Text('紀錄匯出成功'),
           content: SelectableText(
             '已儲存播放診斷紀錄：\n$location\n\n請從檔案管理器開啟 Downloads/D-TV 資料夾，將 TXT 檔傳到電腦後上傳到 ChatGPT。',
@@ -231,6 +239,7 @@ class DiaryService {
               child: const Text('完成'),
             ),
           ],
+          ),
         ),
       );
     } on PlatformException catch (error) {
@@ -257,6 +266,28 @@ class DiaryService {
     final clearFocus = FocusNode(debugLabel: 'playback-log-clear');
     final refreshFocus = FocusNode(debugLabel: 'playback-log-refresh');
     final logFilter = ValueNotifier<String>('all');
+    const filterOptions = [
+      (id: 'all', label: '全部'),
+      (id: 'playback', label: '播放'),
+      (id: 'network', label: '網路'),
+      (id: 'errors', label: '錯誤'),
+    ];
+    final filterFocus = [
+      for (final option in filterOptions)
+        FocusNode(debugLabel: 'playback-log-filter-${option.id}'),
+    ];
+    for (final node in filterFocus) {
+      node.addListener(() {
+        if (node.hasFocus && node.context != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            final target = node.context;
+            if (node.hasFocus && target != null && target.mounted) {
+              Scrollable.ensureVisible(target, alignment: .5);
+            }
+          });
+        }
+      });
+    }
     final exportFocus = FocusNode(debugLabel: 'playback-log-export');
     final copyFocus = FocusNode(debugLabel: 'playback-log-copy');
     final closeFocus = FocusNode(debugLabel: 'playback-log-close');
@@ -273,66 +304,30 @@ class DiaryService {
       final isCurrent = (FocusNode target) =>
           identical(current, target) || target.hasPrimaryFocus;
 
+      final headers = [refreshFocus, clearFocus];
+      final footer = [exportFocus, copyFocus, closeFocus];
+      final rows = [headers, filterFocus, [logFocus], footer];
+      final rowIndex = rows.indexWhere((row) => row.any(isCurrent));
+      if (rowIndex < 0) return KeyEventResult.ignored;
+      final row = rows[rowIndex];
+      final column = row.indexWhere(isCurrent);
+      FocusNode? target;
       if (key == LogicalKeyboardKey.arrowLeft) {
-        if (isCurrent(refreshFocus)) {
-          clearFocus.requestFocus();
-        } else if (isCurrent(clearFocus)) {
-          logFocus.requestFocus();
-        } else if (isCurrent(exportFocus)) {
-          closeFocus.requestFocus();
-        } else if (isCurrent(copyFocus)) {
-          exportFocus.requestFocus();
-        } else if (isCurrent(closeFocus)) {
-          copyFocus.requestFocus();
-        } else {
-          clearFocus.requestFocus();
-        }
-        return KeyEventResult.handled;
+        target = rowIndex == 2
+            ? filterFocus.first
+            : row[(column - 1).clamp(0, row.length - 1).toInt()];
+      } else if (key == LogicalKeyboardKey.arrowRight) {
+        target = rowIndex == 2
+            ? footer.first
+            : row[(column + 1).clamp(0, row.length - 1).toInt()];
+      } else if (key == LogicalKeyboardKey.arrowUp ||
+          key == LogicalKeyboardKey.arrowDown) {
+        final nextRow = (rowIndex + (key == LogicalKeyboardKey.arrowUp ? -1 : 1))
+            .clamp(0, rows.length - 1).toInt();
+        target = rows[nextRow][column.clamp(0, rows[nextRow].length - 1).toInt()];
       }
-      if (key == LogicalKeyboardKey.arrowRight) {
-        if (isCurrent(clearFocus)) {
-          logFocus.requestFocus();
-        } else if (isCurrent(refreshFocus)) {
-          clearFocus.requestFocus();
-        } else if (isCurrent(exportFocus)) {
-          copyFocus.requestFocus();
-        } else if (isCurrent(copyFocus)) {
-          closeFocus.requestFocus();
-        } else {
-          exportFocus.requestFocus();
-        }
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowUp) {
-        if (isCurrent(clearFocus)) {
-          refreshFocus.requestFocus();
-        } else if (isCurrent(refreshFocus)) {
-          logFocus.requestFocus();
-        } else if (isCurrent(exportFocus) ||
-            isCurrent(copyFocus) ||
-            isCurrent(closeFocus)) {
-          logFocus.requestFocus();
-        } else if (isCurrent(clearFocus)) {
-          return KeyEventResult.handled;
-        } else if (isCurrent(logFocus)) {
-          clearFocus.requestFocus();
-        }
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowDown) {
-        if (isCurrent(refreshFocus)) {
-          clearFocus.requestFocus();
-        } else if (isCurrent(clearFocus)) {
-          logFocus.requestFocus();
-        } else if (isCurrent(logFocus)) {
-          exportFocus.requestFocus();
-        } else if (isCurrent(exportFocus) ||
-            isCurrent(copyFocus) ||
-            isCurrent(closeFocus)) {
-          logFocus.requestFocus();
-        } else {
-          exportFocus.requestFocus();
-        }
+      if (target != null) {
+        target.requestFocus();
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
@@ -403,18 +398,14 @@ class DiaryService {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          for (final option in const [
-                            (id: 'all', label: '全部'),
-                            (id: 'playback', label: '播放'),
-                            (id: 'network', label: '網路'),
-                            (id: 'errors', label: '錯誤'),
-                          ])
+                          for (var index = 0; index < filterOptions.length; index++)
                             Padding(
                               padding: const EdgeInsets.only(right: 6),
                               child: ChoiceChip(
-                                label: Text(option.label),
-                                selected: logFilter.value == option.id,
-                                onSelected: (_) => logFilter.value = option.id,
+                                focusNode: filterFocus[index],
+                                label: Text(filterOptions[index].label),
+                                selected: logFilter.value == filterOptions[index].id,
+                                onSelected: (_) => logFilter.value = filterOptions[index].id,
                               ),
                             ),
                         ],
@@ -446,7 +437,7 @@ class DiaryService {
                               child: _PlaybackLogList(
                                 entries: list,
                                 focusNode: logFocus,
-                                clearFocus: clearFocus,
+                                clearFocus: filterFocus.first,
                                 exportFocus: exportFocus,
                               ),
                             ),
@@ -487,6 +478,7 @@ class DiaryService {
         logFocus,
         clearFocus,
         refreshFocus,
+        ...filterFocus,
         exportFocus,
         copyFocus,
         closeFocus,

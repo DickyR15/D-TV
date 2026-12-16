@@ -26,6 +26,7 @@ import 'models.dart';
 import 'playback_loader.dart';
 import 'playback_preloader.dart';
 import 'playback_recovery.dart';
+import 'playback_failure_panel.dart';
 import 'android_tv_video_recovery.dart';
 import 'android_tv_blur_background.dart';
 import 'windows_egl_recovery.dart';
@@ -193,6 +194,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _initialFullscreenApplied = false;
   bool _automaticFullscreenSuppressed = false;
   bool _panelOpen = false;
+  bool _failureActionBusy = false;
   DateTime? _lastNestedRoutePopAt;
   int _mobileTab = 0;
   bool _autoAdvance = true;
@@ -3156,7 +3158,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _recreatePlayerForRecovery(
-    PlaybackPlan current,
+    PlaybackPlan? current,
     double position, {
     bool windowsSoftware = false,
     AndroidTvVideoPath? androidTvPath,
@@ -3171,6 +3173,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _loading = true;
         _showLoadingOverlay = true;
         _loadingMessage = '正在切換相容解碼方式';
+        _error = null;
       });
     }
     try {
@@ -3182,7 +3185,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         _openedIndex = -1;
         await _stopPlayerForPlayback(reason: 'recreate_player');
         if (identical(_plan, current)) _plan = null;
-        await _releasePlayback(current.session, 'recovery_recreate_player');
+        if (current != null) {
+          await _releasePlayback(current.session, 'recovery_recreate_player');
+        }
       });
     } catch (error) {
       DiaryService.add(
@@ -4320,7 +4325,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  Future<void> _setPreferences(PlaybackPreferences preferences) async {
+  Future<void> _setPreferences(
+    PlaybackPreferences preferences, {
+    bool retryFromFailure = false,
+    bool forceDecoder = false,
+  }) async {
     if (_closed || widget.store.profileEpoch != _profileEpoch) {
       throw StateError('目前使用者已變更');
     }
@@ -4362,9 +4371,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     _syncPreload();
     _menuRevision.value++;
     _syncPictureInPicture();
-    await _interactions.applySpeed();
+    // A failed native player may reject setRate. The retry applies the
+    // saved speed after opening media, so do not block error recovery on it.
+    if (!retryFromFailure) await _interactions.applySpeed();
+    if (!mounted || _closed || widget.store.profileEpoch != _profileEpoch) return;
     final current = _plan;
-    if (decoderChanged && _canRecreateAndroidTvVideo && current != null) {
+    if ((decoderChanged || forceDecoder) && _canRecreateAndroidTvVideo &&
+        (current != null || retryFromFailure)) {
       if (_televisionDecoder == TelevisionDecoder.hardware) {
         await _forgetAndroidTvCopy();
         if (_closed || !mounted || widget.store.profileEpoch != _profileEpoch) {
@@ -4380,12 +4393,14 @@ class _PlayerScreenState extends State<PlayerScreen>
           current,
           _currentPosition,
           androidTvPath: desired,
-          playWhenReady: _playIntent,
+          playWhenReady: retryFromFailure || _playIntent,
         );
         return;
       }
     }
-    if (qualityChanged && _plan?.local != true) {
+    if (retryFromFailure) {
+      await _retry();
+    } else if (qualityChanged && _plan?.local != true) {
       await _retry(quality: nextPreferences.quality);
     } else if (decoderChanged && _televisionDecoderApplies) {
       await _retry();
@@ -4782,25 +4797,35 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<void> _switchCompatibleRendering(bool enabled) async {
     final accepted = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => _guardPlayerDialog(
-        Theme(
+      builder: (dialogContext) => BackSafeDialog(
+        autofocus: false,
+        onDismissed: _recordNestedRoutePop,
+        child: Theme(
           data: televisionTheme(AppTheme.dark),
-          child: AlertDialog(
-            title: Text(enabled ? '開啟相容渲染模式？' : '關閉相容渲染模式？'),
-            content: const Text(
-              '偏色、黑畫面或花屏時可嘗試切換；需要重新啟動 App 才會生效，播放會中斷。若無改善，可切回原模式。',
+          child: Dialog(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640, maxHeight: 480),
+              child: PlaybackFailurePanel(
+                television: _television,
+                title: enabled ? '開啟相容渲染模式？' : '關閉相容渲染模式？',
+                message: '偏色、黑畫面或花屏時可嘗試切換；需要重新啟動 App 才會生效，播放會中斷。若無改善，可切回原模式。',
+                icon: Icons.display_settings,
+                actions: [
+                  PlaybackFailureAction(
+                    id: 'cancel',
+                    label: '取消',
+                    icon: Icons.arrow_back_rounded,
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                  ),
+                  PlaybackFailureAction(
+                    id: 'confirm',
+                    label: '立即重啟',
+                    icon: Icons.restart_alt_rounded,
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                  ),
+                ],
+              ),
             ),
-            actions: [
-              TextButton(
-                autofocus: true,
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('立即重啟'),
-              ),
-            ],
           ),
         ),
       ),
@@ -4810,6 +4835,236 @@ class _PlayerScreenState extends State<PlayerScreen>
       _notice('相容渲染模式未能儲存，請重試');
     }
   }
+
+  bool get _failureCanRetry =>
+      _hongguoAuthorizationCode.isEmpty ||
+      _hongguoAuthorizationCode == 'hongguo_full_episode_unverified' ||
+      _hongguoAuthorizationCode == 'hongguo_full_episode_unavailable';
+
+  Future<T?> _selectFailureOption<T>({
+    required String title,
+    required String message,
+    required List<(T, String)> options,
+    required T current,
+  }) async {
+    if (_panelOpen || _closed || !mounted) return null;
+    setState(() => _panelOpen = true);
+    try {
+      return await showDialog<T>(
+        context: context,
+        builder: (dialogContext) => BackSafeDialog(
+          autofocus: false,
+          onDismissed: _recordNestedRoutePop,
+          child: Dialog(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680, maxHeight: 520),
+              child: PlaybackFailurePanel(
+                television: _television,
+                title: title,
+                message: message,
+                icon: Icons.tune_rounded,
+                actions: [
+                  for (final (value, label) in options)
+                    PlaybackFailureAction(
+                      id: 'choice-$value',
+                      label: label,
+                      icon: Icons.check_circle_outline_rounded,
+                      selected: value == current,
+                      onPressed: () => Navigator.of(dialogContext).pop(value),
+                    ),
+                  PlaybackFailureAction(
+                    id: 'cancel',
+                    label: '取消',
+                    icon: Icons.arrow_back_rounded,
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted && !_closed) setState(() => _panelOpen = false);
+    }
+  }
+
+  Future<void> _selectFailureDecoder() async {
+    final value = await _selectFailureOption<TelevisionDecoder>(
+      title: '切換解碼方式',
+      message: '選擇後立即重新播放。硬體優先仍會在解碼失敗時嘗試相容路徑。',
+      options: const [
+        (TelevisionDecoder.automatic, '自動（硬解優先）'),
+        (TelevisionDecoder.hardware, '硬體解碼'),
+        (TelevisionDecoder.software, '軟體解碼'),
+      ],
+      current: _televisionDecoder,
+    );
+    if (value == null || !mounted || _closed || _error == null) return;
+    try {
+      DiaryService.add('[Recovery] manual_decoder=${value.name}');
+      await _setPreferences(
+        _preferences.copyWith(televisionDecoder: value),
+        retryFromFailure: true,
+        forceDecoder: true,
+      );
+    } catch (_) {
+      if (mounted && !_closed) _notice('解碼方式未能切換，請重試');
+    }
+  }
+
+  Future<void> _selectFailureQuality() async {
+    final available = _plan?.qualities ?? const <int>[];
+    final value = await _selectFailureOption<int>(
+      title: '切換畫質',
+      message: available.any((value) => value > 0)
+          ? '選擇後立即重新取得播放來源。'
+          : '尚未取得片源畫質清單，可先指定目標畫質；實際畫質由片源決定。',
+      options: [
+        for (final quality in playbackFailureQualities(available, _requestedQuality))
+          (quality, quality == 0 ? '自動（優先高畫質）' : '${quality}P'),
+      ],
+      current: _requestedQuality,
+    );
+    if (value == null || !mounted || _closed || _error == null) return;
+    try {
+      DiaryService.add('[Recovery] manual_quality=$value');
+      await _setPreferences(
+        _preferences.copyWith(quality: value),
+        retryFromFailure: true,
+      );
+    } catch (_) {
+      if (mounted && !_closed) _notice('畫質未能切換，請重試');
+    }
+  }
+
+  Future<void> _openFailureDiary() async {
+    if (_panelOpen || _closed) return;
+    setState(() => _panelOpen = true);
+    try {
+      await DiaryService.showDiaryDialog(
+        context,
+        onDialogDismissed: _recordNestedRoutePop,
+      );
+    } finally {
+      if (mounted && !_closed) setState(() => _panelOpen = false);
+    }
+  }
+
+  Future<void> _openFailureOfficialLink() async {
+    final uri = hongguoOfficialDetailUri(widget.detail.drama);
+    if (uri == null) return;
+    try {
+      await AppDevice.openExternalUrl(uri.toString());
+    } catch (_) {
+      if (mounted && !_closed) {
+        _notice('無法開啟紅果官網，請確認裝置已安裝瀏覽器');
+      }
+    }
+  }
+
+  Future<void> _runFailureAction(Future<void> Function() action) async {
+    if (_failureActionBusy || _closed || _panelOpen ||
+        _error == null || !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return;
+    }
+    _failureActionBusy = true;
+    try {
+      await action();
+    } catch (error) {
+      DiaryService.add('[Recovery] failure_menu_action_failed error=${playbackDiagnosticError(error)}');
+      if (mounted && !_closed) _notice('操作未能完成，請重試');
+    } finally {
+      _failureActionBusy = false;
+    }
+  }
+
+  Widget _playbackFailurePanel() => PlaybackFailurePanel(
+    key: const ValueKey('playback-failure-panel'),
+    television: _television,
+    title: switch (_hongguoAuthorizationCode) {
+      'hongguo_protected_media' => '需要平台授權播放',
+      'hongguo_signature_rejected' => '紅果 API 驗證未通過',
+      'hongguo_full_episode_unverified' ||
+      'hongguo_full_episode_unavailable' => '目前沒有完整正片來源',
+      _ => '暫時無法播放',
+    },
+    message: uiTraditional(_error!),
+    actions: [
+      if (_failureCanRetry)
+        PlaybackFailureAction(
+          id: 'retry',
+          label: _localFailure ? '重試本機播放' : '重試播放',
+          icon: Icons.refresh_rounded,
+          onPressed: () => _runFailureAction(() => _retry()),
+        ),
+      if (_failureCanRetry && _televisionDecoderApplies &&
+          (!_mpvEmbedBackend || _canRecreateAndroidTvVideo))
+        PlaybackFailureAction(
+          id: 'decoder',
+          label: '切換解碼方式',
+          icon: Icons.memory_rounded,
+          onPressed: () => _runFailureAction(_selectFailureDecoder),
+        ),
+      if (_failureCanRetry && !widget.localOnly &&
+          !_localFailure && _plan?.local != true)
+        PlaybackFailureAction(
+          id: 'quality',
+          label: '切換畫質',
+          icon: Icons.high_quality_rounded,
+          onPressed: () => _runFailureAction(_selectFailureQuality),
+        ),
+      if (_currentPosition > 0 && _hongguoAuthorizationCode.isEmpty)
+        PlaybackFailureAction(
+          id: 'restart',
+          label: '從頭播放',
+          icon: Icons.restart_alt_rounded,
+          onPressed: () => _runFailureAction(() => _retry(fromBeginning: true)),
+        ),
+      if (Platform.isWindows &&
+          (_windowsEglFailure || _windowsSoftwareRendering))
+        PlaybackFailureAction(
+          id: 'windows-render',
+          label: _windowsSoftwareRendering ? '恢復硬體渲染' : '改用軟體渲染',
+          icon: Icons.display_settings,
+          onPressed: () => _runFailureAction(_switchWindowsVideoRendering),
+        ),
+      if (_televisionRenderingApplies)
+        PlaybackFailureAction(
+          id: 'compatible-render',
+          label: '切換相容渲染',
+          icon: Icons.display_settings,
+          onPressed: () => _runFailureAction(_openCompatibleRenderingRecovery),
+        ),
+      if (_localFailure && widget.allowOnlineFallback)
+        PlaybackFailureAction(
+          id: 'online',
+          label: '改為線上播放',
+          icon: Icons.cloud_outlined,
+          onPressed: () => _runFailureAction(_switchOnline),
+        ),
+      PlaybackFailureAction(
+        id: 'diary',
+        label: '檢視播放紀錄',
+        icon: Icons.receipt_long_rounded,
+        onPressed: () => _runFailureAction(_openFailureDiary),
+      ),
+      if (!widget.localOnly && _hongguoAuthorizationCode.isNotEmpty &&
+          hongguoOfficialDetailUri(widget.detail.drama) != null)
+        PlaybackFailureAction(
+          id: 'official',
+          label: '前往紅果官網',
+          icon: Icons.open_in_new,
+          onPressed: () => _runFailureAction(_openFailureOfficialLink),
+        ),
+      PlaybackFailureAction(
+        id: 'back',
+        label: '返回上一頁',
+        icon: Icons.arrow_back_rounded,
+        onPressed: () => _exitPlayback(force: true),
+      ),
+    ],
+  );
 
   void _exitPlayback({bool force = false}) {
     if (Platform.isIOS &&
@@ -4844,6 +5099,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _handlePlaybackBack() {
+    final lastNestedPop = _lastNestedRoutePopAt;
+    if (lastNestedPop != null &&
+        DateTime.now().difference(lastNestedPop) < const Duration(milliseconds: 350)) {
+      return;
+    }
     if (_desktopMiniActive) {
       unawaited(_exitDesktopMiniPlayer());
       return;
@@ -5576,90 +5836,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               if (_error != null && !hideOverlayForPictureInPicture)
                 ColoredBox(
                   color: Colors.black.withValues(alpha: .9),
-                  child: StatusPanel(
-                    title: switch (_hongguoAuthorizationCode) {
-                      'hongguo_protected_media' => '需要平台授權播放',
-                      'hongguo_signature_rejected' => '紅果 API 驗證未通過',
-                      'hongguo_full_episode_unverified' ||
-                      'hongguo_full_episode_unavailable' => '目前沒有完整正片來源',
-                      _ => '暫時無法播放',
-                    },
-                    message: uiTraditional(_error!),
-                    onRetry:
-                        _hongguoAuthorizationCode.isEmpty ||
-                            _hongguoAuthorizationCode ==
-                                'hongguo_full_episode_unverified' ||
-                            _hongguoAuthorizationCode ==
-                                'hongguo_full_episode_unavailable'
-                        ? () => _retry()
-                        : null,
-                    action: _localFailure ? '重試本機播放' : '重試播放',
-                    secondaryAction: Wrap(
-                      spacing: 12,
-                      runSpacing: 10,
-                      alignment: WrapAlignment.center,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: () => DiaryService.showDiaryDialog(
-                            context,
-                            onDialogDismissed: _recordNestedRoutePop,
-                          ),
-                          icon: const Icon(Icons.receipt_long_rounded),
-                          label: const Text('檢視播放紀錄'),
-                        ),
-                        if (!widget.localOnly &&
-                            hongguoOfficialDetailUri(widget.detail.drama) !=
-                                null)
-                          FilledButton.tonalIcon(
-                            onPressed: () async {
-                              final uri = hongguoOfficialDetailUri(
-                                widget.detail.drama,
-                              );
-                              if (uri == null) return;
-                              try {
-                                await AppDevice.openExternalUrl(uri.toString());
-                              } catch (_) {
-                                if (mounted && !_closed) {
-                                  _notice('無法開啟紅果官網，請確認裝置已安裝瀏覽器');
-                                }
-                              }
-                            },
-                            icon: const Icon(Icons.open_in_new),
-                            label: const Text('前往紅果官網'),
-                          ),
-                        if (_currentPosition > 0 &&
-                            _hongguoAuthorizationCode.isEmpty)
-                          FilledButton.tonalIcon(
-                            onPressed: () => _retry(fromBeginning: true),
-                            icon: const Icon(Icons.restart_alt_rounded),
-                            label: const Text('從頭播放'),
-                          ),
-                        if (Platform.isWindows &&
-                            (_windowsEglFailure || _windowsSoftwareRendering))
-                          FilledButton.tonalIcon(
-                            onPressed: _switchWindowsVideoRendering,
-                            icon: const Icon(Icons.display_settings),
-                            label: Text(
-                              _windowsSoftwareRendering ? '恢復硬體渲染' : '改用軟體渲染',
-                            ),
-                          ),
-                        if (_televisionRenderingApplies)
-                          FilledButton.tonalIcon(
-                            onPressed: _openCompatibleRenderingRecovery,
-                            icon: const Icon(Icons.display_settings),
-                            label: const Text('切換相容渲染'),
-                          ),
-                        if (_localFailure && widget.allowOnlineFallback)
-                          TextButton.icon(
-                            onPressed: _switchOnline,
-                            icon: const Icon(Icons.cloud_outlined),
-                            label: const Text('改為線上播放'),
-                          ),
-                      ],
-                    ),
-                    icon: Icons.play_disabled_rounded,
-                  ),
+                  child: _playbackFailurePanel(),
                 ),
               if ((_loading || _error != null) &&
                   !hideOverlayForPictureInPicture &&
