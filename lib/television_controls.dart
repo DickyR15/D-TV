@@ -767,6 +767,7 @@ class TelevisionPlaybackSetting {
     this.enhancement,
     this.decoder,
     this.compatibleRendering,
+    this.nativeSurfaceTest,
   });
   final double? speed;
   final int? quality;
@@ -775,6 +776,7 @@ class TelevisionPlaybackSetting {
   final VideoEnhancementPreferences? enhancement;
   final TelevisionDecoder? decoder;
   final bool? compatibleRendering;
+  final bool? nativeSurfaceTest;
 }
 
 class TelevisionSettingsDialog extends StatelessWidget {
@@ -792,6 +794,7 @@ class TelevisionSettingsDialog extends StatelessWidget {
     this.onCompareEnhancement,
     this.decoder,
     this.compatibleRendering,
+    this.nativeSurfaceTest,
   });
   final double speed;
   final int quality;
@@ -805,6 +808,7 @@ class TelevisionSettingsDialog extends StatelessWidget {
   final VoidCallback? onCompareEnhancement;
   final TelevisionDecoder? decoder;
   final bool? compatibleRendering;
+  final bool? nativeSurfaceTest;
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -883,6 +887,23 @@ class TelevisionSettingsDialog extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               const Text('黑畫面、花屏或播放卡頓時，可切換解碼方式排查', style: TextStyle(fontSize: 14)),
+              const SizedBox(height: 20),
+            ],
+            if (nativeSurfaceTest != null) ...[
+              RemoteButton(
+                key: const ValueKey('tv-native-surface-test'),
+                label: nativeSurfaceTest!
+                    ? '結束 SurfaceView 硬解測試'
+                    : 'SurfaceView 硬解測試（本次播放）',
+                selected: nativeSurfaceTest!,
+                onPressed: () => Navigator.pop(
+                  context,
+                  TelevisionPlaybackSetting(nativeSurfaceTest: !nativeSurfaceTest!),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text('候選版實驗功能；異常時自動回退，不儲存解碼偏好。',
+                  style: TextStyle(fontSize: 14)),
               const SizedBox(height: 20),
             ],
             if (compatibleRendering != null) ...[

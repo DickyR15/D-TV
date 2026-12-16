@@ -134,6 +134,30 @@ void main() {
     expect(sample(delta: 3800), isTrue);
   });
 
+  test('native SurfaceView is manual candidate-only and falls back to Embed', () {
+    expect(AndroidTvVideoPath.nativeSurface.hwdec, 'mediacodec');
+    expect(AndroidTvVideoPath.nativeSurface.vo, 'mediacodec_embed');
+    expect(AndroidTvVideoPath.nativeSurface.next, AndroidTvVideoPath.embed);
+    expect(androidTvNativeSurfaceOutputConfirmed(hwdec: 'mediacodec', vo: 'mediacodec_embed'), isTrue);
+    expect(androidTvNativeSurfaceOutputConfirmed(hwdec: 'no', vo: 'gpu'), isFalse);
+    bool allowed({bool candidate = true, bool android = true, bool tv = true,
+        bool emulator = false, bool mpv = true, bool custom = false}) =>
+        androidTvNativeSurfaceAllowed(candidateBuild: candidate, android: android,
+            television: tv, emulator: emulator, mpv: mpv, customPlayer: custom);
+    expect(allowed(), isTrue);
+    expect(allowed(candidate: false), isFalse);
+    expect(allowed(android: false), isFalse);
+    expect(allowed(tv: false), isFalse);
+    expect(allowed(emulator: true), isFalse);
+    expect(allowed(mpv: false), isFalse);
+    expect(allowed(custom: true), isFalse);
+    for (final decoder in TelevisionDecoder.values) {
+      expect(androidTvInitialVideoPath(decoder), isNot(AndroidTvVideoPath.nativeSurface));
+      expect(androidTvInitialVideoPath(decoder, preferCopy: true, preferSoftware: true),
+          isNot(AndroidTvVideoPath.nativeSurface));
+    }
+  });
+
   test('TV decoder recovery is hardware-first and bounded', () {
     var path = androidTvInitialVideoPath(TelevisionDecoder.automatic);
     expect(path, AndroidTvVideoPath.embed);

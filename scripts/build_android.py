@@ -37,6 +37,11 @@ parser.add_argument(
     default="mpv_embed",
     help="Android 播放引擎；預設使用 MPV Embed（Android TV 原本播放路徑）；可指定 exo 進行 A/B 測試。",
 )
+parser.add_argument(
+    "--native-surface-test",
+    action="store_true",
+    help="只在候選版開放手動 MPV 原生 SurfaceView 實驗。",
+)
 parser.add_argument("--build-name", help="覆寫 Android app versionName。")
 parser.add_argument("--build-number", help="覆寫 Android app versionCode。")
 add_variant_argument(parser)
@@ -91,6 +96,8 @@ build_args = [
     *variant.flutter_arguments,
     "--dart-define=DTV_ANDROID_PLAYER=" + options.player_engine,
 ]
+if options.native_surface_test:
+    build_args.append("--dart-define=DTV_NATIVE_SURFACE_TEST=true")
 if not options.universal:
     build_args.append("--split-per-abi")
 build_args += [

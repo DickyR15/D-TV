@@ -65,6 +65,52 @@ void main() {
     expect(result?.decoder, TelevisionDecoder.software);
   });
 
+  testWidgets('native SurfaceView opt-in is hidden by default and selectable',
+      (tester) async {
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    TelevisionPlaybackSetting? selected;
+    Future<void> show({required bool? enabled}) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(builder: (context) => Scaffold(
+          body: TextButton(
+            key: const ValueKey('open-native-test-settings'),
+            onPressed: () async {
+              selected = await showDialog<TelevisionPlaybackSetting>(
+                context: context,
+                builder: (_) => TelevisionSettingsDialog(
+                  speed: 1, quality: 0, qualities: const [1080],
+                  favorite: false, onFavorite: () {},
+                  decoder: TelevisionDecoder.automatic,
+                  nativeSurfaceTest: enabled,
+                ),
+              );
+            },
+            child: const Text('設定'),
+          ),
+        )),
+      ));
+      await tester.tap(find.byKey(const ValueKey('open-native-test-settings')));
+      await tester.pumpAndSettle();
+    }
+    const key = ValueKey('tv-native-surface-test');
+    await show(enabled: null);
+    expect(find.byKey(key), findsNothing);
+    Navigator.of(tester.element(find.byType(TelevisionSettingsDialog))).pop();
+    await tester.pumpAndSettle();
+    await show(enabled: false);
+    final button = find.byKey(key);
+    expect(button, findsOneWidget);
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(selected?.nativeSurfaceTest, isTrue);
+    expect(selected?.decoder, isNull);
+  });
+
   testWidgets('long TV episode grid restores current focus and selects next', (
     tester,
   ) async {

@@ -30,6 +30,7 @@ import 'playback_failure_panel.dart';
 import 'android_tv_video_recovery.dart';
 import 'android_tv_memory.dart';
 import 'android_tv_blur_background.dart';
+import 'android_tv_native_surface.dart';
 import 'windows_egl_recovery.dart';
 import 'playback_controls_visibility.dart';
 import 'playback_preferences.dart';
@@ -85,6 +86,7 @@ class PlayerScreen extends StatefulWidget {
     this.recoveryRestarted = false,
     this.windowsSoftwareRenderingOverride = false,
     this.androidTvVideoPathOverride,
+    this.androidTvNativeSurfaceReturnPath,
     this.previousAndroidPlayerDisposed,
     this.initialPlayWhenReady = true,
     this.initialForceOnline = false,
@@ -125,6 +127,7 @@ class PlayerScreen extends StatefulWidget {
   final bool windowsSoftwareRenderingOverride;
   // Session-only fallback, never a persisted decoder preference.
   final AndroidTvVideoPath? androidTvVideoPathOverride;
+  final AndroidTvVideoPath? androidTvNativeSurfaceReturnPath;
   final Future<bool>? previousAndroidPlayerDisposed;
   final bool initialPlayWhenReady;
   final bool initialForceOnline;
@@ -251,6 +254,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   TelevisionDecoder _televisionDecoder = TelevisionDecoder.automatic;
   late final bool _useMpvEmbedForThisPlayer;
   AndroidTvVideoPath? _androidTvVideoPath;
+  DtvNativeSurface? _nativeTvSurface;
+  bool _nativeTvSurfaceTestAvailable = false;
+  final _nativeTvSurfaceSyncGuard = AndroidTvFallbackSyncGuard();
+  int _nativeTvWrongOutputSamples = 0;
   int? _androidTvVideoFailureGeneration;
   int? _androidTvCopyConfirmationGeneration;
   final _androidTvCopySyncGuard = AndroidTvFallbackSyncGuard();
@@ -368,7 +375,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     _index = widget.initialIndex;
     if (widget.previousAndroidPlayerDisposed != null) {
       _showLoadingOverlay = true;
-      _loadingMessage = '正在切換相容解碼方式';
+      _loadingMessage = widget.androidTvVideoPathOverride == AndroidTvVideoPath.nativeSurface
+          ? '正在啟動 SurfaceView 硬解測試'
+          : '正在切換相容解碼方式';
     }
     _forceOnline = widget.initialForceOnline;
     _profileEpoch = widget.handoff?.profileEpoch ?? widget.store.profileEpoch;
@@ -425,8 +434,21 @@ class _PlayerScreenState extends State<PlayerScreen>
         _androidPlayerEngine == 'mpv_embed' &&
         widget.playerFactory == null &&
         widget.videoBuilder == null) {
-      _androidTvVideoPath = widget.androidTvVideoPathOverride ??
-          androidTvInitialVideoPath(
+      _nativeTvSurfaceTestAvailable = androidTvNativeSurfaceAllowed(
+        candidateBuild: androidTvNativeSurfaceTestBuild,
+        android: Platform.isAndroid,
+        television: isTelevisionLayout,
+        emulator: isAndroidEmulator,
+        mpv: _androidPlayerEngine == 'mpv_embed',
+        customPlayer: widget.playerFactory != null || widget.videoBuilder != null ||
+            widget.handoff != null || widget.desktopMiniPlayer,
+      );
+      final override = widget.androidTvVideoPathOverride;
+      _androidTvVideoPath = override == AndroidTvVideoPath.nativeSurface &&
+              !_nativeTvSurfaceTestAvailable
+          ? null
+          : override;
+      _androidTvVideoPath ??= androidTvInitialVideoPath(
             preferences.televisionDecoder,
             preferCopy: _hasLearnedAndroidTvCopy,
             preferSoftware: _hasLearnedAndroidTvSoftware,
@@ -440,8 +462,14 @@ class _PlayerScreenState extends State<PlayerScreen>
         DiaryService.add('[VideoOutput] android_tv_software_preferred learned=true');
       }
     }
+    if (_androidTvVideoPath == AndroidTvVideoPath.nativeSurface) {
+      _nativeTvSurface = DtvNativeSurface(
+        onLost: () => _nativeSurfaceFailure('surface_lost'),
+      );
+    }
     _useMpvEmbedForThisPlayer = _androidTvVideoPath != null
-        ? _androidTvVideoPath == AndroidTvVideoPath.embed
+        ? _androidTvVideoPath == AndroidTvVideoPath.embed ||
+            _androidTvVideoPath == AndroidTvVideoPath.nativeSurface
         : useEmulatorDirectSurface ||
         shouldUseMpvEmbedForPlayback(
           android: Platform.isAndroid,
@@ -552,7 +580,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         }),
       );
     }
-    _video = widget.videoBuilder == null && !exoPlayer
+    _video = widget.videoBuilder == null && !exoPlayer && _nativeTvSurface == null
         ? VideoController(
             _player,
             configuration: VideoControllerConfiguration(
@@ -3041,14 +3069,17 @@ class _PlayerScreenState extends State<PlayerScreen>
     _pendingError = false;
     final position = _currentPosition;
     final androidVideoFailure =
-        _canRecreateAndroidTvVideo && _androidTvVideoFailed;
+        _canRecreateAndroidTvVideo &&
+        (_androidTvVideoFailed || _nativeTvSurface != null);
     if (androidVideoFailure) {
       if (_androidTvVideoPath == AndroidTvVideoPath.copy) {
         await _forgetAndroidTvCopy();
       } else if (_androidTvVideoPath == AndroidTvVideoPath.software) {
         await _forgetAndroidTvSoftware();
       }
-      final next = _androidTvVideoPath!.next;
+      final next = _androidTvVideoPath == AndroidTvVideoPath.nativeSurface
+          ? _normalAndroidTvPath()
+          : _androidTvVideoPath!.next;
       if (next != null) {
         DiaryService.add(
           '[Recovery] android_tv_decoder_fallback from=${_androidTvVideoPath!.name} to=${next.name} generation=$_generation position_ms=${(position * 1000).round()}',
@@ -3187,6 +3218,27 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  AndroidTvVideoPath _normalAndroidTvPath() {
+    final previous = widget.androidTvNativeSurfaceReturnPath;
+    if (_nativeTvSurface != null && previous != null &&
+        previous != AndroidTvVideoPath.nativeSurface) {
+      return previous;
+    }
+    return androidTvInitialVideoPath(
+      _televisionDecoder,
+      preferCopy: _hasLearnedAndroidTvCopy,
+      preferSoftware: _hasLearnedAndroidTvSoftware,
+    );
+  }
+
+  void _nativeSurfaceFailure(String reason) {
+    if (_closed || _nativeTvSurface == null || _androidTvVideoFailed) return;
+    _androidTvVideoFailureGeneration = _generation;
+    _lastPlaybackError = 'SurfaceView 硬解測試不穩定';
+    DiaryService.add('[VideoOutput] native_surface_test_failure reason=$reason generation=$_generation');
+    _queueRecovery(reason: 'android_tv_native_surface_failure');
+  }
+
   Future<void> _recreatePlayerForRecovery(
     PlaybackPlan? current,
     double position, {
@@ -3202,7 +3254,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       setState(() {
         _loading = true;
         _showLoadingOverlay = true;
-        _loadingMessage = '正在切換相容解碼方式';
+        _loadingMessage = androidTvPath == AndroidTvVideoPath.nativeSurface
+            ? '正在啟動 SurfaceView 硬解測試'
+            : '正在切換相容解碼方式';
         _error = null;
       });
     }
@@ -3266,6 +3320,10 @@ class _PlayerScreenState extends State<PlayerScreen>
             windowsSoftware || widget.windowsSoftwareRenderingOverride,
         androidTvVideoPathOverride:
             androidTvPath ?? widget.androidTvVideoPathOverride,
+        androidTvNativeSurfaceReturnPath:
+            androidTvPath == AndroidTvVideoPath.nativeSurface
+                ? _androidTvVideoPath
+                : null,
         previousAndroidPlayerDisposed: _androidPlayerDisposal?.future,
         initialPlayWhenReady: playWhenReady,
         initialForceOnline: _forceOnline,
@@ -3534,7 +3592,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       _loadingMessage = switch (recoveryAction) {
         PlaybackRecoveryAction.alternative => '正在切換備用線路',
         PlaybackRecoveryAction.refresh => '正在重新取得播放網址',
-        _ => recoveringStartup ? '正在切換相容解碼方式' : '正在準備播放',
+        _ => _nativeTvSurface != null
+            ? '正在準備 SurfaceView 硬解測試'
+            : recoveringStartup ? '正在切換相容解碼方式' : '正在準備播放',
       };
     });
     // Don't flash a spinner for streams that start quickly.
@@ -3681,6 +3741,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                 '[MPV] cache_on_disk_setting_failed=${error.runtimeType}',
               );
             }
+          }
+          final nativeSurface = _nativeTvSurface;
+          if (nativeSurface != null) {
+            playbackStage = 'native_surface_attach';
+            await nativeSurface.attach(platform);
+            DiaryService.add('[VideoOutput] native_surface_test_attached generation=$ticket');
           }
           final hwdec = _androidTvVideoPath?.hwdec ?? (_windowsSoftwareRendering
               ? 'no'
@@ -3936,6 +4002,24 @@ class _PlayerScreenState extends State<PlayerScreen>
         '[Play] flow_error generation=$ticket stage=$playbackStage error=${playbackDiagnosticError(error)}',
       );
       if (!_closed && mounted && ticket == _generation) {
+        if (_nativeTvSurface != null &&
+            (error is DtvNativeSurfaceException ||
+                (prepared != null && identical(_plan, prepared)))) {
+          // A failed experiment must not poison the learned regular route.
+          if (prepared != null && !identical(_plan, prepared)) {
+            await _releasePlayback(prepared.session, 'native_surface_attach_failed');
+          }
+          if (!_closed && mounted && ticket == _generation) {
+            DiaryService.add('[VideoOutput] native_surface_test_fallback stage=$playbackStage');
+            await _recreatePlayerForRecovery(
+              _plan,
+              position,
+              androidTvPath: _normalAndroidTvPath(),
+              playWhenReady: _playIntent,
+            );
+          }
+          return;
+        }
         if (Platform.isWindows &&
             _windowsEglFailure &&
             !_windowsSoftwareRendering &&
@@ -4066,6 +4150,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (cache.maximumSize > 160) cache.maximumSize = 160;
       }
       if (_androidTvMemory.suppressSpeculativePreload) _preloader.clear();
+      if (_nativeTvSurface != null && _androidTvMemory.lowMemory &&
+          _portraitBlurBackground && _aspectRatio < 1) {
+        _nativeSurfaceFailure('portrait_blur_memory_pressure');
+      }
       DiaryService.add(
         '[Memory] generation=$generation totalBytes=${_androidTvMemory.totalBytes} '
         'availableBytes=${_androidTvMemory.availableBytes} pssBytes=${_androidTvMemory.pssBytes} '
@@ -4291,7 +4379,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (_closed || generation != _generation) return;
       if (_canRecreateAndroidTvVideo &&
           (_androidTvVideoPath == AndroidTvVideoPath.copy ||
-              _androidTvVideoPath == AndroidTvVideoPath.software) &&
+              _androidTvVideoPath == AndroidTvVideoPath.software ||
+              _androidTvVideoPath == AndroidTvVideoPath.nativeSurface) &&
           !_androidTvVideoFailed &&
           syncEpoch == _androidTvFallbackSyncEpoch) {
         final latest = _player.state;
@@ -4332,6 +4421,37 @@ class _PlayerScreenState extends State<PlayerScreen>
             _androidTvCopySyncGuard.stable &&
             sampledHwdec != null && sampledVo != null) {
           unawaited(_confirmAndroidTvCopy(generation, sampledHwdec, sampledVo));
+        }
+        if (_androidTvVideoPath == AndroidTvVideoPath.nativeSurface) {
+          final actualNative = sampledHwdec != null && sampledVo != null &&
+              androidTvNativeSurfaceOutputConfirmed(hwdec: sampledHwdec, vo: sampledVo);
+          final drift = _nativeTvSurfaceSyncGuard.observe(
+            eligible: eligible && actualNative,
+            avsync: sampledAvsync,
+            positionDeltaMs: int.tryParse(positionDeltaMs),
+            expectedDeltaMs: expectedDeltaMs,
+          );
+          if (!eligible || expectedDeltaMs == null || expectedDeltaMs < 2000 ||
+              expectedDeltaMs > 8000 || state.position < const Duration(seconds: 2)) {
+            _nativeTvWrongOutputSamples = 0;
+          } else if (!actualNative) {
+            _nativeTvWrongOutputSamples++;
+          } else {
+            _nativeTvWrongOutputSamples = 0;
+          }
+          final blurOverload = _androidTvBlurGuard.observe(
+            eligible: eligible && actualNative && _portraitBlurBackground &&
+                _aspectRatio < 1 && !_androidTvMemory.lowMemory,
+            avsync: sampledAvsync,
+            positionDeltaMs: int.tryParse(positionDeltaMs),
+            expectedDeltaMs: expectedDeltaMs,
+            droppedFrames: sampledDroppedFrames,
+            fps: sampledFps,
+          );
+          if (drift || _nativeTvWrongOutputSamples >= 2 || blurOverload) {
+            _nativeSurfaceFailure(drift ? 'avsync_drift' :
+                blurOverload ? 'portrait_blur_performance' : 'unexpected_output');
+          }
         }
         if (_androidTvVideoPath == AndroidTvVideoPath.software) {
           final lightBlurActive = _androidTvBlurMode == AndroidTvBlurMode.light &&
@@ -4401,7 +4521,10 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   void _resetAndroidTvFallbackSync() {
     if (_androidTvVideoPath != AndroidTvVideoPath.copy &&
-        _androidTvVideoPath != AndroidTvVideoPath.software) return;
+        _androidTvVideoPath != AndroidTvVideoPath.software &&
+        _androidTvVideoPath != AndroidTvVideoPath.nativeSurface) return;
+    _nativeTvSurfaceSyncGuard.reset();
+    _nativeTvWrongOutputSamples = 0;
     _androidTvCopySyncGuard.reset();
     _androidTvSoftwareSyncGuard.reset();
     _androidTvBlurGuard.reset();
@@ -5060,6 +5183,15 @@ class _PlayerScreenState extends State<PlayerScreen>
       final compatibleRendering = _televisionRenderingApplies
           ? await AppDevice.compatibleRendering()
           : null;
+      bool? nativeSurfaceTest;
+      if (_nativeTvSurfaceTestAvailable && _canRecreateAndroidTvVideo) {
+        try {
+          final supported = await AppDevice.channel.invokeMethod<bool>(
+            'nativeSurfaceExperimentAvailable',
+          ).timeout(const Duration(milliseconds: 750));
+          if (supported == true) nativeSurfaceTest = _nativeTvSurface != null;
+        } catch (_) {}
+      }
       if (!context.mounted || _closed) return;
       selection = await showDialog<TelevisionPlaybackSetting>(
         context: context,
@@ -5087,6 +5219,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ? _televisionDecoder
                     : null,
                 compatibleRendering: compatibleRendering,
+                nativeSurfaceTest: nativeSurfaceTest,
               ),
             ),
           ),
@@ -5096,6 +5229,19 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (mounted && !_closed) setState(() => _panelOpen = false);
     }
     if (selection == null || !mounted || _closed) return;
+    final nativeSurfaceTest = selection.nativeSurfaceTest;
+    if (nativeSurfaceTest != null && _nativeTvSurfaceTestAvailable &&
+        _canRecreateAndroidTvVideo && _plan != null) {
+      await _recreatePlayerForRecovery(
+        _plan,
+        _currentPosition,
+        androidTvPath: nativeSurfaceTest
+            ? AndroidTvVideoPath.nativeSurface
+            : _normalAndroidTvPath(),
+        playWhenReady: _playIntent,
+      );
+      return;
+    }
     final compatibleRendering = selection.compatibleRendering;
     if (compatibleRendering != null) {
       await _switchCompatibleRendering(compatibleRendering);
@@ -5559,6 +5705,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       widget.onProgress?.call(_index, _currentPosition);
     }
     _closed = true;
+    _nativeTvSurface?.beginClose();
     _volumeMemory.dispose();
     final enhancementClosed = _enhancement.close();
     final outputSizeClosed = _videoOutputSize?.close() ?? Future<void>.value();
@@ -5609,7 +5756,24 @@ class _PlayerScreenState extends State<PlayerScreen>
         await enhancementClosed.catchError((Object _) {});
         await outputSizeClosed.catchError((Object _) {});
         await loaderClosed;
+        final nativeSurface = _nativeTvSurface;
+        var surfaceDetached = false;
+        if (nativeSurface != null && _player.platform is NativePlayer) {
+          try {
+            await _player.stop().timeout(const Duration(seconds: 3));
+            surfaceDetached = await nativeSurface.detach(_player.platform as NativePlayer)
+                .timeout(const Duration(seconds: 3));
+          } catch (_) {}
+        }
         await _player.dispose();
+        if (nativeSurface != null) {
+          // A failed detach intentionally retains the JNI reference rather
+          // than risking a dangling pointer in a still-running native thread.
+          try {
+            await nativeSurface.release(detached: surfaceDetached);
+          } catch (_) {}
+          DiaryService.add('[VideoOutput] native_surface_test_detached=$surfaceDetached');
+        }
         await _releasePlayback(_session, 'screen_dispose');
         _androidPlayerDisposal?.complete(true);
         // The PiP host waits for this signal before telling the main engine
@@ -5883,6 +6047,46 @@ class _PlayerScreenState extends State<PlayerScreen>
                 player: _player as LunaExoPlayer,
                 fit: fit,
                 controls: (_) => const SizedBox.shrink(),
+              ),
+            ),
+          ),
+          Positioned.fill(child: controls),
+        ],
+      );
+    }
+    final nativeSurface = _nativeTvSurface;
+    if (nativeSurface != null) {
+      final portraitBlur = shouldUsePortraitBlurBackground(
+        enabled: _portraitBlurBackground && !_androidTvMemory.lowMemory,
+        textureRendererAvailable: true,
+        loading: _loading,
+        hasError: _error != null,
+        aspectRatio: _aspectRatio,
+      );
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (portraitBlur)
+            Positioned.fill(
+              child: DtvNativeSurfaceBlur(
+                surface: nativeSurface,
+                onUnavailable: () {
+                  if (_foreground && _playIntent && !_player.state.buffering) {
+                    _nativeSurfaceFailure('portrait_blur_unavailable');
+                  }
+                },
+              ),
+            ),
+          if (portraitBlur)
+            const Positioned.fill(child: ColoredBox(color: Color(0x3D000000))),
+          Center(
+            child: AspectRatio(
+              aspectRatio: _aspectRatio.isFinite && _aspectRatio > 0
+                  ? _aspectRatio
+                  : 16 / 9,
+              child: DtvNativeSurfaceWidget(
+                key: const ValueKey('dtv-native-surface-video'),
+                surface: nativeSurface,
               ),
             ),
           ),

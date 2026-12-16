@@ -608,6 +608,9 @@ open class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "duanju/mpv-surface", DtvMpvSurfaceFactory(flutterEngine.dartExecutor.binaryMessenger)
+        )
         jsWorkerClient = DtvJsWorkerClient(applicationContext)
         jsWorkerChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/js-worker").also { channel ->
             channel.setMethodCallHandler { call, result ->
@@ -678,6 +681,10 @@ open class MainActivity : FlutterActivity() {
                                     "version" to displayVersion
                                 )
                             )
+                        }
+                        "nativeSurfaceExperimentAvailable" -> {
+                            result.success(Build.VERSION.SDK_INT >= 26 &&
+                                isTelevisionDevice() && emulatorIndicators().isEmpty())
                         }
                         "displayInfo" -> {
                             result.success(displayDiagnosticInfo())

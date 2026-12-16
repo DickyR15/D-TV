@@ -4,20 +4,25 @@ import 'playback_preferences.dart';
 enum AndroidTvVideoPath {
   embed,
   copy,
-  software;
+  software,
+  nativeSurface;
 
   String get hwdec => switch (this) {
-    AndroidTvVideoPath.embed => 'mediacodec',
+    AndroidTvVideoPath.embed || AndroidTvVideoPath.nativeSurface => 'mediacodec',
     AndroidTvVideoPath.copy => 'mediacodec-copy',
     AndroidTvVideoPath.software => 'no',
   };
 
-  String get vo => this == embed ? 'mediacodec_embed' : 'gpu';
+  String get vo => this == embed || this == nativeSurface
+      ? 'mediacodec_embed'
+      : 'gpu';
 
   AndroidTvVideoPath? get next => switch (this) {
     AndroidTvVideoPath.embed => AndroidTvVideoPath.copy,
     AndroidTvVideoPath.copy => AndroidTvVideoPath.software,
     AndroidTvVideoPath.software => null,
+    // Only an explicit, session-local trial can enter this route.
+    AndroidTvVideoPath.nativeSurface => AndroidTvVideoPath.embed,
   };
 }
 
@@ -59,6 +64,20 @@ AndroidTvVideoPath androidTvInitialVideoPath(
   }
   return AndroidTvVideoPath.embed;
 }
+
+bool androidTvNativeSurfaceOutputConfirmed({
+  required String hwdec, required String vo,
+}) => hwdec == 'mediacodec' && vo == 'mediacodec_embed';
+
+// The experiment is never an automatic fallback or a learned preference.
+bool androidTvNativeSurfaceAllowed({
+  required bool candidateBuild,
+  required bool android,
+  required bool television,
+  required bool emulator,
+  required bool mpv,
+  required bool customPlayer,
+}) => candidateBuild && android && television && !emulator && mpv && !customPlayer;
 
 bool androidTvCopyOutputConfirmed({required String hwdec, required String vo}) =>
     hwdec == 'mediacodec-copy' && vo == 'gpu';
