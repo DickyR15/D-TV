@@ -21,10 +21,33 @@ enum AndroidTvVideoPath {
   };
 }
 
-AndroidTvVideoPath androidTvInitialVideoPath(TelevisionDecoder decoder) =>
-    decoder == TelevisionDecoder.software
-        ? AndroidTvVideoPath.software
-        : AndroidTvVideoPath.embed;
+// Keep learned compatibility local to this installation. A short lifetime
+// allows an updated firmware or renderer to retry native Embed automatically.
+const androidTvCopyPreferenceKey = 'androidTvCopyConfirmedAtMsV1';
+const androidTvCopyPreferenceLifetime = Duration(days: 7);
+
+bool androidTvCopyPreferenceValid(int? confirmedAtMs, {required int nowMs}) =>
+    confirmedAtMs != null &&
+    confirmedAtMs > 0 &&
+    nowMs >= confirmedAtMs &&
+    nowMs - confirmedAtMs < androidTvCopyPreferenceLifetime.inMilliseconds;
+
+AndroidTvVideoPath androidTvInitialVideoPath(
+  TelevisionDecoder decoder, {
+  bool preferCopy = false,
+}) {
+  if (decoder == TelevisionDecoder.software) return AndroidTvVideoPath.software;
+  if (decoder == TelevisionDecoder.automatic && preferCopy) {
+    return AndroidTvVideoPath.copy;
+  }
+  return AndroidTvVideoPath.embed;
+}
+
+bool androidTvCopyOutputConfirmed({required String hwdec, required String vo}) =>
+    hwdec == 'mediacodec-copy' && vo == 'gpu';
+
+String? androidTvFrameDropMode(AndroidTvVideoPath? path, String? fallback) =>
+    path == AndroidTvVideoPath.copy ? 'vo' : fallback;
 
 /// Definitive video decoder or filter/output failures, not network or audio
 /// failures, benign renderer probing, or normal performance warnings.

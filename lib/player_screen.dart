@@ -27,6 +27,7 @@ import 'playback_loader.dart';
 import 'playback_preloader.dart';
 import 'playback_recovery.dart';
 import 'android_tv_video_recovery.dart';
+import 'android_tv_blur_background.dart';
 import 'windows_egl_recovery.dart';
 import 'playback_controls_visibility.dart';
 import 'playback_preferences.dart';
@@ -243,6 +244,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   late final bool _useMpvEmbedForThisPlayer;
   AndroidTvVideoPath? _androidTvVideoPath;
   int? _androidTvVideoFailureGeneration;
+  int? _androidTvCopyConfirmationGeneration;
   Completer<bool>? _androidPlayerDisposal;
   bool get _androidTvVideoFailed =>
       _androidTvVideoFailureGeneration == _generation;
@@ -406,7 +408,14 @@ class _PlayerScreenState extends State<PlayerScreen>
         widget.playerFactory == null &&
         widget.videoBuilder == null) {
       _androidTvVideoPath = widget.androidTvVideoPathOverride ??
-          androidTvInitialVideoPath(preferences.televisionDecoder);
+          androidTvInitialVideoPath(
+            preferences.televisionDecoder,
+            preferCopy: _hasLearnedAndroidTvCopy,
+          );
+      if (widget.androidTvVideoPathOverride == null &&
+          _androidTvVideoPath == AndroidTvVideoPath.copy) {
+        DiaryService.add('[VideoOutput] android_tv_copy_preferred learned=true');
+      }
     }
     _useMpvEmbedForThisPlayer = _androidTvVideoPath != null
         ? _androidTvVideoPath == AndroidTvVideoPath.embed
@@ -3004,6 +3013,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     final androidVideoFailure =
         _canRecreateAndroidTvVideo && _androidTvVideoFailed;
     if (androidVideoFailure) {
+      if (_androidTvVideoPath == AndroidTvVideoPath.copy) {
+        await _forgetAndroidTvCopy();
+      }
       final next = _androidTvVideoPath!.next;
       if (next != null) {
         DiaryService.add(
@@ -3615,10 +3627,10 @@ class _PlayerScreenState extends State<PlayerScreen>
               // MPV auto-safe falls back to software when no supported HW
               // decoder can be initialized; its decoder-failure fallback is
               // also enabled by default (hwdec-software-fallback=3).
-              if (_mpvEmbedBackend) {
-                // Onn. 4K Pro logs repeatedly report "Failed to create file
-                // cache." Keep demuxer cache in RAM instead of creating a
-                // temporary on-disk cache in the embedded MPV sandbox.
+              if (_mpvEmbedBackend ||
+                  _androidTvVideoPath == AndroidTvVideoPath.copy) {
+                // Embed and learned Copy can report "Failed to create file
+                // cache." Keep demuxer cache in RAM rather than on disk.
                 try {
                   await _setPlaybackProperty(platform, 'cache-on-disk', 'no');
                   DiaryService.add('[MPV] cache_on_disk=no');
@@ -3627,6 +3639,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                     '[MPV] cache_on_disk_setting_failed=${error.runtimeType}',
                   );
                 }
+              }
+              if (_mpvEmbedBackend) {
                 await _setPlaybackProperty(platform, 'vd-lavc-threads', '4');
               } else {
                 await _setPlaybackProperty(
@@ -3695,10 +3709,18 @@ class _PlayerScreenState extends State<PlayerScreen>
             if (videoSyncMode != null) {
               await _setPlaybackProperty(platform, 'video-sync', videoSyncMode);
             }
-            final frameDropMode = playbackFrameDropModeFor(
-              android: Platform.isAndroid,
-              television: _television,
+            final frameDropMode = androidTvFrameDropMode(
+              _androidTvVideoPath,
+              playbackFrameDropModeFor(
+                android: Platform.isAndroid,
+                television: _television,
+              ),
             );
+            if (_androidTvVideoPath == AndroidTvVideoPath.copy) {
+              DiaryService.add(
+                '[VideoOutput] android_tv_copy_profile framedrop=$frameDropMode video_sync=$videoSyncMode',
+              );
+            }
             if (frameDropMode != null) {
               await _setPlaybackProperty(platform, 'framedrop', frameDropMode);
             }
@@ -4038,6 +4060,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     _framePacingLastPosition = state.position;
     _framePacingLastBuffering = state.buffering;
     final values = <String>[];
+    String? sampledHwdec;
+    String? sampledVo;
     try {
       for (final property in playbackFramePacingProperties) {
         String value;
@@ -4048,6 +4072,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
         if (_closed || generation != _generation) return;
         values.add('$property=$value');
+        if (property == 'hwdec-current') sampledHwdec = value;
+        if (property == 'current-vo') sampledVo = value;
         if (playbackFramePacingCounterProperties.contains(property)) {
           final previous = _framePacingLastCounters[property];
           values.add(
@@ -4058,6 +4084,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       }
       if (_closed || generation != _generation) return;
+      if (sampledHwdec != null && sampledVo != null &&
+          _androidTvVideoPath == AndroidTvVideoPath.copy) {
+        unawaited(_confirmAndroidTvCopy(generation, sampledHwdec, sampledVo));
+      }
       final backend = _player is LunaExoPlayer
           ? 'exo'
           : _mpvEmbedBackend
@@ -4084,6 +4114,60 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  bool get _hasLearnedAndroidTvCopy => androidTvCopyPreferenceValid(
+    widget.store.preferences.getInt(androidTvCopyPreferenceKey),
+    nowMs: DateTime.now().millisecondsSinceEpoch,
+  );
+
+  Future<void> _forgetAndroidTvCopy() async {
+    try {
+      await widget.store.preferences.remove(androidTvCopyPreferenceKey);
+      DiaryService.add('[VideoOutput] android_tv_copy_preference_cleared');
+    } catch (_) {
+      DiaryService.add('[VideoOutput] android_tv_copy_preference_clear_failed');
+    }
+  }
+
+  Future<void> _confirmAndroidTvCopy(
+    int generation,
+    String hwdec,
+    String vo,
+  ) async {
+    // Learn only from a genuine fallback in automatic mode; a software
+    // fallback or the requested hwdec option alone is not proof of output.
+    final video = _video;
+    if (_closed ||
+        _generation != generation ||
+        _androidTvVideoFailed ||
+        _televisionDecoder != TelevisionDecoder.automatic ||
+        _androidTvVideoPath != AndroidTvVideoPath.copy ||
+        widget.androidTvVideoPathOverride != AndroidTvVideoPath.copy ||
+        _hasLearnedAndroidTvCopy ||
+        _androidTvCopyConfirmationGeneration == generation ||
+        video == null ||
+        !androidTvCopyOutputConfirmed(hwdec: hwdec, vo: vo)) {
+      return;
+    }
+    _androidTvCopyConfirmationGeneration = generation;
+    try {
+      await video.waitUntilFirstFrameRendered.timeout(const Duration(seconds: 5));
+      if (_closed ||
+          _generation != generation ||
+          _androidTvVideoFailed ||
+          _televisionDecoder != TelevisionDecoder.automatic ||
+          widget.store.profileEpoch != _profileEpoch) {
+        return;
+      }
+      final saved = await widget.store.preferences.setInt(
+        androidTvCopyPreferenceKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+      DiaryService.add('[VideoOutput] android_tv_copy_learned=$saved');
+    } catch (_) {
+      DiaryService.add('[VideoOutput] android_tv_copy_confirmation_unavailable');
+    }
+  }
+
   Future<void> _logVideoOutput(VideoParams parameters) async {
     final platform = _player.platform;
     if (_closed ||
@@ -4099,6 +4183,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       DiaryService.add(
         '[Video] generation=$generation television=$_television decoder=${_televisionDecoderApplies ? _televisionDecoder.name : 'n/a'} hwdec=$hwdec vo=$vo format=${parameters.pixelformat} hw_format=${parameters.hwPixelformat} size=${parameters.w}x${parameters.h}',
       );
+      unawaited(_confirmAndroidTvCopy(generation, hwdec, vo));
     } catch (_) {}
   }
 
@@ -4280,7 +4365,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     await _interactions.applySpeed();
     final current = _plan;
     if (decoderChanged && _canRecreateAndroidTvVideo && current != null) {
-      final desired = androidTvInitialVideoPath(_televisionDecoder);
+      if (_televisionDecoder == TelevisionDecoder.hardware) {
+        await _forgetAndroidTvCopy();
+        if (_closed || !mounted || widget.store.profileEpoch != _profileEpoch) {
+          return;
+        }
+      }
+      final desired = androidTvInitialVideoPath(
+        _televisionDecoder,
+        preferCopy: _hasLearnedAndroidTvCopy,
+      );
       if (desired != _androidTvVideoPath) {
         await _recreatePlayerForRecovery(
           current,
@@ -5178,6 +5272,44 @@ class _PlayerScreenState extends State<PlayerScreen>
       hasError: _error != null,
       aspectRatio: _aspectRatio,
     );
+    if (_androidTvVideoPath == AndroidTvVideoPath.copy) {
+      // Maintain one Video widget across blur, loading and aspect changes.
+      // The background samples the same texture without a second Video
+      // lifecycle, wake lock, subtitle layer or surface attachment.
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            child: portraitBlurActive
+                ? AndroidTvBlurBackground(
+                    textureId: _video!.id,
+                    aspectRatio: _aspectRatio,
+                  )
+                : const SizedBox.shrink(),
+          ),
+          Positioned.fill(
+            child: portraitBlurActive
+                ? ColoredBox(color: Colors.black.withValues(alpha: .24))
+                : const SizedBox.shrink(),
+          ),
+          Positioned.fill(
+            child: _zoomVideoSurface(
+              Video(
+                key: ValueKey(
+                  'pip-video-surface-$_pictureInPictureSurfaceRevision',
+                ),
+                controller: _video!,
+                fit: fit,
+                fill: portraitBlurActive ? Colors.transparent : Colors.black,
+                pauseUponEnteringBackgroundMode: !retainVideoOutputInBackground,
+                controls: null,
+              ),
+            ),
+          ),
+          Positioned.fill(child: controls),
+        ],
+      );
+    }
     if (!portraitBlurActive) {
       // Keep the gesture controls outside the zoom transform. Only the video
       // frame and subtitles scale; the controls stay anchored to the viewport.
