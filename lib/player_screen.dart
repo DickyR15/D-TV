@@ -5179,6 +5179,31 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  Future<void> _televisionActualPlaybackInfo(BuildContext context) async {
+    if (_panelOpen || _closed || !context.mounted) return;
+    setState(() => _panelOpen = true);
+    unawaited(_refreshActualPlaybackInfo());
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => _guardPlayerDialog(
+          AnimatedBuilder(
+            animation: _menuRevision,
+            builder: (_, _) => Theme(
+              data: televisionTheme(AppTheme.dark),
+              child: TelevisionPlaybackInfoDialog(
+                info: _actualPlaybackInfo,
+                onRefresh: () => unawaited(_refreshActualPlaybackInfo()),
+              ),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted && !_closed) setState(() => _panelOpen = false);
+    }
+  }
+
   Future<void> _televisionSettings(BuildContext context) async {
     if (_panelOpen || _closed) return;
     setState(() => _panelOpen = true);
@@ -5233,6 +5258,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (mounted && !_closed) setState(() => _panelOpen = false);
     }
     if (selection == null || !mounted || _closed) return;
+    if (selection.showActualPlaybackInfo) {
+      await _televisionActualPlaybackInfo(context);
+      return;
+    }
     final nativeSurfaceTest = selection.nativeSurfaceTest;
     if (nativeSurfaceTest != null && _nativeTvSurfaceTestAvailable &&
         _canRecreateAndroidTvVideo && _plan != null) {

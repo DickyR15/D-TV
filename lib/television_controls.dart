@@ -768,6 +768,7 @@ class TelevisionPlaybackSetting {
     this.decoder,
     this.compatibleRendering,
     this.nativeSurfaceTest,
+    this.showActualPlaybackInfo = false,
   });
   final double? speed;
   final int? quality;
@@ -777,6 +778,43 @@ class TelevisionPlaybackSetting {
   final TelevisionDecoder? decoder;
   final bool? compatibleRendering;
   final bool? nativeSurfaceTest;
+  final bool showActualPlaybackInfo;
+}
+
+/// Read-only playback diagnostics, accessible with a television remote.
+class TelevisionPlaybackInfoDialog extends StatelessWidget {
+  const TelevisionPlaybackInfoDialog({
+    super.key,
+    required this.info,
+    required this.onRefresh,
+  });
+
+  final String info;
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('實際播放資訊'),
+    content: SizedBox(
+      width: 640,
+      child: SingleChildScrollView(
+        child: Text(info, style: const TextStyle(fontSize: 16, height: 1.5)),
+      ),
+    ),
+    actions: [
+      RemoteButton(
+        key: const ValueKey('tv-playback-info-refresh'),
+        label: '重新整理',
+        autofocus: true,
+        onPressed: onRefresh,
+      ),
+      RemoteButton(
+        key: const ValueKey('tv-playback-info-close'),
+        label: '返回播放',
+        onPressed: () => Navigator.pop(context),
+      ),
+    ],
+  );
 }
 
 class TelevisionSettingsDialog extends StatelessWidget {
@@ -820,6 +858,16 @@ class TelevisionSettingsDialog extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            RemoteButton(
+              key: const ValueKey('tv-actual-playback-info'),
+              label: '實際播放資訊',
+              icon: Icons.info_outline_rounded,
+              onPressed: () => Navigator.pop(
+                context,
+                const TelevisionPlaybackSetting(showActualPlaybackInfo: true),
+              ),
+            ),
+            const SizedBox(height: 20),
             const Text('倍速', style: TextStyle(fontSize: 18)),
             const SizedBox(height: 8),
             Wrap(
