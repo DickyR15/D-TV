@@ -682,6 +682,22 @@ open class MainActivity : FlutterActivity() {
                         "displayInfo" -> {
                             result.success(displayDiagnosticInfo())
                         }
+                        "playbackMemoryInfo" -> {
+                            val manager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                            if (manager == null) {
+                                result.success(null)
+                            } else {
+                                val memory = ActivityManager.MemoryInfo()
+                                manager.getMemoryInfo(memory)
+                                result.success(mapOf(
+                                    "totalBytes" to memory.totalMem,
+                                    "availableBytes" to memory.availMem,
+                                    "lowMemory" to memory.lowMemory,
+                                    "lowRamDevice" to manager.isLowRamDevice,
+                                    "pssBytes" to android.os.Debug.getPss() * 1024L
+                                ))
+                            }
+                        }
                         "openExternalUrl" -> {
                             val rawUrl = call.argument<String>("url")
                             val uri = runCatching { Uri.parse(rawUrl.orEmpty()) }.getOrNull()
