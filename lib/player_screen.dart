@@ -26,6 +26,7 @@ import 'models.dart';
 import 'playback_loader.dart';
 import 'playback_preloader.dart';
 import 'playback_recovery.dart';
+import 'android_tv_video_recovery.dart';
 import 'windows_egl_recovery.dart';
 import 'playback_controls_visibility.dart';
 import 'playback_preferences.dart';
@@ -80,6 +81,10 @@ class PlayerScreen extends StatefulWidget {
     this.handoff,
     this.recoveryRestarted = false,
     this.windowsSoftwareRenderingOverride = false,
+    this.androidTvVideoPathOverride,
+    this.previousAndroidPlayerDisposed,
+    this.initialPlayWhenReady = true,
+    this.initialForceOnline = false,
     this.desktopMiniPlayer = false,
     this.onBackOverride,
     this.onProgress,
@@ -115,6 +120,11 @@ class PlayerScreen extends StatefulWidget {
   final bool recoveryRestarted;
   // A one-session fallback; do not permanently change the user's decoder setting.
   final bool windowsSoftwareRenderingOverride;
+  // Session-only fallback, never a persisted decoder preference.
+  final AndroidTvVideoPath? androidTvVideoPathOverride;
+  final Future<bool>? previousAndroidPlayerDisposed;
+  final bool initialPlayWhenReady;
+  final bool initialForceOnline;
   @visibleForTesting
   final Player Function()? playerFactory;
   @visibleForTesting
@@ -231,6 +241,17 @@ class _PlayerScreenState extends State<PlayerScreen>
   FormFactor _formFactor = FormFactor.phone;
   TelevisionDecoder _televisionDecoder = TelevisionDecoder.automatic;
   late final bool _useMpvEmbedForThisPlayer;
+  AndroidTvVideoPath? _androidTvVideoPath;
+  int? _androidTvVideoFailureGeneration;
+  Completer<bool>? _androidPlayerDisposal;
+  bool get _androidTvVideoFailed =>
+      _androidTvVideoFailureGeneration == _generation;
+  bool get _canRecreateAndroidTvVideo =>
+      _androidTvVideoPath != null &&
+      widget.handoff == null &&
+      !widget.desktopMiniPlayer &&
+      widget.playerFactory == null &&
+      widget.videoBuilder == null;
   late final bool _windowsSoftwareRendering;
   bool _windowsEglFailure = false;
   bool _windowsEglFailureLogged = false;
@@ -329,6 +350,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _index = widget.initialIndex;
+    _forceOnline = widget.initialForceOnline;
     _profileEpoch = widget.handoff?.profileEpoch ?? widget.store.profileEpoch;
     _volumeMemory = PlaybackVolumeMemory(
       initial: widget.store.playerVolume,
@@ -376,8 +398,19 @@ class _PlayerScreenState extends State<PlayerScreen>
     // The blur is composed from the same Flutter Texture Registry output;
     // it must never force the mediacodec-copy path that caused TV A/V drift.
     _portraitBlurBackground = preferences.portraitBlurBackground;
-    _useMpvEmbedForThisPlayer =
-        useEmulatorDirectSurface ||
+    // Scope fallbacks to real Android TV MPV controllers.
+    if (Platform.isAndroid &&
+        isTelevisionLayout &&
+        !isAndroidEmulator &&
+        _androidPlayerEngine == 'mpv_embed' &&
+        widget.playerFactory == null &&
+        widget.videoBuilder == null) {
+      _androidTvVideoPath = widget.androidTvVideoPathOverride ??
+          androidTvInitialVideoPath(preferences.televisionDecoder);
+    }
+    _useMpvEmbedForThisPlayer = _androidTvVideoPath != null
+        ? _androidTvVideoPath == AndroidTvVideoPath.embed
+        : useEmulatorDirectSurface ||
         shouldUseMpvEmbedForPlayback(
           android: Platform.isAndroid,
           television: isTelevisionLayout,
@@ -432,7 +465,8 @@ class _PlayerScreenState extends State<PlayerScreen>
           ? 'media_kit/MPV (mediacodec_embed)'
           : 'media_kit/MPV'} '
       'android-surface-after-video-params=${Platform.isAndroid ? false : 'default'} '
-      'emulatorDirectSurface=$useEmulatorDirectSurface',
+      'emulatorDirectSurface=$useEmulatorDirectSurface '
+      'androidTvPath=${_androidTvVideoPath?.name ?? 'n/a'}',
     );
     _windowsSoftwareRendering =
         Platform.isWindows &&
@@ -492,15 +526,17 @@ class _PlayerScreenState extends State<PlayerScreen>
             configuration: VideoControllerConfiguration(
               enableHardwareAcceleration:
                   !Platform.isIOS && !_windowsSoftwareRendering,
-              vo: useMpvEmbed ? 'mediacodec_embed' : null,
+              vo: _androidTvVideoPath?.vo ??
+                  (useMpvEmbed ? 'mediacodec_embed' : null),
               // Set the existing Windows D3D11VA copy policy at controller
               // initialization, not only later when opening media. The
               // stock renderer's EGL surface still needs real-device validation.
-              hwdec: useMpvEmbed
+              hwdec: _androidTvVideoPath?.hwdec ??
+                  (useMpvEmbed
                   ? 'mediacodec'
                   : Platform.isWindows
                   ? (_windowsSoftwareRendering ? 'no' : 'd3d11va-copy')
-                  : null,
+                  : null),
               // Prevent Android video decoding from racing a late Surface.
               // The real-device log showed the codec start before Surface availability.
               androidAttachSurfaceAfterVideoParameters: Platform.isAndroid
@@ -593,6 +629,23 @@ class _PlayerScreenState extends State<PlayerScreen>
         DiaryService.add(
           '[MPV] level=${log.level} prefix=${playbackDiagnosticLogText(log.prefix)} generation=$_generation text=$text',
         );
+        if (_canRecreateAndroidTvVideo &&
+            _plan != null &&
+            androidTvVideoFailureLog(
+              level: log.level,
+              prefix: log.prefix,
+              text: log.text,
+            )) {
+          if (!_androidTvVideoFailed) {
+            _androidTvVideoFailureGeneration = _generation;
+            _lastPlaybackError = text;
+            DiaryService.add(
+              '[VideoOutput] android_tv_video_failure path=${_androidTvVideoPath!.name} generation=$_generation',
+            );
+          }
+          // Retain failures logged before open() returns; queue after open too.
+          _queueRecovery(reason: 'android_tv_video_failure');
+        }
         final lowerLog = log.text.toLowerCase();
         if (Platform.isIOS &&
             !_iosVideoToolboxSoftwareFallbackApplied &&
@@ -889,7 +942,23 @@ class _PlayerScreenState extends State<PlayerScreen>
         '[PlayStartup] waiting_ui_frame platform=${Platform.operatingSystem} '
         'preparedPlan=${initialPlan != null}',
       );
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final previous = widget.previousAndroidPlayerDisposed;
+        if (previous != null) {
+          final disposed = await previous.timeout(
+            const Duration(seconds: 15),
+            onTimeout: () => false,
+          );
+          if (!disposed) {
+            if (mounted && !_closed) {
+              setState(() {
+                _loading = false;
+                _error = '舊解碼器尚未釋放，請退出播放後重試。';
+              });
+            }
+            return;
+          }
+        }
         if (!mounted ||
             _closed ||
             _profileEpoch != widget.store.profileEpoch ||
@@ -909,6 +978,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           initialIndex,
           position: initialPosition,
           handoffPlan: initialPlan,
+          playWhenReady: widget.initialPlayWhenReady,
           // A clean-player restart is part of automatic recovery; don't flash
           // the control overlay while the replacement stream begins.
           showControlsOnReady: !widget.recoveryRestarted,
@@ -2874,15 +2944,26 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (_closed || ticket != _generation || !_foreground || !_acceptErrors) {
         return;
       }
+      if (_androidTvVideoFailed &&
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        // Finish the user's remote-controlled dialog before replacing its
+        // underlying player route.
+        _queueRecovery(reason: 'android_tv_video_failure');
+        return;
+      }
       _pendingError = false;
       final state = _player.state;
-      if (state.playing &&
+      // Advancing audio and video metadata do not prove that frames render.
+      if (!_androidTvVideoFailed &&
+          state.playing &&
           !state.buffering &&
           (state.width ?? 0) > 0 &&
           state.position > position + const Duration(milliseconds: 300)) {
         return;
       }
-      unawaited(_recover(reason: reason));
+      unawaited(_recover(
+        reason: _androidTvVideoFailed ? 'android_tv_video_failure' : reason,
+      ));
     });
   }
 
@@ -2920,6 +3001,26 @@ class _PlayerScreenState extends State<PlayerScreen>
     _errorTimer?.cancel();
     _pendingError = false;
     final position = _currentPosition;
+    final androidVideoFailure =
+        _canRecreateAndroidTvVideo && _androidTvVideoFailed;
+    if (androidVideoFailure) {
+      final next = _androidTvVideoPath!.next;
+      if (next != null) {
+        DiaryService.add(
+          '[Recovery] android_tv_decoder_fallback from=${_androidTvVideoPath!.name} to=${next.name} generation=$_generation position_ms=${(position * 1000).round()}',
+        );
+        await _recreatePlayerForRecovery(
+          current,
+          position,
+          androidTvPath: next,
+          playWhenReady: _playIntent,
+        );
+        return;
+      }
+      DiaryService.add(
+        '[Recovery] android_tv_decoder_exhausted generation=$_generation',
+      );
+    }
     if (reason == 'windows_egl_no_video' && _canRecoverWindowsEgl) {
       _windowsEglStartupFailedThisRun = true;
       if (!_countedStartupSurfaceFailure) {
@@ -2942,7 +3043,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final duoduoSource = widget.detail.drama.source == 'duoduo';
     final guipianSource = widget.detail.drama.source == 'guipian';
     final multiRouteRecovery = duoduoSource || guipianSource;
-    final action = current.local
+    final action = androidVideoFailure || current.local
         ? PlaybackRecoveryAction.stop
         : _recovery.next(
             current,
@@ -3018,7 +3119,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           _loading = false;
           _showLoadingOverlay = false;
           _localFailure = current.local;
-          final summary = current.local
+          final summary = androidVideoFailure
+              ? '視訊解碼及相容輸出仍無法啟動，請降低畫質或換一集重試。'
+              : current.local
               ? widget.allowOnlineFallback
                     ? '本機影片讀取失敗，請重試；也可以手動改為線上播放。'
                     : '本機影片讀取失敗，請重試或改為線上播放。'
@@ -3044,8 +3147,20 @@ class _PlayerScreenState extends State<PlayerScreen>
     PlaybackPlan current,
     double position, {
     bool windowsSoftware = false,
+    AndroidTvVideoPath? androidTvPath,
+    bool playWhenReady = true,
   }) async {
     final ticket = _generation;
+    if (androidTvPath != null && mounted && !_closed) {
+      _acceptErrors = false;
+      _errorTimer?.cancel();
+      _pendingError = false;
+      setState(() {
+        _loading = true;
+        _showLoadingOverlay = true;
+        _loadingMessage = '正在切換相容解碼方式';
+      });
+    }
     try {
       await _serialize(() async {
         if (_closed || ticket != _generation) return;
@@ -3071,9 +3186,21 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     if (!mounted || _closed || ticket != _generation) return;
+    if (androidTvPath != null &&
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      // Do not replace a newly opened modal route. User can close it or exit.
+      setState(() {
+        _loading = false;
+        _showLoadingOverlay = false;
+        _error = '播放解碼器切換已中斷，請關閉選單後重新播放。';
+      });
+      return;
+    }
     DiaryService.add(
       '[Recovery] recreate_player_screen generation=$ticket position_ms=${(position * 1000).round()} restarted=false',
     );
+    // Wait for native disposal before starting another MediaCodec session.
+    if (androidTvPath != null) _androidPlayerDisposal = Completer<bool>();
     final route = PageRouteBuilder<void>(
       settings: const RouteSettings(name: 'DTVPlaybackRecoveryRestart'),
       transitionDuration: Duration.zero,
@@ -3087,9 +3214,14 @@ class _PlayerScreenState extends State<PlayerScreen>
         mediaId: widget.mediaId,
         repository: widget.repository,
         store: widget.store,
-        recoveryRestarted: true,
+        recoveryRestarted: androidTvPath == null || widget.recoveryRestarted,
         windowsSoftwareRenderingOverride:
             windowsSoftware || widget.windowsSoftwareRenderingOverride,
+        androidTvVideoPathOverride:
+            androidTvPath ?? widget.androidTvVideoPathOverride,
+        previousAndroidPlayerDisposed: _androidPlayerDisposal?.future,
+        initialPlayWhenReady: playWhenReady,
+        initialForceOnline: _forceOnline,
       ),
       transitionsBuilder: (context, animation, secondaryAnimation, child) =>
           child,
@@ -3263,6 +3395,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         : 'api';
     _preloader.clear();
     final ticket = ++_generation;
+    _androidTvVideoFailureGeneration = null;
     _windowsEglRecovery.reset();
     if (recoveryAction == null) _lastPlaybackError = null;
     _enhancement.suspend();
@@ -3452,7 +3585,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               );
             }
           }
-          final hwdec = _windowsSoftwareRendering
+          final hwdec = _androidTvVideoPath?.hwdec ?? (_windowsSoftwareRendering
               ? 'no'
               : playbackHwdecFor(
                   decoder: _televisionDecoder,
@@ -3461,7 +3594,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   macos: Platform.isMacOS,
                   windows: Platform.isWindows,
                   mpvEmbed: _mpvEmbedBackend,
-                );
+                ));
           if (hwdec != null) {
             await _setPlaybackProperty(platform, 'hwdec', hwdec);
           }
@@ -3648,6 +3781,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           '[PlayTiming] generation=$ticket source=$playbackSource cleanupMs=$cleanupMs resolveMs=$resolveMs preloadResolveMs=$preloadResolveMs effectiveResolverMs=$effectiveResolverMs setupMs=$setupMs openMs=$openMs totalMs=${playClock.elapsedMilliseconds} backend=${_mpvEmbedBackend ? 'mpv_embed' : 'standard'}',
         );
         _openedIndex = index;
+        if (_androidTvVideoFailed) {
+          _queueRecovery(reason: 'android_tv_video_failure');
+        }
         _startSyncDiagnostics();
         _enhancement.mediaReady();
         _attachLanPlayback();
@@ -4142,6 +4278,19 @@ class _PlayerScreenState extends State<PlayerScreen>
     _menuRevision.value++;
     _syncPictureInPicture();
     await _interactions.applySpeed();
+    final current = _plan;
+    if (decoderChanged && _canRecreateAndroidTvVideo && current != null) {
+      final desired = androidTvInitialVideoPath(_televisionDecoder);
+      if (desired != _androidTvVideoPath) {
+        await _recreatePlayerForRecovery(
+          current,
+          _currentPosition,
+          androidTvPath: desired,
+          playWhenReady: _playIntent,
+        );
+        return;
+      }
+    }
     if (qualityChanged && _plan?.local != true) {
       await _retry(quality: nextPreferences.quality);
     } else if (decoderChanged && _televisionDecoderApplies) {
@@ -4455,7 +4604,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                   unawaited(_enhancement.toggleCompare());
                   Navigator.pop(menuContext);
                 },
-                decoder: _televisionDecoderApplies && !_mpvEmbedBackend
+                decoder: _televisionDecoderApplies &&
+                        (!_mpvEmbedBackend || _canRecreateAndroidTvVideo)
                     ? _televisionDecoder
                     : null,
                 compatibleRendering: compatibleRendering,
@@ -4738,6 +4888,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         await loaderClosed;
         await _player.dispose();
         await _releasePlayback(_session, 'screen_dispose');
+        _androidPlayerDisposal?.complete(true);
         // The PiP host waits for this signal before telling the main engine
         // to resume playback. It is deliberately after native dispose.
         widget.onPlaybackDisposed?.call();
@@ -4745,6 +4896,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         DiaryService.add(
           '[Player] dispose_failure error=${playbackDiagnosticError(error)}',
         );
+        if (_androidPlayerDisposal?.isCompleted == false) {
+          _androidPlayerDisposal!.complete(false);
+        }
         // Do not signal a successful handoff when native dispose failed.
         // The PiP host will time out and keep the main player paused.
       }

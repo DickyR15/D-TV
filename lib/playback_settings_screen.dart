@@ -258,9 +258,13 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
     body: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 760),
-        child: ListView(
+        // All fixed settings remain mounted so a TV D-pad can traverse
+        // beyond the initial viewport without touch scrolling.
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
-          children: [
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
             DropdownButtonFormField<double>(
               key: const ValueKey('playback-default-speed'),
               focusNode: _speedFocus,
@@ -468,7 +472,8 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
             const Text(
               '自動全螢幕、倍速、畫質、畫面比例、解碼方式、直式影片模糊背景、下一集預載入、自動連播、子母畫面、時鐘顯示，以及電腦播放視窗置頂都會在變更時自動儲存；模糊背景使用同一個即時影格，不會啟動第二個解碼器。',
             ),
-          ],
+            ],
+          ),
         ),
       ),
     ),
