@@ -28,6 +28,7 @@ import 'playback_preloader.dart';
 import 'playback_recovery.dart';
 import 'playback_failure_panel.dart';
 import 'android_tv_video_recovery.dart';
+import 'android_tv_memory.dart';
 import 'android_tv_blur_background.dart';
 import 'windows_egl_recovery.dart';
 import 'playback_controls_visibility.dart';
@@ -144,6 +145,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   late final PlaybackLoader _loader;
   late final PlaybackPreloader _preloader;
   bool _preloadEnabled = true;
+  AndroidTvMemory _androidTvMemory = const AndroidTvMemory();
+  String _actualPlaybackInfo = '等待播放器回報';
+  bool _actualPlaybackInfoBusy = false;
+  Future<void>? _activeNormalPlay;
+  (int, double, int, bool, bool, bool)? _activeNormalPlayKey;
   int _seekSequence = 0;
   late final PlayerInteractions _interactions;
   final _playerFocus = FocusNode(debugLabel: 'player-surface');
@@ -354,6 +360,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _index = widget.initialIndex;
+    if (widget.previousAndroidPlayerDisposed != null) {
+      _showLoadingOverlay = true;
+      _loadingMessage = '正在切換相容解碼方式';
+    }
     _forceOnline = widget.initialForceOnline;
     _profileEpoch = widget.handoff?.profileEpoch ?? widget.store.profileEpoch;
     _volumeMemory = PlaybackVolumeMemory(
@@ -992,7 +1002,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           playWhenReady: widget.initialPlayWhenReady,
           // A clean-player restart is part of automatic recovery; don't flash
           // the control overlay while the replacement stream begins.
-          showControlsOnReady: !widget.recoveryRestarted,
+          showControlsOnReady: !widget.recoveryRestarted && previous == null,
         );
       });
     }
@@ -2569,6 +2579,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!_preloadEnabled ||
         !_foreground ||
         widget.localOnly ||
+        _androidTvMemory.suppressSpeculativePreload ||
         _plan?.local == true ||
         _plan?.fullEpisodeUnverified == true ||
         _loading ||
@@ -3247,7 +3258,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _finishStartupOverlayWhenVideoIsVisible(String signal) {
-    if (_closed || !mounted || !_loading || _error != null || _plan == null) {
+    if (_closed || !mounted || !_loading || _error != null || _plan == null ||
+        _androidTvVideoFailed) {
       return;
     }
     final state = _player.state;
@@ -3350,6 +3362,45 @@ class _PlayerScreenState extends State<PlayerScreen>
     bool playWhenReady = true,
     PlaybackPlan? handoffPlan,
     bool showControlsOnReady = true,
+  }) {
+    // Repeated remote or completion events for the same in-flight request
+    // must not restart URL resolution or MPV. A manual quality/route change
+    // (or a genuine recovery action) remains independent.
+    if (recoveryAction != null || handoffPlan != null) {
+      _activeNormalPlay = null;
+      _activeNormalPlayKey = null;
+      return _playImpl(index, position: position, recoveryAction: recoveryAction,
+          playWhenReady: playWhenReady, handoffPlan: handoffPlan,
+          showControlsOnReady: showControlsOnReady);
+    }
+    final key = (index, position, _requestedQuality, _forceOnline,
+        playWhenReady, showControlsOnReady);
+    final active = _activeNormalPlay;
+    if (active != null && _activeNormalPlayKey == key) {
+      DiaryService.add('[Play] duplicate_open_coalesced episode=$index');
+      return active;
+    }
+    late final Future<void> operation;
+    operation = _playImpl(index, position: position,
+        playWhenReady: playWhenReady,
+        showControlsOnReady: showControlsOnReady).whenComplete(() {
+      if (identical(_activeNormalPlay, operation)) {
+        _activeNormalPlay = null;
+        _activeNormalPlayKey = null;
+      }
+    });
+    _activeNormalPlayKey = key;
+    _activeNormalPlay = operation;
+    return operation;
+  }
+
+  Future<void> _playImpl(
+    int index, {
+    double position = 0,
+    PlaybackRecoveryAction? recoveryAction,
+    bool playWhenReady = true,
+    PlaybackPlan? handoffPlan,
+    bool showControlsOnReady = true,
   }) async {
     if (_closed ||
         widget.store.profileEpoch != _profileEpoch ||
@@ -3358,6 +3409,12 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     await _initialVolumeReady;
+    if (_closed || !mounted || widget.store.profileEpoch != _profileEpoch) {
+      if (handoffPlan != null) {
+        await _releasePlayback(handoffPlan.session, 'initial_play_cancelled');
+      }
+      return;
+    }
     final volumeBeforeOpen = _television ? null : _volumeMemory.value;
     final playClock = Stopwatch()..start();
     var cleanupMs = 0;
@@ -3430,7 +3487,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     _pendingError = false;
     _errorTimer?.cancel();
     _loadingOverlayTimer?.cancel();
-    _showLoadingOverlay = false;
+    final recoveringStartup = recoveryAction != null ||
+        (_openedIndex < 0 && widget.previousAndroidPlayerDisposed != null);
+    if (!recoveringStartup) _showLoadingOverlay = false;
+    _actualPlaybackInfo = '等待播放器回報';
     _health.reset();
     _recoveryStability.reset();
     _recoveryBudgetPendingReset = recoveryAction != null;
@@ -3447,14 +3507,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     setState(() {
       _index = index;
       _loading = true;
-      _showLoadingOverlay = false;
+      _showLoadingOverlay = recoveringStartup;
       _error = null;
       _hongguoAuthorizationCode = '';
       _localFailure = false;
       _loadingMessage = switch (recoveryAction) {
         PlaybackRecoveryAction.alternative => '正在切換備用線路',
         PlaybackRecoveryAction.refresh => '正在重新取得播放網址',
-        _ => '正在準備播放',
+        _ => recoveringStartup ? '正在切換相容解碼方式' : '正在準備播放',
       };
     });
     // Don't flash a spinner for streams that start quickly.
@@ -3678,18 +3738,19 @@ class _PlayerScreenState extends State<PlayerScreen>
                 );
                 await _setPlaybackProperty(platform, 'vd-lavc-threads', '2');
               }
-              // Embed's original 4 MiB cap made the active demuxer cache
-              // much smaller than PlayerConfiguration.bufferSize (32 MiB).
-              // Increase available headroom without waiting for the cache to fill.
+              // Detect physical memory per episode. Unknown devices retain
+              // the previously validated Embed and Copy buffer limits.
+              await _sampleAndroidTvMemory(ticket);
+              if (_closed || ticket != _generation) return;
               await _setPlaybackProperty(
                 platform,
                 'demuxer-max-bytes',
-                '${(_mpvEmbedBackend ? 16 : 4) * 1024 * 1024}',
+                '${_androidTvMemory.demuxerBytes(embed: _mpvEmbedBackend)}',
               );
               await _setPlaybackProperty(
                 platform,
                 'demuxer-max-back-bytes',
-                '${(_mpvEmbedBackend ? 4 : 1) * 1024 * 1024}',
+                '${_androidTvMemory.backBytes(embed: _mpvEmbedBackend)}',
               );
               await _setPlaybackProperty(
                 platform,
@@ -3828,12 +3889,19 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
         if (mounted && !_closed && ticket == _generation) {
           _loadingOverlayTimer?.cancel();
+          // open() can return even after MediaCodec reports a definitive
+          // output failure. Keep the startup overlay continuous through the
+          // bounded fallback rather than dismissing it over a black frame.
           setState(() {
-            _loading = false;
-            _showLoadingOverlay = false;
+            _loading = _androidTvVideoFailed;
+            _showLoadingOverlay = _androidTvVideoFailed;
+            if (_androidTvVideoFailed) {
+              _loadingMessage = '正在切換相容解碼方式';
+            }
           });
-          _acknowledgeHandoff();
+          if (!_androidTvVideoFailed) _acknowledgeHandoff();
           _menuRevision.value++;
+          unawaited(_refreshActualPlaybackInfo());
         }
       });
     } catch (error) {
@@ -3947,6 +4015,85 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Future<void> _sampleAndroidTvMemory(int generation) async {
+    if (!Platform.isAndroid || !_television ||
+        widget.playerFactory != null || widget.videoBuilder != null) {
+      return;
+    }
+    try {
+      final raw = await AppDevice.channel
+          .invokeMapMethod<String, dynamic>('playbackMemoryInfo')
+          .timeout(const Duration(milliseconds: 750));
+      if (raw == null || _closed || generation != _generation) return;
+      _androidTvMemory = AndroidTvMemory.fromPlatform(raw);
+      if (_androidTvMemory.constrained || _androidTvMemory.lowMemory) {
+        // Bound decoded poster memory without evicting active live images.
+        final cache = PaintingBinding.instance.imageCache;
+        const budget = 32 * AndroidTvMemory.mib;
+        if (cache.maximumSizeBytes > budget) cache.maximumSizeBytes = budget;
+        if (cache.maximumSize > 160) cache.maximumSize = 160;
+      }
+      if (_androidTvMemory.suppressSpeculativePreload) _preloader.clear();
+      DiaryService.add(
+        '[Memory] generation=$generation totalBytes=${_androidTvMemory.totalBytes} '
+        'availableBytes=${_androidTvMemory.availableBytes} pssBytes=${_androidTvMemory.pssBytes} '
+        'constrained=${_androidTvMemory.constrained} lowMemory=${_androidTvMemory.lowMemory}',
+      );
+    } catch (_) {
+      // Memory diagnostics cannot prevent playback on older hosts.
+    }
+  }
+
+  Future<void> _refreshActualPlaybackInfo() async {
+    if (_closed || _actualPlaybackInfoBusy) return;
+    final generation = _generation;
+    final platform = _player.platform;
+    _actualPlaybackInfoBusy = true;
+    try {
+      final values = <String, String>{};
+      if (platform is NativePlayer) {
+        for (final property in const [
+          'hwdec-current', 'current-vo', 'video-codec', 'container-fps',
+          'frame-drop-count', 'decoder-frame-drop-count', 'avsync',
+          'demuxer-cache-duration',
+        ]) {
+          try {
+            final value = await platform.getProperty(property)
+                .timeout(const Duration(milliseconds: 750));
+            values[property] = value.trim();
+          } catch (_) {}
+          if (_closed || generation != _generation) return;
+        }
+      }
+      final state = _player.state;
+      final hwdec = values['hwdec-current'] ?? '';
+      final decoder = hwdec.isEmpty || hwdec == 'auto' || hwdec == 'n/a'
+          ? '未知'
+          : hwdec == 'no'
+          ? ((state.width ?? 0) > 0 ? '軟體解碼' : '尚未確認')
+          : hwdec.contains('copy')
+          ? 'Copy 硬體解碼 ($hwdec)'
+          : '硬體解碼 ($hwdec)';
+      String value(String property) {
+        final result = values[property];
+        return result == null || result.isEmpty ? '未知' : result;
+      }
+      if (_closed || generation != _generation) return;
+      _actualPlaybackInfo = [
+        '播放引擎：${platform is NativePlayer ? 'MPV' : '平台播放器'}',
+        '實際解碼：$decoder · 輸出：${value('current-vo')}',
+        '編碼：${value('video-codec')}',
+        '解析度：${(state.width ?? 0) > 0 && (state.height ?? 0) > 0 ? '${state.width} × ${state.height}' : '未知'} · FPS：${value('container-fps')}',
+        '輸出掉幀：${value('frame-drop-count')} · 解碼掉幀：${value('decoder-frame-drop-count')}',
+        '影音同步差：${value('avsync')} 秒 · 緩衝：${value('demuxer-cache-duration')} 秒',
+        if (Platform.isAndroid && _television) _androidTvMemory.summary,
+      ].join('\n');
+      _menuRevision.value++;
+    } finally {
+      _actualPlaybackInfoBusy = false;
+    }
+  }
+
   Future<void> _logPlaybackSyncHealth() async {
     final platform = _player.platform;
     if (_closed ||
@@ -3992,6 +4139,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     final displaySummary = await _readAndroidDisplaySummary();
     if (_closed || generation != _generation) return;
+    await _sampleAndroidTvMemory(generation);
+    if (_closed || generation != _generation) return;
+    if (_panelOpen) unawaited(_refreshActualPlaybackInfo());
     DiaryService.add(
       '[Sync] generation=$generation decoder=${_televisionDecoder.name} '
       '${values.join(' ')} $displaySummary',
@@ -4461,7 +4611,10 @@ class _PlayerScreenState extends State<PlayerScreen>
               Navigator.pop(menuContext);
             }
           },
-          preloadStatus: _preloader.status,
+          preloadStatus: _androidTvMemory.suppressSpeculativePreload
+              ? '系統記憶體壓力：暫停預載入'
+              : _preloader.status,
+          actualPlaybackInfo: _actualPlaybackInfo,
           enhancement: _enhancementForUi,
           onCompareEnhancement: () {
             unawaited(_enhancement.toggleCompare());
@@ -4481,6 +4634,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _openPanel(PlayerMenuSection section) async {
     if (_panelOpen || _closed) return;
+    if (section == PlayerMenuSection.settings) {
+      unawaited(_refreshActualPlaybackInfo());
+    }
     _interactions.cancel();
     setState(() => _panelOpen = true);
     try {
@@ -5532,7 +5688,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       hasError: _error != null,
       aspectRatio: _aspectRatio,
     );
-    if (_androidTvVideoPath == AndroidTvVideoPath.copy) {
+    if (_androidTvVideoPath != null) {
       // Maintain one Video widget across blur, loading and aspect changes.
       // The background samples the same texture without a second Video
       // lifecycle, wake lock, subtitle layer or surface attachment.
