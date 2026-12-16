@@ -32,6 +32,7 @@ def ensure_macos_project(flutter):
                 flutter,
                 "create",
                 "--platforms=macos",
+                "--no-pub",
                 "--org",
                 "com.dickyr15",
                 "--project-name",
@@ -325,13 +326,26 @@ def main():
     if not shutil.which("xcodebuild"):
         raise SystemExit("找不到 Xcode Command Line Tools。")
 
-    ensure_macos_project(flutter)
+    # Resolve the application's dependency graph before generating platform
+    # scaffolding. flutter create may otherwise upgrade transitive packages
+    # (e.g. image 4.11 requires a newer archive API than our pinned 4.3).
+    run([flutter, "pub", "get"])
+    lockfile = ROOT / "pubspec.lock"
+    resolved_lock = lockfile.read_bytes()
+    try:
+        ensure_macos_project(flutter)
+    finally:
+        # Keep the resolved lock even if a Flutter template rewrites it or
+        # project generation fails and the outer build retries.
+        if not lockfile.is_file() or lockfile.read_bytes() != resolved_lock:
+            lockfile.write_bytes(resolved_lock)
     ensure_macos_multi_window_registration(ROOT / "macos")
     ensure_macos_system_accent_channel(ROOT / "macos")
     run([sys.executable, str(ROOT / "scripts" / "generate_brand_assets.py")])
     validate_macos_icon_assets()
     core = build_universal_core(variant)
-    run([flutter, "pub", "get"])
+    # Refresh package configuration without silently selecting new versions.
+    run([flutter, "pub", "get", "--enforce-lockfile"])
     pod = shutil.which("pod")
     if pod and (ROOT / "macos" / "Podfile").is_file():
         run([pod, "install"], cwd=ROOT / "macos")
