@@ -445,9 +445,15 @@ class NativeRepository extends AppRepository {
         quality: quality,
         readScope: 'preload',
       );
-      return generation == _preloadGeneration ? plan : null;
+      if (generation != _preloadGeneration) {
+        // A cancelled speculative resolve may complete with a live proxy
+        // session. The preloader receives null, so release it here.
+        await release(plan.session);
+        return null;
+      }
+      return plan;
     }
-    return PlaybackPlan.fromJson(
+    final plan = PlaybackPlan.fromJson(
       await _read('preload', {
         'action': 'preload',
         'drama': drama.toJson(),
@@ -457,6 +463,11 @@ class NativeRepository extends AppRepository {
         'force': online || access?.canDownload == false,
       }),
     );
+    if (generation != _preloadGeneration) {
+      await release(plan.session);
+      return null;
+    }
+    return plan;
   }
 
   @override
