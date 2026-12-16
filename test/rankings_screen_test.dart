@@ -34,6 +34,8 @@ class _RankingRepository extends FixtureRepository {
   int cachedTop100Calls = 0;
   final rankingCallsByPage = <int, int>{};
   bool timeoutFirstRanking = false;
+  final incompleteReplies = <String, int>{};
+  final forcedBoardPages = <String>[];
   int rankingRevision = 0;
   Completer<void>? rankingPageGate;
   int activeGatedRankingCalls = 0;
@@ -140,6 +142,15 @@ class _RankingRepository extends FixtureRepository {
       (count) => count + 1,
       ifAbsent: () => 1,
     );
+    if (force) forcedBoardPages.add(boardPageKey);
+    final remainingIncomplete = incompleteReplies[boardPageKey] ?? 0;
+    if (remainingIncomplete > 0) {
+      incompleteReplies[boardPageKey] = remainingIncomplete - 1;
+      return const RankingPage(
+        items: [],
+        warning: '紅果榜單資料尚未完整回傳，請稍後重試',
+      );
+    }
     if (timeoutFirstRanking && rankingCalls == 1) {
       throw StateError('context deadline exceeded');
     }
@@ -294,6 +305,56 @@ void main() {
     expect(repository.rankingCalls, greaterThanOrEqualTo(2));
     expect(find.text('合成榜單1'), findsAtLeastNWidgets(1));
     expect(find.text('榜單請求逾時，請重試或稍後再試。'), findsNothing);
+  });
+
+  testWidgets('Hongguo warning retries with a fresh request', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await tester.binding.setSurfaceSize(const Size(960, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repository = _RankingRepository()
+      ..incompleteReplies['hongguo-hot:1'] = 1;
+    await tester.pumpWidget(MaterialApp(
+      home: RankingsScreen(
+        repository: repository,
+        store: store,
+        initialGroup: 'hongguo',
+        initialBoardId: 'hongguo-hot',
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pumpAndSettle();
+    expect(repository.forcedBoardPages, contains('hongguo-hot:1'));
+    expect(find.textContaining('已載入 100 部短劇'), findsAtLeastNWidgets(1));
+    expect(find.textContaining('紅果榜單資料尚未完整回傳'), findsNothing);
+  });
+
+  testWidgets('Hongguo later-page warning is not cached as a complete board', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await tester.binding.setSurfaceSize(const Size(960, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repository = _RankingRepository()
+      ..incompleteReplies['hongguo-hot:2'] = 1;
+    await tester.pumpWidget(MaterialApp(
+      home: RankingsScreen(
+        repository: repository,
+        store: store,
+        initialGroup: 'hongguo',
+        initialBoardId: 'hongguo-hot',
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pumpAndSettle();
+    expect(repository.forcedBoardPages, contains('hongguo-hot:2'));
+    expect(find.textContaining('已載入 100 部短劇'), findsAtLeastNWidgets(1));
+    expect(find.textContaining('紅果榜單資料尚未完整回傳'), findsNothing);
   });
 
   testWidgets('television remote moves focus through ranking list', (
