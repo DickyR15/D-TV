@@ -253,6 +253,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   AndroidTvVideoPath? _androidTvVideoPath;
   int? _androidTvVideoFailureGeneration;
   int? _androidTvCopyConfirmationGeneration;
+  final _androidTvCopySyncGuard = AndroidTvCopySyncGuard();
+  int _androidTvCopySyncEpoch = 0;
   Completer<bool>? _androidPlayerDisposal;
   bool get _androidTvVideoFailed =>
       _androidTvVideoFailureGeneration == _generation;
@@ -781,6 +783,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     ]) {
       _subscriptions.add(
         stream.listen((_) {
+          final state = _player.state;
+          if (!state.playing || state.buffering || state.completed ||
+              (state.rate - 1).abs() > 0.01) {
+            _resetAndroidTvCopySync();
+          }
           _syncPreload();
           _finishStartupOverlayWhenVideoIsVisible('player_state');
           _acknowledgeHandoff();
@@ -1792,6 +1799,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _pictureInPictureVisible ||
         _desktopMiniActive;
     _foreground = visible;
+    if (!visible) _resetAndroidTvCopySync();
     _enhancement.setForeground(_foreground);
     _syncPreload();
     _health.reset();
@@ -3470,6 +3478,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _preloader.clear();
     final ticket = ++_generation;
     _androidTvVideoFailureGeneration = null;
+    _resetAndroidTvCopySync();
     _windowsEglRecovery.reset();
     if (recoveryAction == null) _lastPlaybackError = null;
     _enhancement.suspend();
@@ -3729,14 +3738,21 @@ class _PlayerScreenState extends State<PlayerScreen>
                 await _setPlaybackProperty(
                   platform,
                   'vd-lavc-skiploopfilter',
-                  optimized ? 'all' : 'default',
+                  optimized ? 'all' :
+                      _androidTvVideoPath == AndroidTvVideoPath.software
+                          ? 'nonkey'
+                          : 'default',
                 );
                 await _setPlaybackProperty(
                   platform,
                   'vd-lavc-skipidct',
                   optimized ? 'all' : 'default',
                 );
-                await _setPlaybackProperty(platform, 'vd-lavc-threads', '2');
+                await _setPlaybackProperty(
+                  platform,
+                  'vd-lavc-threads',
+                  _androidTvVideoPath == AndroidTvVideoPath.software ? '4' : '2',
+                );
               }
               // Detect physical memory per episode. Unknown devices retain
               // the previously validated Embed and Copy buffer limits.
@@ -4004,7 +4020,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
     // Sample cumulative frame counters and timing properties frequently enough
     // to expose short stalls that a 15-second health snapshot can miss.
-    // This only reads MPV properties; it does not write player settings.
+    // Reads MPV properties and detects sustained Android TV Copy A/V drift.
     _framePacingDiagnosticTimer = Timer.periodic(
       playbackFramePacingSampleInterval,
       (_) {
@@ -4190,6 +4206,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     _framePacingDiagnosticBusy = true;
     final generation = _generation;
+    final syncEpoch = _androidTvCopySyncEpoch;
     final sampledAt = DateTime.now();
     final previousAt = _framePacingLastSampleAt;
     _framePacingLastSampleAt = sampledAt;
@@ -4217,6 +4234,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     final values = <String>[];
     String? sampledHwdec;
     String? sampledVo;
+    double? sampledAvsync;
+    bool pausedForCache = false;
     try {
       for (final property in playbackFramePacingProperties) {
         String value;
@@ -4229,6 +4248,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         values.add('$property=$value');
         if (property == 'hwdec-current') sampledHwdec = value;
         if (property == 'current-vo') sampledVo = value;
+        if (property == 'avsync') sampledAvsync = double.tryParse(value.trim());
+        if (property == 'paused-for-cache') pausedForCache = value == 'yes';
         if (playbackFramePacingCounterProperties.contains(property)) {
           final previous = _framePacingLastCounters[property];
           values.add(
@@ -4239,9 +4260,49 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       }
       if (_closed || generation != _generation) return;
-      if (sampledHwdec != null && sampledVo != null &&
-          _androidTvVideoPath == AndroidTvVideoPath.copy) {
-        unawaited(_confirmAndroidTvCopy(generation, sampledHwdec, sampledVo));
+      if (_canRecreateAndroidTvVideo &&
+          _androidTvVideoPath == AndroidTvVideoPath.copy &&
+          !_androidTvVideoFailed &&
+          syncEpoch == _androidTvCopySyncEpoch) {
+        final latest = _player.state;
+        final actualCopy = sampledHwdec != null && sampledVo != null &&
+            androidTvCopyOutputConfirmed(
+              hwdec: sampledHwdec,
+              vo: sampledVo,
+            );
+        final eligible = actualCopy &&
+            !_loading &&
+            _acceptErrors &&
+            _foreground &&
+            _playIntent &&
+            _openedIndex == _index &&
+            !bufferingTransition &&
+            !state.buffering &&
+            latest.playing &&
+            !latest.completed &&
+            !latest.buffering &&
+            !pausedForCache &&
+            (state.rate - 1).abs() <= 0.01 &&
+            (latest.rate - 1).abs() <= 0.01 &&
+            (_plan?.local == true || (bufferedAheadMs ?? 0) >= 2000);
+        if (_androidTvCopySyncGuard.observe(
+          eligible: eligible,
+          avsync: sampledAvsync,
+          positionDeltaMs: int.tryParse(positionDeltaMs),
+          expectedDeltaMs: expectedDeltaMs,
+        )) {
+          _androidTvVideoFailureGeneration = generation;
+          _lastPlaybackError = '相容硬體解碼持續影音不同步';
+          DiaryService.add(
+            '[VideoOutput] android_tv_copy_avsync_drift generation=$generation '
+            'avsync=$sampledAvsync positionDeltaMs=$positionDeltaMs '
+            'expectedDeltaMs=$expectedDeltaMs',
+          );
+          _queueRecovery(reason: 'android_tv_copy_avsync_drift');
+        } else if (_androidTvCopySyncGuard.stable &&
+            sampledHwdec != null && sampledVo != null) {
+          unawaited(_confirmAndroidTvCopy(generation, sampledHwdec, sampledVo));
+        }
       }
       final backend = _player is LunaExoPlayer
           ? 'exo'
@@ -4269,6 +4330,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  void _resetAndroidTvCopySync() {
+    if (_androidTvVideoPath != AndroidTvVideoPath.copy) return;
+    _androidTvCopySyncGuard.reset();
+    _androidTvCopySyncEpoch++;
+  }
+
   bool get _hasLearnedAndroidTvCopy => androidTvCopyPreferenceValid(
     widget.store.preferences.getInt(androidTvCopyPreferenceKey),
     nowMs: DateTime.now().millisecondsSinceEpoch,
@@ -4288,12 +4355,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     String hwdec,
     String vo,
   ) async {
-    // Learn only from a genuine fallback in automatic mode; a software
-    // fallback or the requested hwdec option alone is not proof of output.
+    // A rendered first frame alone is not a successful decoder: require
+    // sustained A/V synchronization and near-real-time playback as well.
     final video = _video;
     if (_closed ||
         _generation != generation ||
         _androidTvVideoFailed ||
+        !_androidTvCopySyncGuard.stable ||
         _televisionDecoder != TelevisionDecoder.automatic ||
         _androidTvVideoPath != AndroidTvVideoPath.copy ||
         widget.androidTvVideoPathOverride != AndroidTvVideoPath.copy ||
@@ -4304,11 +4372,14 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     _androidTvCopyConfirmationGeneration = generation;
+    final syncEpoch = _androidTvCopySyncEpoch;
     try {
       await video.waitUntilFirstFrameRendered.timeout(const Duration(seconds: 5));
       if (_closed ||
           _generation != generation ||
           _androidTvVideoFailed ||
+          !_androidTvCopySyncGuard.stable ||
+          syncEpoch != _androidTvCopySyncEpoch ||
           _televisionDecoder != TelevisionDecoder.automatic ||
           widget.store.profileEpoch != _profileEpoch) {
         return;
@@ -4320,6 +4391,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       DiaryService.add('[VideoOutput] android_tv_copy_learned=$saved');
     } catch (_) {
       DiaryService.add('[VideoOutput] android_tv_copy_confirmation_unavailable');
+    } finally {
+      // Allow a later stable window to retry an interrupted confirmation.
+      if (_androidTvCopyConfirmationGeneration == generation) {
+        _androidTvCopyConfirmationGeneration = null;
+      }
     }
   }
 
@@ -4338,7 +4414,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       DiaryService.add(
         '[Video] generation=$generation television=$_television decoder=${_televisionDecoderApplies ? _televisionDecoder.name : 'n/a'} hwdec=$hwdec vo=$vo format=${parameters.pixelformat} hw_format=${parameters.hwPixelformat} size=${parameters.w}x${parameters.h}',
       );
-      unawaited(_confirmAndroidTvCopy(generation, hwdec, vo));
     } catch (_) {}
   }
 
@@ -4802,6 +4877,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     widget.handoff?.fail('接收端已調整播放位置');
     final ticket = ++_seekSequence;
     final generation = _generation;
+    _resetAndroidTvCopySync();
     _enhancement.ignorePerformance();
     var succeeded = false;
     try {
@@ -5682,7 +5758,11 @@ class _PlayerScreenState extends State<PlayerScreen>
             (Platform.isAndroid && _androidPlayerEngine != 'exo')) &&
         _player.platform is NativePlayer;
     final portraitBlurActive = shouldUsePortraitBlurBackground(
-      enabled: _portraitBlurBackground,
+      enabled: _portraitBlurBackground &&
+          androidTvFallbackBlurAllowed(
+            _androidTvVideoPath,
+            constrained: _androidTvMemory.constrained || _androidTvMemory.lowMemory,
+          ),
       textureRendererAvailable: textureRendererAvailable,
       loading: _loading,
       hasError: _error != null,

@@ -141,7 +141,9 @@ const playbackFramePacingProperties = <String>[
   'display-fps',
   'display-sync-active',
   'vo-delayed-frame-count',
+  'frame-drop-count',
   'decoder-frame-drop-count',
+  'avsync',
   'demuxer-cache-duration',
   'paused-for-cache',
 ];

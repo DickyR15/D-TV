@@ -31,11 +31,67 @@ void main() {
     expect(androidTvCopyOutputConfirmed(hwdec: 'mediacodec-copy', vo: ''), isFalse);
   });
 
-  test('output frame dropping is scoped to Copy only', () {
-    expect(androidTvFrameDropMode(AndroidTvVideoPath.copy, 'decoder'), 'vo');
+  test('decoder and output dropping is scoped to fallback paths', () {
+    expect(androidTvFrameDropMode(AndroidTvVideoPath.copy, 'decoder'), 'decoder+vo');
     expect(androidTvFrameDropMode(AndroidTvVideoPath.embed, 'decoder'), 'decoder');
-    expect(androidTvFrameDropMode(AndroidTvVideoPath.software, 'decoder'), 'decoder');
+    expect(androidTvFrameDropMode(AndroidTvVideoPath.software, 'decoder'), 'decoder+vo');
     expect(androidTvFrameDropMode(null, null), isNull);
+  });
+
+  test('old first-frame-only Copy preference is invalidated', () {
+    expect(androidTvCopyPreferenceKey, 'androidTvCopyConfirmedAtMsV2');
+  });
+
+  test('Haier Copy drift triggers fallback despite ample buffer and output', () {
+    final guard = AndroidTvCopySyncGuard();
+    expect(guard.observe(eligible: true, avsync: 3.547945,
+        positionDeltaMs: 3800, expectedDeltaMs: 5000), isFalse);
+    expect(guard.stable, isFalse);
+    expect(guard.observe(eligible: true, avsync: 7.124699,
+        positionDeltaMs: 3800, expectedDeltaMs: 5000), isTrue);
+    expect(guard.stable, isFalse);
+  });
+
+  test('Copy is learned only after three healthy full-speed intervals', () {
+    final guard = AndroidTvCopySyncGuard();
+    for (var i = 0; i < 3; i++) {
+      expect(guard.observe(eligible: true, avsync: 0.06,
+          positionDeltaMs: 4950, expectedDeltaMs: 5000), isFalse);
+      expect(guard.stable, i == 2);
+    }
+    expect(guard.observe(eligible: true, avsync: 0.03,
+        positionDeltaMs: 3800, expectedDeltaMs: 5000), isFalse);
+    expect(guard.stable, isFalse);
+  });
+
+  test('buffering, seek jumps, missing properties and pause break drift streak', () {
+    final guard = AndroidTvCopySyncGuard();
+    bool sample({bool eligible = true, double? avsync = 2.0,
+        int? delta = 3600, int? expected = 5000}) =>
+        guard.observe(eligible: eligible, avsync: avsync,
+            positionDeltaMs: delta, expectedDeltaMs: expected);
+    expect(sample(), isFalse);
+    expect(sample(eligible: false), isFalse);
+    expect(sample(), isFalse);
+    expect(sample(delta: 30000), isFalse);
+    expect(sample(), isFalse);
+    expect(sample(avsync: null), isFalse);
+    expect(sample(), isFalse);
+    expect(sample(expected: 20000), isFalse);
+    expect(sample(), isFalse);
+    guard.reset();
+    expect(sample(), isFalse);
+    expect(sample(), isTrue);
+  });
+
+  test('constrained fallback suppresses optional blur but preserves Embed', () {
+    for (final path in AndroidTvVideoPath.values) {
+      expect(androidTvFallbackBlurAllowed(path, constrained: false), isTrue);
+    }
+    expect(androidTvFallbackBlurAllowed(AndroidTvVideoPath.copy, constrained: true), isFalse);
+    expect(androidTvFallbackBlurAllowed(AndroidTvVideoPath.software, constrained: true), isFalse);
+    expect(androidTvFallbackBlurAllowed(AndroidTvVideoPath.embed, constrained: true), isTrue);
+    expect(androidTvFallbackBlurAllowed(null, constrained: true), isTrue);
   });
 
   test('TV decoder recovery is hardware-first and bounded', () {
