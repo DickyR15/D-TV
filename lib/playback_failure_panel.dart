@@ -62,10 +62,7 @@ class _PlaybackFailurePanelState extends State<PlaybackFailurePanel> {
   void didUpdateWidget(covariant PlaybackFailurePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.television &&
-        (!oldWidget.television ||
-            !widget.actions.any((action) => _node(action.id).hasFocus) &&
-                oldWidget.actions.map((action) => action.id).join(',') !=
-                    widget.actions.map((action) => action.id).join(','))) {
+        !widget.actions.any((action) => _node(action.id).hasFocus)) {
       _scheduleFocus();
     }
   }

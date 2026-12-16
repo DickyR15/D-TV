@@ -312,10 +312,20 @@ class DiaryService {
       final row = rows[rowIndex];
       final column = row.indexWhere(isCurrent);
       FocusNode? target;
-      if (key == LogicalKeyboardKey.arrowLeft) {
-        target = rowIndex == 2
-            ? filterFocus.first
-            : row[(column - 1).clamp(0, row.length - 1).toInt()];
+      // Keep established shortcuts between the log, Clear and Refresh.
+      // Up from the log's top edge reaches the new filter row.
+      if (isCurrent(logFocus) && key == LogicalKeyboardKey.arrowLeft) {
+        target = clearFocus;
+      } else if (isCurrent(clearFocus) && key == LogicalKeyboardKey.arrowUp) {
+        target = refreshFocus;
+      } else if (isCurrent(refreshFocus) &&
+          (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowRight)) {
+        target = clearFocus;
+      } else if (isCurrent(clearFocus) &&
+          (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowRight)) {
+        target = logFocus;
+      } else if (key == LogicalKeyboardKey.arrowLeft) {
+        target = row[(column - 1).clamp(0, row.length - 1).toInt()];
       } else if (key == LogicalKeyboardKey.arrowRight) {
         target = rowIndex == 2
             ? footer.first
@@ -437,7 +447,8 @@ class DiaryService {
                               child: _PlaybackLogList(
                                 entries: list,
                                 focusNode: logFocus,
-                                clearFocus: filterFocus.first,
+                                clearFocus: clearFocus,
+                                filterFocus: filterFocus.first,
                                 exportFocus: exportFocus,
                               ),
                             ),
@@ -495,12 +506,14 @@ class _PlaybackLogList extends StatefulWidget {
     required this.entries,
     required this.focusNode,
     required this.clearFocus,
+    required this.filterFocus,
     required this.exportFocus,
   });
 
   final List<String> entries;
   final FocusNode focusNode;
   final FocusNode clearFocus;
+  final FocusNode filterFocus;
   final FocusNode exportFocus;
 
   @override
@@ -547,7 +560,7 @@ class _PlaybackLogListState extends State<_PlaybackLogList> {
       if (movingDown) {
         widget.exportFocus.requestFocus();
       } else {
-        widget.clearFocus.requestFocus();
+        widget.filterFocus.requestFocus();
       }
     }
     return KeyEventResult.handled;

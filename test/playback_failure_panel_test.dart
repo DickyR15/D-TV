@@ -21,7 +21,12 @@ List<PlaybackFailureAction> actions(
 String? get focused => FocusManager.instance.primaryFocus?.debugLabel;
 
 Future<void> key(WidgetTester tester, LogicalKeyboardKey value) async {
-  await tester.sendKeyEvent(value);
+  // Flutter's simulator cannot infer a physical keyboard code for Android
+  // TV KEYCODE_BACK. Supply a physical code while exercising logical GoBack.
+  await tester.sendKeyEvent(
+    value,
+    physicalKey: value == LogicalKeyboardKey.goBack ? PhysicalKeyboardKey.escape : null,
+  );
   await tester.pumpAndSettle();
 }
 
