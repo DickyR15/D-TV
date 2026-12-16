@@ -26,6 +26,19 @@ enum AndroidTvVideoPath {
 const androidTvCopyPreferenceKey = 'androidTvCopyConfirmedAtMsV2';
 const androidTvCopyPreferenceLifetime = Duration(days: 7);
 
+// Software is a last-resort fallback. Learn it separately for each source
+// on this installation, and periodically retry hardware in automatic mode.
+const androidTvSoftwarePreferenceLifetime = Duration(days: 7);
+
+String androidTvSoftwarePreferenceKey(String source) =>
+    'androidTvSoftwareConfirmedAtMsV1:$source';
+
+bool androidTvSoftwarePreferenceValid(int? confirmedAtMs, {required int nowMs}) =>
+    confirmedAtMs != null &&
+    confirmedAtMs > 0 &&
+    nowMs >= confirmedAtMs &&
+    nowMs - confirmedAtMs < androidTvSoftwarePreferenceLifetime.inMilliseconds;
+
 bool androidTvCopyPreferenceValid(int? confirmedAtMs, {required int nowMs}) =>
     confirmedAtMs != null &&
     confirmedAtMs > 0 &&
@@ -35,8 +48,12 @@ bool androidTvCopyPreferenceValid(int? confirmedAtMs, {required int nowMs}) =>
 AndroidTvVideoPath androidTvInitialVideoPath(
   TelevisionDecoder decoder, {
   bool preferCopy = false,
+  bool preferSoftware = false,
 }) {
-  if (decoder == TelevisionDecoder.software) return AndroidTvVideoPath.software;
+  if (decoder == TelevisionDecoder.software ||
+      (decoder == TelevisionDecoder.automatic && preferSoftware)) {
+    return AndroidTvVideoPath.software;
+  }
   if (decoder == TelevisionDecoder.automatic && preferCopy) {
     return AndroidTvVideoPath.copy;
   }
@@ -46,6 +63,9 @@ AndroidTvVideoPath androidTvInitialVideoPath(
 bool androidTvCopyOutputConfirmed({required String hwdec, required String vo}) =>
     hwdec == 'mediacodec-copy' && vo == 'gpu';
 
+bool androidTvSoftwareOutputConfirmed({required String hwdec, required String vo}) =>
+    hwdec == 'no' && vo == 'gpu';
+
 // A renderer-only drop occurs too late when decoding cannot keep up with
 // audio. Allow decoder and renderer to discard late frames on fallback paths.
 String? androidTvFrameDropMode(AndroidTvVideoPath? path, String? fallback) =>
@@ -53,19 +73,68 @@ String? androidTvFrameDropMode(AndroidTvVideoPath? path, String? fallback) =>
         ? 'decoder+vo'
         : fallback;
 
-// Preserve Embed rendering and higher-memory devices. A second texture
-// sampling/blur pass is optional work on memory-constrained fallback paths.
-bool androidTvFallbackBlurAllowed(
+enum AndroidTvBlurMode { normal, light, disabled }
+
+// Do not reintroduce the expensive background into the failing low-memory
+// Copy path. Software can use a lighter blur while playback is healthy.
+AndroidTvBlurMode androidTvBlurMode(
   AndroidTvVideoPath? path, {
   required bool constrained,
-}) =>
-    !constrained ||
-    (path != AndroidTvVideoPath.copy && path != AndroidTvVideoPath.software);
+  required bool lowMemory,
+  required bool performanceSuppressed,
+}) {
+  if (path != AndroidTvVideoPath.copy && path != AndroidTvVideoPath.software) {
+    return AndroidTvBlurMode.normal;
+  }
+  if (lowMemory || performanceSuppressed) return AndroidTvBlurMode.disabled;
+  if (!constrained) return AndroidTvBlurMode.normal;
+  return path == AndroidTvVideoPath.software
+      ? AndroidTvBlurMode.light
+      : AndroidTvBlurMode.disabled;
+}
 
-/// Only learn Copy after sustained synchronized playback, not merely a
+/// Temporarily sacrifice optional effects instead of reopening an otherwise
+/// usable software player. Ignore seek jumps and incomplete startup samples.
+class AndroidTvBlurPerformanceGuard {
+  int _badSamples = 0;
+
+  void reset() => _badSamples = 0;
+
+  bool observe({
+    required bool eligible,
+    required double? avsync,
+    required int? positionDeltaMs,
+    required int? expectedDeltaMs,
+    required int? droppedFrames,
+    required double? fps,
+  }) {
+    if (!eligible ||
+        avsync == null ||
+        !avsync.isFinite ||
+        positionDeltaMs == null ||
+        expectedDeltaMs == null ||
+        expectedDeltaMs < 2000 ||
+        expectedDeltaMs > 8000 ||
+        positionDeltaMs < 0 ||
+        positionDeltaMs > expectedDeltaMs * 1.25) {
+      reset();
+      return false;
+    }
+    final excessiveDrops = fps != null && fps.isFinite && fps > 0 &&
+        droppedFrames != null &&
+        droppedFrames >= fps * expectedDeltaMs / 1000 * 0.25;
+    final bad = avsync.abs() >= 0.25 ||
+        positionDeltaMs < expectedDeltaMs * 0.9 ||
+        excessiveDrops;
+    _badSamples = bad ? _badSamples + 1 : 0;
+    return _badSamples >= 2;
+  }
+}
+
+/// Only learn fallback paths after sustained synchronized playback, not merely a
 /// rendered first frame. Two consecutive serious drift samples trigger the
 /// existing bounded decoder fallback; transient seek/buffer samples reset it.
-class AndroidTvCopySyncGuard {
+class AndroidTvFallbackSyncGuard {
   int _stableSamples = 0;
   int _driftSamples = 0;
 

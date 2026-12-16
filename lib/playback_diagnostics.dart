@@ -138,6 +138,7 @@ const playbackFramePacingProperties = <String>[
   'hwdec-current',
   'current-vo',
   'estimated-vf-fps',
+  'container-fps',
   'display-fps',
   'display-sync-active',
   'vo-delayed-frame-count',

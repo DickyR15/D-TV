@@ -4,18 +4,20 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-/// Copy-mode background: reuse the native texture without mounting another
-/// media_kit Video widget. Keep the inexpensive blur in a smaller logical
-/// canvas; actual raster resolution is controlled by Flutter's compositor.
+/// Reuse the native texture without mounting another media_kit Video widget.
+/// Light mode uses a narrower logical canvas, a lower blur radius, and cheaper
+/// sampling; actual raster resolution is controlled by Flutter's compositor.
 class AndroidTvBlurBackground extends StatelessWidget {
   const AndroidTvBlurBackground({
     super.key,
     required this.textureId,
     required this.aspectRatio,
+    this.lightweight = false,
   });
 
   final ValueListenable<int?> textureId;
   final double aspectRatio;
+  final bool lightweight;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<int?>(
@@ -31,7 +33,7 @@ class AndroidTvBlurBackground extends StatelessWidget {
           if (!width.isFinite || !height.isFinite || width <= 0 || height <= 0) {
             return const ColoredBox(color: Colors.black);
           }
-          final canvasWidth = math.min(320.0, width);
+          final canvasWidth = math.min(lightweight ? 160.0 : 320.0, width);
           final canvasHeight = canvasWidth * height / width;
           return ClipRect(
             child: FittedBox(
@@ -43,8 +45,8 @@ class AndroidTvBlurBackground extends StatelessWidget {
                 child: ClipRect(
                   child: ImageFiltered(
                     imageFilter: ui.ImageFilter.blur(
-                      sigmaX: 5,
-                      sigmaY: 5,
+                      sigmaX: lightweight ? 2.5 : 5,
+                      sigmaY: lightweight ? 2.5 : 5,
                       tileMode: ui.TileMode.clamp,
                     ),
                     child: Transform.scale(
@@ -56,7 +58,9 @@ class AndroidTvBlurBackground extends StatelessWidget {
                           height: 180,
                           child: Texture(
                             textureId: id,
-                            filterQuality: FilterQuality.low,
+                            filterQuality: lightweight
+                                ? FilterQuality.none
+                                : FilterQuality.low,
                           ),
                         ),
                       ),

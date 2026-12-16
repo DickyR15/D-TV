@@ -29,6 +29,28 @@ void main() {
     expect(find.byType(Texture), findsNothing);
   });
 
+  testWidgets('lightweight mode renders the same texture at lower logical cost',
+      (tester) async {
+    final id = ValueNotifier<int?>(42);
+    addTearDown(id.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: AndroidTvBlurBackground(
+        textureId: id,
+        aspectRatio: 9 / 16,
+        lightweight: true,
+      ),
+    ));
+    final canvas = tester.widget<SizedBox>(
+      find.byKey(const ValueKey('android-tv-blur-canvas')),
+    );
+    expect(canvas.width, lessThanOrEqualTo(160));
+    final texture = tester.widget<Texture>(find.byType(Texture));
+    expect(texture.textureId, 42);
+    expect(texture.filterQuality, FilterQuality.none);
+    expect(find.byType(ImageFiltered), findsOneWidget);
+    expect(find.byType(Video), findsNothing);
+  });
+
   testWidgets('invalid aspect ratio does not draw a texture', (tester) async {
     final id = ValueNotifier<int?>(1);
     addTearDown(id.dispose);

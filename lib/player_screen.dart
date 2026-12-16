@@ -253,8 +253,12 @@ class _PlayerScreenState extends State<PlayerScreen>
   AndroidTvVideoPath? _androidTvVideoPath;
   int? _androidTvVideoFailureGeneration;
   int? _androidTvCopyConfirmationGeneration;
-  final _androidTvCopySyncGuard = AndroidTvCopySyncGuard();
-  int _androidTvCopySyncEpoch = 0;
+  final _androidTvCopySyncGuard = AndroidTvFallbackSyncGuard();
+  final _androidTvSoftwareSyncGuard = AndroidTvFallbackSyncGuard();
+  final _androidTvBlurGuard = AndroidTvBlurPerformanceGuard();
+  int? _androidTvSoftwareConfirmationGeneration;
+  bool _androidTvBlurSuppressed = false;
+  int _androidTvFallbackSyncEpoch = 0;
   Completer<bool>? _androidPlayerDisposal;
   bool get _androidTvVideoFailed =>
       _androidTvVideoFailureGeneration == _generation;
@@ -425,10 +429,15 @@ class _PlayerScreenState extends State<PlayerScreen>
           androidTvInitialVideoPath(
             preferences.televisionDecoder,
             preferCopy: _hasLearnedAndroidTvCopy,
+            preferSoftware: _hasLearnedAndroidTvSoftware,
           );
       if (widget.androidTvVideoPathOverride == null &&
           _androidTvVideoPath == AndroidTvVideoPath.copy) {
         DiaryService.add('[VideoOutput] android_tv_copy_preferred learned=true');
+      } else if (widget.androidTvVideoPathOverride == null &&
+          preferences.televisionDecoder == TelevisionDecoder.automatic &&
+          _androidTvVideoPath == AndroidTvVideoPath.software) {
+        DiaryService.add('[VideoOutput] android_tv_software_preferred learned=true');
       }
     }
     _useMpvEmbedForThisPlayer = _androidTvVideoPath != null
@@ -786,7 +795,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           final state = _player.state;
           if (!state.playing || state.buffering || state.completed ||
               (state.rate - 1).abs() > 0.01) {
-            _resetAndroidTvCopySync();
+            _resetAndroidTvFallbackSync();
           }
           _syncPreload();
           _finishStartupOverlayWhenVideoIsVisible('player_state');
@@ -1799,7 +1808,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _pictureInPictureVisible ||
         _desktopMiniActive;
     _foreground = visible;
-    if (!visible) _resetAndroidTvCopySync();
+    if (!visible) _resetAndroidTvFallbackSync();
     _enhancement.setForeground(_foreground);
     _syncPreload();
     _health.reset();
@@ -3036,6 +3045,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (androidVideoFailure) {
       if (_androidTvVideoPath == AndroidTvVideoPath.copy) {
         await _forgetAndroidTvCopy();
+      } else if (_androidTvVideoPath == AndroidTvVideoPath.software) {
+        await _forgetAndroidTvSoftware();
       }
       final next = _androidTvVideoPath!.next;
       if (next != null) {
@@ -3478,7 +3489,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _preloader.clear();
     final ticket = ++_generation;
     _androidTvVideoFailureGeneration = null;
-    _resetAndroidTvCopySync();
+    _resetAndroidTvFallbackSync();
     _windowsEglRecovery.reset();
     if (recoveryAction == null) _lastPlaybackError = null;
     _enhancement.suspend();
@@ -4041,7 +4052,12 @@ class _PlayerScreenState extends State<PlayerScreen>
           .invokeMapMethod<String, dynamic>('playbackMemoryInfo')
           .timeout(const Duration(milliseconds: 750));
       if (raw == null || _closed || generation != _generation) return;
+      final previousBlurMode = _androidTvBlurMode;
       _androidTvMemory = AndroidTvMemory.fromPlatform(raw);
+      if (mounted && previousBlurMode != _androidTvBlurMode) {
+        setState(() {});
+        DiaryService.add('[VideoOutput] android_tv_portrait_blur=${_androidTvBlurMode.name}');
+      }
       if (_androidTvMemory.constrained || _androidTvMemory.lowMemory) {
         // Bound decoded poster memory without evicting active live images.
         final cache = PaintingBinding.instance.imageCache;
@@ -4206,7 +4222,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     _framePacingDiagnosticBusy = true;
     final generation = _generation;
-    final syncEpoch = _androidTvCopySyncEpoch;
+    final syncEpoch = _androidTvFallbackSyncEpoch;
     final sampledAt = DateTime.now();
     final previousAt = _framePacingLastSampleAt;
     _framePacingLastSampleAt = sampledAt;
@@ -4235,6 +4251,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     String? sampledHwdec;
     String? sampledVo;
     double? sampledAvsync;
+    double? sampledFps;
+    int? sampledDroppedFrames;
     bool pausedForCache = false;
     try {
       for (final property in playbackFramePacingProperties) {
@@ -4249,6 +4267,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (property == 'hwdec-current') sampledHwdec = value;
         if (property == 'current-vo') sampledVo = value;
         if (property == 'avsync') sampledAvsync = double.tryParse(value.trim());
+        if (property == 'container-fps') sampledFps = double.tryParse(value.trim());
         if (property == 'paused-for-cache') pausedForCache = value == 'yes';
         if (playbackFramePacingCounterProperties.contains(property)) {
           final previous = _framePacingLastCounters[property];
@@ -4256,22 +4275,27 @@ class _PlayerScreenState extends State<PlayerScreen>
             '$property-delta=${playbackDiagnosticCounterDelta(value, previous)}',
           );
           final current = int.tryParse(value.trim());
-          if (current != null) _framePacingLastCounters[property] = current;
+          if (current != null) {
+            if ((property == 'frame-drop-count' ||
+                property == 'decoder-frame-drop-count') &&
+                previous != null && current >= previous) {
+              final delta = current - previous;
+              if (sampledDroppedFrames == null || delta > sampledDroppedFrames) {
+                sampledDroppedFrames = delta;
+              }
+            }
+            _framePacingLastCounters[property] = current;
+          }
         }
       }
       if (_closed || generation != _generation) return;
       if (_canRecreateAndroidTvVideo &&
-          _androidTvVideoPath == AndroidTvVideoPath.copy &&
+          (_androidTvVideoPath == AndroidTvVideoPath.copy ||
+              _androidTvVideoPath == AndroidTvVideoPath.software) &&
           !_androidTvVideoFailed &&
-          syncEpoch == _androidTvCopySyncEpoch) {
+          syncEpoch == _androidTvFallbackSyncEpoch) {
         final latest = _player.state;
-        final actualCopy = sampledHwdec != null && sampledVo != null &&
-            androidTvCopyOutputConfirmed(
-              hwdec: sampledHwdec,
-              vo: sampledVo,
-            );
-        final eligible = actualCopy &&
-            !_loading &&
+        final eligible = !_loading &&
             _acceptErrors &&
             _foreground &&
             _playIntent &&
@@ -4285,8 +4309,13 @@ class _PlayerScreenState extends State<PlayerScreen>
             (state.rate - 1).abs() <= 0.01 &&
             (latest.rate - 1).abs() <= 0.01 &&
             (_plan?.local == true || (bufferedAheadMs ?? 0) >= 2000);
-        if (_androidTvCopySyncGuard.observe(
-          eligible: eligible,
+        final actualCopy = sampledHwdec != null && sampledVo != null &&
+            androidTvCopyOutputConfirmed(hwdec: sampledHwdec, vo: sampledVo);
+        final actualSoftware = sampledHwdec != null && sampledVo != null &&
+            androidTvSoftwareOutputConfirmed(hwdec: sampledHwdec, vo: sampledVo);
+        if (_androidTvVideoPath == AndroidTvVideoPath.copy &&
+            _androidTvCopySyncGuard.observe(
+          eligible: eligible && actualCopy,
           avsync: sampledAvsync,
           positionDeltaMs: int.tryParse(positionDeltaMs),
           expectedDeltaMs: expectedDeltaMs,
@@ -4299,9 +4328,49 @@ class _PlayerScreenState extends State<PlayerScreen>
             'expectedDeltaMs=$expectedDeltaMs',
           );
           _queueRecovery(reason: 'android_tv_copy_avsync_drift');
-        } else if (_androidTvCopySyncGuard.stable &&
+        } else if (_androidTvVideoPath == AndroidTvVideoPath.copy &&
+            _androidTvCopySyncGuard.stable &&
             sampledHwdec != null && sampledVo != null) {
           unawaited(_confirmAndroidTvCopy(generation, sampledHwdec, sampledVo));
+        }
+        if (_androidTvVideoPath == AndroidTvVideoPath.software) {
+          final lightBlurActive = _androidTvBlurMode == AndroidTvBlurMode.light &&
+              shouldUsePortraitBlurBackground(
+                enabled: _portraitBlurBackground,
+                textureRendererAvailable: _video != null,
+                loading: _loading,
+                hasError: _error != null,
+                aspectRatio: _aspectRatio,
+              );
+          final suppress = _androidTvBlurGuard.observe(
+            eligible: eligible && actualSoftware && lightBlurActive,
+            avsync: sampledAvsync,
+            positionDeltaMs: int.tryParse(positionDeltaMs),
+            expectedDeltaMs: expectedDeltaMs,
+            droppedFrames: sampledDroppedFrames,
+            fps: sampledFps,
+          );
+          if (suppress && mounted) {
+            setState(() => _androidTvBlurSuppressed = true);
+            _resetAndroidTvFallbackSync();
+            DiaryService.add(
+              '[VideoOutput] android_tv_light_blur_suppressed generation=$generation '
+              'avsync=$sampledAvsync dropped=$sampledDroppedFrames '
+              'positionDeltaMs=$positionDeltaMs expectedDeltaMs=$expectedDeltaMs',
+            );
+          } else {
+            final drift = _androidTvSoftwareSyncGuard.observe(
+              eligible: eligible && actualSoftware,
+              avsync: sampledAvsync,
+              positionDeltaMs: int.tryParse(positionDeltaMs),
+              expectedDeltaMs: expectedDeltaMs,
+            );
+            if (drift && _hasLearnedAndroidTvSoftware) {
+              unawaited(_forgetAndroidTvSoftware());
+            } else if (_androidTvSoftwareSyncGuard.stable) {
+              unawaited(_confirmAndroidTvSoftware(generation));
+            }
+          }
         }
       }
       final backend = _player is LunaExoPlayer
@@ -4330,16 +4399,82 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  void _resetAndroidTvCopySync() {
-    if (_androidTvVideoPath != AndroidTvVideoPath.copy) return;
+  void _resetAndroidTvFallbackSync() {
+    if (_androidTvVideoPath != AndroidTvVideoPath.copy &&
+        _androidTvVideoPath != AndroidTvVideoPath.software) return;
     _androidTvCopySyncGuard.reset();
-    _androidTvCopySyncEpoch++;
+    _androidTvSoftwareSyncGuard.reset();
+    _androidTvBlurGuard.reset();
+    _androidTvFallbackSyncEpoch++;
   }
 
   bool get _hasLearnedAndroidTvCopy => androidTvCopyPreferenceValid(
     widget.store.preferences.getInt(androidTvCopyPreferenceKey),
     nowMs: DateTime.now().millisecondsSinceEpoch,
   );
+
+  AndroidTvBlurMode get _androidTvBlurMode => androidTvBlurMode(
+    _androidTvVideoPath,
+    constrained: _androidTvMemory.constrained,
+    lowMemory: _androidTvMemory.lowMemory,
+    performanceSuppressed: _androidTvBlurSuppressed,
+  );
+
+  String get _androidTvSoftwarePreferenceKey =>
+      androidTvSoftwarePreferenceKey(widget.detail.drama.source);
+
+  bool get _hasLearnedAndroidTvSoftware => androidTvSoftwarePreferenceValid(
+    widget.store.preferences.getInt(_androidTvSoftwarePreferenceKey),
+    nowMs: DateTime.now().millisecondsSinceEpoch,
+  );
+
+  Future<void> _forgetAndroidTvSoftware() async {
+    try {
+      await widget.store.preferences.remove(_androidTvSoftwarePreferenceKey);
+      DiaryService.add('[VideoOutput] android_tv_software_preference_cleared');
+    } catch (_) {
+      DiaryService.add('[VideoOutput] android_tv_software_preference_clear_failed');
+    }
+  }
+
+  Future<void> _confirmAndroidTvSoftware(int generation) async {
+    final video = _video;
+    if (_closed ||
+        generation != _generation ||
+        _androidTvVideoFailed ||
+        !_androidTvSoftwareSyncGuard.stable ||
+        _televisionDecoder != TelevisionDecoder.automatic ||
+        _androidTvVideoPath != AndroidTvVideoPath.software ||
+        widget.androidTvVideoPathOverride != AndroidTvVideoPath.software ||
+        _hasLearnedAndroidTvSoftware ||
+        _androidTvSoftwareConfirmationGeneration == generation ||
+        video == null) {
+      return;
+    }
+    _androidTvSoftwareConfirmationGeneration = generation;
+    final epoch = _androidTvFallbackSyncEpoch;
+    try {
+      await video.waitUntilFirstFrameRendered.timeout(const Duration(seconds: 5));
+      if (_closed ||
+          generation != _generation ||
+          _androidTvVideoFailed ||
+          !_androidTvSoftwareSyncGuard.stable ||
+          epoch != _androidTvFallbackSyncEpoch ||
+          _televisionDecoder != TelevisionDecoder.automatic ||
+          widget.store.profileEpoch != _profileEpoch) return;
+      final saved = await widget.store.preferences.setInt(
+        _androidTvSoftwarePreferenceKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+      DiaryService.add('[VideoOutput] android_tv_software_learned=$saved');
+    } catch (_) {
+      DiaryService.add('[VideoOutput] android_tv_software_confirmation_unavailable');
+    } finally {
+      if (_androidTvSoftwareConfirmationGeneration == generation) {
+        _androidTvSoftwareConfirmationGeneration = null;
+      }
+    }
+  }
 
   Future<void> _forgetAndroidTvCopy() async {
     try {
@@ -4372,14 +4507,14 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     _androidTvCopyConfirmationGeneration = generation;
-    final syncEpoch = _androidTvCopySyncEpoch;
+    final syncEpoch = _androidTvFallbackSyncEpoch;
     try {
       await video.waitUntilFirstFrameRendered.timeout(const Duration(seconds: 5));
       if (_closed ||
           _generation != generation ||
           _androidTvVideoFailed ||
           !_androidTvCopySyncGuard.stable ||
-          syncEpoch != _androidTvCopySyncEpoch ||
+          syncEpoch != _androidTvFallbackSyncEpoch ||
           _televisionDecoder != TelevisionDecoder.automatic ||
           widget.store.profileEpoch != _profileEpoch) {
         return;
@@ -4605,6 +4740,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         (current != null || retryFromFailure)) {
       if (_televisionDecoder == TelevisionDecoder.hardware) {
         await _forgetAndroidTvCopy();
+        await _forgetAndroidTvSoftware();
         if (_closed || !mounted || widget.store.profileEpoch != _profileEpoch) {
           return;
         }
@@ -4612,6 +4748,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       final desired = androidTvInitialVideoPath(
         _televisionDecoder,
         preferCopy: _hasLearnedAndroidTvCopy,
+        preferSoftware: _hasLearnedAndroidTvSoftware,
       );
       if (desired != _androidTvVideoPath) {
         await _recreatePlayerForRecovery(
@@ -4877,7 +5014,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     widget.handoff?.fail('接收端已調整播放位置');
     final ticket = ++_seekSequence;
     final generation = _generation;
-    _resetAndroidTvCopySync();
+    _resetAndroidTvFallbackSync();
     _enhancement.ignorePerformance();
     var succeeded = false;
     try {
@@ -5759,10 +5896,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _player.platform is NativePlayer;
     final portraitBlurActive = shouldUsePortraitBlurBackground(
       enabled: _portraitBlurBackground &&
-          androidTvFallbackBlurAllowed(
-            _androidTvVideoPath,
-            constrained: _androidTvMemory.constrained || _androidTvMemory.lowMemory,
-          ),
+          _androidTvBlurMode != AndroidTvBlurMode.disabled,
       textureRendererAvailable: textureRendererAvailable,
       loading: _loading,
       hasError: _error != null,
@@ -5780,6 +5914,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ? AndroidTvBlurBackground(
                     textureId: _video!.id,
                     aspectRatio: _aspectRatio,
+                    lightweight: _androidTvBlurMode == AndroidTvBlurMode.light,
                   )
                 : const SizedBox.shrink(),
           ),
