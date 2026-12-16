@@ -33,6 +33,7 @@ import 'ui_localization.dart';
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   if (Platform.isAndroid) {
+    await DiaryService.initializePersistentLogs();
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     SystemChrome.setSystemUIOverlayStyle(AppTheme.systemBars(Brightness.dark));
   }
@@ -63,6 +64,7 @@ Future<void> main(List<String> args) async {
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(_initializeUiLocalizationSafely());
     unawaited(_acknowledgeWindowsUpdaterStartup(args));
+    unawaited(DiaryService.captureAndroidExitHistory());
   });
 }
 
@@ -286,6 +288,7 @@ class _AppBootstrapState extends State<AppBootstrap>
     final library = MediaLibrary.current;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
+      DiaryService.flushPersistentLogs();
       if (library != null) {
         library.suspended = true;
         unawaited(library.cancel());

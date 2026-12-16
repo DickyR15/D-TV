@@ -84,12 +84,12 @@ void main() {
     expect(sample(), isTrue);
   });
 
-  test('constrained stable software path restores lightweight blur', () {
+  test('constrained software uses a static blur and avoids double texture sampling', () {
     AndroidTvBlurMode mode(AndroidTvVideoPath? path, {
       bool constrained = true, bool lowMemory = false, bool suppressed = false,
     }) => androidTvBlurMode(path, constrained: constrained,
         lowMemory: lowMemory, performanceSuppressed: suppressed);
-    expect(mode(AndroidTvVideoPath.software), AndroidTvBlurMode.light);
+    expect(mode(AndroidTvVideoPath.software), AndroidTvBlurMode.poster);
     expect(mode(AndroidTvVideoPath.copy), AndroidTvBlurMode.disabled);
     expect(mode(AndroidTvVideoPath.embed), AndroidTvBlurMode.normal);
     expect(mode(null), AndroidTvBlurMode.normal);

@@ -92,7 +92,7 @@ String? androidTvFrameDropMode(AndroidTvVideoPath? path, String? fallback) =>
         ? 'decoder+vo'
         : fallback;
 
-enum AndroidTvBlurMode { normal, light, disabled }
+enum AndroidTvBlurMode { normal, light, poster, disabled }
 
 // Do not reintroduce the expensive background into the failing low-memory
 // Copy path. Software can use a lighter blur while playback is healthy.
@@ -107,8 +107,10 @@ AndroidTvBlurMode androidTvBlurMode(
   }
   if (lowMemory || performanceSuppressed) return AndroidTvBlurMode.disabled;
   if (!constrained) return AndroidTvBlurMode.normal;
+  // A low-memory software player can flicker when Flutter samples the same
+  // MPV texture twice. Render one cached, static blurred poster instead.
   return path == AndroidTvVideoPath.software
-      ? AndroidTvBlurMode.light
+      ? AndroidTvBlurMode.poster
       : AndroidTvBlurMode.disabled;
 }
 

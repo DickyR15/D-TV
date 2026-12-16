@@ -465,6 +465,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_androidTvVideoPath == AndroidTvVideoPath.nativeSurface) {
       _nativeTvSurface = DtvNativeSurface(
         onLost: () => _nativeSurfaceFailure('surface_lost'),
+        onCheckpoint: (stage) => DiaryService.checkpoint(
+          '[VideoOutput] native_surface_test_checkpoint stage=$stage',
+        ),
       );
     }
     _useMpvEmbedForThisPlayer = _androidTvVideoPath != null
@@ -3745,8 +3748,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           final nativeSurface = _nativeTvSurface;
           if (nativeSurface != null) {
             playbackStage = 'native_surface_attach';
+            DiaryService.checkpoint('[VideoOutput] native_surface_test_attach_begin generation=$ticket');
             await nativeSurface.attach(platform);
-            DiaryService.add('[VideoOutput] native_surface_test_attached generation=$ticket');
+            DiaryService.checkpoint('[VideoOutput] native_surface_test_attached generation=$ticket');
           }
           final hwdec = _androidTvVideoPath?.hwdec ?? (_windowsSoftwareRendering
               ? 'no'
@@ -5232,6 +5236,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final nativeSurfaceTest = selection.nativeSurfaceTest;
     if (nativeSurfaceTest != null && _nativeTvSurfaceTestAvailable &&
         _canRecreateAndroidTvVideo && _plan != null) {
+      DiaryService.checkpoint('[VideoOutput] native_surface_test_selected enabled=$nativeSurfaceTest');
       await _recreatePlayerForRecovery(
         _plan,
         _currentPosition,
@@ -6115,11 +6120,24 @@ class _PlayerScreenState extends State<PlayerScreen>
         children: [
           Positioned.fill(
             child: portraitBlurActive
-                ? AndroidTvBlurBackground(
-                    textureId: _video!.id,
-                    aspectRatio: _aspectRatio,
-                    lightweight: _androidTvBlurMode == AndroidTvBlurMode.light,
-                  )
+                ? _androidTvBlurMode == AndroidTvBlurMode.poster
+                    ? AndroidTvPosterBlurBackground(
+                        key: ValueKey('stable-poster-${widget.detail.drama.stableId}'),
+                        cachedPoster: () async {
+                          try {
+                            final drama = widget.detail.drama;
+                            if (!widget.repository.coverCached(drama)) return null;
+                            return await widget.repository.cover(drama);
+                          } catch (_) {
+                            return null;
+                          }
+                        },
+                      )
+                    : AndroidTvBlurBackground(
+                        textureId: _video!.id,
+                        aspectRatio: _aspectRatio,
+                        lightweight: _androidTvBlurMode == AndroidTvBlurMode.light,
+                      )
                 : const SizedBox.shrink(),
           ),
           Positioned.fill(

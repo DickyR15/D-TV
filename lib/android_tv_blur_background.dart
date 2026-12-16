@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -74,4 +75,54 @@ class AndroidTvBlurBackground extends StatelessWidget {
       );
     },
   );
+}
+
+/// Low-memory fallback: a static cached poster, never a second MPV Texture
+/// or a screenshot/readback from the decoder. No network fetch is started
+/// by this widget and the main video remains the only live texture.
+class AndroidTvPosterBlurBackground extends StatefulWidget {
+  const AndroidTvPosterBlurBackground({super.key, required this.cachedPoster});
+  final Future<String?> Function() cachedPoster;
+
+  @override
+  State<AndroidTvPosterBlurBackground> createState() => _AndroidTvPosterBlurBackgroundState();
+}
+
+class _AndroidTvPosterBlurBackgroundState extends State<AndroidTvPosterBlurBackground> {
+  late final Future<String?> _path = widget.cachedPoster();
+
+  @override
+  Widget build(BuildContext context) {
+    const placeholder = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [Color(0xFF24232B), Color(0xFF101017), Color(0xFF25222D)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+    );
+    return RepaintBoundary(
+      child: FutureBuilder<String?>(
+        future: _path,
+        builder: (context, snapshot) {
+          final path = snapshot.data;
+          if (path == null || path.isEmpty) return placeholder;
+          return ClipRect(
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+              child: Image.file(
+                File(path),
+                fit: BoxFit.cover,
+                cacheWidth: 160,
+                gaplessPlayback: true,
+                filterQuality: FilterQuality.low,
+                errorBuilder: (_, _, _) => placeholder,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }

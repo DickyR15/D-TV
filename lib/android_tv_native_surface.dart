@@ -20,8 +20,9 @@ class DtvNativeSurfaceException implements Exception {
 /// A session-local MPV SurfaceView. It never constructs a media_kit
 /// VideoController, so the stock Texture cannot overwrite the native wid.
 class DtvNativeSurface {
-  DtvNativeSurface({required this.onLost});
+  DtvNativeSurface({required this.onLost, this.onCheckpoint});
   final VoidCallback onLost;
+  final void Function(String stage)? onCheckpoint;
   final _created = Completer<MethodChannel>();
   MethodChannel? _channel;
   bool _attached = false;
@@ -45,6 +46,7 @@ class DtvNativeSurface {
   Future<void> attach(NativePlayer player) async {
     if (_closing || _lost) throw const DtvNativeSurfaceException('surface_lost');
     try {
+      onCheckpoint?.call('wait_surface');
       final channel = await _created.future.timeout(const Duration(seconds: 6));
       Map<Object?, Object?>? surface;
       final deadline = Stopwatch()..start();
@@ -62,15 +64,20 @@ class DtvNativeSurface {
         throw const DtvNativeSurfaceException('surface_not_ready');
       }
       _acquired = true;
+      onCheckpoint?.call('surface_reference_acquired');
       if (_closing || _lost) throw const DtvNativeSurfaceException('surface_lost');
       // Set wid only while vo is null, before opening the video. Never pass an
       // ANativeWindow pointer: mpv requires a JNI global android.view.Surface.
       await player.setProperty('vo', 'null');
       await player.setProperty('android-surface-size', '${width}x$height');
+      onCheckpoint?.call('set_wid');
       await player.setProperty('wid', '$wid');
+      onCheckpoint?.call('set_hwdec');
       await player.setProperty('hwdec', 'mediacodec');
       await player.setProperty('force-window', 'yes');
+      onCheckpoint?.call('set_vo');
       await player.setProperty('vo', 'mediacodec_embed');
+      onCheckpoint?.call('enable_video');
       await player.setProperty('vid', 'auto');
       final actualWid = await player.getProperty('wid');
       final actualVo = await player.getProperty('vo');

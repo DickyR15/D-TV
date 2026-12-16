@@ -682,6 +682,45 @@ open class MainActivity : FlutterActivity() {
                                 )
                             )
                         }
+                        "playbackExitHistory" -> {
+                            if (Build.VERSION.SDK_INT < 30) {
+                                result.success(emptyList<Map<String, Any>>())
+                            } else {
+                                runCatching {
+                                    val manager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                                    val prefs = getSharedPreferences("dtv_exit_diagnostics", MODE_PRIVATE)
+                                    val lastSeen = prefs.getLong("last_seen", 0L)
+                                    val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+                                    val exits = manager.getHistoricalProcessExitReasons(packageName, 0, 12)
+                                        .filter { it.processName == packageName && it.timestamp > lastSeen &&
+                                            it.timestamp >= cutoff }
+                                        .sortedBy { it.timestamp }
+                                    val items = exits.map { info ->
+                                        val reason = when (info.reason) {
+                                            android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "native_crash"
+                                            android.app.ApplicationExitInfo.REASON_CRASH -> "java_crash"
+                                            android.app.ApplicationExitInfo.REASON_ANR -> "anr"
+                                            android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
+                                            android.app.ApplicationExitInfo.REASON_SIGNALED -> "signaled"
+                                            android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "user_requested"
+                                            else -> "reason_${info.reason}"
+                                        }
+                                        mapOf(
+                                            "reason" to reason,
+                                            "status" to info.status,
+                                            "timestamp" to info.timestamp,
+                                            "importance" to info.importance,
+                                            "pssKb" to info.pss
+                                        )
+                                    }
+                                    if (exits.isNotEmpty()) {
+                                        prefs.edit().putLong("last_seen", exits.last().timestamp).apply()
+                                    }
+                                    items
+                                }.onSuccess { result.success(it) }
+                                    .onFailure { result.success(emptyList<Map<String, Any>>()) }
+                            }
+                        }
                         "nativeSurfaceExperimentAvailable" -> {
                             result.success(Build.VERSION.SDK_INT >= 26 &&
                                 isTelevisionDevice() && emulatorIndicators().isEmpty())

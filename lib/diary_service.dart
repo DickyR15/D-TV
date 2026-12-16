@@ -7,22 +7,68 @@ import 'back_safe_dialog.dart';
 import 'package:flutter/services.dart';
 
 import 'package:path_provider/path_provider.dart';
+import 'playback_diary_journal.dart';
 
 /// 應用內「紀錄」紀錄服務 — 實時記錄播放與系統事件，方便在電視與手機端快速排查問題。
 class DiaryService {
   static final List<String> _entries = <String>[];
+  static List<String> _restoredEntries = <String>[];
+  static PlaybackDiaryJournal? _journal;
   static const int maxEntries = 500;
+
+  /// Only Android uses this additional private journal. It is deliberately
+  /// independent of the Go core log, so a Dart/native player crash does not
+  /// erase the last playback steps.
+  static Future<void> initializePersistentLogs() async {
+    if (!Platform.isAndroid || _journal != null) return;
+    try {
+      final directory = await getApplicationSupportDirectory()
+          .timeout(const Duration(seconds: 2));
+      if (_journal != null) return;
+      final journal = PlaybackDiaryJournal(
+        File('${directory.path}${Platform.pathSeparator}playback-diary.log'),
+      );
+      _restoredEntries = journal.readRecent();
+      journal.repairIncompleteTail();
+      _journal = journal;
+      checkpoint('[App] diagnostic_session_start ${DateTime.now().toIso8601String()} '
+          'restored_entries=${_restoredEntries.length}');
+    } catch (_) {
+      // Storage trouble must not delay or block application startup.
+    }
+  }
+
+  static Future<void> captureAndroidExitHistory() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final exits = await const MethodChannel('duanju/device')
+          .invokeListMethod<Object?>('playbackExitHistory')
+          .timeout(const Duration(seconds: 2));
+      for (final item in exits ?? const <Object?>[]) {
+        if (item is! Map) continue;
+        checkpoint('[CrashHistory] reason=${item['reason']} '
+            'status=${item['status']} time=${item['timestamp']} '
+            'importance=${item['importance']} pssKb=${item['pssKb']}');
+      }
+    } catch (_) {
+      // Older Android versions or unavailable exit records are normal.
+    }
+  }
+
+  static void checkpoint(String message) => add(message, durable: true);
+  static void flushPersistentLogs() => _journal?.flush(durable: true);
   static String? nativeLogPath;
   static String _nativeText = '';
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   /// 記錄一條紀錄
-  static void add(String message) {
+  static void add(String message, {bool durable = false}) {
     final now = DateTime.now();
     final timeStr =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}.${(now.millisecond ~/ 100)}';
     final entry = '[$timeStr] $message';
     _entries.add(entry);
+    _journal?.append(entry, checkpoint: durable);
     if (_entries.length > maxEntries) {
       _entries.removeRange(0, _entries.length - maxEntries);
     }
@@ -32,6 +78,7 @@ class DiaryService {
 
   /// 獲取當前所有紀錄副本
   static List<String> get entries => List<String>.unmodifiable([
+    ..._restoredEntries,
     ..._entries,
     if (_nativeText.isNotEmpty) ..._nativeText.split('\n'),
   ]);
@@ -39,6 +86,8 @@ class DiaryService {
   /// 清空紀錄
   static Future<void> clear() async {
     _entries.clear();
+    _restoredEntries = <String>[];
+    _journal?.clear();
     _nativeText = '';
     final path = nativeLogPath;
     if (path != null) {
@@ -58,7 +107,9 @@ class DiaryService {
   }
 
   /// 獲取合併後的完整紀錄文字
-  static String get fullText => [_entries.join('\n'), _nativeText].join('\n');
+  static String get fullText => [
+    _restoredEntries.join('\n'), _entries.join('\n'), _nativeText,
+  ].where((value) => value.isNotEmpty).join('\n');
 
   static Future<void> refreshNativeLogs() async {
     final path = nativeLogPath;

@@ -29,6 +29,21 @@ void main() {
     expect(find.byType(Texture), findsNothing);
   });
 
+  testWidgets('static poster fallback never mounts another live texture', (tester) async {
+    var loads = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: AndroidTvPosterBlurBackground(cachedPoster: () async {
+        loads++;
+        return null;
+      }),
+    ));
+    await tester.pumpAndSettle();
+    expect(loads, 1);
+    expect(find.byType(Texture), findsNothing);
+    expect(find.byType(Video), findsNothing);
+    expect(find.byType(DecoratedBox), findsWidgets);
+  });
+
   testWidgets('lightweight mode renders the same texture at lower logical cost',
       (tester) async {
     final id = ValueNotifier<int?>(42);

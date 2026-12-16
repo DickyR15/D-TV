@@ -461,11 +461,10 @@ jobs:
           build_number=$((pubspec_build_number + GITHUB_RUN_NUMBER - 1))
           echo "app_version=$version" >> "$GITHUB_OUTPUT"
           echo "app_version_code=$build_number" >> "$GITHUB_OUTPUT"
-          native_surface_args=()
-          if [[ "$GITHUB_REF" == "refs/heads/release/v1.0.9-candidate" ]]; then
-            native_surface_args+=(--native-surface-test)
-          fi
-          python scripts/retry_command.py --attempts 3 -- python scripts/build_android.py --universal --all-sources --player-engine mpv_embed --build-name "$version" --build-number "$build_number" "${native_surface_args[@]}"
+          # Pause the SurfaceView opt-in after native crashes on real TV.
+          # Developer-only --native-surface-test remains available for isolated
+          # ADB investigation, but distributed candidates never enable it.
+          python scripts/retry_command.py --attempts 3 -- python scripts/build_android.py --universal --all-sources --player-engine mpv_embed --build-name "$version" --build-number "$build_number"
       - name: Verify Android Universal APK signature, package and ABIs
         shell: bash
         run: |
