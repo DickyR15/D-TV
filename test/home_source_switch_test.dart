@@ -66,6 +66,55 @@ void main() {
       }
     });
   }
+  testWidgets('TV source menu reflects Guipian enablement without restarting', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await store.setSourceEnabled('guipian', false);
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppLayout(
+          television: true,
+          formFactor: FormFactor.television,
+          child: HomeScreen(
+            repository: _HomeSourceSwitchRepository(),
+            store: store,
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    final switcher = find.byKey(const ValueKey('home-source-switch-tv'));
+    final guipian = find.byKey(const ValueKey('home-source-choice-guipian'));
+    final hongguo = find.byKey(const ValueKey('home-source-choice-hongguo'));
+
+    await tester.tap(switcher);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(hongguo, findsOneWidget);
+    expect(guipian, findsNothing);
+    Navigator.of(tester.element(hongguo)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    await store.setSourceEnabled('guipian', true);
+    await tester.pump();
+    await tester.tap(switcher);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(guipian, findsOneWidget);
+    expect(find.descendant(of: guipian, matching: find.text('鬼片')), findsOneWidget);
+    expect(tester.widget<PopupMenuItem<Object>>(guipian).enabled, isTrue);
+    Navigator.of(tester.element(guipian)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  });
+
   testWidgets('desktop sidebar is compact and omits Settings', (
     tester,
   ) async {

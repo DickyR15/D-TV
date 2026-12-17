@@ -1,6 +1,6 @@
 import 'models.dart';
 
-enum PlaybackRecoveryAction { alternative, refresh, recreatePlayer, stop }
+enum PlaybackRecoveryAction { alternative, refresh, lowerQuality, recreatePlayer, stop }
 
 /// Manual restart must not inherit the failed stream's saved seek position.
 double playbackRetryPosition(
@@ -43,16 +43,19 @@ class PlaybackRecovery {
   DateTime? _startedAt;
   int _alternativeAttempts = 0;
   int _refreshAttempts = 0;
+  bool _lowerQualityAttempted = false;
 
   void reset() {
     _alternativeAttempts = 0;
     _refreshAttempts = 0;
+    _lowerQualityAttempted = false;
     _startedAt = null;
   }
 
   PlaybackRecoveryAction next(
     PlaybackPlan plan, {
     bool allowPlayerRecreate = true,
+    bool allowLowerQuality = false,
     int? alternativeAttemptLimit,
     Duration? recoveryDurationLimit,
   }) {
@@ -76,6 +79,10 @@ class PlaybackRecovery {
       _refreshAttempts++;
       _alternativeAttempts = 0;
       return PlaybackRecoveryAction.refresh;
+    }
+    if (allowLowerQuality && !_lowerQualityAttempted) {
+      _lowerQualityAttempted = true;
+      return PlaybackRecoveryAction.lowerQuality;
     }
     return allowPlayerRecreate
         ? PlaybackRecoveryAction.recreatePlayer

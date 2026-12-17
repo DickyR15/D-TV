@@ -136,9 +136,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   };
 
   List<SourceGroup> get _sourceGroups {
-    final groups = SourceGroup.fromSources(widget.store.sources);
+    final sources = widget.store.sources;
+    final groups = SourceGroup.fromSources(sources);
     return [
-      if (groups.length > 1) SourceGroup('all', '所有片源', widget.store.sources),
+      if (groups.length > 1) SourceGroup('all', '所有片源', sources),
       ...groups,
     ];
   }
@@ -344,6 +345,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!wasEmpty &&
         allowed.contains(_source.id) &&
         _source.id == widget.store.source) {
+      // The active source can stay the same while the available source list
+      // changes. Invalidate the aggregate catalog's filtered cache as well.
+      setState(() {
+        _visibleCacheItems = null;
+        _visibleCacheKey = null;
+        _visibleCache = const [];
+      });
       return;
     }
     _changeSource(SourceSite.byId(widget.store.source));
@@ -675,7 +683,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             builder: (_) => SourceManagementScreen(store: widget.store),
           ),
         )
-        .whenComplete(() => _resetBackConfirmation(ignoreTrailingBack: true));
+        .whenComplete(() {
+          if (!mounted) return;
+          _sourcesChanged();
+          setState(() {});
+          _resetBackConfirmation(ignoreTrailingBack: true);
+        });
   }
 
   Future<void> _chooseDisplayMode() async {
@@ -802,10 +815,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _homePopupOpened() {
+  void _homePopupOpened({bool focusUsers = true}) {
     _homePopupOpen = true;
     _resetBackConfirmation();
-    if (!AppLayout.isTelevision(context)) return;
+    if (!focusUsers || !AppLayout.isTelevision(context)) return;
     // PopupMenuButton opens a route but the remote can remain on the anchor.
     // Explicitly land on the first useful action so TV users do not need to
     // press Select again and step down through the menu.
@@ -2469,40 +2482,55 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       key: ValueKey(keyName),
       tooltip: canSwitch || canManage ? '切換片源／片源管理' : '目前片源：$currentName',
       enabled: canSwitch || canManage,
-      onOpened: _homePopupOpened,
+      requestFocus: AppLayout.isTelevision(context) ? true : null,
+      onOpened: () => _homePopupOpened(focusUsers: false),
       onCanceled: _homePopupCanceled,
       onSelected: (selection) {
         _homePopupSelected();
         if (selection == _manageSourcesMenuValue) {
           _openSourceManagement();
         } else if (selection is SourceGroup) {
-          _changeGroup(selection);
+          // A menu may outlive a source-permission or enablement change.
+          final current = _sourceGroups
+              .where((group) => group.id == selection.id)
+              .firstOrNull;
+          if (current != null) _changeGroup(current);
         }
       },
-      itemBuilder: (_) => [
-        for (final group in _sourceGroups)
-          PopupMenuItem<Object>(
-            value: group,
-            child: Row(
-              children: [
-                Expanded(child: Text(uiTraditional(group.name))),
-                if (group.id == _group.id)
-                  const Icon(Icons.check_rounded, size: 20),
-              ],
+      itemBuilder: (_) {
+        final groups = _sourceGroups;
+        final selectedId = _allSources ? 'all' : _source.groupId;
+        DiaryService.add(
+          '[Sources] home_menu enabledGuipian=${widget.store.sourceEnabled('guipian')} '
+          'allowedGuipian=${widget.store.allowsSource('guipian')} '
+          'groups=${groups.map((group) => group.id).join(',')}',
+        );
+        return [
+          for (final group in groups)
+            PopupMenuItem<Object>(
+              key: ValueKey('home-source-choice-${group.id}'),
+              value: group,
+              child: Row(
+                children: [
+                  Expanded(child: Text(uiTraditional(group.name))),
+                  if (group.id == selectedId)
+                    const Icon(Icons.check_rounded, size: 20),
+                ],
+              ),
             ),
-          ),
-        if (canManage)
-          const PopupMenuItem<Object>(
-            value: _manageSourcesMenuValue,
-            child: Row(
-              children: [
-                Icon(Icons.tune_rounded, size: 18),
-                SizedBox(width: 10),
-                Text('片源管理'),
-              ],
+          if (canManage)
+            const PopupMenuItem<Object>(
+              value: _manageSourcesMenuValue,
+              child: Row(
+                children: [
+                  Icon(Icons.tune_rounded, size: 18),
+                  SizedBox(width: 10),
+                  Text('片源管理'),
+                ],
+              ),
             ),
-          ),
-      ],
+        ];
+      },
       child: branded
           ? SizedBox(
               height: 48,

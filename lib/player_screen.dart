@@ -26,6 +26,7 @@ import 'models.dart';
 import 'playback_loader.dart';
 import 'playback_preloader.dart';
 import 'playback_recovery.dart';
+import 'playback_sustained_buffering.dart';
 import 'playback_failure_panel.dart';
 import 'android_tv_video_recovery.dart';
 import 'android_tv_memory.dart';
@@ -172,6 +173,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   double? _lanFirstPosition;
   String? _savedProgressKey;
   final _health = PlaybackHealth();
+  final _sustainedBuffering = PlaybackSustainedBuffering();
+  bool _bufferRecoveryActive = false;
+  int? _bufferRecoveryQuality;
   Timer? _saveTimer;
   Timer? _healthTimer;
   Timer? _syncDiagnosticTimer;
@@ -895,6 +899,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _healthTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_closed || !_acceptErrors || _loading || _error != null) {
         _windowsEglRecovery.reset();
+        _sustainedBuffering.reset();
         return;
       }
       final state = _player.state;
@@ -955,9 +960,42 @@ class _PlayerScreenState extends State<PlayerScreen>
         _recovery.reset();
         _recoveryBudgetPendingReset = false;
         _recoveryStability.reset();
+        _bufferRecoveryActive = false;
         DiaryService.add(
           '[Recovery] budget_reset_after_stable_playback generation=$_generation stable_seconds=${PlaybackRecoveryStability.stablePlaybackDuration.inSeconds}',
         );
+      }
+      final plan = _plan;
+      // This trial addresses the recorded Android TV Hongguo starvation.
+      // Other sources, local files, casting and decoder recovery stay on
+      // the existing health policy.
+      if (_sustainedBuffering.observe(
+        eligible: Platform.isAndroid && _television &&
+            widget.detail.drama.source == 'hongguo' &&
+            plan != null && !plan.local && !plan.fullEpisodeUnverified &&
+            widget.handoff == null &&
+            _nativeTvSurface == null &&
+            !_androidTvVideoFailed &&
+            _openedIndex == _index &&
+            widget.store.profileEpoch == _profileEpoch &&
+            !widget.store.locked &&
+            _foreground && _playIntent && !state.completed &&
+            (state.playing || state.buffering),
+        now: now,
+        position: state.position,
+        duration: state.duration,
+        buffer: state.buffer,
+        buffering: state.buffering,
+        rate: state.rate,
+      )) {
+        _bufferRecoveryActive = true;
+        DiaryService.add(
+          '[Recovery] sustained_buffering generation=$_generation '
+          'positionMs=${state.position.inMilliseconds} '
+          'bufferEndMs=${state.buffer.inMilliseconds}',
+        );
+        unawaited(_recover(reason: 'sustained_buffering'));
+        return;
       }
       final routeIndex = _plan?.routeIndex ?? 0;
       if (_health.stalled(
@@ -1848,6 +1886,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _enhancement.setForeground(_foreground);
     _syncPreload();
     _health.reset();
+    _sustainedBuffering.reset();
     _windowsEglRecovery.reset();
     if (!visible) _interactions.cancel();
     if (pauseWhenHidden &&
@@ -2464,6 +2503,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _interactions.cancel();
       _enhancement.suspend();
       _health.reset();
+      _sustainedBuffering.reset();
       await _player.pause().timeout(
         _playbackStopTimeout,
         onTimeout: () =>
@@ -3126,6 +3166,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     final duoduoSource = widget.detail.drama.source == 'duoduo';
     final guipianSource = widget.detail.drama.source == 'guipian';
     final multiRouteRecovery = duoduoSource || guipianSource;
+    final fallbackQuality = _bufferRecoveryActive
+        ? lowerBufferRecoveryQuality(current, requestedQuality: _requestedQuality)
+        : null;
     final action = androidVideoFailure || current.local
         ? PlaybackRecoveryAction.stop
         : _recovery.next(
@@ -3133,7 +3176,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             // Duoduo and Guipian can retain a stale stream session after
             // route changes. Try two alternates, refresh once, then recreate
             // the player once; recoveryRestarted prevents a restart loop.
+            allowLowerQuality: fallbackQuality != null,
             allowPlayerRecreate:
+                !_bufferRecoveryActive &&
                 !androidRedFruit &&
                 !widget.recoveryRestarted &&
                 widget.handoff == null &&
@@ -3153,6 +3198,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     DiaryService.add(
       '[Recovery] start reason=$reason action=${action.name} generation=$_generation route=${current.routeIndex}/${current.routeCount} session=${playbackDiagnosticId(current.session)} position=${_player.state.position.inMilliseconds} duration=${_player.state.duration.inMilliseconds} buffering=${_player.state.buffering}',
     );
+    if (action == PlaybackRecoveryAction.lowerQuality) {
+      _bufferRecoveryQuality = fallbackQuality;
+      DiaryService.add(
+        '[Recovery] temporary_quality=${fallbackQuality} '
+        'generation=$_generation preference=$_requestedQuality',
+      );
+    }
     if (action == PlaybackRecoveryAction.recreatePlayer) {
       // An EGL initialization warning alone is not sufficient evidence: many
       // streams subsequently decode successfully. Use software only on the
@@ -3208,7 +3260,9 @@ class _PlayerScreenState extends State<PlayerScreen>
               ? widget.allowOnlineFallback
                     ? '本機影片讀取失敗，請重試；也可以手動改為線上播放。'
                     : '本機影片讀取失敗，請重試或改為線上播放。'
-              : '自動恢復未成功，請檢查網路後重試，也可換一集或選擇其他畫質選項。';
+              : _bufferRecoveryActive
+                  ? '串流速度持續不足，已停止自動重試。請稍後重試或選擇其他畫質／集數。'
+                  : '自動恢復未成功，請檢查網路後重試，也可換一集或選擇其他畫質選項。';
           final detail = _lastPlaybackError;
           _error = detail == null || detail.isEmpty
               ? summary
@@ -3380,6 +3434,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _playIntent = !_player.state.playing;
     if (_playIntent) _enhancement.mediaReady();
     _health.reset();
+    _sustainedBuffering.reset();
     _windowsEglRecovery.reset();
     if (_playIntent && _player.state.completed) {
       unawaited(_play(_index));
@@ -3578,11 +3633,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!recoveringStartup) _showLoadingOverlay = false;
     _actualPlaybackInfo = '等待播放器回報';
     _health.reset();
+    _sustainedBuffering.reset();
     _recoveryStability.reset();
     _recoveryBudgetPendingReset = recoveryAction != null;
     if (recoveryAction == null) {
       _recovery.reset();
       _recoveryBudgetPendingReset = false;
+      _bufferRecoveryActive = false;
+      _bufferRecoveryQuality = null;
       _playIntent = playWhenReady;
     }
     _resumePosition = position;
@@ -3600,6 +3658,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _loadingMessage = switch (recoveryAction) {
         PlaybackRecoveryAction.alternative => '正在切換備用線路',
         PlaybackRecoveryAction.refresh => '正在重新取得播放網址',
+        PlaybackRecoveryAction.lowerQuality => '串流速度不足，正在嘗試較低畫質',
         _ => _nativeTvSurface != null
             ? '正在準備 SurfaceView 硬解測試'
             : recoveringStartup ? '正在切換相容解碼方式' : '正在準備播放',
@@ -3673,7 +3732,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         warmedTransferred = true;
         prepared = await _loader.use(warmed);
       } else {
-        final forceRefresh = recoveryAction == PlaybackRecoveryAction.refresh;
+        final forceRefresh = recoveryAction == PlaybackRecoveryAction.refresh ||
+            recoveryAction == PlaybackRecoveryAction.lowerQuality;
         if (forceRefresh) {
           DiaryService.add(
             '[Recovery] force_refresh_resolve generation=$ticket episode=${widget.detail.episodes[index].number}',
@@ -3682,7 +3742,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         prepared = await _loader.load(
           widget.detail.drama,
           widget.detail.episodes[index],
-          quality: _requestedQuality,
+          quality: _bufferRecoveryQuality ?? _requestedQuality,
           localOnly: widget.localOnly,
           // A route list exhausted or returned invalid MP4 headers. Resolve
           // this episode again with force=true instead of reusing the old plan.
@@ -4040,6 +4100,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _enhancement.mediaReady();
         _attachLanPlayback();
         _health.reset();
+        _sustainedBuffering.reset();
         try {
           await _interactions.applySpeed().timeout(
             _playbackSpeedTimeout,
@@ -5214,6 +5275,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final ticket = ++_seekSequence;
     final generation = _generation;
     _resetAndroidTvFallbackSync();
+    _sustainedBuffering.reset();
     _enhancement.ignorePerformance();
     var succeeded = false;
     try {
@@ -5222,7 +5284,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     } catch (_) {
       _notice('跳轉失敗，請重試');
     } finally {
-      if (!_closed && ticket == _seekSequence && generation == _generation) {}
+      if (!_closed && ticket == _seekSequence && generation == _generation) {
+        _sustainedBuffering.reset();
+      }
     }
   }
 
