@@ -35,6 +35,7 @@ import 'windows_egl_recovery.dart';
 import 'playback_controls_visibility.dart';
 import 'playback_preferences.dart';
 import 'playback_startup_visibility.dart';
+import 'playback_startup_sync.dart';
 import 'playback_lifecycle_policy.dart';
 import 'portrait_blur_policy.dart';
 import 'luna_exo_player.dart';
@@ -62,6 +63,8 @@ const _androidPlayerEngine = String.fromEnvironment(
 // Never leave the loading overlay spinning indefinitely if MPV does not
 // complete the file-open future for an unavailable or stalled upstream stream.
 const _playbackOpenTimeout = Duration(seconds: 10);
+// Explicit candidate-build experiment; other artifacts retain the old start.
+const _androidTvStartupSyncTrial = bool.fromEnvironment('DTV_TV_STARTUP_SYNC');
 const _playbackCleanupTimeout = Duration(seconds: 5);
 const _playbackStopTimeout = Duration(seconds: 4);
 const _playbackReleaseTimeout = Duration(seconds: 3);
@@ -193,6 +196,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   late final int _profileEpoch;
   int _openedIndex = -1;
   int _generation = 0;
+  final _startupSyncGate = PlaybackStartupSyncGate();
+  static final _startupSyncSession = PlaybackStartupSyncSession();
   int _requestedQuality = 0;
   bool _loading = true;
   bool _forceOnline = false;
@@ -3911,6 +3916,30 @@ class _PlayerScreenState extends State<PlayerScreen>
         playbackStage = 'player_open';
         final openClock = Stopwatch()..start();
         final initialPosition = playbackInitialPosition(plan, position);
+        final video = _video;
+        final requestedPlay = _foreground && _playIntent;
+        final startupSync = _startupSyncGate.take(
+          enabled: _androidTvStartupSyncTrial && _startupSyncSession.available,
+          androidTvEmbed: Platform.isAndroid &&
+              _television &&
+              _androidTvVideoPath == AndroidTvVideoPath.embed &&
+              platform is NativePlayer &&
+              video != null,
+          normalStart: recoveryAction == null &&
+              widget.previousAndroidPlayerDisposed == null &&
+              !widget.recoveryRestarted &&
+              widget.handoff == null &&
+              !widget.desktopMiniPlayer &&
+              widget.playerFactory == null &&
+              widget.videoBuilder == null,
+          foreground: _foreground,
+          playIntent: _playIntent,
+        );
+        DiaryService.add(
+          '[PlayStartup] generation=$ticket episode=$index '
+          'initialPositionMs=${(initialPosition * 1000).round()} '
+          'requestedPlay=$requestedPlay startupSync=$startupSync',
+        );
         _suppressVolumePersistence = !_television;
         try {
           await _player
@@ -3922,7 +3951,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ? Duration(milliseconds: (initialPosition * 1000).round())
                       : null,
                 ),
-                play: _foreground && _playIntent,
+                play: _foreground && _playIntent && !startupSync,
               )
               .timeout(
                 _playbackOpenTimeout,
@@ -3959,6 +3988,44 @@ class _PlayerScreenState extends State<PlayerScreen>
         DiaryService.add(
           '[PlaybackStage] generation=$ticket stage=$playbackStage result=ok elapsedMs=$openMs firstFrameVerified=false',
         );
+        if (startupSync && video != null) {
+          playbackStage = 'startup_frame_wait';
+          final gateClock = Stopwatch()..start();
+          final result = await finishPlaybackStartup(
+            waitForFrame: () async {
+              // A controller's first-frame hint is only valid on its first
+              // open. Give Flutter a composition frame as well; neither
+              // dimensions nor this hint prove a physical display scanout.
+              await video.waitUntilFirstFrameRendered;
+              await WidgetsBinding.instance.endOfFrame;
+            },
+            canResume: () =>
+                mounted &&
+                !_closed &&
+                ticket == _generation &&
+                _foreground &&
+                _playIntent &&
+                !_androidTvVideoFailed &&
+                _acceptErrors &&
+                widget.store.profileEpoch == _profileEpoch &&
+                !widget.store.locked,
+            isPlaying: () => _player.state.playing,
+            resume: () async {
+              DiaryService.add(
+                '[PlayStartup] generation=$ticket resume_same_media '
+                'positionMs=${_player.state.position.inMilliseconds}',
+              );
+              await _player.play().timeout(_playbackPropertyTimeout);
+            },
+          );
+          _startupSyncSession.record(result);
+          DiaryService.add(
+            '[PlayStartup] generation=$ticket result=${result.name} '
+            'elapsedMs=${gateClock.elapsedMilliseconds} '
+            'trialAvailable=${_startupSyncSession.available}',
+          );
+          if (_closed || ticket != _generation) return;
+        }
         final effectiveResolverMs = warmed != null
             ? preloadResolveMs
             : resolveMs;

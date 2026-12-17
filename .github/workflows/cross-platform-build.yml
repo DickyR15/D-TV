@@ -10,6 +10,7 @@ on:
       - feature/advanced-source-reorder-cross-platform
       - release/v1.0.8-candidate
       - release/v1.0.9-candidate
+      - release/v1.0.10-candidate
       - review/goja-integration
       - fix/**
       - hotfix/**
@@ -194,7 +195,7 @@ jobs:
         run: python ../scripts/retry_command.py --attempts 3 -- go test ./...
 
   windows-x64:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.9-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows')) || (github.repository == 'DickyR15/D-TV' && github.event_name == 'push' && github.ref == 'refs/heads/review/goja-integration' && contains(github.event.head_commit.message, '[windows-test]'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && (github.ref == 'refs/heads/release/v1.0.9-candidate' || github.ref == 'refs/heads/release/v1.0.10-candidate')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows')) || (github.repository == 'DickyR15/D-TV' && github.event_name == 'push' && github.ref == 'refs/heads/review/goja-integration' && contains(github.event.head_commit.message, '[windows-test]'))
     name: Windows x64 Portable ZIP
     needs: core-validation
     runs-on: windows-2022
@@ -341,7 +342,7 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3' && 7 || 3 }}
   android-universal:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.9-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && (github.ref == 'refs/heads/release/v1.0.9-candidate' || github.ref == 'refs/heads/release/v1.0.10-candidate')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android'))
     name: Android Universal APK (3 ABIs)
     needs: core-validation
     runs-on: ubuntu-26.04
@@ -464,7 +465,11 @@ jobs:
           # Pause the SurfaceView opt-in after native crashes on real TV.
           # Developer-only --native-surface-test remains available for isolated
           # ADB investigation, but distributed candidates never enable it.
-          python scripts/retry_command.py --attempts 3 -- python scripts/build_android.py --universal --all-sources --player-engine mpv_embed --build-name "$version" --build-number "$build_number"
+          startup_args=()
+          if [[ "$GITHUB_REF" == "refs/heads/release/v1.0.10-candidate" ]]; then
+            startup_args+=(--tv-startup-sync)
+          fi
+          python scripts/retry_command.py --attempts 3 -- python scripts/build_android.py --universal --all-sources --player-engine mpv_embed --build-name "$version" --build-number "$build_number" "${startup_args[@]}"
       - name: Verify Android Universal APK signature, package and ABIs
         shell: bash
         run: |
@@ -527,7 +532,7 @@ jobs:
             sleep 15
             adb shell pidof com.dickyr15.dtv
   ios-ipa:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.9-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'ios'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && (github.ref == 'refs/heads/release/v1.0.9-candidate' || github.ref == 'refs/heads/release/v1.0.10-candidate')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'ios'))
     name: iOS device IPA and iPhone Duo simulator build
     needs: core-validation
     runs-on: xcode-27
@@ -638,7 +643,7 @@ jobs:
           overwrite: true
           retention-days: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3' && 7 || 3 }}
   macos-universal:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.9-candidate') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'macos'))
+    if: (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/build/pre-missav-and-advanced-reorder') || (github.event_name == 'push' && github.ref == 'refs/heads/feature/advanced-source-reorder-cross-platform') || (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.8-candidate') || (github.event_name == 'push' && (github.ref == 'refs/heads/release/v1.0.9-candidate' || github.ref == 'refs/heads/release/v1.0.10-candidate')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3') || (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'macos'))
     name: macOS Universal DMG (arm64 + x86_64)
     needs: core-validation
     runs-on: macos-26
