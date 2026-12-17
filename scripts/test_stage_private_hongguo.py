@@ -68,5 +68,33 @@ class StageFourkvmSigningTest(unittest.TestCase):
             module.stage_fourkvm_signing(self.root, self.source)
 
 
+class StageHongguoModuleTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.source = self.root / "checkout" / "hongguo"
+        self.source.mkdir(parents=True)
+        self.destination = self.root / "assets" / "hongguo"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_absent_pair_skips_so_fourkvm_can_stage(self):
+        # Private main carries hongguo.js/release.json, not the pinned
+        # main.js/manifest.json pair; absence must not block fourkvm.
+        (self.source / "hongguo.js").write_bytes(b"preset")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            staged = module.stage_hongguo_module(self.source, self.destination)
+        self.assertFalse(staged)
+        self.assertIn("skipping Hongguo staging", out.getvalue())
+        self.assertFalse(self.destination.exists())
+
+    def test_partial_pair_fails_closed(self):
+        (self.source / "main.js").write_bytes(b"partial")
+        with self.assertRaises(SystemExit):
+            module.stage_hongguo_module(self.source, self.destination)
+
+
 if __name__ == "__main__":
     unittest.main()

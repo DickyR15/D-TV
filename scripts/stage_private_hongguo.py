@@ -59,6 +59,42 @@ def stage_fourkvm_signing(root, source):
     return True
 
 
+def stage_hongguo_module(source, destination):
+    """Stage the pinned Hongguo module when the checkout carries it.
+
+    The private repo main branch carries hongguo.js/release.json (the
+    preset source) plus fourkvm-signing.json, not the manifest-API
+    main.js/manifest.json pair this script pins. When both pinned files
+    are absent the Hongguo staging is skipped (the bundled preset in the
+    public repo is authoritative) so fourkvm signing can still stage;
+    a partial or mismatched pair still fails closed.
+    """
+    present = [(source / name).exists() or (source / name).is_symlink()
+               for name in EXPECTED]
+    if not any(present):
+        print("Pinned Hongguo module not in private checkout; "
+              "skipping Hongguo staging, bundled preset stays authoritative")
+        return False
+    verified = {}
+    for name, (digest, size) in EXPECTED.items():
+        path = source / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != size:
+            raise SystemExit(f"{name}: missing or unexpected size")
+        payload = path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != digest:
+            raise SystemExit(f"{name}: SHA-256 mismatch")
+        verified[name] = payload
+        print(f"{name}: SHA-256 verified ({size} bytes)")
+    manifest = json.loads(verified["manifest.json"])
+    if manifest.get("id") != "hongguo" or manifest.get("version") != "1.0.9" or manifest.get("api") != 1:
+        raise SystemExit("Unexpected module identity, version or API")
+    destination.mkdir(parents=True, exist_ok=True)
+    for name, payload in verified.items():
+        (destination / name).write_bytes(payload)
+    print("Authorized module staged for this build")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-only", action="store_true")
@@ -67,27 +103,20 @@ def main():
     checkout = root / ".private-hongguo-checkout"
     source = checkout / "hongguo"
     destination = root / "assets" / "hongguo"
-    verified = {}
     try:
-        for name, (digest, size) in EXPECTED.items():
-            path = source / name
-            if path.is_symlink() or not path.is_file() or path.stat().st_size != size:
-                raise SystemExit(f"{name}: missing or unexpected size")
-            payload = path.read_bytes()
-            if hashlib.sha256(payload).hexdigest() != digest:
-                raise SystemExit(f"{name}: SHA-256 mismatch")
-            verified[name] = payload
-            print(f"{name}: SHA-256 verified ({size} bytes)")
-        manifest = json.loads(verified["manifest.json"])
-        if manifest.get("id") != "hongguo" or manifest.get("version") != "1.0.9" or manifest.get("api") != 1:
-            raise SystemExit("Unexpected module identity, version or API")
         if not args.verify_only:
-            destination.mkdir(parents=True, exist_ok=True)
-            for name, payload in verified.items():
-                (destination / name).write_bytes(payload)
-            print("Authorized module staged for this build")
+            stage_hongguo_module(source, destination)
             stage_fourkvm_signing(root, source)
         else:
+            # Verify-only still fails closed on a partial/mismatched pair,
+            # but a checkout without the pinned pair only proves deploy-key
+            # access; nothing is staged either way.
+            present = [(source / name).exists() or (source / name).is_symlink()
+                       for name in EXPECTED]
+            if any(present):
+                stage_hongguo_module(source, destination)
+                for name in EXPECTED:
+                    (destination / name).unlink(missing_ok=True)
             print("Deploy-key verification passed; no module staged or artifact uploaded")
     finally:
         if checkout.exists():
