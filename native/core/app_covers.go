@@ -736,6 +736,14 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			if coverSource == sourceDuoduo {
 				attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
 			}
+			if isManifestPresetSource(coverSource) && referer != "" {
+				// kkys/fourkvm cover CDNs may hotlink-reject the site
+				// Referer while serving the same image without one.
+				// Retry once with no Referer, only after a 401/403.
+				attempts = append(attempts, duoduoPosterAttempt{
+					address: drama.Cover, referer: "", rootRefererRetry: true,
+				})
+			}
 			startIndex := 0
 			if coverSource == sourceDuoduo {
 				data, startIndex, err = cache.downloadDuoduoPosterPair(ctx, drama, attempts)
@@ -850,8 +858,10 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 		return nil, err
 	}
 	request.Header.Set("User-Agent", userAgent)
-	request.Header.Set("Referer", referer)
-	request.Header.Set("Accept", "image/jpeg,image/png,image/gif,*/*;q=0.5")
+	if referer != "" {
+		request.Header.Set("Referer", referer)
+	}
+	request.Header.Set("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
 	client := *cache.downloader.client
@@ -859,7 +869,11 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 		if len(via) >= 5 || !validNativeCoverURL(request.URL) {
 			return errors.New("海報重新導向位址無效")
 		}
-		request.Header.Set("Referer", referer)
+		if referer != "" {
+			request.Header.Set("Referer", referer)
+		} else {
+			request.Header.Del("Referer")
+		}
 		return nil
 	}
 	response, err := client.Do(request)

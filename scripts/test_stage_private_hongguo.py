@@ -1,0 +1,72 @@
+"""Tests for fourkvm signing staging from the private checkout."""
+import base64
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+spec = importlib.util.spec_from_file_location(
+    "stage_private_hongguo",
+    Path(__file__).with_name("stage_private_hongguo.py"),
+)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class StageFourkvmSigningTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "native" / "core").mkdir(parents=True)
+        self.source = self.root / "checkout" / "hongguo"
+        self.source.mkdir(parents=True)
+        self.target = self.root / "native" / "core" / "fourkvm_signing_staged.go"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_material(self, raw):
+        material = base64.b64encode(raw).decode()
+        (self.source / "fourkvm-signing.json").write_text(
+            json.dumps({"material": material}), encoding="utf-8"
+        )
+        return material
+
+    def test_stages_valid_material_without_logging_it(self):
+        material = self.write_material(b"synthetic-test-material")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            staged = module.stage_fourkvm_signing(self.root, self.source)
+        self.assertTrue(staged)
+        self.assertIn(material, self.target.read_text(encoding="utf-8"))
+        self.assertNotIn(material, out.getvalue())
+        self.assertNotIn("synthetic", out.getvalue())
+
+    def test_missing_file_stays_fail_closed(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            staged = module.stage_fourkvm_signing(self.root, self.source)
+        self.assertFalse(staged)
+        self.assertFalse(self.target.exists())
+        self.assertIn("fail-closed", out.getvalue())
+
+    def test_invalid_material_fails_build_without_leaking(self):
+        (self.source / "fourkvm-signing.json").write_text(
+            json.dumps({"material": "not!base64!secret"}), encoding="utf-8"
+        )
+        with self.assertRaises(SystemExit) as caught:
+            module.stage_fourkvm_signing(self.root, self.source)
+        self.assertNotIn("secret", str(caught.exception))
+        self.assertFalse(self.target.exists())
+
+    def test_oversized_file_fails_build(self):
+        (self.source / "fourkvm-signing.json").write_bytes(b"x" * 5000)
+        with self.assertRaises(SystemExit):
+            module.stage_fourkvm_signing(self.root, self.source)
+
+
+if __name__ == "__main__":
+    unittest.main()

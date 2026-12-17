@@ -366,6 +366,13 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceHanxiaoquan:
 		fresh, _, err := d.fetchHanxiaoquanDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceKKYS, sourceFourKVM:
+		// Manifest preset sources: poster repair goes through the JS
+		// module detail export (its coverAddress logic), not a native
+		// adapter. Without this case a stale/empty catalogue cover had
+		// no recovery path and the card stayed blank.
+		fresh, _, err := d.fetchManifestDetail(ctx, source, id)
+		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceIkanBot:
 		fresh, err := d.fetchIkanbotCoverDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
