@@ -68,15 +68,21 @@ func TestFourkvmSigningFailClosedAndInjection(t *testing.T) {
 	root := t.TempDir()
 	importPureCorePresets(root)
 	// Without staged/local material the placeholder stays and signing is
-	// reported unconfigured; catalog-side exports still run offline.
+	// reported unconfigured; catalog-side exports still run offline. CI
+	// builds with private staging carry material, so accept that state
+	// too instead of assuming the committed empty default.
 	downloader := &Downloader{cfg: Config{dataDir: root}}
 	reply, err := downloader.invokeManifestPreset(context.Background(),
 		sourceFourKVM, "categories", []any{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply["signingConfigured"] != false {
-		t.Fatalf("signing must fail closed without material: %v", reply)
+	if fourkvmStagedSigningMaterial == "" {
+		if reply["signingConfigured"] != false {
+			t.Fatalf("signing must fail closed without material: %v", reply)
+		}
+	} else if reply["signingConfigured"] != true || reply["signingSource"] != "builtin" {
+		t.Fatalf("staged signing material must report builtin: %v", reply)
 	}
 	rows, _ := reply["items"].([]any)
 	if len(rows) != 5 {
