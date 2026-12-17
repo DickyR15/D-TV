@@ -1299,3 +1299,23 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
     );
   }
 }
+
+
+/// Small fixed settings forms keep every control mounted on TV so focus can
+/// travel beyond the viewport. Other layouts retain their original ListView.
+class TvFixedList extends StatelessWidget {
+  const TvFixedList({super.key, required this.children, required this.padding});
+  final List<Widget> children;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) => AppLayout.isTelevision(context)
+      ? SingleChildScrollView(
+          padding: padding,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
+        )
+      : ListView(padding: padding, children: children);
+}

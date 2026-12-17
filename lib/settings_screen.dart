@@ -10,6 +10,7 @@ import 'core_bridge.dart';
 import 'app_theme.dart';
 import 'app_navigation.dart';
 import 'app_layout.dart';
+import 'remote_widgets.dart';
 import 'local_store.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
@@ -419,7 +420,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           constraints: BoxConstraints(
             maxWidth: Platform.isWindows ? double.infinity : 720,
           ),
-          child: ListView(
+          child: TvFixedList(
             padding: const EdgeInsets.all(16),
             children: [
               ListTile(

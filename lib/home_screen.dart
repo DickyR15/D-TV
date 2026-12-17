@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'app_layout.dart';
 import 'app_update_service.dart';
 import 'update_prompt_dialog.dart';
+import 'playback_failure_panel.dart';
+import 'television_action_dialog.dart';
 import 'app_bottom_navigation.dart';
 import 'core_bridge.dart';
 import 'catalog_filters.dart';
@@ -628,6 +630,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           actions: [
             TextButton(
+              autofocus: AppLayout.isTelevision(context),
               onPressed: () => Navigator.of(dialogContext).pop(),
               child: const Text('知道了'),
             ),
@@ -1718,10 +1721,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _showAboutDtv() async {
     var checkOnStartup = widget.store.checkForUpdatesOnStartup;
+    final television = AppLayout.isTelevision(context);
     final checkNow = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
+        builder: (dialogContext, setDialogState) => television
+            ? TelevisionActionDialog(
+                title: '關於 D TV', icon: Icons.info_outline_rounded,
+                message: '目前版本：${AppLayout.versionOf(context)}\n作者：$appAuthor',
+                initialActionId: 'check-update',
+                actions: [
+                  PlaybackFailureAction(id: 'startup-check',
+                    label: '啟動時檢查更新：${checkOnStartup ? '開' : '關'}',
+                    icon: Icons.settings_rounded,
+                    onPressed: () async {
+                      final previous = checkOnStartup;
+                      setDialogState(() => checkOnStartup = !previous);
+                      try {
+                        await widget.store.setCheckForUpdatesOnStartup(!previous);
+                      } catch (_) {
+                        if (dialogContext.mounted) setDialogState(() => checkOnStartup = previous);
+                      }
+                    }),
+                  PlaybackFailureAction(id: 'check-update', label: '立即檢查更新',
+                    icon: Icons.system_update_alt_rounded,
+                    onPressed: () => Navigator.pop(dialogContext, true)),
+                  PlaybackFailureAction(id: 'close', label: '關閉', icon: Icons.close_rounded,
+                    onPressed: () => Navigator.pop(dialogContext, false)),
+                ],
+              )
+            : AlertDialog(
           title: Row(
             mainAxisSize: MainAxisSize.min,
             children: [

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
 import 'local_store.dart';
+import 'app_layout.dart';
+import 'playback_failure_panel.dart';
+import 'television_action_dialog.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
 import 'widgets.dart';
@@ -27,9 +30,24 @@ Future<void> showDramaActions(
     if (history && store.watched(drama.id) != null)
       ('removeHistory', '刪除這條觀看記錄', Icons.history_toggle_off),
   ];
+  final television = AppLayout.isTelevision(context);
   final choice = await showDialog<String>(
     context: context,
-    builder: (context) => Focus(
+    builder: (context) => television
+        ? TelevisionActionDialog(
+            title: uiTraditional(drama.title),
+            icon: Icons.more_horiz_rounded,
+            initialActionId: 'favorite',
+            actionKeyPrefix: 'drama-action-',
+            actions: [
+              for (final (id, label, icon) in choices)
+                PlaybackFailureAction(id: id, label: label, icon: icon,
+                    onPressed: () => Navigator.pop(context, id)),
+              PlaybackFailureAction(id: 'cancel', label: '取消', icon: Icons.arrow_back_rounded,
+                  onPressed: () => Navigator.pop(context)),
+            ],
+          )
+        : Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: (_, event) => RemoteActivationKeyGuard.handle(event)

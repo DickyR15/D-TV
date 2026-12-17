@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'app_layout.dart';
+import 'remote_widgets.dart';
 import 'catalog_browser.dart';
 import 'core_bridge.dart';
 import 'local_store.dart';
@@ -184,6 +185,7 @@ class _ResourceSettingsScreenState extends State<ResourceSettingsScreen> {
         ),
         actions: [
           TextButton(
+            autofocus: AppLayout.isTelevision(context),
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: const Text('取消'),
           ),
@@ -233,7 +235,7 @@ class _ResourceSettingsScreenState extends State<ResourceSettingsScreen> {
         : Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
-              child: ListView(
+              child: TvFixedList(
                 padding: const EdgeInsets.all(20),
                 children: [
                   if (_busy || _testingConnection || _clearingCache)

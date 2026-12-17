@@ -428,6 +428,7 @@ class _DetailScreenState extends State<DetailScreen> {
               ),
               actions: [
                 TextButton(
+                  autofocus: AppLayout.isTelevision(context),
                   onPressed: () => Navigator.pop(dialogContext),
                   child: const Text('關閉'),
                 ),

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
 import 'catalog_sort.dart';
+import 'app_layout.dart';
+import 'playback_failure_panel.dart';
+import 'television_action_dialog.dart';
 
 String _formatLoadedCount(int count) => count.toString().replaceAllMapped(
   RegExp(r'\B(?=(\d{3})+(?!\d))'),
@@ -13,7 +16,36 @@ Future<CatalogView?> chooseCatalogView(
   Set<CatalogSort>? availableSorts,
   bool showReleaseFilter = true,
   int? loadedCount,
-}) => showModalBottomSheet<CatalogView>(
+}) {
+  if (AppLayout.isTelevision(context)) {
+    final sorts = availableSorts ?? CatalogSort.values.toSet();
+    return showDialog<CatalogView>(
+      context: context,
+      builder: (dialogContext) => TelevisionActionDialog(
+        title: '排序與篩選',
+        message: loadedCount == null ? '' : '目前已載入 ${_formatLoadedCount(loadedCount)} 部',
+        initialActionId: 'sort-${current.sort.name}',
+        actions: [
+          for (final sort in CatalogSort.values.where(sorts.contains))
+            PlaybackFailureAction(
+              id: 'sort-${sort.name}', label: '排序：${sort.label}',
+              icon: Icons.sort_rounded, selected: current.sort == sort,
+              onPressed: () => Navigator.pop(dialogContext, current.copyWith(sort: sort)),
+            ),
+          if (showReleaseFilter)
+            for (final entry in const {'': '全部', 'ongoing': '連載中', 'finished': '已完結', 'unknown': '未知'}.entries)
+              PlaybackFailureAction(
+                id: 'release-${entry.key}', label: '連載狀態：${entry.value}',
+                icon: Icons.filter_list_rounded, selected: current.release == entry.key,
+                onPressed: () => Navigator.pop(dialogContext, current.copyWith(release: entry.key)),
+              ),
+          PlaybackFailureAction(id: 'cancel', label: '取消', icon: Icons.arrow_back_rounded,
+              onPressed: () => Navigator.pop(dialogContext)),
+        ],
+      ),
+    );
+  }
+  return showModalBottomSheet<CatalogView>(
   context: context,
   showDragHandle: true,
   isScrollControlled: true,
@@ -94,3 +126,4 @@ Future<CatalogView?> chooseCatalogView(
     );
   },
 );
+}

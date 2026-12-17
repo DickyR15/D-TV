@@ -30,6 +30,8 @@ class PlaybackFailurePanel extends StatefulWidget {
     required this.actions,
     this.message = '',
     this.icon = Icons.play_disabled_rounded,
+    this.initialActionId,
+    this.actionKeyPrefix = 'failure-action-',
   });
 
   final bool television;
@@ -37,6 +39,8 @@ class PlaybackFailurePanel extends StatefulWidget {
   final String message;
   final IconData icon;
   final List<PlaybackFailureAction> actions;
+  final String? initialActionId;
+  final String actionKeyPrefix;
 
   @override
   State<PlaybackFailurePanel> createState() => _PlaybackFailurePanelState();
@@ -74,7 +78,10 @@ class _PlaybackFailurePanelState extends State<PlaybackFailurePanel> {
           !(ModalRoute.of(context)?.isCurrent ?? true)) return;
       if (widget.actions.any((action) => _node(action.id).hasFocus)) return;
       final selected = widget.actions.where((action) => action.selected);
-      _node(selected.isEmpty ? widget.actions.first.id : selected.first.id)
+      final initial = widget.initialActionId;
+      _node(initial != null && widget.actions.any((a) => a.id == initial)
+              ? initial
+              : selected.isEmpty ? widget.actions.first.id : selected.first.id)
           .requestFocus();
     });
   }
@@ -87,7 +94,8 @@ class _PlaybackFailurePanelState extends State<PlaybackFailurePanel> {
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter ||
         key == LogicalKeyboardKey.select ||
-        key == LogicalKeyboardKey.space) {
+        key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.gameButtonA) {
       // Activate once on release. A held OK cannot select an option in the
       // child dialog that it just opened.
       if (event is KeyDownEvent && _activationKey == null && index >= 0) {
@@ -169,7 +177,7 @@ class _PlaybackFailurePanelState extends State<PlaybackFailurePanel> {
                             width: width,
                             child: widget.television
                                 ? RemoteTarget(
-                                    key: ValueKey('failure-action-${action.id}'),
+                                    key: ValueKey('${widget.actionKeyPrefix}${action.id}'),
                                     focusNode: _node(action.id),
                                     selected: action.selected,
                                     outlined: true,
@@ -190,7 +198,7 @@ class _PlaybackFailurePanelState extends State<PlaybackFailurePanel> {
                                     ),
                                   )
                                 : FilledButton.tonalIcon(
-                                    key: ValueKey('failure-action-${action.id}'),
+                                    key: ValueKey('${widget.actionKeyPrefix}${action.id}'),
                                     onPressed: action.onPressed,
                                     icon: Icon(action.icon),
                                     label: Text(action.label),

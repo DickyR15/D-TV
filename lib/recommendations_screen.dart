@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'catalog_filters.dart';
+import 'app_layout.dart';
+import 'remote_widgets.dart';
 import 'core_bridge.dart';
 import 'detail_screen.dart';
 import 'local_store.dart';
@@ -137,6 +139,40 @@ class _RecommendationsScreenState extends State<RecommendationsScreen> {
     _load();
   }
 
+  Widget _recommendationsFooter() => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+    child: Center(
+      child: _more
+          ? const CircularProgressIndicator()
+          : _hasMore
+          ? OutlinedButton.icon(onPressed: () => _load(more: true),
+              icon: const Icon(Icons.auto_awesome_rounded), label: const Text('繼續推薦'))
+          : TextButton(onPressed: () => _load(force: true),
+              child: const Text('本輪推薦已看完，重新整理以取得新推薦')),
+    ),
+  );
+
+  Widget _televisionGrid(BuildContext context, double width) {
+    final columns = width >= 620 ? 5 : width >= 420 ? 3 : 2;
+    final tileWidth = ((width - 36 - (columns - 1) * 14) / columns).clamp(24.0, double.infinity).toDouble();
+    return RemoteGrid(
+      key: const ValueKey('tv-recommendations-grid'),
+      itemKeys: _items.map((drama) => drama.id).toList(),
+      columns: columns,
+      itemExtent: DramaTile.extentFor(context, (tileWidth - 14).clamp(16.0, double.infinity).toDouble()) + 14,
+      controller: _scroll,
+      footer: _recommendationsFooter(),
+      padding: const EdgeInsets.fromLTRB(18, 2, 18, 18),
+      itemBuilder: (_, index, node, onFocus) {
+        final drama = _items[index];
+        return DramaTile(
+          key: ValueKey(drama.id), drama: drama, repository: widget.repository,
+          focusNode: node, onFocus: onFocus, onTap: () => _openDramaDetails(drama),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final refresh = RefreshAction(
@@ -199,7 +235,9 @@ class _RecommendationsScreenState extends State<RecommendationsScreen> {
                   onRetry: () => _load(force: true),
                 )
               : LayoutBuilder(
-                  builder: (context, constraints) => RefreshIndicator(
+                  builder: (context, constraints) => AppLayout.isTelevision(context)
+                      ? _televisionGrid(context, constraints.maxWidth)
+                      : RefreshIndicator(
                     onRefresh: () => _load(force: true),
                     child: CustomScrollView(
                       controller: _scroll,
@@ -226,27 +264,7 @@ class _RecommendationsScreenState extends State<RecommendationsScreen> {
                             }, childCount: _items.length),
                           ),
                         ),
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                            child: Center(
-                              child: _more
-                                  ? const CircularProgressIndicator()
-                                  : _hasMore
-                                  ? OutlinedButton.icon(
-                                      onPressed: () => _load(more: true),
-                                      icon: const Icon(
-                                        Icons.auto_awesome_rounded,
-                                      ),
-                                      label: const Text('繼續推薦'),
-                                    )
-                                  : TextButton(
-                                      onPressed: () => _load(force: true),
-                                      child: const Text('本輪推薦已看完，重新整理以取得新推薦'),
-                                    ),
-                            ),
-                          ),
-                        ),
+                        SliverToBoxAdapter(child: _recommendationsFooter()),
                       ],
                     ),
                   ),

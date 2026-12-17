@@ -798,7 +798,7 @@ class _ProfileEditorState extends State<ProfileEditor> {
         child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 640),
-          child: ListView(
+          child: TvFixedList(
           padding: const EdgeInsets.all(20),
           children: [
             FocusTraversalOrder(

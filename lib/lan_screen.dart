@@ -629,6 +629,7 @@ class _LanDevicesState extends State<_LanDevices> {
                   icon: const Icon(Icons.refresh_rounded),
                 ),
                 IconButton(
+                  autofocus: AppLayout.isTelevision(context),
                   tooltip: '關閉',
                   onPressed: () => Navigator.pop(context),
                   icon: const Icon(Icons.close_rounded),
@@ -664,7 +665,7 @@ class _LanDevicesState extends State<_LanDevices> {
                 for (final peer in peers)
                   Card(
                     child: ListTile(
-                      autofocus: peers.length == 1,
+                      autofocus: !AppLayout.isTelevision(context) && peers.length == 1,
                       minVerticalPadding: 16,
                       leading: Icon(lanDeviceIcon(peer.kind)),
                       title: Text(

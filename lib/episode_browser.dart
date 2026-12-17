@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_layout.dart';
+import 'back_safe_dialog.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
 
@@ -30,6 +31,7 @@ class EpisodeRangeBar extends StatelessWidget {
 
   Future<void> _jump(BuildContext context) async {
     final controller = TextEditingController();
+    final television = AppLayout.isTelevision(context);
     String? error;
     final index = await showDialog<int>(
       context: context,
@@ -47,7 +49,7 @@ class EpisodeRangeBar extends StatelessWidget {
             }
           }
 
-          return AlertDialog(
+          final dialog = AlertDialog(
             title: Text(movieOptions ? '跳轉到指定片源' : '跳轉到指定集數'),
             content: TextField(
               controller: controller,
@@ -68,6 +70,9 @@ class EpisodeRangeBar extends StatelessWidget {
               ),
             ],
           );
+          return television
+              ? BackSafeDialog(autofocus: false, child: RemoteTextInput(child: dialog))
+              : dialog;
         },
       ),
     );

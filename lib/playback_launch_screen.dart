@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'core_bridge.dart';
+import 'app_layout.dart';
 import 'follow_state.dart';
 import 'local_store.dart';
 import 'models.dart';
@@ -151,6 +152,7 @@ class _PlaybackLaunchScreenState extends State<PlaybackLaunchScreen> {
             content: const Text('站源可能只提供試看或限制播放。'),
             actions: [
               TextButton(
+                autofocus: AppLayout.isTelevision(context),
                 onPressed: () => Navigator.pop(context, false),
                 child: const Text('取消'),
               ),
