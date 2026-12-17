@@ -102,3 +102,42 @@ class PlaybackSustainedBuffering {
     return sustained;
   }
 }
+
+/// CDN hosts that recently starved a Hongguo episode (sustained buffering
+/// at ~0.25x throughput in the 2026-12-17 device log). The JS module picks
+/// one URL from main/backup candidates per resolve, so a refresh can land
+/// back on the same slow host; remembering it lets the next resolve prefer
+/// a different backup route. Entries expire so a recovered host is not
+/// avoided forever, and only the hostname is kept (never a full URL).
+class HongguoStarvedHosts {
+  HongguoStarvedHosts({DateTime Function()? now}) : _now = now ?? DateTime.now;
+  static final shared = HongguoStarvedHosts();
+  static const ttl = Duration(minutes: 10);
+  static const maxEntries = 16;
+  final DateTime Function() _now;
+  final _until = <String, DateTime>{};
+
+  static String hostOf(String url) => Uri.tryParse(url)?.host.toLowerCase() ?? '';
+
+  void record(String url) {
+    final host = hostOf(url);
+    if (host.isEmpty) return;
+    _prune();
+    if (_until.length >= maxEntries && !_until.containsKey(host)) {
+      _until.remove(_until.keys.first);
+    }
+    _until[host] = _now().add(ttl);
+  }
+
+  bool isStarved(String url) {
+    final host = hostOf(url);
+    if (host.isEmpty) return false;
+    _prune();
+    return _until.containsKey(host);
+  }
+
+  void _prune() {
+    final now = _now();
+    _until.removeWhere((_, until) => !now.isBefore(until));
+  }
+}

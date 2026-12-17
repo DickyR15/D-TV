@@ -20,7 +20,7 @@ type nativePlaybackChoice struct {
 	task             Task
 	requestedQuality int
 	earlyRefreshUsed bool
- manifestScript string // in-memory verified module snapshot, never part of nativePlan
+	manifestScript   string // in-memory verified module snapshot, never part of nativePlan
 }
 
 // After three consecutive failed routes, resolve fresh signed URLs once but
@@ -86,12 +86,6 @@ func nativePlaybackChoices(media providerMedia, quality int) nativePlaybackChoic
 		}
 		choice.media = filtered
 	}
-	// Lazy Guipian page routes are only resolved after the primary fails.
-	for _, page := range media.guipianPendingPages {
-		if guipianPlayURL(page) != "" {
-			choice.media = append(choice.media, providerMedia{URL: page, guipianPage: page})
-		}
-	}
 	return choice
 }
 
@@ -113,29 +107,6 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	}
 	media := choice.media[choice.index]
 	var err error
-	if media.guipianPage != "" {
-		// A fallback page is not a media URL. Resolve it only when selected.
-		if engine.downloader == nil {
-			return nativePlan{}, errors.New("鬼片備援線路尚未初始化")
-		}
-		choice.media = append([]providerMedia(nil), choice.media...)
-		for media.guipianPage != "" {
-			resolved, resolveErr := engine.downloader.resolveGuipianFallbackPage(ctx, media.guipianPage)
-			if resolveErr == nil {
-				media = resolved
-				choice.media[choice.index] = media
-				break
-			}
-			if ctx.Err() != nil {
-				return nativePlan{}, ctx.Err()
-			}
-			choice.index++
-			if choice.index >= len(choice.media) {
-				return nativePlan{}, resolveErr
-			}
-			media = choice.media[choice.index]
-		}
-	}
 	if !isProviderHTTPMediaURL(media.URL) {
 		return nativePlan{}, errors.New("片源未提供有效的播放網址")
 	}
@@ -145,7 +116,7 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	}
 	plan := nativePlan{
 		FullEpisodeUnverified: media.fullEpisodeUnverified,
-		URL:       media.URL, Headers: map[string]string{"User-Agent": userAgent, "Referer": media.Referer},
+		URL:                   media.URL, Headers: map[string]string{"User-Agent": userAgent, "Referer": media.Referer},
 		Key: hex.EncodeToString(media.CENCKey), Quality: media.Quality, Qualities: choice.qualities,
 		RouteIndex: choice.index, RouteCount: len(choice.media), Session: hex.EncodeToString(tokenBytes),
 	}
@@ -321,8 +292,8 @@ func (engine *nativeEngine) nativeRefreshPlaybackAfterFailures(
 	attempted := previous.media[:attemptedEnd]
 	remaining := append([]providerMedia(nil), previous.media[attemptedEnd:]...)
 
-	resolveCtx:=engine.manifestPlaybackRefreshContext(ctx,previous)
- freshMedia, err := engine.downloader.resolveProviderMedia(resolveCtx, previous.task)
+	resolveCtx := engine.manifestPlaybackRefreshContext(ctx, previous)
+	freshMedia, err := engine.downloader.resolveProviderMedia(resolveCtx, previous.task)
 	if ctx.Err() != nil {
 		return nativePlan{}, ctx.Err()
 	}
@@ -511,7 +482,7 @@ func nativeMergeRefreshedPlaybackChoice(
 	}
 	fresh.qualities = nativeMergePlaybackQualities(fresh.qualities, previous.qualities)
 	fresh.task = previous.task
- fresh.manifestScript=previous.manifestScript
+	fresh.manifestScript = previous.manifestScript
 	fresh.requestedQuality = previous.requestedQuality
 	fresh.earlyRefreshUsed = true
 	fresh.index = 0

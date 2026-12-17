@@ -40,7 +40,27 @@ import (
 //go:embed source_modules/hongguo_preset.js
 var hongguoPresetScript string
 
+//go:embed source_modules/guipian_preset.js
+var guipianPresetScript string
+
+//go:embed source_modules/kkys_preset.js
+var kkysPresetScript string
+
+//go:embed source_modules/fourkvm_preset.js
+var fourkvmPresetScript string
+
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
+const guipianPresetSHA256 = "bc3ea099ebadc172435477ddaacd24bd67870679979b3c8253e0ef3359b11248"
+const kkysPresetSHA256 = "eab3c6e713ba7afe9a993ac9c5a7005106eb2d4511a41fb8c1e098cc2d884a25"
+const fourkvmPresetSHA256 = "5a2fc112fb4e77731d80558bb2e2026cae72eb22c56e1e8bc09e3927aac9f98f"
+
+// fourkvmSigningPlaceholder replaces the module's hardcoded site signing
+// constant in the bundled copy. The real material is injected by the host
+// (staged build value or a local .signing/fourkvm.json override) only into
+// the hash-verified bundled script, mirroring the Hongguo signing model;
+// without material the module's playback signing fails closed while
+// catalog/search/detail keep working.
+const fourkvmSigningPlaceholder = "__DTV_FOURKVM_SIGN_SECRET__"
 
 type pureCorePreset struct {
 	ID              string   `json:"id"`
@@ -51,7 +71,13 @@ type pureCorePreset struct {
 	ApprovedDomains []string `json:"approvedDomains"`
 	MediaDomains    []string `json:"mediaDomains"`
 	DefaultEnabled  bool     `json:"defaultEnabled"`
-	script          string
+	// Kind selects the JS contract: "" / "catpaw" for the Hongguo spider
+	// shape, "manifest" for Manifest API 1 modules (guipian/kkys/fourkvm).
+	Kind string `json:"kind,omitempty"`
+	// Categories mirrors the manifest module's categories() for offline
+	// category validation; the module remains the source of truth at runtime.
+	Categories []nativeCategory `json:"-"`
+	script     string
 }
 
 func pureCorePresets() []pureCorePreset {
@@ -74,6 +100,65 @@ func pureCorePresets() []pureCorePreset {
 		},
 		DefaultEnabled: true,
 		script:         hongguoPresetScript,
+	}, {
+		ID:              sourceGuipian,
+		Name:            "鬼片",
+		Version:         "1.0.268",
+		SHA256:          guipianPresetSHA256,
+		Kind:            "manifest",
+		Features:        []string{"search", "categories"},
+		ApprovedDomains: []string{"guipianwu.com"},
+		MediaDomains:    []string{"guipianwu.com"},
+		DefaultEnabled:  true,
+		Categories: []nativeCategory{
+			{ID: "3", Name: "恐怖片"}, {ID: "6", Name: "大陆鬼片"},
+			{ID: "7", Name: "日韩鬼片"}, {ID: "8", Name: "林正英鬼片"},
+			{ID: "9", Name: "港台鬼片"}, {ID: "10", Name: "泰国鬼片"},
+			{ID: "11", Name: "欧美鬼片"}, {ID: "31", Name: "剧情片"},
+			{ID: "12", Name: "国产剧"}, {ID: "13", Name: "美剧"},
+			{ID: "14", Name: "韩剧"}, {ID: "15", Name: "日剧"},
+			{ID: "16", Name: "泰剧"}, {ID: "17", Name: "港台剧"},
+			{ID: "18", Name: "其他剧"}, {ID: "23", Name: "日韩动漫"},
+			{ID: "24", Name: "国产动漫"}, {ID: "25", Name: "欧美动漫"},
+			{ID: "26", Name: "港台动漫"},
+		},
+		script: guipianPresetScript,
+	}, {
+		ID:       sourceKKYS,
+		Name:     "可可影視",
+		Version:  "1.0.501",
+		SHA256:   kkysPresetSHA256,
+		Kind:     "manifest",
+		Features: []string{"search", "categories"},
+		ApprovedDomains: []string{
+			"kkys20.com", "kkys24.com", "kkys25.com", "kkys26.com",
+			"jzxjlj.com",
+		},
+		MediaDomains:   []string{"kkys20.com", "jzxjlj.com"},
+		DefaultEnabled: true,
+		Categories: []nativeCategory{
+			{ID: "1", Name: "電影"}, {ID: "2", Name: "連續劇"},
+			{ID: "3", Name: "動漫"}, {ID: "4", Name: "綜藝紀錄"},
+			{ID: "6", Name: "短劇"},
+		},
+		script: kkysPresetScript,
+	}, {
+		ID:       sourceFourKVM,
+		Name:     "4K影視",
+		Version:  "1.1.4",
+		SHA256:   fourkvmPresetSHA256,
+		Kind:     "manifest",
+		Features: []string{"search", "suggestions", "recommendations", "categories"},
+		ApprovedDomains: []string{
+			"4kvm.net", "staticimgjs.org", "baidu.com", "douyinbit.com",
+		},
+		MediaDomains:   []string{"4kvm.net"},
+		DefaultEnabled: true,
+		Categories: []nativeCategory{
+			{ID: "1", Name: "電影"}, {ID: "2", Name: "電視劇"},
+			{ID: "3", Name: "動漫"}, {ID: "4", Name: "綜藝"},
+		},
+		script: fourkvmPresetScript,
 	}}
 }
 
@@ -235,7 +320,11 @@ func injectSigning(script, dir, id string) (string, string) {
 		len(body) <= 8<<10 {
 		var cfg localSigningConfig
 		if json.Unmarshal(body, &cfg) == nil {
-			if out, ok := applySigningConfig(script, cfg); ok {
+			if id == sourceFourKVM {
+				if out, ok := applyFourkvmSigning(script, cfg.Material); ok {
+					return out, "local"
+				}
+			} else if out, ok := applySigningConfig(script, cfg); ok {
 				return out, "local"
 			}
 		}
@@ -245,7 +334,37 @@ func injectSigning(script, dir, id string) (string, string) {
 			return out, "builtin"
 		}
 	}
+	if id == sourceFourKVM {
+		if out, ok := applyFourkvmSigning(script, fourkvmStagedSigningMaterial); ok {
+			return out, "builtin"
+		}
+	}
 	return script, ""
+}
+
+// applyFourkvmSigning substitutes the site signing material (base64 in
+// storage, raw string in the script) into the placeholder. Only printable
+// ASCII without quote/backslash is accepted, so the injected bytes cannot
+// break out of the JS string literal. The value is never logged.
+func applyFourkvmSigning(script, materialB64 string) (string, bool) {
+	if !strings.Contains(script, fourkvmSigningPlaceholder) {
+		return script, false
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(materialB64))
+	if err != nil || len(raw) < 8 || len(raw) > 128 ||
+		base64.StdEncoding.EncodeToString(raw) != strings.TrimSpace(materialB64) {
+		return script, false
+	}
+	for _, b := range raw {
+		if b < 0x21 || b > 0x7e || b == '"' || b == '\\' {
+			return script, false
+		}
+	}
+	out := strings.Replace(script, fourkvmSigningPlaceholder, string(raw), 1)
+	if strings.Contains(out, fourkvmSigningPlaceholder) {
+		return script, false
+	}
+	return out, true
 }
 
 func pureCoreFileSHA256(path string) (string, []byte, bool) {
@@ -365,7 +484,7 @@ func importPureCorePresets(root string) map[string]any {
 			entry["version"] = current.Version
 			entry["enabled"] = true
 			entry["signingConfigured"] = current.SigningConfigured &&
-				!strings.Contains(string(actualBody), "__THL_HONGGUO_SIGNING_")
+				!pureCoreScriptHasPlaceholder(preset, string(actualBody))
 			entry["signingSource"] = ""
 			if entry["signingConfigured"] == true {
 				entry["signingSource"] = current.SigningSource
@@ -394,7 +513,7 @@ func importPureCorePresets(root string) map[string]any {
 			}
 			entry["enabled"] = true
 			entry["signingConfigured"] = current.SigningConfigured &&
-				!strings.Contains(string(actualBody), "__THL_HONGGUO_SIGNING_")
+				!pureCoreScriptHasPlaceholder(preset, string(actualBody))
 			entry["signingSource"] = ""
 			if entry["signingConfigured"] == true {
 				entry["signingSource"] = current.SigningSource
@@ -500,6 +619,13 @@ func importPureCorePresets(root string) map[string]any {
 	return status
 }
 
+func pureCoreScriptHasPlaceholder(preset pureCorePreset, script string) bool {
+	if preset.ID == sourceFourKVM {
+		return strings.Contains(script, fourkvmSigningPlaceholder)
+	}
+	return strings.Contains(script, "__THL_HONGGUO_SIGNING_")
+}
+
 func pureCorePresetByID(id string) (pureCorePreset, bool) {
 	for _, preset := range pureCorePresets() {
 		if preset.ID == id {
@@ -567,16 +693,27 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	// Danmaku was removed from D-TV in an earlier version and must not
 	// be reintroduced: the JS danmaku() interface is deliberately not
 	// in this allowlist, so it can never be invoked by the host.
-	switch method {
-	case "meta", "home", "homeVod", "category", "search", "detail", "play",
-		"suggestions", "rankingBoards", "rankings", "recommendations",
-		"seriesSeasons", "feed", "accountRequest", "accountParse":
-	default:
-		return nil, errors.New("不支援的模組函式")
-	}
 	preset, ok := pureCorePresetByID(id)
 	if !ok {
 		return nil, errors.New("未知模組")
+	}
+	if preset.Kind == "manifest" {
+		switch method {
+		case "categories", "filters", "validCategory", "catalogPage",
+			"search", "detail", "resolveMedia", "suggestions",
+			"recommendations", "validRecommendation", "coverAddress",
+			"needsExtraMetadata", "extraMetadata":
+		default:
+			return nil, errors.New("不支援的模組函式")
+		}
+	} else {
+		switch method {
+		case "meta", "home", "homeVod", "category", "search", "detail", "play",
+			"suggestions", "rankingBoards", "rankings", "recommendations",
+			"seriesSeasons", "feed", "accountRequest", "accountParse":
+		default:
+			return nil, errors.New("不支援的模組函式")
+		}
 	}
 	// Signing-cache refresh (THLRedGuo _refreshSigningCache equivalent):
 	// re-running the import re-reads the signing config (local override,
@@ -631,12 +768,12 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	if current.Version != preset.Version {
 		// A newer local module carries its own signing state.
 		signingConfigured = current.SigningConfigured &&
-			!strings.Contains(script, "__THL_HONGGUO_SIGNING_")
+			!pureCoreScriptHasPlaceholder(preset, script)
 		if signingConfigured {
 			signingSource = current.SigningSource
 		}
 	}
-	if signingConfigured && strings.Contains(script, "__THL_HONGGUO_SIGNING_") {
+	if signingConfigured && pureCoreScriptHasPlaceholder(preset, script) {
 		return nil, errors.New("模組簽章設定不完整")
 	}
 	// Trusted = installed bytes are exactly the bundled preset
@@ -657,6 +794,37 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		if !strings.Contains(script, method) {
 			return nil, errors.New("目前模組版本不支援帳號介面")
 		}
+	}
+	if preset.Kind == "manifest" {
+		raw, err := jsworker.EvaluateManifestModule(ctx, jsworker.ModuleRequest{
+			Script: script, Source: id, Method: method, Args: args,
+			ApprovedDomains: preset.ApprovedDomains, Transport: transport,
+			Cache: sharedManifestModuleCache,
+		})
+		if err != nil {
+			return nil, err
+		}
+		var reply map[string]any
+		if json.Unmarshal([]byte(raw), &reply) != nil || reply == nil {
+			// categories()/filters() return bare arrays.
+			var rows []any
+			if json.Unmarshal([]byte(raw), &rows) == nil {
+				reply = map[string]any{"items": rows}
+			} else {
+				var value any
+				if json.Unmarshal([]byte(raw), &value) != nil {
+					return nil, errors.New("模組回傳格式無效")
+				}
+				reply = map[string]any{"value": value}
+			}
+		}
+		scrubPureCoreReply(reply)
+		reply["module"] = id
+		reply["version"] = current.Version
+		reply["signingConfigured"] = signingConfigured
+		reply["signingSource"] = signingSource
+		reply["trusted"] = trusted
+		return reply, nil
 	}
 	domains, err := normalizeApprovedDomains(preset.ApprovedDomains)
 	if err != nil {

@@ -989,10 +989,12 @@ class _PlayerScreenState extends State<PlayerScreen>
         rate: state.rate,
       )) {
         _bufferRecoveryActive = true;
+        HongguoStarvedHosts.shared.record(plan.url);
         DiaryService.add(
           '[Recovery] sustained_buffering generation=$_generation '
           'positionMs=${state.position.inMilliseconds} '
-          'bufferEndMs=${state.buffer.inMilliseconds}',
+          'bufferEndMs=${state.buffer.inMilliseconds} '
+          'starvedHost=${HongguoStarvedHosts.hostOf(plan.url)}',
         );
         unawaited(_recover(reason: 'sustained_buffering'));
         return;

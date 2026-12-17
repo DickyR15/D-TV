@@ -921,7 +921,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		return result, nil
 	}
 	if query != "" && source == sourceGuipian {
-		items, more, err := d.fetchGuipianCatalogPage(ctx, page, "", query)
+		items, more, err := d.fetchManifestCatalog(ctx, sourceGuipian, page, "", query)
 		if err != nil {
 			return result, err
 		}
@@ -932,9 +932,13 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		return result, nil
 	}
 	if query != "" && (source == sourceFourKVM || source == sourceKKYS) {
-		items, more, err := d.fetchPublicVideoCatalog(ctx, source, page, "", query)
-		if err != nil { return result, err }
-		for _, drama := range items { result.Items = append(result.Items, nativeNormalize(drama)) }
+		items, more, err := d.fetchManifestCatalog(ctx, source, page, "", query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
 		result.HasMore = more
 		return result, nil
 	}
@@ -1076,9 +1080,9 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	case sourceHeitao:
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
 	case sourceGuipian:
-		items, result.HasMore, err = d.fetchGuipianCatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchManifestCatalog(ctx, sourceGuipian, page, category, "")
 	case sourceFourKVM, sourceKKYS:
-		items, result.HasMore, err = d.fetchPublicVideoCatalog(ctx, source, page, category, "")
+		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "")
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
 	case sourceIkanBot:
@@ -1186,9 +1190,9 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 			ctx, sourceID, lookupSourceID, drama.Title,
 		)
 	case sourceGuipian:
-		raw, chapters, err = engine.downloader.fetchGuipianDetail(ctx, sourceID)
+		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, sourceGuipian, sourceID)
 	case sourceFourKVM, sourceKKYS:
-		raw, chapters, err = engine.downloader.fetchPublicVideoDetail(ctx, source, sourceID)
+		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:

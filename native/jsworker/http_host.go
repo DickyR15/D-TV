@@ -263,6 +263,13 @@ func buildPublicFetch(parent context.Context, host, raw string) (*http.Request, 
 }
 
 func performPublicFetch(parent context.Context, client *http.Client, host, raw string) (fetchResult, error) {
+	return performPublicFetchMode(parent, client, host, raw, false, false)
+}
+
+// exposeLocationQuery is only for the manifest module host, which follows
+// redirects itself and re-validates every hop against approved domains.
+// The CatPaw fetch surface keeps query-bearing locations hidden.
+func performPublicFetchMode(parent context.Context, client *http.Client, host, raw string, exposeLocationQuery, tolerateTruncated bool) (fetchResult, error) {
 	var out fetchResult
 	request, cancel, err := buildPublicFetch(parent, host, raw)
 	defer cancel()
@@ -303,7 +310,8 @@ func performPublicFetch(parent context.Context, client *http.Client, host, raw s
 	}
 	if redirect {
 		if location, e := response.Location(); e == nil {
-			if u, e := allowedApprovedURL(location.String(), domains); e == nil && u.RawQuery == "" && !u.ForceQuery {
+			if u, e := allowedApprovedURL(location.String(), domains); e == nil &&
+				(exposeLocationQuery || u.RawQuery == "" && !u.ForceQuery) {
 				out.Headers["location"] = u.String()
 			}
 		}
@@ -313,7 +321,19 @@ func performPublicFetch(parent context.Context, client *http.Client, host, raw s
 		return out, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, HTTPBodyLimit+1))
-	if err != nil || len(body) > HTTPBodyLimit || !utf8.Valid(body) {
+	if err != nil {
+		if !(tolerateTruncated && errors.Is(err, io.ErrUnexpectedEOF) && len(body) > 0) {
+			return fetchResult{}, fetchFail("DTV_FETCH_RESPONSE_INVALID")
+		}
+		// Truncation can land mid-rune; keep the valid UTF-8 prefix.
+		for len(body) > 0 && !utf8.Valid(body) {
+			body = body[:len(body)-1]
+		}
+		if len(body) == 0 {
+			return fetchResult{}, fetchFail("DTV_FETCH_RESPONSE_INVALID")
+		}
+	}
+	if len(body) > HTTPBodyLimit || !utf8.Valid(body) {
 		return fetchResult{}, fetchFail("DTV_FETCH_RESPONSE_INVALID")
 	}
 	out.Body = string(body)

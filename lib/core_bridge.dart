@@ -10,6 +10,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import 'models.dart';
+import 'playback_sustained_buffering.dart';
 import 'background_downloads.dart';
 import 'local_store.dart';
 import 'app_build.dart';
@@ -1060,18 +1061,30 @@ class NativeRepository extends AppRepository {
         !RegExp(r'^[1-9][0-9]{0,29}$').hasMatch(episode.id)) {
       throw AppFailure('紅果分集資訊無效，請重新整理詳情');
     }
-    final reply = await _pureInvoke('play', [
-      episode.playLine.isEmpty ? '官方直链' : episode.playLine,
-      '${seriesId}_${episode.id}',
-      [
-        {'seriesId': seriesId, 'quality': quality},
-      ],
-    ], readScope: readScope);
-    try {
-      return PureCoreAdapter.playbackPlan(reply);
-    } on FormatException catch (error) {
-      throw AppFailure(error.message);
+    // Backup-route selection: the module returns one URL from its
+    // main/backup candidates. If that CDN host recently starved this
+    // device, re-resolve a bounded number of times hoping for a backup
+    // host; if every resolve lands on the starved host, keep the last
+    // plan (existing refresh/lower-quality recovery still applies).
+    PlaybackPlan? lastPlan;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final reply = await _pureInvoke('play', [
+        episode.playLine.isEmpty ? '官方直链' : episode.playLine,
+        '${seriesId}_${episode.id}',
+        [
+          {'seriesId': seriesId, 'quality': quality},
+        ],
+      ], readScope: readScope);
+      try {
+        lastPlan = PureCoreAdapter.playbackPlan(reply);
+      } on FormatException catch (error) {
+        throw AppFailure(error.message);
+      }
+      if (!HongguoStarvedHosts.shared.isStarved(lastPlan.url)) {
+        return lastPlan;
+      }
     }
+    return lastPlan!;
   }
 
   Future<Map<String, dynamic>> pureCoreInvoke(

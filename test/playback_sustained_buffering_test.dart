@@ -91,4 +91,15 @@ void main() {
       requestedQuality: 0,
     ), isNull);
   });
+
+  test('starved host registry records, matches by host and expires', () {
+    var now = DateTime(2026, 12, 17, 19, 0);
+    final registry = HongguoStarvedHosts(now: () => now);
+    registry.record('https://slow-cdn.example.net/path/episode.mp4?token=x');
+    expect(registry.isStarved('https://slow-cdn.example.net/other.mp4'), isTrue);
+    expect(registry.isStarved('https://fast-cdn.example.net/episode.mp4'), isFalse);
+    expect(registry.isStarved('not a url'), isFalse);
+    now = now.add(HongguoStarvedHosts.ttl + const Duration(seconds: 1));
+    expect(registry.isStarved('https://slow-cdn.example.net/episode.mp4'), isFalse);
+  });
 }

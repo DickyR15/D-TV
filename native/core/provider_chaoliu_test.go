@@ -130,7 +130,10 @@ func TestProviderEndpointRankingPrefersKnownFastHealthyHost(t *testing.T) {
 }
 
 func TestGetHuangguoChaptersDispatchesGuipianAndChaoliu(t *testing.T) {
-	d := &Downloader{cfg: defaultConfig()}
+	cfg := defaultConfig()
+	cfg.dataDir = t.TempDir()
+	importPureCorePresets(cfg.dataDir)
+	d := &Downloader{cfg: cfg}
 	_, _, err := d.GetHuangguoChapters(context.Background(), sourceGuipian, "invalid-id")
 	if err == nil || strings.Contains(err.Error(), "unsupported provider source") || !strings.Contains(err.Error(), "鬼片网视频 ID 无效") {
 		t.Fatalf("鬼片健康檢查未進入專屬分集解析：%v", err)

@@ -93,9 +93,9 @@ func validNativeCategory(source, category string) bool {
 	case sourceHanxiaoquan:
 		return validHanxiaoquanCategory(category)
 	case sourceGuipian:
-		return validGuipianCategory(category)
+		return validManifestCategory(source, category)
 	case sourceFourKVM, sourceKKYS:
-		return publicVideoCategoryValid(source, category)
+		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
 	case sourceMissAV, sourcePPP, sourceMadou, source91Porna:
@@ -125,7 +125,15 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
 	case sourceFourKVM, sourceKKYS:
-		return append(all, publicVideoCategories(source)...), nil
+		categories, err := engine.downloader.manifestCategories(ctx, source)
+		if err != nil {
+			// Offline preset mirror keeps the category chips usable.
+			if preset, ok := pureCorePresetByID(source); ok {
+				return append(all, preset.Categories...), nil
+			}
+			return nil, err
+		}
+		return append(all, categories...), nil
 	case sourcePPP, sourceMadou, source91Porna:
 		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourceChaoliu:
@@ -202,7 +210,15 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 	case sourceHanxiaoquan:
 		all = append(all, d.fetchHanxiaoquanCategories()...)
 	case sourceGuipian:
-		all = append(all, d.fetchGuipianCategories()...)
+		categories, categoryErr := d.manifestCategories(ctx, source)
+		if categoryErr != nil {
+			if preset, ok := pureCorePresetByID(source); ok {
+				categories = preset.Categories
+			} else {
+				err = categoryErr
+			}
+		}
+		all = append(all, categories...)
 	default:
 		return nil, errors.New("請選擇有效的片源")
 	}

@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+var reHTMLTag = regexp.MustCompile(`<[^>]+>`)
+
 // 韩小圈（hanxiaoquan）原生站源：MacCMS 苹果 CMS 标准模板站点，韩剧/韩国电影/韩国综艺/韩国动漫。
 //
 // 上游页面（实测 2026-09，走国内网络）：
@@ -116,8 +118,8 @@ func hanxiaoquanFixURL(raw string, baseURLs ...string) string {
 }
 
 var (
-	hanxiaoquanImageTag = regexp.MustCompile(`(?is)<img\b[^>]*>`)
-	hanxiaoquanStyleImage = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+)`)
+	hanxiaoquanImageTag        = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	hanxiaoquanStyleImage      = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+)`)
 	hanxiaoquanVideoCoverBlock = regexp.MustCompile(`(?is)<div\b[^>]*class=['"](?:[^'"]*\s)?video-cover(?:\s[^'"]*)?['"][^>]*>([\s\S]*?)</div>`)
 )
 
@@ -126,7 +128,7 @@ func hanxiaoquanImageCandidates(fragment string, baseURLs ...string) []string {
 	// Some templates put the artwork on a wrapper's CSS background instead
 	// of the nested <img>. Scan image-bearing attributes on all HTML tags,
 	// preserving lazy/original attributes before placeholder src values.
-	tags := reGuipianTag.FindAllString(fragment, -1)
+	tags := reHTMLTag.FindAllString(fragment, -1)
 	for _, attribute := range []string{
 		"data-original", "data-original-src", "data-src", "data-lazy-src",
 		"data-lazyload", "data-url", "data-echo", "data-bg", "data-background",
@@ -179,7 +181,6 @@ func hanxiaoquanCategoryName(category string) string {
 		return "韓劇"
 	}
 }
-
 
 func hanxiaoquanMetaValue(body, wanted string) string {
 	metaTags := regexp.MustCompile(`(?is)<meta\b[^>]*>`)
