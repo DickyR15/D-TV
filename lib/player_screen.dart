@@ -4909,8 +4909,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     _lastNestedRoutePopAt = DateTime.now();
   }
 
-  Widget _guardPlayerDialog(Widget child) =>
-      BackSafeDialog(onDismissed: _recordNestedRoutePop, child: child);
+  Widget _guardPlayerDialog(Widget child) => BackSafeDialog(
+      // The TV child owns focus. Autofocusing this ancestor can leave all
+      // remote targets unfocused, especially during a dialog transition.
+      autofocus: !_television,
+      onDismissed: _recordNestedRoutePop,
+      child: child,
+    );
 
   Widget _buildPlayerMenu(
     BuildContext menuContext,
@@ -5186,8 +5191,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       await showDialog<void>(
         context: context,
-        builder: (_) => _guardPlayerDialog(
-          AnimatedBuilder(
+        builder: (_) => BackSafeDialog(
+          autofocus: false,
+          onDismissed: _recordNestedRoutePop,
+          child: AnimatedBuilder(
             animation: _menuRevision,
             builder: (_, _) => Theme(
               data: televisionTheme(AppTheme.dark),

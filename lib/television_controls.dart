@@ -714,7 +714,7 @@ class TelevisionControlsState extends State<TelevisionControls> {
   }
 }
 
-class TelevisionEpisodeDialog extends StatelessWidget {
+class TelevisionEpisodeDialog extends StatefulWidget {
   const TelevisionEpisodeDialog({
     super.key,
     required this.episodes,
@@ -724,24 +724,38 @@ class TelevisionEpisodeDialog extends StatelessWidget {
   final int currentIndex;
 
   @override
+  State<TelevisionEpisodeDialog> createState() => _TelevisionEpisodeDialogState();
+}
+
+class _TelevisionEpisodeDialogState extends State<TelevisionEpisodeDialog> {
+  final _returnFocus = FocusNode(debugLabel: 'tv-episode-return');
+
+  @override
+  void dispose() {
+    _returnFocus.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('選集 · 共 ${episodes.length} 集'),
+    title: Text('選集 · 共 ${widget.episodes.length} 集'),
     content: SizedBox(
       width: 700,
       height: MediaQuery.sizeOf(context).height * .55,
       child: LayoutBuilder(
         builder: (context, constraints) => RemoteGrid(
-          itemKeys: episodes.map((episode) => '${episode.number}').toList(),
+          itemKeys: widget.episodes.map((episode) => '${episode.number}').toList(),
           columns: ((constraints.maxWidth - 12) / 96).floor().clamp(1, 8),
           itemExtent: 64,
-          initialIndex: currentIndex,
+          initialIndex: widget.currentIndex,
           autofocus: true,
+          onExitDown: _returnFocus.requestFocus,
           padding: const EdgeInsets.all(6),
           itemBuilder: (_, index, node, onFocus) => RemoteEpisodeButton(
-            key: ValueKey('tv-select-episode-${episodes[index].number}'),
-            number: episodes[index].number,
-            vip: episodes[index].vip,
-            current: index == currentIndex,
+            key: ValueKey('tv-select-episode-${widget.episodes[index].number}'),
+            number: widget.episodes[index].number,
+            vip: widget.episodes[index].vip,
+            current: index == widget.currentIndex,
             focusNode: node,
             onFocus: onFocus,
             onPressed: () => Navigator.pop(context, index),
@@ -750,9 +764,12 @@ class TelevisionEpisodeDialog extends StatelessWidget {
       ),
     ),
     actions: [
-      TextButton(
+      RemoteButton(
+        key: const ValueKey('tv-episode-return'),
+        label: '返回播放',
+        focusNode: _returnFocus,
+        autofocus: widget.episodes.isEmpty,
         onPressed: () => Navigator.pop(context),
-        child: const Text('返回播放'),
       ),
     ],
   );
@@ -782,7 +799,7 @@ class TelevisionPlaybackSetting {
 }
 
 /// Read-only playback diagnostics, accessible with a television remote.
-class TelevisionPlaybackInfoDialog extends StatelessWidget {
+class TelevisionPlaybackInfoDialog extends StatefulWidget {
   const TelevisionPlaybackInfoDialog({
     super.key,
     required this.info,
@@ -793,27 +810,119 @@ class TelevisionPlaybackInfoDialog extends StatelessWidget {
   final VoidCallback onRefresh;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('實際播放資訊'),
-    content: SizedBox(
-      width: 640,
-      child: SingleChildScrollView(
-        child: Text(info, style: const TextStyle(fontSize: 16, height: 1.5)),
+  State<TelevisionPlaybackInfoDialog> createState() =>
+      _TelevisionPlaybackInfoDialogState();
+}
+
+class _TelevisionPlaybackInfoDialogState extends State<TelevisionPlaybackInfoDialog> {
+  final _refresh = FocusNode(debugLabel: 'tv-playback-info-refresh');
+  final _close = FocusNode(debugLabel: 'tv-playback-info-close');
+  LogicalKeyboardKey? _heldKey;
+  FocusNode? _heldTarget;
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureButtonFocus();
+  }
+
+  @override
+  void didUpdateWidget(covariant TelevisionPlaybackInfoDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _ensureButtonFocus();
+  }
+
+  void _ensureButtonFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _closing ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      if (!_refresh.hasFocus && !_close.hasFocus) _refresh.requestFocus();
+    });
+  }
+
+  void _returnToPlayback() {
+    if (_closing) return;
+    _closing = true;
+    Navigator.of(context).pop();
+  }
+
+  KeyEventResult _key(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    final target = _close.hasFocus ? _close : _refresh;
+    final activation = key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.gameButtonA;
+    if (activation) {
+      if (event is KeyDownEvent && _heldKey == null) {
+        _heldKey = key;
+        _heldTarget = target;
+      } else if (event is KeyUpEvent && _heldKey == key) {
+        final pressed = _heldTarget;
+        _heldKey = null;
+        _heldTarget = null;
+        if (identical(pressed, target) && !_closing) {
+          if (identical(target, _refresh)) {
+            widget.onRefresh();
+          } else {
+            _returnToPlayback();
+          }
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final next = switch (key) {
+      LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.arrowUp => _refresh,
+      LogicalKeyboardKey.arrowRight || LogicalKeyboardKey.arrowDown => _close,
+      _ => null,
+    };
+    if (next == null) return KeyEventResult.ignored;
+    _heldKey = null;
+    _heldTarget = null;
+    next.requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  @override
+  void dispose() {
+    _refresh.dispose();
+    _close.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: _key,
+    child: AlertDialog(
+      title: const Text('實際播放資訊'),
+      content: SizedBox(
+        width: 640,
+        child: SingleChildScrollView(
+          child: Text(widget.info, style: const TextStyle(fontSize: 16, height: 1.5)),
+        ),
       ),
+      actions: [
+        RemoteButton(
+          key: const ValueKey('tv-playback-info-refresh'),
+          label: '重新整理',
+          focusNode: _refresh,
+          onPressed: widget.onRefresh,
+        ),
+        RemoteButton(
+          key: const ValueKey('tv-playback-info-close'),
+          label: '返回播放',
+          focusNode: _close,
+          onPressed: _returnToPlayback,
+        ),
+      ],
     ),
-    actions: [
-      RemoteButton(
-        key: const ValueKey('tv-playback-info-refresh'),
-        label: '重新整理',
-        autofocus: true,
-        onPressed: onRefresh,
-      ),
-      RemoteButton(
-        key: const ValueKey('tv-playback-info-close'),
-        label: '返回播放',
-        onPressed: () => Navigator.pop(context),
-      ),
-    ],
   );
 }
 
@@ -849,7 +958,38 @@ class TelevisionSettingsDialog extends StatelessWidget {
   final bool? nativeSurfaceTest;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => FocusTraversalGroup(
+    policy: WidgetOrderTraversalPolicy(),
+    child: Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        final direction = switch (event.logicalKey) {
+          LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+          LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+          LogicalKeyboardKey.arrowLeft => TraversalDirection.left,
+          LogicalKeyboardKey.arrowRight => TraversalDirection.right,
+          _ => null,
+        };
+        final focused = FocusManager.instance.primaryFocus;
+        if (direction == null || focused == null || !node.hasFocus) {
+          return KeyEventResult.ignored;
+        }
+        // Prefer geometric navigation across a row. On a narrow viewport or
+        // a wrapped row, fall back to ordered focus so no button is trapped.
+        if (!focused.focusInDirection(direction)) {
+          if (direction == TraversalDirection.down || direction == TraversalDirection.right) {
+            focused.nextFocus();
+          } else {
+            focused.previousFocus();
+          }
+        }
+        return KeyEventResult.handled;
+      },
+      child: AlertDialog(
     title: const Text('播放設定'),
     content: SizedBox(
       width: 640,
@@ -1003,6 +1143,7 @@ class TelevisionSettingsDialog extends StatelessWidget {
             Text(preloadStatus, style: const TextStyle(fontSize: 14)),
             const SizedBox(height: 20),
             RemoteButton(
+              key: const ValueKey('tv-settings-favorite'),
               label: favorite ? '取消收藏' : '加入收藏',
               icon: favorite
                   ? Icons.bookmark_rounded
@@ -1017,10 +1158,13 @@ class TelevisionSettingsDialog extends StatelessWidget {
       ),
     ),
     actions: [
-      TextButton(
+      RemoteButton(
+        key: const ValueKey('tv-settings-return'),
+        label: '返回播放',
         onPressed: () => Navigator.pop(context),
-        child: const Text('返回播放'),
       ),
     ],
+      ),
+    ),
   );
 }

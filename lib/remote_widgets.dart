@@ -177,6 +177,7 @@ class RemoteTarget extends StatefulWidget {
     this.scrollAlignment = 0,
     this.scrollAlignmentPolicy,
     this.ensureVisibleOnFocus = true,
+    this.directActivation = false,
   });
   final Widget child;
   final VoidCallback? onPressed;
@@ -196,6 +197,9 @@ class RemoteTarget extends StatefulWidget {
   /// Disable automatic visibility scrolling when the parent grid already
   /// coordinates focus scrolling for every D-pad movement.
   final bool ensureVisibleOnFocus;
+  /// Plain TV buttons can consume hardware OK directly instead of depending
+  /// on shortcuts inherited from the parent Navigator route.
+  final bool directActivation;
 
   @override
   State<RemoteTarget> createState() => _RemoteTargetState();
@@ -206,20 +210,33 @@ class _RemoteTargetState extends State<RemoteTarget> {
   bool _activateHeld = false;
   bool _longPressFired = false;
   Timer? _longPressTimer;
+  LogicalKeyboardKey? _directHeldKey;
 
   KeyEventResult _handleActivationKey(FocusNode node, KeyEvent event) {
     // If the long-press callback opened a dialog and moved focus into it,
     // that dialog's ancestor Focus will consume repeats and the matching key-up.
     if (RemoteActivationKeyGuard.handle(event)) return KeyEventResult.handled;
-    if (widget.onLongPress == null) return KeyEventResult.ignored;
     final key = event.logicalKey;
     if (![
       LogicalKeyboardKey.select,
       LogicalKeyboardKey.enter,
       LogicalKeyboardKey.numpadEnter,
       LogicalKeyboardKey.space,
+      LogicalKeyboardKey.gameButtonA,
     ].contains(key)) {
       return KeyEventResult.ignored;
+    }
+    if (widget.onLongPress == null) {
+      if (!widget.directActivation || widget.onPressed == null) {
+        return KeyEventResult.ignored;
+      }
+      if (event is KeyDownEvent && _directHeldKey == null) {
+        _directHeldKey = key;
+      } else if (event is KeyUpEvent && _directHeldKey == key) {
+        _directHeldKey = null;
+        if (_focused) widget.onPressed?.call();
+      }
+      return KeyEventResult.handled;
     }
     if (event is KeyDownEvent) {
       if (!_activateHeld) {
@@ -284,6 +301,7 @@ class _RemoteTargetState extends State<RemoteTarget> {
     },
     onFocusChange: (focused) {
       if (!focused) {
+        _directHeldKey = null;
         _longPressTimer?.cancel();
         // Keep the held-key state after opening a menu: focus moves into the
         // dialog before the physical key is released. The key guard clears it
@@ -396,6 +414,7 @@ class RemoteButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => RemoteTarget(
+    directActivation: true,
     onPressed: onPressed,
     selected: selected,
     autofocus: autofocus,
@@ -458,6 +477,7 @@ class RemoteGrid extends StatefulWidget {
     this.focusController,
     this.onExitLeft,
     this.onExitUp,
+    this.onExitDown,
   });
   final List<String> itemKeys;
   final int columns;
@@ -471,6 +491,7 @@ class RemoteGrid extends StatefulWidget {
   final RemoteGridFocusController? focusController;
   final VoidCallback? onExitLeft;
   final VoidCallback? onExitUp;
+  final VoidCallback? onExitDown;
   final Widget Function(BuildContext, int, FocusNode, VoidCallback) itemBuilder;
 
   @override
@@ -524,6 +545,7 @@ class _RemoteGridState extends State<RemoteGrid> {
   }
 
   void _focusAt(int index) {
+    if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
     final generation = ++_generation;
     _target = widget.itemKeys[index];
     final node = _node(index);
@@ -554,11 +576,16 @@ class _RemoteGridState extends State<RemoteGrid> {
           _scroll.position.maxScrollExtent,
         );
         if ((clamped - currentOffset).abs() > 1.0) {
-          _scroll.animateTo(
-            clamped,
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-          );
+          if (node.context == null) {
+            // An unmounted lazy-grid item cannot receive focus during a
+            // long animation. Mount its row first, then request focus.
+            _scroll.jumpTo(clamped);
+          } else {
+            _scroll.animateTo(clamped,
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+            );
+          }
         }
       }
     }
@@ -567,12 +594,26 @@ class _RemoteGridState extends State<RemoteGrid> {
       node.requestFocus();
       _target = null;
     } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && generation == _generation && node.context != null) {
-          node.requestFocus();
-          _target = null;
-        }
-      });
+      void attachFocus(int remaining) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || generation != _generation) return;
+          if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
+            _target = null;
+            return;
+          }
+          if (node.context != null) {
+            node.requestFocus();
+            _target = null;
+          } else if (remaining > 0) {
+            attachFocus(remaining - 1);
+            WidgetsBinding.instance.scheduleFrame();
+          } else {
+            _target = null;
+          }
+        });
+        WidgetsBinding.instance.scheduleFrame();
+      }
+      attachFocus(4);
     }
   }
 
@@ -590,6 +631,11 @@ class _RemoteGridState extends State<RemoteGrid> {
     if (key == LogicalKeyboardKey.arrowDown) {
       final lastRow = (widget.itemKeys.length - 1) ~/ widget.columns;
       if (index ~/ widget.columns == lastRow) {
+        final exitDown = widget.onExitDown;
+        if (exitDown != null) {
+          exitDown();
+          return KeyEventResult.handled;
+        }
         if (_scroll.hasClients &&
             _scroll.offset < _scroll.position.maxScrollExtent - 1.0) {
           _scroll.animateTo(
@@ -743,6 +789,7 @@ class RemoteEpisodeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => RemoteTarget(
+    directActivation: true,
     focusNode: focusNode,
     onFocus: onFocus,
     selected: current,

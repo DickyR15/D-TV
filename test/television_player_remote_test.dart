@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/models.dart';
+import 'package:hgtv/back_safe_dialog.dart';
 import 'package:hgtv/playback_preferences.dart';
 import 'package:hgtv/remote_widgets.dart';
 import 'package:hgtv/television_controls.dart';
@@ -29,13 +30,16 @@ void main() {
           onPressed: () async {
             result = await showDialog<TelevisionPlaybackSetting>(
               context: context,
-              builder: (_) => TelevisionSettingsDialog(
+              builder: (_) => BackSafeDialog(
+                autofocus: false,
+                child: TelevisionSettingsDialog(
                 speed: 1.0,
                 quality: 0,
                 qualities: const [720, 1080],
                 favorite: false,
                 onFavorite: () {},
                 decoder: TelevisionDecoder.automatic,
+                ),
               ),
             );
           },
@@ -75,6 +79,9 @@ void main() {
     const diagnostics = '播放引擎：MPV\n實際解碼：軟體解碼\n影音同步差：0.01 秒';
     TelevisionPlaybackSetting? selected;
     var refreshCount = 0;
+    final liveInfo = ValueNotifier<String>(diagnostics);
+    addTearDown(liveInfo.dispose);
+    var dismissed = 0;
     await tester.pumpWidget(MaterialApp(
       shortcuts: {
         ...WidgetsApp.defaultShortcuts,
@@ -86,17 +93,30 @@ void main() {
           onPressed: () async {
             selected = await showDialog<TelevisionPlaybackSetting>(
               context: context,
-              builder: (_) => TelevisionSettingsDialog(
-                speed: 1, quality: 0, qualities: const [1080],
-                favorite: false, onFavorite: () {},
+              builder: (_) => BackSafeDialog(
+                autofocus: false,
+                child: TelevisionSettingsDialog(
+                  speed: 1, quality: 0, qualities: const [1080],
+                  favorite: false, onFavorite: () {},
+                ),
               ),
             );
             if (selected?.showActualPlaybackInfo == true && context.mounted) {
               await showDialog<void>(
                 context: context,
-                builder: (_) => TelevisionPlaybackInfoDialog(
-                  info: diagnostics,
-                  onRefresh: () => refreshCount++,
+                builder: (_) => BackSafeDialog(
+                  autofocus: false,
+                  onDismissed: () => dismissed++,
+                  child: ValueListenableBuilder<String>(
+                    valueListenable: liveInfo,
+                    builder: (_, value, _) => TelevisionPlaybackInfoDialog(
+                      info: value,
+                      onRefresh: () {
+                        refreshCount++;
+                        liveInfo.value = '$diagnostics\n刷新次數：$refreshCount';
+                      },
+                    ),
+                  ),
                 ),
               );
             }
@@ -120,12 +140,31 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
     expect(refreshCount, 1);
+    expect(find.textContaining('刷新次數：1'), findsOneWidget);
+    expect(focusedRemoteButton(), const ValueKey('tv-playback-info-refresh'));
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
     expect(focusedRemoteButton(), const ValueKey('tv-playback-info-close'));
-    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    // A live diagnostic update must not steal focus from Return.
+    liveInfo.value = '$diagnostics\nSecond sample';
+    await tester.pumpAndSettle();
+    expect(focusedRemoteButton(), const ValueKey('tv-playback-info-close'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(focusedRemoteButton(), const ValueKey('tv-playback-info-refresh'));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(refreshCount, 1);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(refreshCount, 2);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(focusedRemoteButton(), const ValueKey('tv-playback-info-close'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(find.byType(TelevisionPlaybackInfoDialog), findsNothing);
+    expect(dismissed, 1);
   });
 
   testWidgets('native SurfaceView opt-in is hidden by default and selectable',
@@ -193,9 +232,12 @@ void main() {
           onPressed: () async {
             result = await showDialog<int>(
               context: context,
-              builder: (_) => TelevisionEpisodeDialog(
-                episodes: List.generate(100, (i) => Episode({'id': '$i'}, i + 1)),
-                currentIndex: 30,
+              builder: (_) => BackSafeDialog(
+                autofocus: false,
+                child: TelevisionEpisodeDialog(
+                  episodes: List.generate(100, (i) => Episode({'id': '$i'}, i + 1)),
+                  currentIndex: 30,
+                ),
               ),
             );
           },
@@ -214,4 +256,119 @@ void main() {
     await tester.pumpAndSettle();
     expect(result, 30 + grid.columns);
   });
+
+  testWidgets('TV episode dialog mounts distant current row and exits using D-pad',
+      (tester) async {
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var returned = false;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+      builder: (context) => TextButton(
+        onPressed: () async {
+          await showDialog<int>(
+            context: context,
+            builder: (_) => BackSafeDialog(
+              autofocus: false,
+              child: TelevisionEpisodeDialog(
+                episodes: List.generate(200, (i) => Episode({'id': '$i'}, i + 1)),
+                currentIndex: 199,
+              ),
+            ),
+          );
+          returned = true;
+        },
+        child: const Text('open'),
+      ),
+    ))));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'remote-200');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(focusedRemoteButton(), const ValueKey('tv-episode-return'));
+    // No custom Select shortcut installed: direct hardware activation.
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(returned, isTrue);
+    expect(find.byType(TelevisionEpisodeDialog), findsNothing);
+  });
+
+  testWidgets('plain remote buttons accept hardware confirmation without global shortcuts',
+      (tester) async {
+    var activated = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: RemoteButton(
+        label: '確認',
+        autofocus: true,
+        onPressed: () => activated++,
+      ),
+    )));
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(activated, 0);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(activated, 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(activated, 2);
+  });
+
+
+  testWidgets('TV settings lower controls and Return stay reachable with a remote',
+      (tester) async {
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var favorites = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
+      builder: (context) => TextButton(
+        onPressed: () => showDialog<TelevisionPlaybackSetting>(
+          context: context,
+          builder: (_) => BackSafeDialog(
+            autofocus: false,
+            child: TelevisionSettingsDialog(
+              speed: 1, quality: 0, qualities: const [720, 1080],
+              favorite: false, onFavorite: () => favorites++,
+              decoder: TelevisionDecoder.automatic,
+              compatibleRendering: false,
+            ),
+          ),
+        ),
+        child: const Text('open'),
+      ),
+    ))));
+
+    Future<void> open() async {
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> moveDownTo(Key key) async {
+      for (var i = 0; i < 24 && focusedRemoteButton() != key; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      expect(focusedRemoteButton(), key);
+    }
+
+    await open();
+    await moveDownTo(const ValueKey('tv-settings-favorite'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(favorites, 1);
+    expect(find.byType(TelevisionSettingsDialog), findsNothing);
+
+    await open();
+    await moveDownTo(const ValueKey('tv-settings-return'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(favorites, 1);
+    expect(find.byType(TelevisionSettingsDialog), findsNothing);
+  });
+
 }
