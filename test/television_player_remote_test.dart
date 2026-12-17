@@ -62,6 +62,7 @@ void main() {
         focusedRemoteButton() != const ValueKey('tv-decoder-software'); i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pumpAndSettle();
+      expect(focusedRemoteButton().toString(), contains('tv-decoder-'));
     }
     expect(focusedRemoteButton(), const ValueKey('tv-decoder-software'));
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
@@ -364,6 +365,15 @@ void main() {
     expect(find.byType(TelevisionSettingsDialog), findsNothing);
 
     await open();
+    await moveDownTo(const ValueKey('tv-settings-return'));
+    // Verify the full reverse path, not just the visible bottom controls.
+    for (var i = 0; i < 24 &&
+        focusedRemoteButton() != const ValueKey('tv-actual-playback-info'); i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(focusedRemoteButton(), isNotNull);
+    }
+    expect(focusedRemoteButton(), const ValueKey('tv-actual-playback-info'));
     await moveDownTo(const ValueKey('tv-settings-return'));
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();

@@ -978,13 +978,62 @@ class TelevisionSettingsDialog extends StatelessWidget {
         if (direction == null || focused == null || !node.hasFocus) {
           return KeyEventResult.ignored;
         }
-        // Prefer geometric navigation across a row. On a narrow viewport or
-        // a wrapped row, fall back to ordered focus so no button is trapped.
-        if (!focused.focusInDirection(direction)) {
-          if (direction == TraversalDirection.down || direction == TraversalDirection.right) {
-            focused.nextFocus();
-          } else {
-            focused.previousFocus();
+        // Only navigate enabled action buttons inside this dialog. Flutter's
+        // geometric traversal can otherwise choose a scroll container or
+        // leave the visible group when a Wrap crosses the viewport boundary.
+        RemoteButton? buttonFor(FocusNode target) => target.context
+            ?.findAncestorWidgetOfExactType<RemoteButton>();
+        final buttons = node.traversalDescendants.where(
+          (target) => buttonFor(target)?.onPressed != null,
+        ).toList();
+        if (buttons.isEmpty) return KeyEventResult.handled;
+
+        String groupFor(FocusNode target) {
+          final key = buttonFor(target)?.key;
+          final id = key is ValueKey<String> ? key.value : '';
+          for (final prefix in const [
+            'tv-speed-',
+            'tv-quality-',
+            'tv-decoder-',
+            'enhancement-mode-',
+            'enhancement-content-',
+          ]) {
+            if (id.startsWith(prefix)) return prefix;
+          }
+          return id;
+        }
+
+        final index = buttons.indexOf(focused);
+        var next = index;
+        if (index < 0) {
+          next = 0;
+        } else if (direction == TraversalDirection.right) {
+          next = (index + 1).clamp(0, buttons.length - 1);
+        } else if (direction == TraversalDirection.left) {
+          next = (index - 1).clamp(0, buttons.length - 1);
+        } else {
+          // Vertical movement goes to the adjacent logical section, while
+          // horizontal movement can reach every option in a wrapped section.
+          final group = groupFor(focused);
+          final step = direction == TraversalDirection.down ? 1 : -1;
+          for (var i = index + step; i >= 0 && i < buttons.length; i += step) {
+            if (groupFor(buttons[i]) != group) {
+              next = i;
+              // Enter each section at its first option in visual order.
+              while (next > 0 &&
+                  groupFor(buttons[next - 1]) == groupFor(buttons[next])) {
+                next--;
+              }
+              break;
+            }
+          }
+        }
+        if (next != index) {
+          final target = buttons[next];
+          target.requestFocus();
+          final targetContext = target.context;
+          if (targetContext != null) {
+            Scrollable.ensureVisible(targetContext, alignment: 0.5);
           }
         }
         return KeyEventResult.handled;
