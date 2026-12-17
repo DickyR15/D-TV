@@ -694,7 +694,9 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		return
 	}
 	upstream.Header.Set("User-Agent", userAgent)
-	upstream.Header.Set("Referer", session.referer)
+	if session.referer != "" {
+		upstream.Header.Set("Referer", session.referer)
+	}
 	for _, name := range []string{"Range", "If-Range"} {
 		if value := request.Header.Get(name); value != "" {
 			upstream.Header.Set(name, value)
@@ -788,7 +790,22 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		_, _ = io.WriteString(writer, session.lanPlaylist(request, rewritten))
 		return
 	}
+	if asset.kind == "segment" && request.Method == http.MethodGet &&
+		response.StatusCode == http.StatusOK && request.Header.Get("Range") == "" {
+		if offset := nativeSegmentImagePrefixOffset(reader); offset > 0 {
+			_, _ = reader.Discard(offset)
+			if response.ContentLength > int64(offset) {
+				response.ContentLength -= int64(offset)
+				response.Header.Set("Content-Length", strconv.FormatInt(response.ContentLength, 10))
+			}
+			response.Header.Del("Accept-Ranges")
+			writer.Header().Set("Content-Type", "video/mp2t")
+		}
+	}
 	for _, name := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
+		if name == "Content-Type" && writer.Header().Get("Content-Type") != "" {
+			continue
+		}
 		if value := response.Header.Get(name); value != "" {
 			writer.Header().Set(name, value)
 		}
@@ -980,4 +997,20 @@ func (stream *nativeStreamServer) nativeCopyMediaWithResume(
 		currentResponse = retryResponse
 		currentReader = retryResponse.Body
 	}
+}
+
+// nativeSegmentImagePrefixOffset detects HLS segments disguised with an
+// image header (4KVM serves a 61-byte PNG prefix before MPEG-TS payload;
+// verified 2026-12-17). Returns the TS sync offset to discard, or 0.
+func nativeSegmentImagePrefixOffset(reader *bufio.Reader) int {
+	peek, _ := reader.Peek(1024)
+	if len(peek) < 400 || peek[0] != 0x89 || string(peek[1:4]) != "PNG" {
+		return 0
+	}
+	for offset := 8; offset+376 < len(peek); offset++ {
+		if peek[offset] == 0x47 && peek[offset+188] == 0x47 && peek[offset+376] == 0x47 {
+			return offset
+		}
+	}
+	return 0
 }

@@ -989,12 +989,12 @@ class _PlayerScreenState extends State<PlayerScreen>
         rate: state.rate,
       )) {
         _bufferRecoveryActive = true;
-        HongguoStarvedHosts.shared.record(plan.url);
+        HongguoStarvedHosts.shared.record(plan?.url ?? '');
         DiaryService.add(
           '[Recovery] sustained_buffering generation=$_generation '
           'positionMs=${state.position.inMilliseconds} '
           'bufferEndMs=${state.buffer.inMilliseconds} '
-          'starvedHost=${HongguoStarvedHosts.hostOf(plan.url)}',
+          'starvedHost=${HongguoStarvedHosts.hostOf(plan?.url ?? '')}',
         );
         unawaited(_recover(reason: 'sustained_buffering'));
         return;
@@ -3166,8 +3166,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         Platform.isAndroid &&
         const {'hongguo', 'redfruit'}.contains(widget.detail.drama.source);
     final duoduoSource = widget.detail.drama.source == 'duoduo';
-    final guipianSource = widget.detail.drama.source == 'guipian';
-    final multiRouteRecovery = duoduoSource || guipianSource;
+    final multiRouteRecovery = duoduoSource;
     final fallbackQuality = _bufferRecoveryActive
         ? lowerBufferRecoveryQuality(current, requestedQuality: _requestedQuality)
         : null;

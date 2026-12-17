@@ -920,17 +920,6 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && source == sourceGuipian {
-		items, more, err := d.fetchManifestCatalog(ctx, sourceGuipian, page, "", query)
-		if err != nil {
-			return result, err
-		}
-		for _, drama := range items {
-			result.Items = append(result.Items, nativeNormalize(drama))
-		}
-		result.HasMore = more
-		return result, nil
-	}
 	if query != "" && (source == sourceFourKVM || source == sourceKKYS) {
 		items, more, err := d.fetchManifestCatalog(ctx, source, page, "", query)
 		if err != nil {
@@ -1079,8 +1068,6 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchHanxiaoquanCatalogPage(ctx, page, category, "")
 	case sourceHeitao:
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
-	case sourceGuipian:
-		items, result.HasMore, err = d.fetchManifestCatalog(ctx, sourceGuipian, page, category, "")
 	case sourceFourKVM, sourceKKYS:
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "")
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
@@ -1106,7 +1093,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	if err != nil && len(items) == 0 {
 		return result, err
 	}
-	if len(items) == 0 && page == 1 && source != sourceHuangju && source != sourceYeguo && source != sourceDSD && source != sourceDuoduo && source != sourceHanxiaoquan && source != sourceHeitao && source != sourceGuipian {
+	if len(items) == 0 && page == 1 && source != sourceHuangju && source != sourceYeguo && source != sourceDSD && source != sourceDuoduo && source != sourceHanxiaoquan && source != sourceHeitao {
 		return result, errors.New("片源尚未提供劇集，請稍後重新整理")
 	}
 	if err != nil {
@@ -1189,8 +1176,6 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchHeitaoDetailWithFallback(
 			ctx, sourceID, lookupSourceID, drama.Title,
 		)
-	case sourceGuipian:
-		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, sourceGuipian, sourceID)
 	case sourceFourKVM, sourceKKYS:
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:

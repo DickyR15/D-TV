@@ -13,7 +13,6 @@ class SourceSite {
   bool get onlineSearch => id == 'hongguo' || pagedSearch;
   bool get pagedSearch =>
       id == 'hongguo' ||
-      id == 'guipian' ||
       id == 'fourkvm' ||
       id == 'kkys' ||
       id == 'huangju' ||
@@ -58,7 +57,6 @@ class SourceSite {
     '韓小圈',
     '韓劇 · 韓國電影 · 綜藝節目 · 動畫',
   );
-  static const guipian = SourceSite('guipian', '鬼片', '恐怖片 · 電影 · 電視劇 · 動畫');
   static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 影集 · 動畫 · 綜藝');
   static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動畫 · 綜藝');
   static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
@@ -76,7 +74,7 @@ class SourceSite {
   );
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
-  static const primaryValues = [hongguo, hanxiaoquan, guipian, duoduo, ikanbot, fourkvm, kkys];
+  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   static const restrictedValues = [
@@ -100,6 +98,9 @@ class SourceSite {
     // 僅保留舊紀錄的身分與名稱對照。
     SourceSite('heitao', '黑桃', '已停止提供新目錄；保留舊紀錄相容性'),
     SourceSite('supjav', 'SupJav', '已停止提供新目錄；保留舊紀錄相容性', adult: true),
+    // 鬼片站已失效（2026-12-17 實測列表/詳情為空殼頁），移除入口；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照。
+    SourceSite('guipian', '鬼片', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];

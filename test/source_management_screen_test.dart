@@ -21,7 +21,8 @@ void main() {
     expect(SourceSite.isLegacyRecordOnly('supjav'), isTrue);
     expect(SourceSite.byId('supjav').adult, isTrue);
     expect(SourceSite.isKnown('guipian'), isTrue);
-    expect(SourceSite.isAvailable('guipian'), isTrue);
+    expect(SourceSite.isAvailable('guipian'), isFalse);
+    expect(SourceSite.isLegacyRecordOnly('guipian'), isTrue);
     expect(SourceSite.byId('guipian').adult, isFalse);
     expect(SourceSite.byId('huangdou').adult, isFalse);
   });
@@ -89,7 +90,7 @@ void main() {
     );
     expect(find.text('紅果'), findsOneWidget);
     expect(find.text('韓小圈'), findsOneWidget);
-    expect(find.text('鬼片'), findsOneWidget);
+    expect(find.text('鬼片'), findsNothing);
     expect(find.text('多多追劇'), findsOneWidget);
     expect(find.text('愛看機器人'), findsOneWidget);
     expect(find.text('4K影視'), findsOneWidget);
@@ -98,14 +99,14 @@ void main() {
     expect(find.text('電影 · 影集 · 動畫 · 綜藝'), findsOneWidget);
     expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsOneWidget);
     expect(
-      find.textContaining('預設開啟 7 個一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人、4K影視、可可影視。'),
+      find.textContaining('預設開啟 6 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視。'),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('hongguo-module-settings')), findsNothing);
     expect(find.text('紅果 JS 模組'), findsNothing);
     expect(store.sourceEnabled('hongguo'), isTrue);
     expect(store.sourceEnabled('hanxiaoquan'), isTrue);
-    expect(store.sourceEnabled('guipian'), isTrue);
+    expect(store.sourceEnabled('guipian'), isFalse);
     expect(store.sourceEnabled('duoduo'), isTrue);
   });
 
@@ -283,7 +284,7 @@ void main() {
       );
       expect(find.text('紅果'), findsOneWidget);
       expect(find.text('韓小圈'), findsOneWidget);
-      expect(find.text('鬼片'), findsOneWidget);
+      expect(find.text('鬼片'), findsNothing);
       expect(find.text('多多追劇'), findsOneWidget);
       expect(find.text('暴風'), findsNothing);
       expect(find.text('極速'), findsNothing);
@@ -294,7 +295,7 @@ void main() {
       expect(find.text('管理功能已上鎖'), findsOneWidget);
       expect(find.text('進階片源'), findsNothing);
       expect(
-        find.textContaining('預設開啟 7 個一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人、4K影視、可可影視。'),
+        find.textContaining('預設開啟 6 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視。'),
         findsOneWidget,
       );
       expect(find.textContaining('七個進階片源'), findsNothing);

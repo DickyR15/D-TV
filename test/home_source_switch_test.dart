@@ -66,13 +66,13 @@ void main() {
       }
     });
   }
-  testWidgets('TV source menu reflects Guipian enablement without restarting', (
+  testWidgets('TV source menu reflects Duoduo enablement without restarting', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
-    await store.setSourceEnabled('guipian', false);
+    await store.setSourceEnabled('duoduo', false);
     await tester.binding.setSurfaceSize(const Size(1280, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -90,29 +90,29 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 350));
     final switcher = find.byKey(const ValueKey('home-source-switch-tv'));
-    final guipian = find.byKey(const ValueKey('home-source-choice-guipian'));
+    final duoduo = find.byKey(const ValueKey('home-source-choice-duoduo'));
     final hongguo = find.byKey(const ValueKey('home-source-choice-hongguo'));
 
     await tester.tap(switcher);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(hongguo, findsOneWidget);
-    expect(guipian, findsNothing);
+    expect(duoduo, findsNothing);
     Navigator.of(tester.element(hongguo)).pop();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
 
-    await store.setSourceEnabled('guipian', true);
+    await store.setSourceEnabled('duoduo', true);
     await tester.pump();
     await tester.tap(switcher);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    expect(guipian, findsOneWidget);
+    expect(duoduo, findsOneWidget);
     expect(find.byKey(const ValueKey('home-source-choice-fourkvm')), findsOneWidget);
     expect(find.byKey(const ValueKey('home-source-choice-kkys')), findsOneWidget);
-    expect(find.descendant(of: guipian, matching: find.text('鬼片')), findsOneWidget);
-    expect(tester.widget<PopupMenuItem<Object>>(guipian).enabled, isTrue);
-    Navigator.of(tester.element(guipian)).pop();
+    expect(find.descendant(of: duoduo, matching: find.text('多多追劇')), findsOneWidget);
+    expect(tester.widget<PopupMenuItem<Object>>(duoduo).enabled, isTrue);
+    Navigator.of(tester.element(duoduo)).pop();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
   });

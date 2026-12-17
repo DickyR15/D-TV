@@ -32,14 +32,14 @@ var nativeAICategories = []nativeCategory{
 // (supjav), neither of which may be bypassed.
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceSupJav:
+	case sourceHeitao, sourceSupJav, sourceGuipian:
 		return true
 	}
 	return false
 }
 
 func retiredSourceError(source string) error {
-	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -92,8 +92,6 @@ func validNativeCategory(source, category string) bool {
 		return category == "1" || category == "2" || category == "3" || category == "4"
 	case sourceHanxiaoquan:
 		return validHanxiaoquanCategory(category)
-	case sourceGuipian:
-		return validManifestCategory(source, category)
 	case sourceFourKVM, sourceKKYS:
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
@@ -209,16 +207,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		}
 	case sourceHanxiaoquan:
 		all = append(all, d.fetchHanxiaoquanCategories()...)
-	case sourceGuipian:
-		categories, categoryErr := d.manifestCategories(ctx, source)
-		if categoryErr != nil {
-			if preset, ok := pureCorePresetByID(source); ok {
-				categories = preset.Categories
-			} else {
-				err = categoryErr
-			}
-		}
-		all = append(all, categories...)
 	default:
 		return nil, errors.New("請選擇有效的片源")
 	}

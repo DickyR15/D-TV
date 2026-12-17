@@ -40,9 +40,6 @@ import (
 //go:embed source_modules/hongguo_preset.js
 var hongguoPresetScript string
 
-//go:embed source_modules/guipian_preset.js
-var guipianPresetScript string
-
 //go:embed source_modules/kkys_preset.js
 var kkysPresetScript string
 
@@ -50,7 +47,6 @@ var kkysPresetScript string
 var fourkvmPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const guipianPresetSHA256 = "bc3ea099ebadc172435477ddaacd24bd67870679979b3c8253e0ef3359b11248"
 const kkysPresetSHA256 = "eab3c6e713ba7afe9a993ac9c5a7005106eb2d4511a41fb8c1e098cc2d884a25"
 const fourkvmPresetSHA256 = "5a2fc112fb4e77731d80558bb2e2026cae72eb22c56e1e8bc09e3927aac9f98f"
 
@@ -72,7 +68,7 @@ type pureCorePreset struct {
 	MediaDomains    []string `json:"mediaDomains"`
 	DefaultEnabled  bool     `json:"defaultEnabled"`
 	// Kind selects the JS contract: "" / "catpaw" for the Hongguo spider
-	// shape, "manifest" for Manifest API 1 modules (guipian/kkys/fourkvm).
+	// shape, "manifest" for Manifest API 1 modules (kkys/fourkvm).
 	Kind string `json:"kind,omitempty"`
 	// Categories mirrors the manifest module's categories() for offline
 	// category validation; the module remains the source of truth at runtime.
@@ -100,29 +96,6 @@ func pureCorePresets() []pureCorePreset {
 		},
 		DefaultEnabled: true,
 		script:         hongguoPresetScript,
-	}, {
-		ID:              sourceGuipian,
-		Name:            "鬼片",
-		Version:         "1.0.268",
-		SHA256:          guipianPresetSHA256,
-		Kind:            "manifest",
-		Features:        []string{"search", "categories"},
-		ApprovedDomains: []string{"guipianwu.com"},
-		MediaDomains:    []string{"guipianwu.com"},
-		DefaultEnabled:  true,
-		Categories: []nativeCategory{
-			{ID: "3", Name: "恐怖片"}, {ID: "6", Name: "大陆鬼片"},
-			{ID: "7", Name: "日韩鬼片"}, {ID: "8", Name: "林正英鬼片"},
-			{ID: "9", Name: "港台鬼片"}, {ID: "10", Name: "泰国鬼片"},
-			{ID: "11", Name: "欧美鬼片"}, {ID: "31", Name: "剧情片"},
-			{ID: "12", Name: "国产剧"}, {ID: "13", Name: "美剧"},
-			{ID: "14", Name: "韩剧"}, {ID: "15", Name: "日剧"},
-			{ID: "16", Name: "泰剧"}, {ID: "17", Name: "港台剧"},
-			{ID: "18", Name: "其他剧"}, {ID: "23", Name: "日韩动漫"},
-			{ID: "24", Name: "国产动漫"}, {ID: "25", Name: "欧美动漫"},
-			{ID: "26", Name: "港台动漫"},
-		},
-		script: guipianPresetScript,
 	}, {
 		ID:       sourceKKYS,
 		Name:     "可可影視",

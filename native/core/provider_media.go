@@ -246,9 +246,6 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceHeitao {
 		return d.resolveHeitaoMedia(ctx, task)
 	}
-	if chapter.Source == sourceGuipian {
-		return d.resolveManifestMedia(ctx, task)
-	}
 	if chapter.Source == sourceMissAV {
 		return d.resolveAdultMedia(ctx, task)
 	}

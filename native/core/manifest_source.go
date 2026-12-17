@@ -14,7 +14,7 @@ import (
 	"duanjuapp/native/jsworker"
 )
 
-// Bundled Manifest API 1 preset sources (guipian / kkys / fourkvm). The JS
+// Bundled Manifest API 1 preset sources (kkys / fourkvm). The JS
 // modules replace the former native adapters under the same source id and
 // display name, are imported into pure_core/sources on first launch and
 // force-enabled with no management UI, exactly like Hongguo. The host only
@@ -26,12 +26,13 @@ const (
 	sourceKKYS     = "kkys"
 	fourkvmBaseURL = "https://www.4kvm.net"
 	kkysBaseURL    = "https://www.kkys20.com"
+	// guipian retired 2026-12-17: site serves empty shell pages.
 	guipianBaseURL = "https://guipianwu.com"
 )
 
 func isManifestPresetSource(source string) bool {
 	switch source {
-	case sourceGuipian, sourceKKYS, sourceFourKVM:
+	case sourceKKYS, sourceFourKVM:
 		return true
 	}
 	return false
@@ -39,8 +40,6 @@ func isManifestPresetSource(source string) bool {
 
 func manifestSourceName(source string) string {
 	switch source {
-	case sourceGuipian:
-		return "鬼片"
 	case sourceFourKVM:
 		return "4K影視"
 	case sourceKKYS:
@@ -52,8 +51,6 @@ func manifestSourceName(source string) string {
 func manifestSiteHost(source, host string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
 	switch source {
-	case sourceGuipian:
-		return host == "guipianwu.com" || host == "www.guipianwu.com"
 	case sourceFourKVM:
 		return host == "4kvm.net" || host == "www.4kvm.net"
 	case sourceKKYS:
@@ -318,7 +315,14 @@ func (d *Downloader) resolveManifestMedia(ctx context.Context, task Task) (provi
 	if err != nil {
 		return providerMedia{}, err
 	}
-	if media.Referer == "" {
+	if source == sourceFourKVM {
+		// 4KVM segment CDN returns 403 when any Referer is sent
+		// (verified 2026-12-17); playlist and segments load without it.
+		media.Referer = ""
+		for i := range media.Variants {
+			media.Variants[i].Referer = ""
+		}
+	} else if media.Referer == "" {
 		media.Referer = d.providerBaseURL(source) + "/"
 	}
 	// Same web-media preparation as the former native adapters: prefetch

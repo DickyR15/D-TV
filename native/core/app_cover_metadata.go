@@ -166,8 +166,6 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, _, err = d.fetchDSDDetail(ctx, id)
 	case sourceHanxiaoquan:
 		fresh, _, err = d.fetchHanxiaoquanDetail(ctx, id)
-	case sourceGuipian:
-		fresh, _, err = d.fetchManifestDetail(ctx, sourceGuipian, id)
 	case sourceChaoliu:
 		fresh, _, err = d.fetchChaoliuDetail(ctx, id)
 	case sourceIkanBot:
@@ -377,9 +375,6 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 			lookupID = candidate
 		}
 		fresh, _, err := d.fetchHeitaoDetailWithFallback(ctx, id, lookupID, drama.Title)
-		return nativeCoverAddressesFromDrama(fresh), err
-	case sourceGuipian:
-		fresh, _, err := d.fetchManifestDetail(ctx, sourceGuipian, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceChaoliu:
 		fresh, _, err := d.fetchChaoliuDetail(ctx, id)

@@ -2501,8 +2501,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final groups = _sourceGroups;
         final selectedId = _allSources ? 'all' : _source.groupId;
         DiaryService.add(
-          '[Sources] home_menu enabledGuipian=${widget.store.sourceEnabled('guipian')} '
-          'allowedGuipian=${widget.store.allowsSource('guipian')} '
+          '[Sources] home_menu '
           'groups=${groups.map((group) => group.id).join(',')}',
         );
         return [

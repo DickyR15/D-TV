@@ -28,16 +28,13 @@ func TestNativeBuildAuthorization(t *testing.T) {
 			}
 		}
 	}
-	if !isHuangguoProviderSource(sourceGuipian) || !nativeSourceAvailable(sourceGuipian) {
-		t.Fatal("Guipian must be registered and available as a primary source")
-	}
-	if !nativeDramaAvailable(nativeDrama{ID: "guipian:123", Source: sourceGuipian}) {
-		t.Fatal("Guipian dramas must be available for details, playback and downloads")
+	if nativePrimarySource(sourceGuipian) || !retiredCatalogSource(sourceGuipian) {
+		t.Fatal("Guipian must be retired: no primary entry, formal retired error")
 	}
 	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceDuoduo, sourceHuangdou} {
 		allowed := nativeSourceAvailable(source)
 		err := nativeAuthorizeInput(nativeInput{Action: "cast", Command: "play",
-			Drama: nativeDrama{ID: source + ":123", Source: source},
+			Drama:   nativeDrama{ID: source + ":123", Source: source},
 			Chapter: Chapter{ID: "episode-1", Source: source}})
 		castAllowed := allowed && source != sourceHongguo
 		if (err == nil) != castAllowed {
@@ -86,7 +83,7 @@ func TestNativeBuildPreservesForeignDownloadRecordsAndRestrictsScheduling(t *tes
 	reopened := newNativeDownloads(manager.engine)
 	t.Cleanup(reopened.close)
 	jobs, err := reopened.snapshot()
-	expected := 4
+	expected := 3
 	if buildAllSources == "true" {
 		expected = 9
 	}
