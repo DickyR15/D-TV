@@ -51,6 +51,10 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = missAVBaseURL
 	case sourceIkanBot:
 		fallback = ikanbotBaseURL
+	case sourceFourKVM:
+		fallback = fourkvmBaseURL
+	case sourceKKYS:
+		fallback = kkysBaseURL
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
@@ -103,6 +107,10 @@ func providerSourceForURL(raw string) string {
 		return sourceHeitao
 	case host == "guipianwu.com" || host == "www.guipianwu.com":
 		return sourceGuipian
+	case publicVideoSiteHost(sourceFourKVM, host):
+		return sourceFourKVM
+	case publicVideoSiteHost(sourceKKYS, host):
+		return sourceKKYS
 	case host == "www1.ikanbot.com" || host == "www.ikanbot.com" || host == "ikanbot.com" || strings.HasSuffix(host, ".ikanbot.com") || host == "admin-api.aikanbot.com":
 		return sourceIkanBot
 	case host == "supjav.blog" || strings.HasSuffix(host, ".supjav.blog") ||
@@ -165,7 +173,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 		return d.orderProviderEndpoints(sourceHuangguoAI, "site", candidates)
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
-		source == sourceIkanBot || source == sourceSupJav || source == sourcePPP ||
+		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceSupJav || source == sourcePPP ||
 		source == sourceMadou || source == source91Porna {
 		return []string{raw}
 	}
@@ -237,6 +245,9 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 		return d.resolveAdultMedia(ctx, task)
 	}
 	if chapter.Source == sourceIkanBot { return d.resolveIkanbotMedia(ctx, task) }
+	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS {
+		return d.resolvePublicVideoMedia(ctx, task)
+	}
 	if chapter.Source == sourceChaoliu { return d.resolveChaoliuMedia(ctx, task) }
 	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou || chapter.Source == source91Porna {
 		return d.resolveAdultMedia(ctx, task)

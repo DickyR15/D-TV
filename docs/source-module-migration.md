@@ -68,3 +68,11 @@ Candidate implementation, contract v1.
 
 ## Candidate update 13 — direct-list activation and home menu
 - Administrator-only direct manifests have persistent profile-local enable/disable state; one active digest per manifest ID, with explicit confirmation when switching versions. Old files remain available for rollback. The homepage source selector exposes enabled manifests as separate menu entries, opening their direct-list screen without inserting them into native catalog, search, ranking or diagnostics. Incompatible executable JS remains inert and visibly labelled unsupported; no arbitrary script execution or Hongguo-specific host interface added. Deleting an active manifest disables it first. Access is rechecked before resolving playback. The management entry is now a labelled button.
+
+
+## 1.0.10 candidate — 4K影視 and 可可影視
+
+- Both providers are first-class general source entries. Existing source IDs, default ordering, permissions and all playback renderer settings are preserved. Administrative switches control the two new IDs independently; existing restricted user profiles retain their explicit grants.
+- The supplied JS modules were examined only as markup/interface references (owner requested an independent D-TV implementation). No supplied JS, third-party signing material, browser verification, app-only playback, or executable host capability is bundled.
+- The native public-page adapter supports catalog/search, posters, title details and episode identity; 可可影視 routes are grouped only for the same explicit episode index and label. Media is eligible only from the public video element or the site's explicit direct player data, on allow-listed HTTPS hosts. A fresh detail request binds the selected episode to its source before resolving. The 4K影視 signed playback API has not been integrated; content requiring that API or website verification will return an explicit unavailable message, not a fabricated URL. Resolution/quality is not guaranteed to be 4K.
+- Automated tests use synthetic HTML and no third-party server or media. Real-site access, catalog template changes and actual playback on each device must be verified separately before release.

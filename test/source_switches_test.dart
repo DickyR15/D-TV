@@ -130,7 +130,7 @@ void main() {
   });
 
   test(
-    'five primary sources start enabled and restricted sources start switched off',
+    'seven primary sources start enabled and restricted sources start switched off',
     () async {
       final store = await create();
       expect(store.sources.map((site) => site.id), [
@@ -139,6 +139,8 @@ void main() {
         'guipian',
         'duoduo',
         'ikanbot',
+        'fourkvm',
+        'kkys',
       ]);
       expect(store.permittedSources.length, SourceSite.values.length);
       expect(store.sourceEnabled('hongguo'), isTrue);
@@ -151,6 +153,10 @@ void main() {
       expect(store.sourceEnabled('hanxiaoquan'), isTrue);
       expect(store.sourceEnabled('guipian'), isTrue);
       expect(store.sourceEnabled('duoduo'), isTrue);
+      expect(store.sourceEnabled('fourkvm'), isTrue);
+      expect(store.sourceEnabled('kkys'), isTrue);
+      expect(store.allowsSource('fourkvm'), isTrue);
+      expect(store.allowsSource('kkys'), isTrue);
       expect(store.sourceEnabled('huangdou'), isFalse);
       expect(store.allowsSource('huangdou'), isFalse);
     },

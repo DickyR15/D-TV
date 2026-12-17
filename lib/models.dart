@@ -14,6 +14,8 @@ class SourceSite {
   bool get pagedSearch =>
       id == 'hongguo' ||
       id == 'guipian' ||
+      id == 'fourkvm' ||
+      id == 'kkys' ||
       id == 'huangju' ||
       id == 'yeguo' ||
       id == 'dsd' ||
@@ -58,6 +60,8 @@ class SourceSite {
   );
   static const guipian = SourceSite('guipian', '鬼片', '恐怖片 · 電影 · 電視劇 · 動畫');
   static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 影集 · 動畫 · 綜藝');
+  static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動畫 · 綜藝');
+  static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
   static const chaoliu = SourceSite(
     'chaoliu',
     'chaoliu',
@@ -71,8 +75,8 @@ class SourceSite {
     adult: true,
   );
 
-  /// 預設開啟的一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。
-  static const primaryValues = [hongguo, hanxiaoquan, guipian, duoduo, ikanbot];
+  /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
+  static const primaryValues = [hongguo, hanxiaoquan, guipian, duoduo, ikanbot, fourkvm, kkys];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   static const restrictedValues = [

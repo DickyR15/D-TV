@@ -931,6 +931,13 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
+	if query != "" && (source == sourceFourKVM || source == sourceKKYS) {
+		items, more, err := d.fetchPublicVideoCatalog(ctx, source, page, "", query)
+		if err != nil { return result, err }
+		for _, drama := range items { result.Items = append(result.Items, nativeNormalize(drama)) }
+		result.HasMore = more
+		return result, nil
+	}
 	if query != "" && source == sourceIkanBot {
 		items, more, err := d.fetchIkanbotCatalogPage(ctx, page, "", query)
 		if err != nil {
@@ -1070,6 +1077,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
 	case sourceGuipian:
 		items, result.HasMore, err = d.fetchGuipianCatalogPage(ctx, page, category, "")
+	case sourceFourKVM, sourceKKYS:
+		items, result.HasMore, err = d.fetchPublicVideoCatalog(ctx, source, page, category, "")
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
 	case sourceIkanBot:
@@ -1178,6 +1187,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		)
 	case sourceGuipian:
 		raw, chapters, err = engine.downloader.fetchGuipianDetail(ctx, sourceID)
+	case sourceFourKVM, sourceKKYS:
+		raw, chapters, err = engine.downloader.fetchPublicVideoDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:

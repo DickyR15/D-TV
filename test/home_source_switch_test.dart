@@ -108,6 +108,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(guipian, findsOneWidget);
+    expect(find.byKey(const ValueKey('home-source-choice-fourkvm')), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-source-choice-kkys')), findsOneWidget);
     expect(find.descendant(of: guipian, matching: find.text('鬼片')), findsOneWidget);
     expect(tester.widget<PopupMenuItem<Object>>(guipian).enabled, isTrue);
     Navigator.of(tester.element(guipian)).pop();
