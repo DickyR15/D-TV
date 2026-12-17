@@ -12,6 +12,8 @@ import argparse
 import base64
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 import shutil
 
@@ -120,7 +122,12 @@ def main():
             print("Deploy-key verification passed; no module staged or artifact uploaded")
     finally:
         if checkout.exists():
-            shutil.rmtree(checkout)
+            # Windows git checkouts carry read-only pack files; clear the
+            # bit and retry instead of failing the staging step.
+            def _on_rm_error(func, path, _exc):
+                os.chmod(path, stat.S_IWRITE)
+                func(path)
+            shutil.rmtree(checkout, onexc=_on_rm_error)
 
 
 if __name__ == "__main__":
