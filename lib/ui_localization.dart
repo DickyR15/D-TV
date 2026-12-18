@@ -563,7 +563,7 @@ const Map<String, String> _twCharacters = {
 /// (Clayface) 面 is the face sense and must stay 面. Restore 面人
 /// except for the genuine dough-figurine phrase 捏麵人.
 String _restoreFacePerson(String value) {
-  const placeholder = '\uE000捏麵人\uE001';
+  const placeholder = '\uE000捏\uE001';
   return value
       .replaceAll('捏麵人', placeholder)
       .replaceAll('捏麪人', placeholder)
