@@ -22,7 +22,10 @@ type providerMedia struct {
 	HLSKey                 []byte
 	CENCKey                []byte
 	Quality                int
-	Variants               []providerMedia
+	// Label is the site's own line name （線路名） when the source
+	// provides one; display only, never routing evidence.
+	Label    string
+	Variants []providerMedia
 }
 
 func (d *Downloader) providerBaseURL(source string) string {
@@ -55,6 +58,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = kkysBaseURL
 	case sourceJisu:
 		fallback = jisuBaseURL
+	case sourceXYKK:
+		fallback = xykkBaseURL
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
@@ -113,6 +118,8 @@ func providerSourceForURL(raw string) string {
 		return sourceKKYS
 	case manifestSiteHost(sourceJisu, host):
 		return sourceJisu
+	case manifestSiteHost(sourceXYKK, host):
+		return sourceXYKK
 	case host == "www1.ikanbot.com" || host == "www.ikanbot.com" || host == "ikanbot.com" || strings.HasSuffix(host, ".ikanbot.com") || host == "admin-api.aikanbot.com":
 		return sourceIkanBot
 	case host == "supjav.blog" || strings.HasSuffix(host, ".supjav.blog") ||
@@ -185,7 +192,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 		return d.orderProviderEndpoints(sourceHuangguoAI, "site", candidates)
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
-		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceJisu || source == sourceSupJav || source == sourcePPP ||
+		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceJisu || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
 		source == sourceMadou || source == source91Porna {
 		return []string{raw}
 	}
@@ -256,7 +263,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceIkanBot {
 		return d.resolveIkanbotMedia(ctx, task)
 	}
-	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS || chapter.Source == sourceJisu {
+	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS || chapter.Source == sourceJisu || chapter.Source == sourceXYKK {
 		return d.resolveManifestMedia(ctx, task)
 	}
 	if chapter.Source == sourceChaoliu {

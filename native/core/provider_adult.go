@@ -1010,7 +1010,7 @@ func (d *Downloader) resolveAdultMedia(ctx context.Context, task Task) (provider
 	}
 	parsed, _ := url.Parse(mediaURL)
 	if parsed != nil && strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
-		return d.prepareWebProviderMedia(ctx, media, adultSourceName(source))
+		return d.prepareWebProviderMedia(ctx, media, source, adultSourceName(source))
 	}
 	return media, nil
 }

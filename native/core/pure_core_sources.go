@@ -50,10 +50,14 @@ var fourkvmPresetScript string
 //go:embed source_modules/jisuzhuiju_preset.js
 var jisuPresetScript string
 
+//go:embed source_modules/xykk_preset.js
+var xykkPresetScript string
+
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const kkysPresetSHA256 = "9044e78a643c90cc2b469d7db060e2afcab2ae0305179f5bf0dd67f51bbb4594"
+const kkysPresetSHA256 = "fad5dfe7d104037492685896e32ad6d0618cdb4666ef41bfbea1a4bb747cbc1b"
 const fourkvmPresetSHA256 = "96e9a5f15e5d6cded3225ca0803954918a4990cccbf0b08dcae59f4aa8241f29"
-const jisuPresetSHA256 = "9f0ddf5555cdf1fc27c1ee8015299498d2ecbac0db746a6a5de4d2df6e01de0f"
+const jisuPresetSHA256 = "93f89a1a6c529597210fab6679f3db86e4ece0a459457ad6f1acca79daa8ed5b"
+const xykkPresetSHA256 = "2b9e29b108d92e30a3310592f4872fad5479238427cbbad83fe088750e2fdf02"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
 // constant in the bundled copy. The real material is injected by the host
@@ -104,7 +108,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceKKYS,
 		Name:     "可可影視",
-		Version:  "1.0.502",
+		Version:  "1.0.503",
 		SHA256:   kkysPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "categories"},
@@ -142,7 +146,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceJisu,
 		Name:     "極速追劇",
-		Version:  "1.0.0",
+		Version:  "1.0.1",
 		SHA256:   jisuPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "categories"},
@@ -157,6 +161,27 @@ func pureCorePresets() []pureCorePreset {
 			{ID: "5", Name: "短劇"},
 		},
 		script: jisuPresetScript,
+	}, {
+		ID:       sourceXYKK,
+		Name:     "小鴨看看",
+		Version:  "1.0.556",
+		SHA256:   xykkPresetSHA256,
+		Kind:     "manifest",
+		Features: []string{"search", "suggestions", "recommendations", "categories"},
+		// Only the site itself: the module never fetches media CDNs
+		// (host fallback validates lines) and covers are returned as
+		// URLs for the cover pipeline, not fetched by the module.
+		ApprovedDomains: []string{
+			"xykk.tv",
+		},
+		MediaDomains:   []string{"xykk.tv"},
+		DefaultEnabled: true,
+		Categories: []nativeCategory{
+			{ID: "dm", Name: "動漫"}, {ID: "movies", Name: "電影"},
+			{ID: "tv", Name: "電視劇"}, {ID: "tvshow", Name: "綜藝"},
+			{ID: "sc", Name: "短劇"},
+		},
+		script: xykkPresetScript,
 	}}
 }
 
@@ -803,8 +828,9 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	if preset.Kind == "manifest" {
 		raw, err := jsworker.EvaluateManifestModule(ctx, jsworker.ModuleRequest{
 			Script: script, Source: id, Method: method, Args: args,
-			ApprovedDomains: preset.ApprovedDomains, Transport: transport,
-			Cache: sharedManifestModuleCache,
+			ApprovedDomains: preset.ApprovedDomains,
+			Transport:       wrapManifestFetchTransport(transport, id),
+			Cache:           sharedManifestModuleCache,
 		})
 		if err != nil {
 			return nil, err

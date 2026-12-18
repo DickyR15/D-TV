@@ -315,5 +315,5 @@ func (d *Downloader) resolveYeguoMedia(ctx context.Context, task Task) (provider
 	}
 	media := options[0]
 	media.Variants = options
-	return d.prepareWebProviderMedia(ctx, media, "野果")
+	return d.prepareWebProviderMedia(ctx, media, sourceYeguo, "野果")
 }

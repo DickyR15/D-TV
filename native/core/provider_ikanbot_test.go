@@ -473,7 +473,7 @@ func TestIkanbotAutoSelectsHighestHLSRendition(t *testing.T) {
 		Referer: server.URL + "/",
 		Quality: 1080,
 		StandardHTTP: true,
-	}, "愛看機器人")
+	}, sourceIkanBot, "愛看機器人")
 	if err != nil {
 		t.Fatalf("prepareWebProviderMedia failed: %v", err)
 	}

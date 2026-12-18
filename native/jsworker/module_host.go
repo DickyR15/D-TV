@@ -3,6 +3,7 @@ package jsworker
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -282,6 +283,35 @@ func EvaluateManifestModule(parent context.Context, req ModuleRequest) (string, 
 		},
 		"hexEncode": func(v goja.Value) string {
 			return hex.EncodeToString(bytesOf(v))
+		},
+		"base64Decode": func(text string) goja.Value {
+			if len(text) > 128<<10 {
+				panic(vm.NewTypeError("text limit"))
+			}
+			decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(text))
+			if err != nil {
+				decoded, err = base64.RawStdEncoding.DecodeString(strings.TrimSpace(text))
+			}
+			if err != nil {
+				panic(vm.NewTypeError("invalid base64"))
+			}
+			return bytesValue(decoded)
+		},
+		"hexDecode": func(text string) goja.Value {
+			if len(text) > 256<<10 {
+				panic(vm.NewTypeError("text limit"))
+			}
+			decoded, err := hex.DecodeString(strings.TrimSpace(text))
+			if err != nil {
+				panic(vm.NewTypeError("invalid hex"))
+			}
+			return bytesValue(decoded)
+		},
+		"finishMedia": func(call goja.FunctionCall) goja.Value {
+			// Identity: D-TV validates the returned media host-side
+			// (manifestProviderMedia + playlist preparation), so no
+			// wrapping is needed here.
+			return call.Argument(0)
 		},
 	}
 	for name, member := range members {

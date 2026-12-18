@@ -29,6 +29,7 @@ import 'vip_icon.dart';
 import 'settings_screen.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
+import 'source_switcher_sheet.dart';
 import 'search_input.dart';
 import 'drama_actions.dart';
 import 'diary_service.dart';
@@ -66,7 +67,6 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _recommendationCategory = 'app:recommendations';
-  static const _manageSourcesMenuValue = '__manage_sources__';
   static const _revealBatch = 60;
   final _search = TextEditingController();
   final FocusNode _desktopSearchFocus = FocusNode(debugLabel: 'desktop-search');
@@ -191,7 +191,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// sort/filter groups; '' for every other group.
   String get _manifestFilterSource =>
       _group.sources.length == 1 &&
-          const {'kkys', 'fourkvm', 'jisuzhuiju'}.contains(_group.sources.single.id)
+          const {'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
 
@@ -2571,58 +2571,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final canSwitch = _sourceGroups.length > 1;
     final canManage = widget.store.profile.admin && !widget.store.locked;
     final currentName = uiTraditional(_group.name);
-    return PopupMenuButton<Object>(
-      key: ValueKey(keyName),
-      tooltip: canSwitch || canManage ? '切換片源／片源管理' : '目前片源：$currentName',
-      enabled: canSwitch || canManage,
-      requestFocus: AppLayout.isTelevision(context) ? true : null,
-      onOpened: () => _homePopupOpened(focusUsers: false),
-      onCanceled: _homePopupCanceled,
-      onSelected: (selection) {
-        _homePopupSelected();
-        if (selection == _manageSourcesMenuValue) {
-          _openSourceManagement();
-        } else if (selection is SourceGroup) {
-          // A menu may outlive a source-permission or enablement change.
-          final current = _sourceGroups
-              .where((group) => group.id == selection.id)
-              .firstOrNull;
-          if (current != null) _changeGroup(current);
-        }
-      },
-      itemBuilder: (_) {
-        final groups = _sourceGroups;
-        final selectedId = _allSources ? 'all' : _source.groupId;
-        DiaryService.add(
-          '[Sources] home_menu '
-          'groups=${groups.map((group) => group.id).join(',')}',
-        );
-        return [
-          for (final group in groups)
-            PopupMenuItem<Object>(
-              key: ValueKey('home-source-choice-${group.id}'),
-              value: group,
-              child: Row(
-                children: [
-                  Expanded(child: Text(uiTraditional(group.name))),
-                  if (group.id == selectedId)
-                    const Icon(Icons.check_rounded, size: 20),
-                ],
-              ),
-            ),
-          if (canManage)
-            const PopupMenuItem<Object>(
-              value: _manageSourcesMenuValue,
-              child: Row(
-                children: [
-                  Icon(Icons.tune_rounded, size: 18),
-                  SizedBox(width: 10),
-                  Text('片源管理'),
-                ],
-              ),
-            ),
-        ];
-      },
+    return Tooltip(
+      message: canSwitch || canManage ? '切換片源／片源管理' : '目前片源：$currentName',
+      child: RemoteTarget(
+        key: ValueKey(keyName),
+        label: canSwitch || canManage ? '切換片源／片源管理' : '目前片源：$currentName',
+        directActivation: true,
+        autofocus: AppLayout.isTelevision(context),
+        padding: EdgeInsets.zero,
+        ensureVisibleOnFocus: false,
+        onPressed: canSwitch || canManage ? _openSourceSwitcher : null,
       child: branded
           ? SizedBox(
               height: 48,
@@ -2695,7 +2653,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ],
               ),
             ),
+      ),
     );
+  }
+
+  Future<void> _openSourceSwitcher() async {
+    _homePopupOpened(focusUsers: false);
+    final canManage = widget.store.profile.admin && !widget.store.locked;
+    DiaryService.add(
+      '[Sources] home_sheet '
+      'groups=${_sourceGroups.map((group) => group.id).join(',')}',
+    );
+    final selection = await showSourceSwitcherSheet(
+      context,
+      store: widget.store,
+      selectedId: _allSources ? 'all' : _source.groupId,
+      canManage: canManage,
+    );
+    if (!mounted) return;
+    if (selection == null) {
+      _homePopupCanceled();
+      return;
+    }
+    _homePopupSelected();
+    if (selection == sourceSwitcherManage) {
+      _openSourceManagement();
+    } else if (selection is SourceGroup) {
+      // A sheet may outlive a source-permission or enablement change.
+      final current = _sourceGroups
+          .where((group) => group.id == selection.id)
+          .firstOrNull;
+      if (current != null) _changeGroup(current);
+    }
+    setState(() {});
   }
 
   Widget _brandLogo({required double width, required double height}) {

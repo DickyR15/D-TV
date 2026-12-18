@@ -40,7 +40,7 @@ const nativePlaybackRouteProbePlaylistBytes = 256 * 1024
 // retain their original startup policy.
 func nativePlaybackRouteProbeEnabled(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceIkanBot, sourcePPP, sourceDuoduo, sourceHongguo:
+	case sourceIkanBot, sourcePPP, sourceDuoduo, sourceHongguo, sourceKKYS:
 		return true
 	default:
 		return false

@@ -448,7 +448,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   // Bundled general sources already carry Traditional descriptions whose
   // 動漫 wording must not be converted back to 動畫.
   String _sourceDescription(SourceSite source) {
-    const raw = {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju'};
+    const raw = {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'};
     return raw.contains(source.id)
         ? source.description
         : uiTraditional(source.description);

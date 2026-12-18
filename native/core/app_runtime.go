@@ -202,6 +202,7 @@ type nativePlan struct {
 	Session               string            `json:"session,omitempty"`
 	RouteIndex            int               `json:"routeIndex"`
 	RouteCount            int               `json:"routeCount"`
+	RouteLabel            string            `json:"routeLabel,omitempty"`
 }
 
 type nativeDetailCacheEntry struct {
@@ -1131,7 +1132,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchHanxiaoquanCatalogPage(ctx, page, category, "")
 	case sourceHeitao:
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
-	case sourceFourKVM, sourceKKYS, sourceJisu:
+	case sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK:
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
@@ -1239,7 +1240,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchHeitaoDetailWithFallback(
 			ctx, sourceID, lookupSourceID, drama.Title,
 		)
-	case sourceFourKVM, sourceKKYS, sourceJisu:
+	case sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK:
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)

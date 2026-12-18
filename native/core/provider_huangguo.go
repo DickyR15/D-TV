@@ -106,7 +106,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu:
 		return true
 	default:
 		return false
@@ -151,6 +151,8 @@ func canonicalProviderSource(source string) string {
 		return sourceKKYS
 	case "jisuzhuiju", "jisuzhuiju.com", "www.jisuzhuiju.com":
 		return sourceJisu
+	case "xykk", "xykk.tv", "www.xykk.tv":
+		return sourceXYKK
 	case "ikanbot", "ikanbot.com", "www.ikanbot.com", "www1.ikanbot.com", "admin-api.aikanbot.com":
 		return sourceIkanBot
 	case "supjav", "supjav.blog", "www.supjav.blog", "supjav.com", "www.supjav.com", "lk1.supremejav.com":
@@ -283,7 +285,7 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceHanxiaoquan:
 		drama, chapters, err := d.fetchHanxiaoquanDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourceFourKVM, sourceKKYS, sourceJisu:
+	case sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK:
 		drama, chapters, err := d.fetchManifestDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceChaoliu:

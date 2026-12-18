@@ -73,6 +73,20 @@ func nativePlaybackChoices(media providerMedia, quality int) nativePlaybackChoic
 		}
 	}
 	sort.SliceStable(choice.media, func(i, j int) bool { return choice.media[i].Quality > choice.media[j].Quality })
+	// A primary whose playlist was already fetched and validated during
+	// resolve must not be overtaken by an unverified variant merely
+	// because the variant claims a higher quality: the verified line
+	// plays first, the rest keep quality order as fallbacks.
+	if media.Playlist != "" && len(choice.media) > 1 && choice.media[0].URL != media.URL {
+		for index := 1; index < len(choice.media); index++ {
+			if choice.media[index].URL == media.URL {
+				verified := choice.media[index]
+				choice.media = append(choice.media[:index], choice.media[index+1:]...)
+				choice.media = append([]providerMedia{verified}, choice.media...)
+				break
+			}
+		}
+	}
 	for value := range qualities {
 		choice.qualities = append(choice.qualities, value)
 	}
@@ -118,7 +132,7 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 		FullEpisodeUnverified: media.fullEpisodeUnverified,
 		URL:                   media.URL, Headers: map[string]string{"User-Agent": userAgent, "Referer": media.Referer},
 		Key: hex.EncodeToString(media.CENCKey), Quality: media.Quality, Qualities: choice.qualities,
-		RouteIndex: choice.index, RouteCount: len(choice.media), Session: hex.EncodeToString(tokenBytes),
+		RouteIndex: choice.index, RouteCount: len(choice.media), RouteLabel: media.Label, Session: hex.EncodeToString(tokenBytes),
 	}
 	if media.credentials != nil && !media.credentials.expires.IsZero() {
 		if !time.Now().Before(media.credentials.expires) {

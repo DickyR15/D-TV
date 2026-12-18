@@ -48,17 +48,24 @@ function isChallenge(status, body) {
   return head.indexOf("cdndefend") >= 0 || head.indexOf("Protected by cdndefend") >= 0;
 }
 
-function fetchHtml(url, referer) {
+function fetchHtml(url, referer, timeoutMs) {
   var res = host.fetch({
     url: url,
     headers: { Referer: referer || SITE + "/", "User-Agent": USER_AGENT },
-    timeoutMs: 25000,
+    timeoutMs: timeoutMs || 25000,
     limit: 6 * 1024 * 1024,
     acceptStatus: [400, 403, 404, 500, 850]
   });
   var body = String(res.body || "");
   if (isChallenge(res.status, body)) {
     throw new Error("可可影視 CF_CHALLENGE：站點要求人機驗證，請完成人機驗證後重試");
+  }
+  // An error page must never be parsed as content: a 403/404 body has
+  // no cards or playSource, and silently returning it turned a dead
+  // line into a confusing empty result instead of a line failure the
+  // host fallback can route around.
+  if (res.status >= 400) {
+    throw new Error("可可影視請求失敗：HTTP " + res.status);
   }
   return body;
 }
@@ -554,35 +561,26 @@ function extractPlaySource(html) {
     return "";
   }
   var url = match[1].replace(/\\\//g, "/");
-  try {
-    url = decodeURIComponent(url);
-  } catch (error) {}
+  // Never decodeURIComponent the signed URL: the site signs the exact
+  // encoded bytes (sign + timestamp query), and decoding %2F/%3D style
+  // escapes inside the signature breaks verification on the CDN.
   return decodeHtml(url);
 }
 
-function resolvePlayUrl(playUrl) {
-  var html = fetchHtml(playUrl);
+function resolvePlayUrl(playUrl, timeoutMs) {
+  var html = fetchHtml(playUrl, null, timeoutMs);
   var url = extractPlaySource(html);
-  if (!/^https?:\/\//.test(url)) {
+  if (!/^https?:\/\//.test(url) || !/\.(m3u8|mp4)(\?|$)/i.test(url)) {
     throw new Error("可可影視播放頁未回傳播放位址");
   }
   return { url: url, referer: playUrl };
 }
 
-// Same quality parsing as ikanbot's lineQuality: explicit resolution
-// tokens only (plus 4K), everything else 0.
-function lineQuality(name) {
-  var text = String(name || "");
-  if (/4\s?K/i.test(text)) {
-    return 2160;
-  }
-  var matched = /(2160|1440|1080|720|480)/.exec(text);
-  if (!matched) {
-    return 0;
-  }
-  var value = Number(matched[1]);
-  return value >= 480 && value <= 2160 ? value : 0;
-}
+// Every line reports quality 0 on purpose: the site line names do
+// not reliably state resolution, and a claimed 2160 on an unverified
+// line used to outrank the verified primary. Equal quality puts all
+// lines in one tier for the host route probe, which validates
+// playlist + first segment, drops dead lines and records host health.
 
 // Soft budget for resolving extra lines: the host gives resolveMedia
 // 60s, and each line costs one play-page fetch. The chapter's own line
@@ -636,10 +634,10 @@ function resolveMedia(task) {
   var options = [];
   var seen = {};
   var lastError = null;
-  function addOption(block, link) {
+  function addOption(block, link, timeoutMs) {
     var url = SITE + "/play/" + link.detailId + "-" + link.sid + "-" + link.nid + ".html";
     try {
-      var resolved = resolvePlayUrl(url);
+      var resolved = resolvePlayUrl(url, timeoutMs);
       if (seen[resolved.url]) {
         return;
       }
@@ -647,7 +645,7 @@ function resolveMedia(task) {
       options.push({
         url: resolved.url,
         referer: resolved.referer,
-        quality: lineQuality(block.name),
+        quality: 0,
         label: block.name
       });
     } catch (error) {
@@ -680,10 +678,14 @@ function resolveMedia(task) {
       if (!link) {
         continue;
       }
-      if (options.length > 0 && Date.now() - startedAt > RESOLVE_BUDGET_MS) {
+      // The budget counts failed attempts too: a run of dead lines
+      // must not stretch resolve past the host budget just because
+      // nothing has succeeded yet. Extra lines get a short 8s fetch
+      // timeout; only the chapter's own line keeps the full timeout.
+      if (o > 0 && Date.now() - startedAt > RESOLVE_BUDGET_MS) {
         break;
       }
-      addOption(blocks[order[o]], link);
+      addOption(blocks[order[o]], link, o === 0 ? 0 : 8000);
     }
   }
 

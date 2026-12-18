@@ -16,6 +16,7 @@ const animeCategorySources = {
   'kkys',
   'fourkvm',
   'jisuzhuiju',
+  'xykk',
   'ikanbot',
 };
 
@@ -46,7 +47,7 @@ String categoryName(String name, {String source = ''}) {
 /// junk for the manifest preset sources (empty category, site type tag).
 bool suppressedCategoryChip(String source, String displayName) {
   const junk = {'未分類', '未分类', '影視', '影视'};
-  if (const {'kkys', 'fourkvm', 'jisuzhuiju', 'duoduo'}.contains(source) &&
+  if (const {'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'duoduo'}.contains(source) &&
       junk.contains(displayName)) {
     return true;
   }
@@ -362,6 +363,7 @@ class CatalogBrowser {
       'kkys',
       'fourkvm',
       'jisuzhuiju',
+      'xykk',
     };
     final names = <String>{
       for (final source in group.sources)
@@ -689,7 +691,7 @@ class CatalogBrowser {
         final result =
             (source == 'duoduo' && sort.isNotEmpty) ||
                 (filterSignature.isNotEmpty &&
-                    const {'kkys', 'fourkvm', 'jisuzhuiju'}.contains(source))
+                    const {'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source))
             ? await repository.catalogWithSort(
                 source,
                 category: requests[source]!,
@@ -697,7 +699,7 @@ class CatalogBrowser {
                 page: page,
                 force: force,
                 sort: sort,
-                filters: const {'kkys', 'fourkvm', 'jisuzhuiju'}.contains(source)
+                filters: const {'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source)
                     ? filters
                     : const {},
               )

@@ -43,7 +43,10 @@ function fetchHtml(url, referer) {
     acceptStatus: [400, 403, 404, 429, 500]
   });
   if (res.status === 429) {
-    throw new Error("極速追劇請求過於頻繁，請稍後重試");
+    // The host fetch layer already retried with backoff before this
+    // surfaces; resolveMedia treats this message as rate-limited and
+    // aborts the whole round instead of hitting every line.
+    throw new Error("極速追劇請求過於頻繁（HTTP 429），請稍後重試");
   }
   var body = String(res.body || "");
   if (body.indexOf("验证码") >= 0 && body.indexOf("vod-card") < 0) {
@@ -509,6 +512,11 @@ function playURL(vodId, line, index) {
 
 var RESOLVE_BUDGET_MS = 40000;
 
+function isRateLimited(error) {
+  var text = String((error && error.message) || error || "");
+  return text.indexOf("429") >= 0 || text.indexOf("請求過於頻繁") >= 0;
+}
+
 function resolveMedia(task) {
   var chapter = (task && task.chapter) || {};
   var key = chapterKey(chapter);
@@ -535,6 +543,9 @@ function resolveMedia(task) {
   try {
     blocks = sourceBlocks(fetchHtml(SITE + "/detail/" + vodId + ".html"));
   } catch (error) {
+    if (isRateLimited(error)) {
+      throw error;
+    }
     blocks = [];
   }
   var order = [];
@@ -573,6 +584,12 @@ function resolveMedia(task) {
       });
     } catch (error) {
       lastError = error;
+      if (isRateLimited(error)) {
+        // Rate-limited: stop the round here. Trying the remaining
+        // lines would only earn more 429s and extend the cooldown.
+        // Lines already resolved stay usable.
+        break;
+      }
     }
   }
   if (options.length === 0) {

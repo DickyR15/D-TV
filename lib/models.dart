@@ -2,20 +2,33 @@ import 'dart:convert';
 
 import 'app_build.dart';
 
+/// Content grouping for the source switcher sheet. Restricted
+/// （限制級） sources only appear there when enabled and authorized for
+/// the current profile; they are never merged into 正常影視.
+enum SourceContentKind { normal, shortDrama, restricted }
+
 class SourceSite {
-  const SourceSite(this.id, this.name, this.description, {this.adult = false});
+  const SourceSite(
+    this.id,
+    this.name,
+    this.description, {
+    this.adult = false,
+    this.contentKind = SourceContentKind.normal,
+  });
   final String id;
   final String name;
   final String description;
 
   /// True only when the provider itself is explicitly adult-oriented.
   final bool adult;
+  final SourceContentKind contentKind;
   bool get onlineSearch => id == 'hongguo' || pagedSearch;
   bool get pagedSearch =>
       id == 'hongguo' ||
       id == 'fourkvm' ||
       id == 'kkys' ||
       id == 'jisuzhuiju' ||
+      id == 'xykk' ||
       id == 'huangju' ||
       id == 'yeguo' ||
       id == 'dsd' ||
@@ -50,7 +63,12 @@ class SourceSite {
   /// id, same name, same `hongguo:<seriesId>` drama identity as the former
   /// built-in provider, so favorites and history carry over. There is no
   /// separate JS source entry and no native fallback.
-  static const hongguo = SourceSite('hongguo', '紅果', '短劇 · 漫劇 · AI 劇');
+  static const hongguo = SourceSite(
+    'hongguo',
+    '紅果',
+    '短劇 · 漫劇 · AI 劇',
+    contentKind: SourceContentKind.shortDrama,
+  );
   static const dsd = SourceSite('dsd', '帝果', '影片分類 · 線上搜尋');
   static const duoduo = SourceSite('duoduo', '多多追劇', '電影 · 電視劇 · 動漫 · 綜藝');
   static const hanxiaoquan = SourceSite(
@@ -66,33 +84,72 @@ class SourceSite {
     '極速追劇',
     '電視劇 · 電影 · 動漫 · 綜藝 · 短劇',
   );
+  static const xykk = SourceSite(
+    'xykk',
+    '小鴨看看',
+    '動漫 · 電影 · 電視劇 · 綜藝 · 短劇',
+  );
   static const chaoliu = SourceSite(
     'chaoliu',
     'chaoliu',
     '分類 · 搜尋 · 多畫質播放',
     adult: true,
+    contentKind: SourceContentKind.restricted,
   );
   static const missav = SourceSite(
     'missav',
     'MissAV',
     '分類 · 搜尋 · 播放',
     adult: true,
+    contentKind: SourceContentKind.restricted,
   );
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
-  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, jisuzhuiju];
+  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, jisuzhuiju, xykk];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   static const restrictedValues = [
-    SourceSite('huangdou', '黃豆', '精選短劇'),
-    SourceSite('huangju', '劇果', '熱門 · 最新 · 短劇分類'),
-    SourceSite('yeguo', '野果', '短劇分類 · 線上搜尋'),
+    SourceSite(
+      'huangdou',
+      '黃豆',
+      '精選短劇',
+      contentKind: SourceContentKind.shortDrama,
+    ),
+    SourceSite(
+      'huangju',
+      '劇果',
+      '熱門 · 最新 · 短劇分類',
+      contentKind: SourceContentKind.shortDrama,
+    ),
+    SourceSite(
+      'yeguo',
+      '野果',
+      '短劇分類 · 線上搜尋',
+      contentKind: SourceContentKind.shortDrama,
+    ),
     dsd,
     SourceSite('huangguo-video', '黃果影片', '影片與劇集'),
-    SourceSite('huangguoai', '黃果 AI', 'AI 短劇'),
+    SourceSite(
+      'huangguoai',
+      '黃果 AI',
+      'AI 短劇',
+      contentKind: SourceContentKind.shortDrama,
+    ),
     missav,
-    SourceSite('ppp', 'ppp', '分類 · 搜尋 · 播放', adult: true),
-    SourceSite('madou', 'madou', '分類 · 搜尋 · 多線播放', adult: true),
+    SourceSite(
+      'ppp',
+      'ppp',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'madou',
+      'madou',
+      '分類 · 搜尋 · 多線播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
     chaoliu,
   ];
 
@@ -214,13 +271,13 @@ bool _isZeroMetric(String value) {
 /// Saved favorites/history and old catalog caches pass through here.
 String normalizedDramaCategory(String source, String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju'}.contains(source) &&
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source) &&
       const {'影視', '影视', '未分類', '未分类'}.contains(compact)) {
     return '';
   }
   if (compact == '影集' && source == 'kkys') return '連續劇';
   if (compact == '影集' && source == 'ikanbot') return '電視劇';
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'ikanbot'}
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot'}
           .contains(source) &&
       const {'動畫', '动画'}.contains(compact)) {
     return '動漫';
@@ -676,6 +733,7 @@ class PlaybackPlan {
     this.expiresAt = 0,
     this.routeIndex = 0,
     this.routeCount = 1,
+    this.routeLabel = '',
     this.local = false,
     this.fullEpisodeUnverified = false,
   });
@@ -689,6 +747,9 @@ class PlaybackPlan {
   final int expiresAt;
   final int routeIndex;
   final int routeCount;
+
+  /// Site line name for the current route, when the source provides one.
+  final String routeLabel;
   final bool local;
   final bool fullEpisodeUnverified;
   bool get hasAlternative => session.isNotEmpty && routeIndex + 1 < routeCount;
@@ -708,6 +769,7 @@ class PlaybackPlan {
     routeCount: intValue(json['routeCount']) > 0
         ? intValue(json['routeCount'])
         : 1,
+    routeLabel: json['routeLabel'] as String? ?? '',
   );
 }
 

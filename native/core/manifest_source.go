@@ -25,16 +25,18 @@ const (
 	sourceFourKVM  = "fourkvm"
 	sourceKKYS     = "kkys"
 	sourceJisu     = "jisuzhuiju"
+	sourceXYKK     = "xykk"
 	fourkvmBaseURL = "https://www.4kvm.net"
 	kkysBaseURL    = "https://www.kkys20.com"
 	jisuBaseURL    = "https://www.jisuzhuiju.com"
+	xykkBaseURL    = "https://xykk.tv"
 	// guipian retired 2026-12-17: site serves empty shell pages.
 	guipianBaseURL = "https://guipianwu.com"
 )
 
 func isManifestPresetSource(source string) bool {
 	switch source {
-	case sourceKKYS, sourceFourKVM, sourceJisu:
+	case sourceKKYS, sourceFourKVM, sourceJisu, sourceXYKK:
 		return true
 	}
 	return false
@@ -48,6 +50,8 @@ func manifestSourceName(source string) string {
 		return "可可影視"
 	case sourceJisu:
 		return "極速追劇"
+	case sourceXYKK:
+		return "小鴨看看"
 	}
 	return source
 }
@@ -65,6 +69,8 @@ func manifestSiteHost(source, host string) bool {
 		}
 	case sourceJisu:
 		return host == "jisuzhuiju.com" || host == "www.jisuzhuiju.com"
+	case sourceXYKK:
+		return host == "xykk.tv" || host == "www.xykk.tv"
 	}
 	return false
 }
@@ -195,7 +201,7 @@ func normalizeManifestCategory(source, category string) string {
 		if source == sourceKKYS {
 			return "連續劇"
 		}
-		if source == sourceFourKVM || source == sourceJisu {
+		if source == sourceFourKVM || source == sourceJisu || source == sourceXYKK {
 			return "電視劇"
 		}
 	}
@@ -255,6 +261,8 @@ func manifestFilterKeys(source string) map[string]bool {
 		return map[string]bool{"areas": true, "types": true, "years": true, "tags": true, "sort": true}
 	case sourceJisu:
 		return map[string]bool{"type": true, "area": true, "year": true, "sort": true}
+	case sourceXYKK:
+		return map[string]bool{"area": true, "sort": true, "year": true}
 	}
 	return nil
 }
@@ -390,18 +398,51 @@ type catalogFilterGroup struct {
 // option values (genre/area/language/year names for kkys, dimension ids
 // for fourkvm) apply across the aggregated categories. Module replies are
 // re-validated and bounded before they reach the UI.
-// manifestFilters retries once when the module could only offer its
-// sort group: every manifest preset source offers more filter groups
-// when its site page loads, so a sort-only reply means a transient
-// fetch failure inside the module, not the site's real filter set.
+// manifestFilters caches filter groups per source+category. A
+// sort-only reply means the module's site fetch failed transiently
+// (every manifest preset offers more groups when its page loads); it
+// is returned as-is without an immediate retry — retrying at once
+// only doubles the load on a site that just failed, notably
+// jisuzhuiju under its 429 limiter — and cached briefly so reopening
+// the filter sheet does not hammer the site, while a full reply is
+// cached longer.
+type manifestFiltersCacheEntry struct {
+	groups  []catalogFilterGroup
+	expires time.Time
+}
+
+var manifestFiltersCache sync.Map // source|category -> manifestFiltersCacheEntry
+
+const (
+	manifestFiltersCacheTTL      = 30 * time.Minute
+	manifestFiltersDegradedTTL   = time.Minute
+	manifestFiltersCacheMaxItems = 64
+)
+
 func (d *Downloader) manifestFilters(ctx context.Context, source, category string) ([]catalogFilterGroup, error) {
+	key := source + "|" + category
+	if cached, ok := manifestFiltersCache.Load(key); ok {
+		entry := cached.(manifestFiltersCacheEntry)
+		if time.Now().Before(entry.expires) {
+			return append([]catalogFilterGroup(nil), entry.groups...), nil
+		}
+		manifestFiltersCache.Delete(key)
+	}
 	groups, err := d.manifestFiltersOnce(ctx, source, category)
-	if err != nil || len(groups) > 1 {
+	if err != nil {
 		return groups, err
 	}
-	retry, retryErr := d.manifestFiltersOnce(ctx, source, category)
-	if retryErr == nil && len(retry) > len(groups) {
-		return retry, nil
+	ttl := manifestFiltersCacheTTL
+	if len(groups) <= 1 {
+		ttl = manifestFiltersDegradedTTL
+	}
+	count := 0
+	manifestFiltersCache.Range(func(_, _ any) bool { count++; return true })
+	if count < manifestFiltersCacheMaxItems {
+		manifestFiltersCache.Store(key, manifestFiltersCacheEntry{
+			groups:  append([]catalogFilterGroup(nil), groups...),
+			expires: time.Now().Add(ttl),
+		})
 	}
 	return groups, nil
 }
@@ -545,26 +586,41 @@ func manifestProviderMedia(reply map[string]any, source string) (providerMedia, 
 			quality > 0 && quality <= 10000 && quality == float64(int(quality)) {
 			media.Quality = int(quality)
 		}
+		if label, _ := row["label"].(string); label != "" {
+			media.Label = truncate(strings.Join(strings.Fields(label), " "), 32)
+		}
 		return media, true
 	}
-	media, ok := convert(reply)
-	if !ok {
-		return providerMedia{}, errors.New(manifestSourceName(source) + "播放地址無效")
-	}
-	if rows, ok := reply["variants"].([]any); ok {
-		seen := map[string]bool{media.URL: true}
-		for _, raw := range rows {
-			row, ok := raw.(map[string]any)
-			if !ok {
-				continue
+	// The primary row is not privileged: modules list every line in
+	// variants (primary included), so an invalid primary address must
+	// promote the first valid variant instead of failing the episode.
+	rows := []map[string]any{reply}
+	if variants, ok := reply["variants"].([]any); ok {
+		for _, raw := range variants {
+			if row, ok := raw.(map[string]any); ok {
+				rows = append(rows, row)
 			}
-			variant, ok := convert(row)
-			if !ok || seen[variant.URL] || len(media.Variants) >= 16 {
-				continue
-			}
-			seen[variant.URL] = true
-			media.Variants = append(media.Variants, variant)
 		}
+	}
+	var media providerMedia
+	seen := map[string]bool{}
+	for _, row := range rows {
+		candidate, ok := convert(row)
+		if !ok || seen[candidate.URL] {
+			continue
+		}
+		seen[candidate.URL] = true
+		if media.URL == "" {
+			media = candidate
+			continue
+		}
+		if len(media.Variants) >= 16 {
+			break
+		}
+		media.Variants = append(media.Variants, candidate)
+	}
+	if media.URL == "" {
+		return providerMedia{}, errors.New(manifestSourceName(source) + "播放地址無效")
 	}
 	return media, nil
 }
@@ -606,7 +662,7 @@ func (d *Downloader) resolveManifestMedia(ctx context.Context, task Task) (provi
 	// and validate the HLS playlist, fall back across variant routes, and
 	// record duration. A dead primary line (e.g. kkys 403) must not block
 	// a working variant.
-	return d.prepareWebProviderMediaWithFallback(ctx, media, manifestSourceName(source))
+	return d.prepareWebProviderMediaWithFallback(ctx, media, source, manifestSourceName(source))
 }
 
 var manifestCategoriesCache sync.Map // source -> []nativeCategory

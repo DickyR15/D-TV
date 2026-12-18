@@ -1439,7 +1439,7 @@ func (d *Downloader) resolveMadouMedia(ctx context.Context, frame, referer strin
 		prepared, prepareErr := d.prepareWebProviderMedia(ctx, providerMedia{
 			URL: media, Referer: shareURL, credentials: credentials,
 			StandardHTTP: runtime.GOOS == "android", retryTransientSegments: true,
-		}, "madou")
+		}, sourceMadou, "madou")
 		if prepareErr == nil {
 			return prepared, nil
 		}
@@ -1466,7 +1466,7 @@ func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(provi
 		}
 		primary := routes[0]
 		primary.Variants = append([]providerMedia(nil), routes[1:]...)
-		return d.prepareWebProviderMediaWithFallback(ctx, primary, "PPP")
+		return d.prepareWebProviderMediaWithFallback(ctx, primary, sourcePPP, "PPP")
 	case sourceMadou:
 		frame := extraAdultFrame(final, body)
 		return d.resolveMadouMedia(ctx, frame, final)
@@ -1484,11 +1484,11 @@ func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(provi
 			if media==""&&lastErr!=nil{return providerMedia{},lastErr}
 		}
 		if media==""{return providerMedia{},errors.New("SupJav 播放器沒有提供 HLS 網址")}
-		cred:=&providerMediaCredentials{referer:referer,userAgent:adultUserAgent};return d.prepareWebProviderMedia(ctx,providerMedia{URL:media,Referer:referer,credentials:cred,StandardHTTP:runtime.GOOS=="android"},"SupJav")
+		cred:=&providerMediaCredentials{referer:referer,userAgent:adultUserAgent};return d.prepareWebProviderMedia(ctx,providerMedia{URL:media,Referer:referer,credentials:cred,StandardHTTP:runtime.GOOS=="android"},sourceSupJav,"SupJav")
 	case source91Porna:
 		apiMedia, apiErr := d.resolveExtraAdult91PornaAPI(ctx, id, body, final)
 		if apiErr == nil {
-			return d.prepareWebProviderMediaWithFallback(ctx, apiMedia, "91Porna")
+			return d.prepareWebProviderMediaWithFallback(ctx, apiMedia, source91Porna, "91Porna")
 		}
 		media := extraAdult91PornaMediaURL(body, final)
 		referer := final
@@ -1538,7 +1538,7 @@ func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(provi
 			return providerMedia{}, fmt.Errorf("91Porna 官方播放 API 與嵌入備援均未取得有效串流（API：%v）", apiErr)
 		}
 		cred := &providerMediaCredentials{referer: referer, userAgent: ninetyOneMobileUserAgent}
-		return d.prepareWebProviderMedia(ctx, providerMedia{URL: media, Referer: referer, credentials: cred, StandardHTTP: runtime.GOOS == "android"}, "91Porna")
+		return d.prepareWebProviderMedia(ctx, providerMedia{URL: media, Referer: referer, credentials: cred, StandardHTTP: runtime.GOOS == "android"}, source91Porna, "91Porna")
 	}
 	return providerMedia{},errors.New("不支援的進階片源")
 }

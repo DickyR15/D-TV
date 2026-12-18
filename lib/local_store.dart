@@ -592,29 +592,150 @@ class LocalStore extends ChangeNotifier {
       .map((site) => site.id)
       .toList();
 
+  /// Per-profile source order for the switcher sheet. The migration
+  /// seed is the previous behaviour: general sources in registry
+  /// order, then advanced sources in their existing global
+  /// [advancedSourceOrder]. Unknown/legacy ids are dropped and newly
+  /// added sources append in seed order. Local only (trackSync
+  /// false): ordering is a per-device, per-profile preference.
+  List<String> get sourceOrder =>
+      _normalizedSourceOrder(_string(_key('sourceOrder')));
+
+  List<String> _sourceOrderSeed() => [
+    for (final site in SourceSite.primaryValues) site.id,
+    ...advancedSourceOrder,
+  ];
+
+  List<String> _normalizedSourceOrder(Object? raw) {
+    Object? decoded = raw;
+    if (raw is String) {
+      try {
+        decoded = jsonDecode(raw);
+      } catch (_) {
+        decoded = null;
+      }
+    }
+    final seed = _sourceOrderSeed();
+    final allowed = seed.toSet();
+    final saved = <String>[];
+    if (decoded is List) {
+      for (final value in decoded) {
+        if (value is String && allowed.contains(value) && !saved.contains(value)) {
+          saved.add(value);
+        }
+      }
+    }
+    return [
+      ...saved,
+      for (final id in seed)
+        if (!saved.contains(id)) id,
+    ];
+  }
+
+  /// Per-profile pinned sources. Pinning also moves the source to the
+  /// top of its content-kind group in [sourceOrder], so ordering
+  /// everywhere (sheet, all-sources aggregation) stays consistent;
+  /// this list is the pin marker set.
+  List<String> get pinnedSources {
+    final raw = _string(_key('pinnedSources'));
+    if (raw == null) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final allowed = SourceSite.currentValues.map((site) => site.id).toSet();
+      return [
+        for (final value in decoded)
+          if (value is String && allowed.contains(value)) value,
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  bool isSourcePinned(String source) => pinnedSources.contains(source);
+
+  /// Persists a complete per-profile source order (all current
+  /// sources; the sheet reorders within one content-kind group and
+  /// submits the merged list). Any profile may reorder its own view;
+  /// enablement/authorization are unaffected.
+  Future<void> setSourceOrder(List<String> sourceIds) {
+    final requested = List<String>.unmodifiable(sourceIds);
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked) throw StateError('請先登入');
+      if (epoch != _epoch) throw StateError('目前使用者已變更，請重試');
+      final normalized = _normalizedSourceOrder(requested);
+      if (normalized.length != requested.length ||
+          normalized.toSet().length != requested.length) {
+        throw StateError('站源排序資料無效');
+      }
+      await _commit(
+        {_key('sourceOrder'): jsonEncode(normalized)},
+        trackSync: false,
+      );
+      _notify();
+    });
+  }
+
+  /// Pins or unpins a source within its content-kind group. Pinning
+  /// moves it above the group's other sources (below sources already
+  /// pinned in that group); unpinning only removes the marker.
+  Future<void> setSourcePinned(String source, bool pinned) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked) throw StateError('請先登入');
+      if (epoch != _epoch) throw StateError('目前使用者已變更，請重試');
+      if (!SourceSite.currentValues.any((site) => site.id == source)) {
+        throw StateError('站源資料無效');
+      }
+      final pins = pinnedSources.toSet();
+      final order = sourceOrder;
+      if (pinned) {
+        pins.add(source);
+        final kind = SourceSite.byId(source).contentKind;
+        order.remove(source);
+        var insertAt = order.length;
+        for (var index = 0; index < order.length; index++) {
+          final site = SourceSite.byId(order[index]);
+          if (site.contentKind == kind && !pins.contains(site.id)) {
+            insertAt = index;
+            break;
+          }
+        }
+        if (insertAt == order.length) {
+          // No unpinned group member: place after the last pinned
+          // group member, or at the end when the group is new.
+          for (var index = order.length - 1; index >= 0; index--) {
+            if (SourceSite.byId(order[index]).contentKind == kind) {
+              insertAt = index + 1;
+              break;
+            }
+          }
+        }
+        order.insert(insertAt, source);
+      } else {
+        pins.remove(source);
+      }
+      await _commit(
+        {
+          _key('pinnedSources'): jsonEncode(pins.toList()),
+          _key('sourceOrder'): jsonEncode(order),
+        },
+        trackSync: false,
+      );
+      _notify();
+    });
+  }
+
   List<SourceSite> _orderSources(Iterable<SourceSite> input) {
-    final order = advancedSourceOrder;
-    final advancedRank = {
+    final order = sourceOrder;
+    final rank = {
       for (var index = 0; index < order.length; index++) order[index]: index,
     };
-    final registryRank = {
-      for (var index = 0; index < SourceSite.values.length; index++)
-        SourceSite.values[index].id: index,
-    };
     final result = input.toList();
-    result.sort((a, b) {
-      final aAdvanced = SourceSite.isRestricted(a.id);
-      final bAdvanced = SourceSite.isRestricted(b.id);
-      if (aAdvanced != bAdvanced) return aAdvanced ? 1 : -1;
-      if (aAdvanced) {
-        return (advancedRank[a.id] ?? 999).compareTo(
-          advancedRank[b.id] ?? 999,
-        );
-      }
-      return (registryRank[a.id] ?? 999).compareTo(
-        registryRank[b.id] ?? 999,
-      );
-    });
+    result.sort(
+      (a, b) => (rank[a.id] ?? 999).compareTo(rank[b.id] ?? 999),
+    );
     return result;
   }
 
@@ -2063,6 +2184,19 @@ class LocalStore extends ChangeNotifier {
     _notify();
   });
 
+  List<String> _backupSourceIds(String profileId, String key) {
+    try {
+      final decoded = jsonDecode(_string(_key(key, profileId)) ?? '[]');
+      if (decoded is! List) return const [];
+      return [
+        for (final value in decoded)
+          if (value is String && SourceSite.isKnown(value)) value,
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<String> exportBackup() async {
     await _writes.catchError((Object _) {});
     _requireAdmin();
@@ -2122,6 +2256,8 @@ class LocalStore extends ChangeNotifier {
                   _string(_key('playerVolume', profile.id)) ?? '',
                 ) ??
                 100.0,
+            'sourceOrder': _backupSourceIds(profile.id, 'sourceOrder'),
+            'pinnedSources': _backupSourceIds(profile.id, 'pinnedSources'),
           },
       },
     };
@@ -2279,6 +2415,20 @@ class LocalStore extends ChangeNotifier {
           )) {
         throw const FormatException('備份搜尋記錄無效');
       }
+      for (final key in ['sourceOrder', 'pinnedSources']) {
+        final raw = library[key];
+        if (raw == null) continue;
+        final allowed = {
+          ...SourceSite.currentValues.map((site) => site.id),
+          ...SourceSite.legacyValues.map((site) => site.id),
+        };
+        if (raw is! List ||
+            raw.length > allowed.length ||
+            raw.any((id) => id is! String || !allowed.contains(id)) ||
+            raw.toSet().length != raw.length) {
+          throw const FormatException('備份站源排序設定無效');
+        }
+      }
     }
     return data;
   }
@@ -2352,6 +2502,12 @@ class LocalStore extends ChangeNotifier {
         ),
         _key('playerVolume', profile.id):
             ((library['playerVolume'] as num?) ?? 100).toDouble().toString(),
+        if (library['sourceOrder'] is List)
+          _key('sourceOrder', profile.id): jsonEncode(library['sourceOrder']),
+        if (library['pinnedSources'] is List)
+          _key('pinnedSources', profile.id): jsonEncode(
+            library['pinnedSources'],
+          ),
       });
     }
     await _commit(values, replace: true);

@@ -154,3 +154,25 @@ func TestModuleErrorStripsJSStack(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestHostDecodeShims(t *testing.T) {
+	script := `
+module.exports = {
+  categories() {
+    const b64 = host.utf8Decode(host.base64Decode("aHR0cHM6Ly9jZG4uZXhhbXBsZS5jb20vaS5tM3U4"));
+    const hex = host.utf8Decode(host.hexDecode("68747470733a2f2f63646e2e6578616d706c652e636f6d2f692e6d337538"));
+    const media = host.finishMedia({url: b64, referer: "https://www.example.com/"});
+    return [{id: media.url === hex ? "ok" : "mismatch", name: media.referer}];
+  }
+};`
+	raw, err := EvaluateManifestModule(context.Background(), ModuleRequest{
+		Script: script, Source: "xykk", Method: "categories",
+		ApprovedDomains: []string{"example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(raw, `"ok"`) {
+		t.Fatalf("decode shims failed: %s", raw)
+	}
+}

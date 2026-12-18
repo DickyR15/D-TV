@@ -47,6 +47,7 @@ void main() {
       'fourkvm',
       'kkys',
       'jisuzhuiju',
+      'xykk',
     ]) {
       expect(tmdbCastEligibleSource(source), isTrue, reason: source);
     }

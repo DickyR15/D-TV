@@ -802,7 +802,7 @@ func (d *Downloader) resolveIkanbotMedia(ctx context.Context,task Task)(provider
 	media:=providerMedia{URL:mediaURL,Referer:ref,credentials:cred,StandardHTTP:runtime.GOOS=="android",Quality:ikanbotQuality(task.Chapter.PlayLine)}
 	for _,item:=range task.Chapter.PlaybackVariants{qualityText,address,found:=strings.Cut(item,":");if !found||!isProviderHTTPMediaURL(address){continue};quality,_:=strconv.Atoi(qualityText);media.Variants=append(media.Variants,providerMedia{URL:address,Referer:ref,credentials:cred,Quality:quality})}
 	if ikanbotIsHLSURL(mediaURL) {
-		prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, "愛看機器人")
+		prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, sourceIkanBot, "愛看機器人")
 		if err != nil {
 			return providerMedia{}, err
 		}
