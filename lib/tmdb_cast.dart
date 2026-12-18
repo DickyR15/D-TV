@@ -79,6 +79,7 @@ const tmdbAttributionNotice =
     '演員資料來源：TMDB。This product uses the TMDB API but is not '
     'endorsed or certified by TMDB.';
 const doubanAttributionNotice = '演員資料來源：豆瓣。';
+const siteAttributionNotice = '演員資料來源：片源站方。';
 
 /// Horizontal main-cast row for the detail page, modelled on the Hope
 /// detail layout: circular avatar (photo or surname initial), actor
@@ -130,6 +131,8 @@ class TmdbCastRow extends StatelessWidget {
           Text(
             source == 'douban'
                 ? doubanAttributionNotice
+                : source == 'site'
+                ? siteAttributionNotice
                 : tmdbAttributionNotice,
             style: TextStyle(color: colors.onSurfaceVariant, fontSize: 11),
           ),

@@ -282,3 +282,13 @@ func TestTMDBFacePersonTitleAndCrewFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestSiteActorsFallbackAndYearSuffix(t *testing.T) {
+	if got := tmdbSearchTitle("冬季2026"); got != "冬季" {
+		t.Fatalf("search title = %q, want 冬季", got)
+	}
+	items := siteActorsCast(nativeDrama{Tags: []string{"2026年", "导演 李顺音", "主演 林煐岷 이동건 /"}})
+	if len(items) != 2 || items[0].Name != "林煐岷" || items[1].Name != "이동건" {
+		t.Fatalf("site actors = %+v", items)
+	}
+}

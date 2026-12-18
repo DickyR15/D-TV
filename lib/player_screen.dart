@@ -2621,7 +2621,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           throw StateError('目前片源無法取得可投放的播放網址');
         }
         if (plan.local || plan.decryptionKey.isNotEmpty) {
-          throw StateError('此影片需要本機播放或解密，目前無法使用 Google Cast');
+          throw StateError('此影片為加密內容（如紅果），Google Cast/DLNA 無法解密播放；請改用非加密片源投屏，或直接在電視盒安裝 D-TV 播放');
         }
         await GoogleCastController.instance.play(
           deviceJson: device.payload,

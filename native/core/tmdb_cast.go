@@ -50,7 +50,7 @@ type tmdbCastMember struct {
 
 type tmdbCastResult struct {
 	Configured bool             `json:"configured"`
-	Status     string           `json:"status"` // unconfigured | ok | no_match | error | ineligible
+	Status     string           `json:"status"`           // unconfigured | ok | no_match | error | ineligible
 	Source     string           `json:"source,omitempty"` // tmdb | douban
 	Items      []tmdbCastMember `json:"items"`
 }
@@ -172,6 +172,14 @@ func (engine *nativeEngine) nativeTMDBCast(ctx context.Context, drama nativeDram
 			}
 		}
 	}
+	// Last resort: the source detail itself lists 主演 names (韓小圈
+	// tags). Show them with initial avatars rather than no cast row
+	// (冬季2026: TMDB/Douban have no match, site lists two actors).
+	if key != "" && len(result.Items) == 0 {
+		if items := siteActorsCast(drama); len(items) > 0 {
+			result = tmdbCastResult{Configured: true, Status: "ok", Source: "site", Items: items}
+		}
+	}
 	if result.Status == "ok" || result.Status == "no_match" {
 		tmdbCachePut(cacheKey, result)
 	}
@@ -244,6 +252,7 @@ func tmdbMediaTypeOrder(drama nativeDrama) []string {
 var (
 	tmdbSeasonSuffix = regexp.MustCompile(`(?i)[\s·・:：\-—]*(第\s*[0-9一二三四五六七八九十]+\s*[季部]|season\s*[0-9]+|s[0-9]{1,2})$`)
 	tmdbYearBracket  = regexp.MustCompile(`[\s·・:：\-—]*[(\[（\x{3010}]\s*(19|20)[0-9]{2}\s*[)\]）\x{3011}]$`)
+	tmdbYearSuffix   = regexp.MustCompile(`^(.+?)[\s·・:：\-—]*(19|20)[0-9]{2}$`)
 )
 
 // tmdbSearchTitle strips season/year decorations that TMDB titles do
@@ -260,6 +269,11 @@ func tmdbSearchTitle(title string) string {
 	for {
 		next := tmdbSeasonSuffix.ReplaceAllString(value, "")
 		next = tmdbYearBracket.ReplaceAllString(next, "")
+		// Source titles often append the year (冬季2026); TMDB and
+		// Douban index the bare title (冬季).
+		if match := tmdbYearSuffix.FindStringSubmatch(next); match != nil && len([]rune(match[1])) >= 2 {
+			next = match[1]
+		}
 		next = strings.TrimSpace(next)
 		if next == value || next == "" {
 			break
@@ -461,7 +475,6 @@ func tmdbProfileURL(profilePath string) string {
 	return tmdbImageBase + profilePath
 }
 
-
 // tmdbCrewCharacter reports whether a TMDB character field is really
 // a crew job title rather than a played role.
 func tmdbCrewCharacter(character string) bool {
@@ -572,6 +585,50 @@ func tmdbGetJSON(ctx context.Context, client *http.Client, key, path string, que
 		return errors.New("tmdb response invalid")
 	}
 	return nil
+}
+
+// siteActorsCast parses actor names from source-supplied 主演 metadata
+// (tags like "主演 林煐岷 이동건 /" or description text). No network,
+// no avatars: the UI shows surname-initial circles.
+func siteActorsCast(drama nativeDrama) []tmdbCastMember {
+	var raw []string
+	for _, tag := range drama.Tags {
+		trimmed := strings.TrimSpace(tag)
+		for _, prefix := range []string{"主演", "演员", "演員"} {
+			if strings.HasPrefix(trimmed, prefix) {
+				raw = append(raw, strings.TrimSpace(strings.TrimPrefix(trimmed, prefix)))
+			}
+		}
+	}
+	if len(raw) == 0 {
+		if match := regexp.MustCompile(`(?:主演|演员|演員)[：:\s]+([^\n。；;]{2,80})`).FindStringSubmatch(drama.Description); match != nil {
+			raw = append(raw, match[1])
+		}
+	}
+	items := []tmdbCastMember{}
+	seen := map[string]bool{}
+	for _, chunk := range raw {
+		chunk = strings.TrimLeft(chunk, "：: ")
+		for _, part := range strings.FieldsFunc(chunk, func(r rune) bool {
+			return r == '/' || r == '／' || r == ',' || r == '，' || r == '、' || r == ';' || r == '；'
+		}) {
+			for _, name := range strings.Fields(part) {
+				name = strings.TrimSpace(name)
+				if name == "" || seen[name] || len([]rune(name)) > 12 || tmdbCrewCharacter(name) {
+					continue
+				}
+				if strings.HasPrefix(name, "导演") || strings.HasPrefix(name, "導演") {
+					continue
+				}
+				seen[name] = true
+				items = append(items, tmdbCastMember{Name: name})
+				if len(items) >= tmdbCastLimit {
+					return items
+				}
+			}
+		}
+	}
+	return items
 }
 
 // ---- Douban cast fallback ----
