@@ -734,7 +734,7 @@ String uiTraditional(String value) {
   final cached = _conversionCache.remove(displayValue);
   if (cached != null) {
     _conversionCache[displayValue] = cached;
-    return cached;
+    return _restoreFacePerson(cached);
   }
 
   final s2t = _openCcS2t;
