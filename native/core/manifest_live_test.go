@@ -84,8 +84,6 @@ func TestManifestSourcesLive(t *testing.T) {
 	}
 	t.Logf("kkys dead-primary fallback promoted variant label=%q", prepared.Label)
 
-	resolveFirst(sourceJisu, "1", 1)
-
 	// xykk: page beyond 2, search, and two resolved titles.
 	items, hasMore, err := d.fetchManifestCatalog(ctx, sourceXYKK, 3, "dm", "", nil)
 	if err != nil || len(items) == 0 {

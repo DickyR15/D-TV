@@ -97,6 +97,72 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('kkys language options show labels, not synthetic episodes',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const movie = Drama(
+      id: 'kkys:movie-ui-test',
+      source: 'kkys',
+      title: '測試電影',
+      category: '電影',
+    );
+    final repository = _SeriesFixtureRepository(const [], episodes: [
+      Episode({'title': '英语版', 'currentEpisode': 1}, 1),
+      Episode({'title': '国语版', 'currentEpisode': 2}, 2),
+    ]);
+    await tester.pumpWidget(
+      AppLayout(
+        television: false,
+        formFactor: FormFactor.phone,
+        child: MaterialApp(
+          home: DetailScreen(drama: movie, repository: repository, store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('片源 · 2 個選項'), findsOneWidget);
+    expect(find.text('英語版'), findsOneWidget);
+    expect(find.text('國語版'), findsOneWidget);
+    expect(find.text('第 1 集'), findsNothing);
+    expect(find.text('第 2 集'), findsNothing);
+    expect(find.text('選集 · 2 集'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('kkys series numeric titles stay episode numbers',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const series = Drama(
+      id: 'kkys:series-ui-test',
+      source: 'kkys',
+      title: '測試劇集',
+      category: '連續劇',
+    );
+    final repository = _SeriesFixtureRepository(const [], episodes: [
+      Episode({'title': '1', 'currentEpisode': 1}, 1),
+      Episode({'title': '2', 'currentEpisode': 2}, 2),
+      Episode({'title': '3', 'currentEpisode': 3}, 3),
+    ]);
+    await tester.pumpWidget(
+      AppLayout(
+        television: false,
+        formFactor: FormFactor.phone,
+        child: MaterialApp(
+          home:
+              DetailScreen(drama: series, repository: repository, store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('選集 · 3 集'), findsOneWidget);
+    expect(find.text('片源 · 3 個選項'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'TV can select an upcoming Redfruit season when current season has no episodes',
     (tester) async {

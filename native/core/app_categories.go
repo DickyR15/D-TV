@@ -28,18 +28,21 @@ var nativeAICategories = []nativeCategory{
 // Retired providers stay recognizable for saved records (identity and
 // provider code are retained, mirroring the cloudfront legacy pattern in
 // the UI), but no new catalog/category/detail requests are served: the
-// upstream content is paywalled (heitao) or behind browser verification
-// (supjav), neither of which may be bypassed.
+// upstream content is paywalled (heitao), behind browser verification
+// (supjav) — neither of which may be bypassed — or the site no longer
+// answers at all (guipian shell pages; jisuzhuiju completes TLS then
+// returns an empty reply on multiple networks, so playback cannot be
+// verified and the source is deleted rather than shipped broken).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceSupJav, sourceGuipian:
+	case sourceHeitao, sourceSupJav, sourceGuipian, sourceJisu:
 		return true
 	}
 	return false
 }
 
 func retiredSourceError(source string) error {
-	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -92,7 +95,7 @@ func validNativeCategory(source, category string) bool {
 		return category == "1" || category == "2" || category == "3" || category == "4"
 	case sourceHanxiaoquan:
 		return validHanxiaoquanCategory(category)
-	case sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK:
+	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
@@ -122,7 +125,7 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return all, nil
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
-	case sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK:
+	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		categories, err := engine.downloader.manifestCategories(ctx, source)
 		if err != nil {
 			// Offline preset mirror keeps the category chips usable.

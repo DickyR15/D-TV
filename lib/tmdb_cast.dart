@@ -36,7 +36,6 @@ bool tmdbCastEligibleSource(String source) => const {
   'ikanbot',
   'fourkvm',
   'kkys',
-  'jisuzhuiju',
   'xykk',
 }.contains(source);
 

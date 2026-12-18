@@ -104,8 +104,8 @@ func TestManifestFetchRetryAfterHonoured(t *testing.T) {
 		{StatusCode: 200},
 	}}
 	var waits []time.Duration
-	transport := manifestTestTransport(base, sourceJisu, &waits)
-	request, _ := http.NewRequest(http.MethodGet, "https://www.jisuzhuiju.com/filter", nil)
+	transport := manifestTestTransport(base, sourceKKYS, &waits)
+	request, _ := http.NewRequest(http.MethodGet, "https://www.kkys20.com/filter", nil)
 	response, err := transport.RoundTrip(request)
 	if err != nil || response.StatusCode != 200 || base.calls != 2 {
 		t.Fatalf("retry failed: %v %v calls=%d", response, err, base.calls)
@@ -121,8 +121,8 @@ func TestManifestFetchRetryLimits(t *testing.T) {
 		{StatusCode: 429, Header: http.Header{"Retry-After": []string{"60"}}},
 	}}
 	var waits []time.Duration
-	transport := manifestTestTransport(base, sourceJisu, &waits)
-	request, _ := http.NewRequest(http.MethodGet, "https://www.jisuzhuiju.com/filter", nil)
+	transport := manifestTestTransport(base, sourceKKYS, &waits)
+	request, _ := http.NewRequest(http.MethodGet, "https://www.kkys20.com/filter", nil)
 	response, err := transport.RoundTrip(request)
 	if err != nil || response.StatusCode != 429 || base.calls != 1 || len(waits) != 0 {
 		t.Fatalf("long Retry-After must not retry: %v %v calls=%d waits=%v", response, err, base.calls, waits)
@@ -146,7 +146,7 @@ func TestManifestFetchRetryLimits(t *testing.T) {
 	// Background/preload: fail fast, never retry.
 	base = &scriptedTransport{responses: []*http.Response{{StatusCode: 429}, {StatusCode: 200}}}
 	waits = nil
-	transport = manifestTestTransport(base, sourceJisu, &waits)
+	transport = manifestTestTransport(base, sourceKKYS, &waits)
 	background := request.WithContext(context.WithValue(request.Context(), backgroundCatalogKey{}, true))
 	response, err = transport.RoundTrip(background)
 	if err != nil || response.StatusCode != 429 || base.calls != 1 {
@@ -154,46 +154,15 @@ func TestManifestFetchRetryLimits(t *testing.T) {
 	}
 }
 
-func TestJisuGateSerializesAndSpaces(t *testing.T) {
-	gate := &manifestSourceGate{sem: make(chan struct{}, 1), interval: 60 * time.Millisecond}
-	ctx := context.Background()
-	release, err := gate.acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		release2, err := gate.acquire(ctx)
-		if err == nil {
-			release2()
-		}
-	}()
-	select {
-	case <-done:
-		t.Fatal("second acquire must wait for the gate")
-	case <-time.After(30 * time.Millisecond):
-	}
-	release()
-	<-done
-	if elapsed := time.Since(started); elapsed < 55*time.Millisecond {
-		t.Fatalf("gate interval not honoured: %v", elapsed)
-	}
-	if manifestGateFor(sourceKKYS) != nil || manifestGateFor(sourceFourKVM) != nil {
-		t.Fatal("only jisuzhuiju is throttled")
-	}
-}
-
 func TestManifestFiltersCacheHit(t *testing.T) {
-	key := sourceJisu + "|1"
+	key := sourceKKYS + "|1"
 	manifestFiltersCache.Store(key, manifestFiltersCacheEntry{
 		groups:  []catalogFilterGroup{{ID: "sort", Name: "排序"}},
 		expires: time.Now().Add(time.Minute),
 	})
 	defer manifestFiltersCache.Delete(key)
 	downloader := &Downloader{}
-	groups, err := downloader.manifestFilters(context.Background(), sourceJisu, "1")
+	groups, err := downloader.manifestFilters(context.Background(), sourceKKYS, "1")
 	if err != nil || len(groups) != 1 || groups[0].ID != "sort" {
 		t.Fatalf("cache hit failed: %v %v", groups, err)
 	}

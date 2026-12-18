@@ -4,7 +4,7 @@ import 'app_build.dart';
 
 /// Content grouping for the source switcher sheet. Restricted
 /// （限制級） sources only appear there when enabled and authorized for
-/// the current profile; they are never merged into 正常影視.
+/// the current profile; they are never merged into 影視.
 enum SourceContentKind { normal, shortDrama, restricted }
 
 class SourceSite {
@@ -27,7 +27,6 @@ class SourceSite {
       id == 'hongguo' ||
       id == 'fourkvm' ||
       id == 'kkys' ||
-      id == 'jisuzhuiju' ||
       id == 'xykk' ||
       id == 'huangju' ||
       id == 'yeguo' ||
@@ -79,11 +78,6 @@ class SourceSite {
   static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 電視劇 · 動漫 · 綜藝');
   static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動漫');
   static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
-  static const jisuzhuiju = SourceSite(
-    'jisuzhuiju',
-    '極速追劇',
-    '電視劇 · 電影 · 動漫 · 綜藝 · 短劇',
-  );
   static const xykk = SourceSite(
     'xykk',
     '小鴨看看',
@@ -105,7 +99,7 @@ class SourceSite {
   );
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
-  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, jisuzhuiju, xykk];
+  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   static const restrictedValues = [
@@ -164,6 +158,9 @@ class SourceSite {
     // 鬼片站已失效（2026-12-17 實測列表/詳情為空殼頁），移除入口；
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照。
     SourceSite('guipian', '鬼片', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 極速追劇站 TLS 後空回應、無 HTTP 回應（2026-12-18 雙網路實測），
+    // 無法驗證播放，移除入口；僅保留舊收藏/歷史紀錄的身分與名稱對照。
+    SourceSite('jisuzhuiju', '極速追劇', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];

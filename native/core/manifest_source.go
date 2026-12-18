@@ -28,15 +28,17 @@ const (
 	sourceXYKK     = "xykk"
 	fourkvmBaseURL = "https://www.4kvm.net"
 	kkysBaseURL    = "https://www.kkys20.com"
-	jisuBaseURL    = "https://www.jisuzhuiju.com"
 	xykkBaseURL    = "https://xykk.tv"
 	// guipian retired 2026-12-17: site serves empty shell pages.
 	guipianBaseURL = "https://guipianwu.com"
+	// jisuzhuiju retired 2026-12-18: TLS completes, then empty reply /
+	// no HTTP response on multiple networks; playback unverifiable.
+	jisuBaseURL = "https://www.jisuzhuiju.com"
 )
 
 func isManifestPresetSource(source string) bool {
 	switch source {
-	case sourceKKYS, sourceFourKVM, sourceJisu, sourceXYKK:
+	case sourceKKYS, sourceFourKVM, sourceXYKK:
 		return true
 	}
 	return false
@@ -48,8 +50,6 @@ func manifestSourceName(source string) string {
 		return "4K影視"
 	case sourceKKYS:
 		return "可可影視"
-	case sourceJisu:
-		return "極速追劇"
 	case sourceXYKK:
 		return "小鴨看看"
 	}
@@ -67,8 +67,6 @@ func manifestSiteHost(source, host string) bool {
 			"kkys25.com", "www.kkys25.com", "kkys26.com", "www.kkys26.com":
 			return true
 		}
-	case sourceJisu:
-		return host == "jisuzhuiju.com" || host == "www.jisuzhuiju.com"
 	case sourceXYKK:
 		return host == "xykk.tv" || host == "www.xykk.tv"
 	}
@@ -201,7 +199,7 @@ func normalizeManifestCategory(source, category string) string {
 		if source == sourceKKYS {
 			return "連續劇"
 		}
-		if source == sourceFourKVM || source == sourceJisu || source == sourceXYKK {
+		if source == sourceFourKVM || source == sourceXYKK {
 			return "電視劇"
 		}
 	}
@@ -259,8 +257,6 @@ func manifestFilterKeys(source string) map[string]bool {
 		return map[string]bool{"sort": true, "type": true, "area": true, "lang": true, "year": true}
 	case sourceFourKVM:
 		return map[string]bool{"areas": true, "types": true, "years": true, "tags": true, "sort": true}
-	case sourceJisu:
-		return map[string]bool{"type": true, "area": true, "year": true, "sort": true}
 	case sourceXYKK:
 		return map[string]bool{"area": true, "sort": true, "year": true}
 	}
@@ -403,7 +399,7 @@ type catalogFilterGroup struct {
 // (every manifest preset offers more groups when its page loads); it
 // is returned as-is without an immediate retry — retrying at once
 // only doubles the load on a site that just failed, notably
-// jisuzhuiju under its 429 limiter — and cached briefly so reopening
+// a struggling site — and cached briefly so reopening
 // the filter sheet does not hammer the site, while a full reply is
 // cached longer.
 type manifestFiltersCacheEntry struct {

@@ -285,7 +285,7 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceHanxiaoquan:
 		drama, chapters, err := d.fetchHanxiaoquanDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK:
+	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		drama, chapters, err := d.fetchManifestDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceChaoliu:

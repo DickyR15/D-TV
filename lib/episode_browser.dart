@@ -7,6 +7,7 @@ import 'app_layout.dart';
 import 'back_safe_dialog.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
+import 'ui_localization.dart';
 
 /// Episodes per segment chip (1-30, 31-60, …). The grid below the
 /// chips only ever shows the selected segment's episodes.
@@ -32,6 +33,42 @@ String episodeSegmentLabel(List<Episode> episodes, int segment) {
   final last = episodes[end].number;
   return first == last ? '$first' : '$first-$last';
 }
+
+/// Language/version keywords marking an episode title as a version
+/// option （英語版 / 國語版 / 中字版 …) rather than an episode number.
+const _episodeVersionKeywords = [
+  '英語', '英语', '英文', '英配',
+  '國語', '国语', '普通話', '普通话', '國配', '国配',
+  '粵語', '粤语', '日語', '日语', '韓語', '韩语', '台語', '台语',
+  '雙語', '双语', '原聲', '原声', '中字', '字幕', '配音', '版',
+];
+
+/// Display label for a language/version episode option, or null when
+/// [episode]'s title is a plain episode marker （第N集 / pure number /
+/// 正片 / 全集） that should keep rendering as its number. Movie
+/// entries on some sources carry one option per language/version
+/// instead of episodes; those labels must reach the buttons instead
+/// of a synthetic 第1集/第2集.
+String? episodeVersionLabel(Episode episode) {
+  final title = episode.title.trim();
+  if (title.isEmpty) return null;
+  if (RegExp(r'^\d+$').hasMatch(title)) return null;
+  if (RegExp(r'^第\s*\d+\s*[集話话期回]$').hasMatch(title)) return null;
+  if (title == '正片' || title == '全集') return null;
+  if (!_episodeVersionKeywords.any(title.contains)) return null;
+  return uiTraditional(title);
+}
+
+/// Suffix for player/detail titles: the version label when present,
+/// otherwise the plain 第N集 marker.
+String episodeOptionLabel(Episode episode) =>
+    episodeVersionLabel(episode) ?? '第 ${episode.number} 集';
+
+/// True when every episode is a language/version option, so the list
+/// reads as 片源 options (like an ikanbot movie) not episodes.
+bool episodesAreVersionOptions(List<Episode> episodes) =>
+    episodes.isNotEmpty &&
+    episodes.every((episode) => episodeVersionLabel(episode) != null);
 
 class EpisodeRangeBar extends StatefulWidget {
   const EpisodeRangeBar({
@@ -420,7 +457,9 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                   return RemoteEpisodeButton(
                     key: ValueKey('${widget.keyPrefix}-${episode.number}'),
                     number: episode.number,
-                    displayLabel: widget.movieOptions ? episode.title : null,
+                    displayLabel: widget.movieOptions
+                        ? episodeVersionLabel(episode) ?? episode.title
+                        : episodeVersionLabel(episode),
                     vip: episode.vip,
                     compact: widget.compact,
                     current:
@@ -545,7 +584,9 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                 return RemoteEpisodeButton(
                   key: ValueKey('${widget.keyPrefix}-${episode.number}'),
                   number: episode.number,
-                  displayLabel: widget.movieOptions ? episode.title : null,
+                  displayLabel: widget.movieOptions
+                        ? episodeVersionLabel(episode) ?? episode.title
+                        : episodeVersionLabel(episode),
                   vip: episode.vip,
                   compact: true,
                   current:

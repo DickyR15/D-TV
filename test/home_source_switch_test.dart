@@ -113,7 +113,8 @@ void main() {
     expect(find.descendant(of: duoduo, matching: find.text('多多追劇')), findsOneWidget);
     expect(find.byKey(const ValueKey('home-source-choice-xykk')), findsOneWidget);
     expect(find.text('全部站源'), findsOneWidget);
-    expect(find.text('正常影視'), findsOneWidget);
+    expect(find.text('影視'), findsOneWidget);
+    expect(find.text('短劇'), findsOneWidget);
     Navigator.of(tester.element(duoduo)).pop();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));

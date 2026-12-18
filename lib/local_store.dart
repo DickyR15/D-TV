@@ -632,28 +632,6 @@ class LocalStore extends ChangeNotifier {
     ];
   }
 
-  /// Per-profile pinned sources. Pinning also moves the source to the
-  /// top of its content-kind group in [sourceOrder], so ordering
-  /// everywhere (sheet, all-sources aggregation) stays consistent;
-  /// this list is the pin marker set.
-  List<String> get pinnedSources {
-    final raw = _string(_key('pinnedSources'));
-    if (raw == null) return const [];
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return const [];
-      final allowed = SourceSite.currentValues.map((site) => site.id).toSet();
-      return [
-        for (final value in decoded)
-          if (value is String && allowed.contains(value)) value,
-      ];
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  bool isSourcePinned(String source) => pinnedSources.contains(source);
-
   /// Persists a complete per-profile source order (all current
   /// sources; the sheet reorders within one content-kind group and
   /// submits the merged list). Any profile may reorder its own view;
@@ -671,56 +649,6 @@ class LocalStore extends ChangeNotifier {
       }
       await _commit(
         {_key('sourceOrder'): jsonEncode(normalized)},
-        trackSync: false,
-      );
-      _notify();
-    });
-  }
-
-  /// Pins or unpins a source within its content-kind group. Pinning
-  /// moves it above the group's other sources (below sources already
-  /// pinned in that group); unpinning only removes the marker.
-  Future<void> setSourcePinned(String source, bool pinned) {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (locked) throw StateError('請先登入');
-      if (epoch != _epoch) throw StateError('目前使用者已變更，請重試');
-      if (!SourceSite.currentValues.any((site) => site.id == source)) {
-        throw StateError('站源資料無效');
-      }
-      final pins = pinnedSources.toSet();
-      final order = sourceOrder;
-      if (pinned) {
-        pins.add(source);
-        final kind = SourceSite.byId(source).contentKind;
-        order.remove(source);
-        var insertAt = order.length;
-        for (var index = 0; index < order.length; index++) {
-          final site = SourceSite.byId(order[index]);
-          if (site.contentKind == kind && !pins.contains(site.id)) {
-            insertAt = index;
-            break;
-          }
-        }
-        if (insertAt == order.length) {
-          // No unpinned group member: place after the last pinned
-          // group member, or at the end when the group is new.
-          for (var index = order.length - 1; index >= 0; index--) {
-            if (SourceSite.byId(order[index]).contentKind == kind) {
-              insertAt = index + 1;
-              break;
-            }
-          }
-        }
-        order.insert(insertAt, source);
-      } else {
-        pins.remove(source);
-      }
-      await _commit(
-        {
-          _key('pinnedSources'): jsonEncode(pins.toList()),
-          _key('sourceOrder'): jsonEncode(order),
-        },
         trackSync: false,
       );
       _notify();
@@ -2257,7 +2185,6 @@ class LocalStore extends ChangeNotifier {
                 ) ??
                 100.0,
             'sourceOrder': _backupSourceIds(profile.id, 'sourceOrder'),
-            'pinnedSources': _backupSourceIds(profile.id, 'pinnedSources'),
           },
       },
     };
@@ -2415,7 +2342,7 @@ class LocalStore extends ChangeNotifier {
           )) {
         throw const FormatException('備份搜尋記錄無效');
       }
-      for (final key in ['sourceOrder', 'pinnedSources']) {
+      for (final key in ['sourceOrder']) {
         final raw = library[key];
         if (raw == null) continue;
         final allowed = {
@@ -2504,10 +2431,6 @@ class LocalStore extends ChangeNotifier {
             ((library['playerVolume'] as num?) ?? 100).toDouble().toString(),
         if (library['sourceOrder'] is List)
           _key('sourceOrder', profile.id): jsonEncode(library['sourceOrder']),
-        if (library['pinnedSources'] is List)
-          _key('pinnedSources', profile.id): jsonEncode(
-            library['pinnedSources'],
-          ),
       });
     }
     await _commit(values, replace: true);

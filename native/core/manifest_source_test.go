@@ -11,8 +11,8 @@ import (
 
 func TestManifestPresetsBundledIntegrity(t *testing.T) {
 	presets := pureCorePresets()
-	if len(presets) != 5 {
-		t.Fatalf("expected 5 presets, got %d", len(presets))
+	if len(presets) != 4 {
+		t.Fatalf("expected 4 presets, got %d", len(presets))
 	}
 	for _, preset := range presets {
 		if _, ok := verifiedBundledScript(preset); !ok {
@@ -22,7 +22,7 @@ func TestManifestPresetsBundledIntegrity(t *testing.T) {
 			t.Fatalf("preset %s must be default enabled", preset.ID)
 		}
 	}
-	for _, id := range []string{sourceKKYS, sourceFourKVM, sourceJisu, sourceXYKK} {
+	for _, id := range []string{sourceKKYS, sourceFourKVM, sourceXYKK} {
 		preset, ok := pureCorePresetByID(id)
 		if !ok || preset.Kind != "manifest" || len(preset.Categories) == 0 {
 			t.Fatalf("manifest preset %s incomplete", id)
@@ -44,8 +44,8 @@ func TestManifestPresetImportForceEnabled(t *testing.T) {
 	root := t.TempDir()
 	status := importPureCorePresets(root)
 	modules, _ := status["modules"].([]any)
-	if len(modules) != 5 {
-		t.Fatalf("expected 5 modules, got %v", status)
+	if len(modules) != 4 {
+		t.Fatalf("expected 4 modules, got %v", status)
 	}
 	for _, raw := range modules {
 		entry, _ := raw.(map[string]any)
@@ -209,7 +209,6 @@ func TestNormalizeManifestCategory(t *testing.T) {
 		{sourceFourKVM, "影視", ""},
 		{sourceKKYS, "影集", "連續劇"},
 		{sourceFourKVM, "影集", "電視劇"},
-		{sourceJisu, "影集", "電視劇"},
 		{sourceKKYS, "連續劇", "連續劇"},
 		{sourceFourKVM, "電視劇", "電視劇"},
 	}

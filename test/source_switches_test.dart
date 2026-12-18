@@ -130,7 +130,7 @@ void main() {
   });
 
   test(
-    'eight primary sources start enabled and restricted sources start switched off',
+    'seven primary sources start enabled and restricted sources start switched off',
     () async {
       final store = await create();
       expect(store.sources.map((site) => site.id), [
@@ -140,7 +140,6 @@ void main() {
         'ikanbot',
         'fourkvm',
         'kkys',
-        'jisuzhuiju',
         'xykk',
       ]);
       expect(store.permittedSources.length, SourceSite.values.length);
@@ -156,11 +155,10 @@ void main() {
       expect(store.sourceEnabled('duoduo'), isTrue);
       expect(store.sourceEnabled('fourkvm'), isTrue);
       expect(store.sourceEnabled('kkys'), isTrue);
-      expect(store.sourceEnabled('jisuzhuiju'), isTrue);
+      expect(store.sourceEnabled('jisuzhuiju'), isFalse);
       expect(store.sourceEnabled('xykk'), isTrue);
       expect(store.allowsSource('fourkvm'), isTrue);
       expect(store.allowsSource('kkys'), isTrue);
-      expect(store.allowsSource('jisuzhuiju'), isTrue);
       expect(store.allowsSource('xykk'), isTrue);
       expect(store.sourceEnabled('huangdou'), isFalse);
       expect(store.allowsSource('huangdou'), isFalse);
@@ -364,9 +362,9 @@ void main() {
   );
 
   test(
-    'upgrade: profile with full general access gains jisuzhuiju entry',
+    'upgrade: profile with full general access gains xykk entry',
     () async {
-      // Pre-jisuzhuiju stored data: switches mention only the six old
+      // Pre-xykk stored data: switches mention only the six old
       // general sources, and the viewer profile was granted all six.
       final store = await create({
         'sourceSwitches': jsonEncode({
@@ -401,12 +399,14 @@ void main() {
         'activeProfile': 'viewer',
       });
       expect(store.configurationError, isNull);
-      expect(store.profile.allows('jisuzhuiju'), isTrue);
-      expect(store.sourceEnabled('jisuzhuiju'), isTrue);
-      expect(store.allowsSource('jisuzhuiju'), isTrue);
+      expect(store.profile.allows('xykk'), isTrue);
+      expect(store.sourceEnabled('xykk'), isTrue);
+      expect(store.allowsSource('xykk'), isTrue);
+      // Retired jisuzhuiju is never granted or enabled.
+      expect(store.allowsSource('jisuzhuiju'), isFalse);
       expect(
         store.sources.map((site) => site.id),
-        contains('jisuzhuiju'),
+        contains('xykk'),
       );
       // Restricted sources are never granted by the upgrade.
       expect(store.profile.allows('huangdou'), isFalse);
@@ -415,7 +415,7 @@ void main() {
   );
 
   test(
-    'upgrade: deliberately restricted profile does not gain jisuzhuiju',
+    'upgrade: deliberately restricted profile does not gain xykk',
     () async {
       final store = await create({
         'profiles': jsonEncode([
@@ -434,11 +434,11 @@ void main() {
         ]),
         'activeProfile': 'viewer',
       });
-      expect(store.profile.allows('jisuzhuiju'), isFalse);
-      expect(store.allowsSource('jisuzhuiju'), isFalse);
+      expect(store.profile.allows('xykk'), isFalse);
+      expect(store.allowsSource('xykk'), isFalse);
       expect(
         store.sources.map((site) => site.id),
-        isNot(contains('jisuzhuiju')),
+        isNot(contains('xykk')),
       );
     },
   );

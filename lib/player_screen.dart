@@ -44,6 +44,7 @@ import 'player_controls.dart';
 import 'player_interactions.dart';
 import 'player_gesture_policy.dart';
 import 'player_menu.dart';
+import 'episode_browser.dart';
 import 'television_controls.dart';
 import 'widgets.dart';
 import 'ui_localization.dart';
@@ -666,7 +667,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (next < 0) return '已經是第一集';
         if (next >= widget.detail.episodes.length) return '已經是最後一集';
         unawaited(_play(next));
-        return '第 ${widget.detail.episodes[next].number} 集';
+        return episodeOptionLabel(widget.detail.episodes[next]);
       },
     );
     _playerFocus.addListener(() {
@@ -2125,7 +2126,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                             Expanded(
                               child: Text(
                                 uiTraditional(
-                                  '${widget.detail.drama.title} · 第 ${widget.detail.episodes[_index].number} 集',
+                                  '${widget.detail.drama.title} · ${episodeOptionLabel(widget.detail.episodes[_index])}',
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -2448,7 +2449,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       LanPlaybackHost(
         identity: _lanIdentity,
         title:
-            '${uiTraditional(widget.detail.drama.title)} · 第 ${widget.detail.episodes[_index].number} 集',
+            '${uiTraditional(widget.detail.drama.title)} · ${episodeOptionLabel(widget.detail.episodes[_index])}',
         stop: _stopForLan,
       ),
     );
@@ -2642,7 +2643,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           deviceJson: device.payload,
           plan: plan,
           title:
-              '${uiTraditional(widget.detail.drama.title)} · 第 ${widget.detail.episodes[index].number} 集',
+              '${uiTraditional(widget.detail.drama.title)} · ${episodeOptionLabel(widget.detail.episodes[index])}',
           startMs: startMs,
         );
       } else {
@@ -6439,7 +6440,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         ? televisionTheme(AppTheme.dark)
         : AppTheme.dark;
     final title = uiTraditional(
-      '${uiTraditional(widget.detail.drama.title)} · 第 ${widget.detail.episodes[_index].number} 集'
+      '${uiTraditional(widget.detail.drama.title)} · ${episodeOptionLabel(widget.detail.episodes[_index])}'
       '${_plan?.local == true ? ' · 本機' : ''}'
       '${_castBlocked ? ' · 不可投屏' : ''}'
       '${widget.detail.episodes[_index].vip ? ' · VIP 試看' : ''}',

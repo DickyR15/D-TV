@@ -11,15 +11,15 @@ import 'ui_localization.dart';
 /// Result sentinel: the administrator asked for source management.
 const sourceSwitcherManage = '__manage_sources__';
 
-/// Source switcher sheet replacing the old popup menu: 全部站源 fixed
-/// at the top, a search box over enabled+authorized sources only, and
-/// 正常影視 / 短劇 / 限制級 groups. Restricted sources appear only
-/// when enabled and authorized for the current profile (they come
-/// from [LocalStore.sources], which already enforces both) and are
-/// never merged into 正常影視. Long-press drag reorders within a
-/// group; pinning keeps a source at its group's top. On TV a short OK
-/// switches, a long OK opens the pin/move/manage menu, and move mode
-/// uses the direction keys with one save on confirm.
+/// Source switcher sheet: 全部站源 fixed under the search box, then
+/// 短劇 / 影視 / 限制級 groups of name-only chips, three per row.
+/// Restricted sources appear only when enabled and authorized for the
+/// current profile (they come from [LocalStore.sources], which
+/// already enforces both) and are never merged into 影視. Long-press
+/// drag reorders within a group. On TV a short OK switches, a long OK
+/// opens the move/manage menu, and move mode uses the direction keys
+/// (left/right ∓1, up/down ∓3 for the three-chip rows) with one save
+/// on confirm.
 ///
 /// Returns a [SourceGroup] to switch to, [sourceSwitcherManage], or
 /// null when dismissed. Wording inside the sheet uses 站源； the rest
@@ -43,10 +43,13 @@ Future<Object?> showSourceSwitcherSheet(
 }
 
 const _groupOrder = [
-  (SourceContentKind.normal, '正常影視'),
   (SourceContentKind.shortDrama, '短劇'),
+  (SourceContentKind.normal, '影視'),
   (SourceContentKind.restricted, '限制級'),
 ];
+
+/// Chips per row; also the TV move-mode vertical step.
+const _chipsPerRow = 3;
 
 class _SourceSwitcherSheet extends StatefulWidget {
   const _SourceSwitcherSheet({
@@ -64,7 +67,6 @@ class _SourceSwitcherSheet extends StatefulWidget {
 
 class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   late List<SourceSite> _sources;
-  late Set<String> _pinned;
   final _search = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'source-switcher-search');
   final _tileFocus = <String, FocusNode>{};
@@ -104,7 +106,6 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
 
   void _refreshFromStore() {
     _sources = widget.store.sources;
-    _pinned = widget.store.pinnedSources.toSet();
   }
 
   FocusNode _focusFor(String id) => _tileFocus.putIfAbsent(id, () {
@@ -140,9 +141,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     return [
       for (final id in full)
         if (groupIds.contains(id) ||
-            _sources.any(
-              (site) => site.id == id && site.contentKind == kind,
-            ))
+            _sources.any((site) => site.id == id && site.contentKind == kind))
           groupIds[next++]
         else
           id,
@@ -164,56 +163,31 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     }
   }
 
+  void _applyGroupOrder(SourceContentKind kind, List<SourceSite> reordered) {
+    final merged = _mergedOrder(kind, reordered);
+    final byId = {for (final site in _sources) site.id: site};
+    _sources = [
+      for (final id in merged)
+        if (byId.containsKey(id)) byId[id]!,
+    ];
+  }
+
+  /// Drag reorder: dropping on a chip takes that chip's slot within
+  /// the group. [newIndex] is the target chip's index before removal.
   void _reorderGroup(
     SourceContentKind kind,
     List<SourceSite> items,
     int oldIndex,
     int newIndex,
   ) {
-    // onReorderItem already adjusts newIndex for the removed item.
     if (_searching || _busy || oldIndex == newIndex) return;
-    // Pinned sources stay in the pinned segment at the group top.
-    final pinnedCount = items.where((site) => _pinned.contains(site.id)).length;
-    final moved = items[oldIndex];
-    if (_pinned.contains(moved.id)) {
-      newIndex = newIndex.clamp(0, pinnedCount - 1);
-    } else if (pinnedCount > 0) {
-      newIndex = newIndex.clamp(pinnedCount, items.length - 1);
-    }
-    if (newIndex == oldIndex) return;
+    if (oldIndex < 0 || oldIndex >= items.length) return;
+    if (newIndex < 0 || newIndex >= items.length) return;
     final reordered = List<SourceSite>.of(items);
-    reordered.removeAt(oldIndex);
+    final moved = reordered.removeAt(oldIndex);
     reordered.insert(newIndex, moved);
-    setState(() {
-      final others = _sources
-          .where((site) => site.contentKind != kind)
-          .toList();
-      // Keep cross-group relative positions: rebuild from full order.
-      final merged = _mergedOrder(kind, reordered);
-      final byId = {for (final site in _sources) site.id: site};
-      _sources = [
-        for (final id in merged)
-          if (byId.containsKey(id)) byId[id]!,
-        ...others.where((site) => !merged.contains(site.id)),
-      ];
-    });
+    setState(() => _applyGroupOrder(kind, reordered));
     unawaited(_persistGroupOrder(kind, reordered));
-  }
-
-  Future<void> _togglePin(SourceSite site) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      await widget.store.setSourcePinned(
-        site.id,
-        !_pinned.contains(site.id),
-      );
-      if (mounted) setState(_refreshFromStore);
-    } catch (_) {
-      if (mounted) setState(_refreshFromStore);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
   }
 
   void _select(SourceGroup group) {
@@ -247,10 +221,15 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
         if (event is KeyDownEvent) _finishMove(save: true);
         return KeyEventResult.handled;
       }
-      if ((key == LogicalKeyboardKey.arrowUp ||
-              key == LogicalKeyboardKey.arrowDown) &&
-          (event is KeyDownEvent || event is KeyRepeatEvent)) {
-        _moveWithinGroup(moveId, key == LogicalKeyboardKey.arrowUp ? -1 : 1);
+      final delta = switch (key) {
+        LogicalKeyboardKey.arrowLeft => -1,
+        LogicalKeyboardKey.arrowRight => 1,
+        LogicalKeyboardKey.arrowUp => -_chipsPerRow,
+        LogicalKeyboardKey.arrowDown => _chipsPerRow,
+        _ => 0,
+      };
+      if (delta != 0 && (event is KeyDownEvent || event is KeyRepeatEvent)) {
+        _moveWithinGroup(moveId, delta);
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
@@ -287,20 +266,10 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     final index = items.indexWhere((entry) => entry.id == sourceId);
     final target = index + delta;
     if (index < 0 || target < 0 || target >= items.length) return;
-    final pinnedCount = items.where((entry) => _pinned.contains(entry.id)).length;
-    if (_pinned.contains(sourceId) && target >= pinnedCount) return;
-    if (!_pinned.contains(sourceId) && target < pinnedCount) return;
     final reordered = List<SourceSite>.of(items);
     reordered.removeAt(index);
     reordered.insert(target, site);
-    setState(() {
-      final merged = _mergedOrder(site.contentKind, reordered);
-      final byId = {for (final entry in _sources) entry.id: entry};
-      _sources = [
-        for (final id in merged)
-          if (byId.containsKey(id)) byId[id]!,
-      ];
-    });
+    setState(() => _applyGroupOrder(site.contentKind, reordered));
     _focusFor(sourceId).requestFocus();
   }
 
@@ -320,7 +289,6 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   }
 
   Future<void> _showTileMenu(SourceSite site) async {
-    final pinned = _pinned.contains(site.id);
     final action = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -330,13 +298,6 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
           children: [
             ListTile(
               autofocus: true,
-              leading: Icon(
-                pinned ? Icons.push_pin : Icons.push_pin_outlined,
-              ),
-              title: Text(pinned ? '取消置頂' : '置頂'),
-              onTap: () => Navigator.pop(dialogContext, 'pin'),
-            ),
-            ListTile(
               leading: const Icon(Icons.swap_vert_rounded),
               title: const Text('移動排序'),
               subtitle: const Text('方向鍵移動，確認存檔'),
@@ -354,9 +315,6 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     );
     if (!mounted || action == null) return;
     switch (action) {
-      case 'pin':
-        await _togglePin(site);
-        if (mounted) _focusFor(site.id).requestFocus();
       case 'move':
         setState(() {
           _moveSourceId = site.id;
@@ -368,74 +326,227 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     }
   }
 
-  Widget _tile(SourceSite site, {required int index, required bool dragEnabled}) {
+  Widget _chipFace(
+    SourceSite site, {
+    required double width,
+    required bool selected,
+    required bool focused,
+    required bool moving,
+    bool dimmed = false,
+  }) {
     final colors = Theme.of(context).colorScheme;
+    final borderColor = moving || (_television && focused)
+        ? colors.primary
+        : selected
+        ? colors.primary
+        : colors.outlineVariant;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      width: width,
+      height: 46,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: borderColor,
+          width: moving
+              ? 2.5
+              : (_television && focused) || selected
+              ? 1.8
+              : 1,
+        ),
+        color: selected
+            ? colors.primaryContainer
+            : _television && focused
+            ? colors.primary.withValues(alpha: 0.08)
+            : colors.surfaceContainerLow,
+      ),
+      child: Opacity(
+        opacity: dimmed ? 0.35 : 1,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              child: Text(
+                uiTraditional(site.name),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected
+                      ? colors.onPrimaryContainer
+                      : colors.onSurface,
+                ),
+              ),
+            ),
+            if (selected)
+              Positioned(
+                right: 6,
+                child: Icon(
+                  Icons.check_rounded,
+                  size: 16,
+                  color: colors.primary,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(
+    SourceSite site, {
+    required SourceContentKind kind,
+    required List<SourceSite> items,
+    required int index,
+    required double width,
+  }) {
     final selected = widget.selectedId == site.id;
-    final pinned = _pinned.contains(site.id);
     final moving = _moveSourceId == site.id;
-    final tile = Focus(
+    final dragEnabled = !_television && !_searching && !_busy;
+    final chip = Focus(
       focusNode: _television ? _focusFor(site.id) : null,
       onKeyEvent: (node, event) => _tileKey(site, event),
       child: Builder(
-        builder: (tileContext) {
-          final hasFocus = Focus.of(tileContext).hasFocus;
-          return AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: moving || (_television && hasFocus)
-                  ? Border.all(color: colors.primary, width: moving ? 2.5 : 1.8)
-                  : null,
-              color: _television && hasFocus
-                  ? colors.primary.withValues(alpha: 0.08)
-                  : null,
-            ),
-            child: ListTile(
+        builder: (chipContext) {
+          final hasFocus = Focus.of(chipContext).hasFocus;
+          return Semantics(
+            button: true,
+            selected: selected,
+            label: uiTraditional(site.name),
+            child: GestureDetector(
               key: ValueKey('home-source-choice-${site.id}'),
-              leading: pinned
-                  ? Icon(Icons.push_pin, size: 18, color: colors.primary)
-                  : const Icon(Icons.public_rounded, size: 20),
-              title: Text(uiTraditional(site.name)),
-              subtitle: Text(
-                moving
-                    ? '移動排序中：方向鍵移動，確認存檔，返回取消'
-                    : site.description,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (selected)
-                    Icon(Icons.check_rounded, color: colors.primary),
-                  if (!_television)
-                    IconButton(
-                      tooltip: pinned ? '取消置頂' : '置頂',
-                      icon: Icon(
-                        pinned
-                            ? Icons.push_pin
-                            : Icons.push_pin_outlined,
-                        size: 20,
-                      ),
-                      onPressed: _busy ? null : () => _togglePin(site),
-                    ),
-                  if (dragEnabled)
-                    const Icon(Icons.drag_handle_rounded, size: 20),
-                ],
-              ),
+              behavior: HitTestBehavior.opaque,
               onTap: _television
                   ? null
                   : () => _select(SourceGroup(site.id, site.name, [site])),
+              child: _chipFace(
+                site,
+                width: width,
+                selected: selected,
+                focused: hasFocus,
+                moving: moving,
+              ),
             ),
           );
         },
       ),
     );
-    if (!dragEnabled) return tile;
-    return ReorderableDelayedDragStartListener(
-      key: ValueKey('source-switcher-drag-${site.id}'),
-      index: index,
-      child: tile,
+    if (!dragEnabled) return chip;
+    return DragTarget<SourceSite>(
+      onWillAcceptWithDetails: (details) =>
+          details.data.id != site.id && details.data.contentKind == kind,
+      onAcceptWithDetails: (details) {
+        final oldIndex = items.indexWhere(
+          (entry) => entry.id == details.data.id,
+        );
+        _reorderGroup(kind, items, oldIndex, index);
+      },
+      builder: (context, candidate, rejected) => LongPressDraggable<SourceSite>(
+        data: site,
+        feedback: Material(
+          color: Colors.transparent,
+          child: _chipFace(
+            site,
+            width: width,
+            selected: selected,
+            focused: false,
+            moving: true,
+          ),
+        ),
+        childWhenDragging: _chipFace(
+          site,
+          width: width,
+          selected: selected,
+          focused: false,
+          moving: false,
+          dimmed: true,
+        ),
+        child: chip,
+      ),
+    );
+  }
+
+  Widget _allSourcesRow() {
+    final colors = Theme.of(context).colorScheme;
+    final selected = widget.selectedId == 'all';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+      child: Focus(
+        focusNode: _television ? _focusFor('all') : null,
+        onKeyEvent: (node, event) {
+          if (!_television || !_isConfirmKey(event.logicalKey)) {
+            return KeyEventResult.ignored;
+          }
+          if (event is KeyDownEvent) {
+            _select(SourceGroup('all', '所有片源', _sources));
+          }
+          return KeyEventResult.handled;
+        },
+        child: Builder(
+          builder: (rowContext) {
+            final hasFocus = Focus.of(rowContext).hasFocus;
+            return GestureDetector(
+              key: const ValueKey('home-source-choice-all'),
+              behavior: HitTestBehavior.opaque,
+              onTap: _television
+                  ? null
+                  : () => _select(SourceGroup('all', '所有片源', _sources)),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                height: 46,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: (_television && hasFocus) || selected
+                        ? colors.primary
+                        : colors.outlineVariant,
+                    width: (_television && hasFocus) || selected ? 1.8 : 1,
+                  ),
+                  color: selected
+                      ? colors.primaryContainer
+                      : _television && hasFocus
+                      ? colors.primary.withValues(alpha: 0.08)
+                      : colors.surfaceContainerLow,
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.apps_rounded, size: 18),
+                        const SizedBox(width: 8),
+                        Text(
+                          '全部站源',
+                          style: TextStyle(
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: selected
+                                ? colors.onPrimaryContainer
+                                : colors.onSurface,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (selected)
+                      Positioned(
+                        right: 10,
+                        child: Icon(
+                          Icons.check_rounded,
+                          size: 16,
+                          color: colors.primary,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -455,10 +566,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
                 child: Row(
                   children: [
-                    Text(
-                      '切換站源',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
+                    Text('切換站源', style: Theme.of(context).textTheme.titleLarge),
                     const Spacer(),
                     if (widget.canManage)
                       TextButton.icon(
@@ -485,112 +593,72 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
                   onChanged: (value) => setState(() => _query = value),
                 ),
               ),
-              if (_sources.length > 1 && !_searching)
+              if (_sources.length > 1 && !_searching) _allSourcesRow(),
+              if (_moveSourceId != null)
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Focus(
-                    focusNode: _television ? _focusFor('all') : null,
-                    onKeyEvent: (node, event) {
-                      if (!_television || !_isConfirmKey(event.logicalKey)) {
-                        return KeyEventResult.ignored;
-                      }
-                      if (event is KeyDownEvent) {
-                        _select(SourceGroup('all', '所有片源', _sources));
-                      }
-                      return KeyEventResult.handled;
-                    },
-                    child: Builder(
-                      builder: (tileContext) {
-                        final hasFocus = Focus.of(tileContext).hasFocus;
-                        return AnimatedContainer(
-                          duration: const Duration(milliseconds: 140),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(12),
-                            border: _television && hasFocus
-                                ? Border.all(color: colors.primary, width: 1.8)
-                                : null,
-                            color: _television && hasFocus
-                                ? colors.primary.withValues(alpha: 0.08)
-                                : null,
-                          ),
-                          child: ListTile(
-                            key: const ValueKey('home-source-choice-all'),
-                            leading: const Icon(Icons.apps_rounded, size: 20),
-                            title: const Text('全部站源'),
-                            trailing: widget.selectedId == 'all'
-                                ? Icon(
-                                    Icons.check_rounded,
-                                    color: colors.primary,
-                                  )
-                                : null,
-                            onTap: _television
-                                ? null
-                                : () => _select(
-                                    SourceGroup('all', '所有片源', _sources),
-                                  ),
-                          ),
-                        );
-                      },
-                    ),
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                  child: Text(
+                    '移動排序中：方向鍵移動，確認存檔，返回取消',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: colors.primary),
                   ),
                 ),
               Flexible(
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final (kind, label) in _groupOrder)
-                        if (_groupItems(kind).isNotEmpty) ...[
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(8, 12, 8, 4),
-                            child: Text(
-                              label,
-                              style: Theme.of(context).textTheme.titleSmall
-                                  ?.copyWith(color: colors.onSurfaceVariant),
-                            ),
-                          ),
-                          if (_searching || _television)
-                            for (var i = 0; i < _groupItems(kind).length; i++)
-                              _tile(
-                                _groupItems(kind)[i],
-                                index: i,
-                                dragEnabled: false,
-                              )
-                          else
-                            ReorderableListView(
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              buildDefaultDragHandles: false,
-                              onReorderItem: (oldIndex, newIndex) => _reorderGroup(
-                                kind,
-                                _groupItems(kind),
-                                oldIndex,
-                                newIndex,
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final chipWidth =
+                          (constraints.maxWidth - 16) / _chipsPerRow;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final (kind, label) in _groupOrder)
+                            if (_groupItems(kind).isNotEmpty) ...[
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(0, 12, 0, 8),
+                                child: Text(
+                                  label,
+                                  style: Theme.of(context).textTheme.titleSmall
+                                      ?.copyWith(
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                ),
                               ),
-                              children: [
-                                for (
-                                  var i = 0;
-                                  i < _groupItems(kind).length;
-                                  i++
-                                )
-                                  _tile(
-                                    _groupItems(kind)[i],
-                                    index: i,
-                                    dragEnabled: true,
-                                  ),
-                              ],
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (
+                                    var i = 0;
+                                    i < _groupItems(kind).length;
+                                    i++
+                                  )
+                                    _chip(
+                                      _groupItems(kind)[i],
+                                      kind: kind,
+                                      items: _groupItems(kind),
+                                      index: i,
+                                      width: chipWidth,
+                                    ),
+                                ],
+                              ),
+                            ],
+                          if (_searching &&
+                              _groupOrder.every(
+                                (group) => _groupItems(group.$1).isEmpty,
+                              ))
+                            const Padding(
+                              padding: EdgeInsets.all(24),
+                              child: Text(
+                                '找不到符合的站源',
+                                textAlign: TextAlign.center,
+                              ),
                             ),
                         ],
-                      if (_searching &&
-                          _groupOrder.every(
-                            (group) => _groupItems(group.$1).isEmpty,
-                          ))
-                        const Padding(
-                          padding: EdgeInsets.all(24),
-                          child: Text('找不到符合的站源', textAlign: TextAlign.center),
-                        ),
-                    ],
+                      );
+                    },
                   ),
                 ),
               ),

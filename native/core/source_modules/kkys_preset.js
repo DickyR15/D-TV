@@ -418,6 +418,24 @@ function episodeNumberOf(label) {
   return null;
 }
 
+// Language/version option labels （英語版 / 國語版 / 英語4K版 …) name a
+// version choice, not an episode: keep the raw label as the title
+// even when it contains digits, with the ordinal as the number.
+// Plain episode forms （第N集 / EPn / pure number) never qualify.
+function isVersionLabel(label) {
+  var text = String(label || "").trim();
+  if (!text || /^\d+$/.test(text)) {
+    return false;
+  }
+  if (/第\s*\d+\s*[集話话期回]/.test(text) || /(?:EP|E)\s*\d+/i.test(text)) {
+    return false;
+  }
+  if (text === "正片" || text === "全集") {
+    return false;
+  }
+  return /英語|英语|英文|英配|國語|国语|普通話|普通话|國配|国配|粵語|粤语|日語|日语|韓語|韩语|台語|台语|雙語|双语|原聲|原声|中字|字幕|配音|版/.test(text);
+}
+
 function metaField(html, label) {
   var pattern = new RegExp("detail-info-row-side\">" + label + "[:：]</div>\\s*<div class=\"detail-info-row-main\">([\\s\\S]*?)</div>");
   var match = pattern.exec(html);
@@ -513,14 +531,17 @@ function detail(sourceId) {
   for (var c = 0; c < best.links.length; c++) {
     var link = best.links[c];
     var rawLabel = String(link.label || "").trim();
-    var extracted = episodeNumberOf(rawLabel);
+    var versionLabel = isVersionLabel(rawLabel);
+    var extracted = versionLabel ? null : episodeNumberOf(rawLabel);
     var number = extracted !== null ? extracted : (c + 1);
     // Display titles are plain episode numbers only (user convention
     // 2026-12-03): 第01集 -> "1"; a single-item title （正片 / 1080P
     // movie) -> "1". No extractable number in a multi-episode list
     // falls back to the trimmed site text. Ids/URLs are untouched.
     var episodeTitle;
-    if (best.links.length === 1) {
+    if (versionLabel) {
+      episodeTitle = rawLabel;
+    } else if (best.links.length === 1) {
       episodeTitle = "1";
     } else if (extracted !== null) {
       episodeTitle = String(extracted);

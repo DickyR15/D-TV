@@ -116,7 +116,7 @@ func providerSourceForURL(raw string) string {
 		return sourceFourKVM
 	case manifestSiteHost(sourceKKYS, host):
 		return sourceKKYS
-	case manifestSiteHost(sourceJisu, host):
+	case host == "jisuzhuiju.com" || host == "www.jisuzhuiju.com":
 		return sourceJisu
 	case manifestSiteHost(sourceXYKK, host):
 		return sourceXYKK
@@ -192,7 +192,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 		return d.orderProviderEndpoints(sourceHuangguoAI, "site", candidates)
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
-		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceJisu || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
+		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
 		source == sourceMadou || source == source91Porna {
 		return []string{raw}
 	}
@@ -263,7 +263,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceIkanBot {
 		return d.resolveIkanbotMedia(ctx, task)
 	}
-	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS || chapter.Source == sourceJisu || chapter.Source == sourceXYKK {
+	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS || chapter.Source == sourceXYKK {
 		return d.resolveManifestMedia(ctx, task)
 	}
 	if chapter.Source == sourceChaoliu {

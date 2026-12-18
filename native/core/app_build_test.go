@@ -31,6 +31,13 @@ func TestNativeBuildAuthorization(t *testing.T) {
 	if nativePrimarySource(sourceGuipian) || !retiredCatalogSource(sourceGuipian) {
 		t.Fatal("Guipian must be retired: no primary entry, formal retired error")
 	}
+	if nativePrimarySource(sourceJisu) || !retiredCatalogSource(sourceJisu) ||
+		isManifestPresetSource(sourceJisu) {
+		t.Fatal("Jisuzhuiju must be retired: no primary/preset entry, formal retired error")
+	}
+	if _, ok := pureCorePresetByID(sourceJisu); ok {
+		t.Fatal("Jisuzhuiju preset must not be bundled")
+	}
 	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceDuoduo, sourceHuangdou} {
 		allowed := nativeSourceAvailable(source)
 		err := nativeAuthorizeInput(nativeInput{Action: "cast", Command: "play",

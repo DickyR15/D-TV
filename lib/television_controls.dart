@@ -9,6 +9,7 @@ import 'playback_preferences.dart';
 import 'video_enhancement.dart';
 import 'video_enhancement_preferences.dart';
 import 'video_enhancement_settings.dart';
+import 'episode_browser.dart';
 import 'remote_widgets.dart';
 import 'widgets.dart';
 import 'diary_service.dart';
@@ -761,7 +762,11 @@ class _TelevisionEpisodeDialogState extends State<TelevisionEpisodeDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('選集 · 共 ${widget.episodes.length} 集'),
+    title: Text(
+      episodesAreVersionOptions(widget.episodes)
+          ? '片源 · 共 ${widget.episodes.length} 個選項'
+          : '選集 · 共 ${widget.episodes.length} 集',
+    ),
     content: SizedBox(
       width: 700,
       height: MediaQuery.sizeOf(context).height * .55,
@@ -777,6 +782,7 @@ class _TelevisionEpisodeDialogState extends State<TelevisionEpisodeDialog> {
           itemBuilder: (_, index, node, onFocus) => RemoteEpisodeButton(
             key: ValueKey('tv-select-episode-${widget.episodes[index].number}'),
             number: widget.episodes[index].number,
+            displayLabel: episodeVersionLabel(widget.episodes[index]),
             vip: widget.episodes[index].vip,
             current: index == widget.currentIndex,
             focusNode: node,

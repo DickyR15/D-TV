@@ -47,16 +47,12 @@ var kkysPresetScript string
 //go:embed source_modules/fourkvm_preset.js
 var fourkvmPresetScript string
 
-//go:embed source_modules/jisuzhuiju_preset.js
-var jisuPresetScript string
-
 //go:embed source_modules/xykk_preset.js
 var xykkPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const kkysPresetSHA256 = "fad5dfe7d104037492685896e32ad6d0618cdb4666ef41bfbea1a4bb747cbc1b"
+const kkysPresetSHA256 = "03087ef29282fa295a29b07b43e7dbc24657bf545f4d724092427e71f1514485"
 const fourkvmPresetSHA256 = "96e9a5f15e5d6cded3225ca0803954918a4990cccbf0b08dcae59f4aa8241f29"
-const jisuPresetSHA256 = "93f89a1a6c529597210fab6679f3db86e4ece0a459457ad6f1acca79daa8ed5b"
 const xykkPresetSHA256 = "2b9e29b108d92e30a3310592f4872fad5479238427cbbad83fe088750e2fdf02"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
@@ -108,7 +104,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceKKYS,
 		Name:     "可可影視",
-		Version:  "1.0.503",
+		Version:  "1.0.504",
 		SHA256:   kkysPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "categories"},
@@ -143,24 +139,6 @@ func pureCorePresets() []pureCorePreset {
 			{ID: "3", Name: "動漫"},
 		},
 		script: fourkvmPresetScript,
-	}, {
-		ID:       sourceJisu,
-		Name:     "極速追劇",
-		Version:  "1.0.1",
-		SHA256:   jisuPresetSHA256,
-		Kind:     "manifest",
-		Features: []string{"search", "categories"},
-		ApprovedDomains: []string{
-			"jisuzhuiju.com",
-		},
-		MediaDomains:   []string{"jisuzhuiju.com"},
-		DefaultEnabled: true,
-		Categories: []nativeCategory{
-			{ID: "1", Name: "電視劇"}, {ID: "2", Name: "電影"},
-			{ID: "3", Name: "動漫"}, {ID: "4", Name: "綜藝"},
-			{ID: "5", Name: "短劇"},
-		},
-		script: jisuPresetScript,
 	}, {
 		ID:       sourceXYKK,
 		Name:     "小鴨看看",

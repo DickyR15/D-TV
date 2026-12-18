@@ -598,11 +598,14 @@ class _DetailScreenState extends State<DetailScreen> {
   @override
   Widget build(BuildContext context) {
     final drama = _detail?.drama ?? _activeDrama;
-    final movieOptions = _isIkanbotMovie(drama);
     final watched = widget.store.watched(drama.id);
     final allEpisodes = _detail?.episodes ?? <Episode>[];
     final playLines = _playLineNames(allEpisodes);
     final episodes = _episodesForLine(allEpisodes, source: drama.source);
+    // Language/version options （英語版/國語版…) read as 片源 choices,
+    // like an ikanbot movie, not as synthetic episode numbers.
+    final movieOptions =
+        _isIkanbotMovie(drama) || episodesAreVersionOptions(episodes);
     // 新劇預設第 1 集；有觀看記錄時使用續播集數（未看完則停在原進度）。
     final resumeIndex = resumeEpisodeIndex(episodes, watched);
     final resumeEpisodeNumber = episodes.isEmpty
@@ -803,8 +806,9 @@ class _DetailScreenState extends State<DetailScreen> {
                                   key: ValueKey('episode-${episode.number}'),
                                   number: episode.number,
                                   displayLabel: movieOptions
-                                      ? episode.title
-                                      : null,
+                                      ? episodeVersionLabel(episode) ??
+                                            episode.title
+                                      : episodeVersionLabel(episode),
                                   vip: episode.vip,
                                   current:
                                       episode.number == resumeEpisodeNumber,
@@ -871,7 +875,7 @@ class _DetailScreenState extends State<DetailScreen> {
                             label: Text(
                               watched != null && episodes.isNotEmpty
                                   ? movieOptions
-                                        ? '繼續播放 · ${episodes[resumeIndex].title}'
+                                        ? '繼續播放 · ${episodeVersionLabel(episodes[resumeIndex]) ?? episodes[resumeIndex].title}'
                                         : '繼續播放 · 第 ${episodes[resumeIndex].number} 集'
                                   : movieOptions
                                   ? '播放電影'
@@ -1020,7 +1024,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final current = currentNumber == null
         ? ''
         : movieOptions
-        ? '目前片源 · ${currentEpisode?.title ?? '片源 $currentNumber'}'
+        ? '目前片源 · ${currentEpisode == null ? '片源 $currentNumber' : episodeVersionLabel(currentEpisode) ?? currentEpisode.title}'
         : ' · 目前第 $currentNumber 集';
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
@@ -1036,8 +1040,7 @@ class _DetailScreenState extends State<DetailScreen> {
               Icon(Icons.grid_view_rounded, color: colors.onSurfaceVariant),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  movieOptions ? current : '選集 · ${episodes.length} 集$current',
+                child: Text(                  movieOptions ? current : '選集 · ${episodes.length} 集$current',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(
@@ -1072,7 +1075,9 @@ class _DetailScreenState extends State<DetailScreen> {
       final columns = _episodeColumns(
         render.size.width,
         episodes,
-        movieOptions: _isIkanbotMovie(_detail?.drama ?? _activeDrama),
+        movieOptions:
+          _isIkanbotMovie(_detail?.drama ?? _activeDrama) ||
+          episodesAreVersionOptions(episodes),
       );
       final target =
           start +

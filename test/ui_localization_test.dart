@@ -143,14 +143,15 @@ void main() {
   test('source names and descriptions use Taiwan Traditional Chinese', () {
     expect(
       SourceSite.allValues.map((source) => source.name).toList(),
-      ['紅果', '韓小圈', '多多追劇', '愛看機器人', '4K影視', '可可影視', '極速追劇', '小鴨看看', '黃豆', '劇果', '野果', '帝果', '黃果影片', '黃果 AI', 'MissAV', 'ppp', 'madou', 'chaoliu', '黃果舊版', '黑桃', 'SupJav', '鬼片'],
+      ['紅果', '韓小圈', '多多追劇', '愛看機器人', '4K影視', '可可影視', '小鴨看看', '黃豆', '劇果', '野果', '帝果', '黃果影片', '黃果 AI', 'MissAV', 'ppp', 'madou', 'chaoliu', '黃果舊版', '黑桃', 'SupJav', '鬼片', '極速追劇'],
     );
     expect(SourceSite.duoduo.description, '電影 · 電視劇 · 動漫 · 綜藝');
     expect(SourceSite.ikanbot.name, '愛看機器人');
     expect(SourceSite.fourkvm.name, '4K影視');
     expect(SourceSite.kkys.name, '可可影視');
     expect(SourceSite.fourkvm.description, '電影 · 電視劇 · 動漫');
-    expect(SourceSite.jisuzhuiju.name, '極速追劇');
+    expect(SourceSite.byId('jisuzhuiju').name, '極速追劇');
+    expect(SourceSite.isLegacyRecordOnly('jisuzhuiju'), isTrue);
     expect(SourceSite.kkys.description, '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
     expect(SourceSite.hanxiaoquan.description, '韓劇 · 韓國電影 · 綜藝節目 · 動畫');
   });

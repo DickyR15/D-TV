@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:hgtv/app_layout.dart';
 import 'package:hgtv/local_profiles.dart';
+import 'package:hgtv/local_snapshot.dart';
 import 'package:hgtv/local_store.dart';
 import 'package:hgtv/models.dart';
 import 'package:hgtv/source_switcher_sheet.dart';
@@ -22,6 +23,42 @@ void main() {
     return store;
   }
 
+  Future<void> openSheet(
+    WidgetTester tester,
+    LocalStore store, {
+    String selectedId = 'kkys',
+    bool canManage = false,
+    void Function(Object?)? onResult,
+  }) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppLayout(
+          television: false,
+          formFactor: FormFactor.phone,
+          child: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  final result = await showSourceSwitcherSheet(
+                    context,
+                    store: store,
+                    selectedId: selectedId,
+                    canManage: canManage,
+                  );
+                  onResult?.call(result);
+                },
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  }
+
   test('content kinds follow the switcher grouping', () {
     SourceContentKind kind(String id) => SourceSite.byId(id).contentKind;
     for (final id in ['hongguo', 'huangdou', 'huangju', 'yeguo', 'huangguoai']) {
@@ -33,7 +70,6 @@ void main() {
       'ikanbot',
       'fourkvm',
       'kkys',
-      'jisuzhuiju',
       'xykk',
       'dsd',
       'huangguo-video',
@@ -43,37 +79,22 @@ void main() {
     for (final id in ['missav', 'ppp', 'madou', 'chaoliu']) {
       expect(kind(id), SourceContentKind.restricted, reason: id);
     }
+    // Retired jisuzhuiju keeps only its legacy identity.
+    expect(SourceSite.isLegacyRecordOnly('jisuzhuiju'), isTrue);
+    expect(SourceSite.isAvailable('jisuzhuiju'), isFalse);
   });
 
   test('source order seed preserves registry then advanced order', () async {
     final store = await create();
-    expect(store.sourceOrder.take(8), [
+    expect(store.sourceOrder.take(7), [
       'hongguo',
       'hanxiaoquan',
       'duoduo',
       'ikanbot',
       'fourkvm',
       'kkys',
-      'jisuzhuiju',
       'xykk',
     ]);
-    expect(store.pinnedSources, isEmpty);
-  });
-
-  test('pin moves source to its group top and persists per profile', () async {
-    final store = await create();
-    await store.setSourcePinned('xykk', true);
-    expect(store.isSourcePinned('xykk'), isTrue);
-    // xykk is 正常影視: it now leads that group in the full order,
-    // ahead of hanxiaoquan but after the short-drama hongguo seed slot.
-    final order = store.sourceOrder;
-    expect(order.indexOf('xykk'), lessThan(order.indexOf('hanxiaoquan')));
-    expect(
-      store.sources.map((site) => site.id).toList().indexOf('xykk'),
-      lessThan(store.sources.map((site) => site.id).toList().indexOf('kkys')),
-    );
-    await store.setSourcePinned('xykk', false);
-    expect(store.isSourcePinned('xykk'), isFalse);
   });
 
   test('reorder persists and rejects junk', () async {
@@ -88,6 +109,57 @@ void main() {
       store.setSourceOrder(['kkys', 'kkys']),
       throwsStateError,
     );
+  });
+
+  test('old snapshot with pinnedSources loads and keeps sourceOrder',
+      () async {
+    final order = [
+      'xykk',
+      'hongguo',
+      'hanxiaoquan',
+      'duoduo',
+      'ikanbot',
+      'fourkvm',
+      'kkys',
+    ];
+    final store = await create({
+      LocalSnapshot.storageKey: jsonEncode({
+        'version': 1,
+        'values': {
+          'profiles': jsonEncode([
+            LocalProfile(
+              id: 'default',
+              name: '管理員',
+              admin: true,
+              salt: '0' * 32,
+              pinHash: '1' * 64,
+            ).toJson(),
+          ]),
+          'activeProfile': 'default',
+          // Written by builds that still had pinning; must be ignored,
+          // not crash the upgrade.
+          'pinnedSources': jsonEncode(['xykk']),
+          'profile.viewer.pinnedSources': jsonEncode(['kkys']),
+          'sourceOrder': jsonEncode(order),
+        },
+      }),
+    });
+    expect(store.configurationError, isNull);
+    expect(store.sourceOrder.take(7), order);
+  });
+
+  test('old backup containing pinnedSources still imports', () async {
+    final store = await create();
+    final order = store.sourceOrder;
+    final backup =
+        jsonDecode(await store.exportBackup()) as Map<String, dynamic>;
+    backup.remove('integrity');
+    final library = (backup['libraries'] as Map)['default'] as Map;
+    expect(library.containsKey('pinnedSources'), isFalse);
+    library['pinnedSources'] = ['xykk', 'jisuzhuiju'];
+    await store.importBackup(jsonEncode(backup));
+    expect(store.configurationError, isNull);
+    expect(store.sourceOrder, order);
   });
 
   test('upgrade: full general access profile gains xykk', () async {
@@ -110,7 +182,6 @@ void main() {
             'ikanbot',
             'fourkvm',
             'kkys',
-            'jisuzhuiju',
           ],
         ).toJson(),
         const LocalProfile(
@@ -123,52 +194,59 @@ void main() {
     });
     expect(store.profile.allows('xykk'), isTrue);
     expect(store.allowsSource('xykk'), isTrue);
+    expect(store.allowsSource('jisuzhuiju'), isFalse);
   });
 
-  testWidgets('sheet groups sources, searches, and hides manage for non-admin', (
-    tester,
-  ) async {
+  testWidgets(
+      'sheet groups 短劇/影視/限制級 in order, 3 chips per row, no description',
+      (tester) async {
     final store = await create();
     await tester.binding.setSurfaceSize(const Size(800, 1200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     Object? result;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: AppLayout(
-          television: false,
-          formFactor: FormFactor.phone,
-          child: Builder(
-            builder: (context) => Scaffold(
-              body: TextButton(
-                onPressed: () async {
-                  result = await showSourceSwitcherSheet(
-                    context,
-                    store: store,
-                    selectedId: 'kkys',
-                    canManage: false,
-                  );
-                },
-                child: const Text('open'),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('open'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
+    await openSheet(tester, store, onResult: (value) => result = value);
 
     expect(find.text('全部站源'), findsOneWidget);
-    expect(find.text('正常影視'), findsOneWidget);
     expect(find.text('短劇'), findsOneWidget);
+    expect(find.text('影視'), findsOneWidget);
+    expect(find.text('正常影視'), findsNothing);
     // Restricted sources are disabled by default: no 限制級 group.
     expect(find.text('限制級'), findsNothing);
     expect(find.text('管理站源'), findsNothing);
-    expect(
-      find.byKey(const ValueKey('home-source-choice-xykk')),
-      findsOneWidget,
-    );
+    // No pin UI and no description/intro text on chips.
+    expect(find.byIcon(Icons.push_pin), findsNothing);
+    expect(find.byIcon(Icons.push_pin_outlined), findsNothing);
+    for (final site in store.sources) {
+      expect(find.text(site.description), findsNothing, reason: site.id);
+    }
+
+    // Group order: 全部站源, then 短劇 （紅果 first chip), then 影視.
+    final allY = tester.getTopLeft(find.text('全部站源')).dy;
+    final shortY = tester.getTopLeft(find.text('短劇')).dy;
+    final hongguo = find.byKey(const ValueKey('home-source-choice-hongguo'));
+    final normalY = tester.getTopLeft(find.text('影視')).dy;
+    expect(allY, lessThan(shortY));
+    expect(shortY, lessThan(tester.getTopLeft(hongguo).dy));
+    expect(tester.getTopLeft(hongguo).dy, lessThan(normalY));
+    // 紅果 is the only 短劇 chip and the first chip overall.
+    for (final site in store.sources) {
+      if (site.id == 'hongguo') continue;
+      final chip = find.byKey(ValueKey('home-source-choice-${site.id}'));
+      expect(
+        tester.getTopLeft(chip).dy,
+        greaterThan(tester.getTopLeft(hongguo).dy),
+        reason: site.id,
+      );
+    }
+
+    // Three chips per row in 影視： first three share a row, fourth wraps.
+    Offset chipTopLeft(String id) =>
+        tester.getTopLeft(find.byKey(ValueKey('home-source-choice-$id')));
+    expect(chipTopLeft('hanxiaoquan').dy, chipTopLeft('duoduo').dy);
+    expect(chipTopLeft('duoduo').dy, chipTopLeft('ikanbot').dy);
+    expect(chipTopLeft('fourkvm').dy, greaterThan(chipTopLeft('ikanbot').dy));
+    expect(chipTopLeft('hanxiaoquan').dx, lessThan(chipTopLeft('duoduo').dx));
+    expect(chipTopLeft('duoduo').dx, lessThan(chipTopLeft('ikanbot').dx));
 
     await tester.enterText(
       find.byKey(const ValueKey('source-switcher-search')),
@@ -191,5 +269,30 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(result, isA<SourceGroup>());
     expect((result! as SourceGroup).id, 'xykk');
+  });
+
+  testWidgets('long-press drag reorders within group and persists',
+      (tester) async {
+    final store = await create();
+    await tester.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await openSheet(tester, store);
+
+    final from = find.byKey(const ValueKey('home-source-choice-xykk'));
+    final to = find.byKey(const ValueKey('home-source-choice-hanxiaoquan'));
+    final gesture = await tester.startGesture(tester.getCenter(from));
+    await tester.pump(const Duration(milliseconds: 600));
+    await gesture.moveTo(tester.getCenter(to));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    final order = store.sourceOrder;
+    expect(order.indexOf('xykk'), lessThan(order.indexOf('hanxiaoquan')));
+    expect(
+      store.sources.map((site) => site.id).toList().indexOf('xykk'),
+      lessThan(store.sources.map((site) => site.id).toList().indexOf('kkys')),
+    );
   });
 }
