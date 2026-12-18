@@ -263,3 +263,22 @@ func TestTMDBCastAuthorization(t *testing.T) {
 		t.Fatalf("fourkvm tmdbCast rejected: %v", err)
 	}
 }
+
+func TestTMDBFacePersonTitleAndCrewFilter(t *testing.T) {
+	if got := tmdbSearchTitle("泥麵人"); got != "泥面人" {
+		t.Fatalf("search title = %q, want 泥面人", got)
+	}
+	if got := tmdbSearchTitle("捏麵人"); got != "捏麵人" {
+		t.Fatalf("search title = %q, want 捏麵人", got)
+	}
+	for _, crew := range []string{"Dialogue Coach", "Makeup Artist", "導演"} {
+		if !tmdbCrewCharacter(crew) {
+			t.Fatalf("crew character %q not filtered", crew)
+		}
+	}
+	for _, role := range []string{"Matt Hagen", "Caitlyn Corr", "韓立"} {
+		if tmdbCrewCharacter(role) {
+			t.Fatalf("role %q wrongly filtered", role)
+		}
+	}
+}

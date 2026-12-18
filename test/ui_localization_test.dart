@@ -189,4 +189,12 @@ void main() {
   test('keeps source identifiers and Latin labels untouched', () {
     expect(uiTraditional('hongguo-hot / D TV / AI'), 'hongguo-hot / D TV / AI');
   });
+
+  test('keeps 面人 as face in titles, 麵人 only for dough figurines', () {
+    expect(uiTraditional('泥面人'), '泥面人');
+    expect(uiTraditional('泥麵人'), '泥面人');
+    expect(uiTraditional('捏面人'), '捏麵人');
+    expect(uiTraditional('面条'), '麵條');
+    expect(uiTraditional('皇后、太后、头发、公里'), '皇后、太后、頭髮、公里');
+  });
 }

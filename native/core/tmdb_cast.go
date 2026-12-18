@@ -249,7 +249,14 @@ var (
 // tmdbSearchTitle strips season/year decorations that TMDB titles do
 // not carry, so "凡人修仙傳 第2季" still searches as the base title.
 func tmdbSearchTitle(title string) string {
+	// 面人 in titles (泥面人, Clayface) is the face sense; some
+	// sources/conversions render it 麵人 (dough figurine). Search
+	// with the correct title, keeping 捏麵人 intact.
 	value := strings.TrimSpace(title)
+	value = strings.ReplaceAll(value, "捏麵人", "\uE000")
+	value = strings.ReplaceAll(value, "麵人", "面人")
+	value = strings.ReplaceAll(value, "麪人", "面人")
+	value = strings.ReplaceAll(value, "\uE000", "捏麵人")
 	for {
 		next := tmdbSeasonSuffix.ReplaceAllString(value, "")
 		next = tmdbYearBracket.ReplaceAllString(next, "")
@@ -454,6 +461,32 @@ func tmdbProfileURL(profilePath string) string {
 	return tmdbImageBase + profilePath
 }
 
+
+// tmdbCrewCharacter reports whether a TMDB character field is really
+// a crew job title rather than a played role.
+func tmdbCrewCharacter(character string) bool {
+	value := strings.ToLower(strings.TrimSpace(character))
+	if value == "" {
+		return false
+	}
+	for _, job := range []string{
+		"dialogue coach", "dialect coach", "voice coach", "makeup",
+		"hair stylist", "hair designer", "costume", "wardrobe",
+		"production assistant", "assistant director", "director",
+		"producer", "screenplay", "writer", "editor", "composer",
+		"cinematographer", "camera operator", "sound", "gaffer",
+		"set decoration", "art direction", "casting", "continuity",
+		"script supervisor", "stunt coordinator", "choreographer",
+		"导演", "導演", "编剧", "編劇", "制片", "化妆", "化妝",
+		"服装", "服裝", "摄影", "攝影", "剪辑", "剪輯",
+	} {
+		if strings.Contains(value, job) {
+			return true
+		}
+	}
+	return false
+}
+
 func tmdbCredits(ctx context.Context, client *http.Client, key, mediaType string, id int) ([]tmdbCastMember, error) {
 	query := url.Values{}
 	query.Set("language", "zh-TW")
@@ -464,6 +497,7 @@ func tmdbCredits(ctx context.Context, client *http.Client, key, mediaType string
 			Character   string `json:"character"`
 			ProfilePath string `json:"profile_path"`
 			Order       int    `json:"order"`
+			Department  string `json:"known_for_department"`
 		} `json:"cast"`
 	}
 	path := "/" + mediaType + "/" + strconv.Itoa(id) + "/credits"
@@ -478,6 +512,15 @@ func tmdbCredits(ctx context.Context, client *http.Client, key, mediaType string
 	for _, row := range payload.Cast {
 		name := strings.TrimSpace(row.Name)
 		if name == "" || (row.ID > 0 && seen[row.ID]) {
+			continue
+		}
+		// TMDB cast rows occasionally carry crew (Dialogue Coach,
+		// Makeup Artist, ...) as the character name. The cast row
+		// shows actors only.
+		if department := strings.TrimSpace(row.Department); department != "" && !strings.EqualFold(department, "Acting") {
+			continue
+		}
+		if tmdbCrewCharacter(row.Character) {
 			continue
 		}
 		seen[row.ID] = true
@@ -663,6 +706,9 @@ func doubanLookupCast(ctx context.Context, client *http.Client, drama nativeDram
 	for _, row := range payload.Actors {
 		name := strings.TrimSpace(row.Name)
 		if name == "" || seen[name] {
+			continue
+		}
+		if tmdbCrewCharacter(row.Character) {
 			continue
 		}
 		seen[name] = true
