@@ -29,6 +29,7 @@ import 'video_enhancement_assets.dart';
 import 'diary_service.dart';
 import 'app_navigation.dart';
 import 'ui_localization.dart';
+import 'ui_effects.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -674,9 +675,7 @@ class DuanjuApp extends StatelessWidget {
                           backgroundColor: const Color(0xFF0B0D12),
                           body: Center(
                             child: bootstrapError == null
-                                ? const CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  )
+                                ? const StartupLogo()
                                 : Padding(
                                     padding: const EdgeInsets.all(32),
                                     child: Column(
@@ -706,7 +705,7 @@ class DuanjuApp extends StatelessWidget {
                 backgroundColor: const Color(0xFF0B0D12),
                 body: Center(
                   child: bootstrapError == null
-                      ? const CircularProgressIndicator(strokeWidth: 2)
+                      ? const StartupLogo()
                       : Padding(
                           padding: const EdgeInsets.all(32),
                           child: Column(

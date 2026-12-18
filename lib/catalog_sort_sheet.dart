@@ -6,6 +6,7 @@ import 'models.dart';
 import 'playback_failure_panel.dart';
 import 'television_action_dialog.dart';
 import 'ui_localization.dart';
+import 'ui_effects.dart';
 
 String _formatLoadedCount(int count) => count.toString().replaceAllMapped(
   RegExp(r'\B(?=(\d{3})+(?!\d))'),
@@ -139,7 +140,9 @@ Future<CatalogView?> chooseCatalogView(
     builder: (context) {
       final sorts = availableSorts ?? CatalogSort.values.toSet();
       var selected = current;
-      return StatefulBuilder(
+      return GlassSurface(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        child: StatefulBuilder(
         builder: (context, update) => SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(
             20,
@@ -165,14 +168,14 @@ Future<CatalogView?> chooseCatalogView(
                 runSpacing: 8,
                 children: [
                   for (final sort in CatalogSort.values.where(sorts.contains))
-                    ChoiceChip(
+                    PressScale(child: ChoiceChip(
                       label: Text(sort.label),
                       selected: selected.sort == sort,
                       onSelected: (_) => Navigator.pop(
                         context,
                         selected.copyWith(sort: sort),
                       ),
-                    ),
+                    )),
                 ],
               ),
               if (showReleaseFilter) ...[
@@ -189,14 +192,14 @@ Future<CatalogView?> chooseCatalogView(
                       'finished': '已完結',
                       'unknown': '未知',
                     }.entries)
-                      ChoiceChip(
+                      PressScale(child: ChoiceChip(
                         label: Text(entry.value),
                         selected: selected.release == entry.key,
                         onSelected: (_) => Navigator.pop(
                           context,
                           selected.copyWith(release: entry.key),
                         ),
-                      ),
+                      )),
                   ],
                 ),
               ],
@@ -209,7 +212,7 @@ Future<CatalogView?> chooseCatalogView(
                   runSpacing: 8,
                   children: [
                     for (final option in group.options)
-                      ChoiceChip(
+                      PressScale(child: ChoiceChip(
                         label: Text(uiTraditional(option.name)),
                         selected:
                             (selected.remoteFilters[
@@ -224,7 +227,7 @@ Future<CatalogView?> chooseCatalogView(
                             option.id,
                           ),
                         ),
-                      ),
+                      )),
                   ],
                 ),
               ],
@@ -248,6 +251,7 @@ Future<CatalogView?> chooseCatalogView(
               const SizedBox(height: 12),
             ],
           ),
+        ),
         ),
       );
     },

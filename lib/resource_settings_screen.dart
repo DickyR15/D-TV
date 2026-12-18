@@ -10,6 +10,7 @@ import 'local_store.dart';
 import 'resource_settings.dart';
 import 'widgets.dart';
 import 'ui_localization.dart';
+import 'ui_effects.dart';
 
 class ResourceSettingsScreen extends StatefulWidget {
   const ResourceSettingsScreen({
@@ -177,7 +178,7 @@ class _ResourceSettingsScreenState extends State<ResourceSettingsScreen> {
     }
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => GlassSurface(child: AlertDialog(
         title: const Text('清除片源快取？'),
         content: const Text(
           '這會清除片源目錄、分類、排行榜及海報圖片快取，下次進入時會重新載入。'
@@ -195,7 +196,7 @@ class _ResourceSettingsScreenState extends State<ResourceSettingsScreen> {
             child: const Text('清除快取'),
           ),
         ],
-      ),
+      )),
     );
     if (confirmed != true || !mounted || !_allowed) return;
 

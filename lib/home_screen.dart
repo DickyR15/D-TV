@@ -39,6 +39,7 @@ import 'saved_library.dart';
 import 'ui_localization.dart';
 import 'phone_search_dialog.dart';
 import 'app_navigation.dart';
+import 'ui_effects.dart';
 
 const _androidPlayerEngine = String.fromEnvironment(
   'DTV_ANDROID_PLAYER',
@@ -725,6 +726,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           setState(() {});
           _resetBackConfirmation(ignoreTrailingBack: true);
         });
+  }
+
+  /// Top-right moon/sun quick theme toggle: flips between explicit
+  /// dark and light (from the effective brightness, so it also works
+  /// when the preference is 跟隨系統）, applies immediately through
+  /// the store listener in main, and persists locally via
+  /// [LocalStore.setThemeMode]. Settings keeps the three-way choice.
+  Widget _themeToggleButton() {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return PressScale(
+      child: IconButton(
+        key: const ValueKey('home-theme-toggle'),
+        tooltip: dark ? '切換淺色主題' : '切換深色主題',
+        onPressed: () {
+          _resetBackConfirmation();
+          unawaited(
+            saveUserChange(
+              context,
+              () => widget.store.setThemeMode(dark ? 'light' : 'dark'),
+            ),
+          );
+        },
+        icon: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 260),
+          transitionBuilder: (child, animation) => RotationTransition(
+            turns: Tween<double>(begin: 0.6, end: 1).animate(animation),
+            child: FadeTransition(opacity: animation, child: child),
+          ),
+          child: Icon(
+            dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+            key: ValueKey(dark ? 'theme-sun' : 'theme-moon'),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _chooseDisplayMode() async {
@@ -2141,6 +2177,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final fullWidthBrandBar = wide && !compactBrandBar;
         final scaffold = Scaffold(
           appBar: AppBar(
+            // The full-width brand banner is dark artwork in both
+            // themes; keep action icons readable over it.
+            foregroundColor: fullWidthBrandBar ? Colors.white : null,
             toolbarHeight: compactBrandBar
                 ? 86
                 : wide
@@ -2409,6 +2448,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ],
               ),
+              _themeToggleButton(),
               const SizedBox(width: 8),
             ],
           ),

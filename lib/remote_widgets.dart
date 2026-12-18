@@ -207,6 +207,7 @@ class RemoteTarget extends StatefulWidget {
 
 class _RemoteTargetState extends State<RemoteTarget> {
   bool _focused = false;
+  bool _pressed = false;
   bool _activateHeld = false;
   bool _longPressFired = false;
   Timer? _longPressTimer;
@@ -343,7 +344,28 @@ class _RemoteTargetState extends State<RemoteTarget> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onPressed,
           onLongPress: widget.onLongPress,
-          child: AnimatedContainer(
+          onTapDown: (_) {
+            if (mounted && !_pressed) setState(() => _pressed = true);
+          },
+          onTapUp: (_) {
+            if (mounted && _pressed) setState(() => _pressed = false);
+          },
+          onTapCancel: () {
+            if (mounted && _pressed) setState(() => _pressed = false);
+          },
+          child: AnimatedScale(
+            // TV focus grows slightly, press shrinks; transform only,
+            // layout and focus traversal are untouched.
+            scale: MediaQuery.disableAnimationsOf(context)
+                ? 1.0
+                : _pressed
+                ? 0.98
+                : _focused
+                ? 1.025
+                : 1.0,
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+            child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
             padding: widget.padding,
             decoration: BoxDecoration(
@@ -382,6 +404,7 @@ class _RemoteTargetState extends State<RemoteTarget> {
               ),
             ),
           ),
+            ),
         ),
       ),
     ),

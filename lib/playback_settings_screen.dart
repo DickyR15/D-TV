@@ -8,6 +8,7 @@ import 'local_store.dart';
 import 'playback_preferences.dart';
 import 'portrait_blur_policy.dart';
 import 'widgets.dart';
+import 'ui_effects.dart';
 
 const _androidPlayerEngine = String.fromEnvironment(
   'DTV_ANDROID_PLAYER',
@@ -534,7 +535,7 @@ class _CompatibleRenderingRestartDialogState
   @override
   Widget build(BuildContext context) => FocusTraversalGroup(
         policy: OrderedTraversalPolicy(),
-        child: AlertDialog(
+        child: GlassSurface(child: AlertDialog(
           title: Text(
             widget.enabled ? '開啟相容渲染模式？' : '關閉相容渲染模式？',
           ),
@@ -562,6 +563,6 @@ class _CompatibleRenderingRestartDialogState
               ),
             ),
           ],
-        ),
+        )),
       );
 }

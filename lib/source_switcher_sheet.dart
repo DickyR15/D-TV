@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'app_layout.dart';
 import 'local_store.dart';
 import 'models.dart';
+import 'ui_effects.dart';
 import 'ui_localization.dart';
 
 /// Result sentinel: the administrator asked for source management.
@@ -30,15 +31,59 @@ Future<Object?> showSourceSwitcherSheet(
   required String selectedId,
   required bool canManage,
 }) {
-  return showModalBottomSheet<Object?>(
+  // Top-anchored sheet: slides down from the top edge (Chen asked for
+  // source switching up top, not a bottom sheet). Barrier tap, Back
+  // and Escape dismiss it exactly like the old modal sheet; TV focus
+  // still lands on the current source, never the search box.
+  return showGeneralDialog<Object?>(
     context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    builder: (sheetContext) => _SourceSwitcherSheet(
-      store: store,
-      selectedId: selectedId,
-      canManage: canManage,
-    ),
+    barrierDismissible: true,
+    barrierLabel: '切換站源',
+    barrierColor: Colors.black54,
+    transitionDuration: const Duration(milliseconds: 280),
+    pageBuilder: (sheetContext, animation, secondaryAnimation) {
+      final media = MediaQuery.of(sheetContext);
+      return Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Material(
+              type: MaterialType.transparency,
+              child: GlassSurface(
+                borderRadius: const BorderRadius.vertical(
+                  bottom: Radius.circular(24),
+                ),
+                fillAlpha: 0.78,
+                child: SafeArea(
+                  bottom: false,
+                  child: _SourceSwitcherSheet(
+                    store: store,
+                    selectedId: selectedId,
+                    canManage: canManage,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (context, animation, secondaryAnimation, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+      return SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, -1),
+          end: Offset.zero,
+        ).animate(curved),
+        child: FadeTransition(opacity: curved, child: child),
+      );
+    },
   );
 }
 
@@ -292,7 +337,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   Future<void> _showTileMenu(SourceSite site) async {
     final action = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => GlassSurface(child: AlertDialog(
         title: Text(uiTraditional(site.name)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -312,7 +357,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
               ),
           ],
         ),
-      ),
+      )),
     );
     if (!mounted || action == null) return;
     switch (action) {
@@ -422,12 +467,15 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
               onTap: _television
                   ? null
                   : () => _select(SourceGroup(site.id, site.name, [site])),
-              child: _chipFace(
-                site,
-                width: width,
-                selected: selected,
-                focused: hasFocus,
-                moving: moving,
+              child: PressScale(
+                focused: _television && hasFocus,
+                child: _chipFace(
+                  site,
+                  width: width,
+                  selected: selected,
+                  focused: hasFocus,
+                  moving: moving,
+                ),
               ),
             ),
           );
@@ -494,7 +542,10 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
               onTap: _television
                   ? null
                   : () => _select(SourceGroup('all', '所有片源', _sources)),
-              child: AnimatedContainer(
+              child: PressScale(
+                focused: _television && hasFocus,
+                focusedScale: 1.02,
+                child: AnimatedContainer(
                 duration: const Duration(milliseconds: 140),
                 height: 46,
                 decoration: BoxDecoration(
@@ -542,6 +593,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
                         ),
                       ),
                   ],
+                ),
                 ),
               ),
             );
@@ -660,6 +712,31 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
                         ],
                       );
                     },
+                  ),
+                ),
+              ),
+              // Bottom handle: swipe up (or tap) to dismiss the
+              // top-anchored sheet.
+              GestureDetector(
+                key: const ValueKey('source-switcher-top-handle'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => Navigator.of(context).maybePop(),
+                onVerticalDragEnd: (details) {
+                  if ((details.primaryVelocity ?? 0) < -250) {
+                    Navigator.of(context).maybePop();
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 2, 0, 10),
+                  child: Center(
+                    child: Container(
+                      width: 44,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        color: colors.onSurfaceVariant.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
                   ),
                 ),
               ),
