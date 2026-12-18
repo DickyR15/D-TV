@@ -12,7 +12,7 @@ import 'ui_localization.dart';
 /// Result sentinel: the administrator asked for source management.
 const sourceSwitcherManage = '__manage_sources__';
 
-/// Source switcher sheet: 全部站源 fixed under the search box, then
+/// Source switcher sheet: 全部站源 fixed at the top, then
 /// 短劇 / 影視 / 限制級短劇 / 限制級 groups of name-only chips, three per row.
 /// Restricted sources appear only when enabled and authorized for the
 /// current profile (they come from [LocalStore.sources], which
@@ -34,7 +34,7 @@ Future<Object?> showSourceSwitcherSheet(
   // Top-anchored sheet: slides down from the top edge (Chen asked for
   // source switching up top, not a bottom sheet). Barrier tap, Back
   // and Escape dismiss it exactly like the old modal sheet; TV focus
-  // still lands on the current source, never the search box.
+  // still lands on the current source.
   return showGeneralDialog<Object?>(
     context: context,
     barrierDismissible: true,
@@ -48,7 +48,7 @@ Future<Object?> showSourceSwitcherSheet(
         child: Padding(
           padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
+            constraints: const BoxConstraints(maxWidth: 560),
             child: Material(
               type: MaterialType.transparency,
               child: GlassSurface(
@@ -113,10 +113,7 @@ class _SourceSwitcherSheet extends StatefulWidget {
 
 class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   late List<SourceSite> _sources;
-  final _search = TextEditingController();
-  final _searchFocus = FocusNode(debugLabel: 'source-switcher-search');
   final _tileFocus = <String, FocusNode>{};
-  String _query = '';
   String? _moveSourceId;
   List<SourceSite>? _moveSnapshot;
   String? _holdSourceId;
@@ -124,7 +121,6 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   bool _busy = false;
 
   bool get _television => AppLayout.isTelevision(context);
-  bool get _searching => _query.trim().isNotEmpty;
 
   @override
   void initState() {
@@ -132,8 +128,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     _refreshFromStore();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_television) return;
-      // Initial TV focus lands on the current source (or 全部站源）,
-      // never in the search box.
+      // Initial TV focus lands on the current source (or 全部站源）.
       final target = _tileFocus[widget.selectedId] ?? _tileFocus['all'];
       target?.requestFocus();
     });
@@ -142,8 +137,6 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   @override
   void dispose() {
     _holdTimer?.cancel();
-    _search.dispose();
-    _searchFocus.dispose();
     for (final node in _tileFocus.values) {
       node.dispose();
     }
@@ -162,18 +155,10 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     return node;
   });
 
-  List<SourceSite> _groupItems(SourceContentKind kind) {
-    final query = _query.trim().toLowerCase();
-    return [
-      for (final site in _sources)
-        if (site.contentKind == kind &&
-            (query.isEmpty ||
-                site.name.toLowerCase().contains(query) ||
-                uiTraditional(site.name).toLowerCase().contains(query) ||
-                site.id.contains(query)))
-          site,
-    ];
-  }
+  List<SourceSite> _groupItems(SourceContentKind kind) => [
+    for (final site in _sources)
+      if (site.contentKind == kind) site,
+  ];
 
   /// Merges a reordered group back into the full per-profile order
   /// (which also contains disabled/unauthorized sources not shown).
@@ -226,7 +211,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     int oldIndex,
     int newIndex,
   ) {
-    if (_searching || _busy || oldIndex == newIndex) return;
+    if (_busy || oldIndex == newIndex) return;
     if (oldIndex < 0 || oldIndex >= items.length) return;
     if (newIndex < 0 || newIndex >= items.length) return;
     final reordered = List<SourceSite>.of(items);
@@ -281,7 +266,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
       return KeyEventResult.ignored;
     }
     if (site == null) return KeyEventResult.ignored;
-    if (!_isConfirmKey(key) || _searching) return KeyEventResult.ignored;
+    if (!_isConfirmKey(key)) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {
       _holdTimer?.cancel();
       _holdSourceId = site.id;
@@ -450,7 +435,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   }) {
     final selected = widget.selectedId == site.id;
     final moving = _moveSourceId == site.id;
-    final dragEnabled = !_television && !_searching && !_busy;
+    final dragEnabled = !_television && !_busy;
     final chip = Focus(
       focusNode: _television ? _focusFor(site.id) : null,
       onKeyEvent: (node, event) => _tileKey(site, event),
@@ -611,7 +596,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
       child: Center(
         heightFactor: 1,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: 640, maxHeight: maxHeight),
+          constraints: BoxConstraints(maxWidth: 520, maxHeight: maxHeight),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -631,22 +616,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                child: TextField(
-                  key: const ValueKey('source-switcher-search'),
-                  controller: _search,
-                  focusNode: _searchFocus,
-                  decoration: const InputDecoration(
-                    hintText: '搜尋站源',
-                    prefixIcon: Icon(Icons.search_rounded),
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onChanged: (value) => setState(() => _query = value),
-                ),
-              ),
-              if (_sources.length > 1 && !_searching) _allSourcesRow(),
+              if (_sources.length > 1) _allSourcesRow(),
               if (_moveSourceId != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
@@ -698,17 +668,6 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
                                 ],
                               ),
                             ],
-                          if (_searching &&
-                              _groupOrder.every(
-                                (group) => _groupItems(group.$1).isEmpty,
-                              ))
-                            const Padding(
-                              padding: EdgeInsets.all(24),
-                              child: Text(
-                                '找不到符合的站源',
-                                textAlign: TextAlign.center,
-                              ),
-                            ),
                         ],
                       );
                     },

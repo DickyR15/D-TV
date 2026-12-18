@@ -103,6 +103,8 @@ void main() {
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
     Object? result = 'unset';
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.dark,
@@ -134,6 +136,9 @@ void main() {
     // Anchored to the top edge, not the bottom.
     final titleTop = tester.getTopLeft(find.text('切換站源')).dy;
     expect(titleTop, lessThan(80));
+    // Compact width (Hope-like), no search box.
+    expect(find.byKey(const ValueKey('source-switcher-search')), findsNothing);
+    expect(tester.getSize(find.byType(GlassSurface)).width, lessThanOrEqualTo(560));
     final handle = find.byKey(const ValueKey('source-switcher-top-handle'));
     expect(handle, findsOneWidget);
 

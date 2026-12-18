@@ -270,21 +270,16 @@ void main() {
     expect(chipTopLeft('hanxiaoquan').dx, lessThan(chipTopLeft('duoduo').dx));
     expect(chipTopLeft('duoduo').dx, lessThan(chipTopLeft('ikanbot').dx));
 
-    await tester.enterText(
+    // No search box (Chen removed it); 全部站源 stays fixed at the top.
+    expect(
       find.byKey(const ValueKey('source-switcher-search')),
-      '小鴨',
+      findsNothing,
     );
-    await tester.pump();
+    expect(find.text('全部站源'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('home-source-choice-xykk')),
       findsOneWidget,
     );
-    expect(
-      find.byKey(const ValueKey('home-source-choice-kkys')),
-      findsNothing,
-    );
-    // 全部站源 stays fixed only outside search.
-    expect(find.text('全部站源'), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('home-source-choice-xykk')));
     await tester.pump();
