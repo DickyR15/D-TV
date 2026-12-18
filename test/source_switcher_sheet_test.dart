@@ -73,9 +73,33 @@ void main() {
     ]) {
       expect(kind(id), SourceContentKind.normal, reason: id);
     }
-    // 全部進階片源都歸入最下方的限制級組，不分短劇/成人。
+    // 進階片源分限制級短劇與限制級兩組，排在影視下方。
+    for (final id in [
+      'huangguo-video',
+      'huangguoai',
+      'yeguo',
+      'huangdou',
+      'huangju',
+    ]) {
+      expect(
+        kind(id),
+        SourceContentKind.restrictedShortDrama,
+        reason: id,
+      );
+    }
+    for (final id in ['missav', 'ppp', 'madou', 'chaoliu', 'dsd']) {
+      expect(kind(id), SourceContentKind.restricted, reason: id);
+    }
+    // Every advanced source is in one of the two restricted groups.
     for (final site in SourceSite.restrictedValues) {
-      expect(kind(site.id), SourceContentKind.restricted, reason: site.id);
+      expect(
+        kind(site.id),
+        anyOf(
+          SourceContentKind.restricted,
+          SourceContentKind.restrictedShortDrama,
+        ),
+        reason: site.id,
+      );
     }
     // Retired jisuzhuiju keeps only its legacy identity.
     expect(SourceSite.isLegacyRecordOnly('jisuzhuiju'), isTrue);

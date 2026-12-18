@@ -432,7 +432,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pumpAndSettle();
 
-    // Every advanced source receives the same label, regardless of its
+    // Every advanced source receives a red restricted label, regardless of its
     // provider-level adult metadata. General sources (including Guipian) do not.
     final scrollable = find
         .descendant(
@@ -463,8 +463,23 @@ void main() {
       expect(
         badge,
         findsOneWidget,
-        reason: '${source.name} should display 限制級',
+        reason: '${source.name} should display a restricted badge',
       );
+      // 紅底白字標籤依分組顯示限制級短劇或限制級。
+      final expectedLabel =
+          source.contentKind == SourceContentKind.restrictedShortDrama
+          ? '限制級短劇'
+          : '限制級';
+      final badgeText = find.descendant(
+        of: badge,
+        matching: find.text(expectedLabel),
+      );
+      expect(badgeText, findsOneWidget, reason: source.id);
+      final container = tester.widget<Container>(badge);
+      final decoration = container.decoration! as BoxDecoration;
+      expect(decoration.color, Colors.red.shade700, reason: source.id);
+      final text = tester.widget<Text>(badgeText);
+      expect(text.style?.color, Colors.white, reason: source.id);
     }
     expect(SourceSite.byId('huangdou').adult, isFalse);
     expect(SourceSite.byId('guipian').adult, isFalse);

@@ -373,13 +373,16 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                     vertical: 3,
                   ),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.errorContainer,
+                    color: Colors.red.shade700,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
-                    '限制級',
+                    source.contentKind ==
+                            SourceContentKind.restrictedShortDrama
+                        ? '限制級短劇'
+                        : '限制級',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onErrorContainer,
+                      color: Colors.white,
                       fontWeight: FontWeight.w700,
                     ),
                   ),

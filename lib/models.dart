@@ -5,7 +5,7 @@ import 'app_build.dart';
 /// Content grouping for the source switcher sheet. Restricted
 /// （限制級） sources only appear there when enabled and authorized for
 /// the current profile; they are never merged into 影視.
-enum SourceContentKind { normal, shortDrama, restricted }
+enum SourceContentKind { normal, shortDrama, restrictedShortDrama, restricted }
 
 class SourceSite {
   const SourceSite(
@@ -107,38 +107,39 @@ class SourceSite {
   static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
-  /// 站源 sheet 分組中全部進階片源都歸入最下方的限制級組。
+  /// 站源 sheet 分組：進階片源依限制級短劇（黃果影片/黃果AI/野果/
+  /// 黃豆/劇果）與限制級（MissAV/ppp/madou/chaoliu/帝果）兩組排在下方。
   static const restrictedValues = [
     SourceSite(
       'huangdou',
       '黃豆',
       '精選短劇',
-      contentKind: SourceContentKind.restricted,
+      contentKind: SourceContentKind.restrictedShortDrama,
     ),
     SourceSite(
       'huangju',
       '劇果',
       '熱門 · 最新 · 短劇分類',
-      contentKind: SourceContentKind.restricted,
+      contentKind: SourceContentKind.restrictedShortDrama,
     ),
     SourceSite(
       'yeguo',
       '野果',
       '短劇分類 · 線上搜尋',
-      contentKind: SourceContentKind.restricted,
+      contentKind: SourceContentKind.restrictedShortDrama,
     ),
     dsd,
     SourceSite(
       'huangguo-video',
       '黃果影片',
       '影片與劇集',
-      contentKind: SourceContentKind.restricted,
+      contentKind: SourceContentKind.restrictedShortDrama,
     ),
     SourceSite(
       'huangguoai',
       '黃果 AI',
       'AI 短劇',
-      contentKind: SourceContentKind.restricted,
+      contentKind: SourceContentKind.restrictedShortDrama,
     ),
     missav,
     SourceSite(

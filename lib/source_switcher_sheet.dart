@@ -12,7 +12,7 @@ import 'ui_localization.dart';
 const sourceSwitcherManage = '__manage_sources__';
 
 /// Source switcher sheet: 全部站源 fixed under the search box, then
-/// 短劇 / 影視 / 限制級 groups of name-only chips, three per row.
+/// 短劇 / 影視 / 限制級短劇 / 限制級 groups of name-only chips, three per row.
 /// Restricted sources appear only when enabled and authorized for the
 /// current profile (they come from [LocalStore.sources], which
 /// already enforces both) and are never merged into 影視. Long-press
@@ -45,6 +45,7 @@ Future<Object?> showSourceSwitcherSheet(
 const _groupOrder = [
   (SourceContentKind.shortDrama, '短劇'),
   (SourceContentKind.normal, '影視'),
+  (SourceContentKind.restrictedShortDrama, '限制級短劇'),
   (SourceContentKind.restricted, '限制級'),
 ];
 
