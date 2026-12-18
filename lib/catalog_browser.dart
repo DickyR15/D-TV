@@ -5,6 +5,7 @@ import 'core_bridge.dart';
 import 'duoduo_series_catalog.dart';
 import 'models.dart';
 import 'ranking_search_cache.dart';
+import 'search_aggregation.dart';
 import 'ui_localization.dart';
 
 /// Sources whose anime category chip must read 動漫, never 動畫. Menu
@@ -414,12 +415,6 @@ class CatalogBrowser {
   static String _searchText(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
 
-  static int _searchMatchRank(String title, String query) {
-    final value = _searchText(title);
-    if (value == query) return 0;
-    if (value.startsWith(query)) return 1;
-    return 2;
-  }
 
   Future<CatalogPage> load(
     SourceGroup group, {
@@ -521,15 +516,18 @@ class CatalogBrowser {
         }
       }
 
-      final visibleItems = items.values.toList();
-      if (queryText.isNotEmpty) {
-        visibleItems.sort((left, right) {
-          final leftRank = _searchMatchRank(left.title, queryText);
-          final rightRank = _searchMatchRank(right.title, queryText);
-          if (leftRank != rightRank) return leftRank.compareTo(rightRank);
-          return left.title.compareTo(right.title);
-        });
-      }
+      // Multi-source search: collapse the same title returned by
+      // several sources to the healthiest source's copy and order by
+      // relevance, then the user's source order. Sources that failed
+      // this round are demoted as representatives.
+      final visibleItems = queryText.isEmpty
+          ? items.values.toList()
+          : aggregateSearchResults(
+              items.values.toList(),
+              query: query,
+              sourceOrder: sourceOrder,
+              failedSources: failures.keys.toSet(),
+            );
       final displayItems =
           queryText.isEmpty &&
               group.sources.length == 1 &&

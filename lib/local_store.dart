@@ -18,6 +18,7 @@ import 'download_preferences.dart';
 import 'catalog_sort.dart';
 import 'follow_state.dart';
 import 'hongguo_series.dart';
+import 'skip_segments.dart';
 import 'lan_sync_models.dart';
 
 part 'local_store_sync.dart';
@@ -1235,6 +1236,45 @@ class LocalStore extends ChangeNotifier {
   }
 
   Future<void> clearRecentSearches() => _setting(_key('recentSearches'), '[]');
+
+  /// Per-series intro/outro skip lengths (local only, per profile).
+  Map<String, SkipSegments> get _skipSegmentsBySeries {
+    final raw = _string(_key('skipSegments'));
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return {
+        for (final entry in decoded.entries)
+          if (entry.key is String)
+            entry.key as String: SkipSegments.fromJson(entry.value),
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  SkipSegments skipSegmentsFor(String seriesKey) =>
+      _skipSegmentsBySeries[seriesKey] ?? SkipSegments.empty;
+
+  Future<void> setSkipSegments(String seriesKey, SkipSegments segments) {
+    final all = _skipSegmentsBySeries;
+    if (segments.isEmpty) {
+      all.remove(seriesKey);
+    } else {
+      all[seriesKey] = segments;
+    }
+    // Bound local growth; oldest entries drop first.
+    while (all.length > 500) {
+      all.remove(all.keys.first);
+    }
+    return _setting(
+      _key('skipSegments'),
+      jsonEncode({
+        for (final entry in all.entries) entry.key: entry.value.toJson(),
+      }),
+    );
+  }
 
   Future<void> _commit(
     Map<String, Object> changes, {

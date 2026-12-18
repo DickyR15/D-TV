@@ -39,6 +39,7 @@ class LocalSnapshot {
     'recentSearches',
     'playerVolume',
     'sourceOrder',
+    'skipSegments',
     'danmakuDefaultOffV1',
     'lanRecords',
     'lanSettings',
@@ -92,6 +93,7 @@ class LocalSnapshot {
     'recentSearches',
     'playerVolume',
     'sourceOrder',
+    'skipSegments',
     'danmakuDefaultOffV1',
   };
   static const _plainStringKeys = {
@@ -122,7 +124,7 @@ class LocalSnapshot {
       globalKeys.contains(key) ||
       libraryKeys.contains(key) ||
       RegExp(
-        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|followChecks|seriesCandidates|mediaHistory|source|hideVip|playback|downloadPreferences|catalogView|recentSearches|playerVolume|sourceOrder|danmakuDefaultOffV1|lanRecords|lanSettings|lanReceipts|tvDecoderSafePresetV1|portraitBlurLandscapeDefaultV1|activeDirectSources|hongguoImportedHome|hongguoImportedPlayback)$',
+        r'^profile\.[a-zA-Z0-9_-]{1,64}\.(history|favorites|followStates|followChecks|seriesCandidates|mediaHistory|source|hideVip|playback|downloadPreferences|catalogView|recentSearches|playerVolume|sourceOrder|skipSegments|danmakuDefaultOffV1|lanRecords|lanSettings|lanReceipts|tvDecoderSafePresetV1|portraitBlurLandscapeDefaultV1|activeDirectSources|hongguoImportedHome|hongguoImportedPlayback)$',
       ).hasMatch(key);
 
   Map<String, Object> get values => Map.of(_values);
