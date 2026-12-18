@@ -14,11 +14,13 @@ void main() {
     );
   });
 
-  test('all-sources placeholder lists searchable sources', () {
+  test('all-sources placeholder stays short enough for the TV field', () {
     final hint = searchPlaceholderForSources(SourceSite.primaryValues);
     expect(hint, startsWith('搜尋'));
-    expect(hint, contains('4K影視'));
+    expect(hint, contains('全部站源'));
     expect(hint, isNot(contains('短劇')));
+    // Naming every source overflowed the fixed-width TV search box.
+    expect(hint.length, lessThanOrEqualTo(12));
   });
 
   test('source without online search keeps the local-filter hint', () {

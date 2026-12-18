@@ -46,13 +46,19 @@ const _androidPlayerEngine = String.fromEnvironment(
   defaultValue: 'mpv_embed',
 );
 
-/// Search placeholder naming the sources actually being searched
-/// (e.g. 搜尋4K影視 on that source, 搜尋紅果 on Hongguo), instead of a
-/// fixed 搜尋短劇 that is wrong on general movie/TV sources.
+/// Search title/label naming the sources actually being searched
+/// (e.g. 搜尋4K影視 on that source, 搜尋紅果 on Hongguo). The search
+/// field itself shows no hint text; this only names the TV search
+/// dialog title and the trigger's semantics label.
 String searchPlaceholderForSources(List<SourceSite> sources) {
   final online = sources.where((source) => source.onlineSearch).toList();
   if (online.isEmpty) return '篩選本機已更新劇庫';
-  final names = online.map((source) => uiTraditional(source.name)).join('、');
+  // Naming every source overflowed the fixed-width TV search field
+  // (搜尋紅果、韓小圈、愛看機器人…及本機劇庫); one or two sources keep
+  // their names, larger groups collapse to 全部站源.
+  final names = online.length > 2
+      ? '全部站源'
+      : online.map((source) => uiTraditional(source.name)).join('、');
   return online.length == sources.length
       ? '搜尋$names'
       : '搜尋$names及本機劇庫';
@@ -75,6 +81,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final Map<int, FocusNode> _navigationFocusNodes = {};
   final RemoteGridFocusController _savedGridFocus = RemoteGridFocusController();
   Timer? _debounce;
+  Timer? _localFilterDebounce;
+  // Last emptiness of the search box the page chrome was built for.
+  // Typing only rebuilds the page when this flips (recent-search row
+  // visibility); see _searchChanged.
+  bool _searchEmpty = true;
   late SourceSite _source;
   bool _allSources = false;
   List<Drama> _items = [];
@@ -120,6 +131,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Drama>? _visibleCacheItems;
   int? _visibleCacheKey;
   List<Drama> _visibleCache = const [];
+  List<Drama>? _sortTooltipItems;
+  int? _sortTooltipKey;
+  String _sortTooltipCache = '';
   DateTime? _lastBackAt;
   DateTime? _lastHandledBackEventAt;
   DateTime? _ignoreExitPromptUntil;
@@ -1230,6 +1244,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(_browser.cancel());
     unawaited(widget.repository.cancelSuggestions());
     _debounce?.cancel();
+    _localFilterDebounce?.cancel();
     unawaited(_phoneSearchSubscription?.cancel());
     _phoneSearchSubscription = null;
     final phoneSearchServer = _phoneSearchServer;
@@ -1283,7 +1298,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _group.id,
       _category,
       _submittedQuery,
-      _search.text.trim(),
+      // Same reasoning as _visible: live text must not reset the
+      // revealed batch mid-typing for online search.
+      _onlineSearch ? '' : _search.text.trim(),
       view.sort,
       view.release,
       _hideVip,
@@ -1429,13 +1446,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _searchChanged(String query) {
     _debounce?.cancel();
+    _localFilterDebounce?.cancel();
     if (_onlineSearch && (_loading || _loadingMore)) {
       _generation++;
       unawaited(_browser.cancel());
       _loading = _loadingMore = false;
     }
-    setState(() {});
     final normalized = query.trim();
+    // Typing must not rebuild the whole home screen per keystroke:
+    // on Windows a physical keyboard with a Chinese IME fires
+    // onChanged for every composition update, and rebuilding the
+    // AppBar, filter chips and poster grid (plus the _visible
+    // filter/sort recompute) made input visibly lag. The only page
+    // chrome that depends on the live text is the recent-search row,
+    // which cares about empty vs non-empty, so rebuild only when
+    // that flips. Local-only groups filter the loaded rows live;
+    // apply that after a short typing pause instead of per key.
+    final empty = normalized.isEmpty;
+    if (empty != _searchEmpty) {
+      _searchEmpty = empty;
+      setState(() {});
+    } else if (!_onlineSearch && !empty) {
+      _localFilterDebounce = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) setState(() {});
+      });
+    }
     if (normalized.isEmpty) {
       if (_onlineSearch) {
         _debounce = Timer(const Duration(milliseconds: 300), () => _load());
@@ -2090,6 +2125,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (remoteSortChanged || remoteFiltersChanged) await _load(force: true);
   }
 
+  /// The sort tooltip derives from scanning every loaded row's
+  /// metadata (availableCatalogSorts); memoize it so a page rebuild
+  /// does not rescan the whole catalog.
+  String _sortTooltip() {
+    final view = widget.store.catalogView;
+    final key = Object.hash(
+      view.sort,
+      view.duoduoSort,
+      view.release,
+      view.allSources,
+      _isDuoduoCatalog,
+    );
+    if (identical(_sortTooltipItems, _items) && _sortTooltipKey == key) {
+      return _sortTooltipCache;
+    }
+    _sortTooltipItems = _items;
+    _sortTooltipKey = key;
+    return _sortTooltipCache = catalogSortButtonTooltip(
+      view,
+      _items,
+      duoduoCatalog: _isDuoduoCatalog,
+    );
+  }
+
   bool get _supportsVipFilter => _group.sources.any(
     (source) => source.id == 'huangdou' || source.id == 'fourkvm',
   );
@@ -2106,7 +2165,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       groupSources,
       _sourceSignature,
       category,
-      query,
+      // Online search results do not depend on the live text (the
+      // debounced request replaces _items), so keying on it only
+      // forced a full filter/sort recompute on every keystroke.
+      onlineSearch ? '' : query,
       hideVip,
       onlineSearch,
       widget.store.catalogView.sort,
@@ -2120,6 +2182,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return _visibleCache;
     }
 
+    final localTerms = onlineSearch || query.isEmpty
+        ? const <String>[]
+        : dramaQueryTerms(query);
     final candidates = _items.where((drama) {
       if (!widget.store.allowsSource(drama.source)) return false;
       if (category.startsWith('local:') &&
@@ -2132,7 +2197,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           drama.vip) {
         return false;
       }
-      return onlineSearch || query.isEmpty || matchesDramaQuery(drama, query);
+      return onlineSearch ||
+          query.isEmpty ||
+          matchesDramaQuery(drama, query, terms: localTerms);
     }).toList();
     final storedView = widget.store.catalogView;
     final view = _isDuoduoCatalog
@@ -2155,6 +2222,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     animation: widget.store,
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
+        // Keep the typing-flip tracker in sync when the box is
+        // cleared programmatically (tab/source switches) so the next
+        // first keystroke still rebuilds the recent-search row.
+        _searchEmpty = _search.text.trim().isEmpty;
         final formFactor = AppLayout.formFactorOf(context);
         final television = formFactor == FormFactor.television;
         final desktop =
@@ -2240,20 +2311,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               ).colorScheme.surfaceContainerHigh,
                               borderRadius: BorderRadius.circular(14),
                             ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.search_rounded),
-                                const SizedBox(width: 10),
-                                Text(
-                                  _searchHint,
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
+                            // No visible hint text in the search field
+                            // (Chen: 搜尋欄不需要提示文字); the
+                            // RemoteTarget label above keeps the
+                            // semantics/accessibility name.
+                            child: const Row(
+                              children: [Icon(Icons.search_rounded)],
                             ),
                           ),
                         )
@@ -2263,7 +2326,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           onChanged: _searchChanged,
                           onSubmitted: _submitHeaderSearch,
                           decoration: InputDecoration(
-                            hintText: _searchHint,
                             prefixIcon: const Icon(Icons.search_rounded),
                             isDense: true,
                             filled: true,
@@ -3250,7 +3312,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               controller: _search,
               focusNode: _desktopSearchFocus,
               autofocus: true,
-              hint: _searchHint,
               suggestions: _suggestionsClosure,
               onChanged: _searchChanged,
               onCancel: () => unawaited(widget.repository.cancelSuggestions()),
@@ -3334,11 +3395,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: [
                 IconButton(
                   key: const ValueKey('catalog-sort-button'),
-                  tooltip: catalogSortButtonTooltip(
-                    widget.store.catalogView,
-                    _items,
-                    duoduoCatalog: _isDuoduoCatalog,
-                  ),
+                  tooltip: _sortTooltip(),
                   onPressed: _chooseCatalogView,
                   icon: const Icon(Icons.sort_rounded),
                 ),

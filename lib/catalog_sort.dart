@@ -146,17 +146,31 @@ String normalizedSearchText(String text) {
   );
 }
 
-bool matchesDramaQuery(Drama drama, String query) {
-  final fields = normalizedSearchText(
-    '${uiTraditional(drama.title)} ${uiTraditional(drama.description)} '
-    '${drama.tags.map(uiTraditional).join(' ')}',
-  );
-  final terms = uiTraditional(query)
-      .trim()
-      .split(RegExp(r'\s+'))
-      .map(normalizedSearchText)
-      .where((word) => word.isNotEmpty);
-  return terms.every(fields.contains);
+/// Normalized query terms for local filtering, computed once per
+/// filter pass instead of once per row.
+List<String> dramaQueryTerms(String query) => uiTraditional(query)
+    .trim()
+    .split(RegExp(r'\s+'))
+    .map(normalizedSearchText)
+    .where((word) => word.isNotEmpty)
+    .toList(growable: false);
+
+// Normalized title/description/tags per row identity. Local search
+// filtering runs over every loaded row, and re-running the OpenCC
+// conversion plus normalization per row per keystroke was a major
+// typing-lag contributor; rows are immutable, so identity caching
+// is exact (a merged row is a new object and recomputes).
+final _dramaSearchFields = Expando<String>('dramaSearchFields');
+
+String _searchFieldsOf(Drama drama) =>
+    _dramaSearchFields[drama] ??= normalizedSearchText(
+      '${uiTraditional(drama.title)} ${uiTraditional(drama.description)} '
+      '${drama.tags.map(uiTraditional).join(' ')}',
+    );
+
+bool matchesDramaQuery(Drama drama, String query, {List<String>? terms}) {
+  final fields = _searchFieldsOf(drama);
+  return (terms ?? dramaQueryTerms(query)).every(fields.contains);
 }
 
 int? catalogYear(String value) {
@@ -227,16 +241,12 @@ String _naturalTitle(String title) =>
       (match) => '第${_seasonNumber(match[1]!)}${match[2]}',
     );
 
-int naturalTitleCompare(String left, String right) {
-  final pattern = RegExp(r'\d+|\D+');
-  final a = pattern
-      .allMatches(_naturalTitle(left))
-      .map((match) => match[0]!)
-      .toList();
-  final b = pattern
-      .allMatches(_naturalTitle(right))
-      .map((match) => match[0]!)
-      .toList();
+List<String> _naturalTitleChunks(String title) => RegExp(r'\d+|\D+')
+    .allMatches(_naturalTitle(title))
+    .map((match) => match[0]!)
+    .toList(growable: false);
+
+int _naturalChunksCompare(List<String> a, List<String> b) {
   for (var index = 0; index < a.length && index < b.length; index++) {
     final numberA = int.tryParse(a[index]);
     final numberB = int.tryParse(b[index]);
@@ -247,6 +257,9 @@ int naturalTitleCompare(String left, String right) {
   }
   return a.length.compareTo(b.length);
 }
+
+int naturalTitleCompare(String left, String right) =>
+    _naturalChunksCompare(_naturalTitleChunks(left), _naturalTitleChunks(right));
 
 int _descending(num? a, num? b) => a == null
     ? (b == null ? 0 : 1)
@@ -431,13 +444,29 @@ List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
         _ => null,
       },
   };
+  // Title keys are computed once per row, not once per comparison:
+  // the comparator previously re-ran OpenCC conversion and
+  // normalization O(n log n) times on every catalog recompute.
+  final nameKeys = view.sort == CatalogSort.name
+      ? {
+          for (final drama in items)
+            drama.id: normalizedSearchText(uiTraditional(drama.title)),
+        }
+      : const <String, String>{};
+  final seasonKeys = view.sort == CatalogSort.season
+      ? {
+          for (final drama in items)
+            drama.id: _naturalTitleChunks(drama.title),
+        }
+      : const <String, List<String>>{};
   items.sort((a, b) {
     final comparison = switch (view.sort) {
       CatalogSort.source => 0,
-      CatalogSort.name => normalizedSearchText(
-        uiTraditional(a.title),
-      ).compareTo(normalizedSearchText(uiTraditional(b.title))),
-      CatalogSort.season => naturalTitleCompare(a.title, b.title),
+      CatalogSort.name => nameKeys[a.id]!.compareTo(nameKeys[b.id]!),
+      CatalogSort.season => _naturalChunksCompare(
+        seasonKeys[a.id]!,
+        seasonKeys[b.id]!,
+      ),
       _ => _descending(metrics[a.id], metrics[b.id]),
     };
     if (comparison != 0) return comparison;

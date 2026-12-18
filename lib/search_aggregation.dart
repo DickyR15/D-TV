@@ -133,9 +133,14 @@ byKey[key] = _enrich(current, item);
 }
 final normalizedQuery = normalizeSearchTitle(query);
 final result = byKey.values.toList();
+// Normalized titles once per row, not once per comparison.
+final normalizedTitles = Map<Drama, String>.identity();
+for (final item in result) {
+normalizedTitles[item] = normalizeSearchTitle(item.title);
+}
 result.sort((left, right) {
-final leftTitle = normalizeSearchTitle(left.title);
-final rightTitle = normalizeSearchTitle(right.title);
+final leftTitle = normalizedTitles[left]!;
+final rightTitle = normalizedTitles[right]!;
 final leftRank = _relevanceRank(leftTitle, normalizedQuery);
 final rightRank = _relevanceRank(rightTitle, normalizedQuery);
 if (leftRank!= rightRank) return leftRank.compareTo(rightRank);

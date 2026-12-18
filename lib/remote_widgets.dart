@@ -900,6 +900,9 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
   int _generation = 0;
   List<String> _results = [];
   bool _searching = false;
+  // Whether the last built frame had a non-empty query; typing only
+  // rebuilds this dialog when that flips or the spinner changes.
+  bool _hadQuery = false;
 
   String get _query => _controller.text;
 
@@ -908,6 +911,7 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
     super.initState();
     _recentSearches = List<String>.of(widget.recentSearches);
     _syncRecentSearchFocusNodes();
+    _hadQuery = _query.trim().isNotEmpty;
     if (_query.trim().isNotEmpty) {
       _fetchSuggestions(_query.trim());
     }
@@ -1002,14 +1006,23 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
     final query = value.trim();
     final generation = ++_generation;
     if (query.isEmpty || widget.suggestions == null) {
-      setState(() {
-        _results = [];
-        _searching = false;
-      });
+      if (_hadQuery != query.isNotEmpty ||
+          _results.isNotEmpty ||
+          _searching) {
+        setState(() {
+          _results = [];
+          _searching = false;
+        });
+      }
+      _hadQuery = query.isNotEmpty;
       widget.onCancel?.call();
       return;
     }
-    setState(() => _searching = true);
+    final firstCharacter = !_hadQuery;
+    _hadQuery = true;
+    if (firstCharacter || !_searching) {
+      setState(() => _searching = true);
+    }
     _debounce = Timer(const Duration(milliseconds: 250), () {
       if (generation == _generation) {
         _fetchSuggestions(query, generation: generation);
@@ -1122,6 +1135,8 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
           Expanded(
             child: Text(
               uiTraditional(widget.title),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 20),
             ),
           ),
@@ -1147,7 +1162,6 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
               onSubmitted: _submit,
               decoration: InputDecoration(
                 labelText: '劇名／演員',
-                hintText: '輸入劇名或演員名字',
                 prefixIcon: const Icon(Icons.search_rounded),
                 suffixIcon: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1353,7 +1367,9 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
             key: const ValueKey('tv-drama-search-submit'),
             focusNode: _submitFocus,
             onPressed: () {
-              if (query.isEmpty) {
+              // Read the live text, not the build-time query: typing
+              // no longer rebuilds this dialog per keystroke.
+              if (_query.trim().isEmpty) {
                 _queryFocus.requestFocus();
                 return;
               }
