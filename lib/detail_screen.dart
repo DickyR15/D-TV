@@ -47,6 +47,7 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _loading = true;
   List<TmdbCastMember> _cast = const [];
   String _castSource = '';
+  bool _castLoading = false;
   int _generation = 0;
   int _episodePage = 0;
   String _selectedPlayLine = '';
@@ -260,7 +261,22 @@ class _DetailScreenState extends State<DetailScreen> {
         !widget.store.allowsSource(drama.source)) {
       return;
     }
+    // Show site-supplied actors immediately; TMDB/Douban replaces
+    // them with avatars when it returns.
+    final immediate = siteActorsFromTags(drama.tags);
+    if (mounted && generation == _generation) {
+      setState(() {
+        _castLoading = true;
+        if (immediate.isNotEmpty) {
+          _cast = immediate;
+          _castSource = 'site';
+        }
+      });
+    }
     final result = await widget.repository.tmdbCast(drama);
+    if (mounted && generation == _generation) {
+      setState(() => _castLoading = false);
+    }
     final cast = result.items;
     if (!mounted ||
         generation != _generation ||
@@ -657,7 +673,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         Expanded(
                           child: Column(
                             children: [
-                              TmdbCastRow(cast: _cast, source: _castSource),
+                              _cast.isEmpty && _castLoading ? const TmdbCastSkeleton() : TmdbCastRow(cast: _cast, source: _castSource),
                               _seriesSelector(drama),
                               if (_loading ||
                                   _error != null ||
@@ -700,7 +716,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         ),
                       ),
                       SliverToBoxAdapter(child: _seriesSelector(drama)),
-                      SliverToBoxAdapter(child: TmdbCastRow(cast: _cast, source: _castSource)),
+                      SliverToBoxAdapter(child: _cast.isEmpty && _castLoading ? const TmdbCastSkeleton() : TmdbCastRow(cast: _cast, source: _castSource)),
                       if (_loading)
                         SliverFillRemaining(
                           hasScrollBody: false,

@@ -143,7 +143,7 @@ func (engine *nativeEngine) nativeTMDBCast(ctx context.Context, drama nativeDram
 	if client == nil {
 		return empty("error", key != "")
 	}
-	work, cancel := context.WithTimeout(ctx, 15*time.Second)
+	work, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var result tmdbCastResult
 	if key != "" {
@@ -191,7 +191,7 @@ func tmdbHTTPClient(engine *nativeEngine) *http.Client {
 		return nil
 	}
 	client := *engine.downloader.client
-	client.Timeout = 8 * time.Second
+	client.Timeout = 5 * time.Second
 	return &client
 }
 
@@ -199,26 +199,49 @@ func tmdbLookupCast(ctx context.Context, client *http.Client, key string, drama 
 	empty := func(status string) tmdbCastResult {
 		return tmdbCastResult{Configured: true, Status: status, Items: []tmdbCastMember{}}
 	}
+	// Search movie and tv in parallel: serial probing doubled the
+	// wait whenever the preferred type missed. Preferred type still
+	// wins when both match.
 	mediaTypes := tmdbMediaTypeOrder(drama)
+	type outcome struct {
+		index int
+		items []tmdbCastMember
+		err   bool
+	}
+	results := make(chan outcome, len(mediaTypes))
+	for index, mediaType := range mediaTypes {
+		go func(index int, mediaType string) {
+			match, err := tmdbSearchMatch(ctx, client, key, mediaType, title, year)
+			if err != nil {
+				results <- outcome{index: index, err: true}
+				return
+			}
+			if match == nil {
+				results <- outcome{index: index}
+				return
+			}
+			items, err := tmdbCredits(ctx, client, key, mediaType, match.ID)
+			if err != nil {
+				results <- outcome{index: index, err: true}
+				return
+			}
+			results <- outcome{index: index, items: items}
+		}(index, mediaType)
+	}
+	byIndex := make([]outcome, len(mediaTypes))
+	for range mediaTypes {
+		result := <-results
+		byIndex[result.index] = result
+	}
 	hadError := false
-	for _, mediaType := range mediaTypes {
-		match, err := tmdbSearchMatch(ctx, client, key, mediaType, title, year)
-		if err != nil {
+	for _, result := range byIndex {
+		if result.err {
 			hadError = true
 			continue
 		}
-		if match == nil {
-			continue
+		if len(result.items) > 0 {
+			return tmdbCastResult{Configured: true, Status: "ok", Items: result.items}
 		}
-		items, err := tmdbCredits(ctx, client, key, mediaType, match.ID)
-		if err != nil {
-			hadError = true
-			continue
-		}
-		if len(items) == 0 {
-			return empty("no_match")
-		}
-		return tmdbCastResult{Configured: true, Status: "ok", Items: items}
 	}
 	if hadError {
 		return empty("error")

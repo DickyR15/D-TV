@@ -223,3 +223,73 @@ class _CastAvatar extends StatelessWidget {
     );
   }
 }
+
+
+/// Immediate site-supplied 主演 names parsed from drama tags, shown
+/// with initial avatars while TMDB/Douban lookup is still running.
+List<TmdbCastMember> siteActorsFromTags(List<String> tags) {
+  final items = <TmdbCastMember>[];
+  final seen = <String>{};
+  for (final tag in tags) {
+    final trimmed = tag.trim();
+    String? rest;
+    for (final prefix in const ['主演', '演员', '演員']) {
+      if (trimmed.startsWith(prefix)) {
+        rest = trimmed.substring(prefix.length).trim();
+      }
+    }
+    if (rest == null) continue;
+    for (final part in rest.split(RegExp(r'[/／,，、;；]'))) {
+      for (final name in part.trim().split(RegExp(r'\s+'))) {
+        final value = name.trim();
+        if (value.isEmpty || seen.contains(value) || value.runes.length > 12) {
+          continue;
+        }
+        seen.add(value);
+        items.add(TmdbCastMember(name: value));
+        if (items.length >= 12) return items;
+      }
+    }
+  }
+  return items;
+}
+
+/// Placeholder row while cast lookup runs, so the detail page does
+/// not jump when actors arrive.
+class TmdbCastSkeleton extends StatelessWidget {
+  const TmdbCastSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '主演陣容',
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 118,
+            child: Row(
+              children: [
+                for (var i = 0; i < 5; i++) ...[
+                  CircleAvatar(
+                    radius: 30,
+                    backgroundColor: colors.surfaceContainerHighest,
+                  ),
+                  const SizedBox(width: 18),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

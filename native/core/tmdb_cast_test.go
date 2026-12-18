@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func tmdbTestKey(t *testing.T, key string) {
@@ -28,9 +30,11 @@ func tmdbTestEngine(client *http.Client) *nativeEngine {
 func tmdbFakeServer(t *testing.T, calls *atomic.Int32, seen *[]string) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
+	var seenMu sync.Mutex
+	note := func(v string) { seenMu.Lock(); *seen = append(*seen, v); seenMu.Unlock() }
 	mux.HandleFunc("/search/tv", func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		*seen = append(*seen, r.URL.Path+"?"+r.URL.RawQuery)
+		note(r.URL.Path + "?" + r.URL.RawQuery)
 		if r.URL.Query().Get("api_key") == "" && r.Header.Get("Authorization") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -48,7 +52,7 @@ func tmdbFakeServer(t *testing.T, calls *atomic.Int32, seen *[]string) *httptest
 	})
 	mux.HandleFunc("/tv/222/credits", func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		*seen = append(*seen, r.URL.Path)
+		note(r.URL.Path)
 		_ = json.NewEncoder(w).Encode(map[string]any{"cast": []map[string]any{
 			{"id": 2, "name": "楊天翔", "character": "韓立", "profile_path": nil, "order": 1},
 			{"id": 1, "name": "錢文青", "character": "南宮婉", "profile_path": "/abc123.jpg", "order": 0},
@@ -59,14 +63,14 @@ func tmdbFakeServer(t *testing.T, calls *atomic.Int32, seen *[]string) *httptest
 	})
 	mux.HandleFunc("/search/movie", func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		*seen = append(*seen, r.URL.Path+"?"+r.URL.RawQuery)
+		note(r.URL.Path + "?" + r.URL.RawQuery)
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{
 			{"id": 555, "title": "測試電影", "original_title": "Test Movie", "release_date": "2023-05-01", "popularity": 5.0},
 		}})
 	})
 	mux.HandleFunc("/movie/555/credits", func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		*seen = append(*seen, r.URL.Path)
+		note(r.URL.Path)
 		_ = json.NewEncoder(w).Encode(map[string]any{"cast": []map[string]any{
 			{"id": 9, "name": "Ada Example", "character": "Lead", "profile_path": "/ada.jpg", "order": 0},
 		}})
@@ -290,5 +294,32 @@ func TestSiteActorsFallbackAndYearSuffix(t *testing.T) {
 	items := siteActorsCast(nativeDrama{Tags: []string{"2026年", "导演 李顺音", "主演 林煐岷 이동건 /"}})
 	if len(items) != 2 || items[0].Name != "林煐岷" || items[1].Name != "이동건" {
 		t.Fatalf("site actors = %+v", items)
+	}
+}
+
+func TestTMDBCastParallelSearchLatency(t *testing.T) {
+	tmdbTestKey(t, "synthetic-test-key-0123456789")
+	var calls atomic.Int32
+	var seen []string
+	tmdbFakeServer(t, &calls, &seen)
+	slow := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		time.Sleep(150 * time.Millisecond)
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	engine := tmdbTestEngine(slow)
+	start := time.Now()
+	result := engine.nativeTMDBCast(context.Background(), nativeDrama{
+		ID: "fourkvm:latency", Source: "fourkvm", Title: "凡人修仙傳",
+		Category: "動漫", Tags: []string{"2020"}, Episodes: 204,
+	})
+	elapsed := time.Since(start)
+	t.Logf("parallel cast lookup elapsed=%s calls=%d", elapsed, calls.Load())
+	if result.Status != "ok" {
+		t.Fatalf("result = %+v", result)
+	}
+	// Serial movie+tv probing would take >=4 round trips (600ms);
+	// parallel search+credits takes 2 (300ms).
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("lookup took %s, want parallel (<500ms)", elapsed)
 	}
 }
