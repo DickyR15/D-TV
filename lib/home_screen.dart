@@ -606,7 +606,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text('導覽', style: Theme.of(context).textTheme.titleSmall),
-                shortcutRow('Ctrl + 1', '分類'),
+                shortcutRow('Ctrl + 1', '瀏覽'),
                 shortcutRow('Ctrl + 2', '收藏'),
                 shortcutRow('Ctrl + 3', '最近觀看'),
                 shortcutRow('Ctrl + 4', '紅果熱播榜'),
@@ -2568,7 +2568,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     NavigationDestination(
                       icon: Icon(Icons.explore_outlined),
                       selectedIcon: Icon(Icons.explore),
-                      label: '分類',
+                      label: '瀏覽',
                     ),
                     NavigationDestination(
                       icon: Icon(Icons.bookmark_border_rounded),
@@ -3071,7 +3071,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       (tab: 5, icon: Icons.people_alt_rounded, label: '真人熱播榜'),
       (tab: 6, icon: Icons.smart_toy_rounded, label: 'AI熱播榜'),
       (tab: 7, icon: Icons.auto_stories_rounded, label: '漫劇熱播榜'),
-      (tab: 8, icon: Icons.category_rounded, label: '分類'),
+      (tab: 8, icon: Icons.category_rounded, label: '瀏覽'),
     ];
     const desktopEntries = <({int tab, IconData icon, String label})>[
       (tab: 2, icon: Icons.history_rounded, label: '最近觀看'),
@@ -3080,7 +3080,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       (tab: 5, icon: Icons.people_alt_rounded, label: '真人熱播榜'),
       (tab: 6, icon: Icons.smart_toy_rounded, label: 'AI熱播榜'),
       (tab: 7, icon: Icons.auto_stories_rounded, label: '漫劇熱播榜'),
-      (tab: 0, icon: Icons.category_rounded, label: '分類'),
+      (tab: 0, icon: Icons.category_rounded, label: '瀏覽'),
     ];
     final television = AppLayout.isTelevision(context);
     final entries = television ? tvEntries : desktopEntries;

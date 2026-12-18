@@ -118,6 +118,7 @@ abstract class AppRepository {
   Future<Map<String, dynamic>> testResourceConnection() async =>
       throw AppFailure('目前環境不支援連線測試');
   Future<void> clearSourceCache() async => throw AppFailure('目前環境不支援清除片源快取');
+  Future<void> deleteAllData() async => throw AppFailure('目前環境不支援刪除全部資料');
   final catalogUpdates = CatalogUpdates();
   Future<void> cancelPreload() async {}
 
@@ -399,6 +400,20 @@ class NativeRepository extends AppRepository {
     _adminPermission();
     await _coverDecoder.prepareForCacheClear();
     await _call({'action': 'clearSourceCache'});
+    _coverPaths.clear();
+    _invalidatePureStatus();
+    _detailCache.clear();
+    _seriesCacheGeneration++;
+    _seriesSeasonsCache.clear();
+    _seriesSeasonsInFlight.clear();
+    RankingSearchCache.clear();
+  }
+
+  @override
+  Future<void> deleteAllData() async {
+    _adminPermission();
+    await _coverDecoder.prepareForCacheClear();
+    await _call({'action': 'deleteAllData'});
     _coverPaths.clear();
     _invalidatePureStatus();
     _detailCache.clear();
@@ -1362,6 +1377,7 @@ class NativeRepository extends AppRepository {
       if (!unrestricted && access?.locked == true)
         throw AppFailure('請先解鎖目前使用者');
       if (action == 'clearSourceCache' ||
+          action == 'deleteAllData' ||
           action == 'catPawRuntimeProbe' ||
           action == 'customSourcePreview' ||
           action == 'customSourceVerifiedPreview' ||

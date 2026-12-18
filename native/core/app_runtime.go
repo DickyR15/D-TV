@@ -252,6 +252,10 @@ type nativeEngine struct {
 	sourceCatalogMu          sync.Mutex
 	sourceCatalogs           map[string]chan struct{}
 	detailCache              map[string]nativeDetailCacheEntry
+	// Set by deleteAllData before the data directory is wiped. Later
+	// dispatches fail closed so nothing recreates data before the process
+	// exits; a delete retry stays allowed.
+	dataDeleted atomic.Bool
 }
 
 var nativeState struct {
@@ -612,6 +616,14 @@ func nativeDispatch(input nativeInput) (any, error) {
 	if engine == nil {
 		return nil, errors.New("应用核心尚未就绪，请重新打开应用")
 	}
+	if engine.dataDeleted.Load() {
+		switch input.Action {
+		case "deleteAllData", "release", "cancelPlayback", "cancelRead":
+			// A delete retry and teardown-style actions stay available.
+		default:
+			return nil, errors.New("全部資料已刪除，請重新開啟程式")
+		}
+	}
 	if buildStreamingOnly == "true" {
 		switch input.Action {
 		case "downloads":
@@ -704,6 +716,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.testResourceConnection(ctx)
 	case "clearSourceCache":
 		return map[string]bool{"cleared": true}, engine.clearSourceCache()
+	case "deleteAllData":
+		return map[string]bool{"deleted": true}, engine.deleteAllData()
 	case "controlDownloadBatch":
 		return engine.downloads.controlBatchExpected(ctx, input.JobIDs, input.Command, input.ExpectedVersions)
 	case "preload":

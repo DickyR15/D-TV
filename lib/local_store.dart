@@ -2578,7 +2578,27 @@ class LocalStore extends ChangeNotifier {
     _notify();
   });
 
+  bool _dataDeletionQuiesced = false;
+
+  /// Drains pending writes and blocks new ones while all local data is being
+  /// deleted, so a queued write cannot recreate store files behind the wipe.
+  /// Pair with [resumeAfterFailedDataDeletion] when the deletion fails and
+  /// the process keeps running.
+  Future<void> quiesceForDataDeletion() async {
+    _dataDeletionQuiesced = true;
+    await _writes.catchError((Object _) {});
+  }
+
+  void resumeAfterFailedDataDeletion() {
+    _dataDeletionQuiesced = false;
+  }
+
   Future<void> _queue(Future<void> Function() action) {
+    if (_dataDeletionQuiesced) {
+      return Future<void>.error(
+        StateError('全部資料刪除進行中，無法寫入本機資料'),
+      );
+    }
     _writes = _writes.catchError((Object _) {}).then((_) => action());
     return _writes;
   }

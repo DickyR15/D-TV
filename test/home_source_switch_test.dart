@@ -160,6 +160,9 @@ void main() {
       expect(rects[index].top - rects[index - 1].bottom, lessThan(20));
     }
     expect(find.text('最近觀看'), findsOneWidget);
+    // The bottom side-navigation entry is 瀏覽, not 分類.
+    expect(find.text('瀏覽'), findsOneWidget);
+    expect(find.text('分類'), findsNothing);
     expect(find.text('設定'), findsNothing);
     expect(find.byKey(const ValueKey('side-nav-9')), findsNothing);
   });

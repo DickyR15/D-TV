@@ -18,8 +18,8 @@ import 'app_build.dart';
 import 'ui_localization.dart';
 import 'widgets.dart';
 import 'resource_settings_screen.dart';
+import 'data_settings_screen.dart';
 import 'lan_screen.dart';
-import 'diary_service.dart';
 import 'playback_settings_screen.dart';
 import 'ui_effects.dart';
 
@@ -509,12 +509,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               ListTile(
-                key: const ValueKey('diary-setting'),
-                leading: const Icon(Icons.receipt_long_rounded),
-                title: const Text('播放除錯紀錄'),
-                subtitle: const Text('檢視並複製應用程式執行與播放器的詳細事件紀錄'),
+                key: const ValueKey('data-setting'),
+                leading: const Icon(Icons.storage_outlined),
+                title: const Text('資料'),
+                subtitle: const Text('清除片源快取、播放除錯紀錄、設定備份與刪除全部資料'),
                 trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => DiaryService.showDiaryDialog(context),
+                onTap: () async {
+                  final cleared = await Navigator.push<bool>(
+                    context,
+                    MaterialPageRoute<bool>(
+                      builder: (_) => DataSettingsScreen(
+                        repository: widget.repository,
+                        store: widget.store,
+                        onBackup: _backup,
+                      ),
+                    ),
+                  );
+                  if (cleared == true && mounted && !widget.embedded) {
+                    Navigator.of(context).pop(true);
+                  }
+                },
               ),
               if (widget.store.profile.admin) ...[
                 if (widget.store.hasUnavailableLocalDataFiles)
@@ -546,21 +560,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Navigator.of(context).pop(true);
                     }
                   },
-                ),
-                ListTile(
-                  leading: const Icon(Icons.backup_outlined),
-                  title: const Text('匯出設定備份'),
-                  subtitle: const Text('包含本機使用者、收藏清單、觀看紀錄與設定；備份附完整性檢查'),
-                  onTap: _busy ? null : () => _backup(false),
-                ),
-                ListTile(
-                  key: const ValueKey('restore-settings-backup'),
-                  leading: const Icon(Icons.restore),
-                  title: const Text('還原設定備份'),
-                  subtitle: const Text(
-                    '還原前會檢查備份完整性，並取代本機使用者、收藏清單、觀看紀錄與偏好設定',
-                  ),
-                  onTap: _busy ? null : () => _backup(true),
                 ),
               ],
               if (_busy) const LinearProgressIndicator(),

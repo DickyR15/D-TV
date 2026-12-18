@@ -35,6 +35,17 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // Backup entries live under 設定與備份 > 資料 now.
+    expect(find.text('還原設定備份'), findsNothing);
+    final dataTile = find.byKey(const ValueKey('data-setting'));
+    await tester.scrollUntilVisible(
+      dataTile,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(dataTile);
+    await tester.pumpAndSettle();
+
     final restoreTitle = find.text('還原設定備份');
     await tester.scrollUntilVisible(
       restoreTitle,
