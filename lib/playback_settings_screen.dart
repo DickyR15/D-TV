@@ -254,7 +254,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
   }
 
   String _qualityLabel(int value) => switch (value) {
-    0 => '自動（優先高清）',
+    0 => '自動（優先高畫質）',
     _ => '${value}P',
   };
 
@@ -427,8 +427,8 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
             SwitchListTile(
               key: const ValueKey('playback-strip-ads'),
               contentPadding: EdgeInsets.zero,
-              title: const Text('剔除插播廣告'),
-              subtitle: const Text('保守移除影片中短暫插入的廣告片段；不確定時原樣播放，不影響正常內容'),
+              title: const Text('移除插播廣告'),
+              subtitle: const Text('自動略過影片中途插播的短廣告；判斷不確定時照常播放，不會影響正片'),
               value: _stripAds,
               onChanged: _updateStripAds,
             ),
@@ -473,7 +473,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('相容渲染模式'),
                   subtitle: const Text(
-                    '使用 Skia 渲染，適合排查電視盒有聲音但沒有畫面或 GPU 相容性問題',
+                    '使用 Skia 渲染，適合檢查電視盒有聲音但沒有畫面或 GPU 相容性問題',
                   ),
                   value: _compatibleRendering!,
                   onChanged: _setCompatibleRendering,
@@ -540,7 +540,7 @@ class _CompatibleRenderingRestartDialogState
             widget.enabled ? '開啟相容渲染模式？' : '關閉相容渲染模式？',
           ),
           content: const Text(
-            '需要重新啟動 App 才會生效，播放會中斷。Android TV 預設使用 Skia 相容渲染以避免部分電視盒黑屏；手機預設使用 Impeller。你也可以手動切換後重啟測試。',
+            '需要重新啟動 App 才會生效，播放會中斷。Android TV 預設使用 Skia 相容渲染以避免部分電視盒黑畫面；手機預設使用 Impeller。你也可以手動切換後重啟測試。',
           ),
           actions: [
             FocusTraversalOrder(
