@@ -68,7 +68,12 @@ class SourceSite {
     '短劇 · 漫劇 · AI 劇',
     contentKind: SourceContentKind.shortDrama,
   );
-  static const dsd = SourceSite('dsd', '帝果', '影片分類 · 線上搜尋');
+  static const dsd = SourceSite(
+    'dsd',
+    '帝果',
+    '影片分類 · 線上搜尋',
+    contentKind: SourceContentKind.restricted,
+  );
   static const duoduo = SourceSite('duoduo', '多多追劇', '電影 · 電視劇 · 動漫 · 綜藝');
   static const hanxiaoquan = SourceSite(
     'hanxiaoquan',
@@ -102,32 +107,38 @@ class SourceSite {
   static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
+  /// 站源 sheet 分組中全部進階片源都歸入最下方的限制級組。
   static const restrictedValues = [
     SourceSite(
       'huangdou',
       '黃豆',
       '精選短劇',
-      contentKind: SourceContentKind.shortDrama,
+      contentKind: SourceContentKind.restricted,
     ),
     SourceSite(
       'huangju',
       '劇果',
       '熱門 · 最新 · 短劇分類',
-      contentKind: SourceContentKind.shortDrama,
+      contentKind: SourceContentKind.restricted,
     ),
     SourceSite(
       'yeguo',
       '野果',
       '短劇分類 · 線上搜尋',
-      contentKind: SourceContentKind.shortDrama,
+      contentKind: SourceContentKind.restricted,
     ),
     dsd,
-    SourceSite('huangguo-video', '黃果影片', '影片與劇集'),
+    SourceSite(
+      'huangguo-video',
+      '黃果影片',
+      '影片與劇集',
+      contentKind: SourceContentKind.restricted,
+    ),
     SourceSite(
       'huangguoai',
       '黃果 AI',
       'AI 短劇',
-      contentKind: SourceContentKind.shortDrama,
+      contentKind: SourceContentKind.restricted,
     ),
     missav,
     SourceSite(

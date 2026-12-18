@@ -61,9 +61,8 @@ void main() {
 
   test('content kinds follow the switcher grouping', () {
     SourceContentKind kind(String id) => SourceSite.byId(id).contentKind;
-    for (final id in ['hongguo', 'huangdou', 'huangju', 'yeguo', 'huangguoai']) {
-      expect(kind(id), SourceContentKind.shortDrama, reason: id);
-    }
+    // 短劇組只有紅果；影視組是其餘一般片源。
+    expect(kind('hongguo'), SourceContentKind.shortDrama);
     for (final id in [
       'hanxiaoquan',
       'duoduo',
@@ -71,13 +70,12 @@ void main() {
       'fourkvm',
       'kkys',
       'xykk',
-      'dsd',
-      'huangguo-video',
     ]) {
       expect(kind(id), SourceContentKind.normal, reason: id);
     }
-    for (final id in ['missav', 'ppp', 'madou', 'chaoliu']) {
-      expect(kind(id), SourceContentKind.restricted, reason: id);
+    // 全部進階片源都歸入最下方的限制級組，不分短劇/成人。
+    for (final site in SourceSite.restrictedValues) {
+      expect(kind(site.id), SourceContentKind.restricted, reason: site.id);
     }
     // Retired jisuzhuiju keeps only its legacy identity.
     expect(SourceSite.isLegacyRecordOnly('jisuzhuiju'), isTrue);
