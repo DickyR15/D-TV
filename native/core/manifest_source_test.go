@@ -199,3 +199,33 @@ func TestFormalManifestError(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestNormalizeManifestCategory(t *testing.T) {
+	cases := []struct{ source, in, want string }{
+		{sourceKKYS, "動畫", "動漫"},
+		{sourceKKYS, "动画", "動漫"},
+		{sourceFourKVM, "動畫", "動漫"},
+		{sourceFourKVM, "未分類", ""},
+		{sourceFourKVM, "影視", ""},
+		{sourceKKYS, "影集", "連續劇"},
+		{sourceFourKVM, "影集", "電視劇"},
+		{sourceJisu, "影集", "電視劇"},
+		{sourceKKYS, "連續劇", "連續劇"},
+		{sourceFourKVM, "電視劇", "電視劇"},
+	}
+	for _, c := range cases {
+		if got := normalizeManifestCategory(c.source, c.in); got != c.want {
+			t.Fatalf("normalizeManifestCategory(%s, %q) = %q, want %q",
+				c.source, c.in, got, c.want)
+		}
+	}
+	// Reply items carry the normalized label into the catalog cache.
+	items := manifestReplyItems(map[string]any{"items": []any{
+		map[string]any{"sourceId": "1", "title": "甲", "categoryName": "動畫"},
+		map[string]any{"sourceId": "2", "title": "乙", "categoryName": "影集"},
+	}}, sourceKKYS)
+	if len(items) != 2 || items[0].CategoryName != "動漫" ||
+		items[1].CategoryName != "連續劇" {
+		t.Fatalf("reply categories not normalized: %+v", items)
+	}
+}

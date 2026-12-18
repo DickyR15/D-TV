@@ -791,6 +791,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.nativeSeasons(ctx, input.Drama)
 	case "metadata":
 		return engine.nativeMetadata(ctx, input.Drama)
+	case "tmdbCast":
+		// Detail-page cast row for general sources. Fail-closed without
+		// a staged TMDB credential; never blocks detail or playback.
+		return engine.nativeTMDBCast(ctx, input.Drama), nil
 	case "followCheck":
 		return engine.nativeFollowCheck(ctx, input.Drama)
 	case "resolve", "fallback":

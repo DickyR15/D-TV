@@ -1,0 +1,163 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:hgtv/app_layout.dart';
+import 'package:hgtv/detail_screen.dart';
+import 'package:hgtv/models.dart';
+import 'package:hgtv/tmdb_cast.dart';
+
+import 'fixtures.dart';
+
+class _CastFixtureRepository extends FixtureRepository {
+  _CastFixtureRepository({required this.episodeCount, this.castMembers = const []});
+
+  final int episodeCount;
+  final List<TmdbCastMember> castMembers;
+  int castCalls = 0;
+
+  @override
+  Future<DramaDetail> detail(Drama drama) async {
+    detailCalls++;
+    return DramaDetail(drama, [
+      for (var i = 1; i <= episodeCount; i++)
+        Episode({'id': '$i', 'title': '第$i集', 'currentEpisode': i}, i),
+    ]);
+  }
+
+  @override
+  Future<String> cover(Drama drama, {bool force = false}) async => '';
+
+  @override
+  Future<List<TmdbCastMember>> tmdbCast(Drama drama) async {
+    castCalls++;
+    return castMembers;
+  }
+}
+
+Future<void> _pumpDetail(
+  WidgetTester tester, {
+  required Drama drama,
+  required _CastFixtureRepository repository,
+  bool television = true,
+}) async {
+  SharedPreferences.setMockInitialValues({});
+  final store = testStore(await SharedPreferences.getInstance());
+  addTearDown(store.dispose);
+  tester.view.physicalSize = const Size(1920, 1080);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    AppLayout(
+      television: television,
+      formFactor: television ? FormFactor.television : FormFactor.phone,
+      child: MaterialApp(
+        home: DetailScreen(drama: drama, repository: repository, store: store),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const fanren = Drama(
+    id: 'fourkvm:fanren',
+    source: 'fourkvm',
+    title: '凡人修仙傳',
+    category: '動漫',
+    episodes: 204,
+    tags: ['2020'],
+  );
+
+  testWidgets('general source detail shows TMDB cast row and segment chips', (
+    tester,
+  ) async {
+    final repository = _CastFixtureRepository(
+      episodeCount: 204,
+      castMembers: const [
+        TmdbCastMember(name: '錢文青', character: '南宮婉'),
+        TmdbCastMember(name: '楊天翔', character: '韓立'),
+      ],
+    );
+    await _pumpDetail(tester, drama: fanren, repository: repository);
+
+    expect(repository.castCalls, 1);
+    expect(find.text('主演陣容'), findsOneWidget);
+    expect(find.text('錢'), findsOneWidget);
+    expect(find.text('錢文青'), findsOneWidget);
+    expect(
+      find.textContaining('not endorsed or certified by TMDB'),
+      findsOneWidget,
+    );
+    // Segment chips with only the first 30 episodes below.
+    expect(find.text('1-30'), findsOneWidget);
+    expect(find.text('181-204'), findsOneWidget);
+    expect(find.byKey(const ValueKey('episode-30')), findsOneWidget);
+    expect(find.byKey(const ValueKey('episode-31')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('no cast (unconfigured/no match) hides row, detail intact', (
+    tester,
+  ) async {
+    final repository = _CastFixtureRepository(episodeCount: 45);
+    await _pumpDetail(tester, drama: fanren, repository: repository);
+
+    expect(repository.castCalls, 1);
+    expect(find.text('主演陣容'), findsNothing);
+    expect(find.text('1-30'), findsOneWidget);
+    expect(find.text('31-45'), findsOneWidget);
+    expect(find.byKey(const ValueKey('episode-1')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Hongguo detail never queries TMDB and does not regress', (
+    tester,
+  ) async {
+    const hongguo = Drama(
+      id: 'hongguo:100',
+      source: 'hongguo',
+      title: '測試短劇',
+      episodes: 80,
+    );
+    final repository = _CastFixtureRepository(
+      episodeCount: 80,
+      castMembers: const [TmdbCastMember(name: '不應出現')],
+    );
+    await _pumpDetail(tester, drama: hongguo, repository: repository);
+
+    expect(repository.castCalls, 0);
+    expect(find.text('主演陣容'), findsNothing);
+    expect(find.text('不應出現'), findsNothing);
+    expect(find.text('1-30'), findsOneWidget);
+    expect(find.byKey(const ValueKey('episode-1')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone detail shows cast and chips above the episode grid', (
+    tester,
+  ) async {
+    final repository = _CastFixtureRepository(
+      episodeCount: 65,
+      castMembers: const [TmdbCastMember(name: '錢文青', character: '南宮婉')],
+    );
+    await _pumpDetail(
+      tester,
+      drama: fanren,
+      repository: repository,
+      television: false,
+    );
+
+    expect(find.text('主演陣容'), findsOneWidget);
+    expect(find.text('1-30'), findsOneWidget);
+    expect(find.text('61-65'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('episode-segment-2')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('episode-61')), findsOneWidget);
+    expect(find.byKey(const ValueKey('episode-1')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+}

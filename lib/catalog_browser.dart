@@ -7,8 +7,24 @@ import 'models.dart';
 import 'ranking_search_cache.dart';
 import 'ui_localization.dart';
 
-String categoryName(String name) {
+/// Sources whose anime category chip must read 動漫, never 動畫. Menu
+/// names, cached rows from the former native adapters and detail tags
+/// can all still carry 動畫/动画, so the rename happens here in the
+/// display layer for every name that becomes a chip or a local filter.
+const animeCategorySources = {
+  'duoduo',
+  'kkys',
+  'fourkvm',
+  'jisuzhuiju',
+  'ikanbot',
+};
+
+String categoryName(String name, {String source = ''}) {
   final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
+  if (animeCategorySources.contains(source) &&
+      const {'動畫', '动画', '動漫', '动漫'}.contains(compact)) {
+    return '動漫';
+  }
   return switch (compact) {
     'AI成人短劇' || 'AI成人短剧' || 'AI短劇' || 'AI短剧' => 'AI 短劇',
     'AI成人漫劇' || 'AI成人漫剧' || 'AI漫劇' || 'AI漫剧' => 'AI 漫劇',
@@ -21,6 +37,23 @@ String categoryName(String name) {
     '' => '未分類',
     _ => uiTraditional(name.trim()),
   };
+}
+
+/// Category names that must never become a chip for a source, whether
+/// they arrive via the menu (older installed module), cached rows from
+/// a former adapter, or detail tags remembered into the local library.
+/// 影集 was removed for 愛看機器人/可可影視 and 未分類/影視 are free-form
+/// junk for the manifest preset sources (empty category, site type tag).
+bool suppressedCategoryChip(String source, String displayName) {
+  const junk = {'未分類', '未分类', '影視', '影视'};
+  if (const {'kkys', 'fourkvm', 'jisuzhuiju', 'duoduo'}.contains(source) &&
+      junk.contains(displayName)) {
+    return true;
+  }
+  if (const {'kkys', 'ikanbot'}.contains(source) && displayName == '影集') {
+    return true;
+  }
+  return false;
 }
 
 /// Hongguo genre chips as shown by formal 1.0.7, in order.
@@ -138,7 +171,8 @@ class CatalogBrowser {
     final library = _library[source];
     _localCategoryNames[source] = {
       if (library != null)
-        for (final drama in library.values) categoryName(drama.category),
+        for (final drama in library.values)
+          categoryName(drama.category, source: source),
     };
   }
 
@@ -146,17 +180,21 @@ class CatalogBrowser {
     final library = _library.putIfAbsent(source, () => {});
     final knownNames = _localCategoryNames.putIfAbsent(
       source,
-      () => {for (final drama in library.values) categoryName(drama.category)},
+      () => {
+        for (final drama in library.values)
+          categoryName(drama.category, source: source),
+      },
     );
     var choicesChanged = false;
     for (final drama in items) {
       if (drama.source != source) continue;
       final previous = library[drama.id];
       final merged = previous?.merge(drama) ?? drama;
-      final mergedName = categoryName(merged.category);
+      final mergedName = categoryName(merged.category, source: source);
       if (previous == null) {
         if (knownNames.add(mergedName)) choicesChanged = true;
-      } else if (categoryName(previous.category) != mergedName) {
+      } else if (categoryName(previous.category, source: source) !=
+          mergedName) {
         choicesChanged = true;
       }
       library[drama.id] = merged;
@@ -194,7 +232,8 @@ class CatalogBrowser {
       final previous = library?[drama.id];
       if (library == null || previous == null) continue;
       final merged = previous.merge(drama);
-      if (categoryName(previous.category) != categoryName(merged.category)) {
+      if (categoryName(previous.category, source: drama.source) !=
+          categoryName(merged.category, source: drama.source)) {
         categoryChangedSources.add(drama.source);
       }
       library[drama.id] = merged;
@@ -288,15 +327,10 @@ class CatalogBrowser {
     for (final source in group.sources) {
       for (final category in _menus[source.id] ?? const <CatalogCategory>[]) {
         if (category.id.isEmpty) continue;
-        final rawName = category.name.trim().replaceAll(RegExp(r'\s+'), '');
-        final name =
-            source.id == 'duoduo' &&
-                (category.id == '3' ||
-                    rawName == '动画' ||
-                    rawName == '動漫' ||
-                    rawName == '动画')
+        final name = source.id == 'duoduo' && category.id == '3'
             ? '動漫'
-            : categoryName(category.name);
+            : categoryName(category.name, source: source.id);
+        if (suppressedCategoryChip(source.id, name)) continue;
         final choice = choices.putIfAbsent(
           name,
           () => _CatalogChoice(CatalogCategory('category:$name', name)),
@@ -318,19 +352,25 @@ class CatalogBrowser {
         );
       }
     }
+    // 愛看機器人 joins the menu-authoritative sources: its menu is the
+    // static official list, and local item kinds （影集/電影/動漫/…)
+    // only duplicate it under different names.
     const menuAuthoritativeSources = {
       'duoduo',
       'hanxiaoquan',
+      'ikanbot',
       'kkys',
       'fourkvm',
       'jisuzhuiju',
     };
-    final names = {
+    final names = <String>{
       for (final source in group.sources)
         if (!menuAuthoritativeSources.contains(source.id) ||
             !(_menus[source.id] ?? const <CatalogCategory>[])
                 .any((category) => category.id.isNotEmpty))
-          ...?_localCategoryNames[source.id],
+          for (final name
+              in _localCategoryNames[source.id] ?? const <String>{})
+            if (!suppressedCategoryChip(source.id, name)) name,
     }.toList()..sort();
     final hongguoGroup = group.sources.any(
       (source) => source.id == 'hongguo',
@@ -473,7 +513,8 @@ class CatalogBrowser {
         for (final source in group.sources) {
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
             if (choice.category.local ||
-                categoryName(item.category) == choice.category.name) {
+                categoryName(item.category, source: item.source) ==
+                    choice.category.name) {
               mergeItem(item);
             }
           }

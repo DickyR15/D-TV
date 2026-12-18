@@ -165,7 +165,7 @@ func nativeAuthorizeInput(input nativeInput) error {
 		if !nativeDramaAvailable(input.Drama) {
 			return errNativeBuildSource
 		}
-	case "detail", "seasons", "metadata", "followCheck", "resolve", "preload", "prepareHandoff", "enqueueDownloads", "localPlayback":
+	case "detail", "seasons", "metadata", "tmdbCast", "followCheck", "resolve", "preload", "prepareHandoff", "enqueueDownloads", "localPlayback":
 		if !nativeDramaAvailable(input.Drama) {
 			return errNativeBuildSource
 		}

@@ -359,4 +359,84 @@ void main() {
       expect(store.profiles, hasLength(1));
     },
   );
+
+  test(
+    'upgrade: profile with full general access gains jisuzhuiju entry',
+    () async {
+      // Pre-jisuzhuiju stored data: switches mention only the six old
+      // general sources, and the viewer profile was granted all six.
+      final store = await create({
+        'sourceSwitches': jsonEncode({
+          'hongguo': true,
+          'hanxiaoquan': true,
+          'duoduo': true,
+          'ikanbot': true,
+          'fourkvm': true,
+          'kkys': true,
+        }),
+        'profiles': jsonEncode([
+          LocalProfile(
+            id: 'default',
+            name: '管理員',
+            admin: true,
+            salt: '0' * 32,
+            pinHash: '1' * 64,
+          ).toJson(),
+          const LocalProfile(
+            id: 'viewer',
+            name: '普通使用者',
+            sources: [
+              'hongguo',
+              'hanxiaoquan',
+              'duoduo',
+              'ikanbot',
+              'fourkvm',
+              'kkys',
+            ],
+          ).toJson(),
+        ]),
+        'activeProfile': 'viewer',
+      });
+      expect(store.configurationError, isNull);
+      expect(store.profile.allows('jisuzhuiju'), isTrue);
+      expect(store.sourceEnabled('jisuzhuiju'), isTrue);
+      expect(store.allowsSource('jisuzhuiju'), isTrue);
+      expect(
+        store.sources.map((site) => site.id),
+        contains('jisuzhuiju'),
+      );
+      // Restricted sources are never granted by the upgrade.
+      expect(store.profile.allows('huangdou'), isFalse);
+      expect(store.allowsSource('huangdou'), isFalse);
+    },
+  );
+
+  test(
+    'upgrade: deliberately restricted profile does not gain jisuzhuiju',
+    () async {
+      final store = await create({
+        'profiles': jsonEncode([
+          LocalProfile(
+            id: 'default',
+            name: '管理員',
+            admin: true,
+            salt: '0' * 32,
+            pinHash: '1' * 64,
+          ).toJson(),
+          const LocalProfile(
+            id: 'viewer',
+            name: '普通使用者',
+            sources: ['hongguo', 'kkys'],
+          ).toJson(),
+        ]),
+        'activeProfile': 'viewer',
+      });
+      expect(store.profile.allows('jisuzhuiju'), isFalse);
+      expect(store.allowsSource('jisuzhuiju'), isFalse);
+      expect(
+        store.sources.map((site) => site.id),
+        isNot(contains('jisuzhuiju')),
+      );
+    },
+  );
 }

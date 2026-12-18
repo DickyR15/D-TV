@@ -79,6 +79,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final CatalogBrowser _browser;
   bool _searchVisible = false;
   bool _categoriesLoading = false;
+  // Last successfully fetched remote sort/filter groups per
+  // source|category. A transient fetch failure must not make the
+  // site's filter sections vanish from the sort sheet.
+  final _lastFilterGroups = <String, List<CatalogFilterGroup>>{};
   String? _categoriesError;
   int _categoryGeneration = 0;
   late LibraryUpdater _updater;
@@ -1951,17 +1955,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final filterSource = _manifestFilterSource;
     var filterGroups = const <CatalogFilterGroup>[];
     if (filterSource.isNotEmpty) {
+      final filterCategory = _browser.sourceCategoryId(
+        _group,
+        _category,
+        filterSource,
+      );
+      final cacheKey = '$filterSource|$filterCategory';
       try {
         filterGroups = await widget.repository.catalogFilters(
           filterSource,
-          category: _browser.sourceCategoryId(
-            _group,
-            _category,
-            filterSource,
-          ),
+          category: filterCategory,
         );
+        if (filterGroups.length > 1) {
+          _lastFilterGroups[cacheKey] = filterGroups;
+        } else if ((_lastFilterGroups[cacheKey]?.length ?? 0) >
+            filterGroups.length) {
+          // Sort-only reply after a transient site failure: keep the
+          // fuller groups from the last successful fetch.
+          filterGroups = _lastFilterGroups[cacheKey]!;
+        }
       } catch (_) {
-        filterGroups = const [];
+        filterGroups = _lastFilterGroups[cacheKey] ?? const [];
       }
       if (!mounted) return;
     }
@@ -2036,7 +2050,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final candidates = _items.where((drama) {
       if (!widget.store.allowsSource(drama.source)) return false;
       if (category.startsWith('local:') &&
-          categoryName(drama.category) != category.substring(6)) {
+          categoryName(drama.category, source: drama.source) !=
+              category.substring(6)) {
         return false;
       }
       if (hideVip &&

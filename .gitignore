@@ -48,3 +48,7 @@ desktop.ini
 # Locally authorized manifest-format Hongguo module; never commit private source.
 /assets/hongguo/main.js
 /assets/hongguo/manifest.json
+
+# TMDB API credential belongs only in the private checkout
+# (hongguo/tmdb-api-key.json); never commit it to this public repo.
+**/tmdb-api-key.json

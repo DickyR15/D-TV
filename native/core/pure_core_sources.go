@@ -52,7 +52,7 @@ var jisuPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
 const kkysPresetSHA256 = "9044e78a643c90cc2b469d7db060e2afcab2ae0305179f5bf0dd67f51bbb4594"
-const fourkvmPresetSHA256 = "dd0e5284300bef9635dbef4dfe2250e7ecfa120d988161a1f49cd26ce226f312"
+const fourkvmPresetSHA256 = "96e9a5f15e5d6cded3225ca0803954918a4990cccbf0b08dcae59f4aa8241f29"
 const jisuPresetSHA256 = "9f0ddf5555cdf1fc27c1ee8015299498d2ecbac0db746a6a5de4d2df6e01de0f"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
@@ -123,7 +123,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceFourKVM,
 		Name:     "4K影視",
-		Version:  "1.1.5",
+		Version:  "1.1.6",
 		SHA256:   fourkvmPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "suggestions", "recommendations", "categories"},

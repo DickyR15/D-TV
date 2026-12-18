@@ -96,5 +96,67 @@ class StageHongguoModuleTest(unittest.TestCase):
             module.stage_hongguo_module(self.source, self.destination)
 
 
+class StageTmdbApiKeyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "native" / "core").mkdir(parents=True)
+        self.source = self.root / "checkout" / "hongguo"
+        self.source.mkdir(parents=True)
+        self.target = self.root / "native" / "core" / "tmdb_cast_staged.go"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_material(self, raw):
+        material = base64.b64encode(raw).decode()
+        (self.source / "tmdb-api-key.json").write_text(
+            json.dumps({"material": material}), encoding="utf-8"
+        )
+        return material
+
+    def test_stages_valid_key_without_logging_it(self):
+        material = self.write_material(b"synthetic-tmdb-key-0123456789")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            staged = module.stage_tmdb_api_key(self.root, self.source)
+        self.assertTrue(staged)
+        self.assertIn(material, self.target.read_text(encoding="utf-8"))
+        self.assertNotIn(material, out.getvalue())
+        self.assertNotIn("synthetic", out.getvalue())
+
+    def test_missing_file_stays_fail_closed(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            staged = module.stage_tmdb_api_key(self.root, self.source)
+        self.assertFalse(staged)
+        self.assertFalse(self.target.exists())
+        self.assertIn("fail-closed", out.getvalue())
+
+    def test_invalid_material_fails_build_without_leaking(self):
+        (self.source / "tmdb-api-key.json").write_text(
+            json.dumps({"material": "not!base64!secret"}), encoding="utf-8"
+        )
+        with self.assertRaises(SystemExit) as caught:
+            module.stage_tmdb_api_key(self.root, self.source)
+        self.assertNotIn("secret", str(caught.exception))
+        self.assertFalse(self.target.exists())
+
+    def test_plaintext_key_instead_of_base64_fails_closed(self):
+        # A raw key pasted as material is not canonical base64 of a
+        # printable credential in the expected shape and must not stage.
+        (self.source / "tmdb-api-key.json").write_text(
+            json.dumps({"material": "abc"}), encoding="utf-8"
+        )
+        with self.assertRaises(SystemExit):
+            module.stage_tmdb_api_key(self.root, self.source)
+        self.assertFalse(self.target.exists())
+
+    def test_oversized_file_fails_build(self):
+        (self.source / "tmdb-api-key.json").write_bytes(b"x" * 5000)
+        with self.assertRaises(SystemExit):
+            module.stage_tmdb_api_key(self.root, self.source)
+
+
 if __name__ == "__main__":
     unittest.main()

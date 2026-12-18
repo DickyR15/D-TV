@@ -179,6 +179,29 @@ func formalManifestError(source string, err error) error {
 	return errors.New(text)
 }
 
+// normalizeManifestCategory cleans a module-supplied category label
+// before it reaches the catalog cache or library: the anime category
+// reads 動漫 (detail tags can carry 動畫/动画), the removed 影集 label
+// maps to the source's series category, and free-form junk
+// （影視/未分類） becomes empty instead of a chip.
+func normalizeManifestCategory(source, category string) string {
+	compact := strings.Join(strings.Fields(category), "")
+	switch compact {
+	case "動畫", "动画", "動漫", "动漫":
+		return "動漫"
+	case "影視", "影视", "未分類", "未分类":
+		return ""
+	case "影集":
+		if source == sourceKKYS {
+			return "連續劇"
+		}
+		if source == sourceFourKVM || source == sourceJisu {
+			return "電視劇"
+		}
+	}
+	return category
+}
+
 func manifestReplyItems(reply map[string]any, source string) []Drama {
 	rows, _ := reply["items"].([]any)
 	items := make([]Drama, 0, len(rows))
@@ -209,6 +232,8 @@ func manifestReplyItems(reply map[string]any, source string) []Drama {
 		drama.ID = providerDramaID(source, sourceID)
 		drama.Source = source
 		drama.SourceID = sourceID
+		drama.CategoryName = normalizeManifestCategory(source, drama.CategoryName)
+		drama.Category = normalizeManifestCategory(source, drama.Category)
 		if seen[drama.ID] {
 			continue
 		}
@@ -365,7 +390,23 @@ type catalogFilterGroup struct {
 // option values (genre/area/language/year names for kkys, dimension ids
 // for fourkvm) apply across the aggregated categories. Module replies are
 // re-validated and bounded before they reach the UI.
+// manifestFilters retries once when the module could only offer its
+// sort group: every manifest preset source offers more filter groups
+// when its site page loads, so a sort-only reply means a transient
+// fetch failure inside the module, not the site's real filter set.
 func (d *Downloader) manifestFilters(ctx context.Context, source, category string) ([]catalogFilterGroup, error) {
+	groups, err := d.manifestFiltersOnce(ctx, source, category)
+	if err != nil || len(groups) > 1 {
+		return groups, err
+	}
+	retry, retryErr := d.manifestFiltersOnce(ctx, source, category)
+	if retryErr == nil && len(retry) > len(groups) {
+		return retry, nil
+	}
+	return groups, nil
+}
+
+func (d *Downloader) manifestFiltersOnce(ctx context.Context, source, category string) ([]catalogFilterGroup, error) {
 	if category == "" {
 		if preset, ok := pureCorePresetByID(source); ok && len(preset.Categories) > 0 {
 			category = preset.Categories[0].ID
@@ -428,6 +469,8 @@ func (d *Downloader) fetchManifestDetail(ctx context.Context, source, sourceID s
 	drama.ID = providerDramaID(source, sourceID)
 	drama.Source = source
 	drama.SourceID = sourceID
+	drama.CategoryName = normalizeManifestCategory(source, drama.CategoryName)
+	drama.Category = normalizeManifestCategory(source, drama.Category)
 	if drama.ChannelName == "" {
 		drama.ChannelName = manifestSourceName(source)
 	}

@@ -1,0 +1,208 @@
+import 'package:flutter/material.dart';
+
+import 'remote_widgets.dart';
+import 'ui_localization.dart';
+
+/// One TMDB cast member shown on the detail page of general sources.
+/// The TMDB API credential never reaches Dart: the native core performs
+/// the search/credits lookup and returns only display data.
+class TmdbCastMember {
+  const TmdbCastMember({
+    required this.name,
+    this.character = '',
+    this.profileUrl = '',
+  });
+
+  final String name;
+  final String character;
+
+  /// Avatar on the TMDB image CDN, or empty when TMDB has no profile
+  /// photo (the UI then shows a surname-initial circle instead).
+  final String profileUrl;
+
+  factory TmdbCastMember.fromJson(Map<String, dynamic> json) => TmdbCastMember(
+    name: (json['name'] as String? ?? '').trim(),
+    character: (json['character'] as String? ?? '').trim(),
+    profileUrl: tmdbAvatarUrl(json['profileUrl'] as String? ?? ''),
+  );
+}
+
+/// Sources that get the TMDB cast row: the general primary sources.
+/// Hongguo keeps its existing detail page untouched and restricted
+/// sources never query TMDB. The native core enforces the same list.
+bool tmdbCastEligibleSource(String source) => const {
+  'hanxiaoquan',
+  'duoduo',
+  'ikanbot',
+  'fourkvm',
+  'kkys',
+  'jisuzhuiju',
+}.contains(source);
+
+/// Allowlist for avatar URLs: only the TMDB image CDN over HTTPS.
+/// Anything else is dropped so the UI falls back to the initial avatar
+/// instead of loading an arbitrary host from metadata.
+String tmdbAvatarUrl(String value) {
+  final uri = Uri.tryParse(value.trim());
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host != 'image.tmdb.org' ||
+      !uri.path.startsWith('/t/p/')) {
+    return '';
+  }
+  return uri.toString();
+}
+
+/// Surname-initial shown in the circular placeholder avatar: the first
+/// character of the name (姓氏首字 for Chinese names), upper-cased for
+/// Latin names. Empty names show a neutral placeholder.
+String castInitial(String name) {
+  final trimmed = name.trim();
+  if (trimmed.isEmpty) return '?';
+  final first = String.fromCharCode(trimmed.runes.first);
+  return first.toUpperCase();
+}
+
+/// Official TMDB attribution notice (TMDB API terms). Shown in small
+/// text under the cast row, where the TMDB data appears.
+const tmdbAttributionNotice =
+    '演員資料來源：TMDB。This product uses the TMDB API but is not '
+    'endorsed or certified by TMDB.';
+
+/// Horizontal main-cast row for the detail page, modelled on the Hope
+/// detail layout: circular avatar (photo or surname initial), actor
+/// name, and character underneath. Items are focusable so a TV remote
+/// can scroll the row; activating one does nothing.
+class TmdbCastRow extends StatelessWidget {
+  const TmdbCastRow({super.key, required this.cast});
+
+  final List<TmdbCastMember> cast;
+
+  @override
+  Widget build(BuildContext context) {
+    if (cast.isEmpty) return const SizedBox.shrink();
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                '主演陣容',
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${cast.length} 位',
+                style: TextStyle(color: colors.onSurfaceVariant),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 118,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: cast.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (context, index) => _CastItem(member: cast[index]),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            tmdbAttributionNotice,
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CastItem extends StatelessWidget {
+  const _CastItem({required this.member});
+
+  final TmdbCastMember member;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final name = uiTraditional(member.name);
+    final character = uiTraditional(member.character);
+    return RemoteTarget(
+      key: ValueKey('tmdb-cast-${member.name}'),
+      label: character.isEmpty ? name : '$name，飾 $character',
+      radius: 16,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      onPressed: () {},
+      child: SizedBox(
+        width: 76,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _CastAvatar(member: member),
+            const SizedBox(height: 6),
+            Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            if (character.isNotEmpty)
+              Text(
+                character,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CastAvatar extends StatelessWidget {
+  const _CastAvatar({required this.member});
+
+  final TmdbCastMember member;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final initial = CircleAvatar(
+      radius: 28,
+      backgroundColor: colors.secondaryContainer,
+      child: Text(
+        castInitial(uiTraditional(member.name)),
+        style: TextStyle(
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          color: colors.onSecondaryContainer,
+        ),
+      ),
+    );
+    if (member.profileUrl.isEmpty) return initial;
+    return ClipOval(
+      child: Image.network(
+        member.profileUrl,
+        width: 56,
+        height: 56,
+        fit: BoxFit.cover,
+        // A failed avatar download degrades to the initial circle; it
+        // must never break the detail page.
+        errorBuilder: (_, _, _) => initial,
+        loadingBuilder: (context, child, progress) =>
+            progress == null ? child : initial,
+      ),
+    );
+  }
+}

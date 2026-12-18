@@ -118,7 +118,7 @@ func TestPhase11IkanbotCoverDetailSkipsLines(t *testing.T) {
 		!strings.Contains(drama.CoverCandidates[0], "img9.doubanio.com") {
 		t.Fatalf("cover candidates = %#v, want img9 fallback only", drama.CoverCandidates)
 	}
-	if drama.OnlineDate != "2024" || drama.CategoryName != "影集" {
+	if drama.OnlineDate != "2024" || drama.CategoryName != "電視劇" {
 		t.Fatalf("metadata = year %q category %q", drama.OnlineDate, drama.CategoryName)
 	}
 	for _, path := range paths {

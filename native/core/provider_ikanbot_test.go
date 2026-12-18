@@ -796,3 +796,17 @@ func TestIkanbotCategoryKindPreservesWorkType(t *testing.T) {
 		}
 	}
 }
+
+func TestIkanbotCategoryKindHasNoYingji(t *testing.T) {
+	for _, category := range ikanbotCategories {
+		if got := ikanbotCategoryKind(category.ID); got == "影集" || got == "" {
+			t.Fatalf("ikanbotCategoryKind(%q) = %q", category.ID, got)
+		}
+	}
+	if got := ikanbotCategoryKind("tv-热门"); got != "電視劇" {
+		t.Fatalf("tv-热门 kind = %q, want 電視劇", got)
+	}
+	if got := ikanbotCategoryKind(""); got != "電視劇" {
+		t.Fatalf("default kind = %q, want 電視劇", got)
+	}
+}

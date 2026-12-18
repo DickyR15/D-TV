@@ -18,6 +18,7 @@ import 'ui_localization.dart';
 import 'pure_core_adapter.dart';
 import 'episode_browser.dart';
 import 'playback_preloader.dart';
+import 'tmdb_cast.dart';
 
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
@@ -44,6 +45,7 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _seriesSeasonsLoading = false;
   String? _error;
   bool _loading = true;
+  List<TmdbCastMember> _cast = const [];
   int _generation = 0;
   int _episodePage = 0;
   String _selectedPlayLine = '';
@@ -147,6 +149,7 @@ class _DetailScreenState extends State<DetailScreen> {
     setState(() {
       _loading = true;
       _error = null;
+      _cast = const [];
       if (!keepSeasons) _seriesSeasons = const [];
       _seriesSeasonsError = null;
       _seriesSeasonsLoading = _supportsSeriesSeasons(requestedDrama.source);
@@ -207,6 +210,7 @@ class _DetailScreenState extends State<DetailScreen> {
       widget.repository.catalogUpdates.publish(merged, retryCover: true);
       _prepareDetailPlayback(merged, visibleEpisodes, resumeIndex);
       unawaited(_supplement(merged, generation));
+      unawaited(_loadCast(merged, generation));
       await saveUserChange(context, () => widget.store.refreshDrama(merged));
       if (mounted &&
           generation == _generation &&
@@ -238,7 +242,30 @@ class _DetailScreenState extends State<DetailScreen> {
         widget.repository.catalogUpdates.current(requestedDrama),
         retryCover: true,
       );
+      // Cast is independent metadata: it may still resolve from the
+      // catalog title/year even when episode detail failed.
+      unawaited(_loadCast(requestedDrama, generation));
     }
+  }
+
+  /// TMDB main cast for general sources. Decorative only: an
+  /// unconfigured credential, no match, or any failure leaves the row
+  /// hidden and never affects detail or playback. Hongguo and
+  /// restricted sources are not queried at all.
+  Future<void> _loadCast(Drama drama, int generation) async {
+    if (!tmdbCastEligibleSource(drama.source) ||
+        !widget.store.allowsSource(drama.source)) {
+      return;
+    }
+    final cast = await widget.repository.tmdbCast(drama);
+    if (!mounted ||
+        generation != _generation ||
+        _profileEpoch != widget.store.profileEpoch ||
+        _activeDrama.id != drama.id ||
+        cast.isEmpty) {
+      return;
+    }
+    setState(() => _cast = cast);
   }
 
   void _prepareDetailPlayback(Drama drama, List<Episode> episodes, int index) {
@@ -343,6 +370,14 @@ class _DetailScreenState extends State<DetailScreen> {
         );
       });
       widget.repository.catalogUpdates.publish(updated);
+      // Supplemented title/year metadata can turn a cast miss into a
+      // match; retry once while the row is still empty.
+      if (_cast.isEmpty &&
+          (updated.title != drama.title ||
+              updated.onlineDate != drama.onlineDate ||
+              updated.tags.join() != drama.tags.join())) {
+        unawaited(_loadCast(updated, generation));
+      }
       await saveUserChange(context, () => widget.store.refreshDrama(updated));
     } catch (_) {}
   }
@@ -502,6 +537,7 @@ class _DetailScreenState extends State<DetailScreen> {
       _activeDrama = drama;
       _detail = null;
       _error = null;
+      _cast = const [];
       _loading = true;
       _selectedPlayLine = '';
       _episodePage = 0;
@@ -612,6 +648,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         Expanded(
                           child: Column(
                             children: [
+                              TmdbCastRow(cast: _cast),
                               _seriesSelector(drama),
                               if (_loading ||
                                   _error != null ||
@@ -654,6 +691,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         ),
                       ),
                       SliverToBoxAdapter(child: _seriesSelector(drama)),
+                      SliverToBoxAdapter(child: TmdbCastRow(cast: _cast)),
                       if (_loading)
                         SliverFillRemaining(
                           hasScrollBody: false,
@@ -686,6 +724,8 @@ class _DetailScreenState extends State<DetailScreen> {
                               movieOptions: movieOptions,
                               currentNumber: resumeEpisodeNumber,
                               onLocate: _locateEpisode,
+                              onSelectSegment: (segment) =>
+                                  setState(() => _episodePage = segment),
                             ),
                           ),
                           SliverPadding(

@@ -7,6 +7,12 @@ release builds get fourkvm playback signing without a workflow change or a
 separate CI secret. The value is never printed. When the file is absent
 (the pinned private ref predates it) fourkvm signing stays fail-closed and
 the build continues; the log line below is the discriminator.
+
+Likewise hongguo/tmdb-api-key.json ({"material": "<base64>"}, the base64 of
+the TMDB v3 API key or API read access token) is staged into
+native/core/tmdb_cast_staged.go for this build only. When absent the
+detail page omits the TMDB cast row and everything else works
+(fail closed); the value is never printed.
 """
 import argparse
 import base64
@@ -61,6 +67,45 @@ def stage_fourkvm_signing(root, source):
     return True
 
 
+def stage_tmdb_api_key(root, source):
+    """Stage the TMDB API credential from the private checkout, if present.
+
+    Returns True when staged. A present-but-invalid file fails the build
+    (fail closed, never silently ship a broken credential); an absent
+    file leaves the committed empty default and reports False, so the
+    detail page simply omits the TMDB cast row.
+    """
+    path = source / "tmdb-api-key.json"
+    if path.is_symlink():
+        raise SystemExit("tmdb-api-key.json: symlink not allowed")
+    if not path.is_file():
+        print("TMDB API key not in private checkout; "
+              "TMDB cast row stays fail-closed")
+        return False
+    if path.stat().st_size > 4096:
+        raise SystemExit("tmdb-api-key.json: unexpected size")
+    try:
+        config = json.loads(path.read_bytes())
+        material = str(config["material"]).strip()
+        raw = base64.b64decode(material, validate=True)
+    except Exception:
+        raise SystemExit("tmdb-api-key.json: invalid format")
+    if not (16 <= len(raw) <= 1024) or any(
+        b < 0x21 or b > 0x7E or b in (0x22, 0x5C) for b in raw
+    ) or base64.b64encode(raw).decode() != material:
+        raise SystemExit("tmdb-api-key.json: unsupported material shape")
+    target = root / "native" / "core" / "tmdb_cast_staged.go"
+    target.write_text(
+        "package core\n\n"
+        "// Staged at build time from the private checkout by\n"
+        "// scripts/stage_private_hongguo.py. Never commit a real value here.\n"
+        f'var tmdbStagedAPIKeyMaterial = "{material}"\n',
+        encoding="utf-8",
+    )
+    print("TMDB API key staged for this build")
+    return True
+
+
 def stage_hongguo_module(source, destination):
     """Stage the pinned Hongguo module when the checkout carries it.
 
@@ -109,6 +154,7 @@ def main():
         if not args.verify_only:
             stage_hongguo_module(source, destination)
             stage_fourkvm_signing(root, source)
+            stage_tmdb_api_key(root, source)
         else:
             # Verify-only still fails closed on a partial/mismatched pair,
             # but a checkout without the pinned pair only proves deploy-key

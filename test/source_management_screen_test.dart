@@ -97,7 +97,7 @@ void main() {
     expect(find.text('可可影視'), findsOneWidget);
     expect(find.text('極速追劇'), findsOneWidget);
     expect(find.text('電影 · 電影 · 動漫 · 綜藝'), findsNothing);
-    expect(find.text('電影 · 影集 · 動畫 · 綜藝'), findsOneWidget);
+    expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsOneWidget);
     expect(find.text('電影 · 電視劇 · 動漫'), findsOneWidget);
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsOneWidget);
     expect(

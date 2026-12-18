@@ -25,6 +25,7 @@ import 'diary_service.dart';
 import 'ranking_search_cache.dart';
 import 'private_module_credentials.dart';
 import 'pure_core_adapter.dart';
+import 'tmdb_cast.dart';
 import 'ui_localization.dart';
 
 typedef _NativeRequest = Pointer<Utf8> Function(Pointer<Utf8>);
@@ -133,6 +134,12 @@ abstract class AppRepository {
   Future<void> cancelRecommendations() async {}
   Future<bool> hongguoDevices({bool register = false}) async => true;
   Future<Drama?> supplementMetadata(Drama drama) async => null;
+
+  /// TMDB main cast for the detail page. Empty means "no cast row":
+  /// unconfigured credential, no match, or an ineligible source. The
+  /// API credential stays in the native core; Dart only sees display
+  /// data. Failures must never block detail or playback.
+  Future<List<TmdbCastMember>> tmdbCast(Drama drama) async => const [];
   Future<Drama> followCheck(Drama drama) async => (await detail(drama)).drama;
   Future<CatalogPage> recommendations(
     String genre, {
@@ -628,6 +635,27 @@ class NativeRepository extends AppRepository {
       'drama': drama.toJson(),
     });
     return Drama.fromJson(Map<String, dynamic>.from(result['drama'] as Map));
+  }
+
+  @override
+  Future<List<TmdbCastMember>> tmdbCast(Drama drama) async {
+    if (!tmdbCastEligibleSource(drama.source)) return const [];
+    try {
+      final result = await _call({
+        'action': 'tmdbCast',
+        'drama': drama.toJson(),
+      });
+      final rows = result['items'] as List? ?? const [];
+      return [
+        for (final row in rows)
+          if (row is Map)
+            TmdbCastMember.fromJson(Map<String, dynamic>.from(row)),
+      ].where((member) => member.name.isNotEmpty).toList(growable: false);
+    } catch (_) {
+      // Cast is decorative metadata: any failure (including an older
+      // native core without the action) hides the row, nothing else.
+      return const [];
+    }
   }
 
   @override
@@ -1368,6 +1396,7 @@ class NativeRepository extends AppRepository {
         'detail',
         'seasons',
         'metadata',
+        'tmdbCast',
         'resolve',
         'preload',
         'prepareHandoff',

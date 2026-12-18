@@ -58,7 +58,7 @@ class SourceSite {
     '韓小圈',
     '韓劇 · 韓國電影 · 綜藝節目 · 動畫',
   );
-  static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 影集 · 動畫 · 綜藝');
+  static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 電視劇 · 動漫 · 綜藝');
   static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動漫');
   static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
   static const jisuzhuiju = SourceSite(
@@ -207,6 +207,27 @@ bool _isZeroMetric(String value) {
   return double.tryParse(normalized) == 0;
 }
 
+/// Normalizes a stored drama category for display and local filtering:
+/// free-form junk （影視/未分類） from manifest preset sources is dropped,
+/// the removed 影集 label maps to the source's series category, and the
+/// anime category reads 動漫 for the sources that use that wording.
+/// Saved favorites/history and old catalog caches pass through here.
+String normalizedDramaCategory(String source, String category) {
+  final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju'}.contains(source) &&
+      const {'影視', '影视', '未分類', '未分类'}.contains(compact)) {
+    return '';
+  }
+  if (compact == '影集' && source == 'kkys') return '連續劇';
+  if (compact == '影集' && source == 'ikanbot') return '電視劇';
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'ikanbot'}
+          .contains(source) &&
+      const {'動畫', '动画'}.contains(compact)) {
+    return '動漫';
+  }
+  return category;
+}
+
 class Drama {
   const Drama({
     required this.id,
@@ -311,11 +332,10 @@ class Drama {
           .toList(growable: false),
       episodes: intValue(json['episodes']),
       episodesVerified: json['episodesVerified'] == true,
-      category:
-          const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju'}.contains(originalSource) &&
-              const {'影視', '影视', '未分類', '未分类'}.contains(json['category'])
-          ? ''
-          : json['category'] as String? ?? '',
+      category: normalizedDramaCategory(
+        originalSource,
+        json['category'] as String? ?? '',
+      ),
       doubanId: json['doubanId'] as String? ?? '',
       imdbId: json['imdbId'] as String? ?? '',
       vip: json['vip'] == true
@@ -431,11 +451,11 @@ class Drama {
       'AI漫劇',
       'AI 漫劇',
     };
-    final currentCategory =
-        const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju'}.contains(source) &&
-            const {'影視', '影视', '未分類', '未分类'}.contains(category)
-        ? ''
-        : category;
+    final currentCategory = normalizedDramaCategory(source, category);
+    final freshCategory = normalizedDramaCategory(
+      fresh.source.isEmpty ? source : fresh.source,
+      fresh.category,
+    );
     final mergedCoverCandidates = <String>[];
     final seenCoverCandidates = <String>{};
     for (final candidate in [
@@ -487,12 +507,12 @@ class Drama {
                 fresh.episodesVerified ||
                 (fresh.episodes > 0 && fresh.source != 'hongguo'),
       category:
-          fresh.category.isEmpty ||
-              genericCategories.contains(fresh.category) &&
+          freshCategory.isEmpty ||
+              genericCategories.contains(freshCategory) &&
                   currentCategory.isNotEmpty &&
                   !genericCategories.contains(currentCategory)
           ? currentCategory
-          : fresh.category,
+          : freshCategory,
       doubanId: fresh.doubanId.isEmpty ? doubanId : fresh.doubanId,
       imdbId: fresh.imdbId.isEmpty ? imdbId : fresh.imdbId,
       vip: fresh.vipStatus ?? vipStatus,

@@ -225,10 +225,15 @@ function filters(category) {
   } catch (error) {
     groups = [{ id: "sort", name: "排序", options: SORT_OPTIONS.slice() }];
   }
-  try {
-    host.cacheSet(cacheKey, JSON.stringify(groups), 60 * 60 * 1000);
-  } catch (error) {
-    // Caching is best-effort only.
+  // Never cache the sort-only degradation: it means the filter page
+  // fetch failed transiently, and caching it hid 地區/類型/年份/標籤
+  // for a full hour. The next filters() call retries the scrape.
+  if (groups.length > 1) {
+    try {
+      host.cacheSet(cacheKey, JSON.stringify(groups), 60 * 60 * 1000);
+    } catch (error) {
+      // Caching is best-effort only.
+    }
   }
   return groups;
 }
