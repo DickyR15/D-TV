@@ -107,6 +107,7 @@ class PlaybackPreferences {
     this.showTelevisionClock = true,
     this.autoFullscreen = true,
     this.stripAds = true,
+    this.keyboardShortcutsEnabled = true,
   });
 
   final double speed;
@@ -127,6 +128,10 @@ class PlaybackPreferences {
   /// stream proxy. Conservative and fail-open; see app_stream_adstrip.go.
   final bool stripAds;
 
+  /// Desktop keyboard shortcuts during playback (Space/K, J/L,
+  /// arrows, F, M). Television remote navigation is unaffected.
+  final bool keyboardShortcutsEnabled;
+
   // Fresh installs enable next-episode preloading on phones and TVs.
   // A saved explicit choice (including false) always takes precedence.
   bool preloads({required bool television}) => preload ?? true;
@@ -146,6 +151,7 @@ class PlaybackPreferences {
     bool? showTelevisionClock,
     bool? autoFullscreen,
     bool? stripAds,
+    bool? keyboardShortcutsEnabled,
   }) => PlaybackPreferences(
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
@@ -162,6 +168,8 @@ class PlaybackPreferences {
     showTelevisionClock: showTelevisionClock ?? this.showTelevisionClock,
     autoFullscreen: autoFullscreen ?? this.autoFullscreen,
     stripAds: stripAds ?? this.stripAds,
+    keyboardShortcutsEnabled:
+        keyboardShortcutsEnabled ?? this.keyboardShortcutsEnabled,
   );
 
   Map<String, dynamic> toJson() => {
@@ -179,6 +187,7 @@ class PlaybackPreferences {
     'showTelevisionClock': showTelevisionClock,
     'autoFullscreen': autoFullscreen,
     'stripAds': stripAds,
+    'keyboardShortcutsEnabled': keyboardShortcutsEnabled,
   };
 
   factory PlaybackPreferences.fromJson(Map<String, dynamic> value) {
@@ -214,6 +223,8 @@ class PlaybackPreferences {
       showTelevisionClock: value['showTelevisionClock'] as bool? ?? true,
       autoFullscreen: value['autoFullscreen'] as bool? ?? true,
       stripAds: value['stripAds'] as bool? ?? true,
+      keyboardShortcutsEnabled:
+          value['keyboardShortcutsEnabled'] as bool? ?? true,
     );
   }
 }

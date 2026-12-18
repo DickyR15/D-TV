@@ -1,12 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:hgtv/local_store.dart';
 import 'package:hgtv/models.dart';
 import 'package:hgtv/search_aggregation.dart';
-import 'package:hgtv/skip_segments.dart';
 
-import 'fixtures.dart';
 
 Drama drama(
   String id,
@@ -28,80 +24,6 @@ Drama drama(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-
-  group('skip segments', () {
-    test('clamps and round-trips json', () {
-      const segments = SkipSegments(introSeconds: 90, outroSeconds: 45);
-      expect(SkipSegments.fromJson(segments.toJson()), segments);
-      expect(segments.copyWith(introSeconds: 9999).introSeconds, 600);
-      expect(segments.copyWith(outroSeconds: -5).outroSeconds, 0);
-      expect(SkipSegments.fromJson('junk'), SkipSegments.empty);
-    });
-
-    test('intro/outro windows respect short episodes', () {
-      const segments = SkipSegments(introSeconds: 90, outroSeconds: 60);
-      const duration = Duration(minutes: 40);
-      expect(
-        shouldSkipIntro(
-          segments: segments,
-          position: const Duration(seconds: 10),
-          duration: duration,
-        ),
-        isTrue,
-      );
-      expect(
-        shouldSkipIntro(
-          segments: segments,
-          position: const Duration(seconds: 120),
-          duration: duration,
-        ),
-        isFalse,
-      );
-      expect(
-        reachedOutro(
-          segments: segments,
-          position: duration - const Duration(seconds: 30),
-          duration: duration,
-        ),
-        isTrue,
-      );
-      expect(
-        reachedOutro(
-          segments: segments,
-          position: const Duration(minutes: 20),
-          duration: duration,
-        ),
-        isFalse,
-      );
-      // A 2-minute clip must not be skipped away entirely.
-      expect(
-        shouldSkipIntro(
-          segments: segments,
-          position: Duration.zero,
-          duration: const Duration(minutes: 2),
-        ),
-        isFalse,
-      );
-    });
-
-    test('persists per series locally and clears at zero', () async {
-      SharedPreferences.setMockInitialValues({});
-      final preferences = await SharedPreferences.getInstance();
-      final store = testStore(preferences);
-      addTearDown(store.dispose);
-      const segments = SkipSegments(introSeconds: 80, outroSeconds: 50);
-      await store.setSkipSegments('hongguo:group:abc', segments);
-      expect(store.skipSegmentsFor('hongguo:group:abc'), segments);
-      // Simulated restart reads it back.
-      expect(LocalStore(preferences).skipSegmentsFor('hongguo:group:abc'),
-          segments);
-      await store.setSkipSegments(
-        'hongguo:group:abc',
-        SkipSegments.empty,
-      );
-      expect(store.skipSegmentsFor('hongguo:group:abc'), SkipSegments.empty);
-    });
-  });
 
   group('search aggregation', () {
     test('dedupes cross-source titles keeping healthiest copy', () {

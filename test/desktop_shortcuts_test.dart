@@ -78,7 +78,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('桌面快捷鍵'), findsOneWidget);
       expect(find.text('Ctrl + 8'), findsNothing);
-      expect(find.text('Space'), findsOneWidget);
+      expect(find.text('空白鍵／K'), findsOneWidget);
+      expect(find.text('J／L'), findsOneWidget);
 
       await tester.tap(find.text('關閉'));
       await tester.pump(const Duration(milliseconds: 200));

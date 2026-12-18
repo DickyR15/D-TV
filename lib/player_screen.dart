@@ -44,7 +44,6 @@ import 'player_controls.dart';
 import 'player_interactions.dart';
 import 'player_gesture_policy.dart';
 import 'player_menu.dart';
-import 'skip_segments.dart';
 import 'episode_browser.dart';
 import 'television_controls.dart';
 import 'widgets.dart';
@@ -218,9 +217,6 @@ class _PlayerScreenState extends State<PlayerScreen>
   DateTime? _lastNestedRoutePopAt;
   int _mobileTab = 0;
   bool _autoAdvance = true;
-  SkipSegments _skipSegments = SkipSegments.empty;
-  int _skipIntroAppliedIndex = -1;
-  int _skipOutroAppliedIndex = -1;
   bool _advancingOfficialSeason = false;
   bool _showTelevisionClock = true;
   Timer? _sleepTimer;
@@ -361,6 +357,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     desktopAlwaysOnTop: widget.store.playbackPreferences.desktopAlwaysOnTop,
     showTelevisionClock: _showTelevisionClock,
     autoFullscreen: widget.store.playbackPreferences.autoFullscreen,
+    stripAds: widget.store.playbackPreferences.stripAds,
+    keyboardShortcutsEnabled:
+        widget.store.playbackPreferences.keyboardShortcutsEnabled,
+    pictureInPictureEnabled:
+        widget.store.playbackPreferences.pictureInPictureEnabled,
   );
   int get _actualVideoQuality =>
       videoQualityShortEdge(videoDisplaySize(_player.state.videoParams)) ?? 0;
@@ -419,9 +420,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     _speed = preferences.speed;
     _requestedQuality = preferences.quality;
     _autoAdvance = preferences.autoAdvance;
-    _skipSegments = widget.store.skipSegmentsFor(
-      skipSegmentsKey(widget.detail.drama),
-    );
     _televisionDecoder = preferences.televisionDecoder;
     _playbackAspectRatio = preferences.aspectRatio;
     _showTelevisionClock = preferences.showTelevisionClock;
@@ -680,6 +678,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     _playerFocus.addListener(() {
       if (!_playerFocus.hasPrimaryFocus && !_closed) _interactions.cancel();
     });
+    // Player shortcuts must work on desktop even after the user clicks
+    // an episode/control button, which moves primary focus away from
+    // the player surface. A hardware-keyboard handler sees keys before
+    // focus dispatch; _playerHardwareKey guards television, open
+    // panels/dialogs and text input so typing is never hijacked.
+    HardwareKeyboard.instance.addHandler(_playerHardwareKey);
     _configurePictureInPicture();
     _subscriptions.add(
       _player.stream.error.listen((error) {
@@ -825,7 +829,6 @@ class _PlayerScreenState extends State<PlayerScreen>
           _resumePosition = position.inMilliseconds / 1000;
           widget.onProgress?.call(_index, _resumePosition);
         }
-        _applySkipSegments(position);
         _syncPreload();
         _finishStartupOverlayWhenVideoIsVisible('position');
         _acknowledgeHandoff();
@@ -5070,64 +5073,40 @@ class _PlayerScreenState extends State<PlayerScreen>
       child: child,
     );
 
-  /// Per-series intro/outro skipping. Intro seeks once per episode
-  /// (never re-triggers when the user seeks back); outro hands over
-  /// to the next episode, or ends playback on the last episode.
-  void _applySkipSegments(Duration position) {
-    if (_closed ||
-        _loading ||
-        _panelOpen ||
-        !_foreground ||
-        _openedIndex != _index ||
-        _skipSegments.isEmpty ||
-        !_player.state.playing) {
-      return;
-    }
-    final duration = _player.state.duration;
-    if (duration <= Duration.zero) return;
-    if (_skipIntroAppliedIndex != _index) {
-      if (shouldSkipIntro(
-        segments: _skipSegments,
-        position: position,
-        duration: duration,
-      )) {
-        _skipIntroAppliedIndex = _index;
-        _interactions.hint('已跳過片頭');
-        unawaited(
-          _player.seek(Duration(seconds: _skipSegments.introSeconds)),
-        );
-        return;
-      }
-      if (position >= Duration(seconds: _skipSegments.introSeconds)) {
-        // Resumed past the intro (or no intro configured): do not
-        // skip later if the user seeks back into it.
-        _skipIntroAppliedIndex = _index;
-      }
-    }
-    if (_skipOutroAppliedIndex == _index) return;
-    if (!reachedOutro(
-      segments: _skipSegments,
-      position: position,
-      duration: duration,
+  /// Desktop/mobile player shortcuts (Space/K, J/L, arrows, F, M,
+  /// PageUp/PageDown on Windows/macOS). Returns true when handled so
+  /// the key is not also delivered to a focused button or slider.
+  bool _playerHardwareKey(KeyEvent event) {
+    if (_closed || !mounted) return false;
+    final primary = FocusManager.instance.primaryFocus;
+    if (!playerShortcutKeyAllowed(
+      enabled: widget.store.playbackPreferences.keyboardShortcutsEnabled,
+      television: _television,
+      panelOpen: _panelOpen,
+      routeCurrent: ModalRoute.of(context)?.isCurrent ?? true,
+      editingText:
+          primary?.context?.findAncestorWidgetOfExactType<EditableText>() !=
+          null,
     )) {
-      return;
+      return false;
     }
-    _skipOutroAppliedIndex = _index;
-    if (_index + 1 < widget.detail.episodes.length) {
-      _interactions.hint('已跳過片尾，播放下一集');
-      unawaited(_play(_index + 1, showControlsOnReady: false));
-    } else if (widget.detail.drama.source == 'hongguo' &&
-        widget.mediaId == null &&
-        !widget.desktopMiniPlayer) {
-      _interactions.hint('已跳過片尾');
-      _playIntent = false;
-      _interactions.cancel();
-      unawaited(_player.pause());
-      unawaited(_advanceOfficialSeason());
-    } else {
-      _interactions.hint('已跳過片尾');
-      unawaited(_player.seek(duration - const Duration(milliseconds: 250)));
+    if ((Platform.isWindows || Platform.isMacOS) &&
+        event is KeyDownEvent &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        !HardwareKeyboard.instance.isMetaPressed) {
+      if (event.logicalKey == LogicalKeyboardKey.pageUp) {
+        if (_index > 0) unawaited(_play(_index - 1));
+        return true;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.pageDown) {
+        if (_index + 1 < widget.detail.episodes.length) {
+          unawaited(_play(_index + 1));
+        }
+        return true;
+      }
     }
+    return _interactions.key(event) == KeyEventResult.handled;
   }
 
   Widget _buildPlayerMenu(
@@ -5183,22 +5162,6 @@ class _PlayerScreenState extends State<PlayerScreen>
           onWindowsRendering: Platform.isWindows
               ? _switchWindowsVideoRendering
               : null,
-          skipSegments: _skipSegments,
-          onSkipSegments: (segments) async {
-            await widget.store.setSkipSegments(
-              skipSegmentsKey(widget.detail.drama),
-              segments,
-            );
-            if (mounted) {
-              setState(() {
-                _skipSegments = segments;
-                // Re-arm for the current episode so a newly set intro
-                // applies immediately when still inside it.
-                _skipIntroAppliedIndex = -1;
-                _skipOutroAppliedIndex = -1;
-              });
-            }
-          },
           onFavorite: () => widget.store.toggleFavorite(widget.detail.drama),
         ),
       ),
@@ -6006,6 +5969,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
       AppDevice.channel.setMethodCallHandler(null);
     }
+    HardwareKeyboard.instance.removeHandler(_playerHardwareKey);
     _interactions.dispose();
     _playerFocus.dispose();
     _menuRevision.dispose();
@@ -6152,32 +6116,6 @@ class _PlayerScreenState extends State<PlayerScreen>
         },
         child: Focus(
           focusNode: _playerFocus,
-          onKeyEvent: (_, event) {
-            if (_television ||
-                _panelOpen ||
-                !_playerFocus.hasPrimaryFocus ||
-                !(ModalRoute.of(context)?.isCurrent ?? true)) {
-              return KeyEventResult.ignored;
-            }
-            if ((Platform.isWindows || Platform.isMacOS) &&
-                event is KeyDownEvent &&
-                !_television &&
-                !_panelOpen &&
-                _playerFocus.hasPrimaryFocus &&
-                (ModalRoute.of(context)?.isCurrent ?? true)) {
-              if (event.logicalKey == LogicalKeyboardKey.pageUp) {
-                if (_index > 0) unawaited(_play(_index - 1));
-                return KeyEventResult.handled;
-              }
-              if (event.logicalKey == LogicalKeyboardKey.pageDown) {
-                if (_index + 1 < widget.detail.episodes.length) {
-                  unawaited(_play(_index + 1));
-                }
-                return KeyEventResult.handled;
-              }
-            }
-            return _interactions.key(event);
-          },
           autofocus: !_television,
           canRequestFocus: !_television,
           skipTraversal: _television,

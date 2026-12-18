@@ -8,7 +8,6 @@ import 'playback_preferences.dart';
 import 'video_enhancement.dart';
 import 'video_enhancement_settings.dart';
 import 'diary_service.dart';
-import 'skip_segments.dart';
 
 enum PlayerMenuSection { episodes, speed, quality, aspectRatio, sleepTimer, settings }
 
@@ -66,8 +65,6 @@ class PlayerMenu extends StatefulWidget {
     this.onSleepTimer,
     this.windowsRenderingLabel,
     this.onWindowsRendering,
-    this.skipSegments = SkipSegments.empty,
-    this.onSkipSegments,
   });
 
   final PlayerMenuSection section;
@@ -90,9 +87,6 @@ class PlayerMenu extends StatefulWidget {
   final String? windowsRenderingLabel;
   final Future<void> Function()? onWindowsRendering;
 
-  /// Per-series intro/outro skip lengths for the current series.
-  final SkipSegments skipSegments;
-  final Future<void> Function(SkipSegments)? onSkipSegments;
   final ValueChanged<int> onEpisode;
   final Future<void> Function(PlaybackPreferences) onPreferences;
   final Future<void> Function() onFavorite;
@@ -368,48 +362,6 @@ class _PlayerMenuState extends State<PlayerMenu> {
     );
   }
 
-  Widget _skipStepper({
-    required String label,
-    required int seconds,
-    required String keyPrefix,
-    required Future<void> Function(int) onChanged,
-  }) {
-    return Row(
-      children: [
-        SizedBox(width: 48, child: Text(label)),
-        IconButton(
-          key: ValueKey('$keyPrefix-minus'),
-          tooltip: '$label減少 5 秒',
-          onPressed: _busy || seconds <= 0
-              ? null
-              : () => _run(() => onChanged(seconds - 5)),
-          icon: const Icon(Icons.remove_circle_outline_rounded),
-        ),
-        SizedBox(
-          width: 72,
-          child: Text(
-            seconds <= 0 ? '不跳過' : '$seconds 秒',
-            textAlign: TextAlign.center,
-          ),
-        ),
-        IconButton(
-          key: ValueKey('$keyPrefix-plus'),
-          tooltip: '$label增加 5 秒',
-          onPressed: _busy || seconds >= SkipSegments.maxSeconds
-              ? null
-              : () => _run(() => onChanged(seconds + 5)),
-          icon: const Icon(Icons.add_circle_outline_rounded),
-        ),
-        if (seconds > 0)
-          TextButton(
-            key: ValueKey('$keyPrefix-clear'),
-            onPressed: _busy ? null : () => _run(() => onChanged(0)),
-            child: const Text('清除'),
-          ),
-      ],
-    );
-  }
-
   Widget _settings() {
     final preferences = widget.preferences;
     final all = widget.section == PlayerMenuSection.settings;
@@ -588,31 +540,6 @@ class _PlayerMenuState extends State<PlayerMenu> {
             Text(widget.actualPlaybackInfo, style: helperStyle),
             const SizedBox(height: 20),
           ],
-          if (widget.onSkipSegments != null) ...[
-            const Text('跳過片頭片尾（本劇）'),
-            const SizedBox(height: 4),
-            Text(
-              '每集自動跳過設定的片頭秒數；播到片尾秒數時自動接下一集。0 秒表示不跳過，設定只儲存在本機。',
-              style: helperStyle,
-            ),
-            _skipStepper(
-              label: '片頭',
-              seconds: widget.skipSegments.introSeconds,
-              keyPrefix: 'skip-intro',
-              onChanged: (value) => widget.onSkipSegments!(
-                widget.skipSegments.copyWith(introSeconds: value),
-              ),
-            ),
-            _skipStepper(
-              label: '片尾',
-              seconds: widget.skipSegments.outroSeconds,
-              keyPrefix: 'skip-outro',
-              onChanged: (value) => widget.onSkipSegments!(
-                widget.skipSegments.copyWith(outroSeconds: value),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
           SwitchListTile.adaptive(
             key: const ValueKey('player-preload-enabled'),
             contentPadding: EdgeInsets.zero,
@@ -664,7 +591,7 @@ class _PlayerMenuState extends State<PlayerMenu> {
           Text(
             widget.mobile
                 ? '左右滑調整進度，上下滑切集，左緣上下滑調亮度、右緣調音量；長按畫面臨時 3 倍速，鬆開恢復。豎屏輕點暫停，橫屏輕點顯示控制；雙擊播放或暫停。'
-                : '空格 / K：播放 / 暫停\n左右鍵：後退 / 快進 5 秒，J / L：後退 / 快進 10 秒\n長按右鍵或畫面：臨時 3 倍速\n上下鍵：音量 ±5%，M：靜音\nF、F11、Ctrl+F：全螢幕\nEsc：先關閉選單，再退出全螢幕',
+                : '空格 / K：播放 / 暫停\n左右鍵：後退 / 快進 5 秒，J / L：後退 / 快進 10 秒\n長按右鍵或畫面：臨時 2 倍速\n上下鍵：音量 ±5%，M：靜音\nF、F11、Ctrl+F：全螢幕\nEsc：先關閉選單，再退出全螢幕',
             style: helperStyle.copyWith(height: 1.6),
           ),
         ],

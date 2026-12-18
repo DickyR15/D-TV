@@ -39,6 +39,34 @@ Duration playerHoldSeekTarget({
   return Duration(milliseconds: milliseconds);
 }
 
+/// Whether a hardware-keyboard player shortcut may fire. Desktop
+/// playback must not depend on which button currently holds focus,
+/// but television remotes, open panels/dialogs and text input (for
+/// example the search field) must never be hijacked.
+bool playerShortcutKeyAllowed({
+  required bool enabled,
+  required bool television,
+  required bool panelOpen,
+  required bool routeCurrent,
+  required bool editingText,
+}) =>
+    enabled && !television && !panelOpen && routeCurrent && !editingText;
+
+/// User-facing list of the desktop player keyboard shortcuts that
+/// [PlayerInteractions.key] and the player screen actually handle.
+/// Keep this in sync with those bindings; settings shows it verbatim.
+const playerKeyboardShortcuts = <(String, String)>[
+  ('空白鍵／K', '播放／暫停'),
+  ('J／L', '後退／快進 10 秒'),
+  ('←／→', '後退／快進 5 秒'),
+  ('按住 →', '暫時 2 倍速，鬆開恢復'),
+  ('↑／↓', '音量增加／降低 5%'),
+  ('M', '靜音／取消靜音'),
+  ('F／F11', '切換全螢幕'),
+  ('PageUp／PageDown', '上一集／下一集'),
+  ('Esc', '關閉選單／退出全螢幕／返回'),
+];
+
 enum SwipeAction { none, brightness, volume, episode, zoom, seek }
 
 int playerZoomPercentage(double scale) =>
