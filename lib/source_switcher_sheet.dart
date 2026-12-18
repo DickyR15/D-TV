@@ -170,8 +170,8 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     int oldIndex,
     int newIndex,
   ) {
+    // onReorderItem already adjusts newIndex for the removed item.
     if (_searching || _busy || oldIndex == newIndex) return;
-    if (newIndex > oldIndex) newIndex--;
     // Pinned sources stay in the pinned segment at the group top.
     final pinnedCount = items.where((site) => _pinned.contains(site.id)).length;
     final moved = items[oldIndex];
@@ -562,7 +562,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
                               shrinkWrap: true,
                               physics: const NeverScrollableScrollPhysics(),
                               buildDefaultDragHandles: false,
-                              onReorder: (oldIndex, newIndex) => _reorderGroup(
+                              onReorderItem: (oldIndex, newIndex) => _reorderGroup(
                                 kind,
                                 _groupItems(kind),
                                 oldIndex,
