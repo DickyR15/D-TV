@@ -35,6 +35,7 @@ class _RankingRepository extends FixtureRepository {
   final rankingCallsByPage = <int, int>{};
   bool timeoutFirstRanking = false;
   final incompleteReplies = <String, int>{};
+  int fullBoardWarningReplies = 0;
   final forcedBoardPages = <String>[];
   int rankingRevision = 0;
   Completer<void>? rankingPageGate;
@@ -143,6 +144,28 @@ class _RankingRepository extends FixtureRepository {
       ifAbsent: () => 1,
     );
     if (force) forcedBoardPages.add(boardPageKey);
+    if (page == 1 && fullBoardWarningReplies > 0) {
+      fullBoardWarningReplies--;
+      return RankingPage(
+        page: 5,
+        hasMore: false,
+        stale: true,
+        warning: '片源暫時無法使用，先顯示上次取得的榜單，請稍後重新整理。',
+        items: [
+          for (var rank = 1; rank <= 100; rank++)
+            RankingItem(
+              rank,
+              Drama(
+                id: 'hongguo:rank-$rank',
+                source: 'hongguo',
+                title: '合成榜單$rank',
+                episodes: 12,
+                episodesVerified: true,
+              ),
+            ),
+        ],
+      );
+    }
     final remainingIncomplete = incompleteReplies[boardPageKey] ?? 0;
     if (remainingIncomplete > 0) {
       incompleteReplies[boardPageKey] = remainingIncomplete - 1;
@@ -355,6 +378,35 @@ void main() {
     expect(repository.forcedBoardPages, contains('hongguo-hot:2'));
     expect(find.textContaining('已載入 100 部短劇'), findsAtLeastNWidgets(1));
     expect(find.textContaining('紅果榜單資料尚未完整回傳'), findsNothing);
+  });
+
+  testWidgets('complete board shows no warning banner on refresh failure', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await tester.binding.setSurfaceSize(const Size(960, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repository = _RankingRepository()..fullBoardWarningReplies = 1;
+    await tester.pumpWidget(MaterialApp(
+      home: RankingsScreen(
+        repository: repository,
+        store: store,
+        initialGroup: 'hongguo',
+        initialBoardId: 'hongguo-real',
+      ),
+    ));
+    await tester.pump();
+    await tester.pump();
+    // Before the bounded quiet retry fires, the complete cached board is
+    // already on screen and must not carry an error banner.
+    expect(find.textContaining('已載入 100 部短劇'), findsAtLeastNWidgets(1));
+    expect(find.textContaining('片源暫時無法使用'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已載入 100 部短劇'), findsAtLeastNWidgets(1));
+    expect(find.textContaining('片源暫時無法使用'), findsNothing);
   });
 
   testWidgets('television remote moves focus through ranking list', (

@@ -21,9 +21,22 @@ func (d *Downloader) fetchHongguoRankingPage(ctx context.Context, board rankingB
 	// A slow origin must not consume the whole retry budget on the first try.
 	parentCtx := ctx
 	var lastErr error
+	// The official board intermittently returns a coherent short page
+	// (e.g. 19 of 20 rows, one rank missing) while it is being recomputed.
+	// Retry a bounded number of times to pick up the full page; if every
+	// attempt stays short, accept the official page as-is instead of
+	// showing the incomplete error until the board happens to refill.
+	var shortPage *rankingPage
+	acceptShortPage := func() (rankingPage, bool) {
+		if shortPage == nil || parentCtx.Err() != nil {
+			return rankingPage{}, false
+		}
+		d.recordDiagnostic(diagnosticEvent{Level: "warn", Event: "hongguo.ranking_short_page", Source: sourceHongguo, Message: "board=" + board.ID + " page=" + strconv.Itoa(page) + " rows=" + strconv.Itoa(len(shortPage.Items)) + " accepted=official_short_page"})
+		return *shortPage, true
+	}
 	// Ranking pages feed all four 100-item boards. Keep a stalled HTML
 	// request from holding the TV's "load more" indicator for a minute.
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			timer := time.NewTimer(time.Duration(attempt*attempt) * 300 * time.Millisecond)
 			select {
@@ -73,12 +86,18 @@ func (d *Downloader) fetchHongguoRankingPage(ctx context.Context, board rankingB
 			lastErr = err
 			var backoff *requestBackoff
 			if errors.As(err, &backoff) {
+				if accepted, ok := acceptShortPage(); ok {
+					return accepted, nil
+				}
 				return rankingPage{}, err
 			}
 			var networkErr net.Error
 			retryable := errors.Is(err, context.DeadlineExceeded) ||
 				errors.As(err, &networkErr) && networkErr.Timeout()
-			if !retryable || attempt == 1 {
+			if !retryable || attempt == 2 {
+				if accepted, ok := acceptShortPage(); ok {
+					return accepted, nil
+				}
 				return rankingPage{}, err
 			}
 			continue
@@ -106,9 +125,21 @@ func (d *Downloader) fetchHongguoRankingPage(ctx context.Context, board rankingB
 			return result, nil
 		}
 		if !errors.Is(err, errHongguoRankingIncomplete) {
+			if accepted, ok := acceptShortPage(); ok {
+				return accepted, nil
+			}
 			return rankingPage{}, err
 		}
+		var short *hongguoRankingShortPageError
+		if errors.As(err, &short) &&
+			(shortPage == nil || len(short.page.Items) > len(shortPage.Items)) {
+			candidate := short.page
+			shortPage = &candidate
+		}
 		lastErr = err
+	}
+	if accepted, ok := acceptShortPage(); ok {
+		return accepted, nil
 	}
 	return rankingPage{}, lastErr
 }
@@ -233,6 +264,12 @@ func parseHongguoRankingDocument(body string, board rankingBoard, page int, load
 			}
 		}
 	}
+	if len(result.Items) == 0 && foundJSONLD {
+		// No usable article cards; the structured list is still a coherent
+		// candidate for the short-page retry-then-accept path below.
+		enrichHongguoRankingCovers(document, items)
+		result.Items = items
+	}
 	if len(result.Items) == 0 {
 		return rankingPage{}, errHongguoRankingIncomplete
 	}
@@ -244,7 +281,7 @@ func parseHongguoRankingDocument(body string, board rankingBoard, page int, load
 		seen[item.Drama.SourceID], previous = true, item.Rank
 	}
 	if (result.HasMore || page == 5) && len(result.Items) != 20 {
-		return rankingPage{}, errHongguoRankingIncomplete
+		return hongguoRankingShortPage(result)
 	}
 	return result, nil
 }
