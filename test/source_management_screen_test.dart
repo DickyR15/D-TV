@@ -405,6 +405,43 @@ void main() {
     },
   );
 
+  testWidgets('general sources long-press drag reorders and persists',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await tester.binding.setSurfaceSize(const Size(800, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(home: SourceManagementScreen(store: store)),
+    );
+    await tester.pumpAndSettle();
+    final before = store.sourceOrder;
+    expect(before.first, 'hongguo');
+
+    final from = find.byKey(
+      const ValueKey('reorderable-general-source-xykk'),
+    );
+    final to = find.byKey(
+      const ValueKey('reorderable-general-source-hongguo'),
+    );
+    await tester.ensureVisible(from);
+    await tester.pumpAndSettle();
+    final gesture = await tester.startGesture(tester.getCenter(from));
+    await tester.pump(const Duration(milliseconds: 600));
+    await gesture.moveTo(tester.getCenter(to));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    // xykk moved ahead of hongguo in the shared per-profile order;
+    // advanced sources keep their slots.
+    final after = store.sourceOrder;
+    expect(after.indexOf('xykk'), lessThan(after.indexOf('hongguo')));
+    expect(after.length, before.length);
+    expect(after.toSet(), before.toSet());
+  });
+
   testWidgets('all advanced sources display the restricted badge', (
     tester,
   ) async {

@@ -53,6 +53,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   bool _busy = false;
   bool _ordering = false;
   List<String>? _pendingAdvancedOrder;
+  List<String>? _pendingGeneralOrder;
   bool _initialFocusScheduled = false;
   final Set<String> _busySourceIds = <String>{};
   // Optimistic switch values: the thumb reacts on tap while the
@@ -260,6 +261,70 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     _saveAdvancedOrder(order);
   }
 
+  /// General sources follow the per-profile switcher-sheet order so
+  /// reordering here and in the sheet stay consistent.
+  List<SourceSite> get _visibleGeneralSources {
+    final pending = _pendingGeneralOrder;
+    if (pending != null) {
+      return [for (final id in pending) SourceSite.byId(id)];
+    }
+    final generalIds = SourceSite.primaryValues
+        .where((site) => SourceSite.isAvailable(site.id))
+        .map((site) => site.id)
+        .toSet();
+    return [
+      for (final id in widget.store.sourceOrder)
+        if (generalIds.contains(id)) SourceSite.byId(id),
+    ];
+  }
+
+  Future<void> _saveGeneralOrder(List<String> generalOrder) async {
+    setState(() {
+      _pendingGeneralOrder = List<String>.of(generalOrder);
+      _error = null;
+    });
+    // Merge back into the full per-profile order, keeping advanced
+    // sources in their existing slots.
+    final generalIds = generalOrder.toSet();
+    var next = 0;
+    final merged = [
+      for (final id in widget.store.sourceOrder)
+        if (generalIds.contains(id)) generalOrder[next++] else id,
+    ];
+    try {
+      await widget.store.setSourceOrder(merged);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _error = sourceManagementErrorMessage(error));
+      }
+    } finally {
+      if (mounted) setState(() => _pendingGeneralOrder = null);
+    }
+  }
+
+  void _reorderGeneral(int oldIndex, int newIndex) {
+    final order = _visibleGeneralSources.map((site) => site.id).toList();
+    if (oldIndex < 0 || oldIndex >= order.length) return;
+    if (newIndex > oldIndex) newIndex--;
+    final target = newIndex.clamp(0, order.length - 1).toInt();
+    if (target == oldIndex) return;
+    final moved = order.removeAt(oldIndex);
+    order.insert(target, moved);
+    unawaited(_saveGeneralOrder(order));
+  }
+
+  void _moveGeneralSource(int index, int delta) {
+    final order = _visibleGeneralSources.map((site) => site.id).toList();
+    final target = index + delta;
+    if (index < 0 || index >= order.length ||
+        target < 0 || target >= order.length) {
+      return;
+    }
+    final moved = order.removeAt(index);
+    order.insert(target, moved);
+    unawaited(_saveGeneralOrder(order));
+  }
+
   FocusNode _advancedSourceFocus(String sourceId) =>
       _advancedFocusNodes.putIfAbsent(sourceId, () {
         final node = FocusNode(debugLabel: 'source-management-$sourceId');
@@ -339,6 +404,62 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       if (wasShortPress &&
           (_advancedSourceFocus(source.id).hasFocus ||
               _advancedSwitchFocus(source.id).hasFocus)) {
+        unawaited(_toggle(source, !_switchValue(source)));
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  KeyEventResult _generalSourceKey(
+    SourceSite source,
+    int index,
+    KeyEvent event,
+  ) {
+    if (!AppLayout.isTelevision(context)) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final selectedId = _tvSelectedReorderSourceId;
+    if (selectedId != null) {
+      if ((key == LogicalKeyboardKey.escape ||
+              key == LogicalKeyboardKey.goBack) &&
+          event is KeyDownEvent) {
+        setState(() => _tvSelectedReorderSourceId = null);
+        return KeyEventResult.handled;
+      }
+      if (_isTvConfirmKey(key) && event is KeyDownEvent) {
+        setState(() => _tvSelectedReorderSourceId = null);
+        return KeyEventResult.handled;
+      }
+      if ((key == LogicalKeyboardKey.arrowUp ||
+              key == LogicalKeyboardKey.arrowDown) &&
+          (event is KeyDownEvent || event is KeyRepeatEvent)) {
+        if (selectedId == source.id) {
+          _moveGeneralSource(
+            index,
+            key == LogicalKeyboardKey.arrowUp ? -1 : 1,
+          );
+        }
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (!_isTvConfirmKey(key)) return KeyEventResult.ignored;
+    if (event is KeyDownEvent) {
+      _tvReorderHoldTimer?.cancel();
+      _tvPendingReorderSourceId = source.id;
+      _tvReorderHoldTimer = Timer(const Duration(milliseconds: 500), () {
+        if (!mounted || _tvPendingReorderSourceId != source.id) return;
+        _tvPendingReorderSourceId = null;
+        setState(() => _tvSelectedReorderSourceId = source.id);
+      });
+      return KeyEventResult.handled;
+    }
+    if (event is KeyRepeatEvent) return KeyEventResult.handled;
+    if (event is KeyUpEvent) {
+      final wasShortPress = _tvPendingReorderSourceId == source.id;
+      _tvPendingReorderSourceId = null;
+      _tvReorderHoldTimer?.cancel();
+      if (wasShortPress) {
         unawaited(_toggle(source, !_switchValue(source)));
       }
       return KeyEventResult.handled;
@@ -443,8 +564,17 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
 
   Widget _sourceTile(
     SourceSite source, {
+    required int index,
     FocusNode? focusNode,
-  }) => AnimatedContainer(
+  }) {
+    final selectedForReorder = _tvSelectedReorderSourceId == source.id;
+    return ReorderableDelayedDragStartListener(
+      key: ValueKey('reorderable-general-source-${source.id}'),
+      index: index,
+      child: Focus(
+        canRequestFocus: false,
+        onKeyEvent: (node, event) => _generalSourceKey(source, index, event),
+        child: AnimatedContainer(
     duration: const Duration(milliseconds: 140),
     margin: const EdgeInsets.symmetric(vertical: 2),
     padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -462,11 +592,16 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       focusNode: focusNode,
       contentPadding: EdgeInsets.zero,
       title: Text(uiTraditional(source.name)),
-      subtitle: Text(_sourceDescription(source)),
       value: _switchValue(source),
-      onChanged: _busy ? null : (value) => _toggle(source, value),
-    ),
-  );
+        onChanged: _busy ? null : (value) => _toggle(source, value),
+        subtitle: selectedForReorder
+            ? const Text('已選取排序：使用遙控器方向鍵移動，按確認完成')
+            : Text(_sourceDescription(source)),
+      ),
+        ),
+      ),
+    );
+  }
 
   // Bundled general sources already carry Traditional descriptions whose
   // 動漫 wording must not be converted back to 動畫.
@@ -560,9 +695,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final general = SourceSite.primaryValues
-        .where((source) => SourceSite.isAvailable(source.id))
-        .toList();
+    final general = _visibleGeneralSources;
     final generalNames = general.map((source) => source.name).join('、');
     return AnimatedBuilder(
       animation: widget.store,
@@ -592,13 +725,27 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
               '預設開啟 ${general.length} 個一般片源：${generalNames}。關閉片源只會將其隱藏，不會刪除收藏及觀看紀錄。',
             ),
             const SizedBox(height: 8),
-            for (var index = 0; index < general.length; index++)
-              _sourceTile(
+            Text(
+              AppLayout.isTelevision(context)
+                  ? '長按整個片源列選取，再使用遙控器方向鍵移動；短按確認可切換開關。'
+                  : '長按整個片源列即可拖曳移動；短按右側開關可切換片源。',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            ReorderableListView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              buildDefaultDragHandles: false,
+              itemCount: general.length,
+              onReorder: _reorderGeneral,
+              itemBuilder: (context, index) => _sourceTile(
                 general[index],
+                index: index,
                 focusNode: AppLayout.isTelevision(context)
                     ? _generalSourceFocus(general[index].id)
                     : null,
               ),
+            ),
             if (hasAdvancedSources) ...[
               const Divider(height: 28),
               if (unlocked) ...[
