@@ -346,7 +346,7 @@ void main() {
   );
 
   testWidgets(
-    'iPhone-sized source list keeps other switches active during one pending write',
+    'switch reacts immediately while write is pending, others stay active',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final store = testStore(await SharedPreferences.getInstance());
@@ -388,7 +388,10 @@ void main() {
       await tester.tap(first);
       await tester.pump();
 
-      expect(tester.widget<SwitchListTile>(first).onChanged, isNull);
+      // Optimistic: the tapped switch flips immediately and stays
+      // tappable while persistence runs in the background.
+      expect(tester.widget<SwitchListTile>(first).value, isFalse);
+      expect(tester.widget<SwitchListTile>(first).onChanged, isNotNull);
       expect(tester.widget<SwitchListTile>(other).onChanged, isNotNull);
       expect(tester.widget<SwitchListTile>(other).value, isTrue);
       expect(identical(tester.element(other), otherElement), isTrue);

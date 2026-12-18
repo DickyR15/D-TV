@@ -55,6 +55,16 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   List<String>? _pendingAdvancedOrder;
   bool _initialFocusScheduled = false;
   final Set<String> _busySourceIds = <String>{};
+  // Optimistic switch values: the thumb reacts on tap while the
+  // serialized store commit (snapshot write) runs in the background.
+  // A per-source sequence keeps a stale completion from clearing a
+  // newer pending value when toggled rapidly.
+  final Map<String, bool> _pendingSwitchValues = <String, bool>{};
+  final Map<String, int> _switchSequences = <String, int>{};
+
+  bool _switchValue(SourceSite source) =>
+      _pendingSwitchValues[source.id] ??
+      widget.store.sourceEnabled(source.id);
   String? _error;
 
   void _onFocusChanged() {
@@ -170,8 +180,12 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   }
 
   Future<void> _toggle(SourceSite source, bool enabled) async {
-    if (_busy || _busySourceIds.contains(source.id)) return;
+    if (_busy) return;
+    final sequence = (_switchSequences[source.id] ?? 0) + 1;
+    _switchSequences[source.id] = sequence;
+    // React immediately; persistence happens in the background.
     setState(() {
+      _pendingSwitchValues[source.id] = enabled;
       _busySourceIds.add(source.id);
       _error = null;
     });
@@ -179,10 +193,18 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       final update = widget.updateSourceEnabled ?? widget.store.setSourceEnabled;
       await update(source.id, enabled);
     } catch (error) {
-      if (mounted) setState(() => _error = sourceManagementErrorMessage(error));
+      if (mounted && _switchSequences[source.id] == sequence) {
+        setState(() {
+          _pendingSwitchValues.remove(source.id);
+          _error = sourceManagementErrorMessage(error);
+        });
+      }
     } finally {
-      if (mounted) {
-        setState(() => _busySourceIds.remove(source.id));
+      if (mounted && _switchSequences[source.id] == sequence) {
+        setState(() {
+          _pendingSwitchValues.remove(source.id);
+          _busySourceIds.remove(source.id);
+        });
       }
     }
   }
@@ -297,7 +319,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
 
     if (!_isTvConfirmKey(key)) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {
-      if (_busy || _ordering || _busySourceIds.contains(source.id)) {
+      if (_busy || _ordering) {
         return KeyEventResult.handled;
       }
       _tvReorderHoldTimer?.cancel();
@@ -317,7 +339,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       if (wasShortPress &&
           (_advancedSourceFocus(source.id).hasFocus ||
               _advancedSwitchFocus(source.id).hasFocus)) {
-        unawaited(_toggle(source, !widget.store.sourceEnabled(source.id)));
+        unawaited(_toggle(source, !_switchValue(source)));
       }
       return KeyEventResult.handled;
     }
@@ -332,7 +354,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     final hasFocus = isTelevision &&
         (rowFocus!.hasFocus || switchFocus!.hasFocus);
     final colors = Theme.of(context).colorScheme;
-    final enabled = widget.store.sourceEnabled(source.id);
+    final enabled = _switchValue(source);
     final subtitle = selectedForReorder
         ? '已選取排序：使用遙控器方向鍵移動，按確認完成'
         : hasFocus
@@ -394,7 +416,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
               key: ValueKey('source-switch-${source.id}'),
               focusNode: switchFocus,
               value: enabled,
-              onChanged: _busy || _ordering || _busySourceIds.contains(source.id)
+              onChanged: _busy || _ordering
                   ? null
                   : (value) => _toggle(source, value),
             ),
@@ -441,10 +463,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       contentPadding: EdgeInsets.zero,
       title: Text(uiTraditional(source.name)),
       subtitle: Text(_sourceDescription(source)),
-      value: widget.store.sourceEnabled(source.id),
-      onChanged: _busy || _busySourceIds.contains(source.id)
-          ? null
-          : (value) => _toggle(source, value),
+      value: _switchValue(source),
+      onChanged: _busy ? null : (value) => _toggle(source, value),
     ),
   );
 
