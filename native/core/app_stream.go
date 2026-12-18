@@ -531,6 +531,19 @@ func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStrea
 }
 
 func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStreamSession, body, base string) (string, error) {
+	// Conservative VOD ad stripping (see app_stream_adstrip.go). Fail-open:
+	// any doubt returns the original playlist. The log records only how
+	// many blocks/seconds were removed, never URLs.
+	if stream.downloader == nil || !stream.downloader.stripAdsDisabled.Load() {
+		if stripped, blocks, seconds := stripHLSAds(body, base); blocks > 0 {
+			body = stripped
+			if stream.downloader != nil && session != nil {
+				stream.nativeLog(
+					nativeStreamDiagnostic{session: session.diagnosticID, asset: "playlist", started: time.Now()},
+					"ad_strip", "", fmt.Sprintf("blocks=%d seconds=%.1f", blocks, seconds), 0, "")
+			}
+		}
+	}
 	var output []string
 	nextPlaylist := false
 	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")

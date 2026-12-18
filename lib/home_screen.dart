@@ -44,6 +44,18 @@ const _androidPlayerEngine = String.fromEnvironment(
   defaultValue: 'mpv_embed',
 );
 
+/// Search placeholder naming the sources actually being searched
+/// (e.g. 搜尋4K影視 on that source, 搜尋紅果 on Hongguo), instead of a
+/// fixed 搜尋短劇 that is wrong on general movie/TV sources.
+String searchPlaceholderForSources(List<SourceSite> sources) {
+  final online = sources.where((source) => source.onlineSearch).toList();
+  if (online.isEmpty) return '篩選本機已更新劇庫';
+  final names = online.map((source) => uiTraditional(source.name)).join('、');
+  return online.length == sources.length
+      ? '搜尋$names'
+      : '搜尋$names及本機劇庫';
+}
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.repository, required this.store});
   final AppRepository repository;
@@ -169,18 +181,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return widget.repository.suggestions;
   }
 
-  String get _searchHint {
-    final online = _group.sources
-        .where((source) => source.onlineSearch)
-        .toList();
-    if (online.isEmpty) {
-      return '篩選本機已更新劇庫';
-    }
-    final names = online.map((source) => uiTraditional(source.name)).join('、');
-    return online.length == _group.sources.length
-        ? '搜尋$names'
-        : '搜尋$names及本機劇庫';
-  }
+  String get _searchHint => searchPlaceholderForSources(_group.sources);
 
   String get _category => _categorySelections[_group.id] ?? '';
   bool get _isDuoduoCatalog =>
@@ -781,8 +782,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         title: _group.id == 'all'
             ? '搜尋可用片源'
             : _onlineSearch
-            ? '搜尋${uiTraditional(_group.name)}短劇'
-            : '篩選目前已載入的短劇',
+            ? _searchHint
+            : '篩選目前已載入的影片',
         recentSearches: widget.store.recentSearches,
         onCancel: () => unawaited(widget.repository.cancelSuggestions()),
         onPhoneSearch: () => unawaited(_openPhoneSearch()),
@@ -2185,7 +2186,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: television
                       ? RemoteTarget(
                           key: const ValueKey('tv-search-trigger'),
-                          label: '搜尋短劇',
+                          label: _searchHint,
                           onPressed: _televisionSearch,
                           padding: EdgeInsets.zero,
                           radius: 14,
@@ -2205,7 +2206,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 const Icon(Icons.search_rounded),
                                 const SizedBox(width: 10),
                                 Text(
-                                  '搜尋短劇',
+                                  _searchHint,
                                   style: TextStyle(
                                     fontSize: 16,
                                     color: Theme.of(
@@ -2223,7 +2224,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           onChanged: _searchChanged,
                           onSubmitted: _submitHeaderSearch,
                           decoration: InputDecoration(
-                            hintText: '搜尋短劇',
+                            hintText: _searchHint,
                             prefixIcon: const Icon(Icons.search_rounded),
                             isDense: true,
                             filled: true,
@@ -3394,7 +3395,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     )
                   : items.isEmpty
                   ? StatusPanel(
-                      title: '沒有找到符合的短劇',
+                      title: '沒有找到符合的影片',
                       message: _hideVip
                           ? '可以換個搜尋詞，或顯示 VIP 內容。'
                           : widget.store.sources.length > 1

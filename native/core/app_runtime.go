@@ -87,6 +87,10 @@ type Downloader struct {
 	compatibilityLastError        string
 	compatibilityOrigin           string
 	compatibilityStartupVerified  atomic.Bool
+	// stripAdsDisabled is set from the playback preference on every
+	// resolve/preload/handoff/cast request; the zero value keeps the
+	// default (stripping enabled) before the first request arrives.
+	stripAdsDisabled              atomic.Bool
 	hongguoRemoteMu               sync.RWMutex
 	hongguoRemoteRefreshMu        sync.Mutex
 	hongguoRemotePackage          hongguoSignedPublicPackage
@@ -165,6 +169,7 @@ type nativeInput struct {
 	Chapter                     Chapter                 `json:"chapter"`
 	Index                       int                     `json:"index"`
 	Quality                     int                     `json:"quality"`
+	StripAds                    *bool                   `json:"stripAds"`
 	Session                     string                  `json:"session"`
 	Sequence                    int64                   `json:"sequence"`
 	Device                      string                  `json:"device"`
@@ -633,6 +638,12 @@ func nativeDispatch(input nativeInput) (any, error) {
 		}
 		defer finish()
 		ctx = work
+	}
+	switch input.Action {
+	case "resolve", "fallback", "preload", "prepareHandoff", "cast":
+		if input.StripAds != nil {
+			engine.downloader.stripAdsDisabled.Store(!*input.StripAds)
+		}
 	}
 	switch input.Action {
 	case "catPawRuntimeProbe":

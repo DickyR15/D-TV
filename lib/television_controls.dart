@@ -33,6 +33,8 @@ class TelevisionControls extends StatefulWidget {
     required this.onEpisodes,
     required this.onSettings,
     required this.onBack,
+    this.onPush,
+    this.pushBlocked = false,
     this.enhancement,
     this.playbackGeneration = 0,
     this.showClock = true,
@@ -49,6 +51,12 @@ class TelevisionControls extends StatefulWidget {
   final Future<void> Function() onEpisodes;
   final Future<void> Function() onSettings;
   final VoidCallback onBack;
+
+  /// Cast entry (remote-focusable). For encrypted titles it is
+  /// labelled 不可投屏 and tapping explains why; otherwise it opens
+  /// the same device picker as the touch controls.
+  final Future<void> Function()? onPush;
+  final bool pushBlocked;
   final VideoEnhancementController? enhancement;
   final int playbackGeneration;
   final bool showClock;
@@ -64,6 +72,7 @@ class TelevisionControlsState extends State<TelevisionControls> {
   final _episodes = FocusNode(debugLabel: 'tv-player-episodes');
   final _diary = FocusNode(debugLabel: 'tv-player-diary');
   final _settings = FocusNode(debugLabel: 'tv-player-settings');
+  final _push = FocusNode(debugLabel: 'tv-player-push');
   final _progress = FocusNode(debugLabel: 'tv-player-progress');
   final _subscriptions = <StreamSubscription<dynamic>>[];
   Timer? _hideTimer;
@@ -400,6 +409,7 @@ class TelevisionControlsState extends State<TelevisionControls> {
       _episodes,
       _diary,
       _settings,
+      _push,
       _progress,
     ]) {
       node.dispose();
@@ -685,6 +695,19 @@ class TelevisionControlsState extends State<TelevisionControls> {
                                     },
                                   );
                                 },
+                              ),
+                            if (widget.onPush != null)
+                              RemoteButton(
+                                key: const ValueKey('tv-push'),
+                                label: widget.pushBlocked ? '不可投屏' : '投屏',
+                                icon: widget.pushBlocked
+                                    ? Icons.cast_connected_rounded
+                                    : Icons.cast_rounded,
+                                focusNode: _push,
+                                onPressed: widget.enabled
+                                    ? () =>
+                                          _openPanel(widget.onPush!, _push)
+                                    : null,
                               ),
                             RemoteButton(
                               key: const ValueKey('tv-settings'),

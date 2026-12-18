@@ -56,6 +56,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
       widget.store.playbackPreferences.desktopAlwaysOnTop;
   late bool _showTelevisionClock =
       widget.store.playbackPreferences.showTelevisionClock;
+  late bool _stripAds = widget.store.playbackPreferences.stripAds;
   bool _pictureInPictureSupported = false;
   bool _playbackValuesInitialized = false;
   bool? _compatibleRendering;
@@ -144,6 +145,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
           desktopAlwaysOnTop: _desktopAlwaysOnTop,
           showTelevisionClock: _showTelevisionClock,
           autoFullscreen: _autoFullscreen,
+          stripAds: _stripAds,
         ),
       );
       if (mounted) onSaved?.call();
@@ -217,6 +219,11 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
 
   void _updateDesktopAlwaysOnTop(bool value) {
     setState(() => _desktopAlwaysOnTop = value);
+    unawaited(_persistPreferences());
+  }
+
+  void _updateStripAds(bool value) {
+    setState(() => _stripAds = value);
     unawaited(_persistPreferences());
   }
 
@@ -415,6 +422,14 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
               subtitle: const Text('提前取得下一集的播放資料與網址，不會下載整集影片'),
               value: _preloadEnabled,
               onChanged: _updatePreload,
+            ),
+            SwitchListTile(
+              key: const ValueKey('playback-strip-ads'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('剔除插播廣告'),
+              subtitle: const Text('保守移除影片中短暫插入的廣告片段；不確定時原樣播放，不影響正常內容'),
+              value: _stripAds,
+              onChanged: _updateStripAds,
             ),
             SwitchListTile(
               key: const ValueKey('playback-auto-advance'),

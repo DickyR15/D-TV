@@ -290,6 +290,8 @@ class NativeRepository extends AppRepository {
   final Future<Map<String, dynamic>> Function(Map<String, dynamic> input)?
   testCallOverride;
   LocalStore? access;
+
+  bool get _stripAds => access?.playbackPreferences.stripAds ?? true;
   final _readOwner = DateTime.now().microsecondsSinceEpoch.toString();
   int _readSequence = 0;
   int _preloadGeneration = 0;
@@ -329,6 +331,7 @@ class NativeRepository extends AppRepository {
       if (episode != null) 'chapter': episode.raw,
       if (episode != null) 'index': episode.number,
       'quality': quality,
+      'stripAds': _stripAds,
       'startMs': startMs,
     });
   }
@@ -349,6 +352,7 @@ class NativeRepository extends AppRepository {
       'chapter': episode.raw,
       'index': episode.number,
       'quality': quality,
+      'stripAds': _stripAds,
       'force': access != null && !access!.canDownload,
     });
     return PlaybackPlan.fromJson(data);
@@ -476,6 +480,7 @@ class NativeRepository extends AppRepository {
         'chapter': episode.raw,
         'index': episode.number,
         'quality': quality,
+        'stripAds': _stripAds,
         'force': online || access?.canDownload == false,
       }),
     );
@@ -1941,6 +1946,7 @@ class NativeRepository extends AppRepository {
         'chapter': episode.raw,
         'index': episode.number,
         'quality': quality,
+        'stripAds': _stripAds,
         'sequence': sequence,
       }),
     );
@@ -1951,6 +1957,7 @@ class NativeRepository extends AppRepository {
       PlaybackPlan.fromJson(
         await _call({
           'action': 'fallback',
+          'stripAds': _stripAds,
           'session': current.session,
           'sequence': ++_playbackSequence,
         }),
@@ -2117,6 +2124,7 @@ class NativeRepository extends AppRepository {
         'chapter': episode.raw,
         'index': episode.number,
         'quality': quality,
+        'stripAds': _stripAds,
         'force': true,
         'sequence': sequence,
       }),

@@ -19,6 +19,7 @@ import 'pure_core_adapter.dart';
 import 'episode_browser.dart';
 import 'playback_preloader.dart';
 import 'tmdb_cast.dart';
+import 'cast_cache.dart';
 
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
@@ -261,6 +262,25 @@ class _DetailScreenState extends State<DetailScreen> {
         !widget.store.allowsSource(drama.source)) {
       return;
     }
+    // Persistent device-local cache (title + year): a hit paints the
+    // row instantly with no lookup. Miss/expiry/corruption all fall
+    // through to the normal query below.
+    final cache = CastPersistentCache(widget.store.preferences);
+    final cached = await cache.read(drama);
+    if (cached != null) {
+      if (mounted &&
+          generation == _generation &&
+          _profileEpoch == widget.store.profileEpoch &&
+          _activeDrama.id == drama.id) {
+        setState(() {
+          _castLoading = false;
+          _cast = cached.items;
+          _castSource = cached.source;
+        });
+      }
+      return;
+    }
+    if (!mounted || generation != _generation) return;
     // Show site-supplied actors immediately; TMDB/Douban replaces
     // them with avatars when it returns.
     final immediate = siteActorsFromTags(drama.tags);
@@ -289,6 +309,7 @@ class _DetailScreenState extends State<DetailScreen> {
       _cast = cast;
       _castSource = result.source;
     });
+    unawaited(cache.write(drama, result));
   }
 
   void _prepareDetailPlayback(Drama drama, List<Episode> episodes, int index) {

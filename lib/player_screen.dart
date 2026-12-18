@@ -2515,6 +2515,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
+  /// Encrypted (CENC) playback: Cast/DLNA receivers cannot decrypt,
+  /// so the cast entry is marked 不可投屏 up front and tapping it
+  /// explains why instead of starting device discovery.
+  bool get _castBlocked => _plan?.decryptionKey.isNotEmpty ?? false;
+
   Future<void> _pushToDevice() async {
     if (_panelOpen ||
         _closed ||
@@ -2525,6 +2530,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     // iOS投屏入口已依需求移除；裝置互聯僅負責收藏與觀看進度同步。
     if (Platform.isIOS) return;
+    if (_castBlocked) {
+      _interactions.cancel();
+      setState(() => _panelOpen = true);
+      try {
+        await showEncryptedCastBlockedDialog(context);
+      } finally {
+        if (mounted && !_closed) setState(() => _panelOpen = false);
+      }
+      return;
+    }
     final generation = _generation;
     final index = _index;
     bool current() =>
@@ -2621,7 +2636,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           throw StateError('目前片源無法取得可投放的播放網址');
         }
         if (plan.local || plan.decryptionKey.isNotEmpty) {
-          throw StateError('此影片為加密內容（如紅果），Google Cast/DLNA 無法解密播放；請改用非加密片源投屏，或直接在電視盒安裝 D-TV 播放');
+          throw StateError('此影片為加密內容（如紅果），Google Cast/DLNA 無法解密播放；請改用裝置互聯在另一台裝置的 D-TV 接續播放，或改選非加密片源投屏');
         }
         await GoogleCastController.instance.play(
           deviceJson: device.payload,
@@ -6426,6 +6441,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final title = uiTraditional(
       '${uiTraditional(widget.detail.drama.title)} · 第 ${widget.detail.episodes[_index].number} 集'
       '${_plan?.local == true ? ' · 本機' : ''}'
+      '${_castBlocked ? ' · 不可投屏' : ''}'
       '${widget.detail.episodes[_index].vip ? ' · VIP 試看' : ''}',
     );
     final hideOverlayForPictureInPicture =
@@ -6457,6 +6473,13 @@ class _PlayerScreenState extends State<PlayerScreen>
             onEpisodes: () => _televisionEpisodes(context),
             onSettings: () => _televisionSettings(context),
             onBack: _back,
+            onPush:
+                !Platform.isIOS &&
+                    widget.mediaId == null &&
+                    !widget.desktopMiniPlayer
+                ? _pushToDevice
+                : null,
+            pushBlocked: _castBlocked,
           )
         : PlayerControls(
             player: _player,
@@ -6507,6 +6530,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     !widget.desktopMiniPlayer
                 ? _pushToDevice
                 : null,
+            pushBlocked: _castBlocked,
             onPictureInPicture: _canUsePictureInPicture
                 ? _enterPictureInPicture
                 : _desktopMiniPlayerSupported
