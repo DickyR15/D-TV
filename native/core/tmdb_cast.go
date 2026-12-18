@@ -51,6 +51,7 @@ type tmdbCastMember struct {
 type tmdbCastResult struct {
 	Configured bool             `json:"configured"`
 	Status     string           `json:"status"` // unconfigured | ok | no_match | error | ineligible
+	Source     string           `json:"source,omitempty"` // tmdb | douban
 	Items      []tmdbCastMember `json:"items"`
 }
 
@@ -129,12 +130,9 @@ func (engine *nativeEngine) nativeTMDBCast(ctx context.Context, drama nativeDram
 		return empty("ineligible", tmdbCredential() != "")
 	}
 	key := tmdbCredential()
-	if key == "" {
-		return empty("unconfigured", false)
-	}
 	title := tmdbSearchTitle(drama.Title)
 	if title == "" {
-		return empty("no_match", true)
+		return empty("no_match", key != "")
 	}
 	year := tmdbDramaYear(drama)
 	cacheKey := canonicalProviderSource(drama.Source) + "|" + drama.ID + "|" + title + "|" + year
@@ -143,11 +141,37 @@ func (engine *nativeEngine) nativeTMDBCast(ctx context.Context, drama nativeDram
 	}
 	client := tmdbHTTPClient(engine)
 	if client == nil {
-		return empty("error", true)
+		return empty("error", key != "")
 	}
-	work, cancel := context.WithTimeout(ctx, 12*time.Second)
+	work, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	result := tmdbLookupCast(work, client, key, drama, title, year)
+	var result tmdbCastResult
+	if key != "" {
+		result = tmdbLookupCast(work, client, key, drama, title, year)
+		if result.Status == "ok" {
+			result.Source = "tmdb"
+		}
+	} else {
+		result = empty("unconfigured", false)
+	}
+	// Douban fallback: Chinese-language titles (short dramas, web
+	// dramas) often have thin TMDB coverage, so when TMDB has no
+	// match, errors, or returns too few cast members, consult
+	// Douban's public mobile endpoints. Only with a configured TMDB
+	// credential: without staging the cast row stays fail-closed and
+	// no network request is made at all. Any Douban failure
+	// (including a login/verification wall) fails closed and the
+	// TMDB result stands.
+	if key != "" && len(result.Items) < 3 {
+		if items := doubanLookupCast(work, client, drama, title, year); len(items) > len(result.Items) {
+			result = tmdbCastResult{
+				Configured: key != "",
+				Status:     "ok",
+				Source:     "douban",
+				Items:      items,
+			}
+		}
+	}
 	if result.Status == "ok" || result.Status == "no_match" {
 		tmdbCachePut(cacheKey, result)
 	}
@@ -505,4 +529,158 @@ func tmdbGetJSON(ctx context.Context, client *http.Client, key, path string, que
 		return errors.New("tmdb response invalid")
 	}
 	return nil
+}
+
+// ---- Douban cast fallback ----
+//
+// Public mobile endpoints only (the same Rexxar API the poster repair
+// already uses): subject_suggest for title search and
+// /rexxar/api/v2/movie/{id}/celebrities for actors with avatars and
+// characters. No login, no verification-wall bypass: a non-200 or
+// malformed reply yields no cast and the detail page is unaffected.
+// Requests are serialized with a minimum interval and results ride
+// the shared in-memory cast cache.
+
+var doubanCastGate = struct {
+	sync.Mutex
+	last time.Time
+}{}
+
+func doubanCastThrottle(ctx context.Context) error {
+	doubanCastGate.Lock()
+	defer doubanCastGate.Unlock()
+	if wait := 600*time.Millisecond - time.Since(doubanCastGate.last); wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	doubanCastGate.last = time.Now()
+	return nil
+}
+
+func doubanCastGetJSON(ctx context.Context, client *http.Client, address string, target any) error {
+	if err := doubanCastThrottle(ctx); err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("User-Agent", doubanMobileUserAgent)
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Referer", "https://m.douban.com/movie/")
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return errors.New("douban request rejected")
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20+1))
+	if err != nil || len(body) > 2<<20 {
+		return errors.New("douban response unreadable")
+	}
+	return json.Unmarshal(body, target)
+}
+
+// doubanSubjectID resolves the Douban subject for a drama: the
+// source-supplied DoubanID when present (Duoduo carries one), else a
+// title search scored like the TMDB matcher (exact title, year breaks
+// ties) so a same-named different work does not borrow another cast.
+func doubanSubjectID(ctx context.Context, client *http.Client, drama nativeDrama, title, year string) string {
+	if validDoubanSubjectID(drama.DoubanID) {
+		return strings.TrimSpace(drama.DoubanID)
+	}
+	var rows []struct {
+		Title string `json:"title"`
+		Year  string `json:"year"`
+		ID    string `json:"id"`
+	}
+	address := "https://movie.douban.com/j/subject_suggest?q=" + url.QueryEscape(title)
+	if err := doubanCastGetJSON(ctx, client, address, &rows); err != nil {
+		return ""
+	}
+	// Canonicalize traditional/simplified variants on both sides:
+	// source titles are often traditional while Douban titles are
+	// simplified, and an exact-byte comparison would never match.
+	best, bestScore := "", -1
+	for _, row := range rows {
+		if !validDoubanSubjectID(row.ID) {
+			continue
+		}
+		score, ok := tmdbCandidateScore(tmdbSearchCandidate{
+			Title: hongguoSearchText(row.Title),
+			Year:  bangumiPosterYear(row.Year),
+		}, hongguoSearchText(title), year)
+		if ok && score > bestScore {
+			best, bestScore = row.ID, score
+		}
+	}
+	return best
+}
+
+var doubanAvatarHostPattern = regexp.MustCompile(`^img\d+\.doubanio\.com$`)
+
+// doubanAvatarURL allowlists Douban's photo CDN hosts; anything else
+// yields no avatar and the UI shows the surname-initial circle.
+func doubanAvatarURL(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" ||
+		!doubanAvatarHostPattern.MatchString(parsed.Host) ||
+		!strings.HasPrefix(parsed.Path, "/view/") {
+		return ""
+	}
+	parsed.RawQuery = ""
+	return parsed.String()
+}
+
+func doubanLookupCast(ctx context.Context, client *http.Client, drama nativeDrama, title, year string) []tmdbCastMember {
+	subjectID := doubanSubjectID(ctx, client, drama, title, year)
+	if subjectID == "" {
+		return nil
+	}
+	var payload struct {
+		Actors []struct {
+			Name      string `json:"name"`
+			Character string `json:"character"`
+			Avatar    struct {
+				Large  string `json:"large"`
+				Normal string `json:"normal"`
+			} `json:"avatar"`
+		} `json:"actors"`
+	}
+	address := doubanMobileDetailURL + url.PathEscape(subjectID) + "/celebrities"
+	if err := doubanCastGetJSON(ctx, client, address, &payload); err != nil {
+		return nil
+	}
+	items := []tmdbCastMember{}
+	seen := map[string]bool{}
+	for _, row := range payload.Actors {
+		name := strings.TrimSpace(row.Name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		character := strings.TrimSpace(row.Character)
+		character = strings.TrimSpace(strings.TrimPrefix(character, "饰"))
+		character = strings.TrimSpace(strings.TrimPrefix(character, "飾"))
+		avatar := doubanAvatarURL(row.Avatar.Large)
+		if avatar == "" {
+			avatar = doubanAvatarURL(row.Avatar.Normal)
+		}
+		items = append(items, tmdbCastMember{
+			Name:       name,
+			Character:  character,
+			ProfileURL: avatar,
+		})
+		if len(items) >= tmdbCastLimit {
+			break
+		}
+	}
+	return items
 }

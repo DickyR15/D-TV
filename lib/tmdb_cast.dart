@@ -39,18 +39,28 @@ bool tmdbCastEligibleSource(String source) => const {
   'jisuzhuiju',
 }.contains(source);
 
-/// Allowlist for avatar URLs: only the TMDB image CDN over HTTPS.
-/// Anything else is dropped so the UI falls back to the initial avatar
-/// instead of loading an arbitrary host from metadata.
+/// Allowlist for avatar URLs: only the TMDB image CDN and Douban's
+/// photo CDN over HTTPS. Anything else is dropped so the UI falls
+/// back to the initial avatar instead of loading an arbitrary host
+/// from metadata.
 String tmdbAvatarUrl(String value) {
   final uri = Uri.tryParse(value.trim());
-  if (uri == null ||
-      uri.scheme != 'https' ||
-      uri.host != 'image.tmdb.org' ||
-      !uri.path.startsWith('/t/p/')) {
-    return '';
-  }
+  if (uri == null || uri.scheme != 'https') return '';
+  final tmdb = uri.host == 'image.tmdb.org' && uri.path.startsWith('/t/p/');
+  final douban =
+      RegExp(r'^img\d+\.doubanio\.com$').hasMatch(uri.host) &&
+      uri.path.startsWith('/view/');
+  if (!tmdb && !douban) return '';
   return uri.toString();
+}
+
+/// Cast lookup result with its data source for attribution:
+/// 'tmdb' or 'douban' (fallback when TMDB coverage is thin).
+class CastResult {
+  const CastResult(this.items, this.source);
+  final List<TmdbCastMember> items;
+  final String source;
+  static const empty = CastResult([], '');
 }
 
 /// Surname-initial shown in the circular placeholder avatar: the first
@@ -68,15 +78,17 @@ String castInitial(String name) {
 const tmdbAttributionNotice =
     '演員資料來源：TMDB。This product uses the TMDB API but is not '
     'endorsed or certified by TMDB.';
+const doubanAttributionNotice = '演員資料來源：豆瓣。';
 
 /// Horizontal main-cast row for the detail page, modelled on the Hope
 /// detail layout: circular avatar (photo or surname initial), actor
 /// name, and character underneath. Items are focusable so a TV remote
 /// can scroll the row; activating one does nothing.
 class TmdbCastRow extends StatelessWidget {
-  const TmdbCastRow({super.key, required this.cast});
+  const TmdbCastRow({super.key, required this.cast, this.source = 'tmdb'});
 
   final List<TmdbCastMember> cast;
+  final String source;
 
   @override
   Widget build(BuildContext context) {
@@ -116,7 +128,9 @@ class TmdbCastRow extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           Text(
-            tmdbAttributionNotice,
+            source == 'douban'
+                ? doubanAttributionNotice
+                : tmdbAttributionNotice,
             style: TextStyle(color: colors.onSurfaceVariant, fontSize: 11),
           ),
         ],

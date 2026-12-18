@@ -759,11 +759,16 @@ func nativeDispatch(input nativeInput) (any, error) {
 		items, err := engine.nativeCategories(ctx, input.Source, input.Force)
 		return map[string]any{"items": items}, err
 	case "catalogFilters":
-		// Only manifest preset sources expose remote sort/filter groups;
-		// native sources (hanxiaoquan/ikanbot included) sort locally over
-		// loaded metadata, so they return no groups instead of inventing
-		// site parameters that were not verified.
+		// Manifest preset sources expose the module's remote groups and
+		// Duoduo exposes its verified year/area/class groups; other
+		// native sources sort/filter locally over loaded metadata, so
+		// they return no groups instead of inventing site parameters
+		// that were not verified (hanxiaoquan's site sort/year lives
+		// behind a browser-verification wall and is not bypassed).
 		source := canonicalProviderSource(input.Source)
+		if source == sourceDuoduo {
+			return map[string]any{"items": duoduoFilterGroups()}, nil
+		}
 		if !isManifestPresetSource(source) {
 			return map[string]any{"items": []catalogFilterGroup{}}, nil
 		}
@@ -860,8 +865,19 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			return nativeCatalogResult{}, errors.New(manifestSourceName(source) + "篩選選項無效")
 		}
 	}
+	duoduoFilters := map[string]string{}
+	if source == sourceDuoduo && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				duoduoFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validDuoduoFilters(duoduoFilters) {
+			return nativeCatalogResult{}, errors.New("多多追劇篩選選項無效")
+		}
+	}
 	bypassUnsortedDuoduoCache :=
-		source == sourceDuoduo && query == "" && duoduoSort != "hits" ||
+		source == sourceDuoduo && query == "" && (duoduoSort != "hits" || len(duoduoFilters) > 0) ||
 			len(manifestFilters) > 0
 	if query == "" && !bypassUnsortedDuoduoCache {
 		if retried, err := engine.retryCatalogSave(); retried {
@@ -1099,7 +1115,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	case sourceDSD:
 		items, result.HasMore, err = d.fetchDSDCatalogPage(ctx, page, category, "")
 	case sourceDuoduo:
-		items, result.HasMore, err = d.fetchDuoduoCatalogPage(ctx, page, category, "", duoduoSort)
+		items, result.HasMore, err = d.fetchDuoduoCatalogFiltered(ctx, page, category, "", duoduoFilters, duoduoSort)
 	case sourceHanxiaoquan:
 		items, result.HasMore, err = d.fetchHanxiaoquanCatalogPage(ctx, page, category, "")
 	case sourceHeitao:

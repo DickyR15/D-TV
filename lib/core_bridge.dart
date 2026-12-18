@@ -139,7 +139,7 @@ abstract class AppRepository {
   /// unconfigured credential, no match, or an ineligible source. The
   /// API credential stays in the native core; Dart only sees display
   /// data. Failures must never block detail or playback.
-  Future<List<TmdbCastMember>> tmdbCast(Drama drama) async => const [];
+  Future<CastResult> tmdbCast(Drama drama) async => CastResult.empty;
   Future<Drama> followCheck(Drama drama) async => (await detail(drama)).drama;
   Future<CatalogPage> recommendations(
     String genre, {
@@ -638,23 +638,24 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<List<TmdbCastMember>> tmdbCast(Drama drama) async {
-    if (!tmdbCastEligibleSource(drama.source)) return const [];
+  Future<CastResult> tmdbCast(Drama drama) async {
+    if (!tmdbCastEligibleSource(drama.source)) return CastResult.empty;
     try {
       final result = await _call({
         'action': 'tmdbCast',
         'drama': drama.toJson(),
       });
       final rows = result['items'] as List? ?? const [];
-      return [
+      final items = [
         for (final row in rows)
           if (row is Map)
             TmdbCastMember.fromJson(Map<String, dynamic>.from(row)),
       ].where((member) => member.name.isNotEmpty).toList(growable: false);
+      return CastResult(items, result['source'] as String? ?? '');
     } catch (_) {
       // Cast is decorative metadata: any failure (including an older
       // native core without the action) hides the row, nothing else.
-      return const [];
+      return CastResult.empty;
     }
   }
 

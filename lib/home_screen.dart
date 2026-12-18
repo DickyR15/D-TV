@@ -193,6 +193,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           const {'kkys', 'fourkvm', 'jisuzhuiju'}.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
+
+  /// Single-source catalog whose filters are remote (manifest presets
+  /// plus Duoduo's verified year/area/class): selections are sent to
+  /// the host and changing them reloads the catalog.
+  String get _remoteFilterSource =>
+      _manifestFilterSource.isNotEmpty
+      ? _manifestFilterSource
+      : _isDuoduoCatalog
+      ? 'duoduo'
+      : '';
+
+  /// Single-source native catalog with local filter groups derived
+  /// from loaded metadata (hongguo/hanxiaoquan/ikanbot): selections
+  /// apply locally in sortCatalog and never reach the host.
+  String get _localFilterSource =>
+      _group.sources.length == 1 &&
+          const {
+            'hongguo',
+            'hanxiaoquan',
+            'ikanbot',
+          }.contains(_group.sources.single.id)
+      ? _group.sources.single.id
+      : '';
   String get _duoduoCategoryId => _isDuoduoCatalog
       ? _browser.sourceCategoryId(_group, _category, 'duoduo')
       : '';
@@ -1321,8 +1344,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         force: force,
         cacheOnly: cacheOnly,
         sort: query.isEmpty && _isDuoduoCatalog ? _duoduoSort : '',
-        filters: query.isEmpty && _manifestFilterSource.isNotEmpty
-            ? widget.store.catalogView.filtersFor(_manifestFilterSource)
+        filters: query.isEmpty && _remoteFilterSource.isNotEmpty
+            ? widget.store.catalogView.filtersFor(_remoteFilterSource)
             : const {},
         onCached: (result) => accept(result, cached: true),
       );
@@ -1950,11 +1973,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final current = isDuoduo
         ? savedView.copyWith(sort: savedView.duoduoSort, release: '')
         : effectiveCatalogView(savedView, items, duoduoCatalog: false);
-    // Manifest preset sources offer the site's own sort/filter groups;
-    // a failed group fetch keeps the local sort sheet usable.
-    final filterSource = _manifestFilterSource;
-    var filterGroups = const <CatalogFilterGroup>[];
-    if (filterSource.isNotEmpty) {
+    // Remote sources offer the site's own sort/filter groups; a
+    // failed group fetch keeps the local sort sheet usable. Native
+    // sources without remote filters get local groups derived from
+    // the loaded rows' metadata.
+    final filterSource = _remoteFilterSource.isNotEmpty
+        ? _remoteFilterSource
+        : _localFilterSource;
+    var filterGroups = _localFilterSource.isNotEmpty
+        ? localFilterGroups(items)
+        : const <CatalogFilterGroup>[];
+    if (_remoteFilterSource.isNotEmpty) {
       final filterCategory = _browser.sourceCategoryId(
         _group,
         _category,
@@ -1992,19 +2021,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     if (!mounted || selected == null) return;
     final remoteSortChanged = isDuoduo && selected.sort != savedView.duoduoSort;
-    final remoteFiltersChanged =
+    final filtersChanged =
         filterSource.isNotEmpty &&
         selected.filtersFor(filterSource).toString() !=
             savedView.filtersFor(filterSource).toString();
+    // Only remote selections reload the catalog; local selections
+    // re-filter the loaded rows in place.
+    final remoteFiltersChanged =
+        filtersChanged && _remoteFilterSource.isNotEmpty;
     final unchanged = isDuoduo
-        ? !remoteSortChanged
+        ? !remoteSortChanged && !filtersChanged
         : selected.sort == savedView.sort &&
               selected.release == savedView.release &&
               selected.allSources == savedView.allSources &&
-              !remoteFiltersChanged;
+              !filtersChanged;
     if (unchanged) return;
     final nextView = isDuoduo
-        ? savedView.copyWith(duoduoSort: selected.sort)
+        ? savedView.copyWith(
+            duoduoSort: selected.sort,
+            remoteFilters: selected.remoteFilters,
+          )
         : selected;
     await saveUserChange(context, () => widget.store.setCatalogView(nextView));
     if (!mounted) return;

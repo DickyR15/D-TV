@@ -334,8 +334,73 @@ String catalogSortButtonTooltip(
   return '排序：${selected.label}';
 }
 
+/// Local filter groups derived from loaded rows for native sources
+/// whose site offers no usable remote filter (hanxiaoquan's sort/year
+/// is behind a browser-verification wall, ikanbot has none, hongguo
+/// keeps its 1.0.7 native category path). Groups appear only when the
+/// loaded metadata actually carries the dimension: 年份 from the
+/// online date, 類型 from tags. Selection lives in
+/// CatalogView.remoteFilters keyed 'source:localYear'/'source:localTag'
+/// and is applied locally in sortCatalog; it is never sent to the host.
+List<CatalogFilterGroup> localFilterGroups(Iterable<Drama> input) {
+  final rows = input.toList(growable: false);
+  final years = <int>{};
+  final tags = <String, int>{};
+  for (final drama in rows) {
+    final year = catalogYear(drama.onlineDate);
+    if (year != null) years.add(year);
+    for (final tag in drama.tags) {
+      final value = tag.trim();
+      if (value.isEmpty || value.length > 12 || catalogYear(value) != null) {
+        continue;
+      }
+      tags[value] = (tags[value] ?? 0) + 1;
+    }
+  }
+  final groups = <CatalogFilterGroup>[];
+  final rowCount = rows.length;
+  final frequentTags =
+      tags.entries
+          .where((entry) => entry.value >= 2 && entry.value < rowCount)
+          .toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+  if (frequentTags.isNotEmpty) {
+    groups.add(
+      CatalogFilterGroup('localTag', '類型', [
+        const CatalogFilterOption('', '全部'),
+        for (final entry in frequentTags.take(24))
+          CatalogFilterOption(entry.key, entry.key),
+      ]),
+    );
+  }
+  if (years.length >= 2) {
+    final sorted = years.toList()..sort((a, b) => b.compareTo(a));
+    groups.add(
+      CatalogFilterGroup('localYear', '年份', [
+        const CatalogFilterOption('', '全部'),
+        for (final year in sorted.take(30))
+          CatalogFilterOption('$year', '$year'),
+      ]),
+    );
+  }
+  return groups;
+}
+
+bool _matchesLocalFilters(Drama drama, CatalogView view) {
+  final year = view.remoteFilters['${drama.source}:localYear'] ?? '';
+  if (year.isNotEmpty && '${catalogYear(drama.onlineDate)}' != year) {
+    return false;
+  }
+  final tag = view.remoteFilters['${drama.source}:localTag'] ?? '';
+  if (tag.isNotEmpty && !drama.tags.any((value) => value.trim() == tag)) {
+    return false;
+  }
+  return true;
+}
+
 List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
   final items = rows.where((drama) {
+    if (!_matchesLocalFilters(drama, view)) return false;
     if (view.release.isEmpty) return true;
     final release = drama.releaseStatus == 'completed'
         ? 'finished'

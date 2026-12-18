@@ -575,7 +575,83 @@ func duoduoHomeSupplement(data map[string]any, category string) []Drama {
 	return items
 }
 
+// Duoduo's /filter/vod endpoint accepts year/area/class filter
+// parameters (verified against the live API 2026-12-18: year=2024
+// returned only 2024 rows, area=韩国 only Korean rows, class=动作 only
+// action-tagged rows; lang/state/letter are ignored by the site and
+// are not offered). Option values are allowlisted host-side.
+var duoduoFilterAreas = []string{
+	"中国大陆", "中国香港", "中国台湾", "美国", "韩国", "日本", "英国",
+	"法国", "德国", "印度", "泰国", "加拿大", "澳大利亚", "俄罗斯",
+	"意大利", "西班牙", "内地", "香港", "台湾",
+}
+
+var duoduoFilterClasses = []string{
+	"剧情", "喜剧", "动作", "爱情", "科幻", "悬疑", "恐怖", "惊悚",
+	"犯罪", "战争", "历史", "古装", "武侠", "奇幻", "冒险", "动画",
+	"家庭", "纪录片", "综艺", "短剧",
+}
+
+func duoduoFilterGroups() []catalogFilterGroup {
+	years := []catalogFilterOption{{ID: "", Name: "全部"}}
+	for year := time.Now().Year(); year >= 2010; year-- {
+		value := strconv.Itoa(year)
+		years = append(years, catalogFilterOption{ID: value, Name: value})
+	}
+	group := func(id, name string, values []string) catalogFilterGroup {
+		options := []catalogFilterOption{{ID: "", Name: "全部"}}
+		for _, value := range values {
+			options = append(options, catalogFilterOption{ID: value, Name: value})
+		}
+		return catalogFilterGroup{ID: id, Name: name, Options: options}
+	}
+	return []catalogFilterGroup{
+		group("class", "類型", duoduoFilterClasses),
+		group("area", "地區", duoduoFilterAreas),
+		{ID: "year", Name: "年份", Options: years},
+	}
+}
+
+func validDuoduoFilters(filters map[string]string) bool {
+	if len(filters) > 3 {
+		return false
+	}
+	for key, value := range filters {
+		switch key {
+		case "year":
+			year, err := strconv.Atoi(value)
+			if err != nil || year < 1900 || year > time.Now().Year()+1 {
+				return false
+			}
+		case "area":
+			if !duoduoContains(duoduoFilterAreas, value) {
+				return false
+			}
+		case "class":
+			if !duoduoContains(duoduoFilterClasses, value) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func duoduoContains(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Downloader) fetchDuoduoCatalogPage(ctx context.Context, page int, category, query string, requestedSort ...string) ([]Drama, bool, error) {
+	return d.fetchDuoduoCatalogFiltered(ctx, page, category, query, nil, requestedSort...)
+}
+
+func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, category, query string, filters map[string]string, requestedSort ...string) ([]Drama, bool, error) {
 	if page < 1 || page > 100000 || len(query) > 256 || category != "" && len(category) > 16 {
 		return nil, false, errors.New("多多追劇目錄查詢參數無效")
 	}
@@ -613,6 +689,11 @@ func (d *Downloader) fetchDuoduoCatalogPage(ctx context.Context, page int, categ
 		route = "/api.php/web/filter/vod"
 		params.Set("sort", sortValue)
 		params.Set("pageSize", "24")
+		for _, key := range []string{"year", "area", "class"} {
+			if value := strings.TrimSpace(filters[key]); value != "" {
+				params.Set(key, value)
+			}
+		}
 		if category != "" {
 			// The upstream web API filters by type_name; type_id is only the
 			// identifier used by its category menu and is ignored by the filter.
@@ -640,7 +721,7 @@ func (d *Downloader) fetchDuoduoCatalogPage(ctx context.Context, page int, categ
 		}
 	}
 	appendRows(rows)
-	if query == "" && page == 1 && homeData != nil && sortValue == "hits" {
+	if query == "" && page == 1 && homeData != nil && sortValue == "hits" && len(filters) == 0 {
 		// Curated homepage rows are only suitable for the default Hot list.
 		// Appending them to latest/score/year results would corrupt the upstream
 		// order and inject items that do not satisfy the selected ranking.

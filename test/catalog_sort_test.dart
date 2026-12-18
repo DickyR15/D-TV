@@ -410,4 +410,55 @@ void main() {
     );
   });
 
+
+  test('local filter groups derive from loaded metadata and apply', () {
+    final rows = [
+      const Drama(
+        id: 'hongguo:1',
+        source: 'hongguo',
+        title: '甲',
+        onlineDate: '2025-01-01',
+        tags: ['愛情', '都市'],
+      ),
+      const Drama(
+        id: 'hongguo:2',
+        source: 'hongguo',
+        title: '乙',
+        onlineDate: '2025-06-01',
+        tags: ['愛情'],
+      ),
+      const Drama(
+        id: 'hongguo:3',
+        source: 'hongguo',
+        title: '丙',
+        onlineDate: '2024-03-01',
+        tags: ['懸疑'],
+      ),
+    ];
+    final groups = localFilterGroups(rows);
+    expect(groups.map((group) => group.id), ['localTag', 'localYear']);
+    final byTag = sortCatalog(
+      rows,
+      const CatalogView(
+        sort: CatalogSort.source,
+        remoteFilters: {'hongguo:localTag': '愛情'},
+      ),
+    );
+    expect(byTag.map((drama) => drama.id), ['hongguo:1', 'hongguo:2']);
+    final byYear = sortCatalog(
+      rows,
+      const CatalogView(
+        sort: CatalogSort.source,
+        remoteFilters: {'hongguo:localYear': '2024'},
+      ),
+    );
+    expect(byYear.map((drama) => drama.id), ['hongguo:3']);
+    // Bare rows (ikanbot cards) offer no local groups.
+    expect(
+      localFilterGroups(const [
+        Drama(id: 'ikanbot:1', source: 'ikanbot', title: '甲'),
+      ]),
+      isEmpty,
+    );
+  });
 }

@@ -29,9 +29,9 @@ class _CastFixtureRepository extends FixtureRepository {
   Future<String> cover(Drama drama, {bool force = false}) async => '';
 
   @override
-  Future<List<TmdbCastMember>> tmdbCast(Drama drama) async {
+  Future<CastResult> tmdbCast(Drama drama) async {
     castCalls++;
-    return castMembers;
+    return CastResult(castMembers, 'tmdb');
   }
 }
 

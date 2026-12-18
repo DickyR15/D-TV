@@ -46,6 +46,7 @@ class _DetailScreenState extends State<DetailScreen> {
   String? _error;
   bool _loading = true;
   List<TmdbCastMember> _cast = const [];
+  String _castSource = '';
   int _generation = 0;
   int _episodePage = 0;
   String _selectedPlayLine = '';
@@ -150,6 +151,8 @@ class _DetailScreenState extends State<DetailScreen> {
       _loading = true;
       _error = null;
       _cast = const [];
+    _castSource = '';
+      _castSource = '';
       if (!keepSeasons) _seriesSeasons = const [];
       _seriesSeasonsError = null;
       _seriesSeasonsLoading = _supportsSeriesSeasons(requestedDrama.source);
@@ -257,7 +260,8 @@ class _DetailScreenState extends State<DetailScreen> {
         !widget.store.allowsSource(drama.source)) {
       return;
     }
-    final cast = await widget.repository.tmdbCast(drama);
+    final result = await widget.repository.tmdbCast(drama);
+    final cast = result.items;
     if (!mounted ||
         generation != _generation ||
         _profileEpoch != widget.store.profileEpoch ||
@@ -265,7 +269,10 @@ class _DetailScreenState extends State<DetailScreen> {
         cast.isEmpty) {
       return;
     }
-    setState(() => _cast = cast);
+    setState(() {
+      _cast = cast;
+      _castSource = result.source;
+    });
   }
 
   void _prepareDetailPlayback(Drama drama, List<Episode> episodes, int index) {
@@ -538,6 +545,8 @@ class _DetailScreenState extends State<DetailScreen> {
       _detail = null;
       _error = null;
       _cast = const [];
+    _castSource = '';
+      _castSource = '';
       _loading = true;
       _selectedPlayLine = '';
       _episodePage = 0;
@@ -648,7 +657,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         Expanded(
                           child: Column(
                             children: [
-                              TmdbCastRow(cast: _cast),
+                              TmdbCastRow(cast: _cast, source: _castSource),
                               _seriesSelector(drama),
                               if (_loading ||
                                   _error != null ||
@@ -691,7 +700,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         ),
                       ),
                       SliverToBoxAdapter(child: _seriesSelector(drama)),
-                      SliverToBoxAdapter(child: TmdbCastRow(cast: _cast)),
+                      SliverToBoxAdapter(child: TmdbCastRow(cast: _cast, source: _castSource)),
                       if (_loading)
                         SliverFillRemaining(
                           hasScrollBody: false,
