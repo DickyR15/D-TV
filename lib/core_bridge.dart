@@ -223,6 +223,7 @@ abstract class AppRepository {
     String category = '',
     bool force = false,
     String sort = '',
+    Map<String, String> filters = const {},
   }) => catalog(
     source,
     page: page,
@@ -230,6 +231,13 @@ abstract class AppRepository {
     category: category,
     force: force,
   );
+
+  /// Remote sort/filter groups a source actually offers (manifest preset
+  /// sources). Native sources sort locally and return no groups.
+  Future<List<CatalogFilterGroup>> catalogFilters(
+    String source, {
+    String category = '',
+  }) async => const [];
   Future<CatalogPage> cached(String source, {String category = ''});
 
   /// Fast first-screen snapshot. Implementations without a bounded native
@@ -1503,6 +1511,23 @@ class NativeRepository extends AppRepository {
   }
 
   @override
+  Future<List<CatalogFilterGroup>> catalogFilters(
+    String source, {
+    String category = '',
+  }) async {
+    _authorize(source);
+    final result = await _read('catalog-filters-$source', {
+      'action': 'catalogFilters',
+      'source': source,
+      'category': category,
+    });
+    return [
+      for (final row in result['items'] as List? ?? const [])
+        CatalogFilterGroup.fromJson(Map<String, dynamic>.from(row as Map)),
+    ];
+  }
+
+  @override
   Future<CatalogPage> catalog(
     String source, {
     int page = 1,
@@ -1525,6 +1550,7 @@ class NativeRepository extends AppRepository {
     String category = '',
     bool force = false,
     String sort = '',
+    Map<String, String> filters = const {},
   }) async {
     _authorize(source);
     final store = access;
@@ -1598,6 +1624,7 @@ class NativeRepository extends AppRepository {
         'query': query,
         'category': category,
         'sort': sort,
+        'filters': filters,
         'force': force,
       }),
     );

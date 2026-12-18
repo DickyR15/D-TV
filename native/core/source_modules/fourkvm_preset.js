@@ -2,13 +2,23 @@ var SITE = "https://www.4kvm.net";
 var SIGN_SECRET = "__DTV_FOURKVM_SIGN_SECRET__";
 var DEFAULT_USERLINK = "0";
 
+// 綜藝 (classify 4) removed 2026-12-18 at the user's direction; it is no
+// longer a valid category and must not be requested or aggregated.
 var CATEGORIES = [
   { id: "home", name: "首頁" },
   { id: "1", name: "電影" },
   { id: "2", name: "電視劇" },
-  { id: "3", name: "動漫" },
-  { id: "4", name: "綜藝" }
+  { id: "3", name: "動漫" }
 ];
+
+function categoryNameOf(category) {
+  for (var i = 0; i < CATEGORIES.length; i++) {
+    if (CATEGORIES[i].id === category) {
+      return CATEGORIES[i].name;
+    }
+  }
+  return "";
+}
 
 function decodeHtml(text) {
   if (!text) {
@@ -43,7 +53,7 @@ function extract(pattern, text, index) {
   return match ? decodeHtml(match[index || 1]) : "";
 }
 
-function cardFromBlock(block) {
+function cardFromBlock(block, categoryName) {
   var href = extract("href=\"/play/([^\"?]+)", block);
   if (!href) {
     return null;
@@ -78,11 +88,16 @@ function cardFromBlock(block) {
     score: score,
     onlineDate: year,
     totalEpisode: 0,
-    badge: source ? "4k" : ""
+    badge: source ? "4k" : "",
+    categoryName: categoryName || "",
+    // The site marks VIP titles with a badge span on the card (verified
+    // 2026-12-18: 4 of 30 on classify=1 page 1). Marking only: locked
+    // quality lines stay excluded in resolveMedia, never bypassed.
+    vip: block.indexOf(">VIP</span>") >= 0
   };
 }
 
-function cardsFromHtml(html, byAnchor) {
+function cardsFromHtml(html, byAnchor, categoryName) {
   var items = [];
   var seen = {};
   var marker = byAnchor ? "href=\"/play/" : "data-vod-id=\"";
@@ -98,7 +113,7 @@ function cardsFromHtml(html, byAnchor) {
     }
     var block = html.slice(start, next);
     position = next;
-    var card = cardFromBlock(block);
+    var card = cardFromBlock(block, categoryName);
     if (card && !seen[card.sourceId]) {
       seen[card.sourceId] = true;
       items.push(card);
@@ -232,7 +247,7 @@ function filterParam(filters, id) {
 
 function catalogPage(page, category, filters) {
   if (!validCategory(category)) {
-    throw new Error("4k影视没有分类 " + category);
+    throw new Error("4K影視分類無效，請重新整理分類");
   }
   var current = page > 0 ? page : 1;
   if (!category || category === "home") {
@@ -262,7 +277,7 @@ function catalogPage(page, category, filters) {
   }
   path += "&page=" + current;
   var html = fetchHtml(path);
-  var items = cardsFromHtml(html, false);
+  var items = cardsFromHtml(html, false, categoryNameOf(category));
   return { items: items, hasMore: current < maxPageOf(html) && items.length > 0 };
 }
 
@@ -281,7 +296,7 @@ function search(page, query) {
 function detail(sourceId) {
   var html = fetchHtml("/play/" + sourceId);
   if (!html) {
-    throw new Error("4k影视没有找到这一部影片");
+    throw new Error("4K影視找不到這部影片");
   }
   var title = extract("<h1[^>]*>([\\s\\S]*?)</h1>", html);
   var intro = extract("剧情简介[\\s\\S]*?<p class=\"text-xs text-gray-300 leading-relaxed\">([\\s\\S]*?)</p>", html);
@@ -440,7 +455,7 @@ function resolveMedia(task) {
   var dataid = split > 0 ? key.slice(0, split) : key;
   var secretKey = split > 0 ? key.slice(split + 1) : "";
   if (!dataid || !secretKey) {
-    throw new Error("4k影视缺少这一集的播放参数");
+    throw new Error("4K影視缺少這一集的播放參數");
   }
   var pageUrl = task.chapter && task.chapter.pageUrl ? task.chapter.pageUrl : "";
   var link = userLink(pageUrl);
@@ -473,16 +488,22 @@ function resolveMedia(task) {
   try {
     data = JSON.parse(String(res.body || ""));
   } catch (error) {
-    throw new Error("4k影视播放接口返回了异常内容");
+    throw new Error("4K影視播放介面回傳異常內容");
   }
   if (!data || data.code !== 200 || !data.data) {
-    throw new Error(data && data.message ? "4k影视：" + data.message : "4k影视播放地址解析失败");
+    throw new Error(data && data.message ? "4K影視：" + data.message : "4K影視播放位址解析失敗");
   }
   var entries = data.data.quality_urls || [];
   var variants = [];
+  var lockedCount = 0;
   for (var j = 0; j < entries.length; j++) {
     var entry = entries[j];
     if (!entry || entry.locked || entry.isvip) {
+      // Paywalled quality lines (e.g. VIP 4K) are excluded, never
+      // unlocked or worked around.
+      if (entry && (entry.locked || entry.isvip)) {
+        lockedCount++;
+      }
       continue;
     }
     var address = String(entry.url || "");
@@ -497,7 +518,10 @@ function resolveMedia(task) {
     });
   }
   if (!variants.length) {
-    throw new Error("4k影视没有返回可播放的清晰度");
+    if (lockedCount > 0) {
+      throw new Error("4K影視此片為 VIP 付費內容，站方未提供免費線路，無法播放");
+    }
+    throw new Error("4K影視未回傳可播放的清晰度");
   }
   variants.sort(function (a, b) { return b.quality - a.quality; });
   var result = {
@@ -675,8 +699,8 @@ function suggestions(query) {
   }
 }
 
-// Recommendations: genre is a classify id ("1" 电影 / "2" 电视剧 /
-// "3" 動漫 / "4" 綜藝) served by popularity (sort_by=hits), or
+// Recommendations: genre is a classify id ("1" 電影 / "2" 電視劇 /
+// "3" 動漫) served by popularity (sort_by=hits), or
 // ""/"home" for the homepage sections. Cursor is the next page
 // number. Unknown genres fall back to the movie popularity feed.
 function validRecommendation(genre, cursor) {

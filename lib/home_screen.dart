@@ -181,6 +181,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String get _category => _categorySelections[_group.id] ?? '';
   bool get _isDuoduoCatalog =>
       _group.sources.length == 1 && _group.sources.single.id == 'duoduo';
+
+  /// Single-source manifest preset catalog (kkys/fourkvm) with remote
+  /// sort/filter groups; '' for every other group.
+  String get _manifestFilterSource =>
+      _group.sources.length == 1 &&
+          const {'kkys', 'fourkvm', 'jisuzhuiju'}.contains(_group.sources.single.id)
+      ? _group.sources.single.id
+      : '';
   String get _duoduoCategoryId => _isDuoduoCatalog
       ? _browser.sourceCategoryId(_group, _category, 'duoduo')
       : '';
@@ -1309,6 +1317,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         force: force,
         cacheOnly: cacheOnly,
         sort: query.isEmpty && _isDuoduoCatalog ? _duoduoSort : '',
+        filters: query.isEmpty && _manifestFilterSource.isNotEmpty
+            ? widget.store.catalogView.filtersFor(_manifestFilterSource)
+            : const {},
         onCached: (result) => accept(result, cached: true),
       );
       accept(result);
@@ -1935,6 +1946,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final current = isDuoduo
         ? savedView.copyWith(sort: savedView.duoduoSort, release: '')
         : effectiveCatalogView(savedView, items, duoduoCatalog: false);
+    // Manifest preset sources offer the site's own sort/filter groups;
+    // a failed group fetch keeps the local sort sheet usable.
+    final filterSource = _manifestFilterSource;
+    var filterGroups = const <CatalogFilterGroup>[];
+    if (filterSource.isNotEmpty) {
+      try {
+        filterGroups = await widget.repository.catalogFilters(
+          filterSource,
+          category: _browser.sourceCategoryId(
+            _group,
+            _category,
+            filterSource,
+          ),
+        );
+      } catch (_) {
+        filterGroups = const [];
+      }
+      if (!mounted) return;
+    }
     final selected = await chooseCatalogView(
       context,
       current,
@@ -1943,14 +1973,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           : availableCatalogSorts(items, duoduoCatalog: false),
       showReleaseFilter: !isDuoduo && hasCatalogReleaseStatus(items),
       loadedCount: items.length,
+      filterGroups: filterGroups,
+      filterSource: filterSource,
     );
     if (!mounted || selected == null) return;
     final remoteSortChanged = isDuoduo && selected.sort != savedView.duoduoSort;
+    final remoteFiltersChanged =
+        filterSource.isNotEmpty &&
+        selected.filtersFor(filterSource).toString() !=
+            savedView.filtersFor(filterSource).toString();
     final unchanged = isDuoduo
         ? !remoteSortChanged
         : selected.sort == savedView.sort &&
               selected.release == savedView.release &&
-              selected.allSources == savedView.allSources;
+              selected.allSources == savedView.allSources &&
+              !remoteFiltersChanged;
     if (unchanged) return;
     final nextView = isDuoduo
         ? savedView.copyWith(duoduoSort: selected.sort)
@@ -1960,14 +1997,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _visibleCacheItems = null;
       _visibleCacheKey = null;
-      if (remoteSortChanged) _items = [];
+      if (remoteSortChanged || remoteFiltersChanged) _items = [];
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    if (remoteSortChanged) await _load(force: true);
+    if (remoteSortChanged || remoteFiltersChanged) await _load(force: true);
   }
 
-  bool get _supportsVipFilter =>
-      _group.sources.any((source) => source.id == 'huangdou');
+  bool get _supportsVipFilter => _group.sources.any(
+    (source) => source.id == 'huangdou' || source.id == 'fourkvm',
+  );
   bool get _hideVip => _supportsVipFilter && widget.store.hideVip;
 
   List<Drama> get _visible {
@@ -1988,6 +2026,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       widget.store.catalogView.duoduoSort,
       widget.store.catalogView.release,
       widget.store.catalogView.allSources,
+      widget.store.catalogView.remoteFilters.toString(),
       widget.store.profileEpoch,
     );
     if (identical(_visibleCacheItems, _items) && _visibleCacheKey == cacheKey) {
@@ -2000,7 +2039,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           categoryName(drama.category) != category.substring(6)) {
         return false;
       }
-      if (hideVip && drama.source == 'huangdou' && drama.vip) {
+      if (hideVip &&
+          (drama.source == 'huangdou' || drama.source == 'fourkvm') &&
+          drama.vip) {
         return false;
       }
       return onlineSearch || query.isEmpty || matchesDramaQuery(drama, query);

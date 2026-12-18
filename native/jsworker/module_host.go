@@ -340,13 +340,25 @@ func EvaluateManifestModule(parent context.Context, req ModuleRequest) (string, 
 
 var moduleErrorURLPattern = regexp.MustCompile(`https?://[^\s"']+`)
 
+// Goja appends a JS stack trace (" at catalogPage (<eval>:299:11(10))" or
+// " at duanjuapp/native/jsworker.EvaluateManifestModule.func4 (native)") to
+// thrown errors. That is diagnostics, never user-facing copy: cut the
+// message at the first stack frame.
+var moduleErrorFramePattern = regexp.MustCompile(`\s+at\s+[\w.$/]+\s+\((?:<eval>|native)`)
+
 func moduleError(err error) error {
 	text := err.Error()
-	if i := strings.Index(text, ": "); i >= 0 && strings.HasPrefix(text, "Error") {
-		text = text[i+2:]
+	for _, prefix := range []string{"Error: ", "TypeError: ", "RangeError: ", "ReferenceError: ", "SyntaxError: "} {
+		if strings.HasPrefix(text, prefix) {
+			text = text[len(prefix):]
+			break
+		}
+	}
+	if frame := moduleErrorFramePattern.FindStringIndex(text); frame != nil {
+		text = text[:frame[0]]
 	}
 	text = moduleErrorURLPattern.ReplaceAllString(text, "")
-	text = strings.TrimSpace(text)
+	text = strings.Join(strings.Fields(text), " ")
 	if len([]rune(text)) > 200 {
 		text = string([]rune(text)[:200])
 	}

@@ -24,15 +24,17 @@ import (
 const (
 	sourceFourKVM  = "fourkvm"
 	sourceKKYS     = "kkys"
+	sourceJisu     = "jisuzhuiju"
 	fourkvmBaseURL = "https://www.4kvm.net"
 	kkysBaseURL    = "https://www.kkys20.com"
+	jisuBaseURL    = "https://www.jisuzhuiju.com"
 	// guipian retired 2026-12-17: site serves empty shell pages.
 	guipianBaseURL = "https://guipianwu.com"
 )
 
 func isManifestPresetSource(source string) bool {
 	switch source {
-	case sourceKKYS, sourceFourKVM:
+	case sourceKKYS, sourceFourKVM, sourceJisu:
 		return true
 	}
 	return false
@@ -44,6 +46,8 @@ func manifestSourceName(source string) string {
 		return "4K影視"
 	case sourceKKYS:
 		return "可可影視"
+	case sourceJisu:
+		return "極速追劇"
 	}
 	return source
 }
@@ -59,6 +63,8 @@ func manifestSiteHost(source, host string) bool {
 			"kkys25.com", "www.kkys25.com", "kkys26.com", "www.kkys26.com":
 			return true
 		}
+	case sourceJisu:
+		return host == "jisuzhuiju.com" || host == "www.jisuzhuiju.com"
 	}
 	return false
 }
@@ -119,9 +125,58 @@ func (d *Downloader) invokeManifestPreset(ctx context.Context, source, method st
 	}
 	reply, err := invokePureCoreModuleWithTransport(ctx, root, source, method, args, transport)
 	if err != nil {
-		return nil, err
+		return nil, formalManifestError(source, err)
 	}
 	return reply, nil
+}
+
+// formalManifestError turns a module/host failure into user-facing copy:
+// source display name instead of the module's internal name, Traditional
+// Chinese for the modules' known messages, no JS stack frames (stripped in
+// jsworker.moduleError) and no internal fetch codes. The CF_CHALLENGE coded
+// error keeps its code so the UI can offer in-app verification.
+func formalManifestError(source string, err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	if strings.Contains(text, "CF_CHALLENGE") {
+		return err
+	}
+	name := manifestSourceName(source)
+	switch {
+	case strings.Contains(text, "DTV_FETCH_TIMEOUT"):
+		return errors.New(name + "連線逾時，請稍後重試")
+	case strings.Contains(text, "DTV_FETCH_DNS"):
+		return errors.New(name + "目前網路無法解析站點位址，請切換網路後重試")
+	case strings.Contains(text, "DTV_FETCH_"):
+		return errors.New(name + "站點連線失敗，請稍後重試")
+	}
+	replacer := strings.NewReplacer(
+		"KKYS", name, "4k影视", name, "4K影视", name, "4k影視", name,
+		"没有分类", "分類無效，請重新整理分類",
+		"没有找到这一部影片", "找不到這部影片",
+		"这一部影片暂无可播放的线路", "這部影片暫無可播放線路",
+		"这一部影片", "這部影片",
+		"这一集缺少播放页地址", "這一集缺少播放頁位址",
+		"这一集", "這一集",
+		"播放页没有返回播放地址", "播放頁未回傳播放位址",
+		"播放接口返回了异常内容", "播放介面回傳異常內容",
+		"播放地址解析失败", "播放位址解析失敗",
+		"没有返回可播放的清晰度", "未回傳可播放的清晰度",
+		"缺少这一集的播放参数", "缺少這一集的播放參數",
+		"人机验证", "人機驗證",
+		"站点要求", "站點要求",
+		"请完成", "請完成",
+		"后重试", "後重試",
+	)
+	text = replacer.Replace(text)
+	text = strings.Join(strings.Fields(text), " ")
+	text = strings.Replace(text, name+" ", name, 1)
+	if text == "" {
+		text = name + "暫時無法載入，請稍後重試"
+	}
+	return errors.New(text)
 }
 
 func manifestReplyItems(reply map[string]any, source string) []Drama {
@@ -163,23 +218,202 @@ func manifestReplyItems(reply map[string]any, source string) []Drama {
 	return items
 }
 
-func (d *Downloader) fetchManifestCatalog(ctx context.Context, source string, page int, category, query string) ([]Drama, bool, error) {
-	if page < 1 {
-		page = 1
+// manifestFilterKeys is the per-source allowlist of filter group ids the
+// host forwards to the module (kkys: sort/type/area/lang/year; fourkvm:
+// areas/types/years/tags/sort — both verified against the live sites
+// 2026-12-18). Anything else is rejected before it reaches the module.
+func manifestFilterKeys(source string) map[string]bool {
+	switch source {
+	case sourceKKYS:
+		return map[string]bool{"sort": true, "type": true, "area": true, "lang": true, "year": true}
+	case sourceFourKVM:
+		return map[string]bool{"areas": true, "types": true, "years": true, "tags": true, "sort": true}
+	case sourceJisu:
+		return map[string]bool{"type": true, "area": true, "year": true, "sort": true}
 	}
-	method := "catalogPage"
-	args := []any{page, category, nil}
-	if strings.TrimSpace(query) != "" {
-		method = "search"
-		args = []any{page, query, nil}
+	return nil
+}
+
+// validManifestFilters bounds a user filter selection: allowlisted keys,
+// short values without separators that could break cache keys or URLs.
+func validManifestFilters(source string, filters map[string]string) bool {
+	keys := manifestFilterKeys(source)
+	if keys == nil {
+		return len(filters) == 0
 	}
-	reply, err := d.invokeManifestPreset(ctx, source, method, args)
+	if len(filters) > len(keys) {
+		return false
+	}
+	for key, value := range filters {
+		if !keys[key] || len(value) > 64 ||
+			strings.ContainsAny(value, "|/\\\x00\r\n") {
+			return false
+		}
+	}
+	return true
+}
+
+func manifestFilterArg(filters map[string]string) any {
+	active := map[string]any{}
+	for key, value := range filters {
+		if strings.TrimSpace(value) != "" {
+			active[key] = value
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	return active
+}
+
+func (d *Downloader) fetchManifestCatalogPage(ctx context.Context, source string, page int, category string, filters map[string]string) ([]Drama, bool, error) {
+	reply, err := d.invokeManifestPreset(ctx, source, "catalogPage",
+		[]any{page, category, manifestFilterArg(filters)})
 	if err != nil {
 		return nil, false, err
 	}
 	items := manifestReplyItems(reply, source)
 	hasMore, _ := reply["hasMore"].(bool)
 	return items, hasMore && len(items) > 0, nil
+}
+
+func (d *Downloader) fetchManifestCatalog(ctx context.Context, source string, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
+	if page < 1 {
+		page = 1
+	}
+	if strings.TrimSpace(query) != "" {
+		reply, err := d.invokeManifestPreset(ctx, source, "search", []any{page, query, nil})
+		if err != nil {
+			return nil, false, err
+		}
+		items := manifestReplyItems(reply, source)
+		hasMore, _ := reply["hasMore"].(bool)
+		return items, hasMore && len(items) > 0, nil
+	}
+	if category != "" {
+		return d.fetchManifestCatalogPage(ctx, source, page, category, filters)
+	}
+	// 全部: aggregate every preset category at the same page (kkys has no
+	// empty-category listing and fourkvm's home feed cannot page or take
+	// filters). Partial failures surface as a warning alongside the items
+	// that did load; only a total failure is an error.
+	preset, ok := pureCorePresetByID(source)
+	if !ok || len(preset.Categories) == 0 {
+		return nil, false, errors.New(manifestSourceName(source) + "分類無效，請重新整理分類")
+	}
+	type result struct {
+		items   []Drama
+		hasMore bool
+		err     error
+	}
+	results := make([]result, len(preset.Categories))
+	slots := make(chan struct{}, 3)
+	var group sync.WaitGroup
+	for index, entry := range preset.Categories {
+		group.Add(1)
+		go func(index int, categoryID string) {
+			defer group.Done()
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-ctx.Done():
+				results[index].err = ctx.Err()
+				return
+			}
+			items, hasMore, err := d.fetchManifestCatalogPage(ctx, source, page, categoryID, filters)
+			results[index] = result{items: items, hasMore: hasMore, err: err}
+		}(index, entry.ID)
+	}
+	group.Wait()
+	var items []Drama
+	seen := map[string]bool{}
+	hasMore := false
+	var failures []error
+	for _, entry := range results {
+		if entry.err != nil {
+			failures = append(failures, entry.err)
+			continue
+		}
+		hasMore = hasMore || entry.hasMore
+		for _, item := range entry.items {
+			if seen[item.ID] {
+				continue
+			}
+			seen[item.ID] = true
+			items = append(items, item)
+		}
+	}
+	if len(items) == 0 && len(failures) > 0 {
+		return nil, false, failures[0]
+	}
+	return items, hasMore && len(items) > 0, errors.Join(failures...)
+}
+
+type catalogFilterOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type catalogFilterGroup struct {
+	ID      string                `json:"id"`
+	Name    string                `json:"name"`
+	Options []catalogFilterOption `json:"options"`
+}
+
+// manifestFilters asks the module for the filter groups it actually offers
+// for a category. 全部 ("") uses the first preset category's groups: the
+// option values (genre/area/language/year names for kkys, dimension ids
+// for fourkvm) apply across the aggregated categories. Module replies are
+// re-validated and bounded before they reach the UI.
+func (d *Downloader) manifestFilters(ctx context.Context, source, category string) ([]catalogFilterGroup, error) {
+	if category == "" {
+		if preset, ok := pureCorePresetByID(source); ok && len(preset.Categories) > 0 {
+			category = preset.Categories[0].ID
+		}
+	}
+	reply, err := d.invokeManifestPreset(ctx, source, "filters", []any{category})
+	if err != nil {
+		return nil, err
+	}
+	keys := manifestFilterKeys(source)
+	rows, _ := reply["items"].([]any)
+	groups := make([]catalogFilterGroup, 0, len(rows))
+	for _, raw := range rows {
+		row, ok := raw.(map[string]any)
+		if !ok || len(groups) >= 8 {
+			continue
+		}
+		id, _ := row["id"].(string)
+		name, _ := row["name"].(string)
+		if !keys[id] || strings.TrimSpace(name) == "" {
+			continue
+		}
+		optionRows, _ := row["options"].([]any)
+		options := make([]catalogFilterOption, 0, len(optionRows))
+		seen := map[string]bool{}
+		for _, rawOption := range optionRows {
+			option, ok := rawOption.(map[string]any)
+			if !ok || len(options) >= 128 {
+				continue
+			}
+			optionID, _ := option["id"].(string)
+			optionName, _ := option["name"].(string)
+			if seen[optionID] || strings.TrimSpace(optionName) == "" ||
+				len(optionID) > 64 || strings.ContainsAny(optionID, "|/\\\x00\r\n") {
+				continue
+			}
+			seen[optionID] = true
+			options = append(options, catalogFilterOption{
+				ID: optionID, Name: truncate(strings.TrimSpace(optionName), 32),
+			})
+		}
+		if len(options) > 1 {
+			groups = append(groups, catalogFilterGroup{
+				ID: id, Name: truncate(strings.TrimSpace(name), 32), Options: options,
+			})
+		}
+	}
+	return groups, nil
 }
 
 func (d *Downloader) fetchManifestDetail(ctx context.Context, source, sourceID string) (Drama, []Chapter, error) {
@@ -352,10 +586,14 @@ func (d *Downloader) manifestCategories(ctx context.Context, source string) ([]n
 		}
 		id, _ := row["id"].(string)
 		name, _ := row["name"].(string)
-		if name == "" || id == "home" {
+		// Only preset-mirror categories are offered: a removed category
+		// (fourkvm 綜藝) stays gone even if an older installed module
+		// still lists it, and display names follow the mirror (動漫).
+		mirror, valid := manifestMirrorCategory(source, id)
+		if name == "" || id == "home" || !valid {
 			continue
 		}
-		categories = append(categories, nativeCategory{ID: id, Name: name})
+		categories = append(categories, nativeCategory{ID: id, Name: mirror.Name})
 	}
 	if len(categories) == 0 {
 		return nil, errors.New(manifestSourceName(source) + "分類暫時無法載入")
@@ -364,20 +602,25 @@ func (d *Downloader) manifestCategories(ctx context.Context, source string) ([]n
 	return append([]nativeCategory(nil), categories...), nil
 }
 
+func manifestMirrorCategory(source, category string) (nativeCategory, bool) {
+	preset, ok := pureCorePresetByID(source)
+	if !ok {
+		return nativeCategory{}, false
+	}
+	for _, entry := range preset.Categories {
+		if entry.ID == category {
+			return entry, true
+		}
+	}
+	return nativeCategory{}, false
+}
+
 func validManifestCategory(source, category string) bool {
 	if category == "" {
 		return true
 	}
-	preset, ok := pureCorePresetByID(source)
-	if !ok {
-		return false
-	}
-	for _, entry := range preset.Categories {
-		if entry.ID == category {
-			return true
-		}
-	}
-	return false
+	_, ok := manifestMirrorCategory(source, category)
+	return ok
 }
 
 var _ = jsworker.ScriptLimit

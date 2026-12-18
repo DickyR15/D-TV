@@ -2,6 +2,7 @@ package jsworker
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -81,7 +82,7 @@ func moduleTestRequest(method string, args []any) ModuleRequest {
 		Script: moduleTestScript, Source: "kkys", Method: method, Args: args,
 		ApprovedDomains: []string{"example.com"},
 		Transport: moduleTestTransport{pages: map[string]moduleTestPage{
-			"https://www.example.com/list?page=1": {status: 302, location: "https://www.example.com/list2?page=1&x=1"},
+			"https://www.example.com/list?page=1":      {status: 302, location: "https://www.example.com/list2?page=1&x=1"},
 			"https://www.example.com/list2?page=1&x=1": {status: 200, body: "next"},
 		}},
 		Cache: &moduleTestCache{values: map[string]string{}},
@@ -138,5 +139,18 @@ func TestEvaluateManifestModuleRejectsUnapprovedDomain(t *testing.T) {
 	}};`
 	if _, err := EvaluateManifestModule(context.Background(), req); err == nil {
 		t.Fatal("expected domain rejection")
+	}
+}
+
+func TestModuleErrorStripsJSStack(t *testing.T) {
+	cases := map[string]string{
+		"Error: KKYS 没有分类  at catalogPage (<eval>:299:11(10))":                                                              "KKYS 没有分类",
+		"TypeError: 公開網路請求失敗或不符合宿主限制（DTV_FETCH_TIMEOUT） at duanjuapp/native/jsworker.EvaluateManifestModule.func4 (native)": "公開網路請求失敗或不符合宿主限制（DTV_FETCH_TIMEOUT）",
+		"Error: 一般錯誤": "一般錯誤",
+	}
+	for input, want := range cases {
+		if got := moduleError(errors.New(input)).Error(); got != want {
+			t.Fatalf("moduleError(%q) = %q, want %q", input, got, want)
+		}
 	}
 }

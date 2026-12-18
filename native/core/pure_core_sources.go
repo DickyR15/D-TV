@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"duanjuapp/native/jsworker"
@@ -46,9 +47,13 @@ var kkysPresetScript string
 //go:embed source_modules/fourkvm_preset.js
 var fourkvmPresetScript string
 
+//go:embed source_modules/jisuzhuiju_preset.js
+var jisuPresetScript string
+
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const kkysPresetSHA256 = "eab3c6e713ba7afe9a993ac9c5a7005106eb2d4511a41fb8c1e098cc2d884a25"
-const fourkvmPresetSHA256 = "5a2fc112fb4e77731d80558bb2e2026cae72eb22c56e1e8bc09e3927aac9f98f"
+const kkysPresetSHA256 = "9044e78a643c90cc2b469d7db060e2afcab2ae0305179f5bf0dd67f51bbb4594"
+const fourkvmPresetSHA256 = "dd0e5284300bef9635dbef4dfe2250e7ecfa120d988161a1f49cd26ce226f312"
+const jisuPresetSHA256 = "9f0ddf5555cdf1fc27c1ee8015299498d2ecbac0db746a6a5de4d2df6e01de0f"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
 // constant in the bundled copy. The real material is injected by the host
@@ -99,7 +104,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceKKYS,
 		Name:     "可可影視",
-		Version:  "1.0.501",
+		Version:  "1.0.502",
 		SHA256:   kkysPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "categories"},
@@ -118,7 +123,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceFourKVM,
 		Name:     "4K影視",
-		Version:  "1.1.4",
+		Version:  "1.1.5",
 		SHA256:   fourkvmPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "suggestions", "recommendations", "categories"},
@@ -127,11 +132,31 @@ func pureCorePresets() []pureCorePreset {
 		},
 		MediaDomains:   []string{"4kvm.net"},
 		DefaultEnabled: true,
+		// 綜藝 (classify 4) removed 2026-12-18 at Chen's direction; the
+		// module mirror drops it too so the category is formally invalid.
 		Categories: []nativeCategory{
 			{ID: "1", Name: "電影"}, {ID: "2", Name: "電視劇"},
-			{ID: "3", Name: "動漫"}, {ID: "4", Name: "綜藝"},
+			{ID: "3", Name: "動漫"},
 		},
 		script: fourkvmPresetScript,
+	}, {
+		ID:       sourceJisu,
+		Name:     "極速追劇",
+		Version:  "1.0.0",
+		SHA256:   jisuPresetSHA256,
+		Kind:     "manifest",
+		Features: []string{"search", "categories"},
+		ApprovedDomains: []string{
+			"jisuzhuiju.com",
+		},
+		MediaDomains:   []string{"jisuzhuiju.com"},
+		DefaultEnabled: true,
+		Categories: []nativeCategory{
+			{ID: "1", Name: "電視劇"}, {ID: "2", Name: "電影"},
+			{ID: "3", Name: "動漫"}, {ID: "4", Name: "綜藝"},
+			{ID: "5", Name: "短劇"},
+		},
+		script: jisuPresetScript,
 	}}
 }
 
@@ -379,7 +404,14 @@ func verifiedBundledScript(preset pureCorePreset) (string, bool) {
 
 // importPureCorePresets performs the first-launch auto-import and returns a
 // status snapshot. Failures are reported per module, never fatal to startup.
+// Serialized: every module invoke re-runs the import (signing refresh), and
+// catalog aggregation invokes several categories concurrently; the shared
+// tmp-file writes must not race.
+var pureCoreImportMu sync.Mutex
+
 func importPureCorePresets(root string) map[string]any {
+	pureCoreImportMu.Lock()
+	defer pureCoreImportMu.Unlock()
 	status := map[string]any{"directory": "pure_core/sources", "modules": []any{}}
 	if root == "" {
 		status["error"] = "data directory unavailable"

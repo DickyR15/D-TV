@@ -15,6 +15,7 @@ class SourceSite {
       id == 'hongguo' ||
       id == 'fourkvm' ||
       id == 'kkys' ||
+      id == 'jisuzhuiju' ||
       id == 'huangju' ||
       id == 'yeguo' ||
       id == 'dsd' ||
@@ -58,8 +59,13 @@ class SourceSite {
     '韓劇 · 韓國電影 · 綜藝節目 · 動畫',
   );
   static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 影集 · 動畫 · 綜藝');
-  static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動畫 · 綜藝');
+  static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動漫');
   static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
+  static const jisuzhuiju = SourceSite(
+    'jisuzhuiju',
+    '極速追劇',
+    '電視劇 · 電影 · 動漫 · 綜藝 · 短劇',
+  );
   static const chaoliu = SourceSite(
     'chaoliu',
     'chaoliu',
@@ -74,7 +80,7 @@ class SourceSite {
   );
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
-  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys];
+  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, jisuzhuiju];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   static const restrictedValues = [
@@ -149,6 +155,35 @@ class CatalogCategory {
       );
 }
 
+/// One remote sort/filter group offered by a source (kkys/fourkvm module
+/// filters). Option ids are the site's own values, forwarded verbatim.
+class CatalogFilterOption {
+  const CatalogFilterOption(this.id, this.name);
+  final String id;
+  final String name;
+  factory CatalogFilterOption.fromJson(Map<String, dynamic> json) =>
+      CatalogFilterOption(
+        json['id'] as String? ?? '',
+        json['name'] as String? ?? '',
+      );
+}
+
+class CatalogFilterGroup {
+  const CatalogFilterGroup(this.id, this.name, this.options);
+  final String id;
+  final String name;
+  final List<CatalogFilterOption> options;
+  factory CatalogFilterGroup.fromJson(Map<String, dynamic> json) =>
+      CatalogFilterGroup(
+        json['id'] as String? ?? '',
+        json['name'] as String? ?? '',
+        [
+          for (final row in json['options'] as List? ?? const [])
+            CatalogFilterOption.fromJson(Map<String, dynamic>.from(row as Map)),
+        ],
+      );
+}
+
 int intValue(Object? value) =>
     value is num ? value.toInt() : int.tryParse('$value') ?? 0;
 
@@ -192,6 +227,7 @@ class Drama {
     bool? vip,
     this.heat = '',
     this.views = '',
+    this.score = '',
     this.onlineDate = '',
     this.tags = const [],
     this.releaseStatus = '',
@@ -227,6 +263,7 @@ class Drama {
   bool get vip => vipStatus == true;
   final String heat;
   final String views;
+  final String score;
 
   /// Returns the playback count only when it contains a non-zero value.
   /// Older cache files may store this field as either a number or a string;
@@ -275,8 +312,8 @@ class Drama {
       episodes: intValue(json['episodes']),
       episodesVerified: json['episodesVerified'] == true,
       category:
-          originalSource == 'duoduo' &&
-              const {'影視', '影视'}.contains(json['category'])
+          const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju'}.contains(originalSource) &&
+              const {'影視', '影视', '未分類', '未分类'}.contains(json['category'])
           ? ''
           : json['category'] as String? ?? '',
       doubanId: json['doubanId'] as String? ?? '',
@@ -290,6 +327,7 @@ class Drama {
           : null,
       heat: json['heat']?.toString() ?? '',
       views: json['views']?.toString() ?? '',
+      score: json['score']?.toString() ?? '',
       onlineDate: json['onlineDate'] as String? ?? '',
       tags: (json['tags'] as List? ?? const []).whereType<String>().toList(),
       releaseStatus: json['releaseStatus'] as String? ?? '',
@@ -316,6 +354,7 @@ class Drama {
     'vip': vipStatus,
     'heat': heat,
     'views': views,
+    'score': score,
     'onlineDate': onlineDate,
     'tags': tags,
     'releaseStatus': releaseStatus,
@@ -341,6 +380,7 @@ class Drama {
     vip: vipStatus,
     heat: heat,
     views: views,
+    score: score,
     onlineDate: onlineDate,
     tags: tags,
     releaseStatus: releaseStatus,
@@ -371,6 +411,7 @@ class Drama {
     vip: vipStatus,
     heat: heat,
     views: views,
+    score: score,
     onlineDate: onlineDate,
     tags: tags,
     releaseStatus: releaseStatus,
@@ -391,7 +432,8 @@ class Drama {
       'AI 漫劇',
     };
     final currentCategory =
-        source == 'duoduo' && const {'影視', '影视'}.contains(category)
+        const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju'}.contains(source) &&
+            const {'影視', '影视', '未分類', '未分类'}.contains(category)
         ? ''
         : category;
     final mergedCoverCandidates = <String>[];
@@ -456,6 +498,7 @@ class Drama {
       vip: fresh.vipStatus ?? vipStatus,
       heat: fresh.heat.isEmpty ? heat : fresh.heat,
       views: fresh.views.isEmpty ? views : fresh.views,
+      score: fresh.score.isEmpty ? score : fresh.score,
       onlineDate: fresh.onlineDate.isEmpty ? onlineDate : fresh.onlineDate,
       tags: fresh.tags.isEmpty ? tags : fresh.tags,
       releaseStatus:

@@ -58,7 +58,7 @@ function fetchHtml(url, referer) {
   });
   var body = String(res.body || "");
   if (isChallenge(res.status, body)) {
-    throw new Error("KKYS CF_CHALLENGE：站點要求人机验证，請完成人机验证後重試");
+    throw new Error("可可影視 CF_CHALLENGE：站點要求人機驗證，請完成人機驗證後重試");
   }
   return body;
 }
@@ -296,7 +296,7 @@ function filters(category) {
 
 function catalogPage(page, category, filters) {
   if (!validCategory(category)) {
-    throw new Error("KKYS 没有分类 " + category);
+    throw new Error("可可影視分類無效，請重新整理分類");
   }
   var current = page > 0 ? page : 1;
   var html = fetchHtml(showUrl(category, current, filters));
@@ -420,7 +420,7 @@ function metaField(html, label) {
 function detail(sourceId) {
   var html = fetchHtml(SITE + "/detail/" + sourceId + ".html");
   if (!html || html.indexOf("episode-list") < 0) {
-    throw new Error("KKYS 没有找到这一部影片");
+    throw new Error("可可影視找不到這部影片");
   }
   var title = extract("<title>([^<]+)</title>", html);
   title = title.replace(/[-－].*$/, "").trim() || sourceId;
@@ -467,7 +467,7 @@ function detail(sourceId) {
     intro: intro,
     cover: cover,
     tags: tags,
-    categoryName: tags.length ? tags[0] : "",
+    categoryName: tags.length && tags[0] !== "影視" && tags[0] !== "影视" ? tags[0] : "",
     onlineDate: (/^\d{4}/.exec(yearText) || [""])[0],
     totalEpisode: 0
   };
@@ -500,7 +500,7 @@ function detail(sourceId) {
     best = blocks[0];
   }
   if (!best) {
-    throw new Error("KKYS 这一部影片暂无可播放的线路");
+    throw new Error("可可影視這部影片暫無可播放線路");
   }
   var chapters = [];
   for (var c = 0; c < best.links.length; c++) {
@@ -564,7 +564,7 @@ function resolvePlayUrl(playUrl) {
   var html = fetchHtml(playUrl);
   var url = extractPlaySource(html);
   if (!/^https?:\/\//.test(url)) {
-    throw new Error("KKYS 播放页没有返回播放地址");
+    throw new Error("可可影視播放頁未回傳播放位址");
   }
   return { url: url, referer: playUrl };
 }
@@ -601,7 +601,7 @@ function resolveMedia(task) {
     }
   }
   if (!playUrl) {
-    throw new Error("KKYS 这一集缺少播放页地址");
+    throw new Error("可可影視這一集缺少播放頁位址");
   }
   var startedAt = Date.now();
   var playMatch = /\/play\/(\d+)-(\d+)-(\d+)\.html/.exec(playUrl);
@@ -698,7 +698,7 @@ function resolveMedia(task) {
     }
   }
   if (options.length === 0) {
-    throw lastError || new Error("KKYS 播放页没有返回播放地址");
+    throw lastError || new Error("可可影視播放頁未回傳播放位址");
   }
   // Fresh root object (never hang variants off options[0] itself, or
   // media.variants[0] === media and host serialization fails).
@@ -749,7 +749,7 @@ function coverAddress(drama, id) {
   }
   var sid = extSourceIdOf(drama, id);
   if (!/^\d+$/.test(sid)) {
-    throw new Error("KKYS 條目 ID 無效");
+    throw new Error("可可影視條目 ID 無效");
   }
   var html = fetchHtml(SITE + "/detail/" + sid + ".html");
   var match = /data-original="([^"]*\/vod1\/[^"]+)"/.exec(html);

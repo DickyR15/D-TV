@@ -11,8 +11,8 @@ import (
 
 func TestManifestPresetsBundledIntegrity(t *testing.T) {
 	presets := pureCorePresets()
-	if len(presets) != 3 {
-		t.Fatalf("expected 3 presets, got %d", len(presets))
+	if len(presets) != 4 {
+		t.Fatalf("expected 4 presets, got %d", len(presets))
 	}
 	for _, preset := range presets {
 		if _, ok := verifiedBundledScript(preset); !ok {
@@ -44,7 +44,7 @@ func TestManifestPresetImportForceEnabled(t *testing.T) {
 	root := t.TempDir()
 	status := importPureCorePresets(root)
 	modules, _ := status["modules"].([]any)
-	if len(modules) != 3 {
+	if len(modules) != 4 {
 		t.Fatalf("expected 3 modules, got %v", status)
 	}
 	for _, raw := range modules {
@@ -85,8 +85,9 @@ func TestFourkvmSigningFailClosedAndInjection(t *testing.T) {
 		t.Fatalf("staged signing material must report builtin: %v", reply)
 	}
 	rows, _ := reply["items"].([]any)
-	if len(rows) != 5 {
-		t.Fatalf("expected 5 fourkvm categories, got %v", reply)
+	// home + 電影/電視劇/動漫; 綜藝 was removed 2026-12-18.
+	if len(rows) != 4 {
+		t.Fatalf("expected 4 fourkvm categories, got %v", reply)
 	}
 
 	// Synthetic local override injects and reports local source.
@@ -154,3 +155,47 @@ func TestManifestReplyMapping(t *testing.T) {
 		t.Fatal("credential URL must be rejected")
 	}
 }
+
+func TestManifestCategoryRemovalAndFilters(t *testing.T) {
+	if validManifestCategory(sourceFourKVM, "4") {
+		t.Fatal("fourkvm 綜藝 (4) must stay removed")
+	}
+	for _, id := range []string{"1", "2", "3", ""} {
+		if !validManifestCategory(sourceFourKVM, id) {
+			t.Fatalf("fourkvm category %q must stay valid", id)
+		}
+	}
+	if !validManifestFilters(sourceKKYS, map[string]string{"sort": "3", "area": "美国"}) {
+		t.Fatal("kkys sort/area filters must be accepted")
+	}
+	if validManifestFilters(sourceKKYS, map[string]string{"areas": "5"}) {
+		t.Fatal("fourkvm key must not pass for kkys")
+	}
+	if validManifestFilters(sourceFourKVM, map[string]string{"sort": "hits|evil"}) {
+		t.Fatal("separator in filter value must be rejected")
+	}
+	if validManifestFilters(sourceHanxiaoquan, map[string]string{"sort": "hits"}) {
+		t.Fatal("native sources take no remote filters")
+	}
+}
+
+func TestFormalManifestError(t *testing.T) {
+	cases := map[string]string{
+		"KKYS 没有分类":     "可可影視分類無效，請重新整理分類",
+		"4k影视没有找到这一部影片": "4K影視找不到這部影片",
+		"公開網路請求失敗或不符合宿主限制（DTV_FETCH_TIMEOUT）": "可可影視連線逾時，請稍後重試",
+	}
+	for input, want := range cases {
+		source := sourceKKYS
+		if len(input) > 0 && input[0] == '4' {
+			source = sourceFourKVM
+		}
+		if got := formalManifestError(source, errString(input)).Error(); got != want {
+			t.Fatalf("formalManifestError(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }

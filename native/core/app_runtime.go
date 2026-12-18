@@ -123,6 +123,7 @@ type nativeDrama struct {
 	VIP                   *bool    `json:"vip"`
 	Heat                  string   `json:"heat,omitempty"`
 	Views                 string   `json:"views,omitempty"`
+	Score                 string   `json:"score,omitempty"`
 	OnlineDate            string   `json:"onlineDate,omitempty"`
 	Tags                  []string `json:"tags,omitempty"`
 	ReleaseStatus         string   `json:"releaseStatus,omitempty"`
@@ -159,6 +160,7 @@ type nativeInput struct {
 	Query                       string                  `json:"query"`
 	Category                    string                  `json:"category"`
 	Sort                        string                  `json:"sort"`
+	Filters                     map[string]string       `json:"filters"`
 	Drama                       nativeDrama             `json:"drama"`
 	Chapter                     Chapter                 `json:"chapter"`
 	Index                       int                     `json:"index"`
@@ -417,7 +419,7 @@ func nativeNormalize(drama Drama) nativeDrama {
 		Description: firstNonEmpty(drama.Desc, drama.Intro), Cover: cover, CoverCandidates: candidates, Episodes: episodes,
 		EpisodesVerified: drama.EpisodesVerified || episodes > 0,
 		Category:         nativeDramaCategory(drama), VIP: drama.VIP,
-		Heat: drama.Heat, Views: drama.Views, OnlineDate: onlineDate,
+		Heat: drama.Heat, Views: drama.Views, Score: strings.TrimSpace(drama.Score), OnlineDate: onlineDate,
 		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge}
 }
 
@@ -756,6 +758,20 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "categories":
 		items, err := engine.nativeCategories(ctx, input.Source, input.Force)
 		return map[string]any{"items": items}, err
+	case "catalogFilters":
+		// Only manifest preset sources expose remote sort/filter groups;
+		// native sources (hanxiaoquan/ikanbot included) sort locally over
+		// loaded metadata, so they return no groups instead of inventing
+		// site parameters that were not verified.
+		source := canonicalProviderSource(input.Source)
+		if !isManifestPresetSource(source) {
+			return map[string]any{"items": []catalogFilterGroup{}}, nil
+		}
+		if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
+			return nil, errors.New("內容分類無效")
+		}
+		groups, err := engine.downloader.manifestFilters(ctx, source, strings.TrimSpace(input.Category))
+		return map[string]any{"items": groups}, err
 	case "sourceStatus":
 		return engine.sourceStatus(input.Source), nil
 	case "sourceJob":
@@ -825,8 +841,24 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			return nativeCatalogResult{}, errors.New("多多追劇排序選項無效")
 		}
 	}
+	// Manifest preset sources (kkys/fourkvm) take the module's own
+	// sort/filter selection; validate it against the per-source allowlist
+	// and bypass the unfiltered catalog cache while any filter is active
+	// (same treatment as Duoduo's non-default remote sort).
+	manifestFilters := map[string]string{}
+	if isManifestPresetSource(source) && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				manifestFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validManifestFilters(source, manifestFilters) {
+			return nativeCatalogResult{}, errors.New(manifestSourceName(source) + "篩選選項無效")
+		}
+	}
 	bypassUnsortedDuoduoCache :=
-		source == sourceDuoduo && query == "" && duoduoSort != "hits"
+		source == sourceDuoduo && query == "" && duoduoSort != "hits" ||
+			len(manifestFilters) > 0
 	if query == "" && !bypassUnsortedDuoduoCache {
 		if retried, err := engine.retryCatalogSave(); retried {
 			cached := engine.nativeCached(cacheKey)
@@ -920,8 +952,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceFourKVM || source == sourceKKYS) {
-		items, more, err := d.fetchManifestCatalog(ctx, source, page, "", query)
+	if query != "" && isManifestPresetSource(source) {
+		items, more, err := d.fetchManifestCatalog(ctx, source, page, "", query, nil)
 		if err != nil {
 			return result, err
 		}
@@ -1068,8 +1100,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchHanxiaoquanCatalogPage(ctx, page, category, "")
 	case sourceHeitao:
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
-	case sourceFourKVM, sourceKKYS:
-		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "")
+	case sourceFourKVM, sourceKKYS, sourceJisu:
+		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
 	case sourceIkanBot:
@@ -1176,7 +1208,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchHeitaoDetailWithFallback(
 			ctx, sourceID, lookupSourceID, drama.Title,
 		)
-	case sourceFourKVM, sourceKKYS:
+	case sourceFourKVM, sourceKKYS, sourceJisu:
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)

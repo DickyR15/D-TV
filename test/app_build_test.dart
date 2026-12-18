@@ -20,7 +20,7 @@ void main() {
     expect(store.sources.length, SourceSite.primaryValues.length);
     expect(
       store.sources.map((source) => source.id),
-      ['hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm', 'kkys'],
+      ['hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm', 'kkys', 'jisuzhuiju'],
     );
     expect(
       SourceSite.values.any((source) => source.id == 'dsd'),

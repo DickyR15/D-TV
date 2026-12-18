@@ -15,6 +15,9 @@ String categoryName(String name) {
     'AI換臉' || 'AI换脸' => 'AI 換臉',
     'AI魔改' => 'AI 魔改',
     'AI劇' || 'AI剧' => 'AI 劇',
+    // Category chips read 動漫 (duoduo/kkys/fourkvm), never the generic
+    // phrase conversion's 動畫.
+    '動漫' || '动漫' => '動漫',
     '' => '未分類',
     _ => uiTraditional(name.trim()),
   };
@@ -315,9 +318,16 @@ class CatalogBrowser {
         );
       }
     }
+    const menuAuthoritativeSources = {
+      'duoduo',
+      'hanxiaoquan',
+      'kkys',
+      'fourkvm',
+      'jisuzhuiju',
+    };
     final names = {
       for (final source in group.sources)
-        if ((source.id != 'duoduo' && source.id != 'hanxiaoquan') ||
+        if (!menuAuthoritativeSources.contains(source.id) ||
             !(_menus[source.id] ?? const <CatalogCategory>[])
                 .any((category) => category.id.isNotEmpty))
           ...?_localCategoryNames[source.id],
@@ -376,6 +386,7 @@ class CatalogBrowser {
     String category = '',
     String query = '',
     String sort = '',
+    Map<String, String> filters = const {},
     bool more = false,
     bool force = false,
     bool useCache = false,
@@ -397,9 +408,16 @@ class CatalogBrowser {
     final requests = choice != null && !choice.category.local
         ? choice.requests
         : {for (final source in group.sources) source.id: ''};
+    final filterSignature = (filters.entries
+            .where((entry) => entry.value.isNotEmpty)
+            .map((entry) => '${entry.key}=${entry.value}')
+            .toList()
+          ..sort())
+        .join('&');
     final key =
         '${group.sources.map((s) => s.id).join(',')}|'
-        '${choice?.category.local == false ? category : ''}|$query|$sort';
+        '${choice?.category.local == false ? category : ''}|$query|$sort|'
+        '$filterSignature';
     final session = _sessions.putIfAbsent(key, _CatalogSession.new);
     final generation = ++session.generation;
     final failures = <String, String>{};
@@ -411,10 +429,11 @@ class CatalogBrowser {
     final queryText = _searchText(query);
     final bypassDefaultDuoduoCache =
         queryText.isEmpty &&
-        sort.isNotEmpty &&
-        sort != 'hits' &&
-        group.sources.length == 1 &&
-        group.sources.single.id == 'duoduo';
+        ((sort.isNotEmpty &&
+                sort != 'hits' &&
+                group.sources.length == 1 &&
+                group.sources.single.id == 'duoduo') ||
+            filterSignature.isNotEmpty);
 
     CatalogPage snapshot() {
       final rows = sourceOrder
@@ -448,7 +467,9 @@ class CatalogBrowser {
         )) {
           mergeItem(item);
         }
-      } else if (choice != null) {
+      } else if (choice != null && filterSignature.isEmpty) {
+        // Under an active remote filter the library merge would leak
+        // unfiltered titles back into the filtered result.
         for (final source in group.sources) {
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
             if (choice.category.local ||
@@ -624,7 +645,10 @@ class CatalogBrowser {
       if (useCache && !force && !more && entry.fresh) return;
       final page = more ? entry.nextPage : 1;
       try {
-        final result = source == 'duoduo' && sort.isNotEmpty
+        final result =
+            (source == 'duoduo' && sort.isNotEmpty) ||
+                (filterSignature.isNotEmpty &&
+                    const {'kkys', 'fourkvm', 'jisuzhuiju'}.contains(source))
             ? await repository.catalogWithSort(
                 source,
                 category: requests[source]!,
@@ -632,6 +656,9 @@ class CatalogBrowser {
                 page: page,
                 force: force,
                 sort: sort,
+                filters: const {'kkys', 'fourkvm', 'jisuzhuiju'}.contains(source)
+                    ? filters
+                    : const {},
               )
             : await repository.catalog(
                 source,

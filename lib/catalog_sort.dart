@@ -23,6 +23,7 @@ class CatalogView {
     this.duoduoSort = CatalogSort.popular,
     this.release = '',
     this.allSources = false,
+    this.remoteFilters = const {},
   });
   final CatalogSort sort;
 
@@ -33,16 +34,46 @@ class CatalogView {
   final String release;
   final bool allSources;
 
+  /// Remote sort/filter selections for manifest preset sources, keyed
+  /// 'source:groupId' -> site option id ('' or missing = default). Values
+  /// are the site's own ids, validated host-side before forwarding.
+  final Map<String, String> remoteFilters;
+
+  Map<String, String> filtersFor(String source) => {
+    for (final entry in remoteFilters.entries)
+      if (entry.key.startsWith('$source:') && entry.value.isNotEmpty)
+        entry.key.substring(source.length + 1): entry.value,
+  };
+
+  CatalogView withRemoteFilter(String source, String groupId, String value) {
+    final next = {...remoteFilters};
+    if (value.isEmpty) {
+      next.remove('$source:$groupId');
+    } else {
+      next['$source:$groupId'] = value;
+    }
+    return copyWith(remoteFilters: next);
+  }
+
+  CatalogView withoutRemoteFilters(String source) => copyWith(
+    remoteFilters: {
+      for (final entry in remoteFilters.entries)
+        if (!entry.key.startsWith('$source:')) entry.key: entry.value,
+    },
+  );
+
   CatalogView copyWith({
     CatalogSort? sort,
     CatalogSort? duoduoSort,
     String? release,
     bool? allSources,
+    Map<String, String>? remoteFilters,
   }) => CatalogView(
     sort: sort ?? this.sort,
     duoduoSort: duoduoSort ?? this.duoduoSort,
     release: release ?? this.release,
     allSources: allSources ?? this.allSources,
+    remoteFilters: remoteFilters ?? this.remoteFilters,
   );
 
   Map<String, dynamic> toJson() => {
@@ -50,6 +81,7 @@ class CatalogView {
     'duoduoSort': duoduoSort.name,
     'release': release,
     'allSources': allSources,
+    if (remoteFilters.isNotEmpty) 'remoteFilters': remoteFilters,
   };
 
   factory CatalogView.fromJson(Map<String, dynamic> value) {
@@ -74,6 +106,7 @@ class CatalogView {
           ? CatalogSort.popular
           : savedSort,
     };
+    final savedFilters = value['remoteFilters'];
     return CatalogView(
       // Migrate the previous global Duoduo sort out of the shared provider
       // preference. Other sources return to the normal year/source setting.
@@ -86,6 +119,17 @@ class CatalogView {
           ? value['release'] as String
           : '',
       allSources: value['allSources'] == true,
+      remoteFilters: savedFilters is Map
+          ? {
+              for (final entry in savedFilters.entries)
+                if (entry.key is String &&
+                    entry.value is String &&
+                    (entry.value as String).isNotEmpty &&
+                    (entry.key as String).length <= 80 &&
+                    (entry.value as String).length <= 64)
+                  entry.key as String: entry.value as String,
+            }
+          : const {},
     );
   }
 }
@@ -245,6 +289,8 @@ Set<CatalogSort> availableCatalogSorts(
       CatalogSort.heat,
     if (items.any((drama) => catalogMetric(uiTraditional(drama.views)) != null))
       CatalogSort.views,
+    if (items.any((drama) => double.tryParse(drama.score.trim()) != null))
+      CatalogSort.score,
   };
 }
 
@@ -302,10 +348,11 @@ List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
       const {
         CatalogSort.popular,
         CatalogSort.latest,
-        CatalogSort.score,
         CatalogSort.year,
       }.contains(view.sort)) {
     // Duoduo returns these rankings from its own API; keep that source order.
+    // 評分 sorts locally by score metadata (Duoduo rows carry none, so its
+    // remote order is preserved by the stable tiebreak).
     return items;
   }
   final positions = {for (final entry in items.indexed) entry.$2.id: entry.$1};
@@ -314,6 +361,7 @@ List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
       drama.id: switch (view.sort) {
         CatalogSort.heat => catalogMetric(uiTraditional(drama.heat)),
         CatalogSort.views => catalogMetric(uiTraditional(drama.views)),
+        CatalogSort.score => double.tryParse(drama.score.trim()),
         CatalogSort.date => catalogYear(drama.onlineDate),
         _ => null,
       },

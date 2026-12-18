@@ -86,6 +86,20 @@ class CategoryRepository extends FixtureRepository {
       CatalogCategory('2', '韓國電影'),
       CatalogCategory('3', '韓國綜藝'),
     ],
+    'kkys' => const [
+      CatalogCategory.all,
+      CatalogCategory('1', '電影'),
+      CatalogCategory('2', '連續劇'),
+      CatalogCategory('3', '動漫'),
+      CatalogCategory('4', '綜藝紀錄'),
+      CatalogCategory('6', '短劇'),
+    ],
+    'fourkvm' => const [
+      CatalogCategory.all,
+      CatalogCategory('1', '電影'),
+      CatalogCategory('2', '電視劇'),
+      CatalogCategory('3', '動漫'),
+    ],
     _ => const [CatalogCategory.all],
     };
   }
@@ -98,8 +112,9 @@ class CategoryRepository extends FixtureRepository {
     String category = '',
     bool force = false,
     String sort = '',
+    Map<String, String> filters = const {},
   }) async {
-    sortRequests.add('$source|$sort|$page');
+    sortRequests.add('$source|$sort|$page|$filters');
     return catalog(
       source,
       page: page,
@@ -193,7 +208,7 @@ void main() {
         sort: 'time',
       );
       expect(latest.items, hasLength(1));
-      expect(repository.sortRequests, ['duoduo|time|1']);
+      expect(repository.sortRequests, ['duoduo|time|1|{}']);
       expect(repository.categoryRequests.last, 'duoduo|3|1');
 
       final score = await browser.load(
@@ -202,7 +217,7 @@ void main() {
         sort: 'score',
       );
       expect(score.items, hasLength(1));
-      expect(repository.sortRequests.last, 'duoduo|score|1');
+      expect(repository.sortRequests.last, 'duoduo|score|1|{}');
       expect(repository.categoryRequests.last, 'duoduo|3|1');
     },
   );
@@ -592,6 +607,52 @@ void main() {
       browser.categories(duoduo).map((category) => category.name),
       isNot(contains('影視')),
     );
+  });
+
+  test('kkys/fourkvm chips are menu-only with 動漫 and no 影視/未分類/綜藝', () async {
+    final repository = CategoryRepository();
+    // Cached rows carry the free-form names that used to leak in as chips.
+    repository.cachedPages['kkys'] = CatalogPage(const [
+      Drama(id: 'kkys:1', source: 'kkys', title: '甲', category: '影視'),
+      Drama(id: 'kkys:2', source: 'kkys', title: '乙', category: ''),
+      Drama(id: 'kkys:3', source: 'kkys', title: '丙', category: '動作'),
+    ]);
+    repository.cachedPages['fourkvm'] = CatalogPage(const [
+      Drama(id: 'fourkvm:1', source: 'fourkvm', title: '甲', category: '影視'),
+      Drama(id: 'fourkvm:2', source: 'fourkvm', title: '乙', category: ''),
+      Drama(id: 'fourkvm:3', source: 'fourkvm', title: '丙', category: '綜藝'),
+    ]);
+    final browser = CatalogBrowser(repository);
+    const kkys = SourceGroup('kkys', '可可影視', [SourceSite.kkys]);
+    const fourkvm = SourceGroup('fourkvm', '4K影視', [SourceSite.fourkvm]);
+
+    await browser.loadCategories(kkys);
+    await browser.loadCategories(fourkvm);
+
+    expect(
+      browser.categories(kkys).map((category) => category.name),
+      ['全部', '電影', '連續劇', '動漫', '綜藝紀錄', '短劇'],
+    );
+    expect(
+      browser.categories(fourkvm).map((category) => category.name),
+      ['全部', '電影', '電視劇', '動漫'],
+    );
+  });
+
+  test('manifest remote filters reach the repository and key the session', () async {
+    final repository = CategoryRepository();
+    final browser = CatalogBrowser(repository);
+    const kkys = SourceGroup('kkys', '可可影視', [SourceSite.kkys]);
+    await browser.loadCategories(kkys);
+
+    await browser.load(
+      kkys,
+      category: 'category:電影',
+      filters: const {'sort': '3', 'area': '美国'},
+      force: true,
+    );
+    expect(repository.sortRequests.last, contains('sort: 3'));
+    expect(repository.sortRequests.last, contains('area: 美国'));
   });
 
 }

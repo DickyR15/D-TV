@@ -337,7 +337,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         ? '已選取排序：使用遙控器方向鍵移動，按確認完成'
         : hasFocus
         ? '目前焦點：${uiTraditional(source.name)}｜按確認切換，長按可排序'
-        : uiTraditional(source.description);
+        : _sourceDescription(source);
     return ReorderableDelayedDragStartListener(
       key: ValueKey('reorderable-source-${source.id}'),
       index: index,
@@ -437,13 +437,22 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       focusNode: focusNode,
       contentPadding: EdgeInsets.zero,
       title: Text(uiTraditional(source.name)),
-      subtitle: Text(source.id == 'duoduo' ? source.description : uiTraditional(source.description)),
+      subtitle: Text(_sourceDescription(source)),
       value: widget.store.sourceEnabled(source.id),
       onChanged: _busy || _busySourceIds.contains(source.id)
           ? null
           : (value) => _toggle(source, value),
     ),
   );
+
+  // Bundled general sources already carry Traditional descriptions whose
+  // 動漫 wording must not be converted back to 動畫.
+  String _sourceDescription(SourceSite source) {
+    const raw = {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju'};
+    return raw.contains(source.id)
+        ? source.description
+        : uiTraditional(source.description);
+  }
 
   Widget _passwordGate() {
     if (!widget.store.administratorPasswordConfigured) {
