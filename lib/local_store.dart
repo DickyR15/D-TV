@@ -197,6 +197,12 @@ class LocalStore extends ChangeNotifier {
   int get lanRevision => _lanRevision;
   int get lanUrgentRevision => _lanUrgentRevision;
   final Map<String, WatchEntry> _history = {};
+
+  /// Encoded history rows keyed by drama id, valid only for the exact
+  /// [WatchEntry] instance they were encoded from. Saving progress every
+  /// few seconds then re-encodes only the playing title's row instead of
+  /// the whole retained history.
+  final Map<String, (WatchEntry, String)> _historyRowJson = {};
   final Map<String, Drama> _favorites = {};
   final Map<String, FollowState> _followStates = {};
   final Map<String, Drama> _seriesCandidates = {};
@@ -1670,12 +1676,35 @@ class LocalStore extends ChangeNotifier {
       final entries = Map.of(_history)..[entry.drama.id] = current;
       final sorted = entries.values.toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final kept = sorted.take(300).toList();
+      final rows = <String>[];
+      for (final row in kept) {
+        final cached = _historyRowJson[row.drama.id];
+        if (cached != null && identical(cached.$1, row)) {
+          rows.add(cached.$2);
+        } else {
+          final encoded = jsonEncode(row.toJson());
+          _historyRowJson[row.drama.id] = (row, encoded);
+          rows.add(encoded);
+        }
+      }
+      if (_historyRowJson.length > kept.length) {
+        final keepIds = kept.map((row) => row.drama.id).toSet();
+        _historyRowJson.removeWhere((id, _) => !keepIds.contains(id));
+      }
       await _commit({
-        _key('history'): jsonEncode(
-          sorted.take(300).map((entry) => entry.toJson()).toList(),
-        ),
+        _key('history'): '[${rows.join(',')}]',
       }, trackSync: false, syncUrgent: false);
-      _loadLibrary();
+      // Progress is saved every few seconds during playback. Update the
+      // in-memory history in place instead of re-parsing the whole
+      // retained library (history + favourites + follow states) each
+      // time; favourites and follow states did not change here.
+      _lanDocumentCache = null;
+      _history[current.drama.id] = current;
+      if (_history.length > 300) {
+        final keep = kept.map((row) => row.drama.id).toSet();
+        _history.removeWhere((id, _) => !keep.contains(id));
+      }
       if (isFavorite(entry.drama.id)) {
         // The LAN view is derived from watch history on read. Avoid writing
         // the LAN snapshot during playback; it is persisted on sync/startup.
