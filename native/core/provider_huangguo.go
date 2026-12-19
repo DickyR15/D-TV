@@ -437,6 +437,12 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			if cookie, ok := ctx.Value(providerTextCookieKey{}).(string); ok && cookie != "" {
 				req.Header.Set("Cookie", cookie)
 			}
+			// Human-verification session (supjav/jable): inject the
+			// user-passed Cloudflare cookie with the exact WebView user
+			// agent, only for that source's allowlisted hosts and only
+			// while the session is fresh. Covers catalog/search/detail
+			// and the playback-page fetch, which all come through here.
+			applyVerificationSession(req, d.cfg.dataDir, source)
 			if noCache, _ := ctx.Value(providerTextNoCacheKey{}).(bool); noCache {
 				req.Header.Set("Cache-Control", "no-cache")
 			}

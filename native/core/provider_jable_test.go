@@ -251,7 +251,7 @@ func TestJableBlockedDetection(t *testing.T) {
 	if jableErrorBlocked(errors.New("jable.tv HTTP 404")) || jableErrorBlocked(nil) {
 		t.Fatal("404/nil 不應被判為被擋")
 	}
-	if !strings.Contains(errJableBlocked.Error(), "可能需要完成網頁驗證") {
+	if !strings.Contains(errJableBlocked.Error(), "設定 → Jable 人工驗證") {
 		t.Fatalf("友善錯誤訊息錯誤：%v", errJableBlocked)
 	}
 }

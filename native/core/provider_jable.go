@@ -38,7 +38,10 @@ const (
 )
 
 // errJableBlocked 是被站方擋下（驗證/封鎖/空回應）時的統一友善錯誤。
-var errJableBlocked = errors.New("Jable 站方暫時無法連線（可能需要完成網頁驗證），請稍後重試")
+// 指向人工驗證入口：Chen 親自在 app 內 WebView 過 Cloudflare 後，
+// session（cf_clearance＋相同 UA）會注入目錄/搜尋/詳情/播放請求；
+// 驗證約 30 分鐘過期，過期後再次被擋即以此訊息提示重新驗證。
+var errJableBlocked = errors.New("Jable 需要完成網頁驗證：請到「設定 → Jable 人工驗證」親自完成 Cloudflare 驗證後再重試（驗證約 30 分鐘過期）")
 
 var (
 	// 番號 slug 安全字元：英數開頭，之後英數與 . _ -，不含路徑分隔。
@@ -647,6 +650,16 @@ func (d *Downloader) resolveJableMediaFrom(ctx context.Context, base string, tas
 		return providerMedia{}, errors.New("Jable 目前沒有可用的 HLS 播放網址；站方可能要求驗證、封鎖請求或已變更播放器")
 	}
 	credentials := &providerMediaCredentials{referer: pageURL, userAgent: adultUserAgent}
+	// Playback requests reuse the human-verification session: same UA
+	// everywhere, cookie only when the media request origin is the
+	// jable.tv site origin (credentials.apply enforces the origin match,
+	// so the clearance cookie never leaks to a CDN host).
+	if session, ok := freshVerificationSession(d.cfg.dataDir, sourceJable); ok {
+		credentials.userAgent = session.UserAgent
+		credentials.cookie = session.CookieHeader
+		credentials.origin = jableBaseURL
+		credentials.expires = session.VerifiedAt.Add(verificationSessionTTL)
+	}
 	media := providerMedia{
 		URL: candidates[0], Referer: pageURL, credentials: credentials,
 		StandardHTTP: runtime.GOOS == "android",

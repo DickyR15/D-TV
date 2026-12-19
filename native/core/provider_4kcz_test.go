@@ -1,8 +1,13 @@
 package core
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -82,7 +87,11 @@ func TestCZCatalogURL(t *testing.T) {
 		query    string
 		want     string
 	}{
-		{1, "", "", "https://www.4kcz.com/zuixindianying/page/1"},
+		// Page 1 is the canonical /{category} form the site redirects
+		// /page/1 to; deeper pages keep /page/{n}.
+		{1, "", "", "https://www.4kcz.com/zuixindianying"},
+		{2, "", "", "https://www.4kcz.com/zuixindianying/page/2"},
+		{1, "movie_bt/movie_bt_series/hj", "", "https://www.4kcz.com/movie_bt/movie_bt_series/hj"},
 		{3, "movie_bt/movie_bt_series/hj", "", "https://www.4kcz.com/movie_bt/movie_bt_series/hj/page/3"},
 		{2, "", "範例 劇", "https://www.4kcz.com/daoyongjiek0shibushiyoubing?f=_all&p=2&q=%E7%AF%84%E4%BE%8B+%E5%8A%87"},
 	}
@@ -218,6 +227,82 @@ func TestCZBlockedError(t *testing.T) {
 	friendly := czFriendlyError("目錄讀取", "", errors.New("www.4kcz.com HTTP 403"))
 	if !strings.Contains(friendly.Error(), "網站防護拒絕") {
 		t.Fatalf("friendly error = %v", friendly)
+	}
+	// Chen's raw Windows error must never reach the UI: no URL, no
+	// English url.Error text.
+	raw := errors.New(`Get "https://www.4kcz.com:443/zuixindianying": 片源重新導向次數過多`)
+	loop := czFriendlyError("目錄讀取", "", raw)
+	if !strings.Contains(loop.Error(), "重新導向迴圈") ||
+		strings.Contains(loop.Error(), "http") || strings.Contains(loop.Error(), "Get") {
+		t.Fatalf("redirect-loop friendly error = %v", loop)
+	}
+	other := czFriendlyError("目錄讀取", "", errors.New(`Get "https://www.4kcz.com/x": dial tcp: lookup failed`))
+	if strings.Contains(other.Error(), "http") || strings.Contains(other.Error(), "dial") {
+		t.Fatalf("generic friendly error leaks raw text: %v", other)
+	}
+}
+
+// A server that redirects to itself forever (the SafeLine challenge
+// without a cookie jar) must fail fast with the friendly loop error,
+// not spin through the shared client's 10 redirects times retries.
+func TestCZFetchRedirectLoop(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Redirect(w, r, r.URL.Path, http.StatusFound)
+	}))
+	defer server.Close()
+	inner, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloader := &Downloader{}
+	_, err = downloader.czFetchWithJar(context.Background(), server.URL+"/zuixindianying", "", &czCookieJar{inner: inner})
+	if !errors.Is(err, errCZRedirectLoop) {
+		t.Fatalf("czFetchWithJar error = %v, want errCZRedirectLoop", err)
+	}
+	if got := requests.Load(); got > 3 {
+		t.Fatalf("loop made %d requests, want at most 3", got)
+	}
+	friendly := czFriendlyError("目錄讀取", "", err)
+	if !strings.Contains(friendly.Error(), "重新導向迴圈") || strings.Contains(friendly.Error(), server.URL) {
+		t.Fatalf("friendly error = %v", friendly)
+	}
+}
+
+// The SafeLine pattern: first hit redirects to the same URL with
+// Set-Cookie; presenting that cookie gets the page. The cookie must
+// also survive into the next, separate czFetch call (catalog -> detail).
+func TestCZFetchCookieChallengeAndPersistence(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie("cz_waf_test")
+		if err != nil || cookie.Value != "passed" {
+			http.SetCookie(w, &http.Cookie{Name: "cz_waf_test", Value: "passed", Path: "/"})
+			http.Redirect(w, r, r.URL.Path, http.StatusFound)
+			return
+		}
+		w.Write([]byte("<html>ok " + r.URL.Path + "</html>"))
+	}))
+	defer server.Close()
+	inner, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar := &czCookieJar{inner: inner}
+	downloader := &Downloader{}
+	body, err := downloader.czFetchWithJar(context.Background(), server.URL+"/zuixindianying", "", jar)
+	if err != nil || !strings.Contains(body, "ok /zuixindianying") {
+		t.Fatalf("challenge fetch = %q, %v", body, err)
+	}
+	// Second request: no redirect dance, the stored cookie is sent.
+	body, err = downloader.czFetchWithJar(context.Background(), server.URL+"/movie_bt/movie_bt_series/abc123.html", "", jar)
+	if err != nil || !strings.Contains(body, "ok /movie_bt/movie_bt_series/abc123.html") {
+		t.Fatalf("second fetch = %q, %v", body, err)
+	}
+	if czAltHostAddress("https://www.4kcz.com/zuixindianying") != "https://4kcz.com/zuixindianying" ||
+		czAltHostAddress("https://4kcz.com/zuixindianying") != "https://www.4kcz.com/zuixindianying" ||
+		czAltHostAddress(server.URL+"/x") != "" {
+		t.Fatal("czAltHostAddress boundary changed")
 	}
 }
 

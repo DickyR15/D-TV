@@ -54,10 +54,56 @@ func TestDDYSCategoriesAndIDValidation(t *testing.T) {
 	if got := ddysPosterURL("test-drama"); got != "https://img.ddys.io/movies/test-drama.webp" {
 		t.Fatalf("ddysPosterURL = %q", got)
 	}
-	// Presumed API / HTML URL shapes (unverified against the live site).
+	// Category type values: the site's own 電視劇 value is "series",
+	// not the guessed "tv" that failed on device with a mirror 404
+	// (2026-12-19). Aliases follow in documented order.
+	if slugs := ddysCategoryTypeSlugs("tv"); len(slugs) != 4 ||
+		slugs[0] != "series" || slugs[1] != "tv" || slugs[2] != "drama" || slugs[3] != "剧集" {
+		t.Fatalf("tv type slugs = %v", slugs)
+	}
+	for category, want := range map[string]string{
+		"movie": "movie", "variety": "variety", "anime": "anime",
+	} {
+		if slugs := ddysCategoryTypeSlugs(category); len(slugs) == 0 || slugs[0] != want {
+			t.Fatalf("%s type slugs = %v, want first %q", category, slugs, want)
+		}
+	}
+	if slugs := ddysCategoryTypeSlugs("latest"); len(slugs) != 0 {
+		t.Fatalf("latest type slugs = %v", slugs)
+	}
 	if got := ddysAPICatalogURL(ddysBaseURL, 2, "tv", ""); !strings.HasPrefix(got, "https://ddys.io/api/v1/movies?") ||
-		!strings.Contains(got, "type=tv") || !strings.Contains(got, "page=2") {
+		!strings.Contains(got, "type=series") || !strings.Contains(got, "page=2") {
 		t.Fatalf("api catalog url = %q", got)
+	}
+	if got := ddysHTMLCatalogURL(ddysBaseURL, 1, "tv", ""); got != "https://ddys.io/movies?type=series" {
+		t.Fatalf("html tv catalog url = %q", got)
+	}
+	if got := ddysAPICatalogURLForType(ddysBaseURL, 1, "tv", "", "剧集"); !strings.Contains(got, "type=%E5%89%A7%E9%9B%86") {
+		t.Fatalf("api tv alias url = %q", got)
+	}
+	// A mirror failure must not leak the mirror hostname to the user.
+	friendly := ddysFriendlyFailure("低端影視目錄讀取失敗",
+		errors.New("dduanys.beauty HTTP 404：not found")).Error()
+	if strings.Contains(friendly, "dduanys") || !strings.Contains(friendly, "HTTP 404") {
+		t.Fatalf("friendly failure = %q", friendly)
+	}
+	// Category filtering: recognized mismatches drop out, unknown or
+	// missing types stay, an all-mismatch answer becomes empty so the
+	// next slug/base is tried.
+	mixed := []Drama{
+		{SourceID: "a", TypeName: "電視劇"},
+		{SourceID: "b", TypeName: "電影"},
+		{SourceID: "c", TypeName: ""},
+		{SourceID: "d", TypeName: "劇情"},
+	}
+	if kept := ddysFilterCategoryItems(mixed, "tv"); len(kept) != 3 || kept[0].SourceID != "a" {
+		t.Fatalf("filtered tv items = %+v", kept)
+	}
+	if kept := ddysFilterCategoryItems(mixed[1:2], "tv"); len(kept) != 0 {
+		t.Fatalf("all-mismatch tv items = %+v", kept)
+	}
+	if kept := ddysFilterCategoryItems(mixed, "latest"); len(kept) != 4 {
+		t.Fatalf("latest items = %+v", kept)
 	}
 	if got := ddysAPICatalogURL(ddysBaseURL, 1, "", "測試"); !strings.Contains(got, "/api/v1/search?") ||
 		!strings.Contains(got, "q=") {
@@ -93,7 +139,7 @@ func TestDDYSAPICatalogParsing(t *testing.T) {
 	}
 	if first.Title != "測試劇" || first.Name != "測試劇" || first.Score != "8.5" ||
 		first.OnlineDate != "2024" || first.TypeName != "電視劇" ||
-		first.ChannelName != "低端影視" || first.CategoryName != "低端影視" {
+		first.ChannelName != "低端影視" || first.CategoryName != "電視劇" {
 		t.Fatalf("first = %+v", first)
 	}
 	if first.DoubanID != "12345678" || first.IMDbID != "tt1234567" {
@@ -106,8 +152,21 @@ func TestDDYSAPICatalogParsing(t *testing.T) {
 		t.Fatalf("totalEpisode = %v", first.TotalEpisode)
 	}
 	second := items[1]
-	if second.SourceID != "test-anime" || second.TypeName != "動漫" || second.Score != "9.1" {
+	if second.SourceID != "test-anime" || second.TypeName != "動漫" || second.Score != "9.1" ||
+		second.CategoryName != "動漫" {
 		t.Fatalf("second = %+v", second)
+	}
+	// CategoryName is the work's actual type, never the site name
+	// (it rendered as a useless 「低端影視」 chip); unknown type = empty.
+	for _, item := range items {
+		if item.CategoryName == ddysSourceName {
+			t.Fatalf("category name is site name: %+v", item)
+		}
+	}
+	noType, _ := parseDDYSAPICatalog(
+		`{"data":[{"slug":"no-type","title":"無類型"}]}`, ddysBaseURL, 1)
+	if len(noType) != 1 || noType[0].CategoryName != "" || noType[0].TypeName != "" {
+		t.Fatalf("no-type items = %+v", noType)
 	}
 	// Missing poster falls back to the observed img.ddys.io pattern.
 	if cover, _ := second.Cover.(string); cover != "https://img.ddys.io/movies/test-anime.webp" {
@@ -172,7 +231,8 @@ func TestDDYSHTMLCardParsing(t *testing.T) {
 	}
 	first := items[0]
 	if first.SourceID != "test-drama" || first.Title != "測試劇" ||
-		first.Score != "8.5" || first.OnlineDate != "2024" || first.TypeName != "電視劇" {
+		first.Score != "8.5" || first.OnlineDate != "2024" || first.TypeName != "電視劇" ||
+		first.CategoryName != "電視劇" {
 		t.Fatalf("first = %+v", first)
 	}
 	if !strings.Contains(first.Remark, "3 條線路") {
@@ -180,8 +240,13 @@ func TestDDYSHTMLCardParsing(t *testing.T) {
 	}
 	second := items[1]
 	if second.SourceID != "test-movie" || second.Title != "測試電影" ||
-		second.Score != "7.9" || second.TypeName != "電影" {
+		second.Score != "7.9" || second.TypeName != "電影" || second.CategoryName != "電影" {
 		t.Fatalf("second = %+v", second)
+	}
+	for _, item := range items {
+		if item.CategoryName == ddysSourceName {
+			t.Fatalf("card category name is site name: %+v", item)
+		}
 	}
 	if cover, _ := second.Cover.(string); cover != "https://ddys.io/poster.jpg" {
 		t.Fatalf("second cover = %v", second.Cover)
@@ -220,7 +285,8 @@ func TestDDYSDetailHTMLParsing(t *testing.T) {
 		t.Fatal("detail not parsed")
 	}
 	if drama.Title != "測試劇" || drama.Score != "8.5" || drama.OnlineDate != "2024" ||
-		drama.TypeName != "電視劇" || drama.DoubanID != "12345678" || drama.IMDbID != "tt1234567" {
+		drama.TypeName != "電視劇" || drama.CategoryName != "電視劇" ||
+		drama.DoubanID != "12345678" || drama.IMDbID != "tt1234567" {
 		t.Fatalf("drama = %+v", drama)
 	}
 	for _, want := range []string{"又名：Test Drama", "導演：張導演", "主演：演員甲", "足夠長的劇情介紹"} {
@@ -369,5 +435,131 @@ func TestDDYSMediaCandidatesAndEmbeds(t *testing.T) {
 		chapter.VideoURL != "adult-page://https://ddys.io/movie/test-drama" ||
 		chapter.ID != providerChapterID(sourceDDYS, "test-drama", "main") {
 		t.Fatalf("fallback chapter = %+v", chapter)
+	}
+}
+
+// Regression (Chen, Windows, 2026-12-19): a movie's 播放源1/2/3 entries
+// are three lines of one episode, not three episodes. They must merge
+// into a single 正片 chapter with the other lines as variants and the
+// primary line name as PlayLine.
+func TestDDYSMovieLineLabelsMergeIntoOneChapter(t *testing.T) {
+	body := `{"data":{"slug":"test-movie","title":"測試電影","type":"movie",
+		"sources":[
+			{"name":"播放源1","url":"https://cdn.example.com/m/1.m3u8"},
+			{"name":"播放源2","url":"https://cdn.example.com/m/2.m3u8"},
+			{"name":"播放源3","url":"https://cdn.example.com/m/3.mp4"}
+		]}}`
+	chapters := ddysChaptersFromJSON(body, ddysBaseURL, "test-movie", ddysDetailURL("test-movie"))
+	if len(chapters) != 1 {
+		t.Fatalf("movie line chapters = %+v, want 1 chapter", chapters)
+	}
+	chapter := chapters[0]
+	if chapter.Title != "正片" || chapter.PlayLine != "播放源1" ||
+		chapter.VideoURL != "https://cdn.example.com/m/1.m3u8" ||
+		chapter.EpisodeString(0) != "1" {
+		t.Fatalf("movie chapter = %+v", chapter)
+	}
+	if len(chapter.PlaybackVariants) != 2 ||
+		chapter.PlaybackVariants[0] != "https://cdn.example.com/m/2.m3u8" ||
+		chapter.PlaybackVariants[1] != "https://cdn.example.com/m/3.mp4" {
+		t.Fatalf("movie variants = %v, want 2 line variants", chapter.PlaybackVariants)
+	}
+	// The same shape from the HTML detail page, with the localized and
+	// 線路 label spellings, merges the same way.
+	html := `<html><head><meta property="og:title" content="測試電影 - 低端影視"></head><body>
+	<h1>測試電影</h1><div>2024 · 中國大陸 · 電影</div>
+	<section><h2>在线播放</h2>
+	<a href="/play/test-movie-1">播放來源1</a>
+	<a href="/play/test-movie-2">播放源 2</a>
+	<a href="/play/test-movie-3">線路3</a>
+	</section></body></html>`
+	drama, chapters, ok := parseDDYSDetailHTML(html, ddysBaseURL, "test-movie")
+	if !ok || drama.CategoryName != "電影" {
+		t.Fatalf("movie detail = %+v ok=%v", drama, ok)
+	}
+	if len(chapters) != 1 || chapters[0].Title != "正片" ||
+		chapters[0].PlayLine != "播放來源1" ||
+		len(chapters[0].PlaybackVariants) != 2 ||
+		chapters[0].PlaybackVariants[0] != "page:https://ddys.io/play/test-movie-2" ||
+		chapters[0].PlaybackVariants[1] != "page:https://ddys.io/play/test-movie-3" {
+		t.Fatalf("movie html chapters = %+v", chapters)
+	}
+	// Line-label parsing: the number is a line number, never an episode.
+	for label, wantLine := range map[string]string{
+		"播放源1": "播放源1", "播放來源 2": "播放來源 2", "播放来源3": "播放来源3",
+		"線路1": "線路1", "线路2": "线路2", "第1線路": "第1線路",
+		"播放源：ddys.io": "ddys.io",
+	} {
+		episode, line, pureLine, _ := ddysParseEpisodeLabel(label)
+		if !pureLine || episode != 0 || line != wantLine {
+			t.Fatalf("ddysParseEpisodeLabel(%q) = ep %d line %q pure %v", label, episode, line, pureLine)
+		}
+		if identity := ddysEpisodeIdentity(label, 1, 0); identity != "line" {
+			t.Fatalf("ddysEpisodeIdentity(%q) = %q, want line", label, identity)
+		}
+	}
+}
+
+// Regression: a series with two lines per episode stays two chapters,
+// each carrying the other line as a variant — whether the line is the
+// enclosing source object or embedded in the episode label. A stray
+// pure line entry mixed with episode entries becomes a variant of the
+// first episode, not a fake extra episode.
+func TestDDYSSeriesMultiLineMerge(t *testing.T) {
+	body := `{"data":[
+		{"name":"播放源1","episodes":[
+			{"name":"第1集","url":"https://cdn.example.com/s/a1.m3u8"},
+			{"name":"第2集","url":"https://cdn.example.com/s/a2.m3u8"}]},
+		{"name":"播放源2","episodes":[
+			{"name":"第1集","url":"https://cdn.example.com/s/b1.m3u8"},
+			{"name":"第2集","url":"https://cdn.example.com/s/b2.m3u8"}]}
+	]}`
+	chapters := ddysChaptersFromJSON(body, ddysBaseURL, "test-drama", ddysDetailURL("test-drama"))
+	if len(chapters) != 2 {
+		t.Fatalf("series chapters = %+v, want 2 chapters", chapters)
+	}
+	for index, chapter := range chapters {
+		wantTitle := []string{"第1集", "第2集"}[index]
+		wantVariant := []string{
+			"https://cdn.example.com/s/b1.m3u8",
+			"https://cdn.example.com/s/b2.m3u8",
+		}[index]
+		if chapter.Title != wantTitle || chapter.PlayLine != "播放源1" ||
+			len(chapter.PlaybackVariants) != 1 ||
+			chapter.PlaybackVariants[0] != wantVariant ||
+			chapter.EpisodeString(0) != []string{"1", "2"}[index] {
+			t.Fatalf("series chapter %d = %+v", index, chapter)
+		}
+	}
+	// Combined labels: 播放源N 第M集 groups by episode, line as PlayLine.
+	combined := `{"data":[
+		{"name":"播放源1 第1集","url":"https://cdn.example.com/s/a1.m3u8"},
+		{"name":"第1集 播放源2","url":"https://cdn.example.com/s/b1.m3u8"},
+		{"name":"播放源1 第2集","url":"https://cdn.example.com/s/a2.m3u8"},
+		{"name":"播放源2 第2集","url":"https://cdn.example.com/s/b2.m3u8"}
+	]}`
+	chapters = ddysChaptersFromJSON(combined, ddysBaseURL, "test-drama", ddysDetailURL("test-drama"))
+	if len(chapters) != 2 ||
+		chapters[0].Title != "第1集" || chapters[0].PlayLine != "播放源1" ||
+		len(chapters[0].PlaybackVariants) != 1 ||
+		chapters[0].PlaybackVariants[0] != "https://cdn.example.com/s/b1.m3u8" ||
+		chapters[1].Title != "第2集" ||
+		len(chapters[1].PlaybackVariants) != 1 ||
+		chapters[1].PlaybackVariants[0] != "https://cdn.example.com/s/b2.m3u8" {
+		t.Fatalf("combined-label chapters = %+v", chapters)
+	}
+	// Mixed episode entries plus a pure line entry: the line entry is
+	// a variant of episode 1, not a third episode.
+	mixed := `{"data":[
+		{"name":"第1集","url":"https://cdn.example.com/s/a1.m3u8"},
+		{"name":"第2集","url":"https://cdn.example.com/s/a2.m3u8"},
+		{"name":"播放源2","url":"https://cdn.example.com/s/b1.m3u8"}
+	]}`
+	chapters = ddysChaptersFromJSON(mixed, ddysBaseURL, "test-drama", ddysDetailURL("test-drama"))
+	if len(chapters) != 2 ||
+		len(chapters[0].PlaybackVariants) != 1 ||
+		chapters[0].PlaybackVariants[0] != "https://cdn.example.com/s/b1.m3u8" ||
+		len(chapters[1].PlaybackVariants) != 0 {
+		t.Fatalf("mixed chapters = %+v", chapters)
 	}
 }

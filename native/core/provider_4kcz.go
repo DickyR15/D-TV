@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	htmlstd "html"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	htmlnet "golang.org/x/net/html"
 )
@@ -26,6 +30,21 @@ import (
 // and one iframe/embed layer. Everything here still needs on-device
 // verification from an unblocked network; a WAF refusal is surfaced as a
 // friendly error and is never worked around.
+//
+// Redirect loop (Chen, Windows, 2026-12-19): the catalog request failed
+// with Get "https://www.4kcz.com:443/zuixindianying": 片源重新導向次數
+// 過多. Two facts explain it. First, the shared fetchProviderText client
+// has no cookie jar, so a SafeLine redirect challenge (302 to the same
+// URL with Set-Cookie, expecting the cookie on the retry — exactly what
+// a browser does) can never be satisfied and loops until the shared
+// 10-redirect cap. Second, the URL in that error is the last redirect
+// target, not the requested /zuixindianying/page/1: the site
+// canonicalizes page 1 to /{category}. czFetch below therefore carries
+// its own cookie jar (persisted across requests), detects a same-URL
+// redirect loop early, and czCatalogURL requests the canonical
+// first-page path directly. Persisting and returning the WAF's own
+// cookie is ordinary browser behaviour, not a bypass: if the site still
+// refuses, the refusal is reported as a friendly error.
 
 const (
 	sourceCZ     = "4kcz"
@@ -147,7 +166,9 @@ func czIDFromHref(href, base string) string {
 
 // czCatalogURL builds the rule's catalog address: category pages are
 // /{cateId}/page/{page} (default 最新電影）, search is the rule's
-// /daoyongjiek0shibushiyoubing?q={wd}&f=_all&p={pg}.
+// /daoyongjiek0shibushiyoubing?q={wd}&f=_all&p={pg}. Page 1 uses the
+// canonical /{cateId} form the site itself redirects /page/1 to (seen
+// in Chen's redirect-loop error), saving one redirect leg.
 func czCatalogURL(page int, category, query string) (string, error) {
 	if page < 1 || page > 100000 {
 		return "", errors.New("目錄頁碼無效")
@@ -170,6 +191,9 @@ func czCatalogURL(page int, category, query string) (string, error) {
 	if !validCZCategory(category) {
 		return "", errors.New("廠長資源分類無效")
 	}
+	if page == 1 {
+		return czBaseURL + "/" + category, nil
+	}
 	return czBaseURL + "/" + category + "/page/" + strconv.Itoa(page), nil
 }
 
@@ -187,18 +211,252 @@ func czBlocked(body string, err error) bool {
 	return false
 }
 
+var czHTTPStatusPattern = regexp.MustCompile(`(?i)HTTP ([0-9]{3})`)
+
+// czFriendlyError maps any fetch failure to a Taiwan-wording message.
+// The raw error is never wrapped into the result: Go's url.Error embeds
+// the full request URL and English text (Chen saw exactly that), and
+// neither belongs in the UI. Only a bare HTTP status code is kept.
 func czFriendlyError(action string, body string, err error) error {
+	if err != nil && (errors.Is(err, errCZRedirectLoop) ||
+		strings.Contains(err.Error(), "重新導向次數過多") ||
+		strings.Contains(strings.ToLower(err.Error()), "redirect")) {
+		return fmt.Errorf("廠長資源%s被網站防護攔截（重新導向迴圈），請稍後再試或換個網路", action)
+	}
 	if czBlocked(body, err) {
 		return fmt.Errorf("廠長資源%s被網站防護拒絕（目前網路無法存取），請稍後再試或換個網路", action)
 	}
 	if err != nil {
-		return fmt.Errorf("廠長資源%s失敗：%w", action, err)
+		if errors.Is(err, context.DeadlineExceeded) ||
+			strings.Contains(strings.ToLower(err.Error()), "timeout") ||
+			strings.Contains(strings.ToLower(err.Error()), "deadline exceeded") {
+			return fmt.Errorf("廠長資源%s連線逾時，請稍後再試", action)
+		}
+		if match := czHTTPStatusPattern.FindStringSubmatch(err.Error()); match != nil {
+			return fmt.Errorf("廠長資源%s失敗（HTTP %s），請稍後再試", action, match[1])
+		}
+		return fmt.Errorf("廠長資源%s失敗，請稍後再試或換個網路", action)
 	}
 	return fmt.Errorf("廠長資源%s失敗", action)
 }
 
-func czContext(ctx context.Context) context.Context {
-	return context.WithValue(ctx, providerTextUserAgentKey{}, czUserAgent)
+// errCZRedirectLoop is internal: czFriendlyError turns it into the
+// user-facing message, so its text never reaches the UI.
+var errCZRedirectLoop = errors.New("cz redirect loop")
+
+// czCookieJar persists cookies only for the site's own hosts (plus
+// loopback, for tests). The shared client has no jar at all, which is
+// what made SafeLine's redirect+cookie challenge loop forever; a jar
+// scoped to this provider keeps the WAF cookie across catalog, detail
+// and play-page requests without leaking cookies to embed hosts.
+type czCookieJar struct {
+	inner http.CookieJar
+}
+
+func czCookieHostAllowed(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "4kcz.com", "www.4kcz.com", "cz01.vip", "www.cz01.vip",
+		"localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
+}
+
+func (jar *czCookieJar) SetCookies(address *url.URL, cookies []*http.Cookie) {
+	if address != nil && czCookieHostAllowed(address.Hostname()) {
+		jar.inner.SetCookies(address, cookies)
+	}
+}
+
+func (jar *czCookieJar) Cookies(address *url.URL) []*http.Cookie {
+	if address == nil || !czCookieHostAllowed(address.Hostname()) {
+		return nil
+	}
+	return jar.inner.Cookies(address)
+}
+
+var (
+	czSharedJarOnce sync.Once
+	czSharedJar     http.CookieJar
+)
+
+func czJar() http.CookieJar {
+	czSharedJarOnce.Do(func() {
+		inner, err := cookiejar.New(nil)
+		if err == nil {
+			czSharedJar = &czCookieJar{inner: inner}
+		}
+	})
+	return czSharedJar
+}
+
+// czRedirectKey normalizes a URL for loop comparison: fragments and
+// default ports are dropped, because the site's redirect target carries
+// an explicit :443 (Chen's error) while the request URL does not.
+func czRedirectKey(address *url.URL) string {
+	host := strings.ToLower(address.Hostname())
+	port := address.Port()
+	if (address.Scheme == "https" && port == "443") ||
+		(address.Scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	key := strings.ToLower(address.Scheme) + "://" + host + address.EscapedPath()
+	if address.RawQuery != "" {
+		key += "?" + address.RawQuery
+	}
+	return key
+}
+
+// czCheckRedirect bounds redirect chains and detects a loop early. A
+// cookie challenge legitimately revisits the same URL once (twice for a
+// two-step challenge), so the same target is allowed three requests in
+// total; a fourth means the cookie is not being accepted and further
+// redirects would only spin. Referer is updated per hop like a browser
+// (full previous URL same-host, origin only cross-host).
+func czCheckRedirect(request *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errCZRedirectLoop
+	}
+	target := czRedirectKey(request.URL)
+	seen := 0
+	for _, previous := range via {
+		if czRedirectKey(previous.URL) == target {
+			seen++
+		}
+	}
+	if seen >= 3 {
+		return errCZRedirectLoop
+	}
+	if len(via) > 0 {
+		previous := via[len(via)-1].URL
+		if strings.EqualFold(previous.Host, request.URL.Host) {
+			referer := *previous
+			referer.Fragment = ""
+			request.Header.Set("Referer", referer.String())
+		} else {
+			request.Header.Set("Referer", previous.Scheme+"://"+previous.Host+"/")
+			request.Header.Del("X-Preview-Token")
+		}
+	}
+	return nil
+}
+
+// czFetchOnce performs one GET with the provider's own client: the
+// shared transport/proxy behaviour is kept by cloning d.client, but the
+// jar and redirect policy are this provider's. Headers align with the
+// mobile Safari the rule's user agent claims.
+func (d *Downloader) czFetchOnce(ctx context.Context, address, referer, userAgent string, jar http.CookieJar) (string, int, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	request.Header.Set("User-Agent", userAgent)
+	request.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	request.Header.Set("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
+	request.Header.Set("Upgrade-Insecure-Requests", "1")
+	if referer != "" {
+		request.Header.Set("Referer", referer)
+	}
+	client := &http.Client{}
+	if d != nil && d.client != nil {
+		clone := *d.client
+		client = &clone
+	}
+	client.Jar = jar
+	client.CheckRedirect = czCheckRedirect
+	var response *http.Response
+	if d != nil && d.limiter != nil {
+		response, err = d.doPreparedCatalogRequestWithClient(request, providerTimeout, nil, client)
+	} else {
+		response, err = client.Do(request)
+	}
+	if err != nil {
+		if errors.Is(err, errCZRedirectLoop) {
+			return "", 0, errCZRedirectLoop
+		}
+		return "", 0, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, providerMaxBodyBytes+1))
+	if err != nil {
+		return "", response.StatusCode, err
+	}
+	if len(body) > providerMaxBodyBytes {
+		return "", response.StatusCode, fmt.Errorf("response exceeds %d bytes", providerMaxBodyBytes)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return string(body), response.StatusCode,
+			fmt.Errorf("%s HTTP %d", strings.ToLower(request.URL.Hostname()), response.StatusCode)
+	}
+	return string(body), response.StatusCode, nil
+}
+
+// czAltHostAddress swaps www.4kcz.com and 4kcz.com; "" for other hosts.
+func czAltHostAddress(address string) string {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "www.4kcz.com":
+		parsed.Host = "4kcz.com"
+	case "4kcz.com":
+		parsed.Host = "www.4kcz.com"
+	default:
+		return ""
+	}
+	return parsed.String()
+}
+
+// czFetch fetches a 廠長資源 page (or an embed page it points at). Only
+// a redirect loop or a WAF refusal earns another attempt, and only for
+// the site's own hosts: first the www/non-www twin, then the same
+// address with a desktop user agent, in case the mobile agent is what
+// the WAF is challenging. Timeouts and other errors return at once, so
+// a dead network is never retried three ways. The shared jar means a
+// cookie earned on any attempt is presented on the next.
+func (d *Downloader) czFetch(ctx context.Context, address, referer string) (string, error) {
+	return d.czFetchWithJar(ctx, address, referer, czJar())
+}
+
+func (d *Downloader) czFetchWithJar(ctx context.Context, address, referer string, jar http.CookieJar) (string, error) {
+	type attempt struct {
+		address   string
+		userAgent string
+	}
+	attempts := []attempt{{address, czUserAgent}}
+	if alt := czAltHostAddress(address); alt != "" {
+		attempts = append(attempts,
+			attempt{alt, czUserAgent},
+			attempt{address, adultUserAgent})
+	}
+	var body string
+	var lastErr error
+	for _, current := range attempts {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		var status int
+		body, status, lastErr = d.czFetchOnce(ctx, current.address, referer, current.userAgent, jar)
+		if lastErr == nil && !czBlocked(body, nil) {
+			return body, nil
+		}
+		retryable := errors.Is(lastErr, errCZRedirectLoop) ||
+			status == http.StatusForbidden || status == http.StatusTooManyRequests ||
+			czBlocked(body, lastErr)
+		if !retryable {
+			break
+		}
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	// Every attempt returned a WAF page with a 2xx status; hand the body
+	// back so the caller's czBlocked check reports it.
+	return body, nil
 }
 
 // czParseCards parses the rule's card markup: an <li> wrapping an <a>
@@ -302,7 +560,7 @@ func (d *Downloader) fetchCZCatalog(ctx context.Context, page int, category, que
 	if err != nil {
 		return nil, false, err
 	}
-	body, err := d.fetchProviderText(czContext(ctx), address, czBaseURL+"/")
+	body, err := d.czFetch(ctx, address, czBaseURL+"/")
 	if err != nil {
 		return nil, false, czFriendlyError("目錄讀取", "", err)
 	}
@@ -612,7 +870,7 @@ func (d *Downloader) fetchCZDetail(ctx context.Context, id string) (Drama, []Cha
 	if pageURL == "" {
 		return Drama{}, nil, errors.New("廠長資源作品識別碼無效")
 	}
-	body, err := d.fetchProviderText(czContext(ctx), pageURL, czBaseURL+"/")
+	body, err := d.czFetch(ctx, pageURL, czBaseURL+"/")
 	if err != nil {
 		return Drama{}, nil, czFriendlyError("詳情讀取", "", err)
 	}
@@ -732,7 +990,7 @@ func (d *Downloader) resolveCZMedia(ctx context.Context, task Task) (providerMed
 	seenMedia := map[string]bool{}
 	var lastErr error
 	for _, page := range pages {
-		body, err := d.fetchProviderText(czContext(ctx), page, czBaseURL+"/")
+		body, err := d.czFetch(ctx, page, czBaseURL+"/")
 		if err != nil {
 			lastErr = czFriendlyError("播放頁讀取", "", err)
 			continue
@@ -748,7 +1006,7 @@ func (d *Downloader) resolveCZMedia(ctx context.Context, task Task) (providerMed
 			if len(found) > 0 {
 				break
 			}
-			embedBody, embedErr := d.fetchProviderText(czContext(ctx), embed, page)
+			embedBody, embedErr := d.czFetch(ctx, embed, page)
 			if embedErr != nil {
 				lastErr = czFriendlyError("播放器頁讀取", "", embedErr)
 				continue
