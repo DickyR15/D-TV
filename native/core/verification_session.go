@@ -49,9 +49,27 @@ func validVerificationCookieHeader(value string) bool {
 	return false
 }
 
+// verificationSourceIDs are the sources behind a browser verification
+// wall that the user passes personally in the in-app WebView. Adding a
+// source here plus the Dart registry entry gives it the same flow.
+var verificationSourceIDs = map[string]string{
+	sourceSupJav: "https://supjav.com/zh/",
+	"jable":      "https://jable.tv/",
+}
+
+func verificationSource(source string) (string, bool) {
+	id := canonicalProviderSource(source)
+	if id == "" {
+		id = strings.TrimSpace(source)
+	}
+	_, ok := verificationSourceIDs[id]
+	return id, ok
+}
+
 func (e *nativeEngine) saveVerificationSession(source, cookieHeader, userAgent string) error {
-	if canonicalProviderSource(source) != sourceSupJav {
-		return errors.New("人工驗證 session 目前僅支援 supjav")
+	sourceID, ok := verificationSource(source)
+	if !ok {
+		return errors.New("此片源不支援人工驗證 session")
 	}
 	cookieHeader = strings.TrimSpace(cookieHeader)
 	userAgent = strings.TrimSpace(userAgent)
@@ -70,7 +88,7 @@ func (e *nativeEngine) saveVerificationSession(source, cookieHeader, userAgent s
 	if err != nil {
 		return err
 	}
-	path := verificationSessionPath(e.directory, sourceSupJav)
+	path := verificationSessionPath(e.directory, sourceID)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -82,10 +100,11 @@ func (e *nativeEngine) loadVerificationSession(source string) (verificationSessi
 }
 
 func loadVerificationSessionFromDir(directory, source string) (verificationSession, bool) {
-	if canonicalProviderSource(source) != sourceSupJav || directory == "" {
+	sourceID, ok := verificationSource(source)
+	if !ok || directory == "" {
 		return verificationSession{}, false
 	}
-	body, err := os.ReadFile(verificationSessionPath(directory, sourceSupJav))
+	body, err := os.ReadFile(verificationSessionPath(directory, sourceID))
 	if err != nil {
 		return verificationSession{}, false
 	}
@@ -107,14 +126,15 @@ func (session verificationSession) stale() bool {
 // same provider HTTP stack and report whether Cloudflare still serves a
 // challenge. The cookie value itself never crosses back to the UI.
 func (e *nativeEngine) verificationProbe(ctx context.Context, source string) (map[string]any, error) {
-	if canonicalProviderSource(source) != sourceSupJav {
-		return nil, errors.New("人工驗證測試目前僅支援 supjav")
+	sourceID, ok := verificationSource(source)
+	if !ok {
+		return nil, errors.New("此片源不支援人工驗證測試")
 	}
 	session, ok := e.loadVerificationSession(source)
 	if !ok {
 		return nil, errors.New("尚未完成人工驗證，沒有可用的 session")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://supjav.com/zh/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, verificationSourceIDs[sourceID], nil)
 	if err != nil {
 		return nil, err
 	}

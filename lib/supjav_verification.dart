@@ -19,18 +19,65 @@ import 'ui_localization.dart';
 /// handed to the native core for catalog/detail requests. Nothing here
 /// bypasses the challenge — without the user passing it, no session exists.
 const supjavVerificationUrl = 'https://supjav.com/zh/';
+
+/// A source whose site sits behind a browser verification wall the user
+/// must pass personally in the in-app WebView (Chen 2026-12-20 design:
+/// selecting the source opens verification directly; selecting 全部站源
+/// prompts for sources that still need it). New verification-walled
+/// sources join by adding one registry entry here plus the matching
+/// native session support.
+class HumanVerificationConfig {
+  const HumanVerificationConfig({
+    required this.sourceId,
+    required this.name,
+    required this.url,
+    required this.hosts,
+  });
+
+  final String sourceId;
+  final String name;
+  final String url;
+  final List<String> hosts;
+
+  bool hostAllowed(String host) {
+    final value = host.trim().toLowerCase();
+    return hosts.any((h) => value == h || value.endsWith('.$h')) ||
+        value == 'challenges.cloudflare.com';
+  }
+}
+
+const humanVerificationConfigs = <String, HumanVerificationConfig>{
+  'supjav': HumanVerificationConfig(
+    sourceId: 'supjav',
+    name: 'supjav',
+    url: supjavVerificationUrl,
+    hosts: ['supjav.com', 'supremejav.com'],
+  ),
+  'jable': HumanVerificationConfig(
+    sourceId: 'jable',
+    name: 'Jable',
+    url: 'https://jable.tv/',
+    hosts: ['jable.tv'],
+  ),
+};
+
+bool sourceNeedsHumanVerification(String sourceId) =>
+    humanVerificationConfigs.containsKey(sourceId);
+
+/// True when the source is verification-walled and has no fresh
+/// user-passed session yet.
+Future<bool> humanVerificationPending(String sourceId) async {
+  if (!sourceNeedsHumanVerification(sourceId)) return false;
+  final session = await SupjavVerificationStore.read(sourceId);
+  return session == null || session.stale;
+}
+
 const supjavVerificationUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-bool supjavVerificationHostAllowed(String host) {
-  final value = host.trim().toLowerCase();
-  return value == 'supjav.com' ||
-      value.endsWith('.supjav.com') ||
-      value == 'supremejav.com' ||
-      value.endsWith('.supremejav.com') ||
-      value == 'challenges.cloudflare.com';
-}
+bool supjavVerificationHostAllowed(String host) =>
+    humanVerificationConfigs['supjav']!.hostAllowed(host);
 
 bool supjavCookieHeaderHasClearance(String cookieHeader) =>
     cookieHeader.split(';').any((part) {
@@ -78,10 +125,13 @@ class SupjavVerificationSession {
 
 class SupjavVerificationStore {
   static const _storage = FlutterSecureStorage();
-  static const _key = 'dtv.supjav.verification.session.v1';
+  static String _key(String sourceId) =>
+      'dtv.$sourceId.verification.session.v1';
 
-  static Future<SupjavVerificationSession?> read() async {
-    final raw = await _storage.read(key: _key);
+  static Future<SupjavVerificationSession?> read([
+    String sourceId = 'supjav',
+  ]) async {
+    final raw = await _storage.read(key: _key(sourceId));
     if (raw == null || raw.isEmpty) return null;
     try {
       return SupjavVerificationSession.fromJson(jsonDecode(raw));
@@ -90,16 +140,28 @@ class SupjavVerificationStore {
     }
   }
 
-  static Future<void> save(SupjavVerificationSession session) =>
-      _storage.write(key: _key, value: jsonEncode(session.toJson()));
+  static Future<void> save(
+    SupjavVerificationSession session, [
+    String sourceId = 'supjav',
+  ]) =>
+      _storage.write(key: _key(sourceId), value: jsonEncode(session.toJson()));
 
-  static Future<void> clear() => _storage.delete(key: _key);
+  static Future<void> clear([String sourceId = 'supjav']) =>
+      _storage.delete(key: _key(sourceId));
 }
 
 class SupjavVerificationScreen extends StatefulWidget {
-  const SupjavVerificationScreen({super.key, required this.repository});
+  const SupjavVerificationScreen({
+    super.key,
+    required this.repository,
+    this.sourceId = 'supjav',
+  });
 
   final AppRepository repository;
+  final String sourceId;
+
+  HumanVerificationConfig get config =>
+      humanVerificationConfigs[sourceId] ?? humanVerificationConfigs['supjav']!;
 
   @override
   State<SupjavVerificationScreen> createState() =>
@@ -148,18 +210,18 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
       // watch the URL stream and bounce disallowed hosts back.
       controller.url.listen((url) {
         final host = Uri.tryParse(url)?.host ?? '';
-        if (host.isEmpty || supjavVerificationHostAllowed(host)) return;
+        if (host.isEmpty || widget.config.hostAllowed(host)) return;
         if (mounted) {
           setState(() => _status = '已阻擋前往非允許網域：$host');
         }
-        unawaited(controller.loadUrl(supjavVerificationUrl));
+        unawaited(controller.loadUrl(widget.config.url));
       });
       controller.loadingState.listen((state) {
         if (state == win_webview.LoadingState.navigationCompleted) {
           unawaited(_refreshClearance());
         }
       });
-      await controller.loadUrl(supjavVerificationUrl);
+      await controller.loadUrl(widget.config.url);
       _poll = Timer.periodic(
         const Duration(seconds: 2),
         (_) => unawaited(_refreshClearance()),
@@ -189,11 +251,11 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
     if (Platform.isWindows) {
       final controller = _winController;
       if (controller == null || !_winReady) return '';
-      final cookies = await controller.getCookies(supjavVerificationUrl);
+      final cookies = await controller.getCookies(widget.config.url);
       return cookies.map((c) => '${c.name}=${c.value}').join('; ');
     }
     final cookies = await (_cookieManager ??= WebViewCookieManager())
-        .getCookies(domain: Uri.parse(supjavVerificationUrl));
+        .getCookies(domain: Uri.parse(widget.config.url));
     return cookies.map((c) => '${c.name}=${c.value}').join('; ');
   }
 
@@ -235,21 +297,27 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
         userAgent: supjavVerificationUserAgent,
         verifiedAt: DateTime.now(),
       );
-      await SupjavVerificationStore.save(session);
+      await SupjavVerificationStore.save(session, widget.sourceId);
       await widget.repository.setVerificationSession(
-        source: 'supjav',
+        source: widget.sourceId,
         cookieHeader: header,
         userAgent: supjavVerificationUserAgent,
       );
-      final probe = await widget.repository.verificationProbe('supjav');
+      final probe = await widget.repository.verificationProbe(widget.sourceId);
       if (!mounted) return;
       setState(() {
         _status =
             '測試結果：HTTP ${probe['status']}，標題「${probe['title']}」，'
             '挑戰頁=${probe['challenge'] == true ? '是（session 未生效）' : '否'}，'
             '頁面連結數 ${probe['links']}。'
-            '${probe['challenge'] == true ? '請截圖回報此畫面。' : 'session 已生效，請截圖回報。'}';
+            '${probe['challenge'] == true ? '請截圖回報此畫面。' : '驗證完成，正在載入目錄…'}';
       });
+      if (probe['challenge'] != true) {
+        // Verification passed: return to the catalog, which reloads
+        // with the fresh session automatically.
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        if (mounted) Navigator.of(context).pop(true);
+      }
     } catch (error) {
       if (mounted) setState(() => _status = '測試失敗：$error');
     } finally {
@@ -320,7 +388,7 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
         NavigationDelegate(
           onNavigationRequest: (request) {
             final host = Uri.tryParse(request.url)?.host ?? '';
-            if (supjavVerificationHostAllowed(host)) {
+            if (widget.config.hostAllowed(host)) {
               return NavigationDecision.navigate;
             }
             if (mounted) {
@@ -331,7 +399,7 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
           onPageFinished: (_) => unawaited(_refreshClearance()),
         ),
       )
-      ..loadRequest(Uri.parse(supjavVerificationUrl));
+      ..loadRequest(Uri.parse(widget.config.url));
     _controller = controller;
     _poll = Timer.periodic(
       const Duration(seconds: 2),
@@ -344,7 +412,7 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
   Widget build(BuildContext context) {
     final television = AppLayout.isTelevision(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('supjav 人工驗證（原型）')),
+      appBar: AppBar(title: Text('${widget.config.name} 人工驗證')),
       body: Column(
         children: [
           Padding(
@@ -448,7 +516,7 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
                   ),
                   OutlinedButton.icon(
                     onPressed: () async {
-                      await SupjavVerificationStore.clear();
+                      await SupjavVerificationStore.clear(widget.sourceId);
                       await _clearWebviewCookies();
                       if (mounted) {
                         setState(() {

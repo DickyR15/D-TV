@@ -37,7 +37,8 @@ class SourceSite {
       id == 'ppp' ||
       id == 'madou' ||
       id == 'ikanbot' ||
-      id == 'chaoliu';
+      id == 'chaoliu' ||
+      id == 'supjav';
   bool get searchSuggestions => id == 'hongguo';
   // These providers must remain independent in
   // source switching and ranking filters.
@@ -157,16 +158,22 @@ class SourceSite {
       contentKind: SourceContentKind.restricted,
     ),
     chaoliu,
+    SourceSite(
+      'supjav',
+      'supjav',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
   ];
 
   /// Retired providers remain recognizable for saved library records only.
   /// They are not available for new catalog browsing or source management.
   static const legacyValues = [
     SourceSite('cloudfront', '黃果舊版', '已停止提供新目錄；保留舊紀錄相容性'),
-    // 黑桃全站付費牆、SupJav 播放全數瀏覽器驗證，皆不繞過；停用新目錄，
+    // 黑桃全站付費牆不繞過；停用新目錄，
     // 僅保留舊紀錄的身分與名稱對照。
     SourceSite('heitao', '黑桃', '已停止提供新目錄；保留舊紀錄相容性'),
-    SourceSite('supjav', 'SupJav', '已停止提供新目錄；保留舊紀錄相容性', adult: true),
     // 鬼片站已失效（2026-12-17 實測列表/詳情為空殼頁），移除入口；
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照。
     SourceSite('guipian', '鬼片', '已停止提供新目錄；保留舊紀錄相容性'),

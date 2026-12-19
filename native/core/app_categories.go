@@ -35,7 +35,7 @@ var nativeAICategories = []nativeCategory{
 // verified and the source is deleted rather than shipped broken).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceSupJav, sourceGuipian, sourceJisu:
+	case sourceHeitao, sourceGuipian, sourceJisu:
 		return true
 	}
 	return false
@@ -99,7 +99,7 @@ func validNativeCategory(source, category string) bool {
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
-	case sourceMissAV, sourcePPP, sourceMadou, source91Porna:
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		return validAdultProviderCategory(source, category)
 	case sourceChaoliu:
 		return validChaoliuCategory(category)
@@ -135,7 +135,7 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 			return nil, err
 		}
 		return append(all, categories...), nil
-	case sourcePPP, sourceMadou, source91Porna:
+	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourceChaoliu:
 		return append(all, chaoliuCategories...), nil

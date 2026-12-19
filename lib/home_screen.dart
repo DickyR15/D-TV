@@ -30,6 +30,7 @@ import 'settings_screen.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
 import 'source_switcher_sheet.dart';
+import 'supjav_verification.dart';
 import 'search_input.dart';
 import 'drama_actions.dart';
 import 'diary_service.dart';
@@ -488,8 +489,65 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _changeGroup(SourceGroup group) {
-    if (_group.id != group.id) {
+    final changed = _group.id != group.id;
+    if (changed) {
       _changeSource(group.sources.first, allSources: group.id == 'all');
+    }
+    // Chen 2026-12-20: selecting a verification-walled source opens the
+    // in-app human verification directly; selecting 全部站源 prompts for
+    // enabled sources that still need verification. No settings entry.
+    if (group.id == 'all') {
+      if (changed) unawaited(_promptPendingVerification());
+    } else if (sourceNeedsHumanVerification(group.sources.first.id)) {
+      unawaited(_openVerificationIfPending(group.sources.first));
+    }
+  }
+
+  Future<void> _openVerificationIfPending(SourceSite source) async {
+    if (!await humanVerificationPending(source.id) || !mounted) return;
+    final passed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => SupjavVerificationScreen(
+          repository: widget.repository,
+          sourceId: source.id,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (passed == true && !_allSources && _source.id == source.id) {
+      _load(useCache: false);
+      _loadCategories();
+    }
+  }
+
+  Future<void> _promptPendingVerification() async {
+    for (final source in widget.store.sources) {
+      if (!await humanVerificationPending(source.id)) continue;
+      if (!mounted || !_allSources) return;
+      final name = humanVerificationConfigs[source.id]?.name ?? source.name;
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('需要人工驗證'),
+          content: Text('請瀏覽 $name，進行人工驗證'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('稍後'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('前往驗證'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (go == true) {
+        _changeSource(source);
+        await _openVerificationIfPending(source);
+      }
+      return;
     }
   }
 

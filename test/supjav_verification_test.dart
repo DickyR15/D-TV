@@ -20,6 +20,22 @@ void main() {
     });
   });
 
+  group('human verification registry', () {
+    test('supjav and jable share the verification flow', () {
+      expect(sourceNeedsHumanVerification('supjav'), isTrue);
+      expect(sourceNeedsHumanVerification('jable'), isTrue);
+      expect(sourceNeedsHumanVerification('hongguo'), isFalse);
+      expect(
+        humanVerificationConfigs['jable']!.hostAllowed('jable.tv'),
+        isTrue,
+      );
+      expect(
+        humanVerificationConfigs['jable']!.hostAllowed('supjav.com'),
+        isFalse,
+      );
+    });
+  });
+
   group('clearance detection', () {
     test('requires a non-empty cf_clearance cookie', () {
       expect(

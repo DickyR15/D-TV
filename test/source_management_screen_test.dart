@@ -17,8 +17,8 @@ void main() {
 
   test('adult metadata is independent from advanced source membership', () {
     expect(SourceSite.missav.adult, isTrue);
-    expect(SourceSite.isAvailable('supjav'), isFalse);
-    expect(SourceSite.isLegacyRecordOnly('supjav'), isTrue);
+    expect(SourceSite.isRestricted('supjav'), isTrue);
+    expect(SourceSite.isLegacyRecordOnly('supjav'), isFalse);
     expect(SourceSite.byId('supjav').adult, isTrue);
     expect(SourceSite.isKnown('guipian'), isTrue);
     expect(SourceSite.isAvailable('guipian'), isFalse);

@@ -110,8 +110,8 @@ void main() {
     expect(SourceSite.isKnown('潮流 AV'), isFalse);
   });
 
-  test('Heitao and SupJav are retired legacy-record-only sources', () {
-    for (final id in ['heitao', 'supjav', 'guipian']) {
+  test('Heitao and Guipian are retired legacy-record-only sources', () {
+    for (final id in ['heitao', 'guipian']) {
       expect(SourceSite.isKnown(id), isTrue, reason: id);
       expect(SourceSite.isAvailable(id), isFalse, reason: id);
       expect(SourceSite.isRestricted(id), isFalse, reason: id);
@@ -125,8 +125,11 @@ void main() {
       expect(SourceSite.byId(id).onlineSearch, isFalse, reason: id);
     }
     expect(SourceSite.byId('heitao').name, '黑桃');
-    expect(SourceSite.byId('supjav').name, 'SupJav');
+    // supjav returned as a restricted source behind human verification.
+    expect(SourceSite.byId('supjav').name, 'supjav');
     expect(SourceSite.byId('supjav').adult, isTrue);
+    expect(SourceSite.isRestricted('supjav'), isTrue);
+    expect(SourceSite.isLegacyRecordOnly('supjav'), isFalse);
   });
 
   test(

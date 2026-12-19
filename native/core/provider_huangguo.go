@@ -425,7 +425,7 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			// Human-verification session (supjav prototype): inject the
 			// user-passed Cloudflare cookie with the exact WebView user
 			// agent. Only for supjav hosts, only when a session exists.
-			if source == sourceSupJav {
+			if _, needsVerification := verificationSource(source); needsVerification {
 				if session, ok := loadVerificationSessionFromDir(d.cfg.dataDir, source); ok && !session.stale() {
 					req.Header.Set("Cookie", session.CookieHeader)
 					req.Header.Set("User-Agent", session.UserAgent)
