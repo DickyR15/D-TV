@@ -356,7 +356,7 @@ type czCookieJar struct {
 
 func czCookieHostAllowed(host string) bool {
 	switch strings.ToLower(strings.TrimSpace(host)) {
-	case "4kcz.com", "www.4kcz.com", "cz01.vip", "www.cz01.vip",
+	case "4kcz.com", "www.4kcz.com", "cz01.vip", "www.cz01.vip", "czzy.site", "www.czzy.site",
 		"localhost", "127.0.0.1", "::1":
 		return true
 	}
@@ -505,6 +505,8 @@ func czAltHostAddress(address string) string {
 	case "www.4kcz.com":
 		parsed.Host = "4kcz.com"
 	case "4kcz.com":
+		parsed.Host = "www.czzy.site"
+	case "www.czzy.site", "czzy.site":
 		parsed.Host = "www.4kcz.com"
 	default:
 		return ""
@@ -640,7 +642,7 @@ func czParseCards(body, base string) []Drama {
 				ID: providerDramaID(sourceCZ, entry.id), Source: sourceCZ, SourceID: entry.id,
 				Title: truncate(entry.title, 512), Name: truncate(entry.title, 512),
 				Cover: entry.cover, CoverURL: entry.cover,
-				ChannelName: czSourceName, CategoryName: czSourceName,
+				ChannelName: czSourceName, CategoryName: "",
 				Remark: truncate(entry.remark, 128),
 			})
 			if len(items) >= 500 {
@@ -1106,6 +1108,29 @@ func czResolveSiteURL(base, raw string) string {
 // same-position play pages ride along as PlaybackVariants (page URLs
 // that resolveCZMedia resolves as fallback routes); episodes only a
 // shorter-list line has are appended so no episode is lost.
+
+// czCleanAnnouncement strips site-announcement text (hijack/DNS/backup
+// address notices) that the detail markup mixes into meta fields; it
+// rendered as a giant tag chip and polluted the synopsis.
+func czCleanAnnouncement(value string) string {
+	for _, marker := range []string{
+		"已被惡意劫持", "已被恶意劫持", "惡意劫持跳轉", "恶意劫持跳转",
+		"備用地址", "备用地址", "czzy.site", "Telegram 官方群",
+		"關於本站-公告", "关于本站-公告",
+	} {
+		if index := strings.Index(value, marker); index >= 0 {
+			// Announcement may precede the real value; keep the part
+			// after the announcement block when a title-like tail
+			// remains, otherwise drop from the marker on.
+			value = strings.TrimSpace(value[:index])
+		}
+	}
+	if strings.Contains(value, "DNS") && strings.Contains(value, "223.5.5.5") {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
 func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 	if !validCZID(id) {
 		return Drama{}, nil, errors.New("廠長資源作品識別碼無效")
@@ -1150,7 +1175,7 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 	}
 	intro := ""
 	if node := providerHTMLFirstClass(document, "yp_context"); node != nil {
-		intro = adultClean(providerHTMLText(node))
+		intro = czCleanAnnouncement(adultClean(providerHTMLText(node)))
 	}
 	if intro == "" {
 		intro = adultClean(adultMetaValue(body, "description"))
@@ -1161,7 +1186,7 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 		year = match
 	}
 	region := firstNonEmpty(czMetaField(text, "地区"), czMetaField(text, "地區"))
-	kind := firstNonEmpty(czMetaField(text, "类型"), czMetaField(text, "類型"))
+	kind := czCleanAnnouncement(firstNonEmpty(czMetaField(text, "类型"), czMetaField(text, "類型")))
 	online := czMetaField(text, "上映")
 	director := firstNonEmpty(czMetaField(text, "导演"), czMetaField(text, "導演"))
 	actors := czMetaField(text, "主演")
@@ -1198,7 +1223,7 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 		Title: truncate(title, 512), Name: truncate(title, 512),
 		Desc: truncate(intro, 12000), Intro: truncate(intro, 12000),
 		Cover: cover, CoverURL: cover,
-		ChannelName: czSourceName, CategoryName: czSourceName,
+		ChannelName: czSourceName, CategoryName: truncate(firstNonEmpty(czSplitTags(kind)...), 64),
 		TypeName: truncate(kind, 128), OnlineDate: truncate(online, 64),
 		Tags: tags,
 	}
@@ -1286,6 +1311,29 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 				known[link.url] = true
 				appendChapter(link, index, nil)
 			}
+		}
+	}
+	// Movie line labels such as 1-1080P/2-1080P are alternate lines of
+	// one work, not episodes (same defect as 低端影視 播放源1/2/3).
+	if len(chapters) > 1 {
+		lineLabel := regexp.MustCompile(`(?i)^[0-9]+\s*[-_ ]\s*(1080p|720p|480p|4k|hd|bd|ts)$`)
+		allLines := true
+		for _, chapter := range chapters {
+			if !lineLabel.MatchString(strings.TrimSpace(chapter.Title)) {
+				allLines = false
+				break
+			}
+		}
+		if allLines {
+			merged := chapters[0]
+			merged.Title = "正片"
+			for _, other := range chapters[1:] {
+				merged.PlaybackVariants = append(
+					merged.PlaybackVariants, other.PageURL)
+				merged.PlaybackVariants = append(
+					merged.PlaybackVariants, other.PlaybackVariants...)
+			}
+			chapters = []Chapter{merged}
 		}
 	}
 	drama.TotalEpisode = len(chapters)

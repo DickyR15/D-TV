@@ -64,7 +64,12 @@ func validNativeCategory(source, category string) bool {
 	if category == "" {
 		return true
 	}
-	if len(category) > 128 || strings.ContainsAny(category, "|/\\\x00\r\n") {
+	if len(category) > 128 || strings.ContainsAny(category, "|\\\x00\r\n") {
+		return false
+	}
+	// 廠長資源 category ids are site paths containing slashes; every
+	// other source's category is a single token.
+	if source != sourceCZ && strings.Contains(category, "/") {
 		return false
 	}
 	switch source {

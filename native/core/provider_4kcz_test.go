@@ -141,7 +141,7 @@ func TestCZParseCards(t *testing.T) {
 	first := items[0]
 	if first.ID != "4kcz:movie_bt/movie_bt_series/abc123.html" || first.Source != sourceCZ ||
 		first.Title != "範例電影" || first.Cover != "https://img.example.com/poster1.jpg" ||
-		first.Remark != "HD中字" || first.ChannelName != "廠長資源" || first.CategoryName != "廠長資源" {
+		first.Remark != "HD中字" || first.ChannelName != "廠長資源" || first.CategoryName != "" {
 		t.Fatalf("first card = %+v", first)
 	}
 	second := items[1]
@@ -303,7 +303,7 @@ func TestCZFetchCookieChallengeAndPersistence(t *testing.T) {
 		t.Fatalf("second fetch = %q, %v", body, err)
 	}
 	if czAltHostAddress("https://www.4kcz.com/zuixindianying") != "https://4kcz.com/zuixindianying" ||
-		czAltHostAddress("https://4kcz.com/zuixindianying") != "https://www.4kcz.com/zuixindianying" ||
+		czAltHostAddress("https://4kcz.com/zuixindianying") != "https://www.czzy.site/zuixindianying" ||
 		czAltHostAddress(server.URL+"/x") != "" {
 		t.Fatal("czAltHostAddress boundary changed")
 	}
@@ -663,5 +663,36 @@ func TestCZCatalogIrrelevantSearchStopsEarly(t *testing.T) {
 	}
 	if got := requests.Load(); got > 3 {
 		t.Fatalf("irrelevant search made %d requests, want at most 3", got)
+	}
+}
+
+func TestCZCategorySlashAndDetailCleanup(t *testing.T) {
+	if !validNativeCategory(sourceCZ, "movie_bt/movie_bt_series/meiguodianying") {
+		t.Fatal("deep category id rejected")
+	}
+	if validNativeCategory(sourceDDYS, "a/b") {
+		t.Fatal("slash category accepted for other source")
+	}
+	body := `<html><head><meta property="og:title" content="範例電影">
+	<meta property="og:image" content="https://img.example.com/p.jpg"></head><body>
+	<h1>範例電影</h1><div class="yp_context">簡介內容</div>
+	<p>年份：2026 类型：喜劇 已被惡意劫持跳轉，請將本機DNS設為223.5.5.5 廠長資源備用地址：www.czzy.site</p>
+	<div class="paly_list_btn"><a href="/play/1.html">1-1080P</a>
+	<a href="/play/2.html">2-1080P</a><a href="/play/3.html">3-1080P</a></div>
+	</body></html>`
+	drama, chapters, err := czParseDetail(body, "movie_bt/sample.html", czBaseURL+"/movie_bt/sample.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 1 || chapters[0].Title != "正片" || len(chapters[0].PlaybackVariants) != 2 {
+		t.Fatalf("chapters = %+v", chapters)
+	}
+	if drama.CategoryName == czSourceName {
+		t.Fatalf("category name is site name: %+v", drama)
+	}
+	for _, tag := range drama.Tags {
+		if strings.Contains(tag, "劫持") || strings.Contains(tag, "czzy") {
+			t.Fatalf("announcement leaked into tags: %q", tag)
+		}
 	}
 }
