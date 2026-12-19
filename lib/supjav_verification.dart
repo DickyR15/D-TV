@@ -5,6 +5,8 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_windows/webview_flutter_windows.dart'
+    as win_webview;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'app_layout.dart';
@@ -106,7 +108,14 @@ class SupjavVerificationScreen extends StatefulWidget {
 
 class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
   WebViewController? _controller;
-  final _cookieManager = WebViewCookieManager();
+  // Created lazily and never on Windows: webview_flutter has no Windows
+  // implementation, so constructing WebViewCookieManager there throws during
+  // State creation and the whole screen renders as a grey error widget
+  // before build() can show any platform message.
+  WebViewCookieManager? _cookieManager;
+  win_webview.WebviewController? _winController;
+  bool _winReady = false;
+  String? _winError;
   Timer? _poll;
   String _status = '請在下方頁面親自完成 Cloudflare 驗證（勾選框）';
   bool _hasClearance = false;
@@ -115,17 +124,85 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
   final _pointerFocus = FocusNode(debugLabel: 'supjav-verification-pointer');
 
   @override
+  void initState() {
+    super.initState();
+    if (Platform.isWindows) {
+      unawaited(_initWindowsWebview());
+    }
+  }
+
+  Future<void> _initWindowsWebview() async {
+    final controller = win_webview.WebviewController();
+    _winController = controller;
+    try {
+      final version = await win_webview.WebviewController.getWebViewVersion();
+      if (version == null) {
+        throw StateError('找不到 Microsoft Edge WebView2 Runtime');
+      }
+      await controller.initialize();
+      await controller.setUserAgent(supjavVerificationUserAgent);
+      await controller.setPopupWindowPolicy(
+        win_webview.WebviewPopupWindowPolicy.deny,
+      );
+      // webview_flutter_windows has no navigation-request interception;
+      // watch the URL stream and bounce disallowed hosts back.
+      controller.url.listen((url) {
+        final host = Uri.tryParse(url)?.host ?? '';
+        if (host.isEmpty || supjavVerificationHostAllowed(host)) return;
+        if (mounted) {
+          setState(() => _status = '已阻擋前往非允許網域：$host');
+        }
+        unawaited(controller.loadUrl(supjavVerificationUrl));
+      });
+      controller.loadingState.listen((state) {
+        if (state == win_webview.LoadingState.navigationCompleted) {
+          unawaited(_refreshClearance());
+        }
+      });
+      await controller.loadUrl(supjavVerificationUrl);
+      _poll = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => unawaited(_refreshClearance()),
+      );
+      if (mounted) setState(() => _winReady = true);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _winError =
+              'Windows 內置瀏覽器啟動失敗：$error\n'
+              '請確認已安裝 Microsoft Edge WebView2 Runtime，'
+              '或改用 Android TV／手機完成驗證。';
+        });
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _poll?.cancel();
     _pointerFocus.dispose();
+    unawaited(_winController?.dispose() ?? Future<void>.value());
     super.dispose();
   }
 
   Future<String> _cookieHeader() async {
-    final cookies = await _cookieManager.getCookies(
-      domain: Uri.parse(supjavVerificationUrl),
-    );
+    if (Platform.isWindows) {
+      final controller = _winController;
+      if (controller == null || !_winReady) return '';
+      final cookies = await controller.getCookies(supjavVerificationUrl);
+      return cookies.map((c) => '${c.name}=${c.value}').join('; ');
+    }
+    final cookies = await (_cookieManager ??= WebViewCookieManager())
+        .getCookies(domain: Uri.parse(supjavVerificationUrl));
     return cookies.map((c) => '${c.name}=${c.value}').join('; ');
+  }
+
+  Future<void> _clearWebviewCookies() async {
+    if (Platform.isWindows) {
+      await _winController?.clearCookies();
+    } else {
+      await (_cookieManager ??= WebViewCookieManager()).clearCookies();
+    }
   }
 
   Future<void> _refreshClearance() async {
@@ -187,8 +264,7 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
     final y = (_pointer.dy * size.height).round();
     // Convert widget coordinates to CSS pixels, then dispatch a real
     // mouse click at the element under the pointer (TV Bro style).
-    await controller.runJavaScript(
-          '''
+    await controller.runJavaScript('''
 (() => {
   const sx = window.innerWidth / ${size.width};
   const sy = window.innerHeight / ${size.height};
@@ -201,8 +277,7 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
   if (typeof el.click === 'function') el.click();
   return el.tagName;
 })()
-''',
-    );
+''');
     unawaited(_refreshClearance());
   }
 
@@ -230,14 +305,10 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
     }
     if (next == null) return KeyEventResult.ignored;
     setState(() {
-      _pointer = Offset(
-        next!.dx.clamp(0.01, 0.99),
-        next.dy.clamp(0.01, 0.99),
-      );
+      _pointer = Offset(next!.dx.clamp(0.01, 0.99), next.dy.clamp(0.01, 0.99));
     });
     return KeyEventResult.handled;
   }
-
 
   WebViewController _webController() {
     final existing = _controller;
@@ -300,15 +371,29 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
                   child: Stack(
                     children: [
                       if (Platform.isWindows)
-                        const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(24),
-                            child: Text(
-                              'Windows 版原型尚未支援內置瀏覽器驗證，請用 Android TV 或手機完成驗證。',
-                              textAlign: TextAlign.center,
+                        if (_winError != null)
+                          Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(
+                                _winError!,
+                                textAlign: TextAlign.center,
+                              ),
                             ),
-                          ),
-                        )
+                          )
+                        else if (_winReady && _winController != null)
+                          win_webview.Webview(_winController!)
+                        else
+                          const Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                CircularProgressIndicator(),
+                                SizedBox(height: 16),
+                                Text('正在啟動 Windows 內置瀏覽器…'),
+                              ],
+                            ),
+                          )
                       else
                         WebViewWidget(controller: _webController()),
                       if (television)
@@ -342,17 +427,29 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
                   FilledButton.icon(
                     onPressed: _busy ? null : _finishAndProbe,
                     icon: const Icon(Icons.verified_user_outlined),
-                    label: Text(_hasClearance ? '完成驗證並測試連線' : '完成驗證並測試連線（尚未偵測到 cookie）'),
+                    label: Text(
+                      _hasClearance ? '完成驗證並測試連線' : '完成驗證並測試連線（尚未偵測到 cookie）',
+                    ),
                   ),
                   OutlinedButton.icon(
-                    onPressed: () => _controller?.reload(),
+                    onPressed: () {
+                      if (Platform.isWindows) {
+                        unawaited(
+                          _winController?.reload() ?? Future<void>.value(),
+                        );
+                      } else {
+                        unawaited(
+                          _controller?.reload() ?? Future<void>.value(),
+                        );
+                      }
+                    },
                     icon: const Icon(Icons.refresh_rounded),
                     label: const Text('重新整理'),
                   ),
                   OutlinedButton.icon(
                     onPressed: () async {
                       await SupjavVerificationStore.clear();
-                      await _cookieManager.clearCookies();
+                      await _clearWebviewCookies();
                       if (mounted) {
                         setState(() {
                           _hasClearance = false;
