@@ -64,6 +64,68 @@ String searchPlaceholderForSources(List<SourceSite> sources) {
       : '搜尋$names及本機劇庫';
 }
 
+/// Whether a catalogue failure looks transient (connect refused/reset,
+/// dial/DNS/TLS hiccup, timeout, upstream 502/503/504) and is worth a
+/// bounded automatic retry instead of immediately showing the offline
+/// panel. Chen 2026-12-19: 瀏覽偶爾出現含 connect 的離線畫面，切來切去
+/// 又正常 — a one-off connect failure after the first successful load
+/// had no retry, so it surfaced until switching tabs reloaded.
+/// Cancellation, verification walls, login/VIP and sign-rotation
+/// answers (403/458) are not transient here; retrying them in place
+/// would not help and must keep their formal error.
+bool _isTransientCatalogError(String message) {
+  final text = message.toLowerCase();
+  const excluded = [
+    '已取消',
+    'cancel',
+    '403',
+    '458',
+    '驗證',
+    'verification',
+    '登入',
+    'login',
+    'vip',
+    '付費',
+  ];
+  if (excluded.any(text.contains)) return false;
+  const transient = [
+    'connect',
+    'dial',
+    'timeout',
+    'timed out',
+    'deadline',
+    'dns',
+    'network',
+    'eof',
+    'reset by peer',
+    'broken pipe',
+    'temporarily',
+    '連線失敗',
+    '連接失敗',
+    '連線逾時',
+    '逾時',
+    '超時',
+    '暫時無法',
+    'http 502',
+    'http 503',
+    'http 504',
+    '502',
+    '503',
+    '504',
+  ];
+  return transient.any(text.contains);
+}
+
+/// User-facing catalogue error: raw Go dial/connect strings are not
+/// shown verbatim; transient failures get a plain explanation (the
+/// raw error still goes to the diagnostic log).
+String _catalogErrorMessage(String message) {
+  if (_isTransientCatalogError(message)) {
+    return '連線暫時中斷，請稍後重試';
+  }
+  return message;
+}
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.repository, required this.store});
   final AppRepository repository;
@@ -448,9 +510,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
             }
           } catch (error) {
-            if (mounted && epoch == widget.store.profileEpoch) {
-              setState(() => _error = '更新後讀取快取失敗：$error');
-            }
+            // Advisory background refresh: a cache read hiccup must not
+            // replace the browse page with an offline panel (it did
+            // whenever the visible list happened to be empty).
+            DiaryService.add(
+              '[Catalog] updated_cache_read_failed source=$source '
+              'error=$error',
+            );
           }
         }
         if (!mounted || epoch != widget.store.profileEpoch) return;
@@ -1390,7 +1456,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ? null
             : result.warning.isEmpty
             ? null
-            : result.warning;
+            : _catalogErrorMessage(result.warning);
       });
       if (identical(result, refreshed)) return;
       refreshed = result;
@@ -1406,13 +1472,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // device registration and the first signed request with no cache to
     // paint, so a transient connection failure used to surface as an
     // error panel that only cleared after switching tabs away and
-    // back. Retry a couple of times with backoff while the loading
-    // state stays up; a genuine failure still reports formally.
+    // back. The same applied mid-session: switching source/category
+    // clears the items, and one transient connect failure then showed
+    // the offline panel with no retry (Chen 2026-12-19, intermittent).
+    // Retry a couple of times with backoff while the loading state
+    // stays up — any failure on the very first load, and transient
+    // connect/timeout failures on later empty loads; a genuine
+    // failure still reports formally after the bounded retries.
     final firstLoadRetry = !_catalogEverLoaded &&
         !more &&
         !cacheOnly &&
         query.isEmpty &&
         _items.isEmpty;
+    bool transientRetry(Object error) =>
+        !more &&
+        !cacheOnly &&
+        _items.isEmpty &&
+        _isTransientCatalogError(error.toString());
     for (var attempt = 0; ; attempt++) {
       try {
         final result = await _browser.load(
@@ -1434,17 +1510,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       } catch (error) {
         if (!mounted || generation != _generation) return;
-        if (!firstLoadRetry || attempt >= 2 || _items.isNotEmpty) {
+        if (attempt >= 2 ||
+            _items.isNotEmpty ||
+            (!firstLoadRetry && !transientRetry(error))) {
           setState(() {
             _loading = false;
             _loadingMore = false;
-            _error = error.toString();
+            _error = _catalogErrorMessage(error.toString());
           });
           return;
         }
         DiaryService.add(
-          '[Catalog] first_load_retry attempt=${attempt + 1} '
-          'error=${error.toString()}',
+          '[Catalog] load_retry attempt=${attempt + 1} '
+          'first=$firstLoadRetry error=${error.toString()}',
         );
         await Future<void>.delayed(
           Duration(milliseconds: attempt == 0 ? 1500 : 3000),
