@@ -27,12 +27,12 @@
 
 ## 下載正式版
 
-最新正式版為 **D TV 1.0.11（2026-12-19）**，支援 Android／Android TV、Windows x64、macOS 與 iOS。請前往 [D TV 1.0.11 正式版 Releases](https://github.com/DickyR15/D-TV/releases/tag/v1.0.11)，依照裝置下載對應檔案：
+最新正式版為 **D TV 1.0.12（2026-12-19）**，支援 Android／Android TV、Windows x64、macOS 與 iOS。請前往 [D TV 1.0.12 正式版 Releases](https://github.com/DickyR15/D-TV/releases/tag/v1.0.12)，依照裝置下載對應檔案：
 
-- **Android／Android TV**：`DTV-1.0.11-Android.apk`（單一 Universal APK，包含 ARM64、ARMv7 與 x86_64）
-- **Windows x64**：`DTV-1.0.11-Windows-Portable.zip`（解壓縮後執行，無須安裝）
-- **macOS**：`DTV-1.0.11-macOS.dmg`（支援 Apple Silicon 與 Intel）
-- **iOS**：`DTV-1.0.11-iOS.ipa`（未簽章，需使用 AltStore、Sideloadly 等工具自行簽署後側載安裝）
+- **Android／Android TV**：`DTV-1.0.12-Android.apk`（單一 Universal APK，包含 ARM64、ARMv7 與 x86_64）
+- **Windows x64**：`DTV-1.0.12-Windows-Portable.zip`（解壓縮後執行，無須安裝）
+- **macOS**：`DTV-1.0.12-macOS.dmg`（支援 Apple Silicon 與 Intel）
+- **iOS**：`DTV-1.0.12-iOS.ipa`（未簽章，需使用 AltStore、Sideloadly 等工具自行簽署後側載安裝）
 
 Windows Portable ZIP 內含 `DTV-Updater.exe`（Windows 獨立更新器）；Releases 另附 `SHA256SUMS.txt`，可用來核對下載檔案的 SHA-256 完整性。Android Universal APK 包含 `arm64-v8a`、`armeabi-v7a` 與 `x86_64` 三種 ABI，更新時使用正式簽署金鑰；若安裝時出現簽章不相容，請勿先移除舊版，以免遺失本機資料，應先確認安裝檔來源及簽署憑證。
 
