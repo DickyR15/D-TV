@@ -1031,8 +1031,15 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceMissAV || source == sourceSupJav || source == sourcePPP || source == sourceMadou || source == source91Porna) {
-		items, more, err := d.fetchAdultCatalog(ctx, source, page, "", query)
+	if query != "" && (source == sourceMissAV || source == sourceSupJav || source == sourcePPP || source == sourceMadou || source == source91Porna || isNewRestrictedSource(source)) {
+		var items []Drama
+		var more bool
+		var err error
+		if isNewRestrictedSource(source) {
+			items, more, err = d.fetchNewSourceCatalog(ctx, source, page, "", query)
+		} else {
+			items, more, err = d.fetchAdultCatalog(ctx, source, page, "", query)
+		}
 		if err != nil {
 			return result, err
 		}
@@ -1148,6 +1155,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
 	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
+	case sourceHSck123, sourceAV123, source7MMTV, sourceRou:
+		items, result.HasMore, err = d.fetchNewSourceCatalog(ctx, source, page, category, "")
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
 	case sourceIkanBot:
@@ -1256,6 +1265,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		)
 	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
+	case sourceHSck123, sourceAV123, source7MMTV, sourceRou:
+		raw, chapters, err = engine.downloader.fetchNewSourceDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:

@@ -143,7 +143,7 @@ void main() {
   test('source names and descriptions use Taiwan Traditional Chinese', () {
     expect(
       SourceSite.allValues.map((source) => source.name).toList(),
-      ['紅果', '韓小圈', '多多追劇', '愛看機器人', '4K影視', '可可影視', '小鴨看看', '黃豆', '劇果', '野果', '帝果', '黃果影片', '黃果 AI', 'MissAV', 'ppp', 'madou', 'chaoliu', '黃果舊版', '黑桃', 'SupJav', '鬼片', '極速追劇'],
+      ['紅果', '韓小圈', '多多追劇', '愛看機器人', '4K影視', '可可影視', '小鴨看看', '黃豆', '劇果', '野果', '帝果', '黃果影片', '黃果 AI', 'MissAV', 'ppp', 'madou', 'chaoliu', '7MMTV', '123AV', 'rou', 'hsck123', '黃果舊版', '黑桃', 'SupJav', '鬼片', '極速追劇'],
     );
     expect(SourceSite.duoduo.description, '電影 · 電視劇 · 動漫 · 綜藝');
     expect(SourceSite.ikanbot.name, '愛看機器人');

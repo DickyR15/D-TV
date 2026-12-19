@@ -99,6 +99,8 @@ func validNativeCategory(source, category string) bool {
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
+	case sourceHSck123, sourceAV123, source7MMTV, sourceRou:
+		return validNewSourceCategory(source, category)
 	case sourceMissAV, sourcePPP, sourceMadou, source91Porna:
 		return validAdultProviderCategory(source, category)
 	case sourceChaoliu:
@@ -135,6 +137,8 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 			return nil, err
 		}
 		return append(all, categories...), nil
+	case sourceHSck123, sourceAV123, source7MMTV, sourceRou:
+		return append(all, newSourceCategories(source)...), nil
 	case sourcePPP, sourceMadou, source91Porna:
 		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourceChaoliu:

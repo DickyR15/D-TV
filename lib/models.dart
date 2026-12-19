@@ -37,7 +37,11 @@ class SourceSite {
       id == 'ppp' ||
       id == 'madou' ||
       id == 'ikanbot' ||
-      id == 'chaoliu';
+      id == 'chaoliu' ||
+      id == 'hsck123' ||
+      id == '123av' ||
+      id == '7mmtv' ||
+      id == 'rou';
   bool get searchSuggestions => id == 'hongguo';
   // These providers must remain independent in
   // source switching and ranking filters.
@@ -157,6 +161,34 @@ class SourceSite {
       contentKind: SourceContentKind.restricted,
     ),
     chaoliu,
+    SourceSite(
+      '7mmtv',
+      '7MMTV',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      '123av',
+      '123AV',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'rou',
+      'rou',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'hsck123',
+      'hsck123',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
   ];
 
   /// Retired providers remain recognizable for saved library records only.

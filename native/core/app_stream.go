@@ -804,6 +804,24 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		return
 	}
 	if asset.kind == "segment" && request.Method == http.MethodGet &&
+		response.StatusCode == http.StatusOK && request.Header.Get("Range") == "" &&
+		(strings.Contains(contentType, "image/png") || strings.HasSuffix(strings.ToLower(finalURL.Path), ".png")) {
+		// rou wraps each TS segment in a PNG "roUd" chunk; unwrap it
+		// before the player sees the bytes. Non-wrapped PNGs fall
+		// through with their original body.
+		raw, readErr := io.ReadAll(io.LimitReader(reader, 64<<20))
+		if readErr == nil {
+			if unwrapped, ok := unpackPNGWrapped(raw); ok {
+				writer.Header().Set("Content-Type", "video/mp2t")
+				writer.Header().Set("Content-Length", strconv.Itoa(len(unwrapped)))
+				writer.WriteHeader(http.StatusOK)
+				_, _ = writer.Write(unwrapped)
+				return
+			}
+			reader = bufio.NewReader(bytes.NewReader(raw))
+		}
+	}
+	if asset.kind == "segment" && request.Method == http.MethodGet &&
 		response.StatusCode == http.StatusOK && request.Header.Get("Range") == "" {
 		if offset := nativeSegmentImagePrefixOffset(reader); offset > 0 {
 			_, _ = reader.Discard(offset)

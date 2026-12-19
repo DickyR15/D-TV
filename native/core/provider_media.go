@@ -60,6 +60,14 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = jisuBaseURL
 	case sourceXYKK:
 		fallback = xykkBaseURL
+	case sourceHSck123:
+		fallback = hsck123BaseURLs[0]
+	case sourceAV123:
+		fallback = av123BaseURL
+	case source7MMTV:
+		fallback = sevenMMBaseURL
+	case sourceRou:
+		fallback = rouBaseURL
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
@@ -139,6 +147,14 @@ func providerSourceForURL(raw string) string {
 		host == "missav.live" || host == "www.missav.live" ||
 		host == "missav123.com" || host == "www.missav123.com":
 		return sourceMissAV
+	case host == "hsck123.25img.com" || host == "hsck123.26img.com":
+		return sourceHSck123
+	case host == "123av.com" || host == "www.123av.com":
+		return sourceAV123
+	case host == "7mmtv.sx" || host == "www.7mmtv.sx":
+		return source7MMTV
+	case host == "rou.video" || host == "www.rou.video":
+		return sourceRou
 	default:
 		return ""
 	}
@@ -193,7 +209,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
 		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
-		source == sourceMadou || source == source91Porna {
+		source == sourceMadou || source == source91Porna || isNewRestrictedSource(source) {
 		return []string{raw}
 	}
 	d.providerMu.Lock()
@@ -268,6 +284,9 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	}
 	if chapter.Source == sourceChaoliu {
 		return d.resolveChaoliuMedia(ctx, task)
+	}
+	if isNewRestrictedSource(chapter.Source) {
+		return d.resolveNewSourceMedia(ctx, task)
 	}
 	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou || chapter.Source == source91Porna {
 		return d.resolveAdultMedia(ctx, task)
