@@ -398,6 +398,8 @@ void main() {
       'fourkvm',
       'kkys',
       'xykk',
+      'ddys',
+      '4kcz',
     };
     for (final id in supported) {
       expect(supportsNativeSeriesSeasons(id), isTrue, reason: id);
