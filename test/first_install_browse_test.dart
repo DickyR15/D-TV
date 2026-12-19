@@ -90,6 +90,40 @@ void main() {
     },
   );
 
+  testWidgets(
+    'TV switching to all sources before browse loads once on entry',
+    (tester) async {
+      final repository = _FlakyFirstCatalogRepository(0);
+      await _pumpTvHome(tester, repository);
+
+      // Chen's sequence: open the app (hot ranking), switch to
+      // 所有站源 first, then switch to 瀏覽. The hidden catalogue must
+      // not start loading behind the ranking tab; entering 瀏覽 then
+      // starts a second aggregate load that cancels the first, which
+      // surfaced as a connection failure until switching away and back.
+      await tester.tap(
+        find.byKey(const ValueKey('home-source-switch-tv')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('全部站源'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        repository.catalogCalls,
+        0,
+        reason: 'catalogue load must wait until 瀏覽 is opened',
+      );
+
+      await tester.tap(find.text('瀏覽').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(repository.catalogCalls, greaterThan(0));
+      expect(find.text('暫時無法載入'), findsNothing);
+      expect(find.text('測試短劇'), findsWidgets);
+    },
+  );
+
   testWidgets('TV first browse load still reports a persistent failure', (
     tester,
   ) async {

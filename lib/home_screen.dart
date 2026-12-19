@@ -129,6 +129,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // Search results opened from a ranking should not change the selected board.
   bool _searchResultsOnCurrentTab = false;
   bool _catalogNeedsReload = false;
+  bool _categoriesNeedsReload = false;
   String _sourceSignature = '';
   bool _catalogLoadScheduled = false;
   int _revealed = _revealBatch;
@@ -274,6 +275,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool force = false,
     bool cacheOnly = false,
   }) async {
+    _categoriesNeedsReload = false;
     final generation = ++_categoryGeneration;
     final group = _group;
     setState(() {
@@ -355,6 +357,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _showRecommendations = false;
       _searchResultsOnCurrentTab = false;
       _catalogNeedsReload = false;
+      _categoriesNeedsReload = false;
       _categoriesLoading = false;
       _categoriesError = null;
       _generation++;
@@ -1477,8 +1480,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_scroll.hasClients) {
       _scroll.jumpTo(0);
     }
-    _load(useCache: true);
-    _loadCategories();
+    if (_isCatalogTab) {
+      _load(useCache: true);
+      _loadCategories();
+    } else {
+      // Switching source (e.g. to 所有站源) from a ranking/other tab
+      // must not fetch the hidden catalogue behind that tab: entering
+      // 瀏覽 right after started a second aggregate load that
+      // cancelled the first, surfacing as a connection failure that
+      // only cleared after switching away and back. Defer to the
+      // first catalogue entry, which loads exactly once.
+      _generation++;
+      _categoryGeneration++;
+      unawaited(_browser.cancel());
+      _catalogInitialized = false;
+      _catalogNeedsReload = true;
+      _categoriesNeedsReload = true;
+      _loading = false;
+      _loadingMore = false;
+      _categoriesLoading = false;
+    }
   }
 
   void _searchChanged(String query) {
@@ -3043,7 +3064,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _search.text.trim().isNotEmpty ||
         _submittedQuery.isNotEmpty;
     final shouldReloadCategories =
-        _categoriesError != null || _categories.length <= 1;
+        _categoriesNeedsReload ||
+        _categoriesError != null ||
+        _categories.length <= 1;
     final wasInitialized = _catalogInitialized;
     _debounce?.cancel();
     setState(() {
