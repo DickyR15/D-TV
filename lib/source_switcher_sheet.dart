@@ -117,6 +117,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
   String? _moveSourceId;
   List<SourceSite>? _moveSnapshot;
   String? _holdSourceId;
+  String? _holdMenuSourceId;
   Timer? _holdTimer;
   bool _busy = false;
 
@@ -230,6 +231,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     LogicalKeyboardKey.select,
     LogicalKeyboardKey.enter,
     LogicalKeyboardKey.numpadEnter,
+    LogicalKeyboardKey.space,
     LogicalKeyboardKey.gameButtonA,
   }.contains(key);
 
@@ -268,21 +270,31 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
     if (site == null) return KeyEventResult.ignored;
     if (!_isConfirmKey(key)) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {
-      _holdTimer?.cancel();
-      _holdSourceId = site.id;
-      _holdTimer = Timer(const Duration(milliseconds: 500), () {
-        if (!mounted || _holdSourceId != site.id) return;
-        _holdSourceId = null;
-        unawaited(_showTileMenu(site));
-      });
+      if (_holdSourceId != site.id) {
+        _holdTimer?.cancel();
+        _holdSourceId = site.id;
+        _holdMenuSourceId = null;
+        _holdTimer = Timer(const Duration(milliseconds: 700), () {
+          if (!mounted || _holdSourceId != site.id) return;
+          _holdSourceId = null;
+          _holdMenuSourceId = site.id;
+          unawaited(_showTileMenu(site));
+        });
+      }
       return KeyEventResult.handled;
     }
     if (event is KeyRepeatEvent) return KeyEventResult.handled;
     if (event is KeyUpEvent) {
-      final wasShortPress = _holdSourceId == site.id;
+      // Some TV remotes deliver the matching key-down to the previous
+      // focus (e.g. the button that opened this sheet) or report a
+      // different confirm key on release. A confirm key-up on a
+      // focused chip is still a short press unless the long-press
+      // menu already fired for it.
+      final menuFired = _holdMenuSourceId == site.id;
       _holdSourceId = null;
+      _holdMenuSourceId = null;
       _holdTimer?.cancel();
-      if (wasShortPress) {
+      if (!menuFired) {
         _select(SourceGroup(site.id, site.name, [site]));
       }
       return KeyEventResult.handled;
@@ -449,9 +461,9 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
             child: GestureDetector(
               key: ValueKey('home-source-choice-${site.id}'),
               behavior: HitTestBehavior.opaque,
-              onTap: _television
-                  ? null
-                  : () => _select(SourceGroup(site.id, site.name, [site])),
+              // Pointer/air-mouse clicks must select on TV too; the
+              // remote OK path goes through _tileKey above.
+              onTap: () => _select(SourceGroup(site.id, site.name, [site])),
               child: PressScale(
                 focused: _television && hasFocus,
                 child: _chipFace(
@@ -524,9 +536,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
             return GestureDetector(
               key: const ValueKey('home-source-choice-all'),
               behavior: HitTestBehavior.opaque,
-              onTap: _television
-                  ? null
-                  : () => _select(SourceGroup('all', '所有片源', _sources)),
+              onTap: () => _select(SourceGroup('all', '所有片源', _sources)),
               child: PressScale(
                 focused: _television && hasFocus,
                 focusedScale: 1.02,
