@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'app_layout.dart';
@@ -104,7 +105,8 @@ class SupjavVerificationScreen extends StatefulWidget {
 }
 
 class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
-  InAppWebViewController? _controller;
+  WebViewController? _controller;
+  final _cookieManager = WebViewCookieManager();
   Timer? _poll;
   String _status = '請在下方頁面親自完成 Cloudflare 驗證（勾選框）';
   bool _hasClearance = false;
@@ -120,8 +122,8 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
   }
 
   Future<String> _cookieHeader() async {
-    final cookies = await CookieManager.instance().getCookies(
-      url: WebUri(supjavVerificationUrl),
+    final cookies = await _cookieManager.getCookies(
+      domain: Uri.parse(supjavVerificationUrl),
     );
     return cookies.map((c) => '${c.name}=${c.value}').join('; ');
   }
@@ -185,8 +187,7 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
     final y = (_pointer.dy * size.height).round();
     // Convert widget coordinates to CSS pixels, then dispatch a real
     // mouse click at the element under the pointer (TV Bro style).
-    await controller.evaluateJavascript(
-      source:
+    await controller.runJavaScript(
           '''
 (() => {
   const sx = window.innerWidth / ${size.width};
@@ -237,6 +238,37 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
     return KeyEventResult.handled;
   }
 
+
+  WebViewController _webController() {
+    final existing = _controller;
+    if (existing != null) return existing;
+    final controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(supjavVerificationUserAgent)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) {
+            final host = Uri.tryParse(request.url)?.host ?? '';
+            if (supjavVerificationHostAllowed(host)) {
+              return NavigationDecision.navigate;
+            }
+            if (mounted) {
+              setState(() => _status = '已阻擋前往非允許網域：$host');
+            }
+            return NavigationDecision.prevent;
+          },
+          onPageFinished: (_) => unawaited(_refreshClearance()),
+        ),
+      )
+      ..loadRequest(Uri.parse(supjavVerificationUrl));
+    _controller = controller;
+    _poll = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_refreshClearance()),
+    );
+    return controller;
+  }
+
   @override
   Widget build(BuildContext context) {
     final television = AppLayout.isTelevision(context);
@@ -267,40 +299,18 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
                   onKeyEvent: (node, event) => _onKey(node, event, size),
                   child: Stack(
                     children: [
-                      InAppWebView(
-                        initialUrlRequest: URLRequest(
-                          url: WebUri(supjavVerificationUrl),
-                        ),
-                        initialSettings: InAppWebViewSettings(
-                          javaScriptEnabled: true,
-                          userAgent: supjavVerificationUserAgent,
-                          thirdPartyCookiesEnabled: true,
-                          sharedCookiesEnabled: true,
-                        ),
-                        onWebViewCreated: (controller) {
-                          _controller = controller;
-                          _poll = Timer.periodic(
-                            const Duration(seconds: 2),
-                            (_) => unawaited(_refreshClearance()),
-                          );
-                        },
-                        shouldOverrideUrlLoading:
-                            (controller, navigationAction) async {
-                              final url = navigationAction.request.url;
-                              if (url == null ||
-                                  supjavVerificationHostAllowed(url.host)) {
-                                return NavigationActionPolicy.ALLOW;
-                              }
-                              if (mounted) {
-                                setState(
-                                  () => _status = '已阻擋前往非允許網域：${url.host}',
-                                );
-                              }
-                              return NavigationActionPolicy.CANCEL;
-                            },
-                        onLoadStop: (controller, url) =>
-                            unawaited(_refreshClearance()),
-                      ),
+                      if (Platform.isWindows)
+                        const Center(
+                          child: Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Text(
+                              'Windows 版原型尚未支援內置瀏覽器驗證，請用 Android TV 或手機完成驗證。',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        )
+                      else
+                        WebViewWidget(controller: _webController()),
                       if (television)
                         Positioned(
                           left: _pointer.dx * size.width - 14,
@@ -342,7 +352,7 @@ class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
                   OutlinedButton.icon(
                     onPressed: () async {
                       await SupjavVerificationStore.clear();
-                      await CookieManager.instance().deleteAllCookies();
+                      await _cookieManager.clearCookies();
                       if (mounted) {
                         setState(() {
                           _hasClearance = false;
