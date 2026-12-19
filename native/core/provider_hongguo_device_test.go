@@ -390,11 +390,11 @@ func TestHongguoTransientRegistrationFailureCanRetryImmediately(t *testing.T) {
 	})
 	client := d.hongguoClient()
 	client.state.DeviceID, client.state.InstallID, client.state.Registered = "7", "8", false
-	if err := d.ensureHongguoDevice(context.Background(), ""); err == nil {
-		t.Fatal("first transient registration failure was hidden")
-	}
+	// First-install cold start: a transient transport failure is
+	// retried inside registration instead of surfacing as a browse
+	// connection failure the user must clear by switching tabs.
 	if err := d.ensureHongguoDevice(context.Background(), ""); err != nil {
-		t.Fatalf("transient failure must retry immediately: %v", err)
+		t.Fatalf("transient failure must retry automatically: %v", err)
 	}
 	if requests != 2 {
 		t.Fatalf("registration requests = %d, want 2", requests)
@@ -418,6 +418,17 @@ func TestHongguoTemporaryHTTPRegistrationFailuresCanRetryWithoutDeviceCooldown(t
 			})
 			client := d.hongguoClient()
 			client.state.DeviceID, client.state.InstallID, client.state.Registered = "7", "8", false
+			if status == http.StatusServiceUnavailable {
+				// Upstream 5xx is retried inside registration (first-install
+				// cold start); it must not create a device cooldown.
+				if err := d.ensureHongguoDevice(context.Background(), ""); err != nil {
+					t.Fatalf("temporary HTTP 503 must retry automatically: %v", err)
+				}
+				if requests != 2 {
+					t.Fatalf("registration requests = %d, want 2", requests)
+				}
+				return
+			}
 			if err := d.ensureHongguoDevice(context.Background(), ""); err == nil {
 				t.Fatal("first temporary registration failure was hidden")
 			}
@@ -695,5 +706,56 @@ func TestHongguoSignedMetadataRejectionDoesNotRotateDevice(t *testing.T) {
 				t.Fatal("metadata rejection retried or changed identity", requests)
 			}
 		})
+	}
+}
+
+// First install registers the device cold; a transient transport
+// failure on the first attempt must be retried automatically instead
+// of surfacing as a browse connection failure that only clears when
+// the user switches tabs and triggers a second attempt.
+func TestHongguoDeviceRegistrationRetriesTransientTransportFailure(t *testing.T) {
+	previousDelays := hongguoRegisterRetryDelays
+	hongguoRegisterRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { hongguoRegisterRetryDelays = previousDelays })
+	for _, failure := range []error{
+		errors.New("dial tcp: connect: connection refused"),
+		context.DeadlineExceeded,
+	} {
+		calls := 0
+		d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return nil, failure
+			}
+			return sourceFixtureResponse(request, http.StatusOK, `{"device_id_str":"1001","install_id_str":"10019"}`), nil
+		})
+		d.hongguoClient().state.Registered = false
+		if err := d.ensureHongguoDevice(context.Background(), ""); err != nil {
+			t.Fatalf("transient failure %v was not retried: %v", failure, err)
+		}
+		if calls != 2 {
+			t.Fatalf("registration calls = %d, want 2 (initial + one retry)", calls)
+		}
+		if state := d.hongguoCatalogSnapshot(); !state.Registered {
+			t.Fatalf("device not registered after retry: %#v", state)
+		}
+	}
+}
+
+func TestHongguoDeviceRegistrationDoesNotRetryApplicationHTTPError(t *testing.T) {
+	previousDelays := hongguoRegisterRetryDelays
+	hongguoRegisterRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { hongguoRegisterRetryDelays = previousDelays })
+	calls := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		calls++
+		return sourceFixtureResponse(request, http.StatusNotFound, `{"code":404,"message":"endpoint not found"}`), nil
+	})
+	d.hongguoClient().state.Registered = false
+	if err := d.ensureHongguoDevice(context.Background(), ""); err == nil {
+		t.Fatal("application 404 must remain a hard failure")
+	}
+	if calls != 1 {
+		t.Fatalf("application 404 retried: calls = %d, want 1", calls)
 	}
 }

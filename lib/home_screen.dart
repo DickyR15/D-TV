@@ -117,12 +117,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _watcherStartTimer;
   Timer? _catalogWarmupTimer;
   bool _catalogInitialized = false;
+  // True once any catalogue load has produced items. Until then (first
+  // install: no cache, device registration and the first signed
+  // catalogue request all happen cold) a transient connection failure
+  // is retried automatically instead of surfacing as an error the user
+  // has to clear by switching tabs away and back.
+  bool _catalogEverLoaded = false;
   bool _sourceWatcherStarted = false;
   bool _refreshingUpdatedCache = false;
   bool _showRecommendations = false;
   // Search results opened from a ranking should not change the selected board.
   bool _searchResultsOnCurrentTab = false;
   bool _catalogNeedsReload = false;
+  bool _categoriesNeedsReload = false;
   String _sourceSignature = '';
   bool _catalogLoadScheduled = false;
   int _revealed = _revealBatch;
@@ -268,6 +275,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool force = false,
     bool cacheOnly = false,
   }) async {
+    _categoriesNeedsReload = false;
     final generation = ++_categoryGeneration;
     final group = _group;
     setState(() {
@@ -349,11 +357,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _showRecommendations = false;
       _searchResultsOnCurrentTab = false;
       _catalogNeedsReload = false;
+      _categoriesNeedsReload = false;
       _categoriesLoading = false;
       _categoriesError = null;
       _generation++;
       _categoryGeneration++;
       _catalogInitialized = false;
+      _catalogEverLoaded = false;
       _changedSources.clear();
       _cacheRefreshTimer?.cancel();
       _cacheRefreshTimer = null;
@@ -1358,6 +1368,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     CatalogPage? refreshed;
     void accept(CatalogPage result, {bool cached = false}) {
       if (!mounted || generation != _generation) return;
+      if (result.items.isNotEmpty) _catalogEverLoaded = true;
       final preserveVisibleCatalog =
           cacheOnly && result.items.isEmpty && _items.isNotEmpty;
       setState(() {
@@ -1391,29 +1402,55 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     }
 
-    try {
-      final result = await _browser.load(
-        group,
-        category: _category,
-        query: query,
-        more: more,
-        useCache: useCache,
-        force: force,
-        cacheOnly: cacheOnly,
-        sort: query.isEmpty && _isDuoduoCatalog ? _duoduoSort : '',
-        filters: query.isEmpty && _remoteFilterSource.isNotEmpty
-            ? widget.store.catalogView.filtersFor(_remoteFilterSource)
-            : const {},
-        onCached: (result) => accept(result, cached: true),
-      );
-      accept(result);
-    } catch (error) {
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _loading = false;
-        _loadingMore = false;
-        _error = error.toString();
-      });
+    // First-install cold start: the first catalogue load also performs
+    // device registration and the first signed request with no cache to
+    // paint, so a transient connection failure used to surface as an
+    // error panel that only cleared after switching tabs away and
+    // back. Retry a couple of times with backoff while the loading
+    // state stays up; a genuine failure still reports formally.
+    final firstLoadRetry = !_catalogEverLoaded &&
+        !more &&
+        !cacheOnly &&
+        query.isEmpty &&
+        _items.isEmpty;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final result = await _browser.load(
+          group,
+          category: _category,
+          query: query,
+          more: more,
+          useCache: useCache,
+          force: force,
+          cacheOnly: cacheOnly,
+          sort: query.isEmpty && _isDuoduoCatalog ? _duoduoSort : '',
+          filters: query.isEmpty && _remoteFilterSource.isNotEmpty
+              ? widget.store.catalogView.filtersFor(_remoteFilterSource)
+              : const {},
+          onCached: (result) => accept(result, cached: true),
+        );
+        if (result.items.isNotEmpty) _catalogEverLoaded = true;
+        accept(result);
+        return;
+      } catch (error) {
+        if (!mounted || generation != _generation) return;
+        if (!firstLoadRetry || attempt >= 2 || _items.isNotEmpty) {
+          setState(() {
+            _loading = false;
+            _loadingMore = false;
+            _error = error.toString();
+          });
+          return;
+        }
+        DiaryService.add(
+          '[Catalog] first_load_retry attempt=${attempt + 1} '
+          'error=${error.toString()}',
+        );
+        await Future<void>.delayed(
+          Duration(milliseconds: attempt == 0 ? 1500 : 3000),
+        );
+        if (!mounted || generation != _generation) return;
+      }
     }
   }
 
@@ -1443,8 +1480,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_scroll.hasClients) {
       _scroll.jumpTo(0);
     }
-    _load(useCache: true);
-    _loadCategories();
+    if (_isCatalogTab) {
+      _load(useCache: true);
+      _loadCategories();
+    } else {
+      // Switching source (e.g. to 所有站源) from a ranking/other tab
+      // must not fetch the hidden catalogue behind that tab: entering
+      // 瀏覽 right after started a second aggregate load that
+      // cancelled the first, surfacing as a connection failure that
+      // only cleared after switching away and back. Defer to the
+      // first catalogue entry, which loads exactly once.
+      _generation++;
+      _categoryGeneration++;
+      unawaited(_browser.cancel());
+      _catalogInitialized = false;
+      _catalogNeedsReload = true;
+      _categoriesNeedsReload = true;
+      _loading = false;
+      _loadingMore = false;
+      _categoriesLoading = false;
+    }
   }
 
   void _searchChanged(String query) {
@@ -3009,7 +3064,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _search.text.trim().isNotEmpty ||
         _submittedQuery.isNotEmpty;
     final shouldReloadCategories =
-        _categoriesError != null || _categories.length <= 1;
+        _categoriesNeedsReload ||
+        _categoriesError != null ||
+        _categories.length <= 1;
     final wasInitialized = _catalogInitialized;
     _debounce?.cancel();
     setState(() {

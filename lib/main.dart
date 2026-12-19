@@ -360,7 +360,16 @@ class _AppBootstrapState extends State<AppBootstrap>
       // Version name only: candidate test builds share a version name and
       // must not wipe poster/catalogue caches on every overwrite install.
       final current = info.version;
-      if (preferences.getString('lastRunVersion') == current) return;
+      final lastRunVersion = preferences.getString('lastRunVersion');
+      if (lastRunVersion == current) return;
+      if (lastRunVersion == null) {
+        // First install (or delete-all-data): there is no previous
+        // build's cache to discard. Running the upgrade cleanup here
+        // only competes with the first catalogue load, so just record
+        // the marker and leave the cold start alone.
+        await preferences.setString('lastRunVersion', current);
+        return;
+      }
       // The native clear refuses while catalogue/cover work is in flight;
       // retry a few times in the background until a quiet moment.
       for (var attempt = 0; attempt < 4; attempt++) {
