@@ -38,21 +38,21 @@ void main() {
   );
 
   test(
-    'Guipian is restored as a searchable primary source; KANMovie stays retired',
+    'Guipian is retired legacy-record-only; KANMovie stays retired',
     () async {
       final store = await create({
         'sourceSwitches': jsonEncode({'guipian': true, 'kanmovie': true}),
       });
       expect(SourceSite.isKnown('guipian'), isTrue);
-      expect(SourceSite.isAvailable('guipian'), isTrue);
+      expect(SourceSite.isAvailable('guipian'), isFalse);
       expect(SourceSite.isRestricted('guipian'), isFalse);
       expect(SourceSite.byId('guipian').name, '鬼片');
-      expect(SourceSite.byId('guipian').pagedSearch, isTrue);
-      expect(SourceSite.byId('guipian').onlineSearch, isTrue);
+      expect(SourceSite.byId('guipian').pagedSearch, isFalse);
+      expect(SourceSite.byId('guipian').onlineSearch, isFalse);
       expect(SourceSite.isKnown('kanmovie'), isFalse);
       expect(store.sourceEnabled('duoduo'), isTrue);
       expect(store.sourceEnabled('ikanbot'), isTrue);
-      expect(store.sourceEnabled('guipian'), isTrue);
+      expect(store.sourceEnabled('guipian'), isFalse);
       expect(store.allowsSource('guipian'), isTrue);
       expect(store.allowsSource('baofeng'), isFalse);
       expect(store.allowsSource('jisu'), isFalse);
@@ -63,7 +63,7 @@ void main() {
   );
 
   test(
-    'legacy profile migration retains Guipian and maps KANMovie to Duoduo',
+    'legacy profile migration retains Guipian records and maps KANMovie to Duoduo',
     () async {
       final store = await create({
         'profiles': jsonEncode([
@@ -111,7 +111,7 @@ void main() {
   });
 
   test('Heitao and SupJav are retired legacy-record-only sources', () {
-    for (final id in ['heitao', 'supjav']) {
+    for (final id in ['heitao', 'supjav', 'guipian']) {
       expect(SourceSite.isKnown(id), isTrue, reason: id);
       expect(SourceSite.isAvailable(id), isFalse, reason: id);
       expect(SourceSite.isRestricted(id), isFalse, reason: id);
@@ -130,15 +130,17 @@ void main() {
   });
 
   test(
-    'five primary sources start enabled and restricted sources start switched off',
+    'seven primary sources start enabled and restricted sources start switched off',
     () async {
       final store = await create();
       expect(store.sources.map((site) => site.id), [
         'hongguo',
         'hanxiaoquan',
-        'guipian',
         'duoduo',
         'ikanbot',
+        'fourkvm',
+        'kkys',
+        'xykk',
       ]);
       expect(store.permittedSources.length, SourceSite.values.length);
       expect(store.sourceEnabled('hongguo'), isTrue);
@@ -149,8 +151,15 @@ void main() {
       expect(SourceSite.byId('hongguo').searchSuggestions, isTrue);
       expect(SourceSite.byId('hongguo').hasRankings, isTrue);
       expect(store.sourceEnabled('hanxiaoquan'), isTrue);
-      expect(store.sourceEnabled('guipian'), isTrue);
+      expect(store.sourceEnabled('guipian'), isFalse);
       expect(store.sourceEnabled('duoduo'), isTrue);
+      expect(store.sourceEnabled('fourkvm'), isTrue);
+      expect(store.sourceEnabled('kkys'), isTrue);
+      expect(store.sourceEnabled('jisuzhuiju'), isFalse);
+      expect(store.sourceEnabled('xykk'), isTrue);
+      expect(store.allowsSource('fourkvm'), isTrue);
+      expect(store.allowsSource('kkys'), isTrue);
+      expect(store.allowsSource('xykk'), isTrue);
       expect(store.sourceEnabled('huangdou'), isFalse);
       expect(store.allowsSource('huangdou'), isFalse);
     },
@@ -349,6 +358,88 @@ void main() {
         before,
       );
       expect(store.profiles, hasLength(1));
+    },
+  );
+
+  test(
+    'upgrade: profile with full general access gains xykk entry',
+    () async {
+      // Pre-xykk stored data: switches mention only the six old
+      // general sources, and the viewer profile was granted all six.
+      final store = await create({
+        'sourceSwitches': jsonEncode({
+          'hongguo': true,
+          'hanxiaoquan': true,
+          'duoduo': true,
+          'ikanbot': true,
+          'fourkvm': true,
+          'kkys': true,
+        }),
+        'profiles': jsonEncode([
+          LocalProfile(
+            id: 'default',
+            name: '管理員',
+            admin: true,
+            salt: '0' * 32,
+            pinHash: '1' * 64,
+          ).toJson(),
+          const LocalProfile(
+            id: 'viewer',
+            name: '普通使用者',
+            sources: [
+              'hongguo',
+              'hanxiaoquan',
+              'duoduo',
+              'ikanbot',
+              'fourkvm',
+              'kkys',
+            ],
+          ).toJson(),
+        ]),
+        'activeProfile': 'viewer',
+      });
+      expect(store.configurationError, isNull);
+      expect(store.profile.allows('xykk'), isTrue);
+      expect(store.sourceEnabled('xykk'), isTrue);
+      expect(store.allowsSource('xykk'), isTrue);
+      // Retired jisuzhuiju is never granted or enabled.
+      expect(store.allowsSource('jisuzhuiju'), isFalse);
+      expect(
+        store.sources.map((site) => site.id),
+        contains('xykk'),
+      );
+      // Restricted sources are never granted by the upgrade.
+      expect(store.profile.allows('huangdou'), isFalse);
+      expect(store.allowsSource('huangdou'), isFalse);
+    },
+  );
+
+  test(
+    'upgrade: deliberately restricted profile does not gain xykk',
+    () async {
+      final store = await create({
+        'profiles': jsonEncode([
+          LocalProfile(
+            id: 'default',
+            name: '管理員',
+            admin: true,
+            salt: '0' * 32,
+            pinHash: '1' * 64,
+          ).toJson(),
+          const LocalProfile(
+            id: 'viewer',
+            name: '普通使用者',
+            sources: ['hongguo', 'kkys'],
+          ).toJson(),
+        ]),
+        'activeProfile': 'viewer',
+      });
+      expect(store.profile.allows('xykk'), isFalse);
+      expect(store.allowsSource('xykk'), isFalse);
+      expect(
+        store.sources.map((site) => site.id),
+        isNot(contains('xykk')),
+      );
     },
   );
 }

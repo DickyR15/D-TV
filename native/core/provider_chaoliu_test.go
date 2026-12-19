@@ -10,15 +10,27 @@ import (
 )
 
 func TestChaoliuCategoriesAndPaths(t *testing.T) {
-	if !validChaoliuCategory("") || !validChaoliuCategory("chinese") || validChaoliuCategory("../admin") { t.Fatal("chaoliu 分類驗證錯誤") }
-	path,err:=chaoliuCategoryPath(3,"uncensored");if err!=nil||path!="/zh/uncensored_list/all/3.html"{t.Fatalf("分類路徑=%q err=%v",path,err)}
-	search,err:=chaoliuSearchPath(2,"女優/測試");if err!=nil||!strings.Contains(search,"/2.html")||strings.Contains(search,"女優/測試"){t.Fatalf("搜尋路徑=%q err=%v",search,err)}
+	if !validChaoliuCategory("") || !validChaoliuCategory("chinese") || validChaoliuCategory("../admin") {
+		t.Fatal("chaoliu 分類驗證錯誤")
+	}
+	path, err := chaoliuCategoryPath(3, "uncensored")
+	if err != nil || path != "/zh/uncensored_list/all/3.html" {
+		t.Fatalf("分類路徑=%q err=%v", path, err)
+	}
+	search, err := chaoliuSearchPath(2, "女優/測試")
+	if err != nil || !strings.Contains(search, "/2.html") || strings.Contains(search, "女優/測試") {
+		t.Fatalf("搜尋路徑=%q err=%v", search, err)
+	}
 }
 func TestChaoliuListAndSafeIdentity(t *testing.T) {
-	body:=`<div class="post"><h3><a href="/zh/chinese_content/19/sample-title.html">測試作品</a></h3><img data-original="/images/test.jpg"></div>`
-	items:=parseChaoliuList(body,"https://mjv011.com/zh/chinese_list/all/1.html")
-	if len(items)!=1||items[0].Source!=sourceChaoliu||items[0].SourceID!="chinese_content/19/sample-title"||items[0].Title!="測試作品"||items[0].Cover!="https://mjv011.com/images/test.jpg"||items[0].ChannelName!="chaoliu"||items[0].CategoryName!="chaoliu"{t.Fatalf("chaoliu 卡片解析失敗：%+v",items)}
-	if !validChaoliuID("chinese_content/19/sample-title")||validChaoliuID("../other/content")||validChaoliuID("https://evil.example/x"){t.Fatal("chaoliu 識別碼驗證錯誤")}
+	body := `<div class="post"><h3><a href="/zh/chinese_content/19/sample-title.html">測試作品</a></h3><img data-original="/images/test.jpg"></div>`
+	items := parseChaoliuList(body, "https://mjv011.com/zh/chinese_list/all/1.html")
+	if len(items) != 1 || items[0].Source != sourceChaoliu || items[0].SourceID != "chinese_content/19/sample-title" || items[0].Title != "測試作品" || items[0].Cover != "https://mjv011.com/images/test.jpg" || items[0].ChannelName != "chaoliu" || items[0].CategoryName != "chaoliu" {
+		t.Fatalf("chaoliu 卡片解析失敗：%+v", items)
+	}
+	if !validChaoliuID("chinese_content/19/sample-title") || validChaoliuID("../other/content") || validChaoliuID("https://evil.example/x") {
+		t.Fatal("chaoliu 識別碼驗證錯誤")
+	}
 }
 func TestChaoliuListAcceptsReorderedAttributesAndArticleCards(t *testing.T) {
 	body := `<!doctype html><html><body>
@@ -112,28 +124,59 @@ func TestChaoliuQualityParserKeepsUnknownAndRejectsKnownLowRes(t *testing.T) {
 }
 
 func TestChaoliuHostRoleSeparation(t *testing.T) {
-	for _,host:=range []string{"mjv011.com","www.mjv001.com","cdn.mjv015.com"}{if !isChaoliuSiteHost(host){t.Fatalf("主站網域未辨識：%s",host)}}
-	for _,host:=range []string{"mavrtracktor.com","imgstream1.com","video.streamfastpro.com"}{if !isChaoliuHost(host)||isChaoliuSiteHost(host){t.Fatalf("播放器/CDN 網域角色錯誤：%s",host)}}
-	if isChaoliuHost("evil.example"){t.Fatal("不應接受非模組白名單網域")}
+	for _, host := range []string{"mjv011.com", "www.mjv001.com", "cdn.mjv015.com"} {
+		if !isChaoliuSiteHost(host) {
+			t.Fatalf("主站網域未辨識：%s", host)
+		}
+	}
+	for _, host := range []string{"mavrtracktor.com", "imgstream1.com", "video.streamfastpro.com"} {
+		if !isChaoliuHost(host) || isChaoliuSiteHost(host) {
+			t.Fatalf("播放器/CDN 網域角色錯誤：%s", host)
+		}
+	}
+	if isChaoliuHost("evil.example") {
+		t.Fatal("不應接受非模組白名單網域")
+	}
 }
 func TestChaoliuSiteCandidatesStayWithinOriginalModuleHosts(t *testing.T) {
-	d:=&Downloader{cfg:defaultConfig()};candidates:=d.providerURLCandidates("https://mjv011.com/zh/chinese_list/all/1.html")
-	if len(candidates)!=len(chaoliuSites){t.Fatalf("候選站數=%d，預期=%d：%v",len(candidates),len(chaoliuSites),candidates)}
-	for _,candidate:=range candidates{u,e:=url.Parse(candidate);if e!=nil||!isChaoliuSiteHost(u.Hostname())||u.Path!="/zh/chinese_list/all/1.html"{t.Fatalf("候選網址不符合主站白名單：%s",candidate)}}
+	d := &Downloader{cfg: defaultConfig()}
+	candidates := d.providerURLCandidates("https://mjv011.com/zh/chinese_list/all/1.html")
+	if len(candidates) != len(chaoliuSites) {
+		t.Fatalf("候選站數=%d，預期=%d：%v", len(candidates), len(chaoliuSites), candidates)
+	}
+	for _, candidate := range candidates {
+		u, e := url.Parse(candidate)
+		if e != nil || !isChaoliuSiteHost(u.Hostname()) || u.Path != "/zh/chinese_list/all/1.html" {
+			t.Fatalf("候選網址不符合主站白名單：%s", candidate)
+		}
+	}
 }
 func TestProviderEndpointRankingPrefersKnownFastHealthyHost(t *testing.T) {
-	d:=&Downloader{cfg:defaultConfig()};slow:="https://slow.example/api";fast:="https://fast.example/api"
-	d.recordProviderEndpoint(sourceDuoduo,"api",slow,900*time.Millisecond,nil);d.recordProviderEndpoint(sourceDuoduo,"api",fast,80*time.Millisecond,nil)
-	got:=d.orderProviderEndpoints(sourceDuoduo,"api",[]string{slow,fast});if len(got)!=2||got[0]!=fast{t.Fatalf("未優先選擇較快且健康的 API：%v",got)}
-	d.recordProviderEndpoint(sourceDuoduo,"api",fast,100*time.Millisecond,errors.New("timeout"));d.recordProviderEndpoint(sourceDuoduo,"api",fast,100*time.Millisecond,errors.New("timeout"))
-	got=d.orderProviderEndpoints(sourceDuoduo,"api",[]string{fast,slow});if got[0]!=slow{t.Fatalf("冷卻中的端點不應優先：%v",got)}
+	d := &Downloader{cfg: defaultConfig()}
+	slow := "https://slow.example/api"
+	fast := "https://fast.example/api"
+	d.recordProviderEndpoint(sourceDuoduo, "api", slow, 900*time.Millisecond, nil)
+	d.recordProviderEndpoint(sourceDuoduo, "api", fast, 80*time.Millisecond, nil)
+	got := d.orderProviderEndpoints(sourceDuoduo, "api", []string{slow, fast})
+	if len(got) != 2 || got[0] != fast {
+		t.Fatalf("未優先選擇較快且健康的 API：%v", got)
+	}
+	d.recordProviderEndpoint(sourceDuoduo, "api", fast, 100*time.Millisecond, errors.New("timeout"))
+	d.recordProviderEndpoint(sourceDuoduo, "api", fast, 100*time.Millisecond, errors.New("timeout"))
+	got = d.orderProviderEndpoints(sourceDuoduo, "api", []string{fast, slow})
+	if got[0] != slow {
+		t.Fatalf("冷卻中的端點不應優先：%v", got)
+	}
 }
 
-func TestGetHuangguoChaptersDispatchesGuipianAndChaoliu(t *testing.T) {
-	d := &Downloader{cfg: defaultConfig()}
+func TestGetHuangguoChaptersRetiredGuipianAndChaoliu(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.dataDir = t.TempDir()
+	importPureCorePresets(cfg.dataDir)
+	d := &Downloader{cfg: cfg}
 	_, _, err := d.GetHuangguoChapters(context.Background(), sourceGuipian, "invalid-id")
-	if err == nil || strings.Contains(err.Error(), "unsupported provider source") || !strings.Contains(err.Error(), "鬼片网视频 ID 无效") {
-		t.Fatalf("鬼片健康檢查未進入專屬分集解析：%v", err)
+	if err == nil || strings.Contains(err.Error(), "unsupported provider source") || !strings.Contains(err.Error(), "鬼片已停止提供新目錄") {
+		t.Fatalf("鬼片應正式回報已停止提供：%v", err)
 	}
 	_, _, err = d.GetHuangguoChapters(context.Background(), sourceChaoliu, "invalid-id")
 	if err == nil || strings.Contains(err.Error(), "unsupported provider source") || !strings.Contains(err.Error(), "chaoliu 作品識別碼無效") {

@@ -29,6 +29,7 @@ import 'vip_icon.dart';
 import 'settings_screen.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
+import 'source_switcher_sheet.dart';
 import 'search_input.dart';
 import 'drama_actions.dart';
 import 'diary_service.dart';
@@ -38,11 +39,30 @@ import 'saved_library.dart';
 import 'ui_localization.dart';
 import 'phone_search_dialog.dart';
 import 'app_navigation.dart';
+import 'ui_effects.dart';
 
 const _androidPlayerEngine = String.fromEnvironment(
   'DTV_ANDROID_PLAYER',
   defaultValue: 'mpv_embed',
 );
+
+/// Search title/label naming the sources actually being searched
+/// (e.g. 搜尋4K影視 on that source, 搜尋紅果 on Hongguo). The search
+/// field itself shows no hint text; this only names the TV search
+/// dialog title and the trigger's semantics label.
+String searchPlaceholderForSources(List<SourceSite> sources) {
+  final online = sources.where((source) => source.onlineSearch).toList();
+  if (online.isEmpty) return '篩選本機已更新劇庫';
+  // Naming every source overflowed the fixed-width TV search field
+  // (搜尋紅果、韓小圈、愛看機器人…及本機劇庫); one or two sources keep
+  // their names, larger groups collapse to 全部站源.
+  final names = online.length > 2
+      ? '全部站源'
+      : online.map((source) => uiTraditional(source.name)).join('、');
+  return online.length == sources.length
+      ? '搜尋$names'
+      : '搜尋$names及本機劇庫';
+}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.repository, required this.store});
@@ -54,7 +74,6 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _recommendationCategory = 'app:recommendations';
-  static const _manageSourcesMenuValue = '__manage_sources__';
   static const _revealBatch = 60;
   final _search = TextEditingController();
   final FocusNode _desktopSearchFocus = FocusNode(debugLabel: 'desktop-search');
@@ -62,6 +81,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final Map<int, FocusNode> _navigationFocusNodes = {};
   final RemoteGridFocusController _savedGridFocus = RemoteGridFocusController();
   Timer? _debounce;
+  Timer? _localFilterDebounce;
+  // Last emptiness of the search box the page chrome was built for.
+  // Typing only rebuilds the page when this flips (recent-search row
+  // visibility); see _searchChanged.
+  bool _searchEmpty = true;
   late SourceSite _source;
   bool _allSources = false;
   List<Drama> _items = [];
@@ -79,6 +103,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final CatalogBrowser _browser;
   bool _searchVisible = false;
   bool _categoriesLoading = false;
+  // Last successfully fetched remote sort/filter groups per
+  // source|category. A transient fetch failure must not make the
+  // site's filter sections vanish from the sort sheet.
+  final _lastFilterGroups = <String, List<CatalogFilterGroup>>{};
   String? _categoriesError;
   int _categoryGeneration = 0;
   late LibraryUpdater _updater;
@@ -103,6 +131,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Drama>? _visibleCacheItems;
   int? _visibleCacheKey;
   List<Drama> _visibleCache = const [];
+  List<Drama>? _sortTooltipItems;
+  int? _sortTooltipKey;
+  String _sortTooltipCache = '';
   DateTime? _lastBackAt;
   DateTime? _lastHandledBackEventAt;
   DateTime? _ignoreExitPromptUntil;
@@ -136,9 +167,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   };
 
   List<SourceGroup> get _sourceGroups {
-    final groups = SourceGroup.fromSources(widget.store.sources);
+    final sources = widget.store.sources;
+    final groups = SourceGroup.fromSources(sources);
     return [
-      if (groups.length > 1) SourceGroup('all', '所有片源', widget.store.sources),
+      if (groups.length > 1) SourceGroup('all', '所有片源', sources),
       ...groups,
     ];
   }
@@ -164,22 +196,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return widget.repository.suggestions;
   }
 
-  String get _searchHint {
-    final online = _group.sources
-        .where((source) => source.onlineSearch)
-        .toList();
-    if (online.isEmpty) {
-      return '篩選本機已更新劇庫';
-    }
-    final names = online.map((source) => uiTraditional(source.name)).join('、');
-    return online.length == _group.sources.length
-        ? '搜尋$names'
-        : '搜尋$names及本機劇庫';
-  }
+  String get _searchHint => searchPlaceholderForSources(_group.sources);
 
   String get _category => _categorySelections[_group.id] ?? '';
   bool get _isDuoduoCatalog =>
       _group.sources.length == 1 && _group.sources.single.id == 'duoduo';
+
+  /// Single-source manifest preset catalog (kkys/fourkvm) with remote
+  /// sort/filter groups; '' for every other group.
+  String get _manifestFilterSource =>
+      _group.sources.length == 1 &&
+          const {'kkys', 'fourkvm', 'xykk'}.contains(_group.sources.single.id)
+      ? _group.sources.single.id
+      : '';
+
+  /// Single-source catalog whose filters are remote (manifest presets
+  /// plus Duoduo's verified year/area/class): selections are sent to
+  /// the host and changing them reloads the catalog.
+  String get _remoteFilterSource =>
+      _manifestFilterSource.isNotEmpty
+      ? _manifestFilterSource
+      : _isDuoduoCatalog
+      ? 'duoduo'
+      : '';
+
+  /// Single-source native catalog with local filter groups derived
+  /// from loaded metadata (hongguo/hanxiaoquan/ikanbot): selections
+  /// apply locally in sortCatalog and never reach the host.
+  String get _localFilterSource =>
+      _group.sources.length == 1 &&
+          const {
+            'hongguo',
+            'hanxiaoquan',
+            'ikanbot',
+          }.contains(_group.sources.single.id)
+      ? _group.sources.single.id
+      : '';
   String get _duoduoCategoryId => _isDuoduoCatalog
       ? _browser.sourceCategoryId(_group, _category, 'duoduo')
       : '';
@@ -344,6 +396,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!wasEmpty &&
         allowed.contains(_source.id) &&
         _source.id == widget.store.source) {
+      // The active source can stay the same while the available source list
+      // changes. Invalidate the aggregate catalog's filtered cache as well.
+      setState(() {
+        _visibleCacheItems = null;
+        _visibleCacheKey = null;
+        _visibleCache = const [];
+      });
       return;
     }
     _changeSource(SourceSite.byId(widget.store.source));
@@ -547,7 +606,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text('導覽', style: Theme.of(context).textTheme.titleSmall),
-                shortcutRow('Ctrl + 1', '分類'),
+                shortcutRow('Ctrl + 1', '瀏覽'),
                 shortcutRow('Ctrl + 2', '收藏'),
                 shortcutRow('Ctrl + 3', '最近觀看'),
                 shortcutRow('Ctrl + 4', '紅果熱播榜'),
@@ -557,12 +616,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 shortcutRow('Ctrl + F／Ctrl + K', '搜尋'),
                 const Divider(height: 20),
                 Text('播放中', style: Theme.of(context).textTheme.titleSmall),
-                shortcutRow('Space', '播放／暫停'),
+                shortcutRow('空白鍵／K', '播放／暫停'),
+                shortcutRow('J／L', '後退／快進 10 秒'),
                 shortcutRow('←／→', '後退／快進 5 秒'),
-                shortcutRow('按住 →', '暫時 3 倍速'),
-                shortcutRow('↑／↓', '音量增加／降低'),
+                shortcutRow('按住 →', '暫時 2 倍速，鬆開恢復'),
+                shortcutRow('↑／↓', '音量增加／降低 5%'),
                 shortcutRow('M', '靜音／取消靜音'),
                 shortcutRow('F／F11', '切換全螢幕'),
+                shortcutRow('PageUp／PageDown', '上一集／下一集'),
+                shortcutRow('Esc', '關閉選單／退出全螢幕／返回'),
               ],
             ),
           ),
@@ -675,7 +737,47 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             builder: (_) => SourceManagementScreen(store: widget.store),
           ),
         )
-        .whenComplete(() => _resetBackConfirmation(ignoreTrailingBack: true));
+        .whenComplete(() {
+          if (!mounted) return;
+          _sourcesChanged();
+          setState(() {});
+          _resetBackConfirmation(ignoreTrailingBack: true);
+        });
+  }
+
+  /// Top-right moon/sun quick theme toggle: flips between explicit
+  /// dark and light (from the effective brightness, so it also works
+  /// when the preference is 跟隨系統）, applies immediately through
+  /// the store listener in main, and persists locally via
+  /// [LocalStore.setThemeMode]. Settings keeps the three-way choice.
+  Widget _themeToggleButton() {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return PressScale(
+      child: IconButton(
+        key: const ValueKey('home-theme-toggle'),
+        tooltip: dark ? '切換淺色主題' : '切換深色主題',
+        onPressed: () {
+          _resetBackConfirmation();
+          unawaited(
+            saveUserChange(
+              context,
+              () => widget.store.setThemeMode(dark ? 'light' : 'dark'),
+            ),
+          );
+        },
+        icon: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 260),
+          transitionBuilder: (child, animation) => RotationTransition(
+            turns: Tween<double>(begin: 0.6, end: 1).animate(animation),
+            child: FadeTransition(opacity: animation, child: child),
+          ),
+          child: Icon(
+            dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+            key: ValueKey(dark ? 'theme-sun' : 'theme-moon'),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _chooseDisplayMode() async {
@@ -733,8 +835,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         title: _group.id == 'all'
             ? '搜尋可用片源'
             : _onlineSearch
-            ? '搜尋${uiTraditional(_group.name)}短劇'
-            : '篩選目前已載入的短劇',
+            ? _searchHint
+            : '篩選目前已載入的影片',
         recentSearches: widget.store.recentSearches,
         onCancel: () => unawaited(widget.repository.cancelSuggestions()),
         onPhoneSearch: () => unawaited(_openPhoneSearch()),
@@ -802,10 +904,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _homePopupOpened() {
+  void _homePopupOpened({bool focusUsers = true}) {
     _homePopupOpen = true;
     _resetBackConfirmation();
-    if (!AppLayout.isTelevision(context)) return;
+    if (!focusUsers || !AppLayout.isTelevision(context)) return;
     // PopupMenuButton opens a route but the remote can remain on the anchor.
     // Explicitly land on the first useful action so TV users do not need to
     // press Select again and step down through the menu.
@@ -1145,6 +1247,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(_browser.cancel());
     unawaited(widget.repository.cancelSuggestions());
     _debounce?.cancel();
+    _localFilterDebounce?.cancel();
     unawaited(_phoneSearchSubscription?.cancel());
     _phoneSearchSubscription = null;
     final phoneSearchServer = _phoneSearchServer;
@@ -1198,7 +1301,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _group.id,
       _category,
       _submittedQuery,
-      _search.text.trim(),
+      // Same reasoning as _visible: live text must not reset the
+      // revealed batch mid-typing for online search.
+      _onlineSearch ? '' : _search.text.trim(),
       view.sort,
       view.release,
       _hideVip,
@@ -1296,6 +1401,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         force: force,
         cacheOnly: cacheOnly,
         sort: query.isEmpty && _isDuoduoCatalog ? _duoduoSort : '',
+        filters: query.isEmpty && _remoteFilterSource.isNotEmpty
+            ? widget.store.catalogView.filtersFor(_remoteFilterSource)
+            : const {},
         onCached: (result) => accept(result, cached: true),
       );
       accept(result);
@@ -1341,13 +1449,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _searchChanged(String query) {
     _debounce?.cancel();
+    _localFilterDebounce?.cancel();
     if (_onlineSearch && (_loading || _loadingMore)) {
       _generation++;
       unawaited(_browser.cancel());
       _loading = _loadingMore = false;
     }
-    setState(() {});
     final normalized = query.trim();
+    // Typing must not rebuild the whole home screen per keystroke:
+    // on Windows a physical keyboard with a Chinese IME fires
+    // onChanged for every composition update, and rebuilding the
+    // AppBar, filter chips and poster grid (plus the _visible
+    // filter/sort recompute) made input visibly lag. The only page
+    // chrome that depends on the live text is the recent-search row,
+    // which cares about empty vs non-empty, so rebuild only when
+    // that flips. Local-only groups filter the loaded rows live;
+    // apply that after a short typing pause instead of per key.
+    final empty = normalized.isEmpty;
+    if (empty != _searchEmpty) {
+      _searchEmpty = empty;
+      setState(() {});
+    } else if (!_onlineSearch && !empty) {
+      _localFilterDebounce = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) setState(() {});
+      });
+    }
     if (normalized.isEmpty) {
       if (_onlineSearch) {
         _debounce = Timer(const Duration(milliseconds: 300), () => _load());
@@ -1922,6 +2048,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final current = isDuoduo
         ? savedView.copyWith(sort: savedView.duoduoSort, release: '')
         : effectiveCatalogView(savedView, items, duoduoCatalog: false);
+    // Remote sources offer the site's own sort/filter groups; a
+    // failed group fetch keeps the local sort sheet usable. Native
+    // sources without remote filters get local groups derived from
+    // the loaded rows' metadata.
+    final filterSource = _remoteFilterSource.isNotEmpty
+        ? _remoteFilterSource
+        : _localFilterSource;
+    var filterGroups = _localFilterSource.isNotEmpty
+        ? localFilterGroups(items)
+        : const <CatalogFilterGroup>[];
+    if (_remoteFilterSource.isNotEmpty) {
+      final filterCategory = _browser.sourceCategoryId(
+        _group,
+        _category,
+        filterSource,
+      );
+      final cacheKey = '$filterSource|$filterCategory';
+      try {
+        filterGroups = await widget.repository.catalogFilters(
+          filterSource,
+          category: filterCategory,
+        );
+        if (filterGroups.length > 1) {
+          _lastFilterGroups[cacheKey] = filterGroups;
+        } else if ((_lastFilterGroups[cacheKey]?.length ?? 0) >
+            filterGroups.length) {
+          // Sort-only reply after a transient site failure: keep the
+          // fuller groups from the last successful fetch.
+          filterGroups = _lastFilterGroups[cacheKey]!;
+        }
+      } catch (_) {
+        filterGroups = _lastFilterGroups[cacheKey] ?? const [];
+      }
+      if (!mounted) return;
+    }
     final selected = await chooseCatalogView(
       context,
       current,
@@ -1930,31 +2091,70 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           : availableCatalogSorts(items, duoduoCatalog: false),
       showReleaseFilter: !isDuoduo && hasCatalogReleaseStatus(items),
       loadedCount: items.length,
+      filterGroups: filterGroups,
+      filterSource: filterSource,
     );
     if (!mounted || selected == null) return;
     final remoteSortChanged = isDuoduo && selected.sort != savedView.duoduoSort;
+    final filtersChanged =
+        filterSource.isNotEmpty &&
+        selected.filtersFor(filterSource).toString() !=
+            savedView.filtersFor(filterSource).toString();
+    // Only remote selections reload the catalog; local selections
+    // re-filter the loaded rows in place.
+    final remoteFiltersChanged =
+        filtersChanged && _remoteFilterSource.isNotEmpty;
     final unchanged = isDuoduo
-        ? !remoteSortChanged
+        ? !remoteSortChanged && !filtersChanged
         : selected.sort == savedView.sort &&
               selected.release == savedView.release &&
-              selected.allSources == savedView.allSources;
+              selected.allSources == savedView.allSources &&
+              !filtersChanged;
     if (unchanged) return;
     final nextView = isDuoduo
-        ? savedView.copyWith(duoduoSort: selected.sort)
+        ? savedView.copyWith(
+            duoduoSort: selected.sort,
+            remoteFilters: selected.remoteFilters,
+          )
         : selected;
     await saveUserChange(context, () => widget.store.setCatalogView(nextView));
     if (!mounted) return;
     setState(() {
       _visibleCacheItems = null;
       _visibleCacheKey = null;
-      if (remoteSortChanged) _items = [];
+      if (remoteSortChanged || remoteFiltersChanged) _items = [];
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    if (remoteSortChanged) await _load(force: true);
+    if (remoteSortChanged || remoteFiltersChanged) await _load(force: true);
   }
 
-  bool get _supportsVipFilter =>
-      _group.sources.any((source) => source.id == 'huangdou');
+  /// The sort tooltip derives from scanning every loaded row's
+  /// metadata (availableCatalogSorts); memoize it so a page rebuild
+  /// does not rescan the whole catalog.
+  String _sortTooltip() {
+    final view = widget.store.catalogView;
+    final key = Object.hash(
+      view.sort,
+      view.duoduoSort,
+      view.release,
+      view.allSources,
+      _isDuoduoCatalog,
+    );
+    if (identical(_sortTooltipItems, _items) && _sortTooltipKey == key) {
+      return _sortTooltipCache;
+    }
+    _sortTooltipItems = _items;
+    _sortTooltipKey = key;
+    return _sortTooltipCache = catalogSortButtonTooltip(
+      view,
+      _items,
+      duoduoCatalog: _isDuoduoCatalog,
+    );
+  }
+
+  bool get _supportsVipFilter => _group.sources.any(
+    (source) => source.id == 'huangdou' || source.id == 'fourkvm',
+  );
   bool get _hideVip => _supportsVipFilter && widget.store.hideVip;
 
   List<Drama> get _visible {
@@ -1968,29 +2168,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       groupSources,
       _sourceSignature,
       category,
-      query,
+      // Online search results do not depend on the live text (the
+      // debounced request replaces _items), so keying on it only
+      // forced a full filter/sort recompute on every keystroke.
+      onlineSearch ? '' : query,
       hideVip,
       onlineSearch,
       widget.store.catalogView.sort,
       widget.store.catalogView.duoduoSort,
       widget.store.catalogView.release,
       widget.store.catalogView.allSources,
+      widget.store.catalogView.remoteFilters.toString(),
       widget.store.profileEpoch,
     );
     if (identical(_visibleCacheItems, _items) && _visibleCacheKey == cacheKey) {
       return _visibleCache;
     }
 
+    final localTerms = onlineSearch || query.isEmpty
+        ? const <String>[]
+        : dramaQueryTerms(query);
     final candidates = _items.where((drama) {
       if (!widget.store.allowsSource(drama.source)) return false;
       if (category.startsWith('local:') &&
-          categoryName(drama.category) != category.substring(6)) {
+          categoryName(drama.category, source: drama.source) !=
+              category.substring(6)) {
         return false;
       }
-      if (hideVip && drama.source == 'huangdou' && drama.vip) {
+      if (hideVip &&
+          (drama.source == 'huangdou' || drama.source == 'fourkvm') &&
+          drama.vip) {
         return false;
       }
-      return onlineSearch || query.isEmpty || matchesDramaQuery(drama, query);
+      return onlineSearch ||
+          query.isEmpty ||
+          matchesDramaQuery(drama, query, terms: localTerms);
     }).toList();
     final storedView = widget.store.catalogView;
     final view = _isDuoduoCatalog
@@ -2013,6 +2225,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     animation: widget.store,
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
+        // Keep the typing-flip tracker in sync when the box is
+        // cleared programmatically (tab/source switches) so the next
+        // first keystroke still rebuilds the recent-search row.
+        _searchEmpty = _search.text.trim().isEmpty;
         final formFactor = AppLayout.formFactorOf(context);
         final television = formFactor == FormFactor.television;
         final desktop =
@@ -2035,6 +2251,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final fullWidthBrandBar = wide && !compactBrandBar;
         final scaffold = Scaffold(
           appBar: AppBar(
+            // The full-width brand banner is dark artwork in both
+            // themes; keep action icons readable over it.
+            foregroundColor: fullWidthBrandBar ? Colors.white : null,
             toolbarHeight: compactBrandBar
                 ? 86
                 : wide
@@ -2080,7 +2299,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: television
                       ? RemoteTarget(
                           key: const ValueKey('tv-search-trigger'),
-                          label: '搜尋短劇',
+                          label: _searchHint,
                           onPressed: _televisionSearch,
                           padding: EdgeInsets.zero,
                           radius: 14,
@@ -2095,20 +2314,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               ).colorScheme.surfaceContainerHigh,
                               borderRadius: BorderRadius.circular(14),
                             ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.search_rounded),
-                                const SizedBox(width: 10),
-                                Text(
-                                  '搜尋短劇',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
+                            // No visible hint text in the search field
+                            // (Chen: 搜尋欄不需要提示文字); the
+                            // RemoteTarget label above keeps the
+                            // semantics/accessibility name.
+                            child: const Row(
+                              children: [Icon(Icons.search_rounded)],
                             ),
                           ),
                         )
@@ -2118,7 +2329,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           onChanged: _searchChanged,
                           onSubmitted: _submitHeaderSearch,
                           decoration: InputDecoration(
-                            hintText: '搜尋短劇',
                             prefixIcon: const Icon(Icons.search_rounded),
                             isDense: true,
                             filled: true,
@@ -2303,6 +2513,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ],
               ),
+              _themeToggleButton(),
               const SizedBox(width: 8),
             ],
           ),
@@ -2357,7 +2568,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     NavigationDestination(
                       icon: Icon(Icons.explore_outlined),
                       selectedIcon: Icon(Icons.explore),
-                      label: '分類',
+                      label: '瀏覽',
                     ),
                     NavigationDestination(
                       icon: Icon(Icons.bookmark_border_rounded),
@@ -2465,44 +2676,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final canSwitch = _sourceGroups.length > 1;
     final canManage = widget.store.profile.admin && !widget.store.locked;
     final currentName = uiTraditional(_group.name);
-    return PopupMenuButton<Object>(
-      key: ValueKey(keyName),
-      tooltip: canSwitch || canManage ? '切換片源／片源管理' : '目前片源：$currentName',
-      enabled: canSwitch || canManage,
-      onOpened: _homePopupOpened,
-      onCanceled: _homePopupCanceled,
-      onSelected: (selection) {
-        _homePopupSelected();
-        if (selection == _manageSourcesMenuValue) {
-          _openSourceManagement();
-        } else if (selection is SourceGroup) {
-          _changeGroup(selection);
-        }
-      },
-      itemBuilder: (_) => [
-        for (final group in _sourceGroups)
-          PopupMenuItem<Object>(
-            value: group,
-            child: Row(
-              children: [
-                Expanded(child: Text(uiTraditional(group.name))),
-                if (group.id == _group.id)
-                  const Icon(Icons.check_rounded, size: 20),
-              ],
-            ),
-          ),
-        if (canManage)
-          const PopupMenuItem<Object>(
-            value: _manageSourcesMenuValue,
-            child: Row(
-              children: [
-                Icon(Icons.tune_rounded, size: 18),
-                SizedBox(width: 10),
-                Text('片源管理'),
-              ],
-            ),
-          ),
-      ],
+    return Tooltip(
+      message: canSwitch || canManage ? '切換片源／片源管理' : '目前片源：$currentName',
+      child: RemoteTarget(
+        key: ValueKey(keyName),
+        label: canSwitch || canManage ? '切換片源／片源管理' : '目前片源：$currentName',
+        directActivation: true,
+        autofocus: AppLayout.isTelevision(context),
+        padding: EdgeInsets.zero,
+        ensureVisibleOnFocus: false,
+        onPressed: canSwitch || canManage ? _openSourceSwitcher : null,
       child: branded
           ? SizedBox(
               height: 48,
@@ -2575,7 +2758,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ],
               ),
             ),
+      ),
     );
+  }
+
+  Future<void> _openSourceSwitcher() async {
+    _homePopupOpened(focusUsers: false);
+    final canManage = widget.store.profile.admin && !widget.store.locked;
+    DiaryService.add(
+      '[Sources] home_sheet '
+      'groups=${_sourceGroups.map((group) => group.id).join(',')}',
+    );
+    final selection = await showSourceSwitcherSheet(
+      context,
+      store: widget.store,
+      selectedId: _allSources ? 'all' : _source.groupId,
+      canManage: canManage,
+    );
+    if (!mounted) return;
+    if (selection == null) {
+      _homePopupCanceled();
+      return;
+    }
+    _homePopupSelected();
+    if (selection == sourceSwitcherManage) {
+      _openSourceManagement();
+    } else if (selection is SourceGroup) {
+      // A sheet may outlive a source-permission or enablement change.
+      final current = _sourceGroups
+          .where((group) => group.id == selection.id)
+          .firstOrNull;
+      if (current != null) _changeGroup(current);
+    }
+    setState(() {});
   }
 
   Widget _brandLogo({required double width, required double height}) {
@@ -2856,7 +3071,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       (tab: 5, icon: Icons.people_alt_rounded, label: '真人熱播榜'),
       (tab: 6, icon: Icons.smart_toy_rounded, label: 'AI熱播榜'),
       (tab: 7, icon: Icons.auto_stories_rounded, label: '漫劇熱播榜'),
-      (tab: 8, icon: Icons.category_rounded, label: '分類'),
+      (tab: 8, icon: Icons.category_rounded, label: '瀏覽'),
     ];
     const desktopEntries = <({int tab, IconData icon, String label})>[
       (tab: 2, icon: Icons.history_rounded, label: '最近觀看'),
@@ -2865,7 +3080,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       (tab: 5, icon: Icons.people_alt_rounded, label: '真人熱播榜'),
       (tab: 6, icon: Icons.smart_toy_rounded, label: 'AI熱播榜'),
       (tab: 7, icon: Icons.auto_stories_rounded, label: '漫劇熱播榜'),
-      (tab: 0, icon: Icons.category_rounded, label: '分類'),
+      (tab: 0, icon: Icons.category_rounded, label: '瀏覽'),
     ];
     final television = AppLayout.isTelevision(context);
     final entries = television ? tvEntries : desktopEntries;
@@ -3100,7 +3315,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               controller: _search,
               focusNode: _desktopSearchFocus,
               autofocus: true,
-              hint: _searchHint,
               suggestions: _suggestionsClosure,
               onChanged: _searchChanged,
               onCancel: () => unawaited(widget.repository.cancelSuggestions()),
@@ -3184,11 +3398,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: [
                 IconButton(
                   key: const ValueKey('catalog-sort-button'),
-                  tooltip: catalogSortButtonTooltip(
-                    widget.store.catalogView,
-                    _items,
-                    duoduoCatalog: _isDuoduoCatalog,
-                  ),
+                  tooltip: _sortTooltip(),
                   onPressed: _chooseCatalogView,
                   icon: const Icon(Icons.sort_rounded),
                 ),
@@ -3275,7 +3485,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     )
                   : items.isEmpty
                   ? StatusPanel(
-                      title: '沒有找到符合的短劇',
+                      title: '沒有找到符合的影片',
                       message: _hideVip
                           ? '可以換個搜尋詞，或顯示 VIP 內容。'
                           : widget.store.sources.length > 1

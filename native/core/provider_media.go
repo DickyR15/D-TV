@@ -1,8 +1,8 @@
 package core
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -11,20 +11,21 @@ import (
 )
 
 type providerMedia struct {
-	fullEpisodeUnverified bool
+	fullEpisodeUnverified  bool
 	retryTransientSegments bool
-	guipianPage string
-	guipianPendingPages []string
-	credentials *providerMediaCredentials
-	URL         string
-	Referer     string
-	StandardHTTP bool
-	Duration    time.Duration
-	Playlist    string
-	HLSKey      []byte
-	CENCKey     []byte
-	Quality     int
-	Variants    []providerMedia
+	credentials            *providerMediaCredentials
+	URL                    string
+	Referer                string
+	StandardHTTP           bool
+	Duration               time.Duration
+	Playlist               string
+	HLSKey                 []byte
+	CENCKey                []byte
+	Quality                int
+	// Label is the site's own line name （線路名） when the source
+	// provides one; display only, never routing evidence.
+	Label    string
+	Variants []providerMedia
 }
 
 func (d *Downloader) providerBaseURL(source string) string {
@@ -46,11 +47,19 @@ func (d *Downloader) providerBaseURL(source string) string {
 	case sourceDSD:
 		configured, fallback = d.cfg.DSDURL, dsdBaseURL
 	case sourceGuipian:
-		configured, fallback = d.cfg.GuipianURL, guipianSiteBaseURL
+		configured, fallback = d.cfg.GuipianURL, guipianBaseURL
 	case sourceMissAV:
 		fallback = missAVBaseURL
 	case sourceIkanBot:
 		fallback = ikanbotBaseURL
+	case sourceFourKVM:
+		fallback = fourkvmBaseURL
+	case sourceKKYS:
+		fallback = kkysBaseURL
+	case sourceJisu:
+		fallback = jisuBaseURL
+	case sourceXYKK:
+		fallback = xykkBaseURL
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
@@ -103,6 +112,14 @@ func providerSourceForURL(raw string) string {
 		return sourceHeitao
 	case host == "guipianwu.com" || host == "www.guipianwu.com":
 		return sourceGuipian
+	case manifestSiteHost(sourceFourKVM, host):
+		return sourceFourKVM
+	case manifestSiteHost(sourceKKYS, host):
+		return sourceKKYS
+	case host == "jisuzhuiju.com" || host == "www.jisuzhuiju.com":
+		return sourceJisu
+	case manifestSiteHost(sourceXYKK, host):
+		return sourceXYKK
 	case host == "www1.ikanbot.com" || host == "www.ikanbot.com" || host == "ikanbot.com" || strings.HasSuffix(host, ".ikanbot.com") || host == "admin-api.aikanbot.com":
 		return sourceIkanBot
 	case host == "supjav.blog" || strings.HasSuffix(host, ".supjav.blog") ||
@@ -140,15 +157,21 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	source := providerSourceForURL(raw)
 	parsed, parseErr := url.Parse(raw)
 	if parseErr == nil && source == sourceChaoliu {
-		if !isChaoliuSiteHost(strings.ToLower(parsed.Hostname())) { return []string{raw} }
+		if !isChaoliuSiteHost(strings.ToLower(parsed.Hostname())) {
+			return []string{raw}
+		}
 		candidates := make([]string, 0, len(chaoliuSites)+1)
 		d.providerMu.Lock()
 		preferred := d.providerHosts[sourceChaoliu]
 		d.providerMu.Unlock()
 		for _, root := range append([]string{preferred}, chaoliuSites...) {
-			if root == "" { continue }
+			if root == "" {
+				continue
+			}
 			candidate := rehostProviderURL(parsed, root)
-			if candidate != "" && !containsString(candidates, candidate) { candidates = append(candidates, candidate) }
+			if candidate != "" && !containsString(candidates, candidate) {
+				candidates = append(candidates, candidate)
+			}
 		}
 		return d.orderProviderEndpoints(sourceChaoliu, "site", candidates)
 	}
@@ -158,14 +181,18 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 		preferred := d.providerHosts[sourceHuangguoAI]
 		d.providerMu.Unlock()
 		for _, root := range append([]string{preferred}, huangguoAIBaseMirrors...) {
-			if root == "" { continue }
+			if root == "" {
+				continue
+			}
 			candidate := rehostProviderURL(parsed, root)
-			if candidate != "" && !containsString(candidates, candidate) { candidates = append(candidates, candidate) }
+			if candidate != "" && !containsString(candidates, candidate) {
+				candidates = append(candidates, candidate)
+			}
 		}
 		return d.orderProviderEndpoints(sourceHuangguoAI, "site", candidates)
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
-		source == sourceIkanBot || source == sourceSupJav || source == sourcePPP ||
+		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
 		source == sourceMadou || source == source91Porna {
 		return []string{raw}
 	}
@@ -230,14 +257,18 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceHeitao {
 		return d.resolveHeitaoMedia(ctx, task)
 	}
-	if chapter.Source == sourceGuipian {
-		return d.resolveGuipianMedia(ctx, task)
-	}
 	if chapter.Source == sourceMissAV {
 		return d.resolveAdultMedia(ctx, task)
 	}
-	if chapter.Source == sourceIkanBot { return d.resolveIkanbotMedia(ctx, task) }
-	if chapter.Source == sourceChaoliu { return d.resolveChaoliuMedia(ctx, task) }
+	if chapter.Source == sourceIkanBot {
+		return d.resolveIkanbotMedia(ctx, task)
+	}
+	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS || chapter.Source == sourceXYKK {
+		return d.resolveManifestMedia(ctx, task)
+	}
+	if chapter.Source == sourceChaoliu {
+		return d.resolveChaoliuMedia(ctx, task)
+	}
 	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou || chapter.Source == source91Porna {
 		return d.resolveAdultMedia(ctx, task)
 	}

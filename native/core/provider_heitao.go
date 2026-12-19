@@ -762,5 +762,5 @@ func (d *Downloader) resolveHeitaoMedia(ctx context.Context, task Task) (provide
 	if !isProviderHTTPMediaURL(address) {
 		return providerMedia{}, errors.New("黑桃播放網址無效")
 	}
-	return d.prepareWebProviderMedia(ctx, providerMedia{URL: address, Referer: site + "/"}, "黑桃")
+	return d.prepareWebProviderMedia(ctx, providerMedia{URL: address, Referer: site + "/"}, sourceHeitao, "黑桃")
 }

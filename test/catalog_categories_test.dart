@@ -16,6 +16,8 @@ class CategoryRepository extends FixtureRepository {
   Completer<void>? cachedWaitStarted;
   Completer<void>? releaseCached;
   bool failLegacy = false;
+  bool legacyAnimeMenuName = false;
+  bool failCategories = false;
   bool paginate = false;
 
   @override
@@ -56,6 +58,7 @@ class CategoryRepository extends FixtureRepository {
     bool force = false,
   }) async {
     categoryLoads++;
+    if (failCategories) throw AppFailure('分類載入失敗');
     return switch (source) {
     'hongguo' => const [
       CatalogCategory.all,
@@ -86,6 +89,36 @@ class CategoryRepository extends FixtureRepository {
       CatalogCategory('2', '韓國電影'),
       CatalogCategory('3', '韓國綜藝'),
     ],
+    'kkys' => [
+      CatalogCategory.all,
+      const CatalogCategory('1', '電影'),
+      const CatalogCategory('2', '連續劇'),
+      CatalogCategory('3', legacyAnimeMenuName ? '動畫' : '動漫'),
+      const CatalogCategory('4', '綜藝紀錄'),
+      const CatalogCategory('6', '短劇'),
+      if (legacyAnimeMenuName) const CatalogCategory('9', '影集'),
+    ],
+    'fourkvm' => [
+      CatalogCategory.all,
+      const CatalogCategory('1', '電影'),
+      const CatalogCategory('2', '電視劇'),
+      CatalogCategory('3', legacyAnimeMenuName ? '动画' : '動漫'),
+      if (legacyAnimeMenuName) const CatalogCategory('9', '未分類'),
+    ],
+    'ikanbot' => const [
+      CatalogCategory.all,
+      CatalogCategory('movie-热门', '熱門電影'),
+      CatalogCategory('tv-热门', '熱門影集'),
+      CatalogCategory('tv-国产剧', '中國劇'),
+      CatalogCategory('tv-日剧', '日劇'),
+      CatalogCategory('tv-韩剧', '韓劇'),
+      CatalogCategory('tv-美剧', '美劇'),
+      CatalogCategory('tv-英剧', '英劇'),
+      CatalogCategory('tv-港剧', '港劇'),
+      CatalogCategory('tv-日本动画', '日本動畫'),
+      CatalogCategory('tv-综艺', '綜藝'),
+      CatalogCategory('tv-纪录片', '紀錄片'),
+    ],
     _ => const [CatalogCategory.all],
     };
   }
@@ -98,8 +131,9 @@ class CategoryRepository extends FixtureRepository {
     String category = '',
     bool force = false,
     String sort = '',
+    Map<String, String> filters = const {},
   }) async {
-    sortRequests.add('$source|$sort|$page');
+    sortRequests.add('$source|$sort|$page|$filters');
     return catalog(
       source,
       page: page,
@@ -193,7 +227,7 @@ void main() {
         sort: 'time',
       );
       expect(latest.items, hasLength(1));
-      expect(repository.sortRequests, ['duoduo|time|1']);
+      expect(repository.sortRequests, ['duoduo|time|1|{}']);
       expect(repository.categoryRequests.last, 'duoduo|3|1');
 
       final score = await browser.load(
@@ -202,7 +236,7 @@ void main() {
         sort: 'score',
       );
       expect(score.items, hasLength(1));
-      expect(repository.sortRequests.last, 'duoduo|score|1');
+      expect(repository.sortRequests.last, 'duoduo|score|1|{}');
       expect(repository.categoryRequests.last, 'duoduo|3|1');
     },
   );
@@ -594,4 +628,179 @@ void main() {
     );
   });
 
+  test('kkys/fourkvm chips are menu-only with 動漫 and no 影視/未分類/綜藝', () async {
+    final repository = CategoryRepository();
+    // Cached rows carry the free-form names that used to leak in as chips.
+    repository.cachedPages['kkys'] = CatalogPage(const [
+      Drama(id: 'kkys:1', source: 'kkys', title: '甲', category: '影視'),
+      Drama(id: 'kkys:2', source: 'kkys', title: '乙', category: ''),
+      Drama(id: 'kkys:3', source: 'kkys', title: '丙', category: '動作'),
+    ]);
+    repository.cachedPages['fourkvm'] = CatalogPage(const [
+      Drama(id: 'fourkvm:1', source: 'fourkvm', title: '甲', category: '影視'),
+      Drama(id: 'fourkvm:2', source: 'fourkvm', title: '乙', category: ''),
+      Drama(id: 'fourkvm:3', source: 'fourkvm', title: '丙', category: '綜藝'),
+    ]);
+    final browser = CatalogBrowser(repository);
+    const kkys = SourceGroup('kkys', '可可影視', [SourceSite.kkys]);
+    const fourkvm = SourceGroup('fourkvm', '4K影視', [SourceSite.fourkvm]);
+
+    await browser.loadCategories(kkys);
+    await browser.loadCategories(fourkvm);
+
+    expect(
+      browser.categories(kkys).map((category) => category.name),
+      ['全部', '電影', '連續劇', '動漫', '綜藝紀錄', '短劇'],
+    );
+    expect(
+      browser.categories(fourkvm).map((category) => category.name),
+      ['全部', '電影', '電視劇', '動漫'],
+    );
+  });
+
+  test('manifest remote filters reach the repository and key the session', () async {
+    final repository = CategoryRepository();
+    final browser = CatalogBrowser(repository);
+    const kkys = SourceGroup('kkys', '可可影視', [SourceSite.kkys]);
+    await browser.loadCategories(kkys);
+
+    await browser.load(
+      kkys,
+      category: 'category:電影',
+      filters: const {'sort': '3', 'area': '美国'},
+      force: true,
+    );
+    expect(repository.sortRequests.last, contains('sort: 3'));
+    expect(repository.sortRequests.last, contains('area: 美国'));
+  });
+
+
+  test(
+    'kkys/fourkvm legacy menu names still chip as 動漫 with no 影集/未分類',
+    () async {
+      final repository = CategoryRepository()..legacyAnimeMenuName = true;
+      final browser = CatalogBrowser(repository);
+      const kkys = SourceGroup('kkys', '可可影視', [SourceSite.kkys]);
+      const fourkvm = SourceGroup('fourkvm', '4K影視', [SourceSite.fourkvm]);
+
+      await browser.loadCategories(kkys);
+      await browser.loadCategories(fourkvm);
+
+      expect(
+        browser.categories(kkys).map((category) => category.name).toList(),
+        ['全部', '電影', '連續劇', '動漫', '綜藝紀錄', '短劇'],
+      );
+      expect(
+        browser.categories(fourkvm).map((category) => category.name).toList(),
+        ['全部', '電影', '電視劇', '動漫'],
+      );
+      // The renamed chip keeps the upstream category id for requests.
+      expect(browser.sourceCategoryId(kkys, 'category:動漫', 'kkys'), '3');
+      expect(
+        browser.sourceCategoryId(fourkvm, 'category:動漫', 'fourkvm'),
+        '3',
+      );
+    },
+  );
+
+  test(
+    'cached legacy rows chip as 動漫 and never 影集/未分類 before menu loads',
+    () async {
+      final repository = CategoryRepository()..failCategories = true;
+      repository.cachedPages['kkys'] = CatalogPage(const [
+        Drama(id: 'kkys:1', source: 'kkys', title: '甲', category: '動畫'),
+        Drama(id: 'kkys:2', source: 'kkys', title: '乙', category: '影集'),
+        Drama(id: 'kkys:3', source: 'kkys', title: '丙', category: ''),
+        Drama(id: 'kkys:4', source: 'kkys', title: '丁', category: '電影'),
+      ]);
+      repository.cachedPages['fourkvm'] = CatalogPage(const [
+        Drama(id: 'fourkvm:1', source: 'fourkvm', title: '甲', category: '动画'),
+        Drama(id: 'fourkvm:2', source: 'fourkvm', title: '乙', category: '未分類'),
+        Drama(id: 'fourkvm:3', source: 'fourkvm', title: '丙', category: '電視劇'),
+      ]);
+      repository.cachedPages['ikanbot'] = CatalogPage(const [
+        Drama(id: 'ikanbot:1', source: 'ikanbot', title: '甲', category: '影集'),
+        Drama(id: 'ikanbot:2', source: 'ikanbot', title: '乙', category: '動畫'),
+        Drama(id: 'ikanbot:3', source: 'ikanbot', title: '丙', category: '電影'),
+      ]);
+      final browser = CatalogBrowser(repository);
+      const kkys = SourceGroup('kkys', '可可影視', [SourceSite.kkys]);
+      const fourkvm = SourceGroup('fourkvm', '4K影視', [SourceSite.fourkvm]);
+      const ikanbot = SourceGroup('ikanbot', '愛看機器人', [SourceSite.ikanbot]);
+
+      await browser.loadCategories(kkys, cacheOnly: true);
+      await browser.loadCategories(fourkvm, cacheOnly: true);
+      await browser.loadCategories(ikanbot, cacheOnly: true);
+
+      final kkysNames = browser
+          .categories(kkys)
+          .map((category) => category.name)
+          .toList();
+      expect(kkysNames, contains('動漫'));
+      expect(kkysNames, isNot(contains('動畫')));
+      expect(kkysNames, isNot(contains('影集')));
+      expect(kkysNames, isNot(contains('未分類')));
+      final fourkvmNames = browser
+          .categories(fourkvm)
+          .map((category) => category.name)
+          .toList();
+      expect(fourkvmNames, contains('動漫'));
+      expect(fourkvmNames, isNot(contains('動畫')));
+      expect(fourkvmNames, isNot(contains('未分類')));
+      final ikanbotNames = browser
+          .categories(ikanbot)
+          .map((category) => category.name)
+          .toList();
+      expect(ikanbotNames, contains('動漫'));
+      expect(ikanbotNames, isNot(contains('影集')));
+    },
+  );
+
+  test('ikanbot chips are the official menu only, no local 影集', () async {
+    final repository = CategoryRepository();
+    repository.cachedPages['ikanbot'] = CatalogPage(const [
+      Drama(id: 'ikanbot:1', source: 'ikanbot', title: '甲', category: '影集'),
+      Drama(id: 'ikanbot:2', source: 'ikanbot', title: '乙', category: '動漫'),
+      Drama(id: 'ikanbot:3', source: 'ikanbot', title: '丙', category: '陸劇'),
+    ]);
+    final browser = CatalogBrowser(repository);
+    const ikanbot = SourceGroup('ikanbot', '愛看機器人', [SourceSite.ikanbot]);
+
+    await browser.loadCategories(ikanbot);
+
+    expect(
+      browser.categories(ikanbot).map((category) => category.name).toList(),
+      [
+        '全部',
+        '熱門電影',
+        '熱門影集',
+        '中國劇',
+        '日劇',
+        '韓劇',
+        '美劇',
+        '英劇',
+        '港劇',
+        '日本動畫',
+        '綜藝',
+        '紀錄片',
+      ],
+    );
+  });
+
+  test('stored drama categories normalize 影集/動畫 per source', () {
+    expect(normalizedDramaCategory('kkys', '影集'), '連續劇');
+    expect(normalizedDramaCategory('ikanbot', '影集'), '電視劇');
+    expect(normalizedDramaCategory('kkys', '動畫'), '動漫');
+    expect(normalizedDramaCategory('fourkvm', '动画'), '動漫');
+    expect(normalizedDramaCategory('fourkvm', '未分類'), '');
+    expect(normalizedDramaCategory('hongguo', '動畫'), '動畫');
+    final drama = Drama.fromJson({
+      'id': 'kkys:1',
+      'source': 'kkys',
+      'sourceId': '1',
+      'title': '舊收藏',
+      'category': '影集',
+    });
+    expect(drama.category, '連續劇');
+  });
 }

@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import 'app_layout.dart';
 import 'local_store.dart';
 import 'playback_preferences.dart';
+import 'player_interactions.dart';
 import 'portrait_blur_policy.dart';
 import 'widgets.dart';
+import 'ui_effects.dart';
 
 const _androidPlayerEngine = String.fromEnvironment(
   'DTV_ANDROID_PLAYER',
@@ -56,6 +58,9 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
       widget.store.playbackPreferences.desktopAlwaysOnTop;
   late bool _showTelevisionClock =
       widget.store.playbackPreferences.showTelevisionClock;
+  late bool _stripAds = widget.store.playbackPreferences.stripAds;
+  late bool _keyboardShortcutsEnabled =
+      widget.store.playbackPreferences.keyboardShortcutsEnabled;
   bool _pictureInPictureSupported = false;
   bool _playbackValuesInitialized = false;
   bool? _compatibleRendering;
@@ -144,6 +149,8 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
           desktopAlwaysOnTop: _desktopAlwaysOnTop,
           showTelevisionClock: _showTelevisionClock,
           autoFullscreen: _autoFullscreen,
+          stripAds: _stripAds,
+          keyboardShortcutsEnabled: _keyboardShortcutsEnabled,
         ),
       );
       if (mounted) onSaved?.call();
@@ -220,6 +227,16 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
     unawaited(_persistPreferences());
   }
 
+  void _updateStripAds(bool value) {
+    setState(() => _stripAds = value);
+    unawaited(_persistPreferences());
+  }
+
+  void _updateKeyboardShortcutsEnabled(bool value) {
+    setState(() => _keyboardShortcutsEnabled = value);
+    unawaited(_persistPreferences());
+  }
+
   void _updateTelevisionClock(bool value) {
     setState(() => _showTelevisionClock = value);
     unawaited(_persistPreferences());
@@ -246,7 +263,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
   }
 
   String _qualityLabel(int value) => switch (value) {
-    0 => '自動（優先高清）',
+    0 => '自動（優先高畫質）',
     _ => '${value}P',
   };
 
@@ -417,6 +434,54 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
               onChanged: _updatePreload,
             ),
             SwitchListTile(
+              key: const ValueKey('playback-strip-ads'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('移除插播廣告'),
+              subtitle: const Text('自動略過影片中途插播的短廣告；判斷不確定時照常播放，不會影響正片'),
+              value: _stripAds,
+              onChanged: _updateStripAds,
+            ),
+            if (AppLayout.isDesktopPlatform &&
+                !AppLayout.isTelevision(context)) ...[
+              SwitchListTile(
+                key: const ValueKey('playback-keyboard-shortcuts-enabled'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('鍵盤快捷鍵'),
+                subtitle: const Text(
+                  '播放中可用鍵盤控制播放；關閉後不響應下列快捷鍵。電視遙控器操作不受影響。',
+                ),
+                value: _keyboardShortcutsEnabled,
+                onChanged: _updateKeyboardShortcutsEnabled,
+              ),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final (shortcut, action)
+                        in playerKeyboardShortcuts)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 3),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 170,
+                              child: Text(
+                                shortcut,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            Expanded(child: Text(action)),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+            SwitchListTile(
               key: const ValueKey('playback-auto-advance'),
               contentPadding: EdgeInsets.zero,
               title: const Text('自動連播'),
@@ -457,7 +522,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('相容渲染模式'),
                   subtitle: const Text(
-                    '使用 Skia 渲染，適合排查電視盒有聲音但沒有畫面或 GPU 相容性問題',
+                    '使用 Skia 渲染，適合檢查電視盒有聲音但沒有畫面或 GPU 相容性問題',
                   ),
                   value: _compatibleRendering!,
                   onChanged: _setCompatibleRendering,
@@ -519,12 +584,12 @@ class _CompatibleRenderingRestartDialogState
   @override
   Widget build(BuildContext context) => FocusTraversalGroup(
         policy: OrderedTraversalPolicy(),
-        child: AlertDialog(
+        child: GlassSurface(child: AlertDialog(
           title: Text(
             widget.enabled ? '開啟相容渲染模式？' : '關閉相容渲染模式？',
           ),
           content: const Text(
-            '需要重新啟動 App 才會生效，播放會中斷。Android TV 預設使用 Skia 相容渲染以避免部分電視盒黑屏；手機預設使用 Impeller。你也可以手動切換後重啟測試。',
+            '需要重新啟動 App 才會生效，播放會中斷。Android TV 預設使用 Skia 相容渲染以避免部分電視盒黑畫面；手機預設使用 Impeller。你也可以手動切換後重啟測試。',
           ),
           actions: [
             FocusTraversalOrder(
@@ -547,6 +612,6 @@ class _CompatibleRenderingRestartDialogState
               ),
             ),
           ],
-        ),
+        )),
       );
 }

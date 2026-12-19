@@ -2,128 +2,270 @@ import 'package:flutter/material.dart';
 
 import 'catalog_sort.dart';
 import 'app_layout.dart';
+import 'models.dart';
 import 'playback_failure_panel.dart';
 import 'television_action_dialog.dart';
+import 'ui_localization.dart';
+import 'ui_effects.dart';
 
 String _formatLoadedCount(int count) => count.toString().replaceAllMapped(
   RegExp(r'\B(?=(\d{3})+(?!\d))'),
   (_) => ',',
 );
 
+/// Sort + release + remote filter picker. Selecting any option applies it
+/// immediately and closes (existing behaviour); remote filter groups from
+/// manifest sources (kkys/fourkvm) appear as extra sections, and on TV each
+/// group opens its own option dialog so long option lists (years, areas)
+/// stay remote-navigable.
 Future<CatalogView?> chooseCatalogView(
   BuildContext context,
   CatalogView current, {
   Set<CatalogSort>? availableSorts,
   bool showReleaseFilter = true,
   int? loadedCount,
-}) {
+  List<CatalogFilterGroup> filterGroups = const [],
+  String filterSource = '',
+}) async {
   if (AppLayout.isTelevision(context)) {
-    final sorts = availableSorts ?? CatalogSort.values.toSet();
-    return showDialog<CatalogView>(
-      context: context,
-      builder: (dialogContext) => TelevisionActionDialog(
-        title: '排序與篩選',
-        message: loadedCount == null ? '' : '目前已載入 ${_formatLoadedCount(loadedCount)} 部',
-        initialActionId: 'sort-${current.sort.name}',
-        actions: [
-          for (final sort in CatalogSort.values.where(sorts.contains))
-            PlaybackFailureAction(
-              id: 'sort-${sort.name}', label: '排序：${sort.label}',
-              icon: Icons.sort_rounded, selected: current.sort == sort,
-              onPressed: () => Navigator.pop(dialogContext, current.copyWith(sort: sort)),
-            ),
-          if (showReleaseFilter)
-            for (final entry in const {'': '全部', 'ongoing': '連載中', 'finished': '已完結', 'unknown': '未知'}.entries)
+    var view = current;
+    while (true) {
+      final sorts = availableSorts ?? CatalogSort.values.toSet();
+      final selected = await showDialog<Object?>(
+        context: context,
+        builder: (dialogContext) => TelevisionActionDialog(
+          title: '排序與篩選',
+          message: loadedCount == null
+              ? ''
+              : '目前已載入 ${_formatLoadedCount(loadedCount)} 部',
+          initialActionId: 'sort-${view.sort.name}',
+          actions: [
+            for (final sort in CatalogSort.values.where(sorts.contains))
               PlaybackFailureAction(
-                id: 'release-${entry.key}', label: '連載狀態：${entry.value}',
-                icon: Icons.filter_list_rounded, selected: current.release == entry.key,
-                onPressed: () => Navigator.pop(dialogContext, current.copyWith(release: entry.key)),
+                id: 'sort-${sort.name}',
+                label: '排序：${sort.label}',
+                icon: Icons.sort_rounded,
+                selected: view.sort == sort,
+                onPressed: () =>
+                    Navigator.pop(dialogContext, view.copyWith(sort: sort)),
               ),
-          PlaybackFailureAction(id: 'cancel', label: '取消', icon: Icons.arrow_back_rounded,
-              onPressed: () => Navigator.pop(dialogContext)),
-        ],
-      ),
-    );
+            if (showReleaseFilter)
+              for (final entry in const {
+                '': '全部',
+                'ongoing': '連載中',
+                'finished': '已完結',
+                'unknown': '未知',
+              }.entries)
+                PlaybackFailureAction(
+                  id: 'release-${entry.key}',
+                  label: '連載狀態：${entry.value}',
+                  icon: Icons.filter_list_rounded,
+                  selected: view.release == entry.key,
+                  onPressed: () => Navigator.pop(
+                    dialogContext,
+                    view.copyWith(release: entry.key),
+                  ),
+                ),
+            for (final group in filterGroups)
+              PlaybackFailureAction(
+                id: 'filter-group-${group.id}',
+                label:
+                    '${uiTraditional(group.name)}：${_selectedOptionName(view, filterSource, group)}',
+                icon: Icons.tune_rounded,
+                selected:
+                    (view.remoteFilters['$filterSource:${group.id}'] ?? '')
+                        .isNotEmpty,
+                onPressed: () => Navigator.pop(dialogContext, group),
+              ),
+            if (filterGroups.isNotEmpty &&
+                view.filtersFor(filterSource).isNotEmpty)
+              PlaybackFailureAction(
+                id: 'filter-clear',
+                label: '清除全部篩選',
+                icon: Icons.filter_alt_off_rounded,
+                onPressed: () => Navigator.pop(
+                  dialogContext,
+                  view.withoutRemoteFilters(filterSource),
+                ),
+              ),
+            PlaybackFailureAction(
+              id: 'cancel',
+              label: '取消',
+              icon: Icons.arrow_back_rounded,
+              onPressed: () => Navigator.pop(dialogContext),
+            ),
+          ],
+        ),
+      );
+      if (!context.mounted) return null;
+      if (selected is CatalogView) return selected;
+      if (selected is! CatalogFilterGroup) return null;
+      final group = selected;
+      final currentValue =
+          view.remoteFilters['$filterSource:${group.id}'] ?? '';
+      final option = await showDialog<CatalogFilterOption?>(
+        context: context,
+        builder: (dialogContext) => TelevisionActionDialog(
+          title: uiTraditional(group.name),
+          initialActionId: 'filter-${group.id}-$currentValue',
+          actions: [
+            for (final entry in group.options)
+              PlaybackFailureAction(
+                id: 'filter-${group.id}-${entry.id}',
+                label: uiTraditional(entry.name),
+                icon: Icons.filter_list_rounded,
+                selected: currentValue == entry.id,
+                onPressed: () => Navigator.pop(dialogContext, entry),
+              ),
+            PlaybackFailureAction(
+              id: 'cancel',
+              label: '返回',
+              icon: Icons.arrow_back_rounded,
+              onPressed: () => Navigator.pop(dialogContext),
+            ),
+          ],
+        ),
+      );
+      if (!context.mounted) return null;
+      if (option == null) continue;
+      view = view.withRemoteFilter(filterSource, group.id, option.id);
+      return view;
+    }
   }
   return showModalBottomSheet<CatalogView>(
-  context: context,
-  showDragHandle: true,
-  isScrollControlled: true,
-  useSafeArea: true,
-  builder: (context) {
-    final sorts = availableSorts ?? CatalogSort.values.toSet();
-    var selected = current;
-    return StatefulBuilder(
-      builder: (context, update) => SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          0,
-          20,
-          20 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('排序與篩選', style: Theme.of(context).textTheme.titleLarge),
-            if (loadedCount != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                '目前已載入 ${_formatLoadedCount(loadedCount)} 部',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final sort in CatalogSort.values.where(sorts.contains))
-                  ChoiceChip(
-                    label: Text(sort.label),
-                    selected: selected.sort == sort,
-                    onSelected: (_) => Navigator.pop(
-                      context,
-                      selected.copyWith(sort: sort),
-                    ),
-                  ),
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (context) {
+      final sorts = availableSorts ?? CatalogSort.values.toSet();
+      var selected = current;
+      return GlassSurface(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        child: StatefulBuilder(
+        builder: (context, update) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            0,
+            20,
+            20 + MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('排序與篩選', style: Theme.of(context).textTheme.titleLarge),
+              if (loadedCount != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '目前已載入 ${_formatLoadedCount(loadedCount)} 部',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ],
-            ),
-            if (showReleaseFilter) ...[
-              const SizedBox(height: 24),
-              const Text('連載狀態'),
-              const SizedBox(height: 8),
+              const SizedBox(height: 16),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                for (final entry in const {
-                  '': '全部',
-                  'ongoing': '連載中',
-                  'finished': '已完結',
-                  'unknown': '未知',
-                }.entries)
-                  ChoiceChip(
-                    label: Text(entry.value),
-                    selected: selected.release == entry.key,
-                    onSelected: (_) => Navigator.pop(
-                      context,
-                      selected.copyWith(release: entry.key),
-                    ),
-                  ),
+                  for (final sort in CatalogSort.values.where(sorts.contains))
+                    PressScale(child: ChoiceChip(
+                      label: Text(sort.label),
+                      selected: selected.sort == sort,
+                      onSelected: (_) => Navigator.pop(
+                        context,
+                        selected.copyWith(sort: sort),
+                      ),
+                    )),
                 ],
               ),
+              if (showReleaseFilter) ...[
+                const SizedBox(height: 24),
+                const Text('連載狀態'),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final entry in const {
+                      '': '全部',
+                      'ongoing': '連載中',
+                      'finished': '已完結',
+                      'unknown': '未知',
+                    }.entries)
+                      PressScale(child: ChoiceChip(
+                        label: Text(entry.value),
+                        selected: selected.release == entry.key,
+                        onSelected: (_) => Navigator.pop(
+                          context,
+                          selected.copyWith(release: entry.key),
+                        ),
+                      )),
+                  ],
+                ),
+              ],
+              for (final group in filterGroups) ...[
+                const SizedBox(height: 24),
+                Text(uiTraditional(group.name)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final option in group.options)
+                      PressScale(child: ChoiceChip(
+                        label: Text(uiTraditional(option.name)),
+                        selected:
+                            (selected.remoteFilters[
+                                      '$filterSource:${group.id}'] ??
+                                    '') ==
+                                option.id,
+                        onSelected: (_) => Navigator.pop(
+                          context,
+                          selected.withRemoteFilter(
+                            filterSource,
+                            group.id,
+                            option.id,
+                          ),
+                        ),
+                      )),
+                  ],
+                ),
+              ],
+              if (filterGroups.isNotEmpty &&
+                  selected.filtersFor(filterSource).isNotEmpty) ...[
+                const SizedBox(height: 16),
+                TextButton.icon(
+                  onPressed: () => Navigator.pop(
+                    context,
+                    selected.withoutRemoteFilters(filterSource),
+                  ),
+                  icon: const Icon(Icons.filter_alt_off_rounded),
+                  label: const Text('清除全部篩選'),
+                ),
+              ],
+              const SizedBox(height: 16),
+              Text(
+                '選取排序或篩選後會立即套用並關閉選單；沒有對應資料的選項不會顯示。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
             ],
-            const SizedBox(height: 16),
-            Text(
-              '選取排序或篩選後會立即套用並關閉選單；沒有對應資料的選項不會顯示。',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-          ],
+          ),
         ),
-      ),
-    );
-  },
-);
+        ),
+      );
+    },
+  );
+}
+
+String _selectedOptionName(
+  CatalogView view,
+  String source,
+  CatalogFilterGroup group,
+) {
+  final value = view.remoteFilters['$source:${group.id}'] ?? '';
+  for (final option in group.options) {
+    if (option.id == value) return uiTraditional(option.name);
+  }
+  return group.options.isEmpty ? '全部' : uiTraditional(group.options.first.name);
 }

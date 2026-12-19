@@ -13,6 +13,13 @@ import (
 
 const rankingCacheTTL = 5 * time.Minute
 
+// An official Hongguo board page occasionally returns fewer than its usual
+// 20 rows (for example 19 rows with one rank missing while the board is
+// being recomputed, then 20 again minutes later). Such a page is accepted
+// after bounded retries instead of erroring forever, but it is only trusted
+// briefly so the next open refetches and can pick up the full board.
+const rankingShortPageTTL = time.Minute
+
 type rankingBoard struct {
 	ID          string `json:"id"`
 	Source      string `json:"source"`
@@ -57,6 +64,10 @@ type rankingPage struct {
 	FetchedAt   time.Time     `json:"fetchedAt"`
 	Stale       bool          `json:"stale,omitempty"`
 	Warning     string        `json:"warning,omitempty"`
+	// Short marks an accepted official page with fewer rows than the
+	// board's usual page size. It is shown without a warning, but its
+	// cache lifetime is rankingShortPageTTL instead of rankingCacheTTL.
+	Short bool `json:"short,omitempty"`
 }
 
 type rankingCall struct {
@@ -136,8 +147,11 @@ func (d *Downloader) cachedRankingTop100(board rankingBoard) rankingPage {
 		if cached.UpdatedText != "" {
 			result.UpdatedText = cached.UpdatedText
 		}
-		if age >= rankingCacheTTL {
+		if age >= rankingCacheTTL || cached.Short && age >= rankingShortPageTTL {
 			result.Stale = true
+		}
+		if cached.Short {
+			result.Short = true
 		}
 		if len(rows) >= 100 || !result.HasMore {
 			break
@@ -186,11 +200,12 @@ func (d *Downloader) loadRankingPage(ctx context.Context, board rankingBoard, pa
 	}
 	cached, exists := cache.pages[key]
 	age := time.Since(cached.FetchedAt)
-	if exists && !refresh && age >= 0 && age < rankingCacheTTL {
+	if exists && !refresh && age >= 0 && age < rankingCacheTTL &&
+		(!cached.Short || age < rankingShortPageTTL) {
 		cache.mu.Unlock()
 		return cloneRankingPage(cached), nil
 	}
-	if exists && !refresh && age >= rankingCacheTTL && age < 24*time.Hour {
+	if exists && !refresh && !cached.Short && age >= rankingCacheTTL && age < 24*time.Hour {
 		// On lower-powered Android TV devices, waiting for the ranking HTML
 		// endpoint can leave the whole page looking busy. Paint the last valid
 		// page first and update the persisted cache asynchronously.
@@ -393,6 +408,9 @@ func (d *Downloader) loadHongguoRankingTop100(ctx context.Context, board ranking
 		}
 		if page.Stale {
 			result.Stale = true
+		}
+		if page.Short {
+			result.Short = true
 		}
 		if page.Warning != "" && result.Warning == "" {
 			result.Warning = page.Warning

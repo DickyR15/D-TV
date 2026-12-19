@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'app_layout.dart';
 import 'models.dart';
 import 'ui_localization.dart';
+import 'ui_effects.dart';
 
 class CatalogFilterScrollBehavior extends MaterialScrollBehavior {
   const CatalogFilterScrollBehavior();
@@ -102,7 +103,8 @@ class _CatalogFiltersState extends State<CatalogFilters> {
                     Padding(
                       key: _anchors.putIfAbsent(entry.id, GlobalKey.new),
                       padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
+                      child: PressScale(
+                        child: ChoiceChip(
                         key: ValueKey('category-${entry.id}'),
                         label: Text(uiCatalogCategoryLabel(entry.name)),
                         selected: entry.id == widget.category,
@@ -129,6 +131,7 @@ class _CatalogFiltersState extends State<CatalogFilters> {
                               })
                             : null,
                         onSelected: (_) => widget.onCategory(entry.id),
+                        ),
                       ),
                     ),
                   ],

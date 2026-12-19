@@ -11,7 +11,7 @@ import (
 )
 
 func TestNativeBuildAuthorization(t *testing.T) {
-	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceGuipian, sourceDuoduo, sourceHuangdou, sourceHuangguoVideo, sourceHuangguoAI, sourceCloudFront, sourceDSD, sourceChaoliu, "unknown"} {
+	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceGuipian, sourceFourKVM, sourceKKYS, sourceDuoduo, sourceHuangdou, sourceHuangguoVideo, sourceHuangguoAI, sourceCloudFront, sourceDSD, sourceChaoliu, "unknown"} {
 		allowed := nativeSourceAvailable(source)
 		for _, action := range []string{"catalog", "cached", "sourceStatus", "sourceJob", "cancelSourceJob", "detail", "followCheck", "cover", "prepareCover", "resolve", "enqueueDownloads", "localPlayback"} {
 			input := nativeInput{Action: action, Source: source, Drama: nativeDrama{ID: source + ":123", Source: source}}
@@ -28,16 +28,20 @@ func TestNativeBuildAuthorization(t *testing.T) {
 			}
 		}
 	}
-	if !isHuangguoProviderSource(sourceGuipian) || !nativeSourceAvailable(sourceGuipian) {
-		t.Fatal("Guipian must be registered and available as a primary source")
+	if nativePrimarySource(sourceGuipian) || !retiredCatalogSource(sourceGuipian) {
+		t.Fatal("Guipian must be retired: no primary entry, formal retired error")
 	}
-	if !nativeDramaAvailable(nativeDrama{ID: "guipian:123", Source: sourceGuipian}) {
-		t.Fatal("Guipian dramas must be available for details, playback and downloads")
+	if nativePrimarySource(sourceJisu) || !retiredCatalogSource(sourceJisu) ||
+		isManifestPresetSource(sourceJisu) {
+		t.Fatal("Jisuzhuiju must be retired: no primary/preset entry, formal retired error")
+	}
+	if _, ok := pureCorePresetByID(sourceJisu); ok {
+		t.Fatal("Jisuzhuiju preset must not be bundled")
 	}
 	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceDuoduo, sourceHuangdou} {
 		allowed := nativeSourceAvailable(source)
 		err := nativeAuthorizeInput(nativeInput{Action: "cast", Command: "play",
-			Drama: nativeDrama{ID: source + ":123", Source: source},
+			Drama:   nativeDrama{ID: source + ":123", Source: source},
 			Chapter: Chapter{ID: "episode-1", Source: source}})
 		castAllowed := allowed && source != sourceHongguo
 		if (err == nil) != castAllowed {
@@ -86,7 +90,7 @@ func TestNativeBuildPreservesForeignDownloadRecordsAndRestrictsScheduling(t *tes
 	reopened := newNativeDownloads(manager.engine)
 	t.Cleanup(reopened.close)
 	jobs, err := reopened.snapshot()
-	expected := 4
+	expected := 3
 	if buildAllSources == "true" {
 		expected = 9
 	}

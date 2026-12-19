@@ -32,6 +32,16 @@ void main() {
     expect(disabled.toJson()['autoFullscreen'], isFalse);
   });
 
+  test('ad stripping defaults on and can be disabled persistently', () {
+    final defaults = PlaybackPreferences.fromJson(const <String, dynamic>{});
+    expect(defaults.stripAds, isTrue);
+
+    final disabled = defaults.copyWith(stripAds: false);
+    expect(disabled.stripAds, isFalse);
+    expect(PlaybackPreferences.fromJson(disabled.toJson()).stripAds, isFalse);
+    expect(disabled.toJson()['stripAds'], isFalse);
+  });
+
   test('PiP is enabled by default and can be independently disabled', () {
     final defaults = PlaybackPreferences.fromJson(const <String, dynamic>{});
     expect(defaults.pictureInPictureEnabled, isTrue);

@@ -52,9 +52,9 @@ func providerDoubanSubjectID(values ...string) string {
 }
 
 var (
-	coverMetaTag = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	coverMetaTag        = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
 	coverStyleAttribute = regexp.MustCompile(`(?is)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')`)
-	coverCSSImageURL = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+?)['"]?\s*\)`)
+	coverCSSImageURL    = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+?)['"]?\s*\)`)
 )
 
 // providerHTMLStyle reads a complete style attribute even when CSS url() values
@@ -87,7 +87,7 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama nativeDrama) 
 }
 
 // nativeCoverBackupAddresses returns fallback posters after the preferred image.
- // An empty or single-item list is valid and must never panic.
+// An empty or single-item list is valid and must never panic.
 func nativeCoverBackupAddresses(addresses []string) []string {
 	if len(addresses) < 2 {
 		return nil
@@ -166,8 +166,6 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, _, err = d.fetchDSDDetail(ctx, id)
 	case sourceHanxiaoquan:
 		fresh, _, err = d.fetchHanxiaoquanDetail(ctx, id)
-	case sourceGuipian:
-		fresh, _, err = d.fetchGuipianDetail(ctx, id)
 	case sourceChaoliu:
 		fresh, _, err = d.fetchChaoliuDetail(ctx, id)
 	case sourceIkanBot:
@@ -368,6 +366,13 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceHanxiaoquan:
 		fresh, _, err := d.fetchHanxiaoquanDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceKKYS, sourceFourKVM, sourceXYKK:
+		// Manifest preset sources: poster repair goes through the JS
+		// module detail export (its coverAddress logic), not a native
+		// adapter. Without this case a stale/empty catalogue cover had
+		// no recovery path and the card stayed blank.
+		fresh, _, err := d.fetchManifestDetail(ctx, source, id)
+		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceIkanBot:
 		fresh, err := d.fetchIkanbotCoverDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
@@ -377,9 +382,6 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 			lookupID = candidate
 		}
 		fresh, _, err := d.fetchHeitaoDetailWithFallback(ctx, id, lookupID, drama.Title)
-		return nativeCoverAddressesFromDrama(fresh), err
-	case sourceGuipian:
-		fresh, _, err := d.fetchGuipianDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceChaoliu:
 		fresh, _, err := d.fetchChaoliuDetail(ctx, id)

@@ -106,6 +106,8 @@ class PlaybackPreferences {
     this.desktopAlwaysOnTop = false,
     this.showTelevisionClock = true,
     this.autoFullscreen = true,
+    this.stripAds = true,
+    this.keyboardShortcutsEnabled = true,
   });
 
   final double speed;
@@ -121,6 +123,14 @@ class PlaybackPreferences {
   final bool desktopAlwaysOnTop;
   final bool showTelevisionClock;
   final bool autoFullscreen;
+
+  /// Remove short inserted ad blocks from VOD HLS playlists in the native
+  /// stream proxy. Conservative and fail-open; see app_stream_adstrip.go.
+  final bool stripAds;
+
+  /// Desktop keyboard shortcuts during playback (Space/K, J/L,
+  /// arrows, F, M). Television remote navigation is unaffected.
+  final bool keyboardShortcutsEnabled;
 
   // Fresh installs enable next-episode preloading on phones and TVs.
   // A saved explicit choice (including false) always takes precedence.
@@ -140,6 +150,8 @@ class PlaybackPreferences {
     bool? desktopAlwaysOnTop,
     bool? showTelevisionClock,
     bool? autoFullscreen,
+    bool? stripAds,
+    bool? keyboardShortcutsEnabled,
   }) => PlaybackPreferences(
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
@@ -155,6 +167,9 @@ class PlaybackPreferences {
     desktopAlwaysOnTop: desktopAlwaysOnTop ?? this.desktopAlwaysOnTop,
     showTelevisionClock: showTelevisionClock ?? this.showTelevisionClock,
     autoFullscreen: autoFullscreen ?? this.autoFullscreen,
+    stripAds: stripAds ?? this.stripAds,
+    keyboardShortcutsEnabled:
+        keyboardShortcutsEnabled ?? this.keyboardShortcutsEnabled,
   );
 
   Map<String, dynamic> toJson() => {
@@ -171,6 +186,8 @@ class PlaybackPreferences {
     'desktopAlwaysOnTop': desktopAlwaysOnTop,
     'showTelevisionClock': showTelevisionClock,
     'autoFullscreen': autoFullscreen,
+    'stripAds': stripAds,
+    'keyboardShortcutsEnabled': keyboardShortcutsEnabled,
   };
 
   factory PlaybackPreferences.fromJson(Map<String, dynamic> value) {
@@ -205,6 +222,9 @@ class PlaybackPreferences {
       desktopAlwaysOnTop: value['desktopAlwaysOnTop'] as bool? ?? false,
       showTelevisionClock: value['showTelevisionClock'] as bool? ?? true,
       autoFullscreen: value['autoFullscreen'] as bool? ?? true,
+      stripAds: value['stripAds'] as bool? ?? true,
+      keyboardShortcutsEnabled:
+          value['keyboardShortcutsEnabled'] as bool? ?? true,
     );
   }
 }

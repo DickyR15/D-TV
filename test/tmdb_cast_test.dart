@@ -1,0 +1,119 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:hgtv/tmdb_cast.dart';
+
+void main() {
+  group('castInitial surname-initial avatar', () {
+    test('Chinese name uses the surname character', () {
+      expect(castInitial('錢文青'), '錢');
+      expect(castInitial('楊天翔'), '楊');
+      expect(castInitial(' 谷江山 '), '谷');
+    });
+
+    test('Latin name uses upper-cased first letter', () {
+      expect(castInitial('ada example'), 'A');
+      expect(castInitial('Bob'), 'B');
+    });
+
+    test('empty name falls back to placeholder', () {
+      expect(castInitial(''), '?');
+      expect(castInitial('   '), '?');
+    });
+  });
+
+  group('tmdbAvatarUrl allowlist', () {
+    test('accepts only the TMDB image CDN', () {
+      expect(
+        tmdbAvatarUrl('https://image.tmdb.org/t/p/w185/abc.jpg'),
+        'https://image.tmdb.org/t/p/w185/abc.jpg',
+      );
+    });
+
+    test('rejects other hosts, schemes and paths', () {
+      expect(tmdbAvatarUrl('https://evil.example/t/p/w185/abc.jpg'), '');
+      expect(tmdbAvatarUrl('http://image.tmdb.org/t/p/w185/abc.jpg'), '');
+      expect(tmdbAvatarUrl('https://image.tmdb.org/other/abc.jpg'), '');
+      expect(tmdbAvatarUrl(''), '');
+      expect(tmdbAvatarUrl('not a url'), '');
+    });
+  });
+
+  test('eligible sources are the general primary sources only', () {
+    for (final source in [
+      'hanxiaoquan',
+      'duoduo',
+      'ikanbot',
+      'fourkvm',
+      'kkys',
+      'xykk',
+    ]) {
+      expect(tmdbCastEligibleSource(source), isTrue, reason: source);
+    }
+    for (final source in [
+      'hongguo',
+      'missav',
+      'chaoliu',
+      'huangdou',
+      'dsd',
+      '',
+    ]) {
+      expect(tmdbCastEligibleSource(source), isFalse, reason: source);
+    }
+  });
+
+  test('member parsing trims and allowlists the avatar', () {
+    final member = TmdbCastMember.fromJson({
+      'name': ' 錢文青 ',
+      'character': ' 南宮婉 ',
+      'profileUrl': 'https://evil.example/x.jpg',
+    });
+    expect(member.name, '錢文青');
+    expect(member.character, '南宮婉');
+    expect(member.profileUrl, '');
+  });
+
+  testWidgets('cast row shows photo/initial avatars, names and attribution', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: TmdbCastRow(
+            cast: [
+              TmdbCastMember(name: '錢文青', character: '南宮婉'),
+              TmdbCastMember(name: '楊天翔', character: '韓立'),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('主演陣容'), findsOneWidget);
+    expect(find.text('2 位'), findsOneWidget);
+    // No profile photo: surname-initial circular avatar.
+    expect(find.text('錢'), findsOneWidget);
+    expect(find.text('楊'), findsOneWidget);
+    expect(find.text('錢文青'), findsOneWidget);
+    expect(find.text('南宮婉'), findsOneWidget);
+    expect(
+      find.textContaining('not endorsed or certified by TMDB'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('empty cast renders nothing (unconfigured / no match)', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: TmdbCastRow(cast: [])),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('主演陣容'), findsNothing);
+    expect(find.byType(SizedBox), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+}

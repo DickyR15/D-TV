@@ -57,12 +57,30 @@ class DiaryService {
 
   static void checkpoint(String message) => add(message, durable: true);
   static void flushPersistentLogs() => _journal?.flush(durable: true);
+
+  static bool _dataDeletionShutdown = false;
+
+  /// Stops journal writes while all local data is being deleted, so the
+  /// batched journal timer cannot recreate the debug log behind the wipe.
+  static void shutdownForDataDeletion() {
+    _dataDeletionShutdown = true;
+    _journal?.clear();
+    _entries.clear();
+    _restoredEntries = <String>[];
+    _nativeText = '';
+    revision.value++;
+  }
+
+  static void resumeAfterFailedDataDeletion() {
+    _dataDeletionShutdown = false;
+  }
   static String? nativeLogPath;
   static String _nativeText = '';
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   /// 記錄一條紀錄
   static void add(String message, {bool durable = false}) {
+    if (_dataDeletionShutdown) return;
     final now = DateTime.now();
     final timeStr =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}.${(now.millisecond ~/ 100)}';

@@ -29,6 +29,7 @@ import 'video_enhancement_assets.dart';
 import 'diary_service.dart';
 import 'app_navigation.dart';
 import 'ui_localization.dart';
+import 'ui_effects.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -344,6 +345,39 @@ class _AppBootstrapState extends State<AppBootstrap>
     }
   }
 
+  /// One-time, background, fail-open cleanup after an in-place upgrade:
+  /// rebuildable source caches (catalogue/cover/ranking) written by the
+  /// previous build are discarded so stale retained state cannot degrade
+  /// the new build. User data (profiles, favourites, history, settings)
+  /// lives in LocalStore and is never touched. The version marker is only
+  /// recorded after a successful clear, so a locked/non-admin profile or
+  /// a busy cache simply retries on a later launch.
+  Future<void> _clearRebuildableCachesAfterUpgrade(
+    SharedPreferences preferences,
+  ) async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      // Version name only: candidate test builds share a version name and
+      // must not wipe poster/catalogue caches on every overwrite install.
+      final current = info.version;
+      if (preferences.getString('lastRunVersion') == current) return;
+      // The native clear refuses while catalogue/cover work is in flight;
+      // retry a few times in the background until a quiet moment.
+      for (var attempt = 0; attempt < 4; attempt++) {
+        try {
+          await repository.clearSourceCache();
+          await preferences.setString('lastRunVersion', current);
+          DiaryService.add('[Upgrade] 已清除可重建快取 version=$current');
+          return;
+        } catch (_) {
+          await Future<void>.delayed(const Duration(seconds: 5));
+        }
+      }
+    } catch (_) {
+      // Never block startup or playback on cache cleanup.
+    }
+  }
+
   Future<void> _initialize() async {
     if (mounted) {
       setState(() {
@@ -393,6 +427,7 @@ class _AppBootstrapState extends State<AppBootstrap>
       // ProfilesScreen remains usable during this background setup.
       await repository.initialize();
       if (!mounted) return;
+      unawaited(_clearRebuildableCachesAfterUpgrade(preferences));
 
       setState(() {
         repository.access = localStore;
@@ -674,9 +709,7 @@ class DuanjuApp extends StatelessWidget {
                           backgroundColor: const Color(0xFF0B0D12),
                           body: Center(
                             child: bootstrapError == null
-                                ? const CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  )
+                                ? const StartupLogo()
                                 : Padding(
                                     padding: const EdgeInsets.all(32),
                                     child: Column(
@@ -706,7 +739,7 @@ class DuanjuApp extends StatelessWidget {
                 backgroundColor: const Color(0xFF0B0D12),
                 body: Center(
                   child: bootstrapError == null
-                      ? const CircularProgressIndicator(strokeWidth: 2)
+                      ? const StartupLogo()
                       : Padding(
                           padding: const EdgeInsets.all(32),
                           child: Column(

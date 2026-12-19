@@ -18,6 +18,8 @@ import 'ui_localization.dart';
 import 'pure_core_adapter.dart';
 import 'episode_browser.dart';
 import 'playback_preloader.dart';
+import 'tmdb_cast.dart';
+import 'cast_cache.dart';
 
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
@@ -44,6 +46,9 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _seriesSeasonsLoading = false;
   String? _error;
   bool _loading = true;
+  List<TmdbCastMember> _cast = const [];
+  String _castSource = '';
+  bool _castLoading = false;
   int _generation = 0;
   int _episodePage = 0;
   String _selectedPlayLine = '';
@@ -147,6 +152,9 @@ class _DetailScreenState extends State<DetailScreen> {
     setState(() {
       _loading = true;
       _error = null;
+      _cast = const [];
+    _castSource = '';
+      _castSource = '';
       if (!keepSeasons) _seriesSeasons = const [];
       _seriesSeasonsError = null;
       _seriesSeasonsLoading = _supportsSeriesSeasons(requestedDrama.source);
@@ -207,6 +215,7 @@ class _DetailScreenState extends State<DetailScreen> {
       widget.repository.catalogUpdates.publish(merged, retryCover: true);
       _prepareDetailPlayback(merged, visibleEpisodes, resumeIndex);
       unawaited(_supplement(merged, generation));
+      unawaited(_loadCast(merged, generation));
       await saveUserChange(context, () => widget.store.refreshDrama(merged));
       if (mounted &&
           generation == _generation &&
@@ -238,7 +247,69 @@ class _DetailScreenState extends State<DetailScreen> {
         widget.repository.catalogUpdates.current(requestedDrama),
         retryCover: true,
       );
+      // Cast is independent metadata: it may still resolve from the
+      // catalog title/year even when episode detail failed.
+      unawaited(_loadCast(requestedDrama, generation));
     }
+  }
+
+  /// TMDB main cast for general sources. Decorative only: an
+  /// unconfigured credential, no match, or any failure leaves the row
+  /// hidden and never affects detail or playback. Hongguo and
+  /// restricted sources are not queried at all.
+  Future<void> _loadCast(Drama drama, int generation) async {
+    if (!tmdbCastEligibleSource(drama.source) ||
+        !widget.store.allowsSource(drama.source)) {
+      return;
+    }
+    // Persistent device-local cache (title + year): a hit paints the
+    // row instantly with no lookup. Miss/expiry/corruption all fall
+    // through to the normal query below.
+    final cache = CastPersistentCache(widget.store.preferences);
+    final cached = await cache.read(drama);
+    if (cached != null) {
+      if (mounted &&
+          generation == _generation &&
+          _profileEpoch == widget.store.profileEpoch &&
+          _activeDrama.id == drama.id) {
+        setState(() {
+          _castLoading = false;
+          _cast = cached.items;
+          _castSource = cached.source;
+        });
+      }
+      return;
+    }
+    if (!mounted || generation != _generation) return;
+    // Show site-supplied actors immediately; TMDB/Douban replaces
+    // them with avatars when it returns.
+    final immediate = siteActorsFromTags(drama.tags);
+    if (mounted && generation == _generation) {
+      setState(() {
+        _castLoading = true;
+        if (immediate.isNotEmpty) {
+          _cast = immediate;
+          _castSource = 'site';
+        }
+      });
+    }
+    final result = await widget.repository.tmdbCast(drama);
+    if (mounted && generation == _generation) {
+      setState(() => _castLoading = false);
+    }
+    final cast = result.items;
+    if (!mounted ||
+        generation != _generation ||
+        _profileEpoch != widget.store.profileEpoch ||
+        _activeDrama.id != drama.id ||
+        cast.isEmpty) {
+      return;
+    }
+    setState(() {
+      _cast = cast;
+      _castSource = result.source;
+    });
+    unawaited(cache.write(drama, result));
   }
 
   void _prepareDetailPlayback(Drama drama, List<Episode> episodes, int index) {
@@ -343,6 +414,14 @@ class _DetailScreenState extends State<DetailScreen> {
         );
       });
       widget.repository.catalogUpdates.publish(updated);
+      // Supplemented title/year metadata can turn a cast miss into a
+      // match; retry once while the row is still empty.
+      if (_cast.isEmpty &&
+          (updated.title != drama.title ||
+              updated.onlineDate != drama.onlineDate ||
+              updated.tags.join() != drama.tags.join())) {
+        unawaited(_loadCast(updated, generation));
+      }
       await saveUserChange(context, () => widget.store.refreshDrama(updated));
     } catch (_) {}
   }
@@ -502,6 +581,9 @@ class _DetailScreenState extends State<DetailScreen> {
       _activeDrama = drama;
       _detail = null;
       _error = null;
+      _cast = const [];
+    _castSource = '';
+      _castSource = '';
       _loading = true;
       _selectedPlayLine = '';
       _episodePage = 0;
@@ -516,11 +598,14 @@ class _DetailScreenState extends State<DetailScreen> {
   @override
   Widget build(BuildContext context) {
     final drama = _detail?.drama ?? _activeDrama;
-    final movieOptions = _isIkanbotMovie(drama);
     final watched = widget.store.watched(drama.id);
     final allEpisodes = _detail?.episodes ?? <Episode>[];
     final playLines = _playLineNames(allEpisodes);
     final episodes = _episodesForLine(allEpisodes, source: drama.source);
+    // Language/version options （英語版/國語版…) read as 片源 choices,
+    // like an ikanbot movie, not as synthetic episode numbers.
+    final movieOptions =
+        _isIkanbotMovie(drama) || episodesAreVersionOptions(episodes);
     // 新劇預設第 1 集；有觀看記錄時使用續播集數（未看完則停在原進度）。
     final resumeIndex = resumeEpisodeIndex(episodes, watched);
     final resumeEpisodeNumber = episodes.isEmpty
@@ -612,6 +697,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         Expanded(
                           child: Column(
                             children: [
+                              _cast.isEmpty && _castLoading ? const TmdbCastSkeleton() : TmdbCastRow(cast: _cast, source: _castSource),
                               _seriesSelector(drama),
                               if (_loading ||
                                   _error != null ||
@@ -654,6 +740,7 @@ class _DetailScreenState extends State<DetailScreen> {
                         ),
                       ),
                       SliverToBoxAdapter(child: _seriesSelector(drama)),
+                      SliverToBoxAdapter(child: _cast.isEmpty && _castLoading ? const TmdbCastSkeleton() : TmdbCastRow(cast: _cast, source: _castSource)),
                       if (_loading)
                         SliverFillRemaining(
                           hasScrollBody: false,
@@ -686,6 +773,8 @@ class _DetailScreenState extends State<DetailScreen> {
                               movieOptions: movieOptions,
                               currentNumber: resumeEpisodeNumber,
                               onLocate: _locateEpisode,
+                              onSelectSegment: (segment) =>
+                                  setState(() => _episodePage = segment),
                             ),
                           ),
                           SliverPadding(
@@ -717,8 +806,9 @@ class _DetailScreenState extends State<DetailScreen> {
                                   key: ValueKey('episode-${episode.number}'),
                                   number: episode.number,
                                   displayLabel: movieOptions
-                                      ? episode.title
-                                      : null,
+                                      ? episodeVersionLabel(episode) ??
+                                            episode.title
+                                      : episodeVersionLabel(episode),
                                   vip: episode.vip,
                                   current:
                                       episode.number == resumeEpisodeNumber,
@@ -785,7 +875,7 @@ class _DetailScreenState extends State<DetailScreen> {
                             label: Text(
                               watched != null && episodes.isNotEmpty
                                   ? movieOptions
-                                        ? '繼續播放 · ${episodes[resumeIndex].title}'
+                                        ? '繼續播放 · ${episodeVersionLabel(episodes[resumeIndex]) ?? episodes[resumeIndex].title}'
                                         : '繼續播放 · 第 ${episodes[resumeIndex].number} 集'
                                   : movieOptions
                                   ? '播放電影'
@@ -934,7 +1024,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final current = currentNumber == null
         ? ''
         : movieOptions
-        ? '目前片源 · ${currentEpisode?.title ?? '片源 $currentNumber'}'
+        ? '目前片源 · ${currentEpisode == null ? '片源 $currentNumber' : episodeVersionLabel(currentEpisode) ?? currentEpisode.title}'
         : ' · 目前第 $currentNumber 集';
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
@@ -950,8 +1040,7 @@ class _DetailScreenState extends State<DetailScreen> {
               Icon(Icons.grid_view_rounded, color: colors.onSurfaceVariant),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  movieOptions ? current : '選集 · ${episodes.length} 集$current',
+                child: Text(                  movieOptions ? current : '選集 · ${episodes.length} 集$current',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(
@@ -986,7 +1075,9 @@ class _DetailScreenState extends State<DetailScreen> {
       final columns = _episodeColumns(
         render.size.width,
         episodes,
-        movieOptions: _isIkanbotMovie(_detail?.drama ?? _activeDrama),
+        movieOptions:
+          _isIkanbotMovie(_detail?.drama ?? _activeDrama) ||
+          episodesAreVersionOptions(episodes),
       );
       final target =
           start +

@@ -511,3 +511,131 @@ func TestHongguoRankingJSONLDIncludesLazyHTMLPosters(t *testing.T) {
 		}
 	}
 }
+
+// rankingFullRows builds one official page of rows; omitRank drops a single
+// rank the way the live real-person board intermittently does (page 5 with
+// 19 rows, rank 97 missing, totalPages still 5).
+func rankingFullRows(page, omitRank int) []map[string]any {
+	rows := make([]map[string]any, 0, 20)
+	for rank := (page-1)*20 + 1; rank <= page*20; rank++ {
+		if rank == omitRank {
+			continue
+		}
+		id := strconv.FormatInt(7681903520873700000+int64(rank), 10)
+		rows = append(rows, map[string]any{
+			"id": id, "seriesId": id, "rank": rank,
+			"title": "真人熱播短劇 " + strconv.Itoa(rank),
+		})
+	}
+	return rows
+}
+
+func TestHongguoRankingOfficialShortPageAcceptedAfterRetries(t *testing.T) {
+	board, _ := findRankingBoard("hongguo-real")
+	var calls atomic.Int32
+	d := rankingTestDownloader(t, func(request *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return rankingHTTPResponse(request, 200,
+			rankingFixtureWithTotalPages(board, 5, rankingFullRows(5, 97), 5)), nil
+	})
+	result, err := d.fetchHongguoRankingPage(context.Background(), board, 5)
+	if err != nil {
+		t.Fatalf("official 19-row page must not error forever: %v", err)
+	}
+	if len(result.Items) != 19 || !result.Short || result.HasMore ||
+		result.Items[0].Rank != 81 || result.Items[18].Rank != 100 {
+		t.Fatalf("accepted short page is wrong: items=%d short=%t more=%t",
+			len(result.Items), result.Short, result.HasMore)
+	}
+	for _, item := range result.Items {
+		if item.Rank == 97 {
+			t.Fatal("missing official rank must not be fabricated")
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("short page should be retried with a bound first: calls=%d", calls.Load())
+	}
+}
+
+func TestHongguoRankingShortPageRetryRecoversFullPage(t *testing.T) {
+	board, _ := findRankingBoard("hongguo-real")
+	var calls atomic.Int32
+	d := rankingTestDownloader(t, func(request *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			return rankingHTTPResponse(request, 200,
+				rankingFixtureWithTotalPages(board, 5, rankingFullRows(5, 97), 5)), nil
+		}
+		return rankingHTTPResponse(request, 200,
+			rankingFixtureWithTotalPages(board, 5, rankingFullRows(5, 0), 5)), nil
+	})
+	result, err := d.fetchHongguoRankingPage(context.Background(), board, 5)
+	if err != nil || len(result.Items) != 20 || result.Short || calls.Load() != 2 {
+		t.Fatalf("retry should recover the full page: items=%d short=%t calls=%d err=%v",
+			len(result.Items), result.Short, calls.Load(), err)
+	}
+}
+
+func TestHongguoRankingTrulyIncompleteErrorsAndDoesNotPolluteCache(t *testing.T) {
+	board, _ := findRankingBoard("hongguo-real")
+	var calls atomic.Int32
+	var broken atomic.Bool
+	broken.Store(true)
+	d := rankingTestDownloader(t, func(request *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if broken.Load() {
+			// No loader data, canonical link or pagination: not a coherent
+			// official page at all.
+			return rankingHTTPResponse(request, 200, "<html><body>wait</body></html>"), nil
+		}
+		return rankingHTTPResponse(request, 200,
+			rankingFixtureWithTotalPages(board, 5, rankingFullRows(5, 0), 5)), nil
+	})
+	if _, err := d.loadRankingPage(context.Background(), board, 5, false); err == nil {
+		t.Fatal("truly incomplete page must formally error")
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("incomplete page retries must be bounded: calls=%d", calls.Load())
+	}
+	d.rankings.mu.Lock()
+	_, cached := d.rankings.pages[board.ID+":5"]
+	d.rankings.mu.Unlock()
+	if cached {
+		t.Fatal("incomplete result must not be written to the ranking cache")
+	}
+	broken.Store(false)
+	result, err := d.loadRankingPage(context.Background(), board, 5, false)
+	if err != nil || len(result.Items) != 20 {
+		t.Fatalf("retry after failure must refetch: items=%d err=%v", len(result.Items), err)
+	}
+}
+
+func TestHongguoRankingShortPageCacheExpiresQuickly(t *testing.T) {
+	board, _ := findRankingBoard("hongguo-real")
+	var calls atomic.Int32
+	d := rankingTestDownloader(t, func(request *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return rankingHTTPResponse(request, 200,
+			rankingFixtureWithTotalPages(board, 5, rankingFullRows(5, 0), 5)), nil
+	})
+	d.rankings.pages = map[string]rankingPage{}
+	d.rankings.pending = map[string]*rankingCall{}
+	key := board.ID + ":5"
+	short := rankingPage{
+		BoardID: board.ID, Page: 5, Short: true,
+		FetchedAt: time.Now().Add(-rankingShortPageTTL - time.Second),
+	}
+	for _, row := range rankingFullRows(5, 97) {
+		id := row["id"].(string)
+		short.Items = append(short.Items, rankingItem{
+			Rank: row["rank"].(int),
+			Drama: Drama{ID: providerDramaID(sourceHongguo, id),
+				Source: sourceHongguo, SourceID: id, Title: row["title"].(string)},
+		})
+	}
+	d.rankings.pages[key] = short
+	result, err := d.loadRankingPage(context.Background(), board, 5, false)
+	if err != nil || len(result.Items) != 20 || result.Short || calls.Load() != 1 {
+		t.Fatalf("expired short page must refetch in foreground: items=%d short=%t calls=%d err=%v",
+			len(result.Items), result.Short, calls.Load(), err)
+	}
+}

@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+var reHTMLTag = regexp.MustCompile(`<[^>]+>`)
+
 // 韩小圈（hanxiaoquan）原生站源：MacCMS 苹果 CMS 标准模板站点，韩剧/韩国电影/韩国综艺/韩国动漫。
 //
 // 上游页面（实测 2026-09，走国内网络）：
@@ -116,8 +118,8 @@ func hanxiaoquanFixURL(raw string, baseURLs ...string) string {
 }
 
 var (
-	hanxiaoquanImageTag = regexp.MustCompile(`(?is)<img\b[^>]*>`)
-	hanxiaoquanStyleImage = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+)`)
+	hanxiaoquanImageTag        = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	hanxiaoquanStyleImage      = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+)`)
 	hanxiaoquanVideoCoverBlock = regexp.MustCompile(`(?is)<div\b[^>]*class=['"](?:[^'"]*\s)?video-cover(?:\s[^'"]*)?['"][^>]*>([\s\S]*?)</div>`)
 )
 
@@ -126,7 +128,7 @@ func hanxiaoquanImageCandidates(fragment string, baseURLs ...string) []string {
 	// Some templates put the artwork on a wrapper's CSS background instead
 	// of the nested <img>. Scan image-bearing attributes on all HTML tags,
 	// preserving lazy/original attributes before placeholder src values.
-	tags := reGuipianTag.FindAllString(fragment, -1)
+	tags := reHTMLTag.FindAllString(fragment, -1)
 	for _, attribute := range []string{
 		"data-original", "data-original-src", "data-src", "data-lazy-src",
 		"data-lazyload", "data-url", "data-echo", "data-bg", "data-background",
@@ -180,7 +182,6 @@ func hanxiaoquanCategoryName(category string) string {
 	}
 }
 
-
 func hanxiaoquanMetaValue(body, wanted string) string {
 	metaTags := regexp.MustCompile(`(?is)<meta\b[^>]*>`)
 	for _, tag := range metaTags.FindAllString(body, -1) {
@@ -208,6 +209,38 @@ func hanxiaoquanDetailCoverCandidates(body, base string) []string {
 		candidates = append(candidates, hanxiaoquanImageCandidates(body, base)...)
 	}
 	return nativeUniqueCoverAddresses(candidates...)
+}
+
+var reHanxiaoquanNoteDate = regexp.MustCompile(`((?:19|20)\d{2})[-/.](\d{1,2})[-/.](\d{1,2})`)
+var reHanxiaoquanComplete = regexp.MustCompile(`全\d+集`)
+
+// hanxiaoquanNoteDate extracts an ISO update date from a card note.
+func hanxiaoquanNoteDate(note string) string {
+	match := reHanxiaoquanNoteDate.FindStringSubmatch(note)
+	if len(match) < 4 {
+		return ""
+	}
+	month, _ := strconv.Atoi(match[2])
+	day, _ := strconv.Atoi(match[3])
+	if month < 1 || month > 12 || day < 1 || day > 31 {
+		return ""
+	}
+	return fmt.Sprintf("%s-%02d-%02d", match[1], month, day)
+}
+
+// hanxiaoquanReleaseStatus maps card/detail status text to the shared
+// release vocabulary; unknown text stays empty rather than guessed.
+func hanxiaoquanReleaseStatus(text string) string {
+	switch {
+	case strings.Contains(text, "完结"), strings.Contains(text, "完結"),
+		strings.Contains(text, "全集"), strings.Contains(text, "已完"),
+		reHanxiaoquanComplete.MatchString(text):
+		return "finished"
+	case strings.Contains(text, "更新至"), strings.Contains(text, "更新到"),
+		strings.Contains(text, "连载"), strings.Contains(text, "連載"):
+		return "ongoing"
+	}
+	return ""
 }
 
 func (d *Downloader) fetchHanxiaoquanCategories() []nativeCategory {
@@ -274,6 +307,12 @@ func parseHanxiaoquanCardsWithCategory(body, category string, baseURLs ...string
 			Title: truncate(title, 512), Name: truncate(title, 512),
 			Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates),
 			ChannelName: "韩小圈", CategoryName: categoryName, Remark: truncate(note, 64),
+			// Card notes are update dates (verified 2026-12-18) or
+			// episode/status text; either way they are the only catalog
+			// metadata the site exposes, so surface them for local
+			// date/release sorting instead of leaving the fields empty.
+			OnlineDate:    hanxiaoquanNoteDate(note),
+			ReleaseStatus: hanxiaoquanReleaseStatus(note),
 		})
 		if len(items) > 500 {
 			break
@@ -486,8 +525,11 @@ func (d *Downloader) fetchHanxiaoquanDetail(ctx context.Context, sourceID string
 		Desc: truncate(description, 12000), Intro: truncate(description, 12000),
 		Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates),
 		ChannelName: "韩小圈", CategoryName: "韩剧",
-		Remark:     truncate(remark, 64),
-		OnlineDate: truncate(fields["更新"], 32),
+		Remark: truncate(remark, 64),
+		// 上映 is the release year the 年份 sort means; 更新 is only the
+		// last-update date, kept as a fallback.
+		OnlineDate:    firstNonEmpty(truncate(fields["上映"], 32), hanxiaoquanNoteDate(fields["更新"])),
+		ReleaseStatus: hanxiaoquanReleaseStatus(firstNonEmpty(fields["状态"], remark)),
 	}
 	tags := make([]string, 0, 8)
 	seenTag := map[string]bool{}
@@ -559,7 +601,7 @@ func (d *Downloader) resolveHanxiaoquanMedia(ctx context.Context, task Task) (pr
 	}
 	media := providerMedia{URL: address, Referer: hanxiaoquanSiteBaseURL + "/", retryTransientSegments: true}
 	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
-		return d.prepareWebProviderMedia(ctx, media, "韩小圈")
+		return d.prepareWebProviderMedia(ctx, media, sourceHanxiaoquan, "韩小圈")
 	}
 	return media, nil
 }

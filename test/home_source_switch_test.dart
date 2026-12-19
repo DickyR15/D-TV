@@ -66,6 +66,60 @@ void main() {
       }
     });
   }
+  testWidgets('TV source menu reflects Duoduo enablement without restarting', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await store.setSourceEnabled('duoduo', false);
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppLayout(
+          television: true,
+          formFactor: FormFactor.television,
+          child: HomeScreen(
+            repository: _HomeSourceSwitchRepository(),
+            store: store,
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    final switcher = find.byKey(const ValueKey('home-source-switch-tv'));
+    final duoduo = find.byKey(const ValueKey('home-source-choice-duoduo'));
+    final hongguo = find.byKey(const ValueKey('home-source-choice-hongguo'));
+
+    await tester.tap(switcher);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(hongguo, findsOneWidget);
+    expect(duoduo, findsNothing);
+    Navigator.of(tester.element(hongguo)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    await store.setSourceEnabled('duoduo', true);
+    await tester.pump();
+    await tester.tap(switcher);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(duoduo, findsOneWidget);
+    expect(find.byKey(const ValueKey('home-source-choice-fourkvm')), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-source-choice-kkys')), findsOneWidget);
+    expect(find.descendant(of: duoduo, matching: find.text('多多追劇')), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-source-choice-xykk')), findsOneWidget);
+    expect(find.text('全部站源'), findsOneWidget);
+    expect(find.text('影視'), findsOneWidget);
+    expect(find.text('短劇'), findsOneWidget);
+    Navigator.of(tester.element(duoduo)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  });
+
   testWidgets('desktop sidebar is compact and omits Settings', (
     tester,
   ) async {
@@ -106,6 +160,9 @@ void main() {
       expect(rects[index].top - rects[index - 1].bottom, lessThan(20));
     }
     expect(find.text('最近觀看'), findsOneWidget);
+    // The bottom side-navigation entry is 瀏覽, not 分類.
+    expect(find.text('瀏覽'), findsOneWidget);
+    expect(find.text('分類'), findsNothing);
     expect(find.text('設定'), findsNothing);
     expect(find.byKey(const ValueKey('side-nav-9')), findsNothing);
   });
@@ -139,8 +196,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
 
-    expect(find.text('片源管理'), findsOneWidget);
-    await tester.tap(find.text('片源管理'));
+    expect(find.text('管理站源'), findsOneWidget);
+    await tester.tap(find.text('管理站源'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
 

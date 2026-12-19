@@ -918,7 +918,12 @@ class _RankingsScreenState extends State<RankingsScreen>
         _page = displayedPage;
         _hasMore = displayedHasMore;
         _updated = displayedUpdated;
-        _error = result.warning.isEmpty ? null : result.warning;
+        // A failed background refresh must not put an error banner over a
+        // complete board that is already on screen; the bounded retry
+        // below still runs quietly.
+        _error = result.warning.isEmpty || mergedItems.length >= 100
+            ? null
+            : result.warning;
         _loading = false;
         _more = false;
       });

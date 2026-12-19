@@ -87,6 +87,10 @@ type Downloader struct {
 	compatibilityLastError        string
 	compatibilityOrigin           string
 	compatibilityStartupVerified  atomic.Bool
+	// stripAdsDisabled is set from the playback preference on every
+	// resolve/preload/handoff/cast request; the zero value keeps the
+	// default (stripping enabled) before the first request arrives.
+	stripAdsDisabled              atomic.Bool
 	hongguoRemoteMu               sync.RWMutex
 	hongguoRemoteRefreshMu        sync.Mutex
 	hongguoRemotePackage          hongguoSignedPublicPackage
@@ -123,6 +127,7 @@ type nativeDrama struct {
 	VIP                   *bool    `json:"vip"`
 	Heat                  string   `json:"heat,omitempty"`
 	Views                 string   `json:"views,omitempty"`
+	Score                 string   `json:"score,omitempty"`
 	OnlineDate            string   `json:"onlineDate,omitempty"`
 	Tags                  []string `json:"tags,omitempty"`
 	ReleaseStatus         string   `json:"releaseStatus,omitempty"`
@@ -159,10 +164,12 @@ type nativeInput struct {
 	Query                       string                  `json:"query"`
 	Category                    string                  `json:"category"`
 	Sort                        string                  `json:"sort"`
+	Filters                     map[string]string       `json:"filters"`
 	Drama                       nativeDrama             `json:"drama"`
 	Chapter                     Chapter                 `json:"chapter"`
 	Index                       int                     `json:"index"`
 	Quality                     int                     `json:"quality"`
+	StripAds                    *bool                   `json:"stripAds"`
 	Session                     string                  `json:"session"`
 	Sequence                    int64                   `json:"sequence"`
 	Device                      string                  `json:"device"`
@@ -195,6 +202,7 @@ type nativePlan struct {
 	Session               string            `json:"session,omitempty"`
 	RouteIndex            int               `json:"routeIndex"`
 	RouteCount            int               `json:"routeCount"`
+	RouteLabel            string            `json:"routeLabel,omitempty"`
 }
 
 type nativeDetailCacheEntry struct {
@@ -244,6 +252,10 @@ type nativeEngine struct {
 	sourceCatalogMu          sync.Mutex
 	sourceCatalogs           map[string]chan struct{}
 	detailCache              map[string]nativeDetailCacheEntry
+	// Set by deleteAllData before the data directory is wiped. Later
+	// dispatches fail closed so nothing recreates data before the process
+	// exits; a delete retry stays allowed.
+	dataDeleted atomic.Bool
 }
 
 var nativeState struct {
@@ -417,7 +429,7 @@ func nativeNormalize(drama Drama) nativeDrama {
 		Description: firstNonEmpty(drama.Desc, drama.Intro), Cover: cover, CoverCandidates: candidates, Episodes: episodes,
 		EpisodesVerified: drama.EpisodesVerified || episodes > 0,
 		Category:         nativeDramaCategory(drama), VIP: drama.VIP,
-		Heat: drama.Heat, Views: drama.Views, OnlineDate: onlineDate,
+		Heat: drama.Heat, Views: drama.Views, Score: strings.TrimSpace(drama.Score), OnlineDate: onlineDate,
 		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge}
 }
 
@@ -604,6 +616,14 @@ func nativeDispatch(input nativeInput) (any, error) {
 	if engine == nil {
 		return nil, errors.New("应用核心尚未就绪，请重新打开应用")
 	}
+	if engine.dataDeleted.Load() {
+		switch input.Action {
+		case "deleteAllData", "release", "cancelPlayback", "cancelRead":
+			// A delete retry and teardown-style actions stay available.
+		default:
+			return nil, errors.New("全部資料已刪除，請重新開啟程式")
+		}
+	}
 	if buildStreamingOnly == "true" {
 		switch input.Action {
 		case "downloads":
@@ -631,6 +651,12 @@ func nativeDispatch(input nativeInput) (any, error) {
 		}
 		defer finish()
 		ctx = work
+	}
+	switch input.Action {
+	case "resolve", "fallback", "preload", "prepareHandoff", "cast":
+		if input.StripAds != nil {
+			engine.downloader.stripAdsDisabled.Store(!*input.StripAds)
+		}
 	}
 	switch input.Action {
 	case "catPawRuntimeProbe":
@@ -690,6 +716,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.testResourceConnection(ctx)
 	case "clearSourceCache":
 		return map[string]bool{"cleared": true}, engine.clearSourceCache()
+	case "deleteAllData":
+		return map[string]bool{"deleted": true}, engine.deleteAllData()
 	case "controlDownloadBatch":
 		return engine.downloads.controlBatchExpected(ctx, input.JobIDs, input.Command, input.ExpectedVersions)
 	case "preload":
@@ -756,6 +784,25 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "categories":
 		items, err := engine.nativeCategories(ctx, input.Source, input.Force)
 		return map[string]any{"items": items}, err
+	case "catalogFilters":
+		// Manifest preset sources expose the module's remote groups and
+		// Duoduo exposes its verified year/area/class groups; other
+		// native sources sort/filter locally over loaded metadata, so
+		// they return no groups instead of inventing site parameters
+		// that were not verified (hanxiaoquan's site sort/year lives
+		// behind a browser-verification wall and is not bypassed).
+		source := canonicalProviderSource(input.Source)
+		if source == sourceDuoduo {
+			return map[string]any{"items": duoduoFilterGroups()}, nil
+		}
+		if !isManifestPresetSource(source) {
+			return map[string]any{"items": []catalogFilterGroup{}}, nil
+		}
+		if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
+			return nil, errors.New("內容分類無效")
+		}
+		groups, err := engine.downloader.manifestFilters(ctx, source, strings.TrimSpace(input.Category))
+		return map[string]any{"items": groups}, err
 	case "sourceStatus":
 		return engine.sourceStatus(input.Source), nil
 	case "sourceJob":
@@ -775,6 +822,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.nativeSeasons(ctx, input.Drama)
 	case "metadata":
 		return engine.nativeMetadata(ctx, input.Drama)
+	case "tmdbCast":
+		// Detail-page cast row for general sources. Fail-closed without
+		// a staged TMDB credential; never blocks detail or playback.
+		return engine.nativeTMDBCast(ctx, input.Drama), nil
 	case "followCheck":
 		return engine.nativeFollowCheck(ctx, input.Drama)
 	case "resolve", "fallback":
@@ -825,8 +876,35 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			return nativeCatalogResult{}, errors.New("多多追劇排序選項無效")
 		}
 	}
+	// Manifest preset sources (kkys/fourkvm) take the module's own
+	// sort/filter selection; validate it against the per-source allowlist
+	// and bypass the unfiltered catalog cache while any filter is active
+	// (same treatment as Duoduo's non-default remote sort).
+	manifestFilters := map[string]string{}
+	if isManifestPresetSource(source) && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				manifestFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validManifestFilters(source, manifestFilters) {
+			return nativeCatalogResult{}, errors.New(manifestSourceName(source) + "篩選選項無效")
+		}
+	}
+	duoduoFilters := map[string]string{}
+	if source == sourceDuoduo && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				duoduoFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validDuoduoFilters(duoduoFilters) {
+			return nativeCatalogResult{}, errors.New("多多追劇篩選選項無效")
+		}
+	}
 	bypassUnsortedDuoduoCache :=
-		source == sourceDuoduo && query == "" && duoduoSort != "hits"
+		source == sourceDuoduo && query == "" && (duoduoSort != "hits" || len(duoduoFilters) > 0) ||
+			len(manifestFilters) > 0
 	if query == "" && !bypassUnsortedDuoduoCache {
 		if retried, err := engine.retryCatalogSave(); retried {
 			cached := engine.nativeCached(cacheKey)
@@ -920,8 +998,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && source == sourceGuipian {
-		items, more, err := d.fetchGuipianCatalogPage(ctx, page, "", query)
+	if query != "" && isManifestPresetSource(source) {
+		items, more, err := d.fetchManifestCatalog(ctx, source, page, "", query, nil)
 		if err != nil {
 			return result, err
 		}
@@ -1063,13 +1141,13 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	case sourceDSD:
 		items, result.HasMore, err = d.fetchDSDCatalogPage(ctx, page, category, "")
 	case sourceDuoduo:
-		items, result.HasMore, err = d.fetchDuoduoCatalogPage(ctx, page, category, "", duoduoSort)
+		items, result.HasMore, err = d.fetchDuoduoCatalogFiltered(ctx, page, category, "", duoduoFilters, duoduoSort)
 	case sourceHanxiaoquan:
 		items, result.HasMore, err = d.fetchHanxiaoquanCatalogPage(ctx, page, category, "")
 	case sourceHeitao:
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
-	case sourceGuipian:
-		items, result.HasMore, err = d.fetchGuipianCatalogPage(ctx, page, category, "")
+	case sourceFourKVM, sourceKKYS, sourceXYKK:
+		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
 	case sourceIkanBot:
@@ -1093,7 +1171,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	if err != nil && len(items) == 0 {
 		return result, err
 	}
-	if len(items) == 0 && page == 1 && source != sourceHuangju && source != sourceYeguo && source != sourceDSD && source != sourceDuoduo && source != sourceHanxiaoquan && source != sourceHeitao && source != sourceGuipian {
+	if len(items) == 0 && page == 1 && source != sourceHuangju && source != sourceYeguo && source != sourceDSD && source != sourceDuoduo && source != sourceHanxiaoquan && source != sourceHeitao {
 		return result, errors.New("片源尚未提供劇集，請稍後重新整理")
 	}
 	if err != nil {
@@ -1176,8 +1254,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchHeitaoDetailWithFallback(
 			ctx, sourceID, lookupSourceID, drama.Title,
 		)
-	case sourceGuipian:
-		raw, chapters, err = engine.downloader.fetchGuipianDetail(ctx, sourceID)
+	case sourceFourKVM, sourceKKYS, sourceXYKK:
+		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:

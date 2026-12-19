@@ -373,4 +373,92 @@ void main() {
     expect(find.text('排序與篩選'), findsNothing);
   });
 
+  test('remote filters round-trip and stay per-source', () {
+    const view = CatalogView(
+      remoteFilters: {'kkys:sort': '3', 'fourkvm:areas': '5'},
+    );
+    final restored = CatalogView.fromJson(view.toJson());
+    expect(restored.filtersFor('kkys'), {'sort': '3'});
+    expect(restored.filtersFor('fourkvm'), {'areas': '5'});
+    expect(restored.withRemoteFilter('kkys', 'sort', '').filtersFor('kkys'),
+        isEmpty);
+    expect(
+      restored.withoutRemoteFilters('kkys').filtersFor('fourkvm'),
+      {'areas': '5'},
+    );
+  });
+
+  test('score sort uses score metadata and is offered only with data', () {
+    const rows = [
+      Drama(id: 'fourkvm:1', source: 'fourkvm', title: '甲', score: '6.3'),
+      Drama(id: 'fourkvm:2', source: 'fourkvm', title: '乙', score: '8.1'),
+      Drama(id: 'fourkvm:3', source: 'fourkvm', title: '丙'),
+    ];
+    expect(availableCatalogSorts(rows), contains(CatalogSort.score));
+    final sorted = sortCatalog(
+      rows,
+      const CatalogView(sort: CatalogSort.score),
+    );
+    expect(sorted.map((drama) => drama.id), [
+      'fourkvm:2',
+      'fourkvm:1',
+      'fourkvm:3',
+    ]);
+    expect(
+      availableCatalogSorts(rows.where((drama) => drama.score.isEmpty)),
+      isNot(contains(CatalogSort.score)),
+    );
+  });
+
+
+  test('local filter groups derive from loaded metadata and apply', () {
+    final rows = [
+      const Drama(
+        id: 'hongguo:1',
+        source: 'hongguo',
+        title: '甲',
+        onlineDate: '2025-01-01',
+        tags: ['愛情', '都市'],
+      ),
+      const Drama(
+        id: 'hongguo:2',
+        source: 'hongguo',
+        title: '乙',
+        onlineDate: '2025-06-01',
+        tags: ['愛情'],
+      ),
+      const Drama(
+        id: 'hongguo:3',
+        source: 'hongguo',
+        title: '丙',
+        onlineDate: '2024-03-01',
+        tags: ['懸疑'],
+      ),
+    ];
+    final groups = localFilterGroups(rows);
+    expect(groups.map((group) => group.id), ['localTag', 'localYear']);
+    final byTag = sortCatalog(
+      rows,
+      const CatalogView(
+        sort: CatalogSort.source,
+        remoteFilters: {'hongguo:localTag': '愛情'},
+      ),
+    );
+    expect(byTag.map((drama) => drama.id), ['hongguo:1', 'hongguo:2']);
+    final byYear = sortCatalog(
+      rows,
+      const CatalogView(
+        sort: CatalogSort.source,
+        remoteFilters: {'hongguo:localYear': '2024'},
+      ),
+    );
+    expect(byYear.map((drama) => drama.id), ['hongguo:3']);
+    // Bare rows (ikanbot cards) offer no local groups.
+    expect(
+      localFilterGroups(const [
+        Drama(id: 'ikanbot:1', source: 'ikanbot', title: '甲'),
+      ]),
+      isEmpty,
+    );
+  });
 }

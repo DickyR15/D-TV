@@ -170,6 +170,23 @@ void main() {
     );
   });
 
+  test('sustained buffering permits one opt-in lower quality attempt', () {
+    final recovery = PlaybackRecovery();
+    final only = route(0, count: 1);
+    PlaybackRecoveryAction next() => recovery.next(
+      only,
+      allowPlayerRecreate: false,
+      allowLowerQuality: true,
+    );
+    expect(next(), PlaybackRecoveryAction.refresh);
+    expect(next(), PlaybackRecoveryAction.lowerQuality);
+    expect(next(), PlaybackRecoveryAction.stop);
+    recovery.reset();
+    expect(next(), PlaybackRecoveryAction.refresh);
+    expect(next(), PlaybackRecoveryAction.lowerQuality);
+    expect(next(), PlaybackRecoveryAction.stop);
+  });
+
   test('large route lists get at most twelve attempts per resolution', () {
     final recovery = PlaybackRecovery();
     for (var i = 0; i < PlaybackRecovery.maxAlternativeAttempts; i++) {

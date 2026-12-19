@@ -9,7 +9,6 @@ class SearchInput extends StatefulWidget {
   const SearchInput({
     super.key,
     required this.controller,
-    required this.hint,
     required this.onSearch,
     this.onChanged,
     this.suggestions,
@@ -18,7 +17,6 @@ class SearchInput extends StatefulWidget {
     this.focusNode,
   });
   final TextEditingController controller;
-  final String hint;
   final ValueChanged<String> onSearch;
   final ValueChanged<String>? onChanged;
   final Future<List<String>> Function(String)? suggestions;
@@ -32,12 +30,18 @@ class SearchInput extends StatefulWidget {
 class _SearchInputState extends State<SearchInput> {
   late FocusNode _focus;
   bool _ownsFocus = true;
+  // The clear button is the only part of this field that depends on
+  // the live text; rebuild only when emptiness flips so IME
+  // composition updates do not rebuild the autocomplete subtree
+  // per keystroke.
+  bool _hasText = false;
 
   @override
   void initState() {
     super.initState();
     _focus = widget.focusNode ?? FocusNode();
     _ownsFocus = widget.focusNode == null;
+    _hasText = widget.controller.text.isNotEmpty;
   }
   Timer? _timer;
   Completer<Iterable<String>>? _pending;
@@ -103,6 +107,7 @@ class _SearchInputState extends State<SearchInput> {
 
   void _submit(String value) {
     _cancel();
+    _hasText = value.isNotEmpty;
     widget.controller.value = TextEditingValue(
       text: value,
       selection: TextSelection.collapsed(offset: value.length),
@@ -157,15 +162,20 @@ class _SearchInputState extends State<SearchInput> {
         textInputAction: TextInputAction.search,
         onChanged: (value) {
           widget.onChanged?.call(value);
-          setState(() {});
+          final hasText = value.isNotEmpty;
+          if (hasText != _hasText) {
+            _hasText = hasText;
+            setState(() {});
+          }
         },
         onSubmitted: (value) {
           _selected = false;
           submitted();
           if (!_selected) _submit(value);
         },
+        // No hint text: the search field shows only the icon
+        // (Chen: 搜尋欄不需要提示文字).
         decoration: InputDecoration(
-          hintText: widget.hint,
           prefixIcon: const Icon(Icons.search_rounded),
           suffixIcon: Row(
             mainAxisSize: MainAxisSize.min,
@@ -177,6 +187,7 @@ class _SearchInputState extends State<SearchInput> {
                   onPressed: () {
                     _cancel();
                     controller.clear();
+                    _hasText = false;
                     widget.onChanged?.call('');
                     setState(() {});
                   },

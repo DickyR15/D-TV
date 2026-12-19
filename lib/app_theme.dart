@@ -347,6 +347,32 @@ abstract final class AppTheme {
         style: _iconButtonStyle(scheme),
       ),
       dividerTheme: DividerThemeData(color: scheme.outlineVariant),
+      // Translucent settings surfaces: dialogs and sheets carry alpha
+      // so the page shows through; ui_effects.GlassSurface adds a real
+      // backdrop blur on non-TV form factors and a solid tint on TV.
+      dialogTheme: DialogThemeData(
+        backgroundColor: scheme.surfaceContainerHigh.withValues(
+          alpha: dark ? 0.80 : 0.86,
+        ),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: scheme.surfaceContainerHigh.withValues(
+          alpha: dark ? 0.82 : 0.88,
+        ),
+        surfaceTintColor: Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+      ),
+      splashFactory: InkRipple.splashFactory,
+      splashColor: scheme.primary.withValues(alpha: 0.14),
+      highlightColor: scheme.primary.withValues(alpha: 0.07),
+      hoverColor: scheme.primary.withValues(alpha: 0.05),
+      focusColor: scheme.primary.withValues(alpha: 0.08),
       chipTheme: ChipThemeData(
         backgroundColor: scheme.surfaceContainer,
         selectedColor: scheme.primaryContainer,
@@ -360,6 +386,8 @@ abstract final class AppTheme {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
         ),
+        elevation: 0,
+        pressElevation: 3,
       ),
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: background,

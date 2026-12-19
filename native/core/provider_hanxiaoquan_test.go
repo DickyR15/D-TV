@@ -1,8 +1,8 @@
 package core
 
 import (
-	"testing"
 	"strings"
+	"testing"
 )
 
 func TestHanxiaoquanImageCandidatesHandleLazyAndConfiguredHosts(t *testing.T) {
@@ -60,7 +60,6 @@ func TestHanxiaoquanCardAndDetailKeepPosterBackups(t *testing.T) {
 	}
 }
 
-
 func TestHanxiaoquanWrapperBackgroundAndSrcsetPostersAreRetained(t *testing.T) {
 	fragment := `<div class="poster" style="background-image:url('/poster/background.webp')"><img data-srcset="/poster/small.jpg 320w, /poster/large.jpg 1200w" src="/loading.gif"></div>`
 	got := hanxiaoquanImageCandidates(fragment, "https://mirror.example")
@@ -90,5 +89,23 @@ func TestHanxiaoquanSelectedCategoryIsPreservedForPosterMatching(t *testing.T) {
 	}
 	if got := hanxiaoquanCategoryName("3"); got != "綜藝" {
 		t.Fatalf("variety category = %q, want 綜藝", got)
+	}
+}
+
+func TestHanxiaoquanNoteMetadata(t *testing.T) {
+	if got := hanxiaoquanNoteDate("2026-12-18"); got != "2026-12-18" {
+		t.Fatalf("note date = %q", got)
+	}
+	if got := hanxiaoquanNoteDate("更新至12集"); got != "" {
+		t.Fatalf("episode note must not become a date: %q", got)
+	}
+	if got := hanxiaoquanReleaseStatus("全24集"); got != "finished" {
+		t.Fatalf("release status = %q", got)
+	}
+	if got := hanxiaoquanReleaseStatus("更新至12集"); got != "ongoing" {
+		t.Fatalf("release status = %q", got)
+	}
+	if got := hanxiaoquanReleaseStatus("HD"); got != "" {
+		t.Fatalf("unknown status must stay empty: %q", got)
 	}
 }

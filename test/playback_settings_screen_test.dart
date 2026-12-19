@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -546,4 +547,61 @@ void main() {
     expect(action, 'cancel');
   });
 
+
+  testWidgets('keyboard shortcuts toggle and list show on desktop only', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppLayout(
+            television: false,
+            formFactor: FormFactor.window,
+            child: PlaybackSettingsScreen(
+              store: store,
+              portraitBlurSupported: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final finder = find.byKey(
+        const ValueKey('playback-keyboard-shortcuts-enabled'),
+      );
+      await tester.scrollUntilVisible(finder, 160);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(finder).value, isTrue);
+      expect(find.text('空白鍵／K'), findsOneWidget);
+      expect(find.text('J／L'), findsOneWidget);
+
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+      expect(store.playbackPreferences.keyboardShortcutsEnabled, isFalse);
+
+      // Television layout hides the desktop-only section.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppLayout(
+            television: true,
+            formFactor: FormFactor.television,
+            child: PlaybackSettingsScreen(
+              store: store,
+              portraitBlurSupported: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(finder, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 }

@@ -34,6 +34,7 @@ class PlayerControls extends StatefulWidget {
     this.panelOpen = false,
     this.onSeek,
     this.onPush,
+    this.pushBlocked = false,
     this.onPictureInPicture,
     this.onSettings,
     this.onAspectRatio,
@@ -70,6 +71,11 @@ class PlayerControls extends StatefulWidget {
   final bool panelOpen;
   final Future<void> Function(Duration)? onSeek;
   final Future<void> Function()? onPush;
+
+  /// Encrypted title: the cast entry stays visible and tappable but
+  /// is marked unavailable; tapping explains why instead of opening
+  /// device discovery.
+  final bool pushBlocked;
   final Future<void> Function()? onPictureInPicture;
   final Future<void> Function()? onSettings;
   final Future<void> Function(Rect anchorRect)? onAspectRatio;
@@ -845,13 +851,25 @@ class _PlayerControlsState extends State<PlayerControls> {
   Widget _toolGroup(List<Widget> children) =>
       Row(mainAxisSize: MainAxisSize.min, children: children);
 
-  Widget _castTool(Key key) => _toolIcon(
+  Widget _castTool(Key key) => _toolButton(
     key: key,
-    tooltip: '傳送播放（DLNA）',
-    icon: Icons.cast_rounded,
+    tooltip: widget.pushBlocked ? '不可投屏（加密內容）' : '傳送播放（DLNA）',
     onPressed: widget.enabled && widget.onPush != null
         ? () => _panel(widget.onPush!)
         : null,
+    child: widget.pushBlocked
+        ? const Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Icon(Icons.cast_rounded, size: 22),
+              Positioned(
+                right: -5,
+                bottom: -4,
+                child: Icon(Icons.block_rounded, size: 13),
+              ),
+            ],
+          )
+        : const Icon(Icons.cast_rounded, size: 22),
   );
 
   Widget _clusteredToolRow(List<Widget> tools) => Row(

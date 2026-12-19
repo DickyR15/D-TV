@@ -31,6 +31,35 @@ class CastDevice {
   }
 }
 
+/// Why an encrypted title cannot be cast, and the supported
+/// alternative. Shown before any device discovery so the user is not
+/// sent through a picker that can only fail.
+const encryptedCastBlockedTitle = '不可投屏';
+const encryptedCastBlockedMessage =
+    '此影片為加密內容（如紅果），Google Cast／DLNA 接收端無法解密播放，'
+    '因此不能投屏。\n\n'
+    '替代方式：改用「裝置互聯」——在電視盒或另一台裝置開啟 D-TV，'
+    '透過裝置互聯接續播放同一集；或改選非加密片源投屏。';
+
+Future<void> showEncryptedCastBlockedDialog(BuildContext context) =>
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text(encryptedCastBlockedTitle),
+        content: const Text(encryptedCastBlockedMessage),
+        actions: [
+          FilledButton(
+            key: const ValueKey('cast-blocked-confirm'),
+            // Autofocus so a TV remote can dismiss with OK/Enter
+            // immediately; Back also closes the dialog.
+            autofocus: true,
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+
 Future<CastDevice?> showCastDevicePicker(
   BuildContext context, {
   required Future<Map<String, dynamic>> discovery,

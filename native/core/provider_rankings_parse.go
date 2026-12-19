@@ -16,6 +16,36 @@ var rankingSourceID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 var errHongguoRankingIncomplete = errors.New("紅果榜單資料尚未完整回傳，請稍後重試")
 var errHongguoRankingFormat = errors.New("红果榜单格式或分页已变化，请稍后重试")
 
+// hongguoRankingShortPageError reports a coherent official page that simply
+// has fewer rows than the board's usual 20 (measured on the real-person
+// board: page 5 returned 19 rows with rank 97 missing, then 20 rows again
+// minutes later). It still matches errHongguoRankingIncomplete so the fetch
+// layer retries first; only when every retry stays short does the caller
+// accept the page as the official board instead of erroring forever.
+type hongguoRankingShortPageError struct {
+	page rankingPage
+}
+
+func (e *hongguoRankingShortPageError) Error() string {
+	return errHongguoRankingIncomplete.Error()
+}
+
+func (e *hongguoRankingShortPageError) Is(target error) bool {
+	return target == errHongguoRankingIncomplete
+}
+
+// A page missing more than half its rows is not a plausible official
+// snapshot; keep it a plain incomplete failure with no accept fallback.
+const hongguoRankingShortPageMinRows = 10
+
+func hongguoRankingShortPage(page rankingPage) (rankingPage, error) {
+	if len(page.Items) < hongguoRankingShortPageMinRows {
+		return rankingPage{}, errHongguoRankingIncomplete
+	}
+	page.Short = true
+	return page, &hongguoRankingShortPageError{page: page}
+}
+
 type hongguoRankingContent struct {
 	Success bool `json:"isSuccess"`
 	Rows    []struct {
@@ -99,10 +129,10 @@ func parseHongguoRanking(body string, board rankingBoard, page int) (rankingPage
 	// after the five-page preload. In that case, parse the actual page cards
 	// before accepting an incomplete API/loader payload. Keep this check scoped
 	// to the five-page top-100 window; smaller or single-page boards are valid.
+	// The official board itself also intermittently returns a short page
+	// (one rank missing), so a coherent short page is reported through
+	// hongguoRankingShortPage for bounded retry-then-accept handling.
 	expectsTwentyRows := page <= 5 && content.Pagination.TotalPages >= 5
-	if expectsTwentyRows && len(content.Rows) != 20 {
-		return parseHongguoRankingDocument(body, board, page, loader)
-	}
 	result := rankingPage{Items: make([]rankingItem, 0, len(content.Rows)), TotalPages: content.Pagination.TotalPages, HasMore: page < content.Pagination.TotalPages, UpdatedText: mapString(loader, "updatedText")}
 	seen := map[string]bool{}
 	previous := (page - 1) * 20
@@ -140,6 +170,19 @@ func parseHongguoRanking(body string, board rankingBoard, page int) (rankingPage
 	// Structured loader rows may contain all IDs and titles but omit poster
 	// URLs. Merge the matching lazy-loaded HTML card covers for this path too.
 	enrichHongguoRankingCoversFromBody(body, result.Items)
+	if expectsTwentyRows && len(result.Items) != 20 {
+		// Prefer the visible page cards when they recover the full page;
+		// otherwise keep whichever coherent short candidate has more rows.
+		document, documentErr := parseHongguoRankingDocument(body, board, page, loader)
+		if documentErr == nil {
+			return document, nil
+		}
+		var short *hongguoRankingShortPageError
+		if errors.As(documentErr, &short) && len(short.page.Items) > len(result.Items) {
+			return hongguoRankingShortPage(short.page)
+		}
+		return hongguoRankingShortPage(result)
+	}
 	return result, nil
 }
 

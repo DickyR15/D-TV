@@ -120,14 +120,22 @@ class LocalFiles {
   Future<void> _write(
     Directory directory,
     String name,
-    Object? value,
-  ) async {
+    Object? value, {
+    String? rawContent,
+  }) async {
     final file = _file(directory, name);
     await file.parent.create(recursive: true);
     final temporary = File('${file.path}.tmp');
     final backup = File('${file.path}.bak');
     if (await temporary.exists()) await temporary.delete();
-    await _persist(temporary, value);
+    if (rawContent != null) {
+      // Caller guarantees this is already-encoded JSON for this category;
+      // writing it verbatim avoids a decode/encode round-trip of a large
+      // retained record file on the UI isolate during playback.
+      await temporary.writeAsString(rawContent, flush: true);
+    } else {
+      await _persist(temporary, value);
+    }
     var movedOriginal = false;
     try {
       if (await file.exists()) {
@@ -200,6 +208,64 @@ class LocalFiles {
       }
       if (rollbackFailed) throw const LocalFilesRecoveryRequired();
       rethrow;
+    }
+  }
+
+  /// Writes exactly [names] (content from [next] / [rawNext]; a name in
+  /// neither is removed) without diffing against previous content. The
+  /// caller already knows these files changed, so this skips the
+  /// canonical-encode comparison [updateFiles] performs over every file —
+  /// that comparison dominated the cost of saving watch progress every
+  /// few seconds once the retained library grew. Previous primaries are
+  /// renamed aside first (metadata-only, no content read) so a failure
+  /// can roll back exactly; the .bak last-known-good copy is untouched.
+  Future<void> applyFiles(
+    Map<String, Object?> next,
+    Set<String> names, {
+    Map<String, String> rawNext = const {},
+  }) async {
+    final blocked = names.where(temporarilyUnavailableFiles.contains).toList();
+    if (blocked.isNotEmpty) {
+      throw LocalDataTemporarilyUnavailable(blocked);
+    }
+    final sorted = names.toList()..sort();
+    final setAside = <String>{};
+    for (final name in sorted) {
+      final file = _file(root, name);
+      final aside = File('${file.path}.rollback');
+      if (await aside.exists()) await aside.delete();
+      if (await file.exists()) {
+        await file.rename(aside.path);
+        setAside.add(name);
+      }
+    }
+    try {
+      for (final name in sorted) {
+        if (!next.containsKey(name) && !rawNext.containsKey(name)) {
+          await _removeFile(name);
+        } else {
+          await _write(root, name, next[name], rawContent: rawNext[name]);
+        }
+      }
+    } catch (_) {
+      var rollbackFailed = false;
+      for (final name in sorted.reversed) {
+        try {
+          final file = _file(root, name);
+          if (await file.exists()) await file.delete();
+          if (setAside.contains(name)) {
+            await File('${file.path}.rollback').rename(file.path);
+          }
+        } catch (_) {
+          rollbackFailed = true;
+        }
+      }
+      if (rollbackFailed) throw const LocalFilesRecoveryRequired();
+      rethrow;
+    }
+    for (final name in setAside) {
+      final aside = File('${_file(root, name).path}.rollback');
+      if (await aside.exists()) await aside.delete();
     }
   }
 

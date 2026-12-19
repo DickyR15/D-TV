@@ -29,7 +29,7 @@ func TestPureCoreFirstLaunchImportAndDefaultEnable(t *testing.T) {
 	root := t.TempDir()
 	status := importPureCorePresets(root)
 	modules, _ := status["modules"].([]any)
-	if len(modules) != 1 {
+	if len(modules) != 4 {
 		t.Fatalf("modules = %v", status)
 	}
 	entry, _ := modules[0].(map[string]any)

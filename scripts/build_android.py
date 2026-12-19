@@ -42,6 +42,11 @@ parser.add_argument(
     action="store_true",
     help="只在候選版開放手動 MPV 原生 SurfaceView 實驗。",
 )
+parser.add_argument(
+    "--tv-startup-sync",
+    action="store_true",
+    help="1.0.10 候選版首次 Android TV MPV Embed 起播同步測試。",
+)
 parser.add_argument("--build-name", help="覆寫 Android app versionName。")
 parser.add_argument("--build-number", help="覆寫 Android app versionCode。")
 add_variant_argument(parser)
@@ -98,6 +103,8 @@ build_args = [
 ]
 if options.native_surface_test:
     build_args.append("--dart-define=DTV_NATIVE_SURFACE_TEST=true")
+if options.tv_startup_sync:
+    build_args.append("--dart-define=DTV_TV_STARTUP_SYNC=true")
 if not options.universal:
     build_args.append("--split-per-abi")
 build_args += [

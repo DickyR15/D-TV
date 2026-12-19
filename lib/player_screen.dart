@@ -26,6 +26,7 @@ import 'models.dart';
 import 'playback_loader.dart';
 import 'playback_preloader.dart';
 import 'playback_recovery.dart';
+import 'playback_sustained_buffering.dart';
 import 'playback_failure_panel.dart';
 import 'android_tv_video_recovery.dart';
 import 'android_tv_memory.dart';
@@ -35,6 +36,7 @@ import 'windows_egl_recovery.dart';
 import 'playback_controls_visibility.dart';
 import 'playback_preferences.dart';
 import 'playback_startup_visibility.dart';
+import 'playback_startup_sync.dart';
 import 'playback_lifecycle_policy.dart';
 import 'portrait_blur_policy.dart';
 import 'luna_exo_player.dart';
@@ -42,6 +44,7 @@ import 'player_controls.dart';
 import 'player_interactions.dart';
 import 'player_gesture_policy.dart';
 import 'player_menu.dart';
+import 'episode_browser.dart';
 import 'television_controls.dart';
 import 'widgets.dart';
 import 'ui_localization.dart';
@@ -62,6 +65,8 @@ const _androidPlayerEngine = String.fromEnvironment(
 // Never leave the loading overlay spinning indefinitely if MPV does not
 // complete the file-open future for an unavailable or stalled upstream stream.
 const _playbackOpenTimeout = Duration(seconds: 10);
+// Explicit candidate-build experiment; other artifacts retain the old start.
+const _androidTvStartupSyncTrial = bool.fromEnvironment('DTV_TV_STARTUP_SYNC');
 const _playbackCleanupTimeout = Duration(seconds: 5);
 const _playbackStopTimeout = Duration(seconds: 4);
 const _playbackReleaseTimeout = Duration(seconds: 3);
@@ -169,6 +174,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   double? _lanFirstPosition;
   String? _savedProgressKey;
   final _health = PlaybackHealth();
+  final _sustainedBuffering = PlaybackSustainedBuffering();
+  bool _bufferRecoveryActive = false;
+  int? _bufferRecoveryQuality;
   Timer? _saveTimer;
   Timer? _healthTimer;
   Timer? _syncDiagnosticTimer;
@@ -193,6 +201,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   late final int _profileEpoch;
   int _openedIndex = -1;
   int _generation = 0;
+  final _startupSyncGate = PlaybackStartupSyncGate();
+  static final _startupSyncSession = PlaybackStartupSyncSession();
   int _requestedQuality = 0;
   bool _loading = true;
   bool _forceOnline = false;
@@ -347,6 +357,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     desktopAlwaysOnTop: widget.store.playbackPreferences.desktopAlwaysOnTop,
     showTelevisionClock: _showTelevisionClock,
     autoFullscreen: widget.store.playbackPreferences.autoFullscreen,
+    stripAds: widget.store.playbackPreferences.stripAds,
+    keyboardShortcutsEnabled:
+        widget.store.playbackPreferences.keyboardShortcutsEnabled,
+    pictureInPictureEnabled:
+        widget.store.playbackPreferences.pictureInPictureEnabled,
   );
   int get _actualVideoQuality =>
       videoQualityShortEdge(videoDisplaySize(_player.state.videoParams)) ?? 0;
@@ -657,12 +672,18 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (next < 0) return '已經是第一集';
         if (next >= widget.detail.episodes.length) return '已經是最後一集';
         unawaited(_play(next));
-        return '第 ${widget.detail.episodes[next].number} 集';
+        return episodeOptionLabel(widget.detail.episodes[next]);
       },
     );
     _playerFocus.addListener(() {
       if (!_playerFocus.hasPrimaryFocus && !_closed) _interactions.cancel();
     });
+    // Player shortcuts must work on desktop even after the user clicks
+    // an episode/control button, which moves primary focus away from
+    // the player surface. A hardware-keyboard handler sees keys before
+    // focus dispatch; _playerHardwareKey guards television, open
+    // panels/dialogs and text input so typing is never hijacked.
+    HardwareKeyboard.instance.addHandler(_playerHardwareKey);
     _configurePictureInPicture();
     _subscriptions.add(
       _player.stream.error.listen((error) {
@@ -890,6 +911,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _healthTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_closed || !_acceptErrors || _loading || _error != null) {
         _windowsEglRecovery.reset();
+        _sustainedBuffering.reset();
         return;
       }
       final state = _player.state;
@@ -950,9 +972,44 @@ class _PlayerScreenState extends State<PlayerScreen>
         _recovery.reset();
         _recoveryBudgetPendingReset = false;
         _recoveryStability.reset();
+        _bufferRecoveryActive = false;
         DiaryService.add(
           '[Recovery] budget_reset_after_stable_playback generation=$_generation stable_seconds=${PlaybackRecoveryStability.stablePlaybackDuration.inSeconds}',
         );
+      }
+      final plan = _plan;
+      // This trial addresses the recorded Android TV Hongguo starvation.
+      // Other sources, local files, casting and decoder recovery stay on
+      // the existing health policy.
+      if (_sustainedBuffering.observe(
+        eligible: Platform.isAndroid && _television &&
+            widget.detail.drama.source == 'hongguo' &&
+            plan != null && !plan.local && !plan.fullEpisodeUnverified &&
+            widget.handoff == null &&
+            _nativeTvSurface == null &&
+            !_androidTvVideoFailed &&
+            _openedIndex == _index &&
+            widget.store.profileEpoch == _profileEpoch &&
+            !widget.store.locked &&
+            _foreground && _playIntent && !state.completed &&
+            (state.playing || state.buffering),
+        now: now,
+        position: state.position,
+        duration: state.duration,
+        buffer: state.buffer,
+        buffering: state.buffering,
+        rate: state.rate,
+      )) {
+        _bufferRecoveryActive = true;
+        HongguoStarvedHosts.shared.record(plan?.url ?? '');
+        DiaryService.add(
+          '[Recovery] sustained_buffering generation=$_generation '
+          'positionMs=${state.position.inMilliseconds} '
+          'bufferEndMs=${state.buffer.inMilliseconds} '
+          'starvedHost=${HongguoStarvedHosts.hostOf(plan?.url ?? '')}',
+        );
+        unawaited(_recover(reason: 'sustained_buffering'));
+        return;
       }
       final routeIndex = _plan?.routeIndex ?? 0;
       if (_health.stalled(
@@ -1843,6 +1900,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _enhancement.setForeground(_foreground);
     _syncPreload();
     _health.reset();
+    _sustainedBuffering.reset();
     _windowsEglRecovery.reset();
     if (!visible) _interactions.cancel();
     if (pauseWhenHidden &&
@@ -2079,7 +2137,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                             Expanded(
                               child: Text(
                                 uiTraditional(
-                                  '${widget.detail.drama.title} · 第 ${widget.detail.episodes[_index].number} 集',
+                                  '${widget.detail.drama.title} · ${episodeOptionLabel(widget.detail.episodes[_index])}',
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -2402,7 +2460,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       LanPlaybackHost(
         identity: _lanIdentity,
         title:
-            '${uiTraditional(widget.detail.drama.title)} · 第 ${widget.detail.episodes[_index].number} 集',
+            '${uiTraditional(widget.detail.drama.title)} · ${episodeOptionLabel(widget.detail.episodes[_index])}',
         stop: _stopForLan,
       ),
     );
@@ -2459,6 +2517,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _interactions.cancel();
       _enhancement.suspend();
       _health.reset();
+      _sustainedBuffering.reset();
       await _player.pause().timeout(
         _playbackStopTimeout,
         onTimeout: () =>
@@ -2467,6 +2526,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       await _saveProgressForPlayback(flush: true, reason: 'lan_handoff');
     });
   }
+
+  /// Encrypted (CENC) playback: Cast/DLNA receivers cannot decrypt,
+  /// so the cast entry is marked 不可投屏 up front and tapping it
+  /// explains why instead of starting device discovery.
+  bool get _castBlocked => _plan?.decryptionKey.isNotEmpty ?? false;
 
   Future<void> _pushToDevice() async {
     if (_panelOpen ||
@@ -2478,6 +2542,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     // iOS投屏入口已依需求移除；裝置互聯僅負責收藏與觀看進度同步。
     if (Platform.isIOS) return;
+    if (_castBlocked) {
+      _interactions.cancel();
+      setState(() => _panelOpen = true);
+      try {
+        await showEncryptedCastBlockedDialog(context);
+      } finally {
+        if (mounted && !_closed) setState(() => _panelOpen = false);
+      }
+      return;
+    }
     final generation = _generation;
     final index = _index;
     bool current() =>
@@ -2574,13 +2648,13 @@ class _PlayerScreenState extends State<PlayerScreen>
           throw StateError('目前片源無法取得可投放的播放網址');
         }
         if (plan.local || plan.decryptionKey.isNotEmpty) {
-          throw StateError('此影片需要本機播放或解密，目前無法使用 Google Cast');
+          throw StateError('此影片為加密內容（如紅果），Google Cast/DLNA 無法解密播放；請改用裝置互聯在另一台裝置的 D-TV 接續播放，或改選非加密片源投屏');
         }
         await GoogleCastController.instance.play(
           deviceJson: device.payload,
           plan: plan,
           title:
-              '${uiTraditional(widget.detail.drama.title)} · 第 ${widget.detail.episodes[index].number} 集',
+              '${uiTraditional(widget.detail.drama.title)} · ${episodeOptionLabel(widget.detail.episodes[index])}',
           startMs: startMs,
         );
       } else {
@@ -3119,8 +3193,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         Platform.isAndroid &&
         const {'hongguo', 'redfruit'}.contains(widget.detail.drama.source);
     final duoduoSource = widget.detail.drama.source == 'duoduo';
-    final guipianSource = widget.detail.drama.source == 'guipian';
-    final multiRouteRecovery = duoduoSource || guipianSource;
+    final multiRouteRecovery = duoduoSource;
+    final fallbackQuality = _bufferRecoveryActive
+        ? lowerBufferRecoveryQuality(current, requestedQuality: _requestedQuality)
+        : null;
     final action = androidVideoFailure || current.local
         ? PlaybackRecoveryAction.stop
         : _recovery.next(
@@ -3128,7 +3204,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             // Duoduo and Guipian can retain a stale stream session after
             // route changes. Try two alternates, refresh once, then recreate
             // the player once; recoveryRestarted prevents a restart loop.
+            allowLowerQuality: fallbackQuality != null,
             allowPlayerRecreate:
+                !_bufferRecoveryActive &&
                 !androidRedFruit &&
                 !widget.recoveryRestarted &&
                 widget.handoff == null &&
@@ -3148,6 +3226,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     DiaryService.add(
       '[Recovery] start reason=$reason action=${action.name} generation=$_generation route=${current.routeIndex}/${current.routeCount} session=${playbackDiagnosticId(current.session)} position=${_player.state.position.inMilliseconds} duration=${_player.state.duration.inMilliseconds} buffering=${_player.state.buffering}',
     );
+    if (action == PlaybackRecoveryAction.lowerQuality) {
+      _bufferRecoveryQuality = fallbackQuality;
+      DiaryService.add(
+        '[Recovery] temporary_quality=${fallbackQuality} '
+        'generation=$_generation preference=$_requestedQuality',
+      );
+    }
     if (action == PlaybackRecoveryAction.recreatePlayer) {
       // An EGL initialization warning alone is not sufficient evidence: many
       // streams subsequently decode successfully. Use software only on the
@@ -3203,7 +3288,9 @@ class _PlayerScreenState extends State<PlayerScreen>
               ? widget.allowOnlineFallback
                     ? '本機影片讀取失敗，請重試；也可以手動改為線上播放。'
                     : '本機影片讀取失敗，請重試或改為線上播放。'
-              : '自動恢復未成功，請檢查網路後重試，也可換一集或選擇其他畫質選項。';
+              : _bufferRecoveryActive
+                  ? '串流速度持續不足，已停止自動重試。請稍後重試或選擇其他畫質／集數。'
+                  : '自動恢復未成功，請檢查網路後重試，也可換一集或選擇其他畫質選項。';
           final detail = _lastPlaybackError;
           _error = detail == null || detail.isEmpty
               ? summary
@@ -3375,6 +3462,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _playIntent = !_player.state.playing;
     if (_playIntent) _enhancement.mediaReady();
     _health.reset();
+    _sustainedBuffering.reset();
     _windowsEglRecovery.reset();
     if (_playIntent && _player.state.completed) {
       unawaited(_play(_index));
@@ -3573,11 +3661,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!recoveringStartup) _showLoadingOverlay = false;
     _actualPlaybackInfo = '等待播放器回報';
     _health.reset();
+    _sustainedBuffering.reset();
     _recoveryStability.reset();
     _recoveryBudgetPendingReset = recoveryAction != null;
     if (recoveryAction == null) {
       _recovery.reset();
       _recoveryBudgetPendingReset = false;
+      _bufferRecoveryActive = false;
+      _bufferRecoveryQuality = null;
       _playIntent = playWhenReady;
     }
     _resumePosition = position;
@@ -3595,6 +3686,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _loadingMessage = switch (recoveryAction) {
         PlaybackRecoveryAction.alternative => '正在切換備用線路',
         PlaybackRecoveryAction.refresh => '正在重新取得播放網址',
+        PlaybackRecoveryAction.lowerQuality => '串流速度不足，正在嘗試較低畫質',
         _ => _nativeTvSurface != null
             ? '正在準備 SurfaceView 硬解測試'
             : recoveringStartup ? '正在切換相容解碼方式' : '正在準備播放',
@@ -3668,7 +3760,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         warmedTransferred = true;
         prepared = await _loader.use(warmed);
       } else {
-        final forceRefresh = recoveryAction == PlaybackRecoveryAction.refresh;
+        final forceRefresh = recoveryAction == PlaybackRecoveryAction.refresh ||
+            recoveryAction == PlaybackRecoveryAction.lowerQuality;
         if (forceRefresh) {
           DiaryService.add(
             '[Recovery] force_refresh_resolve generation=$ticket episode=${widget.detail.episodes[index].number}',
@@ -3677,7 +3770,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         prepared = await _loader.load(
           widget.detail.drama,
           widget.detail.episodes[index],
-          quality: _requestedQuality,
+          quality: _bufferRecoveryQuality ?? _requestedQuality,
           localOnly: widget.localOnly,
           // A route list exhausted or returned invalid MP4 headers. Resolve
           // this episode again with force=true instead of reusing the old plan.
@@ -3911,6 +4004,30 @@ class _PlayerScreenState extends State<PlayerScreen>
         playbackStage = 'player_open';
         final openClock = Stopwatch()..start();
         final initialPosition = playbackInitialPosition(plan, position);
+        final video = _video;
+        final requestedPlay = _foreground && _playIntent;
+        final startupSync = _startupSyncGate.take(
+          enabled: _androidTvStartupSyncTrial && _startupSyncSession.available,
+          androidTvEmbed: Platform.isAndroid &&
+              _television &&
+              _androidTvVideoPath == AndroidTvVideoPath.embed &&
+              platform is NativePlayer &&
+              video != null,
+          normalStart: recoveryAction == null &&
+              widget.previousAndroidPlayerDisposed == null &&
+              !widget.recoveryRestarted &&
+              widget.handoff == null &&
+              !widget.desktopMiniPlayer &&
+              widget.playerFactory == null &&
+              widget.videoBuilder == null,
+          foreground: _foreground,
+          playIntent: _playIntent,
+        );
+        DiaryService.add(
+          '[PlayStartup] generation=$ticket episode=$index '
+          'initialPositionMs=${(initialPosition * 1000).round()} '
+          'requestedPlay=$requestedPlay startupSync=$startupSync',
+        );
         _suppressVolumePersistence = !_television;
         try {
           await _player
@@ -3922,7 +4039,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ? Duration(milliseconds: (initialPosition * 1000).round())
                       : null,
                 ),
-                play: _foreground && _playIntent,
+                play: _foreground && _playIntent && !startupSync,
               )
               .timeout(
                 _playbackOpenTimeout,
@@ -3959,6 +4076,44 @@ class _PlayerScreenState extends State<PlayerScreen>
         DiaryService.add(
           '[PlaybackStage] generation=$ticket stage=$playbackStage result=ok elapsedMs=$openMs firstFrameVerified=false',
         );
+        if (startupSync && video != null) {
+          playbackStage = 'startup_frame_wait';
+          final gateClock = Stopwatch()..start();
+          final result = await finishPlaybackStartup(
+            waitForFrame: () async {
+              // A controller's first-frame hint is only valid on its first
+              // open. Give Flutter a composition frame as well; neither
+              // dimensions nor this hint prove a physical display scanout.
+              await video.waitUntilFirstFrameRendered;
+              await WidgetsBinding.instance.endOfFrame;
+            },
+            canResume: () =>
+                mounted &&
+                !_closed &&
+                ticket == _generation &&
+                _foreground &&
+                _playIntent &&
+                !_androidTvVideoFailed &&
+                _acceptErrors &&
+                widget.store.profileEpoch == _profileEpoch &&
+                !widget.store.locked,
+            isPlaying: () => _player.state.playing,
+            resume: () async {
+              DiaryService.add(
+                '[PlayStartup] generation=$ticket resume_same_media '
+                'positionMs=${_player.state.position.inMilliseconds}',
+              );
+              await _player.play().timeout(_playbackPropertyTimeout);
+            },
+          );
+          _startupSyncSession.record(result);
+          DiaryService.add(
+            '[PlayStartup] generation=$ticket result=${result.name} '
+            'elapsedMs=${gateClock.elapsedMilliseconds} '
+            'trialAvailable=${_startupSyncSession.available}',
+          );
+          if (_closed || ticket != _generation) return;
+        }
         final effectiveResolverMs = warmed != null
             ? preloadResolveMs
             : resolveMs;
@@ -3973,6 +4128,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         _enhancement.mediaReady();
         _attachLanPlayback();
         _health.reset();
+        _sustainedBuffering.reset();
         try {
           await _interactions.applySpeed().timeout(
             _playbackSpeedTimeout,
@@ -4917,6 +5073,42 @@ class _PlayerScreenState extends State<PlayerScreen>
       child: child,
     );
 
+  /// Desktop/mobile player shortcuts (Space/K, J/L, arrows, F, M,
+  /// PageUp/PageDown on Windows/macOS). Returns true when handled so
+  /// the key is not also delivered to a focused button or slider.
+  bool _playerHardwareKey(KeyEvent event) {
+    if (_closed || !mounted) return false;
+    final primary = FocusManager.instance.primaryFocus;
+    if (!playerShortcutKeyAllowed(
+      enabled: widget.store.playbackPreferences.keyboardShortcutsEnabled,
+      television: _television,
+      panelOpen: _panelOpen,
+      routeCurrent: ModalRoute.of(context)?.isCurrent ?? true,
+      editingText:
+          primary?.context?.findAncestorWidgetOfExactType<EditableText>() !=
+          null,
+    )) {
+      return false;
+    }
+    if ((Platform.isWindows || Platform.isMacOS) &&
+        event is KeyDownEvent &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        !HardwareKeyboard.instance.isMetaPressed) {
+      if (event.logicalKey == LogicalKeyboardKey.pageUp) {
+        if (_index > 0) unawaited(_play(_index - 1));
+        return true;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.pageDown) {
+        if (_index + 1 < widget.detail.episodes.length) {
+          unawaited(_play(_index + 1));
+        }
+        return true;
+      }
+    }
+    return _interactions.key(event) == KeyEventResult.handled;
+  }
+
   Widget _buildPlayerMenu(
     BuildContext menuContext,
     PlayerMenuSection section, {
@@ -5147,6 +5339,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final ticket = ++_seekSequence;
     final generation = _generation;
     _resetAndroidTvFallbackSync();
+    _sustainedBuffering.reset();
     _enhancement.ignorePerformance();
     var succeeded = false;
     try {
@@ -5155,7 +5348,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     } catch (_) {
       _notice('跳轉失敗，請重試');
     } finally {
-      if (!_closed && ticket == _seekSequence && generation == _generation) {}
+      if (!_closed && ticket == _seekSequence && generation == _generation) {
+        _sustainedBuffering.reset();
+      }
     }
   }
 
@@ -5774,6 +5969,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
       AppDevice.channel.setMethodCallHandler(null);
     }
+    HardwareKeyboard.instance.removeHandler(_playerHardwareKey);
     _interactions.dispose();
     _playerFocus.dispose();
     _menuRevision.dispose();
@@ -5920,32 +6116,6 @@ class _PlayerScreenState extends State<PlayerScreen>
         },
         child: Focus(
           focusNode: _playerFocus,
-          onKeyEvent: (_, event) {
-            if (_television ||
-                _panelOpen ||
-                !_playerFocus.hasPrimaryFocus ||
-                !(ModalRoute.of(context)?.isCurrent ?? true)) {
-              return KeyEventResult.ignored;
-            }
-            if ((Platform.isWindows || Platform.isMacOS) &&
-                event is KeyDownEvent &&
-                !_television &&
-                !_panelOpen &&
-                _playerFocus.hasPrimaryFocus &&
-                (ModalRoute.of(context)?.isCurrent ?? true)) {
-              if (event.logicalKey == LogicalKeyboardKey.pageUp) {
-                if (_index > 0) unawaited(_play(_index - 1));
-                return KeyEventResult.handled;
-              }
-              if (event.logicalKey == LogicalKeyboardKey.pageDown) {
-                if (_index + 1 < widget.detail.episodes.length) {
-                  unawaited(_play(_index + 1));
-                }
-                return KeyEventResult.handled;
-              }
-            }
-            return _interactions.key(event);
-          },
           autofocus: !_television,
           canRequestFocus: !_television,
           skipTraversal: _television,
@@ -6292,8 +6462,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         ? televisionTheme(AppTheme.dark)
         : AppTheme.dark;
     final title = uiTraditional(
-      '${uiTraditional(widget.detail.drama.title)} · 第 ${widget.detail.episodes[_index].number} 集'
+      '${uiTraditional(widget.detail.drama.title)} · ${episodeOptionLabel(widget.detail.episodes[_index])}'
       '${_plan?.local == true ? ' · 本機' : ''}'
+      '${_castBlocked ? ' · 不可投屏' : ''}'
       '${widget.detail.episodes[_index].vip ? ' · VIP 試看' : ''}',
     );
     final hideOverlayForPictureInPicture =
@@ -6325,6 +6496,13 @@ class _PlayerScreenState extends State<PlayerScreen>
             onEpisodes: () => _televisionEpisodes(context),
             onSettings: () => _televisionSettings(context),
             onBack: _back,
+            onPush:
+                !Platform.isIOS &&
+                    widget.mediaId == null &&
+                    !widget.desktopMiniPlayer
+                ? _pushToDevice
+                : null,
+            pushBlocked: _castBlocked,
           )
         : PlayerControls(
             player: _player,
@@ -6375,6 +6553,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     !widget.desktopMiniPlayer
                 ? _pushToDevice
                 : null,
+            pushBlocked: _castBlocked,
             onPictureInPicture: _canUsePictureInPicture
                 ? _enterPictureInPicture
                 : _desktopMiniPlayerSupported

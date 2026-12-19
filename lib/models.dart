@@ -2,18 +2,32 @@ import 'dart:convert';
 
 import 'app_build.dart';
 
+/// Content grouping for the source switcher sheet. Restricted
+/// （限制級） sources only appear there when enabled and authorized for
+/// the current profile; they are never merged into 影視.
+enum SourceContentKind { normal, shortDrama, restrictedShortDrama, restricted }
+
 class SourceSite {
-  const SourceSite(this.id, this.name, this.description, {this.adult = false});
+  const SourceSite(
+    this.id,
+    this.name,
+    this.description, {
+    this.adult = false,
+    this.contentKind = SourceContentKind.normal,
+  });
   final String id;
   final String name;
   final String description;
 
   /// True only when the provider itself is explicitly adult-oriented.
   final bool adult;
+  final SourceContentKind contentKind;
   bool get onlineSearch => id == 'hongguo' || pagedSearch;
   bool get pagedSearch =>
       id == 'hongguo' ||
-      id == 'guipian' ||
+      id == 'fourkvm' ||
+      id == 'kkys' ||
+      id == 'xykk' ||
       id == 'huangju' ||
       id == 'yeguo' ||
       id == 'dsd' ||
@@ -48,43 +62,100 @@ class SourceSite {
   /// id, same name, same `hongguo:<seriesId>` drama identity as the former
   /// built-in provider, so favorites and history carry over. There is no
   /// separate JS source entry and no native fallback.
-  static const hongguo = SourceSite('hongguo', '紅果', '短劇 · 漫劇 · AI 劇');
-  static const dsd = SourceSite('dsd', '帝果', '影片分類 · 線上搜尋');
+  static const hongguo = SourceSite(
+    'hongguo',
+    '紅果',
+    '短劇 · 漫劇 · AI 劇',
+    contentKind: SourceContentKind.shortDrama,
+  );
+  static const dsd = SourceSite(
+    'dsd',
+    '帝果',
+    '影片分類 · 線上搜尋',
+    contentKind: SourceContentKind.restricted,
+  );
   static const duoduo = SourceSite('duoduo', '多多追劇', '電影 · 電視劇 · 動漫 · 綜藝');
   static const hanxiaoquan = SourceSite(
     'hanxiaoquan',
     '韓小圈',
     '韓劇 · 韓國電影 · 綜藝節目 · 動畫',
   );
-  static const guipian = SourceSite('guipian', '鬼片', '恐怖片 · 電影 · 電視劇 · 動畫');
-  static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 影集 · 動畫 · 綜藝');
+  static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 電視劇 · 動漫 · 綜藝');
+  static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動漫');
+  static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
+  static const xykk = SourceSite(
+    'xykk',
+    '小鴨看看',
+    '動漫 · 電影 · 電視劇 · 綜藝 · 短劇',
+  );
   static const chaoliu = SourceSite(
     'chaoliu',
     'chaoliu',
     '分類 · 搜尋 · 多畫質播放',
     adult: true,
+    contentKind: SourceContentKind.restricted,
   );
   static const missav = SourceSite(
     'missav',
     'MissAV',
     '分類 · 搜尋 · 播放',
     adult: true,
+    contentKind: SourceContentKind.restricted,
   );
 
-  /// 預設開啟的一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。
-  static const primaryValues = [hongguo, hanxiaoquan, guipian, duoduo, ikanbot];
+  /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
+  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
+  /// 站源 sheet 分組：進階片源依限制級短劇（黃果影片/黃果AI/野果/
+  /// 黃豆/劇果）與限制級（MissAV/ppp/madou/chaoliu/帝果）兩組排在下方。
   static const restrictedValues = [
-    SourceSite('huangdou', '黃豆', '精選短劇'),
-    SourceSite('huangju', '劇果', '熱門 · 最新 · 短劇分類'),
-    SourceSite('yeguo', '野果', '短劇分類 · 線上搜尋'),
+    SourceSite(
+      'huangdou',
+      '黃豆',
+      '精選短劇',
+      contentKind: SourceContentKind.restrictedShortDrama,
+    ),
+    SourceSite(
+      'huangju',
+      '劇果',
+      '熱門 · 最新 · 短劇分類',
+      contentKind: SourceContentKind.restrictedShortDrama,
+    ),
+    SourceSite(
+      'yeguo',
+      '野果',
+      '短劇分類 · 線上搜尋',
+      contentKind: SourceContentKind.restrictedShortDrama,
+    ),
     dsd,
-    SourceSite('huangguo-video', '黃果影片', '影片與劇集'),
-    SourceSite('huangguoai', '黃果 AI', 'AI 短劇'),
+    SourceSite(
+      'huangguo-video',
+      '黃果影片',
+      '影片與劇集',
+      contentKind: SourceContentKind.restrictedShortDrama,
+    ),
+    SourceSite(
+      'huangguoai',
+      '黃果 AI',
+      'AI 短劇',
+      contentKind: SourceContentKind.restrictedShortDrama,
+    ),
     missav,
-    SourceSite('ppp', 'ppp', '分類 · 搜尋 · 播放', adult: true),
-    SourceSite('madou', 'madou', '分類 · 搜尋 · 多線播放', adult: true),
+    SourceSite(
+      'ppp',
+      'ppp',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'madou',
+      'madou',
+      '分類 · 搜尋 · 多線播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
     chaoliu,
   ];
 
@@ -96,6 +167,12 @@ class SourceSite {
     // 僅保留舊紀錄的身分與名稱對照。
     SourceSite('heitao', '黑桃', '已停止提供新目錄；保留舊紀錄相容性'),
     SourceSite('supjav', 'SupJav', '已停止提供新目錄；保留舊紀錄相容性', adult: true),
+    // 鬼片站已失效（2026-12-17 實測列表/詳情為空殼頁），移除入口；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照。
+    SourceSite('guipian', '鬼片', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 極速追劇站 TLS 後空回應、無 HTTP 回應（2026-12-18 雙網路實測），
+    // 無法驗證播放，移除入口；僅保留舊收藏/歷史紀錄的身分與名稱對照。
+    SourceSite('jisuzhuiju', '極速追劇', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -144,6 +221,35 @@ class CatalogCategory {
       );
 }
 
+/// One remote sort/filter group offered by a source (kkys/fourkvm module
+/// filters). Option ids are the site's own values, forwarded verbatim.
+class CatalogFilterOption {
+  const CatalogFilterOption(this.id, this.name);
+  final String id;
+  final String name;
+  factory CatalogFilterOption.fromJson(Map<String, dynamic> json) =>
+      CatalogFilterOption(
+        json['id'] as String? ?? '',
+        json['name'] as String? ?? '',
+      );
+}
+
+class CatalogFilterGroup {
+  const CatalogFilterGroup(this.id, this.name, this.options);
+  final String id;
+  final String name;
+  final List<CatalogFilterOption> options;
+  factory CatalogFilterGroup.fromJson(Map<String, dynamic> json) =>
+      CatalogFilterGroup(
+        json['id'] as String? ?? '',
+        json['name'] as String? ?? '',
+        [
+          for (final row in json['options'] as List? ?? const [])
+            CatalogFilterOption.fromJson(Map<String, dynamic>.from(row as Map)),
+        ],
+      );
+}
+
 int intValue(Object? value) =>
     value is num ? value.toInt() : int.tryParse('$value') ?? 0;
 
@@ -167,6 +273,27 @@ bool _isZeroMetric(String value) {
   return double.tryParse(normalized) == 0;
 }
 
+/// Normalizes a stored drama category for display and local filtering:
+/// free-form junk （影視/未分類） from manifest preset sources is dropped,
+/// the removed 影集 label maps to the source's series category, and the
+/// anime category reads 動漫 for the sources that use that wording.
+/// Saved favorites/history and old catalog caches pass through here.
+String normalizedDramaCategory(String source, String category) {
+  final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source) &&
+      const {'影視', '影视', '未分類', '未分类'}.contains(compact)) {
+    return '';
+  }
+  if (compact == '影集' && source == 'kkys') return '連續劇';
+  if (compact == '影集' && source == 'ikanbot') return '電視劇';
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot'}
+          .contains(source) &&
+      const {'動畫', '动画'}.contains(compact)) {
+    return '動漫';
+  }
+  return category;
+}
+
 class Drama {
   const Drama({
     required this.id,
@@ -187,6 +314,7 @@ class Drama {
     bool? vip,
     this.heat = '',
     this.views = '',
+    this.score = '',
     this.onlineDate = '',
     this.tags = const [],
     this.releaseStatus = '',
@@ -222,6 +350,7 @@ class Drama {
   bool get vip => vipStatus == true;
   final String heat;
   final String views;
+  final String score;
 
   /// Returns the playback count only when it contains a non-zero value.
   /// Older cache files may store this field as either a number or a string;
@@ -269,11 +398,10 @@ class Drama {
           .toList(growable: false),
       episodes: intValue(json['episodes']),
       episodesVerified: json['episodesVerified'] == true,
-      category:
-          originalSource == 'duoduo' &&
-              const {'影視', '影视'}.contains(json['category'])
-          ? ''
-          : json['category'] as String? ?? '',
+      category: normalizedDramaCategory(
+        originalSource,
+        json['category'] as String? ?? '',
+      ),
       doubanId: json['doubanId'] as String? ?? '',
       imdbId: json['imdbId'] as String? ?? '',
       vip: json['vip'] == true
@@ -285,6 +413,7 @@ class Drama {
           : null,
       heat: json['heat']?.toString() ?? '',
       views: json['views']?.toString() ?? '',
+      score: json['score']?.toString() ?? '',
       onlineDate: json['onlineDate'] as String? ?? '',
       tags: (json['tags'] as List? ?? const []).whereType<String>().toList(),
       releaseStatus: json['releaseStatus'] as String? ?? '',
@@ -311,6 +440,7 @@ class Drama {
     'vip': vipStatus,
     'heat': heat,
     'views': views,
+    'score': score,
     'onlineDate': onlineDate,
     'tags': tags,
     'releaseStatus': releaseStatus,
@@ -336,6 +466,7 @@ class Drama {
     vip: vipStatus,
     heat: heat,
     views: views,
+    score: score,
     onlineDate: onlineDate,
     tags: tags,
     releaseStatus: releaseStatus,
@@ -366,6 +497,7 @@ class Drama {
     vip: vipStatus,
     heat: heat,
     views: views,
+    score: score,
     onlineDate: onlineDate,
     tags: tags,
     releaseStatus: releaseStatus,
@@ -385,10 +517,11 @@ class Drama {
       'AI漫劇',
       'AI 漫劇',
     };
-    final currentCategory =
-        source == 'duoduo' && const {'影視', '影视'}.contains(category)
-        ? ''
-        : category;
+    final currentCategory = normalizedDramaCategory(source, category);
+    final freshCategory = normalizedDramaCategory(
+      fresh.source.isEmpty ? source : fresh.source,
+      fresh.category,
+    );
     final mergedCoverCandidates = <String>[];
     final seenCoverCandidates = <String>{};
     for (final candidate in [
@@ -440,17 +573,18 @@ class Drama {
                 fresh.episodesVerified ||
                 (fresh.episodes > 0 && fresh.source != 'hongguo'),
       category:
-          fresh.category.isEmpty ||
-              genericCategories.contains(fresh.category) &&
+          freshCategory.isEmpty ||
+              genericCategories.contains(freshCategory) &&
                   currentCategory.isNotEmpty &&
                   !genericCategories.contains(currentCategory)
           ? currentCategory
-          : fresh.category,
+          : freshCategory,
       doubanId: fresh.doubanId.isEmpty ? doubanId : fresh.doubanId,
       imdbId: fresh.imdbId.isEmpty ? imdbId : fresh.imdbId,
       vip: fresh.vipStatus ?? vipStatus,
       heat: fresh.heat.isEmpty ? heat : fresh.heat,
       views: fresh.views.isEmpty ? views : fresh.views,
+      score: fresh.score.isEmpty ? score : fresh.score,
       onlineDate: fresh.onlineDate.isEmpty ? onlineDate : fresh.onlineDate,
       tags: fresh.tags.isEmpty ? tags : fresh.tags,
       releaseStatus:
@@ -608,6 +742,7 @@ class PlaybackPlan {
     this.expiresAt = 0,
     this.routeIndex = 0,
     this.routeCount = 1,
+    this.routeLabel = '',
     this.local = false,
     this.fullEpisodeUnverified = false,
   });
@@ -621,6 +756,9 @@ class PlaybackPlan {
   final int expiresAt;
   final int routeIndex;
   final int routeCount;
+
+  /// Site line name for the current route, when the source provides one.
+  final String routeLabel;
   final bool local;
   final bool fullEpisodeUnverified;
   bool get hasAlternative => session.isNotEmpty && routeIndex + 1 < routeCount;
@@ -640,6 +778,7 @@ class PlaybackPlan {
     routeCount: intValue(json['routeCount']) > 0
         ? intValue(json['routeCount'])
         : 1,
+    routeLabel: json['routeLabel'] as String? ?? '',
   );
 }
 

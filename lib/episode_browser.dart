@@ -7,15 +7,76 @@ import 'app_layout.dart';
 import 'back_safe_dialog.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
+import 'ui_localization.dart';
 
-const episodePageSize = 50;
+/// Episodes per segment chip (1-30, 31-60, …). The grid below the
+/// chips only ever shows the selected segment's episodes.
+const episodePageSize = 30;
 
-class EpisodeRangeBar extends StatelessWidget {
+/// Number of segment chips needed for [episodeCount] episodes.
+/// 30 or fewer episodes need no segment row at all.
+int episodeSegmentCount(int episodeCount) => episodeCount <= 0
+    ? 0
+    : (episodeCount + episodePageSize - 1) ~/ episodePageSize;
+
+/// Segment index containing the episode at [index] in the list.
+int episodeSegmentForIndex(int index) =>
+    index <= 0 ? 0 : index ~/ episodePageSize;
+
+/// Chip label for one segment, using the actual episode numbers so a
+/// partial last segment reads e.g. "181-204", not "181-210".
+String episodeSegmentLabel(List<Episode> episodes, int segment) {
+  final start = segment * episodePageSize;
+  final end = min(start + episodePageSize, episodes.length) - 1;
+  if (start < 0 || end < start) return '';
+  final first = episodes[start].number;
+  final last = episodes[end].number;
+  return first == last ? '$first' : '$first-$last';
+}
+
+/// Language/version keywords marking an episode title as a version
+/// option （英語版 / 國語版 / 中字版 …) rather than an episode number.
+const _episodeVersionKeywords = [
+  '英語', '英语', '英文', '英配',
+  '國語', '国语', '普通話', '普通话', '國配', '国配',
+  '粵語', '粤语', '日語', '日语', '韓語', '韩语', '台語', '台语',
+  '雙語', '双语', '原聲', '原声', '中字', '字幕', '配音', '版',
+];
+
+/// Display label for a language/version episode option, or null when
+/// [episode]'s title is a plain episode marker （第N集 / pure number /
+/// 正片 / 全集） that should keep rendering as its number. Movie
+/// entries on some sources carry one option per language/version
+/// instead of episodes; those labels must reach the buttons instead
+/// of a synthetic 第1集/第2集.
+String? episodeVersionLabel(Episode episode) {
+  final title = episode.title.trim();
+  if (title.isEmpty) return null;
+  if (RegExp(r'^\d+$').hasMatch(title)) return null;
+  if (RegExp(r'^第\s*\d+\s*[集話话期回]$').hasMatch(title)) return null;
+  if (title == '正片' || title == '全集') return null;
+  if (!_episodeVersionKeywords.any(title.contains)) return null;
+  return uiTraditional(title);
+}
+
+/// Suffix for player/detail titles: the version label when present,
+/// otherwise the plain 第N集 marker.
+String episodeOptionLabel(Episode episode) =>
+    episodeVersionLabel(episode) ?? '第 ${episode.number} 集';
+
+/// True when every episode is a language/version option, so the list
+/// reads as 片源 options (like an ikanbot movie) not episodes.
+bool episodesAreVersionOptions(List<Episode> episodes) =>
+    episodes.isNotEmpty &&
+    episodes.every((episode) => episodeVersionLabel(episode) != null);
+
+class EpisodeRangeBar extends StatefulWidget {
   const EpisodeRangeBar({
     super.key,
     required this.episodes,
     required this.page,
     required this.onLocate,
+    this.onSelectSegment,
     this.currentNumber,
     this.title = '選集',
     this.note = '',
@@ -23,11 +84,41 @@ class EpisodeRangeBar extends StatelessWidget {
   });
   final List<Episode> episodes;
   final int page;
+
+  /// Jump/locate: switch segment and move focus/scroll to the episode.
   final ValueChanged<int> onLocate;
+
+  /// Segment chip selection: switch segment only, keeping focus on the
+  /// chip so a TV remote can keep browsing segments, then move down
+  /// into the episode grid. Falls back to [onLocate] when unset.
+  final ValueChanged<int>? onSelectSegment;
   final int? currentNumber;
   final String title;
   final String note;
   final bool movieOptions;
+
+  @override
+  State<EpisodeRangeBar> createState() => _EpisodeRangeBarState();
+}
+
+class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
+  // Explicit focus nodes per segment chip, like the season chips, so
+  // TV D-pad traversal lands deterministically on the chip row.
+  final Map<int, FocusNode> _segmentFocusNodes = {};
+
+  FocusNode _segmentFocusNode(int segment) => _segmentFocusNodes.putIfAbsent(
+    segment,
+    () => FocusNode(debugLabel: 'episode-segment-$segment'),
+  );
+
+  @override
+  void dispose() {
+    for (final node in _segmentFocusNodes.values) {
+      node.dispose();
+    }
+    _segmentFocusNodes.clear();
+    super.dispose();
+  }
 
   Future<void> _jump(BuildContext context) async {
     final controller = TextEditingController();
@@ -39,24 +130,31 @@ class EpisodeRangeBar extends StatelessWidget {
         builder: (context, setState) {
           void submit() {
             final number = int.tryParse(controller.text.trim());
-            final found = episodes.indexWhere(
+            final found = widget.episodes.indexWhere(
               (episode) => episode.number == number,
             );
             if (found < 0) {
-              setState(() => error = movieOptions ? '沒有找到這個片源選項' : '沒有找到這一集，請輸入已有集數');
+              setState(
+                () => error = widget.movieOptions
+                    ? '沒有找到這個片源選項'
+                    : '沒有找到這一集，請輸入已有集數',
+              );
             } else {
               Navigator.pop(context, found);
             }
           }
 
           final dialog = AlertDialog(
-            title: Text(movieOptions ? '跳轉到指定片源' : '跳轉到指定集數'),
+            title: Text(widget.movieOptions ? '跳轉到指定片源' : '跳轉到指定集數'),
             content: TextField(
               controller: controller,
               autofocus: true,
               keyboardType: TextInputType.number,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: InputDecoration(labelText: movieOptions ? '片源順序' : '集數', errorText: error),
+              decoration: InputDecoration(
+                labelText: widget.movieOptions ? '片源順序' : '集數',
+                errorText: error,
+              ),
               onSubmitted: (_) => submit(),
             ),
             actions: [
@@ -66,25 +164,29 @@ class EpisodeRangeBar extends StatelessWidget {
               ),
               FilledButton(
                 onPressed: submit,
-                child: Text(movieOptions ? '跳至該片源' : '跳至該集'),
+                child: Text(widget.movieOptions ? '跳至該片源' : '跳至該集'),
               ),
             ],
           );
           return television
-              ? BackSafeDialog(autofocus: false, child: RemoteTextInput(child: dialog))
+              ? BackSafeDialog(
+                  autofocus: false,
+                  child: RemoteTextInput(child: dialog),
+                )
               : dialog;
         },
       ),
     );
     controller.dispose();
-    if (index != null && context.mounted) onLocate(index);
+    if (index != null && context.mounted) widget.onLocate(index);
   }
 
   @override
   Widget build(BuildContext context) {
-    final count = (episodes.length / episodePageSize).ceil();
-    final current = episodes.indexWhere(
-      (episode) => episode.number == currentNumber,
+    final count = episodeSegmentCount(widget.episodes.length);
+    final selected = count == 0 ? 0 : widget.page.clamp(0, count - 1);
+    final current = widget.episodes.indexWhere(
+      (episode) => episode.number == widget.currentNumber,
     );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -96,68 +198,82 @@ class EpisodeRangeBar extends StatelessWidget {
               Expanded(
                 child: Text(
                   [
-                    title,
-                    movieOptions ? '${episodes.length} 個選項' : '${episodes.length} 集',
-                    if (note.isNotEmpty) note,
+                    widget.title,
+                    widget.movieOptions
+                        ? '${widget.episodes.length} 個選項'
+                        : '${widget.episodes.length} 集',
+                    if (widget.note.isNotEmpty) widget.note,
                   ].join(' · '),
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
               if (current >= 0)
                 TextButton(
-                  onPressed: () => onLocate(current),
-                  child: Text(movieOptions ? '回到目前片源' : '回到目前集數'),
+                  onPressed: () => widget.onLocate(current),
+                  child: Text(widget.movieOptions ? '回到目前片源' : '回到目前集數'),
                 ),
               IconButton(
-                tooltip: movieOptions ? '跳至指定片源' : '跳至指定集數',
-                onPressed: episodes.isEmpty ? null : () => _jump(context),
+                tooltip: widget.movieOptions ? '跳至指定片源' : '跳至指定集數',
+                onPressed: widget.episodes.isEmpty
+                    ? null
+                    : () => _jump(context),
                 icon: const Icon(Icons.pin_outlined),
               ),
             ],
           ),
+          // Segment chips only when there is more than one segment:
+          // a short series shows its episodes directly, no chip row.
           if (count > 1)
-            Row(
-              children: [
-                IconButton(
-                  tooltip: movieOptions ? '上一組片源' : '上一組選集',
-                  onPressed: page > 0
-                      ? () => onLocate((page - 1) * episodePageSize)
-                      : null,
-                  icon: const Icon(Icons.chevron_left_rounded),
+            Padding(
+              padding: const EdgeInsets.only(top: 6, bottom: 2),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (var segment = 0; segment < count; segment++)
+                      Padding(
+                        padding: EdgeInsets.only(
+                          right: segment == count - 1 ? 0 : 8,
+                        ),
+                        child: _segmentChip(context, segment, selected),
+                      ),
+                  ],
                 ),
-                Expanded(
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<int>(
-                      key: const ValueKey('episode-range'),
-                      isExpanded: true,
-                      value: page.clamp(0, count - 1),
-                      items: [
-                        for (var i = 0; i < count; i++)
-                          DropdownMenuItem(
-                            value: i,
-                            child: Text(
-                              movieOptions
-                                  ? '片源 ${episodes[i * episodePageSize].number}–${episodes[min((i + 1) * episodePageSize, episodes.length) - 1].number}'
-                                  : '第 ${episodes[i * episodePageSize].number}–${episodes[min((i + 1) * episodePageSize, episodes.length) - 1].number} 集',
-                            ),
-                          ),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) onLocate(value * episodePageSize);
-                      },
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: movieOptions ? '下一組片源' : '下一組選集',
-                  onPressed: page + 1 < count
-                      ? () => onLocate((page + 1) * episodePageSize)
-                      : null,
-                  icon: const Icon(Icons.chevron_right_rounded),
-                ),
-              ],
+              ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _segmentChip(BuildContext context, int segment, int selected) {
+    final label = episodeSegmentLabel(widget.episodes, segment);
+    final isSelected = segment == selected;
+    final colors = Theme.of(context).colorScheme;
+    return RemoteTarget(
+      key: ValueKey('episode-segment-$segment'),
+      focusNode: _segmentFocusNode(segment),
+      label: widget.movieOptions ? '片源 $label' : '第 $label 集',
+      selected: isSelected,
+      outlined: true,
+      radius: 10,
+      borderWidth: 2,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      onPressed: () {
+        final select = widget.onSelectSegment;
+        if (select != null) {
+          select(segment);
+        } else {
+          widget.onLocate(segment * episodePageSize);
+        }
+      },
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 15,
+          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+          color: isSelected ? colors.onSecondaryContainer : colors.onSurface,
+        ),
       ),
     );
   }
@@ -246,8 +362,14 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
           currentNumber: widget.currentNumber,
           movieOptions: widget.movieOptions,
           onLocate: (index) => setState(() {
-            _page = index ~/ episodePageSize;
+            _page = episodeSegmentForIndex(index);
             _located = widget.episodes[index].number;
+          }),
+          // Chip selection keeps focus on the chip (no autofocus steal
+          // into the grid); D-pad down then enters the segment's grid.
+          onSelectSegment: (segment) => setState(() {
+            _page = segment;
+            _located = null;
           }),
         ),
         Expanded(
@@ -335,7 +457,9 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                   return RemoteEpisodeButton(
                     key: ValueKey('${widget.keyPrefix}-${episode.number}'),
                     number: episode.number,
-                    displayLabel: widget.movieOptions ? episode.title : null,
+                    displayLabel: widget.movieOptions
+                        ? episodeVersionLabel(episode) ?? episode.title
+                        : episodeVersionLabel(episode),
                     vip: episode.vip,
                     compact: widget.compact,
                     current:
@@ -367,7 +491,6 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
         separatorBuilder: (_, _) => const SizedBox(width: 6),
         itemBuilder: (context, page) {
           final start = page * episodePageSize;
-          final end = min(start + episodePageSize, widget.episodes.length) - 1;
           final selected = page == selectedPage;
           return OutlinedButton(
             style: OutlinedButton.styleFrom(
@@ -389,9 +512,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                 _located = widget.episodes[start].number;
               });
             },
-            child: Text(
-              '${widget.episodes[start].number}-${widget.episodes[end].number}',
-            ),
+            child: Text(episodeSegmentLabel(widget.episodes, page)),
           );
         },
       ),
@@ -425,7 +546,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
           (episode) => episode.number == (_located ?? widget.currentNumber),
         ),
       );
-      final pageCount = (widget.episodes.length / episodePageSize).ceil();
+      final pageCount = episodeSegmentCount(widget.episodes.length);
       final layout =
           'compact:${widget.episodes.length}:$_located:${widget.currentNumber}:$columns:$extent:${constraints.maxHeight}';
       if (layout != _layout) {
@@ -463,7 +584,9 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                 return RemoteEpisodeButton(
                   key: ValueKey('${widget.keyPrefix}-${episode.number}'),
                   number: episode.number,
-                  displayLabel: widget.movieOptions ? episode.title : null,
+                  displayLabel: widget.movieOptions
+                        ? episodeVersionLabel(episode) ?? episode.title
+                        : episodeVersionLabel(episode),
                   vip: episode.vip,
                   compact: true,
                   current:

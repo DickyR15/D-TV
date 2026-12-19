@@ -10,6 +10,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import 'models.dart';
+import 'playback_sustained_buffering.dart';
 import 'background_downloads.dart';
 import 'local_store.dart';
 import 'app_build.dart';
@@ -24,6 +25,7 @@ import 'diary_service.dart';
 import 'ranking_search_cache.dart';
 import 'private_module_credentials.dart';
 import 'pure_core_adapter.dart';
+import 'tmdb_cast.dart';
 import 'ui_localization.dart';
 
 typedef _NativeRequest = Pointer<Utf8> Function(Pointer<Utf8>);
@@ -116,6 +118,7 @@ abstract class AppRepository {
   Future<Map<String, dynamic>> testResourceConnection() async =>
       throw AppFailure('目前環境不支援連線測試');
   Future<void> clearSourceCache() async => throw AppFailure('目前環境不支援清除片源快取');
+  Future<void> deleteAllData() async => throw AppFailure('目前環境不支援刪除全部資料');
   final catalogUpdates = CatalogUpdates();
   Future<void> cancelPreload() async {}
 
@@ -132,6 +135,12 @@ abstract class AppRepository {
   Future<void> cancelRecommendations() async {}
   Future<bool> hongguoDevices({bool register = false}) async => true;
   Future<Drama?> supplementMetadata(Drama drama) async => null;
+
+  /// TMDB main cast for the detail page. Empty means "no cast row":
+  /// unconfigured credential, no match, or an ineligible source. The
+  /// API credential stays in the native core; Dart only sees display
+  /// data. Failures must never block detail or playback.
+  Future<CastResult> tmdbCast(Drama drama) async => CastResult.empty;
   Future<Drama> followCheck(Drama drama) async => (await detail(drama)).drama;
   Future<CatalogPage> recommendations(
     String genre, {
@@ -222,6 +231,7 @@ abstract class AppRepository {
     String category = '',
     bool force = false,
     String sort = '',
+    Map<String, String> filters = const {},
   }) => catalog(
     source,
     page: page,
@@ -229,6 +239,13 @@ abstract class AppRepository {
     category: category,
     force: force,
   );
+
+  /// Remote sort/filter groups a source actually offers (manifest preset
+  /// sources). Native sources sort locally and return no groups.
+  Future<List<CatalogFilterGroup>> catalogFilters(
+    String source, {
+    String category = '',
+  }) async => const [];
   Future<CatalogPage> cached(String source, {String category = ''});
 
   /// Fast first-screen snapshot. Implementations without a bounded native
@@ -274,6 +291,8 @@ class NativeRepository extends AppRepository {
   final Future<Map<String, dynamic>> Function(Map<String, dynamic> input)?
   testCallOverride;
   LocalStore? access;
+
+  bool get _stripAds => access?.playbackPreferences.stripAds ?? true;
   final _readOwner = DateTime.now().microsecondsSinceEpoch.toString();
   int _readSequence = 0;
   int _preloadGeneration = 0;
@@ -313,6 +332,7 @@ class NativeRepository extends AppRepository {
       if (episode != null) 'chapter': episode.raw,
       if (episode != null) 'index': episode.number,
       'quality': quality,
+      'stripAds': _stripAds,
       'startMs': startMs,
     });
   }
@@ -333,6 +353,7 @@ class NativeRepository extends AppRepository {
       'chapter': episode.raw,
       'index': episode.number,
       'quality': quality,
+      'stripAds': _stripAds,
       'force': access != null && !access!.canDownload,
     });
     return PlaybackPlan.fromJson(data);
@@ -379,6 +400,20 @@ class NativeRepository extends AppRepository {
     _adminPermission();
     await _coverDecoder.prepareForCacheClear();
     await _call({'action': 'clearSourceCache'});
+    _coverPaths.clear();
+    _invalidatePureStatus();
+    _detailCache.clear();
+    _seriesCacheGeneration++;
+    _seriesSeasonsCache.clear();
+    _seriesSeasonsInFlight.clear();
+    RankingSearchCache.clear();
+  }
+
+  @override
+  Future<void> deleteAllData() async {
+    _adminPermission();
+    await _coverDecoder.prepareForCacheClear();
+    await _call({'action': 'deleteAllData'});
     _coverPaths.clear();
     _invalidatePureStatus();
     _detailCache.clear();
@@ -460,6 +495,7 @@ class NativeRepository extends AppRepository {
         'chapter': episode.raw,
         'index': episode.number,
         'quality': quality,
+        'stripAds': _stripAds,
         'force': online || access?.canDownload == false,
       }),
     );
@@ -619,6 +655,28 @@ class NativeRepository extends AppRepository {
       'drama': drama.toJson(),
     });
     return Drama.fromJson(Map<String, dynamic>.from(result['drama'] as Map));
+  }
+
+  @override
+  Future<CastResult> tmdbCast(Drama drama) async {
+    if (!tmdbCastEligibleSource(drama.source)) return CastResult.empty;
+    try {
+      final result = await _call({
+        'action': 'tmdbCast',
+        'drama': drama.toJson(),
+      });
+      final rows = result['items'] as List? ?? const [];
+      final items = [
+        for (final row in rows)
+          if (row is Map)
+            TmdbCastMember.fromJson(Map<String, dynamic>.from(row)),
+      ].where((member) => member.name.isNotEmpty).toList(growable: false);
+      return CastResult(items, result['source'] as String? ?? '');
+    } catch (_) {
+      // Cast is decorative metadata: any failure (including an older
+      // native core without the action) hides the row, nothing else.
+      return CastResult.empty;
+    }
   }
 
   @override
@@ -1060,18 +1118,30 @@ class NativeRepository extends AppRepository {
         !RegExp(r'^[1-9][0-9]{0,29}$').hasMatch(episode.id)) {
       throw AppFailure('紅果分集資訊無效，請重新整理詳情');
     }
-    final reply = await _pureInvoke('play', [
-      episode.playLine.isEmpty ? '官方直链' : episode.playLine,
-      '${seriesId}_${episode.id}',
-      [
-        {'seriesId': seriesId, 'quality': quality},
-      ],
-    ], readScope: readScope);
-    try {
-      return PureCoreAdapter.playbackPlan(reply);
-    } on FormatException catch (error) {
-      throw AppFailure(error.message);
+    // Backup-route selection: the module returns one URL from its
+    // main/backup candidates. If that CDN host recently starved this
+    // device, re-resolve a bounded number of times hoping for a backup
+    // host; if every resolve lands on the starved host, keep the last
+    // plan (existing refresh/lower-quality recovery still applies).
+    PlaybackPlan? lastPlan;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final reply = await _pureInvoke('play', [
+        episode.playLine.isEmpty ? '官方直链' : episode.playLine,
+        '${seriesId}_${episode.id}',
+        [
+          {'seriesId': seriesId, 'quality': quality},
+        ],
+      ], readScope: readScope);
+      try {
+        lastPlan = PureCoreAdapter.playbackPlan(reply);
+      } on FormatException catch (error) {
+        throw AppFailure(error.message);
+      }
+      if (!HongguoStarvedHosts.shared.isStarved(lastPlan.url)) {
+        return lastPlan;
+      }
     }
+    return lastPlan!;
   }
 
   Future<Map<String, dynamic>> pureCoreInvoke(
@@ -1307,6 +1377,7 @@ class NativeRepository extends AppRepository {
       if (!unrestricted && access?.locked == true)
         throw AppFailure('請先解鎖目前使用者');
       if (action == 'clearSourceCache' ||
+          action == 'deleteAllData' ||
           action == 'catPawRuntimeProbe' ||
           action == 'customSourcePreview' ||
           action == 'customSourceVerifiedPreview' ||
@@ -1347,6 +1418,7 @@ class NativeRepository extends AppRepository {
         'detail',
         'seasons',
         'metadata',
+        'tmdbCast',
         'resolve',
         'preload',
         'prepareHandoff',
@@ -1490,6 +1562,23 @@ class NativeRepository extends AppRepository {
   }
 
   @override
+  Future<List<CatalogFilterGroup>> catalogFilters(
+    String source, {
+    String category = '',
+  }) async {
+    _authorize(source);
+    final result = await _read('catalog-filters-$source', {
+      'action': 'catalogFilters',
+      'source': source,
+      'category': category,
+    });
+    return [
+      for (final row in result['items'] as List? ?? const [])
+        CatalogFilterGroup.fromJson(Map<String, dynamic>.from(row as Map)),
+    ];
+  }
+
+  @override
   Future<CatalogPage> catalog(
     String source, {
     int page = 1,
@@ -1512,6 +1601,7 @@ class NativeRepository extends AppRepository {
     String category = '',
     bool force = false,
     String sort = '',
+    Map<String, String> filters = const {},
   }) async {
     _authorize(source);
     final store = access;
@@ -1585,6 +1675,7 @@ class NativeRepository extends AppRepository {
         'query': query,
         'category': category,
         'sort': sort,
+        'filters': filters,
         'force': force,
       }),
     );
@@ -1871,6 +1962,7 @@ class NativeRepository extends AppRepository {
         'chapter': episode.raw,
         'index': episode.number,
         'quality': quality,
+        'stripAds': _stripAds,
         'sequence': sequence,
       }),
     );
@@ -1881,6 +1973,7 @@ class NativeRepository extends AppRepository {
       PlaybackPlan.fromJson(
         await _call({
           'action': 'fallback',
+          'stripAds': _stripAds,
           'session': current.session,
           'sequence': ++_playbackSequence,
         }),
@@ -2047,6 +2140,7 @@ class NativeRepository extends AppRepository {
         'chapter': episode.raw,
         'index': episode.number,
         'quality': quality,
+        'stripAds': _stripAds,
         'force': true,
         'sequence': sequence,
       }),

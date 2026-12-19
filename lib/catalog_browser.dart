@@ -5,19 +5,56 @@ import 'core_bridge.dart';
 import 'duoduo_series_catalog.dart';
 import 'models.dart';
 import 'ranking_search_cache.dart';
+import 'search_aggregation.dart';
 import 'ui_localization.dart';
 
-String categoryName(String name) {
+/// Sources whose anime category chip must read 動漫, never 動畫. Menu
+/// names, cached rows from the former native adapters and detail tags
+/// can all still carry 動畫/动画, so the rename happens here in the
+/// display layer for every name that becomes a chip or a local filter.
+const animeCategorySources = {
+  'duoduo',
+  'kkys',
+  'fourkvm',
+  'xykk',
+  'ikanbot',
+};
+
+String categoryName(String name, {String source = ''}) {
   final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
+  if (animeCategorySources.contains(source) &&
+      const {'動畫', '动画', '動漫', '动漫'}.contains(compact)) {
+    return '動漫';
+  }
   return switch (compact) {
     'AI成人短劇' || 'AI成人短剧' || 'AI短劇' || 'AI短剧' => 'AI 短劇',
     'AI成人漫劇' || 'AI成人漫剧' || 'AI漫劇' || 'AI漫剧' => 'AI 漫劇',
     'AI換臉' || 'AI换脸' => 'AI 換臉',
     'AI魔改' => 'AI 魔改',
     'AI劇' || 'AI剧' => 'AI 劇',
+    // Category chips read 動漫 (duoduo/kkys/fourkvm), never the generic
+    // phrase conversion's 動畫.
+    '動漫' || '动漫' => '動漫',
     '' => '未分類',
     _ => uiTraditional(name.trim()),
   };
+}
+
+/// Category names that must never become a chip for a source, whether
+/// they arrive via the menu (older installed module), cached rows from
+/// a former adapter, or detail tags remembered into the local library.
+/// 影集 was removed for 愛看機器人/可可影視 and 未分類/影視 are free-form
+/// junk for the manifest preset sources (empty category, site type tag).
+bool suppressedCategoryChip(String source, String displayName) {
+  const junk = {'未分類', '未分类', '影視', '影视'};
+  if (const {'kkys', 'fourkvm', 'xykk', 'duoduo'}.contains(source) &&
+      junk.contains(displayName)) {
+    return true;
+  }
+  if (const {'kkys', 'ikanbot'}.contains(source) && displayName == '影集') {
+    return true;
+  }
+  return false;
 }
 
 /// Hongguo genre chips as shown by formal 1.0.7, in order.
@@ -135,7 +172,8 @@ class CatalogBrowser {
     final library = _library[source];
     _localCategoryNames[source] = {
       if (library != null)
-        for (final drama in library.values) categoryName(drama.category),
+        for (final drama in library.values)
+          categoryName(drama.category, source: source),
     };
   }
 
@@ -143,17 +181,21 @@ class CatalogBrowser {
     final library = _library.putIfAbsent(source, () => {});
     final knownNames = _localCategoryNames.putIfAbsent(
       source,
-      () => {for (final drama in library.values) categoryName(drama.category)},
+      () => {
+        for (final drama in library.values)
+          categoryName(drama.category, source: source),
+      },
     );
     var choicesChanged = false;
     for (final drama in items) {
       if (drama.source != source) continue;
       final previous = library[drama.id];
       final merged = previous?.merge(drama) ?? drama;
-      final mergedName = categoryName(merged.category);
+      final mergedName = categoryName(merged.category, source: source);
       if (previous == null) {
         if (knownNames.add(mergedName)) choicesChanged = true;
-      } else if (categoryName(previous.category) != mergedName) {
+      } else if (categoryName(previous.category, source: source) !=
+          mergedName) {
         choicesChanged = true;
       }
       library[drama.id] = merged;
@@ -191,7 +233,8 @@ class CatalogBrowser {
       final previous = library?[drama.id];
       if (library == null || previous == null) continue;
       final merged = previous.merge(drama);
-      if (categoryName(previous.category) != categoryName(merged.category)) {
+      if (categoryName(previous.category, source: drama.source) !=
+          categoryName(merged.category, source: drama.source)) {
         categoryChangedSources.add(drama.source);
       }
       library[drama.id] = merged;
@@ -285,15 +328,10 @@ class CatalogBrowser {
     for (final source in group.sources) {
       for (final category in _menus[source.id] ?? const <CatalogCategory>[]) {
         if (category.id.isEmpty) continue;
-        final rawName = category.name.trim().replaceAll(RegExp(r'\s+'), '');
-        final name =
-            source.id == 'duoduo' &&
-                (category.id == '3' ||
-                    rawName == '动画' ||
-                    rawName == '動漫' ||
-                    rawName == '动画')
+        final name = source.id == 'duoduo' && category.id == '3'
             ? '動漫'
-            : categoryName(category.name);
+            : categoryName(category.name, source: source.id);
+        if (suppressedCategoryChip(source.id, name)) continue;
         final choice = choices.putIfAbsent(
           name,
           () => _CatalogChoice(CatalogCategory('category:$name', name)),
@@ -315,12 +353,25 @@ class CatalogBrowser {
         );
       }
     }
-    final names = {
+    // 愛看機器人 joins the menu-authoritative sources: its menu is the
+    // static official list, and local item kinds （影集/電影/動漫/…)
+    // only duplicate it under different names.
+    const menuAuthoritativeSources = {
+      'duoduo',
+      'hanxiaoquan',
+      'ikanbot',
+      'kkys',
+      'fourkvm',
+          'xykk',
+    };
+    final names = <String>{
       for (final source in group.sources)
-        if ((source.id != 'duoduo' && source.id != 'hanxiaoquan') ||
+        if (!menuAuthoritativeSources.contains(source.id) ||
             !(_menus[source.id] ?? const <CatalogCategory>[])
                 .any((category) => category.id.isNotEmpty))
-          ...?_localCategoryNames[source.id],
+          for (final name
+              in _localCategoryNames[source.id] ?? const <String>{})
+            if (!suppressedCategoryChip(source.id, name)) name,
     }.toList()..sort();
     final hongguoGroup = group.sources.any(
       (source) => source.id == 'hongguo',
@@ -364,18 +415,13 @@ class CatalogBrowser {
   static String _searchText(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
 
-  static int _searchMatchRank(String title, String query) {
-    final value = _searchText(title);
-    if (value == query) return 0;
-    if (value.startsWith(query)) return 1;
-    return 2;
-  }
 
   Future<CatalogPage> load(
     SourceGroup group, {
     String category = '',
     String query = '',
     String sort = '',
+    Map<String, String> filters = const {},
     bool more = false,
     bool force = false,
     bool useCache = false,
@@ -397,9 +443,16 @@ class CatalogBrowser {
     final requests = choice != null && !choice.category.local
         ? choice.requests
         : {for (final source in group.sources) source.id: ''};
+    final filterSignature = (filters.entries
+            .where((entry) => entry.value.isNotEmpty)
+            .map((entry) => '${entry.key}=${entry.value}')
+            .toList()
+          ..sort())
+        .join('&');
     final key =
         '${group.sources.map((s) => s.id).join(',')}|'
-        '${choice?.category.local == false ? category : ''}|$query|$sort';
+        '${choice?.category.local == false ? category : ''}|$query|$sort|'
+        '$filterSignature';
     final session = _sessions.putIfAbsent(key, _CatalogSession.new);
     final generation = ++session.generation;
     final failures = <String, String>{};
@@ -411,10 +464,11 @@ class CatalogBrowser {
     final queryText = _searchText(query);
     final bypassDefaultDuoduoCache =
         queryText.isEmpty &&
-        sort.isNotEmpty &&
-        sort != 'hits' &&
-        group.sources.length == 1 &&
-        group.sources.single.id == 'duoduo';
+        ((sort.isNotEmpty &&
+                sort != 'hits' &&
+                group.sources.length == 1 &&
+                group.sources.single.id == 'duoduo') ||
+            filterSignature.isNotEmpty);
 
     CatalogPage snapshot() {
       final rows = sourceOrder
@@ -448,26 +502,32 @@ class CatalogBrowser {
         )) {
           mergeItem(item);
         }
-      } else if (choice != null) {
+      } else if (choice != null && filterSignature.isEmpty) {
+        // Under an active remote filter the library merge would leak
+        // unfiltered titles back into the filtered result.
         for (final source in group.sources) {
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
             if (choice.category.local ||
-                categoryName(item.category) == choice.category.name) {
+                categoryName(item.category, source: item.source) ==
+                    choice.category.name) {
               mergeItem(item);
             }
           }
         }
       }
 
-      final visibleItems = items.values.toList();
-      if (queryText.isNotEmpty) {
-        visibleItems.sort((left, right) {
-          final leftRank = _searchMatchRank(left.title, queryText);
-          final rightRank = _searchMatchRank(right.title, queryText);
-          if (leftRank != rightRank) return leftRank.compareTo(rightRank);
-          return left.title.compareTo(right.title);
-        });
-      }
+      // Multi-source search: collapse the same title returned by
+      // several sources to the healthiest source's copy and order by
+      // relevance, then the user's source order. Sources that failed
+      // this round are demoted as representatives.
+      final visibleItems = queryText.isEmpty
+          ? items.values.toList()
+          : aggregateSearchResults(
+              items.values.toList(),
+              query: query,
+              sourceOrder: sourceOrder,
+              failedSources: failures.keys.toSet(),
+            );
       final displayItems =
           queryText.isEmpty &&
               group.sources.length == 1 &&
@@ -624,7 +684,10 @@ class CatalogBrowser {
       if (useCache && !force && !more && entry.fresh) return;
       final page = more ? entry.nextPage : 1;
       try {
-        final result = source == 'duoduo' && sort.isNotEmpty
+        final result =
+            (source == 'duoduo' && sort.isNotEmpty) ||
+                (filterSignature.isNotEmpty &&
+                    const {'kkys', 'fourkvm', 'xykk'}.contains(source))
             ? await repository.catalogWithSort(
                 source,
                 category: requests[source]!,
@@ -632,6 +695,9 @@ class CatalogBrowser {
                 page: page,
                 force: force,
                 sort: sort,
+                filters: const {'kkys', 'fourkvm', 'xykk'}.contains(source)
+                    ? filters
+                    : const {},
               )
             : await repository.catalog(
                 source,

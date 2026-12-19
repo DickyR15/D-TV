@@ -23,6 +23,7 @@ class CatalogView {
     this.duoduoSort = CatalogSort.popular,
     this.release = '',
     this.allSources = false,
+    this.remoteFilters = const {},
   });
   final CatalogSort sort;
 
@@ -33,16 +34,46 @@ class CatalogView {
   final String release;
   final bool allSources;
 
+  /// Remote sort/filter selections for manifest preset sources, keyed
+  /// 'source:groupId' -> site option id ('' or missing = default). Values
+  /// are the site's own ids, validated host-side before forwarding.
+  final Map<String, String> remoteFilters;
+
+  Map<String, String> filtersFor(String source) => {
+    for (final entry in remoteFilters.entries)
+      if (entry.key.startsWith('$source:') && entry.value.isNotEmpty)
+        entry.key.substring(source.length + 1): entry.value,
+  };
+
+  CatalogView withRemoteFilter(String source, String groupId, String value) {
+    final next = {...remoteFilters};
+    if (value.isEmpty) {
+      next.remove('$source:$groupId');
+    } else {
+      next['$source:$groupId'] = value;
+    }
+    return copyWith(remoteFilters: next);
+  }
+
+  CatalogView withoutRemoteFilters(String source) => copyWith(
+    remoteFilters: {
+      for (final entry in remoteFilters.entries)
+        if (!entry.key.startsWith('$source:')) entry.key: entry.value,
+    },
+  );
+
   CatalogView copyWith({
     CatalogSort? sort,
     CatalogSort? duoduoSort,
     String? release,
     bool? allSources,
+    Map<String, String>? remoteFilters,
   }) => CatalogView(
     sort: sort ?? this.sort,
     duoduoSort: duoduoSort ?? this.duoduoSort,
     release: release ?? this.release,
     allSources: allSources ?? this.allSources,
+    remoteFilters: remoteFilters ?? this.remoteFilters,
   );
 
   Map<String, dynamic> toJson() => {
@@ -50,6 +81,7 @@ class CatalogView {
     'duoduoSort': duoduoSort.name,
     'release': release,
     'allSources': allSources,
+    if (remoteFilters.isNotEmpty) 'remoteFilters': remoteFilters,
   };
 
   factory CatalogView.fromJson(Map<String, dynamic> value) {
@@ -74,6 +106,7 @@ class CatalogView {
           ? CatalogSort.popular
           : savedSort,
     };
+    final savedFilters = value['remoteFilters'];
     return CatalogView(
       // Migrate the previous global Duoduo sort out of the shared provider
       // preference. Other sources return to the normal year/source setting.
@@ -86,6 +119,17 @@ class CatalogView {
           ? value['release'] as String
           : '',
       allSources: value['allSources'] == true,
+      remoteFilters: savedFilters is Map
+          ? {
+              for (final entry in savedFilters.entries)
+                if (entry.key is String &&
+                    entry.value is String &&
+                    (entry.value as String).isNotEmpty &&
+                    (entry.key as String).length <= 80 &&
+                    (entry.value as String).length <= 64)
+                  entry.key as String: entry.value as String,
+            }
+          : const {},
     );
   }
 }
@@ -102,17 +146,31 @@ String normalizedSearchText(String text) {
   );
 }
 
-bool matchesDramaQuery(Drama drama, String query) {
-  final fields = normalizedSearchText(
-    '${uiTraditional(drama.title)} ${uiTraditional(drama.description)} '
-    '${drama.tags.map(uiTraditional).join(' ')}',
-  );
-  final terms = uiTraditional(query)
-      .trim()
-      .split(RegExp(r'\s+'))
-      .map(normalizedSearchText)
-      .where((word) => word.isNotEmpty);
-  return terms.every(fields.contains);
+/// Normalized query terms for local filtering, computed once per
+/// filter pass instead of once per row.
+List<String> dramaQueryTerms(String query) => uiTraditional(query)
+    .trim()
+    .split(RegExp(r'\s+'))
+    .map(normalizedSearchText)
+    .where((word) => word.isNotEmpty)
+    .toList(growable: false);
+
+// Normalized title/description/tags per row identity. Local search
+// filtering runs over every loaded row, and re-running the OpenCC
+// conversion plus normalization per row per keystroke was a major
+// typing-lag contributor; rows are immutable, so identity caching
+// is exact (a merged row is a new object and recomputes).
+final _dramaSearchFields = Expando<String>('dramaSearchFields');
+
+String _searchFieldsOf(Drama drama) =>
+    _dramaSearchFields[drama] ??= normalizedSearchText(
+      '${uiTraditional(drama.title)} ${uiTraditional(drama.description)} '
+      '${drama.tags.map(uiTraditional).join(' ')}',
+    );
+
+bool matchesDramaQuery(Drama drama, String query, {List<String>? terms}) {
+  final fields = _searchFieldsOf(drama);
+  return (terms ?? dramaQueryTerms(query)).every(fields.contains);
 }
 
 int? catalogYear(String value) {
@@ -183,16 +241,12 @@ String _naturalTitle(String title) =>
       (match) => '第${_seasonNumber(match[1]!)}${match[2]}',
     );
 
-int naturalTitleCompare(String left, String right) {
-  final pattern = RegExp(r'\d+|\D+');
-  final a = pattern
-      .allMatches(_naturalTitle(left))
-      .map((match) => match[0]!)
-      .toList();
-  final b = pattern
-      .allMatches(_naturalTitle(right))
-      .map((match) => match[0]!)
-      .toList();
+List<String> _naturalTitleChunks(String title) => RegExp(r'\d+|\D+')
+    .allMatches(_naturalTitle(title))
+    .map((match) => match[0]!)
+    .toList(growable: false);
+
+int _naturalChunksCompare(List<String> a, List<String> b) {
   for (var index = 0; index < a.length && index < b.length; index++) {
     final numberA = int.tryParse(a[index]);
     final numberB = int.tryParse(b[index]);
@@ -203,6 +257,9 @@ int naturalTitleCompare(String left, String right) {
   }
   return a.length.compareTo(b.length);
 }
+
+int naturalTitleCompare(String left, String right) =>
+    _naturalChunksCompare(_naturalTitleChunks(left), _naturalTitleChunks(right));
 
 int _descending(num? a, num? b) => a == null
     ? (b == null ? 0 : 1)
@@ -245,6 +302,8 @@ Set<CatalogSort> availableCatalogSorts(
       CatalogSort.heat,
     if (items.any((drama) => catalogMetric(uiTraditional(drama.views)) != null))
       CatalogSort.views,
+    if (items.any((drama) => double.tryParse(drama.score.trim()) != null))
+      CatalogSort.score,
   };
 }
 
@@ -288,8 +347,73 @@ String catalogSortButtonTooltip(
   return '排序：${selected.label}';
 }
 
+/// Local filter groups derived from loaded rows for native sources
+/// whose site offers no usable remote filter (hanxiaoquan's sort/year
+/// is behind a browser-verification wall, ikanbot has none, hongguo
+/// keeps its 1.0.7 native category path). Groups appear only when the
+/// loaded metadata actually carries the dimension: 年份 from the
+/// online date, 類型 from tags. Selection lives in
+/// CatalogView.remoteFilters keyed 'source:localYear'/'source:localTag'
+/// and is applied locally in sortCatalog; it is never sent to the host.
+List<CatalogFilterGroup> localFilterGroups(Iterable<Drama> input) {
+  final rows = input.toList(growable: false);
+  final years = <int>{};
+  final tags = <String, int>{};
+  for (final drama in rows) {
+    final year = catalogYear(drama.onlineDate);
+    if (year != null) years.add(year);
+    for (final tag in drama.tags) {
+      final value = tag.trim();
+      if (value.isEmpty || value.length > 12 || catalogYear(value) != null) {
+        continue;
+      }
+      tags[value] = (tags[value] ?? 0) + 1;
+    }
+  }
+  final groups = <CatalogFilterGroup>[];
+  final rowCount = rows.length;
+  final frequentTags =
+      tags.entries
+          .where((entry) => entry.value >= 2 && entry.value < rowCount)
+          .toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+  if (frequentTags.isNotEmpty) {
+    groups.add(
+      CatalogFilterGroup('localTag', '類型', [
+        const CatalogFilterOption('', '全部'),
+        for (final entry in frequentTags.take(24))
+          CatalogFilterOption(entry.key, entry.key),
+      ]),
+    );
+  }
+  if (years.length >= 2) {
+    final sorted = years.toList()..sort((a, b) => b.compareTo(a));
+    groups.add(
+      CatalogFilterGroup('localYear', '年份', [
+        const CatalogFilterOption('', '全部'),
+        for (final year in sorted.take(30))
+          CatalogFilterOption('$year', '$year'),
+      ]),
+    );
+  }
+  return groups;
+}
+
+bool _matchesLocalFilters(Drama drama, CatalogView view) {
+  final year = view.remoteFilters['${drama.source}:localYear'] ?? '';
+  if (year.isNotEmpty && '${catalogYear(drama.onlineDate)}' != year) {
+    return false;
+  }
+  final tag = view.remoteFilters['${drama.source}:localTag'] ?? '';
+  if (tag.isNotEmpty && !drama.tags.any((value) => value.trim() == tag)) {
+    return false;
+  }
+  return true;
+}
+
 List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
   final items = rows.where((drama) {
+    if (!_matchesLocalFilters(drama, view)) return false;
     if (view.release.isEmpty) return true;
     final release = drama.releaseStatus == 'completed'
         ? 'finished'
@@ -302,10 +426,11 @@ List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
       const {
         CatalogSort.popular,
         CatalogSort.latest,
-        CatalogSort.score,
         CatalogSort.year,
       }.contains(view.sort)) {
     // Duoduo returns these rankings from its own API; keep that source order.
+    // 評分 sorts locally by score metadata (Duoduo rows carry none, so its
+    // remote order is preserved by the stable tiebreak).
     return items;
   }
   final positions = {for (final entry in items.indexed) entry.$2.id: entry.$1};
@@ -314,17 +439,34 @@ List<Drama> sortCatalog(Iterable<Drama> rows, CatalogView view) {
       drama.id: switch (view.sort) {
         CatalogSort.heat => catalogMetric(uiTraditional(drama.heat)),
         CatalogSort.views => catalogMetric(uiTraditional(drama.views)),
+        CatalogSort.score => double.tryParse(drama.score.trim()),
         CatalogSort.date => catalogYear(drama.onlineDate),
         _ => null,
       },
   };
+  // Title keys are computed once per row, not once per comparison:
+  // the comparator previously re-ran OpenCC conversion and
+  // normalization O(n log n) times on every catalog recompute.
+  final nameKeys = view.sort == CatalogSort.name
+      ? {
+          for (final drama in items)
+            drama.id: normalizedSearchText(uiTraditional(drama.title)),
+        }
+      : const <String, String>{};
+  final seasonKeys = view.sort == CatalogSort.season
+      ? {
+          for (final drama in items)
+            drama.id: _naturalTitleChunks(drama.title),
+        }
+      : const <String, List<String>>{};
   items.sort((a, b) {
     final comparison = switch (view.sort) {
       CatalogSort.source => 0,
-      CatalogSort.name => normalizedSearchText(
-        uiTraditional(a.title),
-      ).compareTo(normalizedSearchText(uiTraditional(b.title))),
-      CatalogSort.season => naturalTitleCompare(a.title, b.title),
+      CatalogSort.name => nameKeys[a.id]!.compareTo(nameKeys[b.id]!),
+      CatalogSort.season => _naturalChunksCompare(
+        seasonKeys[a.id]!,
+        seasonKeys[b.id]!,
+      ),
       _ => _descending(metrics[a.id], metrics[b.id]),
     };
     if (comparison != 0) return comparison;

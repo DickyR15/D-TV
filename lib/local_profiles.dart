@@ -59,6 +59,23 @@ class LocalProfile {
         sources.add(source);
       }
     }
+    // Upgrade grant for newly added general (primary) sources: a
+    // non-admin profile that already allowed every other general
+    // source had full general access before the upgrade, so the new
+    // general source follows instead of silently staying invisible.
+    // A profile the admin deliberately restricted (any other general
+    // source missing) is untouched, and restricted/adult sources are
+    // never granted here. Add future general sources to this set in
+    // the release that introduces them.
+    const newPrimarySources = {'xykk'};
+    if (!admin) {
+      final otherPrimaries = SourceSite.primaryValues
+          .map((site) => site.id)
+          .where((id) => !newPrimarySources.contains(id));
+      if (otherPrimaries.every(sources.contains)) {
+        sources.addAll(newPrimarySources);
+      }
+    }
     final salt = value['salt'] as String? ?? '';
     final hash = value['pinHash'] as String? ?? '';
     final rawUpdatedAt = value['updatedAt'];

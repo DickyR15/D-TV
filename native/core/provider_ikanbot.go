@@ -280,12 +280,12 @@ func ikanbotCategoryKind(category string) string {
 	case "tv-国产剧":
 		return "陸劇"
 	case "tv-热门":
-		return "影集"
+		return "電視劇"
 	default:
 		if strings.HasPrefix(category, "movie-") {
 			return "電影"
 		}
-		return "影集"
+		return "電視劇"
 	}
 }
 func ikanbotParseSearch(root *htmlnet.Node,pageURL string)[]Drama{
@@ -304,7 +304,7 @@ func ikanbotParseSearch(root *htmlnet.Node,pageURL string)[]Drama{
 		coverCandidates := ikanbotImageCandidates(block, pageURL)
 		cover := ""
 		if len(coverCandidates) > 0 { cover = coverCandidates[0] }
-		out=append(out,Drama{ID:providerDramaID(sourceIkanBot,m[1]),Source:sourceIkanBot,SourceID:m[1],Title:truncate(title,512),Name:truncate(title,512),Cover:cover,CoverURL:cover,CoverCandidates:append([]string(nil),coverCandidates[1:]...),ChannelName:"愛看機器人",CategoryName:"影集"})
+		out=append(out,Drama{ID:providerDramaID(sourceIkanBot,m[1]),Source:sourceIkanBot,SourceID:m[1],Title:truncate(title,512),Name:truncate(title,512),Cover:cover,CoverURL:cover,CoverCandidates:append([]string(nil),coverCandidates[1:]...),ChannelName:"愛看機器人",CategoryName:"電視劇"})
 		if len(out)>=100{break}
 	}
 	return out
@@ -743,7 +743,7 @@ func (d *Downloader) fetchIkanbotDetailPage(ctx context.Context, sourceID string
 			return ikanbotDetailPage{}, ctx.Err()
 		}
 	}
-	categoryName := "影集"
+	categoryName := "電視劇"
 	if ikanbotIsMovieMType(mtype) {
 		categoryName = "電影"
 	}
@@ -802,7 +802,7 @@ func (d *Downloader) resolveIkanbotMedia(ctx context.Context,task Task)(provider
 	media:=providerMedia{URL:mediaURL,Referer:ref,credentials:cred,StandardHTTP:runtime.GOOS=="android",Quality:ikanbotQuality(task.Chapter.PlayLine)}
 	for _,item:=range task.Chapter.PlaybackVariants{qualityText,address,found:=strings.Cut(item,":");if !found||!isProviderHTTPMediaURL(address){continue};quality,_:=strconv.Atoi(qualityText);media.Variants=append(media.Variants,providerMedia{URL:address,Referer:ref,credentials:cred,Quality:quality})}
 	if ikanbotIsHLSURL(mediaURL) {
-		prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, "愛看機器人")
+		prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, sourceIkanBot, "愛看機器人")
 		if err != nil {
 			return providerMedia{}, err
 		}

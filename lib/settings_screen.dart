@@ -18,9 +18,10 @@ import 'app_build.dart';
 import 'ui_localization.dart';
 import 'widgets.dart';
 import 'resource_settings_screen.dart';
+import 'data_settings_screen.dart';
 import 'lan_screen.dart';
-import 'diary_service.dart';
 import 'playback_settings_screen.dart';
+import 'ui_effects.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -84,7 +85,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (dialogContext) => DialogRouteBackHandler(
         onBack: () => Navigator.of(dialogContext).pop(),
-        child: SimpleDialog(
+        child: GlassSurface(child: SimpleDialog(
         title: const Text('外觀主題'),
         children: [
           for (final mode in ['light', 'dark', 'system'])
@@ -103,7 +104,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => Navigator.of(dialogContext).pop(mode),
             ),
         ],
-        ),
+        )),
       ),
     );
     if (selected == null || !mounted || selected == widget.store.themeMode) {
@@ -122,7 +123,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (dialogContext) => DialogRouteBackHandler(
         onBack: () => Navigator.of(dialogContext).pop(),
-        child: SimpleDialog(
+        child: GlassSurface(child: SimpleDialog(
           title: const Text('純黑深色模式'),
           children: [
             ListTile(
@@ -141,7 +142,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => Navigator.of(dialogContext).pop(false),
             ),
           ],
-        ),
+        )),
       ),
     );
     if (selected == null || !mounted || selected == widget.store.pureBlackTheme) return;
@@ -158,7 +159,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (dialogContext) => DialogRouteBackHandler(
         onBack: () => Navigator.of(dialogContext).pop(),
-        child: SimpleDialog(
+        child: GlassSurface(child: SimpleDialog(
         title: const Text('介面配色'),
         children: [
           for (final tone in AppTheme.accentOptions)
@@ -184,7 +185,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => Navigator.of(dialogContext).pop(tone),
             ),
         ],
-        ),
+        )),
       ),
     );
     if (selected == null || !mounted || selected == widget.store.themeAccent) {
@@ -276,7 +277,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             setState(() => _message = '備份已儲存：$path');
             await showDialog<void>(
               context: context,
-              builder: (dialogContext) => AlertDialog(
+              builder: (dialogContext) => GlassSurface(child: AlertDialog(
                 title: const Text('設定備份匯出成功'),
                 content: SelectableText(
                   '已儲存設定備份：\n$path\n\n'
@@ -297,7 +298,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: const Text('完成'),
                   ),
                 ],
-              ),
+              )),
             );
           }
         } else {
@@ -336,7 +337,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (!mounted) return;
         final accepted = await showDialog<bool>(
           context: context,
-          builder: (context) => AlertDialog(
+          builder: (context) => GlassSurface(child: AlertDialog(
             title: const Text('還原備份？'),
             content: Text(
               '包含 ${(data['profiles'] as List).length} 個使用者。還原會取代本機使用者、收藏清單、觀看紀錄與偏好設定。完成後請使用備份內的管理員密碼登入。',
@@ -352,7 +353,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: const Text('還原'),
               ),
             ],
-          ),
+          )),
         );
         if (accepted != true || !mounted) return;
         await widget.store.importBackup(content);
@@ -363,7 +364,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         setState(() => _message = uiTraditional(error.toString()));
         await showDialog<void>(
           context: context,
-          builder: (dialogContext) => AlertDialog(
+          builder: (dialogContext) => GlassSurface(child: AlertDialog(
             title: Text(restore ? '還原設定備份失敗' : '匯出設定備份失敗'),
             content: SelectableText(uiTraditional(error.toString())),
             actions: [
@@ -373,7 +374,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: const Text('確定'),
               ),
             ],
-          ),
+          )),
         );
       }
     } finally {
@@ -508,12 +509,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               ListTile(
-                key: const ValueKey('diary-setting'),
-                leading: const Icon(Icons.receipt_long_rounded),
-                title: const Text('播放除錯紀錄'),
-                subtitle: const Text('檢視並複製應用執行與播放器的詳細事件紀錄'),
+                key: const ValueKey('data-setting'),
+                leading: const Icon(Icons.storage_outlined),
+                title: const Text('資料'),
+                subtitle: const Text('清除片源快取、播放除錯紀錄、設定備份與刪除全部資料'),
                 trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => DiaryService.showDiaryDialog(context),
+                onTap: () async {
+                  final cleared = await Navigator.push<bool>(
+                    context,
+                    MaterialPageRoute<bool>(
+                      builder: (_) => DataSettingsScreen(
+                        repository: widget.repository,
+                        store: widget.store,
+                        onBackup: _backup,
+                      ),
+                    ),
+                  );
+                  if (cleared == true && mounted && !widget.embedded) {
+                    Navigator.of(context).pop(true);
+                  }
+                },
               ),
               if (widget.store.profile.admin) ...[
                 if (widget.store.hasUnavailableLocalDataFiles)
@@ -545,21 +560,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Navigator.of(context).pop(true);
                     }
                   },
-                ),
-                ListTile(
-                  leading: const Icon(Icons.backup_outlined),
-                  title: const Text('匯出設定備份'),
-                  subtitle: const Text('包含本機使用者、收藏清單、觀看紀錄與設定；備份附完整性檢查'),
-                  onTap: _busy ? null : () => _backup(false),
-                ),
-                ListTile(
-                  key: const ValueKey('restore-settings-backup'),
-                  leading: const Icon(Icons.restore),
-                  title: const Text('還原設定備份'),
-                  subtitle: const Text(
-                    '還原前會檢查備份完整性，並取代本機使用者、收藏清單、觀看紀錄與偏好設定',
-                  ),
-                  onTap: _busy ? null : () => _backup(true),
                 ),
               ],
               if (_busy) const LinearProgressIndicator(),

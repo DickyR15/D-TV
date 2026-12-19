@@ -39,7 +39,35 @@ Duration playerHoldSeekTarget({
   return Duration(milliseconds: milliseconds);
 }
 
-enum SwipeAction { none, brightness, volume, episode, zoom }
+/// Whether a hardware-keyboard player shortcut may fire. Desktop
+/// playback must not depend on which button currently holds focus,
+/// but television remotes, open panels/dialogs and text input (for
+/// example the search field) must never be hijacked.
+bool playerShortcutKeyAllowed({
+  required bool enabled,
+  required bool television,
+  required bool panelOpen,
+  required bool routeCurrent,
+  required bool editingText,
+}) =>
+    enabled && !television && !panelOpen && routeCurrent && !editingText;
+
+/// User-facing list of the desktop player keyboard shortcuts that
+/// [PlayerInteractions.key] and the player screen actually handle.
+/// Keep this in sync with those bindings; settings shows it verbatim.
+const playerKeyboardShortcuts = <(String, String)>[
+  ('空白鍵／K', '播放／暫停'),
+  ('J／L', '後退／快進 10 秒'),
+  ('←／→', '後退／快進 5 秒'),
+  ('按住 →', '暫時 2 倍速，鬆開恢復'),
+  ('↑／↓', '音量增加／降低 5%'),
+  ('M', '靜音／取消靜音'),
+  ('F／F11', '切換全螢幕'),
+  ('PageUp／PageDown', '上一集／下一集'),
+  ('Esc', '關閉選單／退出全螢幕／返回'),
+];
+
+enum SwipeAction { none, brightness, volume, episode, zoom, seek }
 
 int playerZoomPercentage(double scale) =>
     (scale.clamp(1.0, 3.0) * 100).round();
@@ -118,6 +146,8 @@ class PlayerInteractions extends ChangeNotifier {
   double _initialBrightness = 0.5;
   double _initialVolume = 100.0;
   double _viewHeight = 0.0;
+  double _viewWidth = 0.0;
+  Duration? _seekSwipeTarget;
   bool _brightnessReady = false, _brightnessLoading = false;
   bool _volumeReady = false;
   Timer? _hudTimer;
@@ -346,6 +376,8 @@ class PlayerInteractions extends ChangeNotifier {
         event.localPosition.dy < swipeableHeight;
     _swipeThreshold = math.max(30, math.min(80, height * .08));
     _viewHeight = height;
+    _viewWidth = width;
+    _seekSwipeTarget = null;
     _moved = _held = false;
     _brightnessReady = false;
     _brightnessLoading = false;
@@ -391,6 +423,18 @@ class PlayerInteractions extends ChangeNotifier {
 
     final isVertical = diff.dy.abs() >= _swipeThreshold &&
         diff.dy.abs() > diff.dx.abs() * 1.5;
+    // Horizontal swipe in the centre lane scrubs progress; vertical
+    // swipe there still switches episode. Edge lanes keep their
+    // brightness/volume vertical gestures.
+    final isHorizontal = diff.dx.abs() >= 24 &&
+        diff.dx.abs() > diff.dy.abs() * 1.5;
+    if (_swipeAction == SwipeAction.episode && isHorizontal) {
+      _swipeAction = SwipeAction.seek;
+    }
+    if (_swipeAction == SwipeAction.seek) {
+      if (isHorizontal) _applySeekSwipe(diff.dx);
+      return;
+    }
     if (_swipeAction == SwipeAction.volume) {
       if (_volumeReady && isVertical) _applyVolumeFromLatestPosition();
       return;
@@ -421,6 +465,25 @@ class PlayerInteractions extends ChangeNotifier {
       return;
     }
     _applyBrightnessFromLatestPosition();
+  }
+
+  void _applySeekSwipe(double deltaX) {
+    final duration = player.state.duration;
+    if (duration <= Duration.zero || _viewWidth <= 0) return;
+    // A full-width swipe scrubs at most three minutes (or the whole
+    // episode when shorter), matching common mobile players.
+    final spanSeconds = math.min(duration.inSeconds, 180);
+    final deltaSeconds = deltaX / _viewWidth * spanSeconds;
+    final targetSeconds = (player.state.position.inSeconds + deltaSeconds)
+        .clamp(0, duration.inSeconds)
+        .toDouble();
+    _seekSwipeTarget = Duration(milliseconds: (targetSeconds * 1000).round());
+    final delta = _seekSwipeTarget!.inSeconds - player.state.position.inSeconds;
+    hint(
+      '${delta >= 0 ? '快進至' : '後退至'} '
+      '${formatPosition(_seekSwipeTarget!.inMilliseconds / 1000)}',
+      persistent: true,
+    );
   }
 
   void _applyBrightnessFromLatestPosition() {
@@ -526,7 +589,14 @@ class PlayerInteractions extends ChangeNotifier {
         delta.dy.abs() >= _swipeThreshold &&
         delta.dy.abs() > delta.dx.abs() * 1.5;
 
-    if (_swipeAction == SwipeAction.episode &&
+    if (_swipeAction == SwipeAction.seek && _seekSwipeTarget != null) {
+      final target = _seekSwipeTarget!;
+      _seekSwipeTarget = null;
+      if (available()) {
+        unawaited((onSeek ?? player.seek)(target));
+        hint('已跳至 ${formatPosition(target.inMilliseconds / 1000)}');
+      }
+    } else if (_swipeAction == SwipeAction.episode &&
         _swipeEnabled &&
         !_held &&
         _moved &&
@@ -642,8 +712,13 @@ class PlayerInteractions extends ChangeNotifier {
     } else if (key == LogicalKeyboardKey.arrowDown) {
       changeVolume(-5);
     } else if (key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.keyK ||
         key == LogicalKeyboardKey.mediaPlayPause) {
       if (event is KeyDownEvent) onTogglePlayback();
+    } else if (key == LogicalKeyboardKey.keyJ) {
+      if (event is KeyDownEvent) seek(-10);
+    } else if (key == LogicalKeyboardKey.keyL) {
+      if (event is KeyDownEvent) seek(10);
     } else if (key == LogicalKeyboardKey.keyM) {
       if (event is KeyDownEvent) toggleMute();
     } else if (key == LogicalKeyboardKey.mediaTrackNext ||

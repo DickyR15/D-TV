@@ -197,6 +197,12 @@ class LocalStore extends ChangeNotifier {
   int get lanRevision => _lanRevision;
   int get lanUrgentRevision => _lanUrgentRevision;
   final Map<String, WatchEntry> _history = {};
+
+  /// Encoded history rows keyed by drama id, valid only for the exact
+  /// [WatchEntry] instance they were encoded from. Saving progress every
+  /// few seconds then re-encodes only the playing title's row instead of
+  /// the whole retained history.
+  final Map<String, (WatchEntry, String)> _historyRowJson = {};
   final Map<String, Drama> _favorites = {};
   final Map<String, FollowState> _followStates = {};
   final Map<String, Drama> _seriesCandidates = {};
@@ -592,29 +598,78 @@ class LocalStore extends ChangeNotifier {
       .map((site) => site.id)
       .toList();
 
+  /// Per-profile source order for the switcher sheet. The migration
+  /// seed is the previous behaviour: general sources in registry
+  /// order, then advanced sources in their existing global
+  /// [advancedSourceOrder]. Unknown/legacy ids are dropped and newly
+  /// added sources append in seed order. Local only (trackSync
+  /// false): ordering is a per-device, per-profile preference.
+  List<String> get sourceOrder =>
+      _normalizedSourceOrder(_string(_key('sourceOrder')));
+
+  List<String> _sourceOrderSeed() => [
+    for (final site in SourceSite.primaryValues) site.id,
+    ...advancedSourceOrder,
+  ];
+
+  List<String> _normalizedSourceOrder(Object? raw) {
+    Object? decoded = raw;
+    if (raw is String) {
+      try {
+        decoded = jsonDecode(raw);
+      } catch (_) {
+        decoded = null;
+      }
+    }
+    final seed = _sourceOrderSeed();
+    final allowed = seed.toSet();
+    final saved = <String>[];
+    if (decoded is List) {
+      for (final value in decoded) {
+        if (value is String && allowed.contains(value) && !saved.contains(value)) {
+          saved.add(value);
+        }
+      }
+    }
+    return [
+      ...saved,
+      for (final id in seed)
+        if (!saved.contains(id)) id,
+    ];
+  }
+
+  /// Persists a complete per-profile source order (all current
+  /// sources; the sheet reorders within one content-kind group and
+  /// submits the merged list). Any profile may reorder its own view;
+  /// enablement/authorization are unaffected.
+  Future<void> setSourceOrder(List<String> sourceIds) {
+    final requested = List<String>.unmodifiable(sourceIds);
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked) throw StateError('請先登入');
+      if (epoch != _epoch) throw StateError('目前使用者已變更，請重試');
+      final normalized = _normalizedSourceOrder(requested);
+      if (normalized.length != requested.length ||
+          normalized.toSet().length != requested.length) {
+        throw StateError('站源排序資料無效');
+      }
+      await _commit(
+        {_key('sourceOrder'): jsonEncode(normalized)},
+        trackSync: false,
+      );
+      _notify();
+    });
+  }
+
   List<SourceSite> _orderSources(Iterable<SourceSite> input) {
-    final order = advancedSourceOrder;
-    final advancedRank = {
+    final order = sourceOrder;
+    final rank = {
       for (var index = 0; index < order.length; index++) order[index]: index,
     };
-    final registryRank = {
-      for (var index = 0; index < SourceSite.values.length; index++)
-        SourceSite.values[index].id: index,
-    };
     final result = input.toList();
-    result.sort((a, b) {
-      final aAdvanced = SourceSite.isRestricted(a.id);
-      final bAdvanced = SourceSite.isRestricted(b.id);
-      if (aAdvanced != bAdvanced) return aAdvanced ? 1 : -1;
-      if (aAdvanced) {
-        return (advancedRank[a.id] ?? 999).compareTo(
-          advancedRank[b.id] ?? 999,
-        );
-      }
-      return (registryRank[a.id] ?? 999).compareTo(
-        registryRank[b.id] ?? 999,
-      );
-    });
+    result.sort(
+      (a, b) => (rank[a.id] ?? 999).compareTo(rank[b.id] ?? 999),
+    );
     return result;
   }
 
@@ -1621,12 +1676,35 @@ class LocalStore extends ChangeNotifier {
       final entries = Map.of(_history)..[entry.drama.id] = current;
       final sorted = entries.values.toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final kept = sorted.take(300).toList();
+      final rows = <String>[];
+      for (final row in kept) {
+        final cached = _historyRowJson[row.drama.id];
+        if (cached != null && identical(cached.$1, row)) {
+          rows.add(cached.$2);
+        } else {
+          final encoded = jsonEncode(row.toJson());
+          _historyRowJson[row.drama.id] = (row, encoded);
+          rows.add(encoded);
+        }
+      }
+      if (_historyRowJson.length > kept.length) {
+        final keepIds = kept.map((row) => row.drama.id).toSet();
+        _historyRowJson.removeWhere((id, _) => !keepIds.contains(id));
+      }
       await _commit({
-        _key('history'): jsonEncode(
-          sorted.take(300).map((entry) => entry.toJson()).toList(),
-        ),
+        _key('history'): '[${rows.join(',')}]',
       }, trackSync: false, syncUrgent: false);
-      _loadLibrary();
+      // Progress is saved every few seconds during playback. Update the
+      // in-memory history in place instead of re-parsing the whole
+      // retained library (history + favourites + follow states) each
+      // time; favourites and follow states did not change here.
+      _lanDocumentCache = null;
+      _history[current.drama.id] = current;
+      if (_history.length > 300) {
+        final keep = kept.map((row) => row.drama.id).toSet();
+        _history.removeWhere((id, _) => !keep.contains(id));
+      }
       if (isFavorite(entry.drama.id)) {
         // The LAN view is derived from watch history on read. Avoid writing
         // the LAN snapshot during playback; it is persisted on sync/startup.
@@ -2063,6 +2141,19 @@ class LocalStore extends ChangeNotifier {
     _notify();
   });
 
+  List<String> _backupSourceIds(String profileId, String key) {
+    try {
+      final decoded = jsonDecode(_string(_key(key, profileId)) ?? '[]');
+      if (decoded is! List) return const [];
+      return [
+        for (final value in decoded)
+          if (value is String && SourceSite.isKnown(value)) value,
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<String> exportBackup() async {
     await _writes.catchError((Object _) {});
     _requireAdmin();
@@ -2122,6 +2213,7 @@ class LocalStore extends ChangeNotifier {
                   _string(_key('playerVolume', profile.id)) ?? '',
                 ) ??
                 100.0,
+            'sourceOrder': _backupSourceIds(profile.id, 'sourceOrder'),
           },
       },
     };
@@ -2279,6 +2371,20 @@ class LocalStore extends ChangeNotifier {
           )) {
         throw const FormatException('備份搜尋記錄無效');
       }
+      for (final key in ['sourceOrder']) {
+        final raw = library[key];
+        if (raw == null) continue;
+        final allowed = {
+          ...SourceSite.currentValues.map((site) => site.id),
+          ...SourceSite.legacyValues.map((site) => site.id),
+        };
+        if (raw is! List ||
+            raw.length > allowed.length ||
+            raw.any((id) => id is! String || !allowed.contains(id)) ||
+            raw.toSet().length != raw.length) {
+          throw const FormatException('備份站源排序設定無效');
+        }
+      }
     }
     return data;
   }
@@ -2352,6 +2458,8 @@ class LocalStore extends ChangeNotifier {
         ),
         _key('playerVolume', profile.id):
             ((library['playerVolume'] as num?) ?? 100).toDouble().toString(),
+        if (library['sourceOrder'] is List)
+          _key('sourceOrder', profile.id): jsonEncode(library['sourceOrder']),
       });
     }
     await _commit(values, replace: true);
@@ -2470,7 +2578,27 @@ class LocalStore extends ChangeNotifier {
     _notify();
   });
 
+  bool _dataDeletionQuiesced = false;
+
+  /// Drains pending writes and blocks new ones while all local data is being
+  /// deleted, so a queued write cannot recreate store files behind the wipe.
+  /// Pair with [resumeAfterFailedDataDeletion] when the deletion fails and
+  /// the process keeps running.
+  Future<void> quiesceForDataDeletion() async {
+    _dataDeletionQuiesced = true;
+    await _writes.catchError((Object _) {});
+  }
+
+  void resumeAfterFailedDataDeletion() {
+    _dataDeletionQuiesced = false;
+  }
+
   Future<void> _queue(Future<void> Function() action) {
+    if (_dataDeletionQuiesced) {
+      return Future<void>.error(
+        StateError('全部資料刪除進行中，無法寫入本機資料'),
+      );
+    }
     _writes = _writes.catchError((Object _) {}).then((_) => action());
     return _writes;
   }

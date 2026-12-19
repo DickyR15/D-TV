@@ -106,7 +106,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu:
 		return true
 	default:
 		return false
@@ -145,6 +145,14 @@ func canonicalProviderSource(source string) string {
 		return sourceHeitao
 	case "guipian", "guipianwu.com", "www.guipianwu.com":
 		return sourceGuipian
+	case "fourkvm", "4kvm.net", "www.4kvm.net":
+		return sourceFourKVM
+	case "kkys", "kkys20.com", "www.kkys20.com", "kkys24.com", "www.kkys24.com", "kkys25.com", "www.kkys25.com", "kkys26.com", "www.kkys26.com":
+		return sourceKKYS
+	case "jisuzhuiju", "jisuzhuiju.com", "www.jisuzhuiju.com":
+		return sourceJisu
+	case "xykk", "xykk.tv", "www.xykk.tv":
+		return sourceXYKK
 	case "ikanbot", "ikanbot.com", "www.ikanbot.com", "www1.ikanbot.com", "admin-api.aikanbot.com":
 		return sourceIkanBot
 	case "supjav", "supjav.blog", "www.supjav.blog", "supjav.com", "www.supjav.com", "lk1.supremejav.com":
@@ -277,8 +285,8 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceHanxiaoquan:
 		drama, chapters, err := d.fetchHanxiaoquanDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourceGuipian:
-		drama, chapters, err := d.fetchGuipianDetail(ctx, sourceID)
+	case sourceFourKVM, sourceKKYS, sourceXYKK:
+		drama, chapters, err := d.fetchManifestDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceChaoliu:
 		drama, chapters, err := d.fetchChaoliuDetail(ctx, sourceID)

@@ -21,7 +21,8 @@ void main() {
     expect(SourceSite.isLegacyRecordOnly('supjav'), isTrue);
     expect(SourceSite.byId('supjav').adult, isTrue);
     expect(SourceSite.isKnown('guipian'), isTrue);
-    expect(SourceSite.isAvailable('guipian'), isTrue);
+    expect(SourceSite.isAvailable('guipian'), isFalse);
+    expect(SourceSite.isLegacyRecordOnly('guipian'), isTrue);
     expect(SourceSite.byId('guipian').adult, isFalse);
     expect(SourceSite.byId('huangdou').adult, isFalse);
   });
@@ -70,7 +71,7 @@ void main() {
     expect(find.textContaining('Bad state:'), findsNothing);
   });
 
-  testWidgets('six primary sources and guidance are visible in every edition', (
+  testWidgets('primary sources and guidance are visible in every edition', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -89,21 +90,25 @@ void main() {
     );
     expect(find.text('紅果'), findsOneWidget);
     expect(find.text('韓小圈'), findsOneWidget);
-    expect(find.text('鬼片'), findsOneWidget);
+    expect(find.text('鬼片'), findsNothing);
     expect(find.text('多多追劇'), findsOneWidget);
     expect(find.text('愛看機器人'), findsOneWidget);
+    expect(find.text('4K影視'), findsOneWidget);
+    expect(find.text('可可影視'), findsOneWidget);
+    expect(find.text('極速追劇'), findsNothing);
     expect(find.text('電影 · 電影 · 動漫 · 綜藝'), findsNothing);
-    expect(find.text('電影 · 影集 · 動畫 · 綜藝'), findsOneWidget);
     expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsOneWidget);
+    expect(find.text('電影 · 電視劇 · 動漫'), findsOneWidget);
+    expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
     expect(
-      find.textContaining('預設開啟 5 個一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。'),
+      find.textContaining('預設開啟 7 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看。'),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('hongguo-module-settings')), findsNothing);
     expect(find.text('紅果 JS 模組'), findsNothing);
     expect(store.sourceEnabled('hongguo'), isTrue);
     expect(store.sourceEnabled('hanxiaoquan'), isTrue);
-    expect(store.sourceEnabled('guipian'), isTrue);
+    expect(store.sourceEnabled('guipian'), isFalse);
     expect(store.sourceEnabled('duoduo'), isTrue);
   });
 
@@ -281,7 +286,7 @@ void main() {
       );
       expect(find.text('紅果'), findsOneWidget);
       expect(find.text('韓小圈'), findsOneWidget);
-      expect(find.text('鬼片'), findsOneWidget);
+      expect(find.text('鬼片'), findsNothing);
       expect(find.text('多多追劇'), findsOneWidget);
       expect(find.text('暴風'), findsNothing);
       expect(find.text('極速'), findsNothing);
@@ -292,7 +297,7 @@ void main() {
       expect(find.text('管理功能已上鎖'), findsOneWidget);
       expect(find.text('進階片源'), findsNothing);
       expect(
-        find.textContaining('預設開啟 5 個一般片源：紅果、韓小圈、鬼片、多多追劇、愛看機器人。'),
+        find.textContaining('預設開啟 7 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看。'),
         findsOneWidget,
       );
       expect(find.textContaining('七個進階片源'), findsNothing);
@@ -341,7 +346,7 @@ void main() {
   );
 
   testWidgets(
-    'iPhone-sized source list keeps other switches active during one pending write',
+    'switch reacts immediately while write is pending, others stay active',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final store = testStore(await SharedPreferences.getInstance());
@@ -383,7 +388,10 @@ void main() {
       await tester.tap(first);
       await tester.pump();
 
-      expect(tester.widget<SwitchListTile>(first).onChanged, isNull);
+      // Optimistic: the tapped switch flips immediately and stays
+      // tappable while persistence runs in the background.
+      expect(tester.widget<SwitchListTile>(first).value, isFalse);
+      expect(tester.widget<SwitchListTile>(first).onChanged, isNotNull);
       expect(tester.widget<SwitchListTile>(other).onChanged, isNotNull);
       expect(tester.widget<SwitchListTile>(other).value, isTrue);
       expect(identical(tester.element(other), otherElement), isTrue);
@@ -396,6 +404,43 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('general sources long-press drag reorders and persists',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    await tester.binding.setSurfaceSize(const Size(800, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(home: SourceManagementScreen(store: store)),
+    );
+    await tester.pumpAndSettle();
+    final before = store.sourceOrder;
+    expect(before.first, 'hongguo');
+
+    final from = find.byKey(
+      const ValueKey('reorderable-general-source-xykk'),
+    );
+    final to = find.byKey(
+      const ValueKey('reorderable-general-source-hongguo'),
+    );
+    await tester.ensureVisible(from);
+    await tester.pumpAndSettle();
+    final gesture = await tester.startGesture(tester.getCenter(from));
+    await tester.pump(const Duration(milliseconds: 600));
+    await gesture.moveTo(tester.getCenter(to));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    // xykk moved ahead of hongguo in the shared per-profile order;
+    // advanced sources keep their slots.
+    final after = store.sourceOrder;
+    expect(after.indexOf('xykk'), lessThan(after.indexOf('hongguo')));
+    expect(after.length, before.length);
+    expect(after.toSet(), before.toSet());
+  });
 
   testWidgets('all advanced sources display the restricted badge', (
     tester,
@@ -427,7 +472,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pumpAndSettle();
 
-    // Every advanced source receives the same label, regardless of its
+    // Every advanced source receives a red restricted label, regardless of its
     // provider-level adult metadata. General sources (including Guipian) do not.
     final scrollable = find
         .descendant(
@@ -458,8 +503,23 @@ void main() {
       expect(
         badge,
         findsOneWidget,
-        reason: '${source.name} should display 限制級',
+        reason: '${source.name} should display a restricted badge',
       );
+      // 紅底白字標籤依分組顯示限制級短劇或限制級。
+      final expectedLabel =
+          source.contentKind == SourceContentKind.restrictedShortDrama
+          ? '限制級短劇'
+          : '限制級';
+      final badgeText = find.descendant(
+        of: badge,
+        matching: find.text(expectedLabel),
+      );
+      expect(badgeText, findsOneWidget, reason: source.id);
+      final container = tester.widget<Container>(badge);
+      final decoration = container.decoration! as BoxDecoration;
+      expect(decoration.color, Colors.red.shade700, reason: source.id);
+      final text = tester.widget<Text>(badgeText);
+      expect(text.style?.color, Colors.white, reason: source.id);
     }
     expect(SourceSite.byId('huangdou').adult, isFalse);
     expect(SourceSite.byId('guipian').adult, isFalse);

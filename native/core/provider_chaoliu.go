@@ -588,7 +588,7 @@ func (d *Downloader) tryChaoliuQuality(ctx context.Context, attempt chaoliuQuali
 	orderedURLs := d.orderProviderEndpoints(sourceChaoliu, "media", urls)
 	var lastErr error
 	for index, mediaURL := range orderedURLs {
-		candidate, prepareErr := d.prepareWebProviderMedia(ctx, providerMedia{URL: mediaURL, Referer: referer}, "chaoliu")
+		candidate, prepareErr := d.prepareWebProviderMedia(ctx, providerMedia{URL: mediaURL, Referer: referer}, sourceChaoliu, "chaoliu")
 		if prepareErr != nil {
 			lastErr = prepareErr
 			if ctx.Err() != nil {

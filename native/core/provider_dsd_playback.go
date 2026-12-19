@@ -584,5 +584,5 @@ func (d *Downloader) resolveDSDMedia(ctx context.Context, task Task) (providerMe
 	media := providerMedia{URL: address, Referer: referer, credentials: &providerMediaCredentials{
 		origin: providerMediaOrigin(parsed), referer: referer, userAgent: dsdUserAgent,
 	}}
-	return d.prepareWebProviderMedia(ctx, media, "帝果")
+	return d.prepareWebProviderMedia(ctx, media, sourceDSD, "帝果")
 }

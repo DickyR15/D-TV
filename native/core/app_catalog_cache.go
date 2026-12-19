@@ -270,6 +270,9 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Views == "" {
 		fresh.Views = previous.Views
 	}
+	if fresh.Score == "" {
+		fresh.Score = previous.Score
+	}
 	if fresh.OnlineDate == "" {
 		fresh.OnlineDate = previous.OnlineDate
 	}

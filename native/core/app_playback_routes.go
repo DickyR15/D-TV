@@ -20,7 +20,7 @@ type nativePlaybackChoice struct {
 	task             Task
 	requestedQuality int
 	earlyRefreshUsed bool
- manifestScript string // in-memory verified module snapshot, never part of nativePlan
+	manifestScript   string // in-memory verified module snapshot, never part of nativePlan
 }
 
 // After three consecutive failed routes, resolve fresh signed URLs once but
@@ -73,6 +73,20 @@ func nativePlaybackChoices(media providerMedia, quality int) nativePlaybackChoic
 		}
 	}
 	sort.SliceStable(choice.media, func(i, j int) bool { return choice.media[i].Quality > choice.media[j].Quality })
+	// A primary whose playlist was already fetched and validated during
+	// resolve must not be overtaken by an unverified variant merely
+	// because the variant claims a higher quality: the verified line
+	// plays first, the rest keep quality order as fallbacks.
+	if media.Playlist != "" && len(choice.media) > 1 && choice.media[0].URL != media.URL {
+		for index := 1; index < len(choice.media); index++ {
+			if choice.media[index].URL == media.URL {
+				verified := choice.media[index]
+				choice.media = append(choice.media[:index], choice.media[index+1:]...)
+				choice.media = append([]providerMedia{verified}, choice.media...)
+				break
+			}
+		}
+	}
 	for value := range qualities {
 		choice.qualities = append(choice.qualities, value)
 	}
@@ -85,12 +99,6 @@ func nativePlaybackChoices(media providerMedia, quality int) nativePlaybackChoic
 			}
 		}
 		choice.media = filtered
-	}
-	// Lazy Guipian page routes are only resolved after the primary fails.
-	for _, page := range media.guipianPendingPages {
-		if guipianPlayURL(page) != "" {
-			choice.media = append(choice.media, providerMedia{URL: page, guipianPage: page})
-		}
 	}
 	return choice
 }
@@ -113,29 +121,6 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	}
 	media := choice.media[choice.index]
 	var err error
-	if media.guipianPage != "" {
-		// A fallback page is not a media URL. Resolve it only when selected.
-		if engine.downloader == nil {
-			return nativePlan{}, errors.New("鬼片備援線路尚未初始化")
-		}
-		choice.media = append([]providerMedia(nil), choice.media...)
-		for media.guipianPage != "" {
-			resolved, resolveErr := engine.downloader.resolveGuipianFallbackPage(ctx, media.guipianPage)
-			if resolveErr == nil {
-				media = resolved
-				choice.media[choice.index] = media
-				break
-			}
-			if ctx.Err() != nil {
-				return nativePlan{}, ctx.Err()
-			}
-			choice.index++
-			if choice.index >= len(choice.media) {
-				return nativePlan{}, resolveErr
-			}
-			media = choice.media[choice.index]
-		}
-	}
 	if !isProviderHTTPMediaURL(media.URL) {
 		return nativePlan{}, errors.New("片源未提供有效的播放網址")
 	}
@@ -145,9 +130,9 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	}
 	plan := nativePlan{
 		FullEpisodeUnverified: media.fullEpisodeUnverified,
-		URL:       media.URL, Headers: map[string]string{"User-Agent": userAgent, "Referer": media.Referer},
+		URL:                   media.URL, Headers: map[string]string{"User-Agent": userAgent, "Referer": media.Referer},
 		Key: hex.EncodeToString(media.CENCKey), Quality: media.Quality, Qualities: choice.qualities,
-		RouteIndex: choice.index, RouteCount: len(choice.media), Session: hex.EncodeToString(tokenBytes),
+		RouteIndex: choice.index, RouteCount: len(choice.media), RouteLabel: media.Label, Session: hex.EncodeToString(tokenBytes),
 	}
 	if media.credentials != nil && !media.credentials.expires.IsZero() {
 		if !time.Now().Before(media.credentials.expires) {
@@ -321,8 +306,8 @@ func (engine *nativeEngine) nativeRefreshPlaybackAfterFailures(
 	attempted := previous.media[:attemptedEnd]
 	remaining := append([]providerMedia(nil), previous.media[attemptedEnd:]...)
 
-	resolveCtx:=engine.manifestPlaybackRefreshContext(ctx,previous)
- freshMedia, err := engine.downloader.resolveProviderMedia(resolveCtx, previous.task)
+	resolveCtx := engine.manifestPlaybackRefreshContext(ctx, previous)
+	freshMedia, err := engine.downloader.resolveProviderMedia(resolveCtx, previous.task)
 	if ctx.Err() != nil {
 		return nativePlan{}, ctx.Err()
 	}
@@ -511,7 +496,7 @@ func nativeMergeRefreshedPlaybackChoice(
 	}
 	fresh.qualities = nativeMergePlaybackQualities(fresh.qualities, previous.qualities)
 	fresh.task = previous.task
- fresh.manifestScript=previous.manifestScript
+	fresh.manifestScript = previous.manifestScript
 	fresh.requestedQuality = previous.requestedQuality
 	fresh.earlyRefreshUsed = true
 	fresh.index = 0

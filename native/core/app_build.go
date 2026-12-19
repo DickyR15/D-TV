@@ -11,7 +11,7 @@ var errNativeBuildSource = errors.New("目前版本不包含此片源")
 
 func nativePrimarySource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHongguo, sourceHanxiaoquan, sourceGuipian, sourceDuoduo, sourceIkanBot:
+	case sourceHongguo, sourceHanxiaoquan, sourceDuoduo, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK:
 		return true
 	default:
 		return false
@@ -165,7 +165,7 @@ func nativeAuthorizeInput(input nativeInput) error {
 		if !nativeDramaAvailable(input.Drama) {
 			return errNativeBuildSource
 		}
-	case "detail", "seasons", "metadata", "followCheck", "resolve", "preload", "prepareHandoff", "enqueueDownloads", "localPlayback":
+	case "detail", "seasons", "metadata", "tmdbCast", "followCheck", "resolve", "preload", "prepareHandoff", "enqueueDownloads", "localPlayback":
 		if !nativeDramaAvailable(input.Drama) {
 			return errNativeBuildSource
 		}

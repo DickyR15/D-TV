@@ -86,6 +86,7 @@ class PlayerMenu extends StatefulWidget {
   final Future<void> Function(int minutes, bool episodeEnd)? onSleepTimer;
   final String? windowsRenderingLabel;
   final Future<void> Function()? onWindowsRendering;
+
   final ValueChanged<int> onEpisode;
   final Future<void> Function(PlaybackPreferences) onPreferences;
   final Future<void> Function() onFavorite;
@@ -589,8 +590,8 @@ class _PlayerMenuState extends State<PlayerMenu> {
           const SizedBox(height: 20),
           Text(
             widget.mobile
-                ? '上下滑切集；長按畫面臨時 3 倍速，鬆開恢復。豎屏輕點暫停，橫屏輕點顯示控制；雙擊播放或暫停。'
-                : '空格：播放 / 暫停\n左右鍵：後退 / 快進 5 秒\n長按右鍵或畫面：臨時 3 倍速\n上下鍵：音量 ±5%，M：靜音\nF、F11、Ctrl+F：全螢幕\nEsc：先關閉選單，再退出全螢幕',
+                ? '左右滑調整進度，上下滑切集，左緣上下滑調亮度、右緣調音量；長按畫面臨時 3 倍速，鬆開恢復。豎屏輕點暫停，橫屏輕點顯示控制；雙擊播放或暫停。'
+                : '空格 / K：播放 / 暫停\n左右鍵：後退 / 快進 5 秒，J / L：後退 / 快進 10 秒\n長按右鍵或畫面：臨時 2 倍速\n上下鍵：音量 ±5%，M：靜音\nF、F11、Ctrl+F：全螢幕\nEsc：先關閉選單，再退出全螢幕',
             style: helperStyle.copyWith(height: 1.6),
           ),
         ],

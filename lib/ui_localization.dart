@@ -557,6 +557,21 @@ const Map<String, String> _twCharacters = {
   '真': '真',
 };
 
+
+/// OpenCC maps 面人 to 麪人 (dough figurine, as in 捏面人), which the
+/// Taiwan variant pass then turns into 麵人. In titles such as 泥面人
+/// (Clayface) 面 is the face sense and must stay 面. Restore 面人
+/// except for the genuine dough-figurine phrase 捏麵人.
+String _restoreFacePerson(String value) {
+  const placeholder = '\uE000捏\uE001';
+  return value
+      .replaceAll('捏麵人', placeholder)
+      .replaceAll('捏麪人', placeholder)
+      .replaceAll('麵人', '面人')
+      .replaceAll('麪人', '面人')
+      .replaceAll(placeholder, '捏麵人');
+}
+
 String _uiTraditionalFallback(String value) {
   var result = value;
   for (final entry in _twPhrases.entries) {
@@ -584,7 +599,7 @@ String _uiTraditionalFallback(String value) {
   for (final entry in restorations.entries) {
     result = result.replaceAll(entry.key, entry.value);
   }
-  return result;
+  return _restoreFacePerson(result);
 }
 
 
@@ -719,7 +734,7 @@ String uiTraditional(String value) {
   final cached = _conversionCache.remove(displayValue);
   if (cached != null) {
     _conversionCache[displayValue] = cached;
-    return cached;
+    return _restoreFacePerson(cached);
   }
 
   final s2t = _openCcS2t;
@@ -763,7 +778,7 @@ String uiTraditional(String value) {
     _conversionCache.remove(_conversionCache.keys.first);
   }
   _conversionCache[displayValue] = result;
-  return result;
+  return _restoreFacePerson(result);
 }
 
 
@@ -771,7 +786,7 @@ String uiTraditional(String value) {
 /// 依片源調整作品分類顯示名稱；不修改站源原始分類或 API 參數。
 String uiDramaCategory(String source, String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
-  if (source == 'duoduo' &&
+  if (const {'duoduo', 'kkys', 'fourkvm', 'xykk'}.contains(source) &&
       const {'動畫', '动画', '動漫', '动漫'}.contains(compact)) {
     return '動漫';
   }
