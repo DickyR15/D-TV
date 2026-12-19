@@ -207,6 +207,68 @@ func TestIkanbotBuildChaptersVarietyDateNamesDoNotBecomeFakeEpisodes(t *testing.
 	}
 }
 
+// Chen 2026-12-19 follow-up: the site lists 32 lines for
+// 「現在就出發 第四季」 and each line names the same parts differently
+// （第20261010期上 / 20261010上 / 20261010第1期上 / 第1期上）.
+// Verified against the real service: three lines carry the full
+// 113-episode list, the rest are subsets, so the chapter list is the
+// single most complete line, not a union stitched from fragments.
+// Secondary naming variants must never duplicate chapters, and
+// date-style variants of the same part merge as playback variants.
+func TestIkanbotBuildChaptersNamingVariantsDoNotDuplicateChapters(t *testing.T) {
+	primaryNames := []string{
+		"第20260905期回顾特辑", "第20261001期先导片上", "第20261001期先导片下",
+		"第20261001期先导片·沙滩小黑脚纯享", "第20261010期上",
+		"第20261010期上·捣蛋鱼医生纯享", "第20261011期下",
+		"第20261012期加更", "第20261013期还有加更", "第20261219期特别加更",
+	}
+	primary := ikanbotLine{Flag: "360zy"}
+	for index, name := range primaryNames {
+		primary.Episodes = append(primary.Episodes, ikanbotEpisode{
+			Name: name,
+			URL:  fmt.Sprintf("https://media.example.test/360/%d.m3u8", index+1),
+		})
+	}
+	// Same parts under the other naming schemes seen on the site:
+	// bare date, date+第N期, bare 第N期 and generic 纯享 labels.
+	secondary := ikanbotLine{Flag: "jsm3u8", Episodes: []ikanbotEpisode{
+		{Name: "260905回顾特辑", URL: "https://media.example.test/js/1.m3u8"},
+		{Name: "先导片上", URL: "https://media.example.test/js/2.m3u8"},
+		{Name: "第1期上", URL: "https://media.example.test/js/3.m3u8"},
+		{Name: "第1期上纯享", URL: "https://media.example.test/js/4.m3u8"},
+		{Name: "第1期下", URL: "https://media.example.test/js/5.m3u8"},
+		{Name: "加更第1期", URL: "https://media.example.test/js/6.m3u8"},
+	}}
+	tertiary := ikanbotLine{Flag: "wjm3u8", Episodes: []ikanbotEpisode{
+		{Name: "20261010第1期上", URL: "https://media.example.test/wj/1.m3u8"},
+		{Name: "20261010上·捣蛋鱼医生纯享", URL: "https://media.example.test/wj/2.m3u8"},
+		{Name: "20261012加更第1期", URL: "https://media.example.test/wj/3.m3u8"},
+	}}
+	chapters := ikanbotBuildChapters("1012490", "https://admin-api.aikanbot.com/play/1012490",
+		[]ikanbotLine{secondary, tertiary, primary})
+	if len(chapters) != len(primaryNames) {
+		t.Fatalf("chapters = %d, want single-line %d: %#v", len(chapters), len(primaryNames), chapters)
+	}
+	for index, chapter := range chapters {
+		if chapter.Title != primaryNames[index] ||
+			chapter.EpisodeString(0) != strconv.Itoa(index+1) {
+			t.Fatalf("chapter %d = %q #%s, want %q #%d",
+				index, chapter.Title, chapter.EpisodeString(0), primaryNames[index], index+1)
+		}
+	}
+	// The bare-date naming of the same special merges as a variant.
+	if len(chapters[0].PlaybackVariants) != 1 ||
+		!strings.Contains(chapters[0].PlaybackVariants[0], "https://media.example.test/js/1.m3u8") {
+		t.Fatalf("260905 variant not merged: %#v", chapters[0].PlaybackVariants)
+	}
+	// The segment 纯享 clip under bare-date naming merges too, and
+	// stays a distinct chapter from the main part.
+	if len(chapters[5].PlaybackVariants) != 1 ||
+		!strings.Contains(chapters[5].PlaybackVariants[0], "https://media.example.test/wj/2.m3u8") {
+		t.Fatalf("segment pure variant not merged: %#v", chapters[5].PlaybackVariants)
+	}
+}
+
 func TestIkanbotEpisodeOrderRejectsDateNames(t *testing.T) {
 	tests := []struct {
 		name string
