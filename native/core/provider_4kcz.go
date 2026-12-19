@@ -45,6 +45,23 @@ import (
 // first-page path directly. Persisting and returning the WAF's own
 // cookie is ordinary browser behaviour, not a bypass: if the site still
 // refuses, the refusal is reported as a friendly error.
+//
+// Follow-up (Chen, 2026-12-20, build with the cookie-jar fix): some
+// titles play, but some categories and series seasons do not load, and
+// the log carries no 廠長資源 error. That silence is itself evidence:
+// the old fetchCZCatalog returned a 200 page with zero parsed cards as
+// an empty list with no error, and season discovery turns an empty
+// search into "no seasons" with no error. So the failing categories
+// most likely either 404/empty on the canonical page-1 path (only
+// /zuixindianying is proven canonical; the deep
+// movie_bt/movie_bt_series/* paths come from the rule's /page/{n}
+// form) or render cards in markup the old <li>-only parser missed, and
+// the season search likewise returned zero or irrelevant cards. The
+// catalog fetch therefore tries the canonical and /page/1 forms (plus
+// trailing-slash and search-parameter variants), then the www/non-www
+// twin, then a desktop user agent, whenever an attempt 404s, is
+// refused, or parses to zero cards; card parsing accepts generic
+// a+img cards, not only <li> cards.
 
 const (
 	sourceCZ     = "4kcz"
@@ -156,10 +173,22 @@ func czIDFromHref(href, base string) string {
 	if validCZCategory(id) && id != "" {
 		return ""
 	}
-	for _, segment := range strings.Split(id, "/") {
+	segments := strings.Split(id, "/")
+	// Category index/parent links (movie_bt, movie_bt/movie_bt_series)
+	// are navigation, not titles, even when they carry a poster.
+	for _, category := range czCategories() {
+		if strings.HasPrefix(category.ID, id+"/") {
+			return ""
+		}
+	}
+	for _, segment := range segments {
 		if segment == "page" || strings.HasPrefix(segment, "daoyongjiek") {
 			return ""
 		}
+	}
+	// Play-page links are episodes of a title, never catalog cards.
+	if segments[0] == "play" || strings.HasPrefix(segments[0], "vodplay") {
+		return ""
 	}
 	return id
 }
@@ -170,31 +199,103 @@ func czIDFromHref(href, base string) string {
 // canonical /{cateId} form the site itself redirects /page/1 to (seen
 // in Chen's redirect-loop error), saving one redirect leg.
 func czCatalogURL(page int, category, query string) (string, error) {
-	if page < 1 || page > 100000 {
-		return "", errors.New("目錄頁碼無效")
+	addresses, err := czCatalogAddressesFrom(czBaseURL, page, category, query)
+	if err != nil {
+		return "", err
 	}
+	return addresses[0], nil
+}
+
+// czCatalogAddressesFrom lists every address form worth trying for one
+// catalog page, most likely first. Only /zuixindianying is proven to
+// canonicalize page 1 to /{category}; the deep
+// movie_bt/movie_bt_series/* categories come from the rule's
+// /{cateId}/page/{n} form and may only answer there (or with a
+// trailing slash), which matches Chen's "some categories load, some do
+// not". Search likewise keeps the rule's endpoint first, then a
+// simplified-Chinese query (site titles are simplified while a season
+// search base can arrive in traditional), then parameter variants, in
+// case the obfuscated endpoint's exact parameter set has drifted.
+func czCatalogAddressesFrom(base string, page int, category, query string) ([]string, error) {
+	if page < 1 || page > 100000 {
+		return nil, errors.New("目錄頁碼無效")
+	}
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	query = strings.TrimSpace(query)
+	var addresses []string
+	seen := map[string]bool{}
+	add := func(address string) {
+		if address != "" && !seen[address] {
+			seen[address] = true
+			addresses = append(addresses, address)
+		}
+	}
 	if query != "" {
 		if len([]rune(query)) > 128 {
-			return "", errors.New("搜尋關鍵字過長")
+			return nil, errors.New("搜尋關鍵字過長")
 		}
-		values := url.Values{}
-		values.Set("q", query)
-		values.Set("f", "_all")
-		values.Set("p", strconv.Itoa(page))
-		return czBaseURL + "/daoyongjiek0shibushiyoubing?" + values.Encode(), nil
+		search := func(path, keyword, filter, pageKey string) string {
+			values := url.Values{}
+			values.Set("q", keyword)
+			if filter != "" {
+				values.Set("f", filter)
+			}
+			values.Set(pageKey, strconv.Itoa(page))
+			return base + path + "?" + values.Encode()
+		}
+		const endpoint = "/daoyongjiek0shibushiyoubing"
+		add(search(endpoint, query, "_all", "p"))
+		if simplified := strings.Map(hongguoSimplifiedRune, query); simplified != query {
+			add(search(endpoint, simplified, "_all", "p"))
+		}
+		if compact := strings.Join(strings.Fields(query), ""); compact != query {
+			add(search(endpoint, compact, "_all", "p"))
+		}
+		add(search(endpoint, query, "", "p"))
+		add(search(endpoint+"/", query, "_all", "p"))
+		add(search(endpoint, query, "all", "p"))
+		add(search(endpoint, query, "_all", "page"))
+		add(search("/search", query, "", "p"))
+		return addresses, nil
 	}
 	category = strings.TrimSpace(category)
 	if category == "" {
 		category = "zuixindianying"
 	}
 	if !validCZCategory(category) {
-		return "", errors.New("廠長資源分類無效")
+		return nil, errors.New("廠長資源分類無效")
 	}
 	if page == 1 {
-		return czBaseURL + "/" + category, nil
+		add(base + "/" + category)
+		add(base + "/" + category + "/page/1")
+		add(base + "/" + category + "/")
+		add(base + "/" + category + "/page/1/")
+		return addresses, nil
 	}
-	return czBaseURL + "/" + category + "/page/" + strconv.Itoa(page), nil
+	add(base + "/" + category + "/page/" + strconv.Itoa(page))
+	add(base + "/" + category + "/page/" + strconv.Itoa(page) + "/")
+	add(base + "/" + category + "?page=" + strconv.Itoa(page))
+	return addresses, nil
+}
+
+// czSearchRelevant reports whether any parsed card title actually
+// matches the query (traditional/simplified folded). A search variant
+// that ignores the keyword and returns a generic listing parses to
+// cards but no match; that must not stop the fallback chain, or season
+// discovery silently finds no seasons. Actor-name searches legitimately
+// match no title, so the caller keeps the first non-empty irrelevant
+// result as a last resort instead of discarding it.
+func czSearchRelevant(items []Drama, query string) bool {
+	needle := hongguoSearchText(query)
+	if len([]rune(needle)) < 2 {
+		return true
+	}
+	for _, item := range items {
+		if strings.Contains(hongguoSearchText(item.DisplayTitle()), needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // czBlocked reports whether a response looks like the SafeLine WAF
@@ -411,13 +512,16 @@ func czAltHostAddress(address string) string {
 	return parsed.String()
 }
 
-// czFetch fetches a 廠長資源 page (or an embed page it points at). Only
-// a redirect loop or a WAF refusal earns another attempt, and only for
-// the site's own hosts: first the www/non-www twin, then the same
-// address with a desktop user agent, in case the mobile agent is what
-// the WAF is challenging. Timeouts and other errors return at once, so
-// a dead network is never retried three ways. The shared jar means a
-// cookie earned on any attempt is presented on the next.
+// czFetch fetches a 廠長資源 page (or an embed page it points at). A
+// redirect loop, a WAF refusal, or a 404/410 earns another attempt:
+// first the www/non-www twin (site hosts only), then the
+// same address with a desktop user agent, in case the mobile agent is
+// what the WAF is challenging or the path only exists on one host /
+// layout. Timeouts and other errors return at once, so a dead network
+// is never retried three ways. The shared jar means a cookie earned on
+// any attempt is presented on the next. Catalog pages use the wider
+// attempt matrix in fetchCZCatalogFrom, which also reacts to a 200
+// page that parses to zero cards.
 func (d *Downloader) czFetch(ctx context.Context, address, referer string) (string, error) {
 	return d.czFetchWithJar(ctx, address, referer, czJar())
 }
@@ -429,10 +533,12 @@ func (d *Downloader) czFetchWithJar(ctx context.Context, address, referer string
 	}
 	attempts := []attempt{{address, czUserAgent}}
 	if alt := czAltHostAddress(address); alt != "" {
-		attempts = append(attempts,
-			attempt{alt, czUserAgent},
-			attempt{address, adultUserAgent})
+		attempts = append(attempts, attempt{alt, czUserAgent})
 	}
+	// The desktop-agent attempt applies to embed hosts too: a player
+	// frame that 404s or challenges the mobile agent may answer the
+	// desktop layout.
+	attempts = append(attempts, attempt{address, adultUserAgent})
 	var body string
 	var lastErr error
 	for _, current := range attempts {
@@ -446,6 +552,7 @@ func (d *Downloader) czFetchWithJar(ctx context.Context, address, referer string
 		}
 		retryable := errors.Is(lastErr, errCZRedirectLoop) ||
 			status == http.StatusForbidden || status == http.StatusTooManyRequests ||
+			status == http.StatusNotFound || status == http.StatusGone ||
 			czBlocked(body, lastErr)
 		if !retryable {
 			break
@@ -459,83 +566,281 @@ func (d *Downloader) czFetchWithJar(ctx context.Context, address, referer string
 	return body, nil
 }
 
-// czParseCards parses the rule's card markup: an <li> wrapping an <a>
-// whose <img> carries the title in alt and the poster in data-original,
-// with the remark （更新狀態/集數） in a jidi/furk element.
+// czParseCards parses catalog/search cards. The rule's markup is an
+// <li> wrapping an <a> whose <img> carries the title in alt and the
+// poster in data-original, with the remark （更新狀態/集數） in a
+// jidi/furk element — but category and search pages may not share the
+// home page's markup (Chen: some categories load, some do not, with no
+// error logged, i.e. a 200 page parsed to zero cards). Parsing is
+// therefore anchor-driven and generic: every same-site detail anchor
+// is merged by ID (poster anchor + title anchor), its card container
+// is the smallest single-title ancestor, and title/cover/remark are
+// read from heading, title-class, img alt/data-original variants and
+// remark-class variants. A card needs a poster or a remark, which
+// keeps navigation/sidebar text links out; only when that yields
+// nothing at all (a text-only search list) are meaningful title
+// anchors accepted on their own, since an empty catalog is worse.
 func czParseCards(body, base string) []Drama {
 	document, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
 		return nil
 	}
-	var items []Drama
-	seen := map[string]bool{}
-	for _, item := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
-		return node.Type == htmlnet.ElementNode && node.Data == "li"
+	type card struct {
+		id       string
+		title    string
+		cover    string
+		remark   string
+		hasImage bool
+	}
+	var order []*card
+	byID := map[string]*card{}
+	for _, anchor := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "a"
 	}) {
-		var anchor, image *htmlnet.Node
-		var id string
-		for _, candidate := range providerHTMLNodes(item, func(node *htmlnet.Node) bool {
-			return node.Type == htmlnet.ElementNode && node.Data == "a"
-		}) {
-			if candidateID := czIDFromHref(providerHTMLAttr(candidate, "href"), base); candidateID != "" {
-				anchor, id = candidate, candidateID
+		if czInPageChrome(anchor) {
+			continue
+		}
+		id := czIDFromHref(providerHTMLAttr(anchor, "href"), base)
+		if id == "" {
+			continue
+		}
+		container := czCardContainer(anchor, base)
+		image := czFirstImage(anchor)
+		if image == nil && container != anchor {
+			image = czFirstImage(container)
+		}
+		remark := czCardRemark(container)
+		title := czCardTitle(anchor, container, image, remark)
+		entry := byID[id]
+		if entry == nil {
+			entry = &card{id: id}
+			byID[id] = entry
+			order = append(order, entry)
+		}
+		if entry.title == "" {
+			entry.title = title
+		}
+		if entry.cover == "" && image != nil {
+			entry.cover = czImageURL(image, base)
+		}
+		if entry.remark == "" {
+			entry.remark = remark
+		}
+		if image != nil {
+			entry.hasImage = true
+		}
+	}
+	build := func(accept func(*card) bool) []Drama {
+		var items []Drama
+		for _, entry := range order {
+			if entry.title == "" || !accept(entry) {
+				continue
+			}
+			items = append(items, Drama{
+				ID: providerDramaID(sourceCZ, entry.id), Source: sourceCZ, SourceID: entry.id,
+				Title: truncate(entry.title, 512), Name: truncate(entry.title, 512),
+				Cover: entry.cover, CoverURL: entry.cover,
+				ChannelName: czSourceName, CategoryName: czSourceName,
+				Remark: truncate(entry.remark, 128),
+			})
+			if len(items) >= 500 {
 				break
 			}
 		}
-		if anchor == nil || seen[id] {
-			continue
-		}
-		for _, candidate := range providerHTMLNodes(item, func(node *htmlnet.Node) bool {
-			return node.Type == htmlnet.ElementNode && node.Data == "img"
-		}) {
-			image = candidate
-			break
-		}
-		remarkNode := providerHTMLFirstClass(item, "jidi", "furk")
-		// Navigation/footer <li> entries have no poster and no remark;
-		// requiring one of them keeps them out of the catalog.
-		if image == nil && remarkNode == nil {
-			continue
-		}
-		title := ""
-		cover := ""
-		if image != nil {
-			title = adultClean(providerHTMLAttr(image, "alt"))
-			for _, attribute := range []string{"data-original", "data-src", "data-lazy-src", "src"} {
-				if raw := providerHTMLAttr(image, attribute); raw != "" {
-					if resolved := adultSafeImageURL(base, raw); resolved != "" {
-						cover = resolved
-						break
-					}
-				}
+		return items
+	}
+	if items := build(func(entry *card) bool { return entry.hasImage || entry.remark != "" }); len(items) > 0 {
+		return items
+	}
+	return build(func(entry *card) bool { return true })
+}
+
+// czInPageChrome reports whether an anchor sits in nav/header/footer,
+// whose detail links (recent updates, recommendations) are not the
+// catalog being browsed.
+func czInPageChrome(node *htmlnet.Node) bool {
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type == htmlnet.ElementNode {
+			switch parent.Data {
+			case "nav", "header", "footer":
+				return true
+			case "body", "html":
+				return false
 			}
 		}
-		if title == "" {
-			title = adultClean(providerHTMLAttr(anchor, "title"))
-		}
-		if title == "" {
-			title = adultClean(providerHTMLText(anchor))
-		}
-		if title == "" {
+	}
+	return false
+}
+
+// czCardContainer climbs from an anchor to the smallest ancestor that
+// still holds exactly one distinct detail title, so a poster anchor
+// and a sibling title/remark are read as one card without swallowing
+// the whole list. <li>/<article>/<tr> are card boundaries.
+func czCardContainer(anchor *htmlnet.Node, base string) *htmlnet.Node {
+	container := anchor
+	depth := 0
+	for node := anchor.Parent; node != nil && depth < 6; node = node.Parent {
+		if node.Type != htmlnet.ElementNode {
 			continue
 		}
-		remark := ""
-		if remarkNode != nil {
-			remark = adultClean(providerHTMLText(remarkNode))
+		depth++
+		switch node.Data {
+		case "body", "html":
+			return container
+		case "li", "div", "article", "section", "tr", "td":
+		default:
+			continue
 		}
-		seen[id] = true
-		items = append(items, Drama{
-			ID: providerDramaID(sourceCZ, id), Source: sourceCZ, SourceID: id,
-			Title: truncate(title, 512), Name: truncate(title, 512),
-			Cover: cover, CoverURL: cover,
-			ChannelName: czSourceName, CategoryName: czSourceName,
-			Remark: truncate(remark, 128),
-		})
-		if len(items) >= 500 {
-			break
+		ids := map[string]bool{}
+		for _, candidate := range providerHTMLNodes(node, func(child *htmlnet.Node) bool {
+			return child.Type == htmlnet.ElementNode && child.Data == "a"
+		}) {
+			if candidateID := czIDFromHref(providerHTMLAttr(candidate, "href"), base); candidateID != "" {
+				ids[candidateID] = true
+			}
+		}
+		if len(ids) > 1 {
+			return container
+		}
+		container = node
+		if node.Data == "li" || node.Data == "article" || node.Data == "tr" {
+			return container
 		}
 	}
-	return items
+	return container
+}
+
+func czFirstImage(root *htmlnet.Node) *htmlnet.Node {
+	for _, node := range providerHTMLNodes(root, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "img"
+	}) {
+		return node
+	}
+	return nil
+}
+
+// czImageURL reads a poster from the lazy-load attribute variants the
+// site family uses, skipping placeholder/loading art so a card never
+// shows a spinner as its cover.
+func czImageURL(image *htmlnet.Node, base string) string {
+	candidates := []string{}
+	for _, attribute := range []string{
+		"data-original", "data-src", "data-lazy-src", "data-lazy",
+		"data-url", "data-img", "data-poster",
+	} {
+		candidates = append(candidates, providerHTMLAttr(image, attribute))
+	}
+	if srcset := providerHTMLAttr(image, "srcset"); srcset != "" {
+		if fields := strings.Fields(strings.ReplaceAll(srcset, ",", " ")); len(fields) > 0 {
+			candidates = append(candidates, fields[0])
+		}
+	}
+	candidates = append(candidates, providerHTMLAttr(image, "src"))
+	for _, raw := range candidates {
+		lower := strings.ToLower(raw)
+		if raw == "" || strings.Contains(lower, "loading") ||
+			strings.Contains(lower, "placeholder") || strings.Contains(lower, "blank") ||
+			strings.Contains(lower, "spacer") || strings.Contains(lower, "transparent") ||
+			strings.Contains(lower, "nopic") || strings.Contains(lower, "no-pic") {
+			continue
+		}
+		if resolved := adultSafeImageURL(base, raw); resolved != "" {
+			return resolved
+		}
+	}
+	return ""
+}
+
+func czClassContains(node *htmlnet.Node, keywords ...string) bool {
+	class := strings.ToLower(providerHTMLAttr(node, "class"))
+	for _, keyword := range keywords {
+		if strings.Contains(class, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
+var czRemarkPattern = regexp.MustCompile(`(?i)(更新至第?[0-9]+[集话話期回]|全[0-9]+[集话話期回]|已完结|已完結|HD中字|蓝光|藍光|1080P|720P)`)
+
+// czCardRemark reads the update/quality remark from the rule's
+// jidi/furk classes or the common remark-class variants, falling back
+// to an update-status phrase in the card text.
+func czCardRemark(container *htmlnet.Node) string {
+	for _, keyword := range []string{
+		"jidi", "furk", "remark", "episode", "update", "status",
+		"note", "score", "rating", "year",
+	} {
+		for _, node := range providerHTMLNodes(container, func(node *htmlnet.Node) bool {
+			return node.Type == htmlnet.ElementNode && czClassContains(node, keyword)
+		}) {
+			if text := adultClean(providerHTMLText(node)); text != "" && len([]rune(text)) <= 64 {
+				return text
+			}
+		}
+	}
+	if match := czRemarkPattern.FindString(providerHTMLText(container)); match != "" {
+		return match
+	}
+	return ""
+}
+
+var czEpisodeLabelPattern = regexp.MustCompile(`^第[0-9]+[集话話期回]$`)
+
+// czMeaningfulCardTitle rejects link labels that are not titles
+// （播放/詳情/第N集/年份）, so a poster anchor with an empty alt does not
+// shadow the real title anchor merged under the same ID.
+func czMeaningfulCardTitle(title string) bool {
+	title = adultClean(title)
+	if len([]rune(title)) < 2 || czEpisodeLabelPattern.MatchString(title) ||
+		czRemarkPattern.FindString(title) == title {
+		return false
+	}
+	switch title {
+	case "播放", "立即播放", "详情", "詳情", "查看详情", "查看詳情",
+		"更多", "首页", "首頁", "正片", "预告", "預告", "在线观看", "線上觀看":
+		return false
+	}
+	if match := czYearPattern.FindString(title); match == title {
+		return false
+	}
+	return true
+}
+
+// czCardTitle tries, in order, the card heading, a title-class
+// element, the poster alt, the anchor title attribute and the anchor
+// text. A remark glued onto the title text is trimmed back off so
+// season-title matching sees the bare title.
+func czCardTitle(anchor, container, image *htmlnet.Node, remark string) string {
+	var candidates []string
+	for _, node := range providerHTMLNodes(container, func(node *htmlnet.Node) bool {
+		if node.Type != htmlnet.ElementNode {
+			return false
+		}
+		switch node.Data {
+		case "h1", "h2", "h3", "h4", "h5", "h6":
+			return true
+		}
+		return czClassContains(node, "title", "name")
+	}) {
+		candidates = append(candidates, providerHTMLText(node))
+	}
+	if image != nil {
+		candidates = append(candidates, providerHTMLAttr(image, "alt"))
+	}
+	candidates = append(candidates,
+		providerHTMLAttr(anchor, "title"), providerHTMLText(anchor))
+	for _, candidate := range candidates {
+		title := adultClean(candidate)
+		if remark != "" {
+			title = strings.TrimSpace(strings.TrimSuffix(title, remark))
+			title = strings.Trim(title, " /|·-")
+		}
+		if czMeaningfulCardTitle(title) {
+			return title
+		}
+	}
+	return ""
 }
 
 func czHasMorePages(body string, page, parsedItemCount int) bool {
@@ -555,20 +860,144 @@ func czHasMorePages(body string, page, parsedItemCount int) bool {
 	return parsedItemCount >= 20
 }
 
+type czCatalogAttempt struct {
+	address   string
+	userAgent string
+}
+
+// czCatalogAttempts orders the fallback matrix: every address form
+// with the rule's mobile agent first (canonical vs /page/1 is the
+// likeliest category failure), then the www/non-www twin of the main
+// forms, then a desktop agent (different layout markup, or the mobile
+// agent is what the WAF challenges), then both. The common case still
+// costs exactly one request: the first attempt that parses to cards
+// wins.
+func czCatalogAttempts(addresses []string) []czCatalogAttempt {
+	var attempts []czCatalogAttempt
+	seen := map[string]bool{}
+	add := func(address, userAgent string) {
+		key := address + "\x00" + userAgent
+		if address != "" && !seen[key] {
+			seen[key] = true
+			attempts = append(attempts, czCatalogAttempt{address, userAgent})
+		}
+	}
+	for _, address := range addresses {
+		add(address, czUserAgent)
+	}
+	main := addresses
+	if len(main) > 2 {
+		main = main[:2]
+	}
+	for _, address := range main {
+		add(czAltHostAddress(address), czUserAgent)
+	}
+	for _, address := range main {
+		add(address, adultUserAgent)
+	}
+	for _, address := range main {
+		add(czAltHostAddress(address), adultUserAgent)
+	}
+	return attempts
+}
+
 func (d *Downloader) fetchCZCatalog(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
-	address, err := czCatalogURL(page, category, query)
+	return d.fetchCZCatalogFrom(ctx, page, category, query, czBaseURL, czJar())
+}
+
+// fetchCZCatalogFrom walks the attempt matrix until one attempt
+// parses to cards (for search: cards that actually match the query).
+// A 404, a WAF refusal/redirect loop, a zero-card 200 page and an
+// irrelevant search listing all earn the next attempt; a transport
+// failure/timeout stops at once so a dead network is not retried a
+// dozen ways, and a host+agent combination the WAF refused is not
+// retried under other address forms. Exhaustion is reported, never
+// silently empty, except a search that only ever returned empty
+// pages, which is a legitimate "no results".
+func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category, query, base string, jar http.CookieJar) ([]Drama, bool, error) {
+	addresses, err := czCatalogAddressesFrom(base, page, category, query)
 	if err != nil {
 		return nil, false, err
 	}
-	body, err := d.czFetch(ctx, address, czBaseURL+"/")
-	if err != nil {
-		return nil, false, czFriendlyError("目錄讀取", "", err)
+	query = strings.TrimSpace(query)
+	blockedCombos := map[string]bool{}
+	var firstIrrelevant []Drama
+	firstIrrelevantHasMore := false
+	irrelevantSeen := 0
+	var lastErr error
+	var blockedBody string
+	sawEmpty := false
+	for _, attempt := range czCatalogAttempts(addresses) {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		combo := attempt.address
+		if parsed, parseErr := url.Parse(attempt.address); parseErr == nil {
+			combo = strings.ToLower(parsed.Hostname()) + "|" + attempt.userAgent
+		}
+		if blockedCombos[combo] {
+			continue
+		}
+		body, status, fetchErr := d.czFetchOnce(ctx, attempt.address, strings.TrimRight(base, "/")+"/", attempt.userAgent, jar)
+		if fetchErr != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+			lastErr = fetchErr
+			if status == 0 && !errors.Is(fetchErr, errCZRedirectLoop) {
+				// Transport failure/timeout: other forms share the
+				// same network path and would only repeat it.
+				break
+			}
+			if errors.Is(fetchErr, errCZRedirectLoop) ||
+				status == http.StatusForbidden || status == http.StatusTooManyRequests ||
+				czBlocked(body, fetchErr) {
+				blockedCombos[combo] = true
+				if body != "" {
+					blockedBody = body
+				}
+			}
+			continue
+		}
+		if czBlocked(body, nil) {
+			blockedCombos[combo] = true
+			blockedBody = body
+			continue
+		}
+		items := czParseCards(body, attempt.address)
+		if len(items) == 0 {
+			sawEmpty = true
+			continue
+		}
+		if query != "" && !czSearchRelevant(items, query) {
+			if firstIrrelevant == nil {
+				firstIrrelevant = items
+				firstIrrelevantHasMore = czHasMorePages(body, page, len(items))
+			}
+			irrelevantSeen++
+			if irrelevantSeen >= 3 {
+				// The endpoint is answering with listings that simply
+				// do not carry the keyword in a title (actor/director
+				// search); more variants would only repeat that.
+				return firstIrrelevant, firstIrrelevantHasMore, nil
+			}
+			continue
+		}
+		return items, czHasMorePages(body, page, len(items)), nil
 	}
-	if czBlocked(body, nil) {
-		return nil, false, czFriendlyError("目錄讀取", body, nil)
+	if firstIrrelevant != nil {
+		return firstIrrelevant, firstIrrelevantHasMore, nil
 	}
-	items := czParseCards(body, czBaseURL)
-	return items, czHasMorePages(body, page, len(items)), nil
+	if sawEmpty {
+		if query != "" {
+			return nil, false, nil
+		}
+		return nil, false, errors.New("廠長資源分類頁沒有可辨識的作品，站方可能已變更版面，請稍後再試")
+	}
+	if lastErr != nil {
+		return nil, false, czFriendlyError("目錄讀取", blockedBody, lastErr)
+	}
+	return nil, false, czFriendlyError("目錄讀取", blockedBody, nil)
 }
 
 // czMetaField reads one labelled detail field （年份：/地区：/类型：/上映：/
@@ -965,6 +1394,17 @@ func czEmbedURLs(body, pageURL string) []string {
 }
 
 func (d *Downloader) resolveCZMedia(ctx context.Context, task Task) (providerMedia, error) {
+	return d.resolveCZMediaFrom(ctx, task, czBaseURL, czJar())
+}
+
+// resolveCZMediaFrom collects media candidates from the primary play
+// page and every alternate-line page in order, then hands them to
+// prepareWebProviderMediaWithFallback, which validates each playlist
+// sequentially and promotes the first that answers — so a dead
+// primary line falls through to the next line instead of failing.
+// Each page contributes at most three candidates so junk URLs on the
+// primary page cannot crowd the alternate lines out of the list.
+func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base string, jar http.CookieJar) (providerMedia, error) {
 	pageURL := strings.TrimSpace(task.Chapter.PageURL)
 	if pageURL == "" {
 		pageURL = strings.TrimPrefix(strings.TrimSpace(task.Chapter.VideoURL), "adult-page://")
@@ -974,7 +1414,7 @@ func (d *Downloader) resolveCZMedia(ctx context.Context, task Task) (providerMed
 	seenPage := map[string]bool{}
 	for _, candidate := range append([]string{pageURL}, task.Chapter.PlaybackVariants...) {
 		candidate = strings.TrimSpace(candidate)
-		if candidate == "" || seenPage[candidate] || czResolveSiteURL(czBaseURL+"/", candidate) == "" {
+		if candidate == "" || seenPage[candidate] || czResolveSiteURL(base+"/", candidate) == "" {
 			continue
 		}
 		seenPage[candidate] = true
@@ -990,7 +1430,7 @@ func (d *Downloader) resolveCZMedia(ctx context.Context, task Task) (providerMed
 	seenMedia := map[string]bool{}
 	var lastErr error
 	for _, page := range pages {
-		body, err := d.czFetch(ctx, page, czBaseURL+"/")
+		body, err := d.czFetchWithJar(ctx, page, base+"/", jar)
 		if err != nil {
 			lastErr = czFriendlyError("播放頁讀取", "", err)
 			continue
@@ -1006,7 +1446,7 @@ func (d *Downloader) resolveCZMedia(ctx context.Context, task Task) (providerMed
 			if len(found) > 0 {
 				break
 			}
-			embedBody, embedErr := d.czFetch(ctx, embed, page)
+			embedBody, embedErr := d.czFetchWithJar(ctx, embed, page, jar)
 			if embedErr != nil {
 				lastErr = czFriendlyError("播放器頁讀取", "", embedErr)
 				continue
@@ -1017,10 +1457,12 @@ func (d *Downloader) resolveCZMedia(ctx context.Context, task Task) (providerMed
 			}
 			found = append(found, czMediaCandidates(embedBody, embed)...)
 		}
+		pageCandidates := 0
 		for _, address := range found {
-			if seenMedia[address] {
+			if seenMedia[address] || pageCandidates >= 3 {
 				continue
 			}
+			pageCandidates++
 			seenMedia[address] = true
 			candidates = append(candidates, providerMedia{
 				URL: address, Referer: page, Label: task.Chapter.PlayLine,

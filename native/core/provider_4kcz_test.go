@@ -7,6 +7,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -261,8 +262,10 @@ func TestCZFetchRedirectLoop(t *testing.T) {
 	if !errors.Is(err, errCZRedirectLoop) {
 		t.Fatalf("czFetchWithJar error = %v, want errCZRedirectLoop", err)
 	}
-	if got := requests.Load(); got > 3 {
-		t.Fatalf("loop made %d requests, want at most 3", got)
+	// Mobile attempt loops out at 3 requests, then the desktop-agent
+	// attempt gets the same bounded chance: at most 6 in total.
+	if got := requests.Load(); got > 6 {
+		t.Fatalf("loop made %d requests, want at most 6 (3 per agent)", got)
 	}
 	friendly := czFriendlyError("目錄讀取", "", err)
 	if !strings.Contains(friendly.Error(), "重新導向迴圈") || strings.Contains(friendly.Error(), server.URL) {
@@ -325,5 +328,340 @@ func TestCZMediaCandidatesAndEmbeds(t *testing.T) {
 	relative := czMediaCandidates(`<script>source: "/hls/live.m3u8"</script>`, page)
 	if len(relative) != 1 || relative[0] != "https://www.4kcz.com/hls/live.m3u8" {
 		t.Fatalf("relative candidates = %v", relative)
+	}
+}
+
+// Chen 2026-12-20: some categories/seasons silently did not load.
+// The fixtures below pin the fallback chain (address forms, host/UA
+// switch, empty/irrelevant pages) and the generic card parsing; the
+// live site remains WAF-blocked from this environment, so none of
+// this proves the real pages — that stays Chen's device check.
+
+func czTestJar(t *testing.T) *czCookieJar {
+	t.Helper()
+	inner, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &czCookieJar{inner: inner}
+}
+
+func TestCZCatalogAddressesFallbackForms(t *testing.T) {
+	deep, err := czCatalogAddressesFrom(czBaseURL, 1, "movie_bt/movie_bt_series/hj", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDeep := []string{
+		"https://www.4kcz.com/movie_bt/movie_bt_series/hj",
+		"https://www.4kcz.com/movie_bt/movie_bt_series/hj/page/1",
+		"https://www.4kcz.com/movie_bt/movie_bt_series/hj/",
+		"https://www.4kcz.com/movie_bt/movie_bt_series/hj/page/1/",
+	}
+	if strings.Join(deep, " ") != strings.Join(wantDeep, " ") {
+		t.Fatalf("deep category forms = %v, want %v", deep, wantDeep)
+	}
+	search, err := czCatalogAddressesFrom(czBaseURL, 1, "", "現在就出發")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(search[0], "daoyongjiek0shibushiyoubing") ||
+		!strings.Contains(search[0], "f=_all") || !strings.Contains(search[0], "p=1") {
+		t.Fatalf("primary search address = %q, want rule endpoint first", search[0])
+	}
+	joined := strings.Join(search, "\n")
+	// Simplified query variant （现在就出发， URL-escaped) must be tried
+	// before the parameter variants.
+	if !strings.Contains(joined, "q=%E7%8E%B0%E5%9C%A8%E5%B0%B1%E5%87%BA%E5%8F%91") {
+		t.Fatalf("search forms missing simplified query variant: %v", search)
+	}
+	attempts := czCatalogAttempts(deep)
+	// Address forms (mobile) -> alt host -> desktop UA -> alt+desktop.
+	if attempts[0].address != wantDeep[0] || attempts[0].userAgent != czUserAgent ||
+		attempts[1].address != wantDeep[1] {
+		t.Fatalf("first attempts = %+v, want canonical then /page/1 mobile", attempts[:2])
+	}
+	sawAlt, sawDesktop := false, false
+	for _, attempt := range attempts {
+		if strings.HasPrefix(attempt.address, "https://4kcz.com/") {
+			sawAlt = true
+		}
+		if attempt.userAgent == adultUserAgent {
+			sawDesktop = true
+		}
+	}
+	if !sawAlt || !sawDesktop {
+		t.Fatalf("attempts missing alt-host or desktop-UA switch: %+v", attempts)
+	}
+}
+
+const czGenericCardFixture = `<html><body>
+<nav><a href="/movie_bt/movie_bt_series/side.html"><img data-original="https://img.example.com/nav.jpg" alt="導覽推薦"></a></nav>
+<main>
+<div class="vod-card">
+  <a class="poster" href="/movie_bt/movie_bt_series/div1.html"><img data-lazy="https://img.example.com/div1.jpg" src="/static/loading.gif" alt=""></a>
+  <h3><a href="/movie_bt/movie_bt_series/div1.html">分區卡片劇</a></h3>
+  <span class="update-note">更新至第8集</span>
+</div>
+<article class="item">
+  <a href="/movie_bt/movie_bt_series/art1.html"><img srcset="https://img.example.com/art1.jpg 1x, https://img.example.com/art1@2x.jpg 2x" alt="文章卡片電影"></a>
+  <div class="card-remark">HD中字</div>
+</article>
+<div class="vod-card">
+  <a href="/play/div1-1-1.html"><img data-original="https://img.example.com/play.jpg" alt="播放頁不是卡片"></a>
+</div>
+<aside><ul><li><a href="/movie_bt/movie_bt_series/text1.html">側欄文字連結</a></li></ul></aside>
+</main></body></html>`
+
+func TestCZParseCardsGenericMarkup(t *testing.T) {
+	items := czParseCards(czGenericCardFixture, czBaseURL)
+	if len(items) != 2 {
+		t.Fatalf("generic cards = %d, want 2 (div+article, no nav/play/sidebar): %+v", len(items), items)
+	}
+	if items[0].Title != "分區卡片劇" || items[0].Cover != "https://img.example.com/div1.jpg" ||
+		items[0].Remark != "更新至第8集" {
+		t.Fatalf("div card = %+v, want heading title + data-lazy cover + update remark", items[0])
+	}
+	if items[1].Title != "文章卡片電影" || items[1].Cover != "https://img.example.com/art1.jpg" ||
+		items[1].Remark != "HD中字" {
+		t.Fatalf("article card = %+v, want alt title + srcset cover", items[1])
+	}
+}
+
+func TestCZParseCardsTextOnlySearchList(t *testing.T) {
+	body := `<html><body><ul class="search-list">
+	<li><a href="/movie_bt/movie_bt_series/t1.html">文字搜尋劇 第一季</a></li>
+	<li><a href="/movie_bt/movie_bt_series/t2.html">文字搜尋劇 第二季</a></li>
+	<li><a href="/zuixindianying">最新电影</a></li>
+	</ul></body></html>`
+	items := czParseCards(body, czBaseURL)
+	if len(items) != 2 || items[0].Title != "文字搜尋劇 第一季" || items[1].Title != "文字搜尋劇 第二季" {
+		t.Fatalf("text-only search cards = %+v, want 2 title anchors", items)
+	}
+}
+
+func TestCZCatalogDeepCategoryPage1Fallback(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/movie_bt/movie_bt_series/hj/page/1" {
+			w.Write([]byte(czGenericCardFixture))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/hj", "", server.URL, czTestJar(t))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("deep category fallback = %d items, %v; want cards from /page/1", len(items), err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) < 2 || paths[0] != "/movie_bt/movie_bt_series/hj" ||
+		paths[1] != "/movie_bt/movie_bt_series/hj/page/1" {
+		t.Fatalf("request order = %v, want canonical 404 then /page/1", paths)
+	}
+}
+
+func TestCZCatalogEmptyCardsDesktopUAFallback(t *testing.T) {
+	var sawDesktop atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") == adultUserAgent {
+			sawDesktop.Store(true)
+			w.Write([]byte(czGenericCardFixture))
+			return
+		}
+		// Mobile layout answers 200 with no parseable cards: the old
+		// code returned this as a silent empty category.
+		w.Write([]byte(`<html><body><div class="app-tip">請使用APP觀看</div></body></html>`))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/mj", "", server.URL, czTestJar(t))
+	if err != nil || len(items) != 2 || !sawDesktop.Load() {
+		t.Fatalf("empty-cards UA fallback = %d items, %v, desktop=%v", len(items), err, sawDesktop.Load())
+	}
+}
+
+func TestCZCatalogSearchSimplifiedAndRelevanceFallback(t *testing.T) {
+	irrelevant := `<html><body><div class="vod-card">
+	<a href="/movie_bt/movie_bt_series/other.html"><img data-original="https://img.example.com/o.jpg" alt="完全無關的電影"></a>
+	</div></body></html>`
+	relevant := `<html><body><div class="vod-card">
+	<a href="/movie_bt/movie_bt_series/s4.html"><img data-original="https://img.example.com/s4.jpg" alt="现在就出发 第四季"></a>
+	<span class="jidi">更新至第10集</span></div></body></html>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("q") == "现在就出发" {
+			w.Write([]byte(relevant))
+			return
+		}
+		// Traditional query: endpoint answers with a generic listing
+		// that parses to cards but matches nothing.
+		w.Write([]byte(irrelevant))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "", "現在就出發", server.URL, czTestJar(t))
+	if err != nil || len(items) != 1 || items[0].Title != "现在就出发 第四季" {
+		t.Fatalf("search fallback = %+v, %v; want simplified-query relevant card", items, err)
+	}
+}
+
+func TestCZCatalogAllEmptyCategoryErrorsSearchEmpty(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`<html><body><p>暫無內容</p></body></html>`))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	if _, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "fanju", "", server.URL, czTestJar(t)); err == nil ||
+		!strings.Contains(err.Error(), "沒有可辨識的作品") {
+		t.Fatalf("all-empty category error = %v, want visible layout error", err)
+	}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "", "不存在的劇名xyz", server.URL, czTestJar(t))
+	if err != nil || len(items) != 0 {
+		t.Fatalf("all-empty search = %d items, %v; want legitimate empty, no error", len(items), err)
+	}
+}
+
+func TestCZFetch404DesktopUAFallback(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("User-Agent") != adultUserAgent {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`<html>desktop ok</html>`))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	body, err := downloader.czFetchWithJar(context.Background(), server.URL+"/movie_bt/movie_bt_series/x.html", "", czTestJar(t))
+	if err != nil || !strings.Contains(body, "desktop ok") || requests.Load() != 2 {
+		t.Fatalf("404 UA fallback = %q, %v, requests=%d; want mobile 404 then desktop 200", body, err, requests.Load())
+	}
+}
+
+const czSearchSeasonFixture = `<html><body><main>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s1.html"><img data-original="https://img.example.com/s1.jpg" alt="现在就出发"></a><span class="jidi">全12集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s2.html"><img data-original="https://img.example.com/s2.jpg" alt="现在就出发 第二季"></a><span class="jidi">全12集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s3.html"><img data-original="https://img.example.com/s3.jpg" alt="现在就出发 第三季"></a><span class="jidi">全12集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s4.html"><img data-original="https://img.example.com/s4.jpg" alt="现在就出发 第四季"></a><span class="jidi">更新至第10集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s4x.html"><img data-original="https://img.example.com/s4x.jpg" alt="现在就出发 第四季加更版"></a><span class="jidi">更新至第3集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/other.html"><img data-original="https://img.example.com/ot.jpg" alt="现在就告白 第四季"></a><span class="jidi">全8集</span></div>
+</main></body></html>`
+
+// The season selector is only as good as the search cards feeding
+// it: simplified site titles from generic div cards must assemble
+// into seasons for a traditional-titled current drama.
+func TestCZSearchFixtureBuildsSeasons(t *testing.T) {
+	rows := czParseCards(czSearchSeasonFixture, czBaseURL)
+	if len(rows) != 6 {
+		t.Fatalf("search fixture cards = %d, want 6: %+v", len(rows), rows)
+	}
+	current := nativeDrama{
+		ID: "4kcz:movie_bt/movie_bt_series/s4.html", Source: sourceCZ,
+		SourceID: "movie_bt/movie_bt_series/s4.html", Title: "現在就出發 第四季",
+	}
+	seasons, err := fetchGenericSeriesSeasonsWith(
+		context.Background(), current,
+		func(_ context.Context, page int, _ string) ([]Drama, bool, error) {
+			if page > 1 {
+				return nil, false, nil
+			}
+			return rows, false, nil
+		},
+		func(_ context.Context, _ Drama) (int, error) { return 12, nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seasons) != 4 {
+		t.Fatalf("seasons = %d, want 4 (no 加更版/告白）: %+v", len(seasons), seasons)
+	}
+	for index, season := range seasons {
+		if season.Number != index+1 || season.Label == "" {
+			t.Fatalf("season %d = number %d label %q", index, season.Number, season.Label)
+		}
+	}
+	if seasons[3].Drama.ID != current.ID {
+		t.Fatalf("season 4 ID = %q, want current drama %q", seasons[3].Drama.ID, current.ID)
+	}
+}
+
+// Playback variants are tried sequentially: a dead primary playlist
+// must fall through to the alternate line's playlist, in order.
+func TestCZResolveMediaVariantSequentialFallback(t *testing.T) {
+	var mu sync.Mutex
+	var playlistOrder []string
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/play/main-1-1.html":
+			w.Write([]byte(`<html><script>var p={"url":"` + server.URL + `/dead/index.m3u8"};</script></html>`))
+		case "/play/alt-2-1.html":
+			w.Write([]byte(`<html><script>var p={"url":"` + server.URL + `/good/index.m3u8"};</script></html>`))
+		case "/dead/index.m3u8":
+			mu.Lock()
+			playlistOrder = append(playlistOrder, "dead")
+			mu.Unlock()
+			http.NotFound(w, r)
+		case "/good/index.m3u8":
+			mu.Lock()
+			playlistOrder = append(playlistOrder, "good")
+			mu.Unlock()
+			w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10,\nseg1.ts\n#EXT-X-ENDLIST\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	task := Task{Chapter: Chapter{
+		Source:           sourceCZ,
+		PageURL:          server.URL + "/play/main-1-1.html",
+		PlaybackVariants: []string{server.URL + "/play/alt-2-1.html"},
+	}}
+	downloader := &Downloader{client: &http.Client{}}
+	media, err := downloader.resolveCZMediaFrom(context.Background(), task, server.URL, czTestJar(t))
+	if err != nil {
+		t.Fatalf("resolveCZMediaFrom: %v", err)
+	}
+	if media.URL != server.URL+"/good/index.m3u8" || media.Playlist == "" {
+		t.Fatalf("media = %q playlist=%q, want alternate line promoted", media.URL, media.Playlist)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(playlistOrder) != 2 || playlistOrder[0] != "dead" || playlistOrder[1] != "good" {
+		t.Fatalf("playlist attempt order = %v, want [dead good]", playlistOrder)
+	}
+}
+
+// An actor-name search legitimately matches no title: after a few
+// irrelevant listings the first result is returned instead of
+// walking the whole fallback matrix.
+func TestCZCatalogIrrelevantSearchStopsEarly(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Write([]byte(`<html><body><div class="vod-card">
+		<a href="/movie_bt/movie_bt_series/actor.html"><img data-original="https://img.example.com/a.jpg" alt="某演員主演的電影"></a>
+		</div></body></html>`))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "", "某演員", server.URL, czTestJar(t))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("irrelevant search = %+v, %v; want first listing kept", items, err)
+	}
+	if got := requests.Load(); got > 3 {
+		t.Fatalf("irrelevant search made %d requests, want at most 3", got)
 	}
 }

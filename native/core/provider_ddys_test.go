@@ -164,7 +164,7 @@ func TestDDYSAPICatalogParsing(t *testing.T) {
 		}
 	}
 	noType, _ := parseDDYSAPICatalog(
-		`{"data":[{"slug":"no-type","title":"無類型"}]}`, ddysBaseURL, 1)
+		`{"data":[{"slug":"no-type","title":"無類型","year":2024}]}`, ddysBaseURL, 1)
 	if len(noType) != 1 || noType[0].CategoryName != "" || noType[0].TypeName != "" {
 		t.Fatalf("no-type items = %+v", noType)
 	}
@@ -561,5 +561,27 @@ func TestDDYSSeriesMultiLineMerge(t *testing.T) {
 		chapters[0].PlaybackVariants[0] != "https://cdn.example.com/s/b1.m3u8" ||
 		len(chapters[1].PlaybackVariants) != 0 {
 		t.Fatalf("mixed chapters = %+v", chapters)
+	}
+}
+
+func TestDDYSGenreDictionaryNotCatalogCards(t *testing.T) {
+	body := `{"data":{"genres":[{"name":"動作","slug":"action"},{"name":"科幻","slug":"sci-fi"}],
+		"movies":[{"title":"範例劇 第一季","slug":"sample-s1","year":2025,"type":"series"},
+		{"title":"範例劇 第二季","slug":"sample-s2","year":2026,"type":"series"}]}}`
+	items, _ := parseDDYSAPICatalog(body, ddysBaseURL, 1)
+	if len(items) != 2 {
+		t.Fatalf("items = %+v, want only the two works", items)
+	}
+	for _, item := range items {
+		if item.Title == "動作" || item.Title == "科幻" {
+			t.Fatalf("genre dictionary leaked as card: %+v", item)
+		}
+	}
+	// Dictionary-only answer parses to zero works so catalog loading
+	// falls through to the next strategy instead of showing genres.
+	only, _ := parseDDYSAPICatalog(
+		`{"genres":[{"name":"動作","slug":"action"}]}`, ddysBaseURL, 1)
+	if len(only) != 0 {
+		t.Fatalf("dictionary-only items = %+v", only)
 	}
 }

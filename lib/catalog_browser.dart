@@ -49,7 +49,7 @@ String categoryName(String name, {String source = ''}) {
 /// junk for the manifest preset sources (empty category, site type tag).
 bool suppressedCategoryChip(String source, String displayName) {
   const junk = {'未分類', '未分类', '影視', '影视'};
-  if (const {'kkys', 'fourkvm', 'xykk', 'duoduo'}.contains(source) &&
+  if (const {'kkys', 'fourkvm', 'xykk', 'duoduo', 'ddys', '4kcz'}.contains(source) &&
       junk.contains(displayName)) {
     return true;
   }

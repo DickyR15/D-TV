@@ -74,7 +74,7 @@ var (
 	ddysDoubanIDPattern = regexp.MustCompile(`(?i)(?:douban\.com/subject/|豆瓣\s*(?:ID|id)?\s*[:：]?\s*)([0-9]{5,})`)
 	ddysIMDbPattern     = regexp.MustCompile(`(?i)\btt[0-9]{7,}\b`)
 	ddysLinesPattern    = regexp.MustCompile(`([0-9]+)\s*(?:條|条)?\s*(?:線路|线路|播放源)`)
-	ddysIframePattern   = regexp.MustCompile(`(?is)<iframe\b[^>]*\bsrc\s*=\s*['"]([^'"]+)['"]`)
+	ddysIframePattern   = regexp.MustCompile(`(?is)<iframe\b[^>]*\b(?:data-lazy-src|data-src|src)\s*=\s*['"]([^'"]+)['"]`)
 	ddysAnchorHrefPat   = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*['"]([^'"]+)['"]`)
 	ddysHTTPStatusPat   = regexp.MustCompile(`HTTP\s+([0-9]{3})`)
 	// A pure play-line label: 播放源1 / 播放來源 2 / 線路3 / 第1線路 /
@@ -430,7 +430,7 @@ func (d *Downloader) fetchDDYSCatalog(ctx context.Context, page int, category, q
 					return items, more, nil
 				}
 			}
-			if base == ddysBaseURL {
+			if base == ddysBaseURL && (query != "" || page > 1) {
 				if _, isJSON := ddysDecodeJSON(body); isJSON {
 					// The main site answered with a parseable but
 					// empty catalog: that is its result, and a
@@ -863,6 +863,28 @@ func ddysDramaFromJSONObject(object map[string]any, base string) (Drama, int, bo
 	if slug == "" {
 		return Drama{}, 0, false
 	}
+	// Dictionary entries (genres/types/regions: {name, slug} only) are
+	// not works. A real catalog object carries at least one substantive
+	// field; without this the genre list renders as poster cards.
+	substantive := false
+	for _, key := range []string{
+		"poster", "poster_url", "cover", "cover_url", "image", "image_url",
+		"img", "pic", "picture", "thumbnail", "thumb",
+		"year", "release_year", "publish_year", "release_date", "date",
+		"type", "type_name", "category", "category_name", "kind",
+		"description", "desc", "intro", "synopsis", "overview", "summary",
+		"douban_score", "douban_rating", "score", "rating",
+		"episode_count", "total_episodes", "episodes_count", "total_episode",
+		"douban_id", "imdb_id", "actors", "directors",
+	} {
+		if ddysMapString(normalized, key) != "" {
+			substantive = true
+			break
+		}
+	}
+	if !substantive {
+		return Drama{}, 0, false
+	}
 	score := 0
 	cover, coverCandidates := ddysResolveCover(base, ddysMapString(normalized,
 		"poster", "poster_url", "cover", "cover_url", "image", "image_url",
@@ -1001,14 +1023,21 @@ func ddysCollectJSONDramas(root any, base string) []Drama {
 				for key, child := range item {
 					switch ddysNormalizeKey(key) {
 					case "episodes", "sources", "playsources", "lines", "related",
-						"recommendations", "recommends", "actors", "cast", "directors":
+						"recommendations", "recommends", "actors", "cast", "directors",
+						"genres", "dictionaries", "dictionary", "types",
+						"regions", "categories", "tags":
 						continue
 					}
 					walk(child, depth+1)
 				}
 				return
 			}
-			for _, child := range item {
+			for key, child := range item {
+				switch ddysNormalizeKey(key) {
+				case "genres", "dictionaries", "dictionary", "types",
+					"regions", "categories", "tags":
+					continue
+				}
 				walk(child, depth+1)
 			}
 		case []any:
@@ -2184,6 +2213,8 @@ func (d *Downloader) resolveDDYSMedia(ctx context.Context, task Task) (providerM
 			variantPages = append(variantPages, strings.TrimPrefix(variant, "page:"))
 		} else if ddysIsMediaURL(variant) {
 			directMedia = append(directMedia, variant)
+		} else if ddysSafeFetchURL(variant) {
+			variantPages = append(variantPages, variant)
 		}
 	}
 	var lastErr error
@@ -2210,7 +2241,7 @@ func (d *Downloader) resolveDDYSMedia(ctx context.Context, task Task) (providerM
 	}
 	pages := []string{}
 	seenPages := map[string]bool{}
-	for _, page := range append([]string{pageURL}, append(variantPages, detailURL)...) {
+	for _, page := range append(append([]string{}, variantPages...), pageURL, detailURL) {
 		page = strings.TrimSpace(page)
 		if page != "" && ddysSafeFetchURL(page) && !seenPages[page] {
 			seenPages[page] = true
