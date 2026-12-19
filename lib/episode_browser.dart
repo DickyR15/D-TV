@@ -59,31 +59,84 @@ String? episodeVersionLabel(Episode episode) {
   return uiTraditional(title);
 }
 
-/// Display label for an episode button: the version label when
-/// present, otherwise a meaningful raw title (variety parts such as
-/// 第1期上/第1期加更 or date-named specials) so same-期 parts stay
-/// distinguishable. Plain episode markers keep rendering as numbers.
-String? episodeDisplayLabel(Episode episode) {
+/// Full raw episode label: the version label when present, otherwise a
+/// meaningful raw title (variety parts such as 第1期上/第1期加更 or
+/// date-named specials) so same-期 parts stay distinguishable. Plain
+/// episode markers keep rendering as numbers. Used for semantics,
+/// tooltips and player titles where the complete name fits.
+String? episodeFullLabel(Episode episode) {
   final version = episodeVersionLabel(episode);
   if (version != null) return version;
   final title = episode.title.trim();
   if (title.isEmpty) return null;
-  if (RegExp(r'^\d+$').hasMatch(title)) return null;
+  if (RegExp(r'^\d+$').hasMatch(title)) {
+    // A bare date title (20250101) is a date-named episode, not a number.
+    final date = RegExp(r'^(?:19|20)\d{2}(\d{2})(\d{2})$').firstMatch(title);
+    if (date == null) return null;
+    final month = int.parse(date.group(1)!);
+    final day = int.parse(date.group(2)!);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return title;
+  }
   if (RegExp(r'^第\s*\d+\s*[集話话期回]$').hasMatch(title)) return null;
   if (title == '正片' || title == '全集') return null;
-  if (RegExp(r'^(?:標清|标清|高清|超清|超高清|藍光|蓝光|sd|hd|fhd|uhd)?'
-          r'(?:4320|2160|1440|1080|720|576|540|480|360|240|180|144)p?$',
-          caseSensitive: false)
-      .hasMatch(title.replaceAll(' ', ''))) {
+  if (RegExp(
+    r'^(?:標清|标清|高清|超清|超高清|藍光|蓝光|sd|hd|fhd|uhd)?'
+    r'(?:4320|2160|1440|1080|720|576|540|480|360|240|180|144)p?$',
+    caseSensitive: false,
+  ).hasMatch(title.replaceAll(' ', ''))) {
     return null;
   }
   return uiTraditional(title);
 }
 
-/// Suffix for player/detail titles: the display label when present,
+/// Short label for an episode button. Date-named variety episodes are
+/// compressed so the distinguishing part （上/下/加更/花絮/特輯） stays
+/// visible instead of truncating behind the date:
+/// 第20260905期回顧特輯 -> 09/05 回顧特輯， 第20261010期上 -> 10/10 上，
+/// 260905回顧特輯 -> 09/05 回顧特輯， 20261010第1期上 -> 10/10 第1期上.
+/// The full name remains available via [episodeFullLabel].
+String? episodeDisplayLabel(Episode episode) {
+  final full = episodeFullLabel(episode);
+  if (full == null) return null;
+  return shortenEpisodeDateLabel(full);
+}
+
+/// Compresses a leading date in [label] to MM/DD. Returns [label]
+/// unchanged when no valid date prefix is present.
+String shortenEpisodeDateLabel(String label) {
+  String? build(String month, String day, String rest) {
+    final m = int.tryParse(month) ?? 0;
+    final d = int.tryParse(day) ?? 0;
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    rest = rest.trim();
+    return rest.isEmpty ? '$month/$day' : '$month/$day $rest';
+  }
+
+  // 第20260905期回顧特輯 / 第20261010期上
+  var match = RegExp(
+    r'^第\s*(?:19|20)\d{2}(\d{2})(\d{2})\s*期\s*(.*)$',
+  ).firstMatch(label);
+  if (match != null) {
+    return build(match.group(1)!, match.group(2)!, match.group(3)!) ?? label;
+  }
+  // 20261010第1期上 / 20260905回顧特輯 / 20260905
+  match = RegExp(r'^(?:19|20)\d{2}(\d{2})(\d{2})(.*)$').firstMatch(label);
+  if (match != null && !RegExp(r'^\d').hasMatch(match.group(3)!)) {
+    return build(match.group(1)!, match.group(2)!, match.group(3)!) ?? label;
+  }
+  // 260905回顧特輯 / 261030直播回放 (YYMMDD)
+  match = RegExp(r'^\d{2}(\d{2})(\d{2})([^\d].*)$').firstMatch(label);
+  if (match != null) {
+    return build(match.group(1)!, match.group(2)!, match.group(3)!) ?? label;
+  }
+  return label;
+}
+
+/// Suffix for player/detail titles: the full label when present,
 /// otherwise the plain 第N集 marker.
 String episodeOptionLabel(Episode episode) =>
-    episodeDisplayLabel(episode) ?? '第 ${episode.number} 集';
+    episodeFullLabel(episode) ?? '第 ${episode.number} 集';
 
 /// True when every episode is a language/version option, so the list
 /// reads as 片源 options (like an ikanbot movie) not episodes.
@@ -481,6 +534,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                     displayLabel: widget.movieOptions
                         ? episodeVersionLabel(episode) ?? episode.title
                         : episodeDisplayLabel(episode),
+                    fullLabel: episodeFullLabel(episode),
                     vip: episode.vip,
                     compact: widget.compact,
                     current:
@@ -606,8 +660,9 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                   key: ValueKey('${widget.keyPrefix}-${episode.number}'),
                   number: episode.number,
                   displayLabel: widget.movieOptions
-                        ? episodeVersionLabel(episode) ?? episode.title
-                        : episodeDisplayLabel(episode),
+                      ? episodeVersionLabel(episode) ?? episode.title
+                      : episodeDisplayLabel(episode),
+                  fullLabel: episodeFullLabel(episode),
                   vip: episode.vip,
                   compact: true,
                   current:

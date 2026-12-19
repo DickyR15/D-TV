@@ -809,6 +809,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                       ? episodeVersionLabel(episode) ??
                                             episode.title
                                       : episodeDisplayLabel(episode),
+                                  fullLabel: episodeFullLabel(episode),
                                   vip: episode.vip,
                                   current:
                                       episode.number == resumeEpisodeNumber,

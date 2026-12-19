@@ -783,6 +783,7 @@ class _TelevisionEpisodeDialogState extends State<TelevisionEpisodeDialog> {
             key: ValueKey('tv-select-episode-${widget.episodes[index].number}'),
             number: widget.episodes[index].number,
             displayLabel: episodeDisplayLabel(widget.episodes[index]),
+            fullLabel: episodeFullLabel(widget.episodes[index]),
             vip: widget.episodes[index].vip,
             current: index == widget.currentIndex,
             focusNode: node,

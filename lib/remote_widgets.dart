@@ -798,11 +798,16 @@ class RemoteEpisodeButton extends StatelessWidget {
     this.current = false,
     this.compact = false,
     this.displayLabel,
+    this.fullLabel,
     this.focusNode,
     this.onFocus,
   });
   final int number;
   final String? displayLabel;
+
+  /// Complete episode name when [displayLabel] is shortened; used for
+  /// semantics and the hover tooltip so no information is lost.
+  final String? fullLabel;
   final bool vip;
   final bool current;
   final bool compact;
@@ -811,8 +816,9 @@ class RemoteEpisodeButton extends StatelessWidget {
   final VoidCallback? onFocus;
 
   @override
-  Widget build(BuildContext context) => RemoteTarget(
-    directActivation: true,
+  Widget build(BuildContext context) {
+    final button = RemoteTarget(
+      directActivation: true,
     focusNode: focusNode,
     onFocus: onFocus,
     selected: current,
@@ -821,8 +827,8 @@ class RemoteEpisodeButton extends StatelessWidget {
     borderWidth: compact ? 1.2 : 2,
     outlined: true,
     onPressed: onPressed,
-    label: displayLabel?.trim().isNotEmpty == true
-        ? '選擇 ${displayLabel!.trim()}${vip ? '，VIP 試看' : ''}'
+    label: (fullLabel ?? displayLabel)?.trim().isNotEmpty == true
+        ? '選擇 ${(fullLabel ?? displayLabel)!.trim()}${vip ? '，VIP 試看' : ''}'
         : '第 $number 集${vip ? '，VIP 試看' : ''}',
     child: Center(
       child: Row(
@@ -855,7 +861,11 @@ class RemoteEpisodeButton extends StatelessWidget {
         ],
       ),
     ),
-  );
+    );
+    final full = fullLabel?.trim() ?? '';
+    if (full.isEmpty || full == displayLabel?.trim()) return button;
+    return Tooltip(message: full, child: button);
+  }
 }
 
 class TelevisionSearchDialog extends StatefulWidget {
