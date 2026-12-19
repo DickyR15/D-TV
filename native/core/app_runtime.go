@@ -176,6 +176,8 @@ type nativeInput struct {
 	StartMS                     int64                   `json:"startMs"`
 	Force                       bool                    `json:"force"`
 	CacheOnly                   bool                    `json:"cacheOnly"`
+	VerificationCookie          string                  `json:"verificationCookie"`
+	VerificationUserAgent       string                  `json:"verificationUserAgent"`
 }
 
 type nativeCatalogResult struct {
@@ -714,6 +716,13 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.saveResourceSettings(input.Settings)
 	case "testResourceConnection":
 		return engine.testResourceConnection(ctx)
+	case "setVerificationSession":
+		if err := engine.saveVerificationSession(input.Source, input.VerificationCookie, input.VerificationUserAgent); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"saved": true}, nil
+	case "verificationProbe":
+		return engine.verificationProbe(ctx, input.Source)
 	case "clearSourceCache":
 		return map[string]bool{"cleared": true}, engine.clearSourceCache()
 	case "deleteAllData":

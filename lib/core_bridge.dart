@@ -123,6 +123,13 @@ abstract class AppRepository {
   ) async => throw AppFailure('目前環境不支援資源設定');
   Future<Map<String, dynamic>> testResourceConnection() async =>
       throw AppFailure('目前環境不支援連線測試');
+  Future<Map<String, dynamic>> setVerificationSession({
+    required String source,
+    required String cookieHeader,
+    required String userAgent,
+  }) async => throw AppFailure('目前環境不支援人工驗證 session');
+  Future<Map<String, dynamic>> verificationProbe(String source) async =>
+      throw AppFailure('目前環境不支援人工驗證測試');
   Future<void> clearSourceCache() async => throw AppFailure('目前環境不支援清除片源快取');
   Future<void> deleteAllData() async => throw AppFailure('目前環境不支援刪除全部資料');
   final catalogUpdates = CatalogUpdates();
@@ -399,6 +406,27 @@ class NativeRepository extends AppRepository {
   Future<Map<String, dynamic>> testResourceConnection() async {
     _adminPermission();
     return _call({'action': 'testResourceConnection'});
+  }
+
+  @override
+  Future<Map<String, dynamic>> setVerificationSession({
+    required String source,
+    required String cookieHeader,
+    required String userAgent,
+  }) {
+    _adminPermission();
+    return _call({
+      'action': 'setVerificationSession',
+      'source': source,
+      'verificationCookie': cookieHeader,
+      'verificationUserAgent': userAgent,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> verificationProbe(String source) {
+    _adminPermission();
+    return _call({'action': 'verificationProbe', 'source': source});
   }
 
   @override

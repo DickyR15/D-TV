@@ -422,6 +422,15 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			if cookie, ok := ctx.Value(providerTextCookieKey{}).(string); ok && cookie != "" {
 				req.Header.Set("Cookie", cookie)
 			}
+			// Human-verification session (supjav prototype): inject the
+			// user-passed Cloudflare cookie with the exact WebView user
+			// agent. Only for supjav hosts, only when a session exists.
+			if source == sourceSupJav {
+				if session, ok := loadVerificationSessionFromDir(d.cfg.dataDir, source); ok && !session.stale() {
+					req.Header.Set("Cookie", session.CookieHeader)
+					req.Header.Set("User-Agent", session.UserAgent)
+				}
+			}
 			if noCache, _ := ctx.Value(providerTextNoCacheKey{}).(bool); noCache {
 				req.Header.Set("Cache-Control", "no-cache")
 			}

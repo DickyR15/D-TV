@@ -1,0 +1,364 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'app_layout.dart';
+import 'core_bridge.dart';
+import 'ui_localization.dart';
+
+/// Prototype: in-app human verification for supjav (Cloudflare Managed
+/// Challenge). The user personally completes the challenge inside this
+/// WebView; the resulting session cookie is stored in secure storage and
+/// handed to the native core for catalog/detail requests. Nothing here
+/// bypasses the challenge — without the user passing it, no session exists.
+const supjavVerificationUrl = 'https://supjav.com/zh/';
+const supjavVerificationUserAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+bool supjavVerificationHostAllowed(String host) {
+  final value = host.trim().toLowerCase();
+  return value == 'supjav.com' ||
+      value.endsWith('.supjav.com') ||
+      value == 'supremejav.com' ||
+      value.endsWith('.supremejav.com') ||
+      value == 'challenges.cloudflare.com';
+}
+
+bool supjavCookieHeaderHasClearance(String cookieHeader) =>
+    cookieHeader.split(';').any((part) {
+      final pair = part.trim();
+      return pair.startsWith('cf_clearance=') && pair.length > 14;
+    });
+
+class SupjavVerificationSession {
+  const SupjavVerificationSession({
+    required this.cookieHeader,
+    required this.userAgent,
+    required this.verifiedAt,
+  });
+
+  final String cookieHeader;
+  final String userAgent;
+  final DateTime verifiedAt;
+
+  // Cloudflare Challenge Passage defaults to roughly 30 minutes; treat the
+  // session as stale after that so the UI asks for re-verification instead
+  // of silently failing catalog loads.
+  bool get stale =>
+      DateTime.now().difference(verifiedAt) > const Duration(minutes: 30);
+
+  Map<String, dynamic> toJson() => {
+    'cookieHeader': cookieHeader,
+    'userAgent': userAgent,
+    'verifiedAt': verifiedAt.toIso8601String(),
+  };
+
+  static SupjavVerificationSession? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final cookie = raw['cookieHeader'];
+    final agent = raw['userAgent'];
+    final at = DateTime.tryParse('${raw['verifiedAt']}');
+    if (cookie is! String || agent is! String || at == null) return null;
+    if (!supjavCookieHeaderHasClearance(cookie)) return null;
+    return SupjavVerificationSession(
+      cookieHeader: cookie,
+      userAgent: agent,
+      verifiedAt: at,
+    );
+  }
+}
+
+class SupjavVerificationStore {
+  static const _storage = FlutterSecureStorage();
+  static const _key = 'dtv.supjav.verification.session.v1';
+
+  static Future<SupjavVerificationSession?> read() async {
+    final raw = await _storage.read(key: _key);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return SupjavVerificationSession.fromJson(jsonDecode(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> save(SupjavVerificationSession session) =>
+      _storage.write(key: _key, value: jsonEncode(session.toJson()));
+
+  static Future<void> clear() => _storage.delete(key: _key);
+}
+
+class SupjavVerificationScreen extends StatefulWidget {
+  const SupjavVerificationScreen({super.key, required this.repository});
+
+  final AppRepository repository;
+
+  @override
+  State<SupjavVerificationScreen> createState() =>
+      _SupjavVerificationScreenState();
+}
+
+class _SupjavVerificationScreenState extends State<SupjavVerificationScreen> {
+  InAppWebViewController? _controller;
+  Timer? _poll;
+  String _status = '請在下方頁面親自完成 Cloudflare 驗證（勾選框）';
+  bool _hasClearance = false;
+  bool _busy = false;
+  Offset _pointer = const Offset(0.5, 0.45);
+  final _pointerFocus = FocusNode(debugLabel: 'supjav-verification-pointer');
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    _pointerFocus.dispose();
+    super.dispose();
+  }
+
+  Future<String> _cookieHeader() async {
+    final cookies = await CookieManager.instance().getCookies(
+      url: WebUri(supjavVerificationUrl),
+    );
+    return cookies.map((c) => '${c.name}=${c.value}').join('; ');
+  }
+
+  Future<void> _refreshClearance() async {
+    try {
+      final header = await _cookieHeader();
+      final has = supjavCookieHeaderHasClearance(header);
+      if (!mounted || has == _hasClearance) return;
+      setState(() {
+        _hasClearance = has;
+        _status = has
+            ? '已取得驗證 cookie，請按「完成驗證並測試連線」'
+            : '尚未偵測到驗證 cookie，請完成頁面上的驗證';
+      });
+    } catch (_) {
+      // Cookie store not ready yet; the next poll retries.
+    }
+  }
+
+  Future<void> _finishAndProbe() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final header = await _cookieHeader();
+      if (!supjavCookieHeaderHasClearance(header)) {
+        setState(() => _status = '尚未通過驗證：找不到 cf_clearance cookie，請先完成驗證');
+        return;
+      }
+      final session = SupjavVerificationSession(
+        cookieHeader: header,
+        userAgent: supjavVerificationUserAgent,
+        verifiedAt: DateTime.now(),
+      );
+      await SupjavVerificationStore.save(session);
+      await widget.repository.setVerificationSession(
+        source: 'supjav',
+        cookieHeader: header,
+        userAgent: supjavVerificationUserAgent,
+      );
+      final probe = await widget.repository.verificationProbe('supjav');
+      if (!mounted) return;
+      setState(() {
+        _status =
+            '測試結果：HTTP ${probe['status']}，標題「${probe['title']}」，'
+            '挑戰頁=${probe['challenge'] == true ? '是（session 未生效）' : '否'}，'
+            '頁面連結數 ${probe['links']}。'
+            '${probe['challenge'] == true ? '請截圖回報此畫面。' : 'session 已生效，請截圖回報。'}';
+      });
+    } catch (error) {
+      if (mounted) setState(() => _status = '測試失敗：$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _clickAtPointer(Size size) async {
+    final controller = _controller;
+    if (controller == null) return;
+    final x = (_pointer.dx * size.width).round();
+    final y = (_pointer.dy * size.height).round();
+    // Convert widget coordinates to CSS pixels, then dispatch a real
+    // mouse click at the element under the pointer (TV Bro style).
+    await controller.evaluateJavascript(
+      source:
+          '''
+(() => {
+  const sx = window.innerWidth / ${size.width};
+  const sy = window.innerHeight / ${size.height};
+  const cx = $x * sx, cy = $y * sy;
+  const el = document.elementFromPoint(cx, cy);
+  if (!el) return 'none';
+  for (const type of ['pointerdown','mousedown','pointerup','mouseup','click']) {
+    el.dispatchEvent(new MouseEvent(type, {bubbles:true, cancelable:true, clientX:cx, clientY:cy, view:window}));
+  }
+  if (typeof el.click === 'function') el.click();
+  return el.tagName;
+})()
+''',
+    );
+    unawaited(_refreshClearance());
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event, Size size) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    const step = 0.04;
+    final key = event.logicalKey;
+    Offset? next;
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      next = _pointer.translate(-step, 0);
+    } else if (key == LogicalKeyboardKey.arrowRight) {
+      next = _pointer.translate(step, 0);
+    } else if (key == LogicalKeyboardKey.arrowUp) {
+      next = _pointer.translate(0, -step);
+    } else if (key == LogicalKeyboardKey.arrowDown) {
+      next = _pointer.translate(0, step);
+    } else if (key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.space) {
+      unawaited(_clickAtPointer(size));
+      return KeyEventResult.handled;
+    }
+    if (next == null) return KeyEventResult.ignored;
+    setState(() {
+      _pointer = Offset(
+        next!.dx.clamp(0.01, 0.99),
+        next.dy.clamp(0.01, 0.99),
+      );
+    });
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final television = AppLayout.isTelevision(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('supjav 人工驗證（原型）')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                uiTraditional(
+                  '$_status\n'
+                  '${television ? '電視操作：方向鍵移動指標，OK 點擊驗證框；' : ''}'
+                  '驗證約 30 分鐘後過期，需重新驗證。',
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final size = Size(constraints.maxWidth, constraints.maxHeight);
+                return Focus(
+                  focusNode: _pointerFocus,
+                  autofocus: television,
+                  onKeyEvent: (node, event) => _onKey(node, event, size),
+                  child: Stack(
+                    children: [
+                      InAppWebView(
+                        initialUrlRequest: URLRequest(
+                          url: WebUri(supjavVerificationUrl),
+                        ),
+                        initialSettings: InAppWebViewSettings(
+                          javaScriptEnabled: true,
+                          userAgent: supjavVerificationUserAgent,
+                          thirdPartyCookiesEnabled: true,
+                          sharedCookiesEnabled: true,
+                        ),
+                        onWebViewCreated: (controller) {
+                          _controller = controller;
+                          _poll = Timer.periodic(
+                            const Duration(seconds: 2),
+                            (_) => unawaited(_refreshClearance()),
+                          );
+                        },
+                        shouldOverrideUrlLoading:
+                            (controller, navigationAction) async {
+                              final url = navigationAction.request.url;
+                              if (url == null ||
+                                  supjavVerificationHostAllowed(url.host)) {
+                                return NavigationActionPolicy.ALLOW;
+                              }
+                              if (mounted) {
+                                setState(
+                                  () => _status = '已阻擋前往非允許網域：${url.host}',
+                                );
+                              }
+                              return NavigationActionPolicy.CANCEL;
+                            },
+                        onLoadStop: (controller, url) =>
+                            unawaited(_refreshClearance()),
+                      ),
+                      if (television)
+                        Positioned(
+                          left: _pointer.dx * size.width - 14,
+                          top: _pointer.dy * size.height - 14,
+                          child: const IgnorePointer(
+                            child: Icon(
+                              Icons.navigation_rounded,
+                              size: 28,
+                              color: Colors.amber,
+                              shadows: [
+                                Shadow(color: Colors.black, blurRadius: 6),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _finishAndProbe,
+                    icon: const Icon(Icons.verified_user_outlined),
+                    label: Text(_hasClearance ? '完成驗證並測試連線' : '完成驗證並測試連線（尚未偵測到 cookie）'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _controller?.reload(),
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('重新整理'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await SupjavVerificationStore.clear();
+                      await CookieManager.instance().deleteAllCookies();
+                      if (mounted) {
+                        setState(() {
+                          _hasClearance = false;
+                          _status = '已清除驗證 session，請重新完成驗證';
+                        });
+                      }
+                    },
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    label: const Text('清除 session'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

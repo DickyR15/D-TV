@@ -14,6 +14,7 @@ import 'remote_widgets.dart';
 import 'local_store.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
+import 'supjav_verification.dart';
 import 'app_build.dart';
 import 'ui_localization.dart';
 import 'widgets.dart';
@@ -494,6 +495,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     context,
                     MaterialPageRoute<void>(
                       builder: (_) => SourceManagementScreen(store: widget.store),
+                    ),
+                  ),
+                ),
+              if (widget.store.profile.admin)
+                ListTile(
+                  key: const ValueKey('supjav-verification-setting'),
+                  leading: const Icon(Icons.verified_user_outlined),
+                  title: const Text('supjav 人工驗證（原型）'),
+                  subtitle: const Text('在 app 內完成 Cloudflare 驗證並測試 session'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => SupjavVerificationScreen(
+                        repository: widget.repository,
+                      ),
                     ),
                   ),
                 ),
