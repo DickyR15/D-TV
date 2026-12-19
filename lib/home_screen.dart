@@ -213,7 +213,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// sort/filter groups; '' for every other group.
   String get _manifestFilterSource =>
       _group.sources.length == 1 &&
-          const {'kkys', 'fourkvm', 'xykk'}.contains(_group.sources.single.id)
+          const {'kkys', 'fourkvm', 'xykk', 'nunuyy'}.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
 

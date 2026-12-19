@@ -46,47 +46,47 @@ type Config struct {
 }
 
 type Downloader struct {
-	rankings                      rankingCache
-	cfg                           Config
-	client                        *http.Client
-	streamClient                  *http.Client
-	streamHostMu                  sync.Mutex
-	streamHostFailures            map[string]nativeStreamHostFailureState
-	huangdouDetails               map[string]huangdouDetailEntry
-	huangdouDetailPending         map[string]*huangdouDetailCall
-	providerMu                    sync.Mutex
-	providerHosts                 map[string]string
-	providerHealthMu              sync.Mutex
-	providerHealth                map[string]providerEndpointHealth
-	huangguoEdgeMu                sync.Mutex
-	huangguoEdgeSession           *huangguoEdgeSession
-	limiter                       *requestLimiter
-	proxyRouter                   *proxyRouter
-	hongguoOnce                   sync.Once
-	hongguo                       *hongguoAppClient
-	hongguoSDKOnce                sync.Once
-	hongguoSDKSession             hongguoSDKClientSession
-	huangjuOnce                   sync.Once
-	huangju                       *huangjuAPIClient
-	yeguoOnce                     sync.Once
-	yeguo                         *yeguoAPIClient
-	dsdCatalog                    dsdCatalogState
-	diagnostics                   *diagnosticLog
-	apiMu                         sync.Mutex
-	apiBase                       string
-	apiFailures                   map[string]time.Time
-	legacyOnce                    sync.Once
-	legacy                        *legacyAPIClient
-	previewMu                     sync.Mutex
-	previewSessions               map[string]*huangguoPreviewSession
-	compatibilityMu               sync.RWMutex
-	compatibilityRefreshMu        sync.Mutex
-	compatibilityRefreshOnce      sync.Once
-	compatibilityManifest         *providerCompatibilityManifest
-	compatibilityLastFetch        time.Time
-	compatibilityLastError        string
-	compatibilityOrigin           string
-	compatibilityStartupVerified  atomic.Bool
+	rankings                     rankingCache
+	cfg                          Config
+	client                       *http.Client
+	streamClient                 *http.Client
+	streamHostMu                 sync.Mutex
+	streamHostFailures           map[string]nativeStreamHostFailureState
+	huangdouDetails              map[string]huangdouDetailEntry
+	huangdouDetailPending        map[string]*huangdouDetailCall
+	providerMu                   sync.Mutex
+	providerHosts                map[string]string
+	providerHealthMu             sync.Mutex
+	providerHealth               map[string]providerEndpointHealth
+	huangguoEdgeMu               sync.Mutex
+	huangguoEdgeSession          *huangguoEdgeSession
+	limiter                      *requestLimiter
+	proxyRouter                  *proxyRouter
+	hongguoOnce                  sync.Once
+	hongguo                      *hongguoAppClient
+	hongguoSDKOnce               sync.Once
+	hongguoSDKSession            hongguoSDKClientSession
+	huangjuOnce                  sync.Once
+	huangju                      *huangjuAPIClient
+	yeguoOnce                    sync.Once
+	yeguo                        *yeguoAPIClient
+	dsdCatalog                   dsdCatalogState
+	diagnostics                  *diagnosticLog
+	apiMu                        sync.Mutex
+	apiBase                      string
+	apiFailures                  map[string]time.Time
+	legacyOnce                   sync.Once
+	legacy                       *legacyAPIClient
+	previewMu                    sync.Mutex
+	previewSessions              map[string]*huangguoPreviewSession
+	compatibilityMu              sync.RWMutex
+	compatibilityRefreshMu       sync.Mutex
+	compatibilityRefreshOnce     sync.Once
+	compatibilityManifest        *providerCompatibilityManifest
+	compatibilityLastFetch       time.Time
+	compatibilityLastError       string
+	compatibilityOrigin          string
+	compatibilityStartupVerified atomic.Bool
 	// stripAdsDisabled is set from the playback preference on every
 	// resolve/preload/handoff/cast request; the zero value keeps the
 	// default (stripping enabled) before the first request arrives.
@@ -1146,7 +1146,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchHanxiaoquanCatalogPage(ctx, page, category, "")
 	case sourceHeitao:
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
-	case sourceFourKVM, sourceKKYS, sourceXYKK:
+	case sourceFourKVM, sourceKKYS, sourceXYKK, sourceNunuyy:
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
@@ -1254,7 +1254,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchHeitaoDetailWithFallback(
 			ctx, sourceID, lookupSourceID, drama.Title,
 		)
-	case sourceFourKVM, sourceKKYS, sourceXYKK:
+	case sourceFourKVM, sourceKKYS, sourceXYKK, sourceNunuyy:
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)

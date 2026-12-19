@@ -26,9 +26,11 @@ const (
 	sourceKKYS     = "kkys"
 	sourceJisu     = "jisuzhuiju"
 	sourceXYKK     = "xykk"
+	sourceNunuyy   = "nunuyy"
 	fourkvmBaseURL = "https://www.4kvm.net"
 	kkysBaseURL    = "https://www.kkys20.com"
 	xykkBaseURL    = "https://xykk.tv"
+	nunuyyBaseURL  = "https://nnyy.in"
 	// guipian retired 2026-12-17: site serves empty shell pages.
 	guipianBaseURL = "https://guipianwu.com"
 	// jisuzhuiju retired 2026-12-18: TLS completes, then empty reply /
@@ -38,7 +40,7 @@ const (
 
 func isManifestPresetSource(source string) bool {
 	switch source {
-	case sourceKKYS, sourceFourKVM, sourceXYKK:
+	case sourceKKYS, sourceFourKVM, sourceXYKK, sourceNunuyy:
 		return true
 	}
 	return false
@@ -52,6 +54,8 @@ func manifestSourceName(source string) string {
 		return "可可影視"
 	case sourceXYKK:
 		return "小鴨看看"
+	case sourceNunuyy:
+		return "努努影院"
 	}
 	return source
 }
@@ -69,6 +73,8 @@ func manifestSiteHost(source, host string) bool {
 		}
 	case sourceXYKK:
 		return host == "xykk.tv" || host == "www.xykk.tv"
+	case sourceNunuyy:
+		return host == "nnyy.in" || host == "www.nnyy.in"
 	}
 	return false
 }
@@ -199,7 +205,7 @@ func normalizeManifestCategory(source, category string) string {
 		if source == sourceKKYS {
 			return "連續劇"
 		}
-		if source == sourceFourKVM || source == sourceXYKK {
+		if source == sourceFourKVM || source == sourceXYKK || source == sourceNunuyy {
 			return "電視劇"
 		}
 	}
@@ -259,6 +265,8 @@ func manifestFilterKeys(source string) map[string]bool {
 		return map[string]bool{"areas": true, "types": true, "years": true, "tags": true, "sort": true}
 	case sourceXYKK:
 		return map[string]bool{"area": true, "sort": true, "year": true}
+	case sourceNunuyy:
+		return map[string]bool{"sort": true, "genre": true, "country": true, "year": true}
 	}
 	return nil
 }

@@ -50,10 +50,14 @@ var fourkvmPresetScript string
 //go:embed source_modules/xykk_preset.js
 var xykkPresetScript string
 
+//go:embed source_modules/nunuyy_preset.js
+var nunuyyPresetScript string
+
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
 const kkysPresetSHA256 = "2ea0122db4bef79b29c5bd9e7d56e641176f019c16f1d587e3bf7883e8b055a7"
 const fourkvmPresetSHA256 = "96e9a5f15e5d6cded3225ca0803954918a4990cccbf0b08dcae59f4aa8241f29"
 const xykkPresetSHA256 = "c847dcf4a51363448d36b48ce9796e50ac73cf0c617fce0389d5a785a4acd245"
+const nunuyyPresetSHA256 = "0ea8e7bb17c87d8d322ddbaef9455a827e209dbc54fb7680b7d5fe3574da1d5b"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
 // constant in the bundled copy. The real material is injected by the host
@@ -160,6 +164,26 @@ func pureCorePresets() []pureCorePreset {
 			{ID: "sc", Name: "短劇"},
 		},
 		script: xykkPresetScript,
+	}, {
+		ID:       sourceNunuyy,
+		Name:     "努努影院",
+		Version:  "1.0.426",
+		SHA256:   nunuyyPresetSHA256,
+		Kind:     "manifest",
+		Features: []string{"search", "suggestions", "recommendations", "categories"},
+		// Only the site itself: playback variants point at many CDNs the
+		// host validates as media, and covers are returned as URLs for
+		// the cover pipeline, not fetched by the module.
+		ApprovedDomains: []string{
+			"nnyy.in",
+		},
+		MediaDomains:   []string{"nnyy.in"},
+		DefaultEnabled: true,
+		Categories: []nativeCategory{
+			{ID: "dianying", Name: "電影"}, {ID: "dianshiju", Name: "電視劇"},
+			{ID: "zongyi", Name: "綜藝"}, {ID: "dongman", Name: "動漫"},
+		},
+		script: nunuyyPresetScript,
 	}}
 }
 

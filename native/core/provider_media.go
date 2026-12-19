@@ -60,6 +60,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = jisuBaseURL
 	case sourceXYKK:
 		fallback = xykkBaseURL
+	case sourceNunuyy:
+		fallback = nunuyyBaseURL
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
@@ -120,6 +122,8 @@ func providerSourceForURL(raw string) string {
 		return sourceJisu
 	case manifestSiteHost(sourceXYKK, host):
 		return sourceXYKK
+	case manifestSiteHost(sourceNunuyy, host):
+		return sourceNunuyy
 	case host == "www1.ikanbot.com" || host == "www.ikanbot.com" || host == "ikanbot.com" || strings.HasSuffix(host, ".ikanbot.com") || host == "admin-api.aikanbot.com":
 		return sourceIkanBot
 	case host == "supjav.blog" || strings.HasSuffix(host, ".supjav.blog") ||
@@ -192,7 +196,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 		return d.orderProviderEndpoints(sourceHuangguoAI, "site", candidates)
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
-		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
+		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceNunuyy || source == sourceSupJav || source == sourcePPP ||
 		source == sourceMadou || source == source91Porna {
 		return []string{raw}
 	}
@@ -263,7 +267,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceIkanBot {
 		return d.resolveIkanbotMedia(ctx, task)
 	}
-	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS || chapter.Source == sourceXYKK {
+	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS || chapter.Source == sourceXYKK || chapter.Source == sourceNunuyy {
 		return d.resolveManifestMedia(ctx, task)
 	}
 	if chapter.Source == sourceChaoliu {

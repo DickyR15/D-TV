@@ -95,7 +95,7 @@ func validNativeCategory(source, category string) bool {
 		return category == "1" || category == "2" || category == "3" || category == "4"
 	case sourceHanxiaoquan:
 		return validHanxiaoquanCategory(category)
-	case sourceFourKVM, sourceKKYS, sourceXYKK:
+	case sourceFourKVM, sourceKKYS, sourceXYKK, sourceNunuyy:
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
@@ -125,7 +125,7 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return all, nil
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
-	case sourceFourKVM, sourceKKYS, sourceXYKK:
+	case sourceFourKVM, sourceKKYS, sourceXYKK, sourceNunuyy:
 		categories, err := engine.downloader.manifestCategories(ctx, source)
 		if err != nil {
 			// Offline preset mirror keeps the category chips usable.

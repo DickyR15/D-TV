@@ -140,7 +140,7 @@ func webProviderPreparePolicy(sourceID string) (source string, timeout time.Dura
 		return sourceMadou, 8 * time.Second, 2
 	case sourceChaoliu:
 		return sourceChaoliu, 6 * time.Second, 1
-	case sourceKKYS, sourceXYKK:
+	case sourceKKYS, sourceXYKK, sourceNunuyy:
 		return sourceID, 7 * time.Second, 1
 	case "":
 		return "", 20 * time.Second, 2

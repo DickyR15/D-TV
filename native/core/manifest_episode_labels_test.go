@@ -92,4 +92,43 @@ func TestManifestPresetEpisodeLabelsRejectDates(t *testing.T) {
 	if title.String() != "第20220101期" {
 		t.Fatalf("xykk date title = %q, want raw label kept", title.String())
 	}
+
+	nunuyy := goja.New()
+	_, _ = nunuyy.RunString("var module = { exports: {} }; var host = {};")
+	if _, err := nunuyy.RunString(nunuyyPresetScript); err != nil {
+		t.Fatalf("load nunuyy preset: %v", err)
+	}
+	nunuyyNumberOf, ok := goja.AssertFunction(nunuyy.Get("episodeNumberOf"))
+	if !ok {
+		t.Fatal("nunuyy episodeNumberOf missing")
+	}
+	nunuyyCases := []struct {
+		label string
+		want  any
+	}{
+		{"20260905", nil},
+		{"20260905回顾特辑", nil},
+		{"第20261010期上", nil},
+		{"20261010第1期上", nil},
+		{"2026", nil},
+		{"正片", nil},
+		{"英语版", nil},
+		{"第12集", int64(12)},
+		{"12", int64(12)},
+	}
+	for _, test := range nunuyyCases {
+		got, err := nunuyyNumberOf(goja.Undefined(), nunuyy.ToValue(test.label))
+		if err != nil {
+			t.Fatalf("nunuyy episodeNumberOf(%q): %v", test.label, err)
+		}
+		if test.want == nil {
+			if !goja.IsNull(got) && !goja.IsUndefined(got) {
+				t.Fatalf("nunuyy episodeNumberOf(%q) = %v, want null", test.label, got)
+			}
+			continue
+		}
+		if got.ToInteger() != test.want.(int64) {
+			t.Fatalf("nunuyy episodeNumberOf(%q) = %v, want %v", test.label, got, test.want)
+		}
+	}
 }

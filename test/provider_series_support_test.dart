@@ -10,6 +10,7 @@ void main() {
     expect(supportsNativeSeriesSeasons('fourkvm'), isTrue);
     expect(supportsNativeSeriesSeasons('kkys'), isTrue);
     expect(supportsNativeSeriesSeasons('xykk'), isTrue);
+    expect(supportsNativeSeriesSeasons('nunuyy'), isTrue);
     expect(supportsNativeSeriesSeasons('heitao'), isFalse);
     expect(supportsNativeSeriesSeasons('huangdou'), isFalse);
     expect(supportsNativeSeriesSeasons(''), isFalse);

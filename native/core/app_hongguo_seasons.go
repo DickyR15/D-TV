@@ -98,7 +98,7 @@ func (engine *nativeEngine) nativeSeasons(
 			return nil, err
 		}
 		return map[string]any{"items": items}, nil
-	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK:
+	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourceNunuyy:
 		items, err := engine.downloader.fetchGenericSeriesSeasons(ctx, drama)
 		if err != nil {
 			return nil, err

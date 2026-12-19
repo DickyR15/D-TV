@@ -20,7 +20,7 @@ import (
 
 func genericSeriesSeasonSource(source string) bool {
 	switch source {
-	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK:
+	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourceNunuyy:
 		return true
 	}
 	return false

@@ -28,6 +28,7 @@ class SourceSite {
       id == 'fourkvm' ||
       id == 'kkys' ||
       id == 'xykk' ||
+      id == 'nunuyy' ||
       id == 'huangju' ||
       id == 'yeguo' ||
       id == 'dsd' ||
@@ -88,6 +89,7 @@ class SourceSite {
     '小鴨看看',
     '動漫 · 電影 · 電視劇 · 綜藝 · 短劇',
   );
+  static const nunuyy = SourceSite('nunuyy', '努努影院', '電影 · 電視劇 · 綜藝 · 動漫');
   static const chaoliu = SourceSite(
     'chaoliu',
     'chaoliu',
@@ -104,7 +106,7 @@ class SourceSite {
   );
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
-  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk];
+  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk, nunuyy];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   /// 站源 sheet 分組：進階片源依限制級短劇（黃果影片/黃果AI/野果/
@@ -280,13 +282,13 @@ bool _isZeroMetric(String value) {
 /// Saved favorites/history and old catalog caches pass through here.
 String normalizedDramaCategory(String source, String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source) &&
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'nunuyy'}.contains(source) &&
       const {'影視', '影视', '未分類', '未分类'}.contains(compact)) {
     return '';
   }
   if (compact == '影集' && source == 'kkys') return '連續劇';
   if (compact == '影集' && source == 'ikanbot') return '電視劇';
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot'}
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'nunuyy', 'ikanbot'}
           .contains(source) &&
       const {'動畫', '动画'}.contains(compact)) {
     return '動漫';
