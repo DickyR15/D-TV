@@ -782,7 +782,7 @@ class _TelevisionEpisodeDialogState extends State<TelevisionEpisodeDialog> {
           itemBuilder: (_, index, node, onFocus) => RemoteEpisodeButton(
             key: ValueKey('tv-select-episode-${widget.episodes[index].number}'),
             number: widget.episodes[index].number,
-            displayLabel: episodeVersionLabel(widget.episodes[index]),
+            displayLabel: episodeDisplayLabel(widget.episodes[index]),
             vip: widget.episodes[index].vip,
             current: index == widget.currentIndex,
             focusNode: node,

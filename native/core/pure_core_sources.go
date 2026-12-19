@@ -51,9 +51,9 @@ var fourkvmPresetScript string
 var xykkPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const kkysPresetSHA256 = "03087ef29282fa295a29b07b43e7dbc24657bf545f4d724092427e71f1514485"
+const kkysPresetSHA256 = "2ea0122db4bef79b29c5bd9e7d56e641176f019c16f1d587e3bf7883e8b055a7"
 const fourkvmPresetSHA256 = "96e9a5f15e5d6cded3225ca0803954918a4990cccbf0b08dcae59f4aa8241f29"
-const xykkPresetSHA256 = "2b9e29b108d92e30a3310592f4872fad5479238427cbbad83fe088750e2fdf02"
+const xykkPresetSHA256 = "c847dcf4a51363448d36b48ce9796e50ac73cf0c617fce0389d5a785a4acd245"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
 // constant in the bundled copy. The real material is injected by the host
@@ -104,7 +104,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceKKYS,
 		Name:     "可可影視",
-		Version:  "1.0.504",
+		Version:  "1.0.505",
 		SHA256:   kkysPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "categories"},
@@ -142,7 +142,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceXYKK,
 		Name:     "小鴨看看",
-		Version:  "1.0.556",
+		Version:  "1.0.557",
 		SHA256:   xykkPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "suggestions", "recommendations", "categories"},

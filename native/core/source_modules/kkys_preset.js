@@ -397,21 +397,29 @@ function episodeNumberOf(label) {
   if (!text) {
     return null;
   }
+  // Date-named variety episodes ("第20260905期 回顾特辑",
+  // "20260905回顾特辑") are not episodes 20260905: digit runs over
+  // four digits are dates, and a bare year is a year. Quality tokens
+  // (1080P, 4K) are not episode numbers either.
   var match = /第\s*(\d+)\s*[集話话期回]/.exec(text);
-  if (match) {
+  if (match && match[1].length <= 4) {
     return parseInt(match[1], 10);
   }
   match = /(?:EP|E)\s*(\d+)/i.exec(text);
-  if (match) {
+  if (match && match[1].length <= 4) {
     return parseInt(match[1], 10);
   }
   if (/^\d+$/.test(text)) {
-    return parseInt(text, 10);
+    if (text.length > 4) return null;
+    var pure = parseInt(text, 10);
+    return pure >= 1900 && pure <= 2099 ? null : pure;
   }
   match = /(\d+)/.exec(text);
-  if (match) {
+  if (match && match[1].length <= 4) {
     var value = parseInt(match[1], 10);
-    if ([480, 720, 1080, 1440, 2160].indexOf(value) < 0) {
+    if ([480, 720, 1080, 1440, 2160].indexOf(value) < 0 &&
+        !(value >= 1900 && value <= 2099) &&
+        !/^[48]k$/i.test(text.replace(/\s+/g, ""))) {
       return value;
     }
   }
@@ -559,6 +567,24 @@ function detail(sourceId) {
       referer: SITE + "/",
       vip: false
     });
+  }
+  // Variety parts share a 期 number （第1期上/下/加更） and date-named
+  // specials have no number: when extracted numbers repeat or are
+  // missing, number sequentially in site order so display numbers,
+  // segments and playback correspondence stay exact. Plain series
+  // with unique numbers keep them.
+  if (chapters.length > 1) {
+    var seenNumbers = {};
+    var renumber = false;
+    for (var r = 0; r < chapters.length; r++) {
+      if (seenNumbers[chapters[r].currentEpisode]) renumber = true;
+      seenNumbers[chapters[r].currentEpisode] = true;
+    }
+    if (renumber) {
+      for (var n = 0; n < chapters.length; n++) {
+        chapters[n].currentEpisode = n + 1;
+      }
+    }
   }
   drama.totalEpisode = chapters.length;
   return { drama: drama, chapters: chapters };

@@ -62,4 +62,29 @@ void main() {
       expect(episodeOptionLabel(ep('3', 3)), '第 3 集');
     });
   });
+
+  group('episodeDisplayLabel', () {
+    test('variety part and date titles are shown as-is', () {
+      final cases = <String, String>{
+        '第1期上': '第1期上',
+        '第1期下': '第1期下',
+        '加更第1期': '加更第1期',
+        '第1期花絮特辑': '第1期花絮特輯',
+        '260905回顾特辑': '260905回顧特輯',
+        '261030直播回放': '261030直播回放',
+        '先导片上': '先導片上',
+        '英語版': '英語版',
+      };
+      for (final entry in cases.entries) {
+        expect(episodeDisplayLabel(ep(entry.key)), entry.value,
+            reason: entry.key);
+      }
+    });
+
+    test('plain markers and quality labels stay numbers', () {
+      for (final title in ['', '1', '12', '第1集', '第2期', '正片', '全集', '1080P', '720']) {
+        expect(episodeDisplayLabel(ep(title)), isNull, reason: title);
+      }
+    });
+  });
 }

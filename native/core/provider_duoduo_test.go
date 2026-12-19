@@ -1355,3 +1355,46 @@ func TestDuoduoHomeAnimeSupplementPreservesGroupCategoryForPosterMatching(t *tes
 		t.Fatalf("anime group category was lost from the home supplement: %+v", native)
 	}
 }
+
+// General-source audit 2026-12-19: duoduo variety labels are
+// date-named ("2026-10-01期", "20260906(回顾特辑)",
+// "20261010(第1期上)") and parts share a 期 number; keying chapters
+// by extracted number collapsed them.
+func TestDuoduoBuildChaptersVarietyPartsStayDistinct(t *testing.T) {
+	names := []string{
+		"20260906(回顾特辑)", "20261001(先导片上)", "20261001(先导片下)",
+		"20261010(第1期上)", "20261010(第1期上·纯享)", "20261011(第1期下)",
+		"20261012(第1期加更)",
+	}
+	line := duoduoPlayLine{Name: "line-a"}
+	for index, name := range names {
+		line.Episodes = append(line.Episodes, duoduoPlayEpisode{
+			Title: name,
+			URL:   "https://media.example.test/a/" + strconv.Itoa(index+1) + ".m3u8",
+			Index: index + 1,
+		})
+	}
+	secondary := duoduoPlayLine{Name: "line-b", Episodes: []duoduoPlayEpisode{
+		{Title: "20261010(第1期上)", URL: "https://media.example.test/b/1.m3u8", Index: 1},
+	}}
+	chapters, total := duoduoBuildChapters("152245", "https://example.test",
+		[]duoduoPlayLine{line, secondary})
+	if len(chapters) != len(names) || total != len(names) {
+		t.Fatalf("variety chapters = %d total %d, want %d", len(chapters), total, len(names))
+	}
+	for index, chapter := range chapters {
+		if chapter.EpisodeString(0) != strconv.Itoa(index+1) || chapter.Title != names[index] {
+			t.Fatalf("chapter %d = %s %q, want sequential with raw title", index,
+				chapter.EpisodeString(0), chapter.Title)
+		}
+	}
+	if len(chapters[3].PlaybackVariants) != 1 {
+		t.Fatalf("same-part variant not merged: %#v", chapters[3].PlaybackVariants)
+	}
+	if got := duoduoEpisodeNumber("第20220101期", 99); got != 99 {
+		t.Fatalf("date episode number = %d, want fallback 99", got)
+	}
+	if got := duoduoEpisodeNumber("第12集", 99); got != 12 {
+		t.Fatalf("plain episode number = %d, want 12", got)
+	}
+}

@@ -359,13 +359,22 @@ func ikanbotQualityOnlyLabel(name string) bool {
 	}
 }
 
+// ikanbotEpisodeOrder extracts an explicit episode number from a name.
+// Date-named variety episodes must not become fake episode numbers:
+// "20260905回顾特辑" is not episode 2026, "260905回顾特辑" is not
+// episode 2609 and "第20220101期" is not episode 2022. Digit runs
+// longer than four digits are dates/serials, and a bare four-digit
+// year (1900-2099) is a year, so both fall back to the position.
 func ikanbotEpisodeOrder(name string, fallback int) int {
 	patterns := []*regexp.Regexp{
-		regexp.MustCompile("(?i)第\\s*0*([0-9]{1,4})\\s*[集話话期]"),
-		regexp.MustCompile("(?i)\\b(?:ep?|episode)\\s*0*([0-9]{1,4})\\b"),
+		regexp.MustCompile("(?i)第\\s*0*([0-9]+)\\s*[集話话期]"),
+		regexp.MustCompile("(?i)\\b(?:ep?|episode)\\s*0*([0-9]+)\\b"),
 	}
 	for _, pattern := range patterns {
 		if match := pattern.FindStringSubmatch(name); len(match) > 1 {
+			if len(match[1]) > 4 {
+				continue
+			}
 			if order, err := strconv.Atoi(match[1]); err == nil && order > 0 && order < 100000 {
 				return order
 			}
@@ -374,12 +383,60 @@ func ikanbotEpisodeOrder(name string, fallback int) int {
 	if ikanbotQualityOnlyLabel(name) {
 		return fallback
 	}
-	if match := regexp.MustCompile("([0-9]{1,4})").FindStringSubmatch(name); len(match) > 1 {
+	if match := regexp.MustCompile("([0-9]+)").FindStringSubmatch(name); len(match) > 1 {
+		if len(match[1]) > 4 {
+			return fallback
+		}
 		if order, err := strconv.Atoi(match[1]); err == nil && order > 0 && order < 100000 {
+			if order >= 1900 && order <= 2099 {
+				return fallback
+			}
 			return order
 		}
 	}
 	return fallback
+}
+
+// providerEpisodeIdentity is the cross-line identity of one episode
+// for general sources （愛看機器人/多多追劇）.
+// Plain numbered episodes ("第1集", "01", "EP1") share an identity so
+// naming variants across lines merge into one chapter with playback
+// variants. Everything else (variety parts like "第1期上"/"第1期下"/
+// "第1期加更", date-named specials, 先导片) is identified by its
+// canonical name so distinct parts never collapse into one chapter.
+// Leading dates are canonicalized (20260905 and 260905 are the same
+// day) and dropped when an explicit 第N期/集 marker follows, because
+// lines differ on whether they prefix the air date.
+func providerEpisodeIdentity(name string, index int) string {
+	value := strings.ToLower(strings.TrimSpace(name))
+	value = strings.NewReplacer(" ", "", "　", "", "．", ".").Replace(value)
+	if value == "" || ikanbotQualityOnlyLabel(value) {
+		return fmt.Sprintf("pos:%d", index)
+	}
+	if match := regexp.MustCompile(`^第?0*([0-9]{1,4})[集話话期回]?$`).FindStringSubmatch(value); len(match) > 1 {
+		if order, err := strconv.Atoi(match[1]); err == nil && order > 0 {
+			return fmt.Sprintf("ep:%d", order)
+		}
+	}
+	if match := regexp.MustCompile(`^(?:ep?|episode)0*([0-9]{1,4})$`).FindStringSubmatch(value); len(match) > 1 {
+		if order, err := strconv.Atoi(match[1]); err == nil && order > 0 {
+			return fmt.Sprintf("ep:%d", order)
+		}
+	}
+	if match := regexp.MustCompile(`^第?([0-9]{8}|[0-9]{6})期?(.*)$`).FindStringSubmatch(value); len(match) > 2 {
+		date, rest := match[1], match[2]
+		if len(date) == 6 {
+			date = "20" + date
+		}
+		if rest == "" {
+			return "date:" + date
+		}
+		if regexp.MustCompile(`^第[0-9]+[集話话期]`).MatchString(rest) {
+			return "name:" + rest
+		}
+		return "date:" + date + rest
+	}
+	return "name:" + value
 }
 type ikanbotResEntry struct {
 	Flag string `json:"flag"`
@@ -895,6 +952,16 @@ func ikanbotIsMovieMType(mtype string) bool {
 	return mtype == "1" || mtype == "movie" || mtype == "film"
 }
 
+// ikanbotBuildChapters builds the selectable episode list. The most
+// complete line is primary and keeps the site order; other lines merge
+// in as playback variants by episode identity, and plain numbered
+// episodes only a secondary line carries are appended. Identity
+// is not the bare 期/集 number: variety parts （第1期上/下/加更/花絮）
+// and date-named specials are distinct episodes, and numbering them
+// by the first digits of their name produced fake episodes such as
+// 2026/2609/2610/2626. Plain numbered series keep their real episode
+// numbers; mixed lists are numbered sequentially in display order so
+// segments (1-30, 31-60, ...) and playback correspondence stay exact.
 func ikanbotBuildChapters(sourceID, pageURL string, lines []ikanbotLine, movie ...bool) []Chapter {
 	if len(movie) > 0 && movie[0] {
 		return ikanbotBuildMovieChapters(sourceID, pageURL, lines)
@@ -902,55 +969,97 @@ func ikanbotBuildChapters(sourceID, pageURL string, lines []ikanbotLine, movie .
 	type selectedEpisode struct {
 		episode  ikanbotEpisode
 		lineFlag string
+		identity string
 		variants []string
 		seenURLs map[string]bool
 	}
-	selected := make(map[int]*selectedEpisode)
 	orderedLines := append([]ikanbotLine(nil), lines...)
 	sort.SliceStable(orderedLines, func(i, j int) bool {
-		left, right := ikanbotQuality(orderedLines[i].Flag), ikanbotQuality(orderedLines[j].Flag)
-		if left != right {
-			return left > right
+		if len(orderedLines[i].Episodes) != len(orderedLines[j].Episodes) {
+			return len(orderedLines[i].Episodes) > len(orderedLines[j].Episodes)
 		}
-		return len(orderedLines[i].Episodes) > len(orderedLines[j].Episodes)
+		return ikanbotQuality(orderedLines[i].Flag) > ikanbotQuality(orderedLines[j].Flag)
 	})
-	for _, line := range orderedLines {
+	var selected []*selectedEpisode
+	byIdentity := make(map[string]*selectedEpisode)
+	for lineIndex, line := range orderedLines {
 		for index, episode := range line.Episodes {
-			order := episode.Order
-			if order <= 0 {
-				order = ikanbotEpisodeOrder(episode.Name, index+1)
-			}
-			if order <= 0 || !isProviderHTTPMediaURL(episode.URL) {
+			if !isProviderHTTPMediaURL(episode.URL) {
 				continue
 			}
-			entry := selected[order]
-			if entry == nil {
-				entry = &selectedEpisode{
-					episode: episode,
-					lineFlag: line.Flag,
-					seenURLs: map[string]bool{episode.URL: true},
+			identity := providerEpisodeIdentity(episode.Name, index)
+			if lineIndex > 0 {
+				// Secondary lines only contribute episodes the primary
+				// line lacks when they are plain numbered episodes
+				// (a series' latest episode). Variety naming variants
+				// across lines are the same parts under different
+				// names; appending them would duplicate the list
+				// several times over, so the most complete line
+				// defines the variety episode list.
+				if !strings.HasPrefix(identity, "ep:") {
+					if entry, found := byIdentity[identity]; found {
+						if !entry.seenURLs[episode.URL] {
+							entry.seenURLs[episode.URL] = true
+							entry.variants = append(
+								entry.variants,
+								fmt.Sprintf("%d:%s", ikanbotQuality(line.Flag), episode.URL),
+							)
+						}
+					}
+					continue
 				}
-				selected[order] = entry
-				continue
+				if entry, found := byIdentity[identity]; found {
+					if !entry.seenURLs[episode.URL] {
+						entry.seenURLs[episode.URL] = true
+						entry.variants = append(
+							entry.variants,
+							fmt.Sprintf("%d:%s", ikanbotQuality(line.Flag), episode.URL),
+						)
+					}
+					continue
+				}
 			}
-			if entry.seenURLs[episode.URL] {
-				continue
+			entry := &selectedEpisode{
+				episode:  episode,
+				lineFlag: line.Flag,
+				identity: identity,
+				seenURLs: map[string]bool{episode.URL: true},
 			}
-			entry.seenURLs[episode.URL] = true
-			entry.variants = append(
-				entry.variants,
-				fmt.Sprintf("%d:%s", ikanbotQuality(line.Flag), episode.URL),
-			)
+			selected = append(selected, entry)
+			if _, found := byIdentity[identity]; !found {
+				byIdentity[identity] = entry
+			}
 		}
 	}
-	orders := make([]int, 0, len(selected))
-	for order := range selected {
-		orders = append(orders, order)
+	// A plain numbered series keeps real episode numbers (and sorts by
+	// them); anything else is numbered by display position.
+	plainSeries := len(selected) > 0
+	seenOrders := make(map[int]bool)
+	for _, entry := range selected {
+		if !strings.HasPrefix(entry.identity, "ep:") {
+			plainSeries = false
+			break
+		}
+		order, _ := strconv.Atoi(strings.TrimPrefix(entry.identity, "ep:"))
+		if order <= 0 || seenOrders[order] {
+			plainSeries = false
+			break
+		}
+		seenOrders[order] = true
 	}
-	sort.Ints(orders)
-	chapters := make([]Chapter, 0, len(orders))
-	for _, order := range orders {
-		entry := selected[order]
+	if plainSeries {
+		sort.SliceStable(selected, func(i, j int) bool {
+			left, _ := strconv.Atoi(strings.TrimPrefix(selected[i].identity, "ep:"))
+			right, _ := strconv.Atoi(strings.TrimPrefix(selected[j].identity, "ep:"))
+			return left < right
+		})
+	}
+	chapters := make([]Chapter, 0, len(selected))
+	for index, entry := range selected {
+		order := index + 1
+		if plainSeries {
+			order, _ = strconv.Atoi(strings.TrimPrefix(entry.identity, "ep:"))
+		}
 		name := strings.TrimSpace(entry.episode.Name)
 		if name == "" || ikanbotQualityOnlyLabel(name) {
 			// Some line APIs put a resolution label (e.g. "720") in the

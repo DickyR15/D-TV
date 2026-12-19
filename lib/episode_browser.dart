@@ -59,10 +59,31 @@ String? episodeVersionLabel(Episode episode) {
   return uiTraditional(title);
 }
 
-/// Suffix for player/detail titles: the version label when present,
+/// Display label for an episode button: the version label when
+/// present, otherwise a meaningful raw title (variety parts such as
+/// 第1期上/第1期加更 or date-named specials) so same-期 parts stay
+/// distinguishable. Plain episode markers keep rendering as numbers.
+String? episodeDisplayLabel(Episode episode) {
+  final version = episodeVersionLabel(episode);
+  if (version != null) return version;
+  final title = episode.title.trim();
+  if (title.isEmpty) return null;
+  if (RegExp(r'^\d+$').hasMatch(title)) return null;
+  if (RegExp(r'^第\s*\d+\s*[集話话期回]$').hasMatch(title)) return null;
+  if (title == '正片' || title == '全集') return null;
+  if (RegExp(r'^(?:標清|标清|高清|超清|超高清|藍光|蓝光|sd|hd|fhd|uhd)?'
+          r'(?:4320|2160|1440|1080|720|576|540|480|360|240|180|144)p?$',
+          caseSensitive: false)
+      .hasMatch(title.replaceAll(' ', ''))) {
+    return null;
+  }
+  return uiTraditional(title);
+}
+
+/// Suffix for player/detail titles: the display label when present,
 /// otherwise the plain 第N集 marker.
 String episodeOptionLabel(Episode episode) =>
-    episodeVersionLabel(episode) ?? '第 ${episode.number} 集';
+    episodeDisplayLabel(episode) ?? '第 ${episode.number} 集';
 
 /// True when every episode is a language/version option, so the list
 /// reads as 片源 options (like an ikanbot movie) not episodes.
@@ -459,7 +480,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                     number: episode.number,
                     displayLabel: widget.movieOptions
                         ? episodeVersionLabel(episode) ?? episode.title
-                        : episodeVersionLabel(episode),
+                        : episodeDisplayLabel(episode),
                     vip: episode.vip,
                     compact: widget.compact,
                     current:
@@ -586,7 +607,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                   number: episode.number,
                   displayLabel: widget.movieOptions
                         ? episodeVersionLabel(episode) ?? episode.title
-                        : episodeVersionLabel(episode),
+                        : episodeDisplayLabel(episode),
                   vip: episode.vip,
                   compact: true,
                   current:
