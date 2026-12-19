@@ -297,7 +297,7 @@ void main() {
       expect(find.text('管理功能已上鎖'), findsOneWidget);
       expect(find.text('進階片源'), findsNothing);
       expect(
-        find.textContaining('預設開啟 7 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看。'),
+        find.textContaining('預設開啟 8 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看、努努影院。'),
         findsOneWidget,
       );
       expect(find.textContaining('七個進階片源'), findsNothing);
