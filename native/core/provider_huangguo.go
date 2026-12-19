@@ -106,7 +106,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable:
 		return true
 	default:
 		return false
@@ -167,6 +167,12 @@ func canonicalProviderSource(source string) string {
 		return sourceChaoliu
 	case "missav", "missav.ai", "www.missav.ai", "missav.ws", "www.missav.ws", "missav.live", "www.missav.live", "missav123.com", "www.missav123.com":
 		return sourceMissAV
+	case "ddys", "ddys.io", "www.ddys.io", "dduanys.lol", "dduanys.homes", "dduanys.beauty":
+		return sourceDDYS
+	case "4kcz", "4kcz.com", "www.4kcz.com", "cz01.vip", "www.cz01.vip":
+		return sourceCZ
+	case "jable", "jable.tv", "www.jable.tv":
+		return sourceJable
 	default:
 		return strings.TrimSpace(source)
 	}
@@ -296,6 +302,15 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 		return drama.DisplayTitle(), chapters, err
 	case sourceIkanBot:
 		drama, chapters, err := d.fetchIkanbotDetail(ctx, sourceID)
+		return drama.DisplayTitle(), chapters, err
+	case sourceDDYS:
+		drama, chapters, err := d.fetchDDYSDetail(ctx, sourceID)
+		return drama.DisplayTitle(), chapters, err
+	case sourceCZ:
+		drama, chapters, err := d.fetchCZDetail(ctx, sourceID)
+		return drama.DisplayTitle(), chapters, err
+	case sourceJable:
+		drama, chapters, err := d.fetchJableDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceCloudFront:
 		return d.fetchLegacyChapters(ctx, sourceID)

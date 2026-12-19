@@ -60,6 +60,12 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = jisuBaseURL
 	case sourceXYKK:
 		fallback = xykkBaseURL
+	case sourceDDYS:
+		fallback = ddysBaseURL
+	case sourceCZ:
+		fallback = czBaseURL
+	case sourceJable:
+		fallback = jableBaseURL
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
@@ -139,6 +145,12 @@ func providerSourceForURL(raw string) string {
 		host == "missav.live" || host == "www.missav.live" ||
 		host == "missav123.com" || host == "www.missav123.com":
 		return sourceMissAV
+	case host == "ddys.io" || host == "www.ddys.io" || host == "dduanys.lol" || host == "dduanys.homes" || host == "dduanys.beauty":
+		return sourceDDYS
+	case host == "4kcz.com" || host == "www.4kcz.com":
+		return sourceCZ
+	case host == "jable.tv" || host == "www.jable.tv":
+		return sourceJable
 	default:
 		return ""
 	}
@@ -193,7 +205,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
 		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
-		source == sourceMadou || source == source91Porna {
+		source == sourceMadou || source == source91Porna || source == sourceDDYS || source == sourceCZ || source == sourceJable {
 		return []string{raw}
 	}
 	d.providerMu.Lock()
@@ -268,6 +280,15 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	}
 	if chapter.Source == sourceChaoliu {
 		return d.resolveChaoliuMedia(ctx, task)
+	}
+	if chapter.Source == sourceDDYS {
+		return d.resolveDDYSMedia(ctx, task)
+	}
+	if chapter.Source == sourceCZ {
+		return d.resolveCZMedia(ctx, task)
+	}
+	if chapter.Source == sourceJable {
+		return d.resolveJableMedia(ctx, task)
 	}
 	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou || chapter.Source == source91Porna {
 		return d.resolveAdultMedia(ctx, task)

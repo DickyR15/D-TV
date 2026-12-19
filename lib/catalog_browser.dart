@@ -18,6 +18,8 @@ const animeCategorySources = {
   'fourkvm',
   'xykk',
   'ikanbot',
+  'ddys',
+  '4kcz',
 };
 
 String categoryName(String name, {String source = ''}) {
