@@ -697,3 +697,54 @@ func TestHongguoSignedMetadataRejectionDoesNotRotateDevice(t *testing.T) {
 		})
 	}
 }
+
+// First install registers the device cold; a transient transport
+// failure on the first attempt must be retried automatically instead
+// of surfacing as a browse connection failure that only clears when
+// the user switches tabs and triggers a second attempt.
+func TestHongguoDeviceRegistrationRetriesTransientTransportFailure(t *testing.T) {
+	previousDelays := hongguoRegisterRetryDelays
+	hongguoRegisterRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { hongguoRegisterRetryDelays = previousDelays })
+	for _, failure := range []error{
+		errors.New("dial tcp: connect: connection refused"),
+		context.DeadlineExceeded,
+	} {
+		calls := 0
+		d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return nil, failure
+			}
+			return sourceFixtureResponse(request, http.StatusOK, `{"device_id_str":"1001","install_id_str":"10019"}`), nil
+		})
+		d.hongguoClient().state.Registered = false
+		if err := d.ensureHongguoDevice(context.Background(), ""); err != nil {
+			t.Fatalf("transient failure %v was not retried: %v", failure, err)
+		}
+		if calls != 2 {
+			t.Fatalf("registration calls = %d, want 2 (initial + one retry)", calls)
+		}
+		if state := d.hongguoCatalogSnapshot(); !state.Registered {
+			t.Fatalf("device not registered after retry: %#v", state)
+		}
+	}
+}
+
+func TestHongguoDeviceRegistrationDoesNotRetryApplicationHTTPError(t *testing.T) {
+	previousDelays := hongguoRegisterRetryDelays
+	hongguoRegisterRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { hongguoRegisterRetryDelays = previousDelays })
+	calls := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		calls++
+		return sourceFixtureResponse(request, http.StatusNotFound, `{"code":404,"message":"endpoint not found"}`), nil
+	})
+	d.hongguoClient().state.Registered = false
+	if err := d.ensureHongguoDevice(context.Background(), ""); err == nil {
+		t.Fatal("application 404 must remain a hard failure")
+	}
+	if calls != 1 {
+		t.Fatalf("application 404 retried: calls = %d, want 1", calls)
+	}
+}

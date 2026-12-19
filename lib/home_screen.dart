@@ -117,6 +117,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _watcherStartTimer;
   Timer? _catalogWarmupTimer;
   bool _catalogInitialized = false;
+  // True once any catalogue load has produced items. Until then (first
+  // install: no cache, device registration and the first signed
+  // catalogue request all happen cold) a transient connection failure
+  // is retried automatically instead of surfacing as an error the user
+  // has to clear by switching tabs away and back.
+  bool _catalogEverLoaded = false;
   bool _sourceWatcherStarted = false;
   bool _refreshingUpdatedCache = false;
   bool _showRecommendations = false;
@@ -354,6 +360,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _generation++;
       _categoryGeneration++;
       _catalogInitialized = false;
+      _catalogEverLoaded = false;
       _changedSources.clear();
       _cacheRefreshTimer?.cancel();
       _cacheRefreshTimer = null;
@@ -1358,6 +1365,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     CatalogPage? refreshed;
     void accept(CatalogPage result, {bool cached = false}) {
       if (!mounted || generation != _generation) return;
+      if (result.items.isNotEmpty) _catalogEverLoaded = true;
       final preserveVisibleCatalog =
           cacheOnly && result.items.isEmpty && _items.isNotEmpty;
       setState(() {
@@ -1391,29 +1399,55 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     }
 
-    try {
-      final result = await _browser.load(
-        group,
-        category: _category,
-        query: query,
-        more: more,
-        useCache: useCache,
-        force: force,
-        cacheOnly: cacheOnly,
-        sort: query.isEmpty && _isDuoduoCatalog ? _duoduoSort : '',
-        filters: query.isEmpty && _remoteFilterSource.isNotEmpty
-            ? widget.store.catalogView.filtersFor(_remoteFilterSource)
-            : const {},
-        onCached: (result) => accept(result, cached: true),
-      );
-      accept(result);
-    } catch (error) {
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _loading = false;
-        _loadingMore = false;
-        _error = error.toString();
-      });
+    // First-install cold start: the first catalogue load also performs
+    // device registration and the first signed request with no cache to
+    // paint, so a transient connection failure used to surface as an
+    // error panel that only cleared after switching tabs away and
+    // back. Retry a couple of times with backoff while the loading
+    // state stays up; a genuine failure still reports formally.
+    final firstLoadRetry = !_catalogEverLoaded &&
+        !more &&
+        !cacheOnly &&
+        query.isEmpty &&
+        _items.isEmpty;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final result = await _browser.load(
+          group,
+          category: _category,
+          query: query,
+          more: more,
+          useCache: useCache,
+          force: force,
+          cacheOnly: cacheOnly,
+          sort: query.isEmpty && _isDuoduoCatalog ? _duoduoSort : '',
+          filters: query.isEmpty && _remoteFilterSource.isNotEmpty
+              ? widget.store.catalogView.filtersFor(_remoteFilterSource)
+              : const {},
+          onCached: (result) => accept(result, cached: true),
+        );
+        if (result.items.isNotEmpty) _catalogEverLoaded = true;
+        accept(result);
+        return;
+      } catch (error) {
+        if (!mounted || generation != _generation) return;
+        if (!firstLoadRetry || attempt >= 2 || _items.isNotEmpty) {
+          setState(() {
+            _loading = false;
+            _loadingMore = false;
+            _error = error.toString();
+          });
+          return;
+        }
+        DiaryService.add(
+          '[Catalog] first_load_retry attempt=${attempt + 1} '
+          'error=${error.toString()}',
+        );
+        await Future<void>.delayed(
+          Duration(milliseconds: attempt == 0 ? 1500 : 3000),
+        );
+        if (!mounted || generation != _generation) return;
+      }
     }
   }
 

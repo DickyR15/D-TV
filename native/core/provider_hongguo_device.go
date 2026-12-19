@@ -69,7 +69,7 @@ func (downloader *Downloader) ensureHongguoDeviceFor(ctx context.Context, helper
 		}
 		return errors.New("紅果裝置註冊暫不可用，請檢查網路設定後重試")
 	}
-	deviceID, installID, err := downloader.registerHongguoDevice(ctx)
+	deviceID, installID, err := downloader.registerHongguoDeviceWithRetry(ctx)
 	if err != nil {
 		var rejection hongguoRegisterRejection
 		if ctx.Err() == nil && errors.As(err, &rejection) {
@@ -91,6 +91,71 @@ func (downloader *Downloader) ensureHongguoDeviceFor(ctx context.Context, helper
 	}
 	client.mu.Unlock()
 	return nil
+}
+
+// hongguoRegisterRetryDelays bounds transient registration retries.
+// First install performs registration cold (DNS/TLS/route warm-up on a
+// TV that may have just joined Wi-Fi); a single-shot attempt surfaced
+// that as a browse connection failure that only cleared when the user
+// switched tabs and triggered a second attempt. Explicit rejections
+// (401/403/444) keep the existing cooldown and are never retried here.
+var hongguoRegisterRetryDelays = []time.Duration{800 * time.Millisecond, 2 * time.Second}
+
+func hongguoRegistrationTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rejection hongguoRegisterRejection
+	if errors.As(err, &rejection) {
+		return false
+	}
+	message := err.Error()
+	if strings.Contains(message, "HTTP 500") ||
+		strings.Contains(message, "HTTP 502") ||
+		strings.Contains(message, "HTTP 503") ||
+		strings.Contains(message, "HTTP 504") {
+		return true
+	}
+	// Other HTTP statuses and malformed/identity responses are not
+	// transient transport failures; keep them hard failures.
+	if strings.Contains(message, "HTTP ") ||
+		strings.Contains(message, "格式異常") ||
+		strings.Contains(message, "未提供有效裝置編號") ||
+		strings.Contains(message, "簽名失敗") {
+		return false
+	}
+	switch hongguoRegistrationTransportStage(err) {
+	case "timeout", "connect", "dns", "tls", "network":
+		return true
+	}
+	return false
+}
+
+func (downloader *Downloader) registerHongguoDeviceWithRetry(ctx context.Context) (string, string, error) {
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		deviceID, installID, err := downloader.registerHongguoDevice(ctx)
+		if err == nil {
+			return deviceID, installID, nil
+		}
+		lastErr = err
+		if attempt >= len(hongguoRegisterRetryDelays) ||
+			ctx.Err() != nil ||
+			!hongguoRegistrationTransient(err) {
+			return "", "", lastErr
+		}
+		delay := hongguoRegisterRetryDelays[attempt]
+		// Do not start another registration round the caller's deadline
+		// cannot plausibly contain (one host attempt may take ~20s).
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay+10*time.Second {
+			return "", "", lastErr
+		}
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return "", "", ctx.Err()
+		}
+	}
 }
 
 type hongguoRegistrationHeader struct {
