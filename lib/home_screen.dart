@@ -72,9 +72,21 @@ String searchPlaceholderForSources(List<SourceSite> sources) {
 /// had no retry, so it surfaced until switching tabs reloaded.
 /// Cancellation, verification walls, login/VIP and sign-rotation
 /// answers (403/458) are not transient here; retrying them in place
-/// would not help and must keep their formal error.
+/// would not help and must keep their formal error. Go context
+/// errors are the exception: the load catch already returns without
+/// surfacing anything when the user switched away (generation
+/// guard), so a "context canceled/deadline exceeded" that still
+/// reaches classification is an internal timeout or a native
+/// same-session cancellation of a load the user is still waiting
+/// for (Chen 2026-12-19 recalled the offline text as "contxt off
+/// 啥的") — retry it instead of showing the raw English error.
 bool _isTransientCatalogError(String message) {
   final text = message.toLowerCase();
+  if (text.contains('context canceled') ||
+      text.contains('context cancelled') ||
+      text.contains('context deadline')) {
+    return true;
+  }
   const excluded = [
     '已取消',
     'cancel',

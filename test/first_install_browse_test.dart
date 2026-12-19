@@ -322,6 +322,48 @@ void main() {
     },
   );
 
+  for (final contextError in [
+    'context canceled',
+    'context deadline exceeded',
+  ]) {
+    testWidgets(
+      'TV source switch $contextError retries without offline panel',
+      (tester) async {
+        // Chen 2026-12-19: the intermittent browse offline text was
+        // a request-cancellation error. A user-initiated cancel is
+        // swallowed by the generation guard; a context error that
+        // still reaches the current load is internal (native
+        // same-session cancellation / request timeout) and must
+        // retry, never surface as the offline panel.
+        final repository = _FlakyFirstCatalogRepository(
+          0,
+          failOnCalls: {2},
+          failureMessage: contextError,
+        );
+        await _pumpTvHome(tester, repository);
+        await tester.tap(find.text('瀏覽').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(find.text('hongguo 專屬劇'), findsWidgets);
+
+        await _openSourceSheet(tester);
+        await _remoteSelectSource(tester, 'kkys');
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(
+          find.text('暫時無法載入'),
+          findsNothing,
+          reason: '$contextError must retry, not show offline',
+        );
+        expect(find.textContaining('context'), findsNothing);
+
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('暫時無法載入'), findsNothing);
+        expect(find.text('kkys 專屬劇'), findsWidgets);
+      },
+    );
+  }
+
   testWidgets(
     'TV persistent connect failure reports friendly offline after retries',
     (tester) async {
