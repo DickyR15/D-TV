@@ -81,7 +81,13 @@ String automaticSourceCheckOperation(String source) =>
     source == 'hongguo' ? 'checkCatalog' : 'check';
 
 bool supportsNativeSeriesSeasons(String source) =>
-    source == 'hongguo' || source == 'duoduo';
+    source == 'hongguo' ||
+    source == 'duoduo' ||
+    source == 'hanxiaoquan' ||
+    source == 'ikanbot' ||
+    source == 'fourkvm' ||
+    source == 'kkys' ||
+    source == 'xykk';
 
 class AppFailure implements Exception {
   AppFailure(String message, {this.code = ''})

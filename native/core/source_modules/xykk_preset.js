@@ -419,8 +419,10 @@ function episodeNumber(label, nid) {
 function labelEpisodeNumber(label) {
   const text = str(label).trim();
   const m = /第\s*(\d+)\s*[集話话期]/.exec(text);
-  if (m) return parseInt(m[1], 10);
-  if (/^\d+$/.test(text)) return parseInt(text, 10);
+  // Date-named variety episodes ("第20220101期") carry no episode
+  // number; digit runs over four digits are dates.
+  if (m && m[1].length <= 4) return parseInt(m[1], 10);
+  if (/^\d{1,4}$/.test(text)) return parseInt(text, 10);
   const ep = /^(?:EP|E)\s*0*(\d+)$/i.exec(text);
   if (ep) return parseInt(ep[1], 10);
   return 0;
@@ -446,8 +448,8 @@ function primarySourceOf(sources) {
 function episodeTitle(label, nid, total) {
   const text = str(label).trim();
   const m = /第\s*(\d+)\s*[集話话期]/.exec(text);
-  if (m) return String(parseInt(m[1], 10));
-  if (/^\d+$/.test(text)) return String(parseInt(text, 10));
+  if (m && m[1].length <= 4) return String(parseInt(m[1], 10));
+  if (/^\d{1,4}$/.test(text)) return String(parseInt(text, 10));
   const ep = /^(?:EP|E)\s*0*(\d+)$/i.exec(text);
   if (ep) return String(parseInt(ep[1], 10));
   if (total === 1) return "1";

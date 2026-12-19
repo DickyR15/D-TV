@@ -240,6 +240,11 @@ func duoduoEpisodeNumber(title string, fallback int) int {
 	}
 	for index := 1; index < len(match); index++ {
 		if match[index] != "" {
+			// Date-named variety episodes ("第20220101期") are not
+			// episode 20220101; digit runs over four digits are dates.
+			if len(match[index]) > 4 {
+				return fallback
+			}
 			if value, err := strconv.Atoi(match[index]); err == nil && value > 0 {
 				return value
 			}
@@ -823,6 +828,118 @@ func duoduoMergePlayLines(primary, supplemental []duoduoPlayLine) []duoduoPlayLi
 	return merged
 }
 
+// duoduoBuildChapters merges direct playback lines into canonical
+// chapters (see the identity rules inline) and returns the display
+// episode count.
+func duoduoBuildChapters(sourceID, base string, lines []duoduoPlayLine) ([]Chapter, int) {
+// Merge every direct playback line into one canonical chapter per
+// episode identity. The most complete line is primary and keeps the
+// site order; other lines merge in as playback variants, and plain
+// numbered episodes only a secondary line carries are appended.
+// Identity is not the bare 期/集 number: variety parts
+// (20261010（第1期上/下/纯享）) and date-named specials are distinct
+// episodes, and keying by number collapsed them into one chapter.
+// Plain numbered series keep their real episode numbers; mixed
+// lists are numbered sequentially in display order.
+type episodeChoice struct {
+	episode  duoduoPlayEpisode
+	identity string
+	variants []string
+	seen     map[string]bool
+}
+orderedLines := append([]duoduoPlayLine(nil), lines...)
+sort.SliceStable(orderedLines, func(i, j int) bool {
+	return len(orderedLines[i].Episodes) > len(orderedLines[j].Episodes)
+})
+var choices []*episodeChoice
+byIdentity := make(map[string]*episodeChoice)
+for lineIndex, line := range orderedLines {
+	for index, episode := range line.Episodes {
+		if !duoduoDirectMediaURL(episode.URL) {
+			continue
+		}
+		identity := providerEpisodeIdentity(episode.Title, index)
+		if lineIndex > 0 {
+			if choice, found := byIdentity[identity]; found {
+				if !choice.seen[episode.URL] {
+					choice.seen[episode.URL] = true
+					choice.variants = append(choice.variants, episode.URL)
+				}
+				continue
+			}
+			if !strings.HasPrefix(identity, "ep:") {
+				// Variety naming variants across lines are the same
+				// parts under different names; appending them would
+				// duplicate the list several times over.
+				continue
+			}
+		}
+		choice := &episodeChoice{
+			episode:  episode,
+			identity: identity,
+			seen:     map[string]bool{episode.URL: true},
+		}
+		choices = append(choices, choice)
+		if _, found := byIdentity[identity]; !found {
+			byIdentity[identity] = choice
+		}
+	}
+}
+if len(choices) == 0 {
+	return nil, 0
+}
+plainSeries := true
+seenOrders := make(map[int]bool)
+for _, choice := range choices {
+	if !strings.HasPrefix(choice.identity, "ep:") {
+		plainSeries = false
+		break
+	}
+	order, _ := strconv.Atoi(strings.TrimPrefix(choice.identity, "ep:"))
+	if order <= 0 || seenOrders[order] {
+		plainSeries = false
+		break
+	}
+	seenOrders[order] = true
+}
+if plainSeries {
+	sort.SliceStable(choices, func(i, j int) bool {
+		left, _ := strconv.Atoi(strings.TrimPrefix(choices[i].identity, "ep:"))
+		right, _ := strconv.Atoi(strings.TrimPrefix(choices[j].identity, "ep:"))
+		return left < right
+	})
+}
+maxEpisodes := len(choices)
+visiblePlayLine := ""
+if len(lines) == 1 {
+	visiblePlayLine = truncate(lines[0].Name, 96)
+}
+chapters := make([]Chapter, 0, len(choices))
+for index, choice := range choices {
+	number := index + 1
+	if plainSeries {
+		number, _ = strconv.Atoi(strings.TrimPrefix(choice.identity, "ep:"))
+		if number > maxEpisodes {
+			maxEpisodes = number
+		}
+	}
+	chapters = append(chapters, Chapter{
+		ID: providerChapterID(sourceDuoduo, sourceID, strconv.Itoa(number)),
+		Source: sourceDuoduo,
+		Title: truncate(choice.episode.Title, 128),
+		CurrentEpisode: rawEpisode(number),
+		VideoURL: choice.episode.URL,
+		Referer: base + "/",
+		// With multiple source lines, playback is automatic and the UI should
+		// not offer a manual per-line selector. Preserve the label for a
+		// single-line title where it remains useful metadata.
+		PlayLine: visiblePlayLine,
+		PlaybackVariants: duoduoUniqueStrings(choice.variants),
+	})
+}
+	return chapters, maxEpisodes
+}
+
 func (d *Downloader) fetchDuoduoDetail(ctx context.Context, sourceID string) (Drama, []Chapter, error) {
   return d.fetchDuoduoDetailWithCategory(ctx, sourceID, "")
 }
@@ -875,68 +992,9 @@ func (d *Downloader) fetchDuoduoDetailDirectOnly(ctx context.Context, sourceID, 
 		}
 		return drama, nil, errDuoduoNoDirectPlayback
 	}
-	// Merge every direct playback line into one canonical chapter per episode.
-	// The first available line is the preferred URL; other lines for the same
-	// episode are retained as automatic fallbacks and are never displayed as
-	// duplicate episode buttons.
-	type episodeChoice struct {
-		episode  duoduoPlayEpisode
-		number   int
-		variants []string
-		seen     map[string]bool
-	}
-	choices := make(map[int]*episodeChoice)
-	for _, line := range lines {
-		for _, episode := range line.Episodes {
-			number := duoduoEpisodeNumber(episode.Title, episode.Index)
-			if number < 1 || number > 100000 || !duoduoDirectMediaURL(episode.URL) {
-				continue
-			}
-			choice := choices[number]
-			if choice == nil {
-				choices[number] = &episodeChoice{
-					episode: episode,
-					number: number,
-					seen: map[string]bool{episode.URL: true},
-				}
-				continue
-			}
-			if !choice.seen[episode.URL] {
-				choice.seen[episode.URL] = true
-				choice.variants = append(choice.variants, episode.URL)
-			}
-		}
-	}
-	if len(choices) == 0 {
+	chapters, maxEpisodes := duoduoBuildChapters(sourceID, base, lines)
+	if len(chapters) == 0 {
 		return Drama{}, nil, fmt.Errorf("%w：目前沒有可用的直接播放集數", errDuoduoNoDirectPlayback)
-	}
-	numbers := make([]int, 0, len(choices))
-	maxEpisodes := 0
-	visiblePlayLine := ""
-	if len(lines) == 1 {
-		visiblePlayLine = truncate(lines[0].Name, 96)
-	}
-	for number := range choices {
-		numbers = append(numbers, number)
-		maxEpisodes = max(maxEpisodes, number)
-	}
-	sort.Ints(numbers)
-	chapters := make([]Chapter, 0, len(numbers))
-	for _, number := range numbers {
-		choice := choices[number]
-		chapters = append(chapters, Chapter{
-			ID: providerChapterID(sourceDuoduo, sourceID, strconv.Itoa(number)),
-			Source: sourceDuoduo,
-			Title: truncate(choice.episode.Title, 128),
-			CurrentEpisode: rawEpisode(number),
-			VideoURL: choice.episode.URL,
-			Referer: base + "/",
-			// With multiple source lines, playback is automatic and the UI should
-			// not offer a manual per-line selector. Preserve the label for a
-			// single-line title where it remains useful metadata.
-			PlayLine: visiblePlayLine,
-			PlaybackVariants: duoduoUniqueStrings(choice.variants),
-		})
 	}
 	if duoduoShouldCollapseMovie(drama, detailRow) {
     chapters = duoduoMovieChapter(sourceID, chapters)

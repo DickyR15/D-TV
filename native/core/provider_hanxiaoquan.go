@@ -426,7 +426,12 @@ func hanxiaoquanPickPlaylist(body string) (string, []Chapter, error) {
 			seenPath[playURL] = true
 			order := index + 1
 			if num := reHanxiaoquanLeadNum.FindString(epTitle); num != "" {
-				if parsed, err := strconv.Atoi(num); err == nil && parsed > 0 && parsed <= 100000 {
+				// Date-named variety episodes ("20260905回顾特辑",
+				// "第20220101期") are not episodes 20260905/2022:
+				// digit runs over four digits and bare years fall
+				// back to the site position.
+				if parsed, err := strconv.Atoi(num); err == nil && parsed > 0 &&
+					len(num) <= 4 && !(parsed >= 1900 && parsed <= 2099) {
 					order = parsed
 				}
 			}
@@ -451,11 +456,31 @@ func hanxiaoquanPickPlaylist(body string) (string, []Chapter, error) {
 	if len(best) == 0 {
 		return "", nil, errors.New("韩小圈暂无可播放分集")
 	}
-	sort.SliceStable(best, func(i, j int) bool {
-		left, _ := strconv.Atoi(best[i].EpisodeString(i + 1))
-		right, _ := strconv.Atoi(best[j].EpisodeString(j + 1))
-		return left < right
-	})
+	// Plain numbered series sort by episode number. When numbers
+	// repeat (variety parts 第1期上/下/加更 share a 期 number), keep
+	// the site order and renumber sequentially so display numbers,
+	// segments and playback correspondence stay exact.
+	seenOrders := make(map[int]bool, len(best))
+	duplicateOrders := false
+	for index, chapter := range best {
+		order, _ := strconv.Atoi(chapter.EpisodeString(index + 1))
+		if seenOrders[order] {
+			duplicateOrders = true
+			break
+		}
+		seenOrders[order] = true
+	}
+	if duplicateOrders {
+		for index := range best {
+			best[index].CurrentEpisode = rawEpisode(index + 1)
+		}
+	} else {
+		sort.SliceStable(best, func(i, j int) bool {
+			left, _ := strconv.Atoi(best[i].EpisodeString(i + 1))
+			right, _ := strconv.Atoi(best[j].EpisodeString(j + 1))
+			return left < right
+		})
+	}
 	return bestName, best, nil
 }
 

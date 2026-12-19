@@ -389,12 +389,21 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('season lookup is limited to Redfruit, Duoduo and the JS module', () {
-    expect(supportsNativeSeriesSeasons('hongguo'), isTrue);
-    expect(supportsNativeSeriesSeasons('hongguo'), isTrue);
-    expect(supportsNativeSeriesSeasons('duoduo'), isTrue);
+  test('season lookup covers general sources, not restricted ones', () {
+    const supported = {
+      'hongguo',
+      'duoduo',
+      'hanxiaoquan',
+      'ikanbot',
+      'fourkvm',
+      'kkys',
+      'xykk',
+    };
+    for (final id in supported) {
+      expect(supportsNativeSeriesSeasons(id), isTrue, reason: id);
+    }
     for (final source in SourceSite.knownValues) {
-      if (source.id == 'hongguo' || source.id == 'duoduo') continue;
+      if (supported.contains(source.id)) continue;
       expect(
         supportsNativeSeriesSeasons(source.id),
         isFalse,

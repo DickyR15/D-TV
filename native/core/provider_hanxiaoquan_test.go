@@ -109,3 +109,31 @@ func TestHanxiaoquanNoteMetadata(t *testing.T) {
 		t.Fatalf("unknown status must stay empty: %q", got)
 	}
 }
+
+// General-source audit 2026-12-19: date-named variety labels and
+// same-期 parts must not produce fake or duplicate episode numbers.
+// (Live sampling was blocked by the site's browser-verification wall
+// on this egress; fixture uses the label shapes seen on other general
+// sources, and the playlist markup shape the parser already handles.)
+func TestHanxiaoquanPlaylistVarietyLabelsRenumberSequentially(t *testing.T) {
+	body := `<div id="playlist1">` +
+		`<a title="20260905回顾特辑" href="/play/123-1-1.html">x</a>` +
+		`<a title="第1期上" href="/play/123-1-2.html">x</a>` +
+		`<a title="第1期下" href="/play/123-1-3.html">x</a>` +
+		`<a title="第1期加更" href="/play/123-1-4.html">x</a>` +
+		`<a title="第2期上" href="/play/123-1-5.html">x</a>` +
+		`</div>`
+	_, chapters, err := hanxiaoquanPickPlaylist(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 5 {
+		t.Fatalf("chapters = %d, want 5", len(chapters))
+	}
+	for index, chapter := range chapters {
+		if chapter.EpisodeString(0) != string(rune('1'+index)) {
+			t.Fatalf("chapter %d number = %s title %q, want sequential",
+				index, chapter.EpisodeString(0), chapter.Title)
+		}
+	}
+}
