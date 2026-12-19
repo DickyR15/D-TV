@@ -31,6 +31,7 @@ import 'profiles_screen.dart';
 import 'source_management_screen.dart';
 import 'source_switcher_sheet.dart';
 import 'supjav_verification.dart';
+import 'human_verification_browse.dart';
 import 'search_input.dart';
 import 'drama_actions.dart';
 import 'diary_service.dart';
@@ -499,25 +500,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (group.id == 'all') {
       if (changed) unawaited(_promptPendingVerification());
     } else if (sourceNeedsHumanVerification(group.sources.first.id)) {
-      unawaited(_openVerificationIfPending(group.sources.first));
+      unawaited(_openVerificationBrowse(group.sources.first));
     }
   }
 
-  Future<void> _openVerificationIfPending(SourceSite source) async {
-    if (!await humanVerificationPending(source.id) || !mounted) return;
-    final passed = await Navigator.of(context).push<bool>(
+  // Verification-walled sources browse inside the WebView itself: the
+  // Go client reusing the clearance cookie across TLS fingerprints gets
+  // HTTP 403 (Chen device evidence 2026-12-20), so catalog/search/detail
+  // extraction runs in the WebView and only results cross back.
+  Future<void> _openVerificationBrowse(SourceSite source) async {
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => SupjavVerificationScreen(
+        builder: (_) => HumanVerificationBrowseScreen(
           repository: widget.repository,
+          store: widget.store,
           sourceId: source.id,
         ),
       ),
     );
-    if (!mounted) return;
-    if (passed == true && !_allSources && _source.id == source.id) {
-      _load(useCache: false);
-      _loadCategories();
-    }
   }
 
   Future<void> _promptPendingVerification() async {
@@ -545,7 +546,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       if (go == true) {
         _changeSource(source);
-        await _openVerificationIfPending(source);
+        await _openVerificationBrowse(source);
       }
       return;
     }
