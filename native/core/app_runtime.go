@@ -56,6 +56,10 @@ type Downloader struct {
 	huangdouDetailPending         map[string]*huangdouDetailCall
 	providerMu                    sync.Mutex
 	providerHosts                 map[string]string
+	duoduoSignMu                 sync.Mutex
+	duoduoSign                   string
+	duoduoSignRefreshMu          sync.Mutex
+	duoduoSignRefreshAt          time.Time
 	providerHealthMu              sync.Mutex
 	providerHealth                map[string]providerEndpointHealth
 	huangguoEdgeMu                sync.Mutex
