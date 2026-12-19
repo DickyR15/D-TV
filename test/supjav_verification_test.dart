@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/supjav_verification.dart';
 
 void main() {
@@ -58,6 +59,38 @@ void main() {
       expect(
         SupjavVerificationSession.fromJson({'cookieHeader': 'a=1'}),
         isNull,
+      );
+    });
+  });
+  group('catalog card filter', () {
+    test('drops language and navigation links', () {
+      expect(
+        isVerificationCatalogCard('English', 'https://supjav.com/en/'),
+        isFalse,
+      );
+      expect(
+        isVerificationCatalogCard('中文', 'https://supjav.com/zh/'),
+        isFalse,
+      );
+      expect(
+        isVerificationCatalogCard('日本語', 'https://supjav.com/ja/'),
+        isFalse,
+      );
+      expect(
+        isVerificationCatalogCard(
+          'Some Category',
+          'https://supjav.com/zh/category/x/',
+        ),
+        isFalse,
+      );
+    });
+    test('keeps work cards', () {
+      expect(
+        isVerificationCatalogCard(
+          'ABC-123 Some Title',
+          'https://supjav.com/zh/abc-123.html',
+        ),
+        isTrue,
       );
     });
   });

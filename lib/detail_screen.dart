@@ -20,6 +20,8 @@ import 'episode_browser.dart';
 import 'playback_preloader.dart';
 import 'tmdb_cast.dart';
 import 'cast_cache.dart';
+import 'human_verification_browse.dart';
+import 'supjav_verification.dart';
 
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
@@ -153,7 +155,7 @@ class _DetailScreenState extends State<DetailScreen> {
       _loading = true;
       _error = null;
       _cast = const [];
-    _castSource = '';
+      _castSource = '';
       _castSource = '';
       if (!keepSeasons) _seriesSeasons = const [];
       _seriesSeasonsError = null;
@@ -445,6 +447,30 @@ class _DetailScreenState extends State<DetailScreen> {
       episodes,
       warning: detail.warning,
     );
+    // Verification-walled source: the embed zone demands browser
+    // verification the native client cannot pass (Chen 2026-12-20
+    // HTTP 403). Resolve playback inside the in-app WebView instead,
+    // where the user passes that verification personally.
+    if (sourceNeedsHumanVerification(detail.drama.source)) {
+      final slug = detail.drama.sourceId;
+      final detailUrl = slug.startsWith('http')
+          ? slug
+          : 'https://supjav.blog/${slug.replaceFirst(RegExp(r'^/'), '')}';
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => HumanVerificationBrowseScreen(
+            repository: widget.repository,
+            store: widget.store,
+            sourceId: detail.drama.source,
+            initialPlayUrl: detailUrl,
+            initialPlayTitle: detail.drama.title,
+            initialPlayCover: detail.drama.cover,
+          ),
+        ),
+      );
+      if (mounted) setState(() {});
+      return;
+    }
     if (episodes[index].vip && detail.drama.source != SourceSite.dsd.id) {
       final accepted = await showDialog<bool>(
         context: context,
@@ -582,7 +608,7 @@ class _DetailScreenState extends State<DetailScreen> {
       _detail = null;
       _error = null;
       _cast = const [];
-    _castSource = '';
+      _castSource = '';
       _castSource = '';
       _loading = true;
       _selectedPlayLine = '';
@@ -697,7 +723,12 @@ class _DetailScreenState extends State<DetailScreen> {
                         Expanded(
                           child: Column(
                             children: [
-                              _cast.isEmpty && _castLoading ? const TmdbCastSkeleton() : TmdbCastRow(cast: _cast, source: _castSource),
+                              _cast.isEmpty && _castLoading
+                                  ? const TmdbCastSkeleton()
+                                  : TmdbCastRow(
+                                      cast: _cast,
+                                      source: _castSource,
+                                    ),
                               _seriesSelector(drama),
                               if (_loading ||
                                   _error != null ||
@@ -740,7 +771,11 @@ class _DetailScreenState extends State<DetailScreen> {
                         ),
                       ),
                       SliverToBoxAdapter(child: _seriesSelector(drama)),
-                      SliverToBoxAdapter(child: _cast.isEmpty && _castLoading ? const TmdbCastSkeleton() : TmdbCastRow(cast: _cast, source: _castSource)),
+                      SliverToBoxAdapter(
+                        child: _cast.isEmpty && _castLoading
+                            ? const TmdbCastSkeleton()
+                            : TmdbCastRow(cast: _cast, source: _castSource),
+                      ),
                       if (_loading)
                         SliverFillRemaining(
                           hasScrollBody: false,
@@ -1041,7 +1076,8 @@ class _DetailScreenState extends State<DetailScreen> {
               Icon(Icons.grid_view_rounded, color: colors.onSurfaceVariant),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(                  movieOptions ? current : '選集 · ${episodes.length} 集$current',
+                child: Text(
+                  movieOptions ? current : '選集 · ${episodes.length} 集$current',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(
@@ -1077,8 +1113,8 @@ class _DetailScreenState extends State<DetailScreen> {
         render.size.width,
         episodes,
         movieOptions:
-          _isIkanbotMovie(_detail?.drama ?? _activeDrama) ||
-          episodesAreVersionOptions(episodes),
+            _isIkanbotMovie(_detail?.drama ?? _activeDrama) ||
+            episodesAreVersionOptions(episodes),
       );
       final target =
           start +

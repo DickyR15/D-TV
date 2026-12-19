@@ -25,15 +25,24 @@ class HumanVerificationBrowseScreen extends StatefulWidget {
     required this.repository,
     required this.store,
     required this.sourceId,
+    this.initialPlayUrl,
+    this.initialPlayTitle = '',
+    this.initialPlayCover = '',
   });
 
   final AppRepository repository;
   final LocalStore store;
   final String sourceId;
 
+  /// Play mode: open this detail page in the WebView and resolve the
+  /// stream there, letting the user pass any embed-zone verification
+  /// personally (Chen 2026-12-20: embed host returned HTTP 403).
+  final String? initialPlayUrl;
+  final String initialPlayTitle;
+  final String initialPlayCover;
+
   HumanVerificationConfig get config =>
-      humanVerificationConfigs[sourceId] ??
-      humanVerificationConfigs['supjav']!;
+      humanVerificationConfigs[sourceId] ?? humanVerificationConfigs['supjav']!;
 
   @override
   State<HumanVerificationBrowseScreen> createState() =>
@@ -47,19 +56,43 @@ class _Card {
   final String cover;
 }
 
+/// Language/navigation links (English/中文/日本語…) share the catalog
+/// page and carry flag images; they are not works (Chen 2026-12-20).
+bool isVerificationCatalogCard(String title, String url) {
+  const navTitles = {'english', '中文', '日本語', '简体中文', '繁體中文', 'home', '首頁'};
+  if (navTitles.contains(title.trim().toLowerCase())) return false;
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.hasScheme) return false;
+  final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+  if (segments.length < 2) return false;
+  const navSegments = {'category', 'tag', 'page', 'search', 'author'};
+  if (segments.any(navSegments.contains)) return false;
+  return title.trim().length >= 4;
+}
+
 const _extractCardsJs = r'''
 (() => {
   const seen = new Set(), out = [];
+  const nav = new Set(['english','中文','日本語','简体中文','繁體中文']);
   document.querySelectorAll('a[href]').forEach(a => {
     const href = a.href;
     if (!href || href.includes('#')) return;
     const img = a.querySelector('img');
     if (!img) return;
-    const title = (img.alt || a.textContent || '').trim().replace(/\s+/g, ' ');
-    if (!title || title.length < 2 || seen.has(href)) return;
+    const title = (img.alt || a.title || a.textContent || '').trim().replace(/\s+/g, ' ');
+    if (!title || title.length < 4 || nav.has(title.toLowerCase()) || seen.has(href)) return;
+    let path = '';
+    try { path = new URL(href).pathname; } catch (e) { return; }
+    const segments = path.split('/').filter(Boolean);
+    if (segments.length < 2) return;
+    if (segments.some(x => ['category','tag','page','search','author'].includes(x))) return;
+    let cover = img.currentSrc || img.dataset.src || img.dataset.lazySrc ||
+      img.dataset.original || '';
+    if (!cover && img.srcset) cover = img.srcset.split(',')[0].trim().split(' ')[0];
+    if (!cover || /placeholder|blank|logo|flag/i.test(cover)) cover = img.src || '';
+    if (/placeholder|blank|logo|flag/i.test(cover)) cover = '';
     seen.add(href);
-    out.push({title, url: href,
-      cover: img.currentSrc || img.src || img.dataset.src || ''});
+    out.push({title, url: href, cover});
   });
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
@@ -94,6 +127,8 @@ class _HumanVerificationBrowseScreenState
   bool _busy = false;
   bool _pageLoaded = false;
   bool _loadTimedOut = false;
+  bool _showWebView = false;
+  bool _initialPlayStarted = false;
   Timer? _loadTimer;
   String _status = '正在載入驗證頁…';
   List<_Card> _cards = const [];
@@ -136,7 +171,7 @@ class _HumanVerificationBrowseScreenState
             },
           ),
         )
-        ..loadRequest(Uri.parse(widget.config.url));
+        ..loadRequest(Uri.parse(widget.initialPlayUrl ?? widget.config.url));
     }
   }
 
@@ -159,7 +194,7 @@ class _HumanVerificationBrowseScreenState
           unawaited(_maybeEnterCatalog());
         }
       });
-      await controller.loadUrl(widget.config.url);
+      await controller.loadUrl(widget.initialPlayUrl ?? widget.config.url);
       if (mounted) setState(() => _winReady = true);
     } catch (error) {
       if (mounted) {
@@ -218,6 +253,23 @@ class _HumanVerificationBrowseScreenState
   }
 
   Future<void> _maybeEnterCatalog() async {
+    if (widget.initialPlayUrl != null) {
+      if (_initialPlayStarted || _busy) return;
+      _initialPlayStarted = true;
+      unawaited(
+        _play(
+          _Card(
+            widget.initialPlayTitle.isEmpty
+                ? widget.config.name
+                : widget.initialPlayTitle,
+            widget.initialPlayUrl!,
+            widget.initialPlayCover,
+          ),
+          alreadyLoaded: true,
+        ),
+      );
+      return;
+    }
     if (_verified || _busy) return;
     // Give the challenge page a moment to settle / auto-pass.
     await Future<void>.delayed(const Duration(milliseconds: 800));
@@ -232,7 +284,7 @@ class _HumanVerificationBrowseScreenState
             '${row['cover'] ?? ''}',
           ),
         )
-        .where((card) => card.title.isNotEmpty && card.url.isNotEmpty)
+        .where((card) => isVerificationCatalogCard(card.title, card.url))
         .toList();
     if (data['challenge'] == true || items.isEmpty) {
       setState(() => _status = '請在下方頁面親自完成 Cloudflare 驗證（勾選框）');
@@ -265,7 +317,7 @@ class _HumanVerificationBrowseScreenState
                 '${row['cover'] ?? ''}',
               ),
             )
-            .where((card) => card.title.isNotEmpty && card.url.isNotEmpty)
+            .where((card) => isVerificationCatalogCard(card.title, card.url))
             .toList();
         if (data?['challenge'] != true && items.isNotEmpty) {
           if (mounted) {
@@ -283,56 +335,82 @@ class _HumanVerificationBrowseScreenState
     }
   }
 
-  Future<void> _play(_Card card) async {
+  Future<void> _play(_Card card, {bool alreadyLoaded = false}) async {
     if (_busy) return;
     setState(() {
       _busy = true;
       _status = '正在解析播放串流…';
     });
     try {
-      await _loadUrl(card.url);
-      Map<String, dynamic>? data;
-      for (var attempt = 0; attempt < 20; attempt++) {
+      if (!alreadyLoaded) await _loadUrl(card.url);
+      // Detail page: collect every embed line, then try each in turn.
+      // An embed zone may demand its own human verification (Chen
+      // 2026-12-20: playrandom.click HTTP 403) — uncover the WebView so
+      // the user can pass it personally; never bypass it automatically.
+      final frames = <String>[];
+      for (var attempt = 0; attempt < 30; attempt++) {
         await Future<void>.delayed(const Duration(milliseconds: 700));
-        data = await _extract(_extractStreamJs);
-        final streams = (data?['streams'] as List? ?? const [])
-            .map((e) => '$e')
-            .where((e) => e.startsWith('http'))
-            .toList();
-        final frames = (data?['frames'] as List? ?? const [])
-            .map((e) => '$e')
-            .where((e) => e.startsWith('http'))
-            .toList();
+        final data = await _extract(_extractStreamJs);
+        final streams = _stringList(data?['streams']);
         if (streams.isNotEmpty) {
           await _openPlayer(card, streams.first, card.url);
           return;
         }
-        if (frames.isNotEmpty) {
-          // Embed layer: navigate the same WebView into it and extract
-          // the stream there (same session/fingerprint).
-          final embed = frames.first;
-          await _loadUrl(embed);
-          for (var inner = 0; inner < 20; inner++) {
-            await Future<void>.delayed(const Duration(milliseconds: 700));
-            final embedData = await _extract(_extractStreamJs);
-            final embedStreams = (embedData?['streams'] as List? ?? const [])
-                .map((e) => '$e')
-                .where((e) => e.startsWith('http'))
-                .toList();
-            if (embedStreams.isNotEmpty) {
-              await _openPlayer(card, embedStreams.first, embed);
-              return;
-            }
+        frames.addAll(
+          _stringList(data?['frames']).where((f) => !frames.contains(f)),
+        );
+        if (frames.isNotEmpty) break;
+        if (data?['challenge'] == true) {
+          _revealWebView('請在下方頁面親自完成驗證，完成後會自動繼續');
+        }
+      }
+      for (final embed in frames) {
+        await _loadUrl(embed);
+        for (var inner = 0; inner < 120; inner++) {
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+          final data = await _extract(_extractStreamJs);
+          final streams = _stringList(data?['streams']);
+          if (streams.isNotEmpty) {
+            await _openPlayer(card, streams.first, embed);
+            return;
           }
-          break;
+          // Nested embed line inside this embed.
+          final nested = _stringList(
+            data?['frames'],
+          ).where((f) => f != embed && !frames.contains(f)).toList();
+          if (nested.isNotEmpty && data?['challenge'] != true) {
+            frames.addAll(nested);
+            break;
+          }
+          if (data?['challenge'] == true || inner == 8) {
+            _revealWebView('播放站需要人工驗證，請在下方頁面親自完成，完成後會自動播放');
+          }
         }
       }
       if (mounted) {
-        setState(() => _status = '找不到可播放串流（embed 可能需要再次驗證），請回報此畫面');
+        setState(() => _status = '找不到可播放串流，請回報此畫面');
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _showWebView = false;
+        });
+      }
     }
+  }
+
+  List<String> _stringList(Object? raw) => (raw as List? ?? const [])
+      .map((e) => '$e')
+      .where((e) => e.startsWith('http'))
+      .toList();
+
+  void _revealWebView(String status) {
+    if (!mounted) return;
+    setState(() {
+      _showWebView = true;
+      _status = status;
+    });
   }
 
   Future<void> _openPlayer(_Card card, String stream, String referer) async {
@@ -346,11 +424,7 @@ class _HumanVerificationBrowseScreenState
       episodes: 1,
     );
     final detail = DramaDetail(drama, [
-      Episode({
-        'id': drama.id,
-        'title': card.title,
-        'currentEpisode': 1,
-      }, 1),
+      Episode({'id': drama.id, 'title': card.title, 'currentEpisode': 1}, 1),
     ]);
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -496,7 +570,7 @@ class _HumanVerificationBrowseScreenState
                       ),
                     ),
                   ),
-                if (_verified)
+                if (_verified && !_showWebView)
                   Positioned.fill(
                     child: ColoredBox(
                       color: Theme.of(context).scaffoldBackgroundColor,
@@ -527,6 +601,11 @@ class _HumanVerificationBrowseScreenState
                                         )
                                       : Image.network(
                                           card.cover,
+                                          headers: {
+                                            'User-Agent':
+                                                supjavVerificationUserAgent,
+                                            'Referer': widget.config.url,
+                                          },
                                           fit: BoxFit.cover,
                                           width: double.infinity,
                                           errorBuilder: (_, _, _) =>
