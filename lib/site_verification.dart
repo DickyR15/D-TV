@@ -62,6 +62,23 @@ const jableVerificationSite = VerificationSite(
   storageKey: 'dtv.jable.verification.session.v1',
 );
 
+/// Sources that sit behind a human-verification wall. Selecting one of
+/// these sources opens the verification screen directly; selecting
+/// 所有片源 shows a reminder dialog naming the unverified ones. There
+/// is deliberately no settings entry (Chen, 2026-12-20).
+const verificationSitesBySource = <String, VerificationSite>{
+  'jable': jableVerificationSite,
+  'supjav': supjavVerificationSite,
+};
+
+/// True when [source] needs verification and has no fresh session.
+Future<bool> sourceNeedsVerification(String source) async {
+  final site = verificationSitesBySource[source];
+  if (site == null) return false;
+  final session = await SiteVerificationStore.read(site);
+  return session == null || session.stale;
+}
+
 /// Exact WebView user agent; the native core reuses it verbatim with the
 /// clearance cookie, since Cloudflare binds cf_clearance to the UA.
 const verificationUserAgent =

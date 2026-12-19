@@ -41,7 +41,7 @@ const (
 // 指向人工驗證入口：Chen 親自在 app 內 WebView 過 Cloudflare 後，
 // session（cf_clearance＋相同 UA）會注入目錄/搜尋/詳情/播放請求；
 // 驗證約 30 分鐘過期，過期後再次被擋即以此訊息提示重新驗證。
-var errJableBlocked = errors.New("Jable 需要完成網頁驗證：請到「設定 → Jable 人工驗證」親自完成 Cloudflare 驗證後再重試（驗證約 30 分鐘過期）")
+var errJableBlocked = errors.New("Jable 需要完成網頁驗證：請重新選擇 Jable 片源並親自完成 Cloudflare 人工驗證後再重試（驗證約 30 分鐘過期）")
 
 var (
 	// 番號 slug 安全字元：英數開頭，之後英數與 . _ -，不含路徑分隔。

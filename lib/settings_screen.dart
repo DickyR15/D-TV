@@ -14,7 +14,6 @@ import 'remote_widgets.dart';
 import 'local_store.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
-import 'site_verification.dart';
 import 'app_build.dart';
 import 'ui_localization.dart';
 import 'widgets.dart';
@@ -495,23 +494,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     context,
                     MaterialPageRoute<void>(
                       builder: (_) => SourceManagementScreen(store: widget.store),
-                    ),
-                  ),
-                ),
-              if (widget.store.profile.admin)
-                ListTile(
-                  key: const ValueKey('jable-verification-setting'),
-                  leading: const Icon(Icons.verified_user_outlined),
-                  title: const Text('Jable 人工驗證'),
-                  subtitle: const Text('Jable 無法載入時，在 app 內親自完成 Cloudflare 驗證（約 30 分鐘過期）'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute<void>(
-                      builder: (_) => SiteVerificationScreen(
-                        repository: widget.repository,
-                        site: jableVerificationSite,
-                      ),
                     ),
                   ),
                 ),

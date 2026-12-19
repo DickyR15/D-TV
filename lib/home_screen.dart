@@ -30,6 +30,7 @@ import 'settings_screen.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
 import 'source_switcher_sheet.dart';
+import 'site_verification.dart';
 import 'search_input.dart';
 import 'drama_actions.dart';
 import 'diary_service.dart';
@@ -487,9 +488,95 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _changeGroup(SourceGroup group) {
-    if (_group.id != group.id) {
-      _changeSource(group.sources.first, allSources: group.id == 'all');
+  /// Source selection is where human verification happens (Chen,
+  /// 2026-12-20): picking a verification-walled source (Jable/supjav)
+  /// opens the in-app verification screen directly when its session
+  /// is missing or stale — no settings entry. Picking 所有片源 shows
+  /// a reminder dialog naming the unverified sources instead of
+  /// silently loading without them.
+  Future<void> _changeGroup(SourceGroup group) async {
+    final sameGroup = _group.id == group.id;
+    if (group.id == 'all') {
+      if (!sameGroup) {
+        _changeSource(group.sources.first, allSources: true);
+      }
+      await _remindUnverifiedSources(group.sources);
+      return;
+    }
+    if (group.sources.length == 1) {
+      final source = group.sources.single;
+      if (await sourceNeedsVerification(source.id)) {
+        if (!mounted) return;
+        await Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => SiteVerificationScreen(
+              repository: widget.repository,
+              site: verificationSitesBySource[source.id]!,
+            ),
+          ),
+        );
+        if (!mounted) return;
+        if (sameGroup) {
+          // Re-selecting the current source after verifying reloads it.
+          _generation++;
+          if (_isCatalogTab) {
+            _load();
+            _loadCategories();
+          }
+          return;
+        }
+      }
+    }
+    if (!sameGroup) {
+      _changeSource(group.sources.first, allSources: false);
+    }
+  }
+
+  Future<void> _remindUnverifiedSources(List<SourceSite> sources) async {
+    final pending = <VerificationSite>[];
+    for (final source in sources) {
+      if (await sourceNeedsVerification(source.id)) {
+        pending.add(verificationSitesBySource[source.id]!);
+      }
+    }
+    if (pending.isEmpty || !mounted) return;
+    final names = pending.map((site) => site.name).join('、');
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('需要人工驗證'),
+        content: Text(
+          '$names 需要完成人工驗證才能載入。請瀏覽該站進行人工驗證，'
+          '或在站源選擇中直接選擇該站完成驗證（驗證約 30 分鐘過期）。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('稍後'),
+          ),
+          FilledButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text('前往驗證 ${pending.first.name}'),
+          ),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => SiteVerificationScreen(
+          repository: widget.repository,
+          site: pending.first,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (_allSources && _isCatalogTab) {
+      _load();
+      _loadCategories();
     }
   }
 
@@ -2843,7 +2930,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final current = _sourceGroups
           .where((group) => group.id == selection.id)
           .firstOrNull;
-      if (current != null) _changeGroup(current);
+      if (current != null) unawaited(_changeGroup(current));
     }
     setState(() {});
   }
