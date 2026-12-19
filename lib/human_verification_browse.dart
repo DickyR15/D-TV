@@ -92,6 +92,9 @@ class _HumanVerificationBrowseScreenState
   String? _error;
   bool _verified = false;
   bool _busy = false;
+  bool _pageLoaded = false;
+  bool _loadTimedOut = false;
+  Timer? _loadTimer;
   String _status = '正在載入驗證頁…';
   List<_Card> _cards = const [];
   final _search = TextEditingController();
@@ -99,6 +102,18 @@ class _HumanVerificationBrowseScreenState
   @override
   void initState() {
     super.initState();
+    // Windows WebView2 shows a plain grey surface while the first page
+    // loads; never leave that unexplained — overlay a loading indicator
+    // and, after 25s without a finished navigation, a timeout message
+    // with retry.
+    _loadTimer = Timer(const Duration(seconds: 25), () {
+      if (mounted && !_pageLoaded && !_verified) {
+        setState(() {
+          _loadTimedOut = true;
+          _status = '驗證頁載入逾時，請檢查網路後重試';
+        });
+      }
+    });
     if (Platform.isWindows) {
       unawaited(_initWindows());
     } else {
@@ -115,7 +130,10 @@ class _HumanVerificationBrowseScreenState
               }
               return NavigationDecision.prevent;
             },
-            onPageFinished: (_) => unawaited(_maybeEnterCatalog()),
+            onPageFinished: (_) {
+              if (mounted) setState(() => _pageLoaded = true);
+              unawaited(_maybeEnterCatalog());
+            },
           ),
         )
         ..loadRequest(Uri.parse(widget.config.url));
@@ -137,6 +155,7 @@ class _HumanVerificationBrowseScreenState
       );
       controller.loadingState.listen((state) {
         if (state == win_webview.LoadingState.navigationCompleted) {
+          if (mounted) setState(() => _pageLoaded = true);
           unawaited(_maybeEnterCatalog());
         }
       });
@@ -151,6 +170,7 @@ class _HumanVerificationBrowseScreenState
 
   @override
   void dispose() {
+    _loadTimer?.cancel();
     _search.dispose();
     unawaited(_winController?.dispose() ?? Future<void>.value());
     super.dispose();
@@ -442,6 +462,40 @@ class _HumanVerificationBrowseScreenState
                 // WebView stays alive (session/fingerprint) under the
                 // catalog grid; it is the data path, not just verification.
                 Positioned.fill(child: _webview()),
+                if (!_verified && !_pageLoaded)
+                  Positioned.fill(
+                    child: ColoredBox(
+                      color: Theme.of(context).scaffoldBackgroundColor,
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 16),
+                            Text(
+                              _loadTimedOut
+                                  ? '驗證頁載入逾時，請檢查網路後重試'
+                                  : '正在載入 ${widget.config.name} 驗證頁…',
+                            ),
+                            if (_loadTimedOut) ...[
+                              const SizedBox(height: 16),
+                              FilledButton.icon(
+                                onPressed: () {
+                                  setState(() {
+                                    _loadTimedOut = false;
+                                    _status = '正在重新載入驗證頁…';
+                                  });
+                                  unawaited(_loadUrl(widget.config.url));
+                                },
+                                icon: const Icon(Icons.refresh_rounded),
+                                label: const Text('重新載入'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 if (_verified)
                   Positioned.fill(
                     child: ColoredBox(
