@@ -1138,6 +1138,36 @@ type czCatalogCacheEntry struct {
 	at      time.Time
 }
 
+// czDiscoveredCategoryPaths remembers the real category path found
+// in the site's own navigation, per base+category, so the next
+// load goes straight there instead of re-walking the attempt
+// matrix and re-running discovery (each walk is a request burst
+// that can trip the WAF — Chen, 2026-12-20: only 全部/豆瓣Top250
+// loaded, every deep category failed).
+var czDiscoveredCategoryPaths = struct {
+	sync.Mutex
+	paths map[string]string
+}{paths: map[string]string{}}
+
+func czDiscoveredCategoryPath(base, category string) string {
+	czDiscoveredCategoryPaths.Lock()
+	defer czDiscoveredCategoryPaths.Unlock()
+	return czDiscoveredCategoryPaths.paths[strings.TrimRight(base, "/")+"|"+strings.TrimSpace(category)]
+}
+
+func czRememberDiscoveredCategoryPath(base, category, origin, path string) {
+	if path == "" || strings.TrimSpace(category) == "" {
+		return
+	}
+	czDiscoveredCategoryPaths.Lock()
+	defer czDiscoveredCategoryPaths.Unlock()
+	if len(czDiscoveredCategoryPaths.paths) >= 64 {
+		czDiscoveredCategoryPaths.paths = map[string]string{}
+	}
+	czDiscoveredCategoryPaths.paths[strings.TrimRight(base, "/")+"|"+strings.TrimSpace(category)] =
+		strings.TrimRight(origin, "/") + path
+}
+
 func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category, query, base string, jar http.CookieJar) ([]Drama, bool, error) {
 	czCatalogMu.Lock()
 	defer czCatalogMu.Unlock()
@@ -1176,6 +1206,15 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 		return nil, false, err
 	}
 	query = strings.TrimSpace(query)
+	if query == "" {
+		if discovered := czDiscoveredCategoryPath(base, category); discovered != "" {
+			forms := []string{discovered}
+			if page > 1 {
+				forms = []string{discovered + "/page/" + strconv.Itoa(page)}
+			}
+			addresses = append(forms, addresses...)
+		}
+	}
 	blockedCombos := map[string]bool{}
 	blockedAttempts := 0
 	var firstIrrelevant []Drama
@@ -1194,7 +1233,19 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 	sawEmpty := false
 	lastStatus := 0
 	transportFailed := false
-	for _, attempt := range czCatalogAttempts(addresses) {
+	// Early discovery: the two proven address forms (canonical,
+	// /page/1) both 404ing or parsing empty on the main host means
+	// the rule's deep slug itself is wrong, not that another
+	// host/agent permutation of the same wrong path will work.
+	// Ask the homepage navigation then, before the remaining
+	// dozen matrix attempts turn into a WAF-tripping burst and
+	// the discovery pages themselves get refused (Chen,
+	// 2026-12-20: deep categories all failed while the top-level
+	// 全部/豆瓣Top250 loaded).
+	mainFormFailures := 0
+	discoveryTried := false
+	attempts := czCatalogAttempts(addresses)
+	for _, attempt := range attempts {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
@@ -1220,15 +1271,33 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 		if blockedCombos[combo] {
 			continue
 		}
+		if query == "" && !discoveryTried && mainFormFailures >= 2 &&
+			strings.TrimSpace(category) != "" &&
+			strings.TrimSpace(category) != "zuixindianying" &&
+			czDiscoveredCategoryPath(base, category) == "" {
+			discoveryTried = true
+			if items, hasMore, ok := d.czCategoryDiscovery(ctx, page, category, base, jar); ok {
+				return items, hasMore, nil
+			}
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+		}
 		body, status, fetchErr := d.czFetchOnce(ctx, attempt.address, strings.TrimRight(base, "/")+"/", attempt.userAgent, jar)
 		if status != 0 {
 			lastStatus = status
 		}
+		isMainForm := attempt.userAgent == czUserAgent &&
+			(attempt.address == addresses[0] ||
+				(len(addresses) > 1 && attempt.address == addresses[1]))
 		if fetchErr != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, false, err
 			}
 			lastErr = fetchErr
+			if isMainForm && (status == http.StatusNotFound || status == http.StatusGone) {
+				mainFormFailures++
+			}
 			if status == 0 && !errors.Is(fetchErr, errCZRedirectLoop) {
 				// Transport failure/timeout: other forms share the
 				// same network path and would only repeat it. The
@@ -1244,6 +1313,14 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 				if body != "" {
 					blockedBody = body
 				}
+				if blockedAttempts >= 3 {
+					// Three host/agent combinations refused: more
+					// permutations only deepen the WAF block.
+					// Stop; the success-cache fallback in
+					// fetchCZCatalogFrom still applies.
+					transportFailed = true
+					break
+				}
 			}
 			continue
 		}
@@ -1251,11 +1328,18 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 			blockedCombos[combo] = true
 			blockedAttempts++
 			blockedBody = body
+			if blockedAttempts >= 3 {
+				transportFailed = true
+				break
+			}
 			continue
 		}
 		items := czParseCards(body, attempt.address)
 		if len(items) == 0 {
 			sawEmpty = true
+			if isMainForm {
+				mainFormFailures++
+			}
 			continue
 		}
 		if czCoverCount(items)*2 < len(items) && posterlessExtra < 4 {
@@ -1302,14 +1386,21 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 	// homepage where this category / its search form actually lives.
 	// A transport failure skips it: the homepage shares the dead
 	// network path.
+	if blockedAttempts >= 2 {
+		// Both agents refused: the discovery pages share the same
+		// WAF and would only add to the burst.
+		transportFailed = true
+	}
 	if !transportFailed && ctx.Err() == nil {
 		d.czRecordCatalogDiagnostic(category, "matrix_exhausted", lastStatus, false, "")
 		if query != "" {
 			if items, hasMore, ok := d.czSearchFormDiscovery(ctx, page, query, base, jar); ok {
 				return items, hasMore, nil
 			}
-		} else if items, hasMore, ok := d.czCategoryDiscovery(ctx, page, category, base, jar); ok {
-			return items, hasMore, nil
+		} else if !discoveryTried {
+			if items, hasMore, ok := d.czCategoryDiscovery(ctx, page, category, base, jar); ok {
+				return items, hasMore, nil
+			}
 		}
 	}
 	if firstIrrelevant != nil {
@@ -1352,8 +1443,16 @@ func (d *Downloader) czTryDiscoveryPages(ctx context.Context, base string, jar h
 		origins = append(origins, strings.TrimRight(backup, "/"))
 	}
 	lastStatus := 0
-	for _, origin := range origins {
-		for _, path := range []string{"/", "/zuixindianying"} {
+	for originIndex, origin := range origins {
+		paths := []string{"/", "/zuixindianying"}
+		if originIndex == 0 {
+			// Sub-category navigation （國產劇/美劇/韓劇/日劇…) often
+			// lives on the parent 電視劇/電影 page, not the homepage.
+			paths = append(paths,
+				"/movie_bt/movie_bt_series/dianshiju",
+				"/movie_bt/movie_bt_series/dyy")
+		}
+		for _, path := range paths {
 			if ctx.Err() != nil {
 				return false, lastStatus
 			}
@@ -1458,13 +1557,19 @@ func czDiscoverCategoryPath(body, base, category string) string {
 	if err != nil {
 		return ""
 	}
-	for _, anchor := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+	anchors := providerHTMLNodes(document, func(node *htmlnet.Node) bool {
 		return node.Type == htmlnet.ElementNode && node.Data == "a"
-	}) {
+	})
+	labelOf := func(anchor *htmlnet.Node) string {
 		label := hongguoSearchText(providerHTMLText(anchor))
 		if label == "" {
 			label = hongguoSearchText(providerHTMLAttr(anchor, "title"))
 		}
+		return label
+	}
+	// Pass 1: exact label (trailing count tolerated).
+	for _, anchor := range anchors {
+		label := labelOf(anchor)
 		matched := wanted[label]
 		if !matched {
 			for alias := range wanted {
@@ -1474,6 +1579,30 @@ func czDiscoverCategoryPath(body, base, category string) string {
 					matched = true
 					break
 				}
+			}
+		}
+		if !matched {
+			continue
+		}
+		if path := czSafeDiscoveredPath(providerHTMLAttr(anchor, "href"), base); path != "" {
+			return path
+		}
+	}
+	// Pass 2: label containing the alias with only a short
+	// decoration around it (e.g. 韓劇專區， 熱門韓劇）. 最新電影 must
+	// never satisfy 電影， and a long sentence containing the alias
+	// is not navigation.
+	for _, anchor := range anchors {
+		label := labelOf(anchor)
+		if label == "" || strings.HasPrefix(label, "最新") {
+			continue
+		}
+		matched := false
+		for alias := range wanted {
+			if strings.Contains(label, alias) &&
+				len([]rune(label)) <= len([]rune(alias))+4 {
+				matched = true
+				break
 			}
 		}
 		if !matched {
@@ -1540,6 +1669,7 @@ func (d *Downloader) czCategoryDiscovery(ctx context.Context, page int, category
 			}
 			result = items
 			resultHasMore = czHasMorePages(pageBody, page, len(items))
+			czRememberDiscoveredCategoryPath(base, category, origin, path)
 			discoveredPath = path
 			if parsed, parseErr := url.Parse(origin); parseErr == nil {
 				discoveredPath = parsed.Host + path
@@ -2437,11 +2567,36 @@ func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base str
 	if len(pages) == 0 {
 		return providerMedia{}, errors.New("廠長資源播放頁網址無效，請重新整理詳情")
 	}
+	// Backup-host copies of the same play pages, tried only after
+	// every recorded line failed: old 豆瓣Top250 titles' single
+	// line answers playlist-OK but segment-403 on the main host
+	// (Chen, 2026-12-20: movie/508、487 線路失效 403 while 全部
+	// titles play), and the backup host may hand out a different
+	// line/token for the same play page.
+	{
+		var backups []string
+		for _, page := range pages {
+			if backup := czBackupHostAddress(page); backup != "" && !seenPage[backup] {
+				seenPage[backup] = true
+				backups = append(backups, backup)
+			}
+		}
+		pages = append(pages, backups...)
+	}
+	// Overall resolve budget: a slow title (Chen: movie/7362 join
+	// timeout, resolve 超慢） must fail over to the next line in
+	// bounded time instead of stacking per-attempt 20s playlist
+	// retries. Per-candidate prepare is capped tighter below.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	seenMedia := map[string]bool{}
 	var lastErr error
 	for pageIndex, page := range pages {
 		body, err := d.czFetchWithJar(ctx, page, base+"/", jar)
 		if err != nil {
+			if ctx.Err() != nil {
+				return providerMedia{}, ctx.Err()
+			}
 			lastErr = czFriendlyError("播放頁讀取", "", err)
 			continue
 		}
@@ -2449,7 +2604,17 @@ func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base str
 			lastErr = czFriendlyError("播放頁讀取", body, nil)
 			continue
 		}
-		found := czMediaCandidates(body, page)
+		// Candidates remember the page they were found on: a stream
+		// harvested from an embed frame is referer-bound to that
+		// frame, not to the play page that embedded it.
+		type foundMedia struct {
+			address string
+			referer string
+		}
+		var found []foundMedia
+		for _, address := range czMediaCandidates(body, page) {
+			found = append(found, foundMedia{address, page})
+		}
 		// One iframe/embed layer: many play pages delegate to a player
 		// frame that carries the actual stream URL.
 		for _, embed := range czEmbedURLs(body, page) {
@@ -2458,6 +2623,9 @@ func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base str
 			}
 			embedBody, embedErr := d.czFetchWithJar(ctx, embed, page, jar)
 			if embedErr != nil {
+				if ctx.Err() != nil {
+					return providerMedia{}, ctx.Err()
+				}
 				lastErr = czFriendlyError("播放器頁讀取", "", embedErr)
 				continue
 			}
@@ -2465,17 +2633,19 @@ func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base str
 				lastErr = czFriendlyError("播放器頁讀取", embedBody, nil)
 				continue
 			}
-			found = append(found, czMediaCandidates(embedBody, embed)...)
+			for _, address := range czMediaCandidates(embedBody, embed) {
+				found = append(found, foundMedia{address, embed})
+			}
 		}
 		var candidates []providerMedia
-		for _, address := range found {
-			if seenMedia[address] || len(candidates) >= 3 {
+		for _, item := range found {
+			if seenMedia[item.address] || len(candidates) >= 3 {
 				continue
 			}
-			seenMedia[address] = true
+			seenMedia[item.address] = true
 			candidates = append(candidates, providerMedia{
-				URL: address, Referer: page, Label: task.Chapter.PlayLine,
-				credentials: &providerMediaCredentials{referer: page, userAgent: czUserAgent},
+				URL: item.address, Referer: item.referer, Label: task.Chapter.PlayLine,
+				credentials: &providerMediaCredentials{referer: item.referer, userAgent: czUserAgent},
 			})
 		}
 		if len(candidates) == 0 {
@@ -2484,46 +2654,84 @@ func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base str
 		// First usable line wins immediately; alternate-line pages
 		// are fetched only if this page's candidates all fail. A
 		// candidate whose playlist answers but whose first segment
-		// is a definitive HTTP error (502) is dead: mark its host
-		// and move to the next candidate/line instead of handing
-		// the player a route that fails on open.
+		// is a definitive HTTP error is retried once with alternate
+		// header combinations (site-root referer, desktop agent)
+		// before its host is marked dead: a 403 segment is often
+		// referer/UA-bound rather than a dead line, and marking the
+		// host dead on the first combination poisoned later titles
+		// on the same CDN.
 		for index := 0; index < len(candidates); index++ {
 			candidate := candidates[index]
 			if czMediaHostDead(candidate.URL) &&
 				(index+1 < len(candidates) || pageIndex+1 < len(pages)) {
 				continue
 			}
-			media := candidate
-			media.Variants = nil
-			for _, variant := range candidates[index+1:] {
-				if !czMediaHostDead(variant.URL) {
-					media.Variants = append(media.Variants, variant)
-				}
+			type headerCombo struct {
+				referer   string
+				userAgent string
 			}
-			prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, sourceCZ, czSourceName)
-			if err != nil {
-				if ctx.Err() != nil {
-					return providerMedia{}, ctx.Err()
-				}
-				lastErr = err
-				continue
+			combos := []headerCombo{{candidate.Referer, czUserAgent}}
+			if candidate.Referer != base+"/" {
+				combos = append(combos, headerCombo{base + "/", czUserAgent})
 			}
-			if probeErr := d.czProbePreparedMedia(ctx, prepared); probeErr != nil {
-				czMarkDeadMediaHost(prepared.URL)
+			combos = append(combos, headerCombo{candidate.Referer, adultUserAgent})
+			candidateDead := false
+			for comboIndex, combo := range combos {
+				media := candidate
+				media.Referer = combo.referer
+				media.credentials = &providerMediaCredentials{
+					referer: combo.referer, userAgent: combo.userAgent,
+				}
+				media.Variants = nil
+				for _, variant := range candidates[index+1:] {
+					if !czMediaHostDead(variant.URL) {
+						media.Variants = append(media.Variants, variant)
+					}
+				}
+				prepareCtx, prepareCancel := context.WithTimeout(ctx, 8*time.Second)
+				prepared, err := d.prepareWebProviderMediaWithFallback(prepareCtx, media, sourceCZ, czSourceName)
+				prepareCancel()
+				if err != nil {
+					if ctx.Err() != nil {
+						return providerMedia{}, ctx.Err()
+					}
+					lastErr = err
+					// Only a 403 earns another header combination;
+					// other failures move to the next candidate.
+					if !strings.Contains(err.Error(), "403") ||
+						comboIndex+1 >= len(combos) {
+						candidateDead = true
+						break
+					}
+					continue
+				}
+				probeErr := d.czProbePreparedMedia(ctx, prepared)
+				if probeErr == nil {
+					return prepared, nil
+				}
 				lastErr = probeErr
-				// The prepared route may be a promoted variant;
-				// drop every candidate on that dead host.
+				if strings.Contains(probeErr.Error(), "403") &&
+					comboIndex+1 < len(combos) {
+					continue
+				}
+				candidateDead = true
+				break
+			}
+			if candidateDead {
+				// Only a definitive HTTP error marks the host
+				// dead; a timeout/slow CDN must not poison it.
+				if lastErr != nil && czHTTPStatusPattern.MatchString(lastErr.Error()) {
+					czMarkDeadMediaHost(candidate.URL)
+				}
 				kept := candidates[:0]
 				for _, remaining := range candidates {
-					if !czMediaHostDead(remaining.URL) {
+					if remaining.URL != candidate.URL && !czMediaHostDead(remaining.URL) {
 						kept = append(kept, remaining)
 					}
 				}
 				candidates = kept
 				index = -1
-				continue
 			}
-			return prepared, nil
 		}
 	}
 	if lastErr != nil {

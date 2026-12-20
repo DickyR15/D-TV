@@ -67,13 +67,33 @@ class HumanVerificationConfig {
     ).replace(queryParameters: {'s': query.trim()}).toString();
   }
 
-  /// Detail page for [id]; an already-absolute address passes through.
+  /// Detail page for [id]; an already-absolute address on the source
+  /// host passes through. Saved ids arrive in several shapes (bare
+  /// slug, catalog path such as /zh/video/… or /videos/…/, the Go
+  /// provider's video/… id) and must all land on the one canonical
+  /// detail address on the source host — never on a mirror/blog host
+  /// whose page is mostly external blogroll links (Chen 2026-12-20
+  /// log: the blog alternate produced 43 junk candidates).
   String detailUrl(String id) {
     final value = id.trim();
     if (value.startsWith('http://') || value.startsWith('https://')) {
-      return value;
+      final uri = Uri.tryParse(value);
+      if (uri != null && hostAllowed(uri.host)) return value;
+      // A saved absolute address on a foreign/ad host is not a detail
+      // page; fall through and rebuild from its path if it has one.
+      if (uri == null || uri.pathSegments.isEmpty) return url;
+      return detailUrl(uri.path);
     }
-    final slug = value.replaceFirst(RegExp(r'^/'), '');
+    var slug = value.replaceFirst(RegExp(r'^/+'), '');
+    if (sourceId == 'jable') {
+      slug = slug.replaceFirst(RegExp(r'^videos/'), '');
+      slug = slug.replaceFirst(RegExp(r'/+$'), '');
+    } else if (sourceId == 'supjav') {
+      slug = slug.replaceFirst(RegExp(r'^zh/'), '');
+      if (!slug.startsWith('video/') && !slug.startsWith('video.php')) {
+        slug = 'video/$slug';
+      }
+    }
     if (detailUrlTemplate.isNotEmpty) {
       return detailUrlTemplate.replaceAll('{id}', slug);
     }
@@ -89,30 +109,74 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // Known embed-zone hosts (Chen 2026-12-20: playrandom.click embed
     // returned HTTP 403). Navigation outside this list is treated as
     // an ad hijack and blocked; add rotating embed hosts here as
-    // reported.
-    hosts: ['supjav.com', 'supjav.blog', 'supremejav.com', 'playrandom.click'],
-    // Chen 2026-12-20: only 全部/最新 chips; the former source-name
-    // chip showed the same catalog and was removed. Both chips load
-    // the verified catalog page (the site's own latest listing).
+    // reported. The former supjav.blog mirror is deliberately NOT
+    // allowlisted any more: its detail page is mostly external
+    // blogroll links, which flooded resolution with junk candidates
+    // (Chen 2026-12-20 log), and the catalog/detail live on
+    // supjav.com itself.
+    hosts: ['supjav.com', 'supremejav.com', 'playrandom.click'],
+    // Chen 2026-12-20 (superseding the earlier 全部/最新-only
+    // chips): supjav chips mirror the website's own menu, in the
+    // site's names and order — 熱門/有碼/無碼/素人/中文字幕/
+    // 英文字幕/破壞版 under /zh/category/<slug> (menu order and
+    // slugs from site evidence), preceded by 最新更新 (the /zh/
+    // landing listing). The extracted site list replaces this seed
+    // once the catalog loads; language-switch and external
+    // blogroll links are never categories, and a stored 全部/最新
+    // selection downgrades to 最新更新 instead of erroring.
     categories: [
-      HumanVerificationCategory('全部', supjavVerificationUrl),
-      HumanVerificationCategory('最新', supjavVerificationUrl),
+      HumanVerificationCategory('最新更新', supjavVerificationUrl),
+      HumanVerificationCategory('熱門', 'https://supjav.com/zh/popular'),
+      HumanVerificationCategory(
+        '有碼',
+        'https://supjav.com/zh/category/censored-jav',
+      ),
+      HumanVerificationCategory(
+        '無碼',
+        'https://supjav.com/zh/category/uncensored-jav',
+      ),
+      HumanVerificationCategory('素人', 'https://supjav.com/zh/category/amateur'),
+      HumanVerificationCategory(
+        '中文字幕',
+        'https://supjav.com/zh/category/chinese-subtitles',
+      ),
+      HumanVerificationCategory(
+        '英文字幕',
+        'https://supjav.com/zh/category/english-subtitles',
+      ),
+      HumanVerificationCategory(
+        '破壞版',
+        'https://supjav.com/zh/category/reducing-mosaic',
+      ),
     ],
     // Search path shape from the Go provider (extraAdultSearchPath:
     // /search?keyword=…&page=N), under the catalog's /zh/ prefix.
     searchUrlTemplate: 'https://supjav.com/zh/search?keyword={q}',
-    detailUrlTemplate: 'https://supjav.blog/{id}',
+    detailUrlTemplate: 'https://supjav.com/zh/{id}',
   ),
   'jable': HumanVerificationConfig(
     sourceId: 'jable',
     name: 'Jable',
     url: 'https://jable.tv/latest-updates/',
     hosts: ['jable.tv'],
-    // Chen 2026-12-20: only 全部/最新 chips; the former source-name
-    // chip showed the same catalog and was removed.
+    // Chen 2026-12-20 (superseding the earlier 全部/最新-only chips):
+    // Jable chips mirror the website's own navigation/categories, in
+    // the site's names and order. The full list is extracted from
+    // the verified page's category links inside the WebView
+    // (verificationSiteCategories) and replaces this seed as soon as
+    // the catalog loads; the seed only covers the first paint and
+    // an extraction miss, and uses only paths evidenced in the Go
+    // provider (latest-updates / hot / categories/chinese-subtitle).
+    // No 全部 chip (the homepage repeats 最新影片) and no site-name
+    // chip; a stored 全部/最新 selection downgrades to the matching
+    // site category instead of erroring.
     categories: [
-      HumanVerificationCategory('全部', 'https://jable.tv/'),
-      HumanVerificationCategory('最新', 'https://jable.tv/latest-updates/'),
+      HumanVerificationCategory('最新影片', 'https://jable.tv/latest-updates/'),
+      HumanVerificationCategory('熱門影片', 'https://jable.tv/hot/'),
+      HumanVerificationCategory(
+        '中文字幕',
+        'https://jable.tv/categories/chinese-subtitle/',
+      ),
     ],
     searchUrlTemplate: 'https://jable.tv/search/?q={q}',
     detailUrlTemplate: 'https://jable.tv/videos/{id}/',

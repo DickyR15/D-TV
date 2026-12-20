@@ -619,3 +619,134 @@ func TestDDYSSiteNameAndGenreNeverCategoryOrCard(t *testing.T) {
 		t.Fatalf("cards = %+v, want only the work", cards)
 	}
 }
+
+// Regression (Chen, Windows #2948, 2026-12-20): 《陳子昂》主演混入
+// 分享/複製連結/X/Telegram/Facebook/Pinterest/收藏/AD AD and
+// 《洛陽味道》left-side AD. Share/ad chrome must never reach the
+// cast line, tags or synopsis, from either document shape.
+func TestDDYSShareAndADCleanup(t *testing.T) {
+	body := `<html><head>
+	<meta property="og:title" content="陳子昂 - 低端影視">
+	</head><body>
+	<h1>陳子昂</h1>
+	<div>2025 · 中國大陸 · 紀錄片</div>
+	<div>主演：演員甲 / 演員乙 分享 複製連結 X Telegram Facebook Pinterest 收藏 AD AD</div>
+	<div>題材：紀錄 / AD</div>
+	<section><h2>劇情介紹</h2>
+	<p>AD 這是一段足夠長的劇情介紹文字，用來驗證簡介清理不會把正文刪掉，也不會留下廣告字樣在開頭位置。</p></section>
+	<a href="/play/chen-1">第1集</a>
+	</body></html>`
+	drama, _, ok := parseDDYSDetailHTML(body, ddysBaseURL, "chen-ziang-tang-poetry")
+	if !ok {
+		t.Fatal("detail not parsed")
+	}
+	for _, junk := range []string{"分享", "複製連結", "Telegram", "Facebook",
+		"Pinterest", "收藏", "AD"} {
+		if strings.Contains(drama.Desc, junk) {
+			t.Fatalf("desc leaked %q: %q", junk, drama.Desc)
+		}
+		for _, tag := range drama.Tags {
+			if strings.Contains(tag, junk) {
+				t.Fatalf("tag leaked %q: %v", junk, drama.Tags)
+			}
+		}
+	}
+	if !strings.Contains(drama.Desc, "主演：演員甲") ||
+		!strings.Contains(drama.Desc, "足夠長的劇情介紹") {
+		t.Fatalf("desc lost real content: %q", drama.Desc)
+	}
+	// JSON actors carrying share chrome are cleaned the same way.
+	jsonBody := `{"data":{"slug":"luoyang-flavors","title":"洛陽味道","type":"纪录片",
+		"actors":["AD","演員丙","分享"],"description":"AD 簡介文字夠長夠長夠長。"}}`
+	parsed, ok := parseDDYSAPIDetail(jsonBody, ddysBaseURL, "luoyang-flavors")
+	if !ok || strings.Contains(parsed.Desc, "AD") ||
+		!strings.Contains(parsed.Desc, "主演：演員丙") {
+		t.Fatalf("json drama = %+v ok=%v", parsed, ok)
+	}
+	// A lone X in a real title without share chrome survives.
+	if got := ddysCleanShareText("X 檔案"); got != "X 檔案" {
+		t.Fatalf("clean X title = %q", got)
+	}
+}
+
+// Regression (Chen, #2948): 《陳子昂》海報不顯示. The detail poster
+// must come from the page <img> when og:image is absent, with the
+// pattern/extension variants as candidates.
+func TestDDYSDetailPosterFromImg(t *testing.T) {
+	body := `<html><head><title>陳子昂</title></head><body>
+	<h1>陳子昂</h1>
+	<img class="site-logo" src="https://ddys.io/logo.png" alt="logo">
+	<img class="poster" data-src="https://img.ddys.io/movies/chen-poster.jpg" alt="陳子昂">
+	<div>2025 · 中國大陸 · 紀錄片</div>
+	<a href="/play/chen-1">第1集</a>
+	</body></html>`
+	drama, _, ok := parseDDYSDetailHTML(body, ddysBaseURL, "chen-ziang-tang-poetry")
+	if !ok {
+		t.Fatal("detail not parsed")
+	}
+	if cover, _ := drama.Cover.(string); cover != "https://img.ddys.io/movies/chen-poster.jpg" {
+		t.Fatalf("cover = %v, want poster img", drama.Cover)
+	}
+	joined := strings.Join(drama.CoverCandidates, " ")
+	for _, want := range []string{
+		"https://img.ddys.io/movies/chen-ziang-tang-poetry.webp",
+		"https://img.ddys.io/movies/chen-ziang-tang-poetry.jpg",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("candidates %v missing %q", drama.CoverCandidates, want)
+		}
+	}
+	if strings.Contains(joined, "logo") {
+		t.Fatalf("candidates leaked logo: %v", drama.CoverCandidates)
+	}
+}
+
+// Regression (Chen, #2948): 《家族計畫》每季只有 1 集. Flat
+// per-episode entries carrying only the line name, and entries
+// with an explicit episode-number field, must each become an
+// episode; a movie's distinct lines still merge into one.
+func TestDDYSFlatLineLabelEpisodes(t *testing.T) {
+	flat := `{"data":[
+		{"name":"播放源1","url":"https://cdn.example.com/f/a1.m3u8"},
+		{"name":"播放源1","url":"https://cdn.example.com/f/a2.m3u8"},
+		{"name":"播放源1","url":"https://cdn.example.com/f/a3.m3u8"},
+		{"name":"播放源2","url":"https://cdn.example.com/f/b1.m3u8"},
+		{"name":"播放源2","url":"https://cdn.example.com/f/b2.m3u8"},
+		{"name":"播放源2","url":"https://cdn.example.com/f/b3.m3u8"}]}`
+	chapters := ddysChaptersFromJSON(flat, ddysBaseURL, "family-plan", ddysDetailURL("family-plan"))
+	if len(chapters) != 3 {
+		t.Fatalf("flat chapters = %d, want 3 episodes: %+v", len(chapters), chapters)
+	}
+	for index, chapter := range chapters {
+		if chapter.EpisodeString(0) != []string{"1", "2", "3"}[index] ||
+			len(chapter.PlaybackVariants) != 1 {
+			t.Fatalf("chapter %d = %+v", index, chapter)
+		}
+	}
+	numbered := `{"data":[
+		{"name":"播放源1","episode":2,"url":"https://cdn.example.com/f/a2.m3u8"},
+		{"name":"播放源1","episode":1,"url":"https://cdn.example.com/f/a1.m3u8"},
+		{"name":"播放源2","episode_number":1,"embed_code":"<iframe src=\"https://player.example.com/embed/1\"></iframe>"}]}`
+	chapters = ddysChaptersFromJSON(numbered, ddysBaseURL, "family-plan", ddysDetailURL("family-plan"))
+	if len(chapters) != 2 || chapters[0].EpisodeString(0) != "1" ||
+		chapters[1].EpisodeString(0) != "2" ||
+		len(chapters[0].PlaybackVariants) != 1 ||
+		chapters[0].PlaybackVariants[0] != "page:https://player.example.com/embed/1" {
+		t.Fatalf("numbered chapters = %+v", chapters)
+	}
+}
+
+// Relative player-config media URLs and the no-online-source mark.
+func TestDDYSRelativeMediaAndNoOnlineMark(t *testing.T) {
+	body := `<html><script>var p={"url":"/hls/abc/index.m3u8?token=x"};</script></html>`
+	candidates := ddysMediaCandidates(body, "https://ddys.io/play/test-1")
+	if len(candidates) != 1 || candidates[0] != "https://ddys.io/hls/abc/index.m3u8?token=x" {
+		t.Fatalf("relative candidates = %v", candidates)
+	}
+	drama := ddysMarkNoOnlineSource(Drama{Title: "陳子昂", Desc: "簡介", Tags: []string{"紀錄片"}})
+	if drama.Remark != ddysNoOnlineSourceTag ||
+		len(drama.Tags) == 0 || drama.Tags[0] != ddysNoOnlineSourceTag ||
+		!strings.Contains(drama.Desc, ddysNoOnlineSourceTag) {
+		t.Fatalf("marked drama = %+v", drama)
+	}
+}

@@ -68,6 +68,15 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _supportsSeriesSeasons(String source) =>
       supportsNativeSeriesSeasons(source);
 
+  /// Search-based season lookup （低端影視/廠長資源） walks the
+  /// source's catalog fallback matrix; starting it concurrently
+  /// with the detail request made the two compete (WAF burst,
+  /// progress bar above the poster — Chen, 2026-12-20). Those
+  /// sources load seasons in the background after the detail is
+  /// shown; official season relations （紅果 etc.) stay concurrent.
+  bool _seasonsAfterDetail(String source) =>
+      source == 'ddys' || source == '4kcz';
+
   /// Whether a season-lookup failure is worth showing. A movie or
   /// single-episode work without a season marker has no seasons to
   /// load, so its lookup failing (or finding nothing) must stay
@@ -177,12 +186,11 @@ class _DetailScreenState extends State<DetailScreen> {
       _castSource = '';
       if (!keepSeasons) _seriesSeasons = const [];
       _seriesSeasonsError = null;
-      _seriesSeasonsLoading = _supportsSeriesSeasons(requestedDrama.source);
+      _seriesSeasonsLoading = false;
     });
-    // Load series seasons independently from episode details. Some providers
-    // return an empty episode list for a valid season while still exposing
-    // the official series relationship.
-    unawaited(_loadSeriesSeasons(requestedDrama, generation));
+    if (!_seasonsAfterDetail(requestedDrama.source)) {
+      unawaited(_loadSeriesSeasons(requestedDrama, generation));
+    }
     try {
       final detail = await widget.repository.detail(requestedDrama);
       if (!mounted ||
@@ -233,6 +241,9 @@ class _DetailScreenState extends State<DetailScreen> {
         }
       });
       widget.repository.catalogUpdates.publish(merged, retryCover: true);
+      if (_seasonsAfterDetail(requestedDrama.source)) {
+        unawaited(_loadSeriesSeasons(requestedDrama, generation));
+      }
       _prepareDetailPlayback(merged, visibleEpisodes, resumeIndex);
       unawaited(_supplement(merged, generation));
       unawaited(_loadCast(merged, generation));
@@ -270,6 +281,9 @@ class _DetailScreenState extends State<DetailScreen> {
       // Cast is independent metadata: it may still resolve from the
       // catalog title/year even when episode detail failed.
       unawaited(_loadCast(requestedDrama, generation));
+      if (_seasonsAfterDetail(requestedDrama.source)) {
+        unawaited(_loadSeriesSeasons(requestedDrama, generation));
+      }
     }
   }
 
@@ -356,6 +370,9 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   Future<void> _loadSeriesSeasons(Drama drama, int generation) async {
+    if (mounted && generation == _generation) {
+      setState(() => _seriesSeasonsLoading = true);
+    }
     if (!_supportsSeriesSeasons(drama.source)) {
       if (mounted && generation == _generation) {
         setState(() {
@@ -367,7 +384,11 @@ class _DetailScreenState extends State<DetailScreen> {
       return;
     }
     try {
-      final seasons = await widget.repository.seasons(drama);
+      // Bounded background lookup: a slow season search must not
+      // leave the detail page in a loading state indefinitely.
+      final seasons = await widget.repository
+          .seasons(drama)
+          .timeout(const Duration(seconds: 25));
       if (!mounted ||
           generation != _generation ||
           _profileEpoch != widget.store.profileEpoch ||
@@ -411,7 +432,9 @@ class _DetailScreenState extends State<DetailScreen> {
       }
       setState(() {
         _seriesSeasonsLoading = false;
-        _seriesSeasonsError = uiTraditional(error.toString());
+        _seriesSeasonsError = error is TimeoutException
+            ? '季別載入逾時'
+            : uiTraditional(error.toString());
       });
     }
   }
@@ -644,7 +667,7 @@ class _DetailScreenState extends State<DetailScreen> {
       _selectedPlayLine = '';
       _episodePage = 0;
       _seriesSeasonsError = null;
-      _seriesSeasonsLoading = _supportsSeriesSeasons(drama.source);
+      _seriesSeasonsLoading = false;
     });
     // Keep the same details route and reload only the selected season's data.
     // Watch progress and favorites remain keyed by each official season ID.
@@ -1274,6 +1297,17 @@ class _DetailScreenState extends State<DetailScreen> {
                         style: TextStyle(color: colors.onSurfaceVariant),
                       ),
                     ),
+                  if (drama.tags.contains('目前沒有線上播放來源'))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        '目前沒有線上播放來源（站方可能僅提供網盤資源）',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   if (drama.source == 'huangdou')
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
@@ -1360,10 +1394,9 @@ class _DetailScreenState extends State<DetailScreen> {
       return const SizedBox.shrink();
     }
     if (_seriesSeasonsLoading && _seriesSeasons.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.fromLTRB(20, 10, 20, 8),
-        child: LinearProgressIndicator(),
-      );
+      // Background season lookup: no progress bar above the poster;
+      // the selector simply appears when seasons arrive.
+      return const SizedBox.shrink();
     }
     final seasons = _seriesSeasons;
     if (_seriesSeasonsError != null &&

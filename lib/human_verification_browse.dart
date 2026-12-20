@@ -9,7 +9,11 @@ import 'package:webview_flutter_windows/webview_flutter_windows.dart'
     as win_webview;
 
 import 'app_layout.dart';
+import 'app_navigation.dart';
+import 'catalog_filters.dart';
+import 'catalog_updates.dart';
 import 'core_bridge.dart';
+import 'detail_screen.dart';
 import 'diary_service.dart';
 import 'local_store.dart';
 import 'models.dart';
@@ -71,7 +75,6 @@ class HumanVerificationCatalogView extends StatefulWidget {
     this.initialPlayCover = '',
     this.popAfterPlay = false,
     this.debugInitialCards,
-    this.debugOnPlay,
   });
 
   final AppRepository repository;
@@ -91,9 +94,8 @@ class HumanVerificationCatalogView extends StatefulWidget {
   /// the site homepage (Chen 2026-12-20).
   final bool popAfterPlay;
 
-  /// Test hooks: render a verified catalog without a platform WebView.
+  /// Test hook: render a verified catalog without a platform WebView.
   final List<VerificationCard>? debugInitialCards;
-  final void Function(VerificationCard card)? debugOnPlay;
 
   HumanVerificationConfig get config =>
       humanVerificationConfigs[sourceId] ?? humanVerificationConfigs['supjav']!;
@@ -182,6 +184,50 @@ bool verificationNavigationAllowed(HumanVerificationConfig config, String url) {
   return config.hostAllowed(uri.host);
 }
 
+/// The source site's own host (supjav.com / jable.tv), as opposed to
+/// known embed-zone hosts in the allowlist.
+String verificationSourceHost(HumanVerificationConfig config) =>
+    Uri.parse(config.url).host.toLowerCase();
+
+bool _hostIsOrUnder(String host, String domain) =>
+    host == domain || host.endsWith('.$domain');
+
+/// True only for the source site's own pages. Catalog cards and
+/// detail pages must live here: Chen's 2026-12-20 log shows a card
+/// whose address was an ad host, so resolution started on the ad
+/// page and was hijacked six times with zero embeds.
+bool verificationIsSourceUrl(HumanVerificationConfig config, String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+    return false;
+  }
+  return _hostIsOrUnder(uri.host.toLowerCase(), verificationSourceHost(config));
+}
+
+/// A known embed-zone host from the registry (supremejav.com,
+/// playrandom.click for supjav) — not the source host itself.
+bool verificationIsKnownEmbedHost(HumanVerificationConfig config, String host) {
+  final value = host.trim().toLowerCase();
+  final source = verificationSourceHost(config);
+  if (_hostIsOrUnder(value, source)) return false;
+  return config.hosts.any((h) => _hostIsOrUnder(value, h.toLowerCase()));
+}
+
+/// Top-level navigation allowed while collecting detail lines: the
+/// source host (or the Cloudflare challenge host) only. An embed
+/// host or anything else at top level during detail collection is a
+/// hijack, however allowlisted it is as an iframe line.
+bool verificationDetailNavigationAllowed(
+  HumanVerificationConfig config,
+  String url,
+) {
+  if (url == 'about:blank') return true;
+  final uri = Uri.tryParse(url);
+  if (uri == null) return false;
+  if (uri.host.toLowerCase() == 'challenges.cloudflare.com') return true;
+  return verificationIsSourceUrl(config, url);
+}
+
 /// The WebView is uncovered ONLY for a real verification challenge on an
 /// allowlisted host, so the user can complete it personally. Ad, login,
 /// or unrelated pages are never revealed.
@@ -193,14 +239,43 @@ bool verificationRevealAllowed(
   return challenge && verificationNavigationAllowed(config, url);
 }
 
-/// Embed lines worth loading: allowlisted hosts only. Non-allowlisted
-/// frames are ad slots, never playback lines.
+/// A player-shaped path: an embed/player/stream segment. A bare
+/// /video/ or /watch/ segment is NOT player-shaped — external
+/// blogroll/detail links use exactly those paths (Chen 2026-12-20:
+/// dozens of *.blog/video/… candidates), so they must not qualify
+/// an unknown host as a playback line.
+bool verificationIsPlayerPath(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.hasScheme) return false;
+  return RegExp(
+    r'(^|/)(embed|player|stream)(/|$|[-_])',
+    caseSensitive: false,
+  ).hasMatch(uri.path);
+}
+
+/// One strict playback-line test shared by frames and candidates:
+/// a known embed-zone host (any path — the registry vouches for it),
+/// or a player-shaped path on the source host / an unknown https
+/// host (rotated embed zone). Everything else — footer/blogroll/
+/// external-site links, source navigation, ad hosts — is excluded,
+/// however it was harvested.
+bool verificationIsEmbedLine(HumanVerificationConfig config, String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https') return false;
+  if (RegExp(r'\.(m3u8|mp4)(\?|$)').hasMatch(uri.path)) return false;
+  if (verificationIsKnownEmbedHost(config, uri.host)) return true;
+  return verificationIsPlayerPath(url);
+}
+
+/// Embed lines worth loading from live iframes: strict playback
+/// lines only (see [verificationIsEmbedLine]). Ad-slot iframes and
+/// same-site navigation iframes are never playback lines.
 List<String> verificationAllowedFrames(
   HumanVerificationConfig config,
   List<String> frames,
 ) {
   return frames
-      .where((frame) => verificationNavigationAllowed(config, frame))
+      .where((frame) => verificationIsEmbedLine(config, frame.trim()))
       .toList();
 }
 
@@ -238,31 +313,26 @@ List<String> verificationFramesInHtml(String html, String baseUrl) {
 }
 
 /// Embed-line candidates harvested from detail-page attributes
-/// (href/data-src/data-embed/onclick…), not only live iframes: some
-/// detail pages lazy-load each server line, so the first iframe poll
-/// sees one line while the rest exist only as attributes (Chen
-/// 2026-12-20 log: only embed=0 was ever tried). Keep allowlisted
-/// hosts, drop the source site's own navigation links (a same-host
-/// link counts only when its path looks like a player/embed), drop
-/// the detail page itself and direct stream URLs (handled elsewhere).
+/// (data-embed/data-player/server-line controls…), not only live
+/// iframes: some detail pages lazy-load each server line, so the
+/// first iframe poll sees one line while the rest exist only as
+/// attributes. Strictly playback-shaped only
+/// ([verificationIsEmbedLine]): footer/blogroll/external-site
+/// links, source navigation and ad hosts are excluded even when
+/// they sit on an allowlisted mirror host — the blog alternate's
+/// 43 external candidates (Chen 2026-12-20 log) must never be
+/// tried as lines again.
 List<String> verificationEmbedCandidates(
   HumanVerificationConfig config,
   List<String> urls, {
   required String detailUrl,
 }) {
-  final sourceHost = Uri.parse(config.url).host.toLowerCase();
   final seen = <String>{};
   final out = <String>[];
   for (final raw in urls) {
     final url = raw.replaceAll('&amp;', '&').trim();
-    if (!verificationNavigationAllowed(config, url)) continue;
     if (url == detailUrl) continue;
-    final uri = Uri.parse(url);
-    if (RegExp(r'\.(m3u8|mp4)(\?|$)').hasMatch(uri.path)) continue;
-    if (uri.host.toLowerCase() == sourceHost &&
-        !RegExp(r'embed|player', caseSensitive: false).hasMatch(uri.path)) {
-      continue;
-    }
+    if (!verificationIsEmbedLine(config, url)) continue;
     if (seen.add(url)) out.add(url);
   }
   return out;
@@ -381,15 +451,35 @@ List<VerificationCard> verificationMergeCards(
 /// every other source (widgets.dart DramaTile), with posters loaded
 /// through the shared cover cache / referer fallback instead of a
 /// bare Image.network.
+/// Canonical saved id for a catalog card, matching the Go
+/// provider's identity (supjav: video/SLUG, jable: SLUG) so
+/// favorites/history and DetailScreen's detailUrl rebuild agree.
+/// The raw catalog path (/zh/video/…/, /videos/…/) previously
+/// produced broken detail addresses (/videos/videos/…/).
+String verificationCardSourceId(
+  HumanVerificationConfig config,
+  String cardUrl,
+) {
+  var path = Uri.tryParse(cardUrl)?.path ?? cardUrl;
+  path = path.replaceFirst(RegExp(r'^/+'), '');
+  if (config.sourceId == 'jable') {
+    path = path.replaceFirst(RegExp(r'^videos/'), '');
+    path = path.replaceFirst(RegExp(r'/+$'), '');
+  } else if (config.sourceId == 'supjav') {
+    path = path.replaceFirst(RegExp(r'^zh/'), '');
+  }
+  return path;
+}
+
 Drama verificationCardDrama(
   HumanVerificationConfig config,
   VerificationCard card,
 ) {
-  final path = Uri.tryParse(card.url)?.path ?? card.url;
+  final sourceId = verificationCardSourceId(config, card.url);
   return Drama(
-    id: '${config.sourceId}:$path',
+    id: '${config.sourceId}:$sourceId',
     source: config.sourceId,
-    sourceId: path,
+    sourceId: sourceId,
     title: card.title,
     cover: card.cover,
     coverCandidates: card.coverCandidates,
@@ -423,77 +513,171 @@ String verificationNextPageUrl(
   if (config.sourceId == 'jable') {
     return uri.replace(pathSegments: [...segments, '$nextPage', '']).toString();
   }
+  if (config.sourceId == 'supjav' &&
+      segments.isNotEmpty &&
+      (segments.contains('category') || segments.last == 'popular')) {
+    // WordPress-shaped archives page by /page/N, unlike the /zh/
+    // landing and search listings which take ?page=N.
+    final base = segments.last == 'page' && segments.length >= 2
+        ? segments.sublist(0, segments.length - 2)
+        : segments;
+    return uri.replace(pathSegments: [...base, 'page', '$nextPage']).toString();
+  }
   return uri
       .replace(queryParameters: {...uri.queryParameters, 'page': '$nextPage'})
       .toString();
 }
 
-/// An iframe address that looks like a playback embed rather than an
-/// ad slot: embed/player/watch/stream path. Ad iframes on Chen's
-/// detail pages were go.* / popunder hosts with banner paths.
-bool verificationIsEmbedLikeUrl(String url) {
+/// Page number a listing address names, in whichever shape the site
+/// uses (?page=N, ?from=N, or a trailing /N/ path segment). Null
+/// when the address is a first page with no marker.
+int? verificationListingPageNumber(String url) {
   final uri = Uri.tryParse(url);
-  if (uri == null || !uri.hasScheme) return false;
-  return RegExp(
-    r'(^|/)(embed|player|watch|stream|video)(/|$|[-_])',
-    caseSensitive: false,
-  ).hasMatch(uri.path);
+  if (uri == null) return null;
+  for (final key in const ['page', 'from', 'p']) {
+    final value = int.tryParse(uri.queryParameters[key] ?? '');
+    if (value != null) return value;
+  }
+  final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+  if (segments.length >= 2) return int.tryParse(segments.last);
+  return null;
 }
 
-/// Ordered detail lines to try: allowlisted frames/candidates first,
-/// then unknown-host embed-like frames last. Unknown lines are only
-/// ever fetch-parsed as text (never navigated to or revealed), so a
-/// rotated embed host still yields its stream without exposing ads.
-/// Non-embed unknown frames (ad slots) are dropped entirely.
+/// The listing's own next-page link, accepted only when it stays on
+/// the source host and actually advances past [currentPage]. A
+/// stale/self next link (page 1 linking to itself, a numbered link
+/// misread as next) previously ended pagination early — supjav
+/// stopped at 80 titles and claimed the catalog was finished
+/// (Chen 2026-12-20). Rejected links fall back to the derived
+/// ?page=N / path-segment address in the caller.
+String verificationSanitizedNextUrl(
+  HumanVerificationConfig config,
+  String next,
+  int currentPage,
+) {
+  final value = next.trim();
+  if (value.isEmpty || !verificationIsSourceUrl(config, value)) return '';
+  final page = verificationListingPageNumber(value);
+  if (page != null && page <= currentPage) return '';
+  return value;
+}
+
+/// Site categories extracted from the verified page's own category
+/// links (Jable: header/nav /latest-updates/, /hot/,
+/// /categories/SLUG/ in DOM order), deduplicated by address and
+/// by name so a repeated nav/footer entry or a same-catalog alias
+/// never becomes two chips. Labels arrive with trailing counts
+/// stripped by the extraction script. Fewer than three usable
+/// entries means extraction missed the nav; the caller keeps the
+/// registry seed instead of shrinking the chip row.
+List<HumanVerificationCategory> verificationSiteCategories(
+  HumanVerificationConfig config,
+  List<dynamic> rows,
+) {
+  final seenUrls = <String>{};
+  final seenNames = <String>{};
+  final out = <HumanVerificationCategory>[];
+  for (final row in rows) {
+    if (row is! Map) continue;
+    final name = '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final url = '${row['url'] ?? ''}'.trim();
+    if (name.isEmpty || name.length > 24) continue;
+    if (name.toLowerCase() == config.name.toLowerCase()) continue;
+    // Language-switch entries are not categories (Chen 2026-12-20).
+    if (const {
+      'english',
+      '中文',
+      '日本語',
+      '简体中文',
+      '繁體中文',
+      'home',
+      '首頁',
+    }.contains(name.toLowerCase())) {
+      continue;
+    }
+    if (!verificationIsSourceUrl(config, url)) continue;
+    final uri = Uri.parse(url);
+    final path = uri.path.endsWith('/') ? uri.path : '${uri.path}/';
+    final normalized = uri.replace(path: path, query: '').toString();
+    // The homepage repeats the latest listing; it is not a
+    // category. Language roots (/en/ /zh/ /ja/) likewise.
+    if (path == '/' || RegExp(r'^/(en|zh|ja)/$').hasMatch(path)) continue;
+    if (!seenUrls.add(normalized) || !seenNames.add(name)) continue;
+    out.add(HumanVerificationCategory(name, normalized));
+  }
+  return out.length >= 3 ? out : const [];
+}
+
+/// Which category a stored/selected name resolves to after the
+/// chip list changes (site extraction replacing the seed, or an old
+/// 全部/最新 selection from a previous build): exact name first,
+/// then the legacy aliases by their catalog address, then the
+/// first category. Never an error, never a missing chip.
+HumanVerificationCategory verificationResolveCategory(
+  List<HumanVerificationCategory> categories,
+  String selectedName,
+) {
+  for (final category in categories) {
+    if (category.name == selectedName) return category;
+  }
+  if (selectedName == '全部' || selectedName == '最新') {
+    // Legacy 全部/最新 downgrades to the site's latest listing
+    // （最新影片 on Jable, 最新更新 on supjav), never an error.
+    for (final category in categories) {
+      final path = Uri.tryParse(category.url)?.path ?? '';
+      if (path == '/latest-updates/' ||
+          path == '/zh/' ||
+          category.name.contains('最新')) {
+        return category;
+      }
+    }
+  }
+  return categories.first;
+}
+
+/// An iframe address that looks like a playback embed rather than an
+/// ad slot: embed/player/stream path (see [verificationIsPlayerPath]
+/// for why /video/ and /watch/ do not count). Ad iframes on Chen's
+/// detail pages were go.* / popunder hosts with banner paths.
+bool verificationIsEmbedLikeUrl(String url) => verificationIsPlayerPath(url);
+
+/// Hard cap on lines tried per title: real server lines are a
+/// handful; anything beyond single digits is harvested junk and
+/// must not be walked one by one (Chen 2026-12-20: 79 candidates).
+const maxVerificationEmbedLines = 9;
+
+/// Ordered detail lines to try, strictly playback-shaped
+/// ([verificationIsEmbedLine]): known embed-zone frames/candidates
+/// first, then player-shaped lines on other hosts. Unknown-host
+/// lines are only ever fetch-parsed as text (never navigated to or
+/// revealed), so a rotated embed host still yields its stream
+/// without exposing ads. Footer/blogroll/external links and ad
+/// slots are dropped entirely, and the result is capped at
+/// [maxVerificationEmbedLines].
 List<String> verificationEmbedLines(
   HumanVerificationConfig config,
   List<String> frames,
   List<String> candidates, {
   required String detailUrl,
 }) {
-  final lines = <String>[
-    ...verificationAllowedFrames(config, frames),
-    ...verificationEmbedCandidates(config, candidates, detailUrl: detailUrl),
-  ];
-  final seen = lines.toSet();
-  for (final frame in [...frames, ...candidates]) {
-    final url = frame.replaceAll('&amp;', '&').trim();
-    if (seen.contains(url) || url == detailUrl) continue;
-    if (!url.startsWith('https://')) continue;
-    if (!verificationIsEmbedLikeUrl(url)) continue;
-    if (RegExp(r'\.(m3u8|mp4)(\?|$)').hasMatch(Uri.parse(url).path)) {
-      continue;
-    }
-    seen.add(url);
+  final seen = <String>{};
+  final lines = <String>[];
+  void add(String raw) {
+    final url = raw.replaceAll('&amp;', '&').trim();
+    if (url == detailUrl || !seen.add(url)) return;
+    if (!verificationIsEmbedLine(config, url)) return;
     lines.add(url);
   }
-  return lines;
-}
 
-/// Alternate detail host for supjav: catalog cards land on
-/// supjav.com/zh/video/… while the Go provider's primary detail host
-/// is supjav.blog/video/…. When one host yields no embed lines at
-/// all, the other is tried once inside the same WebView session.
-String? verificationAlternateDetailUrl(
-  HumanVerificationConfig config,
-  String url,
-) {
-  if (config.sourceId != 'supjav') return null;
-  final uri = Uri.tryParse(url);
-  if (uri == null) return null;
-  final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
-  if (uri.host == 'supjav.com' || uri.host == 'www.supjav.com') {
-    final rest = segments.isNotEmpty && segments.first == 'zh'
-        ? segments.sublist(1)
-        : segments;
-    if (rest.isEmpty) return null;
-    return Uri.https('supjav.blog', '/${rest.join('/')}').toString();
+  // Known embed-zone hosts first (registry-vouched), then the rest.
+  for (final raw in [...frames, ...candidates]) {
+    final host = Uri.tryParse(raw.trim())?.host ?? '';
+    if (verificationIsKnownEmbedHost(config, host)) add(raw);
   }
-  if (uri.host == 'supjav.blog' || uri.host == 'www.supjav.blog') {
-    if (segments.isEmpty) return null;
-    return Uri.https('supjav.com', '/zh/${segments.join('/')}').toString();
+  for (final raw in [...frames, ...candidates]) {
+    add(raw);
   }
-  return null;
+  return lines.take(maxVerificationEmbedLines).toList();
 }
 
 /// Dean Edwards packer unpack (`eval(function(p,a,c,k,e,d){…})`), the
@@ -758,7 +942,7 @@ String verificationGuardScript(HumanVerificationConfig config) {
       let path = '';
       try { path = new URL(f.src, location.href).pathname; } catch (e) {}
       const embedLike =
-        /(^|\\/)(embed|player|watch|stream|video)(\\/|\$|[-_])/i.test(path) ||
+        /(^|\\/)(embed|player|stream)(\\/|\$|[-_])/i.test(path) ||
         /player|embed|video/i.test((f.className || '') + ' ' + (f.id || '')) ||
         (f.offsetWidth >= 400 && f.offsetHeight >= 225);
       if (!f.dataset.dtvSrc) f.dataset.dtvSrc = f.src;
@@ -886,6 +1070,26 @@ const _extractCardsJs = r"""
           /next/i.test(a.className || '')) { next = a.href; break; }
     }
   }
+  // Site navigation categories in DOM order (Jable chips mirror the
+  // website: 最新影片/熱門影片//categories/SLUG/…; Chen
+  // 2026-12-20). Header/nav links come first in the document, so
+  // first occurrence wins in Dart's dedupe; labels lose trailing
+  // counts. Dart validates host/shape and keeps its seed when this
+  // finds too little (supjav keeps its fixed 全部/最新 chips).
+  const categories = [];
+  document.querySelectorAll('a[href]').forEach(a => {
+    let path = '';
+    try {
+      const u = new URL(a.href);
+      if (u.hostname !== location.hostname) return;
+      path = u.pathname;
+    } catch (e) { return; }
+    if (!/^\/(latest-updates|hot|categories\/[^\/]+)\/?$/.test(path) &&
+        !/^\/(zh\/)?(popular|category\/[^\/]+)\/?$/.test(path)) return;
+    const name = clean(a.textContent)
+      .replace(/[\s(（]*[\d,]+[)）]?\s*$/, '').trim();
+    if (name) categories.push({name, url: a.href});
+  });
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
       !!document.querySelector('#challenge-form, .cf-turnstile'),
@@ -893,6 +1097,7 @@ const _extractCardsJs = r"""
     title: document.title,
     items: out.slice(0, 240),
     next,
+    categories: categories.slice(0, 120),
   });
 })()
 """;
@@ -921,17 +1126,26 @@ const _extractStreamJs = r"""
   });
   const streams = [...html.matchAll(/https?:[^"'\\\s]+\.(?:m3u8|mp4)(?:\?[^"'\\\s]*)?/g)]
     .map(m => m[0].replace(/\\\//g, '/'));
+  // Playback-line candidates ONLY: server-line controls and
+  // data-embed/data-player/data-video attributes, plus
+  // embed/player/stream URLs in script text. Ordinary anchors are
+  // never harvested — footer/blogroll/external links flooded the
+  // candidate list with junk lines (Chen 2026-12-20: 43 external
+  // candidates tried one by one). Dart re-filters strictly.
   const candidates = [];
   document.querySelectorAll(
-    'a[href], [data-src], [data-embed], [data-url], [data-video], [data-player], [onclick]'
+    '[data-embed], [data-player], [data-video], [data-server], ' +
+    '[class*=server] a[href], [class*=server] button, .server-item, ' +
+    '[class*=line] a[href]'
   ).forEach(el => {
-    for (const attr of ['href','data-src','data-embed','data-url','data-video','data-player','onclick']) {
+    for (const attr of ['data-embed','data-player','data-video',
+        'data-server','data-src','data-url','href','onclick']) {
       const value = el.getAttribute && el.getAttribute(attr);
       if (!value) continue;
       const found = value.match(/https?:\/\/[^"'\s)]+/g) || [];
       found.forEach(u => candidates.push(u.replace(/\\\//g, '/')));
-      if (attr !== 'onclick' &&
-          (/^\//.test(value) || /embed|player/i.test(value))) {
+      if (attr !== 'onclick' && attr !== 'href' &&
+          (/^\//.test(value) || /embed|player|stream/i.test(value))) {
         const u = resolve(value.trim().replace(/\\\//g, '/'));
         if (u.startsWith('http')) candidates.push(u);
       }
@@ -939,7 +1153,7 @@ const _extractStreamJs = r"""
   });
   // Embed addresses that exist only in script/JSON text.
   const textEmbeds = html.replace(/\\\//g, '/')
-    .match(/https?:\/\/[^"'\s<>]+\/(?:embed|player)[^"'\s<>]*/g) || [];
+    .match(/https?:\/\/[^"'\s<>]+\/(?:embed|player|stream)[^"'\s<>]*/g) || [];
   textEmbeds.forEach(u => candidates.push(u));
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
@@ -949,7 +1163,7 @@ const _extractStreamJs = r"""
     iframeCount: iframeEls.length,
     frames: [...new Set(frames)],
     streams: [...new Set(streams)],
-    candidates: [...new Set(candidates)].slice(0, 80),
+    candidates: [...new Set(candidates)].slice(0, 40),
   });
 })()
 """;
@@ -986,6 +1200,137 @@ String _activateDetailLinesJs(int index) =>
 })()
 ''';
 
+/// Whether an extraction payload is the page we asked for, not
+/// the previous page's DOM still showing while navigation
+/// commits. Accepting the stale page was the pagination killer:
+/// its cards all deduplicated away, added=0 read as "catalog
+/// finished", and supjav stopped at 80 titles (Chen 2026-12-20).
+bool verificationExtractionMatchesTarget(
+  HumanVerificationConfig config,
+  Map<String, dynamic>? data,
+  String targetUrl,
+  int page,
+) {
+  final pageUrl = '${data?['url'] ?? ''}';
+  if (pageUrl.isEmpty || pageUrl == 'about:blank') return false;
+  if (!verificationIsSourceUrl(config, pageUrl)) return false;
+  final actualPage = verificationListingPageNumber(pageUrl) ?? 1;
+  if (actualPage != page) return false;
+  final target = Uri.tryParse(targetUrl);
+  final actual = Uri.tryParse(pageUrl);
+  if (target == null || actual == null) return false;
+  String normPath(String path) {
+    var value = path.length > 1 && path.endsWith('/')
+        ? path.substring(0, path.length - 1)
+        : path;
+    // Sites may canonicalize page 1 to a /1/ suffix (or the
+    // reverse); a trailing segment naming this page is not a
+    // different listing.
+    final segments = value.split('/');
+    if (segments.length > 3 &&
+        segments[segments.length - 2] == 'page' &&
+        int.tryParse(segments.last) == page) {
+      value = segments.sublist(0, segments.length - 2).join('/');
+    } else if (segments.length > 2 && int.tryParse(segments.last) == page) {
+      value = segments.sublist(0, segments.length - 1).join('/');
+    }
+    return value;
+  }
+
+  return normPath(actual.path) == normPath(target.path);
+}
+
+/// Repository for the DTV detail page of a verification-walled
+/// title (Chen 2026-12-20: tapping a card opens the detail page
+/// first — poster/title/共1集/播放 — then playback resolves in the
+/// hidden WebView session). Detail is answered locally with the
+/// card's own metadata and exactly one episode: asking the native
+/// core would re-fetch the detail page outside the verified
+/// WebView fingerprint and fail against the verification wall,
+/// leaving an error page with no play button. Everything else
+/// delegates to the real repository, and DetailScreen's existing
+/// verification branch routes Play into the WebView resolve.
+class VerificationDetailRepository extends AppRepository {
+  VerificationDetailRepository(this.inner);
+  final AppRepository inner;
+
+  @override
+  CatalogUpdates get catalogUpdates => inner.catalogUpdates;
+
+  @override
+  Future<DramaDetail> detail(Drama drama) async => DramaDetail(drama, [
+    Episode({'id': drama.id, 'title': drama.title, 'currentEpisode': 1}, 1),
+  ]);
+
+  @override
+  Future<void> initialize() => inner.initialize();
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    bool force = false,
+  }) => inner.catalog(
+    source,
+    page: page,
+    query: query,
+    category: category,
+    force: force,
+  );
+  @override
+  Future<CatalogPage> cached(String source, {String category = ''}) =>
+      inner.cached(source, category: category);
+  @override
+  Future<String> cover(Drama drama, {bool force = false}) =>
+      inner.cover(drama, force: force);
+  @override
+  bool coverCached(Drama drama) => inner.coverCached(drama);
+  @override
+  Future<PlaybackPlan> resolve(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+  }) => inner.resolve(drama, episode, quality: quality);
+  @override
+  Future<PlaybackPlan> fallback(PlaybackPlan current) =>
+      inner.fallback(current);
+  @override
+  Future<void> cancelPlayback() => inner.cancelPlayback();
+  @override
+  Future<void> release(String session) => inner.release(session);
+  @override
+  Future<void> cancelPreload() => inner.cancelPreload();
+  @override
+  Future<PlaybackPlan?> preload(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+    bool online = false,
+  }) => inner.preload(drama, episode, quality: quality, online: online);
+  @override
+  Future<Map<String, dynamic>> cast(
+    String command, {
+    String device = '',
+    Drama? drama,
+    Episode? episode,
+    int quality = 0,
+    int startMs = 0,
+  }) => inner.cast(
+    command,
+    device: device,
+    drama: drama,
+    episode: episode,
+    quality: quality,
+    startMs: startMs,
+  );
+  @override
+  Future<Map<String, dynamic>> lan(
+    String command,
+    Map<String, dynamic> payload,
+  ) => inner.lan(command, payload);
+}
+
 class _HumanVerificationCatalogViewState
     extends State<HumanVerificationCatalogView> {
   WebViewController? _controller;
@@ -1019,8 +1364,14 @@ class _HumanVerificationCatalogViewState
   final _pointerFocus = FocusNode(debugLabel: 'verification-browse-pointer');
   String _status = '正在載入驗證頁…';
   List<VerificationCard> _cards = const [];
-  String _selectedCategory = '全部';
-  final _search = TextEditingController();
+  // Chip row: registry seed first; for Jable the site's own
+  // navigation categories replace the seed once extraction sees
+  // them (Chen 2026-12-20). supjav keeps its fixed 全部/最新.
+  late List<HumanVerificationCategory> _categories = widget.config.categories;
+  late String _selectedCategory = _categories.first.name;
+  // Latest catalog navigation requested while busy (header search /
+  // chip tap during a load): queued, never silently dropped.
+  ({String url, String label})? _pendingCatalogNav;
   // Catalog pagination: current listing (category/search) page 1
   // address, pages loaded so far, and the listing's own next link
   // when extraction found one.
@@ -1031,6 +1382,16 @@ class _HumanVerificationCatalogViewState
   bool _loadingMore = false;
   final _gridScroll = ScrollController();
 
+  /// First page to load: the play-mode detail address only when it
+  /// is on the source host; a foreign/ad address never loads.
+  String get _initialLoadUrl {
+    final play = widget.initialPlayUrl;
+    if (play != null && verificationIsSourceUrl(widget.config, play)) {
+      return play;
+    }
+    return widget.config.url;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1040,19 +1401,33 @@ class _HumanVerificationCatalogViewState
         unawaited(_loadMore());
       }
     });
+    // Search comes from the 瀏覽 page's own header search (Chen
+    // 2026-12-20: no second search field inside the catalog).
+    // Clearing it returns to the selected category listing.
     widget.controller?._search = (query) {
-      if (query.trim().isEmpty) return;
+      if (query.trim().isEmpty) {
+        final category = verificationResolveCategory(
+          _categories,
+          _selectedCategory,
+        );
+        unawaited(_navigateAndExtract(category.url, '載入${category.name}…'));
+        return;
+      }
       unawaited(_navigateAndExtract(widget.config.searchUrl(query), '搜尋中…'));
     };
     widget.controller?._refresh = () {
-      if (_busy) return;
-      unawaited(_navigateAndExtract(widget.config.url, '重新載入目錄…'));
+      final category = verificationResolveCategory(
+        _categories,
+        _selectedCategory,
+      );
+      unawaited(_navigateAndExtract(category.url, '重新載入目錄…'));
     };
     if (widget.debugInitialCards != null) {
       _verified = true;
       _pageLoaded = true;
       _cards = widget.debugInitialCards!;
-      _status = '驗證完成，目錄已載入（${_cards.length} 部）';
+      _status = '';
+      _hasMore = false;
       return;
     }
     // Windows WebView2 shows a plain grey surface while the first page
@@ -1112,7 +1487,7 @@ class _HumanVerificationCatalogViewState
           'DtvGuard',
           onMessageReceived: (message) => _handleGuardMessage(message.message),
         )
-        ..loadRequest(Uri.parse(widget.initialPlayUrl ?? widget.config.url));
+        ..loadRequest(Uri.parse(_initialLoadUrl));
     }
   }
 
@@ -1159,7 +1534,7 @@ class _HumanVerificationCatalogViewState
           unawaited(_maybeEnterCatalog());
         }
       });
-      await controller.loadUrl(widget.initialPlayUrl ?? widget.config.url);
+      await controller.loadUrl(_initialLoadUrl);
       if (mounted) setState(() => _winReady = true);
     } catch (error) {
       if (mounted) {
@@ -1175,7 +1550,6 @@ class _HumanVerificationCatalogViewState
     _pointerFocus.dispose();
     unawaited(_winUrlSub?.cancel() ?? Future<void>.value());
     unawaited(_winMessageSub?.cancel() ?? Future<void>.value());
-    _search.dispose();
     _gridScroll.dispose();
     unawaited(_winController?.dispose() ?? Future<void>.value());
     super.dispose();
@@ -1372,7 +1746,10 @@ class _HumanVerificationCatalogViewState
 
   /// Cards from one extraction payload: lazy poster candidates
   /// filtered/resolved, duration separated from the title, poster
-  /// and title anchors for the same work merged.
+  /// and title anchors for the same work merged. Only source-host
+  /// cards survive — an ad anchor harvested from the catalog page
+  /// previously became a card whose tap started resolution on the
+  /// ad host (Chen 2026-12-20 log).
   List<VerificationCard> _cardsFromExtraction(Map<String, dynamic>? data) {
     final base = '${data?['url'] ?? ''}'.isNotEmpty
         ? '${data!['url']}'
@@ -1396,16 +1773,61 @@ class _HumanVerificationCatalogViewState
         coverCandidates: covers.skip(1).toList(),
       );
     });
-    return verificationMergeCards(
-      rows,
-    ).where((card) => isVerificationCatalogCard(card.title, card.url)).toList();
+    return verificationMergeCards(rows)
+        .where(
+          (card) =>
+              isVerificationCatalogCard(card.title, card.url) &&
+              verificationIsSourceUrl(widget.config, card.url),
+        )
+        .toList();
   }
 
-  String _nextFromExtraction(Map<String, dynamic>? data) {
-    final next = '${data?['next'] ?? ''}';
-    return next.isNotEmpty && verificationNavigationAllowed(widget.config, next)
-        ? next
-        : '';
+  String _nextFromExtraction(Map<String, dynamic>? data, int page) =>
+      verificationSanitizedNextUrl(
+        widget.config,
+        '${data?['next'] ?? ''}',
+        page,
+      );
+
+  /// Chips mirror the website's navigation (Chen 2026-12-20, both
+  /// Jable and supjav): replace the registry seed with the
+  /// extracted site categories, keeping the current selection (or
+  /// its legacy downgrade).
+  void _applySiteCategories(Map<String, dynamic>? data) {
+    final rows = data?['categories'];
+    if (rows is! List) return;
+    final site = verificationSiteCategories(widget.config, rows);
+    if (site.isEmpty) return;
+    // supjav's extracted menu has no 最新更新 entry (it is the /zh/
+    // landing listing, excluded as a language root); keep it first
+    // so the landing catalog matches its selected chip.
+    _categories =
+        widget.sourceId == 'supjav' &&
+            !site.any((c) => Uri.tryParse(c.url)?.path == '/zh/')
+        ? [
+            const HumanVerificationCategory('最新更新', supjavVerificationUrl),
+            ...site,
+          ]
+        : site;
+    _selectedCategory = verificationResolveCategory(
+      site,
+      _selectedCategory,
+    ).name;
+  }
+
+  /// Catalog pagination diagnostic: page/added/next host+path only
+  /// (never query/session), so a stuck-at-N report is diagnosable
+  /// from the log Chen sends.
+  void _logCatalog(int page, int added, String next) {
+    final uri = Uri.tryParse(next);
+    final nextLabel = uri == null || next.isEmpty
+        ? '-'
+        : '${uri.host}${uri.path}';
+    DiaryService.add(
+      '[VerifyCatalog] source=${widget.sourceId} page=$page '
+      'added=$added total=${_cards.length} next=$nextLabel '
+      'hasMore=$_hasMore',
+    );
   }
 
   Future<void> _maybeEnterCatalog() async {
@@ -1433,7 +1855,8 @@ class _HumanVerificationCatalogViewState
     if (!mounted || data == null) return;
     final pageUrl = '${data['url'] ?? ''}';
     if (pageUrl.isNotEmpty &&
-        !verificationNavigationAllowed(widget.config, pageUrl)) {
+        !verificationIsSourceUrl(widget.config, pageUrl) &&
+        pageUrl != 'about:blank') {
       // Ad hijack during verification/catalog load: abort and return to
       // the source page instead of leaving the ad on screen.
       _hijackCount++;
@@ -1456,13 +1879,15 @@ class _HumanVerificationCatalogViewState
     unawaited(SupjavVerificationStore.saveVerifiedAt(widget.sourceId));
     setState(() {
       _verified = true;
+      _applySiteCategories(data);
       _cards = items;
       _catalogBaseUrl = widget.config.url;
-      _catalogNextUrl = _nextFromExtraction(data);
+      _catalogNextUrl = _nextFromExtraction(data, 1);
       _catalogPage = 1;
       _hasMore = _catalogNextUrl.isNotEmpty || items.length >= 20;
-      _status = '驗證完成，目錄已載入（${items.length} 部）';
+      _status = '';
     });
+    _logCatalog(1, items.length, _catalogNextUrl);
   }
 
   Future<void> _navigateAndExtract(
@@ -1471,7 +1896,12 @@ class _HumanVerificationCatalogViewState
     bool append = false,
     int page = 1,
   }) async {
-    if (_busy || _loadingMore) return;
+    if (_busy || _loadingMore) {
+      // Header search / chip tap during a load: queue the latest
+      // request instead of dropping it on the floor.
+      if (!append) _pendingCatalogNav = (url: url, label: label);
+      return;
+    }
     setState(() {
       if (append) {
         _loadingMore = true;
@@ -1482,36 +1912,9 @@ class _HumanVerificationCatalogViewState
     });
     try {
       await _loadUrl(url);
-      for (var attempt = 0; attempt < 20; attempt++) {
+      for (var attempt = 0; attempt < 24; attempt++) {
         await Future<void>.delayed(const Duration(milliseconds: 700));
         final data = await _extract(_extractCardsJs);
-        final items = _cardsFromExtraction(data);
-        if (data?['challenge'] != true && items.isNotEmpty) {
-          unawaited(SupjavVerificationStore.saveVerifiedAt(widget.sourceId));
-          if (mounted) {
-            setState(() {
-              _verified = true;
-              final next = _nextFromExtraction(data);
-              if (append) {
-                final merged = verificationMergeCards([..._cards, ...items]);
-                // A page that adds nothing new is the end, even if
-                // the site keeps linking onwards.
-                _hasMore =
-                    merged.length > _cards.length &&
-                    (next.isNotEmpty || items.length >= 20);
-                _cards = merged;
-              } else {
-                _cards = items;
-                _catalogBaseUrl = url;
-                _hasMore = next.isNotEmpty || items.length >= 20;
-              }
-              _catalogNextUrl = next;
-              _catalogPage = page;
-              _status = '已載入 ${_cards.length} 部';
-            });
-          }
-          return;
-        }
         if (data?['challenge'] == true) {
           if (mounted) {
             setState(() {
@@ -1522,12 +1925,71 @@ class _HumanVerificationCatalogViewState
           }
           return;
         }
+        // Wait for the target page itself; the previous listing's
+        // DOM must never satisfy this load (see above).
+        if (!verificationExtractionMatchesTarget(
+          widget.config,
+          data,
+          url,
+          page,
+        )) {
+          continue;
+        }
+        final items = _cardsFromExtraction(data);
+        if (items.isEmpty) {
+          // Target page reached but still empty after settling:
+          // a genuine no-result search/category, not a timeout.
+          if (!append && attempt >= 8 && mounted) {
+            setState(() {
+              _verified = true;
+              _applySiteCategories(data);
+              _cards = const [];
+              _catalogBaseUrl = url;
+              _catalogNextUrl = '';
+              _catalogPage = page;
+              _hasMore = false;
+              _status = '找不到作品，請換個關鍵字或分類';
+            });
+            _logCatalog(page, 0, '');
+            return;
+          }
+          continue;
+        }
+        unawaited(SupjavVerificationStore.saveVerifiedAt(widget.sourceId));
+        if (mounted) {
+          var added = items.length;
+          setState(() {
+            _verified = true;
+            _applySiteCategories(data);
+            final next = _nextFromExtraction(data, page);
+            if (append) {
+              final merged = verificationMergeCards([..._cards, ...items]);
+              added = merged.length - _cards.length;
+              // Only a target page that genuinely adds nothing is
+              // the end; a full page or a valid next link keeps
+              // pagination alive past any fixed count.
+              _hasMore = added > 0 && (next.isNotEmpty || items.length >= 20);
+              _cards = merged;
+            } else {
+              _cards = items;
+              _catalogBaseUrl = url;
+              _hasMore = next.isNotEmpty || items.length >= 20;
+            }
+            _catalogNextUrl = next;
+            _catalogPage = page;
+            _status = '';
+          });
+          _logCatalog(page, added, _catalogNextUrl);
+        }
+        return;
       }
       if (mounted) {
         setState(() {
-          if (append) _hasMore = false;
+          // A timed-out append is not the end of the catalog: keep
+          // 載入更多 available for retry instead of claiming the
+          // listing is finished.
           _status = append
-              ? '載入更多失敗：站方沒有回應，已顯示目前目錄'
+              ? '載入更多失敗：站方沒有回應，已顯示目前目錄，可再按載入更多重試'
               : '載入逾時：站方沒有回應作品列表，請檢查網路後重試';
         });
       }
@@ -1537,6 +1999,11 @@ class _HumanVerificationCatalogViewState
           _busy = false;
           _loadingMore = false;
         });
+      }
+      final pending = _pendingCatalogNav;
+      _pendingCatalogNav = null;
+      if (pending != null && mounted) {
+        unawaited(_navigateAndExtract(pending.url, pending.label));
       }
     }
   }
@@ -1715,7 +2182,10 @@ class _HumanVerificationCatalogViewState
       ).where((f) => f != embed && !frames.contains(f)).toList();
       _blockedFrameCount = found.where((f) => !nested.contains(f)).length;
       if (nested.isNotEmpty && data?['challenge'] != true) {
-        frames.addAll(nested);
+        for (final line in nested) {
+          if (frames.length >= maxVerificationEmbedLines) break;
+          frames.add(line);
+        }
         result = 'nested';
         break;
       }
@@ -1737,11 +2207,56 @@ class _HumanVerificationCatalogViewState
     return result;
   }
 
+  Future<String> _currentWebViewUrl() async {
+    try {
+      final raw = await _runJs('location.href');
+      return '${raw ?? ''}'.replaceAll('"', '');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Before entering a detail page, the hidden WebView must be on
+  /// the source site: a previous resolve may have left it on an
+  /// embed/ad host (or about:blank after playback), and navigating
+  /// straight to detail from there loses the verified catalog
+  /// session context and lets ad scripts ride along. Return to the
+  /// catalog listing first, then enter detail (Chen 2026-12-20).
+  Future<void> _returnToSourcePageIfNeeded() async {
+    final current = await _currentWebViewUrl();
+    if (verificationIsSourceUrl(widget.config, current)) return;
+    _logResolve(
+      'detail-return-catalog host=${Uri.tryParse(current)?.host ?? ''}',
+    );
+    await _loadUrl(
+      _catalogBaseUrl.isNotEmpty ? _catalogBaseUrl : widget.config.url,
+    );
+    for (var attempt = 0; attempt < 16; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final url = await _currentWebViewUrl();
+      if (verificationIsSourceUrl(widget.config, url)) return;
+    }
+  }
+
   Future<void> _play(
     VerificationCard card, {
     bool alreadyLoaded = false,
   }) async {
     if (_busy) return;
+    if (!verificationIsSourceUrl(widget.config, card.url)) {
+      // A card/detail address off the source host is an ad or stale
+      // foreign link, never a detail page (Chen 2026-12-20 log:
+      // resolution started on an ad host). Fail formally and park
+      // the WebView back on the catalog.
+      _logResolve('detail-rejected host=${Uri.tryParse(card.url)?.host ?? ''}');
+      if (mounted) {
+        setState(() => _status = '播放解析失敗：作品連結不在站方網域，請重新整理目錄');
+      }
+      await _loadUrl(
+        _catalogBaseUrl.isNotEmpty ? _catalogBaseUrl : widget.config.url,
+      );
+      return;
+    }
     setState(() {
       _busy = true;
       _resolving = true;
@@ -1758,7 +2273,10 @@ class _HumanVerificationCatalogViewState
     });
     _logResolve('detail-start host=${Uri.tryParse(card.url)?.host ?? ''}');
     try {
-      if (!alreadyLoaded) await _loadUrl(card.url);
+      if (!alreadyLoaded) {
+        await _returnToSourcePageIfNeeded();
+        await _loadUrl(card.url);
+      }
       // Detail page: collect ALL allowlisted embed lines, then try
       // each in turn. Collection waits until the line count is
       // stable (lazy-loaded server tabs) instead of breaking on the
@@ -1772,7 +2290,6 @@ class _HumanVerificationCatalogViewState
       var stablePolls = 0;
       var lastFrameCount = 0;
       var detailUrl = card.url;
-      var alternateTried = false;
       var lastDiagSignature = '';
       for (var attempt = 0; attempt < 300; attempt++) {
         if (!_challengeSeen && attempt >= 60) break;
@@ -1794,8 +2311,9 @@ class _HumanVerificationCatalogViewState
         final pageUrl = '${data?['url'] ?? ''}';
         if (pageUrl.isNotEmpty &&
             pageUrl != 'about:blank' &&
-            !verificationNavigationAllowed(widget.config, pageUrl)) {
-          // Top-level ad hijack slipped past the guard: stop it,
+            !verificationDetailNavigationAllowed(widget.config, pageUrl)) {
+          // Top-level navigation off the source host during detail
+          // collection (ad hijack or mirror redirect): stop it,
           // reload the detail page, keep resolving under the overlay.
           _hijackCount++;
           _logResolve(
@@ -1823,7 +2341,10 @@ class _HumanVerificationCatalogViewState
         // Excluded frames this poll (ad slots), not a running sum
         // inflated by every poll.
         _blockedFrameCount = found.where((f) => !lines.contains(f)).length;
-        frames.addAll(lines.where((f) => !frames.contains(f)));
+        for (final line in lines) {
+          if (frames.length >= maxVerificationEmbedLines) break;
+          if (!frames.contains(line)) frames.add(line);
+        }
         // Diagnosis (host/count only): how many iframes exist, how
         // many candidates, and on which hosts — logged only when
         // the picture changes.
@@ -1852,30 +2373,6 @@ class _HumanVerificationCatalogViewState
         // at least one line: enough for lazy server tabs to appear.
         if (frames.isNotEmpty && (stablePolls >= 3 || attempt >= 17)) {
           break;
-        }
-        // No lines at all on this host after ~8s: try the alternate
-        // detail host once (supjav.com/zh vs supjav.blog) in the
-        // same session before giving up.
-        if (frames.isEmpty &&
-            !alternateTried &&
-            attempt >= 24 &&
-            data?['challenge'] != true) {
-          final alternate = verificationAlternateDetailUrl(
-            widget.config,
-            detailUrl,
-          );
-          if (alternate != null) {
-            alternateTried = true;
-            detailUrl = alternate;
-            stablePolls = 0;
-            lastDiagSignature = '';
-            _logResolve(
-              'detail-alt host=${Uri.tryParse(alternate)?.host ?? ''}',
-            );
-            await _loadUrl(alternate);
-            continue;
-          }
-          alternateTried = true;
         }
         if (verificationRevealAllowed(
           widget.config,
@@ -1961,7 +2458,10 @@ class _HumanVerificationCatalogViewState
               detailUrl: embed,
             ).where((f) => f != embed && !frames.contains(f)).toList();
             if (nested.isNotEmpty && fetched['challenge'] != true) {
-              frames.addAll(nested);
+              for (final line in nested) {
+                if (frames.length >= maxVerificationEmbedLines) break;
+                frames.add(line);
+              }
               result = 'nested';
               navigate = false;
             }
@@ -2023,6 +2523,61 @@ class _HumanVerificationCatalogViewState
     });
   }
 
+  /// Card tap opens the shared DTV detail page first (poster /
+  /// title / 共1集 / 播放), exactly like every other source; Play
+  /// there routes back into the hidden-WebView resolve via
+  /// DetailScreen's verification branch, and returning from the
+  /// detail page lands on this catalog grid (Chen 2026-12-20).
+  Future<void> _openDetail(VerificationCard card) async {
+    if (_busy) return;
+    // Playback return lands on the 瀏覽 catalog (Chen 2026-12-20),
+    // not back on the detail page or the site homepage. Detail
+    // Play pushes the resolve screen and then the player; when
+    // both have popped and only the detail route remains, pop it
+    // too. A failed resolve (resolve screen backed out of without
+    // a player ever opening) keeps the detail page for retry.
+    var depth = 0;
+    var maxDepth = 0;
+    var detailPopped = false;
+    void onNavigation() {
+      final change = appNavigationObserver.changes.value;
+      if (change == null) return;
+      switch (change.event) {
+        case AppNavigationEvent.push:
+          depth++;
+          if (depth > maxDepth) maxDepth = depth;
+        case AppNavigationEvent.pop:
+        case AppNavigationEvent.remove:
+          depth--;
+        case AppNavigationEvent.replace:
+          break;
+      }
+      if (!detailPopped && maxDepth >= 3 && depth == 1 && mounted) {
+        detailPopped = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && ModalRoute.of(context)?.isCurrent == false) {
+            Navigator.of(context).pop();
+          }
+        });
+      }
+    }
+
+    appNavigationObserver.changes.addListener(onNavigation);
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => DetailScreen(
+            drama: verificationCardDrama(widget.config, card),
+            repository: VerificationDetailRepository(widget.repository),
+            store: widget.store,
+          ),
+        ),
+      );
+    } finally {
+      appNavigationObserver.changes.removeListener(onNavigation);
+    }
+  }
+
   Future<void> _openPlayer(
     VerificationCard card,
     String stream,
@@ -2069,7 +2624,7 @@ class _HumanVerificationCatalogViewState
     // the user returns to. Park the hidden WebView on about:blank so
     // embed-page ad scripts cannot keep running under the grid; the
     // session cookies persist for the next selection.
-    setState(() => _status = '驗證完成，目錄已載入（${_cards.length} 部）');
+    setState(() => _status = '');
     await _loadUrl('about:blank');
   }
 
@@ -2105,76 +2660,59 @@ class _HumanVerificationCatalogViewState
 
   @override
   Widget build(BuildContext context) {
+    // Same browse-page layout as every other source (Chen
+    // 2026-12-20): header search lives on the 瀏覽 page, then the
+    // shared category chip row, then the poster grid. No in-catalog
+    // search field and no 已載入 N 部 status line; the status row
+    // only appears for verification / loading / failure.
+    final showStatus = !_verified || _busy || _status.isNotEmpty;
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-          child: Row(
-            children: [
-              if (_busy || !_verified) ...[
-                const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(width: 10),
-              ],
-              Expanded(
-                child: Text(
-                  AppLayout.isTelevision(context) && _pointerActive
-                      ? '$_status\n電視操作：方向鍵移動指標，OK 點擊驗證框'
-                      : _status,
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (_verified)
+        if (showStatus)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: TextField(
-              controller: _search,
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search_rounded),
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-              onSubmitted: (query) {
-                final q = query.trim();
-                if (q.isEmpty) return;
-                unawaited(
-                  _navigateAndExtract(widget.config.searchUrl(q), '搜尋中…'),
-                );
-              },
-            ),
-          ),
-        if (_verified && widget.config.categories.isNotEmpty)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
             child: Row(
               children: [
-                for (final category in widget.config.categories)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(category.name),
-                      selected: _selectedCategory == category.name,
-                      onSelected: _busy
-                          ? null
-                          : (_) {
-                              setState(() => _selectedCategory = category.name);
-                              unawaited(
-                                _navigateAndExtract(
-                                  category.url,
-                                  '載入${category.name}…',
-                                ),
-                              );
-                            },
-                    ),
+                if (_busy || !_verified) ...[
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: Text(
+                    AppLayout.isTelevision(context) && _pointerActive
+                        ? '$_status\n電視操作：方向鍵移動指標，OK 點擊驗證框'
+                        : _status,
+                  ),
+                ),
               ],
             ),
+          ),
+        if (_verified && widget.initialPlayUrl == null)
+          CatalogFilters(
+            key: ValueKey('verification-filters-${widget.sourceId}'),
+            categories: [
+              for (final category in _categories)
+                CatalogCategory(category.name, category.name),
+            ],
+            category: _selectedCategory,
+            onCategory: (name) {
+              final category = verificationResolveCategory(_categories, name);
+              setState(() => _selectedCategory = category.name);
+              unawaited(
+                _navigateAndExtract(category.url, '載入${category.name}…'),
+              );
+            },
+            onRetry: () {
+              final category = verificationResolveCategory(
+                _categories,
+                _selectedCategory,
+              );
+              unawaited(_navigateAndExtract(category.url, '重新載入目錄…'));
+            },
           ),
         Expanded(
           child: LayoutBuilder(
@@ -2272,14 +2810,8 @@ class _HumanVerificationCatalogViewState
                                           ),
                                           repository: widget.repository,
                                           subtitle: widget.config.name,
-                                          onTap: () {
-                                            if (_busy) return;
-                                            if (widget.debugOnPlay != null) {
-                                              widget.debugOnPlay!(card);
-                                            } else {
-                                              unawaited(_play(card));
-                                            }
-                                          },
+                                          onTap: () =>
+                                              unawaited(_openDetail(card)),
                                         );
                                       }, childCount: _cards.length),
                                     ),

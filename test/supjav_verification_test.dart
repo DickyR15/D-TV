@@ -1,12 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/catalog_browser.dart';
+import 'package:hgtv/detail_screen.dart';
 import 'package:hgtv/human_verification_browse.dart';
+import 'package:hgtv/models.dart';
 import 'package:hgtv/supjav_verification.dart';
 import 'package:hgtv/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fixtures.dart';
+
+class _CoverFixtureRepository extends FixtureRepository {
+  @override
+  Future<String> cover(Drama drama, {bool force = false}) async => '';
+}
 
 void main() {
   group('supjav verification allowlist', () {
@@ -261,17 +268,20 @@ void main() {
     final config = humanVerificationConfigs['jable']!;
 
     test('category chips and search path are registered', () {
-      // Chen 2026-12-20: only 全部/最新; the source-name chip showed
-      // the same catalog and was removed.
+      // Chen 2026-12-20 (superseding 全部/最新-only for both):
+      // chips mirror each website's navigation; these seeds
+      // (evidence-backed paths only) are replaced by the extracted
+      // site list on load.
       expect(config.categories.map((category) => category.name).toList(), [
-        '全部',
-        '最新',
+        '最新影片',
+        '熱門影片',
+        '中文字幕',
       ]);
       expect(
         humanVerificationConfigs['supjav']!.categories
             .map((category) => category.name)
             .toList(),
-        ['全部', '最新'],
+        ['最新更新', '熱門', '有碼', '無碼', '素人', '中文字幕', '英文字幕', '破壞版'],
       );
       expect(
         config.categories.every(
@@ -289,8 +299,30 @@ void main() {
         'https://jable.tv/videos/HND-765/',
       );
       final supjav = humanVerificationConfigs['supjav']!;
-      expect(supjav.detailUrl('abc-123'), 'https://supjav.blog/abc-123');
-      expect(supjav.detailUrl('/abc-123'), 'https://supjav.blog/abc-123');
+      // Canonical detail lives on supjav.com, never the blog mirror
+      // whose page is mostly external blogroll links.
+      expect(
+        supjav.detailUrl('abc-123'),
+        'https://supjav.com/zh/video/abc-123',
+      );
+      expect(
+        supjav.detailUrl('/zh/video/abc-123'),
+        'https://supjav.com/zh/video/abc-123',
+      );
+      expect(
+        supjav.detailUrl('video/abc-123'),
+        'https://supjav.com/zh/video/abc-123',
+      );
+      // Catalog-path source ids must not double the path segment.
+      expect(
+        config.detailUrl('/videos/HND-765/'),
+        'https://jable.tv/videos/HND-765/',
+      );
+      // A foreign/ad absolute address never passes through.
+      expect(
+        supjav.detailUrl('https://ads.example/zh/video/abc-123'),
+        'https://supjav.com/zh/video/abc-123',
+      );
     });
 
     test('navigation allowlist is jable-only plus the challenge host', () {
@@ -389,6 +421,9 @@ void main() {
       expect(lines, [
         'https://playrandom.click/embed/aaa',
         'https://supremejav.com/embed/bbb',
+        // Player-shaped path on an unknown host: rotated embed
+        // zone, fetch-parsed as text only, never navigated to.
+        'https://ads.example.com/embed/ccc',
       ]);
     });
 
@@ -573,42 +608,318 @@ void main() {
       expect(script, contains("f.src = 'about:blank'"));
     });
 
-    test('alternate supjav detail host maps both ways', () {
+    test('detail navigation is source-host only, blog excluded', () {
+      // No blog alternate any more: its detail page produced 43
+      // external blogroll candidates (Chen 2026-12-20 log).
       expect(
-        verificationAlternateDetailUrl(
+        verificationNavigationAllowed(config, 'https://supjav.blog/video/x'),
+        isFalse,
+      );
+      expect(
+        verificationDetailNavigationAllowed(
           config,
           'https://supjav.com/zh/video/abc-123',
         ),
-        'https://supjav.blog/video/abc-123',
+        isTrue,
       );
       expect(
-        verificationAlternateDetailUrl(
+        verificationDetailNavigationAllowed(
           config,
-          'https://supjav.blog/video/abc-123',
+          'https://playrandom.click/embed/aaa',
         ),
-        'https://supjav.com/zh/video/abc-123',
+        isFalse,
       );
       expect(
-        verificationAlternateDetailUrl(
-          humanVerificationConfigs['jable']!,
-          'https://jable.tv/videos/abc-123/',
+        verificationDetailNavigationAllowed(
+          config,
+          'https://ads.example/login',
         ),
-        isNull,
+        isFalse,
+      );
+      expect(
+        verificationIsSourceUrl(config, 'https://www.supjav.com/zh/'),
+        isTrue,
+      );
+      expect(
+        verificationIsSourceUrl(config, 'https://supjav.com.evil.example/'),
+        isFalse,
+      );
+    });
+
+    test('blogroll and external links never become embed lines', () {
+      final lines = verificationEmbedLines(
+        config,
+        [
+          'https://endlesshandbag.example/banner/1',
+          'https://playrandom.click/embed/aaa',
+        ],
+        [
+          // The 2026-12-20 blog-alternate junk shape: external
+          // sites' /video/ detail links and footer links.
+          'https://njavtv.blog/video/abc-123',
+          'https://missavtv.blog/video/abc-123',
+          'https://supjav.blog/video/abc-123',
+          'https://theporndude.example/video/abc-123',
+          'https://supjav.com/zh/category/x',
+          'https://supjav.fun/zh/video/abc-123',
+          'https://lk1.supremejav.com/embed/bbb',
+        ],
+        detailUrl: 'https://supjav.com/zh/video/abc-123',
+      );
+      expect(lines, [
+        'https://playrandom.click/embed/aaa',
+        'https://lk1.supremejav.com/embed/bbb',
+      ]);
+    });
+
+    test('embed lines are capped at single digits', () {
+      final lines = verificationEmbedLines(config, const [], [
+        for (var i = 0; i < 30; i++) 'https://rotated-$i.example/embed/$i',
+      ], detailUrl: 'https://supjav.com/zh/video/abc-123');
+      expect(lines.length, maxVerificationEmbedLines);
+      expect(lines.length, lessThan(10));
+    });
+  });
+
+  group('catalog pagination beyond the first pages', () {
+    final supjav = humanVerificationConfigs['supjav']!;
+    final jable = humanVerificationConfigs['jable']!;
+
+    test('stale next links are rejected, advancing ones kept', () {
+      // Chen 2026-12-20: supjav stopped at 80 titles claiming the
+      // catalog was finished. A self/stale next link must not end
+      // pagination; derivation takes over instead.
+      expect(
+        verificationSanitizedNextUrl(supjav, 'https://supjav.com/zh/', 1),
+        'https://supjav.com/zh/',
+      );
+      expect(
+        verificationSanitizedNextUrl(
+          supjav,
+          'https://supjav.com/zh/?page=1',
+          1,
+        ),
+        '',
+      );
+      expect(
+        verificationSanitizedNextUrl(
+          supjav,
+          'https://supjav.com/zh/?page=2',
+          2,
+        ),
+        '',
+      );
+      expect(
+        verificationSanitizedNextUrl(
+          supjav,
+          'https://supjav.com/zh/?page=3',
+          2,
+        ),
+        'https://supjav.com/zh/?page=3',
+      );
+      expect(
+        verificationSanitizedNextUrl(
+          supjav,
+          'https://ads.example/zh/?page=3',
+          2,
+        ),
+        '',
+      );
+      expect(
+        verificationSanitizedNextUrl(
+          jable,
+          'https://jable.tv/categories/x/?from=2',
+          1,
+        ),
+        'https://jable.tv/categories/x/?from=2',
+      );
+    });
+
+    test('derived pages keep advancing past 80 titles', () {
+      // 20-40 titles per page: page 5+ must still derive cleanly
+      // for supjav and jable site categories alike.
+      expect(
+        verificationNextPageUrl(supjav, 'https://supjav.com/zh/', 5),
+        'https://supjav.com/zh/?page=5',
+      );
+      expect(
+        verificationNextPageUrl(
+          jable,
+          'https://jable.tv/categories/chinese-subtitle/',
+          5,
+        ),
+        'https://jable.tv/categories/chinese-subtitle/5/',
+      );
+      // supjav archives page by /page/N; landing/search by ?page=N.
+      expect(
+        verificationNextPageUrl(
+          supjav,
+          'https://supjav.com/zh/category/censored-jav',
+          2,
+        ),
+        'https://supjav.com/zh/category/censored-jav/page/2',
+      );
+      expect(
+        verificationNextPageUrl(supjav, 'https://supjav.com/zh/popular', 3),
+        'https://supjav.com/zh/popular/page/3',
+      );
+      expect(verificationListingPageNumber('https://supjav.com/zh/?page=5'), 5);
+      expect(verificationListingPageNumber('https://jable.tv/hot/3/'), 3);
+      expect(verificationListingPageNumber('https://supjav.com/zh/'), isNull);
+    });
+
+    test('stale previous-page DOM never satisfies a page load', () {
+      // The pagination killer: extraction during navigation still
+      // shows page 1; accepting it deduplicates to added=0 and
+      // reads as "catalog finished".
+      expect(
+        verificationExtractionMatchesTarget(
+          supjav,
+          {'url': 'https://supjav.com/zh/'},
+          'https://supjav.com/zh/?page=2',
+          2,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationExtractionMatchesTarget(
+          supjav,
+          {'url': 'https://supjav.com/zh/?page=2'},
+          'https://supjav.com/zh/?page=2',
+          2,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationExtractionMatchesTarget(
+          jable,
+          {'url': 'https://jable.tv/categories/x/2/'},
+          'https://jable.tv/categories/x/2/',
+          2,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationExtractionMatchesTarget(
+          jable,
+          {'url': 'https://jable.tv/latest-updates/1/'},
+          'https://jable.tv/latest-updates/',
+          1,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationExtractionMatchesTarget(
+          supjav,
+          {'url': 'https://ads.example/zh/?page=2'},
+          'https://supjav.com/zh/?page=2',
+          2,
+        ),
+        isFalse,
       );
     });
   });
 
+  group('jable site categories', () {
+    final config = humanVerificationConfigs['jable']!;
+
+    test('extracted nav categories dedupe in site order', () {
+      final categories = verificationSiteCategories(config, [
+        {'name': '首頁', 'url': 'https://jable.tv/'},
+        {'name': '最新影片', 'url': 'https://jable.tv/latest-updates/'},
+        {'name': '熱門影片', 'url': 'https://jable.tv/hot/'},
+        {
+          'name': '中文字幕',
+          'url': 'https://jable.tv/categories/chinese-subtitle/',
+        },
+        // Footer repeats and a same-name alias: one chip only.
+        {'name': '最新影片', 'url': 'https://jable.tv/latest-updates/'},
+        {'name': '中文字幕', 'url': 'https://jable.tv/categories/chinese-subtitle'},
+        {'name': 'Jable', 'url': 'https://jable.tv/categories/jable/'},
+        {'name': '外站', 'url': 'https://ads.example/categories/x/'},
+      ]);
+      expect(categories.map((c) => c.name).toList(), ['最新影片', '熱門影片', '中文字幕']);
+    });
+
+    test('too few extracted categories keep the seed', () {
+      expect(
+        verificationSiteCategories(config, [
+          {'name': '最新影片', 'url': 'https://jable.tv/latest-updates/'},
+        ]),
+        isEmpty,
+      );
+    });
+
+    test('legacy 全部/最新 selection downgrades without error', () {
+      final categories = config.categories;
+      expect(verificationResolveCategory(categories, '全部').name, '最新影片');
+      expect(verificationResolveCategory(categories, '最新').name, '最新影片');
+      expect(verificationResolveCategory(categories, '熱門影片').name, '熱門影片');
+      expect(verificationResolveCategory(categories, '不存在的分類').name, '最新影片');
+    });
+  });
+
+  group('supjav site categories', () {
+    final config = humanVerificationConfigs['supjav']!;
+
+    test('extracted menu dedupes, drops language and blogroll', () {
+      final categories = verificationSiteCategories(config, [
+        {'name': 'English', 'url': 'https://supjav.com/en/'},
+        {'name': '中文', 'url': 'https://supjav.com/zh/'},
+        {'name': '日本語', 'url': 'https://supjav.com/ja/'},
+        {'name': '熱門', 'url': 'https://supjav.com/zh/popular'},
+        {'name': '有碼', 'url': 'https://supjav.com/zh/category/censored-jav'},
+        {'name': '無碼', 'url': 'https://supjav.com/zh/category/uncensored-jav'},
+        {'name': '素人', 'url': 'https://supjav.com/zh/category/amateur'},
+        {
+          'name': '中文字幕',
+          'url': 'https://supjav.com/zh/category/chinese-subtitles',
+        },
+        // Footer repeat + external blogroll: never chips.
+        {'name': '有碼', 'url': 'https://supjav.com/zh/category/censored-jav/'},
+        {'name': '外站', 'url': 'https://njavtv.blog/category/x'},
+        {'name': 'supjav', 'url': 'https://supjav.com/zh/category/supjav'},
+      ]);
+      expect(categories.map((c) => c.name).toList(), [
+        '熱門',
+        '有碼',
+        '無碼',
+        '素人',
+        '中文字幕',
+      ]);
+    });
+
+    test('legacy 全部/最新 downgrades to 最新更新', () {
+      expect(verificationResolveCategory(config.categories, '全部').name, '最新更新');
+      expect(verificationResolveCategory(config.categories, '最新').name, '最新更新');
+      expect(verificationResolveCategory(config.categories, '無碼').name, '無碼');
+    });
+  });
+
   group('embedded catalog on the browse page', () {
-    testWidgets('chips are 全部/最新 and play returns to the grid', (tester) async {
+    testWidgets('no in-catalog search or loaded-count, tap opens detail page', (
+      tester,
+    ) async {
       SharedPreferences.setMockInitialValues({});
       final preferences = await SharedPreferences.getInstance();
-      VerificationCard? played;
+      final store = testStore(preferences);
+      // As on Chen's device: the restricted source is unlocked and
+      // enabled, so its detail page is allowed to open.
+      await store.saveProfile(
+        id: 'default',
+        name: '管理員',
+        sources: const [],
+        download: true,
+        pin: 'source-pass-123',
+      );
+      await store.unlockAdvancedSources('source-pass-123');
+      await store.setSourceEnabled('supjav', true);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: HumanVerificationCatalogView(
-              repository: FixtureRepository(),
-              store: testStore(preferences),
+              repository: _CoverFixtureRepository(),
+              store: store,
               sourceId: 'supjav',
               debugInitialCards: const [
                 VerificationCard(
@@ -618,18 +929,28 @@ void main() {
                   duration: '1:23:45',
                 ),
               ],
-              debugOnPlay: (card) => played = card,
             ),
           ),
         ),
       );
       await tester.pump();
-      expect(find.text('全部'), findsOneWidget);
-      expect(find.text('最新'), findsOneWidget);
+      // supjav site-menu seed chips, no 全部/最新, no site name.
+      expect(find.text('最新更新'), findsOneWidget);
+      expect(find.text('熱門'), findsOneWidget);
+      expect(find.text('有碼'), findsOneWidget);
+      expect(find.text('全部'), findsNothing);
       expect(find.text('SupJav'), findsNothing);
-      // Same DTV catalog card as other sources: DramaTile with the
-      // duration as poster badge and the source as subtitle, never
-      // the duration as title (Chen 2026-12-20 Jable regression).
+      // Chen 2026-12-20: search is the 瀏覽 page header search
+      // only — no second search field, no 已載入 N 部 line.
+      expect(find.byType(TextField), findsNothing);
+      expect(find.textContaining('已載入'), findsNothing);
+      expect(find.textContaining('目錄已載入'), findsNothing);
+      // Verified catalog shows no verification page/status at all:
+      // success auto-lands on the DTV poster grid (Chen 2026-12-20).
+      expect(find.textContaining('驗證'), findsNothing);
+      // Same DTV catalog card as other sources: DramaTile with
+      // the duration as poster badge and the source as subtitle,
+      // never the duration as title.
       expect(find.byType(DramaTile), findsOneWidget);
       expect(find.text('ABC-123 測試作品'), findsWidgets);
       expect(find.text('1:23:45'), findsOneWidget);
@@ -643,12 +964,52 @@ void main() {
             .first,
       );
       expect(aspect.aspectRatio, closeTo(2 / 3, 0.001));
+      // Tap goes to the shared DTV detail page first (poster /
+      // title / 共1集 / 播放), not straight into resolution.
       await tester.tap(find.byType(DramaTile));
-      await tester.pump();
-      expect(played?.title, 'ABC-123 測試作品');
-      // Returning from playback lands on the same catalog grid.
+      await tester.pumpAndSettle();
+      expect(find.byType(DetailScreen), findsOneWidget);
+      expect(find.textContaining('共 1 集'), findsWidgets);
+      expect(find.text('播放'), findsOneWidget);
+      // Back returns to the same catalog grid.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(DetailScreen), findsNothing);
       expect(find.byType(DramaTile), findsOneWidget);
-      expect(find.text('全部'), findsOneWidget);
+      expect(find.text('最新更新'), findsOneWidget);
+    });
+
+    testWidgets('jable chips start from the site-category seed', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HumanVerificationCatalogView(
+              repository: _CoverFixtureRepository(),
+              store: testStore(preferences),
+              sourceId: 'jable',
+              debugInitialCards: const [
+                VerificationCard(
+                  'ABC-123 測試作品',
+                  'https://jable.tv/videos/abc-123/',
+                  '',
+                  duration: '1:23:45',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('最新影片'), findsOneWidget);
+      expect(find.text('熱門影片'), findsOneWidget);
+      expect(find.text('中文字幕'), findsOneWidget);
+      expect(find.text('全部'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.textContaining('已載入'), findsNothing);
     });
   });
 }

@@ -1157,3 +1157,135 @@ func TestCZCatalogSuccessCacheFallbackOnWAF(t *testing.T) {
 		t.Fatalf("WAF fallback = %d items, %v; want cached %d", len(cached), err, len(items))
 	}
 }
+
+// Regression (Chen, Windows #2948, 2026-12-20): only 全部/豆瓣Top250
+// catalogs loaded; every deep category failed. When both proven
+// address forms 404, discovery from the homepage navigation must
+// run immediately — not after the full host/agent matrix burst —
+// and the discovered path is cached for the next load.
+func TestCZCatalogEarlyDiscoveryAndCache(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/":
+			w.Write([]byte(`<html><body><nav>
+				<a href="/zuixindianying">最新电影</a>
+				<a href="/hanguoju">韩剧</a>
+				</nav></body></html>`))
+		case "/hanguoju":
+			w.Write([]byte(czGenericCardFixture))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/hj", "", server.URL, czTestJar(t))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("early discovery = %d items, %v", len(items), err)
+	}
+	mu.Lock()
+	first := append([]string(nil), paths...)
+	paths = nil
+	mu.Unlock()
+	want := []string{
+		"/movie_bt/movie_bt_series/hj",
+		"/movie_bt/movie_bt_series/hj/page/1",
+		"/",
+		"/hanguoju",
+	}
+	if strings.Join(first, " ") != strings.Join(want, " ") {
+		t.Fatalf("request order = %v, want %v (no matrix burst before discovery)", first, want)
+	}
+	// Second load goes straight to the discovered path.
+	items, _, err = downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/hj", "", server.URL, czTestJar(t))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("cached discovery = %d items, %v", len(items), err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != 1 || paths[0] != "/hanguoju" {
+		t.Fatalf("cached load requests = %v, want single discovered path", paths)
+	}
+}
+
+// A WAF refusal on every combination stops after a bounded number
+// of attempts instead of walking the whole matrix.
+func TestCZCatalogBlockedStopsEarly(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`<html>safeline</html>`))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	_, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/mj", "", server.URL, czTestJar(t))
+	if err == nil {
+		t.Fatal("blocked catalog must error")
+	}
+	if got := requests.Load(); got > 4 {
+		t.Fatalf("blocked catalog made %d requests, want bounded", got)
+	}
+}
+
+// Regression (Chen, #2948): 豆瓣Top250 titles' line answered
+// playlist-OK but segment-403 while 全部 titles played. A 403
+// segment retries with alternate referer/UA combinations, and a
+// stream harvested from an embed frame carries the embed page as
+// its referer.
+func TestCZResolve403HeaderCombosAndEmbedReferer(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/play/old-1-1.html":
+			w.Write([]byte(`<html><script>var p={"url":"` + server.URL + `/old/index.m3u8"};</script></html>`))
+		case "/old/index.m3u8":
+			w.Write([]byte("#EXTM3U\n#EXTINF:10,\nseg1.ts\n#EXT-X-ENDLIST\n"))
+		case "/old/seg1.ts":
+			// Segment is referer-bound to the site root.
+			if r.Header.Get("Referer") != server.URL+"/" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Write([]byte("segment"))
+		case "/play/embed-1-1.html":
+			w.Write([]byte(`<html><iframe src="` + server.URL + `/player/frame.html"></iframe></html>`))
+		case "/player/frame.html":
+			w.Write([]byte(`<html><script>var p={"url":"` + server.URL + `/emb/index.m3u8"};</script></html>`))
+		case "/emb/index.m3u8":
+			w.Write([]byte("#EXTM3U\n#EXTINF:10,\nseg1.ts\n#EXT-X-ENDLIST\n"))
+		case "/emb/seg1.ts":
+			if r.Header.Get("Referer") != server.URL+"/player/frame.html" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Write([]byte("segment"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	downloader := &Downloader{client: &http.Client{}}
+	media, err := downloader.resolveCZMediaFrom(context.Background(), Task{Chapter: Chapter{
+		Source: sourceCZ, PageURL: server.URL + "/play/old-1-1.html",
+	}}, server.URL, czTestJar(t))
+	if err != nil || media.URL != server.URL+"/old/index.m3u8" ||
+		media.Referer != server.URL+"/" {
+		t.Fatalf("403 combo resolve = %+v, %v; want root-referer success", media, err)
+	}
+	media, err = downloader.resolveCZMediaFrom(context.Background(), Task{Chapter: Chapter{
+		Source: sourceCZ, PageURL: server.URL + "/play/embed-1-1.html",
+	}}, server.URL, czTestJar(t))
+	if err != nil || media.URL != server.URL+"/emb/index.m3u8" ||
+		media.Referer != server.URL+"/player/frame.html" {
+		t.Fatalf("embed referer resolve = %+v, %v", media, err)
+	}
+}

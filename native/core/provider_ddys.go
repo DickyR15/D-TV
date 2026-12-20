@@ -66,17 +66,18 @@ var ddysMirrorBaseURLs = []string{
 }
 
 var (
-	ddysIDPattern       = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._-]{0,127}$`)
-	ddysMP4Pattern      = regexp.MustCompile(`(?i)https?://[^"'<>\s]+\.(?:mp4|m4v|webm)(?:\?[^"'<>\s]*)?`)
-	ddysYearPattern     = regexp.MustCompile(`(?:19|20)[0-9]{2}`)
-	ddysScorePattern    = regexp.MustCompile(`(?:豆瓣)?(?:評分|评分)\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)`)
-	ddysCardScorePat    = regexp.MustCompile(`(?:^|[\s·|/])([0-9]\.[0-9])(?:\s*分)?(?:$|[\s·|/])`)
-	ddysDoubanIDPattern = regexp.MustCompile(`(?i)(?:douban\.com/subject/|豆瓣\s*(?:ID|id)?\s*[:：]?\s*)([0-9]{5,})`)
-	ddysIMDbPattern     = regexp.MustCompile(`(?i)\btt[0-9]{7,}\b`)
-	ddysLinesPattern    = regexp.MustCompile(`([0-9]+)\s*(?:條|条)?\s*(?:線路|线路|播放源)`)
-	ddysIframePattern   = regexp.MustCompile(`(?is)<iframe\b[^>]*\b(?:data-lazy-src|data-src|src)\s*=\s*['"]([^'"]+)['"]`)
-	ddysAnchorHrefPat   = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*['"]([^'"]+)['"]`)
-	ddysHTTPStatusPat   = regexp.MustCompile(`HTTP\s+([0-9]{3})`)
+	ddysIDPattern            = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._-]{0,127}$`)
+	ddysMP4Pattern           = regexp.MustCompile(`(?i)https?://[^"'<>\s]+\.(?:mp4|m4v|webm)(?:\?[^"'<>\s]*)?`)
+	ddysRelativeMediaPattern = regexp.MustCompile("(?i)[\"']((?:/|//)[^\"'<>\\s]+\\.(?:m3u8|mp4|m4v|webm)(?:\\?[^\"'<>\\s]*)?)[\"']")
+	ddysYearPattern          = regexp.MustCompile(`(?:19|20)[0-9]{2}`)
+	ddysScorePattern         = regexp.MustCompile(`(?:豆瓣)?(?:評分|评分)\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)`)
+	ddysCardScorePat         = regexp.MustCompile(`(?:^|[\s·|/])([0-9]\.[0-9])(?:\s*分)?(?:$|[\s·|/])`)
+	ddysDoubanIDPattern      = regexp.MustCompile(`(?i)(?:douban\.com/subject/|豆瓣\s*(?:ID|id)?\s*[:：]?\s*)([0-9]{5,})`)
+	ddysIMDbPattern          = regexp.MustCompile(`(?i)\btt[0-9]{7,}\b`)
+	ddysLinesPattern         = regexp.MustCompile(`([0-9]+)\s*(?:條|条)?\s*(?:線路|线路|播放源)`)
+	ddysIframePattern        = regexp.MustCompile(`(?is)<iframe\b[^>]*\b(?:data-lazy-src|data-src|src)\s*=\s*['"]([^'"]+)['"]`)
+	ddysAnchorHrefPat        = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*['"]([^'"]+)['"]`)
+	ddysHTTPStatusPat        = regexp.MustCompile(`HTTP\s+([0-9]{3})`)
 	// A pure play-line label: 播放源1 / 播放來源 2 / 線路3 / 第1線路 /
 	// line 1. The number is the line number, never an episode number.
 	ddysPureLineLabelPat = regexp.MustCompile(`(?i)^\s*(?:(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[-_#]?\s*(?:[0-9]+|[一二三四五六七八九十]+)?|第\s*[0-9一二三四五六七八九十]+\s*(?:條|条)?\s*(?:線路|线路))\s*$`)
@@ -541,6 +542,31 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 		var drama Drama
 		haveDrama := false
 		var chapters []Chapter
+		// sourcesAnswered/htmlAnswered record that a document which
+		// should carry playable sources actually answered; only then
+		// may an empty chapter list be reported as "no online
+		// source" instead of a transient failure.
+		sourcesAnswered, htmlAnswered := false, false
+		// needsMoreChapters: a single chapter for a work the API
+		// itself calls multi-episode (or a series/variety type) is
+		// the line-level partial answer Chen saw on 《家族計畫》
+		// (每季只有 1 集） — keep looking instead of stopping at 1.
+		needsMoreChapters := func() bool {
+			if len(chapters) == 0 {
+				return true
+			}
+			if len(chapters) > 1 || !haveDrama {
+				return false
+			}
+			if count, ok := drama.EpisodeCount.(int); ok && count > 1 {
+				return true
+			}
+			switch drama.TypeName {
+			case "電視劇", "綜藝", "動漫", "紀錄片":
+				return true
+			}
+			return false
+		}
 		// Strategy 1: API movie (+ embedded sources), then API sources.
 		body, err := d.ddysFetch(ctx, ddysAPIMovieURL(base, id), detailURL)
 		if err == nil {
@@ -551,26 +577,32 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 		} else {
 			record(base, err)
 		}
-		if haveDrama && len(chapters) == 0 {
+		if haveDrama && needsMoreChapters() {
 			body, err = d.ddysFetch(ctx, ddysAPISourcesURL(base, id), detailURL)
 			if err == nil {
-				chapters = ddysChaptersFromJSON(body, base, id, detailURL)
+				if _, isJSON := ddysDecodeJSON(body); isJSON {
+					sourcesAnswered = true
+				}
+				if richer := ddysChaptersFromJSON(body, base, id, detailURL); len(richer) > len(chapters) {
+					chapters = richer
+				}
 			} else {
 				record(base, err)
 			}
 		}
 		// Strategy 2: HTML detail page — full fallback, or metadata /
 		// chapter enrichment when the API answer was partial.
-		if !haveDrama || len(chapters) == 0 {
+		if !haveDrama || needsMoreChapters() {
 			body, err = d.ddysFetch(ctx, detailURL, base+"/")
 			if err == nil {
 				if htmlDrama, htmlChapters, ok := parseDDYSDetailHTML(body, base, id); ok {
+					htmlAnswered = true
 					if !haveDrama {
 						drama, haveDrama = htmlDrama, true
 					} else {
 						drama = ddysMergeDrama(drama, htmlDrama)
 					}
-					if len(chapters) == 0 {
+					if len(htmlChapters) > len(chapters) {
 						chapters = htmlChapters
 					}
 				}
@@ -581,7 +613,32 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 		if haveDrama {
 			if len(chapters) == 0 {
 				chapters = []Chapter{ddysFallbackChapter(id, detailURL)}
+				if sourcesAnswered || htmlAnswered {
+					drama = ddysMarkNoOnlineSource(drama)
+				}
 			}
+			// Poster-pattern extension variants as cover fallbacks:
+			// some titles' poster is .jpg/.png, not .webp, and the
+			// guessed .webp then 404s into a blank poster (Chen:
+			// 《陳子昂》海報不顯示）. Candidates only — the cover
+			// repair path tries them when the primary fails.
+			if cover, _ := drama.Cover.(string); cover == ddysPosterURL(id) {
+				for _, ext := range []string{".jpg", ".png"} {
+					variant := "https://img.ddys.io/movies/" + url.PathEscape(id) + ext
+					found := false
+					for _, candidate := range drama.CoverCandidates {
+						if candidate == variant {
+							found = true
+						}
+					}
+					if !found {
+						drama.CoverCandidates = append(drama.CoverCandidates, variant)
+					}
+				}
+			}
+			drama.Desc = ddysCleanShareText(drama.Desc)
+			drama.Intro = drama.Desc
+			drama.Tags = ddysCleanShareList(drama.Tags)
 			drama.TotalEpisode = len(chapters)
 			drama.EpisodeCount = len(chapters)
 			return drama, chapters, nil
@@ -599,6 +656,95 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 	return Drama{}, nil, errors.New("低端影視詳情頁缺少作品標題，請稍後重試")
 }
 
+// ddysNoOnlineSourceTag marks a work whose detail/sources documents
+// answered successfully but carried no playable online source (only
+// netdisk/download resources, or no source at all). The detail page
+// shows it as a tag/notice instead of letting playback fail cold
+// (Chen, 2026-12-20: 《陳子昂》《洛陽味道》沒有可用的播放網址）.
+const ddysNoOnlineSourceTag = "目前沒有線上播放來源"
+
+// ddysMarkNoOnlineSource labels a work the site answered for but
+// offers no online source for (netdisk-only or none), so the
+// detail page says so instead of playback failing cold.
+func ddysMarkNoOnlineSource(drama Drama) Drama {
+	drama.Remark = ddysNoOnlineSourceTag
+	drama.Tags = append([]string{ddysNoOnlineSourceTag},
+		ddysCleanShareList(drama.Tags)...)
+	note := ddysNoOnlineSourceTag + "（站方可能僅提供網盤資源）"
+	if drama.Desc == "" {
+		drama.Desc = note
+	} else if !strings.Contains(drama.Desc, ddysNoOnlineSourceTag) {
+		drama.Desc = note + "\n\n" + drama.Desc
+	}
+	drama.Intro = drama.Desc
+	return drama
+}
+
+var (
+	// Share/ad chrome the detail page mixes into the flattened text
+	// right after 主演 (Chen, 2026-12-20: 主演混入 分享/複製連結/X/
+	// Telegram/Facebook/Pinterest/收藏/AD AD, and a bare AD at the
+	// left of 《洛陽味道》). These tokens are never cast, genre or
+	// synopsis content.
+	ddysShareTokenPattern = regexp.MustCompile(`(?i)(?:分享|複製連結|复制链接|複製鏈接|复制链接|telegram|facebook|pinterest|twitter|whatsapp|收藏|加入書籤|加入书签)`)
+	ddysADTokenPattern    = regexp.MustCompile(`(?i)(?:^|[\s·|/：:，,、\-—])(?:AD|廣告|广告)(?:$|[\s·|/：:，,、\-—])`)
+	ddysXTokenPattern     = regexp.MustCompile(`(?:^|\s)X(?:\s|$)`)
+)
+
+// ddysCleanShareText strips share-button and ad-slot text from a
+// metadata field or synopsis. Field values lose every share/AD
+// token; a synopsis additionally loses the trailing share block
+// (everything from the first share marker that is followed by
+// another share/social token) so real prose before it survives.
+func ddysCleanShareText(value string) string {
+	if strings.Contains(value, "\n") {
+		// Preserve the 又名/導演/主演 line structure of a synopsis.
+		var lines []string
+		for _, line := range strings.Split(value, "\n") {
+			if cleaned := ddysCleanShareText(line); cleaned != "" {
+				lines = append(lines, cleaned)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	value = adultClean(value)
+	if value == "" {
+		return ""
+	}
+	if index := ddysShareTokenPattern.FindStringIndex(value); index != nil {
+		tail := value[index[0]:]
+		if len(ddysShareTokenPattern.FindAllString(tail, -1)) >= 2 ||
+			ddysXTokenPattern.MatchString(tail) {
+			value = strings.TrimSpace(value[:index[0]])
+		}
+	}
+	hadShareChrome := ddysShareTokenPattern.MatchString(value) ||
+		ddysADTokenPattern.MatchString(value)
+	value = ddysShareTokenPattern.ReplaceAllString(value, " ")
+	if hadShareChrome {
+		// The share row's X (Twitter) button; a lone X in a real
+		// title/cast value without share chrome is kept.
+		value = ddysXTokenPattern.ReplaceAllString(value, " ")
+	}
+	for ddysADTokenPattern.MatchString(value) {
+		value = ddysADTokenPattern.ReplaceAllString(value, " ")
+	}
+	value = adultClean(value)
+	return strings.Trim(value, "·・|/：:，,、-— ")
+}
+
+// ddysCleanShareList cleans a name/tag list, dropping entries that
+// are only share/ad chrome.
+func ddysCleanShareList(values []string) []string {
+	var out []string
+	for _, value := range values {
+		if cleaned := ddysCleanShareText(value); cleaned != "" {
+			out = append(out, cleaned)
+		}
+	}
+	return out
+}
+
 func ddysFallbackChapter(id, detailURL string) Chapter {
 	return Chapter{
 		ID:             providerChapterID(sourceDDYS, id, "main"),
@@ -612,13 +758,43 @@ func ddysFallbackChapter(id, detailURL string) Chapter {
 }
 
 func ddysMergeDrama(primary, extra Drama) Drama {
+	// Clean before comparing lengths: the HTML synopsis used to win
+	// precisely because share/AD chrome made it longer than the API
+	// synopsis (Chen, 2026-12-20).
+	primary.Desc = ddysCleanShareText(primary.Desc)
+	extra.Desc = ddysCleanShareText(extra.Desc)
 	if primary.Desc == "" || len([]rune(extra.Desc)) > len([]rune(primary.Desc)) {
-		primary.Desc, primary.Intro = extra.Desc, extra.Intro
+		primary.Desc, primary.Intro = extra.Desc, extra.Desc
+	} else {
+		primary.Intro = primary.Desc
 	}
 	if cover, _ := primary.Cover.(string); cover == "" {
 		primary.Cover, primary.CoverURL = extra.Cover, extra.CoverURL
-		primary.CoverCandidates = extra.CoverCandidates
 	}
+	// Union cover candidates from both documents: a primary cover
+	// that 404s (Chen: 《陳子昂》海報不顯示） must still fall back to
+	// the HTML og:image / poster <img> instead of showing nothing.
+	{
+		seen := map[string]bool{}
+		var candidates []string
+		primaryCover, _ := primary.Cover.(string)
+		extraCover, _ := extra.Cover.(string)
+		for _, candidate := range append(
+			append([]string{extraCover}, extra.CoverCandidates...),
+			primary.CoverCandidates...) {
+			candidate = strings.TrimSpace(candidate)
+			if candidate != "" && candidate != primaryCover && !seen[candidate] {
+				seen[candidate] = true
+				candidates = append(candidates, candidate)
+			}
+		}
+		if len(candidates) > 8 {
+			candidates = candidates[:8]
+		}
+		primary.CoverCandidates = candidates
+	}
+	primary.Tags = ddysCleanShareList(primary.Tags)
+	extra.Tags = ddysCleanShareList(extra.Tags)
 	if primary.Score == "" {
 		primary.Score = extra.Score
 	}
@@ -713,7 +889,7 @@ func ddysMapStrings(object map[string]any, keys ...string) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(text string) {
-		text = adultClean(text)
+		text = ddysCleanShareText(text)
 		if text != "" && !seen[text] {
 			seen[text] = true
 			out = append(out, text)
@@ -938,8 +1114,8 @@ func ddysDramaFromJSONObject(object map[string]any, base string) (Drama, int, bo
 	if typeName != "" {
 		score++
 	}
-	desc := providerHTMLPlainText(ddysMapString(normalized,
-		"description", "desc", "intro", "synopsis", "overview", "summary", "plot", "content"))
+	desc := ddysCleanShareText(providerHTMLPlainText(ddysMapString(normalized,
+		"description", "desc", "intro", "synopsis", "overview", "summary", "plot", "content")))
 	if desc != "" {
 		score += 2
 	}
@@ -1398,8 +1574,41 @@ func ddysChaptersFromJSON(body, base, id, detailURL string) []Chapter {
 				"streamurl", "m3u8", "m3u8_url", "mp4", "mp4_url", "hls", "hls_url",
 				"video", "embed", "embed_url", "iframe", "iframe_url", "player",
 				"player_url", "play", "watch_url", "url", "link", "href", "file",
-				"src", "source_url")
+				"src", "source_url", "address", "link_url", "target_url",
+				"play_link", "watch", "stream", "file_url", "media_url", "media")
+			if rawURL == "" {
+				// Embed/player HTML carried in a code field:
+				// {"embed_code": "<iframe src=...>"}.
+				if code := ddysMapString(normalized,
+					"embed_code", "player_code", "iframe_code", "html", "code"); code != "" {
+					if match := ddysIframePattern.FindStringSubmatch(code); len(match) > 1 {
+						rawURL = match[1]
+					} else if candidates := ddysMediaCandidates(code, base); len(candidates) > 0 {
+						rawURL = candidates[0]
+					}
+				}
+			}
+			// An explicit episode-number field beside a pure line
+			// label ({"name":"播放源1","episode":3,"url":...}) is
+			// the episode identity; without it every episode of a
+			// series collapses into one line chapter (Chen:
+			// 《家族計畫》每季只有 1 集）.
 			if rawURL != "" {
+				if _, isLine := ddysLineLabelName(label); isLine || label == "" ||
+					ikanbotQualityOnlyLabel(label) {
+					for _, key := range []string{"episode", "episode_number",
+						"episode_no", "ep", "ep_number", "number", "index",
+						"sort", "seq", "episode_index"} {
+						if number, err := strconv.Atoi(ddysMapString(normalized, key)); err == nil &&
+							number > 0 && number < 100000 {
+							if _, isLine := ddysLineLabelName(label); isLine && ownLine == "" {
+								ownLine = label
+							}
+							label = fmt.Sprintf("第%d集", number)
+							break
+						}
+					}
+				}
 				add(label, firstNonEmpty(ownLine, line), rawURL)
 			}
 			childLine := firstNonEmpty(ownLine, line)
@@ -1529,6 +1738,56 @@ func ddysCandidateRank(candidate ddysEpisodeCandidate) int {
 // along as variants of the first episode instead of becoming fake
 // episodes of their own.
 func ddysBuildChapters(id, detailURL string, candidates []ddysEpisodeCandidate) []Chapter {
+	// A pure line label repeated on the SAME line with distinct
+	// URLs cannot be that line's single movie entry — it is a flat
+	// per-episode list whose entries carry only the line name
+	// (Chen, 2026-12-20: 《家族計畫》每季只有 1 集）. Number those
+	// entries by their position within the line so each becomes an
+	// episode and the other lines' same-position entries merge as
+	// variants. A movie's distinct 播放源1/2/3 (one entry per line)
+	// is untouched.
+	{
+		lineCounts := map[string]int{}
+		lineOf := func(candidate ddysEpisodeCandidate) (string, bool) {
+			label := adultClean(candidate.Label)
+			if name, isLine := ddysLineLabelName(label); isLine {
+				return firstNonEmpty(adultClean(candidate.Line), name), true
+			}
+			if (label == "" || ikanbotQualityOnlyLabel(label)) &&
+				adultClean(candidate.Line) != "" {
+				return adultClean(candidate.Line), true
+			}
+			return "", false
+		}
+		seen := map[string]bool{}
+		for _, candidate := range candidates {
+			if candidate.URL == "" || seen[candidate.URL] {
+				continue
+			}
+			seen[candidate.URL] = true
+			if line, ok := lineOf(candidate); ok {
+				lineCounts[line]++
+			}
+		}
+		positions := map[string]int{}
+		seen = map[string]bool{}
+		for index := range candidates {
+			candidate := &candidates[index]
+			if candidate.URL == "" || seen[candidate.URL] {
+				continue
+			}
+			seen[candidate.URL] = true
+			line, ok := lineOf(*candidate)
+			if !ok || lineCounts[line] < 2 {
+				continue
+			}
+			positions[line]++
+			if candidate.Line == "" {
+				candidate.Line = line
+			}
+			candidate.Label = fmt.Sprintf("第%d集", positions[line])
+		}
+	}
 	type group struct {
 		identity string
 		episode  int
@@ -1945,6 +2204,111 @@ func ddysTextField(text string, labels []string, stopLabels []string) string {
 	return ""
 }
 
+// ddysDetailCover collects poster candidates from the detail page:
+// og/twitter image first, then poster-like <img> elements (lazy-load
+// attributes and srcset included), then the img.ddys.io pattern and
+// its extension variants. Chen's 《陳子昂》 showed no poster when
+// only og:image + the guessed .webp were consulted; a page <img>
+// that actually renders on the site is the ground truth.
+func ddysDetailCover(body string, document *htmlnet.Node, base, id string) (string, []string) {
+	type scored struct {
+		address string
+		score   int
+		order   int
+	}
+	var choices []scored
+	seen := map[string]bool{}
+	order := 0
+	add := func(raw string, score int) {
+		address := adultSafeImageURL(base, raw)
+		if address == "" || seen[address] {
+			return
+		}
+		if adultImageCandidateScore(address, 0, 0, "") < 0 {
+			return
+		}
+		seen[address] = true
+		order++
+		choices = append(choices, scored{address, score, order})
+	}
+	add(adultMetaValue(body, "og:image"), 100)
+	add(adultMetaValue(body, "twitter:image"), 95)
+	for _, node := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "img"
+	}) {
+		context := strings.ToLower(providerHTMLAttr(node, "class") + " " +
+			providerHTMLAttr(node, "alt") + " " + providerHTMLAttr(node, "id"))
+		for _, marker := range []string{"logo", "icon", "avatar", "share",
+			"social", "qr", "banner", "ad-", "-ad", "advert"} {
+			if strings.Contains(context, marker) {
+				context = ""
+				break
+			}
+		}
+		if context == "" && providerHTMLAttr(node, "class") != "" {
+			continue
+		}
+		score := 10
+		for _, marker := range []string{"poster", "cover", "thumb"} {
+			if strings.Contains(context, marker) {
+				score += 40
+			}
+		}
+		for _, attr := range []string{"data-src", "data-original", "data-lazy-src", "src"} {
+			raw := strings.TrimSpace(providerHTMLAttr(node, attr))
+			if raw == "" || strings.HasPrefix(strings.ToLower(raw), "data:") {
+				continue
+			}
+			bonus := 0
+			if strings.Contains(raw, "img.ddys.io") || strings.Contains(raw, id) {
+				bonus = 30
+			}
+			add(raw, score+bonus)
+			break
+		}
+		if srcset := providerHTMLAttr(node, "srcset"); srcset != "" {
+			for _, candidate := range adultImageSrcsetCandidates(srcset) {
+				add(candidate, score)
+			}
+		}
+	}
+	sort.SliceStable(choices, func(left, right int) bool {
+		if choices[left].score != choices[right].score {
+			return choices[left].score > choices[right].score
+		}
+		return choices[left].order < choices[right].order
+	})
+	var addresses []string
+	for _, choice := range choices {
+		addresses = append(addresses, choice.address)
+	}
+	poster := ddysPosterURL(id)
+	for _, variant := range []string{poster,
+		"https://img.ddys.io/movies/" + url.PathEscape(id) + ".jpg",
+		"https://img.ddys.io/movies/" + url.PathEscape(id) + ".png"} {
+		if variant == "" {
+			continue
+		}
+		found := false
+		for _, address := range addresses {
+			if address == variant {
+				found = true
+			}
+		}
+		if !found {
+			addresses = append(addresses, variant)
+		}
+	}
+	if len(addresses) == 0 {
+		return "", nil
+	}
+	candidates := addresses[1:]
+	if len(candidates) > 8 {
+		candidates = candidates[:8]
+	}
+	return addresses[0], candidates
+}
+
 func parseDDYSDetailHTML(body, base, id string) (Drama, []Chapter, bool) {
 	document, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
@@ -1956,17 +2320,7 @@ func parseDDYSDetailHTML(body, base, id string) (Drama, []Chapter, bool) {
 	}
 	detailURL := ddysDetailURLForBase(base, id)
 	text := providerHTMLText(document)
-	cover := ""
-	if raw := firstNonEmpty(adultMetaValue(body, "og:image"), adultMetaValue(body, "twitter:image")); raw != "" {
-		cover = adultSafeImageURL(base, raw)
-	}
-	poster := ddysPosterURL(id)
-	var coverCandidates []string
-	if cover == "" {
-		cover = poster
-	} else if poster != "" && poster != cover {
-		coverCandidates = []string{poster}
-	}
+	cover, coverCandidates := ddysDetailCover(body, document, base, id)
 	// 年份·地區·類型 line, e.g. "2024 · 中國大陸 · 電視劇".
 	year, region, typeName := "", "", ""
 	metaLine := regexp.MustCompile(`((?:19|20)[0-9]{2})\s*[·・|/]\s*([^\s·・|/]{2,12})\s*[·・|/]\s*(電影|电影|劇集|剧集|電視劇|电视剧|綜藝|综艺|動漫|动漫|紀錄片|纪录片)`)
@@ -1995,17 +2349,18 @@ func parseDDYSDetailHTML(body, base, id string) (Drama, []Chapter, bool) {
 	doubanID := ddysDoubanIDText(text)
 	imdbID := ddysIMDbIDText(text)
 	stop := []string{"導演", "导演", "主演", "編劇", "编剧", "類型", "类型", "題材", "题材",
-		"年份", "地區", "地区", "劇情介紹", "剧情介绍", "簡介", "简介", "在线播放", "在線播放"}
-	aka := ddysTextField(text, []string{"又名", "別名", "别名"}, stop)
-	directors := ddysTextField(text, []string{"導演", "导演"}, stop)
-	actors := ddysTextField(text, []string{"主演", "演員", "演员"}, stop)
-	genres := ddysTextField(text, []string{"題材", "题材"}, stop)
+		"年份", "地區", "地区", "劇情介紹", "剧情介绍", "簡介", "简介", "在线播放", "在線播放",
+		"分享", "複製連結", "复制链接", "Telegram", "Facebook", "Pinterest", "收藏", "AD"}
+	aka := ddysCleanShareText(ddysTextField(text, []string{"又名", "別名", "别名"}, stop))
+	directors := ddysCleanShareText(ddysTextField(text, []string{"導演", "导演"}, stop))
+	actors := ddysCleanShareText(ddysTextField(text, []string{"主演", "演員", "演员"}, stop))
+	genres := ddysCleanShareText(ddysTextField(text, []string{"題材", "题材"}, stop))
 	// Synopsis: prefer the 劇情介紹 section, fall back to meta description.
 	desc := ""
 	if match := regexp.MustCompile(`(?:劇情介紹|剧情介绍|劇情簡介|剧情简介|內容簡介|内容简介|簡介|简介)\s*[:：]?\s*(.{20,1000}?)(?:在线播放|在線播放|播放源|網盤資源|网盘资源|相關推薦|相关推荐|猜你喜歡|猜你喜欢|$)`).FindStringSubmatch(text); len(match) > 1 {
-		desc = adultClean(match[1])
+		desc = ddysCleanShareText(match[1])
 	}
-	metaDesc := adultClean(firstNonEmpty(
+	metaDesc := ddysCleanShareText(firstNonEmpty(
 		adultMetaValue(body, "og:description"), adultMetaValue(body, "description")))
 	if len([]rune(metaDesc)) > len([]rune(desc)) {
 		desc = metaDesc
@@ -2033,7 +2388,7 @@ func parseDDYSDetailHTML(body, base, id string) (Drama, []Chapter, bool) {
 		strings.FieldsFunc(genres, func(r rune) bool {
 			return r == '/' || r == ',' || r == '、' || r == '|' || r == '，' || r == ' '
 		})...) {
-		tag = adultClean(tag)
+		tag = ddysCleanShareText(tag)
 		if tag != "" && len([]rune(tag)) <= 24 && !seenTags[tag] && len(tags) < 12 {
 			seenTags[tag] = true
 			tags = append(tags, tag)
@@ -2104,19 +2459,61 @@ func ddysChaptersFromDetailHTML(body string, document *htmlnet.Node, base, id, d
 			}
 			label := firstNonEmpty(providerHTMLAttr(node, "data-name"),
 				providerHTMLAttr(node, "title"), providerHTMLText(node))
+			if episode := firstNonEmpty(providerHTMLAttr(node, "data-episode"),
+				providerHTMLAttr(node, "data-ep")); episode != "" {
+				if number, err := strconv.Atoi(strings.TrimSpace(episode)); err == nil && number > 0 {
+					label = fmt.Sprintf("第%d集", number)
+				}
+			}
 			if ddysIsMediaURL(ddysResolveCandidateURL(base, raw)) || ddysEpisodeLabelish(label) {
 				add(label, raw)
 			}
 		}
 	}
-	if len(candidates) == 0 {
-		// An embedded player on the detail page itself.
-		for _, media := range ddysMediaCandidates(body, detailURL) {
-			order++
-			candidates = append(candidates, ddysEpisodeCandidate{URL: media, Order: order})
+	chapters := ddysBuildChapters(id, detailURL, candidates)
+	// An embedded player / direct media URL on the detail page
+	// itself is a fallback route for the first chapter, not an
+	// extra episode — and when no anchor candidates exist at all
+	// it is the only chapter. (Titles whose play section is just
+	// an iframe used to resolve to 沒有可用的播放網址.)
+	var extras []string
+	for _, media := range ddysMediaCandidates(body, detailURL) {
+		extras = append(extras, media)
+	}
+	for _, match := range ddysIframePattern.FindAllStringSubmatch(body, -1) {
+		if len(match) > 1 {
+			if embed := ddysResolveCandidateURL(detailURL, match[1]); embed != "" &&
+				ddysSafeFetchURL(embed) && !ddysIsMediaURL(embed) {
+				extras = append(extras, "page:"+embed)
+			}
 		}
 	}
-	return ddysBuildChapters(id, detailURL, candidates)
+	if len(chapters) == 0 {
+		var mediaCandidates []ddysEpisodeCandidate
+		for _, extra := range extras {
+			order++
+			mediaCandidates = append(mediaCandidates, ddysEpisodeCandidate{
+				URL: strings.TrimPrefix(extra, "page:"), Order: order,
+			})
+		}
+		return ddysBuildChapters(id, detailURL, mediaCandidates)
+	}
+	known := map[string]bool{chapters[0].VideoURL: true, chapters[0].PageURL: true}
+	for _, variant := range chapters[0].PlaybackVariants {
+		known[variant] = true
+		known[strings.TrimPrefix(variant, "page:")] = true
+	}
+	for _, extra := range extras {
+		if known[extra] || known[strings.TrimPrefix(extra, "page:")] {
+			continue
+		}
+		known[extra] = true
+		chapters[0].PlaybackVariants = append(chapters[0].PlaybackVariants, extra)
+		if len(chapters[0].PlaybackVariants) >= 6 {
+			break
+		}
+	}
+	return chapters
 }
 
 // ddysMediaCandidates scans page text/scripts for m3u8/mp4 URLs (HLS
@@ -2146,6 +2543,19 @@ func ddysMediaCandidates(body, pageURL string) []string {
 	}
 	for _, match := range ddysMP4Pattern.FindAllString(normalized, -1) {
 		add(match, &progressive)
+	}
+	// Relative / protocol-relative media URLs in player configs
+	// ({"url":"/hls/a/index.m3u8"}): the absolute-URL patterns
+	// above never see them.
+	for _, match := range ddysRelativeMediaPattern.FindAllStringSubmatch(normalized, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		if strings.Contains(strings.ToLower(match[1]), ".m3u8") {
+			add(match[1], &hls)
+		} else {
+			add(match[1], &progressive)
+		}
 	}
 	candidates := append(hls, progressive...)
 	if len(candidates) > 8 {
@@ -2302,27 +2712,47 @@ func (d *Downloader) resolveDDYSMedia(ctx context.Context, task Task) (providerM
 				return providerMedia{}, false
 			}
 		}
-		for _, embed := range ddysEmbedCandidates(body, page) {
-			if err := ctx.Err(); err != nil {
-				return providerMedia{}, false
+		// One iframe/embed layer, then a second nested player frame
+		// when the first frame only delegates again. Bounded and
+		// visited-set guarded; ad frames that yield no media are
+		// skipped, never followed further.
+		visited := map[string]bool{page: true}
+		frontier := ddysEmbedCandidates(body, page)
+		for depth := 0; depth < 2 && len(frontier) > 0; depth++ {
+			var next []string
+			for _, embed := range frontier {
+				if visited[embed] {
+					continue
+				}
+				visited[embed] = true
+				if err := ctx.Err(); err != nil {
+					return providerMedia{}, false
+				}
+				embedBody, err := d.ddysFetch(ctx, embed, page)
+				if err != nil {
+					record(err)
+					continue
+				}
+				candidates := ddysMediaCandidates(embedBody, embed)
+				if len(candidates) > 0 {
+					media, err := d.ddysPrepareMedia(ctx, candidates, embed)
+					if err == nil {
+						return media, true
+					}
+					record(err)
+					if ctx.Err() != nil {
+						return providerMedia{}, false
+					}
+					continue
+				}
+				if depth == 0 {
+					next = append(next, ddysEmbedCandidates(embedBody, embed)...)
+				}
 			}
-			embedBody, err := d.ddysFetch(ctx, embed, page)
-			if err != nil {
-				record(err)
-				continue
+			if len(next) > 4 {
+				next = next[:4]
 			}
-			candidates := ddysMediaCandidates(embedBody, embed)
-			if len(candidates) == 0 {
-				continue
-			}
-			media, err := d.ddysPrepareMedia(ctx, candidates, embed)
-			if err == nil {
-				return media, true
-			}
-			record(err)
-			if ctx.Err() != nil {
-				return providerMedia{}, false
-			}
+			frontier = next
 		}
 		return providerMedia{}, false
 	}
@@ -2449,6 +2879,11 @@ func (d *Downloader) resolveDDYSMedia(ctx context.Context, task Task) (providerM
 	}
 	if lastErr != nil {
 		return providerMedia{}, ddysFriendlyFailure("低端影視播放解析失敗", lastErr)
+	}
+	if pageURL == detailURL && len(variantPages) == 0 && len(directMedia) == 0 {
+		// The stored chapter was the detail-page fallback: the
+		// site offered no online source for this title at all.
+		return providerMedia{}, errors.New("低端影視目前沒有線上播放來源，站方可能僅提供網盤資源或尚未提供線上播放")
 	}
 	return providerMedia{}, errors.New("低端影視目前沒有可用的播放網址；站方可能要求驗證、封鎖請求或已變更播放器")
 }

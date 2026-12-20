@@ -1590,7 +1590,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
     }
     if (normalized.isEmpty) {
-      if (_onlineSearch) {
+      if (_verificationSourceId != null) {
+        // Clearing the header search returns the embedded
+        // verification catalog to its selected category listing.
+        _debounce = Timer(
+          const Duration(milliseconds: 300),
+          () => _submitSearch(''),
+        );
+      } else if (_onlineSearch) {
         _debounce = Timer(const Duration(milliseconds: 300), () => _load());
       }
       return;
@@ -1618,8 +1625,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             () => widget.store.rememberSearch(_search.text),
           ),
         );
-        _verificationController.search(_search.text);
       }
+      // Empty query = leave search results, back to the category
+      // listing inside the verification catalog.
+      _verificationController.search(_search.text);
       return;
     }
     if (_showRecommendations) {
@@ -3437,15 +3446,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _catalog() {
     final verificationSourceId = _verificationSourceId;
     if (verificationSourceId != null && !_searchResultsOnCurrentTab) {
-      // 瀏覽 page catalog for a verification-walled source: chips
-      // （全部/最新）, search and poster grid from the WebView, with
-      // the WebView hidden but alive underneath (Chen 2026-12-20).
-      return HumanVerificationCatalogView(
-        key: ValueKey('verification-catalog-$verificationSourceId'),
-        repository: widget.repository,
-        store: widget.store,
-        sourceId: verificationSourceId,
-        controller: _verificationController,
+      // 瀏覽 page catalog for a verification-walled source: category
+      // chips and poster grid from the WebView, with the WebView
+      // hidden but alive underneath (Chen 2026-12-20). Search is
+      // this page's own header search — the wide app-bar field, or
+      // the toggled SearchInput below on narrow layouts — routed
+      // into the embedded catalog via _verificationController; the
+      // catalog itself carries no second search field.
+      final television =
+          AppLayout.formFactorOf(context) == FormFactor.television;
+      return Column(
+        children: [
+          if (_searchVisible && !television)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: SearchInput(
+                key: ValueKey('search-${_group.id}'),
+                controller: _search,
+                focusNode: _desktopSearchFocus,
+                autofocus: true,
+                suggestions: _suggestionsClosure,
+                onChanged: _searchChanged,
+                onCancel: () =>
+                    unawaited(widget.repository.cancelSuggestions()),
+                onSearch: _submitSearch,
+              ),
+            ),
+          Expanded(
+            child: HumanVerificationCatalogView(
+              key: ValueKey('verification-catalog-$verificationSourceId'),
+              repository: widget.repository,
+              store: widget.store,
+              sourceId: verificationSourceId,
+              controller: _verificationController,
+            ),
+          ),
+        ],
       );
     }
     final items = _reveal(_visible);
