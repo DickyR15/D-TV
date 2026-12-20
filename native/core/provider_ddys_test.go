@@ -902,3 +902,29 @@ func TestDDYSNetdiskOnlyExclusionListPersists(t *testing.T) {
 		t.Fatal("cleared verdict still persisted")
 	}
 }
+
+// Chen 2026-12-20: netdisk-only works showed 共1集「劇集」 — the
+// site nav word 剧集 was harvested as a fake chapter, which also
+// cleared the netdisk-only exclusion on every detail open.
+func TestDDYSNavDictionaryWordIsNotEpisode(t *testing.T) {
+	for _, label := range []string{"剧集", "劇集", "电影", "綜藝", "动漫", "首页"} {
+		if ddysEpisodeLabelish(label) {
+			t.Fatalf("nav word %q must not be episode-labelish", label)
+		}
+	}
+	if !ddysEpisodeLabelish("第1集") || !ddysEpisodeLabelish("正片") {
+		t.Fatal("real episode labels must stay labelish")
+	}
+	html := `<html><head><meta property="og:title" content="陳子昂 - 低端影視"></head><body><nav><a href="/">首页</a><a href="/movie">电影</a>` +
+		`<a href="/series">剧集</a><a href="/variety">综艺</a>` +
+		`<a href="/anime">动漫</a></nav>` +
+		`<h1>陳子昂</h1><div>網盤資源 <a href="https://pan.example/x">下載</a></div>` +
+		`</body></html>`
+	_, chapters, ok := parseDDYSDetailHTML(html, ddysBaseURL, "chen-ziang")
+	if !ok {
+		t.Fatal("detail not parsed")
+	}
+	if len(chapters) != 0 {
+		t.Fatalf("netdisk-only detail with nav = %d chapters, want 0: %+v", len(chapters), chapters)
+	}
+}

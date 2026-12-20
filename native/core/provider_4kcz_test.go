@@ -1202,7 +1202,9 @@ func TestCZCatalogEarlyDiscoveryAndCache(t *testing.T) {
 	if strings.Join(first, " ") != strings.Join(want, " ") {
 		t.Fatalf("request order = %v, want %v (no matrix burst before discovery)", first, want)
 	}
-	// Second load goes straight to the discovered path.
+	// Second load is served by the success cache (SWR, Chen
+	// 2026-12-20 category speed): zero requests, discovered path
+	// remembered for when the cache expires.
 	items, _, err = downloader.fetchCZCatalogFrom(
 		context.Background(), 1, "movie_bt/movie_bt_series/hj", "", server.URL, czTestJar(t))
 	if err != nil || len(items) != 2 {
@@ -1210,8 +1212,8 @@ func TestCZCatalogEarlyDiscoveryAndCache(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(paths) != 1 || paths[0] != "/hanguoju" {
-		t.Fatalf("cached load requests = %v, want single discovered path", paths)
+	if len(paths) != 0 {
+		t.Fatalf("cached load requests = %v, want none (SWR cache)", paths)
 	}
 }
 
@@ -1524,5 +1526,25 @@ func TestCZParseDetailShortSeriesQualityLabelsKept(t *testing.T) {
 	}
 	if len(chapters) != 4 || chapters[0].Title != "第1集" || chapters[3].Title != "第4集" {
 		t.Fatalf("short series chapters = %+v, want 4 episodes", chapters)
+	}
+}
+
+// Chen 2026-12-20: 電視劇 aggregate 404s while subcategories load;
+// the chip must synthesize from 國產劇/美劇/韓劇/日劇 instead.
+func TestCZSeriesAggregateFromSubcategories(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/movie_bt/movie_bt_series/guochanju", "/movie_bt/movie_bt_series/mj":
+			w.Write([]byte(czGenericCardFixture))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/dianshiju", "", server.URL, czTestJar(t))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("aggregate = %d items, %v; want deduped subcategory cards", len(items), err)
 	}
 }

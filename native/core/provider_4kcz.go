@@ -1374,9 +1374,40 @@ func (d *Downloader) czPersistDiscoveredPaths() {
 
 func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category, query, base string, jar http.CookieJar) ([]Drama, bool, error) {
 	d.czEnsureDiscoveredPathsLoaded()
+	// Stale-while-revalidate (Chen 2026-12-20: 點分類載入速度):
+	// a recent successful page returns instantly; a stale one
+	// returns at once and refreshes in the background so the next
+	// tap is fresh. Only category pages, never search.
+	if strings.TrimSpace(query) == "" {
+		key := strings.TrimRight(base, "/") + "|" + strconv.Itoa(page) + "|" + strings.TrimSpace(category)
+		czCatalogSuccessCache.Lock()
+		cached, ok := czCatalogSuccessCache.entries[key]
+		czCatalogSuccessCache.Unlock()
+		if ok && len(cached.items) > 0 {
+			age := time.Since(cached.at)
+			if age < 3*time.Minute {
+				return append([]Drama(nil), cached.items...), cached.hasMore, nil
+			}
+			if age < 30*time.Minute {
+				go d.czRefreshCatalogCache(page, category, base, jar, key)
+				return append([]Drama(nil), cached.items...), cached.hasMore, nil
+			}
+		}
+	}
 	czCatalogMu.Lock()
 	defer czCatalogMu.Unlock()
 	items, hasMore, err := d.fetchCZCatalogWalk(ctx, page, category, query, base, jar)
+	if err != nil && strings.TrimSpace(query) == "" &&
+		strings.TrimSpace(category) == "movie_bt/movie_bt_series/dianshiju" &&
+		ctx.Err() == nil {
+		// 電視劇 aggregate slug 404s on device while its
+		// subcategories load (Chen 2026-12-20, twice): synthesize
+		// the aggregate from 國產劇/美劇/韓劇/日劇, deduped, so the
+		// chip always shows a real catalog instead of HTTP 404.
+		if merged, mergedHasMore, ok := d.czAggregateSeriesCatalog(ctx, page, base, jar); ok {
+			items, hasMore, err = merged, mergedHasMore, nil
+		}
+	}
 	if strings.TrimSpace(query) != "" {
 		return items, hasMore, err
 	}
@@ -1403,6 +1434,67 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 		}
 	}
 	return items, hasMore, err
+}
+
+// czRefreshCatalogCache re-walks one category page in the
+// background and replaces its success-cache entry.
+func (d *Downloader) czRefreshCatalogCache(page int, category, base string, jar http.CookieJar, key string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	czCatalogMu.Lock()
+	defer czCatalogMu.Unlock()
+	items, hasMore, err := d.fetchCZCatalogWalk(ctx, page, category, "", base, jar)
+	if err != nil || len(items) == 0 {
+		return
+	}
+	czCatalogSuccessCache.Lock()
+	defer czCatalogSuccessCache.Unlock()
+	czCatalogSuccessCache.entries[key] = czCatalogCacheEntry{
+		items: append([]Drama(nil), items...), hasMore: hasMore, at: time.Now(),
+	}
+}
+
+// czAggregateSeriesCatalog merges the 電視劇 subcategories that do
+// load into one deduped aggregate page.
+func (d *Downloader) czAggregateSeriesCatalog(ctx context.Context, page int, base string, jar http.CookieJar) ([]Drama, bool, bool) {
+	subs := []string{
+		"movie_bt/movie_bt_series/guochanju",
+		"movie_bt/movie_bt_series/mj",
+		"movie_bt/movie_bt_series/hj",
+		"movie_bt/movie_bt_series/rj",
+	}
+	seen := map[string]bool{}
+	var merged []Drama
+	hasMore := false
+	for _, sub := range subs {
+		items, subHasMore, err := d.fetchCZCatalogWalk(ctx, page, sub, "", base, jar)
+		if err != nil {
+			d.czRecordCatalogDiagnostic(sub, "aggregate_sub_failed", 0, false, "")
+			continue
+		}
+		if subHasMore {
+			hasMore = true
+		}
+		for _, item := range items {
+			key := item.SourceID
+			if key == "" {
+				key = item.ID
+			}
+			if key != "" && seen[key] {
+				continue
+			}
+			seen[key] = true
+			merged = append(merged, item)
+		}
+	}
+	if len(merged) == 0 {
+		return nil, false, false
+	}
+	d.czRecordCatalogDiagnostic(
+		"movie_bt/movie_bt_series/dianshiju", "aggregate_synthesized", 0, false,
+		fmt.Sprintf("items=%d", len(merged)),
+	)
+	return merged, hasMore, true
 }
 
 func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category, query, base string, jar http.CookieJar) ([]Drama, bool, error) {
@@ -1497,6 +1589,15 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 		if status != 0 {
 			lastStatus = status
 		}
+		if strings.TrimSpace(category) == "movie_bt/movie_bt_series/dianshiju" {
+			// Per-attempt host+path+status so the next device log
+			// shows exactly which 電視劇 forms were tried.
+			hostPath := attempt.address
+			if parsed, parseErr := url.Parse(attempt.address); parseErr == nil {
+				hostPath = parsed.Host + parsed.Path
+			}
+			d.czRecordCatalogDiagnostic(category, "attempt", status, false, hostPath)
+		}
 		isMainForm := attempt.userAgent == czUserAgent &&
 			(attempt.address == addresses[0] ||
 				(len(addresses) > 1 && attempt.address == addresses[1]))
@@ -1585,6 +1686,21 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 				break
 			}
 			continue
+		}
+		// Remember the exact form that worked (host+path, page
+		// suffix stripped) so the next load of this category is
+		// one request instead of re-walking the matrix — the
+		// matrix walk is the slow part (Chen 2026-12-20).
+		if query == "" && strings.TrimSpace(category) != "" {
+			if parsed, parseErr := url.Parse(attempt.address); parseErr == nil {
+				path := parsed.Path
+				if idx := strings.Index(path, "/page/"); idx >= 0 {
+					path = path[:idx]
+				}
+				origin := parsed.Scheme + "://" + parsed.Host
+				czRememberDiscoveredCategoryPath(base, category, origin, path)
+				d.czPersistDiscoveredPaths()
+			}
 		}
 		return items, czHasMorePages(body, page, len(items)), nil
 	}

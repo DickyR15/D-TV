@@ -356,6 +356,12 @@ void main() {
         supjav.detailUrl('video/abc-123'),
         'https://supjav.com/zh/video/abc-123',
       );
+      // Catalog cards link /zh/<id>.html; prefixing video/ landed
+      // every poster on the same generic page/film.
+      expect(
+        supjav.detailUrl('479962.html'),
+        'https://supjav.com/zh/479962.html',
+      );
       // Catalog-path source ids must not double the path segment.
       expect(
         config.detailUrl('/videos/HND-765/'),
@@ -365,6 +371,23 @@ void main() {
       expect(
         supjav.detailUrl('https://ads.example/zh/video/abc-123'),
         'https://supjav.com/zh/video/abc-123',
+      );
+    });
+
+    test('ranked streams prefer main m3u8 over preview mp4', () {
+      final ranked = verificationRankedStreams([
+        'https://cdn.example/preview/abc.mp4',
+        'https://cdn.example/abc/360/index.m3u8',
+        'https://cdn.example/abc/master.m3u8',
+        'https://cdn.example/sample.mp4',
+      ]);
+      expect(ranked.first, 'https://cdn.example/abc/master.m3u8');
+      expect(ranked.last, contains('sample'));
+      // Two different titles keep their own streams (no shared
+      // first-wins capture across posters/sources).
+      expect(
+        verificationRankedStreams(['https://a.example/1.m3u8']).first,
+        isNot(verificationRankedStreams(['https://b.example/2.m3u8']).first),
       );
     });
 

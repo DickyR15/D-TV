@@ -90,7 +90,14 @@ class HumanVerificationConfig {
       slug = slug.replaceFirst(RegExp(r'/+$'), '');
     } else if (sourceId == 'supjav') {
       slug = slug.replaceFirst(RegExp(r'^zh/'), '');
-      if (!slug.startsWith('video/') && !slug.startsWith('video.php')) {
+      // Catalog cards link to /zh/<id>.html (Chen log dramaId
+      // supjav:479962.html); prefixing video/ built a wrong
+      // address that landed on a generic page, so every poster
+      // resolved the same featured film. Only bare slugs take
+      // the video/ segment.
+      if (!slug.startsWith('video/') &&
+          !slug.startsWith('video.php') &&
+          !slug.endsWith('.html')) {
         slug = 'video/$slug';
       }
     }

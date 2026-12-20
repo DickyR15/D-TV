@@ -635,8 +635,13 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 		}
 		if haveDrama {
 			if len(chapters) == 0 {
-				chapters = []Chapter{ddysFallbackChapter(id, detailURL)}
 				if sourcesAnswered || htmlAnswered || apiNetdiskOnly {
+					// Confirmed no online source: no fake fallback
+					// chapter, so detail shows no episode count
+					// and no play button (Chen 2026-12-20). The
+					// fallback chapter below is only for the
+					// unconfirmed/transient case, where resolving
+					// the detail page may still find a line.
 					drama = ddysMarkNoOnlineSource(drama)
 					// Detail-confirmed netdisk-only: record the
 					// verdict so catalog/search stop showing the
@@ -644,9 +649,13 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 					// itself still opens from favorites/history
 					// with the notice above.
 					d.ddysRecordNetdiskOnly(id)
+				} else {
+					chapters = []Chapter{ddysFallbackChapter(id, detailURL)}
 				}
-			} else {
-				// Playable again: clear any earlier verdict.
+			} else if !apiNetdiskOnly {
+				// Playable again: clear any earlier verdict. An
+				// API-marked netdisk-only work keeps its record
+				// even if a residual candidate chapter survived.
 				d.ddysClearNetdiskOnly(id)
 			}
 			// Poster-pattern extension variants as cover fallbacks:
@@ -2037,6 +2046,16 @@ func ddysLooksLikePlayTarget(raw string) bool {
 func ddysEpisodeLabelish(label string) bool {
 	label = strings.TrimSpace(label)
 	if label == "" {
+		return false
+	}
+	// Bare dictionary/category words （劇集/剧集/電影…) are site
+	// navigation, never an episode label: the nav "剧集" contains
+	// 集 and was harvested as a fake sole chapter on netdisk-only
+	// works, which then cleared their exclusion record every time
+	// detail opened (Chen 2026-12-20: 《陳子昂》《洛陽味道》共1集
+	// 集名「劇集」). A real stream URL is unaffected — callers only
+	// drop candidates that are neither media nor play-targets.
+	if ddysDictionaryTitle(label) {
 		return false
 	}
 	if _, isLine := ddysLineLabelName(label); isLine {

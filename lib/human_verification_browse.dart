@@ -980,6 +980,44 @@ bool verificationServerWaitDone({
 /// (same last path segment), not the previous catalog page still
 /// showing while navigation commits. Canonical redirects that keep
 /// the work slug still match.
+/// Stream candidate score: the main feature over previews.
+/// Detail pages carry preview/sample mp4s (related titles, hover
+/// previews) beside the real stream, and first-in-HTML won, so
+/// every poster played the same low-resolution preview (Chen
+/// 2026-12-20, supjav and Jable alike). m3u8 (the player's own
+/// playlist, mpv picks its highest variant) beats mp4, preview/
+/// sample/trailer shapes are penalized hard, and an explicit
+/// resolution in the address breaks ties upward.
+int verificationStreamScore(String url) {
+  final lower = url.toLowerCase();
+  var score = 0;
+  if (lower.contains('.m3u8')) score += 100;
+  if (RegExp(r'preview|sample|trailer|teaser|thumb').hasMatch(lower)) {
+    score -= 200;
+  }
+  if (lower.contains('master')) score += 20;
+  for (final res in const [2160, 1440, 1080, 720, 576, 480, 360, 240]) {
+    if (lower.contains('$res')) {
+      score += res ~/ 100;
+      break;
+    }
+  }
+  return score;
+}
+
+/// [streams] best-first by [verificationStreamScore], stable for
+/// equal scores so page order still decides among equals.
+List<String> verificationRankedStreams(List<String> streams) {
+  final indexed = streams.indexed.toList()
+    ..sort((a, b) {
+      final byScore = verificationStreamScore(
+        b.$2,
+      ).compareTo(verificationStreamScore(a.$2));
+      return byScore != 0 ? byScore : a.$1.compareTo(b.$1);
+    });
+  return [for (final e in indexed) e.$2];
+}
+
 bool verificationDetailPageMatches(String detailUrl, String pageUrl) {
   final detail = Uri.tryParse(detailUrl);
   final page = Uri.tryParse(pageUrl);
@@ -990,7 +1028,13 @@ bool verificationDetailPageMatches(String detailUrl, String pageUrl) {
   }
 
   final value = slug(detail);
-  return value.isNotEmpty && slug(page) == value;
+  final pageSlug = slug(page);
+  if (value.isEmpty || pageSlug.isEmpty) return false;
+  if (pageSlug == value) return true;
+  // Canonical redirects may restyle the slug (479962.html <->
+  // 479962); the stem must still be the same title id.
+  String stem(String v) => v.replaceAll(RegExp(r'\.(html?|php)$'), '');
+  return stem(pageSlug) == stem(value);
 }
 
 /// Dean Edwards packer unpack (`eval(function(p,a,c,k,e,d){…})`), the
@@ -2294,7 +2338,13 @@ class _HumanVerificationCatalogViewState
       if (_resolving &&
           url.startsWith('http') &&
           verificationStreamUrlsIn(url).isNotEmpty) {
-        _capturedStream ??= url;
+        // Best-ranked wins, not first: a preview mp4 captured
+        // early must yield to the real m3u8 captured later.
+        if (_capturedStream == null ||
+            verificationStreamScore(url) >
+                verificationStreamScore(_capturedStream!)) {
+          _capturedStream = url;
+        }
         // One log line per stream host per resolve: Jable detail
         // pages carry dozens of same-host stream URLs and flooded
         // the log (49 lines, 45 from one host, Chen 2026-12-20).
@@ -2858,7 +2908,11 @@ class _HumanVerificationCatalogViewState
       }
       final streams = _streamsFromFetched(data);
       if (streams.isNotEmpty) {
-        await _openPlayer(card, streams.first, embed);
+        await _openPlayer(
+          card,
+          verificationRankedStreams(streams).first,
+          embed,
+        );
         return 'played';
       }
       final found = _stringList(data?['frames']);
@@ -3022,10 +3076,6 @@ class _HumanVerificationCatalogViewState
         await Future<void>.delayed(
           const Duration(milliseconds: verificationDetailPollMs),
         );
-        if (_capturedStream != null) {
-          await _openPlayer(card, _capturedStream!, detailUrl);
-          return;
-        }
         final data = await _extract(_extractStreamJs);
         final pageUrl = '${data?['url'] ?? ''}';
         if (pageUrl.isNotEmpty &&
@@ -3055,9 +3105,48 @@ class _HumanVerificationCatalogViewState
           await _loadUrl(detailUrl);
           continue;
         }
-        final streams = _streamsFromFetched(data);
+        // Identity gate: streams only count on THIS title's detail
+        // page. A wrong/redirected address landing on a generic
+        // page previously resolved that page's featured film for
+        // every poster (Chen 2026-12-20). Off-detail source pages
+        // discard any guard capture and reload the detail address
+        // (bounded); challenge pages keep waiting for the user.
+        final onDetailNow =
+            verificationIsSourceUrl(widget.config, pageUrl) &&
+            verificationDetailPageMatches(detailUrl, pageUrl);
+        if (onDetailNow && _capturedStream != null) {
+          await _openPlayer(card, _capturedStream!, detailUrl);
+          return;
+        }
+        if (!onDetailNow &&
+            pageUrl.isNotEmpty &&
+            pageUrl != 'about:blank' &&
+            verificationIsSourceUrl(widget.config, pageUrl) &&
+            data?['challenge'] != true &&
+            '${data?['readyState'] ?? ''}' == 'complete') {
+          _capturedStream = null;
+          _capturedEmbedLines.clear();
+          if (detailReloads >= 2) break;
+          detailReloads++;
+          _logResolve(
+            'detail-mismatch host=${Uri.tryParse(pageUrl)?.host ?? ''} '
+            'reload=$detailReloads ${serverDiag()}',
+          );
+          awaitingServer = null;
+          budgetResetAttempt = attempt;
+          settledPolls = 0;
+          await _loadUrl(detailUrl);
+          continue;
+        }
+        final streams = onDetailNow
+            ? _streamsFromFetched(data)
+            : const <String>[];
         if (streams.isNotEmpty) {
-          await _openPlayer(card, streams.first, detailUrl);
+          await _openPlayer(
+            card,
+            verificationRankedStreams(streams).first,
+            detailUrl,
+          );
           return;
         }
         final found = _stringList(data?['frames']);
@@ -3366,7 +3455,11 @@ class _HumanVerificationCatalogViewState
             result = 'redirect';
             navigate = false;
           } else if (streams.isNotEmpty) {
-            await _openPlayer(card, streams.first, embed);
+            await _openPlayer(
+              card,
+              verificationRankedStreams(streams).first,
+              embed,
+            );
             return;
           } else {
             final nested = verificationEmbedLines(
