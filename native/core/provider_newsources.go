@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -113,9 +114,20 @@ func newSourceCategories(source string) []nativeCategory {
 			{ID: "dm", Name: "動漫劇情"},
 		}
 	case sourceAV123:
+		// Official site navigation order/names (verified live
+		// 2026-12-20: nav 新/熱門/最近/趨勢▸今天·本週·本月/
+		// 類型▸有碼·無碼·無碼洩露， page titles 新發布/熱門/
+		// 最近添加/全部作品）. 全部 loads /tw/all （全部作品）,
+		// distinct from 新發布 /tw/new. 收藏/業餘/無碼 dropdowns
+		// （類別/女演員/製作商/系列/tags/makers) are index pages,
+		// not video catalogs, and stay out.
 		return []nativeCategory{
-			{ID: "new", Name: "最新"},
-			{ID: "hot", Name: "趨勢"},
+			{ID: "new", Name: "新發布"},
+			{ID: "hot", Name: "熱門"},
+			{ID: "recent", Name: "最近添加"},
+			{ID: "today", Name: "今天"},
+			{ID: "week", Name: "本週"},
+			{ID: "month", Name: "本月"},
 			{ID: "censored", Name: "有碼"},
 			{ID: "uncensored", Name: "無碼"},
 			{ID: "uncensored-leaked", Name: "無碼洩露"},
@@ -173,6 +185,26 @@ func newSourceCategories(source string) []nativeCategory {
 	return nil
 }
 
+// newSourceDefaultCategory is the menu category the empty 全部
+// selection loads for sources whose 全部 is not an aggregate listing.
+// That category must not also appear as its own chip (全部/最新同目錄
+// duplicate, Chen 2026-12-20), and its catalog cache key normalizes
+// to the 全部 key so the two selections can never diverge.
+// rou （全部 = latest listing), xmorex （全部 = homepage) and 123AV
+// （全部 = /tw/all 全部作品， distinct from 新發布） have no menu
+// equivalent and return "".
+func newSourceDefaultCategory(source string) string {
+	switch canonicalProviderSource(source) {
+	case sourceHSck123:
+		return "ycgc"
+	case source7MMTV:
+		return "chinese"
+	case sourceSex8zy, sourceHSck:
+		return "1"
+	}
+	return ""
+}
+
 func validNewSourceCategory(source, category string) bool {
 	if category == "" {
 		return true
@@ -187,7 +219,9 @@ func validNewSourceCategory(source, category string) bool {
 
 var (
 	hsck123IDPattern = regexp.MustCompile(`^[a-z0-9]{4,32}$`)
-	av123IDPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,80}$`)
+	// Underscore ids occur on uncensored listings (1pondo-121926_001);
+	// rejecting them silently dropped a quarter of that catalog.
+	av123IDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,80}$`)
 	// 7MMTV detail identity keeps the site section so the detail URL can
 	// be rebuilt: "<section>_content/<numeric id>/<slug>".
 	sevenMMIDPattern = regexp.MustCompile(`^[a-z-]+_content/[0-9]+/[A-Za-z0-9._-]{1,80}$`)
@@ -321,6 +355,21 @@ func (d *Downloader) hsck123SearchToken(ctx context.Context) string {
 	return "ndafeoafa"
 }
 
+// av123CatalogURL maps a category id to the official listing URL:
+// 全部 is /tw/all （全部作品）, 趨勢 windows are /tw/all?sort=…, the
+// rest are /tw/<slug>. Every shape verified live 2026-12-20
+// (12 cards/page, ?page= paging).
+func av123CatalogURL(category string) string {
+	switch category {
+	case "":
+		return av123BaseURL + "/tw/all"
+	case "today", "week", "month":
+		return av123BaseURL + "/tw/all?sort=" + category
+	default:
+		return av123BaseURL + "/tw/" + url.PathEscape(category)
+	}
+}
+
 func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, page int, category, query string) ([]Drama, bool, error) {
 	source = canonicalProviderSource(source)
 	if page < 1 || page > 100000 || !validNewSourceCategory(source, category) {
@@ -337,7 +386,7 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 			}
 		} else {
 			if category == "" {
-				category = "ycgc"
+				category = newSourceDefaultCategory(source)
 			}
 			address = fmt.Sprintf("%s/?type=%s&p=%d", hsck123BaseURLs[0], url.QueryEscape(category), page)
 		}
@@ -346,10 +395,7 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 		if query != "" {
 			address = av123BaseURL + "/tw/search?keyword=" + url.QueryEscape(query)
 		} else {
-			if category == "" {
-				category = "new"
-			}
-			address = av123BaseURL + "/tw/" + url.PathEscape(category)
+			address = av123CatalogURL(category)
 		}
 		if page > 1 {
 			sep := "?"
@@ -364,7 +410,7 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 			return d.fetch7MMTVSearch(ctx, page, query)
 		}
 		if category == "" {
-			category = "chinese"
+			category = newSourceDefaultCategory(source)
 		}
 		address = fmt.Sprintf("%s/zh/%s_list/all/%d.html", sevenMMBaseURL, category, page)
 		referer = sevenMMBaseURL + "/zh/"
@@ -398,7 +444,7 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 			altAddress = fmt.Sprintf("%s/index.php/vod/search/wd/%s/page/%d.html", sex8zyBaseURLs[0], url.PathEscape(query), page)
 		} else {
 			if category == "" {
-				category = "1"
+				category = newSourceDefaultCategory(source)
 			}
 			if page > 1 {
 				address = fmt.Sprintf("%s/index.php/vodtype/%s-%d.html", sex8zyBaseURLs[0], category, page)
@@ -416,7 +462,7 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 			altAddress = fmt.Sprintf("%s/index.php/vod/search/wd/%s/page/%d.html", hsckBaseURL, url.PathEscape(query), page)
 		} else {
 			if category == "" {
-				category = "1"
+				category = newSourceDefaultCategory(source)
 			}
 			if page > 1 {
 				address = fmt.Sprintf("%s/index.php/vod/type/id/%s/page/%d.html", hsckBaseURL, category, page)
@@ -484,7 +530,8 @@ func newSourceCardCover(anchorTag, chunk, base string) string {
 	// data-original; other templates use an inner img.
 	for _, attribute := range []string{"data-original", "data-src"} {
 		if cover := adultAttribute(anchorTag, attribute); cover != "" &&
-			!strings.HasPrefix(strings.ToLower(cover), "data:") {
+			!strings.HasPrefix(strings.ToLower(cover), "data:") &&
+			!providerCoverLooksLikePlaceholder(cover) {
 			if resolved := adultSafeImageURL(base, cover); resolved != "" {
 				return resolved
 			}
@@ -493,7 +540,8 @@ func newSourceCardCover(anchorTag, chunk, base string) string {
 	for _, img := range adultImagePattern.FindAllString(chunk, -1) {
 		for _, attribute := range []string{"data-original", "data-src", "data-lazy-src", "data-echo", "src"} {
 			cover := adultAttribute(img, attribute)
-			if cover == "" || strings.HasPrefix(strings.ToLower(cover), "data:") {
+			if cover == "" || strings.HasPrefix(strings.ToLower(cover), "data:") ||
+				providerCoverLooksLikePlaceholder(cover) {
 				continue
 			}
 			if resolved := adultSafeImageURL(base, cover); resolved != "" {
@@ -547,6 +595,12 @@ func parseNewSourceCards(source, body string) []Drama {
 			return
 		}
 		seen[id] = true
+		// A site logo / loading placeholder is not a poster: keep the
+		// cover empty so repair can fill it, never cache the logo as
+		// artwork (123AV placeholder, Chen 2026-12-20).
+		if providerCoverLooksLikePlaceholder(cover) {
+			cover = ""
+		}
 		title = adultClean(title)
 		if title == "" {
 			title = id
@@ -571,10 +625,10 @@ func parseNewSourceCards(source, body string) []Drama {
 	case sourceAV123:
 		for _, m := range av123CardPattern.FindAllStringSubmatch(body, -1) {
 			id, inner := m[1], m[2]
-			cover := ""
-			if img := adultImagePattern.FindString(inner); img != "" {
-				cover = adultAttribute(img, "src")
-			}
+			// Lazy-load attributes before src, placeholder/logo src
+			// skipped: src alone intermittently carried the 123AV
+			// logo while the real poster sat in data-src.
+			cover := newSourceCardCover("", inner, av123BaseURL+"/")
 			remark := ""
 			if dm := regexp.MustCompile(`(?is)card__dur[^>]*>([^<]+)<`).FindStringSubmatch(inner); len(dm) > 1 {
 				remark = adultClean(dm[1])
@@ -638,15 +692,26 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 	title := extraAdultTitle(body, id)
 	title = regexp.MustCompile(`(?i)\s*[-|—]\s*(?:123AV|7mmtv.*|黄色仓库.*|肉視頻.*|XMOREX.*|sex8zy.*|hsck.*)$`).ReplaceAllString(title, "")
 	desc := adultClean(adultMetaValue(body, "description"))
+	// Detail og:image is the site logo on 123AV (placeholder artwork
+	// elsewhere): it must never outrank or replace the catalog
+	// poster, so placeholder candidates are dropped here.
 	cover := ""
-	if candidates := extraAdultDetailCoverCandidates(body, address, source); len(candidates) > 0 {
-		cover = candidates[0]
+	var coverCandidates []string
+	for _, candidate := range extraAdultDetailCoverCandidates(body, address, source) {
+		if providerCoverLooksLikePlaceholder(candidate) {
+			continue
+		}
+		if cover == "" {
+			cover = candidate
+		} else {
+			coverCandidates = append(coverCandidates, candidate)
+		}
 	}
 	drama := Drama{
 		ID: providerDramaID(source, id), Source: source, SourceID: id,
 		Title: truncate(title, 512), Name: truncate(title, 512),
 		Desc: truncate(desc, 12000), Intro: truncate(desc, 12000),
-		Cover: cover, CoverURL: cover,
+		Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates,
 		ChannelName: newSourceName(source), CategoryName: newSourceName(source),
 		TotalEpisode: 1, EpisodeCount: 1,
 	}
@@ -875,6 +940,68 @@ func decode7MMTVPlayURLs(body string) ([]string, error) {
 	return candidates, nil
 }
 
+// sevenMMQualitySource is one entry of the SP play page's
+// videoSources list: separate media playlists per quality, lowest
+// first ({size:480} before {size:720}), with the site player
+// defaulting to 720. Taking the first .m3u8 on the page (the old
+// adultFindM3U8 behaviour) therefore always played 480P while the
+// website played 720P (Chen 2026-12-20, verified live on 7 titles:
+// every SP page carried exactly the 480/720 pair).
+type sevenMMQualitySource struct {
+	url     string
+	quality int
+}
+
+var sevenMMVideoSourcePattern = regexp.MustCompile(`(?is)\{\s*src\s*:\s*['"]([^'"]+\.m3u8[^'"]*)['"][^}]*?size\s*:\s*['"]?(\d{3,4})`)
+
+// parse7MMTVQualitySources returns the play page's quality sources
+// highest first, deduplicated. Pages without the videoSources shape
+// (SW embed) fall back to the generic first-m3u8 scan at quality 0.
+func parse7MMTVQualitySources(playBody, playFinal string) []sevenMMQualitySource {
+	body := strings.ReplaceAll(playBody, `\/`, "/")
+	seen := map[string]bool{}
+	var sources []sevenMMQualitySource
+	for _, m := range sevenMMVideoSourcePattern.FindAllStringSubmatch(body, -1) {
+		quality, err := strconv.Atoi(m[2])
+		address := adultResolvePlaybackURL(playFinal, strings.TrimRight(m[1], ".,;:)]}"))
+		if err != nil || quality <= 0 || address == "" || seen[address] {
+			continue
+		}
+		seen[address] = true
+		sources = append(sources, sevenMMQualitySource{url: address, quality: quality})
+	}
+	sort.SliceStable(sources, func(i, j int) bool { return sources[i].quality > sources[j].quality })
+	if len(sources) == 0 {
+		if media := adultFindM3U8(playBody, playFinal); media != "" {
+			sources = append(sources, sevenMMQualitySource{url: media})
+		}
+	}
+	return sources
+}
+
+// lock7MMTVHighestVariant prunes a master playlist to its highest
+// variant so adaptive playback cannot start (or stay) on a low
+// rendition: RESOLUTION height first, BANDWIDTH as tie-break /
+// fallback when RESOLUTION is absent (nativeHLSSelect with quality
+// 0). Media playlists pass through unchanged. The pruned master
+// keeps media.URL as its base so relative variant/audio URIs still
+// resolve, and the selected height becomes the route quality.
+func lock7MMTVHighestVariant(media providerMedia) providerMedia {
+	if media.Playlist == "" || !strings.Contains(media.Playlist, "#EXT-X-STREAM-INF") {
+		return media
+	}
+	lines := strings.Split(strings.ReplaceAll(media.Playlist, "\r\n", "\n"), "\n")
+	selected, height, master := nativeHLSSelect(lines, 0)
+	if !master {
+		return media
+	}
+	media.Playlist = strings.Join(selected, "\n")
+	if height > 0 {
+		media.Quality = height
+	}
+	return media
+}
+
 func (d *Downloader) resolve7MMTVMedia(ctx context.Context, body, final string) (providerMedia, error) {
 	candidates, err := decode7MMTVPlayURLs(body)
 	if err != nil {
@@ -887,19 +1014,33 @@ func (d *Downloader) resolve7MMTVMedia(ctx context.Context, body, final string) 
 			lastErr = err
 			continue
 		}
-		media := adultFindM3U8(playBody, playFinal)
-		if media == "" {
+		sources := parse7MMTVQualitySources(playBody, playFinal)
+		if len(sources) == 0 {
 			lastErr = errors.New("7MMTV 播放器沒有提供 HLS 網址")
 			continue
 		}
 		// SP/SW segment CDNs whitelist the 7MMTV origin as Referer.
 		referer := sevenMMBaseURL + "/"
 		cred := &providerMediaCredentials{referer: referer, userAgent: adultUserAgent}
-		prepared, err := d.prepareWebProviderMedia(ctx, providerMedia{URL: media, Referer: referer, credentials: cred}, source7MMTV, "7MMTV")
-		if err == nil {
+		// Highest quality first (720P, matching the website default);
+		// a lower quality on the same line is only a fallback route,
+		// never the primary while a higher one prepares cleanly.
+		for index, source := range sources {
+			prepared, err := d.prepareWebProviderMedia(ctx, providerMedia{
+				URL: source.url, Referer: referer, credentials: cred, Quality: source.quality,
+			}, source7MMTV, "7MMTV")
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			prepared = lock7MMTVHighestVariant(prepared)
+			for _, fallback := range sources[index+1:] {
+				prepared.Variants = append(prepared.Variants, providerMedia{
+					URL: fallback.url, Referer: referer, credentials: cred, Quality: fallback.quality,
+				})
+			}
 			return prepared, nil
 		}
-		lastErr = err
 	}
 	return providerMedia{}, fmt.Errorf("7MMTV 播放解析失敗：%w", lastErr)
 }

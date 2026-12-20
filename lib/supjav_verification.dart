@@ -116,6 +116,31 @@ class HumanVerificationConfig {
 }
 
 const humanVerificationConfigs = <String, HumanVerificationConfig>{
+  // ppnix (Chen 2026-12-20 #2960): native catalog hit the site's
+  // verification/access restriction, so it joins the WebView-internal
+  // path like supjav/Jable — selecting ppnix verifies directly,
+  // 全部站源 prompts, catalog returns to 瀏覽 in DTV poster format.
+  // Categories mirror the site menu （電影/電視劇）; extraction inside
+  // the verified WebView replaces seed URLs with the site's own.
+  'ppnix': HumanVerificationConfig(
+    sourceId: 'ppnix',
+    name: 'ppnix',
+    url: 'https://www.ppnix.com/tw/',
+    hosts: ['ppnix.com'],
+    categories: [
+      HumanVerificationCategory('全部', 'https://www.ppnix.com/tw/'),
+      HumanVerificationCategory(
+        '電影',
+        'https://www.ppnix.com/tw/movie/---1-.html',
+      ),
+      HumanVerificationCategory(
+        '電視劇',
+        'https://www.ppnix.com/tw/tv/---1-.html',
+      ),
+    ],
+    searchUrlTemplate: 'https://www.ppnix.com/tw/search?q={q}',
+    detailUrlTemplate: 'https://www.ppnix.com/tw/{id}.html',
+  ),
   'supjav': HumanVerificationConfig(
     sourceId: 'supjav',
     name: 'supjav',

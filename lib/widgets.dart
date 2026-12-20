@@ -315,8 +315,10 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   // placeholder via errorBuilder while the fresh future resolves.
   static final Map<String, String> _lastCoverPaths = {};
 
-  String get _lastCoverKey =>
-      '${widget.drama.stableId}\u0000${widget.drama.source}\u0000${widget.drama.cover}';
+  // Keyed by work id (shared across categories) so switching
+  // category keeps the already-resolved poster path instead of
+  // repainting the placeholder.
+  String get _lastCoverKey => widget.drama.stableId;
 
   Future<String>? _file;
   Timer? _delay;

@@ -839,4 +839,88 @@ void main() {
       isFalse,
     );
   });
+
+  test('restricted sources: no source-name or 全部-duplicate chip', () {
+    // Every restricted source enumerated: its own name （站名） and
+    // the category 全部 already loads must never become a chip,
+    // including from old cached rows.
+    const restricted = {
+      'hsck123': ['hsck123', '國產新片'],
+      '123av': ['123AV', '最新', '趨勢'],
+      '7mmtv': ['7MMTV', '中字AV'],
+      'rou': ['rou'],
+      'xmorex': ['XMOREX'],
+      'sex8zy': ['sex8zy', '視頻一區'],
+      'hsck': ['hsck', '麻豆'],
+      'getav': ['GetAV'],
+      '5lxtv': ['5lxtv'],
+      'javrate': ['javrate'],
+      'huaduys': ['huaduys'],
+      'xo': ['xo'],
+      'supjav': ['SupJav'],
+      'jable': ['Jable'],
+    };
+    for (final entry in restricted.entries) {
+      for (final chip in entry.value) {
+        expect(
+          suppressedCategoryChip(entry.key, chip),
+          isTrue,
+          reason: '${entry.key} chip $chip must be suppressed',
+        );
+      }
+      // Old cached rows stored the source name as the category.
+      expect(
+        normalizedDramaCategory(entry.key, entry.value.first),
+        '',
+        reason: '${entry.key} stored category must normalize away',
+      );
+    }
+    // Legit chips on other sources are untouched.
+    expect(suppressedCategoryChip('supjav', '最新'), isFalse);
+    expect(suppressedCategoryChip('hongguo', '123AV'), isFalse);
+    expect(normalizedDramaCategory('123av', '有碼'), '有碼');
+    // Official 123AV chips stay: 新發布/熱門/最近添加/今天/本週/本月.
+    for (final chip in ['新發布', '熱門', '最近添加', '今天', '本週', '本月']) {
+      expect(suppressedCategoryChip('123av', chip), isFalse, reason: chip);
+    }
+  });
+
+  test('123AV logo placeholder never replaces a real poster', () {
+    const logo = 'https://123av.com/assets/123av/logo-square.png';
+    const poster = 'https://icdn.example/real.jpg';
+    expect(isPlaceholderCoverUrl(logo), isTrue);
+    expect(isPlaceholderCoverUrl(poster), isFalse);
+    expect(isPlaceholderCoverUrl('https://icdn.example/catalogo.jpg'), isFalse);
+    final cached = Drama.fromJson({
+      'id': '123av:abc-123',
+      'source': '123av',
+      'sourceId': 'abc-123',
+      'title': 'ABC-123',
+      'cover': logo,
+      'coverCandidates': [logo, poster],
+      'category': '123AV',
+    });
+    expect(cached.cover, '');
+    expect(cached.coverCandidates, [poster]);
+    expect(cached.category, '');
+    // Switching category: a stale logo copy merging over the real
+    // poster keeps the poster; the reverse keeps it too.
+    final real = Drama(
+      id: '123av:abc-123',
+      source: '123av',
+      sourceId: 'abc-123',
+      title: 'ABC-123',
+      cover: poster,
+    );
+    final stale = Drama(
+      id: '123av:abc-123',
+      source: '123av',
+      sourceId: 'abc-123',
+      title: 'ABC-123',
+      cover: logo,
+    );
+    expect(real.merge(stale).cover, poster);
+    expect(stale.merge(real).cover, poster);
+    expect(real.merge(stale).coverCandidates, isNot(contains(logo)));
+  });
 }

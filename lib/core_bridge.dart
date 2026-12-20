@@ -1815,8 +1815,13 @@ class NativeRepository extends AppRepository {
     );
   }
 
-  String _coverCacheKey(Drama drama) =>
-      '${drama.stableId}\u0000${drama.cover}\u0000${drama.coverCandidates.join('\u0001')}';
+  // Poster cache is keyed by the work id alone, shared across
+  // categories: the same title fetched under 全部 vs 最新 may carry
+  // different cover URLs/candidates, and keying on them lost the
+  // already-fetched poster (or pinned a logo placeholder) whenever
+  // the category switched (Chen 2026-12-20). A forced retry still
+  // bypasses and replaces the remembered path.
+  String _coverCacheKey(Drama drama) => drama.stableId;
 
   @override
   bool coverCached(Drama drama) =>

@@ -418,8 +418,40 @@ bool _isZeroMetric(String value) {
 /// the removed 影集 label maps to the source's series category, and the
 /// anime category reads 動漫 for the sources that use that wording.
 /// Saved favorites/history and old catalog caches pass through here.
+/// Site-logo / loading-placeholder artwork is not a poster (123AV
+/// detail og:image is its logo). Such URLs must never be cached or
+/// shown as a cover, and must never overwrite a real poster when
+/// category copies merge. Logo matches as a path token so legit
+/// names like catalogo.jpg stay usable.
+bool isPlaceholderCoverUrl(String value) {
+  final path = (Uri.tryParse(value.trim())?.path ?? value).toLowerCase();
+  for (final marker in const [
+    'placeholder',
+    'no-image',
+    'no_image',
+    'noimage',
+    'default-cover',
+    'default_cover',
+    'loading',
+    'spacer',
+    'transparent',
+  ]) {
+    if (path.contains(marker)) return true;
+  }
+  for (final segment in path.split(RegExp(r'[/\-_.]'))) {
+    if (segment == 'logo' || segment == 'favicon') return true;
+  }
+  return false;
+}
+
 String normalizedDramaCategory(String source, String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
+  // Rows whose category is the source name itself （站名） carry no
+  // category: old restricted-source caches stored 7MMTV/123AV/…
+  // there and it became a duplicate chip beside 全部.
+  String compactId(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
+  if (compactId(compact) == compactId(source)) return '';
   if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source) &&
       const {'影視', '影视', '未分類', '未分类'}.contains(compact)) {
     return '';
@@ -542,11 +574,15 @@ class Drama {
       seriesSeasonUnit: json['seriesSeasonUnit'] as String? ?? '',
       title: json['title'] as String? ?? '短劇',
       description: json['description'] as String? ?? '',
-      cover: json['cover'] as String? ?? '',
+      cover: isPlaceholderCoverUrl(json['cover'] as String? ?? '')
+          ? ''
+          : json['cover'] as String? ?? '',
       coverCandidates: (json['coverCandidates'] as List? ?? const [])
           .whereType<String>()
           .map((value) => value.trim())
-          .where((value) => value.isNotEmpty)
+          .where(
+            (value) => value.isNotEmpty && !isPlaceholderCoverUrl(value),
+          )
           .toSet()
           .toList(growable: false),
       episodes: intValue(json['episodes']),
@@ -714,7 +750,9 @@ class Drama {
       ...coverCandidates,
     ]) {
       final normalized = candidate.trim();
-      if (normalized.isNotEmpty && seenCoverCandidates.add(normalized)) {
+      if (normalized.isNotEmpty &&
+          !isPlaceholderCoverUrl(normalized) &&
+          seenCoverCandidates.add(normalized)) {
         mergedCoverCandidates.add(normalized);
       }
     }
@@ -741,7 +779,11 @@ class Drama {
           : fresh.seriesSeasonUnit,
       title: fresh.title.isEmpty || fresh.title == '短劇' ? title : fresh.title,
       description: fresh.description.isEmpty ? description : fresh.description,
-      cover: fresh.cover.isEmpty ? cover : fresh.cover,
+      // A placeholder/logo copy (stale 全部 cache) must never
+      // overwrite the real poster fetched under another category.
+      cover: fresh.cover.isEmpty || isPlaceholderCoverUrl(fresh.cover)
+          ? (isPlaceholderCoverUrl(cover) ? '' : cover)
+          : fresh.cover,
       coverCandidates: mergedCoverCandidates,
       // Older cached Ikanbot movie records may contain the number of
       // selectable tracks as an episode count. Clear that stale TV metadata.

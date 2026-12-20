@@ -1591,6 +1591,215 @@ void main() {
         [rotated],
       );
     });
+
+    // Chen 2026-12-20 #2960: 攔截 7 條，dynamic authorization
+    // never fired. Three timing/provenance holes: (1) the guard's
+    // seen-set let a DOM-scan sighting suppress the SERVER AJAX
+    // report of the same embed address; (2) the mouse retry /
+    // next SERVER click overwrote the click stamp, so a slow
+    // first click's AJAX answer bound against a later stamp and
+    // was rejected; (3) when the click handler builds the embed
+    // address in page JS, no AJAX text names it at all — only
+    // the inserted player iframe does.
+    test('slow SERVER AJAX binds to its own click, not the retry', () {
+      // Clicks: EVS at 2500, mouse retry at 3900, VAS at 5300.
+      // The EVS request started at 2600 and its answer lands
+      // after the retry stamp.
+      final clicks = [2500, 3900, 5300];
+      expect(verificationEffectiveServerClickMs(clicks, 2600), 2500);
+      expect(verificationEffectiveServerClickMs(clicks, 4000), 3900);
+      expect(verificationEffectiveServerClickMs(clicks, 2400), 0);
+      expect(verificationEffectiveServerClickMs(const [], 2600), 0);
+      final auth = bound();
+      expect(
+        auth.authorizeUrls(
+          config,
+          [rotated],
+          via: 'server-ajax',
+          generation: 7,
+          detailUrl: detail,
+          serverClickedAtMs: verificationEffectiveServerClickMs(clicks, 2600),
+          requestStartedAtMs: 2600,
+          requestHost: 'supjav.com',
+        ),
+        ['rotated-embed.example'],
+      );
+      // Same-millisecond request (guard marks reqAt >= click)
+      // also authorizes; a request before any click does not.
+      final auth2 = bound();
+      expect(
+        auth2.authorizeUrls(
+          config,
+          [rotated],
+          via: 'server-ajax',
+          generation: 7,
+          detailUrl: detail,
+          serverClickedAtMs: 2500,
+          requestStartedAtMs: 2500,
+          requestHost: 'supjav.com',
+        ),
+        ['rotated-embed.example'],
+      );
+    });
+
+    test('guard seen-set keeps AJAX provenance over DOM sighting', () {
+      final script = verificationGuardScript(config);
+      // Dedup key carries provenance, so the ajax report posts
+      // even when the DOM scan saw the address first.
+      expect(script, contains("meta.serverAjax) ? 'ajax' : 'dom'"));
+      expect(script, contains('seenEmbed.has(key)'));
+    });
+
+    test('post-click embed frame authorizes before capture', () {
+      // Frames on the detail page before the first click: an ad
+      // slot and an ambient embed. After clicking EVS, the
+      // player iframe appears on the rotated host (non-player
+      // path, so it was exactly the blocked 攔截 line).
+      final preClick = {
+        'https://go.mayzaent.com/banner/1',
+        'https://ambient.example/v/old',
+      };
+      final postClick = verificationPostClickEmbedFrames(
+        embedLikeFrames: ['https://ambient.example/v/old', rotated, rotated],
+        preClickFrames: preClick,
+        serverClicked: true,
+      );
+      expect(postClick, [rotated]);
+      // No click yet: nothing is eligible.
+      expect(
+        verificationPostClickEmbedFrames(
+          embedLikeFrames: [rotated],
+          preClickFrames: const {},
+          serverClicked: false,
+        ),
+        isEmpty,
+      );
+      // Blocked as a line before authorization...
+      expect(verificationIsEmbedLine(config, rotated), isFalse);
+      expect(verificationNavigationAllowed(config, rotated), isFalse);
+      // ...authorized in the same poll, bound to slug/gen and
+      // to the click that inserted it, then a full line.
+      final auth = bound();
+      expect(
+        auth.authorizeUrls(
+          config,
+          postClick,
+          via: 'server-frame',
+          generation: 7,
+          detailUrl: detail,
+          serverClickedAtMs: 2500,
+          requestStartedAtMs: 2850,
+          requestHost: 'supjav.com',
+        ),
+        ['rotated-embed.example'],
+      );
+      expect(auth.viaOf('rotated-embed.example'), 'server-frame');
+      expect(
+        verificationIsEmbedLine(
+          config,
+          rotated,
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationNavigationAllowed(
+          config,
+          rotated,
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        isTrue,
+      );
+      // Wrong slug, wrong generation, seen before the click, or
+      // off the source detail page: no authorization. Known ad
+      // hosts stay blocked even as post-click frames.
+      for (final attempt in [
+        (
+          generation: 7,
+          detailUrl: 'https://supjav.com/zh/999.html',
+          clickedAt: 2500,
+          seenAt: 2850,
+          pageHost: 'supjav.com',
+          url: rotated,
+        ),
+        (
+          generation: 8,
+          detailUrl: detail,
+          clickedAt: 2500,
+          seenAt: 2850,
+          pageHost: 'supjav.com',
+          url: rotated,
+        ),
+        (
+          generation: 7,
+          detailUrl: detail,
+          clickedAt: 2500,
+          seenAt: 2400,
+          pageHost: 'supjav.com',
+          url: rotated,
+        ),
+        (
+          generation: 7,
+          detailUrl: detail,
+          clickedAt: 0,
+          seenAt: 2850,
+          pageHost: 'supjav.com',
+          url: rotated,
+        ),
+        (
+          generation: 7,
+          detailUrl: detail,
+          clickedAt: 2500,
+          seenAt: 2850,
+          pageHost: 'rotated-embed.example',
+          url: rotated,
+        ),
+        (
+          generation: 7,
+          detailUrl: detail,
+          clickedAt: 2500,
+          seenAt: 2850,
+          pageHost: 'supjav.com',
+          url: 'https://go.mayzaent.com/embed/1',
+        ),
+        (
+          generation: 7,
+          detailUrl: detail,
+          clickedAt: 2500,
+          seenAt: 2850,
+          pageHost: 'supjav.com',
+          url: 'https://upload18.to/login',
+        ),
+      ]) {
+        final rejected = bound();
+        expect(
+          rejected.authorizeUrls(
+            config,
+            [attempt.url],
+            via: 'server-frame',
+            generation: attempt.generation,
+            detailUrl: attempt.detailUrl,
+            serverClickedAtMs: attempt.clickedAt,
+            requestStartedAtMs: attempt.seenAt,
+            requestHost: attempt.pageHost,
+          ),
+          isEmpty,
+          reason: '$attempt',
+        );
+        expect(rejected.hosts, isEmpty, reason: '$attempt');
+      }
+      // Next play drops the frame-authorized host like any other.
+      auth.reset(generation: 8, detailUrl: 'https://supjav.com/zh/111.html');
+      expect(auth.hosts, isEmpty);
+      expect(
+        verificationNavigationAllowed(
+          config,
+          rotated,
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        isFalse,
+      );
+    });
   });
 
   group('catalog pagination beyond the first pages', () {

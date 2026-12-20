@@ -53,7 +53,14 @@ func retiredSourceError(source string) error {
 
 func nativeCatalogKey(source, category string) string {
 	source = canonicalProviderSource(source)
-	if category = strings.TrimSpace(category); category != "" {
+	category = strings.TrimSpace(category)
+	// 全部 and the source's default menu category are the same
+	// catalog (123AV 全部 = 最新）: one cache entry, so posters and
+	// rows can never diverge between the two selections.
+	if category != "" && category == newSourceDefaultCategory(source) {
+		category = ""
+	}
+	if category != "" {
 		return source + "|" + category
 	}
 	return source
@@ -155,7 +162,15 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		}
 		return append(all, categories...), nil
 	case sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
-		return append(all, newSourceCategories(source)...), nil
+		// Drop the default category from the menu: 全部 already
+		// loads it, so its chip （最新/中字AV/…) only duplicated 全部.
+		defaultCategory := newSourceDefaultCategory(source)
+		for _, category := range newSourceCategories(source) {
+			if category.ID != defaultCategory {
+				all = append(all, category)
+			}
+		}
+		return all, nil
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourceChaoliu:

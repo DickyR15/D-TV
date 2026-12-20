@@ -240,3 +240,166 @@ func TestParseMacCMSCardsAndStream(t *testing.T) {
 		t.Fatalf("hsck play URL = %q", got)
 	}
 }
+
+// SP play pages list quality sources lowest-first with the site
+// player defaulting to 720; the resolver must pick 720, not the
+// first .m3u8 on the page (Chen 2026-12-20: 480P vs website 720P).
+func TestParse7MMTVQualitySourcesPicksHighest(t *testing.T) {
+	body := `<script>const videoSources = [
+		{src: 'https://cdn.example/480.m3u8',type: 'application/x-mpegURL', size: 480},{src: 'https://cdn.example/720.m3u8',type: 'application/x-mpegURL', size: 720},
+	  ];
+	quality: { default: 720, options: sources.map(source => source.size) }</script>`
+	sources := parse7MMTVQualitySources(body, "https://7mmtv.sx/assets/js/play/play.php?id=x")
+	if len(sources) != 2 || sources[0].quality != 720 || sources[0].url != "https://cdn.example/720.m3u8" ||
+		sources[1].quality != 480 {
+		t.Fatalf("quality sources = %+v, want 720 first then 480 fallback", sources)
+	}
+	// SW embed shape without videoSources: generic scan, quality 0.
+	sources = parse7MMTVQualitySources(
+		`<script>source='https://cdn.example/master.m3u8'</script>`, "https://embed.example/e/x")
+	if len(sources) != 1 || sources[0].quality != 0 {
+		t.Fatalf("embed fallback sources = %+v", sources)
+	}
+}
+
+// A master playlist must be locked to its highest variant:
+// RESOLUTION height decides, BANDWIDTH breaks ties and decides
+// when RESOLUTION is absent; low/preview variants are dropped.
+func TestLock7MMTVHighestVariant(t *testing.T) {
+	master := "#EXTM3U\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480\n480/index.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\n720/index.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360\n360/index.m3u8\n"
+	locked := lock7MMTVHighestVariant(providerMedia{URL: "https://cdn.example/master.m3u8", Playlist: master})
+	if locked.Quality != 720 || !strings.Contains(locked.Playlist, "720/index.m3u8") ||
+		strings.Contains(locked.Playlist, "480/index.m3u8") || strings.Contains(locked.Playlist, "360/index.m3u8") {
+		t.Fatalf("locked master = quality %d playlist %q", locked.Quality, locked.Playlist)
+	}
+	bandwidthOnly := "#EXTM3U\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=2500000\n720/index.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=800000\n480/index.m3u8\n"
+	locked = lock7MMTVHighestVariant(providerMedia{URL: "https://cdn.example/master.m3u8", Playlist: bandwidthOnly})
+	if !strings.Contains(locked.Playlist, "720/index.m3u8") || strings.Contains(locked.Playlist, "480/index.m3u8") {
+		t.Fatalf("bandwidth-only master locked to %q", locked.Playlist)
+	}
+	media := "#EXTM3U\n#EXTINF:5,\nseg1.ts\n"
+	if got := lock7MMTVHighestVariant(providerMedia{Playlist: media}); got.Playlist != media {
+		t.Fatalf("media playlist changed: %q", got.Playlist)
+	}
+}
+
+// Every restricted source's chip row: 全部 first, no source-name
+// chip, no duplicate names, and no chip for the category 全部
+// already loads （全部/最新同目錄）.
+func TestRestrictedCategoryChipsNoDuplicates(t *testing.T) {
+	engine := &nativeEngine{}
+	for _, source := range []string{
+		sourceHSck123, sourceAV123, source7MMTV, sourceRou,
+		sourceXMOREX, sourceSex8zy, sourceHSck,
+	} {
+		categories, err := engine.nativeCategories(t.Context(), source, false)
+		if err != nil {
+			t.Fatalf("%s categories: %v", source, err)
+		}
+		if len(categories) < 2 || categories[0].Name != "全部" || categories[0].ID != "" {
+			t.Fatalf("%s chips = %+v, want 全部 first", source, categories)
+		}
+		seen := map[string]bool{}
+		for _, category := range categories {
+			if seen[category.Name] {
+				t.Fatalf("%s duplicate chip %q in %+v", source, category.Name, categories)
+			}
+			seen[category.Name] = true
+			if strings.EqualFold(category.Name, newSourceName(source)) {
+				t.Fatalf("%s source-name chip %q", source, category.Name)
+			}
+			if category.ID != "" && category.ID == newSourceDefaultCategory(source) {
+				t.Fatalf("%s chip %q duplicates the 全部 catalog", source, category.Name)
+			}
+		}
+		if key := nativeCatalogKey(source, newSourceDefaultCategory(source)); key != nativeCatalogKey(source, "") {
+			t.Fatalf("%s default catalog key %q != 全部 key", source, key)
+		}
+	}
+}
+
+// 123AV posters: lazy data-src beats a logo src, and a logo-only
+// card keeps an empty cover instead of caching the logo.
+func TestParseAV123CardCoverSkipsLogo(t *testing.T) {
+	body := `<div class="card"><a class="card__cover" href="/tw/v/abc-123"><img class="card__img" src="https://123av.com/assets/123av/logo-square.png" data-src="https://icdn.example/real.jpg"><span class="card__dur">1:00:00</span></a><div class="card__body"><h3 class="card__title"><a href="/tw/v/abc-123">ABC-123</a></h3></div></div>` +
+		`<div class="card"><a class="card__cover" href="/tw/v/def-456"><img class="card__img" src="https://123av.com/assets/123av/logo-square.png"><span class="card__dur">1:00:00</span></a><div class="card__body"><h3 class="card__title"><a href="/tw/v/def-456">DEF-456</a></h3></div></div>`
+	items := parseNewSourceCards(sourceAV123, body)
+	if len(items) != 2 {
+		t.Fatalf("123av cards = %+v", items)
+	}
+	if items[0].Cover != "https://icdn.example/real.jpg" {
+		t.Fatalf("123av cover = %q, want data-src poster", items[0].Cover)
+	}
+	if items[1].Cover != "" {
+		t.Fatalf("123av logo-only cover = %q, want empty", items[1].Cover)
+	}
+	if !providerCoverLooksLikePlaceholder("https://123av.com/assets/123av/logo-square.png") {
+		t.Fatal("123AV logo not recognized as placeholder")
+	}
+	if providerCoverLooksLikePlaceholder("https://icdn.example/catalogo.jpg") {
+		t.Fatal("legit catalogo poster misread as logo placeholder")
+	}
+}
+
+// 123AV chips match the official navigation (names/order), 全部 is
+// /tw/all （全部作品） distinct from 新發布， and every category maps
+// to its verified listing URL shape.
+func TestAV123OfficialCategories(t *testing.T) {
+	want := []nativeCategory{
+		{ID: "new", Name: "新發布"},
+		{ID: "hot", Name: "熱門"},
+		{ID: "recent", Name: "最近添加"},
+		{ID: "today", Name: "今天"},
+		{ID: "week", Name: "本週"},
+		{ID: "month", Name: "本月"},
+		{ID: "censored", Name: "有碼"},
+		{ID: "uncensored", Name: "無碼"},
+		{ID: "uncensored-leaked", Name: "無碼洩露"},
+	}
+	got := newSourceCategories(sourceAV123)
+	if len(got) != len(want) {
+		t.Fatalf("123av categories = %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("123av category[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+		if !validNewSourceCategory(sourceAV123, want[i].ID) {
+			t.Fatalf("123av category %q rejected", want[i].ID)
+		}
+	}
+	urls := map[string]string{
+		"":                  "https://123av.com/tw/all",
+		"new":               "https://123av.com/tw/new",
+		"hot":               "https://123av.com/tw/hot",
+		"recent":            "https://123av.com/tw/recent",
+		"today":             "https://123av.com/tw/all?sort=today",
+		"week":              "https://123av.com/tw/all?sort=week",
+		"month":             "https://123av.com/tw/all?sort=month",
+		"censored":          "https://123av.com/tw/censored",
+		"uncensored":        "https://123av.com/tw/uncensored",
+		"uncensored-leaked": "https://123av.com/tw/uncensored-leaked",
+	}
+	for category, wantURL := range urls {
+		if got := av123CatalogURL(category); got != wantURL {
+			t.Fatalf("av123CatalogURL(%q) = %q, want %q", category, got, wantURL)
+		}
+	}
+	if newSourceDefaultCategory(sourceAV123) != "" {
+		t.Fatal("123AV 全部 (/tw/all) must stay distinct from 新發布")
+	}
+}
+
+func TestAV123UnderscoreIDAccepted(t *testing.T) {
+	if !validNewSourceID(sourceAV123, "1pondo-121926_001") {
+		t.Fatal("123AV underscore id rejected")
+	}
+	if validNewSourceID(sourceAV123, "../etc") {
+		t.Fatal("123AV traversal id accepted")
+	}
+}

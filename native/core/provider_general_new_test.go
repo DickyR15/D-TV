@@ -247,3 +247,167 @@ func TestGeneralNewSearchFilter(t *testing.T) {
 		t.Fatalf("matched = %+v", matched)
 	}
 }
+
+// --- 2026-12-20 #2960 device regressions ---
+
+func TestSAGarbageCardNotCatalogSuccess(t *testing.T) {
+	// SPA shell: one slug-hash card, no title/poster, 共10集 remark
+	// bleeding in. It must not count as a successful catalog.
+	body := `<div class="card"><a href="/movie/detail/fanli-ju-a1b2c3d4"><span>共10集</span></a></div>`
+	if items := parseGeneralNewCards(sourceSA, body, "series"); len(items) != 0 {
+		t.Fatalf("garbage SA card survived: %+v", items)
+	}
+	// The same id with a real title/poster later in the payload
+	// repairs the card (garbage attempt must not mark it seen).
+	body += `<script>{"detail":"/movie/detail/fanli-ju-a1b2c3d4","vod_name":"範例連續劇","vod_pic":"https://img.example/sa1.jpg","vod_remarks":"更新至第10集","type_name":"連續劇"}</script>`
+	items := parseGeneralNewCards(sourceSA, body, "")
+	if len(items) != 1 || items[0].Title != "範例連續劇" ||
+		items[0].Cover != "https://img.example/sa1.jpg" ||
+		items[0].TotalEpisode != 10 || items[0].CategoryName != "連續劇" {
+		t.Fatalf("repaired SA card = %+v", items)
+	}
+}
+
+func TestSAJSONFieldsAndChunkBoundaries(t *testing.T) {
+	// Dense Nuxt-style payload: fields before and after the detail
+	// path, assorted title/poster key names. Titles, posters and
+	// episode counts must stay with their own card.
+	body := `<script>[{"vod_name":"甲劇","pic":"https://img.example/a.jpg","detail":"/movie/detail/jia-ju-aaaa1111","vod_remarks":"更新至第3集"},` +
+		`{"name":"乙劇","img":"https://img.example/b.jpg","detail":"/movie/detail/yi-ju-bbbb2222","vod_remarks":"更新至第10集"},` +
+		`{"title":"丙電影","poster":"https://img.example/c.jpg","slug":"bing-dianying-cccc3333"}]</script>`
+	items := parseGeneralNewCards(sourceSA, body, "")
+	if len(items) != 3 {
+		t.Fatalf("SA JSON items = %+v", items)
+	}
+	byID := map[string]Drama{}
+	for _, item := range items {
+		byID[item.SourceID] = item
+	}
+	if a := byID["jia-ju-aaaa1111"]; a.Title != "甲劇" ||
+		a.Cover != "https://img.example/a.jpg" || a.TotalEpisode != 3 {
+		t.Fatalf("card A crossed boundaries: %+v", a)
+	}
+	if b := byID["yi-ju-bbbb2222"]; b.Title != "乙劇" ||
+		b.Cover != "https://img.example/b.jpg" || b.TotalEpisode != 10 {
+		t.Fatalf("card B crossed boundaries: %+v", b)
+	}
+	// Slug object without a detail path (router-built link).
+	if c := byID["bing-dianying-cccc3333"]; c.Title != "丙電影" ||
+		c.Cover != "https://img.example/c.jpg" {
+		t.Fatalf("slug-object card = %+v", c)
+	}
+}
+
+func TestDDMFDetailPosterAndPlayNode(t *testing.T) {
+	body := `<html><head><meta property="og:title" content="範例劇集 - 蛋蛋魔法">
+<meta content="//img.example/ddmf-poster.jpg" property="og:image"></head><body>
+<span>電視劇</span>
+<div class="playlist"><h3>江南云线路</h3><ul>
+<li><a href="/vodplay/105-1-1.html">第1集</a></li>
+<li data-url="/vodplay/105-1-2.html">第2集</li>
+</ul></div></body></html>`
+	drama, chapters, err := parseGeneralNewDetail(sourceDDMF, "105", body,
+		"https://ddmf.net/voddetail/105.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drama.Cover != "https://img.example/ddmf-poster.jpg" {
+		t.Fatalf("og:image poster = %+v", drama)
+	}
+	if len(chapters) != 2 || chapters[0].PlayLine != "江南云线路" ||
+		!strings.Contains(chapters[1].PageURL, "vodplay/105-1-2") {
+		t.Fatalf("江南云线路 chapters = %+v", chapters)
+	}
+	// Encoded MacCMS player URLs (percent and base64) resolve.
+	encoded := `<script>var player_aaaa={"url":"https%3A%2F%2Fcdn.example%2Fjn%2Findex.m3u8","encrypt":1}</script>`
+	if got := generalNewMediaCandidates(encoded, "https://ddmf.net/vodplay/105-1-1.html"); len(got) == 0 ||
+		got[0] != "https://cdn.example/jn/index.m3u8" {
+		t.Fatalf("percent-encoded player url = %v", got)
+	}
+	// base64 of https://cdn.example/jn/movie.mp4
+	encoded = `<script>var player_aaaa={"url":"aHR0cHM6Ly9jZG4uZXhhbXBsZS9qbi9tb3ZpZS5tcDQ=","encrypt":2}</script>`
+	if got := generalNewMediaCandidates(encoded, "https://ddmf.net/vodplay/105-1-1.html"); len(got) == 0 ||
+		got[0] != "https://cdn.example/jn/movie.mp4" {
+		t.Fatalf("base64 player url = %v", got)
+	}
+}
+
+func TestHaopianTwPrefixAndNumericTitle(t *testing.T) {
+	// Thumb anchor carries no title; the title anchor's inner text
+	// is the real title. It must not fall back to numeric id 31866.
+	body := `<div class="stui-vodlist__box">
+<a class="stui-vodlist__thumb" href="/tw/voddetail/31866.html" data-original="https://img.example/h31866.jpg"><span class="pic-text">更新至第8集</span></a>
+<div class="stui-vodlist__detail"><h4 class="title"><a href="/tw/voddetail/31866.html">好片範例劇</a></h4></div></div>
+<div><a href="/tw/voddetail/31867.html"><span class="pic-text">全12集</span></a></div>`
+	items := parseGeneralNewCards(sourceHaopian, body, "2")
+	if len(items) != 1 || items[0].SourceID != "31866" ||
+		items[0].Title != "好片範例劇" || items[0].Cover != "https://img.example/h31866.jpg" {
+		t.Fatalf("haopian cards = %+v", items)
+	}
+	// /tw/ variants lead detail/catalog/search shapes.
+	if got := generalNewDetailURLs(sourceHaopian, "31866")[0]; got !=
+		"https://haopianwang.com/tw/voddetail/31866.html" {
+		t.Fatalf("haopian detail urls = %v", generalNewDetailURLs(sourceHaopian, "31866"))
+	}
+	if got := generalNewCatalogURLs(sourceHaopian, 1, "2", "")[0]; !strings.Contains(got, "/tw/vodshow/2") {
+		t.Fatalf("haopian catalog urls = %v", generalNewCatalogURLs(sourceHaopian, 1, "2", ""))
+	}
+	if got := generalNewCatalogURLs(sourceHaopian, 1, "", "範例")[0]; !strings.Contains(got, "/tw/vodsearch/") {
+		t.Fatalf("haopian search urls = %v", generalNewCatalogURLs(sourceHaopian, 1, "", "範例"))
+	}
+	// Detail with /tw/ vodplay links and JSON title/poster.
+	detail := `<html><head><meta property="og:image" content="https://img.example/h31866.jpg"></head>
+<body><script>{"vod_name":"好片範例劇","vod_pic":"https://img.example/h31866.jpg"}</script>
+<span>電視劇</span>
+<a href="/tw/vodplay/31866-1-1.html">第1集</a><a href="/tw/vodplay/31866-1-2.html">第2集</a>
+</body></html>`
+	drama, chapters, err := parseGeneralNewDetail(sourceHaopian, "31866", detail,
+		"https://haopianwang.com/tw/voddetail/31866.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drama.Title != "好片範例劇" || drama.Cover != "https://img.example/h31866.jpg" ||
+		len(chapters) != 2 || !strings.Contains(chapters[0].PageURL, "/tw/vodplay/31866-1-1") {
+		t.Fatalf("haopian detail = %+v chapters=%+v", drama, chapters)
+	}
+}
+
+func TestJuchangAlphanumericID(t *testing.T) {
+	body := `<a href="/vod/v0571c6b00sdpwoj" title="劇場範例劇"><img data-src="https://img.example/j1.jpg" alt="劇場範例劇"></a>
+<a href="/vod/143670" title="劇場範例電影"><img data-src="https://img.example/j2.jpg" alt="劇場範例電影"></a>
+<a href="/vod/movie">電影</a>`
+	items := parseGeneralNewCards(sourceJuchangTV, body, "")
+	if len(items) != 2 || items[0].SourceID != "v0571c6b00sdpwoj" ||
+		items[1].SourceID != "143670" {
+		t.Fatalf("juchang cards = %+v", items)
+	}
+	if !validGeneralNewID(sourceJuchangTV, "v0571c6b00sdpwoj") ||
+		validGeneralNewID(sourceJuchangTV, "movie") {
+		t.Fatal("juchang id validation wrong")
+	}
+	if got := generalNewDetailURL(sourceJuchangTV, "v0571c6b00sdpwoj"); got !=
+		"https://www.juchangtv.cc/vod/v0571c6b00sdpwoj" {
+		t.Fatalf("juchang detail url = %q", got)
+	}
+	detail := `<meta property="og:title" content="劇場範例劇">
+<meta property="og:image" content="https://img.example/j1.jpg"><span>劇集</span>
+<a href="/vodplay/v0571c6b00sdpwoj-1-1.html">第1集</a>
+<a href="/vodplay/v0571c6b00sdpwoj-1-2.html">第2集</a>`
+	drama, chapters, err := parseGeneralNewDetail(sourceJuchangTV,
+		"v0571c6b00sdpwoj", detail, "https://www.juchangtv.cc/vod/v0571c6b00sdpwoj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drama.Title != "劇場範例劇" || len(chapters) != 2 {
+		t.Fatalf("juchang detail = %+v chapters=%+v", drama, chapters)
+	}
+}
+
+func TestGeneralNewDetailShellFailsFormally(t *testing.T) {
+	// SPA shell / soft-404: no title, no play list, no stream.
+	if _, _, err := parseGeneralNewDetail(sourceSA, "fanli-ju-a1b2c3d4",
+		`<html><head><title>SA影視</title></head><body><div id="app"></div></body></html>`,
+		"https://www.lsjys11.com/movie/detail/fanli-ju-a1b2c3d4"); err == nil {
+		t.Fatal("SA shell detail must fail formally")
+	}
+}

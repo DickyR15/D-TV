@@ -111,6 +111,25 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 			preferredOfficialOverride = entry.overrideProvider
 		}
 	}
+	// A cached site logo / placeholder (123AV og:image) is not a
+	// poster: treat it as absent so the real catalog/detail artwork
+	// or repair wins, and never serve the logo from cache as cover.
+	if providerCoverLooksLikePlaceholder(drama.Cover) {
+		drama.Cover = ""
+	}
+	if providerCoverLooksLikePlaceholder(drama.FallbackCover) {
+		drama.FallbackCover = ""
+	}
+	if providerCoverLooksLikePlaceholder(drama.ProviderFallbackCover) {
+		drama.ProviderFallbackCover = ""
+	}
+	keptCandidates := drama.CoverCandidates[:0]
+	for _, candidate := range drama.CoverCandidates {
+		if !providerCoverLooksLikePlaceholder(candidate) {
+			keptCandidates = append(keptCandidates, candidate)
+		}
+	}
+	drama.CoverCandidates = keptCandidates
 	primaryAddress := strings.TrimSpace(drama.Cover)
 
 	// Some provider URLs return a valid image container with an anti-hotlink
@@ -595,7 +614,16 @@ func (cache *nativeCoverCache) cachedRepair(id string) (string, string) {
 	if repair == nil || repair.retryAt.IsZero() {
 		return "", ""
 	}
-	return repair.providerAddress, repair.address
+	// Repairs saved by older builds may hold the site logo; it must
+	// not be reused as the poster.
+	providerAddress, address := repair.providerAddress, repair.address
+	if providerCoverLooksLikePlaceholder(providerAddress) {
+		providerAddress = ""
+	}
+	if providerCoverLooksLikePlaceholder(address) {
+		address = ""
+	}
+	return providerAddress, address
 }
 
 func nativeCoverFallbackReferer(downloader *Downloader, drama nativeDrama, address string) string {
@@ -1119,7 +1147,7 @@ func (engine *nativeEngine) loadCover(ctx context.Context, drama nativeDrama, fo
 // Provider-native detail artwork is kept separately so it always outranks an
 // external database match while leaving the original catalogue URL untouched.
 func (engine *nativeEngine) saveProviderFallbackCover(id, address string) {
-	if strings.TrimSpace(address) == "" {
+	if strings.TrimSpace(address) == "" || providerCoverLooksLikePlaceholder(address) {
 		return
 	}
 	engine.mu.Lock()
@@ -1147,7 +1175,7 @@ func (engine *nativeEngine) saveProviderFallbackCover(id, address string) {
 // External matches are cached independently from both catalogue and provider
 // detail artwork. A refreshed upstream poster can therefore regain priority.
 func (engine *nativeEngine) saveFallbackCover(id, address string) {
-	if strings.TrimSpace(address) == "" {
+	if strings.TrimSpace(address) == "" || providerCoverLooksLikePlaceholder(address) {
 		return
 	}
 	engine.mu.Lock()

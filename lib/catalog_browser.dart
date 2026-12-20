@@ -62,6 +62,30 @@ String categoryName(String name, {String source = ''}) {
 /// 影集 was removed for 愛看機器人/可可影視 and 未分類/影視 are free-form
 /// junk for the manifest preset sources (empty category, site type tag).
 bool suppressedCategoryChip(String source, String displayName) {
+  // A chip named after the source itself （站名 chip: 7MMTV/123AV/…)
+  // only duplicates 全部. Restricted catalog rows carry the source
+  // name as their category, so cached rows kept resurrecting it for
+  // every restricted source (Chen 2026-12-20). The id-normalized
+  // comparison covers latin source names for all sources.
+  String compactId(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
+  if (compactId(displayName) == compactId(source)) return true;
+  // The menu category 全部 already loads must not reappear as its
+  // own chip from cached rows or a stored selection （全部/最新同
+  // 目錄）: 7MMTV 中字AV, hsck123 國產新片， sex8zy
+  // 視頻一區， hsck 麻豆 are each source's 全部 catalog.
+  const defaultCatalogChips = {
+    // 123AV old chip names; official menu is now 新發布/熱門/…
+    // with 全部 = /tw/all, so these only arrive from old caches.
+    '123av': {'最新', '趨勢'},
+    '7mmtv': {'中字AV'},
+    'hsck123': {'國產新片', '国产新片'},
+    'sex8zy': {'視頻一區', '视频一区'},
+    'hsck': {'麻豆'},
+  };
+  if (defaultCatalogChips[source]?.contains(displayName) ?? false) {
+    return true;
+  }
   const junk = {'未分類', '未分类', '影視', '影视'};
   if (const {'kkys', 'fourkvm', 'xykk', 'duoduo', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}.contains(source) &&
       junk.contains(displayName)) {
@@ -409,6 +433,16 @@ class CatalogBrowser {
       'kkys',
       'fourkvm',
       'xykk',
+      // Restricted sources have fixed native menus; their rows carry
+      // the source name as category, which must never add a 站名
+      // chip beside the menu (Chen 2026-12-20).
+      'hsck123',
+      '123av',
+      '7mmtv',
+      'rou',
+      'xmorex',
+      'sex8zy',
+      'hsck',
       // Fixed native menus: local row categories must never add
       // chips beside the menu.
       'ppnix',

@@ -27,6 +27,16 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 			return true
 		}
 	}
+	// Site-logo artwork (123AV /assets/123av/logo-square.png is the
+	// detail og:image) is placeholder, never a poster. Match logo as
+	// a path token so legit names like catalogo.jpg stay usable.
+	for _, segment := range strings.FieldsFunc(value, func(r rune) bool {
+		return r == '/' || r == '-' || r == '_' || r == '.'
+	}) {
+		if segment == "logo" || segment == "favicon" {
+			return true
+		}
+	}
 	base := value
 	if index := strings.LastIndex(base, "/"); index >= 0 {
 		base = base[index+1:]
@@ -101,7 +111,15 @@ func nativeCoverAddressesFromDrama(drama Drama) []string {
 	if normalized.Cover != "" {
 		addresses = append([]string{normalized.Cover}, addresses...)
 	}
-	return nativeUniqueCoverAddresses(addresses...)
+	// Logo/placeholder artwork (123AV detail og:image) must never be
+	// offered as a poster candidate or saved as a repair result.
+	filtered := addresses[:0]
+	for _, address := range addresses {
+		if !providerCoverLooksLikePlaceholder(address) {
+			filtered = append(filtered, address)
+		}
+	}
+	return nativeUniqueCoverAddresses(filtered...)
 }
 
 func nativeLegacyCoverAddresses(values ...any) []string {
@@ -304,12 +322,19 @@ func nativeMergeCoverRecoveryMetadata(drama *nativeDrama, fresh Drama) []string 
 		drama.Cover = freshAddresses[0]
 		candidates := append([]string{}, freshAddresses[1:]...)
 		candidates = append(candidates, drama.CoverCandidates...)
-		if previousCover != "" && previousCover != drama.Cover {
+		if previousCover != "" && previousCover != drama.Cover &&
+			!providerCoverLooksLikePlaceholder(previousCover) {
 			candidates = append(candidates, previousCover)
 		}
 		drama.CoverCandidates = nativeUniqueCoverAddresses(candidates...)
-	} else if drama.Cover == "" {
-		drama.Cover = normalized.Cover
+	} else if drama.Cover == "" || providerCoverLooksLikePlaceholder(drama.Cover) {
+		// A cached logo placeholder yields to the detail poster (or
+		// to empty, so repair continues) instead of sticking.
+		if !providerCoverLooksLikePlaceholder(normalized.Cover) {
+			drama.Cover = normalized.Cover
+		} else if providerCoverLooksLikePlaceholder(drama.Cover) {
+			drama.Cover = ""
+		}
 	}
 	// Preserve alternate fields from the refreshed detail row even when the
 	// primary cover is already populated by a higher-priority source field.
@@ -320,7 +345,13 @@ func nativeMergeCoverRecoveryMetadata(drama *nativeDrama, fresh Drama) []string 
 	if drama.Cover != "" {
 		addresses = append([]string{drama.Cover}, addresses...)
 	}
-	return nativeUniqueCoverAddresses(addresses...)
+	filtered := addresses[:0]
+	for _, address := range addresses {
+		if !providerCoverLooksLikePlaceholder(address) {
+			filtered = append(filtered, address)
+		}
+	}
+	return nativeUniqueCoverAddresses(filtered...)
 }
 
 func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama) ([]string, error) {

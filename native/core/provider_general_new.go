@@ -18,6 +18,7 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,6 +165,10 @@ var (
 	ppnixIDPattern     = regexp.MustCompile(`^(?:movie|tv)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	saIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$`)
 	generalNewNumIDPat = regexp.MustCompile(`^[0-9]{1,12}$`)
+	// 劇場TV detail ids are alphanumeric (v0571c6b00sdpwoj) as well
+	// as plain numeric (143670); requiring a digit keeps category
+	// words (/vod/movie) from posing as works.
+	juchangIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$`)
 )
 
 func validGeneralNewID(source, id string) bool {
@@ -173,8 +178,11 @@ func validGeneralNewID(source, id string) bool {
 		return ppnixIDPattern.MatchString(id)
 	case sourceSA:
 		return saIDPattern.MatchString(id)
-	case sourceDDMF, sourceHaopian, sourceJuchangTV:
+	case sourceDDMF, sourceHaopian:
 		return generalNewNumIDPat.MatchString(id)
+	case sourceJuchangTV:
+		return juchangIDPattern.MatchString(id) &&
+			strings.ContainsAny(id, "0123456789")
 	}
 	return false
 }
@@ -191,14 +199,32 @@ func generalNewDetailURLs(source, id string) []string {
 		return []string{base + "/tw/" + id + ".html", base + "/" + id + ".html"}
 	case sourceSA:
 		return []string{base + "/movie/detail/" + url.PathEscape(id)}
-	case sourceDDMF, sourceHaopian:
+	case sourceHaopian:
+		// Evidenced detail shape is /tw/voddetail/{id}.html; the
+		// no-prefix MacCMS shapes stay as fallbacks.
+		return []string{
+			base + "/tw/voddetail/" + id + ".html",
+			base + "/voddetail/" + id + ".html",
+			base + "/tw/index.php/voddetail/" + id + ".html",
+			base + "/index.php/voddetail/" + id + ".html",
+			base + "/tw/vod/detail/id/" + id + ".html",
+			base + "/index.php/vod/detail/id/" + id + ".html",
+		}
+	case sourceDDMF:
 		return []string{
 			base + "/voddetail/" + id + ".html",
 			base + "/index.php/voddetail/" + id + ".html",
+			base + "/vod/detail/id/" + id + ".html",
 			base + "/index.php/vod/detail/id/" + id + ".html",
+			base + "/tw/voddetail/" + id + ".html",
 		}
 	case sourceJuchangTV:
-		return []string{base + "/vod/" + id, base + "/vod/" + id + ".html"}
+		return []string{
+			base + "/vod/" + id,
+			base + "/vod/" + id + ".html",
+			base + "/voddetail/" + id + ".html",
+			base + "/vod/detail/id/" + id + ".html",
+		}
 	}
 	return nil
 }
@@ -276,19 +302,31 @@ func generalNewCatalogURLs(source string, page int, category, query string) []st
 			add(base + "/list?type=" + url.QueryEscape(category) + "&page=" + pageText)
 		}
 	case sourceDDMF, sourceHaopian:
-		// MacCMS conventions: vodshow/vodsearch.
+		// MacCMS conventions: vodshow/vodsearch. 好片嚴選 serves
+		// its pages under /tw/ (evidenced on detail), so its
+		// catalog/search shapes try the /tw/ variant first and
+		// keep the bare shape as fallback; 蛋蛋魔法 stays bare.
+		prefixes := []string{""}
+		if source == sourceHaopian {
+			prefixes = []string{"/tw", ""}
+		}
 		if query != "" {
 			kw := url.PathEscape(query)
-			add(base + "/vodsearch/" + kw + "-------------.html")
-			if page > 1 {
-				add(base + "/vodsearch/" + kw + "----------" + pageText + "---.html")
+			for _, prefix := range prefixes {
+				add(base + prefix + "/vodsearch/" + kw + "-------------.html")
+				if page > 1 {
+					add(base + prefix + "/vodsearch/" + kw + "----------" + pageText + "---.html")
+				}
+				add(base + prefix + "/vodsearch.html?wd=" + url.QueryEscape(query) + "&page=" + pageText)
 			}
-			add(base + "/vodsearch.html?wd=" + url.QueryEscape(query) + "&page=" + pageText)
-			add(base + "/index.php/vodsearch.html?wd=" + url.QueryEscape(query) + "&page=" + pageText)
-			add(base + "/index.php/vod/search/wd/" + kw + "/page/" + pageText + ".html")
-			add(base + "/search?wd=" + url.QueryEscape(query) + "&page=" + pageText)
+			for _, prefix := range prefixes {
+				add(base + prefix + "/index.php/vodsearch.html?wd=" + url.QueryEscape(query) + "&page=" + pageText)
+				add(base + prefix + "/index.php/vod/search/wd/" + kw + "/page/" + pageText + ".html")
+				add(base + prefix + "/search?wd=" + url.QueryEscape(query) + "&page=" + pageText)
+			}
 		} else {
 			if category == "" && source == sourceHaopian {
+				add(base + "/tw/")
 				add(base + "/")
 			}
 			if category == "" {
@@ -296,11 +334,15 @@ func generalNewCatalogURLs(source string, page int, category, query string) []st
 				// would mix in); empty loads 電影.
 				category = "1"
 			}
-			add(base + "/vodshow/" + category + "--------" + pageText + "---.html")
-			add(base + "/vodshow/" + category + ".html?page=" + pageText)
-			add(base + "/index.php/vodshow/" + category + "--------" + pageText + "---.html")
-			add(base + "/vodtype/" + category + "-" + pageText + ".html")
-			add(base + "/index.php/vod/type/id/" + category + "/page/" + pageText + ".html")
+			for _, prefix := range prefixes {
+				add(base + prefix + "/vodshow/" + category + "--------" + pageText + "---.html")
+				add(base + prefix + "/vodshow/" + category + ".html?page=" + pageText)
+			}
+			for _, prefix := range prefixes {
+				add(base + prefix + "/index.php/vodshow/" + category + "--------" + pageText + "---.html")
+				add(base + prefix + "/vodtype/" + category + "-" + pageText + ".html")
+				add(base + prefix + "/index.php/vod/type/id/" + category + "/page/" + pageText + ".html")
+			}
 		}
 	case sourceJuchangTV:
 		if query != "" {
@@ -366,7 +408,8 @@ func generalNewBlockedBody(body string) bool {
 		"verify you are human", "人機驗證", "人机验证", "安全驗證", "安全验证",
 	} {
 		if strings.Contains(lower, marker) && !strings.Contains(lower, "voddetail") &&
-			!strings.Contains(lower, "/movie/detail/") {
+			!strings.Contains(lower, "/movie/detail/") &&
+			!strings.Contains(lower, "vodplay") && !strings.Contains(lower, "/vod/") {
 			return true
 		}
 	}
@@ -459,12 +502,14 @@ func generalNewIDFromHref(source, href string) string {
 			id = m[1]
 		}
 	case sourceDDMF, sourceHaopian:
-		m := regexp.MustCompile(`^/(?:index\.php/)?(?:voddetail/|vod/detail/id/)([0-9]{1,12})(?:\.html)?/?$`).FindStringSubmatch(path)
+		// 好片嚴選 detail links carry a /tw/ language prefix
+		// (/tw/voddetail/{id}.html); 蛋蛋魔法 links are bare.
+		m := regexp.MustCompile(`^/(?:tw/)?(?:index\.php/)?(?:voddetail/|vod/detail/id/)([0-9]{1,12})(?:\.html)?/?$`).FindStringSubmatch(path)
 		if len(m) > 1 {
 			id = m[1]
 		}
 	case sourceJuchangTV:
-		m := regexp.MustCompile(`^/vod/([0-9]{1,12})(?:\.html)?/?$`).FindStringSubmatch(path)
+		m := regexp.MustCompile(`^/(?:tw/)?(?:vod/|voddetail/|vod/detail/id/)([A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.html)?/?$`).FindStringSubmatch(path)
 		if len(m) > 1 {
 			id = m[1]
 		}
@@ -518,6 +563,118 @@ func generalNewChunkCategory(source, chunk string) string {
 	return ""
 }
 
+// JSON field vocabularies for SPA/MacCMS payloads (SA影視 Nuxt
+// data, MacCMS JSON-LD): title and poster hide under many keys.
+var (
+	generalNewJSONTitleKeys = []string{
+		"vod_name", "name", "title", "vod_title", "movie_name",
+		"cn_name", "zh_name",
+	}
+	generalNewJSONCoverKeys = []string{
+		"vod_pic", "pic", "cover", "poster", "img", "image", "thumb",
+		"thumbnail", "vod_pic_thumb", "cover_url", "poster_url",
+		"pic_url", "img_url", "image_url", "thumb_url",
+	}
+)
+
+// generalNewGarbageTitle reports whether a card/detail title is
+// really the work identity posing as a title: empty, the id
+// itself (SA slug-hash, 好片嚴選 numeric id 31866), or an episode
+// remark. A genuine numeric title ("1917") differs from the id
+// and passes.
+func generalNewGarbageTitle(title, id string) bool {
+	title = adultClean(title)
+	if title == "" || title == id {
+		return true
+	}
+	switch title {
+	case "SA影視", "SA影视", "蛋蛋魔法", "好片嚴選", "好片严选",
+		"劇場TV", "剧场TV":
+		return true
+	}
+	if generalNewEpisodeCount.MatchString(title) &&
+		len([]rune(title)) <= 12 {
+		return true
+	}
+	return false
+}
+
+// generalNewCardTitle repairs a card title from the chunk: anchor
+// title attribute, the anchor's own inner text, poster alt, a
+// heading/title-class element, any later anchor's title/text, and
+// JSON title fields. Candidates equal to the id (numeric-id or
+// slug fallback) are skipped, never returned.
+func generalNewCardTitle(anchorTag, chunk, id string) string {
+	candidates := []string{adultAttribute(anchorTag, "title")}
+	if end := strings.Index(strings.ToLower(chunk), "</a>"); end >= 0 {
+		candidates = append(candidates, adultClean(chunk[:end]))
+	}
+	for _, img := range adultImagePattern.FindAllString(chunk, -1) {
+		candidates = append(candidates,
+			adultAttribute(img, "alt"), adultAttribute(img, "title"))
+	}
+	for _, pattern := range []string{
+		`(?is)<h[1-6]\b[^>]*>(?:<a\b[^>]*>)?([^<]+)`,
+		`(?is)class=["'][^"']*(?:title|name)[^"']*["'][^>]*>(?:<a\b[^>]*>)?([^<]+)`,
+	} {
+		for _, m := range regexp.MustCompile(pattern).FindAllStringSubmatch(chunk, -1) {
+			if len(m) > 1 {
+				candidates = append(candidates, m[1])
+			}
+		}
+	}
+	for _, m := range generalNewAnchorPattern.FindAllStringSubmatchIndex(chunk, -1) {
+		tag := newSourceAnchorTag(chunk, m[0])
+		candidates = append(candidates, adultAttribute(tag, "title"))
+		rest := chunk[m[0]:]
+		if end := strings.Index(strings.ToLower(rest), "</a>"); end >= 0 {
+			candidates = append(candidates, adultClean(rest[:end]))
+		}
+	}
+	candidates = append(candidates,
+		generalNewJSONStringField(chunk, generalNewJSONTitleKeys...))
+	for _, candidate := range candidates {
+		candidate = adultClean(candidate)
+		// Inner text may glue the episode remark to the title.
+		candidate = strings.TrimSpace(regexp.MustCompile(
+			`(?:更新至|更新到|全|共)\s*第?\s*[0-9]+\s*[集話话期回].*$`).
+			ReplaceAllString(candidate, ""))
+		if !generalNewGarbageTitle(candidate, id) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// generalNewCardCover repairs a card poster: the shared lazy-load
+// extraction first, then data-original/style backgrounds on any
+// element in the chunk and JSON poster fields.
+func generalNewCardCover(anchorTag, chunk, base string) string {
+	if cover := newSourceCardCover(anchorTag, chunk, base); cover != "" {
+		return cover
+	}
+	for _, m := range regexp.MustCompile(`(?is)\b(?:data-original|data-src|data-lazy-src|data-echo|data-poster|poster)\s*=\s*['"]([^'"]+)['"]`).
+		FindAllStringSubmatch(chunk, -1) {
+		if len(m) > 1 {
+			if resolved := adultSafeImageURL(base, m[1]); resolved != "" {
+				return resolved
+			}
+		}
+	}
+	for _, m := range adultCSSImagePattern.FindAllStringSubmatch(chunk, -1) {
+		if len(m) > 1 {
+			raw := strings.Trim(strings.TrimSpace(m[1]), `"'`)
+			if resolved := adultSafeImageURL(base, raw); resolved != "" {
+				return resolved
+			}
+		}
+	}
+	if raw := generalNewJSONStringField(chunk, generalNewJSONCoverKeys...); raw != "" {
+		return adultSafeImageURL(base, raw)
+	}
+	return ""
+}
+
 // parseGeneralNewCards parses catalog/search cards generically:
 // detail anchors with poster + title, plus detail paths embedded
 // in SPA JSON (SA影視） with nearby title/cover fields. category is
@@ -526,6 +683,13 @@ func generalNewChunkCategory(source, chunk string) string {
 // category read from the card itself. For ddmf the adult filter
 // always applies and a search/all card whose category cannot be
 // recognized is dropped rather than risk surfacing 福利/直播.
+//
+// A card whose title cannot be repaired past its own id/slug is
+// garbage (SA影視 SPA shell card, 好片嚴選 numeric-id title): it is
+// dropped without marking the id seen, so a later anchor/JSON
+// object for the same work can still repair it, and a catalog of
+// only garbage fails formally instead of succeeding with one
+// slug card. ppnix keeps its original extraction untouched.
 func parseGeneralNewCards(source, body, category string) []Drama {
 	source = canonicalProviderSource(source)
 	base := generalNewBaseURL(source)
@@ -534,6 +698,11 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 	seen := map[string]bool{}
 	add := func(id, title, cover, remark, chunk string) {
 		if id == "" || seen[id] {
+			return
+		}
+		title = adultClean(title)
+		if source != sourcePPNix && generalNewGarbageTitle(title, id) {
+			// Not seen: a later shape may carry the real title.
 			return
 		}
 		if source == sourceDDMF && ddmfChunkAdult(chunk) {
@@ -554,7 +723,6 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 			}
 		}
 		seen[id] = true
-		title = adultClean(title)
 		if title == "" {
 			title = id
 		}
@@ -581,8 +749,9 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 		}
 		anchorTag := newSourceAnchorTag(body, m[0])
 		// Bound the card chunk at the next different work's detail
-		// anchor so category/adult/episode evidence cannot bleed
-		// across cards (ddmf adult filter depends on this).
+		// anchor so title/poster/category/adult/episode evidence
+		// cannot bleed across cards (ddmf adult filter and the
+		// SA garbage card both depend on this).
 		chunkEnd := min(len(body), m[0]+1800)
 		for _, next := range anchorMatches[index+1:] {
 			if next[0] >= chunkEnd {
@@ -598,35 +767,208 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 		if rm := generalNewRemarkPattern.FindStringSubmatch(chunk); len(rm) > 1 {
 			remark = rm[1]
 		}
-		add(id, newSourceCardTitle(anchorTag, chunk),
-			newSourceCardCover(anchorTag, chunk, base+"/"), remark, chunk)
+		title := newSourceCardTitle(anchorTag, chunk)
+		cover := newSourceCardCover(anchorTag, chunk, base+"/")
+		if source != sourcePPNix {
+			if generalNewGarbageTitle(title, id) {
+				title = generalNewCardTitle(anchorTag, chunk, id)
+			}
+			if cover == "" {
+				cover = generalNewCardCover(anchorTag, chunk, base+"/")
+			}
+		}
+		add(id, title, cover, remark, chunk)
 		if len(items) >= 200 {
 			return items
 		}
 	}
 	// SPA/JSON fallback: detail paths inside script JSON with
 	// title/cover fields nearby (SA影視 catalog API payloads).
+	// Each chunk is bounded by the neighbouring different work's
+	// detail path, and the field closest to this work's path
+	// wins, so titles/posters/episode counts cannot bleed across
+	// cards in a dense payload.
+	type jsonCard struct {
+		id         string
+		start, end int
+	}
+	var jsonCards []jsonCard
 	for _, m := range regexp.MustCompile(`(?i)(?:/movie/detail/|/voddetail/|/vod/)([A-Za-z0-9][A-Za-z0-9._-]*)`).
 		FindAllStringSubmatchIndex(body, -1) {
-		id := generalNewIDFromHref(source, body[m[0]:m[1]])
-		if id == "" || seen[id] {
+		// Re-derive through the href rules so /vod/show-style
+		// routes and invalid ids never become cards.
+		raw := body[m[0]:m[1]]
+		id := generalNewIDFromHref(source, raw)
+		if id == "" {
+			// JSON paths may carry the language prefix or the
+			// .html suffix outside the captured span.
+			id = generalNewIDFromHref(source, "/tw"+raw+".html")
+		}
+		if id == "" {
 			continue
 		}
-		start := max(0, m[0]-900)
-		chunk := body[start:min(len(body), m[1]+900)]
-		title := generalNewJSONStringField(chunk, "title", "name", "vod_name")
-		cover := generalNewJSONStringField(chunk, "cover", "poster", "pic", "vod_pic", "image", "thumb")
-		if resolved := adultSafeImageURL(base+"/", cover); resolved != "" {
-			cover = resolved
-		} else {
-			cover = ""
+		jsonCards = append(jsonCards, jsonCard{id, m[0], m[1]})
+	}
+	for index, card := range jsonCards {
+		if seen[card.id] {
+			continue
 		}
-		add(id, title, cover, "", chunk)
+		start := max(0, card.start-1200)
+		end := min(len(body), card.end+1200)
+		for _, prev := range jsonCards[:index] {
+			if prev.id != card.id && prev.end > start && prev.end <= card.start {
+				start = prev.end
+			}
+		}
+		for _, next := range jsonCards[index+1:] {
+			if next.id != card.id && next.start < end && next.start >= card.end {
+				end = next.start
+				break
+			}
+		}
+		title, cover, remark, evidence := generalNewJSONCardFields(
+			source, body, start, end, card.start, card.end, card.id, base)
+		add(card.id, title, cover, remark, evidence)
 		if len(items) >= 200 {
-			break
+			return items
+		}
+	}
+	if source == sourceSA {
+		// Nuxt payloads may list works as slug objects with no
+		// detail path at all (the router builds /movie/detail/
+		// {slug} client-side). A slug/id object counts only with
+		// a real title AND a poster in its own bounded chunk.
+		slugPattern := regexp.MustCompile(`(?i)"(?:slug|vod_slug|detail_slug|id)"\s*:\s*"([A-Za-z0-9][A-Za-z0-9._-]*-[A-Za-z0-9._-]*)"`)
+		matches := slugPattern.FindAllStringSubmatchIndex(body, -1)
+		for index, m := range matches {
+			id := body[m[2]:m[3]]
+			if seen[id] || !validGeneralNewID(source, id) {
+				continue
+			}
+			start := max(0, m[0]-1200)
+			end := min(len(body), m[1]+1200)
+			for _, prev := range matches[:index] {
+				if prev[1] > start && prev[1] <= m[0] &&
+					body[prev[2]:prev[3]] != id {
+					start = prev[1]
+				}
+			}
+			for _, next := range matches[index+1:] {
+				if next[0] < end && next[0] >= m[1] &&
+					body[next[2]:next[3]] != id {
+					end = next[0]
+					break
+				}
+			}
+			title, cover, remark, evidence := generalNewJSONCardFields(
+				source, body, start, end, m[0], m[1], id, base)
+			if cover == "" {
+				continue
+			}
+			add(id, title, cover, remark, evidence)
+			if len(items) >= 200 {
+				break
+			}
 		}
 	}
 	return items
+}
+
+// generalNewJSONCardFields extracts title/cover/remark/evidence
+// for one JSON card. The enclosing {...} object is tried first —
+// in a dense payload the next card's title can sit closer to this
+// card's detail path than its own title does — and the wider
+// neighbour-bounded chunk is the fallback for nested shapes
+// whose title lives in a parent object.
+func generalNewJSONCardFields(source, body string, start, end, anchorStart, anchorEnd int, id, base string) (string, string, string, string) {
+	extract := func(chunkStart, chunkEnd int) (string, string, string, string) {
+		chunk := body[chunkStart:chunkEnd]
+		title := generalNewJSONFieldNear(chunk, anchorStart-chunkStart,
+			anchorEnd-chunkStart, generalNewJSONTitleKeys...)
+		cover := ""
+		if raw := generalNewJSONFieldNear(chunk, anchorStart-chunkStart,
+			anchorEnd-chunkStart, generalNewJSONCoverKeys...); raw != "" {
+			cover = adultSafeImageURL(base+"/", raw)
+		}
+		remark, evidence := generalNewJSONEvidence(source, chunk,
+			anchorStart-chunkStart, anchorEnd-chunkStart, title)
+		return title, cover, remark, evidence
+	}
+	objectStart := start
+	if index := strings.LastIndex(body[start:anchorStart], "{"); index >= 0 {
+		objectStart = start + index
+	}
+	objectEnd := end
+	if index := strings.Index(body[anchorEnd:end], "}"); index >= 0 {
+		objectEnd = anchorEnd + index + 1
+	}
+	if title, cover, remark, evidence := extract(objectStart, objectEnd); !generalNewGarbageTitle(title, id) {
+		return title, cover, remark, evidence
+	}
+	return extract(start, end)
+}
+
+// generalNewJSONEvidence builds the category/episode/adult
+// evidence for a JSON card from its own fields only (title, type,
+// remark), so a neighbouring object's 更新至第N集 or category word
+// inside the bounded chunk cannot bleed into this card. An adult
+// marker anywhere in the bounded chunk still counts for 蛋蛋魔法.
+func generalNewJSONEvidence(source, chunk string, anchorStart, anchorEnd int, title string) (string, string) {
+	remark := generalNewJSONFieldNear(chunk, anchorStart, anchorEnd,
+		"vod_remarks", "remarks", "remark", "note", "status", "vod_note")
+	typeName := generalNewJSONFieldNear(chunk, anchorStart, anchorEnd,
+		"type_name", "category_name", "type", "category", "channel")
+	evidence := title + " " + typeName + " " + remark
+	if name := generalNewCategoryName(source, strings.ToLower(typeName)); name != "" {
+		evidence += " " + name
+	}
+	if m := regexp.MustCompile(`(?i)"(?:type_id|category_id|tid)"\s*:\s*"?([0-9]{1,3})`).
+		FindStringSubmatch(chunk); len(m) > 1 {
+		evidence += " vodshow/" + m[1] + "/"
+	}
+	if ddmfChunkAdult(chunk) {
+		evidence += " 福利視頻"
+	}
+	return remark, evidence
+}
+
+// generalNewJSONFieldNear reads the string field closest to the
+// anchor span [anchorStart, anchorEnd) inside a bounded chunk,
+// undoing \/ and \uXXXX escapes via the JSON decoder. Closeness
+// keeps a neighbouring card's fields from winning when both
+// objects' fields fall inside the chunk; key order breaks ties.
+func generalNewJSONFieldNear(chunk string, anchorStart, anchorEnd int, keys ...string) string {
+	best := ""
+	bestDistance := -1
+	for _, key := range keys {
+		pattern := regexp.MustCompile(`(?i)"` + regexp.QuoteMeta(key) + `"\s*:\s*"((?:\\.|[^"\\])*)"`)
+		for _, m := range pattern.FindAllStringSubmatchIndex(chunk, -1) {
+			value := generalNewJSONUnescape(chunk[m[2]:m[3]])
+			if value == "" {
+				continue
+			}
+			distance := 0
+			switch {
+			case m[1] <= anchorStart:
+				distance = anchorStart - m[1]
+			case m[0] >= anchorEnd:
+				distance = m[0] - anchorEnd
+			}
+			if bestDistance < 0 || distance < bestDistance {
+				best, bestDistance = value, distance
+			}
+		}
+	}
+	return best
+}
+
+func generalNewJSONUnescape(raw string) string {
+	var value string
+	if err := json.Unmarshal([]byte(strconv.Quote(raw)), &value); err == nil &&
+		strings.TrimSpace(value) != "" {
+		return strings.TrimSpace(value)
+	}
+	return strings.TrimSpace(strings.ReplaceAll(raw, `\/`, "/"))
 }
 
 // generalNewJSONStringField reads a string field from a JSON-ish
@@ -635,13 +977,8 @@ func generalNewJSONStringField(chunk string, keys ...string) string {
 	for _, key := range keys {
 		pattern := regexp.MustCompile(`(?i)"` + regexp.QuoteMeta(key) + `"\s*:\s*"((?:\\.|[^"\\])*)"`)
 		if m := pattern.FindStringSubmatch(chunk); len(m) > 1 {
-			var value string
-			if err := json.Unmarshal([]byte(strconv.Quote(m[1])), &value); err == nil &&
-				strings.TrimSpace(value) != "" {
-				return strings.TrimSpace(value)
-			}
-			if value := strings.ReplaceAll(m[1], `\/`, "/"); strings.TrimSpace(value) != "" {
-				return strings.TrimSpace(value)
+			if value := generalNewJSONUnescape(m[1]); value != "" {
+				return value
 			}
 		}
 	}
@@ -693,6 +1030,24 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 	title = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:ppnix.*|SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*|劇場TV.*|剧场TV.*)$`).
 		ReplaceAllString(title, "")
 	title = strings.TrimSpace(title)
+	if source != sourcePPNix && generalNewGarbageTitle(title, id) {
+		// SPA/MacCMS payloads carry the real title in JSON even
+		// when og:title/h1 are missing or echo the id.
+		for _, candidate := range []string{
+			generalNewJSONStringField(body, generalNewJSONTitleKeys...),
+			adultMetaValue(body, "og:title"),
+			adultMetaValue(body, "twitter:title"),
+		} {
+			candidate = adultClean(candidate)
+			candidate = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*|劇場TV.*|剧场TV.*)$`).
+				ReplaceAllString(candidate, "")
+			if !generalNewGarbageTitle(candidate, id) &&
+				candidate != generalNewName(source) {
+				title = strings.TrimSpace(candidate)
+				break
+			}
+		}
+	}
 	if title == "" {
 		title = id
 	}
@@ -701,6 +1056,23 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 		desc = adultClean(adultMetaValue(body, "og:description"))
 	}
 	covers := extraAdultDetailCoverCandidates(body, base+"/", source)
+	if source != sourcePPNix {
+		// og:image is the site's declared poster (蛋蛋魔法 detail
+		// had none because only scored <img> candidates were
+		// trusted); JSON poster fields cover SPA shells.
+		var declared []string
+		for _, raw := range []string{
+			adultMetaValue(body, "og:image"),
+			adultMetaValue(body, "twitter:image"),
+			adultMetaValue(body, "image"),
+			generalNewJSONStringField(body, generalNewJSONCoverKeys...),
+		} {
+			if address := adultSafeImageURL(base+"/", raw); address != "" {
+				declared = append(declared, address)
+			}
+		}
+		covers = nativeUniqueCoverAddresses(append(declared, covers...)...)
+	}
 	cover := ""
 	if len(covers) > 0 {
 		cover = covers[0]
@@ -723,6 +1095,16 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 		CategoryName:    category, TypeName: category,
 	}
 	chapters := parseGeneralNewChapters(source, id, body, pageURL)
+	if source != sourcePPNix && generalNewGarbageTitle(title, id) {
+		// No real title and no play list: this is a shell/soft-404
+		// page, not the work. Fail so the next detail shape is
+		// tried instead of serving an id-titled garbage detail.
+		hasPlayList := len(chapters) > 1 ||
+			(len(chapters) == 1 && chapters[0].PageURL != pageURL)
+		if !hasPlayList && len(generalNewMediaCandidates(body, pageURL)) == 0 {
+			return Drama{}, nil, errors.New("詳情頁沒有可辨識的作品資訊")
+		}
+	}
 	drama.TotalEpisode = len(chapters)
 	drama.EpisodeCount = len(chapters)
 	drama.EpisodesVerified = len(chapters) > 1
@@ -730,15 +1112,43 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 }
 
 type generalNewEpisodeLink struct {
-	line    int
-	episode int
-	title   string
-	url     string
+	line     int
+	episode  int
+	title    string
+	url      string
+	lineName string
+}
+
+// generalNewLineNameBefore reads the play-node label （江南云线路）
+// heading the playlist that contains the link at offset: the last
+// …线路/線路 word in the preceding markup.
+func generalNewLineNameBefore(body string, offset int) string {
+	start := max(0, offset-3000)
+	matches := generalNewLineNamePattern.FindAllStringSubmatch(body[start:offset], -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	name := adultClean(matches[len(matches)-1][1])
+	// Strip list/heading debris glued to the label.
+	for _, separator := range []string{"：", ":", "、", ",", "，"} {
+		if index := strings.LastIndex(name, separator); index >= 0 {
+			name = strings.TrimSpace(name[index+len(separator):])
+		}
+	}
+	if len([]rune(name)) > 24 {
+		return ""
+	}
+	return name
 }
 
 var (
-	generalNewMacCMSPlayPattern = regexp.MustCompile(`(?i)/(?:index\.php/)?vodplay/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html`)
-	generalNewMacCMSPlayV10     = regexp.MustCompile(`(?i)/(?:index\.php/)?vod/play/id/([0-9]{1,12})/sid/([0-9]{1,3})/nid/([0-9]{1,5})`)
+	// MacCMS play routes: optional /tw/ language prefix （好片嚴選）,
+	// optional index.php, alphanumeric work id （劇場TV), and the
+	// .html suffix may be absent. The id group excludes '-' so the
+	// -{line}-{episode} tail stays unambiguous.
+	generalNewMacCMSPlayPattern = regexp.MustCompile(`(?i)(?:^|/)(?:tw/)?(?:index\.php/)?vodplay/([A-Za-z0-9]{1,64})-([0-9]{1,3})-([0-9]{1,5})(?:\.html)?(?:[/?#"'<>\s]|$)`)
+	generalNewMacCMSPlayV10     = regexp.MustCompile(`(?i)(?:^|/)(?:tw/)?(?:index\.php/)?vod/play/id/([A-Za-z0-9]{1,64})/sid/([0-9]{1,3})/nid/([0-9]{1,5})`)
+	generalNewLineNamePattern   = regexp.MustCompile(`([^\s<>|]{1,24}(?:线路|線路))`)
 	generalNewEpisodeTitlePat   = regexp.MustCompile(`第\s*([0-9]+)\s*[集話话期回]|(?i)\bEP?\s*([0-9]+)\b|^\s*([0-9]+)\s*$`)
 )
 
@@ -751,7 +1161,7 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 	base := generalNewBaseURL(source)
 	var links []generalNewEpisodeLink
 	seenURL := map[string]bool{}
-	addLink := func(line, episode int, title, rawURL string) {
+	addLink := func(line, episode int, title, rawURL, lineName string) {
 		resolved := generalResolveMediaURL(pageURL, html.UnescapeString(strings.TrimSpace(rawURL)))
 		if resolved == "" || seenURL[resolved] {
 			return
@@ -763,6 +1173,7 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 		links = append(links, generalNewEpisodeLink{
 			line: line, episode: episode,
 			title: truncate(adultClean(title), 128), url: resolved,
+			lineName: lineName,
 		})
 	}
 	for _, m := range generalNewAnchorPattern.FindAllStringSubmatchIndex(body, -1) {
@@ -782,7 +1193,7 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 			}
 			line, _ := strconv.Atoi(pm[2])
 			episode, _ := strconv.Atoi(pm[3])
-			addLink(line, episode, label, href)
+			addLink(line, episode, label, href, generalNewLineNameBefore(body, m[0]))
 			continue
 		}
 		if pm := generalNewMacCMSPlayV10.FindStringSubmatch(href); len(pm) > 3 {
@@ -791,7 +1202,7 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 			}
 			line, _ := strconv.Atoi(pm[2])
 			episode, _ := strconv.Atoi(pm[3])
-			addLink(line, episode, label, href)
+			addLink(line, episode, label, href, generalNewLineNameBefore(body, m[0]))
 			continue
 		}
 		// Generic play/episode anchors: the href must look like a
@@ -808,7 +1219,29 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 		if !strings.Contains(href, id) && episode == 0 {
 			continue
 		}
-		addLink(1, episode, label, href)
+		addLink(1, episode, label, href, generalNewLineNameBefore(body, m[0]))
+	}
+	// Playlist nodes （江南云线路） sometimes expose vodplay routes
+	// outside anchors (data-url/onclick/JS lists); harvest those
+	// too so the episode list survives a non-anchor template.
+	for _, pattern := range []*regexp.Regexp{generalNewMacCMSPlayPattern, generalNewMacCMSPlayV10} {
+		for _, m := range pattern.FindAllStringSubmatchIndex(body, -1) {
+			if body[m[2]:m[3]] != id {
+				continue
+			}
+			line, _ := strconv.Atoi(body[m[4]:m[5]])
+			episode, _ := strconv.Atoi(body[m[6]:m[7]])
+			raw := strings.Trim(body[m[0]:m[1]], `"'<> `)
+			if !strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "http") {
+				raw = "/" + raw
+			}
+			label := ""
+			chunk := body[m[0]:min(len(body), m[0]+300)]
+			if end := strings.Index(strings.ToLower(chunk), "</a>"); end >= 0 {
+				label = adultClean(chunk[:end])
+			}
+			addLink(line, episode, label, raw, generalNewLineNameBefore(body, m[0]))
+		}
 	}
 	if len(links) == 0 {
 		return []Chapter{{
@@ -853,8 +1286,8 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 			(title == "" || generalNewEpisodeNumber(title) <= 1) {
 			title = "正片"
 		}
-		playLine := ""
-		if len(lineOrder) > 1 {
+		playLine := link.lineName
+		if playLine == "" && len(lineOrder) > 1 {
 			playLine = fmt.Sprintf("線路%d", link.line)
 		}
 		chapters = append(chapters, Chapter{
@@ -938,6 +1371,19 @@ func generalNewMediaCandidates(body, pageURL string) []string {
 	if found := macCMSStreamURL(body, pageURL); found != "" {
 		add(found)
 	}
+	// MacCMS player variable ("url": …) may point at an mp4 or be
+	// percent/base64-encoded (encrypt=1/2); decode before giving
+	// up on the play page （蛋蛋魔法 江南云线路）.
+	for _, m := range regexp.MustCompile(`(?i)"url"\s*:\s*"((?:\\.|[^"\\])*)"`).
+		FindAllStringSubmatch(body, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		candidate := generalNewJSONUnescape(m[1])
+		for _, decoded := range generalNewDecodedMediaURLs(candidate) {
+			add(decoded)
+		}
+	}
 	unescaped := strings.ReplaceAll(body, `\/`, "/")
 	if strings.Contains(unescaped, "%3A%2F") || strings.Contains(unescaped, "%3a%2f") {
 		if decoded, err := url.QueryUnescape(unescaped); err == nil {
@@ -949,6 +1395,37 @@ func generalNewMediaCandidates(body, pageURL string) []string {
 		add(match)
 	}
 	return append(hls, files...)
+}
+
+// generalNewDecodedMediaURLs yields the plain, percent-decoded
+// and base64-decoded readings of a player URL that actually look
+// like stream addresses.
+func generalNewDecodedMediaURLs(candidate string) []string {
+	var out []string
+	seen := map[string]bool{}
+	push := func(value string) {
+		value = strings.TrimSpace(value)
+		lower := strings.ToLower(value)
+		if value == "" || seen[value] ||
+			(!strings.Contains(lower, ".m3u8") && !strings.Contains(lower, ".mp4")) {
+			return
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	push(candidate)
+	if decoded, err := url.QueryUnescape(candidate); err == nil {
+		push(decoded)
+	}
+	compact := strings.NewReplacer("-", "+", "_", "/").Replace(candidate)
+	for _, encoding := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding,
+	} {
+		if decoded, err := encoding.DecodeString(compact); err == nil {
+			push(string(decoded))
+		}
+	}
+	return out
 }
 
 func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (providerMedia, error) {
@@ -985,6 +1462,9 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 			episode, _ := strconv.Atoi(task.Chapter.EpisodeString(task.Index))
 			if episode < 1 {
 				episode = 1
+			}
+			if source == sourceHaopian {
+				addPage(fmt.Sprintf("%s/tw/vodplay/%s-1-%d.html", base, id, episode))
 			}
 			addPage(fmt.Sprintf("%s/vodplay/%s-1-%d.html", base, id, episode))
 		}

@@ -346,7 +346,15 @@ bool verificationIsPlausibleEmbedHost(String host) {
 ///   to a SERVER-button click, the request started after that
 ///   click, bound to this play's generation and detail slug; or
 /// - `server-data`: an embed address/host explicitly in a SERVER
-///   button's data-* attributes on this title's detail page.
+///   button's data-* attributes on this title's detail page; or
+/// - `server-frame`: an embed-like iframe (player path/class or
+///   player-sized, see `_extractStreamJs`) that first appears on
+///   this title's detail page AFTER a SERVER click — the click's
+///   handler built the embed address in page JS, so no AJAX answer
+///   ever named it as text (Chen 2026-12-20 #2960: 攔截 7 條，
+///   dynamic authorization never fired). Frames already present
+///   before the first click (ad slots, ambient embeds) never
+///   authorize this way, and known ad hosts stay blocked.
 /// Authorization is exact-host, this generation only: [reset] for
 /// the next play (or [revoke] when the play ends) drops every
 /// host, so a previous title's embed zone never carries across
@@ -393,7 +401,9 @@ class VerificationEmbedAuthorization {
     required String requestHost,
   }) {
     if (_generation == 0 || generation != _generation) return false;
-    if (via != 'server-ajax' && via != 'server-data') return false;
+    if (via != 'server-ajax' && via != 'server-data' && via != 'server-frame') {
+      return false;
+    }
     // Slug binding: the naming page/response must be this title's.
     if (_slug.isEmpty ||
         detailUrl.isEmpty ||
@@ -403,10 +413,17 @@ class VerificationEmbedAuthorization {
     // A SERVER AJAX answer counts only for a request the click
     // actually started, to the source site itself — ambient
     // detail traffic, an ad/analytics fetch, or our own
-    // fetch-parse of an embed page names nothing.
-    if (via == 'server-ajax' &&
+    // fetch-parse of an embed page names nothing. Same-millisecond
+    // counts: Dart stamps the click before the click script runs,
+    // and the guard marks a request serverAjax at reqAt >= click,
+    // so a fast handler can legitimately share the millisecond.
+    // A post-click embed frame counts only when first seen after
+    // the click, on this title's detail page (requestHost is that
+    // page's host) — judged before the frame is captured as a
+    // line or navigated to, in the same detail poll.
+    if ((via == 'server-ajax' || via == 'server-frame') &&
         (serverClickedAtMs <= 0 ||
-            requestStartedAtMs <= serverClickedAtMs ||
+            requestStartedAtMs < serverClickedAtMs ||
             !_hostIsOrUnder(
               requestHost.trim().toLowerCase(),
               verificationSourceHost(config),
@@ -503,6 +520,48 @@ class VerificationEmbedAuthorization {
     }
     return newly;
   }
+}
+
+/// The SERVER click a request belongs to: the latest click at or
+/// before the request started, or 0 when no click precedes it.
+/// Every click of this play stays on record — the mouse-sequence
+/// retry (~1.4s after the first click) and the next SERVER button
+/// must not invalidate a slow first click's AJAX answer, whose
+/// request started before those later stamps (Chen 2026-12-20
+/// #2960: comparing only against the latest click rejected the
+/// answer and the rotated embed host was never authorized).
+int verificationEffectiveServerClickMs(
+  List<int> clickTimesMs,
+  int requestStartedAtMs,
+) {
+  var effective = 0;
+  for (final clickMs in clickTimesMs) {
+    if (clickMs > 0 && clickMs <= requestStartedAtMs && clickMs > effective) {
+      effective = clickMs;
+    }
+  }
+  return effective;
+}
+
+/// Embed-like frames eligible for `server-frame` authorization:
+/// present after a SERVER click, but NOT already on the detail
+/// page before the first click. A frame that was always there is
+/// an ad slot or ambient embed, however player-sized; only a
+/// frame the click's machinery inserted names this title's embed
+/// host. Order preserved, duplicates collapsed; ad-host and
+/// plausibility filtering stays in
+/// [VerificationEmbedAuthorization].
+List<String> verificationPostClickEmbedFrames({
+  required List<String> embedLikeFrames,
+  required Set<String> preClickFrames,
+  required bool serverClicked,
+}) {
+  if (!serverClicked) return const [];
+  final seen = <String>{};
+  return [
+    for (final frame in embedLikeFrames)
+      if (!preClickFrames.contains(frame) && seen.add(frame)) frame,
+  ];
 }
 
 /// Page-side mirror of the authorized embed hosts: the guard
@@ -1897,8 +1956,17 @@ String verificationGuardScript(HumanVerificationConfig config) {
       // Ad hosts post too: Dart is the authority that rejects and
       // logs them blocked; dropping them here hid the host name.
       if (!u.startsWith('https://')) return;
-      if (!seenEmbed.has(u)) {
-        seenEmbed.add(u);
+      // Provenance is part of the dedup key: the same embed
+      // address first spotted by the 50ms DOM scan (origin=dom,
+      // authorizes nothing) must not suppress the SERVER AJAX
+      // answer naming it moments later — that suppression is
+      // exactly how the rotated embed host stayed unauthorized
+      // while its frame sat blocked on the detail page (Chen
+      // 2026-12-20 #2960). The ajax report is the one Dart may
+      // authorize from, so it always posts.
+      const key = u + '|' + ((meta && meta.serverAjax) ? 'ajax' : 'dom');
+      if (!seenEmbed.has(key)) {
+        seenEmbed.add(key);
         post('embed', {url: u, origin: origin || 'dom'}, meta);
       }
     } catch (e) {}
@@ -2308,13 +2376,29 @@ const _extractStreamJs = r"""
   };
   const iframeEls = [...document.querySelectorAll('iframe')];
   const frames = [];
+  // Embed-like frames (same test as the guard scrub: player
+  // path, player/embed/video class or id, or a player-sized
+  // box). Dart authorizes a rotated embed host from one of
+  // these only when it first appears after a SERVER click on
+  // this title's detail page (server-frame); banner-sized ad
+  // slots and hidden popunder frames never qualify.
+  const embedLikeFrames = [];
   iframeEls.forEach(f => {
+    let path = '';
+    try { path = new URL(f.src, location.href).pathname; } catch (e) {}
+    const embedLike =
+      /(^|\/)(embed|player|stream)(\/|$|[-_])/i.test(path) ||
+      /player|embed|video/i.test((f.className || '') + ' ' + (f.id || '')) ||
+      (f.offsetWidth >= 400 && f.offsetHeight >= 225);
     for (const attr of ['src','data-src','data-lazy-src','data-embed',
         'data-url','data-dtv-src']) {
       const v = f.getAttribute(attr);
       if (!v || v === 'about:blank') continue;
       const u = resolve(v.replace(/\\\//g, '/'));
-      if (u.startsWith('http')) frames.push(u);
+      if (u.startsWith('http')) {
+        frames.push(u);
+        if (embedLike) embedLikeFrames.push(u);
+      }
     }
   });
   const streams = [...html.matchAll(/https?:[^"'\\\s]+\.(?:m3u8|mp4)(?:\?[^"'\\\s]*)?/g)]
@@ -2441,6 +2525,7 @@ const _extractStreamJs = r"""
     controlCount: controlEls.length,
     servers,
     frames: [...new Set(frames)],
+    embedLikeFrames: [...new Set(embedLikeFrames)],
     streams: [...new Set(streams)],
     hlsUrl,
     packed,
@@ -2672,6 +2757,11 @@ class _HumanVerificationCatalogViewState
   int _playStartedAtMs = 0;
   int _detailNavCompletedAtMs = 0;
   int _serverClickedAtMs = 0;
+  // Every SERVER click stamp this play (first click, mouse retry,
+  // each next button): a slow click's AJAX answer binds to the
+  // click that started its request, not the latest stamp
+  // (verificationEffectiveServerClickMs).
+  final List<int> _serverClickTimesMs = [];
   String? _capturedStream;
   String _capturedStreamOrigin = '';
   int _capturedStreamAtMs = 0;
@@ -2689,6 +2779,8 @@ class _HumanVerificationCatalogViewState
   final Set<String> _loggedEmbedHosts = {};
   final Set<String> _loggedBlocked = {};
   final Set<String> _loggedEmbedBlocked = {};
+  // embed-authorize-rejected log dedup (host + via, once per play).
+  final Set<String> _loggedAuthorizeRejected = {};
   // stream-captured log dedup: one line per stream host per resolve
   // (Jable's detail HTML carries dozens of same-host stream URLs).
   final Set<String> _loggedStreamHosts = {};
@@ -3114,6 +3206,34 @@ class _HumanVerificationCatalogViewState
         requestHost: requestHost,
       ),
     ];
+    // A named host authorization could not vouch for (binding
+    // mismatch, implausible host): log the blocked host — host
+    // only, never the URL — so the next device log names exactly
+    // which host stayed off the allowlist and via which path it
+    // was offered (Chen 2026-12-20 #2960: 攔截 7 條 with no
+    // embed-authorized line and no way to tell why). Known ad
+    // hosts already logged embed-blocked above; source/known
+    // embed hosts need no authorization and are not noise here.
+    final candidateHosts = <String>{
+      for (final url in urls) Uri.tryParse(url)?.host.toLowerCase() ?? '',
+      for (final host in hosts) host.trim().toLowerCase(),
+    }..remove('');
+    for (final host in candidateHosts) {
+      if (_embedAuthorization.isAuthorized(host) ||
+          verificationIsAdHost(host) ||
+          _hostIsOrUnder(host, verificationSourceHost(widget.config)) ||
+          verificationIsKnownEmbedHost(widget.config, host) ||
+          host == 'challenges.cloudflare.com') {
+        continue;
+      }
+      if (_loggedAuthorizeRejected.add('$host:$via')) {
+        _logResolve(
+          'embed-authorize-rejected host=$host via=$via '
+          'reqHost=${requestHost.trim().toLowerCase()} '
+          'gen=$_resolveGeneration',
+        );
+      }
+    }
     for (final host in newly) {
       // A frame polled before this authorization landed may have
       // been counted blocked; it is a line now, not a block.
@@ -3159,6 +3279,13 @@ class _HumanVerificationCatalogViewState
     final capturedAtMs = (value['ts'] as num?)?.toInt() ?? 0;
     final requestStartedAtMs = (value['reqAt'] as num?)?.toInt() ?? 0;
     final serverAjax = value['serverAjax'] == true;
+    // Bind to the click that started this request, not the
+    // latest stamp: a retry/next-button click after a slow
+    // SERVER AJAX started must not reject its answer.
+    final effectiveServerClickMs = verificationEffectiveServerClickMs(
+      _serverClickTimesMs,
+      requestStartedAtMs,
+    );
     final rejection = !_resolving
         ? 'not-resolving'
         : verificationGuardRejection(
@@ -3179,7 +3306,7 @@ class _HumanVerificationCatalogViewState
             detailNavCompletedAtMs: _detailNavCompletedAtMs,
             requestStartedAtMs: requestStartedAtMs,
             serverAjax: serverAjax,
-            serverClickedAtMs: _serverClickedAtMs,
+            serverClickedAtMs: effectiveServerClickMs,
           );
     final deltaMs = capturedAtMs - _playStartedAtMs;
     final navDeltaMs = _detailNavCompletedAtMs == 0
@@ -3243,7 +3370,7 @@ class _HumanVerificationCatalogViewState
             via: 'server-ajax',
             generation: messageGeneration,
             detailUrl: _resolveDetailUrl,
-            serverClickedAtMs: _serverClickedAtMs,
+            serverClickedAtMs: effectiveServerClickMs,
             requestStartedAtMs: requestStartedAtMs,
             requestHost: '${value['reqHost'] ?? ''}',
           );
@@ -4011,6 +4138,7 @@ class _HumanVerificationCatalogViewState
       _playStartedAtMs = DateTime.now().millisecondsSinceEpoch;
       _detailNavCompletedAtMs = 0;
       _serverClickedAtMs = 0;
+      _serverClickTimesMs.clear();
       _capturedStream = null;
       _capturedStreamOrigin = '';
       _capturedStreamAtMs = 0;
@@ -4018,6 +4146,7 @@ class _HumanVerificationCatalogViewState
       _loggedEmbedHosts.clear();
       _loggedBlocked.clear();
       _loggedEmbedBlocked.clear();
+      _loggedAuthorizeRejected.clear();
       _loggedStreamHosts.clear();
       _loggedRejected.clear();
       _status = '正在解析播放串流…';
@@ -4078,6 +4207,11 @@ class _HumanVerificationCatalogViewState
       final servers = <VerificationServerButton>[];
       final clickedKeys = <String>{};
       final clickedNames = <String>[];
+      // Frames already on the detail page before the first SERVER
+      // click: ad slots / ambient embeds. Only an embed-like
+      // frame appearing after a click may authorize its host
+      // (server-frame); these never do.
+      final preClickFrames = <String>{};
       VerificationServerButton? awaitingServer;
       var awaitingWaitPolls = 0;
       var awaitingSettlePolls = 0;
@@ -4298,6 +4432,39 @@ class _HumanVerificationCatalogViewState
             }
           }
         }
+        // Post-click embed frame authorization (supjav only;
+        // Jable's path is untouched): the SERVER click's handler
+        // may build the embed address in page JS, so no AJAX
+        // answer ever names it as text and server-ajax never
+        // fires — the inserted player iframe is the naming
+        // evidence (Chen 2026-12-20 #2960: 攔截 7 條). Authorize
+        // BEFORE lines are judged/blocked below, in this same
+        // poll, bound to this play's generation + detail slug
+        // and to a click that already happened; frames present
+        // before the first click and known ad hosts never
+        // authorize.
+        if (onDetailPage && widget.sourceId == 'supjav') {
+          if (clickedNames.isEmpty) {
+            preClickFrames.addAll(found);
+          } else {
+            final postClickFrames = verificationPostClickEmbedFrames(
+              embedLikeFrames: _stringList(data?['embedLikeFrames']),
+              preClickFrames: preClickFrames,
+              serverClicked: _serverClickedAtMs > 0,
+            );
+            if (postClickFrames.isNotEmpty) {
+              _authorizeEmbedHosts(
+                urls: postClickFrames,
+                via: 'server-frame',
+                generation: _resolveGeneration,
+                detailUrl: detailUrl,
+                serverClickedAtMs: _serverClickedAtMs,
+                requestStartedAtMs: DateTime.now().millisecondsSinceEpoch,
+                requestHost: pageHost,
+              );
+            }
+          }
+        }
         // Guard-captured embeds (SERVER-click AJAX markup) union
         // with polled frames/candidates under the same strict
         // filter; ad iframes never enter either list as lines.
@@ -4420,6 +4587,7 @@ class _HumanVerificationCatalogViewState
               awaitingWaitPolls >= verificationServerWaitPolls ~/ 2) {
             awaitingRetried = true;
             _serverClickedAtMs = DateTime.now().millisecondsSinceEpoch;
+            _serverClickTimesMs.add(_serverClickedAtMs);
             final retry = await _extract(
               verificationServerClickScript(
                 awaiting.elementIndex,
@@ -4459,6 +4627,7 @@ class _HumanVerificationCatalogViewState
           awaitingLinesBefore = frames.length;
           awaitingRetried = false;
           _serverClickedAtMs = DateTime.now().millisecondsSinceEpoch;
+          _serverClickTimesMs.add(_serverClickedAtMs);
           final click = await _extract(
             verificationServerClickScript(next.elementIndex),
           );
