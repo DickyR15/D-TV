@@ -66,7 +66,10 @@ class CategoryRepository extends FixtureRepository {
       CatalogCategory('comic_series', '漫劇'),
       CatalogCategory('ai_series', 'AI 劇'),
     ],
-    'huangguo-video' => const [CatalogCategory.all, CatalogCategory('2', '短片')],
+      'huangguo-video' => const [
+        CatalogCategory.all,
+        CatalogCategory('2', '短片'),
+      ],
     'huangguoai' => const [
       CatalogCategory.all,
       CatalogCategory('ai-duanju', 'AI 短劇'),
@@ -199,9 +202,9 @@ void main() {
       ]);
       expect(names, isNot(contains('短劇')));
       // Genre chips are local filters; the type chips keep source ids.
-      final genre = browser.categories(group).singleWhere(
-        (category) => category.name == '古裝',
-      );
+      final genre = browser
+          .categories(group)
+          .singleWhere((category) => category.name == '古裝');
       expect(genre.id, 'local:古裝');
       expect(genre.local, isTrue);
     },
@@ -215,9 +218,9 @@ void main() {
       const group = SourceGroup('duoduo', '多多影視', [SourceSite.duoduo]);
 
       await browser.loadCategories(group);
-      final anime = browser.categories(group).singleWhere(
-        (category) => category.name == '動漫',
-      );
+      final anime = browser
+          .categories(group)
+          .singleWhere((category) => category.name == '動漫');
       expect(anime.id, 'category:動漫');
       expect(browser.sourceCategoryId(group, anime.id, 'duoduo'), '3');
 
@@ -248,11 +251,7 @@ void main() {
       repository.cachedPages['hongguo'] = CatalogPage(
         [
           for (var i = 0; i < 45; i++)
-            Drama(
-              id: 'hongguo:preview-$i',
-              source: 'hongguo',
-              title: '快取劇 $i',
-            ),
+            Drama(id: 'hongguo:preview-$i', source: 'hongguo', title: '快取劇 $i'),
         ],
         page: 1,
         hasMore: true,
@@ -318,37 +317,34 @@ void main() {
       const group = SourceGroup('hongguo', '紅果', [SourceSite.hongguo]);
 
       final first = await browser.load(group, useCache: true);
-      expect(first.items.map((item) => item.id), contains('hongguo:cached-fresh'));
+      expect(
+        first.items.map((item) => item.id),
+        contains('hongguo:cached-fresh'),
+      );
       expect(repository.cachedReads, 1);
 
       final recreatedBrowser = CatalogBrowser.shared(repository);
       expect(identical(browser, recreatedBrowser), isTrue);
       final second = await recreatedBrowser.load(group, useCache: true);
-      expect(second.items.map((item) => item.id), contains('hongguo:cached-fresh'));
+      expect(
+        second.items.map((item) => item.id),
+        contains('hongguo:cached-fresh'),
+      );
       expect(repository.cachedReads, 1);
     },
   );
-
 
   test(
     'cache-only warmup seeds memory so opening catalog can paint immediately',
     () async {
       final repository = CategoryRepository();
       repository.cachedPages['hongguo'] = CatalogPage(const [
-        Drama(
-          id: 'hongguo:warmed',
-          source: 'hongguo',
-          title: '預熱快取劇',
-        ),
+        Drama(id: 'hongguo:warmed', source: 'hongguo', title: '預熱快取劇'),
       ], fresh: true);
       final browser = CatalogBrowser.shared(repository);
       const group = SourceGroup('hongguo', '紅果', [SourceSite.hongguo]);
 
-      final warmed = await browser.load(
-        group,
-        useCache: true,
-        cacheOnly: true,
-      );
+      final warmed = await browser.load(group, useCache: true, cacheOnly: true);
       expect(warmed.items.map((item) => item.id), contains('hongguo:warmed'));
       expect(repository.categoryRequests, isEmpty);
       expect(repository.cachedReads, 1);
@@ -359,7 +355,6 @@ void main() {
       expect(repository.categoryRequests, isEmpty);
     },
   );
-
 
   test(
     'remote content types never hide fine categories from cached pages',
@@ -438,10 +433,7 @@ void main() {
       final first = browser.categories(group);
       final second = browser.categories(group);
       expect(identical(first[1], second[1]), isTrue);
-      expect(
-        first.map((category) => category.name),
-        contains('都市'),
-      );
+      expect(first.map((category) => category.name), contains('都市'));
 
       repository.cachedPages['hongguo'] = CatalogPage(const [
         Drama(
@@ -466,7 +458,6 @@ void main() {
     },
   );
 
-
   test(
     'revisited stale category paints remembered posters before refresh completes',
     () async {
@@ -490,8 +481,14 @@ void main() {
         onCached: (_) {},
       );
       expect(revisited.items, isNotEmpty);
-      expect(repository.categoryRequests.length, greaterThanOrEqualTo(callsBeforeRevisit));
-      expect(DateTime.now().difference(start), lessThan(const Duration(seconds: 1)));
+      expect(
+        repository.categoryRequests.length,
+        greaterThanOrEqualTo(callsBeforeRevisit),
+      );
+      expect(
+        DateTime.now().difference(start),
+        lessThan(const Duration(seconds: 1)),
+      );
     },
   );
 
@@ -517,7 +514,10 @@ void main() {
 
       final secondVideoPage = await browser.load(video, more: true);
       expect(secondVideoPage.items.length, 2);
-      expect(secondVideoPage.items.every((item) => item.source == 'huangguo-video'), isTrue);
+      expect(
+        secondVideoPage.items.every((item) => item.source == 'huangguo-video'),
+        isTrue,
+      );
       expect(repository.categoryRequests, contains('huangguo-video||2'));
       expect(repository.categoryRequests, isNot(contains('huangguoai||2')));
       expect(repository.categoryRequests, isNot(contains('cloudfront||2')));
@@ -536,7 +536,10 @@ void main() {
       final retriedLegacyPage = await browser.load(legacy, force: true);
       expect(retriedLegacyPage.items.single.source, 'cloudfront');
       expect(retriedLegacyPage.warning, isEmpty);
-      expect(repository.categoryRequests.where((r) => r == 'cloudfront||1').length, 2);
+      expect(
+        repository.categoryRequests.where((r) => r == 'cloudfront||1').length,
+        2,
+      );
     },
   );
 
@@ -546,17 +549,14 @@ void main() {
       RankingSearchCache.clearForTesting();
       addTearDown(RankingSearchCache.clearForTesting);
       final repository = CategoryRepository();
-      repository.cachedPages['hongguo'] = CatalogPage(
-        const [
+      repository.cachedPages['hongguo'] = CatalogPage(const [
           Drama(
             id: 'hongguo:catalog-cache-match',
             source: 'hongguo',
             title: '分類快取命中測試劇',
             category: '真人劇',
           ),
-        ],
-        fresh: true,
-      );
+      ], fresh: true);
       const group = SourceGroup('hongguo', '紅果', [SourceSite.hongguo]);
       final browser = CatalogBrowser(repository);
 
@@ -578,16 +578,12 @@ void main() {
     },
   );
 
-
-  test('official provider menus do not mix in cached free-form categories', () async {
+  test(
+    'official provider menus do not mix in cached free-form categories',
+    () async {
     final repository = CategoryRepository();
     repository.cachedPages['duoduo'] = CatalogPage(const [
-      Drama(
-        id: 'duoduo:1',
-        source: 'duoduo',
-        title: '舊快取資料',
-        category: '影視',
-      ),
+        Drama(id: 'duoduo:1', source: 'duoduo', title: '舊快取資料', category: '影視'),
       Drama(
         id: 'duoduo:2',
         source: 'duoduo',
@@ -605,28 +601,32 @@ void main() {
     ]);
     final browser = CatalogBrowser(repository);
     const duoduo = SourceGroup('duoduo', '多多影視', [SourceSite.duoduo]);
-    const hanxiaoquan = SourceGroup(
-      'hanxiaoquan',
-      '韓小圈',
-      [SourceSite.hanxiaoquan],
-    );
+      const hanxiaoquan = SourceGroup('hanxiaoquan', '韓小圈', [
+        SourceSite.hanxiaoquan,
+      ]);
 
     await browser.loadCategories(duoduo);
     await browser.loadCategories(hanxiaoquan);
 
-    expect(
-      browser.categories(duoduo).map((category) => category.name),
-      ['全部', '電影', '劇集', '動漫', '綜藝'],
-    );
-    expect(
-      browser.categories(hanxiaoquan).map((category) => category.name),
-      ['全部', '最新韓劇', '韓國電影', '韓國綜藝'],
-    );
+      expect(browser.categories(duoduo).map((category) => category.name), [
+        '全部',
+        '電影',
+        '劇集',
+        '動漫',
+        '綜藝',
+      ]);
+      expect(browser.categories(hanxiaoquan).map((category) => category.name), [
+        '全部',
+        '最新韓劇',
+        '韓國電影',
+        '韓國綜藝',
+      ]);
     expect(
       browser.categories(duoduo).map((category) => category.name),
       isNot(contains('影視')),
     );
-  });
+    },
+  );
 
   test('kkys/fourkvm chips are menu-only with 動漫 and no 影視/未分類/綜藝', () async {
     final repository = CategoryRepository();
@@ -648,17 +648,25 @@ void main() {
     await browser.loadCategories(kkys);
     await browser.loadCategories(fourkvm);
 
-    expect(
-      browser.categories(kkys).map((category) => category.name),
-      ['全部', '電影', '連續劇', '動漫', '綜藝紀錄', '短劇'],
-    );
-    expect(
-      browser.categories(fourkvm).map((category) => category.name),
-      ['全部', '電影', '電視劇', '動漫'],
-    );
+    expect(browser.categories(kkys).map((category) => category.name), [
+      '全部',
+      '電影',
+      '連續劇',
+      '動漫',
+      '綜藝紀錄',
+      '短劇',
+    ]);
+    expect(browser.categories(fourkvm).map((category) => category.name), [
+      '全部',
+      '電影',
+      '電視劇',
+      '動漫',
+    ]);
   });
 
-  test('manifest remote filters reach the repository and key the session', () async {
+  test(
+    'manifest remote filters reach the repository and key the session',
+    () async {
     final repository = CategoryRepository();
     final browser = CatalogBrowser(repository);
     const kkys = SourceGroup('kkys', '可可影視', [SourceSite.kkys]);
@@ -672,8 +680,8 @@ void main() {
     );
     expect(repository.sortRequests.last, contains('sort: 3'));
     expect(repository.sortRequests.last, contains('area: 美国'));
-  });
-
+    },
+  );
 
   test(
     'kkys/fourkvm legacy menu names still chip as 動漫 with no 影集/未分類',
@@ -696,10 +704,7 @@ void main() {
       );
       // The renamed chip keeps the upstream category id for requests.
       expect(browser.sourceCategoryId(kkys, 'category:動漫', 'kkys'), '3');
-      expect(
-        browser.sourceCategoryId(fourkvm, 'category:動漫', 'fourkvm'),
-        '3',
-      );
+      expect(browser.sourceCategoryId(fourkvm, 'category:動漫', 'fourkvm'), '3');
     },
   );
 
@@ -803,19 +808,34 @@ void main() {
     });
     expect(drama.category, '連續劇');
   });
-  test('2026-12-20 general batch keeps fixed menus, ddmf adult sections out', () {
-    expect(suppressedCategoryChip('ddmf', '福利視頻'), isTrue);
-    expect(suppressedCategoryChip('ddmf', '直播'), isTrue);
-    expect(suppressedCategoryChip('ddmf', '全部'), isTrue);
-    final ddmfBrowser = CatalogBrowser(CategoryRepository());
-    const ddmfGroup = SourceGroup('ddmf', '蛋蛋魔法', [SourceSite.ddmf]);
-    expect(
-      ddmfBrowser.categories(ddmfGroup).map((c) => c.name),
-      isNot(contains('全部')),
-    );
-    expect(suppressedCategoryChip('ddmf', '電影'), isFalse);
-    expect(normalizedDramaCategory('ddmf', '福利視頻'), '');
-    expect(normalizedDramaCategory('ddmf', '動畫'), '動漫');
+  test('2026-12-20 general batch keeps fixed menus, ddmf deleted', () {
+    // 蛋蛋魔法 deleted outright (Chen 2026-12-20): retired identity
+    // only, never a primary/catalog entry.
+    expect(SourceSite.isLegacyRecordOnly('ddmf'), isTrue);
+    expect(SourceSite.primaryValues.any((site) => site.id == 'ddmf'), isFalse);
+    expect(SourceSite.byId('ddmf').name, '蛋蛋魔法');
+    // ppnix chips: only 全部/電影/電視劇； 熱門電影 deleted and
+    // genre/area filters never chip (Chen screenshot).
+    for (final chip in ['熱門電影', '首頁', '喜劇', '動作', '中國大陸', '2026']) {
+      expect(suppressedCategoryChip('ppnix', chip), isTrue, reason: chip);
+    }
+    for (final chip in ['電影', '電視劇']) {
+      expect(suppressedCategoryChip('ppnix', chip), isFalse, reason: chip);
+    }
+    // SA/好片嚴選/劇場TV main categories per Chen screenshots.
+    for (final chip in ['電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', '音樂']) {
+      expect(suppressedCategoryChip('sa', chip), isFalse, reason: chip);
+    }
+    expect(suppressedCategoryChip('sa', '連續劇'), isTrue);
+    for (final chip in ['電影', '劇集', '綜藝', '動漫', '短劇', '紀錄片', '熱播榜']) {
+      expect(suppressedCategoryChip('haopian', chip), isFalse, reason: chip);
+    }
+    expect(suppressedCategoryChip('haopian', '電視劇'), isTrue);
+    for (final chip in ['電影', '電視劇', '綜藝', '動漫', '紀錄片']) {
+      expect(suppressedCategoryChip('juchangtv', chip), isFalse, reason: chip);
+    }
+    expect(suppressedCategoryChip('juchangtv', '劇集'), isTrue);
+    expect(suppressedCategoryChip('juchangtv', '短劇'), isTrue);
     // huaduys: only the five Chen categories chip (2026-12-20).
     for (final chip in ['中文字幕', '無字幕', '國產', '動漫', '歐美']) {
       expect(suppressedCategoryChip('huaduys', chip), isFalse, reason: chip);
@@ -831,13 +851,12 @@ void main() {
     expect(categoryName('动漫', source: 'hongguo'), '動漫');
     expect(categoryName('動畫', source: 'hongguo'), '動漫');
     expect(categoryName('日本動畫', source: 'ikanbot'), '日本動畫');
-    expect(suppressedCategoryChip('ppnix', '綜藝'), isTrue);
-    expect(suppressedCategoryChip('sa', '紀錄片'), isFalse);
-    expect(suppressedCategoryChip('sa', '短劇'), isTrue);
-    expect(suppressedCategoryChip('haopian', '短劇'), isFalse);
-    expect(suppressedCategoryChip('juchangtv', '劇集'), isFalse);
-    for (final id in ['ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv']) {
-      expect(SourceSite.byId(id).contentKind, SourceContentKind.normal, reason: id);
+    for (final id in ['ppnix', 'sa', 'haopian', 'juchangtv']) {
+      expect(
+        SourceSite.byId(id).contentKind,
+        SourceContentKind.normal,
+        reason: id,
+      );
       expect(SourceSite.byId(id).adult, isFalse, reason: id);
       expect(SourceSite.byId(id).pagedSearch, isTrue, reason: id);
       expect(
@@ -847,7 +866,6 @@ void main() {
       );
     }
     expect(SourceSite.byId('sa').name, 'SA影視');
-    expect(SourceSite.byId('ddmf').name, '蛋蛋魔法');
     expect(SourceSite.isLegacyRecordOnly('jisuzhuiju'), isTrue);
     expect(
       SourceSite.primaryValues.any((site) => site.id == 'jisuzhuiju'),

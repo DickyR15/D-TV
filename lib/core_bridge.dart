@@ -90,7 +90,6 @@ bool supportsNativeSeriesSeasons(String source) =>
     source == 'xykk' ||
     source == 'ppnix' ||
     source == 'sa' ||
-    source == 'ddmf' ||
     source == 'haopian' ||
     source == 'juchangtv';
 

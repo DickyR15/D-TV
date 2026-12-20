@@ -39,7 +39,6 @@ class SourceSite {
       id == 'ikanbot' ||
       id == 'ppnix' ||
       id == 'sa' ||
-      id == 'ddmf' ||
       id == 'haopian' ||
       id == 'juchangtv' ||
       id == 'jable' ||
@@ -102,23 +101,26 @@ class SourceSite {
   static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 電視劇 · 動漫 · 綜藝');
   static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動漫');
   static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
-  static const xykk = SourceSite(
-    'xykk',
-    '小鴨看看',
-    '動漫 · 電影 · 電視劇 · 綜藝 · 短劇',
-  );
+  static const xykk = SourceSite('xykk', '小鴨看看', '動漫 · 電影 · 電視劇 · 綜藝 · 短劇');
   // 2026-12-20 batch (Chen): general sources, default on like the
-  // rest of primaryValues. 蛋蛋魔法 only exposes its four general
-  // categories; 福利視頻/直播 are never offered.
+  // rest of primaryValues. Descriptions mirror each site's main
+  // navigation; subcategories live in 排序與篩選.
   static const ppnix = SourceSite('ppnix', 'ppnix', '電影 · 電視劇');
-  static const sa = SourceSite('sa', 'SA影視', '電影 · 連續劇 · 綜藝 · 動漫 · 紀錄片');
-  static const ddmf = SourceSite('ddmf', '蛋蛋魔法', '電影 · 電視劇 · 綜藝 · 動漫');
+  static const sa = SourceSite(
+    'sa',
+    'SA影視',
+    '電影 · 電視劇 · 綜藝 · 動漫 · 紀錄片 · 短劇 · 音樂',
+  );
   static const haopian = SourceSite(
     'haopian',
     '好片嚴選',
-    '電影 · 電視劇 · 綜藝 · 動漫 · 紀錄片 · 短劇',
+    '電影 · 劇集 · 綜藝 · 動漫 · 短劇 · 紀錄片 · 熱播榜',
   );
-  static const juchangtv = SourceSite('juchangtv', '劇場TV', '電影 · 劇集 · 動漫 · 綜藝');
+  static const juchangtv = SourceSite(
+    'juchangtv',
+    '劇場TV',
+    '電影 · 電視劇 · 綜藝 · 動漫 · 紀錄片',
+  );
   static const jable = SourceSite(
     'jable',
     'Jable',
@@ -150,8 +152,17 @@ class SourceSite {
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
   static const primaryValues = [
-    hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk,
-    ppnix, sa, ddmf, haopian, juchangtv,
+    hongguo,
+    hanxiaoquan,
+    duoduo,
+    ikanbot,
+    fourkvm,
+    kkys,
+    xykk,
+    ppnix,
+    sa,
+    haopian,
+    juchangtv,
   ];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
@@ -312,6 +323,9 @@ class SourceSite {
     // retained so old favorites/history resolve and formally
     // report 已停止提供， like other retired sources.
     SourceSite('hsck123', 'hsck', '已併入 hsck 並停止提供；保留舊紀錄相容性'),
+    // 蛋蛋魔法於 2026-12-20 依 Chen 指示直接刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('ddmf', '蛋蛋魔法', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -461,13 +475,27 @@ String normalizedDramaCategory(String source, String category) {
     }
     if (compact == '最近添加') return '最近加入';
     const amateurSubs = {
-      'SIRO', 'LUXU', '200GANA', 'GANA', 'PRESTIGE', 'ORECO',
-      'S-CUTE', 'ARA', '390JAC',
+      'SIRO',
+      'LUXU',
+      '200GANA',
+      'GANA',
+      'PRESTIGE',
+      'ORECO',
+      'S-CUTE',
+      'ARA',
+      '390JAC',
     };
     if (amateurSubs.contains(compact.toUpperCase())) return '業餘';
     const uncensoredSubs = {
-      'FC2', 'HEYZO', '1PONDO', 'CARIBBEANCOM', '10MUSUME',
-      'PACOPACOMAMA', 'TOKYOHOT', 'TOKYO-HOT', 'XXX-AV',
+      'FC2',
+      'HEYZO',
+      '1PONDO',
+      'CARIBBEANCOM',
+      '10MUSUME',
+      'PACOPACOMAMA',
+      'TOKYOHOT',
+      'TOKYO-HOT',
+      'XXX-AV',
     };
     if (uncensoredSubs.contains(compact.toUpperCase())) return '無碼';
   }
@@ -481,10 +509,34 @@ String normalizedDramaCategory(String source, String category) {
   if (source == 'getav' && compact.toUpperCase() == '4K4K') return '4K';
   const verificationJunkChips = {
     'getav': {
-      '演員', '題材', '片商', '系列', '番號', '導演', '資料庫', '遊戲中心',
-      '服務條款', '隱私政策', 'DMCA', '檢舉濫用', 'AI去碼',
+      '演員',
+      '題材',
+      '片商',
+      '系列',
+      '番號',
+      '導演',
+      '資料庫',
+      '遊戲中心',
+      '服務條款',
+      '隱私政策',
+      'DMCA',
+      '檢舉濫用',
+      'AI去碼',
     },
-    '5lxtv': {'女優', '標籤', '排行', '加入桌面', '收藏', '首頁', '分類', '最新日本AV', '中文字幕A片', '無碼片', '本土國產', 'FC2素人'},
+    '5lxtv': {
+      '女優',
+      '標籤',
+      '排行',
+      '加入桌面',
+      '收藏',
+      '首頁',
+      '分類',
+      '最新日本AV',
+      '中文字幕A片',
+      '無碼片',
+      '本土國產',
+      'FC2素人',
+    },
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
     // xo group headings / retired seed chips (Chen 2026-12-20).
     'xo': {'按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項', '最受歡迎', '字幕'},
@@ -510,25 +562,39 @@ String normalizedDramaCategory(String source, String category) {
     };
     return huaduysCategories[compact] ?? '';
   }
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source) &&
+  if (const {
+        'duoduo',
+        'kkys',
+        'fourkvm',
+        'jisuzhuiju',
+        'xykk',
+      }.contains(source) &&
       const {'影視', '影视', '未分類', '未分类'}.contains(compact)) {
     return '';
   }
   if (compact == '影集' && source == 'kkys') return '連續劇';
   if (compact == '影集' && source == 'ikanbot') return '電視劇';
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}
-          .contains(source) &&
-      const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}
-          .contains(compact)) {
+  if (const {
+        'duoduo',
+        'kkys',
+        'fourkvm',
+        'jisuzhuiju',
+        'xykk',
+        'ikanbot',
+        'ppnix',
+        'sa',
+        'haopian',
+        'juchangtv',
+      }.contains(source) &&
+      const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}.contains(compact)) {
     return '動漫';
   }
   // 2026-12-20 general batch: fixed native menus, same rule.
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇', ''},
-    'sa': {'電影', '連續劇', '綜藝', '動漫', '紀錄片', ''},
-    'ddmf': {'電影', '電視劇', '綜藝', '動漫', ''},
-    'haopian': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', ''},
-    'juchangtv': {'電影', '劇集', '動漫', '綜藝', ''},
+    'sa': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', '音樂', ''},
+    'haopian': {'電影', '劇集', '綜藝', '動漫', '短劇', '紀錄片', '熱播榜', ''},
+    'juchangtv': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', ''},
   };
   final generalNewMenu = generalNewMenus[source];
   if (generalNewMenu != null && !generalNewMenu.contains(compact)) {
@@ -638,9 +704,7 @@ class Drama {
       coverCandidates: (json['coverCandidates'] as List? ?? const [])
           .whereType<String>()
           .map((value) => value.trim())
-          .where(
-            (value) => value.isNotEmpty && !isPlaceholderCoverUrl(value),
-          )
+          .where((value) => value.isNotEmpty && !isPlaceholderCoverUrl(value))
           .toSet()
           .toList(growable: false),
       episodes: intValue(json['episodes']),

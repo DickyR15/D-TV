@@ -81,10 +81,35 @@ bool suppressedCategoryChip(String source, String displayName) {
     // the generic extraction (Chen 2026-12-20 screenshots); old
     // cached rows must not resurrect them.
     'getav': {
-      '演員', '題材', '片商', '系列', '番號', '導演', '資料庫', '遊戲中心',
-      '服務條款', '隱私政策', 'DMCA', '檢舉濫用', 'AI去碼', '4K4K',
+      '演員',
+      '題材',
+      '片商',
+      '系列',
+      '番號',
+      '導演',
+      '資料庫',
+      '遊戲中心',
+      '服務條款',
+      '隱私政策',
+      'DMCA',
+      '檢舉濫用',
+      'AI去碼',
+      '4K4K',
     },
-    '5lxtv': {'女優', '標籤', '排行', '加入桌面', '收藏', '首頁', '分類', '最新日本AV', '中文字幕A片', '無碼片', '本土國產', 'FC2素人'},
+    '5lxtv': {
+      '女優',
+      '標籤',
+      '排行',
+      '加入桌面',
+      '收藏',
+      '首頁',
+      '分類',
+      '最新日本AV',
+      '中文字幕A片',
+      '無碼片',
+      '本土國產',
+      'FC2素人',
+    },
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
     // xo group headings / retired seed chips (Chen 2026-12-20).
     'xo': {'按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項', '最受歡迎', '字幕'},
@@ -93,7 +118,16 @@ bool suppressedCategoryChip(String source, String displayName) {
     return true;
   }
   const junk = {'未分類', '未分类', '影視', '影视'};
-  if (const {'kkys', 'fourkvm', 'xykk', 'duoduo', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}.contains(source) &&
+  if (const {
+        'kkys',
+        'fourkvm',
+        'xykk',
+        'duoduo',
+        'ppnix',
+        'sa',
+        'haopian',
+        'juchangtv',
+      }.contains(source) &&
       junk.contains(displayName)) {
     return true;
   }
@@ -112,8 +146,14 @@ bool suppressedCategoryChip(String source, String displayName) {
   }
   // Same source-name chip suppression for the 2026-12-20 batch.
   if (const {
-        'xmorex', 'sex8zy', 'hsck', 'getav', '5lxtv', 'javrate',
-        'huaduys', 'xo',
+        'xmorex',
+        'sex8zy',
+        'hsck',
+        'getav',
+        '5lxtv',
+        'javrate',
+        'huaduys',
+        'xo',
       }.contains(source) &&
       displayName.toLowerCase() == source) {
     return true;
@@ -121,10 +161,9 @@ bool suppressedCategoryChip(String source, String displayName) {
   // 2026-12-20 general batch: fixed native menus (allowlist).
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇'},
-    'sa': {'電影', '連續劇', '綜藝', '動漫', '紀錄片'},
-    'ddmf': {'電影', '電視劇', '綜藝', '動漫'},
-    'haopian': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇'},
-    'juchangtv': {'電影', '劇集', '動漫', '綜藝'},
+    'sa': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', '音樂'},
+    'haopian': {'電影', '劇集', '綜藝', '動漫', '短劇', '紀錄片', '熱播榜'},
+    'juchangtv': {'電影', '電視劇', '綜藝', '動漫', '紀錄片'},
     // huaduys (Chen 2026-12-20 screenshot): only these five chips.
     'huaduys': {'中文字幕', '無字幕', '國產', '動漫', '歐美'},
   };
@@ -359,14 +398,12 @@ class CatalogBrowser {
       // hostage to decoding the entire catalog through the native bridge.
       Future<void>? cachedRead;
       if (cacheOnly || !_rememberedBaseCaches.contains(source.id)) {
-        cachedRead = cached(source.id).then<void>((page) {
-          _rememberBaseCache(
-            source.id,
-            page.items,
-            refresh: cacheOnly,
-          );
+        cachedRead = cached(source.id)
+            .then<void>((page) {
+              _rememberBaseCache(source.id, page.items, refresh: cacheOnly);
           onCacheLoaded?.call();
-        }).catchError((Object _) {});
+            })
+            .catchError((Object _) {});
       }
 
       if (cacheOnly) {
@@ -374,12 +411,12 @@ class CatalogBrowser {
         return;
       }
 
-      final categoriesRead = repository.categories(
-        source.id,
-        force: force,
-      ).then<void>((categories) {
+      final categoriesRead = repository
+          .categories(source.id, force: force)
+          .then<void>((categories) {
         loadedMenus[source.id] = categories;
-      }).catchError((Object _) {
+          })
+          .catchError((Object _) {
         failures.add(source.groupName);
       });
       if (cachedRead != null) unawaited(cachedRead);
@@ -455,22 +492,19 @@ class CatalogBrowser {
       // chips beside the menu.
       'ppnix',
       'sa',
-      'ddmf',
       'haopian',
       'juchangtv',
     };
     final names = <String>{
       for (final source in group.sources)
         if (!menuAuthoritativeSources.contains(source.id) ||
-            !(_menus[source.id] ?? const <CatalogCategory>[])
-                .any((category) => category.id.isNotEmpty))
-          for (final name
-              in _localCategoryNames[source.id] ?? const <String>{})
+            !(_menus[source.id] ?? const <CatalogCategory>[]).any(
+              (category) => category.id.isNotEmpty,
+            ))
+          for (final name in _localCategoryNames[source.id] ?? const <String>{})
             if (!suppressedCategoryChip(source.id, name)) name,
     }.toList()..sort();
-    final hongguoGroup = group.sources.any(
-      (source) => source.id == 'hongguo',
-    );
+    final hongguoGroup = group.sources.any((source) => source.id == 'hongguo');
     for (final name in names) {
       // Type labels from pre-enrichment cached rows (短劇/真人劇/…) are
       // not genres and must not reappear as chips next to the type row.
@@ -489,10 +523,6 @@ class CatalogBrowser {
   }
 
   List<CatalogCategory> categories(SourceGroup group) => [
-    // 蛋蛋魔法 has no 全部 aggregate: it would mix in 福利視頻/直播.
-    // Only its four general categories are offered (an empty
-    // selection loads 電影 natively).
-    if (!group.sources.every((source) => source.id == 'ddmf'))
       CatalogCategory.all,
     for (final choice in _choices(group)) choice.category,
   ];
@@ -508,12 +538,10 @@ class CatalogBrowser {
     SourceGroup group,
     String displayCategoryId,
     String sourceId,
-  ) =>
-      _choice(group, displayCategoryId)?.requests[sourceId] ?? '';
+  ) => _choice(group, displayCategoryId)?.requests[sourceId] ?? '';
 
   static String _searchText(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
-
 
   Future<CatalogPage> load(
     SourceGroup group, {
@@ -561,7 +589,8 @@ class CatalogBrowser {
     final requests = choice != null && !choice.category.local
         ? choice.requests
         : {for (final source in group.sources) source.id: ''};
-    final filterSignature = (filters.entries
+    final filterSignature =
+        (filters.entries
             .where((entry) => entry.value.isNotEmpty)
             .map((entry) => '${entry.key}=${entry.value}')
             .toList()
@@ -691,7 +720,8 @@ class CatalogBrowser {
     // exact category immediately, then refresh only if that snapshot is stale.
     // This avoids a second catalog round-trip before showing previously seen
     // posters when the selected category has already been visited.
-    final hasUsableCategorySession = useCache &&
+    final hasUsableCategorySession =
+        useCache &&
         !cacheOnly &&
         !force &&
         !more &&
@@ -805,7 +835,14 @@ class CatalogBrowser {
         final result =
             (source == 'duoduo' && sort.isNotEmpty) ||
                 (filterSignature.isNotEmpty &&
-                    const {'kkys', 'fourkvm', 'xykk'}.contains(source))
+                    const {
+                      'kkys',
+                      'fourkvm',
+                      'xykk',
+                      'sa',
+                      'haopian',
+                      'juchangtv',
+                    }.contains(source))
             ? await repository.catalogWithSort(
                 source,
                 category: requests[source]!,
@@ -813,7 +850,15 @@ class CatalogBrowser {
                 page: page,
                 force: force,
                 sort: sort,
-                filters: const {'kkys', 'fourkvm', 'xykk'}.contains(source)
+                filters:
+                    const {
+                      'kkys',
+                      'fourkvm',
+                      'xykk',
+                      'sa',
+                      'haopian',
+                      'juchangtv',
+                    }.contains(source)
                     ? filters
                     : const {},
               )

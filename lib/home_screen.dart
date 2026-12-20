@@ -61,9 +61,7 @@ String searchPlaceholderForSources(List<SourceSite> sources) {
   final names = online.length > 2
       ? '全部站源'
       : online.map((source) => uiTraditional(source.name)).join('、');
-  return online.length == sources.length
-      ? '搜尋$names'
-      : '搜尋$names及本機劇庫';
+  return online.length == sources.length ? '搜尋$names' : '搜尋$names及本機劇庫';
 }
 
 class HomeScreen extends StatefulWidget {
@@ -190,6 +188,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           .where((group) => group.id == (_allSources ? 'all' : _source.groupId))
           .firstOrNull ??
       SourceGroup(_source.groupId, _source.groupName, [_source]);
+
   /// Single verification-walled source selected: its catalog is the
   /// embedded WebView view on this 瀏覽 page (Chen 2026-12-20), not
   /// the native catalog. Null for every other group, including
@@ -230,14 +229,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ? _group.sources.single.id
       : '';
 
-  /// Single-source catalog whose filters are remote (manifest presets
-  /// plus Duoduo's verified year/area/class): selections are sent to
-  /// the host and changing them reloads the catalog.
-  String get _remoteFilterSource =>
-      _manifestFilterSource.isNotEmpty
+  /// Single-source catalog whose filters are remote (manifest presets,
+  /// Duoduo's verified year/area/class, and SA影視/好片嚴選/劇場TV
+  /// subcategories — Chen 2026-12-20): selections are sent to the
+  /// host and changing them reloads the catalog.
+  String get _remoteFilterSource => _manifestFilterSource.isNotEmpty
       ? _manifestFilterSource
       : _isDuoduoCatalog
       ? 'duoduo'
+      : _group.sources.length == 1 &&
+            const {
+              'sa',
+              'haopian',
+              'juchangtv',
+            }.contains(_group.sources.single.id)
+      ? _group.sources.single.id
       : '';
 
   /// Single-source native catalog with local filter groups derived
@@ -1468,7 +1474,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // error panel that only cleared after switching tabs away and
     // back. Retry a couple of times with backoff while the loading
     // state stays up; a genuine failure still reports formally.
-    final firstLoadRetry = !_catalogEverLoaded &&
+    final firstLoadRetry =
+        !_catalogEverLoaded &&
         !more &&
         !cacheOnly &&
         query.isEmpty &&
@@ -1991,27 +1998,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => television
             ? TelevisionActionDialog(
-                title: '關於 D TV', icon: Icons.info_outline_rounded,
+                title: '關於 D TV',
+                icon: Icons.info_outline_rounded,
                 message: '目前版本：${AppLayout.versionOf(context)}\n作者：$appAuthor',
                 initialActionId: 'check-update',
                 actions: [
-                  PlaybackFailureAction(id: 'startup-check',
+                  PlaybackFailureAction(
+                    id: 'startup-check',
                     label: '啟動時檢查更新：${checkOnStartup ? '開' : '關'}',
                     icon: Icons.settings_rounded,
                     onPressed: () async {
                       final previous = checkOnStartup;
                       setDialogState(() => checkOnStartup = !previous);
                       try {
-                        await widget.store.setCheckForUpdatesOnStartup(!previous);
+                        await widget.store.setCheckForUpdatesOnStartup(
+                          !previous,
+                        );
                       } catch (_) {
-                        if (dialogContext.mounted) setDialogState(() => checkOnStartup = previous);
+                        if (dialogContext.mounted)
+                          setDialogState(() => checkOnStartup = previous);
                       }
-                    }),
-                  PlaybackFailureAction(id: 'check-update', label: '立即檢查更新',
+                    },
+                  ),
+                  PlaybackFailureAction(
+                    id: 'check-update',
+                    label: '立即檢查更新',
                     icon: Icons.system_update_alt_rounded,
-                    onPressed: () => Navigator.pop(dialogContext, true)),
-                  PlaybackFailureAction(id: 'close', label: '關閉', icon: Icons.close_rounded,
-                    onPressed: () => Navigator.pop(dialogContext, false)),
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                  ),
+                  PlaybackFailureAction(
+                    id: 'close',
+                    label: '關閉',
+                    icon: Icons.close_rounded,
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                  ),
                 ],
               )
             : AlertDialog(
@@ -2050,7 +2070,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       final previous = checkOnStartup;
                       setDialogState(() => checkOnStartup = value);
                       try {
-                        await widget.store.setCheckForUpdatesOnStartup(value);
+                              await widget.store.setCheckForUpdatesOnStartup(
+                                value,
+                              );
                       } catch (_) {
                         if (dialogContext.mounted) {
                           setDialogState(() => checkOnStartup = previous);
@@ -2882,7 +2904,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(width: 6),
                   ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: compact ? 112 : 160),
+                      constraints: BoxConstraints(
+                        maxWidth: compact ? 112 : 160,
+                      ),
                     child: Text(
                       currentName,
                       maxLines: 1,

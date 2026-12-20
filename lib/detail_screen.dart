@@ -76,7 +76,6 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _seasonsAfterDetail(String source) =>
       source == 'ppnix' ||
       source == 'sa' ||
-      source == 'ddmf' ||
       source == 'haopian' ||
       source == 'juchangtv';
 

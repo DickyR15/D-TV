@@ -26,6 +26,7 @@ class LocalProfile {
   final bool download;
   final String salt;
   final String pinHash;
+
   /// Unix epoch milliseconds of the last profile or PIN change.
   /// Zero denotes a legacy record that predates profile-directory sync.
   final int updatedAt;
@@ -70,7 +71,7 @@ class LocalProfile {
     const newPrimarySources = {
       'xykk',
       // 2026-12-20 general batch.
-      'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv',
+      'ppnix', 'sa', 'haopian', 'juchangtv',
     };
     if (!admin) {
       final otherPrimaries = SourceSite.primaryValues

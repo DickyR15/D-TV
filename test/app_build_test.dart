@@ -18,13 +18,19 @@ void main() {
     expect(appSlug, 'dtv');
     // 一般版與全片源版都預設開啟紅果、韓小圈、多多影視及愛看機器人（鬼片已移除）。
     expect(store.sources.length, SourceSite.primaryValues.length);
-    expect(
-      store.sources.map((source) => source.id),
-      [
-        'hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm', 'kkys',
-        'xykk', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv',
-      ],
-    );
+    expect(store.sources.map((source) => source.id), [
+      'hongguo',
+      'hanxiaoquan',
+      'duoduo',
+      'ikanbot',
+      'fourkvm',
+      'kkys',
+      'xykk',
+      'ppnix',
+      'sa',
+      'haopian',
+      'juchangtv',
+    ]);
     expect(
       SourceSite.values.any((source) => source.id == 'dsd'),
       allSourcesEnabled,
@@ -45,10 +51,7 @@ void main() {
       await store.unlockAdvancedSources('source-pass-123');
       await store.setSourceEnabled('dsd', true);
       expect(store.sources.length, SourceSite.primaryValues.length + 1);
-      expect(
-        store.sources.map((source) => source.id),
-        contains('dsd'),
-      );
+      expect(store.sources.map((source) => source.id), contains('dsd'));
       expect(store.allowsSource('dsd'), isTrue);
     } else {
       await expectLater(store.setSourceEnabled('dsd', true), throwsStateError);
@@ -97,12 +100,17 @@ void main() {
       'name': '舊使用者',
       'admin': false,
       'sources': [
-        'hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm',
-        'kkys', 'xykk',
+        'hongguo',
+        'hanxiaoquan',
+        'duoduo',
+        'ikanbot',
+        'fourkvm',
+        'kkys',
+        'xykk',
       ],
       'download': true,
     });
-    for (final id in ['ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv']) {
+    for (final id in ['ppnix', 'sa', 'haopian', 'juchangtv']) {
       expect(restored.allows(id), isTrue, reason: id);
     }
     final restricted = LocalProfile.fromJson({

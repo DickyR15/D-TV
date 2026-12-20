@@ -2717,8 +2717,14 @@ void main() {
   group('2026-12-20 restricted batch', () {
     test('native and verification sources are restricted', () {
       for (final id in [
-        'xmorex', 'sex8zy', 'hsck',
-        'getav', '5lxtv', 'javrate', 'huaduys', 'xo',
+        'xmorex',
+        'sex8zy',
+        'hsck',
+        'getav',
+        '5lxtv',
+        'javrate',
+        'huaduys',
+        'xo',
       ]) {
         expect(SourceSite.isRestricted(id), isTrue, reason: id);
         expect(SourceSite.byId(id).adult, isTrue, reason: id);
@@ -2746,10 +2752,26 @@ void main() {
       final seeds = {
         'getav': ['熱門', '有碼', '無碼', '4K'],
         '5lxtv': [
-          '最新', '短劇', '無碼a片', '歐美AV', '有碼A片', '偷拍盜攝', '中文字幕',
-          '素人影片', '國產AV', 'H動漫畫', 'onlyfans訂閱影音', '網紅UP主',
-          '黑料吃瓜', 'FC2外流', '綠帽NTR', '二次元寫真', '美女脫衣', '成人短劇',
-          '無碼中文', '無碼破解',
+          '最新',
+          '短劇',
+          '無碼a片',
+          '歐美AV',
+          '有碼A片',
+          '偷拍盜攝',
+          '中文字幕',
+          '素人影片',
+          '國產AV',
+          'H動漫畫',
+          'onlyfans訂閱影音',
+          '網紅UP主',
+          '黑料吃瓜',
+          'FC2外流',
+          '綠帽NTR',
+          '二次元寫真',
+          '美女脫衣',
+          '成人短劇',
+          '無碼中文',
+          '無碼破解',
         ],
         'javrate': ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'],
         'huaduys': ['中文字幕', '無字幕', '國產', '動漫', '歐美'],
@@ -2818,7 +2840,15 @@ void main() {
         {'name': '隱私政策', 'url': 'https://getav.net/zh-TW/privacy'},
       ]);
       expect(site.map((c) => c.name).toList(), ['熱門', '有碼', '無碼', '4K']);
-      for (final junk in ['AI去碼', '4K4K', '遊戲中心', '服務條款', '隱私政策', 'DMCA', '檢舉濫用']) {
+      for (final junk in [
+        'AI去碼',
+        '4K4K',
+        '遊戲中心',
+        '服務條款',
+        '隱私政策',
+        'DMCA',
+        '檢舉濫用',
+      ]) {
         expect(
           isVerificationCatalogCard(junk, 'https://getav.net/zh-TW/terms'),
           isFalse,
@@ -2856,49 +2886,152 @@ void main() {
         {'name': '日本A片', 'url': 'https://www.javrate.com/japanese'},
         {'name': '無碼破解', 'url': 'https://www.javrate.com/decensored'},
       ]);
-      expect(
-        jrSite.map((c) => c.name).toList(),
-        ['最新更新', '無碼A片', '日本A片', '無碼破解'],
-      );
+      expect(jrSite.map((c) => c.name).toList(), [
+        '最新更新',
+        '無碼A片',
+        '日本A片',
+        '無碼破解',
+      ]);
       // huaduys (Chen 2026-12-20): only five categories, site
       // simplified labels display traditional, 動漫 never 動畫.
       final huaduys = humanVerificationConfigs['huaduys']!;
       final hdSite = verificationSiteCategories(huaduys, [
-        {'name': '欧美', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/5.html'},
-        {'name': '动漫', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/4.html'},
-        {'name': '国产', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/3.html'},
-        {'name': '无字幕', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/2.html'},
-        {'name': '中文字幕', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/1.html'},
+        {
+          'name': '欧美',
+          'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/5.html',
+        },
+        {
+          'name': '动漫',
+          'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/4.html',
+        },
+        {
+          'name': '国产',
+          'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/3.html',
+        },
+        {
+          'name': '无字幕',
+          'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/2.html',
+        },
+        {
+          'name': '中文字幕',
+          'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/1.html',
+        },
         {'name': '首页', 'url': 'https://skbf.huaduys.vip/'},
-        {'name': '排行榜', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/9.html'},
+        {
+          'name': '排行榜',
+          'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/9.html',
+        },
       ]);
-      expect(
-        hdSite.map((c) => c.name).toList(),
-        ['中文字幕', '無字幕', '國產', '動漫', '歐美'],
-      );
+      expect(hdSite.map((c) => c.name).toList(), [
+        '中文字幕',
+        '無字幕',
+        '國產',
+        '動漫',
+        '歐美',
+      ]);
       // xo (Chen 2026-12-20): poster-category index, DOM/group
       // order, counts stripped, duplicates and group headings out.
       final xo = humanVerificationConfigs['xo']!;
       final xoSite = verificationSiteCategories(xo, [
-        {'name': '中文字幕 1114 部影片', 'url': 'https://xojav.tv/categories/chinese-subtitle', 'group': '按主題'},
-        {'name': '無碼解放', 'url': 'https://xojav.tv/categories/uncensored', 'group': '按主題'},
-        {'name': '台灣AV', 'url': 'https://xojav.tv/categories/taiwan', 'group': '按主題'},
-        {'name': '絲襪', 'url': 'https://xojav.tv/categories/stockings', 'group': '按主題'},
-        {'name': '婚紗', 'url': 'https://xojav.tv/categories/wedding-dress', 'group': '衣著'},
-        {'name': '絲襪', 'url': 'https://xojav.tv/categories/stockings', 'group': '衣著'},
-        {'name': '按主題', 'url': 'https://xojav.tv/categories/theme', 'group': ''},
+        {
+          'name': '中文字幕 1114 部影片',
+          'url': 'https://xojav.tv/categories/chinese-subtitle',
+          'group': '按主題',
+        },
+        {
+          'name': '無碼解放',
+          'url': 'https://xojav.tv/categories/uncensored',
+          'group': '按主題',
+        },
+        {
+          'name': '台灣AV',
+          'url': 'https://xojav.tv/categories/taiwan',
+          'group': '按主題',
+        },
+        {
+          'name': '絲襪',
+          'url': 'https://xojav.tv/categories/stockings',
+          'group': '按主題',
+        },
+        {
+          'name': '婚紗',
+          'url': 'https://xojav.tv/categories/wedding-dress',
+          'group': '衣著',
+        },
+        {
+          'name': '絲襪',
+          'url': 'https://xojav.tv/categories/stockings',
+          'group': '衣著',
+        },
+        {
+          'name': '按主題',
+          'url': 'https://xojav.tv/categories/theme',
+          'group': '',
+        },
         {'name': '作品', 'url': 'https://xojav.tv/video/ABC-123', 'group': '按主題'},
-        {'name': '巨乳', 'url': 'https://xojav.tv/categories/big-boobs', 'group': '身材'},
+        {
+          'name': '巨乳',
+          'url': 'https://xojav.tv/categories/big-boobs',
+          'group': '身材',
+        },
       ]);
-      expect(
-        xoSite.map((c) => c.name).toList(),
-        ['中文字幕', '無碼解放', '台灣AV', '絲襪', '婚紗', '巨乳'],
-      );
+      expect(xoSite.map((c) => c.name).toList(), [
+        '中文字幕',
+        '無碼解放',
+        '台灣AV',
+        '絲襪',
+        '婚紗',
+        '巨乳',
+      ]);
       final xoScript = verificationPosterCategoriesFetchScript(const [
         'https://xojav.tv/categories/',
       ]);
       expect(xoScript, contains('部影片'));
       expect(xoScript, contains('__dtvCategoriesResult'));
+    });
+
+    test('ppnix chips are main categories, filters go to the panel', () {
+      // Chen 2026-12-20 screenshot: 首頁/電影/電視劇/全部/喜劇/動作…
+      // chipped and filter values became posterless cards.
+      final ppnix = humanVerificationConfigs['ppnix']!;
+      final rows = [
+        {'name': '首頁', 'url': 'https://www.ppnix.com/tw/'},
+        {'name': '熱門電影', 'url': 'https://www.ppnix.com/tw/hot/'},
+        {'name': '電影', 'url': 'https://www.ppnix.com/tw/movie/'},
+        {'name': '電視劇', 'url': 'https://www.ppnix.com/tw/tv/'},
+        {'name': '喜劇', 'url': 'https://www.ppnix.com/tw/movie/comedy/'},
+        {'name': '動作', 'url': 'https://www.ppnix.com/tw/movie/action/'},
+        {'name': '中國大陸', 'url': 'https://www.ppnix.com/tw/movie/cn/'},
+        {'name': '2026', 'url': 'https://www.ppnix.com/tw/movie/2026/'},
+      ];
+      expect(
+        verificationSiteCategories(ppnix, rows).map((c) => c.name).toList(),
+        ['全部', '電影', '電視劇'],
+      );
+      final groups = verificationPpnixFilterGroups(ppnix, rows);
+      expect(groups.map((g) => g.$1).toList(), ['類型', '地區', '年份']);
+      expect(groups.first.$2.map((c) => c.name).toList(), ['喜劇', '動作']);
+      for (final junk in ['黑色電影', '中國大陸', '羅馬尼亞', '熱門電影', '2026']) {
+        expect(
+          isVerificationCatalogCard(
+            junk,
+            'https://www.ppnix.com/tw/movie/comedy.html',
+          ),
+          isFalse,
+          reason: junk,
+        );
+      }
+      expect(
+        isVerificationCatalogCard('範例電影', 'https://www.ppnix.com/tw/movie/'),
+        isFalse,
+      );
+      expect(
+        isVerificationCatalogCard(
+          '範例電影',
+          'https://www.ppnix.com/tw/abc123.html',
+        ),
+        isTrue,
+      );
     });
 
     test('saved card path rebuilds verbatim, bare slug uses template', () {

@@ -156,12 +156,82 @@ bool isVerificationCatalogCard(String title, String url) {
   // SNOS-525/535 works). Exact-label match only, so a real title
   // merely containing one of these words survives.
   const junkTitles = {
-    '演員', '題材', '片商', '系列', '番號', '導演', '資料庫', '遊戲中心',
-    '服務條款', '隱私政策', 'dmca', '檢舉濫用', 'ai去碼', '4k4k',
-    '熱門', '有碼', '無碼', '4k', '中文字幕', '英文字幕', '新作',
-    '最新更新', '最新影片', '熱門影片', '大家正在看', '新作上市',
+    '演員',
+    '題材',
+    '片商',
+    '系列',
+    '番號',
+    '導演',
+    '資料庫',
+    '遊戲中心',
+    '服務條款',
+    '隱私政策',
+    'dmca',
+    '檢舉濫用',
+    'ai去碼',
+    '4k4k',
+    '熱門',
+    '有碼',
+    '無碼',
+    '4k',
+    '中文字幕',
+    '英文字幕',
+    '新作',
+    '最新更新',
+    '最新影片',
+    '熱門影片',
+    '大家正在看',
+    '新作上市',
   };
   if (junkTitles.contains(title.trim().toLowerCase())) return false;
+  // ppnix filter values harvested as cards (Chen 2026-12-20:
+  // 黑色電影/中國大陸/羅馬尼亞… posterless 共1集 cards). Exact
+  // genre/area/year labels are filters, never works.
+  const filterValueTitles = {
+    '喜劇',
+    '動作',
+    '驚悚',
+    '愛情',
+    '犯罪',
+    '冒險',
+    '恐怖',
+    '懸疑',
+    '奇幻',
+    '科幻',
+    '劇情',
+    '戰爭',
+    '歷史',
+    '家庭',
+    '傳記',
+    '音樂',
+    '黑色電影',
+    '西部',
+    '運動',
+    '中國大陸',
+    '中國香港',
+    '中國台灣',
+    '美國',
+    '日本',
+    '韓國',
+    '英國',
+    '法國',
+    '德國',
+    '印度',
+    '泰國',
+    '西班牙',
+    '意大利',
+    '加拿大',
+    '澳大利亞',
+    '俄羅斯',
+    '馬來西亞',
+    '印度尼西亞',
+    '羅馬尼亞',
+    '熱門電影',
+    '影片詳情',
+    '立即播放',
+  };
+  if (filterValueTitles.contains(title.trim())) return false;
+  if (RegExp(r'^(19|20)\d{2}$').hasMatch(title.trim())) return false;
   final uri = Uri.tryParse(url);
   if (uri == null || !uri.hasScheme) return false;
   // GetAV works live only at /zh-TW/videos/<番號> (verified
@@ -174,6 +244,16 @@ bool isVerificationCatalogCard(String title, String url) {
           caseSensitive: false,
         ).hasMatch(uri.path) &&
         title.trim().length >= 4;
+  }
+  // ppnix works live at /tw/{id}.html (the registry detail
+  // template); /tw/movie/… filter listings are not cards.
+  if (uri.host.toLowerCase().endsWith('ppnix.com')) {
+    return RegExp(r'^/tw/[^/]+\.html$').hasMatch(uri.path) &&
+        !const {'movie', 'tv', 'search'}.contains(
+          uri.pathSegments.length > 1
+              ? uri.pathSegments[1].replaceAll('.html', '')
+              : '',
+        );
   }
   final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
   if (segments.length < 2) return false;
@@ -1029,10 +1109,29 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
     // allowlist in verificationSiteCategories decides, and these
     // segments are refused outright however they were labelled.
     const blocked = {
-      'videos', 'actors', 'actresses', 'genres', 'studios', 'makers',
-      'series', 'directors', 'database', 'codes', 'games', 'game',
-      'terms', 'privacy', 'dmca', 'report', 'about', 'contact',
-      'login', 'register', 'search', 'tags', 'tag',
+      'videos',
+      'actors',
+      'actresses',
+      'genres',
+      'studios',
+      'makers',
+      'series',
+      'directors',
+      'database',
+      'codes',
+      'games',
+      'game',
+      'terms',
+      'privacy',
+      'dmca',
+      'report',
+      'about',
+      'contact',
+      'login',
+      'register',
+      'search',
+      'tags',
+      'tag',
     };
     final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
     return segments.length == 2 &&
@@ -1040,17 +1139,38 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
         !blocked.contains(segments.last.toLowerCase());
   }
   // MacCMS type listings keep their long shape (huaduys may be one).
-  if (RegExp(r'/(vod/type/id/\d+|vodtype/\d+)(\.html)?/?$')
-      .hasMatch(uri.path)) {
+  if (RegExp(
+    r'/(vod/type/id/\d+|vodtype/\d+)(\.html)?/?$',
+  ).hasMatch(uri.path)) {
     return true;
   }
   final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
   if (segments.isEmpty || segments.length > 3) return false;
   const blocked = {
-    'video', 'videos', 'watch', 'detail', 'play', 'search', 'login',
-    'register', 'signup', 'account', 'tag', 'tags', 'actor', 'actors',
-    'model', 'models', 'studio', 'page', 'feed', 'api', 'wp-admin',
-    'wp-login.php', 'voddetail', 'vodplay',
+    'video',
+    'videos',
+    'watch',
+    'detail',
+    'play',
+    'search',
+    'login',
+    'register',
+    'signup',
+    'account',
+    'tag',
+    'tags',
+    'actor',
+    'actors',
+    'model',
+    'models',
+    'studio',
+    'page',
+    'feed',
+    'api',
+    'wp-admin',
+    'wp-login.php',
+    'voddetail',
+    'vodplay',
   };
   if (segments.any((e) => blocked.contains(e.toLowerCase()))) return false;
   final last = segments.last.toLowerCase();
@@ -1099,10 +1219,26 @@ List<HumanVerificationCategory> verificationSiteCategories(
   // 所有分類 in site order, 無碼破解 once. 成人短劇 shares the
   // 短劇 listing (/ai-drama) — same URL dedupes to 短劇.
   const lxOrder = [
-    '最新', '短劇', '無碼a片', '歐美AV', '有碼A片', '偷拍盜攝', '中文字幕',
-    '素人影片', '國產AV', 'H動漫畫', 'onlyfans訂閱影音', '網紅UP主',
-    '黑料吃瓜', 'FC2外流', '綠帽NTR', '二次元寫真', '美女脫衣', '成人短劇',
-    '無碼中文', '無碼破解',
+    '最新',
+    '短劇',
+    '無碼a片',
+    '歐美AV',
+    '有碼A片',
+    '偷拍盜攝',
+    '中文字幕',
+    '素人影片',
+    '國產AV',
+    'H動漫畫',
+    'onlyfans訂閱影音',
+    '網紅UP主',
+    '黑料吃瓜',
+    'FC2外流',
+    '綠帽NTR',
+    '二次元寫真',
+    '美女脫衣',
+    '成人短劇',
+    '無碼中文',
+    '無碼破解',
   ];
   // javrate (Chen 2026-12-20): only the six nav categories.
   const javrateOrder = ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'];
@@ -1121,7 +1257,13 @@ List<HumanVerificationCategory> verificationSiteCategories(
     '欧美': '歐美',
     '歐美': '歐美',
   };
+  // ppnix (Chen 2026-12-20): chips are only the main categories
+  // 全部/電影/電視劇. 熱門電影 is deleted, and genre/area/year
+  // filter links the harvest picked up belong to the 排序與篩選
+  // panel (verificationPpnixFilterGroups), never to chips.
+  const ppnixOrder = ['全部', '電影', '電視劇'];
   final allowOrder = switch (config.sourceId) {
+    'ppnix' => ppnixOrder,
     'getav' => getavOrder,
     '5lxtv' => lxOrder,
     'javrate' => javrateOrder,
@@ -1163,7 +1305,106 @@ List<HumanVerificationCategory> verificationSiteCategories(
           allowOrder.indexOf(a.name).compareTo(allowOrder.indexOf(b.name)),
     );
   }
+  if (config.sourceId == 'ppnix') {
+    // 全部 is the landing listing even when the nav harvest did
+    // not surface it; 電影/電視劇 must both be present to adopt.
+    final names = out.map((c) => c.name).toSet();
+    if (!names.contains('電影') || !names.contains('電視劇')) {
+      return const [];
+    }
+    if (!names.contains('全部')) {
+      out.insert(0, HumanVerificationCategory('全部', config.url));
+    }
+    return out;
+  }
   return out.length >= 3 ? out : const [];
+}
+
+/// ppnix 排序與篩選 groups (Chen 2026-12-20): the genre/area/year
+/// links harvested beside the main categories are filter options,
+/// grouped for the panel. 熱門電影/首頁 are deleted outright and
+/// never appear anywhere.
+List<(String, List<HumanVerificationCategory>)> verificationPpnixFilterGroups(
+  HumanVerificationConfig config,
+  List<dynamic> rows,
+) {
+  const genres = {
+    '喜劇',
+    '動作',
+    '驚悚',
+    '愛情',
+    '犯罪',
+    '冒險',
+    '恐怖',
+    '懸疑',
+    '奇幻',
+    '科幻',
+    '動漫',
+    '劇情',
+    '戰爭',
+    '歷史',
+    '家庭',
+    '傳記',
+    '音樂',
+    '黑色電影',
+    '西部',
+    '運動',
+    '紀錄',
+    '短片',
+  };
+  const areas = {
+    '中國大陸',
+    '中國香港',
+    '中國台灣',
+    '美國',
+    '日本',
+    '韓國',
+    '英國',
+    '法國',
+    '德國',
+    '印度',
+    '泰國',
+    '西班牙',
+    '意大利',
+    '加拿大',
+    '澳大利亞',
+    '俄羅斯',
+    '馬來西亞',
+    '印度尼西亞',
+    '羅馬尼亞',
+  };
+  const excluded = {'首頁', '熱門電影', '全部', '電影', '電視劇'};
+  final groups = <String, List<HumanVerificationCategory>>{
+    '類型': [],
+    '地區': [],
+    '年份': [],
+    '其他': [],
+  };
+  final seen = <String>{};
+  for (final row in rows) {
+    if (row is! Map) continue;
+    final name = '${row['name'] ?? ''}'.trim();
+    final url = '${row['url'] ?? ''}'.trim();
+    if (name.isEmpty || name.length > 24 || excluded.contains(name)) {
+      continue;
+    }
+    if (verificationIsNonCategoryLabel(name)) continue;
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host != Uri.parse(config.url).host) continue;
+    if (!seen.add(name)) continue;
+    final group = genres.contains(name)
+        ? '類型'
+        : areas.contains(name)
+        ? '地區'
+        : RegExp(r'^(19|20)\d{2}$').hasMatch(name)
+        ? '年份'
+        : '其他';
+    groups[group]!.add(HumanVerificationCategory(name, url));
+  }
+  return [
+    for (final entry in groups.entries)
+      if (entry.value.isNotEmpty) (entry.key, entry.value),
+  ];
 }
 
 /// Which category a stored/selected name resolves to after the
@@ -2537,7 +2778,6 @@ String verificationCategoriesFetchScript(String categoriesUrl) {
 ''';
 }
 
-
 /// xo's categories live on a poster-card index page grouped by
 /// 按主題/衣著/身材/交合/玩法/劇情/角色/地點/雜項 (Chen 2026-12-20
 /// screenshot, ~130 cards each with a video count). Harvest that
@@ -2612,7 +2852,8 @@ String verificationPosterCategoriesFetchScript(List<String> urls) {
   })();
   return 'started';
 })()
-""".replaceAll('__DTv_URLS__', encoded);
+"""
+      .replaceAll('__DTv_URLS__', encoded);
 }
 
 /// Detail extraction: every iframe's lazy attributes (data-src /
@@ -3781,6 +4022,10 @@ class _HumanVerificationCatalogViewState
   bool _siteCategoriesFetched = false;
   String _categoriesSignature = '';
 
+  /// ppnix 排序與篩選 groups harvested beside the main categories
+  /// (Chen 2026-12-20); empty for every other source.
+  List<(String, List<HumanVerificationCategory>)> _ppnixFilterGroups = const [];
+
   /// Chips mirror the website's categories (Chen 2026-12-20, both
   /// Jable and supjav): replace the registry seed with the
   /// extracted site categories, keeping the current selection (or
@@ -3789,14 +4034,20 @@ class _HumanVerificationCatalogViewState
   /// and Jable's 最新影片/熱門影片 (listings, not
   /// /categories/`slug`/ entries), so the landing catalog always
   /// matches its selected chip.
-  void _applySiteCategories(Map<String, dynamic>? data,
-      {bool fromIndex = false}) {
+  void _applySiteCategories(
+    Map<String, dynamic>? data, {
+    bool fromIndex = false,
+  }) {
     final rows = data?['categories'];
     if (rows is! List) return;
     // xo chips come only from its poster-category index page
     // (Chen 2026-12-20); landing-page nav harvest must not shrink
     // them to a handful of nav entries.
     if (widget.sourceId == 'xo' && !fromIndex) return;
+    if (widget.sourceId == 'ppnix') {
+      final groups = verificationPpnixFilterGroups(widget.config, rows);
+      if (groups.isNotEmpty) _ppnixFilterGroups = groups;
+    }
     final site = verificationSiteCategories(widget.config, rows);
     if (site.isEmpty) return;
     _categories = switch (widget.sourceId) {
@@ -3832,6 +4083,47 @@ class _HumanVerificationCatalogViewState
     }
   }
 
+  /// ppnix 排序與篩選 panel: genre/area/year options harvested
+  /// from the site; picking one loads that filtered listing while
+  /// the 電影/電視劇 chip context stays selected.
+  Future<void> _showPpnixFilters() async {
+    final picked = await showModalBottomSheet<HumanVerificationCategory>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('排序與篩選', style: Theme.of(context).textTheme.titleMedium),
+              for (final (group, options) in _ppnixFilterGroups) ...[
+                const SizedBox(height: 14),
+                Text(group, style: Theme.of(context).textTheme.labelLarge),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final option in options)
+                      ChoiceChip(
+                        label: Text(option.name),
+                        selected: false,
+                        onSelected: (_) => Navigator.pop(context, option),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    unawaited(_navigateAndExtract(picked.url, '篩選：${picked.name}…'));
+  }
+
   /// Jable's full category list lives on /categories/; the catalog
   /// page's nav may carry only a few of them. Once verified, read
   /// the index same-origin inside the WebView (no navigation, the
@@ -3846,8 +4138,7 @@ class _HumanVerificationCatalogViewState
     try {
       await _runJs(
         widget.sourceId == 'jable'
-            ? verificationCategoriesFetchScript(
-                'https://jable.tv/categories/')
+            ? verificationCategoriesFetchScript('https://jable.tv/categories/')
             : verificationPosterCategoriesFetchScript(const [
                 'https://xojav.tv/categories/',
                 'https://xojav.tv/category/',
@@ -5403,6 +5694,18 @@ class _HumanVerificationCatalogViewState
               );
               unawaited(_navigateAndExtract(category.url, '重新載入目錄…'));
             },
+            trailing:
+                widget.sourceId == 'ppnix' && _ppnixFilterGroups.isNotEmpty
+                ? Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('ppnix-sort-filter'),
+                      onPressed: _showPpnixFilters,
+                      icon: const Icon(Icons.tune_rounded, size: 18),
+                      label: const Text('排序與篩選'),
+                    ),
+                  )
+                : null,
           ),
         Expanded(
           child: LayoutBuilder(

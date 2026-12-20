@@ -149,7 +149,7 @@ void main() {
   });
 
   test(
-    'twelve primary sources start enabled and restricted sources start switched off',
+    'eleven primary sources start enabled and restricted sources start switched off',
     () async {
       final store = await create();
       expect(store.sources.map((site) => site.id), [
@@ -162,7 +162,6 @@ void main() {
         'xykk',
         'ppnix',
         'sa',
-        'ddmf',
         'haopian',
         'juchangtv',
       ]);
@@ -385,9 +384,7 @@ void main() {
     },
   );
 
-  test(
-    'upgrade: profile with full general access gains xykk entry',
-    () async {
+  test('upgrade: profile with full general access gains xykk entry', () async {
       // Pre-xykk stored data: switches mention only the six old
       // general sources, and the viewer profile was granted all six.
       final store = await create({
@@ -428,19 +425,13 @@ void main() {
       expect(store.allowsSource('xykk'), isTrue);
       // Retired jisuzhuiju is never granted or enabled.
       expect(store.allowsSource('jisuzhuiju'), isFalse);
-      expect(
-        store.sources.map((site) => site.id),
-        contains('xykk'),
-      );
+    expect(store.sources.map((site) => site.id), contains('xykk'));
       // Restricted sources are never granted by the upgrade.
       expect(store.profile.allows('huangdou'), isFalse);
       expect(store.allowsSource('huangdou'), isFalse);
-    },
-  );
+  });
 
-  test(
-    'upgrade: deliberately restricted profile does not gain xykk',
-    () async {
+  test('upgrade: deliberately restricted profile does not gain xykk', () async {
       final store = await create({
         'profiles': jsonEncode([
           LocalProfile(
@@ -460,10 +451,6 @@ void main() {
       });
       expect(store.profile.allows('xykk'), isFalse);
       expect(store.allowsSource('xykk'), isFalse);
-      expect(
-        store.sources.map((site) => site.id),
-        isNot(contains('xykk')),
-      );
-    },
-  );
+    expect(store.sources.map((site) => site.id), isNot(contains('xykk')));
+  });
 }

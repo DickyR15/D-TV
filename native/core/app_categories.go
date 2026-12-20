@@ -36,10 +36,12 @@ var nativeAICategories = []nativeCategory{
 // Chen directed deletion instead of further repair (ddys/4kcz,
 // 2026-12-20), or the source was merged into another entry and
 // deleted outright with no mirror fallback (hsck123 → hsck,
-// 2026-12-20; its provider code is gone, only identity remains).
+// 2026-12-20; its provider code is gone, only identity remains),
+// or deleted outright instead of further repair （蛋蛋魔法，
+// 2026-12-20).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123:
+	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123, sourceDDMF:
 		return true
 	}
 	return false
@@ -49,7 +51,7 @@ func retiredSourceError(source string) error {
 	if canonicalProviderSource(source) == sourceHSck123 {
 		return errors.New("hsck123 已併入 hsck 並停止提供，僅保留舊紀錄相容性")
 	}
-	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceDDMF: "蛋蛋魔法"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -71,6 +73,10 @@ func nativeCatalogKey(source, category string) string {
 	// pre-merge sex8zy/hsck 全部 cache (key = source) held only
 	// 一區/麻豆 rows; it expires by TTL and the aggregate refills
 	// it, never the other way around.
+	if isGeneralNewSource(source) {
+		// Legacy category ids share the semantic id's cache entry.
+		category = generalNewNormalizeCategory(source, category)
+	}
 	switch source {
 	case sourceSex8zy:
 		category = normalizeSex8zyCategory(category)
@@ -139,7 +145,7 @@ func validNativeCategory(source, category string) bool {
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
-	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
 		return validGeneralNewCategory(source, category)
 	case sourceJable:
 		return validJableCategory(category)
@@ -171,10 +177,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return all, nil
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
-	case sourceDDMF:
-		// No 全部 aggregate: it would mix in 福利視頻/直播.
-		// Only the four general categories are offered.
-		return generalNewCategories(source), nil
 	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
 		return append(all, generalNewCategories(source)...), nil
 	case sourceJable:

@@ -39,7 +39,6 @@ bool tmdbCastEligibleSource(String source) => const {
   'xykk',
   'ppnix',
   'sa',
-  'ddmf',
   'haopian',
   'juchangtv',
 }.contains(source);
@@ -228,7 +227,6 @@ class _CastAvatar extends StatelessWidget {
     );
   }
 }
-
 
 /// Immediate site-supplied 主演 names parsed from drama tags, shown
 /// with initial avatars while TMDB/Douban lookup is still running.

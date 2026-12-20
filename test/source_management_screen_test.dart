@@ -104,7 +104,9 @@ void main() {
     expect(find.text('電影 · 電視劇 · 動漫'), findsOneWidget);
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
     expect(
-      find.textContaining('預設開啟 12 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、ppnix、SA影視、蛋蛋魔法、好片嚴選、劇場TV。'),
+      find.textContaining(
+        '預設開啟 11 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、ppnix、SA影視、好片嚴選、劇場TV。',
+      ),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('hongguo-module-settings')), findsNothing);
@@ -300,7 +302,9 @@ void main() {
       expect(find.text('管理功能已上鎖'), findsOneWidget);
       expect(find.text('進階片源'), findsNothing);
       expect(
-        find.textContaining('預設開啟 12 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、ppnix、SA影視、蛋蛋魔法、好片嚴選、劇場TV。'),
+        find.textContaining(
+          '預設開啟 11 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、ppnix、SA影視、好片嚴選、劇場TV。',
+        ),
         findsOneWidget,
       );
       expect(find.textContaining('七個進階片源'), findsNothing);
@@ -408,8 +412,9 @@ void main() {
     },
   );
 
-  testWidgets('general sources long-press drag reorders and persists',
-      (tester) async {
+  testWidgets('general sources long-press drag reorders and persists', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -422,12 +427,8 @@ void main() {
     final before = store.sourceOrder;
     expect(before.first, 'hongguo');
 
-    final from = find.byKey(
-      const ValueKey('reorderable-general-source-xykk'),
-    );
-    final to = find.byKey(
-      const ValueKey('reorderable-general-source-hongguo'),
-    );
+    final from = find.byKey(const ValueKey('reorderable-general-source-xykk'));
+    final to = find.byKey(const ValueKey('reorderable-general-source-hongguo'));
     await tester.ensureVisible(from);
     await tester.pumpAndSettle();
     final gesture = await tester.startGesture(tester.getCenter(from));

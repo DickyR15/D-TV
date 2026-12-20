@@ -60,7 +60,9 @@ void main() {
     expect(merged.episodesVerified, isFalse);
   });
 
-  testWidgets('Ikanbot movie choices use source labels instead of episode numbers', (tester) async {
+  testWidgets(
+    'Ikanbot movie choices use source labels instead of episode numbers',
+    (tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -71,17 +73,24 @@ void main() {
       category: '電影',
       episodes: 31,
     );
-    final repository = _SeriesFixtureRepository(const [], episodes: [
+      final repository = _SeriesFixtureRepository(
+        const [],
+        episodes: [
       Episode({'title': '國語版', 'currentEpisode': 1}, 1),
       Episode({'title': '日語版', 'currentEpisode': 2}, 2),
       Episode({'title': '片源 2（來源乙）', 'currentEpisode': 3}, 3),
-    ]);
+        ],
+      );
     await tester.pumpWidget(
       AppLayout(
         television: false,
         formFactor: FormFactor.phone,
         child: MaterialApp(
-          home: DetailScreen(drama: movie, repository: repository, store: store),
+            home: DetailScreen(
+              drama: movie,
+              repository: repository,
+              store: store,
+            ),
         ),
       ),
     );
@@ -95,10 +104,12 @@ void main() {
     expect(find.text('第 1 集'), findsNothing);
     expect(find.text('播放電影'), findsOneWidget);
     expect(tester.takeException(), isNull);
-  });
+    },
+  );
 
-  testWidgets('kkys language options show labels, not synthetic episodes',
-      (tester) async {
+  testWidgets('kkys language options show labels, not synthetic episodes', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -108,16 +119,23 @@ void main() {
       title: '測試電影',
       category: '電影',
     );
-    final repository = _SeriesFixtureRepository(const [], episodes: [
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [
       Episode({'title': '英语版', 'currentEpisode': 1}, 1),
       Episode({'title': '国语版', 'currentEpisode': 2}, 2),
-    ]);
+      ],
+    );
     await tester.pumpWidget(
       AppLayout(
         television: false,
         formFactor: FormFactor.phone,
         child: MaterialApp(
-          home: DetailScreen(drama: movie, repository: repository, store: store),
+          home: DetailScreen(
+            drama: movie,
+            repository: repository,
+            store: store,
+          ),
         ),
       ),
     );
@@ -131,8 +149,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('kkys series numeric titles stay episode numbers',
-      (tester) async {
+  testWidgets('kkys series numeric titles stay episode numbers', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -142,18 +161,24 @@ void main() {
       title: '測試劇集',
       category: '連續劇',
     );
-    final repository = _SeriesFixtureRepository(const [], episodes: [
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [
       Episode({'title': '1', 'currentEpisode': 1}, 1),
       Episode({'title': '2', 'currentEpisode': 2}, 2),
       Episode({'title': '3', 'currentEpisode': 3}, 3),
-    ]);
+      ],
+    );
     await tester.pumpWidget(
       AppLayout(
         television: false,
         formFactor: FormFactor.phone,
         child: MaterialApp(
-          home:
-              DetailScreen(drama: series, repository: repository, store: store),
+          home: DetailScreen(
+            drama: series,
+            repository: repository,
+            store: store,
+          ),
         ),
       ),
     );
@@ -183,11 +208,7 @@ void main() {
         seriesGroupId: '123456',
       );
       final repository = _SeriesFixtureRepository([
-        const DramaSeason(
-          drama: currentSeason,
-          number: 1,
-          label: '第1季',
-        ),
+        const DramaSeason(drama: currentSeason, number: 1, label: '第1季'),
         const DramaSeason(
           drama: upcomingSeason,
           number: 2,
@@ -218,9 +239,7 @@ void main() {
         const ValueKey('official-season-hongguo:1002'),
       );
       expect(upcomingChipFinder, findsOneWidget);
-      final upcomingButton = tester.widget<RemoteButton>(
-        upcomingChipFinder,
-      );
+      final upcomingButton = tester.widget<RemoteButton>(upcomingChipFinder);
       expect(upcomingButton.onPressed, isNotNull);
       final currentButton = tester.widget<RemoteButton>(
         find.byKey(const ValueKey('official-season-hongguo:1001')),
@@ -237,15 +256,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(repository.lastDetailId, upcomingSeason.id);
-      expect(
-        find.widgetWithText(AppBar, '測試系列第二季'),
-        findsOneWidget,
-      );
+      expect(find.widgetWithText(AppBar, '測試系列第二季'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
 
-  testWidgets('TV synopsis can be scrolled with the remote directional keys', (tester) async {
+  testWidgets('TV synopsis can be scrolled with the remote directional keys', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -277,7 +295,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final scrollFinder = find.byKey(const ValueKey('tv-detail-synopsis-scroll'));
+    final scrollFinder = find.byKey(
+      const ValueKey('tv-detail-synopsis-scroll'),
+    );
     expect(scrollFinder, findsOneWidget);
     final scroll = tester.widget<SingleChildScrollView>(scrollFinder);
     expect(scroll.controller!.position.maxScrollExtent, greaterThan(0));
@@ -292,9 +312,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'TV detail收藏 can be focused and activated with the remote',
-    (tester) async {
+  testWidgets('TV detail收藏 can be focused and activated with the remote', (
+    tester,
+  ) async {
       SharedPreferences.setMockInitialValues({});
       final store = testStore(await SharedPreferences.getInstance());
       addTearDown(store.dispose);
@@ -307,10 +327,7 @@ void main() {
       final repository = _SeriesFixtureRepository(
         const [],
         episodes: [
-          Episode(
-            {'id': '1', 'title': '第1集', 'currentEpisode': 1},
-            1,
-          ),
+        Episode({'id': '1', 'title': '第1集', 'currentEpisode': 1}, 1),
         ],
       );
       tester.view.physicalSize = const Size(1920, 1080);
@@ -355,10 +372,11 @@ void main() {
       expect(store.following(drama.id), isNotNull);
       expect(find.text('取消收藏'), findsOneWidget);
       expect(tester.takeException(), isNull);
-    },
-  );
+  });
 
-  testWidgets('Redfruit seasons appear before the episode list finishes', (tester) async {
+  testWidgets('Redfruit seasons appear before the episode list finishes', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -375,17 +393,27 @@ void main() {
         television: true,
         formFactor: FormFactor.television,
         child: MaterialApp(
-          home: DetailScreen(drama: first, repository: repository, store: store),
+          home: DetailScreen(
+            drama: first,
+            repository: repository,
+            store: store,
+          ),
         ),
       ),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(gate.isCompleted, isFalse);
-    expect(find.byKey(const ValueKey('official-season-hongguo:1002')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('official-season-hongguo:1002')),
+      findsOneWidget,
+    );
     gate.complete();
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('official-season-hongguo:1002')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('official-season-hongguo:1002')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -400,7 +428,6 @@ void main() {
       'xykk',
       'ppnix',
       'sa',
-      'ddmf',
       'haopian',
       'juchangtv',
     };
@@ -482,5 +509,4 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-
 }

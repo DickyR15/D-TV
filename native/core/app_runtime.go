@@ -811,6 +811,16 @@ func nativeDispatch(input nativeInput) (any, error) {
 		if source == sourceDuoduo {
 			return map[string]any{"items": duoduoFilterGroups()}, nil
 		}
+		if isGeneralNewSource(source) {
+			// SA影視/好片嚴選/劇場TV subcategory/genre/area/year
+			// groups for the 排序與篩選 panel (Chen 2026-12-20);
+			// ppnix offers none natively (WebView catalog).
+			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
+				return nil, errors.New("內容分類無效")
+			}
+			return map[string]any{"items": generalNewFilterGroups(
+				source, strings.TrimSpace(input.Category))}, nil
+		}
 		if !isManifestPresetSource(source) {
 			return map[string]any{"items": []catalogFilterGroup{}}, nil
 		}
@@ -910,6 +920,17 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			return nativeCatalogResult{}, errors.New(manifestSourceName(source) + "篩選選項無效")
 		}
 	}
+	generalFilters := map[string]string{}
+	if isGeneralNewSource(source) && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				generalFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validGeneralNewFilters(source, generalFilters) {
+			return nativeCatalogResult{}, errors.New(generalNewName(source) + "篩選選項無效")
+		}
+	}
 	duoduoFilters := map[string]string{}
 	if source == sourceDuoduo && query == "" {
 		for key, value := range input.Filters {
@@ -923,7 +944,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	bypassUnsortedDuoduoCache :=
 		source == sourceDuoduo && query == "" && (duoduoSort != "hits" || len(duoduoFilters) > 0) ||
-			len(manifestFilters) > 0
+			len(manifestFilters) > 0 || len(generalFilters) > 0
 	if query == "" && !bypassUnsortedDuoduoCache {
 		if retried, err := engine.retryCatalogSave(); retried {
 			cached := engine.nativeCached(cacheKey)
@@ -1193,8 +1214,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
 	case sourceJable:
 		items, result.HasMore, err = d.fetchBlockedSourceCatalog(ctx, source, page, category, "")
-	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
-		items, result.HasMore, err = d.fetchGeneralNewCatalog(ctx, source, page, category, "")
+	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+		items, result.HasMore, err = d.fetchGeneralNewCatalog(ctx, source, page, category, "", generalFilters)
 	case sourceChaoliu:
 		items, result.HasMore, err = d.fetchChaoliuCatalogPage(ctx, page, category, "")
 	case sourceHuangguoVideo:
@@ -1305,7 +1326,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:
 		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)
-	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
 		raw, chapters, err = engine.downloader.fetchGeneralNewDetail(ctx, source, sourceID)
 	case sourceJable:
 		raw, chapters, err = engine.downloader.fetchJableDetail(ctx, sourceID)
