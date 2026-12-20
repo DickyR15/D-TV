@@ -2752,7 +2752,7 @@ void main() {
           '無碼中文', '無碼破解',
         ],
         'javrate': ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'],
-        'huaduys': ['全部'],
+        'huaduys': ['中文字幕', '無字幕', '國產', '動漫', '歐美'],
         'xo': ['最新上傳', '最受歡迎', '字幕'],
       };
       seeds.forEach((id, names) {
@@ -2859,6 +2859,22 @@ void main() {
       expect(
         jrSite.map((c) => c.name).toList(),
         ['最新更新', '無碼A片', '日本A片', '無碼破解'],
+      );
+      // huaduys (Chen 2026-12-20): only five categories, site
+      // simplified labels display traditional, 動漫 never 動畫.
+      final huaduys = humanVerificationConfigs['huaduys']!;
+      final hdSite = verificationSiteCategories(huaduys, [
+        {'name': '欧美', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/5.html'},
+        {'name': '动漫', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/4.html'},
+        {'name': '国产', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/3.html'},
+        {'name': '无字幕', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/2.html'},
+        {'name': '中文字幕', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/1.html'},
+        {'name': '首页', 'url': 'https://skbf.huaduys.vip/'},
+        {'name': '排行榜', 'url': 'https://skbf.huaduys.vip/index.php/vod/type/id/9.html'},
+      ]);
+      expect(
+        hdSite.map((c) => c.name).toList(),
+        ['中文字幕', '無字幕', '國產', '動漫', '歐美'],
       );
     });
 

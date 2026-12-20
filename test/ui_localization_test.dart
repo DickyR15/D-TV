@@ -114,11 +114,11 @@ void main() {
   test('uses Taiwan wording throughout source management terminology', () {
     expect(
       uiTraditional('番剧、动漫、缓存、文件夹、文件、密码、登录、账号、信息、连接、安装包'),
-      '動畫連載、動畫、快取、資料夾、檔案、密碼、登入、帳號、資訊、連線、安裝檔',
+      '動漫連載、動漫、快取、資料夾、檔案、密碼、登入、帳號、資訊、連線、安裝檔',
     );
     expect(
       uiTraditional('番劇、動漫、緩存、文件夾、登錄、賬號、連接、安裝包'),
-      '動畫連載、動畫、快取、資料夾、登入、帳號、連線、安裝檔',
+      '動漫連載、動漫、快取、資料夾、登入、帳號、連線、安裝檔',
     );
   });
 
@@ -126,17 +126,25 @@ void main() {
     expect(uiTraditional('清晰度、其他清晰度、高清'), '畫質、其他畫質選項、高畫質');
   });
 
-  test('Duoduo anime category is displayed as 動漫 without changing other sources', () {
-    expect(uiDramaCategory('duoduo', '動畫'), '動漫');
-    expect(uiDramaCategory('duoduo', '动画'), '動漫');
-    expect(uiDramaCategory('duoduo', '動漫'), '動漫');
-    expect(uiDramaCategory('hongguo', '動畫'), '動畫');
+  test('anime category is displayed as 動漫 for every source', () {
+    // Chen 2026-12-20: 網站分類動漫必須顯示動漫，不得改成動畫，
+    // and the rule covers all sources, not one whitelist.
+    for (final source in ['duoduo', 'hongguo', 'huaduys', 'sa', 'jable']) {
+      expect(uiDramaCategory(source, '動畫'), '動漫', reason: source);
+      expect(uiDramaCategory(source, '动画'), '動漫', reason: source);
+      expect(uiDramaCategory(source, '動漫'), '動漫', reason: source);
+      expect(uiDramaCategory(source, '动漫'), '動漫', reason: source);
+    }
+    // Compound names keep theirs.
+    expect(uiDramaCategory('ikanbot', '日本動畫'), '日本動畫');
   });
 
-  test('Duoduo category chip keeps 動漫 through focus label conversion', () {
-    expect(uiTraditional('動漫'), '動畫'); // General wording remains unchanged.
+  test('category chip keeps 動漫 through focus label conversion', () {
+    expect(uiTraditional('動漫'), '動漫');
+    expect(uiTraditional('动漫'), '動漫');
     expect(uiCatalogCategoryLabel('動漫'), '動漫');
-    expect(uiCatalogCategoryLabel('動畫'), '動畫');
+    expect(uiCatalogCategoryLabel('动漫'), '動漫');
+    expect(uiCatalogCategoryLabel('動畫'), '動漫');
     expect(uiCatalogCategoryLabel('电影'), '電影');
   });
 
@@ -153,7 +161,7 @@ void main() {
     expect(SourceSite.byId('jisuzhuiju').name, '極速追劇');
     expect(SourceSite.isLegacyRecordOnly('jisuzhuiju'), isTrue);
     expect(SourceSite.kkys.description, '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
-    expect(SourceSite.hanxiaoquan.description, '韓劇 · 韓國電影 · 綜藝節目 · 動畫');
+    expect(SourceSite.hanxiaoquan.description, '韓劇 · 韓國電影 · 綜藝節目 · 動漫');
   });
 
   test('uses Taiwan wording for QR code terminology', () {

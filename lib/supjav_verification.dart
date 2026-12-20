@@ -331,8 +331,16 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     name: 'huaduys',
     url: 'https://skbf.huaduys.vip/',
     hosts: ['huaduys.vip'],
+    // Chen 2026-12-20 screenshot: only 中文字幕/無字幕/國產/動漫/
+    // 歐美， in site order. Seed URLs point at the landing listing;
+    // extracted nav links replace them (allowlist-filtered in
+    // verificationSiteCategories).
     categories: [
-      HumanVerificationCategory('全部', 'https://skbf.huaduys.vip/'),
+      HumanVerificationCategory('中文字幕', 'https://skbf.huaduys.vip/'),
+      HumanVerificationCategory('無字幕', 'https://skbf.huaduys.vip/'),
+      HumanVerificationCategory('國產', 'https://skbf.huaduys.vip/'),
+      HumanVerificationCategory('動漫', 'https://skbf.huaduys.vip/'),
+      HumanVerificationCategory('歐美', 'https://skbf.huaduys.vip/'),
     ],
     searchUrlTemplate: 'https://skbf.huaduys.vip/search?q={q}',
     detailUrlTemplate: 'https://skbf.huaduys.vip/video/{id}',

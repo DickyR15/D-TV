@@ -1093,10 +1093,26 @@ List<HumanVerificationCategory> verificationSiteCategories(
   ];
   // javrate (Chen 2026-12-20): only the six nav categories.
   const javrateOrder = ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'];
+  // huaduys (Chen 2026-12-20 screenshot): only five categories, in
+  // site order; the site labels them in simplified Chinese, the
+  // chips display traditional (動漫， never 動畫）.
+  const huaduysOrder = ['中文字幕', '無字幕', '國產', '動漫', '歐美'];
+  const huaduysAliases = {
+    '中文字幕': '中文字幕',
+    '无字幕': '無字幕',
+    '無字幕': '無字幕',
+    '国产': '國產',
+    '國產': '國產',
+    '动漫': '動漫',
+    '動漫': '動漫',
+    '欧美': '歐美',
+    '歐美': '歐美',
+  };
   final allowOrder = switch (config.sourceId) {
     'getav' => getavOrder,
     '5lxtv' => lxOrder,
     'javrate' => javrateOrder,
+    'huaduys' => huaduysOrder,
     _ => const <String>[],
   };
   for (final row in rows) {
@@ -1105,6 +1121,9 @@ List<HumanVerificationCategory> verificationSiteCategories(
     final url = '${row['url'] ?? ''}'.trim();
     if (allowOrder.isNotEmpty) {
       if (name.toUpperCase() == '4K4K') name = '4K';
+      if (config.sourceId == 'huaduys') {
+        name = huaduysAliases[name] ?? name;
+      }
       if (!allowOrder.contains(name)) continue;
     }
     if (name.isEmpty || name.length > 24) continue;

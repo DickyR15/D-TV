@@ -8,41 +8,29 @@ import 'ranking_search_cache.dart';
 import 'search_aggregation.dart';
 import 'ui_localization.dart';
 
-/// Sources whose anime category chip must read 動漫, never 動畫. Menu
-/// names, cached rows from the former native adapters and detail tags
-/// can all still carry 動畫/动画, so the rename happens here in the
-/// display layer for every name that becomes a chip or a local filter.
-const animeCategorySources = {
-  'duoduo',
-  'kkys',
-  'fourkvm',
-  'xykk',
-  'ikanbot',
-  'ppnix',
-  'sa',
-  'ddmf',
-  'haopian',
-  'juchangtv',
-};
+/// The anime category chip reads 動漫, never 動畫, for every source
+/// (Chen 2026-12-20). Menu names, cached rows and detail tags can
+/// all still carry 動畫/动画/动漫， so the rename happens here in the
+/// display layer for every name that becomes a chip or a local
+/// filter. Exact names only — 日本動畫/H動畫 keep theirs.
 
 String categoryName(String name, {String source = ''}) {
   final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
   // 123AV: 最近添加 was renamed to the site's 最近加入 (Chen
   // 2026-12-20); old menus/caches must show the new name only.
   if (source == '123av' && compact == '最近添加') return '最近加入';
-  if (animeCategorySources.contains(source) &&
-      const {
-        '動畫',
-        '动画',
-        '動漫',
-        '动漫',
-        // Detail 类型 can carry 動畫連載 for the anime section; it is
-        // the same chip as 動漫, never a second one.
-        '動畫連載',
-        '动画连载',
-        '動漫連載',
-        '动漫连载',
-      }.contains(compact)) {
+  if (const {
+    '動畫',
+    '动画',
+    '動漫',
+    '动漫',
+    // Detail 类型 can carry 動畫連載 for the anime section; it is
+    // the same chip as 動漫, never a second one.
+    '動畫連載',
+    '动画连载',
+    '動漫連載',
+    '动漫连载',
+  }.contains(compact)) {
     return '動漫';
   }
   return switch (compact) {
@@ -135,6 +123,8 @@ bool suppressedCategoryChip(String source, String displayName) {
     'ddmf': {'電影', '電視劇', '綜藝', '動漫'},
     'haopian': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇'},
     'juchangtv': {'電影', '劇集', '動漫', '綜藝'},
+    // huaduys (Chen 2026-12-20 screenshot): only these five chips.
+    'huaduys': {'中文字幕', '無字幕', '國產', '動漫', '歐美'},
   };
   final generalNewMenu = generalNewMenus[source];
   if (generalNewMenu != null) {

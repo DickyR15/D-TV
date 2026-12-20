@@ -97,7 +97,7 @@ class SourceSite {
   static const hanxiaoquan = SourceSite(
     'hanxiaoquan',
     '韓小圈',
-    '韓劇 · 韓國電影 · 綜藝節目 · 動畫',
+    '韓劇 · 韓國電影 · 綜藝節目 · 動漫',
   );
   static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 電視劇 · 動漫 · 綜藝');
   static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動漫');
@@ -489,6 +489,24 @@ String normalizedDramaCategory(String source, String category) {
   };
   if (verificationJunkChips[source]?.contains(compact) ?? false) {
     return '';
+  }
+  // huaduys (Chen 2026-12-20): only 中文字幕/無字幕/國產/動漫/歐美；
+  // simplified site names normalize to the traditional chip and
+  // anything else from old caches disappears.
+  if (source == 'huaduys') {
+    const huaduysCategories = {
+      '中文字幕': '中文字幕',
+      '无字幕': '無字幕',
+      '無字幕': '無字幕',
+      '国产': '國產',
+      '國產': '國產',
+      '动漫': '動漫',
+      '動漫': '動漫',
+      '欧美': '歐美',
+      '歐美': '歐美',
+      '': '',
+    };
+    return huaduysCategories[compact] ?? '';
   }
   if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source) &&
       const {'影視', '影视', '未分類', '未分类'}.contains(compact)) {

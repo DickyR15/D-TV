@@ -816,6 +816,21 @@ void main() {
     expect(suppressedCategoryChip('ddmf', '電影'), isFalse);
     expect(normalizedDramaCategory('ddmf', '福利視頻'), '');
     expect(normalizedDramaCategory('ddmf', '動畫'), '動漫');
+    // huaduys: only the five Chen categories chip (2026-12-20).
+    for (final chip in ['中文字幕', '無字幕', '國產', '動漫', '歐美']) {
+      expect(suppressedCategoryChip('huaduys', chip), isFalse, reason: chip);
+    }
+    for (final chip in ['全部', '排行榜', '動畫', '日韓', '有碼']) {
+      expect(suppressedCategoryChip('huaduys', chip), isTrue, reason: chip);
+    }
+    expect(normalizedDramaCategory('huaduys', '动漫'), '動漫');
+    expect(normalizedDramaCategory('huaduys', '国产'), '國產');
+    expect(normalizedDramaCategory('huaduys', '排行榜'), '');
+    // 動漫 display rule covers every source chip (Chen 2026-12-20).
+    expect(categoryName('動漫', source: 'huaduys'), '動漫');
+    expect(categoryName('动漫', source: 'hongguo'), '動漫');
+    expect(categoryName('動畫', source: 'hongguo'), '動漫');
+    expect(categoryName('日本動畫', source: 'ikanbot'), '日本動畫');
     expect(suppressedCategoryChip('ppnix', '綜藝'), isTrue);
     expect(suppressedCategoryChip('sa', '紀錄片'), isFalse);
     expect(suppressedCategoryChip('sa', '短劇'), isTrue);
