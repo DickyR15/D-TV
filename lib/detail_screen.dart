@@ -63,6 +63,7 @@ class _DetailScreenState extends State<DetailScreen> {
   final Map<String, FocusNode> _seasonFocusNodes = {};
   bool _initialActionHandled = false;
   bool _checkingHongguoModule = false;
+  bool _openingPlayer = false;
   late final int _profileEpoch;
   bool _supportsSeriesSeasons(String source) =>
       supportsNativeSeriesSeasons(source);
@@ -446,6 +447,20 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   Future<void> _play(int index, {bool resume = false}) async {
+    // A second tap while the first is joining a preload / opening the
+    // player must not open a second player screen: the two resolves
+    // compete, one reports flow_error and the other then plays
+    // (Chen, 2026-12-20).
+    if (_openingPlayer) return;
+    _openingPlayer = true;
+    try {
+      await _playGuarded(index, resume: resume);
+    } finally {
+      _openingPlayer = false;
+    }
+  }
+
+  Future<void> _playGuarded(int index, {bool resume = false}) async {
     final detail = _detail;
     if (detail == null ||
         _profileEpoch != widget.store.profileEpoch ||

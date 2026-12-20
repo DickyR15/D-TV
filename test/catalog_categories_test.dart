@@ -803,4 +803,60 @@ void main() {
     });
     expect(drama.category, '連續劇');
   });
+  test('ddys/4kcz cached rows never grow site or genre chips', () async {
+    expect(suppressedCategoryChip('ddys', '低端影視'), isTrue);
+    expect(suppressedCategoryChip('ddys', '動作'), isTrue);
+    expect(suppressedCategoryChip('ddys', '電影'), isFalse);
+    expect(suppressedCategoryChip('4kcz', '喜劇'), isTrue);
+    expect(suppressedCategoryChip('4kcz', '最新電影'), isTrue);
+    expect(categoryName('動畫連載', source: '4kcz'), '動漫');
+    expect(normalizedDramaCategory('ddys', '低端影視'), '');
+    expect(normalizedDramaCategory('4kcz', '喜劇'), '');
+    expect(normalizedDramaCategory('4kcz', '動畫連載'), '動漫');
+
+    final repository = CategoryRepository();
+    repository.cachedPages['ddys'] = CatalogPage(const [
+      Drama(id: 'ddys:action', source: 'ddys', title: '動作', category: '低端影視'),
+      Drama(id: 'ddys:sci-fi', source: 'ddys', title: '科幻', category: '低端影視'),
+      Drama(
+        id: 'ddys:sample',
+        source: 'ddys',
+        title: '範例電影',
+        category: '低端影視',
+        onlineDate: '2026',
+      ),
+    ], fresh: true);
+    final browser = CatalogBrowser(repository);
+    const group = SourceGroup('ddys', '低端影視', [SourceSite.ddys]);
+    await browser.loadCategories(group, cacheOnly: true);
+    final names = browser.categories(group).map((c) => c.name).toList();
+    expect(names, isNot(contains('低端影視')));
+    expect(names, isNot(contains('動作')));
+    // A stored 低端影視 selection downgrades to 全部 and junk genre
+    // cards never render.
+    final page = await browser.load(
+      group,
+      category: 'category:低端影視',
+      useCache: true,
+      cacheOnly: true,
+    );
+    expect(page.items.map((d) => d.title), ['範例電影']);
+  });
+
+  test('4kcz detail genres do not duplicate the fixed menu', () async {
+    final repository = CategoryRepository();
+    repository.cachedPages['4kcz'] = CatalogPage(const [
+      Drama(id: '4kcz:a', source: '4kcz', title: '範例喜劇', category: '喜劇'),
+      Drama(id: '4kcz:b', source: '4kcz', title: '範例動畫', category: '動畫連載'),
+      Drama(id: '4kcz:c', source: '4kcz', title: '範例電影', category: '電影'),
+    ], fresh: true);
+    final browser = CatalogBrowser(repository);
+    const group = SourceGroup('4kcz', '廠長資源', [SourceSite.cz]);
+    await browser.loadCategories(group, cacheOnly: true);
+    final names = browser.categories(group).map((c) => c.name).toList();
+    expect(names.where((n) => n == '動漫'), hasLength(1));
+    expect(names, isNot(contains('喜劇')));
+    expect(names, isNot(contains('動畫連載')));
+    expect(names, isNot(contains('廠長資源')));
+  });
 }

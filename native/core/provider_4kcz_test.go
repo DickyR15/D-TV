@@ -647,6 +647,8 @@ func TestCZResolveMediaVariantSequentialFallback(t *testing.T) {
 			playlistOrder = append(playlistOrder, "dead")
 			mu.Unlock()
 			http.NotFound(w, r)
+		case "/good/seg1.ts":
+			w.Write([]byte("segment"))
 		case "/good/index.m3u8":
 			mu.Lock()
 			playlistOrder = append(playlistOrder, "good")
@@ -782,6 +784,8 @@ func TestCZResolveMediaFirstLineSkipsAlternatePages(t *testing.T) {
 		case "/play/alt-2-1.html":
 			altPageRequests.Add(1)
 			w.Write([]byte(`<html><script>var p={"url":"` + server.URL + `/alt/index.m3u8"};</script></html>`))
+		case "/good/seg1.ts", "/alt/seg1.ts":
+			w.Write([]byte("segment"))
 		case "/good/index.m3u8", "/alt/index.m3u8":
 			w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10,\nseg1.ts\n#EXT-X-ENDLIST\n"))
 		default:
@@ -1055,5 +1059,101 @@ func TestCZCatalogSearchFormDiscoveryFallback(t *testing.T) {
 		context.Background(), 1, "", "現在就出發", server.URL, czTestJar(t))
 	if err != nil || len(items) != 6 {
 		t.Fatalf("search form discovery = %d items, %v; want season fixture cards", len(items), err)
+	}
+}
+
+// A playlist that answers while its first segment is HTTP 502 is a
+// dead route (Chen, 2026-12-20): resolve must probe the segment,
+// mark the host dead and promote the alternate line instead of
+// handing the player a route that fails on open.
+func TestCZResolveMediaSegment502SwitchesLine(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/play/main-1-1.html":
+			w.Write([]byte(`<html><script>var p={"url":"` + server.URL + `/dead/index.m3u8"};</script></html>`))
+		case "/play/alt-2-1.html":
+			w.Write([]byte(`<html><script>var p={"url":"` + server.URL + `/good/index.m3u8"};</script></html>`))
+		case "/dead/index.m3u8", "/good/index.m3u8":
+			w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10,\nseg1.ts\n#EXT-X-ENDLIST\n"))
+		case "/dead/seg1.ts":
+			w.WriteHeader(http.StatusBadGateway)
+		case "/good/seg1.ts":
+			w.Write([]byte("segment"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	task := Task{Chapter: Chapter{
+		Source:           sourceCZ,
+		PageURL:          server.URL + "/play/main-1-1.html",
+		PlaybackVariants: []string{server.URL + "/play/alt-2-1.html"},
+	}}
+	downloader := &Downloader{client: &http.Client{}}
+	media, err := downloader.resolveCZMediaFrom(context.Background(), task, server.URL, czTestJar(t))
+	if err != nil {
+		t.Fatalf("resolveCZMediaFrom: %v", err)
+	}
+	if media.URL != server.URL+"/good/index.m3u8" {
+		t.Fatalf("media = %q, want alternate line after segment 502", media.URL)
+	}
+}
+
+// Detail 类型 genres must not become the category: 喜劇 is a tag only,
+// 動畫連載 folds to the 動漫 menu name (no duplicate chip).
+func TestCZDetailKindCategoryNormalization(t *testing.T) {
+	if got := czKindCategoryName("喜劇"); got != "" {
+		t.Fatalf("czKindCategoryName(喜劇) = %q, want empty", got)
+	}
+	if got := czKindCategoryName("動畫連載"); got != "動漫" {
+		t.Fatalf("czKindCategoryName(動畫連載) = %q, want 動漫", got)
+	}
+	if got := czKindCategoryName("剧情/爱情"); got != "" {
+		t.Fatalf("czKindCategoryName(剧情/爱情) = %q, want empty", got)
+	}
+	body := `<html><head><meta property="og:title" content="範例動畫"></head><body>
+<h1>範例動畫</h1><p>年份：2026 类型：動畫連載/喜劇</p>
+<div class="paly_list_btn"><a href="/play/1.html">第1集</a></div>
+</body></html>`
+	drama, _, err := czParseDetail(body, "movie_bt/sample.html", czBaseURL+"/movie_bt/sample.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drama.CategoryName != "動漫" {
+		t.Fatalf("CategoryName = %q, want 動漫", drama.CategoryName)
+	}
+	for _, tag := range drama.Tags {
+		if tag == "動畫連載" {
+			t.Fatalf("動畫連載 tag not folded: %v", drama.Tags)
+		}
+	}
+}
+
+// A category page that loaded once is served from the in-memory
+// success cache when a later walk is refused by the WAF, instead of
+// surfacing the refusal over a catalog the user already saw.
+func TestCZCatalogSuccessCacheFallbackOnWAF(t *testing.T) {
+	var blocked atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if blocked.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write([]byte("SafeLine WAF"))
+			return
+		}
+		w.Write([]byte(czCardFixture))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/dyy", "", server.URL, czTestJar(t))
+	if err != nil || len(items) == 0 {
+		t.Fatalf("first catalog = %d items, %v", len(items), err)
+	}
+	blocked.Store(true)
+	cached, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/dyy", "", server.URL, czTestJar(t))
+	if err != nil || len(cached) != len(items) {
+		t.Fatalf("WAF fallback = %d items, %v; want cached %d", len(cached), err, len(items))
 	}
 }

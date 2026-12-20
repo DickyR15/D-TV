@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/catalog_browser.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fixtures.dart';
@@ -410,7 +411,190 @@ void main() {
       expect(suppressedCategoryChip('jable', 'Jable'), isTrue);
       expect(suppressedCategoryChip('supjav', '最新'), isFalse);
       expect(suppressedCategoryChip('jable', '最新'), isFalse);
-      expect(suppressedCategoryChip('ddys', 'SupJav'), isFalse);
+      // Source-scoped: another source's same-named chip is untouched
+      // (ddys now has its own fixed-menu allowlist in catalog_browser).
+      expect(suppressedCategoryChip('hongguo', 'SupJav'), isFalse);
+    });
+  });
+
+  group('catalog cards, posters and pagination', () {
+    test('lazy poster attributes beat placeholder currentSrc', () {
+      // Chen 2026-12-20: covered WebView never scrolled, so
+      // currentSrc stayed the placeholder while data-src held the
+      // real poster (supjav all placeholder, Jable first row only).
+      final covers = verificationCoverCandidates([
+        'https://img.example.com/real.jpg',
+        'data:image/gif;base64,R0lGODlhAQABAAAAADs=',
+        '/images/placeholder.png',
+        'https://img.example.com/real.jpg',
+        '//cdn.example.com/backup.jpg 480w, //cdn.example.com/big.jpg 800w',
+        'https://img.example.com/logo.svg',
+      ], 'https://supjav.com/zh/');
+      expect(covers, [
+        'https://img.example.com/real.jpg',
+        'https://cdn.example.com/backup.jpg',
+        'https://cdn.example.com/big.jpg',
+      ]);
+    });
+
+    test('duration is separated from the title', () {
+      expect(verificationDurationIn('2:04:31'), '2:04:31');
+      expect(verificationCleanCardTitle('2:04:31'), '');
+      expect(
+        verificationCleanCardTitle('ABC-123 測試作品 1:23:45'),
+        'ABC-123 測試作品',
+      );
+    });
+
+    test('poster and title anchors merge, pages deduplicate', () {
+      final merged = verificationMergeCards(const [
+        // Jable poster anchor: duration chip, no title.
+        VerificationCard(
+          '',
+          'https://jable.tv/videos/abc-123/',
+          'https://cdn.example.com/a.jpg',
+          duration: '1:23:45',
+        ),
+        // Jable title anchor for the same work.
+        VerificationCard(
+          'ABC-123 測試作品',
+          'https://jable.tv/videos/abc-123/',
+          '',
+        ),
+        // Next page repeats the work, then adds a new one.
+        VerificationCard(
+          'ABC-123 測試作品',
+          'https://jable.tv/videos/abc-123/',
+          'https://cdn.example.com/a2.jpg',
+        ),
+        VerificationCard(
+          'XYZ-789 另一部',
+          'https://jable.tv/videos/xyz-789/',
+          'https://cdn.example.com/b.jpg',
+        ),
+      ]);
+      expect(merged.length, 2);
+      expect(merged.first.title, 'ABC-123 測試作品');
+      expect(merged.first.duration, '1:23:45');
+      expect(merged.first.cover, 'https://cdn.example.com/a.jpg');
+      expect(merged.first.coverCandidates, ['https://cdn.example.com/a2.jpg']);
+    });
+
+    test('card drama carries duration badge and cover candidates', () {
+      final drama = verificationCardDrama(
+        humanVerificationConfigs['jable']!,
+        const VerificationCard(
+          'ABC-123 測試作品',
+          'https://jable.tv/videos/abc-123/',
+          'https://cdn.example.com/a.jpg',
+          duration: '1:23:45',
+          coverCandidates: ['https://cdn.example.com/b.jpg'],
+        ),
+      );
+      expect(drama.title, 'ABC-123 測試作品');
+      expect(drama.badge, '1:23:45');
+      expect(drama.category, 'Jable');
+      expect(drama.coverCandidates, ['https://cdn.example.com/b.jpg']);
+    });
+
+    test('next page urls derive per source registry shape', () {
+      final jable = humanVerificationConfigs['jable']!;
+      final supjav = humanVerificationConfigs['supjav']!;
+      expect(
+        verificationNextPageUrl(jable, 'https://jable.tv/latest-updates/', 2),
+        'https://jable.tv/latest-updates/2/',
+      );
+      expect(
+        verificationNextPageUrl(jable, 'https://jable.tv/search/?q=abc', 3),
+        'https://jable.tv/search/3/?q=abc',
+      );
+      expect(
+        verificationNextPageUrl(jable, 'https://jable.tv/latest-updates/2/', 3),
+        'https://jable.tv/latest-updates/3/',
+      );
+      expect(
+        verificationNextPageUrl(supjav, 'https://supjav.com/zh/', 2),
+        'https://supjav.com/zh/?page=2',
+      );
+      expect(
+        verificationNextPageUrl(
+          supjav,
+          'https://supjav.com/zh/search?keyword=abc',
+          2,
+        ),
+        'https://supjav.com/zh/search?keyword=abc&page=2',
+      );
+      expect(
+        verificationNextPageUrl(supjav, 'https://supjav.com/zh/?page=2', 3),
+        'https://supjav.com/zh/?page=3',
+      );
+      expect(
+        supjav.searchUrl('abc 123'),
+        'https://supjav.com/zh/search?keyword=abc+123',
+      );
+    });
+  });
+
+  group('detail embed line recovery', () {
+    final config = humanVerificationConfigs['supjav']!;
+
+    test('allowlisted lines first, unknown embed-like last, ads dropped', () {
+      final lines = verificationEmbedLines(
+        config,
+        [
+          'https://go.ads.example/banner/1',
+          'https://rotated-embed.example/embed/xyz',
+          'https://playrandom.click/embed/aaa',
+        ],
+        [
+          'https://supjav.com/zh/category/x',
+          'https://lk1.supremejav.com/embed/bbb',
+          'https://popunder.example/pop/1',
+        ],
+        detailUrl: 'https://supjav.com/zh/video/abc-123',
+      );
+      expect(lines, [
+        'https://playrandom.click/embed/aaa',
+        'https://lk1.supremejav.com/embed/bbb',
+        'https://rotated-embed.example/embed/xyz',
+      ]);
+      expect(verificationIsEmbedLikeUrl('https://x.example/embed/1'), isTrue);
+      expect(verificationIsEmbedLikeUrl('https://x.example/banner/1'), isFalse);
+    });
+
+    test('guard keeps playback iframes and preserves their address', () {
+      final script = verificationGuardScript(config);
+      // Embed-like frames are never blanked; the original address is
+      // preserved for Dart collection either way.
+      expect(script, contains('embedLike'));
+      expect(script, contains('dataset.dtvSrc'));
+      expect(script, contains("reportBlocked('embed-kept'"));
+      // Small ad iframes are still blanked.
+      expect(script, contains("f.src = 'about:blank'"));
+    });
+
+    test('alternate supjav detail host maps both ways', () {
+      expect(
+        verificationAlternateDetailUrl(
+          config,
+          'https://supjav.com/zh/video/abc-123',
+        ),
+        'https://supjav.blog/video/abc-123',
+      );
+      expect(
+        verificationAlternateDetailUrl(
+          config,
+          'https://supjav.blog/video/abc-123',
+        ),
+        'https://supjav.com/zh/video/abc-123',
+      );
+      expect(
+        verificationAlternateDetailUrl(
+          humanVerificationConfigs['jable']!,
+          'https://jable.tv/videos/abc-123/',
+        ),
+        isNull,
+      );
     });
   });
 
@@ -431,6 +615,7 @@ void main() {
                   'ABC-123 測試作品',
                   'https://supjav.com/zh/video/abc-123',
                   '',
+                  duration: '1:23:45',
                 ),
               ],
               debugOnPlay: (card) => played = card,
@@ -442,12 +627,27 @@ void main() {
       expect(find.text('全部'), findsOneWidget);
       expect(find.text('最新'), findsOneWidget);
       expect(find.text('SupJav'), findsNothing);
-      expect(find.text('ABC-123 測試作品'), findsOneWidget);
-      await tester.tap(find.text('ABC-123 測試作品'));
+      // Same DTV catalog card as other sources: DramaTile with the
+      // duration as poster badge and the source as subtitle, never
+      // the duration as title (Chen 2026-12-20 Jable regression).
+      expect(find.byType(DramaTile), findsOneWidget);
+      expect(find.text('ABC-123 測試作品'), findsWidgets);
+      expect(find.text('1:23:45'), findsOneWidget);
+      expect(find.text('supjav'), findsOneWidget);
+      final aspect = tester.widget<AspectRatio>(
+        find
+            .descendant(
+              of: find.byType(DramaTile),
+              matching: find.byType(AspectRatio),
+            )
+            .first,
+      );
+      expect(aspect.aspectRatio, closeTo(2 / 3, 0.001));
+      await tester.tap(find.byType(DramaTile));
       await tester.pump();
       expect(played?.title, 'ABC-123 測試作品');
       // Returning from playback lands on the same catalog grid.
-      expect(find.text('ABC-123 測試作品'), findsOneWidget);
+      expect(find.byType(DramaTile), findsOneWidget);
       expect(find.text('全部'), findsOneWidget);
     });
   });

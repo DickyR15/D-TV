@@ -98,6 +98,9 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
       HumanVerificationCategory('全部', supjavVerificationUrl),
       HumanVerificationCategory('最新', supjavVerificationUrl),
     ],
+    // Search path shape from the Go provider (extraAdultSearchPath:
+    // /search?keyword=…&page=N), under the catalog's /zh/ prefix.
+    searchUrlTemplate: 'https://supjav.com/zh/search?keyword={q}',
     detailUrlTemplate: 'https://supjav.blog/{id}',
   ),
   'jable': HumanVerificationConfig(

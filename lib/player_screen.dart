@@ -3212,6 +3212,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 widget.handoff == null &&
                 widget.playerFactory == null &&
                 widget.videoBuilder == null,
+            routeDead: reason == 'demuxer_open_error',
             alternativeAttemptLimit: androidRedFruit
                 ? 2
                 : multiRouteRecovery

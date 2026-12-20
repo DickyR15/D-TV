@@ -309,8 +309,22 @@ String normalizedDramaCategory(String source, String category) {
   if (compact == '影集' && source == 'ikanbot') return '電視劇';
   if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot', 'ddys', '4kcz'}
           .contains(source) &&
-      const {'動畫', '动画'}.contains(compact)) {
+      const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}
+          .contains(compact)) {
     return '動漫';
+  }
+  // 低端影視/廠長資源 fixed menus: a stored site name or detail genre
+  // is not a category (old caches grew a 低端影視 chip and 喜劇 chips).
+  if (source == 'ddys' &&
+      !const {'熱門', '電影', '電視劇', '綜藝', '動漫', ''}.contains(compact)) {
+    return '';
+  }
+  if (source == '4kcz' &&
+      !const {
+        '電影', '電視劇', '國產劇', '美劇', '韓劇', '日劇', '動漫', '番劇',
+        '華語電影', '歐美電影', '豆瓣Top250', '',
+      }.contains(compact)) {
+    return '';
   }
   return category;
 }

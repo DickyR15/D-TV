@@ -587,4 +587,13 @@ void main() {
     }
   });
 
+  test('a dead single route stops after one refresh, no recreate retry', () {
+    final recovery = PlaybackRecovery();
+    final dead = route(0, count: 1);
+    expect(
+      recovery.next(dead, routeDead: true),
+      PlaybackRecoveryAction.refresh,
+    );
+    expect(recovery.next(dead, routeDead: true), PlaybackRecoveryAction.stop);
+  });
 }

@@ -15,6 +15,7 @@ import 'local_store.dart';
 import 'models.dart';
 import 'player_screen.dart';
 import 'supjav_verification.dart';
+import 'widgets.dart';
 
 /// Data path for verification-walled sources (Chen 2026-12-20 evidence):
 /// the WebView passes Cloudflare, but the Go client reusing the cookie
@@ -39,10 +40,23 @@ class HumanVerificationCatalogController {
 }
 
 class VerificationCard {
-  const VerificationCard(this.title, this.url, this.cover);
+  const VerificationCard(
+    this.title,
+    this.url,
+    this.cover, {
+    this.duration = '',
+    this.coverCandidates = const [],
+  });
   final String title;
   final String url;
   final String cover;
+
+  /// Runtime label shown as the poster badge (never as the title).
+  final String duration;
+
+  /// Alternate poster addresses (lazy-load attributes / srcset) tried
+  /// by the shared cover loader when [cover] is hotlink-rejected.
+  final List<String> coverCandidates;
 }
 
 class HumanVerificationCatalogView extends StatefulWidget {
@@ -252,6 +266,234 @@ List<String> verificationEmbedCandidates(
     if (seen.add(url)) out.add(url);
   }
   return out;
+}
+
+final _verificationDurationPattern = RegExp(r'\b\d{1,2}:\d{2}(?::\d{2})?\b');
+
+/// Runtime label inside card text, e.g. Jable's duration chip. The
+/// chip shares the poster anchor, so its text must become the badge,
+/// never the title (Chen 2026-12-20: Jable titles showed durations).
+String verificationDurationIn(String text) =>
+    _verificationDurationPattern.firstMatch(text)?.group(0) ?? '';
+
+/// Card title with any duration chip and excess whitespace removed.
+String verificationCleanCardTitle(String raw) => raw
+    .replaceAll(_verificationDurationPattern, ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+bool _verificationPlaceholderCover(String value) {
+  final lower = value.toLowerCase();
+  return lower.startsWith('data:') ||
+      lower.startsWith('blob:') ||
+      lower.contains('placeholder') ||
+      lower.contains('blank') ||
+      lower.contains('loading') ||
+      lower.contains('logo') ||
+      lower.contains('flag') ||
+      lower.contains('spacer') ||
+      lower.contains('transparent') ||
+      lower.contains('1x1') ||
+      lower.endsWith('.svg');
+}
+
+/// Poster candidates from raw img attribute values in priority order
+/// (data-src / data-lazy-src / data-original / srcset entries before
+/// src / currentSrc). Lazy-load placeholders are dropped: on Chen's
+/// 2026-12-20 device the hidden WebView never scrolled, so
+/// `img.currentSrc` was still the placeholder for every supjav card
+/// and for Jable rows below the first, while the real poster sat in
+/// `data-src`. Resolved against [baseUrl], deduplicated.
+List<String> verificationCoverCandidates(
+  List<String> rawValues,
+  String baseUrl,
+) {
+  final base = Uri.tryParse(baseUrl);
+  final seen = <String>{};
+  final out = <String>[];
+  for (final raw in rawValues) {
+    var value = raw.replaceAll('&amp;', '&').trim();
+    if (value.isEmpty || _verificationPlaceholderCover(value)) continue;
+    // srcset entries arrive as "url 480w, url2 800w".
+    final entries = value.contains(' ') || value.contains(',')
+        ? value
+              .split(',')
+              .map((entry) => entry.trim().split(RegExp(r'\s+')).first)
+        : [value];
+    for (final entry in entries) {
+      value = entry.trim();
+      if (value.isEmpty || _verificationPlaceholderCover(value)) continue;
+      if (value.startsWith('//')) value = 'https:$value';
+      final resolved = base?.resolve(value).toString() ?? value;
+      if (!resolved.startsWith('http')) continue;
+      if (_verificationPlaceholderCover(resolved)) continue;
+      if (seen.add(resolved)) out.add(resolved);
+    }
+  }
+  return out;
+}
+
+/// Merge catalog pages / duplicate anchors for the same work: first
+/// occurrence keeps its position, later rows only fill missing
+/// title/cover/duration and union poster candidates. Jable splits a
+/// work across a poster anchor (duration chip) and a title anchor;
+/// pagination repeats works across pages — both collapse here.
+List<VerificationCard> verificationMergeCards(
+  Iterable<VerificationCard> cards,
+) {
+  final order = <String>[];
+  final byUrl = <String, VerificationCard>{};
+  for (final card in cards) {
+    final key = card.url.split('#').first;
+    final existing = byUrl[key];
+    if (existing == null) {
+      order.add(key);
+      byUrl[key] = card;
+      continue;
+    }
+    final candidates = <String>[
+      ...existing.coverCandidates,
+      if (existing.cover.isNotEmpty) existing.cover,
+      ...card.coverCandidates,
+      if (card.cover.isNotEmpty) card.cover,
+    ];
+    final seen = <String>{};
+    candidates.retainWhere(seen.add);
+    final cover = existing.cover.isNotEmpty ? existing.cover : card.cover;
+    byUrl[key] = VerificationCard(
+      existing.title.isNotEmpty &&
+              verificationCleanCardTitle(existing.title).isNotEmpty
+          ? existing.title
+          : card.title,
+      existing.url,
+      cover,
+      duration: existing.duration.isNotEmpty
+          ? existing.duration
+          : card.duration,
+      coverCandidates: candidates.where((c) => c != cover).toList(),
+    );
+  }
+  return [for (final key in order) byUrl[key]!];
+}
+
+/// The shared DTV catalog tile for a verification card: same 2:3
+/// poster, two-line title, duration badge and source subtitle as
+/// every other source (widgets.dart DramaTile), with posters loaded
+/// through the shared cover cache / referer fallback instead of a
+/// bare Image.network.
+Drama verificationCardDrama(
+  HumanVerificationConfig config,
+  VerificationCard card,
+) {
+  final path = Uri.tryParse(card.url)?.path ?? card.url;
+  return Drama(
+    id: '${config.sourceId}:$path',
+    source: config.sourceId,
+    sourceId: path,
+    title: card.title,
+    cover: card.cover,
+    coverCandidates: card.coverCandidates,
+    episodes: 1,
+    category: config.name,
+    badge: card.duration,
+  );
+}
+
+/// Next catalog page address derived from the current listing URL.
+/// The page's own next-page link (extracted from the DOM) is always
+/// preferred by the caller; this is the fallback, shaped per source
+/// registry evidence: Jable pages by path segment
+/// (/latest-updates/2/, /search/2/?q=…), supjav by ?page=N.
+String verificationNextPageUrl(
+  HumanVerificationConfig config,
+  String currentUrl,
+  int nextPage,
+) {
+  final uri = Uri.parse(currentUrl);
+  if (uri.queryParameters.containsKey('page')) {
+    return uri
+        .replace(queryParameters: {...uri.queryParameters, 'page': '$nextPage'})
+        .toString();
+  }
+  final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+  if (segments.isNotEmpty && int.tryParse(segments.last) != null) {
+    segments[segments.length - 1] = '$nextPage';
+    return uri.replace(pathSegments: [...segments, '']).toString();
+  }
+  if (config.sourceId == 'jable') {
+    return uri.replace(pathSegments: [...segments, '$nextPage', '']).toString();
+  }
+  return uri
+      .replace(queryParameters: {...uri.queryParameters, 'page': '$nextPage'})
+      .toString();
+}
+
+/// An iframe address that looks like a playback embed rather than an
+/// ad slot: embed/player/watch/stream path. Ad iframes on Chen's
+/// detail pages were go.* / popunder hosts with banner paths.
+bool verificationIsEmbedLikeUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.hasScheme) return false;
+  return RegExp(
+    r'(^|/)(embed|player|watch|stream|video)(/|$|[-_])',
+    caseSensitive: false,
+  ).hasMatch(uri.path);
+}
+
+/// Ordered detail lines to try: allowlisted frames/candidates first,
+/// then unknown-host embed-like frames last. Unknown lines are only
+/// ever fetch-parsed as text (never navigated to or revealed), so a
+/// rotated embed host still yields its stream without exposing ads.
+/// Non-embed unknown frames (ad slots) are dropped entirely.
+List<String> verificationEmbedLines(
+  HumanVerificationConfig config,
+  List<String> frames,
+  List<String> candidates, {
+  required String detailUrl,
+}) {
+  final lines = <String>[
+    ...verificationAllowedFrames(config, frames),
+    ...verificationEmbedCandidates(config, candidates, detailUrl: detailUrl),
+  ];
+  final seen = lines.toSet();
+  for (final frame in [...frames, ...candidates]) {
+    final url = frame.replaceAll('&amp;', '&').trim();
+    if (seen.contains(url) || url == detailUrl) continue;
+    if (!url.startsWith('https://')) continue;
+    if (!verificationIsEmbedLikeUrl(url)) continue;
+    if (RegExp(r'\.(m3u8|mp4)(\?|$)').hasMatch(Uri.parse(url).path)) {
+      continue;
+    }
+    seen.add(url);
+    lines.add(url);
+  }
+  return lines;
+}
+
+/// Alternate detail host for supjav: catalog cards land on
+/// supjav.com/zh/video/… while the Go provider's primary detail host
+/// is supjav.blog/video/…. When one host yields no embed lines at
+/// all, the other is tried once inside the same WebView session.
+String? verificationAlternateDetailUrl(
+  HumanVerificationConfig config,
+  String url,
+) {
+  if (config.sourceId != 'supjav') return null;
+  final uri = Uri.tryParse(url);
+  if (uri == null) return null;
+  final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+  if (uri.host == 'supjav.com' || uri.host == 'www.supjav.com') {
+    final rest = segments.isNotEmpty && segments.first == 'zh'
+        ? segments.sublist(1)
+        : segments;
+    if (rest.isEmpty) return null;
+    return Uri.https('supjav.blog', '/${rest.join('/')}').toString();
+  }
+  if (uri.host == 'supjav.blog' || uri.host == 'www.supjav.blog') {
+    if (segments.isEmpty) return null;
+    return Uri.https('supjav.com', '/zh/${segments.join('/')}').toString();
+  }
+  return null;
 }
 
 /// Dean Edwards packer unpack (`eval(function(p,a,c,k,e,d){…})`), the
@@ -504,10 +746,28 @@ String verificationGuardScript(HumanVerificationConfig config) {
       }
     });
     document.querySelectorAll('iframe[src]').forEach(f => {
-      if (f.src && f.src !== 'about:blank' && !ok(f.src)) {
-        reportBlocked('iframe', f.src);
-        f.src = 'about:blank';
+      if (!f.src || f.src === 'about:blank' || ok(f.src)) return;
+      // Never blank a playback embed: blanking destroyed the only
+      // copy of a rotated embed host's address before Dart could
+      // collect it (Chen 2026-12-20: detail embeds=0 while ad
+      // iframes were reported). Embed-like frames (embed/player
+      // path, player class/id, or a player-sized box) stay loaded
+      // under the cover; Dart fetch-parses unknown ones as text and
+      // never navigates to or reveals them. The original address is
+      // preserved either way for collection.
+      let path = '';
+      try { path = new URL(f.src, location.href).pathname; } catch (e) {}
+      const embedLike =
+        /(^|\\/)(embed|player|watch|stream|video)(\\/|\$|[-_])/i.test(path) ||
+        /player|embed|video/i.test((f.className || '') + ' ' + (f.id || '')) ||
+        (f.offsetWidth >= 400 && f.offsetHeight >= 225);
+      if (!f.dataset.dtvSrc) f.dataset.dtvSrc = f.src;
+      if (embedLike) {
+        reportBlocked('embed-kept', f.src);
+        return;
       }
+      reportBlocked('iframe', f.src);
+      f.src = 'about:blank';
     });
     if (onEmbedHost && document.readyState !== 'loading') {
       document.querySelectorAll('script[src]').forEach(sc => {
@@ -544,51 +804,123 @@ String verificationGuardScript(HumanVerificationConfig config) {
 ''';
 }
 
-const _extractCardsJs = r'''
+/// Catalog extraction. A work may be split across a poster anchor
+/// (img + duration chip) and a title anchor (Jable), or carry its
+/// title in a sibling .detail block (supjav .box-item); rows are
+/// grouped by href in Dart (verificationMergeCards). Poster raw
+/// attribute values are returned in lazy-load priority order —
+/// data-src before src/currentSrc, which still hold the placeholder
+/// in the covered, unscrolled WebView — and filtered in Dart
+/// (verificationCoverCandidates). The listing's own next-page link
+/// is returned for pagination.
+const _extractCardsJs = r"""
 (() => {
-  const seen = new Set(), out = [];
+  const out = [];
   const nav = new Set(['english','中文','日本語','简体中文','繁體中文']);
+  const navSeg = ['category','categories','tag','tags','page','search',
+    'author','models','channels','latest-updates','hot'];
+  const clean = (t) => (t || '').trim().replace(/\s+/g, ' ');
+  const durationOf = (t) => {
+    const m = (t || '').match(/\b\d{1,2}:\d{2}(?::\d{2})?\b/);
+    return m ? m[0] : '';
+  };
+  const workPath = (href) => {
+    let path = '';
+    try { path = new URL(href).pathname; } catch (e) { return false; }
+    const segments = path.split('/').filter(Boolean);
+    if (segments.length < 2) return false;
+    return !segments.some(x => navSeg.includes(x));
+  };
+  // Card container: climb while no other work link enters scope, so
+  // a sibling title/duration/poster is found without stealing the
+  // neighbouring card's (mirrors the Go Jable card container rule).
+  const containerOf = (a) => {
+    let node = a;
+    for (let depth = 0; depth < 4 && node.parentElement; depth++) {
+      const parent = node.parentElement;
+      const foreign = [...parent.querySelectorAll('a[href]')].some(
+        x => x.href !== a.href && workPath(x.href));
+      if (foreign) break;
+      node = parent;
+    }
+    return node;
+  };
+  const coverRaws = (root) => {
+    const raws = [];
+    root.querySelectorAll('img').forEach(img => {
+      for (const attr of ['data-src','data-lazy-src','data-original',
+          'data-echo','data-srcset','srcset','src']) {
+        const v = img.getAttribute(attr);
+        if (v) raws.push(v);
+      }
+      if (img.currentSrc) raws.push(img.currentSrc);
+    });
+    return raws.slice(0, 12);
+  };
   document.querySelectorAll('a[href]').forEach(a => {
     const href = a.href;
-    if (!href || href.includes('#')) return;
-    const img = a.querySelector('img');
-    if (!img) return;
-    const titleEl = a.querySelector('[class*=title], h5, h6, .detail a, .sbox');
-    const title = (img.alt || a.title || (titleEl && titleEl.textContent) ||
-      a.textContent || '').trim().replace(/\s+/g, ' ');
-    if (!title || title.length < 4 || nav.has(title.toLowerCase()) || seen.has(href)) return;
-    let path = '';
-    try { path = new URL(href).pathname; } catch (e) { return; }
-    const segments = path.split('/').filter(Boolean);
-    if (segments.length < 2) return;
-    if (segments.some(x => ['category','categories','tag','tags','page','search','author','models','channels','latest-updates','hot'].includes(x))) return;
-    let cover = img.currentSrc || img.dataset.src || img.dataset.lazySrc ||
-      img.dataset.original || '';
-    if (!cover && img.srcset) cover = img.srcset.split(',')[0].trim().split(' ')[0];
-    if (!cover || /placeholder|blank|logo|flag/i.test(cover)) cover = img.src || '';
-    if (/placeholder|blank|logo|flag/i.test(cover)) cover = '';
-    seen.add(href);
-    out.push({title, url: href, cover});
+    if (!href || href.includes('#') || !workPath(href)) return;
+    const box = containerOf(a);
+    const heading = box.querySelector(
+      'h6 a, h5 a, h4 a, h6, h5, h4, [class*=title] a, [class*=title]');
+    const detail = box.querySelector('.detail a, .detail, .sbox');
+    const img = box.querySelector('img');
+    let title = clean(heading && heading.textContent) ||
+      clean(detail && detail.textContent) ||
+      clean(a.title) || clean(img && img.alt) || clean(a.textContent);
+    const duration = durationOf(box.textContent);
+    title = clean(title.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' '));
+    if (nav.has(title.toLowerCase())) title = '';
+    const covers = coverRaws(box);
+    if (!title && covers.length === 0) return;
+    out.push({title, url: href, covers, duration});
   });
+  let next = '';
+  const relNext = document.querySelector('a[rel="next"][href]');
+  if (relNext) next = relNext.href;
+  if (!next) {
+    for (const a of document.querySelectorAll(
+        '.pagination a[href], [class*=pagination] a[href], .pager a[href]')) {
+      const label = clean(a.textContent);
+      if (/^(›|»|>|下一頁|下一页|next)$/i.test(label) ||
+          /next/i.test(a.className || '')) { next = a.href; break; }
+    }
+  }
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
       !!document.querySelector('#challenge-form, .cf-turnstile'),
     url: location.href,
     title: document.title,
-    items: out.slice(0, 80),
+    items: out.slice(0, 240),
+    next,
   });
 })()
-''';
+""";
 
-const _extractStreamJs = r'''
+/// Detail extraction: every iframe's lazy attributes (data-src /
+/// data-embed / guard-preserved data-dtv-src), attribute candidates
+/// resolved against the page (relative embed paths included), and
+/// embed/player URLs embedded in page text. Counts and hosts only
+/// are logged in Dart for diagnosis.
+const _extractStreamJs = r"""
 (() => {
   const html = document.documentElement.outerHTML;
-  const frames = [...document.querySelectorAll('iframe[src]')]
-    .map(f => f.src).filter(Boolean);
+  const resolve = (v) => {
+    try { return new URL(v, location.href).href; } catch (e) { return ''; }
+  };
+  const iframeEls = [...document.querySelectorAll('iframe')];
+  const frames = [];
+  iframeEls.forEach(f => {
+    for (const attr of ['src','data-src','data-lazy-src','data-embed',
+        'data-url','data-dtv-src']) {
+      const v = f.getAttribute(attr);
+      if (!v || v === 'about:blank') continue;
+      const u = resolve(v.replace(/\\\//g, '/'));
+      if (u.startsWith('http')) frames.push(u);
+    }
+  });
   const streams = [...html.matchAll(/https?:[^"'\\\s]+\.(?:m3u8|mp4)(?:\?[^"'\\\s]*)?/g)]
     .map(m => m[0].replace(/\\\//g, '/'));
-  // Server lines that lazy-load: their embed addresses often exist
-  // only in attributes until the tab is clicked.
   const candidates = [];
   document.querySelectorAll(
     'a[href], [data-src], [data-embed], [data-url], [data-video], [data-player], [onclick]'
@@ -598,19 +930,59 @@ const _extractStreamJs = r'''
       if (!value) continue;
       const found = value.match(/https?:\/\/[^"'\s)]+/g) || [];
       found.forEach(u => candidates.push(u.replace(/\\\//g, '/')));
-      if (attr !== 'onclick' && value.startsWith('//')) {
-        candidates.push('https:' + value);
+      if (attr !== 'onclick' &&
+          (/^\//.test(value) || /embed|player/i.test(value))) {
+        const u = resolve(value.trim().replace(/\\\//g, '/'));
+        if (u.startsWith('http')) candidates.push(u);
       }
     }
   });
+  // Embed addresses that exist only in script/JSON text.
+  const textEmbeds = html.replace(/\\\//g, '/')
+    .match(/https?:\/\/[^"'\s<>]+\/(?:embed|player)[^"'\s<>]*/g) || [];
+  textEmbeds.forEach(u => candidates.push(u));
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
       !!document.querySelector('#challenge-form, .cf-turnstile'),
     url: location.href,
-    title: document.title, frames,
+    title: document.title,
+    iframeCount: iframeEls.length,
+    frames: [...new Set(frames)],
     streams: [...new Set(streams)],
-    candidates: [...new Set(candidates)].slice(0, 60),
+    candidates: [...new Set(candidates)].slice(0, 80),
   });
+})()
+""";
+
+/// Wake lazy detail lines: scroll the player area into view (lazy
+/// iframes only load near the viewport, and the WebView sits covered
+/// under the catalog grid) and activate the [index]-th server-line
+/// control, whose click swaps in that line's iframe for collection.
+/// Only in-page line-switch controls (no link / fragment / data-*)
+/// are clicked, so ad anchors are never activated.
+String _activateDetailLinesJs(int index) =>
+    '''
+(() => {
+  try {
+    document.querySelectorAll('iframe').forEach(
+      f => f.scrollIntoView({block: 'center'}));
+    window.scrollTo(0, Math.floor(document.body.scrollHeight / 3));
+  } catch (e) {}
+  const controls = [...document.querySelectorAll(
+    '[data-server], [data-embed], [class*=server] a, [class*=server] button, ' +
+    '.server-item, [class*=episode] a, [class*=source] a, [class*=line] a')]
+    .filter(el => {
+      // Only in-page line switches: no link, a fragment link, or a
+      // data-server/data-embed control. Same-site navigation links
+      // (categories, other works) are never clicked.
+      const href = el.getAttribute && el.getAttribute('href');
+      return !href || href.startsWith('#') ||
+        href.startsWith('javascript:') ||
+        el.hasAttribute('data-server') || el.hasAttribute('data-embed');
+    });
+  const el = controls[$index % Math.max(controls.length, 1)];
+  if (el) { el.click(); return 'clicked ' + controls.length; }
+  return 'none';
 })()
 ''';
 
@@ -636,6 +1008,9 @@ class _HumanVerificationCatalogViewState
   int _embedIndex = -1;
   String? _capturedStream;
   final Set<String> _loggedBlocked = {};
+  // stream-captured log dedup: one line per stream host per resolve
+  // (Jable's detail HTML carries dozens of same-host stream URLs).
+  final Set<String> _loggedStreamHosts = {};
   StreamSubscription<String>? _winUrlSub;
   StreamSubscription<dynamic>? _winMessageSub;
   Timer? _loadTimer;
@@ -646,10 +1021,25 @@ class _HumanVerificationCatalogViewState
   List<VerificationCard> _cards = const [];
   String _selectedCategory = '全部';
   final _search = TextEditingController();
+  // Catalog pagination: current listing (category/search) page 1
+  // address, pages loaded so far, and the listing's own next link
+  // when extraction found one.
+  String _catalogBaseUrl = '';
+  String _catalogNextUrl = '';
+  int _catalogPage = 1;
+  bool _hasMore = false;
+  bool _loadingMore = false;
+  final _gridScroll = ScrollController();
 
   @override
   void initState() {
     super.initState();
+    _gridScroll.addListener(() {
+      if (!_gridScroll.hasClients || _loadingMore || !_hasMore) return;
+      if (_gridScroll.position.extentAfter < 600) {
+        unawaited(_loadMore());
+      }
+    });
     widget.controller?._search = (query) {
       if (query.trim().isEmpty) return;
       unawaited(_navigateAndExtract(widget.config.searchUrl(query), '搜尋中…'));
@@ -786,6 +1176,7 @@ class _HumanVerificationCatalogViewState
     unawaited(_winUrlSub?.cancel() ?? Future<void>.value());
     unawaited(_winMessageSub?.cancel() ?? Future<void>.value());
     _search.dispose();
+    _gridScroll.dispose();
     unawaited(_winController?.dispose() ?? Future<void>.value());
     super.dispose();
   }
@@ -931,10 +1322,16 @@ class _HumanVerificationCatalogViewState
           url.startsWith('http') &&
           verificationStreamUrlsIn(url).isNotEmpty) {
         _capturedStream ??= url;
-        _logResolve(
-          'stream-captured stage=$_resolveStage embed=$_embedIndex '
-          'host=${Uri.tryParse(url)?.host ?? ''}',
-        );
+        // One log line per stream host per resolve: Jable detail
+        // pages carry dozens of same-host stream URLs and flooded
+        // the log (49 lines, 45 from one host, Chen 2026-12-20).
+        final host = Uri.tryParse(url)?.host ?? '';
+        if (_loggedStreamHosts.add(host)) {
+          _logResolve(
+            'stream-captured stage=$_resolveStage embed=$_embedIndex '
+            'host=$host',
+          );
+        }
       }
     } else if (kind == 'blocked') {
       final key = '${value['what']}:${value['host']}';
@@ -973,6 +1370,44 @@ class _HumanVerificationCatalogViewState
     return null;
   }
 
+  /// Cards from one extraction payload: lazy poster candidates
+  /// filtered/resolved, duration separated from the title, poster
+  /// and title anchors for the same work merged.
+  List<VerificationCard> _cardsFromExtraction(Map<String, dynamic>? data) {
+    final base = '${data?['url'] ?? ''}'.isNotEmpty
+        ? '${data!['url']}'
+        : widget.config.url;
+    final rows = (data?['items'] as List? ?? const []).whereType<Map>().map((
+      row,
+    ) {
+      final covers = verificationCoverCandidates([
+        ...(row['covers'] as List? ?? const []).map((e) => '$e'),
+        '${row['cover'] ?? ''}',
+      ], base);
+      final rawTitle = '${row['title'] ?? ''}';
+      final duration = '${row['duration'] ?? ''}'.isNotEmpty
+          ? '${row['duration']}'
+          : verificationDurationIn(rawTitle);
+      return VerificationCard(
+        verificationCleanCardTitle(rawTitle),
+        '${row['url'] ?? ''}',
+        covers.isEmpty ? '' : covers.first,
+        duration: duration,
+        coverCandidates: covers.skip(1).toList(),
+      );
+    });
+    return verificationMergeCards(
+      rows,
+    ).where((card) => isVerificationCatalogCard(card.title, card.url)).toList();
+  }
+
+  String _nextFromExtraction(Map<String, dynamic>? data) {
+    final next = '${data?['next'] ?? ''}';
+    return next.isNotEmpty && verificationNavigationAllowed(widget.config, next)
+        ? next
+        : '';
+  }
+
   Future<void> _maybeEnterCatalog() async {
     if (widget.initialPlayUrl != null) {
       if (_initialPlayStarted || _busy) return;
@@ -1007,17 +1442,7 @@ class _HumanVerificationCatalogViewState
       await _loadUrl(widget.config.url);
       return;
     }
-    final items = (data['items'] as List? ?? const [])
-        .whereType<Map>()
-        .map(
-          (row) => VerificationCard(
-            '${row['title'] ?? ''}',
-            '${row['url'] ?? ''}',
-            '${row['cover'] ?? ''}',
-          ),
-        )
-        .where((card) => isVerificationCatalogCard(card.title, card.url))
-        .toList();
+    final items = _cardsFromExtraction(data);
     if (data['challenge'] == true) {
       setState(
         () => _status = '站方仍顯示驗證頁：請在下方頁面親自完成 Cloudflare 驗證（勾選框），完成後會自動載入目錄',
@@ -1032,39 +1457,57 @@ class _HumanVerificationCatalogViewState
     setState(() {
       _verified = true;
       _cards = items;
+      _catalogBaseUrl = widget.config.url;
+      _catalogNextUrl = _nextFromExtraction(data);
+      _catalogPage = 1;
+      _hasMore = _catalogNextUrl.isNotEmpty || items.length >= 20;
       _status = '驗證完成，目錄已載入（${items.length} 部）';
     });
   }
 
-  Future<void> _navigateAndExtract(String url, String label) async {
-    if (_busy) return;
+  Future<void> _navigateAndExtract(
+    String url,
+    String label, {
+    bool append = false,
+    int page = 1,
+  }) async {
+    if (_busy || _loadingMore) return;
     setState(() {
-      _busy = true;
-      _status = label;
+      if (append) {
+        _loadingMore = true;
+      } else {
+        _busy = true;
+        _status = label;
+      }
     });
     try {
       await _loadUrl(url);
       for (var attempt = 0; attempt < 20; attempt++) {
         await Future<void>.delayed(const Duration(milliseconds: 700));
         final data = await _extract(_extractCardsJs);
-        final items = (data?['items'] as List? ?? const [])
-            .whereType<Map>()
-            .map(
-              (row) => VerificationCard(
-                '${row['title'] ?? ''}',
-                '${row['url'] ?? ''}',
-                '${row['cover'] ?? ''}',
-              ),
-            )
-            .where((card) => isVerificationCatalogCard(card.title, card.url))
-            .toList();
+        final items = _cardsFromExtraction(data);
         if (data?['challenge'] != true && items.isNotEmpty) {
           unawaited(SupjavVerificationStore.saveVerifiedAt(widget.sourceId));
           if (mounted) {
             setState(() {
               _verified = true;
-              _cards = items;
-              _status = '已載入 ${items.length} 部';
+              final next = _nextFromExtraction(data);
+              if (append) {
+                final merged = verificationMergeCards([..._cards, ...items]);
+                // A page that adds nothing new is the end, even if
+                // the site keeps linking onwards.
+                _hasMore =
+                    merged.length > _cards.length &&
+                    (next.isNotEmpty || items.length >= 20);
+                _cards = merged;
+              } else {
+                _cards = items;
+                _catalogBaseUrl = url;
+                _hasMore = next.isNotEmpty || items.length >= 20;
+              }
+              _catalogNextUrl = next;
+              _catalogPage = page;
+              _status = '已載入 ${_cards.length} 部';
             });
           }
           return;
@@ -1073,6 +1516,7 @@ class _HumanVerificationCatalogViewState
           if (mounted) {
             setState(() {
               _verified = false;
+              _hasMore = false;
               _status = '驗證已過期或站方仍阻擋：請在下方頁面重新完成人工驗證，完成後會自動載入';
             });
           }
@@ -1080,11 +1524,39 @@ class _HumanVerificationCatalogViewState
         }
       }
       if (mounted) {
-        setState(() => _status = '載入逾時：站方沒有回應作品列表，請檢查網路後重試');
+        setState(() {
+          if (append) _hasMore = false;
+          _status = append
+              ? '載入更多失敗：站方沒有回應，已顯示目前目錄'
+              : '載入逾時：站方沒有回應作品列表，請檢查網路後重試';
+        });
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _loadingMore = false;
+        });
+      }
     }
+  }
+
+  /// Scroll/button pagination for 全部/最新 and search alike: the
+  /// listing's own next link first, registry-shaped derivation as
+  /// fallback; appended pages are deduplicated by work URL.
+  Future<void> _loadMore() async {
+    if (!_hasMore || _busy || _loadingMore || _catalogBaseUrl.isEmpty) {
+      return;
+    }
+    final nextPage = _catalogPage + 1;
+    if (nextPage > 200) {
+      setState(() => _hasMore = false);
+      return;
+    }
+    final url = _catalogNextUrl.isNotEmpty
+        ? _catalogNextUrl
+        : verificationNextPageUrl(widget.config, _catalogBaseUrl, nextPage);
+    await _navigateAndExtract(url, '載入更多…', append: true, page: nextPage);
   }
 
   /// Streams from a fetch-parse result, including packed-script blocks.
@@ -1235,12 +1707,13 @@ class _HumanVerificationCatalogViewState
         return 'played';
       }
       final found = _stringList(data?['frames']);
-      final nested = verificationAllowedFrames(
+      final nested = verificationEmbedLines(
         widget.config,
         found,
+        _stringList(data?['candidates']),
+        detailUrl: embed,
       ).where((f) => f != embed && !frames.contains(f)).toList();
-      _blockedFrameCount +=
-          found.length - verificationAllowedFrames(widget.config, found).length;
+      _blockedFrameCount = found.where((f) => !nested.contains(f)).length;
       if (nested.isNotEmpty && data?['challenge'] != true) {
         frames.addAll(nested);
         result = 'nested';
@@ -1280,6 +1753,7 @@ class _HumanVerificationCatalogViewState
       _embedIndex = -1;
       _capturedStream = null;
       _loggedBlocked.clear();
+      _loggedStreamHosts.clear();
       _status = '正在解析播放串流…';
     });
     _logResolve('detail-start host=${Uri.tryParse(card.url)?.host ?? ''}');
@@ -1297,12 +1771,24 @@ class _HumanVerificationCatalogViewState
       var detailReloads = 0;
       var stablePolls = 0;
       var lastFrameCount = 0;
+      var detailUrl = card.url;
+      var alternateTried = false;
+      var lastDiagSignature = '';
       for (var attempt = 0; attempt < 300; attempt++) {
         if (!_challengeSeen && attempt >= 60) break;
         await Future<void>.delayed(const Duration(milliseconds: 350));
         if (_capturedStream != null) {
-          await _openPlayer(card, _capturedStream!, card.url);
+          await _openPlayer(card, _capturedStream!, detailUrl);
           return;
+        }
+        // Wake lazy lines only while nothing has been collected:
+        // scroll the player into view and cycle server-line
+        // controls. Jable exposes its stream immediately, so this
+        // never runs on its working path.
+        if (frames.isEmpty && attempt >= 4 && attempt % 4 == 0) {
+          try {
+            await _runJs(_activateDetailLinesJs(attempt ~/ 4));
+          } catch (_) {}
         }
         final data = await _extract(_extractStreamJs);
         final pageUrl = '${data?['url'] ?? ''}';
@@ -1318,27 +1804,44 @@ class _HumanVerificationCatalogViewState
           await _stopLoading();
           if (detailReloads >= 2) break;
           detailReloads++;
-          await _loadUrl(card.url);
+          await _loadUrl(detailUrl);
           continue;
         }
         final streams = _stringList(data?['streams']);
         if (streams.isNotEmpty) {
-          await _openPlayer(card, streams.first, card.url);
+          await _openPlayer(card, streams.first, detailUrl);
           return;
         }
         final found = _stringList(data?['frames']);
-        _blockedFrameCount +=
-            found.length -
-            verificationAllowedFrames(widget.config, found).length;
-        final lines = <String>[
-          ...verificationAllowedFrames(widget.config, found),
-          ...verificationEmbedCandidates(
-            widget.config,
-            _stringList(data?['candidates']),
-            detailUrl: card.url,
-          ),
-        ];
+        final candidateUrls = _stringList(data?['candidates']);
+        final lines = verificationEmbedLines(
+          widget.config,
+          found,
+          candidateUrls,
+          detailUrl: detailUrl,
+        );
+        // Excluded frames this poll (ad slots), not a running sum
+        // inflated by every poll.
+        _blockedFrameCount = found.where((f) => !lines.contains(f)).length;
         frames.addAll(lines.where((f) => !frames.contains(f)));
+        // Diagnosis (host/count only): how many iframes exist, how
+        // many candidates, and on which hosts — logged only when
+        // the picture changes.
+        final hosts = <String>{
+          for (final f in [...found, ...candidateUrls])
+            Uri.tryParse(f)?.host ?? '',
+        }..remove('');
+        final signature =
+            '${data?['iframeCount']}/${found.length}/'
+            '${candidateUrls.length}/${frames.length}/${hosts.join(',')}';
+        if (signature != lastDiagSignature) {
+          lastDiagSignature = signature;
+          _logResolve(
+            'detail-poll iframes=${data?['iframeCount'] ?? -1} '
+            'frames=${found.length} candidates=${candidateUrls.length} '
+            'lines=${frames.length} hosts=${hosts.join(',')}',
+          );
+        }
         if (frames.length == lastFrameCount) {
           stablePolls++;
         } else {
@@ -1349,6 +1852,30 @@ class _HumanVerificationCatalogViewState
         // at least one line: enough for lazy server tabs to appear.
         if (frames.isNotEmpty && (stablePolls >= 3 || attempt >= 17)) {
           break;
+        }
+        // No lines at all on this host after ~8s: try the alternate
+        // detail host once (supjav.com/zh vs supjav.blog) in the
+        // same session before giving up.
+        if (frames.isEmpty &&
+            !alternateTried &&
+            attempt >= 24 &&
+            data?['challenge'] != true) {
+          final alternate = verificationAlternateDetailUrl(
+            widget.config,
+            detailUrl,
+          );
+          if (alternate != null) {
+            alternateTried = true;
+            detailUrl = alternate;
+            stablePolls = 0;
+            lastDiagSignature = '';
+            _logResolve(
+              'detail-alt host=${Uri.tryParse(alternate)?.host ?? ''}',
+            );
+            await _loadUrl(alternate);
+            continue;
+          }
+          alternateTried = true;
         }
         if (verificationRevealAllowed(
           widget.config,
@@ -1377,6 +1904,10 @@ class _HumanVerificationCatalogViewState
         _capturedStream = null;
         _loggedBlocked.clear();
         var result = 'timeout';
+        // Unknown-host embed-like lines (rotated embed zone) are
+        // fetch-parsed as text only: never navigated to, never
+        // revealed, no same-origin visit to their origin.
+        final allowedLine = verificationNavigationAllowed(widget.config, embed);
         var fetched = await _fetchParseEmbed(embed);
         if (_capturedStream != null) {
           await _openPlayer(card, _capturedStream!, embed);
@@ -1388,13 +1919,15 @@ class _HumanVerificationCatalogViewState
             'host=${Uri.tryParse(embed)?.host ?? ''} '
             'error=${fetched['error']}',
           );
-          fetched = await _sameOriginFetchParse(embed, index);
+          fetched = allowedLine
+              ? await _sameOriginFetchParse(embed, index)
+              : null;
           if (_capturedStream != null) {
             await _openPlayer(card, _capturedStream!, embed);
             return;
           }
         }
-        var navigate = true;
+        var navigate = allowedLine;
         if (fetched != null && fetched['ok'] == true) {
           final finalUrl = '${fetched['finalUrl'] ?? ''}';
           final streams = _streamsFromFetched(fetched);
@@ -1404,7 +1937,8 @@ class _HumanVerificationCatalogViewState
             'challenge=${fetched['challenge'] == true}',
           );
           if (finalUrl.isNotEmpty &&
-              !verificationNavigationAllowed(widget.config, finalUrl)) {
+              !verificationNavigationAllowed(widget.config, finalUrl) &&
+              Uri.tryParse(finalUrl)?.host != Uri.tryParse(embed)?.host) {
             // Embed server itself redirects to an ad host: navigating
             // would be hijacked too — skip straight to the next line.
             _hijackCount++;
@@ -1418,11 +1952,13 @@ class _HumanVerificationCatalogViewState
             await _openPlayer(card, streams.first, embed);
             return;
           } else {
-            final nested = verificationAllowedFrames(
+            final nested = verificationEmbedLines(
               widget.config,
               _stringList(
                 fetched['frames'],
               ).map((f) => Uri.parse(embed).resolve(f).toString()).toList(),
+              const [],
+              detailUrl: embed,
             ).where((f) => f != embed && !frames.contains(f)).toList();
             if (nested.isNotEmpty && fetched['challenge'] != true) {
               frames.addAll(nested);
@@ -1696,68 +2232,88 @@ class _HumanVerificationCatalogViewState
                       Positioned.fill(
                         child: ColoredBox(
                           color: Theme.of(context).scaffoldBackgroundColor,
-                          child: GridView.builder(
-                            padding: const EdgeInsets.all(12),
-                            gridDelegate:
-                                const SliverGridDelegateWithMaxCrossAxisExtent(
-                                  maxCrossAxisExtent: 220,
-                                  mainAxisSpacing: 12,
-                                  crossAxisSpacing: 12,
-                                  childAspectRatio: 0.62,
-                                ),
-                            itemCount: _cards.length,
-                            itemBuilder: (context, index) {
-                              final card = _cards[index];
-                              return InkWell(
-                                autofocus:
-                                    index == 0 &&
-                                    AppLayout.isTelevision(context),
-                                onTap: _busy
-                                    ? null
-                                    : () => widget.debugOnPlay != null
-                                          ? widget.debugOnPlay!(card)
-                                          : _play(card),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: card.cover.isEmpty
-                                          ? const ColoredBox(
-                                              color: Colors.black26,
-                                              child: Center(
-                                                child: Icon(
-                                                  Icons.movie_outlined,
+                          // Same catalog format as every other source:
+                          // dramaGridDelegate + DramaTile (2:3 poster,
+                          // two-line title, duration badge, source
+                          // subtitle, shared cover cache/fallback).
+                          child: LayoutBuilder(
+                            builder: (context, gridConstraints) {
+                              final padding = gridConstraints.maxWidth < 600
+                                  ? 16.0
+                                  : 24.0;
+                              final gridWidth =
+                                  gridConstraints.maxWidth - 2 * padding;
+                              return CustomScrollView(
+                                controller: _gridScroll,
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                slivers: [
+                                  SliverPadding(
+                                    padding: EdgeInsets.fromLTRB(
+                                      padding,
+                                      0,
+                                      padding,
+                                      16,
+                                    ),
+                                    sliver: SliverGrid(
+                                      gridDelegate: dramaGridDelegate(
+                                        context,
+                                        gridWidth,
+                                      ),
+                                      delegate: SliverChildBuilderDelegate((
+                                        context,
+                                        index,
+                                      ) {
+                                        final card = _cards[index];
+                                        return DramaTile(
+                                          key: ValueKey(card.url),
+                                          drama: verificationCardDrama(
+                                            widget.config,
+                                            card,
+                                          ),
+                                          repository: widget.repository,
+                                          subtitle: widget.config.name,
+                                          onTap: () {
+                                            if (_busy) return;
+                                            if (widget.debugOnPlay != null) {
+                                              widget.debugOnPlay!(card);
+                                            } else {
+                                              unawaited(_play(card));
+                                            }
+                                          },
+                                        );
+                                      }, childCount: _cards.length),
+                                    ),
+                                  ),
+                                  SliverToBoxAdapter(
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: 24,
+                                      ),
+                                      child: Center(
+                                        child: _loadingMore
+                                            ? const CircularProgressIndicator()
+                                            : _hasMore
+                                            ? OutlinedButton.icon(
+                                                onPressed: () =>
+                                                    unawaited(_loadMore()),
+                                                icon: const Icon(
+                                                  Icons.expand_more_rounded,
+                                                ),
+                                                label: const Text('載入更多'),
+                                              )
+                                            : Text(
+                                                '已經看到這裡的全部劇集',
+                                                style: TextStyle(
+                                                  color: Theme.of(context)
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontSize: 12,
                                                 ),
                                               ),
-                                            )
-                                          : Image.network(
-                                              card.cover,
-                                              headers: {
-                                                'User-Agent':
-                                                    supjavVerificationUserAgent,
-                                                'Referer': widget.config.url,
-                                              },
-                                              fit: BoxFit.cover,
-                                              width: double.infinity,
-                                              errorBuilder: (_, _, _) =>
-                                                  const ColoredBox(
-                                                    color: Colors.black26,
-                                                    child: Center(
-                                                      child: Icon(
-                                                        Icons.movie_outlined,
-                                                      ),
-                                                    ),
-                                                  ),
-                                            ),
+                                      ),
                                     ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      card.title,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ],
-                                ),
+                                  ),
+                                ],
                               );
                             },
                           ),

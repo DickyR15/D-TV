@@ -44,12 +44,18 @@ class PlaybackRecovery {
   int _alternativeAttempts = 0;
   int _refreshAttempts = 0;
   bool _lowerQualityAttempted = false;
+  // Route signature (index/count/label) that already failed as a dead
+  // route and was refreshed once. Recreating the player for the same
+  // signature only re-opens the same dead line (Chen, 2026-12-20:
+  // playlist HTTP 502 retried route=0/1 through refresh and recreate).
+  String? _deadRouteSignature;
 
   void reset() {
     _alternativeAttempts = 0;
     _refreshAttempts = 0;
     _lowerQualityAttempted = false;
     _startedAt = null;
+    _deadRouteSignature = null;
   }
 
   PlaybackRecoveryAction next(
@@ -58,6 +64,7 @@ class PlaybackRecovery {
     bool allowLowerQuality = false,
     int? alternativeAttemptLimit,
     Duration? recoveryDurationLimit,
+    bool routeDead = false,
   }) {
     final now = _now();
     _startedAt ??= now;
@@ -78,7 +85,19 @@ class PlaybackRecovery {
     if (_refreshAttempts < maxRefreshAttempts) {
       _refreshAttempts++;
       _alternativeAttempts = 0;
+      if (routeDead) {
+        _deadRouteSignature =
+            '${plan.routeIndex}/${plan.routeCount}/${plan.routeLabel}';
+      }
       return PlaybackRecoveryAction.refresh;
+    }
+    if (routeDead &&
+        _deadRouteSignature ==
+            '${plan.routeIndex}/${plan.routeCount}/${plan.routeLabel}') {
+      // The refresh already re-resolved and landed on the same dead
+      // route signature with no alternative: stop formally instead
+      // of recreating the player to retry it again.
+      return PlaybackRecoveryAction.stop;
     }
     if (allowLowerQuality && !_lowerQualityAttempted) {
       _lowerQualityAttempted = true;

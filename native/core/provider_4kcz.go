@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	htmlnet "golang.org/x/net/html"
 )
@@ -1117,13 +1118,66 @@ func (d *Downloader) fetchCZCatalog(ctx context.Context, page int, category, que
 // drifted (Chen: some categories 404, seasons fail). Exhaustion is
 // reported, never silently empty, except a search that only ever
 // returned empty pages, which is a legitimate "no results".
+// czCatalogMu serializes catalog walks: parallel category/search
+// requests each running their own attempt matrix is exactly the burst
+// that trips the site's WAF (Chen, 2026-12-20: 電影分類被網站防護拒絕）.
+// One walk at a time, with the shared cookie jar, looks like browsing.
+var czCatalogMu sync.Mutex
+
+// czCatalogSuccessCache keeps the last successful category page in
+// memory so a later WAF refusal can still show that catalog instead
+// of an error. Fallback only: a fresh walk always runs first.
+var czCatalogSuccessCache = struct {
+	sync.Mutex
+	entries map[string]czCatalogCacheEntry
+}{entries: map[string]czCatalogCacheEntry{}}
+
+type czCatalogCacheEntry struct {
+	items   []Drama
+	hasMore bool
+	at      time.Time
+}
+
 func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category, query, base string, jar http.CookieJar) ([]Drama, bool, error) {
+	czCatalogMu.Lock()
+	defer czCatalogMu.Unlock()
+	items, hasMore, err := d.fetchCZCatalogWalk(ctx, page, category, query, base, jar)
+	if strings.TrimSpace(query) != "" {
+		return items, hasMore, err
+	}
+	key := strings.TrimRight(base, "/") + "|" + strconv.Itoa(page) + "|" + strings.TrimSpace(category)
+	czCatalogSuccessCache.Lock()
+	defer czCatalogSuccessCache.Unlock()
+	if err == nil && len(items) > 0 {
+		if len(czCatalogSuccessCache.entries) >= 64 {
+			czCatalogSuccessCache.entries = map[string]czCatalogCacheEntry{}
+		}
+		czCatalogSuccessCache.entries[key] = czCatalogCacheEntry{
+			items: append([]Drama(nil), items...), hasMore: hasMore, at: time.Now(),
+		}
+		return items, hasMore, nil
+	}
+	if err != nil && ctx.Err() == nil {
+		if cached, ok := czCatalogSuccessCache.entries[key]; ok && len(cached.items) > 0 {
+			d.recordDiagnostic(diagnosticEvent{
+				Level: "warn", Event: "catalog.cache_fallback", Source: sourceCZ,
+				Message: fmt.Sprintf("category=%s page=%d cached_items=%d age_s=%d",
+					category, page, len(cached.items), int(time.Since(cached.at).Seconds())),
+			})
+			return append([]Drama(nil), cached.items...), cached.hasMore, nil
+		}
+	}
+	return items, hasMore, err
+}
+
+func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category, query, base string, jar http.CookieJar) ([]Drama, bool, error) {
 	addresses, err := czCatalogAddressesFrom(base, page, category, query)
 	if err != nil {
 		return nil, false, err
 	}
 	query = strings.TrimSpace(query)
 	blockedCombos := map[string]bool{}
+	blockedAttempts := 0
 	var firstIrrelevant []Drama
 	firstIrrelevantHasMore := false
 	irrelevantSeen := 0
@@ -1143,6 +1197,21 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 	for _, attempt := range czCatalogAttempts(addresses) {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
+		}
+		if blockedAttempts > 0 {
+			// Back off after a WAF refusal instead of immediately
+			// hammering the next host/agent combination.
+			delay := time.Duration(blockedAttempts) * 300 * time.Millisecond
+			if delay > 1200*time.Millisecond {
+				delay = 1200 * time.Millisecond
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, false, ctx.Err()
+			case <-timer.C:
+			}
 		}
 		combo := attempt.address
 		if parsed, parseErr := url.Parse(attempt.address); parseErr == nil {
@@ -1171,6 +1240,7 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 				status == http.StatusForbidden || status == http.StatusTooManyRequests ||
 				czBlocked(body, fetchErr) {
 				blockedCombos[combo] = true
+				blockedAttempts++
 				if body != "" {
 					blockedBody = body
 				}
@@ -1179,6 +1249,7 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 		}
 		if czBlocked(body, nil) {
 			blockedCombos[combo] = true
+			blockedAttempts++
 			blockedBody = body
 			continue
 		}
@@ -1710,6 +1781,26 @@ func czMetaField(text, label string) string {
 	return strings.Trim(value, " /|·-")
 }
 
+// czKindCategoryName maps a detail 类型 value onto the fixed category
+// menu, or "" when it is only a genre. The raw first genre （喜劇，
+// 動畫連載…) used to become CategoryName, and cached/detail rows then
+// grew extra chips beside the menu (Chen, 2026-12-20). Genres stay
+// available as tags; only menu names may act as a category.
+func czKindCategoryName(kind string) string {
+	for _, tag := range czSplitTags(kind) {
+		switch tag {
+		case "動畫連載", "动画连载", "動漫連載", "动漫连载", "動畫", "动画", "動漫", "动漫":
+			return "動漫"
+		}
+		for _, category := range czCategories() {
+			if tag == category.Name {
+				return category.Name
+			}
+		}
+	}
+	return ""
+}
+
 func czSplitTags(value string) []string {
 	var tags []string
 	for _, part := range strings.FieldsFunc(value, func(r rune) bool {
@@ -1933,7 +2024,13 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 	actors := czCleanAnnouncement(czMetaField(text, "主演"))
 	var tags []string
 	seenTag := map[string]bool{}
-	for _, tag := range append([]string{year, region}, czSplitTags(kind)...) {
+	kindTags := czSplitTags(kind)
+	for index, tag := range kindTags {
+		if tag == "動畫連載" || tag == "动画连载" || tag == "動漫連載" || tag == "动漫连载" {
+			kindTags[index] = "動漫"
+		}
+	}
+	for _, tag := range append([]string{year, region}, kindTags...) {
 		// A tag is a short label; anything long or announcement-like
 		// is markup leakage, never a tag.
 		if tag != "" && len([]rune(tag)) <= 24 && !czHasAnnouncement(tag) && !seenTag[tag] {
@@ -1966,7 +2063,7 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 		Title: truncate(title, 512), Name: truncate(title, 512),
 		Desc: truncate(intro, 12000), Intro: truncate(intro, 12000),
 		Cover: cover, CoverURL: cover,
-		ChannelName: czSourceName, CategoryName: truncate(firstNonEmpty(czSplitTags(kind)...), 64),
+		ChannelName: czSourceName, CategoryName: czKindCategoryName(kind),
 		TypeName: truncate(kind, 128), OnlineDate: truncate(online, 64),
 		Tags: tags,
 	}
@@ -2197,6 +2294,127 @@ func (d *Downloader) resolveCZMedia(ctx context.Context, task Task) (providerMed
 // or every candidate's playlist fails does the next line get fetched,
 // so a dead primary still falls through to the alternate line. Each
 // page contributes at most three candidates.
+// czDeadMediaHosts remembers media hosts whose first segment answered
+// a definitive HTTP error (Chen, 2026-12-20: playlist resolved fine,
+// then MPV open hit HTTP 502 on the same route three times). A later
+// resolve skips such a host while any other candidate or line exists,
+// so recovery refresh actually changes line instead of re-opening the
+// dead route.
+var czDeadMediaHosts = struct {
+	sync.Mutex
+	hosts map[string]time.Time
+}{hosts: map[string]time.Time{}}
+
+func czMarkDeadMediaHost(address string) {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Hostname() == "" {
+		return
+	}
+	czDeadMediaHosts.Lock()
+	defer czDeadMediaHosts.Unlock()
+	czDeadMediaHosts.hosts[strings.ToLower(parsed.Host)] = time.Now()
+}
+
+func czMediaHostDead(address string) bool {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	czDeadMediaHosts.Lock()
+	defer czDeadMediaHosts.Unlock()
+	at, ok := czDeadMediaHosts.hosts[strings.ToLower(parsed.Host)]
+	if !ok {
+		return false
+	}
+	if time.Since(at) > 10*time.Minute {
+		delete(czDeadMediaHosts.hosts, strings.ToLower(parsed.Host))
+		return false
+	}
+	return true
+}
+
+// czFirstPlaylistEntry returns the first non-comment line of a
+// playlist (variant playlist for a master, first segment otherwise).
+func czFirstPlaylistEntry(playlist string) string {
+	for _, line := range strings.Split(playlist, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			return line
+		}
+	}
+	return ""
+}
+
+// czProbePreparedMedia verifies the first playable bytes behind a
+// prepared playlist: master -> variant playlist -> first segment
+// (range request). Only a definitive HTTP error status marks the
+// route dead; a transport failure keeps the candidate, since the
+// playlist itself already answered and a slow CDN must not be
+// discarded on one probe.
+func (d *Downloader) czProbePreparedMedia(ctx context.Context, media providerMedia) error {
+	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if media.credentials != nil {
+		probeCtx = providerMediaContext(probeCtx, media.credentials)
+	}
+	target := ""
+	base := media.URL
+	if media.Playlist != "" {
+		entry := czFirstPlaylistEntry(media.Playlist)
+		if entry == "" {
+			return nil
+		}
+		resolved := czResolveMediaURL(base, entry)
+		if resolved == "" {
+			return nil
+		}
+		if strings.Contains(strings.ToLower(resolved), ".m3u8") {
+			variant, finalURL, err := d.fetchProviderMediaPlaylist(probeCtx, media, resolved)
+			if err != nil {
+				var statusErr *playlistHTTPStatusError
+				if errors.As(err, &statusErr) && statusErr.status >= 400 {
+					return fmt.Errorf("廠長資源播放清單失效（HTTP %d）", statusErr.status)
+				}
+				return nil
+			}
+			segment := czFirstPlaylistEntry(variant)
+			if segment == "" {
+				return nil
+			}
+			target = czResolveMediaURL(finalURL, segment)
+		} else {
+			target = resolved
+		}
+	} else if strings.Contains(strings.ToLower(media.URL), ".mp4") {
+		target = media.URL
+	}
+	if target == "" || !isProviderHTTPMediaURL(target) {
+		return nil
+	}
+	request, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil
+	}
+	request.Header.Set("Referer", media.Referer)
+	request.Header.Set("Range", "bytes=0-2047")
+	client := d.client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	response, err := d.doMediaRequestWithClient(request, client)
+	if err != nil {
+		return nil
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	if response.StatusCode >= 400 &&
+		response.StatusCode != http.StatusMethodNotAllowed &&
+		response.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		return fmt.Errorf("廠長資源播放線路失效（HTTP %d）", response.StatusCode)
+	}
+	return nil
+}
+
 func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base string, jar http.CookieJar) (providerMedia, error) {
 	pageURL := strings.TrimSpace(task.Chapter.PageURL)
 	if pageURL == "" {
@@ -2221,7 +2439,7 @@ func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base str
 	}
 	seenMedia := map[string]bool{}
 	var lastErr error
-	for _, page := range pages {
+	for pageIndex, page := range pages {
 		body, err := d.czFetchWithJar(ctx, page, base+"/", jar)
 		if err != nil {
 			lastErr = czFriendlyError("播放頁讀取", "", err)
@@ -2264,17 +2482,49 @@ func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base str
 			continue
 		}
 		// First usable line wins immediately; alternate-line pages
-		// are fetched only if this page's candidates all fail.
-		media := candidates[0]
-		media.Variants = candidates[1:]
-		prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, sourceCZ, czSourceName)
-		if err == nil {
+		// are fetched only if this page's candidates all fail. A
+		// candidate whose playlist answers but whose first segment
+		// is a definitive HTTP error (502) is dead: mark its host
+		// and move to the next candidate/line instead of handing
+		// the player a route that fails on open.
+		for index := 0; index < len(candidates); index++ {
+			candidate := candidates[index]
+			if czMediaHostDead(candidate.URL) &&
+				(index+1 < len(candidates) || pageIndex+1 < len(pages)) {
+				continue
+			}
+			media := candidate
+			media.Variants = nil
+			for _, variant := range candidates[index+1:] {
+				if !czMediaHostDead(variant.URL) {
+					media.Variants = append(media.Variants, variant)
+				}
+			}
+			prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, sourceCZ, czSourceName)
+			if err != nil {
+				if ctx.Err() != nil {
+					return providerMedia{}, ctx.Err()
+				}
+				lastErr = err
+				continue
+			}
+			if probeErr := d.czProbePreparedMedia(ctx, prepared); probeErr != nil {
+				czMarkDeadMediaHost(prepared.URL)
+				lastErr = probeErr
+				// The prepared route may be a promoted variant;
+				// drop every candidate on that dead host.
+				kept := candidates[:0]
+				for _, remaining := range candidates {
+					if !czMediaHostDead(remaining.URL) {
+						kept = append(kept, remaining)
+					}
+				}
+				candidates = kept
+				index = -1
+				continue
+			}
 			return prepared, nil
 		}
-		if ctx.Err() != nil {
-			return providerMedia{}, ctx.Err()
-		}
-		lastErr = err
 	}
 	if lastErr != nil {
 		return providerMedia{}, lastErr

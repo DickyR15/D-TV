@@ -585,3 +585,37 @@ func TestDDYSGenreDictionaryNotCatalogCards(t *testing.T) {
 		t.Fatalf("dictionary-only items = %+v", only)
 	}
 }
+
+// The site name and genre words must never become a category or a
+// card, even when the API carries them in category/type fields
+// (Chen, 2026-12-20: 低端影視 chip + genre list as cards).
+func TestDDYSSiteNameAndGenreNeverCategoryOrCard(t *testing.T) {
+	if got := ddysTypeName("低端影視"); got != "" {
+		t.Fatalf("ddysTypeName(低端影視) = %q, want empty", got)
+	}
+	if got := ddysTypeName("動作"); got != "" {
+		t.Fatalf("ddysTypeName(動作) = %q, want empty", got)
+	}
+	if !validDDYSCategory("低端影視") {
+		t.Fatal("stored 低端影視 selection must downgrade to 全部, not error")
+	}
+	body := `{"data":[
+		{"title":"動作","slug":"action","type":"電影"},
+		{"title":"範例電影","slug":"sample-movie","year":2026,"type":"movie","category":"低端影視"}
+	]}`
+	items, _ := parseDDYSAPICatalog(body, ddysBaseURL, 1)
+	if len(items) != 1 || items[0].Title != "範例電影" {
+		t.Fatalf("items = %+v, want only the work", items)
+	}
+	if items[0].CategoryName == "低端影視" || items[0].TypeName == "低端影視" {
+		t.Fatalf("site name leaked as category: %+v", items[0])
+	}
+	html := `<html><body>
+<a href="/movie/action"><img alt="動作"></a>
+<a href="/movie/sample-movie"><img alt="範例電影"></a>
+</body></html>`
+	cards := parseDDYSCards(html, ddysBaseURL)
+	if len(cards) != 1 || cards[0].Title != "範例電影" {
+		t.Fatalf("cards = %+v, want only the work", cards)
+	}
+}
