@@ -37,8 +37,6 @@ class SourceSite {
       id == 'ppp' ||
       id == 'madou' ||
       id == 'ikanbot' ||
-      id == 'ddys' ||
-      id == '4kcz' ||
       id == 'ppnix' ||
       id == 'sa' ||
       id == 'ddmf' ||
@@ -109,8 +107,6 @@ class SourceSite {
     '小鴨看看',
     '動漫 · 電影 · 電視劇 · 綜藝 · 短劇',
   );
-  static const ddys = SourceSite('ddys', '低端影視', '熱門 · 電影 · 電視劇 · 綜藝 · 動漫');
-  static const cz = SourceSite('4kcz', '廠長資源', '電影 · 電視劇 · 動漫 · 番劇');
   // 2026-12-20 batch (Chen): general sources, default on like the
   // rest of primaryValues. 蛋蛋魔法 only exposes its four general
   // categories; 福利視頻/直播 are never offered.
@@ -154,7 +150,7 @@ class SourceSite {
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
   static const primaryValues = [
-    hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk, ddys, cz,
+    hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk,
     ppnix, sa, ddmf, haopian, juchangtv,
   ];
 
@@ -313,6 +309,10 @@ class SourceSite {
     // 極速追劇站 TLS 後空回應、無 HTTP 回應（2026-12-18 雙網路實測），
     // 無法驗證播放，移除入口；僅保留舊收藏/歷史紀錄的身分與名稱對照。
     SourceSite('jisuzhuiju', '極速追劇', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 低端影視/廠長資源於 2026-12-20 依 Chen 指示直接刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('ddys', '低端影視', '已停止提供新目錄；保留舊紀錄相容性'),
+    SourceSite('4kcz', '廠長資源', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -426,24 +426,11 @@ String normalizedDramaCategory(String source, String category) {
   }
   if (compact == '影集' && source == 'kkys') return '連續劇';
   if (compact == '影集' && source == 'ikanbot') return '電視劇';
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot', 'ddys', '4kcz', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}
           .contains(source) &&
       const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}
           .contains(compact)) {
     return '動漫';
-  }
-  // 低端影視/廠長資源 fixed menus: a stored site name or detail genre
-  // is not a category (old caches grew a 低端影視 chip and 喜劇 chips).
-  if (source == 'ddys' &&
-      !const {'熱門', '電影', '電視劇', '綜藝', '動漫', ''}.contains(compact)) {
-    return '';
-  }
-  if (source == '4kcz' &&
-      !const {
-        '電影', '電視劇', '國產劇', '美劇', '韓劇', '日劇', '動漫', '番劇',
-        '華語電影', '歐美電影', '豆瓣Top250', '',
-      }.contains(compact)) {
-    return '';
   }
   // 2026-12-20 general batch: fixed native menus, same rule.
   const generalNewMenus = {

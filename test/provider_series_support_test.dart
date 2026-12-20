@@ -11,13 +11,16 @@ void main() {
     expect(supportsNativeSeriesSeasons('fourkvm'), isTrue);
     expect(supportsNativeSeriesSeasons('kkys'), isTrue);
     expect(supportsNativeSeriesSeasons('xykk'), isTrue);
+    // Retired 2026-12-20: no season dispatch for deleted sources.
+    expect(supportsNativeSeriesSeasons('ddys'), isFalse);
+    expect(supportsNativeSeriesSeasons('4kcz'), isFalse);
     expect(supportsNativeSeriesSeasons('heitao'), isFalse);
     expect(supportsNativeSeriesSeasons('huangdou'), isFalse);
     expect(supportsNativeSeriesSeasons(''), isFalse);
   });
 
   test('season lookup session is core-safe for slash drama ids', () async {
-    // 廠長資源 detail ids are paths (movie_bt/.../x.html); embedding one
+    // Detail ids can be paths (movie_bt/.../x.html); embedding one
     // raw in the read session made the core reject every season lookup
     // with 請求標記無效 (Chen, 2026-12-20).
     Map<String, dynamic>? captured;
@@ -29,8 +32,8 @@ void main() {
     );
     final seasons = await repo.seasons(
       const Drama(
-        id: '4kcz:movie_bt/movie_bt_series/sample.html',
-        source: '4kcz',
+        id: 'ppnix:movie_bt/movie_bt_series/sample.html',
+        source: 'ppnix',
         title: '範例電影',
         episodes: 1,
       ),

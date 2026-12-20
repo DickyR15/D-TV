@@ -340,12 +340,6 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceIkanBot:
 		drama, chapters, err := d.fetchIkanbotDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourceDDYS:
-		drama, chapters, err := d.fetchDDYSDetail(ctx, sourceID)
-		return drama.DisplayTitle(), chapters, err
-	case sourceCZ:
-		drama, chapters, err := d.fetchCZDetail(ctx, sourceID)
-		return drama.DisplayTitle(), chapters, err
 	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 		drama, chapters, err := d.fetchGeneralNewDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err

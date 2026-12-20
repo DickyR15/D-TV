@@ -22,7 +22,7 @@ void main() {
       store.sources.map((source) => source.id),
       [
         'hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm', 'kkys',
-        'xykk', 'ddys', '4kcz', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv',
+        'xykk', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv',
       ],
     );
     expect(
@@ -98,7 +98,7 @@ void main() {
       'admin': false,
       'sources': [
         'hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm',
-        'kkys', 'xykk', 'ddys', '4kcz',
+        'kkys', 'xykk',
       ],
       'download': true,
     });

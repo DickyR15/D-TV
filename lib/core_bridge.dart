@@ -88,8 +88,6 @@ bool supportsNativeSeriesSeasons(String source) =>
     source == 'fourkvm' ||
     source == 'kkys' ||
     source == 'xykk' ||
-    source == 'ddys' ||
-    source == '4kcz' ||
     source == 'ppnix' ||
     source == 'sa' ||
     source == 'ddmf' ||
@@ -503,10 +501,9 @@ class NativeRepository extends AppRepository {
 
   /// The core only accepts read sessions of [A-Za-z0-9\-_:.] up to 128
   /// chars, but scopes embed drama ids and category paths that can
-  /// contain '/' (e.g. 廠長資源 detail ids and deep categories) —
-  /// those reads failed with 請求標記無效 before reaching the provider
-  /// (Chen, 2026-12-20: season lookup on every 廠長資源 detail). Map
-  /// the scope to a safe, bounded, collision-resistant session: the
+  /// contain '/' — those reads failed with 請求標記無效 before reaching
+  /// the provider. Map the scope to a safe, bounded,
+  /// collision-resistant session: the
   /// sanitized prefix stays readable, an FNV-1a hash of the full
   /// scope keeps distinct scopes distinct.
   String _readSession(String scope) {

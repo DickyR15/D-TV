@@ -40,13 +40,6 @@ func nativeCoverFetchTimeout(source string) time.Duration {
 	if source == sourceDuoduo {
 		return nativeCoverDuoduoFetchBudget
 	}
-	if source == sourceCZ {
-		// 廠長資源 first posters were slow (Chen, 2026-12-20):
-		// bound the direct attempt so the no-Referer retry and
-		// repair pipeline start sooner instead of holding a
-		// slot for the full generic budget.
-		return 10 * time.Second
-	}
 	return 25 * time.Second
 }
 
@@ -57,9 +50,6 @@ func nativeCoverAlternativeTimeout(source, cacheClass string) time.Duration {
 	return 0
 }
 func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) time.Duration {
-	if source == sourceCZ {
-		return 5 * time.Second
-	}
 	if source == sourceHongguo {
 		// Single byteimg CDN with a long tail: fail fast and retry
 		// once immediately instead of holding a blank poster for 12s.
@@ -113,10 +103,6 @@ type nativeCoverCache struct {
 	nodeFailures map[string]time.Time
 	nodeStreaks  map[string]int
 	slots        chan struct{}
-	// czSlots is 廠長資源's own download lane, mirroring the
-	// Flutter scheduler's extra lane: the shared six slots made
-	// its first grid queue behind every other source's posters.
-	czSlots chan struct{}
 	// refreshSlots bounds background stale-while-revalidate downloads
 	// so a screen full of expired posters cannot occupy every
 	// download slot ahead of foreground misses.
@@ -135,7 +121,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		nodeFailures: map[string]time.Time{},
 		nodeStreaks:  map[string]int{},
 		// Match the six-request Flutter scheduler for the first visible grid.
-		slots: make(chan struct{}, 6), czSlots: make(chan struct{}, 12),
+		slots: make(chan struct{}, 6),
 		limit:        nativeCoverCacheBytes,
 		refreshSlots: make(chan struct{}, 2),
 		repairSlots:  make(chan struct{}, nativeCoverRepairConcurrency), repairs: map[string]*nativeCoverRepair{},
@@ -228,26 +214,9 @@ func nativeCoverRefererForDrama(downloader *Downloader, drama nativeDrama, addre
 	if source == sourceMissAV {
 		return strings.TrimRight(downloader.providerBaseURL(source), "/") + "/cn/"
 	}
-	if source == sourceCZ {
-		// The poster is shown on the title's detail page; a homepage-only
-		// Referer can be hotlink-rejected by the image host even though
-		// the same image loads from the detail page (Chen: many
-		// categories show no posters while detail/playback work).
-		if _, sourceID, valid := splitProviderDramaID(drama.ID); valid {
-			if detail := czDetailURL(sourceID); detail != "" {
-				return detail
-			}
-		}
-		if drama.SourceID != "" {
-			if detail := czDetailURL(drama.SourceID); detail != "" {
-				return detail
-			}
-		}
-		return czBaseURL + "/"
-	}
 	if isGeneralNewSource(source) {
-		// Detail-page Referer, like 廠長資源： poster hosts may
-		// hotlink-reject a homepage-only Referer.
+		// Detail-page Referer: poster hosts may hotlink-reject a
+		// homepage-only Referer.
 		if _, sourceID, valid := splitProviderDramaID(drama.ID); valid {
 			if detail := generalNewDetailURL(source, sourceID); detail != "" {
 				return detail
@@ -772,9 +741,6 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 		}
 	}
 	slots := cache.slots
-	if coverSource == sourceCZ && cache.czSlots != nil {
-		slots = cache.czSlots
-	}
 	if err == nil {
 		select {
 		case slots <- struct{}{}:
@@ -787,7 +753,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			if coverSource == sourceDuoduo {
 				attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
 			}
-			if (isManifestPresetSource(coverSource) || coverSource == sourceCZ || isGeneralNewSource(coverSource)) && referer != "" {
+			if (isManifestPresetSource(coverSource) || isGeneralNewSource(coverSource)) && referer != "" {
 				// kkys/fourkvm cover CDNs may hotlink-reject the site
 				// Referer while serving the same image without one.
 				// Retry once with no Referer, only after a 401/403.
@@ -925,13 +891,6 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 		return nil, err
 	}
 	request.Header.Set("User-Agent", userAgent)
-	if source == sourceCZ {
-		// Align with the catalog/detail fetches: same mobile agent, and
-		// site-family poster hosts sit behind the same SafeLine WAF, so
-		// they need the cookie the page fetches already earned. The jar
-		// itself refuses to send cookies anywhere else.
-		request.Header.Set("User-Agent", czUserAgent)
-	}
 	if referer != "" {
 		request.Header.Set("Referer", referer)
 	}
@@ -939,9 +898,6 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
 	client := *cache.downloader.client
-	if source == sourceCZ {
-		client.Jar = czJar()
-	}
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !validNativeCoverURL(request.URL) {
 			return errors.New("海報重新導向位址無效")

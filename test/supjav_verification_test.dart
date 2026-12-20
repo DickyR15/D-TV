@@ -214,7 +214,13 @@ void main() {
       expect(script, contains("'supjav.com'"));
       expect(script, contains("'playrandom.click'"));
       expect(script, contains("'challenges.cloudflare.com'"));
-      expect(script, isNot(contains('upload18')));
+      // upload18 appears only in the ad-host blacklist, never in
+      // the navigation allowlist.
+      expect(script, contains('mnaspm|upload18'));
+      expect(script, isNot(contains("'upload18")));
+      // Dart's per-play authorized embed hosts mirror into the
+      // guard's navigation checks.
+      expect(script, contains('__dtvAuthorizedEmbedHosts'));
     });
 
     // Chen 2026-12-20 retest: ad page hidden, but all 3 embed lines
@@ -512,8 +518,7 @@ void main() {
       expect(suppressedCategoryChip('jable', 'Jable'), isTrue);
       expect(suppressedCategoryChip('supjav', '最新'), isFalse);
       expect(suppressedCategoryChip('jable', '最新'), isFalse);
-      // Source-scoped: another source's same-named chip is untouched
-      // (ddys now has its own fixed-menu allowlist in catalog_browser).
+      // Source-scoped: another source's same-named chip is untouched.
       expect(suppressedCategoryChip('hongguo', 'SupJav'), isFalse);
     });
   });
@@ -940,6 +945,7 @@ void main() {
         'https://pinkyplayground.example/embed/2',
         'https://go.mnaspm.com/player/3',
         'https://ads.go.mayzaent.net/stream/4',
+        'https://upload18.to/embed/5',
       ]) {
         expect(verificationIsAdUrl(url), isTrue, reason: url);
         expect(verificationIsEmbedLine(config, url), isFalse, reason: url);
@@ -954,16 +960,17 @@ void main() {
         detailUrl: 'https://supjav.com/zh/video/abc-123',
       );
       expect(lines, ['https://playrandom.click/embed/aaa']);
-      // Guard never posts ad embeds; Dart scan drops them too.
+      // Ad embeds are reported so Dart can log them blocked by
+      // host; they are never authorized and never lines.
       final script = verificationGuardScript(config);
-      expect(script, contains('mayzaent|pinkyplayground|mnaspm'));
+      expect(script, contains('mayzaent|pinkyplayground|mnaspm|upload18'));
       expect(script, contains("post('embed'"));
       expect(
         verificationEmbedUrlsIn(
           '<iframe src="https://go.mnaspm.com/embed/9"></iframe>'
           '<iframe src="https://playrandom.click/embed/aaa"></iframe>',
         ),
-        ['https://playrandom.click/embed/aaa'],
+        ['https://go.mnaspm.com/embed/9', 'https://playrandom.click/embed/aaa'],
       );
     });
 
@@ -1116,6 +1123,472 @@ void main() {
           'https://supjav.com/zh/',
         ),
         isFalse,
+      );
+    });
+  });
+
+  // Chen 2026-12-20 18:44: Jable normal, supjav cannot play —
+  // 「播放線路不在允許清單（攔截 3 條）」. The embed zone rotated
+  // off the static allowlist (supremejav.com / playrandom.click)
+  // after the SERVER click. The host this title's SERVER AJAX
+  // answer (or SERVER button data-*) names is authorized for this
+  // play only; ad hosts and every other host stay blocked.
+  group('dynamic embed host authorization', () {
+    final config = humanVerificationConfigs['supjav']!;
+    const detail = 'https://supjav.com/zh/479962.html';
+    const rotated = 'https://rotated-embed.example/v/abc123';
+
+    VerificationEmbedAuthorization bound() =>
+        VerificationEmbedAuthorization()
+          ..reset(generation: 7, detailUrl: detail);
+
+    test('SERVER AJAX answer authorizes its new embed host and stream', () {
+      final auth = bound();
+      // Non-player-shaped path on an unknown host: blocked before
+      // authorization, exactly the 18:44 failure.
+      expect(verificationIsEmbedLine(config, rotated), isFalse);
+      expect(verificationNavigationAllowed(config, rotated), isFalse);
+      // The click's AJAX answer names it (JSON url field).
+      final named = verificationEmbedUrlsIn(
+        r'{"url":"https:\/\/rotated-embed.example\/v\/abc123"}',
+      );
+      expect(named, [rotated]);
+      final newly = auth.authorizeUrls(
+        config,
+        named,
+        via: 'server-ajax',
+        generation: 7,
+        detailUrl: detail,
+        serverClickedAtMs: 2500,
+        requestStartedAtMs: 2600,
+        requestHost: 'supjav.com',
+      );
+      expect(newly, ['rotated-embed.example']);
+      expect(auth.viaOf('rotated-embed.example'), 'server-ajax');
+      // Now a full line: embed navigation/fetch-parse allowed,
+      // top-level only to site + authorized embed + challenge.
+      expect(
+        verificationIsEmbedLine(
+          config,
+          rotated,
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationEmbedLines(
+          config,
+          [rotated],
+          const [],
+          detailUrl: detail,
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        [rotated],
+      );
+      expect(
+        verificationNavigationAllowed(
+          config,
+          rotated,
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationDetailNavigationAllowed(
+          config,
+          rotated,
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationRevealAllowed(
+          config,
+          challenge: true,
+          url: rotated,
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        isTrue,
+      );
+      // Its stream is accepted on the authorized embed host, and
+      // a stream in the SERVER AJAX answer itself still counts.
+      expect(
+        verificationGuardAccepts(
+          kind: 'stream',
+          origin: 'dom',
+          sourceId: 'supjav',
+          pageHost: 'rotated-embed.example',
+          pagePath: '/v/abc123',
+          stage: 'navigate',
+          detailUrl: detail,
+          embedHost: 'rotated-embed.example',
+          messageGeneration: 7,
+          resolveGeneration: 7,
+          streamUrl: 'https://cdn.example/479962.m3u8',
+          capturedAtMs: 3000,
+          playStartedAtMs: 1000,
+          detailNavCompletedAtMs: 2000,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationGuardAccepts(
+          kind: 'stream',
+          origin: 'xhr',
+          sourceId: 'supjav',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/479962.html',
+          stage: 'detail',
+          detailUrl: detail,
+          embedHost: '',
+          messageGeneration: 7,
+          resolveGeneration: 7,
+          streamUrl: 'https://cdn.example/479962.m3u8',
+          capturedAtMs: 3000,
+          playStartedAtMs: 1000,
+          detailNavCompletedAtMs: 2000,
+          requestStartedAtMs: 2600,
+          serverAjax: true,
+          serverClickedAtMs: 2500,
+        ),
+        isTrue,
+      );
+      // Identity gates unchanged: detail ambient fetch hls and a
+      // foreign (Jable) CDN stream are still rejected.
+      expect(
+        verificationGuardRejection(
+          kind: 'stream',
+          origin: 'fetch',
+          sourceId: 'supjav',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/479962.html',
+          stage: 'detail',
+          detailUrl: detail,
+          embedHost: 'rotated-embed.example',
+          messageGeneration: 7,
+          resolveGeneration: 7,
+          streamUrl: 'https://cdn.example/preview.m3u8',
+          capturedAtMs: 3000,
+          playStartedAtMs: 1000,
+          detailNavCompletedAtMs: 2000,
+        ),
+        'detail-fetch-hls',
+      );
+      expect(
+        verificationGuardRejection(
+          kind: 'stream',
+          origin: 'xhr',
+          sourceId: 'supjav',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/479962.html',
+          stage: 'detail',
+          detailUrl: detail,
+          embedHost: '',
+          messageGeneration: 7,
+          resolveGeneration: 7,
+          streamUrl: 'https://edge-hls.growcdnssedge.com/hls/x.m3u8',
+          capturedAtMs: 3000,
+          playStartedAtMs: 1000,
+          detailNavCompletedAtMs: 2000,
+          requestStartedAtMs: 2600,
+          serverAjax: true,
+          serverClickedAtMs: 2500,
+        ),
+        'foreign-cdn',
+      );
+    });
+
+    test('SERVER button data-* authorizes its embed host', () {
+      final buttons = verificationServerButtons([
+        {
+          'text': 'EVS',
+          'attrs': {
+            'data-link': rotated,
+            'data-host': 'other-embed.example',
+            // href is not data-*: it never authorizes anything.
+            'href': 'https://href-only.example/v/x',
+          },
+          'inServer': true,
+          'selected': true,
+          'index': 0,
+        },
+      ]);
+      expect(buttons.single.embedUrls, [rotated]);
+      expect(buttons.single.embedHosts, ['other-embed.example']);
+      final auth = bound();
+      final newly = [
+        ...auth.authorizeUrls(
+          config,
+          buttons.single.embedUrls,
+          via: 'server-data',
+          generation: 7,
+          detailUrl: detail,
+        ),
+        ...auth.authorizeHosts(
+          config,
+          buttons.single.embedHosts,
+          via: 'server-data',
+          generation: 7,
+          detailUrl: detail,
+        ),
+      ];
+      expect(newly, ['rotated-embed.example', 'other-embed.example']);
+      expect(auth.viaOf('other-embed.example'), 'server-data');
+      expect(auth.isAuthorized('href-only.example'), isFalse);
+      expect(
+        verificationNavigationAllowed(
+          config,
+          'https://href-only.example/v/x',
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        isFalse,
+      );
+    });
+
+    test('ad hosts in the AJAX answer are still rejected', () {
+      final auth = bound();
+      for (final url in [
+        'https://go.mayzaent.com/embed/1',
+        'https://pinkyplayground.example/v/2',
+        'https://go.mnaspm.com/player/3',
+        'https://upload18.to/login',
+      ]) {
+        expect(
+          auth.authorizeUrls(
+            config,
+            [url],
+            via: 'server-ajax',
+            generation: 7,
+            detailUrl: detail,
+            serverClickedAtMs: 2500,
+            requestStartedAtMs: 2600,
+            requestHost: 'supjav.com',
+          ),
+          isEmpty,
+          reason: url,
+        );
+        expect(auth.isAuthorized(Uri.parse(url).host), isFalse, reason: url);
+        // Even a manually forced authorized set cannot unblock an
+        // ad host line/navigation/reveal.
+        final forced = {Uri.parse(url).host};
+        expect(
+          verificationIsEmbedLine(config, url, authorizedEmbedHosts: forced),
+          isFalse,
+          reason: url,
+        );
+        expect(
+          verificationNavigationAllowed(
+            config,
+            url,
+            authorizedEmbedHosts: forced,
+          ),
+          isFalse,
+          reason: url,
+        );
+        expect(
+          verificationRevealAllowed(
+            config,
+            challenge: true,
+            url: url,
+            authorizedEmbedHosts: forced,
+          ),
+          isFalse,
+          reason: url,
+        );
+      }
+      expect(auth.hosts, isEmpty);
+    });
+
+    test('authorization never crosses plays, slugs, or click timing', () {
+      final auth = bound();
+      expect(
+        auth.authorizeUrls(
+          config,
+          [rotated],
+          via: 'server-ajax',
+          generation: 7,
+          detailUrl: detail,
+          serverClickedAtMs: 2500,
+          requestStartedAtMs: 2600,
+          requestHost: 'supjav.com',
+        ),
+        ['rotated-embed.example'],
+      );
+      // Next play: reset drops it; the old generation cannot
+      // re-authorize inside the new play.
+      auth.reset(generation: 8, detailUrl: 'https://supjav.com/zh/111.html');
+      expect(auth.hosts, isEmpty);
+      expect(auth.isAuthorized('rotated-embed.example'), isFalse);
+      expect(
+        verificationNavigationAllowed(
+          config,
+          rotated,
+          authorizedEmbedHosts: auth.hosts,
+        ),
+        isFalse,
+      );
+      expect(
+        auth.authorizeUrls(
+          config,
+          [rotated],
+          via: 'server-ajax',
+          generation: 7,
+          detailUrl: detail,
+          serverClickedAtMs: 2500,
+          requestStartedAtMs: 2600,
+          requestHost: 'supjav.com',
+        ),
+        isEmpty,
+      );
+      // Wrong slug, request before the click, and ambient (non
+      // SERVER) provenance authorize nothing.
+      final auth2 = bound();
+      expect(
+        auth2.authorizeUrls(
+          config,
+          [rotated],
+          via: 'server-ajax',
+          generation: 7,
+          detailUrl: 'https://supjav.com/zh/999.html',
+          serverClickedAtMs: 2500,
+          requestStartedAtMs: 2600,
+          requestHost: 'supjav.com',
+        ),
+        isEmpty,
+      );
+      expect(
+        auth2.authorizeUrls(
+          config,
+          [rotated],
+          via: 'server-ajax',
+          generation: 7,
+          detailUrl: detail,
+          serverClickedAtMs: 2500,
+          requestStartedAtMs: 2400,
+          requestHost: 'supjav.com',
+        ),
+        isEmpty,
+      );
+      expect(
+        auth2.authorizeUrls(
+          config,
+          [rotated],
+          via: 'dom',
+          generation: 7,
+          detailUrl: detail,
+        ),
+        isEmpty,
+      );
+      // A fetch to a foreign host after the click (ad/analytics,
+      // or our own fetch-parse of an embed page) is not the
+      // SERVER AJAX answer and authorizes nothing.
+      expect(
+        auth2.authorizeUrls(
+          config,
+          [rotated],
+          via: 'server-ajax',
+          generation: 7,
+          detailUrl: detail,
+          serverClickedAtMs: 2500,
+          requestStartedAtMs: 2600,
+          requestHost: 'rotated-embed.example',
+        ),
+        isEmpty,
+      );
+      expect(auth2.hosts, isEmpty);
+      // Revoke at play end drops everything.
+      auth2.authorizeUrls(
+        config,
+        [rotated],
+        via: 'server-data',
+        generation: 7,
+        detailUrl: detail,
+      );
+      expect(auth2.hosts, isNotEmpty);
+      auth2.revoke();
+      expect(auth2.hosts, isEmpty);
+      expect(
+        auth2.isAuthorized('rotated-embed.example', generation: 7),
+        isFalse,
+      );
+    });
+
+    test('unauthorized hosts stay blocked; implausible hosts never '
+        'authorize', () {
+      final auth = bound();
+      // Arbitrary navigation to an unknown host is still blocked,
+      // and a player-shaped unknown line is fetch-parse only.
+      expect(
+        verificationNavigationAllowed(config, 'https://unknown.example/v/x'),
+        isFalse,
+      );
+      expect(
+        verificationDetailNavigationAllowed(
+          config,
+          'https://unknown.example/v/x',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationIsEmbedLine(config, 'https://unknown.example/embed/x'),
+        isTrue,
+      );
+      expect(
+        verificationNavigationAllowed(
+          config,
+          'https://unknown.example/embed/x',
+        ),
+        isFalse,
+      );
+      for (final url in [
+        'https://127.0.0.1/v/x',
+        'https://192.168.1.5/v/x',
+        'https://localhost/v/x',
+        'https://player.local/v/x',
+        'https://supjav.com/zh/479962.html',
+        'https://playrandom.click/embed/x',
+        'https://cdn.example/movie.m3u8',
+        'http://rotated-embed.example/v/x',
+      ]) {
+        expect(
+          auth.authorizeUrls(
+            config,
+            [url],
+            via: 'server-ajax',
+            generation: 7,
+            detailUrl: detail,
+            serverClickedAtMs: 2500,
+            requestStartedAtMs: 2600,
+            requestHost: 'supjav.com',
+          ),
+          isEmpty,
+          reason: url,
+        );
+      }
+      expect(auth.hosts, isEmpty);
+    });
+
+    test('guard scans SERVER AJAX shapes and mirrors authorized hosts', () {
+      final script = verificationGuardScript(config);
+      expect(script, contains('serverAjax'));
+      expect(script, contains('namedRes'));
+      expect(script, contains('__dtvAuthorizedEmbedHosts'));
+      expect(
+        verificationAuthorizedEmbedHostsScript({'b.example', 'a.example'}),
+        contains('["a.example","b.example"]'),
+      );
+      // AJAX answer shapes naming a rotated embed address.
+      expect(
+        verificationEmbedUrlsIn(
+          '<div data-link="https://rotated-embed.example/v/abc123"></div>',
+        ),
+        [rotated],
+      );
+      expect(
+        verificationEmbedUrlsIn(
+          'iframe.src = "https://rotated-embed.example/v/abc123";',
+        ),
+        [rotated],
       );
     });
   });

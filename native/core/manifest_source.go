@@ -34,6 +34,13 @@ const (
 	// jisuzhuiju retired 2026-12-18: TLS completes, then empty reply /
 	// no HTTP response on multiple networks; playback unverifiable.
 	jisuBaseURL = "https://www.jisuzhuiju.com"
+	// ddys/4kcz retired 2026-12-20 at Chen's direction (deleted, not
+	// repaired further); identity/base URL retained only so saved
+	// favorites/history resolve to the formal retired error.
+	sourceDDYS  = "ddys"
+	ddysBaseURL = "https://ddys.io"
+	sourceCZ    = "4kcz"
+	czBaseURL   = "https://www.4kcz.com"
 )
 
 func isManifestPresetSource(source string) bool {

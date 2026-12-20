@@ -173,14 +173,24 @@ bool isVerificationCatalogCard(String title, String url) {
 
 /// Strict navigation allowlist (Chen 2026-12-20: stream resolution was
 /// hijacked by an ad login page). Only the source host, known embed-zone
-/// hosts, and the Cloudflare challenge host may ever load; anything else
-/// is an ad/redirect hijack and must be blocked before it renders.
-bool verificationNavigationAllowed(HumanVerificationConfig config, String url) {
+/// hosts, the Cloudflare challenge host, and an embed host dynamically
+/// authorized for THIS play (see [VerificationEmbedAuthorization]) may
+/// ever load; anything else is an ad/redirect hijack and must be
+/// blocked before it renders. An authorized embed host widens nothing
+/// else: every other host stays blocked, and known ad hosts stay
+/// blocked even if somehow authorized.
+bool verificationNavigationAllowed(
+  HumanVerificationConfig config,
+  String url, {
+  Set<String> authorizedEmbedHosts = const {},
+}) {
   if (url == 'about:blank') return true;
   final uri = Uri.tryParse(url);
   if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
     return false;
   }
+  if (verificationIsAdHost(uri.host)) return false;
+  if (authorizedEmbedHosts.contains(uri.host.toLowerCase())) return true;
   return config.hostAllowed(uri.host);
 }
 
@@ -214,29 +224,40 @@ bool verificationIsKnownEmbedHost(HumanVerificationConfig config, String host) {
 }
 
 /// Top-level navigation allowed while collecting detail lines: the
-/// source host (or the Cloudflare challenge host) only. An embed
-/// host or anything else at top level during detail collection is a
-/// hijack, however allowlisted it is as an iframe line.
+/// source host, the Cloudflare challenge host, or an embed host
+/// authorized for this play only. A merely known embed host or
+/// anything else at top level during detail collection is a hijack,
+/// however allowlisted it is as an iframe line.
 bool verificationDetailNavigationAllowed(
   HumanVerificationConfig config,
-  String url,
-) {
+  String url, {
+  Set<String> authorizedEmbedHosts = const {},
+}) {
   if (url == 'about:blank') return true;
   final uri = Uri.tryParse(url);
   if (uri == null) return false;
+  if (verificationIsAdHost(uri.host)) return false;
   if (uri.host.toLowerCase() == 'challenges.cloudflare.com') return true;
+  if (authorizedEmbedHosts.contains(uri.host.toLowerCase())) return true;
   return verificationIsSourceUrl(config, url);
 }
 
 /// The WebView is uncovered ONLY for a real verification challenge on an
-/// allowlisted host, so the user can complete it personally. Ad, login,
-/// or unrelated pages are never revealed.
+/// allowlisted (or this-play authorized embed) host, so the user can
+/// complete it personally. Ad, login, or unrelated pages are never
+/// revealed.
 bool verificationRevealAllowed(
   HumanVerificationConfig config, {
   required bool challenge,
   required String url,
+  Set<String> authorizedEmbedHosts = const {},
 }) {
-  return challenge && verificationNavigationAllowed(config, url);
+  return challenge &&
+      verificationNavigationAllowed(
+        config,
+        url,
+        authorizedEmbedHosts: authorizedEmbedHosts,
+      );
 }
 
 /// A player-shaped path: an embed/player/stream segment. A bare
@@ -253,44 +274,263 @@ bool verificationIsPlayerPath(String url) {
   ).hasMatch(uri.path);
 }
 
-/// One strict playback-line test shared by frames and candidates:
-/// a known embed-zone host (any path — the registry vouches for it),
-/// or a player-shaped path on the source host / an unknown https
-/// host (rotated embed zone). Everything else — footer/blogroll/
-/// external-site links, source navigation, ad hosts — is excluded,
-/// however it was harvested.
-/// Ad-network hosts seen as detail-page iframes (Chen 2026-12-20:
-/// go.mayzaent / pinkyplayground / go.mnaspm class). They are never
-/// playback lines and never revealed, even if an ad address happens
-/// to carry an embed/player-shaped path.
+/// Ad-network hosts seen hijacking detail pages (Chen 2026-12-20:
+/// go.mayzaent / pinkyplayground / go.mnaspm iframes, upload18 login
+/// redirect). They are never playback lines, never revealed, and
+/// never dynamically authorized — even when one appears inside a
+/// SERVER click's AJAX answer or a SERVER button's data-* attribute,
+/// and even with an embed/player-shaped path.
 bool verificationIsAdHost(String host) {
   final value = host.trim().toLowerCase();
   return value.contains('mayzaent') ||
       value.contains('pinkyplayground') ||
-      value.contains('mnaspm');
+      value.contains('mnaspm') ||
+      value.contains('upload18');
 }
 
 bool verificationIsAdUrl(String url) =>
     verificationIsAdHost(Uri.tryParse(url)?.host ?? '');
 
-bool verificationIsEmbedLine(HumanVerificationConfig config, String url) {
+/// One strict playback-line test shared by frames and candidates:
+/// a known embed-zone host (any path — the registry vouches for it),
+/// an embed host authorized for this play (any path — the SERVER
+/// AJAX answer / button data-* vouched for it, Chen 2026-12-20
+/// 18:44: the embed zone rotated off the static allowlist and all
+/// 3 lines were blocked), or a player-shaped path on the source
+/// host / an unknown https host. Everything else — footer/blogroll/
+/// external-site links, source navigation, ad hosts — is excluded,
+/// however it was harvested.
+bool verificationIsEmbedLine(
+  HumanVerificationConfig config,
+  String url, {
+  Set<String> authorizedEmbedHosts = const {},
+}) {
   final uri = Uri.tryParse(url);
   if (uri == null || uri.scheme != 'https') return false;
   if (verificationIsAdHost(uri.host)) return false;
   if (RegExp(r'\.(m3u8|mp4)(\?|$)').hasMatch(uri.path)) return false;
+  if (authorizedEmbedHosts.contains(uri.host.toLowerCase())) return true;
   if (verificationIsKnownEmbedHost(config, uri.host)) return true;
   return verificationIsPlayerPath(url);
 }
+
+/// A host that may be dynamically authorized as this play's embed
+/// host: a public dotted hostname, never an ad host, the challenge
+/// host, localhost / a private suffix, or a bare IP (a SERVER
+/// answer must never point the WebView at the LAN).
+bool verificationIsPlausibleEmbedHost(String host) {
+  final value = host.trim().toLowerCase();
+  if (value.isEmpty || verificationIsAdHost(value)) return false;
+  if (value == 'challenges.cloudflare.com' || value == 'localhost') {
+    return false;
+  }
+  if (value.endsWith('.local') || value.endsWith('.internal')) return false;
+  if (!RegExp(
+    r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$',
+  ).hasMatch(value)) {
+    return false;
+  }
+  final labels = value.split('.');
+  // Bare IPv4 / all-numeric labels and a numeric TLD are not hosts.
+  if (labels.every((label) => int.tryParse(label) != null)) return false;
+  if (!RegExp(r'^[a-z]{2,}$').hasMatch(labels.last)) return false;
+  return true;
+}
+
+/// Dynamic embed-host authorization for ONE play (Chen 2026-12-20
+/// 18:44: supjav's embed zone rotated off the static allowlist —
+/// supremejav.com / playrandom.click — and every line was blocked
+/// as 不在允許清單）. A host is authorized only when this title's
+/// own SERVER machinery names it:
+/// - `server-ajax`: an embed address inside the fetch/XHR answer
+///   to a SERVER-button click, the request started after that
+///   click, bound to this play's generation and detail slug; or
+/// - `server-data`: an embed address/host explicitly in a SERVER
+///   button's data-* attributes on this title's detail page.
+/// Authorization is exact-host, this generation only: [reset] for
+/// the next play (or [revoke] when the play ends) drops every
+/// host, so a previous title's embed zone never carries across
+/// plays or sources. Known ad hosts, the source host, known embed
+/// hosts, asset/stream addresses and implausible hosts are never
+/// authorized. It widens embed navigation/fetch-parse to that host
+/// only — arbitrary navigation stays allowlist-blocked.
+class VerificationEmbedAuthorization {
+  int _generation = 0;
+  String _slug = '';
+  final Map<String, String> _hosts = {};
+
+  int get generation => _generation;
+  Set<String> get hosts => Set.unmodifiable(_hosts.keys);
+  String? viaOf(String host) => _hosts[host.trim().toLowerCase()];
+
+  /// Bind to a new play, dropping every prior authorization.
+  void reset({required int generation, required String detailUrl}) {
+    _generation = generation;
+    _slug = verificationDetailSlug(detailUrl);
+    _hosts.clear();
+  }
+
+  /// The play ended: no host stays authorized.
+  void revoke() {
+    _generation = 0;
+    _slug = '';
+    _hosts.clear();
+  }
+
+  bool isAuthorized(String host, {int? generation}) {
+    if (_generation == 0) return false;
+    if (generation != null && generation != _generation) return false;
+    return _hosts.containsKey(host.trim().toLowerCase());
+  }
+
+  bool _bindingOk(
+    HumanVerificationConfig config, {
+    required String via,
+    required int generation,
+    required String detailUrl,
+    required int serverClickedAtMs,
+    required int requestStartedAtMs,
+    required String requestHost,
+  }) {
+    if (_generation == 0 || generation != _generation) return false;
+    if (via != 'server-ajax' && via != 'server-data') return false;
+    // Slug binding: the naming page/response must be this title's.
+    if (_slug.isEmpty ||
+        detailUrl.isEmpty ||
+        verificationDetailSlug(detailUrl) != _slug) {
+      return false;
+    }
+    // A SERVER AJAX answer counts only for a request the click
+    // actually started, to the source site itself — ambient
+    // detail traffic, an ad/analytics fetch, or our own
+    // fetch-parse of an embed page names nothing.
+    if (via == 'server-ajax' &&
+        (serverClickedAtMs <= 0 ||
+            requestStartedAtMs <= serverClickedAtMs ||
+            !_hostIsOrUnder(
+              requestHost.trim().toLowerCase(),
+              verificationSourceHost(config),
+            ))) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _authorizable(HumanVerificationConfig config, String host) {
+    if (!verificationIsPlausibleEmbedHost(host)) return false;
+    // Already vouched for statically; nothing to authorize.
+    if (_hostIsOrUnder(host, verificationSourceHost(config))) return false;
+    if (verificationIsKnownEmbedHost(config, host)) return false;
+    return true;
+  }
+
+  /// Authorize the embed hosts named by [urls]; returns the hosts
+  /// newly authorized (for the embed-authorized log), in order.
+  List<String> authorizeUrls(
+    HumanVerificationConfig config,
+    Iterable<String> urls, {
+    required String via,
+    required int generation,
+    String detailUrl = '',
+    int serverClickedAtMs = 0,
+    int requestStartedAtMs = 0,
+    String requestHost = '',
+  }) {
+    if (!_bindingOk(
+      config,
+      via: via,
+      generation: generation,
+      detailUrl: detailUrl,
+      serverClickedAtMs: serverClickedAtMs,
+      requestStartedAtMs: requestStartedAtMs,
+      requestHost: requestHost,
+    )) {
+      return const [];
+    }
+    final newly = <String>[];
+    for (final raw in urls) {
+      var value = raw.replaceAll('&amp;', '&').trim();
+      if (value.startsWith('//')) value = 'https:$value';
+      final uri = Uri.tryParse(value);
+      if (uri == null || uri.scheme != 'https') continue;
+      // A stream/asset address names a CDN or a file, not the
+      // embed page host this authorization is for.
+      if (RegExp(
+        r'\.(m3u8|mp4|js|css|jpg|jpeg|png|gif|svg|ico|webp|woff2?|ttf)$',
+        caseSensitive: false,
+      ).hasMatch(uri.path)) {
+        continue;
+      }
+      final host = uri.host.toLowerCase();
+      if (!_authorizable(config, host)) continue;
+      if (_hosts.containsKey(host)) continue;
+      _hosts[host] = via;
+      newly.add(host);
+    }
+    return newly;
+  }
+
+  /// Authorize bare embed hosts named explicitly (a SERVER
+  /// button's data-host style attribute); returns newly authorized.
+  List<String> authorizeHosts(
+    HumanVerificationConfig config,
+    Iterable<String> hosts, {
+    required String via,
+    required int generation,
+    String detailUrl = '',
+    int serverClickedAtMs = 0,
+    int requestStartedAtMs = 0,
+    String requestHost = '',
+  }) {
+    if (!_bindingOk(
+      config,
+      via: via,
+      generation: generation,
+      detailUrl: detailUrl,
+      serverClickedAtMs: serverClickedAtMs,
+      requestStartedAtMs: requestStartedAtMs,
+      requestHost: requestHost,
+    )) {
+      return const [];
+    }
+    final newly = <String>[];
+    for (final raw in hosts) {
+      final host = raw.trim().toLowerCase();
+      if (!_authorizable(config, host)) continue;
+      if (_hosts.containsKey(host)) continue;
+      _hosts[host] = via;
+      newly.add(host);
+    }
+    return newly;
+  }
+}
+
+/// Page-side mirror of the authorized embed hosts: the guard
+/// script's navigation/click/scrub checks consult
+/// `window.__dtvAuthorizedEmbedHosts`, so an authorized embed page
+/// is not fought by the guard while every other host stays
+/// blocked. Dart pushes the current set on authorization, on
+/// guard injection, and empty when the play ends.
+String verificationAuthorizedEmbedHostsScript(Set<String> hosts) =>
+    'window.__dtvAuthorizedEmbedHosts = '
+    '${jsonEncode(hosts.toList()..sort())}; \'authorized\';';
 
 /// Embed lines worth loading from live iframes: strict playback
 /// lines only (see [verificationIsEmbedLine]). Ad-slot iframes and
 /// same-site navigation iframes are never playback lines.
 List<String> verificationAllowedFrames(
   HumanVerificationConfig config,
-  List<String> frames,
-) {
+  List<String> frames, {
+  Set<String> authorizedEmbedHosts = const {},
+}) {
   return frames
-      .where((frame) => verificationIsEmbedLine(config, frame.trim()))
+      .where(
+        (frame) => verificationIsEmbedLine(
+          config,
+          frame.trim(),
+          authorizedEmbedHosts: authorizedEmbedHosts,
+        ),
+      )
       .toList();
 }
 
@@ -341,13 +581,20 @@ List<String> verificationEmbedCandidates(
   HumanVerificationConfig config,
   List<String> urls, {
   required String detailUrl,
+  Set<String> authorizedEmbedHosts = const {},
 }) {
   final seen = <String>{};
   final out = <String>[];
   for (final raw in urls) {
     final url = raw.replaceAll('&amp;', '&').trim();
     if (url == detailUrl) continue;
-    if (!verificationIsEmbedLine(config, url)) continue;
+    if (!verificationIsEmbedLine(
+      config,
+      url,
+      authorizedEmbedHosts: authorizedEmbedHosts,
+    )) {
+      continue;
+    }
     if (seen.add(url)) out.add(url);
   }
   return out;
@@ -744,32 +991,43 @@ bool verificationIsEmbedLikeUrl(String url) => verificationIsPlayerPath(url);
 const maxVerificationEmbedLines = 9;
 
 /// Ordered detail lines to try, strictly playback-shaped
-/// ([verificationIsEmbedLine]): known embed-zone frames/candidates
-/// first, then player-shaped lines on other hosts. Unknown-host
-/// lines are only ever fetch-parsed as text (never navigated to or
-/// revealed), so a rotated embed host still yields its stream
-/// without exposing ads. Footer/blogroll/external links and ad
-/// slots are dropped entirely, and the result is capped at
-/// [maxVerificationEmbedLines].
+/// ([verificationIsEmbedLine]): known/authorized embed-zone
+/// frames/candidates first, then player-shaped lines on other
+/// hosts. Unknown-host lines are only ever fetch-parsed as text
+/// (never navigated to or revealed), so a rotated embed host still
+/// yields its stream without exposing ads; a host authorized for
+/// this play may also be navigated to. Footer/blogroll/external
+/// links and ad slots are dropped entirely, and the result is
+/// capped at [maxVerificationEmbedLines].
 List<String> verificationEmbedLines(
   HumanVerificationConfig config,
   List<String> frames,
   List<String> candidates, {
   required String detailUrl,
+  Set<String> authorizedEmbedHosts = const {},
 }) {
   final seen = <String>{};
   final lines = <String>[];
   void add(String raw) {
     final url = raw.replaceAll('&amp;', '&').trim();
     if (url == detailUrl || !seen.add(url)) return;
-    if (!verificationIsEmbedLine(config, url)) return;
+    if (!verificationIsEmbedLine(
+      config,
+      url,
+      authorizedEmbedHosts: authorizedEmbedHosts,
+    )) {
+      return;
+    }
     lines.add(url);
   }
 
-  // Known embed-zone hosts first (registry-vouched), then the rest.
+  // Known/authorized embed-zone hosts first (vouched for), then rest.
   for (final raw in [...frames, ...candidates]) {
-    final host = Uri.tryParse(raw.trim())?.host ?? '';
-    if (verificationIsKnownEmbedHost(config, host)) add(raw);
+    final host = Uri.tryParse(raw.trim())?.host.toLowerCase() ?? '';
+    if (verificationIsKnownEmbedHost(config, host) ||
+        authorizedEmbedHosts.contains(host)) {
+      add(raw);
+    }
   }
   for (final raw in [...frames, ...candidates]) {
     add(raw);
@@ -791,6 +1049,8 @@ class VerificationServerButton {
     required this.key,
     required this.elementIndex,
     this.selected = false,
+    this.embedUrls = const [],
+    this.embedHosts = const [],
   });
 
   /// Short display/diagnostic label (EVS, VAS, …), sanitized to
@@ -802,13 +1062,28 @@ class VerificationServerButton {
   final int elementIndex;
   final bool selected;
 
-  VerificationServerButton copyWith({int? elementIndex, bool? selected}) =>
-      VerificationServerButton(
-        name: name,
-        key: key,
-        elementIndex: elementIndex ?? this.elementIndex,
-        selected: selected ?? this.selected,
-      );
+  /// Embed addresses explicitly named in this button's data-*
+  /// attributes (data-embed/data-url/…): the server-data source for
+  /// dynamic embed-host authorization. Never logged as URLs.
+  final List<String> embedUrls;
+
+  /// Bare embed hosts explicitly named in data-* attributes
+  /// (data-host style), same authorization source.
+  final List<String> embedHosts;
+
+  VerificationServerButton copyWith({
+    int? elementIndex,
+    bool? selected,
+    List<String>? embedUrls,
+    List<String>? embedHosts,
+  }) => VerificationServerButton(
+    name: name,
+    key: key,
+    elementIndex: elementIndex ?? this.elementIndex,
+    selected: selected ?? this.selected,
+    embedUrls: embedUrls ?? this.embedUrls,
+    embedHosts: embedHosts ?? this.embedHosts,
+  );
 }
 
 /// Server labels evidenced on supjav's SERVER row. A button whose
@@ -882,12 +1157,40 @@ List<VerificationServerButton> verificationServerButtons(List<dynamic> rows) {
             .toLowerCase();
     final key = '$name|$identity';
     if (!seen.add(key)) continue;
+    // Embed addresses/hosts this button's data-* attributes name
+    // explicitly — the only DOM source that may authorize a
+    // rotated embed host for this play (server-data). href/title
+    // are not data-* and never authorize anything.
+    final embedUrls = <String>[];
+    final embedHosts = <String>[];
+    for (final entry in attrs.entries) {
+      if (!entry.key.startsWith('data-')) continue;
+      final value = entry.value.replaceAll('&amp;', '&').trim();
+      for (final match in RegExp(
+        r'''(?:https:)?//[^\s"'<>)]+''',
+      ).allMatches(value)) {
+        var url = match.group(0)!;
+        if (url.startsWith('//')) url = 'https:$url';
+        if (!embedUrls.contains(url)) embedUrls.add(url);
+      }
+      if (RegExp(
+        r'^data-(host|domain|embed-host|player-host)$',
+      ).hasMatch(entry.key)) {
+        final host = value.toLowerCase();
+        if (verificationIsPlausibleEmbedHost(host) &&
+            !embedHosts.contains(host)) {
+          embedHosts.add(host);
+        }
+      }
+    }
     out.add(
       VerificationServerButton(
         name: name,
         key: key,
         elementIndex: (row['index'] as num?)?.toInt() ?? -1,
         selected: row['selected'] == true,
+        embedUrls: embedUrls,
+        embedHosts: embedHosts,
       ),
     );
     if (out.length >= maxVerificationEmbedLines) break;
@@ -929,13 +1232,16 @@ String verificationServerDiagnostic({
   return 'servers=${names(servers)} clicked=${names(clicked)} lines=$lines';
 }
 
-/// Embed/player addresses inside response or page text: iframe
-/// sources plus embed/player/stream URLs, escaped-slash form
-/// included. This is the Dart mirror of the guard script's
-/// fetch/XHR response scan — a SERVER click's AJAX answer often
-/// carries the iframe markup as text and never enters the DOM as a
-/// live frame before the next poll. Ad hosts are dropped here;
-/// callers still apply [verificationIsEmbedLine] strictly.
+/// Embed addresses inside a SERVER click's AJAX response text:
+/// iframe sources, embed/player/stream URLs, JSON url/embed/src
+/// fields, data-* attribute values and src/url assignments,
+/// escaped-slash form included — a rotated embed host's path need
+/// not be player-shaped (Chen 2026-12-20 18:44), so the response
+/// shape that names it is what counts. This is the Dart mirror of
+/// the guard script's fetch/XHR response scan. Ad hosts are kept
+/// in the result so the caller can log them blocked; they are
+/// never authorized and never lines
+/// ([VerificationEmbedAuthorization], [verificationIsEmbedLine]).
 List<String> verificationEmbedUrlsIn(String text, {String baseUrl = ''}) {
   final flat = text
       .replaceAll(r'\/', '/')
@@ -951,15 +1257,25 @@ List<String> verificationEmbedUrlsIn(String text, {String baseUrl = ''}) {
     if (value.startsWith('//')) value = 'https:$value';
     final resolved = base?.resolve(value).toString() ?? value;
     if (!resolved.startsWith('https://')) return;
-    if (verificationIsAdUrl(resolved)) return;
     if (seen.add(resolved)) out.add(resolved);
   }
 
-  for (final match in RegExp(
-    r'''<iframe[^>]+(?:src|data-src|data-embed|data-url)\s*=\s*["']([^"']+)["']''',
-    caseSensitive: false,
-  ).allMatches(flat)) {
-    add(match.group(1)!);
+  for (final pattern in [
+    // Iframe markup in the answer.
+    r'''<iframe[^>]+(?:src|data-src|data-embed|data-player|data-url)\s*=\s*["']([^"']+)["']''',
+    // JSON fields naming the embed address.
+    r'''"(?:url|embed|player|src|link|href|iframe|video)"\s*:\s*"(https?://[^"]+)"''',
+    // data-* attributes / href in an HTML fragment answer.
+    r'''(?:data-[a-z-]+|href)\s*=\s*["'](https?://[^"']+)["']''',
+    // JS assignment building the player (iframe.src = "…").
+    r'''(?:src|url|embed|player)\s*[:=]\s*["'](https?://[^"']+)["']''',
+  ]) {
+    for (final match in RegExp(
+      pattern,
+      caseSensitive: false,
+    ).allMatches(flat)) {
+      add(match.group(1)!);
+    }
   }
   for (final match in RegExp(
     r'''https?://[^"'\s<>]+/(?:embed|player|stream)[^"'\s<>]*''',
@@ -1476,9 +1792,15 @@ String verificationResultSummary(List<String> results) {
 ///   fetch/XHR hooks, performance entries) and posts them to Dart
 ///   immediately via chrome.webview.postMessage / DtvGuard channel,
 ///   so a later ad redirect cannot take the stream with it. Embed
-///   addresses in the same text (a SERVER click's AJAX iframe markup)
-///   post as kind=embed for Dart's strict line filter; known ad
-///   hosts (mayzaent/pinkyplayground/mnaspm class) never post.
+///   addresses in the same text (a SERVER click's AJAX answer:
+///   iframe markup, JSON url fields, data-* values, src
+///   assignments) post as kind=embed with the request's
+///   serverAjax/gen/timestamp meta; Dart authorizes a rotated
+///   embed host from that answer for this play only, logs blocked
+///   hosts, and never authorizes known ad hosts
+///   (mayzaent/pinkyplayground/mnaspm/upload18 class). The guard's
+///   own navigation checks consult Dart's authorized-host mirror
+///   (`__dtvAuthorizedEmbedHosts`) beside the static allowlist.
 /// - Reports blocked script/iframe hosts (host only) for diagnostics.
 /// - On embed-zone hosts, removes non-allowlisted script/iframe nodes
 ///   injected after initial parse (ad slots/popunders) while keeping
@@ -1499,9 +1821,16 @@ String verificationGuardScript(HumanVerificationConfig config) {
   window.__dtvGuard = true;
   const allowed = [$hosts];
   const sourceHost = '$sourceHost';
+  const adHost = (h) =>
+    /mayzaent|pinkyplayground|mnaspm|upload18/.test(h || '');
   const ok = (u) => {
     try {
       const h = new URL(u, location.href).hostname.toLowerCase();
+      if (adHost(h)) return false;
+      // Embed host Dart authorized for this play only (SERVER AJAX
+      // answer / button data-*); cleared when the play ends.
+      const authorized = window.__dtvAuthorizedEmbedHosts || [];
+      if (authorized.indexOf(h) >= 0) return true;
       return allowed.some(a => h === a || h.endsWith('.' + a));
     } catch (e) { return false; }
   };
@@ -1560,13 +1889,14 @@ String verificationGuardScript(HumanVerificationConfig config) {
     window.__dtvServerClickAt = 0;
     window.__dtvServerClickGen = 0;
   };
-  const adHost = (h) => /mayzaent|pinkyplayground|mnaspm/.test(h || '');
   const postEmbed = (raw, origin, meta) => {
     try {
       const u = new URL(
         String(raw).replace(/\\\\\\//g, '/').replace(/&amp;/g, '&'),
         location.href).href;
-      if (!u.startsWith('https://') || adHost(hostOf(u))) return;
+      // Ad hosts post too: Dart is the authority that rejects and
+      // logs them blocked; dropping them here hid the host name.
+      if (!u.startsWith('https://')) return;
       if (!seenEmbed.has(u)) {
         seenEmbed.add(u);
         post('embed', {url: u, origin: origin || 'dom'}, meta);
@@ -1588,14 +1918,32 @@ String verificationGuardScript(HumanVerificationConfig config) {
     // A SERVER-button click loads its player by JS/AJAX: the answer
     // is often iframe markup or an embed address inside a fetch/XHR
     // response body, captured here the moment it lands instead of
-    // waiting for a live iframe poll. Dart re-filters strictly
-    // (known embed host or player-shaped path; ad hosts dropped).
-    if (!/embed|player|stream|<iframe/i.test(text)) return;
+    // waiting for a live iframe poll. A rotated embed host's path
+    // need not be player-shaped, so a serverAjax answer is also
+    // scanned for the shapes that name an embed address (JSON
+    // url/embed/src fields, data-*/href values, src assignments);
+    // Dart authorizes that host for this play only and rejects ad
+    // hosts outright. Ambient DOM/performance text keeps the
+    // strict iframe/player-path shapes and authorizes nothing.
+    const serverAjax = !!(meta && meta.serverAjax);
+    if (!serverAjax &&
+        !/embed|player|stream|<iframe/i.test(text)) return;
     const flat = text.replace(/\\\\\\//g, '/').replace(/\\\\"/g, '"');
     const frameRe =
-      /<iframe[^>]+(?:src|data-src|data-embed|data-url)\\s*=\\s*["']([^"']+)["']/gi;
+      /<iframe[^>]+(?:src|data-src|data-embed|data-player|data-url)\\s*=\\s*["']([^"']+)["']/gi;
     let fm;
     while ((fm = frameRe.exec(flat)) !== null) postEmbed(fm[1], origin, meta);
+    if (serverAjax) {
+      const namedRes = [
+        /"(?:url|embed|player|src|link|href|iframe|video)"\\s*:\\s*"(https?:\\/\\/[^"]+)"/gi,
+        /(?:data-[a-z-]+|href)\\s*=\\s*["'](https?:\\/\\/[^"']+)["']/gi,
+        /(?:src|url|embed|player)\\s*[:=]\\s*["'](https?:\\/\\/[^"']+)["']/gi,
+      ];
+      for (const re of namedRes) {
+        let nm;
+        while ((nm = re.exec(flat)) !== null) postEmbed(nm[1], origin, meta);
+      }
+    }
     const embedRe =
       /https?:\\/\\/[^"'\\s<>]+\\/(?:embed|player|stream)[^"'\\s<>]*/gi;
     let em;
@@ -2043,7 +2391,17 @@ const _extractStreamJs = r"""
         'data-video','data-player','data-url','data-src','data-name',
         'href','title','aria-label']) {
       const v = el.getAttribute && el.getAttribute(attr);
-      if (v) attrs[attr] = v.slice(0, 300);
+      if (v) attrs[attr] = v.slice(0, 1000);
+    }
+    // Every other data-* attribute too: a SERVER button may name
+    // its (rotated) embed host in any of them (data-host,
+    // data-link, …), which Dart may authorize for this play.
+    if (el.attributes) {
+      for (const a of el.attributes) {
+        if (a.name.startsWith('data-') && a.value && !attrs[a.name]) {
+          attrs[a.name] = a.value.slice(0, 1000);
+        }
+      }
     }
     const classId = ((el.className || '') + ' ' + (el.id || ''));
     const container = el.closest &&
@@ -2288,7 +2646,11 @@ class _HumanVerificationCatalogViewState
   bool _showWebView = false;
   bool _resolving = false;
   int _hijackCount = 0;
-  int _blockedFrameCount = 0;
+  // Distinct embed-line addresses blocked this play (not on the
+  // static allowlist and not authorized): the 攔截 N 條 count in
+  // the failure message, deduplicated across polls/captures.
+  final Set<String> _blockedEmbedUrls = {};
+  int get _blockedFrameCount => _blockedEmbedUrls.length;
   bool _challengeSeen = false;
   bool _initialPlayStarted = false;
   // Resolution diagnostics (Chen 2026-12-20): which stage each embed
@@ -2318,8 +2680,15 @@ class _HumanVerificationCatalogViewState
   // live iframe before the poll). Strictly filtered on arrival;
   // unioned into detail collection and the resolve queue.
   final List<String> _capturedEmbedLines = [];
+  // Embed hosts authorized for THIS play from its SERVER AJAX
+  // answers / SERVER button data-* (rotated embed zone, Chen
+  // 2026-12-20 18:44). Reset at play start, revoked at play end;
+  // never carries across titles or sources.
+  final VerificationEmbedAuthorization _embedAuthorization =
+      VerificationEmbedAuthorization();
   final Set<String> _loggedEmbedHosts = {};
   final Set<String> _loggedBlocked = {};
+  final Set<String> _loggedEmbedBlocked = {};
   // stream-captured log dedup: one line per stream host per resolve
   // (Jable's detail HTML carries dozens of same-host stream URLs).
   final Set<String> _loggedStreamHosts = {};
@@ -2433,7 +2802,14 @@ class _HumanVerificationCatalogViewState
             onNavigationRequest: (request) {
               // Strict allowlist at all times, including during stream
               // resolution: ad redirects must never load or render.
-              if (verificationNavigationAllowed(widget.config, request.url)) {
+              // Top level may load only the source host, the
+              // challenge host, a known embed host, or an embed host
+              // authorized for this play.
+              if (verificationNavigationAllowed(
+                widget.config,
+                request.url,
+                authorizedEmbedHosts: _embedAuthorization.hosts,
+              )) {
                 return NavigationDecision.navigate;
               }
               // Prevented before loading: the embed page stays alive
@@ -2441,7 +2817,8 @@ class _HumanVerificationCatalogViewState
               _hijackCount++;
               _logResolve(
                 'hijack-blocked stage=$_resolveStage embed=$_embedIndex '
-                'host=${Uri.tryParse(request.url)?.host ?? ''}',
+                'host=${Uri.tryParse(request.url)?.host ?? ''} '
+                'reason=not-allowlisted',
               );
               return NavigationDecision.prevent;
             },
@@ -2488,11 +2865,18 @@ class _HumanVerificationCatalogViewState
       // stream capture (webMessage) usually beats the redirect anyway.
       _winUrlSub = controller.url.listen((url) {
         if (!_resolving || url.isEmpty || url == 'about:blank') return;
-        if (verificationNavigationAllowed(widget.config, url)) return;
+        if (verificationNavigationAllowed(
+          widget.config,
+          url,
+          authorizedEmbedHosts: _embedAuthorization.hosts,
+        )) {
+          return;
+        }
         _hijackCount++;
         _logResolve(
           'hijack-url stage=$_resolveStage embed=$_embedIndex '
-          'host=${Uri.tryParse(url)?.host ?? ''}',
+          'host=${Uri.tryParse(url)?.host ?? ''} '
+          'reason=not-allowlisted',
         );
         unawaited(_stopLoading());
       });
@@ -2517,6 +2901,7 @@ class _HumanVerificationCatalogViewState
   void dispose() {
     _resolving = false;
     _resolveGeneration = -1;
+    _embedAuthorization.revoke();
     _capturedStream = null;
     _capturedEmbedLines.clear();
     _loadTimer?.cancel();
@@ -2612,6 +2997,11 @@ class _HumanVerificationCatalogViewState
         'window.__dtvResolveId = window.__dtvResolveId || '
         '$_resolveGeneration',
       );
+      // A fresh page's guard starts with no authorized hosts;
+      // re-push this play's set so the embed page is not fought.
+      await _runJs(
+        verificationAuthorizedEmbedHostsScript(_embedAuthorization.hosts),
+      );
     } catch (_) {}
   }
 
@@ -2654,6 +3044,96 @@ class _HumanVerificationCatalogViewState
   void _logResolve(String message) =>
       DiaryService.add('[VerifyResolve] $message');
 
+  /// Log a blocked embed line's host (once per address per play)
+  /// and count it toward the 攔截 N 條 failure message. Host only,
+  /// never the full URL. This is the line that names a rotated
+  /// embed host when authorization could not vouch for it.
+  void _logEmbedBlocked(
+    String url, {
+    String reason = 'not-allowlisted',
+    bool count = true,
+  }) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return;
+    // A same-site/challenge iframe is not a blocked playback line.
+    if (_hostIsOrUnder(host, verificationSourceHost(widget.config)) ||
+        host == 'challenges.cloudflare.com') {
+      return;
+    }
+    if (count) _blockedEmbedUrls.add(url);
+    if (_loggedEmbedBlocked.add('$host:$reason')) {
+      _logResolve(
+        'embed-blocked host=$host reason=$reason '
+        'stage=$_resolveStage embed=$_embedIndex gen=$_resolveGeneration',
+      );
+    }
+  }
+
+  /// Authorize embed hosts named by [urls]/[hosts] for this play
+  /// and log each newly authorized host; returns them. Ad hosts
+  /// named the same way are logged blocked and never authorized.
+  List<String> _authorizeEmbedHosts({
+    Iterable<String> urls = const [],
+    Iterable<String> hosts = const [],
+    required String via,
+    required int generation,
+    String detailUrl = '',
+    int serverClickedAtMs = 0,
+    int requestStartedAtMs = 0,
+    String requestHost = '',
+  }) {
+    for (final url in urls) {
+      if (verificationIsAdUrl(url)) {
+        _logEmbedBlocked(url, reason: 'ad-host');
+      }
+    }
+    for (final host in hosts) {
+      if (verificationIsAdHost(host)) {
+        _logEmbedBlocked('https://$host/', reason: 'ad-host');
+      }
+    }
+    final newly = [
+      ..._embedAuthorization.authorizeUrls(
+        widget.config,
+        urls,
+        via: via,
+        generation: generation,
+        detailUrl: detailUrl,
+        serverClickedAtMs: serverClickedAtMs,
+        requestStartedAtMs: requestStartedAtMs,
+        requestHost: requestHost,
+      ),
+      ..._embedAuthorization.authorizeHosts(
+        widget.config,
+        hosts,
+        via: via,
+        generation: generation,
+        detailUrl: detailUrl,
+        serverClickedAtMs: serverClickedAtMs,
+        requestStartedAtMs: requestStartedAtMs,
+        requestHost: requestHost,
+      ),
+    ];
+    for (final host in newly) {
+      // A frame polled before this authorization landed may have
+      // been counted blocked; it is a line now, not a block.
+      _blockedEmbedUrls.removeWhere(
+        (url) => Uri.tryParse(url)?.host.toLowerCase() == host,
+      );
+      _logResolve(
+        'embed-authorized host=$host via=$via gen=$_resolveGeneration',
+      );
+    }
+    if (newly.isNotEmpty) {
+      unawaited(
+        _runJs(
+          verificationAuthorizedEmbedHostsScript(_embedAuthorization.hosts),
+        ).catchError((_) => null),
+      );
+    }
+    return newly;
+  }
+
   /// Guard-script reports: a stream captured the instant it appeared
   /// (before any ad redirect could destroy the page), or a blocked
   /// ad script/iframe/redirect host for the debug log. Every
@@ -2677,6 +3157,8 @@ class _HumanVerificationCatalogViewState
     final url = '${value['url'] ?? ''}';
     final messageGeneration = (value['rid'] as num?)?.toInt() ?? 0;
     final capturedAtMs = (value['ts'] as num?)?.toInt() ?? 0;
+    final requestStartedAtMs = (value['reqAt'] as num?)?.toInt() ?? 0;
+    final serverAjax = value['serverAjax'] == true;
     final rejection = !_resolving
         ? 'not-resolving'
         : verificationGuardRejection(
@@ -2695,8 +3177,8 @@ class _HumanVerificationCatalogViewState
             capturedAtMs: capturedAtMs,
             playStartedAtMs: _playStartedAtMs,
             detailNavCompletedAtMs: _detailNavCompletedAtMs,
-            requestStartedAtMs: (value['reqAt'] as num?)?.toInt() ?? 0,
-            serverAjax: value['serverAjax'] == true,
+            requestStartedAtMs: requestStartedAtMs,
+            serverAjax: serverAjax,
             serverClickedAtMs: _serverClickedAtMs,
           );
     final deltaMs = capturedAtMs - _playStartedAtMs;
@@ -2716,7 +3198,11 @@ class _HumanVerificationCatalogViewState
     }
 
     if (kind == 'stream') {
-      if (rejection != null) {
+      if (_resolving && verificationIsAdUrl(url)) {
+        // An ad host's stream never plays, however it was captured
+        // (including inside a SERVER AJAX answer).
+        _logEmbedBlocked(url, reason: 'ad-host');
+      } else if (rejection != null) {
         logRejected(rejection);
       } else if (url.startsWith('http') &&
           verificationStreamUrlsIn(url).isNotEmpty) {
@@ -2742,23 +3228,48 @@ class _HumanVerificationCatalogViewState
         }
       }
     } else if (kind == 'embed') {
-      // Same strict line test as polled frames: known embed host or
-      // player-shaped path, ad hosts (mayzaent/pinkyplayground/
-      // mnaspm class) never become lines and are never revealed.
+      // Identity first (gen/slug/time): a stale or wrong-title
+      // report authorizes and captures nothing. Then, an embed
+      // named by THIS click's SERVER AJAX answer authorizes its
+      // host for this play (rotated embed zone); ambient DOM
+      // embeds authorize nothing. Ad hosts never become lines and
+      // are never revealed, AJAX answer or not.
       if (rejection != null) {
         logRejected(rejection);
-      } else if (verificationIsEmbedLine(widget.config, url)) {
-        if (!_capturedEmbedLines.contains(url) &&
-            _capturedEmbedLines.length < maxVerificationEmbedLines) {
-          _capturedEmbedLines.add(url);
+      } else {
+        if (serverAjax) {
+          _authorizeEmbedHosts(
+            urls: [url],
+            via: 'server-ajax',
+            generation: messageGeneration,
+            detailUrl: _resolveDetailUrl,
+            serverClickedAtMs: _serverClickedAtMs,
+            requestStartedAtMs: requestStartedAtMs,
+            requestHost: '${value['reqHost'] ?? ''}',
+          );
         }
-        final host = Uri.tryParse(url)?.host ?? '';
-        if (_loggedEmbedHosts.add(host)) {
-          _logResolve(
-            'embed-captured stage=$_resolveStage embed=$_embedIndex '
-            'origin=$origin ${verificationUrlShape(url)} '
-            'gen=$_resolveGeneration deltaMs=$deltaMs '
-            'navDeltaMs=$navDeltaMs',
+        if (verificationIsEmbedLine(
+          widget.config,
+          url,
+          authorizedEmbedHosts: _embedAuthorization.hosts,
+        )) {
+          if (!_capturedEmbedLines.contains(url) &&
+              _capturedEmbedLines.length < maxVerificationEmbedLines) {
+            _capturedEmbedLines.add(url);
+          }
+          final host = Uri.tryParse(url)?.host ?? '';
+          if (_loggedEmbedHosts.add(host)) {
+            _logResolve(
+              'embed-captured stage=$_resolveStage embed=$_embedIndex '
+              'origin=$origin ${verificationUrlShape(url)} '
+              'gen=$_resolveGeneration deltaMs=$deltaMs '
+              'navDeltaMs=$navDeltaMs',
+            );
+          }
+        } else {
+          _logEmbedBlocked(
+            url,
+            reason: verificationIsAdUrl(url) ? 'ad-host' : 'not-allowlisted',
           );
         }
       }
@@ -3178,6 +3689,10 @@ class _HumanVerificationCatalogViewState
     // preview streams must never win (Chen 2026-12-20).
     bool identityOk(String url, {bool isHlsUrl = false}) {
       final host = Uri.tryParse(url)?.host ?? '';
+      if (verificationIsAdHost(host)) {
+        _logEmbedBlocked(url, reason: 'ad-host');
+        return false;
+      }
       if (widget.sourceId == 'supjav' && verificationIsJableCdnHost(host)) {
         _logResolve(
           'stream-rejected reason=foreign-cdn stage=$_resolveStage '
@@ -3239,12 +3754,18 @@ class _HumanVerificationCatalogViewState
       final data = await _extract(_extractStreamJs);
       final pageUrl = '${data?['url'] ?? ''}';
       if (pageUrl.isEmpty || pageUrl == 'about:blank') continue;
-      if (!verificationNavigationAllowed(widget.config, pageUrl)) {
+      if (!verificationNavigationAllowed(
+        widget.config,
+        pageUrl,
+        authorizedEmbedHosts: _embedAuthorization.hosts,
+      )) {
         _hijackCount++;
         _logResolve(
           'hijack-same-origin embed=$index '
-          'host=${Uri.tryParse(pageUrl)?.host ?? ''}',
+          'host=${Uri.tryParse(pageUrl)?.host ?? ''} '
+          'reason=not-allowlisted',
         );
+        _logEmbedBlocked(pageUrl);
         await _stopLoading();
         if (mounted && _showWebView) {
           setState(() => _showWebView = false);
@@ -3256,6 +3777,7 @@ class _HumanVerificationCatalogViewState
           widget.config,
           challenge: true,
           url: pageUrl,
+          authorizedEmbedHosts: _embedAuthorization.hosts,
         )) {
           _challengeSeen = true;
           challengeRevealed = true;
@@ -3336,7 +3858,11 @@ class _HumanVerificationCatalogViewState
       final pageUrl = '${data?['url'] ?? ''}';
       if (pageUrl.isNotEmpty &&
           pageUrl != 'about:blank' &&
-          !verificationNavigationAllowed(widget.config, pageUrl)) {
+          !verificationNavigationAllowed(
+            widget.config,
+            pageUrl,
+            authorizedEmbedHosts: _embedAuthorization.hosts,
+          )) {
         // Hijacked despite the guard (Windows has no navigation
         // interception): abort at once, next line, still covered.
         await _stopLoading();
@@ -3345,8 +3871,10 @@ class _HumanVerificationCatalogViewState
         }
         _logResolve(
           'hijack-navigate embed=$index '
-          'host=${Uri.tryParse(pageUrl)?.host ?? ''}',
+          'host=${Uri.tryParse(pageUrl)?.host ?? ''} '
+          'reason=not-allowlisted',
         );
+        _logEmbedBlocked(pageUrl);
         result = 'hijack';
         break;
       }
@@ -3358,6 +3886,7 @@ class _HumanVerificationCatalogViewState
       final landed =
           landedHost.isNotEmpty &&
           (landedHost == _resolveEmbedHost.toLowerCase() ||
+              _embedAuthorization.isAuthorized(landedHost) ||
               verificationIsKnownEmbedHost(widget.config, landedHost));
       final streams = landed ? _streamsFromFetched(data) : const <String>[];
       if (streams.isNotEmpty) {
@@ -3374,8 +3903,20 @@ class _HumanVerificationCatalogViewState
         found,
         _stringList(data?['candidates']),
         detailUrl: embed,
+        authorizedEmbedHosts: _embedAuthorization.hosts,
       ).where((f) => f != embed && !frames.contains(f)).toList();
-      _blockedFrameCount = found.where((f) => !nested.contains(f)).length;
+      for (final frame in found.toSet()) {
+        if (!verificationIsEmbedLine(
+          widget.config,
+          frame,
+          authorizedEmbedHosts: _embedAuthorization.hosts,
+        )) {
+          _logEmbedBlocked(
+            frame,
+            reason: verificationIsAdUrl(frame) ? 'ad-host' : 'not-allowlisted',
+          );
+        }
+      }
       if (nested.isNotEmpty && data?['challenge'] != true) {
         for (final line in nested) {
           if (frames.length >= maxVerificationEmbedLines) break;
@@ -3388,6 +3929,7 @@ class _HumanVerificationCatalogViewState
         widget.config,
         challenge: data?['challenge'] == true,
         url: pageUrl,
+        authorizedEmbedHosts: _embedAuthorization.hosts,
       )) {
         _challengeSeen = true;
         challengeRevealed = true;
@@ -3457,7 +3999,7 @@ class _HumanVerificationCatalogViewState
       _resolving = true;
       _showWebView = false;
       _hijackCount = 0;
-      _blockedFrameCount = 0;
+      _blockedEmbedUrls.clear();
       _challengeSeen = false;
       _resolveStage = 'detail';
       _embedIndex = -1;
@@ -3475,6 +4017,7 @@ class _HumanVerificationCatalogViewState
       _capturedEmbedLines.clear();
       _loggedEmbedHosts.clear();
       _loggedBlocked.clear();
+      _loggedEmbedBlocked.clear();
       _loggedStreamHosts.clear();
       _loggedRejected.clear();
       _status = '正在解析播放串流…';
@@ -3485,6 +4028,13 @@ class _HumanVerificationCatalogViewState
       'gen=$_resolveGeneration '
       '${verificationUrlShape(card.url)} alreadyLoaded=$alreadyLoaded',
     );
+    // Dynamic embed authorization is bound to this play's
+    // generation + slug and starts empty: the previous title's
+    // authorized embed host never carries into this play.
+    _embedAuthorization.reset(
+      generation: _resolveGeneration,
+      detailUrl: card.url,
+    );
     // Reset the page-side guard state (seen stream/embed sets,
     // fetch-hook server-click marker) and tag this play's global
     // generation, so reports from a previous title's still-live
@@ -3494,6 +4044,7 @@ class _HumanVerificationCatalogViewState
     // from before this play fails the generation/timestamp check.
     try {
       await _runJs(verificationGuardResetScript(_resolveGeneration));
+      await _runJs(verificationAuthorizedEmbedHostsScript(const {}));
     } catch (_) {}
     try {
       if (!alreadyLoaded) {
@@ -3554,23 +4105,66 @@ class _HumanVerificationCatalogViewState
         );
         final data = await _extract(_extractStreamJs);
         final pageUrl = '${data?['url'] ?? ''}';
+        final pageHost = Uri.tryParse(pageUrl)?.host.toLowerCase() ?? '';
         if (pageUrl.isNotEmpty &&
             pageUrl != 'about:blank' &&
-            !verificationDetailNavigationAllowed(widget.config, pageUrl)) {
+            _embedAuthorization.isAuthorized(pageHost) &&
+            verificationIsEmbedLine(
+              widget.config,
+              pageUrl,
+              authorizedEmbedHosts: _embedAuthorization.hosts,
+            )) {
+          // A SERVER click navigated straight to this play's
+          // authorized embed line: allowed navigation, not a
+          // hijack. Collect the line, then return to the detail
+          // page so the remaining SERVER buttons still get clicked.
+          if (!frames.contains(pageUrl) &&
+              frames.length < maxVerificationEmbedLines) {
+            frames.add(pageUrl);
+          }
+          _logResolve('detail-embed-navigation host=$pageHost ${serverDiag()}');
+          await _stopLoading();
+          if (detailReloads >= 2) break;
+          detailReloads++;
+          awaitingServer = null;
+          budgetResetAttempt = attempt;
+          settledPolls = 0;
+          await _loadUrl(detailUrl);
+          continue;
+        }
+        if (pageUrl.isNotEmpty &&
+            pageUrl != 'about:blank' &&
+            !verificationDetailNavigationAllowed(
+              widget.config,
+              pageUrl,
+              authorizedEmbedHosts: _embedAuthorization.hosts,
+            )) {
           // Top-level navigation off the source host during detail
           // collection (ad hijack or mirror redirect): stop it,
           // reload the detail page, keep resolving under the overlay.
           // A SERVER click that navigated straight to its embed line
           // still yields that line before the reload.
-          if (verificationIsEmbedLine(widget.config, pageUrl) &&
+          if (verificationIsEmbedLine(
+                widget.config,
+                pageUrl,
+                authorizedEmbedHosts: _embedAuthorization.hosts,
+              ) &&
               !frames.contains(pageUrl) &&
               frames.length < maxVerificationEmbedLines) {
             frames.add(pageUrl);
+          } else {
+            _logEmbedBlocked(
+              pageUrl,
+              reason: verificationIsAdUrl(pageUrl)
+                  ? 'ad-host'
+                  : 'not-allowlisted',
+              count: false,
+            );
           }
           _hijackCount++;
           _logResolve(
             'hijack-detail host=${Uri.tryParse(pageUrl)?.host ?? ''} '
-            '${serverDiag()}',
+            'reason=not-allowlisted ${serverDiag()}',
           );
           await _stopLoading();
           if (detailReloads >= 2) break;
@@ -3662,40 +4256,82 @@ class _HumanVerificationCatalogViewState
         final onDetailPage =
             verificationIsSourceUrl(widget.config, pageUrl) &&
             verificationDetailPageMatches(detailUrl, pageUrl);
-        // Guard-captured embeds (SERVER-click AJAX markup) union
-        // with polled frames/candidates under the same strict
-        // filter; ad iframes never enter either list as lines.
-        final lines = onDetailPage || data?['challenge'] == true
-            ? verificationEmbedLines(widget.config, found, [
-                ...candidateUrls,
-                ..._capturedEmbedLines,
-              ], detailUrl: detailUrl)
-            : const <String>[];
-        // Excluded frames this poll (ad slots), not a running sum
-        // inflated by every poll.
-        _blockedFrameCount = found.where((f) => !lines.contains(f)).length;
-        for (final line in lines) {
-          if (frames.length >= maxVerificationEmbedLines) break;
-          if (!frames.contains(line)) frames.add(line);
-        }
         // Refresh the SERVER row from this extraction (only on the
         // detail page itself, never the previous catalog DOM):
         // known buttons keep their identity with a fresh element
-        // index, new buttons append in DOM order.
+        // index, new buttons append in DOM order. A button's data-*
+        // embed address/host authorizes that (rotated) embed host
+        // for this play before lines are judged below, so its
+        // frame is a line in this same poll, not a blocked one.
         if (onDetailPage && data?['servers'] is List) {
           for (final button in verificationServerButtons(
             data!['servers'] as List,
           )) {
+            _authorizeEmbedHosts(
+              urls: button.embedUrls,
+              hosts: button.embedHosts,
+              via: 'server-data',
+              generation: _resolveGeneration,
+              detailUrl: detailUrl,
+            );
+            for (final url in button.embedUrls) {
+              if (verificationIsEmbedLine(
+                    widget.config,
+                    url,
+                    authorizedEmbedHosts: _embedAuthorization.hosts,
+                  ) &&
+                  !_capturedEmbedLines.contains(url) &&
+                  _capturedEmbedLines.length < maxVerificationEmbedLines) {
+                _capturedEmbedLines.add(url);
+              }
+            }
             final existing = servers.indexWhere((s) => s.key == button.key);
             if (existing >= 0) {
               servers[existing] = servers[existing].copyWith(
                 elementIndex: button.elementIndex,
                 selected: button.selected,
+                embedUrls: button.embedUrls,
+                embedHosts: button.embedHosts,
               );
             } else if (servers.length < maxVerificationEmbedLines) {
               servers.add(button);
             }
           }
+        }
+        // Guard-captured embeds (SERVER-click AJAX markup) union
+        // with polled frames/candidates under the same strict
+        // filter; ad iframes never enter either list as lines.
+        final lines = onDetailPage || data?['challenge'] == true
+            ? verificationEmbedLines(
+                widget.config,
+                found,
+                [...candidateUrls, ..._capturedEmbedLines],
+                detailUrl: detailUrl,
+                authorizedEmbedHosts: _embedAuthorization.hosts,
+              )
+            : const <String>[];
+        // Blocked frames on this title's detail page (ad slots, or
+        // a rotated embed host nothing authorized): log the host
+        // and count distinct addresses toward 攔截 N 條.
+        if (onDetailPage) {
+          for (final frame in found.toSet()) {
+            if (!verificationIsEmbedLine(
+              widget.config,
+              frame,
+              authorizedEmbedHosts: _embedAuthorization.hosts,
+            )) {
+              _logEmbedBlocked(
+                frame,
+                reason: verificationIsAdUrl(frame)
+                    ? 'ad-host'
+                    : 'not-allowlisted',
+              );
+            }
+          }
+        }
+        for (final line in lines) {
+          if (frames.length >= maxVerificationEmbedLines) break;
+          if (!frames.contains(line)) frames.add(line);
         }
         final challengeNow = data?['challenge'] == true;
         if (challengeNow && !challengeActive) {
@@ -3746,6 +4382,7 @@ class _HumanVerificationCatalogViewState
           widget.config,
           challenge: challengeNow,
           url: pageUrl,
+          authorizedEmbedHosts: _embedAuthorization.hosts,
         )) {
           // Real challenge only: reveal for the user personally,
           // pause the click cycle, never reveal an ad page.
@@ -3883,6 +4520,7 @@ class _HumanVerificationCatalogViewState
         const [],
         _capturedEmbedLines,
         detailUrl: detailUrl,
+        authorizedEmbedHosts: _embedAuthorization.hosts,
       )) {
         if (frames.length >= maxVerificationEmbedLines) break;
         if (!frames.contains(line)) frames.add(line);
@@ -3909,13 +4547,20 @@ class _HumanVerificationCatalogViewState
         _capturedStreamAtMs = 0;
         _loggedBlocked.clear();
         var result = 'timeout';
-        // Unknown-host embed-like lines (rotated embed zone) are
-        // fetch-parsed as text only: never navigated to, never
-        // revealed, no same-origin visit to their origin.
-        final allowedLine = verificationNavigationAllowed(widget.config, embed);
+        // Unknown-host embed-like lines are fetch-parsed as text
+        // only: never navigated to, never revealed, no same-origin
+        // visit to their origin. A host authorized for this play
+        // (SERVER AJAX / button data-*) is a full line: fetch-parse,
+        // same-origin and navigation all allowed for that host.
+        final allowedLine = verificationNavigationAllowed(
+          widget.config,
+          embed,
+          authorizedEmbedHosts: _embedAuthorization.hosts,
+        );
         _logResolve(
           'embed-start embed=$index of=${frames.length} '
           '${verificationUrlShape(embed)} allowed=$allowedLine '
+          'authorized=${_embedAuthorization.isAuthorized(_resolveEmbedHost)} '
           'knownEmbed=${verificationIsKnownEmbedHost(widget.config, Uri.tryParse(embed)?.host ?? '')}',
         );
         var fetched = await _fetchParseEmbed(embed);
@@ -3958,15 +4603,21 @@ class _HumanVerificationCatalogViewState
             'challenge=${fetched['challenge'] == true}',
           );
           if (finalUrl.isNotEmpty &&
-              !verificationNavigationAllowed(widget.config, finalUrl) &&
+              !verificationNavigationAllowed(
+                widget.config,
+                finalUrl,
+                authorizedEmbedHosts: _embedAuthorization.hosts,
+              ) &&
               Uri.tryParse(finalUrl)?.host != Uri.tryParse(embed)?.host) {
             // Embed server itself redirects to an ad host: navigating
             // would be hijacked too — skip straight to the next line.
             _hijackCount++;
             _logResolve(
               'hijack-fetch-redirect embed=$index '
-              'host=${Uri.tryParse(finalUrl)?.host ?? ''}',
+              'host=${Uri.tryParse(finalUrl)?.host ?? ''} '
+              'reason=not-allowlisted',
             );
+            _logEmbedBlocked(finalUrl, count: false);
             result = 'redirect';
             navigate = false;
           } else if (streams.isNotEmpty) {
@@ -3977,13 +4628,29 @@ class _HumanVerificationCatalogViewState
             );
             return;
           } else {
+            final fetchedFrames = _stringList(
+              fetched['frames'],
+            ).map((f) => Uri.parse(embed).resolve(f).toString()).toList();
+            for (final frame in fetchedFrames.toSet()) {
+              if (!verificationIsEmbedLine(
+                widget.config,
+                frame,
+                authorizedEmbedHosts: _embedAuthorization.hosts,
+              )) {
+                _logEmbedBlocked(
+                  frame,
+                  reason: verificationIsAdUrl(frame)
+                      ? 'ad-host'
+                      : 'not-allowlisted',
+                );
+              }
+            }
             final nested = verificationEmbedLines(
               widget.config,
-              _stringList(
-                fetched['frames'],
-              ).map((f) => Uri.parse(embed).resolve(f).toString()).toList(),
+              fetchedFrames,
               _stringList(fetched['embeds']),
               detailUrl: embed,
+              authorizedEmbedHosts: _embedAuthorization.hosts,
             ).where((f) => f != embed && !frames.contains(f)).toList();
             if (nested.isNotEmpty && fetched['challenge'] != true) {
               for (final line in nested) {
@@ -4008,6 +4675,7 @@ class _HumanVerificationCatalogViewState
           const [],
           _capturedEmbedLines,
           detailUrl: embed,
+          authorizedEmbedHosts: _embedAuthorization.hosts,
         )) {
           if (frames.length >= maxVerificationEmbedLines) break;
           if (!frames.contains(line)) frames.add(line);
@@ -4043,6 +4711,14 @@ class _HumanVerificationCatalogViewState
         });
       }
     } finally {
+      // Generation over: every dynamically authorized embed host
+      // is revoked, in Dart and in the page-side guard mirror.
+      _embedAuthorization.revoke();
+      unawaited(
+        _runJs(
+          verificationAuthorizedEmbedHostsScript(const {}),
+        ).catchError((_) => null),
+      );
       if (mounted) {
         setState(() {
           _busy = false;

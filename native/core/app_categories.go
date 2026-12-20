@@ -32,17 +32,19 @@ var nativeAICategories = []nativeCategory{
 // (supjav) — neither of which may be bypassed — or the site no longer
 // answers at all (guipian shell pages; jisuzhuiju completes TLS then
 // returns an empty reply on multiple networks, so playback cannot be
-// verified and the source is deleted rather than shipped broken).
+// verified and the source is deleted rather than shipped broken), or
+// Chen directed deletion instead of further repair (ddys/4kcz,
+// 2026-12-20).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceGuipian, sourceJisu:
+	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ:
 		return true
 	}
 	return false
 }
 
 func retiredSourceError(source string) error {
-	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -67,9 +69,7 @@ func validNativeCategory(source, category string) bool {
 	if len(category) > 128 || strings.ContainsAny(category, "|\\\x00\r\n") {
 		return false
 	}
-	// 廠長資源 category ids are site paths containing slashes; every
-	// other source's category is a single token.
-	if source != sourceCZ && strings.Contains(category, "/") {
+	if strings.Contains(category, "/") {
 		return false
 	}
 	switch source {
@@ -104,10 +104,6 @@ func validNativeCategory(source, category string) bool {
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
-	case sourceDDYS:
-		return validDDYSCategory(category)
-	case sourceCZ:
-		return validCZCategory(category)
 	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 		return validGeneralNewCategory(source, category)
 	case sourceJable:
@@ -140,10 +136,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return all, nil
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
-	case sourceDDYS:
-		return append(all, ddysCategories()...), nil
-	case sourceCZ:
-		return append(all, czCategories()...), nil
 	case sourceDDMF:
 		// No 全部 aggregate: it would mix in 福利視頻/直播.
 		// Only the four general categories are offered.

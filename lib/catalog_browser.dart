@@ -18,8 +18,6 @@ const animeCategorySources = {
   'fourkvm',
   'xykk',
   'ikanbot',
-  'ddys',
-  '4kcz',
   'ppnix',
   'sa',
   'ddmf',
@@ -35,8 +33,8 @@ String categoryName(String name, {String source = ''}) {
         '动画',
         '動漫',
         '动漫',
-        // 廠長資源 detail 类型 carries 動畫連載 for its anime section;
-        // it is the same chip as 動漫, never a second one.
+        // Detail 类型 can carry 動畫連載 for the anime section; it is
+        // the same chip as 動漫, never a second one.
         '動畫連載',
         '动画连载',
         '動漫連載',
@@ -65,7 +63,7 @@ String categoryName(String name, {String source = ''}) {
 /// junk for the manifest preset sources (empty category, site type tag).
 bool suppressedCategoryChip(String source, String displayName) {
   const junk = {'未分類', '未分类', '影視', '影视'};
-  if (const {'kkys', 'fourkvm', 'xykk', 'duoduo', 'ddys', '4kcz', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}.contains(source) &&
+  if (const {'kkys', 'fourkvm', 'xykk', 'duoduo', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}.contains(source) &&
       junk.contains(displayName)) {
     return true;
   }
@@ -90,29 +88,6 @@ bool suppressedCategoryChip(String source, String displayName) {
       displayName.toLowerCase() == source) {
     return true;
   }
-  // 低端影視/廠長資源 have a fixed native menu; anything else a cached
-  // row remembers (the site name 低端影視 as a category, detail 类型
-  // genres such as 喜劇/動畫連載, navigation labels) is not a chip.
-  // This must hold before the menu loads (cache-only paint) and in
-  // aggregate groups, so it is an allowlist, not a denylist.
-  if (source == 'ddys') {
-    return !const {'熱門', '電影', '電視劇', '綜藝', '動漫'}.contains(displayName);
-  }
-  if (source == '4kcz') {
-    return !const {
-      '電影',
-      '電視劇',
-      '國產劇',
-      '美劇',
-      '韓劇',
-      '日劇',
-      '動漫',
-      '番劇',
-      '華語電影',
-      '歐美電影',
-      '豆瓣Top250',
-    }.contains(displayName);
-  }
   // 2026-12-20 general batch: fixed native menus (allowlist).
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇'},
@@ -126,32 +101,6 @@ bool suppressedCategoryChip(String source, String displayName) {
     return !generalNewMenu.contains(displayName);
   }
   return false;
-}
-
-/// Genre/type dictionary words that must never render as catalog cards
-/// for 低端影視: an older build cached the site's genre list as poster
-/// cards (動作/科幻/動畫… under a 低端影視 chip, Chen 2026-12-20), and
-/// those rows survive in the disk cache and the in-memory library.
-const _ddysDictionaryTitles = {
-  '低端影視', '低端影视', '動作', '动作', '科幻', '動畫', '动画', '動漫', '动漫',
-  '喜劇', '喜剧', '愛情', '爱情', '劇情', '剧情', '恐怖', '驚悚', '惊悚', '懸疑',
-  '悬疑', '犯罪', '戰爭', '战争', '歷史', '历史', '古裝', '古装', '武俠', '武侠',
-  '奇幻', '冒險', '冒险', '家庭', '紀錄片', '纪录片', '電影', '电影', '電視劇',
-  '电视剧', '劇集', '剧集', '綜藝', '综艺', '類型', '类型', '全部', '最新',
-  '熱門', '热门',
-};
-
-/// A cached dictionary row, not a work: a bare genre/type/site title
-/// with no score, year or episode count behind it. A real work that
-/// happens to share a genre word carries at least one of those.
-bool isJunkCatalogItem(Drama drama) {
-  if (drama.source != 'ddys') return false;
-  final title = drama.title.trim().replaceAll(RegExp(r'\s+'), '');
-  if (!_ddysDictionaryTitles.contains(title)) return false;
-  return drama.score.trim().isEmpty &&
-      drama.onlineDate.trim().isEmpty &&
-      drama.episodes <= 0 &&
-      drama.description.trim().isEmpty;
 }
 
 /// Hongguo genre chips as shown by formal 1.0.7, in order.
@@ -285,7 +234,7 @@ class CatalogBrowser {
     );
     var choicesChanged = false;
     for (final drama in items) {
-      if (drama.source != source || isJunkCatalogItem(drama)) continue;
+      if (drama.source != source) continue;
       final previous = library[drama.id];
       final merged = previous?.merge(drama) ?? drama;
       final mergedName = categoryName(merged.category, source: source);
@@ -460,10 +409,8 @@ class CatalogBrowser {
       'kkys',
       'fourkvm',
       'xykk',
-      // Fixed native menus: local row categories (低端影視 site name,
-      // 廠長 detail genres) must never add chips beside the menu.
-      'ddys',
-      '4kcz',
+      // Fixed native menus: local row categories must never add
+      // chips beside the menu.
       'ppnix',
       'sa',
       'ddmf',
@@ -549,9 +496,9 @@ class CatalogBrowser {
     // reads run in parallel so a previously seen catalog can paint the UI
     // before the native cancellation round-trip finishes.
     final cancellation = _cancelCatalogSerially();
-    // A stored selection naming a suppressed chip (e.g. category:低端影視
-    // or local:喜劇 from an older build) downgrades to 全部 instead of
-    // querying a category that no longer exists.
+    // A stored selection naming a suppressed chip (e.g. local:喜劇
+    // from an older build) downgrades to 全部 instead of querying a
+    // category that no longer exists.
     final storedName = category.startsWith('category:')
         ? category.substring('category:'.length)
         : category.startsWith('local:')
@@ -601,7 +548,7 @@ class CatalogBrowser {
       final items = <String, Drama>{};
 
       void mergeItem(Drama item) {
-        if (item.id.isEmpty || isJunkCatalogItem(item)) return;
+        if (item.id.isEmpty) return;
         final previous = items[item.id];
         items[item.id] = previous == null ? item : previous.merge(item);
       }

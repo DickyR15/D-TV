@@ -68,7 +68,7 @@ class LocalProfile {
     // never granted here. Add future general sources to this set in
     // the release that introduces them.
     const newPrimarySources = {
-      'xykk', 'ddys', '4kcz',
+      'xykk',
       // 2026-12-20 general batch.
       'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv',
     };

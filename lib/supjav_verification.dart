@@ -122,8 +122,12 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     url: supjavVerificationUrl,
     // Known embed-zone hosts (Chen 2026-12-20: playrandom.click embed
     // returned HTTP 403). Navigation outside this list is treated as
-    // an ad hijack and blocked; add rotating embed hosts here as
-    // reported. The former supjav.blog mirror is deliberately NOT
+    // an ad hijack and blocked, except an embed host dynamically
+    // authorized for one play from that title's SERVER AJAX answer
+    // or SERVER button data-* (the embed zone rotates; Chen
+    // 2026-12-20 18:44 all 3 lines were blocked off-list) — see
+    // VerificationEmbedAuthorization in human_verification_browse.dart.
+    // The former supjav.blog mirror is deliberately NOT
     // allowlisted any more: its detail page is mostly external
     // blogroll links, which flooded resolution with junk candidates
     // (Chen 2026-12-20 log), and the catalog/detail live on

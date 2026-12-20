@@ -118,13 +118,13 @@ func TestHongguoCategoriesUseCurrentBuiltInList(t *testing.T) {
 	}
 }
 
-func TestRetiredHeitaoCatalogAndCategoriesFailFormally(t *testing.T) {
+func TestRetiredSourcesCatalogAndCategoriesFailFormally(t *testing.T) {
 	requests := 0
 	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
 		requests++
 		return nil, errors.New("retired source must not reach the network")
 	})
-	for _, source := range []string{sourceHeitao} {
+	for _, source := range []string{sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ} {
 		if validNativeCategory(source, "") {
 			t.Fatalf("%s category still valid", source)
 		}
@@ -132,8 +132,18 @@ func TestRetiredHeitaoCatalogAndCategoriesFailFormally(t *testing.T) {
 			!strings.Contains(err.Error(), "已停止提供新目錄") {
 			t.Fatalf("%s categories error = %v", source, err)
 		}
-		if _, err := engine.nativeCatalog(context.Background(), nativeInput{Source: source, Page: 1}); err == nil {
-			t.Fatalf("%s catalog did not fail formally", source)
+		if _, err := engine.nativeCatalog(context.Background(), nativeInput{Source: source, Page: 1}); err == nil ||
+			!strings.Contains(err.Error(), "已停止提供新目錄") {
+			t.Fatalf("%s catalog error = %v", source, err)
+		}
+		// A saved favorite/history record opens to the same formal
+		// retired error instead of crashing or reaching the network.
+		if _, err := engine.nativeDetail(context.Background(), nativeDrama{ID: source + ":saved-1", Source: source}); err == nil ||
+			!strings.Contains(err.Error(), "已停止提供新目錄") {
+			t.Fatalf("%s saved-record detail error = %v", source, err)
+		}
+		if nativePrimarySource(source) || !retiredCatalogSource(source) {
+			t.Fatalf("%s must stay out of primary sources as retired", source)
 		}
 		if _, _, err := engine.downloader.GetHuangguoChapters(context.Background(), source, "1"); err == nil ||
 			!strings.Contains(err.Error(), "已停止提供新目錄") {

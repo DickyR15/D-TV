@@ -3,7 +3,7 @@ package core
 // General （影視） sources added 2026-12-20 (Chen request): ppnix,
 // SA影視， 蛋蛋魔法， 好片嚴選 and 劇場TV. They join the primary
 // general group (default on, old full-general profiles auto-granted
-// in lib/local_profiles.dart) beside 低端影視/廠長資源.
+// in lib/local_profiles.dart).
 //
 // Evidence level: fixture-tested only. The shapes below come from
 // the 2026-12-20 probe notes; catalog/search/play URL shapes marked
@@ -27,6 +27,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	htmlnet "golang.org/x/net/html"
 )
 
 const (
@@ -742,7 +744,7 @@ var (
 
 // parseGeneralNewChapters builds the episode list: MacCMS play
 // links grouped by line (primary line = most episodes, other lines
-// become playback variants of the same episode, mirroring 廠長資源）,
+// become playback variants of the same episode),
 // generic play/episode anchors otherwise, and a single 正片 chapter
 // resolving from the detail page when no play list is in the markup.
 func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
@@ -750,7 +752,7 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 	var links []generalNewEpisodeLink
 	seenURL := map[string]bool{}
 	addLink := func(line, episode int, title, rawURL string) {
-		resolved := czResolveMediaURL(pageURL, html.UnescapeString(strings.TrimSpace(rawURL)))
+		resolved := generalResolveMediaURL(pageURL, html.UnescapeString(strings.TrimSpace(rawURL)))
 		if resolved == "" || seenURL[resolved] {
 			return
 		}
@@ -922,7 +924,7 @@ func generalNewMediaCandidates(body, pageURL string) []string {
 	seen := map[string]bool{}
 	add := func(raw string) {
 		raw = strings.TrimRight(strings.TrimSpace(html.UnescapeString(raw)), ".,;:)]}\"'")
-		resolved := czResolveMediaURL(pageURL, raw)
+		resolved := generalResolveMediaURL(pageURL, raw)
 		if resolved == "" || seen[resolved] || !isProviderHTTPMediaURL(resolved) {
 			return
 		}
@@ -967,7 +969,7 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 		if candidate == "" || seenPage[candidate] {
 			return
 		}
-		if czResolveMediaURL(base+"/", candidate) == "" {
+		if generalResolveMediaURL(base+"/", candidate) == "" {
 			return
 		}
 		seenPage[candidate] = true
@@ -1007,8 +1009,8 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 			found = append(found, foundMedia{address, page})
 		}
 		if len(found) == 0 {
-			// One iframe/embed layer, as on 廠長資源 play pages.
-			for _, embed := range czEmbedURLs(body, page) {
+			// One iframe/embed layer of the play page.
+			for _, embed := range generalEmbedURLs(body, page) {
 				embedBody, embedErr := d.fetchGeneralNewText(ctx, embed, page)
 				if embedErr != nil {
 					lastErr = embedErr
@@ -1051,4 +1053,55 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 		lastErr = fmt.Errorf("%s 播放解析失敗", name)
 	}
 	return providerMedia{}, fmt.Errorf("%s 播放解析失敗：%w；請稍後重試或改用其他片源", name, lastErr)
+}
+
+// generalResolveMediaURL resolves a possibly-relative media/page URL
+// against its page, rejecting non-http(s) schemes and credentials.
+func generalResolveMediaURL(base, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "//") {
+		raw = "https:" + raw
+	}
+	reference, err := url.Parse(raw)
+	if err != nil || reference.User != nil {
+		return ""
+	}
+	resolved := reference
+	if !reference.IsAbs() {
+		baseURL, parseErr := url.Parse(base)
+		if parseErr != nil {
+			return ""
+		}
+		resolved = baseURL.ResolveReference(reference)
+	}
+	if (resolved.Scheme != "https" && resolved.Scheme != "http") || resolved.Hostname() == "" || resolved.User != nil {
+		return ""
+	}
+	return resolved.String()
+}
+
+// generalEmbedURLs returns one layer of iframe/embed targets from a
+// play page.
+func generalEmbedURLs(body, pageURL string) []string {
+	document, err := htmlnet.Parse(strings.NewReader(body))
+	if err != nil {
+		return nil
+	}
+	var embeds []string
+	seen := map[string]bool{}
+	for _, node := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && (node.Data == "iframe" || node.Data == "embed")
+	}) {
+		raw := firstNonEmpty(providerHTMLAttr(node, "src"), providerHTMLAttr(node, "data-src"))
+		resolved := generalResolveMediaURL(pageURL, html.UnescapeString(strings.TrimSpace(raw)))
+		if resolved == "" || seen[resolved] || resolved == pageURL {
+			continue
+		}
+		seen[resolved] = true
+		embeds = append(embeds, resolved)
+		if len(embeds) >= 3 {
+			break
+		}
+	}
+	return embeds
 }

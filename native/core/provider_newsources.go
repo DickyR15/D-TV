@@ -3,8 +3,8 @@ package core
 // Batch of restricted sources added 2026-12-19 (Chen request):
 // hsck123, 123AV and 7MMTV. Each was verified against the live site
 // (catalog/search/detail/playback decode) before integration. Sites that
-// could not be verified playable from the build network (ddys.io,
-// 4kcz.com, jable.tv, supjav.com) are intentionally not registered here.
+// could not be verified playable from the build network (jable.tv,
+// supjav.com) are intentionally not registered here.
 //
 // Second batch added 2026-12-20 (Chen request): XMOREX, sex8zy and
 // hsck as native providers here, plus GetAV/5lxtv/javrate/huaduys/xo

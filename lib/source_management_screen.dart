@@ -607,7 +607,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   // 動漫 wording must not be converted back to 動畫.
   String _sourceDescription(SourceSite source) {
     const raw = {
-      'duoduo', 'kkys', 'fourkvm', 'xykk', 'ddys', '4kcz',
+      'duoduo', 'kkys', 'fourkvm', 'xykk',
       'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv',
     };
     return raw.contains(source.id)

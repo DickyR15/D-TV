@@ -110,8 +110,8 @@ void main() {
     expect(SourceSite.isKnown('潮流 AV'), isFalse);
   });
 
-  test('Heitao and Guipian are retired legacy-record-only sources', () {
-    for (final id in ['heitao', 'guipian']) {
+  test('retired sources are legacy-record-only', () {
+    for (final id in ['heitao', 'guipian', 'ddys', '4kcz']) {
       expect(SourceSite.isKnown(id), isTrue, reason: id);
       expect(SourceSite.isAvailable(id), isFalse, reason: id);
       expect(SourceSite.isRestricted(id), isFalse, reason: id);
@@ -125,6 +125,22 @@ void main() {
       expect(SourceSite.byId(id).onlineSearch, isFalse, reason: id);
     }
     expect(SourceSite.byId('heitao').name, '黑桃');
+    // Deleted 2026-12-20 at Chen's direction; saved records keep
+    // only the identity/name mapping, never a primary entry.
+    expect(SourceSite.byId('ddys').name, '低端影視');
+    expect(SourceSite.byId('4kcz').name, '廠長資源');
+    for (final id in ['ddys', '4kcz']) {
+      expect(
+        SourceSite.primaryValues.any((source) => source.id == id),
+        isFalse,
+        reason: id,
+      );
+      expect(
+        SourceSite.currentValues.any((source) => source.id == id),
+        isFalse,
+        reason: id,
+      );
+    }
     // supjav returned as a restricted source behind human verification.
     expect(SourceSite.byId('supjav').name, 'supjav');
     expect(SourceSite.byId('supjav').adult, isTrue);
@@ -133,7 +149,7 @@ void main() {
   });
 
   test(
-    'fourteen primary sources start enabled and restricted sources start switched off',
+    'twelve primary sources start enabled and restricted sources start switched off',
     () async {
       final store = await create();
       expect(store.sources.map((site) => site.id), [
@@ -144,8 +160,6 @@ void main() {
         'fourkvm',
         'kkys',
         'xykk',
-        'ddys',
-        '4kcz',
         'ppnix',
         'sa',
         'ddmf',

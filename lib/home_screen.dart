@@ -1452,28 +1452,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ? null
             : result.warning;
       });
-      // First-screen poster preload for the slow 廠長資源 host:
-      // start the first grid's covers through its extra lane as
-      // soon as the catalog lands, instead of waiting for each
-      // card to mount (Chen, 2026-12-20: 第一次海報比較慢出來）.
-      // The repository dedupes in-flight cover requests, so the
-      // cards reuse these instead of double-downloading.
-      for (final item in result.items.take(18)) {
-        if (item.source != '4kcz' || item.cover.isEmpty) continue;
-        if (widget.repository.coverCached(item)) continue;
-        CoverRequestScheduler.add(
-          () => unawaited(
-            CoverRequestScheduler.run(
-              () => widget.repository
-                  .cover(item)
-                  .then((_) => '', onError: (_) => ''),
-              extraLane: true,
-            ),
-          ),
-          priority: true,
-          extraLane: true,
-        );
-      }
       if (identical(result, refreshed)) return;
       refreshed = result;
       // A cache-only refresh is advisory. An empty result means "no usable

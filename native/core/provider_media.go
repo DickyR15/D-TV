@@ -265,7 +265,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
 		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
-		source == sourceMadou || source == source91Porna || source == sourceDDYS || source == sourceCZ || source == sourceJable || isGeneralNewSource(source) ||
+		source == sourceMadou || source == source91Porna || source == sourceJable || isGeneralNewSource(source) ||
 		isNewRestrictedSource(source) {
 		return []string{raw}
 	}
@@ -341,12 +341,6 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	}
 	if chapter.Source == sourceChaoliu {
 		return d.resolveChaoliuMedia(ctx, task)
-	}
-	if chapter.Source == sourceDDYS {
-		return d.resolveDDYSMedia(ctx, task)
-	}
-	if chapter.Source == sourceCZ {
-		return d.resolveCZMedia(ctx, task)
 	}
 	if isGeneralNewSource(chapter.Source) {
 		return d.resolveGeneralNewMedia(ctx, task)

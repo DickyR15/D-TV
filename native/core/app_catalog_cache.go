@@ -116,37 +116,11 @@ func migrateNativeDrama(drama nativeDrama) nativeDrama {
 	return drama
 }
 
-// filterDDYSNetdiskOnlyNative drops detail-confirmed netdisk-only
-// 低端影視 works from a cached catalog (Chen, 2026-12-20: 只有網盤
-// 的影片不顯示）. The fetch path already filters fresh pages, but
-// the accumulated cache merges previous items back in, so without
-// this an excluded work would keep resurfacing from cache. Other
-// sources pass through untouched.
-func (engine *nativeEngine) filterDDYSNetdiskOnlyNative(source string, items []nativeDrama) []nativeDrama {
-	base, _, _ := strings.Cut(source, "|")
-	if canonicalProviderSource(base) != sourceDDYS || engine.downloader == nil || len(items) == 0 {
-		return items
-	}
-	kept := make([]nativeDrama, 0, len(items))
-	for _, item := range items {
-		slug := strings.TrimSpace(item.SourceID)
-		if slug == "" {
-			slug = strings.TrimPrefix(strings.TrimSpace(item.ID), sourceDDYS+":")
-		}
-		if slug != "" && engine.downloader.ddysIsNetdiskOnly(slug) {
-			continue
-		}
-		kept = append(kept, item)
-	}
-	return kept
-}
-
 func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	source = canonicalProviderSource(source)
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
-	items := engine.filterDDYSNetdiskOnlyNative(source,
-		append([]nativeDrama{}, engine.catalogs[source]...))
+	items := append([]nativeDrama{}, engine.catalogs[source]...)
 	for index := range items {
 		items[index].Cover = repairLegacyCoverURL(items[index])
 	}
@@ -170,7 +144,7 @@ func (engine *nativeEngine) nativeCachedPreview(source string) nativeCatalogResu
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 
-	all := engine.filterDDYSNetdiskOnlyNative(source, engine.catalogs[source])
+	all := engine.catalogs[source]
 	limit := 30
 	if engine.downloader != nil && engine.downloader.cfg.PageSize > 0 {
 		limit = engine.downloader.cfg.PageSize
@@ -325,11 +299,7 @@ func nativeGenericCategory(category string) bool {
 func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalogResult) error {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
-	// Netdisk-only 低端影視 works must not be merged back in from
-	// the previous accumulated catalog (see
-	// filterDDYSNetdiskOnlyNative).
-	previous := engine.filterDDYSNetdiskOnlyNative(source, engine.catalogs[source])
-	result.Items = engine.filterDDYSNetdiskOnlyNative(source, result.Items)
+	previous := engine.catalogs[source]
 	state := engine.catalogStates[source]
 	var items []nativeDrama
 	if result.Page == 1 {
@@ -379,8 +349,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	}
 	engine.catalogStates[source] = state
 	if base, _, categorized := strings.Cut(source, "|"); categorized {
-		engine.catalogs[base] = mergeNativeCatalog(
-			engine.filterDDYSNetdiskOnlyNative(base, engine.catalogs[base]), items)
+		engine.catalogs[base] = mergeNativeCatalog(engine.catalogs[base], items)
 	}
 	err := engine.writeCatalogDiskLocked(source)
 	result.saveError = err

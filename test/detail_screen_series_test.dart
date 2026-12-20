@@ -398,8 +398,6 @@ void main() {
       'fourkvm',
       'kkys',
       'xykk',
-      'ddys',
-      '4kcz',
       'ppnix',
       'sa',
       'ddmf',

@@ -68,15 +68,12 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _supportsSeriesSeasons(String source) =>
       supportsNativeSeriesSeasons(source);
 
-  /// Search-based season lookup （低端影視/廠長資源） walks the
-  /// source's catalog fallback matrix; starting it concurrently
-  /// with the detail request made the two compete (WAF burst,
-  /// progress bar above the poster — Chen, 2026-12-20). Those
-  /// sources load seasons in the background after the detail is
-  /// shown; official season relations （紅果 etc.) stay concurrent.
+  /// Search-based season lookup (2026-12-20 general batch) walks
+  /// the source's catalog fallback matrix; starting it concurrently
+  /// with the detail request makes the two compete. Those sources
+  /// load seasons in the background after the detail is shown;
+  /// official season relations （紅果 etc.) stay concurrent.
   bool _seasonsAfterDetail(String source) =>
-      source == 'ddys' ||
-      source == '4kcz' ||
       source == 'ppnix' ||
       source == 'sa' ||
       source == 'ddmf' ||
@@ -86,8 +83,7 @@ class _DetailScreenState extends State<DetailScreen> {
   /// Whether a season-lookup failure is worth showing. A movie or
   /// single-episode work without a season marker has no seasons to
   /// load, so its lookup failing (or finding nothing) must stay
-  /// silent — Chen saw 系列季別暫時無法載入 on a 廠長資源 movie
-  /// (2026-12-20). Multi-episode works and explicit 第N季/部 titles
+  /// silent. Multi-episode works and explicit 第N季/部 titles
   /// still surface the error with its retry.
   bool _seasonErrorWorthShowing(Drama drama) {
     if (drama.seriesSeasonNumber > 0) return true;
@@ -398,10 +394,9 @@ class _DetailScreenState extends State<DetailScreen> {
     try {
       // Bounded background lookup: a slow season search must not
       // leave the detail page in a loading state indefinitely.
-      // Search-based sources （低端/廠長） walk a WAF-guarded
-      // catalog matrix; 25s cut their season lookup off before it
-      // answered and the chips never appeared (Chen, 2026-12-20:
-      // 季別沒顯示）. They get a longer background budget; the
+      // Search-based sources walk a catalog matrix; 25s can cut
+      // their season lookup off before it answers and the chips
+      // never appear. They get a longer background budget; the
       // detail page itself is already shown.
       final seasons = await widget.repository
           .seasons(drama)

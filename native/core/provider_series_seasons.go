@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,11 +22,15 @@ import (
 
 func genericSeriesSeasonSource(source string) bool {
 	switch source {
-	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourceDDYS, sourceCZ, sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 		return true
 	}
 	return false
 }
+
+// genericHTTPStatusPattern extracts an HTTP status from a provider
+// error message for season-lookup diagnostics.
+var genericHTTPStatusPattern = regexp.MustCompile(`(?i)HTTP ([0-9]{3})`)
 
 type seriesSeasonSearchFunc func(ctx context.Context, page int, query string) ([]Drama, bool, error)
 type seriesSeasonDetailCountFunc func(ctx context.Context, item Drama) (int, error)
@@ -37,10 +42,6 @@ func (d *Downloader) seriesSeasonSearch(source string) seriesSeasonSearchFunc {
 			return d.fetchHanxiaoquanCatalogPage(ctx, page, "", query)
 		case sourceIkanBot:
 			return d.fetchIkanbotCatalogPage(ctx, page, "", query)
-		case sourceDDYS:
-			return d.fetchDDYSCatalog(ctx, page, "", query)
-		case sourceCZ:
-			return d.fetchCZCatalog(ctx, page, "", query)
 		case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 			return d.fetchGeneralNewCatalog(ctx, source, page, "", query)
 		default:
@@ -58,10 +59,6 @@ func (d *Downloader) seriesSeasonDetailCount(source string) seriesSeasonDetailCo
 			_, chapters, err = d.fetchHanxiaoquanDetail(ctx, item.SourceID)
 		case sourceIkanBot:
 			_, chapters, err = d.fetchIkanbotDetail(ctx, item.SourceID)
-		case sourceDDYS:
-			_, chapters, err = d.fetchDDYSDetail(ctx, item.SourceID)
-		case sourceCZ:
-			_, chapters, err = d.fetchCZDetail(ctx, item.SourceID)
 		case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 			_, chapters, err = d.fetchGeneralNewDetail(ctx, source, item.SourceID)
 		default:
@@ -82,18 +79,18 @@ func (d *Downloader) fetchGenericSeriesSeasons(
 	if !genericSeriesSeasonSource(source) {
 		return nil, nil
 	}
-	// 廠長資源 only: its search endpoint comes from a third-party
-	// rule and is unproven, so a search failure degrades to "no
-	// seasons" (auxiliary information) instead of surfacing a
-	// season error on the detail page (Chen, 2026-12-20: 季別還是
-	// 失敗）. Other sources keep returning the search error. A
-	// successful multi-season search still returns the seasons.
-	degrade := source == sourceCZ || isGeneralNewSource(source)
+	// The 2026-12-20 general batch only: their search endpoints are
+	// unproven, so a search failure degrades to "no seasons"
+	// (auxiliary information) instead of surfacing a season error
+	// on the detail page. Other sources keep returning the search
+	// error. A successful multi-season search still returns the
+	// seasons.
+	degrade := isGeneralNewSource(source)
 	var onSearchError func(error)
 	if degrade {
 		onSearchError = func(err error) {
 			status := 0
-			if match := czHTTPStatusPattern.FindStringSubmatch(err.Error()); match != nil {
+			if match := genericHTTPStatusPattern.FindStringSubmatch(err.Error()); match != nil {
 				status, _ = strconv.Atoi(match[1])
 			}
 			d.recordDiagnostic(diagnosticEvent{
@@ -109,11 +106,10 @@ func (d *Downloader) fetchGenericSeriesSeasons(
 	)
 	if degrade {
 		// Season chips silently missing is undiagnosable from the
-		// device (Chen, 2026-12-20: 季別沒顯示）; record the outcome
-		// shape (counts only, no title/URL).
+		// device; record the outcome shape (counts only, no title/URL).
 		status := 0
 		if err != nil {
-			if match := czHTTPStatusPattern.FindStringSubmatch(err.Error()); match != nil {
+			if match := genericHTTPStatusPattern.FindStringSubmatch(err.Error()); match != nil {
 				status, _ = strconv.Atoi(match[1])
 			}
 		}
@@ -137,7 +133,7 @@ func fetchGenericSeriesSeasonsWith(
 }
 
 // fetchGenericSeriesSeasonsMode is fetchGenericSeriesSeasonsWith
-// plus the CZ-only degradation: when degradeSearchError is set, a
+// plus search-failure degradation: when degradeSearchError is set, a
 // page-1 search failure returns no seasons (and reports through
 // onSearchError for diagnostics) instead of an error.
 func fetchGenericSeriesSeasonsMode(
@@ -246,10 +242,10 @@ func fetchGenericSeriesSeasonsMode(
 		}
 	}
 	if degradeSearchError {
-		// 廠長資源： return the matched seasons immediately.
-		// Per-candidate detail hydration is a WAF burst that
-		// delayed the answer past the detail page's budget, so
-		// the chips never appeared. Duplicate seasons keep the
+		// Degrade mode: return the matched seasons immediately.
+		// Per-candidate detail hydration is a request burst that
+		// can delay the answer past the detail page's budget, so
+		// the chips never appear. Duplicate seasons keep the
 		// best-scored record; episode counts come from the
 		// catalog rows when present.
 		best := map[int]counted{}

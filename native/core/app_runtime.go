@@ -870,6 +870,9 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	if !isHuangguoProviderSource(source) {
 		return nativeCatalogResult{}, errors.New("請選擇有效的片源")
 	}
+	if retiredCatalogSource(source) {
+		return nativeCatalogResult{}, retiredSourceError(source)
+	}
 	category := strings.TrimSpace(input.Category)
 	if !validNativeCategory(source, category) {
 		return nativeCatalogResult{}, errors.New("內容分類無效")
@@ -1047,7 +1050,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceDDYS || source == sourceCZ || source == sourceJable || isGeneralNewSource(source)) {
+	if query != "" && (source == sourceJable || isGeneralNewSource(source)) {
 		items, more, err := d.fetchBlockedSourceCatalog(ctx, source, page, "", query)
 		if err != nil {
 			return result, err
@@ -1188,7 +1191,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
 	case sourceIkanBot:
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
-	case sourceDDYS, sourceCZ, sourceJable:
+	case sourceJable:
 		items, result.HasMore, err = d.fetchBlockedSourceCatalog(ctx, source, page, category, "")
 	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 		items, result.HasMore, err = d.fetchGeneralNewCatalog(ctx, source, page, category, "")
@@ -1302,10 +1305,6 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:
 		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)
-	case sourceDDYS:
-		raw, chapters, err = engine.downloader.fetchDDYSDetail(ctx, sourceID)
-	case sourceCZ:
-		raw, chapters, err = engine.downloader.fetchCZDetail(ctx, sourceID)
 	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 		raw, chapters, err = engine.downloader.fetchGeneralNewDetail(ctx, source, sourceID)
 	case sourceJable:
@@ -1353,24 +1352,6 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		return nil, err
 	}
 	if len(chapters) == 0 {
-		// 低端影視 netdisk-only work opened from favorites/history:
-		// return the metadata with zero episodes and the
-		// no-online-source notice instead of a generic error, so
-		// the detail page shows 目前沒有線上播放來源 and no fake
-		// 共1集 (Chen, 2026-12-20). Catalog/search no longer list
-		// these works (prefilter), so this is only the residual
-		// direct-open path.
-		if source == sourceDDYS && raw.Remark == ddysNoOnlineSourceTag {
-			if raw.ID == drama.ID {
-				drama = mergeNativeDrama(drama, nativeNormalize(raw))
-			}
-			drama.Source, drama.SourceID, drama.Episodes = source, sourceID, 0
-			return map[string]any{
-				"drama":    drama,
-				"chapters": []Chapter{},
-				"warning":  ddysNoOnlineSourceTag + "（站方可能僅提供網盤資源）",
-			}, nil
-		}
 		return nil, errors.New("该剧暂时没有可播放的分集")
 	}
 	if title != "" && title != "短剧" {

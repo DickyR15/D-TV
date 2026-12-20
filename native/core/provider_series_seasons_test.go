@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-var errCZTestSearch = errors.New("廠長資源目錄讀取失敗（HTTP 404），請稍後再試")
+var errGeneralTestSearch = errors.New("ppnix目錄讀取失敗（HTTP 404），請稍後再試")
 
 func seasonFixtureDrama(source, id, title string) Drama {
 	return Drama{ID: source + ":" + id, Source: source, SourceID: id, Title: title, Name: title}
@@ -146,16 +146,16 @@ func TestGenericSeriesSeasonsSingleSeasonReturnsNil(t *testing.T) {
 	}
 }
 
-// 廠長資源 season search failure degrades to no seasons (auxiliary
-// information, unproven rule endpoint) instead of an error on the
-// detail page; other sources keep the error, and a successful CZ
-// multi-season search still returns the seasons.
-func TestGenericSeriesSeasonsCZSearchFailureDegrades(t *testing.T) {
+// General-batch season search failure degrades to no seasons
+// (auxiliary information, unproven search endpoint) instead of an
+// error on the detail page; other sources keep the error, and a
+// successful multi-season search still returns the seasons.
+func TestGenericSeriesSeasonsGeneralSearchFailureDegrades(t *testing.T) {
 	current := nativeDrama{
-		ID: "4kcz:movie_bt/movie_bt_series/s4.html", Source: sourceCZ,
-		SourceID: "movie_bt/movie_bt_series/s4.html", Title: "現在就出發 第四季",
+		ID: "ppnix:s4", Source: sourcePPNix,
+		SourceID: "s4", Title: "現在就出發 第四季",
 	}
-	searchErr := errCZTestSearch
+	searchErr := errGeneralTestSearch
 	degraded := false
 	seasons, err := fetchGenericSeriesSeasonsMode(
 		context.Background(), current,
@@ -169,7 +169,7 @@ func TestGenericSeriesSeasonsCZSearchFailureDegrades(t *testing.T) {
 		},
 	)
 	if err != nil || seasons != nil || !degraded {
-		t.Fatalf("CZ degraded seasons = %+v, err=%v, callback=%v; want nil,nil,true",
+		t.Fatalf("degraded seasons = %+v, err=%v, callback=%v; want nil,nil,true",
 			seasons, err, degraded)
 	}
 	// Without degradation the same failure is still an error.
@@ -184,9 +184,9 @@ func TestGenericSeriesSeasonsCZSearchFailureDegrades(t *testing.T) {
 	}
 	// Degradation must not swallow a successful multi-season result.
 	rows := []Drama{
-		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s1.html", "现在就出发"),
-		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s2.html", "现在就出发 第二季"),
-		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s4.html", "现在就出发 第四季"),
+		seasonFixtureDrama(sourcePPNix, "s1", "现在就出发"),
+		seasonFixtureDrama(sourcePPNix, "s2", "现在就出发 第二季"),
+		seasonFixtureDrama(sourcePPNix, "s4", "现在就出发 第四季"),
 	}
 	seasons, err = fetchGenericSeriesSeasonsMode(
 		context.Background(), current,
@@ -200,21 +200,21 @@ func TestGenericSeriesSeasonsCZSearchFailureDegrades(t *testing.T) {
 		true, nil,
 	)
 	if err != nil || len(seasons) != 3 {
-		t.Fatalf("CZ successful seasons = %d, err=%v; want 3 seasons", len(seasons), err)
+		t.Fatalf("successful seasons = %d, err=%v; want 3 seasons", len(seasons), err)
 	}
 }
 
-// Chen 2026-12-20: 廠長季別沒顯示 — per-candidate detail hydration
-// delayed the answer past the UI budget. Degrade mode must return
-// matched seasons without any detail-count request.
-func TestGenericSeriesSeasonsCZSkipsDetailHydration(t *testing.T) {
+// Per-candidate detail hydration can delay the answer past the UI
+// budget. Degrade mode must return matched seasons without any
+// detail-count request.
+func TestGenericSeriesSeasonsGeneralSkipsDetailHydration(t *testing.T) {
 	current := nativeDrama{
-		ID: "4kcz:movie_bt/movie_bt_series/s2.html", Source: sourceCZ,
-		SourceID: "movie_bt/movie_bt_series/s2.html", Title: "甜豌豆 第二季",
+		ID: "ppnix:s2", Source: sourcePPNix,
+		SourceID: "s2", Title: "甜豌豆 第二季",
 	}
 	rows := []Drama{
-		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s1.html", "甜豌豆"),
-		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s2.html", "甜豌豆 第二季"),
+		seasonFixtureDrama(sourcePPNix, "s1", "甜豌豆"),
+		seasonFixtureDrama(sourcePPNix, "s2", "甜豌豆 第二季"),
 	}
 	detailCalls := 0
 	seasons, err := fetchGenericSeriesSeasonsMode(
@@ -232,7 +232,7 @@ func TestGenericSeriesSeasonsCZSkipsDetailHydration(t *testing.T) {
 		true, nil,
 	)
 	if err != nil || len(seasons) != 2 {
-		t.Fatalf("CZ seasons = %d, err=%v; want 2", len(seasons), err)
+		t.Fatalf("seasons = %d, err=%v; want 2", len(seasons), err)
 	}
 	if detailCalls != 0 {
 		t.Fatalf("detail hydration calls = %d, want 0", detailCalls)

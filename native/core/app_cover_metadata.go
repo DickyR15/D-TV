@@ -174,10 +174,6 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, err = d.fetchIkanbotCoverDetail(ctx, id)
 	case sourceMissAV:
 		fresh, _, err = d.fetchAdultDetail(ctx, source, id)
-	case sourceDDYS:
-		fresh, _, err = d.fetchDDYSDetail(ctx, id)
-	case sourceCZ:
-		fresh, _, err = d.fetchCZDetail(ctx, id)
 	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 		fresh, _, err = d.fetchGeneralNewDetail(ctx, source, id)
 	case sourceJable:
@@ -398,12 +394,6 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceMissAV:
 		fresh, _, err := d.fetchAdultDetail(ctx, source, id)
-		return nativeCoverAddressesFromDrama(fresh), err
-	case sourceDDYS:
-		fresh, _, err := d.fetchDDYSDetail(ctx, id)
-		return nativeCoverAddressesFromDrama(fresh), err
-	case sourceCZ:
-		fresh, _, err := d.fetchCZDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 		fresh, _, err := d.fetchGeneralNewDetail(ctx, source, id)

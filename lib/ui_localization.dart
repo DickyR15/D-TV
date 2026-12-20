@@ -786,7 +786,7 @@ String uiTraditional(String value) {
 /// 依片源調整作品分類顯示名稱；不修改站源原始分類或 API 參數。
 String uiDramaCategory(String source, String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
-  if (const {'duoduo', 'kkys', 'fourkvm', 'xykk', 'ddys', '4kcz', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}.contains(source) &&
+  if (const {'duoduo', 'kkys', 'fourkvm', 'xykk', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}.contains(source) &&
       const {'動畫', '动画', '動漫', '动漫'}.contains(compact)) {
     return '動漫';
   }

@@ -238,21 +238,14 @@ class CachedCoverImage extends StatefulWidget {
 /// Coordinates poster downloads so background grids do not compete with
 /// detail-page navigation and playback. Priority covers may still load while
 /// background requests are paused.
-typedef _CoverRequest = ({VoidCallback start, bool priority, bool extraLane});
+typedef _CoverRequest = ({VoidCallback start, bool priority});
 
 class CoverRequestScheduler {
   // Match the official app's six-way poster loading so the first visible
   // screen is not unnecessarily serialized on slower Android TV hardware.
   static const _limit = 6;
-  // 廠長資源 (4kcz) posters come from a slow host and a category
-  // grid paints one row at a time at six-way concurrency (Chen
-  // 2026-12-20). It gets its own extra lane of the same width
-  // that does not consume the shared slots, so other sources keep
-  // exactly their previous concurrency.
-  static const _extraLaneLimit = 12;
   static final Queue<_CoverRequest> _waiting = Queue<_CoverRequest>();
   static var _running = 0;
-  static var _extraRunning = 0;
   static var _backgroundPauseCount = 0;
 
   static bool get backgroundPaused => _backgroundPauseCount > 0;
@@ -266,12 +259,8 @@ class CoverRequestScheduler {
     _drain();
   }
 
-  static void add(
-    VoidCallback start, {
-    bool priority = false,
-    bool extraLane = false,
-  }) {
-    _waiting.addLast((start: start, priority: priority, extraLane: extraLane));
+  static void add(VoidCallback start, {bool priority = false}) {
+    _waiting.addLast((start: start, priority: priority));
     _drain();
   }
 
@@ -287,31 +276,21 @@ class CoverRequestScheduler {
     // While playback/detail is active, only priority requests run;
     // ordinary background work stays queued until playback ends.
     if (_backgroundPauseCount > 0 && !entry.priority) return false;
-    return entry.extraLane
-        ? _extraRunning < _extraLaneLimit
-        : _running < _limit;
+    return _running < _limit;
   }
 
-  static Future<String> run(
-    Future<String> Function() request, {
-    bool extraLane = false,
-  }) async {
+  static Future<String> run(Future<String> Function() request) async {
     try {
       return await request();
     } finally {
-      if (extraLane) {
-        _extraRunning--;
-      } else {
-        _running--;
-      }
+      _running--;
       _drain();
     }
   }
 
   static void _drain() {
     while (_waiting.isNotEmpty) {
-      // FIFO among eligible entries: a full lane never blocks the
-      // other lane's queue behind it.
+      // FIFO among eligible entries.
       _CoverRequest? next;
       for (final entry in _waiting) {
         if (_eligible(entry)) {
@@ -321,11 +300,7 @@ class CoverRequestScheduler {
       }
       if (next == null) return;
       _waiting.remove(next);
-      if (next.extraLane) {
-        _extraRunning++;
-      } else {
-        _running++;
-      }
+      _running++;
       next.start();
     }
   }
@@ -376,11 +351,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     // title) paints first; the poster swaps in when it lands.
     _delay = Timer(
       Duration.zero,
-      () => CoverRequestScheduler.add(
-        _start,
-        priority: widget.priority,
-        extraLane: widget.drama.source == '4kcz',
-      ),
+      () => CoverRequestScheduler.add(_start, priority: widget.priority),
     );
   }
 
@@ -388,7 +359,6 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     final drama = widget.drama;
     final file = CoverRequestScheduler.run(
       () => widget.repository.cover(drama),
-      extraLane: drama.source == '4kcz',
     );
     setState(() {
       _file = file;

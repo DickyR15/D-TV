@@ -38,6 +38,14 @@ func TestNativeBuildAuthorization(t *testing.T) {
 	if _, ok := pureCorePresetByID(sourceJisu); ok {
 		t.Fatal("Jisuzhuiju preset must not be bundled")
 	}
+	for _, source := range []string{sourceDDYS, sourceCZ} {
+		if nativePrimarySource(source) || !retiredCatalogSource(source) {
+			t.Fatalf("%s must be retired: no primary entry, formal retired error", source)
+		}
+		if genericSeriesSeasonSource(source) || tmdbCastEligibleSource(source) {
+			t.Fatalf("%s must not keep season/TMDB dispatch", source)
+		}
+	}
 	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceDuoduo, sourceHuangdou} {
 		allowed := nativeSourceAvailable(source)
 		err := nativeAuthorizeInput(nativeInput{Action: "cast", Command: "play",
