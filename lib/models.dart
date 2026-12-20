@@ -39,18 +39,15 @@ class SourceSite {
       id == 'ikanbot' ||
       id == 'ppnix' ||
       id == 'sa' ||
-      id == 'haopian' ||
       id == 'juchangtv' ||
       id == 'jable' ||
       id == 'chaoliu' ||
       id == 'supjav' ||
-      id == 'hsck123' ||
       id == '123av' ||
       id == '7mmtv' ||
       id == 'rou' ||
       id == 'xmorex' ||
       id == 'sex8zy' ||
-      id == 'hsck' ||
       id == 'getav' ||
       id == '5lxtv' ||
       id == 'javrate' ||
@@ -111,11 +108,6 @@ class SourceSite {
     'SA影視',
     '電影 · 電視劇 · 綜藝 · 動漫 · 紀錄片 · 短劇 · 音樂',
   );
-  static const haopian = SourceSite(
-    'haopian',
-    '好片嚴選',
-    '電影 · 劇集 · 綜藝 · 動漫 · 短劇 · 紀錄片 · 熱播榜',
-  );
   static const juchangtv = SourceSite(
     'juchangtv',
     '劇場TV',
@@ -161,7 +153,6 @@ class SourceSite {
     xykk,
     ppnix,
     sa,
-    haopian,
     juchangtv,
   ];
 
@@ -257,13 +248,6 @@ class SourceSite {
       contentKind: SourceContentKind.restricted,
     ),
     SourceSite(
-      'hsck',
-      'hsck',
-      '分類 · 搜尋 · 播放',
-      adult: true,
-      contentKind: SourceContentKind.restricted,
-    ),
-    SourceSite(
       'getav',
       'GetAV',
       '分類 · 搜尋 · 播放（需人工驗證）',
@@ -318,14 +302,20 @@ class SourceSite {
     SourceSite('ddys', '低端影視', '已停止提供新目錄；保留舊紀錄相容性'),
     SourceSite('4kcz', '廠長資源', '已停止提供新目錄；保留舊紀錄相容性'),
     // hsck123 （黃色倉庫舊入口，25img/26img) deleted outright
-    // 2026-12-20 (Chen): only hsck (hsck.la) remains, no mirror
-    // fallback and no list/authorization/search entry; identity
-    // retained so old favorites/history resolve and formally
-    // report 已停止提供， like other retired sources.
-    SourceSite('hsck123', 'hsck', '已併入 hsck 並停止提供；保留舊紀錄相容性'),
+    // 2026-12-20 (Chen), and hsck (hsck.la) deleted outright
+    // 2026-12-21 (Chen): neither appears in any list, search
+    // aggregate or authorization entry and there is no mirror
+    // fallback; identities retained so old favorites/history
+    // resolve and formally report 已停止提供， like other
+    // retired sources （蛋蛋魔法/低端影視/廠長資源）.
+    SourceSite('hsck123', 'hsck123', '已停止提供新目錄；保留舊紀錄相容性'),
+    SourceSite('hsck', 'hsck', '已停止提供新目錄；保留舊紀錄相容性'),
     // 蛋蛋魔法於 2026-12-20 依 Chen 指示直接刪除、不再修復；
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
     SourceSite('ddmf', '蛋蛋魔法', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 好片嚴選於 2026-12-21 依 Chen 指示直接刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('haopian', '好片嚴選', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -457,6 +447,37 @@ bool isPlaceholderCoverUrl(String value) {
   return false;
 }
 
+/// A cached row that is a sort-window option, not a work (Chen
+/// 2026-12-21: supjav's 熱門 Day/Week/Month tabs were harvested as
+/// cards and could persist in favorites/history). Old caches
+/// normalize away on load; a real supjav work keeps its
+/// `video/<slug>` (or legacy `<id>.html`) identity.
+bool isSortOptionJunkDrama(String source, String title, String sourceId) {
+  if (source != 'supjav') return false;
+  const sortWindowTitles = {
+    'day',
+    'week',
+    'month',
+    'today',
+    '本日',
+    '今日',
+    '本週',
+    '本月',
+  };
+  if (sortWindowTitles.contains(title.trim().toLowerCase())) return true;
+  // Identities arrive as video/<slug>, <id>.html, or the player
+  // path /zh/video/<slug>; normalize the language prefix away.
+  final id = sourceId
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'^/+|/+$'), '')
+      .replaceFirst(RegExp(r'^(zh|en|ja)/'), '');
+  if (id == 'popular' || id.startsWith('popular/')) return true;
+  // Stored identity must be a work shape; listing identities
+  // (category/…, search…) are junk rows from the same harvest.
+  return !RegExp(r'^(video/[^/]+|[^/]+\.html)$').hasMatch(id) && id.isNotEmpty;
+}
+
 String normalizedDramaCategory(String source, String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
   // Rows whose category is the source name itself （站名） carry no
@@ -470,7 +491,9 @@ String normalizedDramaCategory(String source, String category) {
     // renamed 最近加入, and 業餘/無碼 subcategories merge into
     // their big category — old cached rows normalize accordingly
     // and never resurrect the removed chips.
-    if (const {'趨勢', '今天', '本週', '本月', '最新'}.contains(compact)) {
+    if (const {'趨勢', '今天', '本週', '本月', '最新', '新發布'}.contains(compact)) {
+      // 新發布 deleted 2026-12-21 (Chen); old rows normalize to
+      // 全部 and never resurrect the chip.
       return '';
     }
     if (compact == '最近添加') return '最近加入';
@@ -499,15 +522,93 @@ String normalizedDramaCategory(String source, String category) {
     };
     if (uncensoredSubs.contains(compact.toUpperCase())) return '無碼';
   }
-  // XMOREX 日本AV retired for 最近更新 and no 全部 chip
-  // (Chen 2026-12-20): old cached rows normalize away.
-  if (source == 'xmorex' && const {'日本AV', '全部'}.contains(compact)) {
-    return '';
+  // XMOREX (Chen 2026-12-21): top level is only 最近更新/無碼/素人.
+  // 日本AV/全部 rows normalize to 最近更新, the deleted 無碼流出
+  // top chip and 無碼 subcategory rows to 無碼, and 素人
+  // subcategory rows to 素人 — subcategories live in 排序與篩選
+  // and must never become chips or work cards.
+  if (source == 'xmorex') {
+    if (const {'日本AV', '全部', '最近更新'}.contains(compact)) {
+      return '最近更新';
+    }
+    if (const {
+      '無碼流出',
+      'FC2',
+      'HEYZO',
+      '一本道',
+      'Caribbeancom',
+      'Caribbeancompr',
+      '10musume',
+      'Pacopacomama',
+      'XXX-AV',
+      '人妻斬',
+      '無碼頑皮4610',
+      '無碼頑皮0930',
+    }.contains(compact)) {
+      return '無碼';
+    }
+    if (const {
+      'SIRO',
+      'LUXU',
+      'GANA',
+      'PRESTIGEPREMIUM',
+      'S-CUTE',
+    }.contains(compact.toUpperCase())) {
+      return '素人';
+    }
+  }
+  // sex8zy subcategory rows normalize to their zone (Chen
+  // 2026-12-21: subcategories live in 排序與篩選, never chips);
+  // 小說專區 is not offered and normalizes away.
+  if (source == 'sex8zy') {
+    const sex8zyZones = {
+      '日韓無碼': '視頻一區',
+      '國產主播': '視頻一區',
+      '日韓精品': '視頻一區',
+      '歐美勁爆': '視頻一區',
+      '自拍偷拍': '視頻一區',
+      '倫理影片': '視頻一區',
+      '成人黃劇': '視頻一區',
+      '巨乳尤物': '視頻二區',
+      '顏射系列': '視頻二區',
+      '口交視頻': '視頻二區',
+      '自慰系列': '視頻二區',
+      '教師學生': '視頻二區',
+      '群P換妻': '視頻二區',
+      'AI換臉': '視頻二區',
+      '中文字幕': '視頻三區',
+      '人妻系列': '視頻三區',
+      '制服誘惑': '視頻三區',
+      '強姦亂倫': '視頻三區',
+      'AV明星': '視頻三區',
+      'SM重味': '視頻三區',
+      'AV解說': '視頻三區',
+      '吃瓜黑料': '視頻四區',
+      '酒店探花': '視頻四區',
+      '直播裸聊': '視頻四區',
+      '反差母狗': '視頻四區',
+      '顏值正義': '視頻四區',
+      '熟女少婦': '視頻四區',
+      '國產傳媒': '視頻四區',
+      '野戰車震': '視頻五區',
+      'SM調教': '視頻五區',
+      '家庭亂倫': '視頻五區',
+      '百合女同': '視頻五區',
+      '學生空姐': '視頻五區',
+      '擼管必看': '視頻五區',
+      '偷情少婦': '視頻五區',
+      '小說專區': '',
+    };
+    final zone = sex8zyZones[compact];
+    if (zone != null) return zone;
   }
   // GetAV/5lxtv/javrate junk chips from old caches normalize away
   // (Chen 2026-12-20); 4K4K is GetAV's duplicated 4K label.
   if (source == 'getav' && compact.toUpperCase() == '4K4K') return '4K';
   const verificationJunkChips = {
+    // GetAV (Chen 2026-12-21): only 有碼/無碼/AI去碼/字幕/4K are
+    // categories; AI去碼 is real now, 熱門/中文字幕/英文字幕/新作/
+    // 最新更新 and index/footer junk normalize away.
     'getav': {
       '演員',
       '題材',
@@ -521,8 +622,14 @@ String normalizedDramaCategory(String source, String category) {
       '隱私政策',
       'DMCA',
       '檢舉濫用',
-      'AI去碼',
+      '熱門',
+      '中文字幕',
+      '英文字幕',
+      '新作',
+      '最新更新',
     },
+    // 5lxtv (Chen 2026-12-21): 最新 chip deleted; 短劇 rows map to
+    // 成人短劇 below (same /ai-drama listing).
     '5lxtv': {
       '女優',
       '標籤',
@@ -536,13 +643,33 @@ String normalizedDramaCategory(String source, String category) {
       '無碼片',
       '本土國產',
       'FC2素人',
+      '最新',
     },
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
     // xo group headings / retired seed chips (Chen 2026-12-20).
     'xo': {'按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項', '最受歡迎', '字幕'},
   };
+  if (source == '5lxtv' && compact == '短劇') return '成人短劇';
   if (verificationJunkChips[source]?.contains(compact) ?? false) {
     return '';
+  }
+  // Retired hsck/hsck123 rows carry no live category; old
+  // cached rows must not resurrect a chip (Chen 2026-12-21).
+  if (source == 'hsck' || source == 'hsck123') return '';
+  // javrate (Chen 2026-12-21): only the six nav categories;
+  // nav/tag labels stored by the junk-card build （AV女優/
+  // 分類找片/最多人看/最新A片/中文字幕A片…) normalize away.
+  if (source == 'javrate') {
+    const javrateCategories = {
+      '最新更新',
+      '無碼A片',
+      '日本A片',
+      '國產AV',
+      '中文字幕',
+      '無碼破解',
+      '',
+    };
+    return javrateCategories.contains(compact) ? compact : '';
   }
   // huaduys (Chen 2026-12-20): only 中文字幕/無字幕/國產/動漫/歐美；
   // simplified site names normalize to the traditional chip and
@@ -583,7 +710,6 @@ String normalizedDramaCategory(String source, String category) {
         'ikanbot',
         'ppnix',
         'sa',
-        'haopian',
         'juchangtv',
       }.contains(source) &&
       const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}.contains(compact)) {
@@ -593,7 +719,6 @@ String normalizedDramaCategory(String source, String category) {
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇', ''},
     'sa': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', '音樂', ''},
-    'haopian': {'電影', '劇集', '綜藝', '動漫', '短劇', '紀錄片', '熱播榜', ''},
     'juchangtv': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', ''},
   };
   final generalNewMenu = generalNewMenus[source];

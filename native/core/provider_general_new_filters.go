@@ -5,8 +5,7 @@ package core
 // belong in 排序與篩選， never in the chip row). Option values are
 // the sites' own filter parameters, verified live 2026-12-20:
 // SA影視 tag_id/area/language/year/update_status/order from its
-// SSR filter payload, 好片嚴選 subcategory type ids plus
-// area/year/by path segments, 劇場TV class/area/year/by query
+// SSR filter payload, 劇場TV class/area/year/by query
 // values. ppnix filters live in its WebView catalog (the site
 // blocks native fetches), so it offers no native groups here.
 
@@ -77,27 +76,6 @@ var saTagFilters = map[string][][2]string{
 	},
 }
 
-// haopianSubTypes: subcategory vodshow type ids per main category
-// (site filter chips, verified live).
-var haopianSubTypes = map[string][][2]string{
-	"movie": {
-		{"7", "動作片"}, {"8", "喜劇片"}, {"9", "愛情片"},
-		{"10", "科幻片"}, {"11", "恐怖驚悚"}, {"12", "劇情片"},
-		{"13", "戰爭犯罪"}, {"14", "奇幻冒險"},
-	},
-	"tv": {
-		{"15", "陸劇"}, {"16", "港臺劇"}, {"17", "日韓劇"},
-		{"18", "歐美劇"}, {"19", "海外劇"},
-	},
-	"variety": {
-		{"20", "大陸綜藝"}, {"21", "港臺綜藝"}, {"22", "日韓綜藝"},
-		{"23", "歐美綜藝"},
-	},
-	"anime": {
-		{"24", "大陸動漫"}, {"25", "日本動漫"}, {"26", "歐美動漫"},
-	},
-}
-
 // juchangClasses: per-category 類型 values (site filter links;
 // values stay in the site's simplified spelling, labels display
 // traditional via the UI localizer).
@@ -126,9 +104,6 @@ var juchangClasses = map[string][]string{
 }
 
 var (
-	haopianAreas = []string{
-		"大陸", "香港", "臺灣", "美國", "韓國", "日本", "英國", "法國", "泰國",
-	}
 	juchangAreas = []string{
 		"大陆", "香港", "台湾", "美国", "韩国", "日本", "英国", "泰国",
 	}
@@ -176,21 +151,6 @@ func generalNewFilterGroups(source, category string) []catalogFilterGroup {
 			generalNewFilterGroup("order", "排序",
 				[2]string{"issue_date", "上映時間"}, [2]string{"hot", "人氣高低"},
 				[2]string{"score", "評分高低"}),
-		)
-		return groups
-	case sourceHaopian:
-		if category == "rank" {
-			return nil
-		}
-		groups := []catalogFilterGroup{}
-		if subs := haopianSubTypes[category]; len(subs) > 0 {
-			groups = append(groups, generalNewFilterGroup("type", "子分類", subs...))
-		}
-		groups = append(groups,
-			generalNewFilterGroup("area", "地區", generalNewValuePairs(haopianAreas)...),
-			generalNewYearGroup(),
-			generalNewFilterGroup("by", "排序",
-				[2]string{"time", "按最新上線"}, [2]string{"score", "按口碑評分"}),
 		)
 		return groups
 	case sourceJuchangTV:

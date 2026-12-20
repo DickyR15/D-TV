@@ -157,7 +157,6 @@ void main() {
       '小鴨看看',
       'ppnix',
       'SA影視',
-      '好片嚴選',
       '劇場TV',
       '黃豆',
       '劇果',
@@ -176,7 +175,6 @@ void main() {
       'rou',
       'XMOREX',
       'sex8zy',
-      'hsck',
       'GetAV',
       '5lxtv',
       'javrate',
@@ -188,8 +186,10 @@ void main() {
       '極速追劇',
       '低端影視',
       '廠長資源',
+      'hsck123',
       'hsck',
       '蛋蛋魔法',
+      '好片嚴選',
     ]);
     expect(SourceSite.duoduo.description, '電影 · 電視劇 · 動漫 · 綜藝');
     expect(SourceSite.ikanbot.name, '愛看機器人');

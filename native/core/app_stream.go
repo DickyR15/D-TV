@@ -710,9 +710,17 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	if session.referer != "" {
 		upstream.Header.Set("Referer", session.referer)
 	}
-	for _, name := range []string{"Range", "If-Range"} {
-		if value := request.Header.Get(name); value != "" {
-			upstream.Header.Set(name, value)
+	// PNG-wrapped segments (rou) must be fetched whole: a forwarded
+	// Range returns a partial PNG the unwrap below cannot decode,
+	// and the player receives image bytes instead of TS (seek /
+	// probe requests carry Range even for HLS segments).
+	pngWrappedSegment := asset.kind == "segment" &&
+		strings.HasSuffix(strings.ToLower(upstream.URL.Path), ".png")
+	if !pngWrappedSegment {
+		for _, name := range []string{"Range", "If-Range"} {
+			if value := request.Header.Get(name); value != "" {
+				upstream.Header.Set(name, value)
+			}
 		}
 	}
 	response, err := stream.nativeRequest(upstream, session.standardHTTP)
@@ -803,12 +811,26 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		_, _ = io.WriteString(writer, session.lanPlaylist(request, rewritten))
 		return
 	}
+	// rou wraps each TS segment in a PNG "roUd" chunk; unwrap it
+	// before the player sees the bytes. Detection is by PNG magic
+	// as well as content type / .png path, so a mirror serving the
+	// wrapped segment as octet-stream (or a renamed path) still
+	// unwraps instead of feeding the player image bytes. A Range
+	// request for a .png segment was fetched whole above, so it
+	// unwraps too; other Range responses pass through untouched.
+	// Non-wrapped PNGs fall through with their original body.
+	peekPNG := false
 	if asset.kind == "segment" && request.Method == http.MethodGet &&
-		response.StatusCode == http.StatusOK && request.Header.Get("Range") == "" &&
-		(strings.Contains(contentType, "image/png") || strings.HasSuffix(strings.ToLower(finalURL.Path), ".png")) {
-		// rou wraps each TS segment in a PNG "roUd" chunk; unwrap it
-		// before the player sees the bytes. Non-wrapped PNGs fall
-		// through with their original body.
+		response.StatusCode == http.StatusOK {
+		if magic, peekErr := reader.Peek(8); peekErr == nil &&
+			len(magic) == 8 && magic[0] == 0x89 && string(magic[1:4]) == "PNG" {
+			peekPNG = true
+		}
+	}
+	if asset.kind == "segment" && request.Method == http.MethodGet &&
+		response.StatusCode == http.StatusOK &&
+		(request.Header.Get("Range") == "" || pngWrappedSegment) &&
+		(peekPNG || strings.Contains(contentType, "image/png") || strings.HasSuffix(strings.ToLower(finalURL.Path), ".png")) {
 		raw, readErr := io.ReadAll(io.LimitReader(reader, 64<<20))
 		if readErr == nil {
 			if unwrapped, ok := unpackPNGWrapped(raw); ok {

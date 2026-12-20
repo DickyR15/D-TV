@@ -162,7 +162,6 @@ void main() {
         'xykk',
         'ppnix',
         'sa',
-        'haopian',
         'juchangtv',
       ]);
       expect(store.permittedSources.length, SourceSite.values.length);

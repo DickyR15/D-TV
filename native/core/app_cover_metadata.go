@@ -192,11 +192,11 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, err = d.fetchIkanbotCoverDetail(ctx, id)
 	case sourceMissAV:
 		fresh, _, err = d.fetchAdultDetail(ctx, source, id)
-	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceJuchangTV:
 		fresh, _, err = d.fetchGeneralNewDetail(ctx, source, id)
 	case sourceJable:
 		fresh, _, err = d.fetchJableDetail(ctx, id)
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		fresh, _, err = d.fetchNewSourceDetail(ctx, source, id)
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		fresh, _, err = d.fetchExtraAdultDetail(ctx, source, id)
@@ -426,13 +426,13 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceMissAV:
 		fresh, _, err := d.fetchAdultDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
-	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceJuchangTV:
 		fresh, _, err := d.fetchGeneralNewDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceJable:
 		fresh, _, err := d.fetchJableDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		fresh, _, err := d.fetchNewSourceDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:

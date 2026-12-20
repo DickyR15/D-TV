@@ -217,7 +217,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   String get _searchHint => searchPlaceholderForSources(_group.sources);
 
-  String get _category => _categorySelections[_group.id] ?? '';
+  String get _category {
+    final stored = _categorySelections[_group.id] ?? '';
+    // XMOREX has no 全部 chip (Chen 2026-12-21: top level is only
+    // 最近更新/無碼/素人）: an empty/legacy selection lands on
+    // 最近更新 instead of an unlabelled 全部 catalog.
+    if (stored.isEmpty &&
+        _group.sources.length == 1 &&
+        _group.sources.single.id == 'xmorex') {
+      return 'category:最近更新';
+    }
+    return stored;
+  }
+
+  bool get _isXMOREXCatalog =>
+      _group.sources.length == 1 && _group.sources.single.id == 'xmorex';
   bool get _isDuoduoCatalog =>
       _group.sources.length == 1 && _group.sources.single.id == 'duoduo';
 
@@ -230,9 +244,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       : '';
 
   /// Single-source catalog whose filters are remote (manifest presets,
-  /// Duoduo's verified year/area/class, and SA影視/好片嚴選/劇場TV
-  /// subcategories — Chen 2026-12-20): selections are sent to the
-  /// host and changing them reloads the catalog.
+  /// Duoduo's verified year/area/class, SA影視/劇場TV
+  /// subcategories — Chen 2026-12-20 — and XMOREX 素人/無碼 plus
+  /// sex8zy zone subcategories — Chen 2026-12-21): selections are
+  /// sent to the host and changing them reloads the catalog.
   String get _remoteFilterSource => _manifestFilterSource.isNotEmpty
       ? _manifestFilterSource
       : _isDuoduoCatalog
@@ -240,8 +255,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       : _group.sources.length == 1 &&
             const {
               'sa',
-              'haopian',
               'juchangtv',
+              'xmorex',
+              'sex8zy',
             }.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
@@ -284,7 +300,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String get _displayCategory =>
       _showRecommendations ? _recommendationCategory : _category;
   List<CatalogCategory> get _displayCategories => [
-    CatalogCategory.all,
+    // XMOREX top level is only 最近更新/無碼/素人 (Chen
+    // 2026-12-21): no 全部 chip duplicating 最近更新.
+    if (!_isXMOREXCatalog) CatalogCategory.all,
     if (_group.id == 'hongguo')
       const CatalogCategory(_recommendationCategory, '推薦'),
     ..._categories.where((entry) => entry.id.isNotEmpty),

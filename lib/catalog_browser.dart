@@ -61,25 +61,59 @@ bool suppressedCategoryChip(String source, String displayName) {
   String compactId(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
   if (compactId(displayName) == compactId(source)) return true;
-  // The menu category 全部 already loads must not reappear as its
-  // own chip from cached rows or a stored selection （全部/最新同
-  // 目錄）: 7MMTV 中字AV and legacy hsck123 國產新片 are their
-  // source's 全部 catalog. sex8zy 視頻一區 and hsck 麻豆 are real
-  // chips since 2026-12-20 （全部 aggregates every zone/category),
-  // and XMOREX 日本AV was retired for 最近更新 (Chen 2026-12-20):
-  // old cached rows must not resurrect it.
+  // Retired category names must not reappear as chips from cached
+  // rows or a stored selection. sex8zy 視頻一區 is a
+  // real chip since 2026-12-20 （全部 aggregates every
+  // zone), 7MMTV 中字AV is a real chip since 2026-12-21
+  // （全部 aggregates its six categories), and XMOREX 日本AV was
+  // retired for 最近更新: old cached rows must not resurrect them.
   const defaultCatalogChips = {
-    // 123AV: 趨勢 (and its 今天/本週/本月 windows) deleted and
-    // 最近添加 renamed 最近加入 (Chen 2026-12-20); these names
-    // only arrive from old caches/selections and must not
-    // reappear as chips. 全部 = /tw/all, distinct from 新發布.
-    '123av': {'最新', '趨勢', '今天', '本週', '本月', '最近添加'},
-    '7mmtv': {'中字AV'},
+    // 123AV: 趨勢 (and its 今天/本週/本月 windows) and 新發布
+    // deleted, 最近添加 renamed 最近加入 (Chen 2026-12-20/21);
+    // these names only arrive from old caches/selections and must
+    // not reappear as chips. 全部 = /tw/all.
+    '123av': {'最新', '趨勢', '今天', '本週', '本月', '最近添加', '新發布'},
     'hsck123': {'國產新片', '国产新片'},
-    'xmorex': {'日本AV', '全部'},
+    // XMOREX (Chen 2026-12-21): top level is only 最近更新/無碼/
+    // 素人; 無碼流出 and the 素人/無碼 subcategory names live in
+    // 排序與篩選 and must never chip or become work cards.
+    'xmorex': {
+      '日本AV',
+      '全部',
+      '無碼流出',
+      'SIRO',
+      'LUXU',
+      'GANA',
+      'PRESTIGE PREMIUM',
+      'S-CUTE',
+      'FC2',
+      'HEYZO',
+      '一本道',
+      'Caribbeancom',
+      'Caribbeancompr',
+      '10musume',
+      'Pacopacomama',
+      'XXX-AV',
+      '人妻斬',
+      '無碼頑皮4610',
+      '無碼頑皮0930',
+    },
+    // sex8zy zone subcategories live in 排序與篩選 (Chen
+    // 2026-12-21), never as chips; 小說專區 is not offered at all.
+    'sex8zy': {
+      '日韓無碼', '國產主播', '日韓精品', '歐美勁爆', '自拍偷拍', '倫理影片', '成人黃劇',
+      '巨乳尤物', '顏射系列', '口交視頻', '自慰系列', '教師學生', '群P換妻', 'AI換臉',
+      '中文字幕', '人妻系列', '制服誘惑', '強姦亂倫', 'AV明星', 'SM重味', 'AV解說',
+      '吃瓜黑料', '酒店探花', '直播裸聊', '反差母狗', '顏值正義', '熟女少婦', '國產傳媒',
+      '野戰車震', 'SM調教', '家庭亂倫', '百合女同', '學生空姐', '擼管必看', '偷情少婦',
+      '小說專區',
+    },
     // GetAV/5lxtv/javrate nav+footer junk harvested as chips by
     // the generic extraction (Chen 2026-12-20 screenshots); old
     // cached rows must not resurrect them.
+    // GetAV (Chen 2026-12-21): only 有碼/無碼/AI去碼/字幕/4K chip.
+    // AI去碼 is a real category now; 熱門/中文字幕/英文字幕/新作/
+    // 最新更新 and the index/footer junk normalize away.
     'getav': {
       '演員',
       '題材',
@@ -93,9 +127,16 @@ bool suppressedCategoryChip(String source, String displayName) {
       '隱私政策',
       'DMCA',
       '檢舉濫用',
-      'AI去碼',
       '4K4K',
+      '熱門',
+      '中文字幕',
+      '英文字幕',
+      '新作',
+      '最新更新',
     },
+    // 5lxtv (Chen 2026-12-21): exactly the 18 /channels categories
+    // in site order; 最新/短劇 chips are deleted （短劇's listing is
+    // 成人短劇） and nav junk never chips.
     '5lxtv': {
       '女優',
       '標籤',
@@ -109,6 +150,8 @@ bool suppressedCategoryChip(String source, String displayName) {
       '無碼片',
       '本土國產',
       'FC2素人',
+      '最新',
+      '短劇',
     },
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
     // xo group headings / retired seed chips (Chen 2026-12-20).
@@ -125,7 +168,6 @@ bool suppressedCategoryChip(String source, String displayName) {
         'duoduo',
         'ppnix',
         'sa',
-        'haopian',
         'juchangtv',
       }.contains(source) &&
       junk.contains(displayName)) {
@@ -148,7 +190,6 @@ bool suppressedCategoryChip(String source, String displayName) {
   if (const {
         'xmorex',
         'sex8zy',
-        'hsck',
         'getav',
         '5lxtv',
         'javrate',
@@ -162,10 +203,13 @@ bool suppressedCategoryChip(String source, String displayName) {
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇'},
     'sa': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', '音樂'},
-    'haopian': {'電影', '劇集', '綜藝', '動漫', '短劇', '紀錄片', '熱播榜'},
     'juchangtv': {'電影', '電視劇', '綜藝', '動漫', '紀錄片'},
-    // huaduys (Chen 2026-12-20 screenshot): only these five chips.
+    // huaduys (Chen 2026-12-20 screenshot): only these five chips;
+    // subcategories live in 排序與篩選， never as chips.
     'huaduys': {'中文字幕', '無字幕', '國產', '動漫', '歐美'},
+    // javrate (Chen 2026-12-21): only these six chips; nav/tag
+    // labels from old caches must not resurrect.
+    'javrate': {'最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'},
   };
   final generalNewMenu = generalNewMenus[source];
   if (generalNewMenu != null) {
@@ -487,12 +531,10 @@ class CatalogBrowser {
       'rou',
       'xmorex',
       'sex8zy',
-      'hsck',
       // Fixed native menus: local row categories must never add
       // chips beside the menu.
       'ppnix',
       'sa',
-      'haopian',
       'juchangtv',
     };
     final names = <String>{
@@ -579,6 +621,11 @@ class CatalogBrowser {
     if (storedName == '最近添加' &&
         group.sources.any((source) => source.id == '123av')) {
       category = 'category:最近加入';
+    } else if (storedName == '無碼流出' &&
+        group.sources.any((source) => source.id == 'xmorex')) {
+      // Deleted XMOREX top chip (Chen 2026-12-21) lands on its
+      // parent 無碼 instead of downgrading to 最近更新.
+      category = 'category:無碼';
     } else if (storedName.isNotEmpty &&
         group.sources.every(
           (source) => suppressedCategoryChip(source.id, storedName),
@@ -840,7 +887,6 @@ class CatalogBrowser {
                       'fourkvm',
                       'xykk',
                       'sa',
-                      'haopian',
                       'juchangtv',
                     }.contains(source))
             ? await repository.catalogWithSort(
@@ -856,7 +902,6 @@ class CatalogBrowser {
                       'fourkvm',
                       'xykk',
                       'sa',
-                      'haopian',
                       'juchangtv',
                     }.contains(source)
                     ? filters

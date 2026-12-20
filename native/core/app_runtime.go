@@ -811,8 +811,18 @@ func nativeDispatch(input nativeInput) (any, error) {
 		if source == sourceDuoduo {
 			return map[string]any{"items": duoduoFilterGroups()}, nil
 		}
+		if source == sourceXMOREX || source == sourceSex8zy {
+			// XMOREX 素人/無碼 and sex8zy zone subcategories for
+			// the 排序與篩選 panel (Chen 2026-12-21); they are
+			// never chips or work cards.
+			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
+				return nil, errors.New("內容分類無效")
+			}
+			return map[string]any{"items": newSourceFilterGroups(
+				source, strings.TrimSpace(input.Category))}, nil
+		}
 		if isGeneralNewSource(source) {
-			// SA影視/好片嚴選/劇場TV subcategory/genre/area/year
+			// SA影視/劇場TV subcategory/genre/area/year
 			// groups for the 排序與篩選 panel (Chen 2026-12-20);
 			// ppnix offers none natively (WebView catalog).
 			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
@@ -920,6 +930,17 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			return nativeCatalogResult{}, errors.New(manifestSourceName(source) + "篩選選項無效")
 		}
 	}
+	newSourceFilters := map[string]string{}
+	if (source == sourceXMOREX || source == sourceSex8zy) && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				newSourceFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validNewSourceFilters(source, newSourceFilters) {
+			return nativeCatalogResult{}, errors.New(newSourceName(source) + "篩選選項無效")
+		}
+	}
 	generalFilters := map[string]string{}
 	if isGeneralNewSource(source) && query == "" {
 		for key, value := range input.Filters {
@@ -944,7 +965,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	bypassUnsortedDuoduoCache :=
 		source == sourceDuoduo && query == "" && (duoduoSort != "hits" || len(duoduoFilters) > 0) ||
-			len(manifestFilters) > 0 || len(generalFilters) > 0
+			len(manifestFilters) > 0 || len(generalFilters) > 0 ||
+		len(newSourceFilters) > 0
 	if query == "" && !bypassUnsortedDuoduoCache {
 		if retried, err := engine.retryCatalogSave(); retried {
 			cached := engine.nativeCached(cacheKey)
@@ -1206,15 +1228,15 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
 	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
-		items, result.HasMore, err = d.fetchNewSourceCatalog(ctx, source, page, category, "")
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
+		items, result.HasMore, err = d.fetchNewSourceCatalogFiltered(ctx, source, page, category, "", newSourceFilters)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
 	case sourceIkanBot:
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
 	case sourceJable:
 		items, result.HasMore, err = d.fetchBlockedSourceCatalog(ctx, source, page, category, "")
-	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceJuchangTV:
 		items, result.HasMore, err = d.fetchGeneralNewCatalog(ctx, source, page, category, "", generalFilters)
 	case sourceChaoliu:
 		items, result.HasMore, err = d.fetchChaoliuCatalogPage(ctx, page, category, "")
@@ -1320,13 +1342,13 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		)
 	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		raw, chapters, err = engine.downloader.fetchNewSourceDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:
 		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)
-	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceJuchangTV:
 		raw, chapters, err = engine.downloader.fetchGeneralNewDetail(ctx, source, sourceID)
 	case sourceJable:
 		raw, chapters, err = engine.downloader.fetchJableDetail(ctx, sourceID)

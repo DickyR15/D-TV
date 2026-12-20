@@ -808,12 +808,21 @@ void main() {
     });
     expect(drama.category, '連續劇');
   });
-  test('2026-12-20 general batch keeps fixed menus, ddmf deleted', () {
+  test('2026-12-20 general batch keeps fixed menus, ddmf/haopian deleted', () {
     // 蛋蛋魔法 deleted outright (Chen 2026-12-20): retired identity
     // only, never a primary/catalog entry.
     expect(SourceSite.isLegacyRecordOnly('ddmf'), isTrue);
     expect(SourceSite.primaryValues.any((site) => site.id == 'ddmf'), isFalse);
     expect(SourceSite.byId('ddmf').name, '蛋蛋魔法');
+    // 好片嚴選 deleted outright (Chen 2026-12-21): retired
+    // identity only, never a primary/catalog/search entry.
+    expect(SourceSite.isLegacyRecordOnly('haopian'), isTrue);
+    expect(
+      SourceSite.primaryValues.any((site) => site.id == 'haopian'),
+      isFalse,
+    );
+    expect(SourceSite.byId('haopian').name, '好片嚴選');
+    expect(SourceSite.byId('haopian').pagedSearch, isFalse);
     // ppnix chips: only 全部/電影/電視劇； 熱門電影 deleted and
     // genre/area filters never chip (Chen screenshot).
     for (final chip in ['熱門電影', '首頁', '喜劇', '動作', '中國大陸', '2026']) {
@@ -822,15 +831,11 @@ void main() {
     for (final chip in ['電影', '電視劇']) {
       expect(suppressedCategoryChip('ppnix', chip), isFalse, reason: chip);
     }
-    // SA/好片嚴選/劇場TV main categories per Chen screenshots.
+    // SA/劇場TV main categories per Chen screenshots.
     for (final chip in ['電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', '音樂']) {
       expect(suppressedCategoryChip('sa', chip), isFalse, reason: chip);
     }
     expect(suppressedCategoryChip('sa', '連續劇'), isTrue);
-    for (final chip in ['電影', '劇集', '綜藝', '動漫', '短劇', '紀錄片', '熱播榜']) {
-      expect(suppressedCategoryChip('haopian', chip), isFalse, reason: chip);
-    }
-    expect(suppressedCategoryChip('haopian', '電視劇'), isTrue);
     for (final chip in ['電影', '電視劇', '綜藝', '動漫', '紀錄片']) {
       expect(suppressedCategoryChip('juchangtv', chip), isFalse, reason: chip);
     }
@@ -846,12 +851,31 @@ void main() {
     expect(normalizedDramaCategory('huaduys', '动漫'), '動漫');
     expect(normalizedDramaCategory('huaduys', '国产'), '國產');
     expect(normalizedDramaCategory('huaduys', '排行榜'), '');
+    // huaduys subcategories are 排序與篩選 options: old cached
+    // rows normalize away and never chip (Chen 2026-12-21).
+    for (final chip in ['中字無碼', '糖心Vlog', '國產傳媒', 'AI短劇']) {
+      expect(suppressedCategoryChip('huaduys', chip), isTrue, reason: chip);
+      expect(normalizedDramaCategory('huaduys', chip), '', reason: chip);
+    }
+    // javrate: only the six nav categories chip; nav/tag labels
+    // from the junk-card build normalize away (Chen 2026-12-21).
+    for (final chip in ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解']) {
+      expect(suppressedCategoryChip('javrate', chip), isFalse, reason: chip);
+      expect(normalizedDramaCategory('javrate', chip), chip, reason: chip);
+    }
+    for (final chip in ['AV女優', '分類找片', '最多人看', '最新A片', '中文字幕A片']) {
+      expect(suppressedCategoryChip('javrate', chip), isTrue, reason: chip);
+      expect(normalizedDramaCategory('javrate', chip), '', reason: chip);
+    }
+    // Retired hsck/hsck123 categories never resurrect.
+    expect(normalizedDramaCategory('hsck', '麻豆'), '');
+    expect(normalizedDramaCategory('hsck123', '國產新片'), '');
     // 動漫 display rule covers every source chip (Chen 2026-12-20).
     expect(categoryName('動漫', source: 'huaduys'), '動漫');
     expect(categoryName('动漫', source: 'hongguo'), '動漫');
     expect(categoryName('動畫', source: 'hongguo'), '動漫');
     expect(categoryName('日本動畫', source: 'ikanbot'), '日本動畫');
-    for (final id in ['ppnix', 'sa', 'haopian', 'juchangtv']) {
+    for (final id in ['ppnix', 'sa', 'juchangtv']) {
       expect(
         SourceSite.byId(id).contentKind,
         SourceContentKind.normal,
@@ -879,14 +903,14 @@ void main() {
     // including from old cached rows.
     const restricted = {
       'hsck123': ['hsck123', '國產新片'],
-      '123av': ['123AV', '最新', '趨勢', '今天', '本週', '本月', '最近添加'],
-      '7mmtv': ['7MMTV', '中字AV'],
+      '123av': ['123AV', '最新', '趨勢', '今天', '本週', '本月', '最近添加', '新發布'],
+      '7mmtv': ['7MMTV'],
       'rou': ['rou'],
-      'xmorex': ['XMOREX', '日本AV', '全部'],
-      'sex8zy': ['sex8zy'],
+      'xmorex': ['XMOREX', '日本AV', '全部', '無碼流出', 'SIRO', 'FC2', '一本道'],
+      'sex8zy': ['sex8zy', '日韓無碼', '小說專區'],
       'hsck': ['hsck'],
-      'getav': ['GetAV'],
-      '5lxtv': ['5lxtv'],
+      'getav': ['GetAV', '熱門', '中文字幕', '演員'],
+      '5lxtv': ['5lxtv', '最新', '短劇'],
       'javrate': ['javrate'],
       'huaduys': ['huaduys'],
       'xo': ['xo'],
@@ -912,30 +936,49 @@ void main() {
     expect(suppressedCategoryChip('supjav', '最新'), isFalse);
     expect(suppressedCategoryChip('hongguo', '123AV'), isFalse);
     expect(normalizedDramaCategory('123av', '有碼'), '有碼');
-    // Chen 2026-12-20: chips are 新發布/熱門/最近加入/業餘/無碼
-    // (no 趨勢/今天/本週/本月/最近添加/站名); old cached rows
-    // normalize: 趨勢系列消失、最近添加→最近加入、子分類併入大分類.
-    for (final chip in ['新發布', '熱門', '最近加入', '業餘', '無碼']) {
+    // Chen 2026-12-20/21: chips are 熱門/最近加入/業餘/有碼/無碼/
+    // 無碼洩露 (no 趨勢/今天/本週/本月/最近添加/新發布/站名); old
+    // cached rows normalize: 趨勢/新發布消失、最近添加→最近加入、
+    // 子分類併入大分類.
+    for (final chip in ['熱門', '最近加入', '業餘', '有碼', '無碼', '無碼洩露']) {
       expect(suppressedCategoryChip('123av', chip), isFalse, reason: chip);
     }
     expect(categoryName('最近添加', source: '123av'), '最近加入');
     expect(normalizedDramaCategory('123av', '趨勢'), '');
+    expect(normalizedDramaCategory('123av', '新發布'), '');
     expect(normalizedDramaCategory('123av', '今天'), '');
     expect(normalizedDramaCategory('123av', '最近添加'), '最近加入');
-    // sex8zy 一區 / hsck 麻豆 are real chips （全部 aggregates all
-    // zones/categories, Chen 2026-12-20); XMOREX chips are
-    // 最近更新/無碼流出/無碼/素人 with 日本AV retired.
+    // sex8zy 一區 is a real chip （全部 aggregates all
+    // zones, Chen 2026-12-20); XMOREX top level is only
+    // 最近更新/無碼/素人 (Chen 2026-12-21, 無碼流出 deleted into
+    // 排序與篩選); 7MMTV 中字AV/無碼破解 are real chips （全部
+    // aggregates its six categories).
     for (final chip in ['視頻一區', '視頻二區', '視頻三區', '視頻四區', '視頻五區']) {
       expect(suppressedCategoryChip('sex8zy', chip), isFalse, reason: chip);
     }
-    for (final chip in ['麻豆', '中字', '國產', '歐美', '日韓']) {
-      expect(suppressedCategoryChip('hsck', chip), isFalse, reason: chip);
-    }
-    for (final chip in ['最近更新', '無碼流出', '無碼', '素人']) {
+    for (final chip in ['最近更新', '無碼', '素人']) {
       expect(suppressedCategoryChip('xmorex', chip), isFalse, reason: chip);
     }
-    expect(normalizedDramaCategory('xmorex', '日本AV'), '');
-    expect(normalizedDramaCategory('xmorex', '全部'), '');
+    for (final chip in ['無碼破解', '中字AV', '有碼AV', '素人AV', '無碼AV', '國產影片']) {
+      expect(suppressedCategoryChip('7mmtv', chip), isFalse, reason: chip);
+    }
+    expect(normalizedDramaCategory('xmorex', '日本AV'), '最近更新');
+    expect(normalizedDramaCategory('xmorex', '全部'), '最近更新');
+    expect(normalizedDramaCategory('xmorex', '無碼流出'), '無碼');
+    expect(normalizedDramaCategory('xmorex', 'SIRO'), '素人');
+    expect(normalizedDramaCategory('xmorex', 'FC2'), '無碼');
+    expect(normalizedDramaCategory('sex8zy', '日韓無碼'), '視頻一區');
+    expect(normalizedDramaCategory('sex8zy', '偷情少婦'), '視頻五區');
+    expect(normalizedDramaCategory('sex8zy', '小說專區'), '');
+    // GetAV only 有碼/無碼/AI去碼/字幕/4K; 5lxtv 最新 deleted,
+    // 短劇 rows map to 成人短劇 (Chen 2026-12-21).
+    for (final chip in ['有碼', '無碼', 'AI去碼', '字幕', '4K']) {
+      expect(suppressedCategoryChip('getav', chip), isFalse, reason: chip);
+    }
+    expect(normalizedDramaCategory('getav', 'AI去碼'), 'AI去碼');
+    expect(normalizedDramaCategory('getav', '熱門'), '');
+    expect(normalizedDramaCategory('5lxtv', '最新'), '');
+    expect(normalizedDramaCategory('5lxtv', '短劇'), '成人短劇');
     expect(normalizedDramaCategory('123av', 'SIRO'), '業餘');
     expect(normalizedDramaCategory('123av', '200GANA'), '業餘');
     expect(normalizedDramaCategory('123av', 'FC2'), '無碼');

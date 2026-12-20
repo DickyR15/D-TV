@@ -35,23 +35,20 @@ var nativeAICategories = []nativeCategory{
 // verified and the source is deleted rather than shipped broken), or
 // Chen directed deletion instead of further repair (ddys/4kcz,
 // 2026-12-20), or the source was merged into another entry and
-// deleted outright with no mirror fallback (hsck123 → hsck,
-// 2026-12-20; its provider code is gone, only identity remains),
-// or deleted outright instead of further repair （蛋蛋魔法，
-// 2026-12-20).
+// deleted outright with no mirror fallback (hsck123 2026-12-20
+// and hsck 2026-12-21; their provider code is gone, only
+// identity remains), or deleted outright instead of further
+// repair （蛋蛋魔法 2026-12-20; 好片嚴選 2026-12-21).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123, sourceDDMF:
+	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123, sourceHSck, sourceDDMF, sourceHaopian:
 		return true
 	}
 	return false
 }
 
 func retiredSourceError(source string) error {
-	if canonicalProviderSource(source) == sourceHSck123 {
-		return errors.New("hsck123 已併入 hsck 並停止提供，僅保留舊紀錄相容性")
-	}
-	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceDDMF: "蛋蛋魔法"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -67,30 +64,34 @@ func nativeCatalogKey(source, category string) string {
 		// rows) are never read back as a chip or selection.
 		category = normalizeAV123Category(category)
 	}
-	// Retired sex8zy zone ids (2-5) and hsck display names share
-	// the real type id's cache entry, so an old selection reads
-	// and writes the same catalog as the current chip. Note the
-	// pre-merge sex8zy/hsck 全部 cache (key = source) held only
-	// 一區/麻豆 rows; it expires by TTL and the aggregate refills
-	// it, never the other way around.
+	// Retired sex8zy zone ids (2-5) share the real type id's
+	// cache entry, so an old selection reads and writes the same
+	// catalog as the current chip. Note the pre-merge sex8zy
+	// 全部 cache (key = source) held only 一區 rows; it expires
+	// by TTL and the aggregate refills it, never the other way
+	// around.
 	if isGeneralNewSource(source) {
 		// Legacy category ids share the semantic id's cache entry.
 		category = generalNewNormalizeCategory(source, category)
 	}
 	switch source {
+	case source7MMTV:
+		// Display names share the section slug's cache entry.
+		// The pre-2026-12-21 全部 key held only 中字AV rows; the
+		// aggregate refills it, never the other way around.
+		category = normalize7MMTVCategory(category)
 	case sourceSex8zy:
 		category = normalizeSex8zyCategory(category)
-	case sourceHSck:
-		category = normalizeHSckCategory(category)
 	case sourceXMOREX:
-		// Retired 日本AV selection shares the 最近更新 (empty
-		// category) cache entry; the old homepage-全部 rows under
-		// the same key expire by TTL.
+		// Retired 日本AV/全部/empty selections and the deleted
+		// 無碼流出 top chip share their current catalog's cache
+		// entry （最近更新/無碼）; old rows under retired keys are
+		// never read back.
 		category = normalizeXMOREXCategory(category)
 	}
 	// 全部 and the source's default menu category are the same
-	// catalog (123AV 全部 = 最新）: one cache entry, so posters and
-	// rows can never diverge between the two selections.
+	// catalog when a source aliases them: one cache entry, so
+	// posters and rows can never diverge between the selections.
 	if category != "" && category == newSourceDefaultCategory(source) {
 		category = ""
 	}
@@ -145,11 +146,11 @@ func validNativeCategory(source, category string) bool {
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
-	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceJuchangTV:
 		return validGeneralNewCategory(source, category)
 	case sourceJable:
 		return validJableCategory(category)
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		return validNewSourceCategory(source, category)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		return validAdultProviderCategory(source, category)
@@ -177,7 +178,7 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return all, nil
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
-	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceJuchangTV:
 		return append(all, generalNewCategories(source)...), nil
 	case sourceJable:
 		return append(all, jableCategories()...), nil
@@ -192,12 +193,14 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		}
 		return append(all, categories...), nil
 	case sourceXMOREX:
-		// No 全部 chip (Chen 2026-12-20): 最近更新 is the default
-		// catalog and the first chip, in the specified order.
+		// No 全部 chip (Chen 2026-12-21): top level is only
+		// 最近更新/無碼/素人， subcategories in 排序與篩選.
 		return newSourceCategories(source), nil
-	case sourceAV123, source7MMTV, sourceRou, sourceSex8zy, sourceHSck:
-		// Drop the default category from the menu: 全部 already
-		// loads it, so its chip （最新/中字AV/…) only duplicated 全部.
+	case sourceAV123, source7MMTV, sourceRou, sourceSex8zy:
+		// Drop the default category from the menu when 全部
+		// already loads it, so its chip only duplicated 全部.
+		// (No current source aliases 全部; 7MMTV 全部 aggregates
+		// and 中字AV keeps its chip, Chen 2026-12-21.)
 		defaultCategory := newSourceDefaultCategory(source)
 		for _, category := range newSourceCategories(source) {
 			if category.ID != defaultCategory {

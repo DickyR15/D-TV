@@ -106,7 +106,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceHSck, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
 		return true
 	default:
 		return false
@@ -331,7 +331,7 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceChaoliu:
 		drama, chapters, err := d.fetchChaoliuDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		drama, chapters, err := d.fetchNewSourceDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceMissAV, sourcePPP, sourceMadou, source91Porna:
@@ -340,7 +340,7 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceIkanBot:
 		drama, chapters, err := d.fetchIkanbotDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceJuchangTV:
 		drama, chapters, err := d.fetchGeneralNewDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceJable:

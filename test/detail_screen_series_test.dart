@@ -428,7 +428,6 @@ void main() {
       'xykk',
       'ppnix',
       'sa',
-      'haopian',
       'juchangtv',
     };
     for (final id in supported) {

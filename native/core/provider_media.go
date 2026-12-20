@@ -64,7 +64,7 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = ddysBaseURL
 	case sourceCZ:
 		fallback = czBaseURL
-	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceJuchangTV:
 		fallback = generalNewBaseURL(source)
 	case sourceJable:
 		fallback = jableBaseURL
@@ -78,8 +78,6 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = xmorexBaseURL
 	case sourceSex8zy:
 		fallback = sex8zyBaseURLs[0]
-	case sourceHSck:
-		fallback = hsckBaseURL
 	case sourceGetAV:
 		fallback = getavBaseURL
 	case source5lxtv:

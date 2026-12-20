@@ -71,7 +71,7 @@ class LocalProfile {
     const newPrimarySources = {
       'xykk',
       // 2026-12-20 general batch.
-      'ppnix', 'sa', 'haopian', 'juchangtv',
+      'ppnix', 'sa', 'juchangtv',
     };
     if (!admin) {
       final otherPrimaries = SourceSite.primaryValues

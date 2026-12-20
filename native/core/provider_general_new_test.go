@@ -8,7 +8,7 @@ import (
 
 // Fixture tests for the 2026-12-20 general batch. Shapes come from
 // the probe notes and the live-site evidence of 2026-12-20 (SA
-// Nuxt payload, 好片嚴選 hp-card markup, 劇場TV /v/ + /p/ routes);
+// Nuxt payload, 劇場TV /v/ + /p/ routes);
 // live catalog/playback stays pending Chen's device verification.
 
 func TestGeneralNewCategories(t *testing.T) {
@@ -17,7 +17,6 @@ func TestGeneralNewCategories(t *testing.T) {
 	want := map[string][]string{
 		sourcePPNix:     {"電影", "電視劇"},
 		sourceSA:        {"電影", "電視劇", "綜藝", "動漫", "紀錄片", "短劇", "音樂"},
-		sourceHaopian:   {"電影", "劇集", "綜藝", "動漫", "短劇", "紀錄片", "熱播榜"},
 		sourceJuchangTV: {"電影", "電視劇", "綜藝", "動漫", "紀錄片"},
 	}
 	for source, names := range want {
@@ -50,8 +49,6 @@ func TestGeneralNewCategories(t *testing.T) {
 	// Legacy stored category ids normalize to the semantic ids.
 	legacy := []struct{ source, in, out string }{
 		{sourceSA, "series", "tv"},
-		{sourceHaopian, "1", "movie"}, {sourceHaopian, "5", "documentary"},
-		{sourceHaopian, "6", "short"},
 		{sourceJuchangTV, "1", "movie"}, {sourceJuchangTV, "20", "documentary"},
 	}
 	for _, tc := range legacy {
@@ -183,55 +180,28 @@ func TestSAGarbageCardNotCatalogSuccess(t *testing.T) {
 	}
 }
 
-func TestParseHaopianCards(t *testing.T) {
-	// Homepage hero: 影片詳情/豆瓣 anchors share the detail id with
-	// the real hp-card (Chen: titles became 影片詳情）. The card's
-	// own title must win.
-	body := `<div class="hp-hero"><a href="/tw/voddetail/31866.html">影片詳情</a>
-<a href="/tw/voddetail/31866.html">豆瓣 8.4</a></div>
-<a class="hp-card-poster" href="/tw/voddetail/31866.html" title="好片範例劇">
-<img src="https://img.example/h31866.jpg" alt="好片範例劇封面圖"></a>
-<div class="hp-card-title">好片範例劇</div>`
-	items := parseGeneralNewCards(sourceHaopian, body, "tv")
-	if len(items) != 1 || items[0].SourceID != "31866" ||
-		items[0].Title != "好片範例劇" || items[0].Cover != "https://img.example/h31866.jpg" ||
-		items[0].CategoryName != "劇集" {
-		t.Fatalf("haopian cards = %+v", items)
+func TestHaopianDeletedRetired(t *testing.T) {
+	// 好片嚴選 deleted outright 2026-12-21 (Chen): no entry,
+	// provider, search aggregation, authorization, TMDB cast or
+	// season lookup; old records keep retired identity with a
+	// formal notice, mirroring 蛋蛋魔法.
+	if isGeneralNewSource(sourceHaopian) || nativePrimarySource(sourceHaopian) ||
+		genericSeriesSeasonSource(sourceHaopian) || tmdbCastEligibleSource(sourceHaopian) {
+		t.Fatal("haopian must not be an active source")
 	}
-	if got := generalNewDetailURLs(sourceHaopian, "31866")[0]; got !=
-		"https://haopianwang.com/tw/voddetail/31866.html" {
-		t.Fatalf("haopian detail urls = %v", generalNewDetailURLs(sourceHaopian, "31866"))
+	if !retiredCatalogSource(sourceHaopian) {
+		t.Fatal("haopian must be retired for old records")
 	}
-	// Site menu ids: 短劇=5 before 紀錄片=6; rank is its own page.
-	if got := generalNewCatalogURLs(sourceHaopian, 2, "short", "", nil)[0]; got !=
-		"https://haopianwang.com/vodshow/5/page/2.html" {
-		t.Fatalf("haopian short urls = %v", generalNewCatalogURLs(sourceHaopian, 2, "short", "", nil))
+	engine := &nativeEngine{}
+	if _, err := engine.nativeCategories(context.Background(), sourceHaopian, false); err == nil ||
+		!strings.Contains(err.Error(), "好片嚴選") {
+		t.Fatalf("haopian categories err = %v", err)
 	}
-	if got := generalNewCatalogURLs(sourceHaopian, 1, "rank", "", nil)[0]; got !=
-		"https://haopianwang.com/tw/label/rank.html" {
-		t.Fatalf("haopian rank urls = %v", generalNewCatalogURLs(sourceHaopian, 1, "rank", "", nil))
+	if got := canonicalProviderSource("www.haopianwang.com"); got != sourceHaopian {
+		t.Fatalf("haopian identity lost: %q", got)
 	}
-	filtered := generalNewCatalogURLs(sourceHaopian, 1, "movie", "",
-		map[string]string{"type": "7", "area": "大陆", "year": "2026", "by": "time"})
-	if !strings.Contains(filtered[0], "/vodshow/7/area/") ||
-		!strings.Contains(filtered[0], "/year/2026/by/time") {
-		t.Fatalf("haopian filtered urls = %v", filtered)
-	}
-	search := generalNewCatalogURLs(sourceHaopian, 1, "", "範例", nil)
-	if !strings.Contains(search[0], "/vodsearch.html?wd=") {
-		t.Fatalf("haopian search urls = %v", search)
-	}
-	// Detail title cleanup: 《奧德賽/奧德賽2026》(2026)HD… - 好片嚴選.
-	detail := `<html><head><title>《奧德賽/奧德賽2026》(2026)HD高清線上看_豆瓣8.6分 - 好片嚴選</title>
-<meta property="og:image" content="https://img.example/h1.jpg"></head><body>
-<span>電影</span><a href="/vodplay/31866-1-1.html">正片</a></body></html>`
-	drama, chapters, err := parseGeneralNewDetail(sourceHaopian, "31866", detail,
-		"https://haopianwang.com/tw/voddetail/31866.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if drama.Title != "奧德賽" || len(chapters) != 1 {
-		t.Fatalf("haopian detail = %+v chapters=%+v", drama, chapters)
+	if urls := generalNewCatalogURLs(sourceHaopian, 1, "movie", "", nil); len(urls) != 0 {
+		t.Fatalf("haopian catalog urls must be gone: %v", urls)
 	}
 }
 
@@ -298,11 +268,10 @@ func TestGeneralNewFilterGroups(t *testing.T) {
 	if groups := generalNewFilterGroups(sourceSA, "music"); len(groups) == 0 {
 		t.Fatal("sa music must still offer area/year/order")
 	}
-	if groups := generalNewFilterGroups(sourceHaopian, "rank"); len(groups) != 0 {
-		t.Fatalf("haopian rank groups = %+v", groups)
+	if groups := generalNewFilterGroups(sourceHaopian, "movie"); len(groups) != 0 {
+		t.Fatalf("haopian filter groups must be gone: %+v", groups)
 	}
-	if !validGeneralNewFilters(sourceHaopian, map[string]string{"type": "7"}) ||
-		validGeneralNewFilters(sourceHaopian, map[string]string{"type": "999"}) ||
+	if validGeneralNewFilters(sourceHaopian, map[string]string{"type": "7"}) ||
 		validGeneralNewFilters(sourceJuchangTV, map[string]string{"class": "不存在"}) {
 		t.Fatal("filter validation wrong")
 	}
@@ -312,7 +281,7 @@ func TestGeneralNewFilterGroups(t *testing.T) {
 }
 
 func TestGeneralNewDetailChaptersMacCMSLines(t *testing.T) {
-	body := `<html><head><meta property="og:title" content="範例劇集 - 好片嚴選">
+	body := `<html><head><meta property="og:title" content="範例劇集 - 劇場TV">
 <meta property="og:image" content="https://img.example/d.jpg">
 <meta name="description" content="簡介文字"></head><body>
 <span>劇集</span>
@@ -320,8 +289,8 @@ func TestGeneralNewDetailChaptersMacCMSLines(t *testing.T) {
 <a href="/vodplay/105-2-1.html">第1集</a><a href="/vodplay/105-2-2.html">第2集</a>
 <a href="/vodplay/999-1-1.html">別的作品</a>
 </body></html>`
-	drama, chapters, err := parseGeneralNewDetail(sourceHaopian, "105", body,
-		"https://haopianwang.com/tw/voddetail/105.html")
+	drama, chapters, err := parseGeneralNewDetail(sourceJuchangTV, "105", body,
+		"https://www.juchangtv.cc/v/105-fanli.html")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +317,7 @@ func TestGeneralNewDetailSingleChapterFallback(t *testing.T) {
 
 func TestGeneralNewMediaCandidates(t *testing.T) {
 	body := `<script>var player_aaaa={"url":"https:\/\/cdn.example\/vod\/index.m3u8?token=1","from":"x"}</script>`
-	candidates := generalNewMediaCandidates(body, "https://haopianwang.com/vodplay/105-1-1.html")
+	candidates := generalNewMediaCandidates(body, "https://www.juchangtv.cc/p/105-1-1.html")
 	if len(candidates) == 0 || candidates[0] != "https://cdn.example/vod/index.m3u8?token=1" {
 		t.Fatalf("maccms candidates = %v", candidates)
 	}
@@ -359,12 +328,12 @@ func TestGeneralNewMediaCandidates(t *testing.T) {
 	}
 	// Encoded MacCMS player URLs (percent and base64) resolve.
 	encoded := `<script>var player_aaaa={"url":"https%3A%2F%2Fcdn.example%2Fjn%2Findex.m3u8","encrypt":1}</script>`
-	if got := generalNewMediaCandidates(encoded, "https://haopianwang.com/vodplay/105-1-1.html"); len(got) == 0 ||
+	if got := generalNewMediaCandidates(encoded, "https://www.juchangtv.cc/p/105-1-1.html"); len(got) == 0 ||
 		got[0] != "https://cdn.example/jn/index.m3u8" {
 		t.Fatalf("percent-encoded player url = %v", got)
 	}
 	encoded = `<script>var player_aaaa={"url":"aHR0cHM6Ly9jZG4uZXhhbXBsZS9qbi9tb3ZpZS5tcDQ=","encrypt":2}</script>`
-	if got := generalNewMediaCandidates(encoded, "https://haopianwang.com/vodplay/105-1-1.html"); len(got) == 0 ||
+	if got := generalNewMediaCandidates(encoded, "https://www.juchangtv.cc/p/105-1-1.html"); len(got) == 0 ||
 		got[0] != "https://cdn.example/jn/movie.mp4" {
 		t.Fatalf("base64 player url = %v", got)
 	}
@@ -386,5 +355,57 @@ func TestGeneralNewDetailShellFailsFormally(t *testing.T) {
 		`<html><head><title>SA影視</title></head><body><div id="app"></div></body></html>`,
 		"https://www.lsjys11.com/movie/detail/fanli-ju-a1b2c3d4"); err == nil {
 		t.Fatal("SA shell detail must fail formally")
+	}
+}
+
+func TestGeneralNewHasNextPage(t *testing.T) {
+	// 劇場TV 紀錄片 page 1: 17 works but a 下一頁 ?page=2 link
+	// (live 2026-12-21) — pagination must continue.
+	doc := `<ul class="ewave-page"><li class="active"><span>1</span></li>` +
+		`<li><a href="/t/20/?page=2"><span>下一页</span></a></li></ul>`
+	if !generalNewHasNextPage(doc, 1, 17) {
+		t.Fatal("documentary page 1 with next link must have more")
+	}
+	// Sparse later page still linking onward.
+	if !generalNewHasNextPage(`<a href="/t/1/?page=4">下一页</a>`, 3, 12) {
+		t.Fatal("sparse page with next link must have more")
+	}
+	// Last page: pagination block, no next link, however full.
+	last := `<ul class="ewave-page"><li><a href="/t/20/?page=2">上一页</a></li>` +
+		`<li class="active"><span>3</span></li></ul>`
+	if generalNewHasNextPage(last, 3, 24) {
+		t.Fatal("last page must not claim more")
+	}
+	// ppnix dash pagination shape.
+	if !generalNewHasNextPage(`<a href="/tw/movie/---2-.html">2</a>`, 1, 30) {
+		t.Fatal("ppnix next page shape missed")
+	}
+	// No pagination markup at all: count fallback only.
+	if generalNewHasNextPage(`<p>目錄</p>`, 1, 5) ||
+		!generalNewHasNextPage(`<p>目錄</p>`, 1, 24) {
+		t.Fatal("count fallback wrong")
+	}
+}
+
+func TestSADecodableCover(t *testing.T) {
+	// SA posters are .bnc (undecodable transformed bytes, live
+	// 2026-12-21): no cover, but the card itself survives.
+	if got := saDecodableCover("https://cdn.example/poster-small.bnc"); got != "" {
+		t.Fatalf("bnc cover = %q, want empty", got)
+	}
+	if got := saDecodableCover("https://img.example/sa1.jpg"); got != "https://img.example/sa1.jpg" {
+		t.Fatalf("jpg cover = %q", got)
+	}
+	body := strings.Replace(saPayloadFixture,
+		"https://img.example/sa1.jpg", "https://cdn.example/p-small.bnc", 1)
+	items := parseGeneralNewCards(sourceSA, body, "movie")
+	if len(items) != 2 || items[0].Cover != "" || items[0].Title != "範例電影" {
+		t.Fatalf("bnc card must survive coverless: %+v", items)
+	}
+	// Generic anchor fallback must not leak .bnc covers either.
+	anchor := `<a href="/movie/detail/fanli-a1b2"><img src="https://cdn.example/p-small.bnc" alt="範例電影"></a>`
+	items = parseGeneralNewCards(sourceSA, anchor, "movie")
+	if len(items) != 1 || items[0].Cover != "" {
+		t.Fatalf("generic bnc card = %+v", items)
 	}
 }

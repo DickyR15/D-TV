@@ -253,16 +253,16 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     name: 'GetAV',
     url: 'https://getav.net/zh-TW',
     hosts: ['getav.net'],
-    // Chen 2026-12-20 screenshot nav order: 熱門/有碼/無碼/4K
-    // (site label 4K4K normalized to 4K), then index entries
-    // 演員/題材/片商/系列/番號/導演/資料庫 which are NOT
-    // categories. Seed URLs point at the landing listing; the
-    // extracted nav links replace them (allowlist-filtered in
-    // verificationSiteCategories).
+    // Chen 2026-12-21 screenshot: only 有碼/無碼/AI去碼/字幕/4K,
+    // in that order （熱門 deleted). Index entries 演員/題材/片商/
+    // 系列/番號/導演/資料庫 are NOT categories. Seed URLs point at
+    // the landing listing; the extracted nav links replace them
+    // (allowlist-filtered in verificationSiteCategories).
     categories: [
-      HumanVerificationCategory('熱門', 'https://getav.net/zh-TW'),
       HumanVerificationCategory('有碼', 'https://getav.net/zh-TW'),
       HumanVerificationCategory('無碼', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('AI去碼', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('字幕', 'https://getav.net/zh-TW'),
       HumanVerificationCategory('4K', 'https://getav.net/zh-TW'),
     ],
     // Untested shapes; detail /zh-TW/videos/{番號} per Chen.
@@ -274,14 +274,12 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     name: '5lxtv',
     url: 'https://5lxtv.com/',
     hosts: ['5lxtv.com'],
-    // Chen 2026-12-20: 最新/短劇 first, then the site's
-    // /channels 所有分類 in site order; 無碼破解 once (last, its
-    // channels position). Slugs verified from /channels links
-    // 2026-12-20. 女優/標籤/排行/加入桌面/收藏/首頁 are nav,
-    // never chips.
+    // Chen 2026-12-21: exactly the 18 /channels categories in
+    // site order （無碼a片 first, 無碼破解 last); 最新/短劇 chips
+    // deleted （短劇's /ai-drama listing is 成人短劇）. Slugs
+    // verified live from /channels links 2026-12-21. 女優/標籤/
+    // 排行/加入桌面/收藏/首頁 are nav, never chips.
     categories: [
-      HumanVerificationCategory('最新', 'https://5lxtv.com/latest'),
-      HumanVerificationCategory('短劇', 'https://5lxtv.com/ai-drama'),
       HumanVerificationCategory('無碼a片', 'https://5lxtv.com/uncensored'),
       HumanVerificationCategory('歐美AV', 'https://5lxtv.com/western'),
       HumanVerificationCategory('有碼A片', 'https://5lxtv.com/censored'),

@@ -3,10 +3,13 @@ package core
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/binary"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,21 +24,34 @@ func TestNewRestrictedSourceIdentityAndCategories(t *testing.T) {
 			t.Fatalf("%s has no categories", source)
 		}
 	}
-	// hsck123 deleted outright (Chen 2026-12-20): no provider, no
-	// categories, no mirror fallback; retired identity only, so
-	// old records fail formally with the merged-into-hsck notice.
-	if isNewRestrictedSource(sourceHSck123) || len(newSourceCategories(sourceHSck123)) != 0 ||
-		!retiredCatalogSource(sourceHSck123) {
-		t.Fatal("hsck123 must be retired identity only")
-	}
-	if err := retiredSourceError(sourceHSck123); !strings.Contains(err.Error(), "已併入 hsck") {
-		t.Fatalf("hsck123 retired error = %v", err)
+	// hsck123 deleted outright (Chen 2026-12-20) and hsck deleted
+	// outright (Chen 2026-12-21): no provider, no categories, no
+	// mirror fallback, no search/catalog entry; retired identity
+	// only, so old records fail formally as 已停止提供.
+	for _, source := range []string{sourceHSck123, sourceHSck} {
+		if isNewRestrictedSource(source) || len(newSourceCategories(source)) != 0 ||
+			!retiredCatalogSource(source) || validNewSourceID(source, "987") ||
+			len(parseNewSourceCards(source, `<a href="/index.php/vod/detail/id/987.html" title="x">x</a>`)) != 0 {
+			t.Fatalf("%s must be retired identity only", source)
+		}
+		if err := retiredSourceError(source); !strings.Contains(err.Error(), "已停止提供") {
+			t.Fatalf("%s retired error = %v", source, err)
+		}
+		engine := &nativeEngine{}
+		if _, err := engine.nativeCategories(t.Context(), source, false); err == nil ||
+			!strings.Contains(err.Error(), "已停止提供") {
+			t.Fatalf("%s categories err = %v", source, err)
+		}
 	}
 	if got := canonicalProviderSource("hsck123.26img.com"); got != sourceHSck123 {
 		t.Fatalf("hsck123 legacy host canonical = %q", got)
 	}
-	if validNewSourceCategory(source7MMTV, "reducing-mosaic") {
-		t.Fatal("unverified 7MMTV reducing-mosaic category must stay out")
+	// 無碼破解 (reducing-mosaic) is a real category since
+	// 2026-12-21: its detail pages carry the SP line (verified
+	// live), and its ids parse like every other section.
+	if !validNewSourceCategory(source7MMTV, "reducing-mosaic") ||
+		!validNewSourceID(source7MMTV, "reducing-mosaic_content/113211/DSOD-166") {
+		t.Fatal("7MMTV reducing-mosaic category/id rejected")
 	}
 	if !validNewSourceID(source7MMTV, "chinese_content/64128/IPZZ-178") {
 		t.Fatal("7MMTV detail id rejected")
@@ -143,8 +159,86 @@ func TestParseRouCardsAndUnpack(t *testing.T) {
 	}
 }
 
+// rou playback resolves straight from the playlist endpoint: no
+// SPA detail fetch in between, and one transient 503 is retried
+// (Chen 2026-12-21: catalog normal, playback failed before any
+// stream session existed).
+func TestResolveRouMediaSkipsDetailAndRetries(t *testing.T) {
+	wrap := func(playlist string) []byte {
+		var payload bytes.Buffer
+		payload.WriteByte(1)
+		zw := zlib.NewWriter(&payload)
+		_, _ = zw.Write([]byte(playlist))
+		_ = zw.Close()
+		var png bytes.Buffer
+		png.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+		writeChunk := func(kind string, data []byte) {
+			var header [4]byte
+			binary.BigEndian.PutUint32(header[:], uint32(len(data)))
+			png.Write(header[:])
+			png.WriteString(kind)
+			png.Write(data)
+			png.Write([]byte{0, 0, 0, 0})
+		}
+		writeChunk("IHDR", make([]byte, 13))
+		writeChunk("roUd", payload.Bytes())
+		writeChunk("IEND", nil)
+		return png.Bytes()
+	}
+	playlist := "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:8.0,\nhttps://cdn.example/hls/x/C-000.png\n#EXT-X-ENDLIST\n"
+	var paths []string
+	attempts := 0
+	downloader := &Downloader{client: &http.Client{Transport: nativeStreamRoundTripperFunc(
+		func(request *http.Request) (*http.Response, error) {
+			paths = append(paths, request.URL.Path)
+			attempts++
+			status := http.StatusOK
+			body := wrap(playlist)
+			if attempts == 1 {
+				status = http.StatusServiceUnavailable
+				body = []byte("busy")
+			}
+			return &http.Response{
+				StatusCode: status,
+				Header:     http.Header{"Content-Type": {"image/png"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Request:    request,
+			}, nil
+		})}}
+	media, err := downloader.resolveNewSourceMedia(context.Background(),
+		Task{DramaID: "rou:cmxu6rzr0001rmuoo12o7s08h"})
+	if err != nil {
+		t.Fatalf("resolve rou: %v", err)
+	}
+	if media.Playlist != playlist || media.Duration <= 0 {
+		t.Fatalf("media playlist/duration = %q %v", media.Playlist, media.Duration)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want one retry", attempts)
+	}
+	for _, path := range paths {
+		if !strings.HasPrefix(path, "/api/hls/") {
+			t.Fatalf("unexpected fetch %q: detail page must not be fetched", path)
+		}
+	}
+	// A playlist with no segments fails formally, never plays empty.
+	downloader.client = &http.Client{Transport: nativeStreamRoundTripperFunc(
+		func(request *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"image/png"}},
+				Body:       io.NopCloser(bytes.NewReader(wrap("#EXTM3U\n#EXT-X-ENDLIST\n"))),
+				Request:    request,
+			}, nil
+		})}
+	if _, err := downloader.resolveRouMedia(context.Background(),
+		"cmxu6rzr0001rmuoo12o7s08h"); err == nil {
+		t.Fatal("segment-less playlist accepted")
+	}
+}
+
 func TestNewSourceBatch20261220IdentityAndCategories(t *testing.T) {
-	for _, source := range []string{sourceXMOREX, sourceSex8zy, sourceHSck} {
+	for _, source := range []string{sourceXMOREX, sourceSex8zy} {
 		if !isNewRestrictedSource(source) || !isHuangguoProviderSource(source) {
 			t.Fatalf("%s not registered as native restricted source", source)
 		}
@@ -175,8 +269,8 @@ func TestNewSourceBatch20261220IdentityAndCategories(t *testing.T) {
 	if got := canonicalProviderSource("www.sex8zy.com"); got != sourceSex8zy {
 		t.Fatalf("sex8zy mirror canonical = %q", got)
 	}
-	// hsck is the only 黃色倉庫 entry; hsck123 hosts resolve to
-	// the retired identity for old records.
+	// hsck/hsck123 hosts resolve to the retired identities for
+	// old records only; neither is an entry any more.
 	if got := canonicalProviderSource("www.hsck.la"); got != sourceHSck {
 		t.Fatalf("hsck canonical = %q", got)
 	}
@@ -223,11 +317,6 @@ func TestParseMacCMSCardsAndStream(t *testing.T) {
 	if items[1].Cover != "" {
 		t.Fatalf("sex8zy posterless cover = %q", items[1].Cover)
 	}
-	hsck := `<div class="module-item"><a href="/index.php/vod/detail/id/987.html" title="hsck 測試"><img data-src="/upload/vod/cover.jpg" alt="hsck 測試"></a></div>`
-	items = parseNewSourceCards(sourceHSck, hsck)
-	if len(items) != 1 || items[0].SourceID != "987" || items[0].Cover != "https://www.hsck.la/upload/vod/cover.jpg" {
-		t.Fatalf("hsck cards = %+v", items)
-	}
 	// Player variable with escaped slashes.
 	play := `<script>var player_aaaa={"flag":"play","url":"https:\/\/cdn.example.com\/vod\/abc\/index.m3u8","url_next":""}</script>`
 	if got := macCMSStreamURL(play, "https://sex8zy1.com/index.php/vodplay/12345-1-1.html"); got != "https://cdn.example.com/vod/abc/index.m3u8" {
@@ -235,14 +324,11 @@ func TestParseMacCMSCardsAndStream(t *testing.T) {
 	}
 	// Percent-encoded stream address.
 	encoded := `<script>var player_data={"url":"https%3A%2F%2Fcdn.example.com%2Fvod%2Fdef%2Findex.m3u8"}</script>`
-	if got := macCMSStreamURL(encoded, "https://www.hsck.la/index.php/vod/play/id/987/sid/1/nid/1.html"); got != "https://cdn.example.com/vod/def/index.m3u8" {
+	if got := macCMSStreamURL(encoded, "https://sex8zy1.com/index.php/vodplay/12345-1-1.html"); got != "https://cdn.example.com/vod/def/index.m3u8" {
 		t.Fatalf("macCMS encoded stream = %q", got)
 	}
 	if got := macCMSPlayURL(sourceSex8zy, "12345"); got != "https://sex8zy1.com/index.php/vodplay/12345-1-1.html" {
 		t.Fatalf("sex8zy play URL = %q", got)
-	}
-	if got := macCMSPlayURL(sourceHSck, "987"); got != "https://www.hsck.la/index.php/vod/play/id/987/sid/1/nid/1.html" {
-		t.Fatalf("hsck play URL = %q", got)
 	}
 }
 
@@ -300,19 +386,19 @@ func TestRestrictedCategoryChipsNoDuplicates(t *testing.T) {
 	engine := &nativeEngine{}
 	for _, source := range []string{
 		sourceAV123, source7MMTV, sourceRou,
-		sourceXMOREX, sourceSex8zy, sourceHSck,
+		sourceXMOREX, sourceSex8zy,
 	} {
 		categories, err := engine.nativeCategories(t.Context(), source, false)
 		if err != nil {
 			t.Fatalf("%s categories: %v", source, err)
 		}
-		// XMOREX has no 全部 chip: 最近更新 is the default catalog
-		// and first chip (Chen 2026-12-20).
-		firstChip := "全部"
+		// XMOREX has no 全部 chip: 最近更新 (id recent) is the
+		// first chip (Chen 2026-12-21).
+		firstChip, firstID := "全部", ""
 		if source == sourceXMOREX {
-			firstChip = "最近更新"
+			firstChip, firstID = "最近更新", "recent"
 		}
-		if len(categories) < 2 || categories[0].Name != firstChip || categories[0].ID != "" {
+		if len(categories) < 2 || categories[0].Name != firstChip || categories[0].ID != firstID {
 			t.Fatalf("%s chips = %+v, want %s first", source, categories, firstChip)
 		}
 		seen := map[string]bool{}
@@ -358,13 +444,12 @@ func TestParseAV123CardCoverSkipsLogo(t *testing.T) {
 }
 
 // 123AV chips match the official navigation (names/order), 全部 is
-// /tw/all （全部作品） distinct from 新發布， and every category maps
-// to its verified listing URL shape.
+// /tw/all （全部作品）, and every category maps to its verified
+// listing URL shape.
 func TestAV123OfficialCategories(t *testing.T) {
-	// Chen 2026-12-20: no 趨勢/今天/本週/本月/站名 chip, 最近加入
-	// (not 最近添加), 業餘/無碼 big categories present.
+	// Chen 2026-12-20/21: no 趨勢/今天/本週/本月/新發布/站名 chip,
+	// 最近加入 (not 最近添加), 業餘/無碼 big categories present.
 	want := []nativeCategory{
-		{ID: "new", Name: "新發布"},
 		{ID: "hot", Name: "熱門"},
 		{ID: "recent", Name: "最近加入"},
 		{ID: "amateur", Name: "業餘"},
@@ -385,8 +470,10 @@ func TestAV123OfficialCategories(t *testing.T) {
 		}
 	}
 	urls := map[string]string{
-		"":       "https://123av.com/tw/all",
-		"new":    "https://123av.com/tw/new",
+		"": "https://123av.com/tw/all",
+		// 新發布 deleted 2026-12-21: old selection lands on 全部.
+		"new":    "https://123av.com/tw/all",
+		"新發布":    "https://123av.com/tw/all",
 		"hot":    "https://123av.com/tw/hot",
 		"recent": "https://123av.com/tw/recent",
 		// Retired 趨勢 windows normalize to 全部, never their
@@ -405,16 +492,16 @@ func TestAV123OfficialCategories(t *testing.T) {
 			t.Fatalf("av123CatalogURL(%q) = %q, want %q", category, got, wantURL)
 		}
 	}
-	// 全部/新發布/熱門/最近加入 are four distinct catalogs.
+	// 全部/熱門/最近加入 are distinct catalogs.
 	seenURLs := map[string]bool{}
-	for _, category := range []string{"", "new", "hot", "recent"} {
+	for _, category := range []string{"", "hot", "recent"} {
 		u := av123CatalogURL(category)
 		if seenURLs[u] {
 			t.Fatalf("123av category %q duplicates another catalog %q", category, u)
 		}
 		seenURLs[u] = true
 	}
-	for _, legacy := range []string{"today", "week", "month", "趨勢", "123AV"} {
+	for _, legacy := range []string{"today", "week", "month", "趨勢", "123AV", "new", "新發布"} {
 		if normalizeAV123Category(legacy) != "" || nativeCatalogKey(sourceAV123, legacy) != sourceAV123 {
 			t.Fatalf("legacy 123av selection %q must normalize to 全部", legacy)
 		}
@@ -423,7 +510,7 @@ func TestAV123OfficialCategories(t *testing.T) {
 		t.Fatal("old 最近添加 cache key must normalize to recent")
 	}
 	if newSourceDefaultCategory(sourceAV123) != "" {
-		t.Fatal("123AV 全部 (/tw/all) must stay distinct from 新發布")
+		t.Fatal("123AV 全部 (/tw/all) must stay its own catalog")
 	}
 }
 
@@ -544,15 +631,16 @@ func TestNewSourceEmptyCatalogErrorCauses(t *testing.T) {
 	if err := newSourceEmptyCatalogError(sourceRou, strings.Repeat("<div>shell</div>", 400)); !strings.Contains(err.Error(), "格式可能已變更") {
 		t.Fatalf("format error = %v", err)
 	}
-	if err := newSourceEmptyCatalogError(sourceHSck, ""); !strings.Contains(err.Error(), "沒有回傳目錄內容") {
+	if err := newSourceEmptyCatalogError(sourceRou, ""); !strings.Contains(err.Error(), "沒有回傳目錄內容") {
 		t.Fatalf("empty-body error = %v", err)
 	}
 }
 
 // sex8zy zones are MacCMS parent types 1/69/56/79/90 (2-5 are
-// empty), hsck categories are types 1..5 in nav order, and both
-// 全部 catalogs aggregate instead of aliasing the first category.
-func TestSex8zyHSckOfficialCategories(t *testing.T) {
+// empty) and its 全部 catalog aggregates instead of aliasing
+// the first zone. (hsck, formerly types 1..5 here, was deleted
+// outright 2026-12-21; see the retired-identity assertions.)
+func TestSex8zyOfficialCategories(t *testing.T) {
 	wantSex := []nativeCategory{
 		{ID: "1", Name: "視頻一區"}, {ID: "69", Name: "視頻二區"},
 		{ID: "56", Name: "視頻三區"}, {ID: "79", Name: "視頻四區"},
@@ -567,21 +655,13 @@ func TestSex8zyHSckOfficialCategories(t *testing.T) {
 			t.Fatalf("sex8zy category %d = %+v, want %+v", i, gotSex[i], want)
 		}
 	}
-	wantHSck := []string{"麻豆", "中字", "國產", "歐美", "日韓"}
-	for i, category := range newSourceCategories(sourceHSck) {
-		if category.Name != wantHSck[i] || category.ID != strconv.Itoa(i+1) {
-			t.Fatalf("hsck category %d = %+v", i, category)
-		}
+	// 全部 is an aggregate: no default-category alias, so 一區
+	// keeps its own chip beside 全部.
+	if newSourceDefaultCategory(sourceSex8zy) != "" {
+		t.Fatalf("sex8zy 全部 must aggregate, not alias %q", newSourceDefaultCategory(sourceSex8zy))
 	}
-	// 全部 is an aggregate for both: no default-category alias, so
-	// 一區/麻豆 keep their own chips beside 全部.
-	for _, source := range []string{sourceSex8zy, sourceHSck} {
-		if newSourceDefaultCategory(source) != "" {
-			t.Fatalf("%s 全部 must aggregate, not alias %q", source, newSourceDefaultCategory(source))
-		}
-	}
-	// Legacy sex8zy zone ids and hsck names normalize to real ids
-	// and share their cache entry.
+	// Legacy sex8zy zone ids normalize to real ids and share
+	// their cache entry.
 	for legacy, want := range map[string]string{"2": "69", "3": "56", "4": "79", "5": "90", "視頻一區": "1"} {
 		if !validNewSourceCategory(sourceSex8zy, legacy) ||
 			normalizeSex8zyCategory(legacy) != want ||
@@ -589,34 +669,16 @@ func TestSex8zyHSckOfficialCategories(t *testing.T) {
 			t.Fatalf("sex8zy legacy %q must normalize to %q", legacy, want)
 		}
 	}
-	if normalizeHSckCategory("麻豆") != "1" || normalizeHSckCategory("日韩") != "5" ||
-		nativeCatalogKey(sourceHSck, "麻豆") != sourceHSck+"|1" {
-		t.Fatal("hsck names must normalize to type ids")
-	}
 	engine := &nativeEngine{}
 	chips, err := engine.nativeCategories(t.Context(), sourceSex8zy, false)
 	if err != nil || len(chips) != 6 || chips[0].Name != "全部" || chips[1].Name != "視頻一區" {
 		t.Fatalf("sex8zy chips = %+v err=%v", chips, err)
 	}
-	chips, err = engine.nativeCategories(t.Context(), sourceHSck, false)
-	if err != nil || len(chips) != 6 || chips[0].Name != "全部" || chips[1].Name != "麻豆" {
-		t.Fatalf("hsck chips = %+v err=%v", chips, err)
-	}
 }
 
-// hsck cards link straight to the play page; that shape must parse
-// with poster and duration remark (it parsed to zero before).
-func TestParseHSckPlayLinkCards(t *testing.T) {
-	body := `<li><div class="stui-vodlist__box"><a class="stui-vodlist__thumb lazyload" href="/index.php/vod/play/id/360463/sid/1/nid/1.html" title="hsck 測試作品" data-original="https://img.example/h.jpg"><span class="pic-text text-right">31:34</span></a><div class="stui-vodlist__detail"><h4 class="title"><a href="/index.php/vod/play/id/360463/sid/1/nid/1.html" title="hsck 測試作品">hsck 測試作品</a></h4></div></div></li>`
-	items := parseNewSourceCards(sourceHSck, body)
-	if len(items) != 1 || items[0].SourceID != "360463" ||
-		items[0].Cover != "https://img.example/h.jpg" || items[0].Remark != "31:34" {
-		t.Fatalf("hsck play-link cards = %+v", items)
-	}
-}
-
-// XMOREX chips in Chen's order with no 全部 and no 日本AV； the
-// retired 日本AV selection normalizes to 最近更新 (empty id).
+// XMOREX top level is only 最近更新/無碼/素人 (Chen 2026-12-21):
+// no 全部， no 日本AV, no 無碼流出 chip; retired selections
+// normalize to their current catalog.
 func TestXMOREXOfficialCategories(t *testing.T) {
 	engine := &nativeEngine{}
 	chips, err := engine.nativeCategories(t.Context(), sourceXMOREX, false)
@@ -624,8 +686,7 @@ func TestXMOREXOfficialCategories(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []nativeCategory{
-		{ID: "", Name: "最近更新"},
-		{ID: "uncensored-leak", Name: "無碼流出"},
+		{ID: "recent", Name: "最近更新"},
 		{ID: "uncensored", Name: "無碼"},
 		{ID: "amateur", Name: "素人"},
 	}
@@ -637,11 +698,23 @@ func TestXMOREXOfficialCategories(t *testing.T) {
 			t.Fatalf("xmorex chip %d = %+v, want %+v", i, chips[i], want[i])
 		}
 	}
-	for _, legacy := range []string{"japanese", "日本AV", "全部"} {
+	for _, legacy := range []string{"japanese", "日本AV", "全部", ""} {
 		if !validNewSourceCategory(sourceXMOREX, legacy) ||
-			normalizeXMOREXCategory(legacy) != "" ||
-			nativeCatalogKey(sourceXMOREX, legacy) != sourceXMOREX {
+			normalizeXMOREXCategory(legacy) != "recent" ||
+			nativeCatalogKey(sourceXMOREX, legacy) != sourceXMOREX+"|recent" {
 			t.Fatalf("xmorex legacy %q must normalize to 最近更新", legacy)
+		}
+	}
+	// Deleted 無碼流出 top chip and subcategory names normalize to
+	// their parent; they survive only in 排序與篩選.
+	for legacy, want := range map[string]string{
+		"uncensored-leak": "uncensored", "無碼流出": "uncensored",
+		"FC2": "uncensored", "一本道": "uncensored",
+		"SIRO": "amateur", "PRESTIGE PREMIUM": "amateur",
+	} {
+		if normalizeXMOREXCategory(legacy) != want ||
+			nativeCatalogKey(sourceXMOREX, legacy) != sourceXMOREX+"|"+want {
+			t.Fatalf("xmorex legacy %q must normalize to %q", legacy, want)
 		}
 	}
 	if !validNewSourceCategory(sourceXMOREX, "amateur") {

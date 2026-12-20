@@ -229,6 +229,40 @@ func nativeCoverRefererForDrama(downloader *Downloader, drama nativeDrama, addre
 		}
 		return generalNewBaseURL(source) + "/"
 	}
+	if isNewRestrictedSource(source) {
+		// Detail-page Referer (XMOREX/GetAV posters invisible on
+		// Chen's device 2026-12-21): poster hosts may hotlink-
+		// reject a homepage-only Referer. The root-page Referer
+		// stays as the compatibility retry in
+		// duoduoPosterAttemptsForDrama.
+		if _, sourceID, valid := splitProviderDramaID(drama.ID); valid {
+			if detail := newSourceDetailURL(source, sourceID); detail != "" {
+				return detail
+			}
+		}
+		if drama.SourceID != "" {
+			if detail := newSourceDetailURL(source, drama.SourceID); detail != "" {
+				return detail
+			}
+		}
+		return downloader.providerBaseURL(source) + "/"
+	}
+	switch source {
+	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+		// Human-verification sources save the card's site path as
+		// the source id; that detail page is the poster Referer.
+		base := strings.TrimRight(downloader.providerBaseURL(source), "/")
+		sourceID := strings.Trim(drama.SourceID, "/")
+		if sourceID == "" {
+			if _, id, valid := splitProviderDramaID(drama.ID); valid {
+				sourceID = strings.Trim(id, "/")
+			}
+		}
+		if sourceID != "" && !strings.Contains(sourceID, "..") {
+			return base + "/" + sourceID
+		}
+		return base + "/"
+	}
 	if source == sourceDuoduo {
 		// Bilibili's CDN requires its own site Referer to avoid returning its
 		// "image hotlink disabled" placeholder. Other original catalogue

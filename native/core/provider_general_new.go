@@ -1,8 +1,8 @@
 package core
 
 // General （影視） sources added 2026-12-20 (Chen request): ppnix,
-// SA影視， 好片嚴選 and 劇場TV （蛋蛋魔法 deleted outright the same
-// day at Chen's direction; only its retired identity remains).
+// SA影視 and 劇場TV （蛋蛋魔法 and 好片嚴選 deleted outright at
+// Chen's direction; only their retired identities remain).
 // They join the primary
 // general group (default on, old full-general profiles auto-granted
 // in lib/local_profiles.dart).
@@ -49,14 +49,13 @@ const (
 var (
 	ppnixBaseURL     = "https://www.ppnix.com"
 	saBaseURL        = "https://www.lsjys11.com"
-	haopianBaseURL   = "https://haopianwang.com"
 	juchangTVBaseURL = "https://www.juchangtv.cc"
 )
 
 // isGeneralNewSource reports whether source is one of this batch.
 func isGeneralNewSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+	case sourcePPNix, sourceSA, sourceJuchangTV:
 		return true
 	}
 	return false
@@ -68,8 +67,6 @@ func generalNewName(source string) string {
 		return "ppnix"
 	case sourceSA:
 		return "SA影視"
-	case sourceHaopian:
-		return "好片嚴選"
 	case sourceJuchangTV:
 		return "劇場TV"
 	}
@@ -82,8 +79,6 @@ func generalNewBaseURL(source string) string {
 		return ppnixBaseURL
 	case sourceSA:
 		return saBaseURL
-	case sourceHaopian:
-		return haopianBaseURL
 	case sourceJuchangTV:
 		return juchangTVBaseURL
 	}
@@ -93,8 +88,7 @@ func generalNewBaseURL(source string) string {
 // generalNewCategories mirrors each site's own main navigation
 // (Chen 2026-12-20 screenshots): ppnix 電影/電視劇 （熱門電影
 // deleted; genre/area/year are filters, never chips), SA影視
-// 電影/電視劇/綜藝/動漫/紀錄片/短劇/音樂， 好片嚴選
-// 電影/劇集/綜藝/動漫/短劇/紀錄片/熱播榜， 劇場TV
+// 電影/電視劇/綜藝/動漫/紀錄片/短劇/音樂， 劇場TV
 // 電影/電視劇/綜藝/動漫/紀錄片. The host 全部 chip is the site
 // 首頁 aggregate. Subcategories live in the 排序與篩選 panel
 // (generalNewFilterGroups), never in the chip row. Category ids
@@ -118,16 +112,6 @@ func generalNewCategories(source string) []nativeCategory {
 			{ID: "short", Name: "短劇"},
 			{ID: "music", Name: "音樂"},
 		}
-	case sourceHaopian:
-		return []nativeCategory{
-			{ID: "movie", Name: "電影"},
-			{ID: "tv", Name: "劇集"},
-			{ID: "variety", Name: "綜藝"},
-			{ID: "anime", Name: "動漫"},
-			{ID: "short", Name: "短劇"},
-			{ID: "documentary", Name: "紀錄片"},
-			{ID: "rank", Name: "熱播榜"},
-		}
 	case sourceJuchangTV:
 		return []nativeCategory{
 			{ID: "movie", Name: "電影"},
@@ -143,31 +127,14 @@ func generalNewCategories(source string) []nativeCategory {
 // generalNewNormalizeCategory maps legacy category ids (stored
 // selections / cache keys from the first build) onto the current
 // semantic ids, preserving what the user actually selected:
-// SA 連續劇 (series) is 電視劇； 好片嚴選 numeric ids keep their
-// old meaning (5 was 紀錄片， 6 was 短劇 — the site menu order is
-// the reverse, which is exactly why ids are semantic now);
-// 劇場TV numeric type ids map to their section.
+// SA 連續劇 (series) is 電視劇； 劇場TV numeric type ids map to
+// their section.
 func generalNewNormalizeCategory(source, category string) string {
 	category = strings.TrimSpace(category)
 	switch canonicalProviderSource(source) {
 	case sourceSA:
 		if category == "series" {
 			return "tv"
-		}
-	case sourceHaopian:
-		switch category {
-		case "1":
-			return "movie"
-		case "2":
-			return "tv"
-		case "3":
-			return "variety"
-		case "4":
-			return "anime"
-		case "5":
-			return "documentary"
-		case "6":
-			return "short"
 		}
 	case sourceJuchangTV:
 		switch category {
@@ -210,9 +177,8 @@ func generalNewCategoryName(source, category string) string {
 }
 
 var (
-	ppnixIDPattern     = regexp.MustCompile(`^(?:movie|tv)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	saIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$`)
-	generalNewNumIDPat = regexp.MustCompile(`^[0-9]{1,12}$`)
+	ppnixIDPattern = regexp.MustCompile(`^(?:movie|tv)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	saIDPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$`)
 	// 劇場TV detail addresses are /v/{numeric id}-{slug}.html
 	// (verified 2026-12-20); the stored id is the numeric part so
 	// detail/play addresses rebuild without the slug.
@@ -226,8 +192,6 @@ func validGeneralNewID(source, id string) bool {
 		return ppnixIDPattern.MatchString(id)
 	case sourceSA:
 		return saIDPattern.MatchString(id)
-	case sourceHaopian:
-		return generalNewNumIDPat.MatchString(id)
 	case sourceJuchangTV:
 		return juchangIDPattern.MatchString(id)
 	}
@@ -246,17 +210,6 @@ func generalNewDetailURLs(source, id string) []string {
 		return []string{base + "/tw/" + id + ".html", base + "/" + id + ".html"}
 	case sourceSA:
 		return []string{base + "/movie/detail/" + url.PathEscape(id)}
-	case sourceHaopian:
-		// Evidenced detail shape is /tw/voddetail/{id}.html; the
-		// no-prefix MacCMS shapes stay as fallbacks.
-		return []string{
-			base + "/tw/voddetail/" + id + ".html",
-			base + "/voddetail/" + id + ".html",
-			base + "/tw/index.php/voddetail/" + id + ".html",
-			base + "/index.php/voddetail/" + id + ".html",
-			base + "/tw/vod/detail/id/" + id + ".html",
-			base + "/index.php/vod/detail/id/" + id + ".html",
-		}
 	case sourceJuchangTV:
 		// /v/{id}-{slug}.html is the evidenced shape; the bare
 		// /v/{id}.html and MacCMS shapes stay as fallbacks.
@@ -280,9 +233,7 @@ func generalNewDetailURL(source, id string) string {
 // Site type ids behind the semantic category ids, verified
 // against the live sites 2026-12-20: SA影視 cat_id
 // （電影13/電視劇12/綜藝11/動漫14/紀錄片15/短劇16/音樂17 from its
-// SSR filter payload), 好片嚴選 vodshow type ids
-// （電影1/劇集2/綜藝3/動漫4/短劇5/紀錄片6, 熱播榜 is
-// /tw/label/rank.html), 劇場TV /t/{id}/ （電影1/電視劇2/綜藝3/
+// SSR filter payload), 劇場TV /t/{id}/ （電影1/電視劇2/綜藝3/
 // 動漫4/紀錄片20).
 func saCategoryID(category string) string {
 	switch generalNewNormalizeCategory(sourceSA, category) {
@@ -300,24 +251,6 @@ func saCategoryID(category string) string {
 		return "16"
 	case "music":
 		return "17"
-	}
-	return ""
-}
-
-func haopianCategoryID(category string) string {
-	switch generalNewNormalizeCategory(sourceHaopian, category) {
-	case "movie":
-		return "1"
-	case "tv":
-		return "2"
-	case "variety":
-		return "3"
-	case "anime":
-		return "4"
-	case "short":
-		return "5"
-	case "documentary":
-		return "6"
 	}
 	return ""
 }
@@ -400,49 +333,6 @@ func generalNewCatalogURLs(source string, page int, category, query string, filt
 				}
 			}
 			add(base + "/movie/list?" + params.Encode())
-		}
-	case sourceHaopian:
-		if query != "" {
-			// Evidenced: GET /vodsearch.html?wd= (site search form).
-			address := base + "/vodsearch.html?wd=" + url.QueryEscape(query)
-			if page > 1 {
-				address += "&page=" + pageText
-			}
-			add(address)
-			add(base + "/tw/vodsearch.html?wd=" + url.QueryEscape(query) + "&page=" + pageText)
-		} else if category == "rank" {
-			add(base + "/tw/label/rank.html")
-		} else {
-			typeID := haopianCategoryID(category)
-			if typeID == "" {
-				// 全部/首頁： the homepage carries real cards.
-				if page == 1 {
-					add(base + "/tw/")
-				}
-				typeID = "1"
-			}
-			if sub := strings.TrimSpace(filters["type"]); sub != "" {
-				typeID = sub
-			}
-			// /vodshow/{id}[/area/{area}][/year/{year}][/by/{by}]
-			// [/page/{n}].html (combination verified live).
-			path := "/vodshow/" + typeID
-			if area := strings.TrimSpace(filters["area"]); area != "" {
-				path += "/area/" + url.PathEscape(area)
-			}
-			if year := strings.TrimSpace(filters["year"]); year != "" {
-				path += "/year/" + year
-			}
-			if by := strings.TrimSpace(filters["by"]); by != "" {
-				path += "/by/" + by
-			}
-			if page > 1 {
-				path += "/page/" + pageText
-			}
-			add(base + path + ".html")
-			if page == 1 && len(filters) == 0 {
-				add(base + "/tw/vodshow/" + typeID + ".html")
-			}
 		}
 	case sourceJuchangTV:
 		if query != "" {
@@ -560,15 +450,43 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 			lastErr = fmt.Errorf("%s 目錄沒有可辨識的作品卡片", generalNewName(source))
 			continue
 		}
-		if category == "rank" {
-			return items, false, nil
-		}
-		return items, len(items) >= 20, nil
+		return items, generalNewHasNextPage(body, page, len(items)), nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("目錄讀取失敗")
 	}
 	return nil, false, fmt.Errorf("%s 目錄讀取失敗：%w", generalNewName(source), lastErr)
+}
+
+// generalNewHasNextPage decides pagination from the site's own
+// next-page link, never from a card-count threshold: 劇場TV
+// 紀錄片 page 1 carries only 17 works yet links ?page=2 (live
+// 2026-12-21; 電影/電視劇/綜藝/動漫 page 1 carry 23-24 and later
+// pages dip below 20 before the end), so the old len>=20 rule
+// truncated 紀錄片 at page 1 and any sparse later page. A page
+// with no next link is the end however full it is; the count
+// fallback only covers shapes whose pagination markup carries
+// no recognizable next link at all.
+func generalNewHasNextPage(body string, page, itemCount int) bool {
+	next := strconv.Itoa(page + 1)
+	for _, pattern := range []string{
+		`[?&]page=` + next + `(?:[&"'#\s]|$)`,
+		`/page/` + next + `(?:\.html|/|[?"'#\s]|$)`,
+		`---` + next + `-\.html`,
+	} {
+		if regexp.MustCompile(pattern).MatchString(body) {
+			return true
+		}
+	}
+	if regexp.MustCompile(`(?is)<a\b[^>]*\brel\s*=\s*['"]next['"]`).MatchString(body) {
+		return true
+	}
+	// Explicit pagination block without a next link = last page.
+	if strings.Contains(body, "ewave-page") ||
+		regexp.MustCompile(`(?i)class=["'][^"']*pagination`).MatchString(body) {
+		return false
+	}
+	return itemCount >= 20
 }
 
 // generalNewFilterSearchItems keeps title-matching cards only, so
@@ -612,14 +530,6 @@ func generalNewIDFromHref(source, href string) string {
 		}
 	case sourceSA:
 		m := regexp.MustCompile(`^/movie/detail/([A-Za-z0-9][A-Za-z0-9._-]*)/?$`).FindStringSubmatch(path)
-		if len(m) > 1 {
-			id = m[1]
-		}
-	case sourceHaopian:
-		// 好片嚴選 detail links carry a /tw/ language prefix
-		// (/tw/voddetail/{id}.html); bare shapes appear on
-		// filtered listings.
-		m := regexp.MustCompile(`^/(?:tw/)?(?:index\.php/)?(?:voddetail/|vod/detail/id/)([0-9]{1,12})(?:\.html)?/?$`).FindStringSubmatch(path)
 		if len(m) > 1 {
 			id = m[1]
 		}
@@ -889,8 +799,32 @@ func nuxtString(object map[string]any, key string) string {
 	return ""
 }
 
+// saDecodableCover returns the poster address only when it is a
+// plain image the app can decode. Most SA影視 posters are .bnc
+// files (verified live 2026-12-21 across categories;
+// application/octet-stream, bytes are not any image
+// format — the site's own JS transforms them in-browser, and
+// plain .jpg/.webp variants of the same address answer 403).
+// Handing the .bnc address to the image pipeline only produced
+// blank cards after a futile download on device, so it is
+// treated as no poster (clean placeholder + title) and the card
+// itself is kept. The transform is not reverse-engineered.
+func saDecodableCover(raw string) string {
+	cover := adultSafeImageURL(saBaseURL+"/", raw)
+	if cover == "" {
+		return ""
+	}
+	parsed, err := url.Parse(cover)
+	if err == nil && strings.HasSuffix(strings.ToLower(parsed.Path), ".bnc") {
+		return ""
+	}
+	return cover
+}
+
 // parseSACatalogPayload reads /search/movie results from the SSR
-// payload: real works only (type video, real title, poster);
+// payload: real works only (type video, real title; poster
+// optional because SA .bnc posters are undecodable, see
+// saDecodableCover);
 // search highlight markup is stripped from titles.
 func parseSACatalogPayload(body, category string) []Drama {
 	entry, ok := nuxtDataEntry(body, "/search/movie-POST-").(map[string]any)
@@ -914,8 +848,8 @@ func parseSACatalogPayload(body, category string) []Drama {
 		id := slug + "-" + rawID
 		title := adultClean(regexp.MustCompile(`(?s)<[^>]*>`).
 			ReplaceAllString(nuxtString(object, "name"), ""))
-		cover := adultSafeImageURL(saBaseURL+"/", nuxtString(object, "img"))
-		if seen[id] || cover == "" || generalNewGarbageTitle(title, id) {
+		cover := saDecodableCover(nuxtString(object, "img"))
+		if seen[id] || generalNewGarbageTitle(title, id) {
 			continue
 		}
 		seen[id] = true
@@ -969,6 +903,9 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 	var items []Drama
 	seen := map[string]bool{}
 	add := func(id, title, cover, remark, chunk string) {
+		if source == sourceSA {
+			cover = saDecodableCover(cover)
+		}
 		if id == "" || seen[id] {
 			return
 		}
@@ -1269,7 +1206,7 @@ func parseSADetailPayload(id, body, pageURL string) (Drama, []Chapter, bool) {
 	if generalNewGarbageTitle(title, id) {
 		return Drama{}, nil, false
 	}
-	cover := adultSafeImageURL(saBaseURL+"/", nuxtString(data, "img"))
+	cover := saDecodableCover(nuxtString(data, "img"))
 	category := ""
 	if categoryObject, ok := data["category"].(map[string]any); ok {
 		category = generalNewChunkCategory(sourceSA,
@@ -1362,8 +1299,8 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 	title = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:ppnix.*|SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*|劇場TV.*|剧场TV.*)$`).
 		ReplaceAllString(title, "")
 	title = strings.TrimSpace(title)
-	// Site detail titles wrap the work name: 好片嚴選
-	// 《奧德賽/奧德賽2026》(2026)HD… and 劇場TV 观看《蚊子杯…》2026年…
+	// Site detail titles wrap the work name: 劇場TV
+	// 观看《蚊子杯…》2026年…
 	// The bracketed name is the title; an alias after '/' drops.
 	if m := regexp.MustCompile(`《([^》/]+)(?:/[^》]*)?》`).FindStringSubmatch(title); len(m) > 1 {
 		title = strings.TrimSpace(m[1])
@@ -1410,6 +1347,15 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 			}
 		}
 		covers = nativeUniqueCoverAddresses(append(declared, covers...)...)
+	}
+	if source == sourceSA {
+		decodable := covers[:0]
+		for _, candidate := range covers {
+			if address := saDecodableCover(candidate); address != "" {
+				decodable = append(decodable, address)
+			}
+		}
+		covers = decodable
 	}
 	cover := ""
 	if len(covers) > 0 {
@@ -1480,7 +1426,7 @@ func generalNewLineNameBefore(body string, offset int) string {
 }
 
 var (
-	// MacCMS play routes: optional /tw/ language prefix （好片嚴選）,
+	// MacCMS play routes: optional /tw/ language prefix,
 	// optional index.php, alphanumeric work id （劇場TV), and the
 	// .html suffix may be absent. The id group excludes '-' so the
 	// -{line}-{episode} tail stays unambiguous.
@@ -1488,8 +1434,8 @@ var (
 	generalNewMacCMSPlayV10     = regexp.MustCompile(`(?i)(?:^|/)(?:tw/)?(?:index\.php/)?vod/play/id/([A-Za-z0-9]{1,64})/sid/([0-9]{1,3})/nid/([0-9]{1,5})`)
 	// 劇場TV play routes: /p/{numeric id}-{line}-{episode}.html.
 	generalNewJuchangPlayPattern = regexp.MustCompile(`(?i)(?:^|/)p/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html(?:[/?#"'<>\s]|$)`)
-	generalNewLineNamePattern   = regexp.MustCompile(`([^\s<>|]{1,24}(?:线路|線路))`)
-	generalNewEpisodeTitlePat   = regexp.MustCompile(`第\s*([0-9]+)\s*[集話话期回]|(?i)\bEP?\s*([0-9]+)\b|^\s*([0-9]+)\s*$`)
+	generalNewLineNamePattern    = regexp.MustCompile(`([^\s<>|]{1,24}(?:线路|線路))`)
+	generalNewEpisodeTitlePat    = regexp.MustCompile(`第\s*([0-9]+)\s*[集話话期回]|(?i)\bEP?\s*([0-9]+)\b|^\s*([0-9]+)\s*$`)
 )
 
 // parseGeneralNewChapters builds the episode list: MacCMS play
@@ -1972,16 +1918,6 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 	}
 	if len(pages) == 0 && validGeneralNewID(source, id) {
 		// Rebuild from identity: MacCMS play page, then detail.
-		if source == sourceHaopian {
-			episode, _ := strconv.Atoi(task.Chapter.EpisodeString(task.Index))
-			if episode < 1 {
-				episode = 1
-			}
-			if source == sourceHaopian {
-				addPage(fmt.Sprintf("%s/tw/vodplay/%s-1-%d.html", base, id, episode))
-			}
-			addPage(fmt.Sprintf("%s/vodplay/%s-1-%d.html", base, id, episode))
-		}
 		addPage(generalNewDetailURL(source, id))
 	}
 	if len(pages) == 0 {

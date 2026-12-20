@@ -1,0 +1,310 @@
+package core
+
+// 排序與篩選 subcategory groups for XMOREX and sex8zy (Chen
+// 2026-12-21): big categories stay chips （最近更新/無碼/素人 and
+// 視頻一到五區）, their site subcategories live in the filter
+// panel, never in the chip row and never as work cards.
+//
+// sex8zy subcategory MacCMS type ids were verified live
+// 2026-12-21 against the sex8zy1.com navigation (each zone lists
+// exactly these seven; 小說專區 is excluded per Chen). Labels are
+// traditionalized for display, ids unchanged.
+//
+// XMOREX subcategory names/order are Chen's site screenshots
+// （素人： SIRO/LUXU/GANA/PRESTIGE PREMIUM/S-CUTE; 無碼： 無碼流出/
+// FC2/HEYZO/一本道/Caribbeancom/Caribbeancompr/10musume/
+// Pacopacomama/XXX-AV/人妻斬/無碼頑皮4610/無碼頑皮0930). The build
+// network is blocked by the site's verification wall (not
+// bypassed), so subcategory listing paths are discovered at
+// runtime from the site's own navigation anchors on the user's
+// network (same approach as 123AV merged categories), with the
+// /videos/<slug> shape the known categories use as fallback.
+// Slugs for 人妻斬/無碼頑皮4610/無碼頑皮0930 are fallback guesses
+// only; the nav-discovered path wins whenever it can be read, and
+// a wrong/empty listing fails formally instead of showing junk.
+
+import (
+	"context"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+type newSourceSubcategory struct {
+	key     string   // filter option id; also the fallback /videos/<key> slug
+	name    string   // display name (site dropdown label)
+	aliases []string // normalized nav-text aliases
+}
+
+var xmorexAmateurSubcategories = []newSourceSubcategory{
+	{"siro", "SIRO", []string{"siro"}},
+	{"luxu", "LUXU", []string{"luxu"}},
+	{"gana", "GANA", []string{"gana", "200gana"}},
+	{"prestige-premium", "PRESTIGE PREMIUM", []string{"prestigepremium", "prestige"}},
+	{"s-cute", "S-CUTE", []string{"s-cute", "scute"}},
+}
+
+var xmorexUncensoredSubcategories = []newSourceSubcategory{
+	{"uncensored-leak", "無碼流出", []string{"無碼流出", "无码流出"}},
+	{"fc2", "FC2", []string{"fc2"}},
+	{"heyzo", "HEYZO", []string{"heyzo"}},
+	{"1pondo", "一本道", []string{"一本道", "1pondo"}},
+	{"caribbeancom", "Caribbeancom", []string{"caribbeancom"}},
+	{"caribbeancompr", "Caribbeancompr", []string{"caribbeancompr"}},
+	{"10musume", "10musume", []string{"10musume"}},
+	{"pacopacomama", "Pacopacomama", []string{"pacopacomama"}},
+	{"xxx-av", "XXX-AV", []string{"xxx-av", "xxxav"}},
+	{"hitozuma-zan", "人妻斬", []string{"人妻斬", "人妻斩"}},
+	{"4610", "無碼頑皮4610", []string{"無碼頑皮4610", "无码顽皮4610", "頑皮4610"}},
+	{"0930", "無碼頑皮0930", []string{"無碼頑皮0930", "无码顽皮0930", "頑皮0930"}},
+}
+
+// sex8zySubcategories: zone type id -> its seven subcategory
+// (type id, traditional display name) pairs in site order.
+var sex8zySubcategories = map[string][][2]string{
+	"1": {
+		{"54", "日韓無碼"}, {"55", "國產主播"}, {"57", "日韓精品"},
+		{"58", "歐美勁爆"}, {"60", "自拍偷拍"}, {"61", "倫理影片"},
+		{"114", "成人黃劇"},
+	},
+	"69": {
+		{"70", "巨乳尤物"}, {"71", "顏射系列"}, {"72", "口交視頻"},
+		{"73", "自慰系列"}, {"74", "教師學生"}, {"75", "群P換妻"},
+		{"76", "AI換臉"},
+	},
+	"56": {
+		{"62", "中文字幕"}, {"63", "人妻系列"}, {"64", "制服誘惑"},
+		{"65", "強姦亂倫"}, {"66", "AV明星"}, {"68", "SM重味"},
+		{"78", "AV解說"},
+	},
+	"79": {
+		{"80", "吃瓜黑料"}, {"81", "酒店探花"}, {"82", "直播裸聊"},
+		{"83", "反差母狗"}, {"84", "顏值正義"}, {"85", "熟女少婦"},
+		{"89", "國產傳媒"},
+	},
+	"90": {
+		{"91", "野戰車震"}, {"92", "SM調教"}, {"93", "家庭亂倫"},
+		{"94", "百合女同"}, {"95", "學生空姐"}, {"96", "擼管必看"},
+		{"97", "偷情少婦"},
+	},
+}
+
+func newSourceFilterGroup(id, name string, pairs ...[2]string) catalogFilterGroup {
+	options := []catalogFilterOption{{ID: "", Name: "全部"}}
+	for _, pair := range pairs {
+		options = append(options, catalogFilterOption{ID: pair[0], Name: pair[1]})
+	}
+	return catalogFilterGroup{ID: id, Name: name, Options: options}
+}
+
+func xmorexSubcategoryPairs(subs []newSourceSubcategory) [][2]string {
+	pairs := make([][2]string, 0, len(subs))
+	for _, sub := range subs {
+		pairs = append(pairs, [2]string{sub.key, sub.name})
+	}
+	return pairs
+}
+
+// newSourceFilterGroups returns the 排序與篩選 groups for one
+// category. XMOREX: the selected big category's subcategories
+// （最近更新 offers both groups, since it is the landing catalog).
+// sex8zy: the selected zone's seven subcategories; 全部 offers
+// every zone's group so a subcategory can be picked directly.
+func newSourceFilterGroups(source, category string) []catalogFilterGroup {
+	switch canonicalProviderSource(source) {
+	case sourceXMOREX:
+		amateur := newSourceFilterGroup("amateur-sub", "素人子分類",
+			xmorexSubcategoryPairs(xmorexAmateurSubcategories)...)
+		uncensored := newSourceFilterGroup("uncensored-sub", "無碼子分類",
+			xmorexSubcategoryPairs(xmorexUncensoredSubcategories)...)
+		switch normalizeXMOREXCategory(category) {
+		case "amateur":
+			return []catalogFilterGroup{amateur}
+		case "uncensored":
+			return []catalogFilterGroup{uncensored}
+		default:
+			return []catalogFilterGroup{uncensored, amateur}
+		}
+	case sourceSex8zy:
+		zone := normalizeSex8zyCategory(category)
+		if subs, ok := sex8zySubcategories[zone]; ok {
+			return []catalogFilterGroup{
+				newSourceFilterGroup("sub-"+zone, "子分類", subs...),
+			}
+		}
+		groups := []catalogFilterGroup{}
+		for _, item := range newSourceCategories(sourceSex8zy) {
+			groups = append(groups, newSourceFilterGroup(
+				"sub-"+item.ID, item.Name+"子分類",
+				sex8zySubcategories[item.ID]...))
+		}
+		return groups
+	}
+	return nil
+}
+
+// validNewSourceFilters accepts only selections the panel itself
+// offers for some category of the source; anything else never
+// reaches a URL.
+func validNewSourceFilters(source string, filters map[string]string) bool {
+	if len(filters) > 2 {
+		return false
+	}
+	if len(filters) == 0 {
+		return true
+	}
+	allowed := map[string]map[string]bool{}
+	categories := []string{""}
+	for _, item := range newSourceCategories(source) {
+		categories = append(categories, item.ID)
+	}
+	for _, category := range categories {
+		for _, group := range newSourceFilterGroups(source, category) {
+			values := allowed[group.ID]
+			if values == nil {
+				values = map[string]bool{}
+				allowed[group.ID] = values
+			}
+			for _, option := range group.Options {
+				values[option.ID] = true
+			}
+		}
+	}
+	if len(allowed) == 0 {
+		return false
+	}
+	for key, value := range filters {
+		if !allowed[key][value] {
+			return false
+		}
+	}
+	return true
+}
+
+// xmorexSubcategorySelection returns the picked subcategory key
+// for the selected big category ("" when none). A stale selection
+// from the other big category never hijacks this catalog: 素人
+// only applies its own subcategories, 無碼 only its own, and
+// 最近更新 (the landing catalog) either.
+func xmorexSubcategorySelection(category string, filters map[string]string) string {
+	switch normalizeXMOREXCategory(category) {
+	case "amateur":
+		return strings.TrimSpace(filters["amateur-sub"])
+	case "uncensored":
+		return strings.TrimSpace(filters["uncensored-sub"])
+	default:
+		if value := strings.TrimSpace(filters["uncensored-sub"]); value != "" {
+			return value
+		}
+		return strings.TrimSpace(filters["amateur-sub"])
+	}
+}
+
+func xmorexSubcategoryByKey(key string) (newSourceSubcategory, bool) {
+	for _, subs := range [][]newSourceSubcategory{
+		xmorexAmateurSubcategories, xmorexUncensoredSubcategories,
+	} {
+		for _, sub := range subs {
+			if sub.key == key {
+				return sub, true
+			}
+		}
+	}
+	return newSourceSubcategory{}, false
+}
+
+// sex8zySubcategorySelection returns the picked subcategory type
+// id for the selected zone ("" when none). A stale selection from
+// another zone never hijacks this zone's catalog; under 全部 any
+// zone's subcategory may be picked directly.
+func sex8zySubcategorySelection(category string, filters map[string]string) string {
+	zone := normalizeSex8zyCategory(category)
+	if _, ok := sex8zySubcategories[zone]; ok {
+		return strings.TrimSpace(filters["sub-"+zone])
+	}
+	for _, zone := range []string{"1", "69", "56", "79", "90"} {
+		if value := strings.TrimSpace(filters["sub-"+zone]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// parseXMOREXNavSubcategories extracts subcategory listing paths
+// from site navigation HTML: an anchor whose visible text is a
+// known subcategory name contributes its same-site listing path.
+// Detail pages (/video/<id>), external hosts and the homepage are
+// never accepted.
+func parseXMOREXNavSubcategories(body string) map[string]string {
+	byAlias := map[string]string{}
+	for _, subs := range [][]newSourceSubcategory{
+		xmorexAmateurSubcategories, xmorexUncensoredSubcategories,
+	} {
+		for _, sub := range subs {
+			for _, alias := range sub.aliases {
+				byAlias[av123NavKey(alias)] = sub.key
+			}
+		}
+	}
+	found := map[string]string{}
+	for _, m := range av123AnchorPattern.FindAllStringSubmatch(body, -1) {
+		href := strings.TrimSpace(adultAttribute("<a "+m[1]+">", "href"))
+		text := av123NavKey(adultClean(av123TagStripPattern.ReplaceAllString(m[2], " ")))
+		key, ok := byAlias[text]
+		if !ok || found[key] != "" {
+			continue
+		}
+		parsed, err := url.Parse(href)
+		if err != nil || parsed.User != nil {
+			continue
+		}
+		if parsed.Host != "" {
+			host := strings.ToLower(parsed.Hostname())
+			if host != "xmorex.com" && !strings.HasSuffix(host, ".xmorex.com") {
+				continue
+			}
+		}
+		path := parsed.Path
+		if path == "" || path == "/" || strings.HasPrefix(path, "/video/") {
+			continue
+		}
+		segments := strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
+		if len(segments) == 0 || len(segments) > 3 {
+			continue
+		}
+		found[key] = path
+	}
+	return found
+}
+
+var (
+	xmorexNavMu      sync.Mutex
+	xmorexNavPaths   map[string]string
+	xmorexNavFetched time.Time
+)
+
+// xmorexSubcategoryPath resolves a subcategory key to its listing
+// path: the site navigation's own path when it could be read
+// (cached 30m), otherwise the /videos/<slug> shape the known
+// XMOREX categories use.
+func (d *Downloader) xmorexSubcategoryPath(ctx context.Context, key string) string {
+	xmorexNavMu.Lock()
+	cached, fetched := xmorexNavPaths, xmorexNavFetched
+	xmorexNavMu.Unlock()
+	if cached == nil || time.Since(fetched) > 30*time.Minute {
+		if body, _, err := d.fetchNewSourceText(ctx, sourceXMOREX,
+			xmorexBaseURL+"/", xmorexBaseURL+"/"); err == nil {
+			if parsed := parseXMOREXNavSubcategories(body); len(parsed) > 0 {
+				cached = parsed
+				xmorexNavMu.Lock()
+				xmorexNavPaths, xmorexNavFetched = parsed, time.Now()
+				xmorexNavMu.Unlock()
+			}
+		}
+	}
+	if path := cached[key]; path != "" {
+		return path
+	}
+	return "/videos/" + key
+}

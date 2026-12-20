@@ -39,7 +39,6 @@ bool tmdbCastEligibleSource(String source) => const {
   'xykk',
   'ppnix',
   'sa',
-  'haopian',
   'juchangtv',
 }.contains(source);
 
