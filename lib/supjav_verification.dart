@@ -1,0 +1,197 @@
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+/// Human-verification source registry, ported from the supjav prototype
+/// branch (PR #62) so Jable uses the same in-WebView data path.
+///
+/// Chen device evidence (2026-12-20, supjav and Jable alike): the user
+/// passes Cloudflare inside the WebView, but the Go client reusing the
+/// cf_clearance cookie across a different TLS fingerprint is still
+/// blocked, so catalog/search/detail/stream extraction must run inside
+/// the WebView itself (human_verification_browse.dart). Nothing here
+/// bypasses the challenge — the user completes it personally, and the
+/// catalog loads automatically right after (Chen's design: selecting
+/// the source starts verification, no settings entry, no extra button).
+const supjavVerificationUrl = 'https://supjav.com/zh/';
+
+class HumanVerificationCategory {
+  const HumanVerificationCategory(this.name, this.url);
+  final String name;
+  final String url;
+}
+
+class HumanVerificationConfig {
+  const HumanVerificationConfig({
+    required this.sourceId,
+    required this.name,
+    required this.url,
+    required this.hosts,
+    this.categories = const [],
+    this.searchUrlTemplate = '',
+  });
+
+  final String sourceId;
+  final String name;
+
+  /// Verification + catalog landing page opened in the WebView.
+  final String url;
+  final List<String> hosts;
+  final List<HumanVerificationCategory> categories;
+
+  /// Search address with a `{q}` placeholder for the encoded keyword.
+  final String searchUrlTemplate;
+
+  bool hostAllowed(String host) {
+    final value = host.trim().toLowerCase();
+    return hosts.any((h) => value == h || value.endsWith('.$h')) ||
+        value == 'challenges.cloudflare.com';
+  }
+
+  String searchUrl(String query) {
+    final encoded = Uri.encodeQueryComponent(query.trim());
+    if (searchUrlTemplate.isNotEmpty) {
+      return searchUrlTemplate.replaceAll('{q}', encoded);
+    }
+    return Uri.parse(
+      url,
+    ).replace(queryParameters: {'s': query.trim()}).toString();
+  }
+}
+
+const humanVerificationConfigs = <String, HumanVerificationConfig>{
+  'supjav': HumanVerificationConfig(
+    sourceId: 'supjav',
+    name: 'supjav',
+    url: supjavVerificationUrl,
+    // Known embed-zone hosts; navigation outside this list is treated
+    // as an ad hijack and blocked.
+    hosts: ['supjav.com', 'supremejav.com', 'playrandom.click'],
+  ),
+  'jable': HumanVerificationConfig(
+    sourceId: 'jable',
+    name: 'Jable',
+    url: 'https://jable.tv/latest-updates/',
+    hosts: ['jable.tv'],
+    categories: [
+      HumanVerificationCategory('最新', 'https://jable.tv/latest-updates/'),
+      HumanVerificationCategory('熱門', 'https://jable.tv/hot/'),
+      HumanVerificationCategory(
+        '中文字幕',
+        'https://jable.tv/categories/chinese-subtitle/?sort_by=post_date',
+      ),
+      HumanVerificationCategory(
+        '無碼',
+        'https://jable.tv/categories/uncensored/?sort_by=post_date',
+      ),
+    ],
+    searchUrlTemplate: 'https://jable.tv/search/?q={q}',
+  ),
+};
+
+bool sourceNeedsHumanVerification(String sourceId) =>
+    humanVerificationConfigs.containsKey(sourceId);
+
+/// True when the source is verification-walled and the user has not
+/// passed verification inside the WebView within the last ~30 minutes
+/// (Cloudflare Challenge Passage lifetime).
+Future<bool> humanVerificationPending(String sourceId) async {
+  if (!sourceNeedsHumanVerification(sourceId)) return false;
+  final verifiedAt = await SupjavVerificationStore.readVerifiedAt(sourceId);
+  if (verifiedAt != null &&
+      DateTime.now().difference(verifiedAt) <= const Duration(minutes: 30)) {
+    return false;
+  }
+  final session = await SupjavVerificationStore.read(sourceId);
+  return session == null || session.stale;
+}
+
+const supjavVerificationUserAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+bool supjavVerificationHostAllowed(String host) =>
+    humanVerificationConfigs['supjav']!.hostAllowed(host);
+
+bool supjavCookieHeaderHasClearance(String cookieHeader) =>
+    cookieHeader.split(';').any((part) {
+      final pair = part.trim();
+      return pair.startsWith('cf_clearance=') && pair.length > 14;
+    });
+
+class SupjavVerificationSession {
+  const SupjavVerificationSession({
+    required this.cookieHeader,
+    required this.userAgent,
+    required this.verifiedAt,
+  });
+
+  final String cookieHeader;
+  final String userAgent;
+  final DateTime verifiedAt;
+
+  bool get stale =>
+      DateTime.now().difference(verifiedAt) > const Duration(minutes: 30);
+
+  Map<String, dynamic> toJson() => {
+    'cookieHeader': cookieHeader,
+    'userAgent': userAgent,
+    'verifiedAt': verifiedAt.toIso8601String(),
+  };
+
+  static SupjavVerificationSession? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final cookie = raw['cookieHeader'];
+    final agent = raw['userAgent'];
+    final at = DateTime.tryParse('${raw['verifiedAt']}');
+    if (cookie is! String || agent is! String || at == null) return null;
+    if (!supjavCookieHeaderHasClearance(cookie)) return null;
+    return SupjavVerificationSession(
+      cookieHeader: cookie,
+      userAgent: agent,
+      verifiedAt: at,
+    );
+  }
+}
+
+class SupjavVerificationStore {
+  static const _storage = FlutterSecureStorage();
+  static String _key(String sourceId) =>
+      'dtv.$sourceId.verification.session.v1';
+  static String _verifiedKey(String sourceId) =>
+      'dtv.$sourceId.verification.verifiedAt.v1';
+
+  static Future<SupjavVerificationSession?> read([
+    String sourceId = 'supjav',
+  ]) async {
+    final raw = await _storage.read(key: _key(sourceId));
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return SupjavVerificationSession.fromJson(jsonDecode(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> save(
+    SupjavVerificationSession session, [
+    String sourceId = 'supjav',
+  ]) =>
+      _storage.write(key: _key(sourceId), value: jsonEncode(session.toJson()));
+
+  static Future<void> clear([String sourceId = 'supjav']) =>
+      _storage.delete(key: _key(sourceId));
+
+  /// Records that the catalog loaded inside the WebView after the user
+  /// passed verification. Timestamp only — no cookie leaves the WebView
+  /// on this path, so there is nothing sensitive to store.
+  static Future<void> saveVerifiedAt(String sourceId) => _storage.write(
+    key: _verifiedKey(sourceId),
+    value: DateTime.now().toIso8601String(),
+  );
+
+  static Future<DateTime?> readVerifiedAt(String sourceId) async {
+    final raw = await _storage.read(key: _verifiedKey(sourceId));
+    return raw == null ? null : DateTime.tryParse(raw);
+  }
+}

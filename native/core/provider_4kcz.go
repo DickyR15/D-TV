@@ -611,6 +611,26 @@ func czParseCards(body, base string) []Drama {
 		if image == nil && container != anchor {
 			image = czFirstImage(container)
 		}
+		// An overlay/spinner img often precedes the poster img and
+		// carries no alt; the title must come from an img that has one.
+		if image == nil || providerHTMLAttr(image, "alt") == "" {
+			for _, root := range []*htmlnet.Node{anchor, container} {
+				if root == nil {
+					continue
+				}
+				for _, node := range providerHTMLNodes(root, func(node *htmlnet.Node) bool {
+					return node.Type == htmlnet.ElementNode && node.Data == "img" &&
+						providerHTMLAttr(node, "alt") != ""
+				}) {
+					image = node
+					break
+				}
+				if image != nil && providerHTMLAttr(image, "alt") != "" {
+					break
+				}
+			}
+		}
+		cover := czCardCover(anchor, container, base)
 		remark := czCardRemark(container)
 		title := czCardTitle(anchor, container, image, remark)
 		entry := byID[id]
@@ -622,13 +642,13 @@ func czParseCards(body, base string) []Drama {
 		if entry.title == "" {
 			entry.title = title
 		}
-		if entry.cover == "" && image != nil {
-			entry.cover = czImageURL(image, base)
+		if entry.cover == "" {
+			entry.cover = cover
 		}
 		if entry.remark == "" {
 			entry.remark = remark
 		}
-		if image != nil {
+		if image != nil || cover != "" {
 			entry.hasImage = true
 		}
 	}
@@ -728,22 +748,34 @@ func czImageURL(image *htmlnet.Node, base string) string {
 	candidates := []string{}
 	for _, attribute := range []string{
 		"data-original", "data-src", "data-lazy-src", "data-lazy",
-		"data-url", "data-img", "data-poster",
+		"data-echo", "data-original-src", "data-url", "data-img",
+		"data-poster", "data-bg", "data-background", "data-thumb",
+		"data-image", "data-pic", "data-cover",
 	} {
 		candidates = append(candidates, providerHTMLAttr(image, attribute))
 	}
-	if srcset := providerHTMLAttr(image, "srcset"); srcset != "" {
+	for _, attribute := range []string{"srcset", "data-srcset"} {
+		srcset := providerHTMLAttr(image, attribute)
+		if srcset == "" {
+			continue
+		}
 		if fields := strings.Fields(strings.ReplaceAll(srcset, ",", " ")); len(fields) > 0 {
 			candidates = append(candidates, fields[0])
 		}
 	}
 	candidates = append(candidates, providerHTMLAttr(image, "src"))
 	for _, raw := range candidates {
-		lower := strings.ToLower(raw)
-		if raw == "" || strings.Contains(lower, "loading") ||
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if raw == "" || strings.HasPrefix(lower, "data:") ||
+			strings.Contains(lower, "loading") ||
 			strings.Contains(lower, "placeholder") || strings.Contains(lower, "blank") ||
 			strings.Contains(lower, "spacer") || strings.Contains(lower, "transparent") ||
-			strings.Contains(lower, "nopic") || strings.Contains(lower, "no-pic") {
+			strings.Contains(lower, "nopic") || strings.Contains(lower, "no-pic") ||
+			strings.Contains(lower, "/logo") || strings.Contains(lower, "logo.") ||
+			strings.Contains(lower, "qrcode") || strings.Contains(lower, "wechat") ||
+			strings.Contains(lower, "icon") || strings.Contains(lower, "play-btn") ||
+			strings.Contains(lower, "play_btn") || strings.Contains(lower, "/btn") ||
+			strings.Contains(lower, "arrow") {
 			continue
 		}
 		if resolved := adultSafeImageURL(base, raw); resolved != "" {
@@ -751,6 +783,69 @@ func czImageURL(image *htmlnet.Node, base string) string {
 		}
 	}
 	return ""
+}
+
+var czBackgroundURLPattern = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+)['"]?\s*\)`)
+
+// czCardCover finds a card's poster wherever the layout puts it: any
+// <img> in the anchor or its container (the first image is often a
+// play/rating overlay or a lazy-load spinner while the poster sits in
+// a later img or a <picture><source>), a background-image style on the
+// anchor/container/descendant, or a data-* poster attribute on the
+// anchor itself. Chen reported many categories showing no posters
+// while playback worked, so a single first-img read is not enough.
+func czCardCover(anchor, container *htmlnet.Node, base string) string {
+	roots := []*htmlnet.Node{anchor}
+	if container != nil && container != anchor {
+		roots = append(roots, container)
+	}
+	for _, root := range roots {
+		for _, node := range providerHTMLNodes(root, func(node *htmlnet.Node) bool {
+			return node.Type == htmlnet.ElementNode &&
+				(node.Data == "img" || node.Data == "source")
+		}) {
+			if cover := czImageURL(node, base); cover != "" {
+				return cover
+			}
+		}
+	}
+	for _, root := range roots {
+		for _, node := range providerHTMLNodes(root, func(node *htmlnet.Node) bool {
+			return node.Type == htmlnet.ElementNode
+		}) {
+			for _, attribute := range []string{
+				"data-original", "data-src", "data-bg", "data-background",
+				"data-poster", "data-thumb", "data-image", "data-pic",
+				"data-cover",
+			} {
+				if raw := providerHTMLAttr(node, attribute); raw != "" {
+					if cover := adultSafeImageURL(base, raw); cover != "" {
+						return cover
+					}
+				}
+			}
+			if style := providerHTMLAttr(node, "style"); style != "" {
+				if match := czBackgroundURLPattern.FindStringSubmatch(style); match != nil {
+					if cover := adultSafeImageURL(base, match[1]); cover != "" {
+						return cover
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// czCoverCount counts cards that carry a poster URL, so the catalog
+// fallback matrix can tell a posterless text layout from a real one.
+func czCoverCount(items []Drama) int {
+	count := 0
+	for _, item := range items {
+		if cover, _ := item.Cover.(string); strings.TrimSpace(cover) != "" {
+			count++
+		}
+	}
+	return count
 }
 
 func czClassContains(node *htmlnet.Node, keywords ...string) bool {
@@ -926,6 +1021,14 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 	var firstIrrelevant []Drama
 	firstIrrelevantHasMore := false
 	irrelevantSeen := 0
+	// A layout variant can parse to cards yet carry almost no poster
+	// URLs (mobile text rows vs the desktop poster grid). Keep the best
+	// such result and spend a few more attempts looking for a layout
+	// with posters instead of returning a posterless category at once
+	// (Chen: many categories show no posters, playback normal).
+	var bestPosterless []Drama
+	bestPosterlessHasMore := false
+	posterlessExtra := 0
 	var lastErr error
 	var blockedBody string
 	sawEmpty := false
@@ -971,6 +1074,14 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 			sawEmpty = true
 			continue
 		}
+		if czCoverCount(items)*2 < len(items) && posterlessExtra < 4 {
+			if bestPosterless == nil || czCoverCount(items) > czCoverCount(bestPosterless) {
+				bestPosterless = items
+				bestPosterlessHasMore = czHasMorePages(body, page, len(items))
+			}
+			posterlessExtra++
+			continue
+		}
 		if query != "" && !czSearchRelevant(items, query) {
 			if firstIrrelevant == nil {
 				firstIrrelevant = items
@@ -986,6 +1097,15 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 			continue
 		}
 		return items, czHasMorePages(body, page, len(items)), nil
+	}
+	if bestPosterless != nil &&
+		(query == "" || czSearchRelevant(bestPosterless, query)) {
+		d.recordDiagnostic(diagnosticEvent{
+			Level: "warn", Event: "catalog.covers", Source: sourceCZ,
+			Message: fmt.Sprintf("category=%s page=%d covers=%d/%d posterless-layout",
+				category, page, czCoverCount(bestPosterless), len(bestPosterless)),
+		})
+		return bestPosterless, bestPosterlessHasMore, nil
 	}
 	if firstIrrelevant != nil {
 		return firstIrrelevant, firstIrrelevantHasMore, nil

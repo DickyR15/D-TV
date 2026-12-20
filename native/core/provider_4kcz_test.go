@@ -771,3 +771,85 @@ func TestCZResolveMediaFirstLineSkipsAlternatePages(t *testing.T) {
 		t.Fatalf("alternate play page fetched %d times, want 0", got)
 	}
 }
+
+// Category layouts do not all put the poster in the first <img>'s
+// data-original: overlay/spinner images come first, some cards use a
+// background-image or <picture><source>, some carry the poster in a
+// data-* attribute on the anchor. Every variant must yield a cover.
+func TestCZParseCardsPosterVariants(t *testing.T) {
+	body := `<html><body>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/bg1.html">
+<span class="thumb" style="background-image:url('https://img.example.com/bg1.jpg')"></span>
+<span class="title">背景圖電影</span></a><span class="jidi">HD</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/pic1.html">
+<picture><source data-srcset="https://img.example.com/pic1.jpg 1x"><img src="/static/loading.gif" alt="圖片標籤劇"></picture>
+</a><span class="jidi">全12集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/ov1.html">
+<img src="/static/play-icon.png" alt=""><img data-echo="https://img.example.com/ov1.jpg" alt="覆蓋圖示劇">
+</a><span class="jidi">更新至第3集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/da1.html" data-thumb="https://img.example.com/da1.jpg">
+<span class="title">錨點屬性電影</span></a><span class="jidi">HD</span></div>
+</body></html>`
+	items := czParseCards(body, czBaseURL)
+	want := map[string]string{
+		"背景圖電影":  "https://img.example.com/bg1.jpg",
+		"圖片標籤劇":  "https://img.example.com/pic1.jpg",
+		"覆蓋圖示劇":  "https://img.example.com/ov1.jpg",
+		"錨點屬性電影": "https://img.example.com/da1.jpg",
+	}
+	if len(items) != len(want) {
+		t.Fatalf("poster variant cards = %d, want %d: %+v", len(items), len(want), items)
+	}
+	for _, item := range items {
+		cover, _ := item.Cover.(string)
+		if want[item.Title] != cover {
+			t.Fatalf("card %q cover = %q, want %q", item.Title, cover, want[item.Title])
+		}
+	}
+}
+
+// A mobile text-row layout parses to cards with no poster URLs; the
+// catalog matrix must keep trying (desktop layout) instead of
+// returning a posterless category on the first parseable attempt.
+func TestCZCatalogPosterlessLayoutFallsThrough(t *testing.T) {
+	textOnly := `<html><body>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/t1.html"><span class="title">文字卡電影一</span></a><span class="jidi">HD</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/t2.html"><span class="title">文字卡電影二</span></a><span class="jidi">HD</span></div>
+</body></html>`
+	var sawDesktop atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") == adultUserAgent {
+			sawDesktop.Store(true)
+			w.Write([]byte(czGenericCardFixture))
+			return
+		}
+		w.Write([]byte(textOnly))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/dyy", "", server.URL, czTestJar(t))
+	if err != nil || len(items) == 0 || !sawDesktop.Load() {
+		t.Fatalf("posterless fallthrough = %d items, %v, desktop=%v", len(items), err, sawDesktop.Load())
+	}
+	if czCoverCount(items)*2 < len(items) {
+		t.Fatalf("posterless fallthrough covers = %d/%d, want poster layout", czCoverCount(items), len(items))
+	}
+}
+
+// Poster downloads for this source must carry the title's detail page
+// as Referer (where the site itself shows the poster), not only the
+// homepage, or hotlink protection can reject category posters.
+func TestCZCoverRefererIsDetailPage(t *testing.T) {
+	drama := nativeDrama{
+		ID:       "4kcz:movie_bt/movie_bt_series/abc123.html",
+		Source:   sourceCZ,
+		SourceID: "movie_bt/movie_bt_series/abc123.html",
+		Title:    "範例電影",
+	}
+	got := nativeCoverRefererForDrama(&Downloader{}, drama, "https://img.example.com/p.jpg")
+	want := "https://www.4kcz.com/movie_bt/movie_bt_series/abc123.html"
+	if got != want {
+		t.Fatalf("cz cover referer = %q, want detail page %q", got, want)
+	}
+}
