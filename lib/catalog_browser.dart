@@ -56,6 +56,16 @@ bool suppressedCategoryChip(String source, String displayName) {
   if (const {'kkys', 'ikanbot'}.contains(source) && displayName == '影集') {
     return true;
   }
+  // Verification-walled sources keep only 全部/最新 chips (Chen
+  // 2026-12-20); a chip named after the source itself showed the same
+  // catalog as 全部/最新 and must not reappear from cached rows.
+  if (source == 'supjav' &&
+      const {'supjav', 'SupJav', 'Supjav'}.contains(displayName)) {
+    return true;
+  }
+  if (source == 'jable' && const {'jable', 'Jable'}.contains(displayName)) {
+    return true;
+  }
   return false;
 }
 

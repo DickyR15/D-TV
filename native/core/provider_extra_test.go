@@ -89,8 +89,9 @@ func TestExtraAdultPlaybackMarkupPatterns(t *testing.T) {
 }
 
 func TestExtraAdultCategoryAndSearchPaths(t *testing.T) {
+	// 舊存 SupJav 分類降級為最新，不回分類無效。
 	got, err := extraAdultCategoryPath(sourceSupJav, 1, "uncensored")
-	if err != nil || got != "/uncensored?page=1" { t.Fatalf("SupJav category path = %q, err=%v", got, err) }
+	if err != nil || got != "/0?page=1" { t.Fatalf("SupJav legacy category path = %q, err=%v", got, err) }
 	got, paged, err := extraAdultSearchPath(sourcePPP, 2, "taiwan")
 	if err != nil || !paged || got != "/search/?q=taiwan&page=2" { t.Fatalf("PPP search path = %q, paged=%v, err=%v", got, paged, err) }
 }
@@ -724,5 +725,32 @@ func TestExtraAdult91PornaPlaybackAPIUsesOfficialEndpointAndHeaders(t *testing.T
 		media.Variants[0].URL != "https://media.example.test/hevc.m3u8" ||
 		media.Variants[1].URL != "https://media.example.test/preview.m3u8" {
 		t.Fatalf("91Porna resolved media = %+v", media)
+	}
+}
+
+// SupJav 分類只保留最新（全部由 nativeCategories 前置，Chen
+// 2026-12-20）；舊存分類仍有效並降級為最新，ppp/madou/91porna
+// 分類不受影響。
+func TestExtraAdultSupJavCategoriesOnlyLatest(t *testing.T) {
+	categories := extraAdultCategoriesFor(sourceSupJav)
+	if len(categories) != 1 || categories[0].ID != "0" || categories[0].Name != "最新" {
+		t.Fatalf("SupJav categories = %+v, want only 最新", categories)
+	}
+	for _, legacy := range []string{"uncensored", "uncensored-leaked", "censored", "chinese", "amateur"} {
+		if !extraAdultValidCategory(sourceSupJav, legacy) {
+			t.Fatalf("legacy SupJav category %q must stay valid", legacy)
+		}
+		path, err := extraAdultCategoryPath(sourceSupJav, 3, legacy)
+		if err != nil || path != "/0?page=3" {
+			t.Fatalf("legacy SupJav category %q path = %q, %v; want /0?page=3", legacy, path, err)
+		}
+	}
+	if extraAdultValidCategory(sourceSupJav, "roleplay") {
+		t.Fatal("unknown SupJav category accepted")
+	}
+	if len(extraAdultCategoriesFor(sourcePPP)) < 2 ||
+		len(extraAdultCategoriesFor(sourceMadou)) < 2 ||
+		len(extraAdultCategoriesFor(source91Porna)) < 2 {
+		t.Fatal("ppp/madou/91porna categories must be untouched")
 	}
 }

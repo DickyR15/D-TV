@@ -91,6 +91,13 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // an ad hijack and blocked; add rotating embed hosts here as
     // reported.
     hosts: ['supjav.com', 'supjav.blog', 'supremejav.com', 'playrandom.click'],
+    // Chen 2026-12-20: only 全部/最新 chips; the former source-name
+    // chip showed the same catalog and was removed. Both chips load
+    // the verified catalog page (the site's own latest listing).
+    categories: [
+      HumanVerificationCategory('全部', supjavVerificationUrl),
+      HumanVerificationCategory('最新', supjavVerificationUrl),
+    ],
     detailUrlTemplate: 'https://supjav.blog/{id}',
   ),
   'jable': HumanVerificationConfig(
@@ -98,17 +105,11 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     name: 'Jable',
     url: 'https://jable.tv/latest-updates/',
     hosts: ['jable.tv'],
+    // Chen 2026-12-20: only 全部/最新 chips; the former source-name
+    // chip showed the same catalog and was removed.
     categories: [
+      HumanVerificationCategory('全部', 'https://jable.tv/'),
       HumanVerificationCategory('最新', 'https://jable.tv/latest-updates/'),
-      HumanVerificationCategory('熱門', 'https://jable.tv/hot/'),
-      HumanVerificationCategory(
-        '中文字幕',
-        'https://jable.tv/categories/chinese-subtitle/?sort_by=post_date',
-      ),
-      HumanVerificationCategory(
-        '無碼',
-        'https://jable.tv/categories/uncensored/?sort_by=post_date',
-      ),
     ],
     searchUrlTemplate: 'https://jable.tv/search/?q={q}',
     detailUrlTemplate: 'https://jable.tv/videos/{id}/',

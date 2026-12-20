@@ -1,6 +1,11 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/catalog_browser.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/supjav_verification.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'fixtures.dart';
 
 void main() {
   group('supjav verification allowlist', () {
@@ -255,12 +260,18 @@ void main() {
     final config = humanVerificationConfigs['jable']!;
 
     test('category chips and search path are registered', () {
+      // Chen 2026-12-20: only 全部/最新; the source-name chip showed
+      // the same catalog and was removed.
       expect(config.categories.map((category) => category.name).toList(), [
+        '全部',
         '最新',
-        '熱門',
-        '中文字幕',
-        '無碼',
       ]);
+      expect(
+        humanVerificationConfigs['supjav']!.categories
+            .map((category) => category.name)
+            .toList(),
+        ['全部', '最新'],
+      );
       expect(
         config.categories.every(
           (category) => category.url.startsWith('https://jable.tv/'),
@@ -358,6 +369,86 @@ void main() {
       expect(script, contains("'challenges.cloudflare.com'"));
       expect(script, isNot(contains('playrandom')));
       expect(script, isNot(contains('supjav')));
+    });
+  });
+
+  group('embed line collection and packed streams', () {
+    final config = humanVerificationConfigs['supjav']!;
+
+    test('candidates keep every allowlisted line, drop site navigation', () {
+      final lines = verificationEmbedCandidates(config, [
+        'https://playrandom.click/embed/aaa',
+        'https://supremejav.com/embed/bbb',
+        'https://supjav.com/zh/category/x',
+        'https://supjav.com/zh/video/abc-123',
+        'https://ads.example.com/embed/ccc',
+        'https://playrandom.click/embed/aaa',
+        'https://cdn.example.com/movie.m3u8',
+      ], detailUrl: 'https://supjav.com/zh/video/abc-123');
+      expect(lines, [
+        'https://playrandom.click/embed/aaa',
+        'https://supremejav.com/embed/bbb',
+      ]);
+    });
+
+    test('packed script unpacks to the stream url', () {
+      const packed =
+          "eval(function(p,a,c,k,e,d){}('0 1=\\'2://3.4.5/6.7\\'',10,8,"
+          "'var|file|https|cdn|example|com|movie|m3u8'.split('|'),0,{}))";
+      expect(
+        verificationUnpackPacked(packed),
+        "var file='https://cdn.example.com/movie.m3u8'",
+      );
+      expect(verificationStreamsInHtml('<script>$packed</script>'), [
+        'https://cdn.example.com/movie.m3u8',
+      ]);
+      expect(verificationUnpackPacked('not packed'), isNull);
+    });
+
+    test('source-name chips are suppressed for verification sources', () {
+      expect(suppressedCategoryChip('supjav', 'SupJav'), isTrue);
+      expect(suppressedCategoryChip('jable', 'Jable'), isTrue);
+      expect(suppressedCategoryChip('supjav', '最新'), isFalse);
+      expect(suppressedCategoryChip('jable', '最新'), isFalse);
+      expect(suppressedCategoryChip('ddys', 'SupJav'), isFalse);
+    });
+  });
+
+  group('embedded catalog on the browse page', () {
+    testWidgets('chips are 全部/最新 and play returns to the grid', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      VerificationCard? played;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HumanVerificationCatalogView(
+              repository: FixtureRepository(),
+              store: testStore(preferences),
+              sourceId: 'supjav',
+              debugInitialCards: const [
+                VerificationCard(
+                  'ABC-123 測試作品',
+                  'https://supjav.com/zh/video/abc-123',
+                  '',
+                ),
+              ],
+              debugOnPlay: (card) => played = card,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('全部'), findsOneWidget);
+      expect(find.text('最新'), findsOneWidget);
+      expect(find.text('SupJav'), findsNothing);
+      expect(find.text('ABC-123 測試作品'), findsOneWidget);
+      await tester.tap(find.text('ABC-123 測試作品'));
+      await tester.pump();
+      expect(played?.title, 'ABC-123 測試作品');
+      // Returning from playback lands on the same catalog grid.
+      expect(find.text('ABC-123 測試作品'), findsOneWidget);
+      expect(find.text('全部'), findsOneWidget);
     });
   });
 }

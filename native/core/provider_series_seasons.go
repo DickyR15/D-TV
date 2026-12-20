@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -77,8 +78,30 @@ func (d *Downloader) fetchGenericSeriesSeasons(
 	if !genericSeriesSeasonSource(source) {
 		return nil, nil
 	}
-	return fetchGenericSeriesSeasonsWith(
+	// 廠長資源 only: its search endpoint comes from a third-party
+	// rule and is unproven, so a search failure degrades to "no
+	// seasons" (auxiliary information) instead of surfacing a
+	// season error on the detail page (Chen, 2026-12-20: 季別還是
+	// 失敗）. Other sources keep returning the search error. A
+	// successful multi-season search still returns the seasons.
+	degrade := source == sourceCZ
+	var onSearchError func(error)
+	if degrade {
+		onSearchError = func(err error) {
+			status := 0
+			if match := czHTTPStatusPattern.FindStringSubmatch(err.Error()); match != nil {
+				status, _ = strconv.Atoi(match[1])
+			}
+			d.recordDiagnostic(diagnosticEvent{
+				Level: "warn", Event: "series.seasons", Source: sourceCZ,
+				HTTPStatus: status,
+				Message:    fmt.Sprintf("stage=search status=%d degraded=no_seasons", status),
+			})
+		}
+	}
+	return fetchGenericSeriesSeasonsMode(
 		ctx, current, d.seriesSeasonSearch(source), d.seriesSeasonDetailCount(source),
+		degrade, onSearchError,
 	)
 }
 
@@ -87,6 +110,21 @@ func fetchGenericSeriesSeasonsWith(
 	current nativeDrama,
 	search seriesSeasonSearchFunc,
 	detailCount seriesSeasonDetailCountFunc,
+) ([]nativeDramaSeason, error) {
+	return fetchGenericSeriesSeasonsMode(ctx, current, search, detailCount, false, nil)
+}
+
+// fetchGenericSeriesSeasonsMode is fetchGenericSeriesSeasonsWith
+// plus the CZ-only degradation: when degradeSearchError is set, a
+// page-1 search failure returns no seasons (and reports through
+// onSearchError for diagnostics) instead of an error.
+func fetchGenericSeriesSeasonsMode(
+	ctx context.Context,
+	current nativeDrama,
+	search seriesSeasonSearchFunc,
+	detailCount seriesSeasonDetailCountFunc,
+	degradeSearchError bool,
+	onSearchError func(error),
 ) ([]nativeDramaSeason, error) {
 	base := strings.TrimSpace(current.Title)
 	currentNumber, unit := 0, ""
@@ -109,6 +147,12 @@ func fetchGenericSeriesSeasonsWith(
 		items, more, err := search(searchCtx, page, base)
 		if err != nil {
 			if page == 1 && len(candidates) == 0 {
+				if degradeSearchError {
+					if onSearchError != nil {
+						onSearchError(err)
+					}
+					return nil, nil
+				}
 				return nil, err
 			}
 			break

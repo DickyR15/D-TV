@@ -54,20 +54,22 @@ var (
 	jablePathPagePattern  = regexp.MustCompile(`(?i)/(?:latest-updates|hot|search|categories/[^/]+|tags/[^/]+)/(\d+)/?(?:[?#"'\s<]|$)`)
 )
 
-// jableCategories 回傳目錄分類。uncensored（無碼）的 slug 未經實站證實，
-// 只是依分類命名慣例推測，待裝置驗證；若站方實際 slug 不同，
-// 該分類會讀不到卡片而回空目錄，不會誤抓其他內容。
+// jableCategories 回傳目錄分類，只保留「最新」（「全部」由
+// nativeCategories 前置，Chen 2026-12-20）。
 func jableCategories() []nativeCategory {
 	return []nativeCategory{
 		{ID: "latest", Name: "最新"},
-		{ID: "hot", Name: "熱門"},
-		{ID: "chinese-subtitle", Name: "中文字幕"},
-		{ID: "uncensored", Name: "無碼"},
 	}
 }
 
+// jableLegacyCategories 是已移除顯示的分類；舊存選擇仍視為有效，
+// 目錄路徑一律降級為最新，不回分類無效錯誤。
+var jableLegacyCategories = map[string]bool{
+	"hot": true, "chinese-subtitle": true, "uncensored": true,
+}
+
 func validJableCategory(category string) bool {
-	if category == "" {
+	if category == "" || jableLegacyCategories[category] {
 		return true
 	}
 	for _, entry := range jableCategories() {
@@ -112,26 +114,9 @@ func jableCatalogURLs(base string, page int, category, query string) []string {
 			base + "/search/" + url.PathEscape(query) + "/" + strconv.Itoa(page) + "/",
 		}
 	}
-	switch category {
-	case "", "latest":
-		return []string{base + "/latest-updates/" + strconv.Itoa(page) + "/"}
-	case "hot":
-		return []string{base + "/hot/" + strconv.Itoa(page) + "/"}
-	default:
-		// chinese-subtitle / uncensored：categories + sort_by=post_date，
-		// 翻頁 ?from={page} 與路徑 /{page}/ 兩種說法都容錯。
-		slug := url.PathEscape(category)
-		if page <= 1 {
-			return []string{
-				base + "/categories/" + slug + "/?sort_by=post_date",
-				base + "/categories/" + slug + "/1/?sort_by=post_date",
-			}
-		}
-		return []string{
-			base + "/categories/" + slug + "/?sort_by=post_date&from=" + strconv.Itoa(page),
-			base + "/categories/" + slug + "/" + strconv.Itoa(page) + "/?sort_by=post_date",
-		}
-	}
+	// "", "latest" 與舊存分類（hot / chinese-subtitle / uncensored，
+	// 已移除顯示）一律載入最新目錄，安全降級不報錯。
+	return []string{base + "/latest-updates/" + strconv.Itoa(page) + "/"}
 }
 
 // jableBodyBlocked 辨識 Cloudflare challenge / 封鎖頁與空回應。

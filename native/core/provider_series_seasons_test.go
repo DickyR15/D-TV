@@ -2,8 +2,11 @@ package core
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
+
+var errCZTestSearch = errors.New("廠長資源目錄讀取失敗（HTTP 404），請稍後再試")
 
 func seasonFixtureDrama(source, id, title string) Drama {
 	return Drama{ID: source + ":" + id, Source: source, SourceID: id, Title: title, Name: title}
@@ -140,5 +143,63 @@ func TestGenericSeriesSeasonsSingleSeasonReturnsNil(t *testing.T) {
 	}
 	if seasons != nil {
 		t.Fatalf("seasons=%+v want nil", seasons)
+	}
+}
+
+// 廠長資源 season search failure degrades to no seasons (auxiliary
+// information, unproven rule endpoint) instead of an error on the
+// detail page; other sources keep the error, and a successful CZ
+// multi-season search still returns the seasons.
+func TestGenericSeriesSeasonsCZSearchFailureDegrades(t *testing.T) {
+	current := nativeDrama{
+		ID: "4kcz:movie_bt/movie_bt_series/s4.html", Source: sourceCZ,
+		SourceID: "movie_bt/movie_bt_series/s4.html", Title: "現在就出發 第四季",
+	}
+	searchErr := errCZTestSearch
+	degraded := false
+	seasons, err := fetchGenericSeriesSeasonsMode(
+		context.Background(), current,
+		func(_ context.Context, _ int, _ string) ([]Drama, bool, error) {
+			return nil, false, searchErr
+		},
+		func(_ context.Context, _ Drama) (int, error) { return 12, nil },
+		true,
+		func(err error) {
+			degraded = err == searchErr
+		},
+	)
+	if err != nil || seasons != nil || !degraded {
+		t.Fatalf("CZ degraded seasons = %+v, err=%v, callback=%v; want nil,nil,true",
+			seasons, err, degraded)
+	}
+	// Without degradation the same failure is still an error.
+	if _, err := fetchGenericSeriesSeasonsWith(
+		context.Background(), current,
+		func(_ context.Context, _ int, _ string) ([]Drama, bool, error) {
+			return nil, false, searchErr
+		},
+		func(_ context.Context, _ Drama) (int, error) { return 12, nil },
+	); err != searchErr {
+		t.Fatalf("non-degraded search error = %v, want %v", err, searchErr)
+	}
+	// Degradation must not swallow a successful multi-season result.
+	rows := []Drama{
+		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s1.html", "现在就出发"),
+		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s2.html", "现在就出发 第二季"),
+		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s4.html", "现在就出发 第四季"),
+	}
+	seasons, err = fetchGenericSeriesSeasonsMode(
+		context.Background(), current,
+		func(_ context.Context, page int, _ string) ([]Drama, bool, error) {
+			if page > 1 {
+				return nil, false, nil
+			}
+			return rows, false, nil
+		},
+		func(_ context.Context, _ Drama) (int, error) { return 12, nil },
+		true, nil,
+	)
+	if err != nil || len(seasons) != 3 {
+		t.Fatalf("CZ successful seasons = %d, err=%v; want 3 seasons", len(seasons), err)
 	}
 }

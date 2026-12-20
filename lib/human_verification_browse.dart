@@ -22,7 +22,76 @@ import 'supjav_verification.dart';
 /// So catalog/search/detail/stream extraction all run INSIDE the WebView
 /// (same fingerprint, same session) and only parsed results cross back to
 /// Flutter; the resolved stream URL is handed to mpv as a prepared plan.
-class HumanVerificationBrowseScreen extends StatefulWidget {
+///
+/// Flow (Chen 2026-12-20): the catalog lives on the 瀏覽 page itself.
+/// Selecting the source shows this view in place; the WebView stays
+/// hidden but alive under the catalog grid, and is uncovered only for a
+/// real verification challenge. Verification success therefore lands
+/// back on the 瀏覽 catalog automatically, and returning from playback
+/// shows the same catalog — never the verification page or the site
+/// homepage.
+class HumanVerificationCatalogController {
+  void Function(String query)? _search;
+  void Function()? _refresh;
+
+  void search(String query) => _search?.call(query);
+  void refresh() => _refresh?.call();
+}
+
+class VerificationCard {
+  const VerificationCard(this.title, this.url, this.cover);
+  final String title;
+  final String url;
+  final String cover;
+}
+
+class HumanVerificationCatalogView extends StatefulWidget {
+  const HumanVerificationCatalogView({
+    super.key,
+    required this.repository,
+    required this.store,
+    required this.sourceId,
+    this.controller,
+    this.initialPlayUrl,
+    this.initialPlayTitle = '',
+    this.initialPlayCover = '',
+    this.popAfterPlay = false,
+    this.debugInitialCards,
+    this.debugOnPlay,
+  });
+
+  final AppRepository repository;
+  final LocalStore store;
+  final String sourceId;
+  final HumanVerificationCatalogController? controller;
+
+  /// Play mode: open this detail page in the WebView and resolve the
+  /// stream there, letting the user pass any embed-zone verification
+  /// personally (Chen 2026-12-20: embed host returned HTTP 403).
+  final String? initialPlayUrl;
+  final String initialPlayTitle;
+  final String initialPlayCover;
+
+  /// Play mode from a detail page: once playback returns, pop this
+  /// route too so the user lands back on the detail page instead of
+  /// the site homepage (Chen 2026-12-20).
+  final bool popAfterPlay;
+
+  /// Test hooks: render a verified catalog without a platform WebView.
+  final List<VerificationCard>? debugInitialCards;
+  final void Function(VerificationCard card)? debugOnPlay;
+
+  HumanVerificationConfig get config =>
+      humanVerificationConfigs[sourceId] ?? humanVerificationConfigs['supjav']!;
+
+  @override
+  State<HumanVerificationCatalogView> createState() =>
+      _HumanVerificationCatalogViewState();
+}
+
+/// Standalone route wrapper (detail-page play mode). Browsing itself
+/// is embedded on the 瀏覽 page via [HumanVerificationCatalogView].
+class HumanVerificationBrowseScreen extends StatelessWidget {
   const HumanVerificationBrowseScreen({
     super.key,
     required this.repository,
@@ -36,27 +105,28 @@ class HumanVerificationBrowseScreen extends StatefulWidget {
   final AppRepository repository;
   final LocalStore store;
   final String sourceId;
-
-  /// Play mode: open this detail page in the WebView and resolve the
-  /// stream there, letting the user pass any embed-zone verification
-  /// personally (Chen 2026-12-20: embed host returned HTTP 403).
   final String? initialPlayUrl;
   final String initialPlayTitle;
   final String initialPlayCover;
 
-  HumanVerificationConfig get config =>
-      humanVerificationConfigs[sourceId] ?? humanVerificationConfigs['supjav']!;
-
   @override
-  State<HumanVerificationBrowseScreen> createState() =>
-      _HumanVerificationBrowseScreenState();
-}
-
-class _Card {
-  const _Card(this.title, this.url, this.cover);
-  final String title;
-  final String url;
-  final String cover;
+  Widget build(BuildContext context) {
+    final config =
+        humanVerificationConfigs[sourceId] ??
+        humanVerificationConfigs['supjav']!;
+    return Scaffold(
+      appBar: AppBar(title: Text(config.name)),
+      body: HumanVerificationCatalogView(
+        repository: repository,
+        store: store,
+        sourceId: sourceId,
+        initialPlayUrl: initialPlayUrl,
+        initialPlayTitle: initialPlayTitle,
+        initialPlayCover: initialPlayCover,
+        popAfterPlay: initialPlayUrl != null,
+      ),
+    );
+  }
 }
 
 /// Language/navigation links (English/中文/日本語…) share the catalog
@@ -153,6 +223,96 @@ List<String> verificationFramesInHtml(String html, String baseUrl) {
   return out;
 }
 
+/// Embed-line candidates harvested from detail-page attributes
+/// (href/data-src/data-embed/onclick…), not only live iframes: some
+/// detail pages lazy-load each server line, so the first iframe poll
+/// sees one line while the rest exist only as attributes (Chen
+/// 2026-12-20 log: only embed=0 was ever tried). Keep allowlisted
+/// hosts, drop the source site's own navigation links (a same-host
+/// link counts only when its path looks like a player/embed), drop
+/// the detail page itself and direct stream URLs (handled elsewhere).
+List<String> verificationEmbedCandidates(
+  HumanVerificationConfig config,
+  List<String> urls, {
+  required String detailUrl,
+}) {
+  final sourceHost = Uri.parse(config.url).host.toLowerCase();
+  final seen = <String>{};
+  final out = <String>[];
+  for (final raw in urls) {
+    final url = raw.replaceAll('&amp;', '&').trim();
+    if (!verificationNavigationAllowed(config, url)) continue;
+    if (url == detailUrl) continue;
+    final uri = Uri.parse(url);
+    if (RegExp(r'\.(m3u8|mp4)(\?|$)').hasMatch(uri.path)) continue;
+    if (uri.host.toLowerCase() == sourceHost &&
+        !RegExp(r'embed|player', caseSensitive: false).hasMatch(uri.path)) {
+      continue;
+    }
+    if (seen.add(url)) out.add(url);
+  }
+  return out;
+}
+
+/// Dean Edwards packer unpack (`eval(function(p,a,c,k,e,d){…})`), the
+/// obfuscation embed players commonly wrap their stream config in.
+/// Fetch-parse can read the packed text without executing the page,
+/// but the stream URL only exists after unpacking. Returns null when
+/// the text is not a recognizable packed block.
+String? verificationUnpackPacked(String text) {
+  final match = RegExp(
+    r"""function\(p,a,c,k,e,d\)[\s\S]*?\}\('((?:[^'\\]|\\.)*)',(\d+),(\d+),'((?:[^'\\]|\\.)*)'\.split\('\|'\)""",
+  ).firstMatch(text);
+  if (match == null) return null;
+  String unescape(String value) => value
+      .replaceAll(r"\'", "'")
+      .replaceAll(r'\"', '"')
+      .replaceAll(r'\/', '/')
+      .replaceAll(r'\n', '\n')
+      .replaceAll(r'\\', r'\');
+  final payload = unescape(match.group(1)!);
+  final radix = int.tryParse(match.group(2)!) ?? 0;
+  final words = unescape(match.group(4)!).split('|');
+  if (radix < 2 || radix > 62 || words.isEmpty) return null;
+  int digitValue(int code) {
+    if (code >= 48 && code <= 57) return code - 48; // 0-9
+    if (code >= 97 && code <= 122) return code - 87; // a-z -> 10-35
+    if (code >= 65 && code <= 90) return code - 29; // A-Z -> 36-61
+    return -1;
+  }
+
+  return payload.replaceAllMapped(RegExp(r'\b\w+\b'), (token) {
+    final word = token.group(0)!;
+    var index = 0;
+    for (final code in word.codeUnits) {
+      final digit = digitValue(code);
+      if (digit < 0 || digit >= radix) return word;
+      index = index * radix + digit;
+    }
+    if (index < words.length && words[index].isNotEmpty) {
+      return words[index];
+    }
+    return word;
+  });
+}
+
+/// Stream URLs from fetched embed HTML, including any packed-script
+/// blocks in it.
+List<String> verificationStreamsInHtml(String html) {
+  final streams = verificationStreamUrlsIn(html);
+  final seen = streams.toSet();
+  for (final match in RegExp(
+    r'eval\(function\(p,a,c,k,e,d\)[\s\S]*?\.split\(\x27\|\x27\)[^)]*\)\)',
+  ).allMatches(html)) {
+    final unpacked = verificationUnpackPacked(match.group(0)!);
+    if (unpacked == null) continue;
+    for (final url in verificationStreamUrlsIn(unpacked)) {
+      if (seen.add(url)) streams.add(url);
+    }
+  }
+  return streams;
+}
+
 /// Starts an in-WebView fetch of an embed page (same session/fingerprint,
 /// credentials included) and stashes the parsed result on
 /// `window.__dtvFetchResult` for Dart to poll. The embed HTML is parsed
@@ -181,11 +341,14 @@ String verificationFetchParseScript(String embedUrl) {
       const frames = [...text.matchAll(
         /<iframe[^>]+src\\s*=\\s*["']([^"']+)["']/gi)]
         .map(m => m[1].replace(/&amp;/g, '&'));
+      const packed = [...text.matchAll(
+        /eval\\(function\\(p,a,c,k,e,d\\)[\\s\\S]*?\\.split\\('\\|'\\)[^)]*\\)\\)/g)]
+        .slice(0, 3).map(m => m[0].slice(0, 300000));
       window.__dtvFetchResult = JSON.stringify({
         ok: true, status: r.status, finalUrl: r.url,
         challenge: text.includes('Just a moment') ||
           text.includes('challenge-form') || text.includes('cf-turnstile'),
-        streams, frames,
+        streams, frames, packed,
       });
     } catch (e) {
       window.__dtvFetchResult = JSON.stringify({
@@ -424,17 +587,35 @@ const _extractStreamJs = r'''
     .map(f => f.src).filter(Boolean);
   const streams = [...html.matchAll(/https?:[^"'\\\s]+\.(?:m3u8|mp4)(?:\?[^"'\\\s]*)?/g)]
     .map(m => m[0].replace(/\\\//g, '/'));
+  // Server lines that lazy-load: their embed addresses often exist
+  // only in attributes until the tab is clicked.
+  const candidates = [];
+  document.querySelectorAll(
+    'a[href], [data-src], [data-embed], [data-url], [data-video], [data-player], [onclick]'
+  ).forEach(el => {
+    for (const attr of ['href','data-src','data-embed','data-url','data-video','data-player','onclick']) {
+      const value = el.getAttribute && el.getAttribute(attr);
+      if (!value) continue;
+      const found = value.match(/https?:\/\/[^"'\s)]+/g) || [];
+      found.forEach(u => candidates.push(u.replace(/\\\//g, '/')));
+      if (attr !== 'onclick' && value.startsWith('//')) {
+        candidates.push('https:' + value);
+      }
+    }
+  });
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
       !!document.querySelector('#challenge-form, .cf-turnstile'),
     url: location.href,
-    title: document.title, frames, streams: [...new Set(streams)],
+    title: document.title, frames,
+    streams: [...new Set(streams)],
+    candidates: [...new Set(candidates)].slice(0, 60),
   });
 })()
 ''';
 
-class _HumanVerificationBrowseScreenState
-    extends State<HumanVerificationBrowseScreen> {
+class _HumanVerificationCatalogViewState
+    extends State<HumanVerificationCatalogView> {
   WebViewController? _controller;
   win_webview.WebviewController? _winController;
   bool _winReady = false;
@@ -462,12 +643,28 @@ class _HumanVerificationBrowseScreenState
   Offset _pointer = const Offset(0.5, 0.45);
   final _pointerFocus = FocusNode(debugLabel: 'verification-browse-pointer');
   String _status = '正在載入驗證頁…';
-  List<_Card> _cards = const [];
+  List<VerificationCard> _cards = const [];
+  String _selectedCategory = '全部';
   final _search = TextEditingController();
 
   @override
   void initState() {
     super.initState();
+    widget.controller?._search = (query) {
+      if (query.trim().isEmpty) return;
+      unawaited(_navigateAndExtract(widget.config.searchUrl(query), '搜尋中…'));
+    };
+    widget.controller?._refresh = () {
+      if (_busy) return;
+      unawaited(_navigateAndExtract(widget.config.url, '重新載入目錄…'));
+    };
+    if (widget.debugInitialCards != null) {
+      _verified = true;
+      _pageLoaded = true;
+      _cards = widget.debugInitialCards!;
+      _status = '驗證完成，目錄已載入（${_cards.length} 部）';
+      return;
+    }
     // Windows WebView2 shows a plain grey surface while the first page
     // loads; never leave that unexplained — overlay a loading indicator
     // and, after 25s without a finished navigation, a timeout message
@@ -481,7 +678,12 @@ class _HumanVerificationBrowseScreenState
       }
     });
     _verifyPoll = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (!_verified && !_busy && widget.initialPlayUrl == null) {
+      // Play mode too: if the page-finished callback is missed (load
+      // completed before the listener attached, hijack, slow embed),
+      // resolution must still start instead of leaving the site
+      // homepage on screen with no resolve attempt (Chen 2026-12-20
+      // log: preload failed, then no VerifyResolve at all).
+      if (!_verified && !_busy) {
         unawaited(_maybeEnterCatalog());
       }
     });
@@ -777,7 +979,7 @@ class _HumanVerificationBrowseScreenState
       _initialPlayStarted = true;
       unawaited(
         _play(
-          _Card(
+          VerificationCard(
             widget.initialPlayTitle.isEmpty
                 ? widget.config.name
                 : widget.initialPlayTitle,
@@ -808,7 +1010,7 @@ class _HumanVerificationBrowseScreenState
     final items = (data['items'] as List? ?? const [])
         .whereType<Map>()
         .map(
-          (row) => _Card(
+          (row) => VerificationCard(
             '${row['title'] ?? ''}',
             '${row['url'] ?? ''}',
             '${row['cover'] ?? ''}',
@@ -848,7 +1050,7 @@ class _HumanVerificationBrowseScreenState
         final items = (data?['items'] as List? ?? const [])
             .whereType<Map>()
             .map(
-              (row) => _Card(
+              (row) => VerificationCard(
                 '${row['title'] ?? ''}',
                 '${row['url'] ?? ''}',
                 '${row['cover'] ?? ''}',
@@ -885,7 +1087,187 @@ class _HumanVerificationBrowseScreenState
     }
   }
 
-  Future<void> _play(_Card card, {bool alreadyLoaded = false}) async {
+  /// Streams from a fetch-parse result, including packed-script blocks.
+  List<String> _streamsFromFetched(Map<String, dynamic> fetched) {
+    final streams = _stringList(fetched['streams']);
+    final seen = streams.toSet();
+    for (final snippet in (fetched['packed'] as List? ?? const []).map(
+      (e) => '$e',
+    )) {
+      final unpacked = verificationUnpackPacked(snippet);
+      if (unpacked == null) continue;
+      for (final url in verificationStreamUrlsIn(unpacked)) {
+        if (seen.add(url)) streams.add(url);
+      }
+    }
+    if (streams.length > _stringList(fetched['streams']).length) {
+      _logResolve('packed-stream embed=$_embedIndex streams=${streams.length}');
+    }
+    return streams;
+  }
+
+  /// CORS fallback: fetch-parse from the detail page fails with a
+  /// TypeError for cross-origin embeds without CORS headers (Chen
+  /// 2026-12-20 log). Navigate the hidden WebView to the embed
+  /// origin first, then the same fetch is same-origin and readable —
+  /// still without executing the embed page's ad scripts. A real
+  /// challenge on the embed origin is revealed for the user to pass
+  /// personally; an ad hijack aborts to the navigation stage.
+  Future<Map<String, dynamic>?> _sameOriginFetchParse(
+    String embed,
+    int index,
+  ) async {
+    final uri = Uri.parse(embed);
+    _resolveStage = 'same-origin';
+    _logResolve('same-origin embed=$index host=${uri.host}');
+    await _loadUrl('${uri.scheme}://${uri.host}/');
+    var challengeRevealed = false;
+    for (var attempt = 0; attempt < 440; attempt++) {
+      if (!challengeRevealed && attempt >= 40) break;
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      if (_capturedStream != null) return null;
+      if (attempt % 4 != 3) continue;
+      final data = await _extract(_extractStreamJs);
+      final pageUrl = '${data?['url'] ?? ''}';
+      if (pageUrl.isEmpty || pageUrl == 'about:blank') continue;
+      if (!verificationNavigationAllowed(widget.config, pageUrl)) {
+        _hijackCount++;
+        _logResolve(
+          'hijack-same-origin embed=$index '
+          'host=${Uri.tryParse(pageUrl)?.host ?? ''}',
+        );
+        await _stopLoading();
+        if (mounted && _showWebView) {
+          setState(() => _showWebView = false);
+        }
+        return null;
+      }
+      if (data?['challenge'] == true) {
+        if (verificationRevealAllowed(
+          widget.config,
+          challenge: true,
+          url: pageUrl,
+        )) {
+          _challengeSeen = true;
+          challengeRevealed = true;
+          _revealWebView('播放站需要人工驗證，請在下方頁面親自完成，完成後會自動播放');
+        }
+        continue;
+      }
+      if (Uri.tryParse(pageUrl)?.host.toLowerCase() == uri.host.toLowerCase()) {
+        if (mounted && _showWebView) {
+          setState(() => _showWebView = false);
+        }
+        return _fetchParseEmbed(embed);
+      }
+    }
+    _logResolve('same-origin-timeout embed=$index host=${uri.host}');
+    return null;
+  }
+
+  /// Navigate one embed line under the guard/overlay. Returns the
+  /// line result for diagnostics: played / nested / hijack /
+  /// challenge / timeout. Nested allowlisted lines append to
+  /// [frames] so the caller tries them next.
+  Future<String> _navigateEmbed(
+    VerificationCard card,
+    String embed,
+    int index,
+    List<String> frames,
+  ) async {
+    _resolveStage = 'navigate';
+    await _loadUrl(embed);
+    var challengeRevealed = false;
+    var result = 'timeout';
+    // Poll fast (150ms) and check instant capture first; full DOM
+    // extraction every ~600ms. ~15s per line normally; once a real
+    // challenge is revealed the user gets ~84s to complete it.
+    for (var inner = 0; inner < 560; inner++) {
+      if (!challengeRevealed && inner >= 100) break;
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      if (_capturedStream != null) {
+        await _openPlayer(card, _capturedStream!, embed);
+        return 'played';
+      }
+      // Many embed players only build the stream after a play click.
+      // Click the play affordance (guard still blocks popups and
+      // off-allowlist navigation; the overlay keeps ads unseen).
+      if (!challengeRevealed && (inner == 13 || inner == 40)) {
+        _logResolve('auto-click embed=$index');
+        try {
+          await _runJs(r'''
+(() => {
+  const el = document.querySelector(
+    '.vjs-big-play-button, .jw-icon-display, [class*=play-button], ' +
+    '[class*=play_btn], button[aria-label*=Play], video');
+  if (el) { el.click(); return 'clicked'; }
+  const center = document.elementFromPoint(
+    window.innerWidth / 2, window.innerHeight / 2);
+  if (center) { center.click(); return 'center'; }
+  return 'none';
+})()
+''');
+        } catch (_) {}
+        continue;
+      }
+      if (inner % 4 != 3) continue;
+      final data = await _extract(_extractStreamJs);
+      final pageUrl = '${data?['url'] ?? ''}';
+      if (pageUrl.isNotEmpty &&
+          pageUrl != 'about:blank' &&
+          !verificationNavigationAllowed(widget.config, pageUrl)) {
+        // Hijacked despite the guard (Windows has no navigation
+        // interception): abort at once, next line, still covered.
+        await _stopLoading();
+        if (mounted && _showWebView) {
+          setState(() => _showWebView = false);
+        }
+        _logResolve(
+          'hijack-navigate embed=$index '
+          'host=${Uri.tryParse(pageUrl)?.host ?? ''}',
+        );
+        result = 'hijack';
+        break;
+      }
+      final streams = _stringList(data?['streams']);
+      if (streams.isNotEmpty) {
+        await _openPlayer(card, streams.first, embed);
+        return 'played';
+      }
+      final found = _stringList(data?['frames']);
+      final nested = verificationAllowedFrames(
+        widget.config,
+        found,
+      ).where((f) => f != embed && !frames.contains(f)).toList();
+      _blockedFrameCount +=
+          found.length - verificationAllowedFrames(widget.config, found).length;
+      if (nested.isNotEmpty && data?['challenge'] != true) {
+        frames.addAll(nested);
+        result = 'nested';
+        break;
+      }
+      if (verificationRevealAllowed(
+        widget.config,
+        challenge: data?['challenge'] == true,
+        url: pageUrl,
+      )) {
+        _challengeSeen = true;
+        challengeRevealed = true;
+        result = 'challenge';
+        _revealWebView('播放站需要人工驗證，請在下方頁面親自完成，完成後會自動播放');
+      }
+    }
+    if (challengeRevealed && result == 'challenge') {
+      // Challenge was revealed but never cleared within the window.
+      return 'challenge';
+    }
+    return result;
+  }
+
+  Future<void> _play(
+    VerificationCard card, {
+    bool alreadyLoaded = false,
+  }) async {
     if (_busy) return;
     setState(() {
       _busy = true;
@@ -900,17 +1282,23 @@ class _HumanVerificationBrowseScreenState
       _loggedBlocked.clear();
       _status = '正在解析播放串流…';
     });
+    _logResolve('detail-start host=${Uri.tryParse(card.url)?.host ?? ''}');
     try {
       if (!alreadyLoaded) await _loadUrl(card.url);
-      // Detail page: collect allowlisted embed lines, then try each in
-      // turn. An embed zone may demand its own human verification (Chen
-      // 2026-12-20: playrandom.click HTTP 403) — uncover the WebView only
-      // for that real challenge so the user can pass it personally; ad
-      // redirects are blocked and never revealed (Chen 2026-12-20:
-      // Upload18.to login page hijacked resolution).
+      // Detail page: collect ALL allowlisted embed lines, then try
+      // each in turn. Collection waits until the line count is
+      // stable (lazy-loaded server tabs) instead of breaking on the
+      // first iframe — Chen's 2026-12-20 log shows only embed=0 was
+      // ever tried. An embed zone may demand its own human
+      // verification — uncover the WebView only for that real
+      // challenge so the user can pass it personally; ad redirects
+      // are blocked and never revealed.
       final frames = <String>[];
       var detailReloads = 0;
-      for (var attempt = 0; attempt < 60; attempt++) {
+      var stablePolls = 0;
+      var lastFrameCount = 0;
+      for (var attempt = 0; attempt < 300; attempt++) {
+        if (!_challengeSeen && attempt >= 60) break;
         await Future<void>.delayed(const Duration(milliseconds: 350));
         if (_capturedStream != null) {
           await _openPlayer(card, _capturedStream!, card.url);
@@ -919,9 +1307,10 @@ class _HumanVerificationBrowseScreenState
         final data = await _extract(_extractStreamJs);
         final pageUrl = '${data?['url'] ?? ''}';
         if (pageUrl.isNotEmpty &&
+            pageUrl != 'about:blank' &&
             !verificationNavigationAllowed(widget.config, pageUrl)) {
-          // Top-level ad hijack slipped past the guard: stop it, reload
-          // the detail page, and keep resolving under the overlay.
+          // Top-level ad hijack slipped past the guard: stop it,
+          // reload the detail page, keep resolving under the overlay.
           _hijackCount++;
           _logResolve(
             'hijack-detail host=${Uri.tryParse(pageUrl)?.host ?? ''}',
@@ -941,13 +1330,26 @@ class _HumanVerificationBrowseScreenState
         _blockedFrameCount +=
             found.length -
             verificationAllowedFrames(widget.config, found).length;
-        frames.addAll(
-          verificationAllowedFrames(
+        final lines = <String>[
+          ...verificationAllowedFrames(widget.config, found),
+          ...verificationEmbedCandidates(
             widget.config,
-            found,
-          ).where((f) => !frames.contains(f)),
-        );
-        if (frames.isNotEmpty) break;
+            _stringList(data?['candidates']),
+            detailUrl: card.url,
+          ),
+        ];
+        frames.addAll(lines.where((f) => !frames.contains(f)));
+        if (frames.length == lastFrameCount) {
+          stablePolls++;
+        } else {
+          stablePolls = 0;
+          lastFrameCount = frames.length;
+        }
+        // ~1s of stability after the first line, or ~6s total with
+        // at least one line: enough for lazy server tabs to appear.
+        if (frames.isNotEmpty && (stablePolls >= 3 || attempt >= 17)) {
+          break;
+        }
         if (verificationRevealAllowed(
           widget.config,
           challenge: data?['challenge'] == true,
@@ -955,31 +1357,50 @@ class _HumanVerificationBrowseScreenState
         )) {
           _challengeSeen = true;
           _revealWebView('請在下方頁面親自完成驗證，完成後會自動繼續');
+        } else if (_showWebView && data?['challenge'] != true) {
+          if (mounted) setState(() => _showWebView = false);
         }
       }
-      // Index loop: nested allowlisted lines append while iterating.
-      // Per line: fetch-parse first (no navigation, ad scripts never
-      // run); only when fetch cannot work (CORS, challenge page, no
-      // stream in static HTML) fall back to navigating the embed under
-      // the guard, where stream capture posts back instantly.
+      _logResolve(
+        'detail-done embeds=${frames.length} blocked=$_blockedFrameCount '
+        'hijacks=$_hijackCount challenge=$_challengeSeen',
+      );
+      // Index loop: nested allowlisted lines append while iterating,
+      // and EVERY line is tried. Per line: fetch-parse first (no
+      // navigation, ad scripts never run); on CORS failure retry
+      // fetch-parse same-origin from the embed origin; only then
+      // navigate the embed under the guard, where stream capture
+      // posts back instantly.
       for (var index = 0; index < frames.length; index++) {
         final embed = frames[index];
         _embedIndex = index;
         _capturedStream = null;
         _loggedBlocked.clear();
-        final fetched = await _fetchParseEmbed(embed);
+        var result = 'timeout';
+        var fetched = await _fetchParseEmbed(embed);
         if (_capturedStream != null) {
           await _openPlayer(card, _capturedStream!, embed);
           return;
         }
+        if (fetched != null && fetched['ok'] != true) {
+          _logResolve(
+            'fetch-failed embed=$index '
+            'host=${Uri.tryParse(embed)?.host ?? ''} '
+            'error=${fetched['error']}',
+          );
+          fetched = await _sameOriginFetchParse(embed, index);
+          if (_capturedStream != null) {
+            await _openPlayer(card, _capturedStream!, embed);
+            return;
+          }
+        }
         var navigate = true;
         if (fetched != null && fetched['ok'] == true) {
           final finalUrl = '${fetched['finalUrl'] ?? ''}';
-          final status = fetched['status'];
-          final streams = _stringList(fetched['streams']);
+          final streams = _streamsFromFetched(fetched);
           _logResolve(
             'fetch embed=$index host=${Uri.tryParse(embed)?.host ?? ''} '
-            'status=$status streams=${streams.length} '
+            'status=${fetched['status']} streams=${streams.length} '
             'challenge=${fetched['challenge'] == true}',
           );
           if (finalUrl.isNotEmpty &&
@@ -991,97 +1412,44 @@ class _HumanVerificationBrowseScreenState
               'hijack-fetch-redirect embed=$index '
               'host=${Uri.tryParse(finalUrl)?.host ?? ''}',
             );
-            continue;
-          }
-          if (streams.isNotEmpty) {
-            await _openPlayer(card, streams.first, embed);
-            return;
-          }
-          final nested = verificationAllowedFrames(
-            widget.config,
-            _stringList(
-              fetched['frames'],
-            ).map((f) => Uri.parse(embed).resolve(f).toString()).toList(),
-          ).where((f) => f != embed && !frames.contains(f)).toList();
-          if (nested.isNotEmpty && fetched['challenge'] != true) {
-            frames.addAll(nested);
+            result = 'redirect';
             navigate = false;
-          }
-          // Challenge HTML or a stream built only by page scripts:
-          // navigate so the user can verify / the player can run.
-        } else if (fetched != null) {
-          _logResolve(
-            'fetch-failed embed=$index '
-            'host=${Uri.tryParse(embed)?.host ?? ''} '
-            'error=${fetched['error']}',
-          );
-        }
-        if (!navigate) continue;
-        _resolveStage = 'navigate';
-        await _loadUrl(embed);
-        var challengeRevealed = false;
-        // Poll fast (150ms) and check instant capture first; full DOM
-        // extraction every ~600ms. ~15s per line normally; once a real
-        // challenge is revealed the user gets ~84s to complete it.
-        for (var inner = 0; inner < 560; inner++) {
-          if (!challengeRevealed && inner >= 100) break;
-          await Future<void>.delayed(const Duration(milliseconds: 150));
-          if (_capturedStream != null) {
-            await _openPlayer(card, _capturedStream!, embed);
-            return;
-          }
-          if (inner % 4 != 3) continue;
-          final data = await _extract(_extractStreamJs);
-          final pageUrl = '${data?['url'] ?? ''}';
-          if (pageUrl.isNotEmpty &&
-              !verificationNavigationAllowed(widget.config, pageUrl)) {
-            // Hijacked despite the guard (Windows has no navigation
-            // interception): abort at once, next line, still covered.
-            // The URL-stream listener may already have counted this.
-            await _stopLoading();
-            if (mounted && _showWebView) {
-              setState(() => _showWebView = false);
-            }
-            _logResolve(
-              'hijack-navigate embed=$index '
-              'host=${Uri.tryParse(pageUrl)?.host ?? ''}',
-            );
-            break;
-          }
-          final streams = _stringList(data?['streams']);
-          if (streams.isNotEmpty) {
+          } else if (streams.isNotEmpty) {
             await _openPlayer(card, streams.first, embed);
             return;
+          } else {
+            final nested = verificationAllowedFrames(
+              widget.config,
+              _stringList(
+                fetched['frames'],
+              ).map((f) => Uri.parse(embed).resolve(f).toString()).toList(),
+            ).where((f) => f != embed && !frames.contains(f)).toList();
+            if (nested.isNotEmpty && fetched['challenge'] != true) {
+              frames.addAll(nested);
+              result = 'nested';
+              navigate = false;
+            }
+            // Challenge HTML or a stream built only by page scripts:
+            // navigate so the user can verify / the player can run.
           }
-          final found = _stringList(data?['frames']);
-          final nested = verificationAllowedFrames(
-            widget.config,
-            found,
-          ).where((f) => f != embed && !frames.contains(f)).toList();
-          _blockedFrameCount +=
-              found.length -
-              verificationAllowedFrames(widget.config, found).length;
-          if (nested.isNotEmpty && data?['challenge'] != true) {
-            frames.addAll(nested);
-            break;
-          }
-          if (verificationRevealAllowed(
-            widget.config,
-            challenge: data?['challenge'] == true,
-            url: pageUrl,
-          )) {
-            _challengeSeen = true;
-            challengeRevealed = true;
-            _revealWebView('播放站需要人工驗證，請在下方頁面親自完成，完成後會自動播放');
-          }
+        }
+        if (navigate) {
+          result = await _navigateEmbed(card, embed, index, frames);
+          if (result == 'played') return;
         }
         _logResolve(
-          'embed-done embed=$index '
+          'embed-done embed=$index of=${frames.length} '
           'host=${Uri.tryParse(embed)?.host ?? ''} '
-          'hijacks=$_hijackCount challenge=$challengeRevealed',
+          'result=$result hijacks=$_hijackCount',
         );
       }
       _resolveStage = 'done';
+      _logResolve(
+        'resolve-failed embeds=${frames.length} hijacks=$_hijackCount '
+        'blocked=$_blockedFrameCount challenge=$_challengeSeen',
+      );
+      // Park the hidden WebView; the catalog grid stays in front.
+      await _loadUrl('about:blank');
       if (mounted) {
         // Failure category stays screenshot-distinguishable without
         // exposing ad domains or English errors.
@@ -1119,7 +1487,11 @@ class _HumanVerificationBrowseScreenState
     });
   }
 
-  Future<void> _openPlayer(_Card card, String stream, String referer) async {
+  Future<void> _openPlayer(
+    VerificationCard card,
+    String stream,
+    String referer,
+  ) async {
     if (!mounted) return;
     final drama = Drama(
       id: '${widget.sourceId}:${Uri.parse(card.url).path}',
@@ -1150,11 +1522,25 @@ class _HumanVerificationBrowseScreenState
         ),
       ),
     );
-    // Return the WebView to the catalog page for the next selection.
-    await _loadUrl(widget.config.url);
+    if (!mounted) return;
+    if (widget.popAfterPlay) {
+      // Detail-page play mode: back means back to the detail page,
+      // never the site homepage left in the WebView.
+      Navigator.of(context).pop();
+      return;
+    }
+    // Embedded catalog: the grid (cards retained in state) is what
+    // the user returns to. Park the hidden WebView on about:blank so
+    // embed-page ad scripts cannot keep running under the grid; the
+    // session cookies persist for the next selection.
+    setState(() => _status = '驗證完成，目錄已載入（${_cards.length} 部）');
+    await _loadUrl('about:blank');
   }
 
   Widget _webview() {
+    if (widget.debugInitialCards != null) {
+      return const SizedBox.expand();
+    }
     if (_error != null) {
       return Center(
         child: Padding(
@@ -1183,244 +1569,242 @@ class _HumanVerificationBrowseScreenState
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.config.name),
-        actions: [
-          if (_verified)
-            IconButton(
-              tooltip: '重新整理目錄',
-              onPressed: _busy
-                  ? null
-                  : () => _navigateAndExtract(widget.config.url, '重新載入目錄…'),
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-            child: Row(
-              children: [
-                if (_busy || !_verified) ...[
-                  const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(width: 10),
-                ],
-                Expanded(
-                  child: Text(
-                    AppLayout.isTelevision(context) && _pointerActive
-                        ? '$_status\n電視操作：方向鍵移動指標，OK 點擊驗證框'
-                        : _status,
-                  ),
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+          child: Row(
+            children: [
+              if (_busy || !_verified) ...[
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 ),
+                const SizedBox(width: 10),
               ],
-            ),
-          ),
-          if (_verified)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: TextField(
-                controller: _search,
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search_rounded),
-                  border: OutlineInputBorder(),
-                  isDense: true,
+              Expanded(
+                child: Text(
+                  AppLayout.isTelevision(context) && _pointerActive
+                      ? '$_status\n電視操作：方向鍵移動指標，OK 點擊驗證框'
+                      : _status,
                 ),
-                onSubmitted: (query) {
-                  final q = query.trim();
-                  if (q.isEmpty) return;
-                  unawaited(
-                    _navigateAndExtract(widget.config.searchUrl(q), '搜尋中…'),
-                  );
-                },
               ),
-            ),
-          if (_verified && widget.config.categories.isNotEmpty)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Row(
-                children: [
-                  for (final category in widget.config.categories)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ActionChip(
-                        label: Text(category.name),
-                        onPressed: _busy
-                            ? null
-                            : () => unawaited(
-                                _navigateAndExtract(
-                                  category.url,
-                                  '載入${category.name}…',
-                                ),
-                              ),
-                      ),
-                    ),
-                ],
+            ],
+          ),
+        ),
+        if (_verified)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: TextField(
+              controller: _search,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search_rounded),
+                border: OutlineInputBorder(),
+                isDense: true,
               ),
-            ),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final size = Size(constraints.maxWidth, constraints.maxHeight);
-                final pointerActive =
-                    AppLayout.isTelevision(context) && _pointerActive;
-                return Focus(
-                  focusNode: _pointerFocus,
-                  autofocus: pointerActive,
-                  canRequestFocus: pointerActive,
-                  onKeyEvent: pointerActive
-                      ? (node, event) => _onPointerKey(event, size)
-                      : null,
-                  child: Stack(
-                    children: [
-                // WebView stays alive (session/fingerprint) under the
-                // catalog grid; it is the data path, not just verification.
-                Positioned.fill(child: _webview()),
-                if (!_verified && !_pageLoaded)
-                  Positioned.fill(
-                    child: ColoredBox(
-                      color: Theme.of(context).scaffoldBackgroundColor,
-                      child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const CircularProgressIndicator(),
-                            const SizedBox(height: 16),
-                            Text(
-                              _loadTimedOut
-                                  ? '驗證頁載入逾時，請檢查網路後重試'
-                                  : '正在載入 ${widget.config.name} 驗證頁…',
-                            ),
-                            if (_loadTimedOut) ...[
-                              const SizedBox(height: 16),
-                              FilledButton.icon(
-                                onPressed: () {
-                                  setState(() {
-                                    _loadTimedOut = false;
-                                    _status = '正在重新載入驗證頁…';
-                                  });
-                                  unawaited(_loadUrl(widget.config.url));
-                                },
-                                icon: const Icon(Icons.refresh_rounded),
-                                label: const Text('重新載入'),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                if (_verified && !_showWebView)
-                  Positioned.fill(
-                    child: ColoredBox(
-                      color: Theme.of(context).scaffoldBackgroundColor,
-                      child: GridView.builder(
-                        padding: const EdgeInsets.all(12),
-                        gridDelegate:
-                            const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 220,
-                              mainAxisSpacing: 12,
-                              crossAxisSpacing: 12,
-                              childAspectRatio: 0.62,
-                            ),
-                        itemCount: _cards.length,
-                        itemBuilder: (context, index) {
-                          final card = _cards[index];
-                          return InkWell(
-                            autofocus:
-                                index == 0 && AppLayout.isTelevision(context),
-                            onTap: _busy ? null : () => _play(card),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(
-                                  child: card.cover.isEmpty
-                                      ? const ColoredBox(
-                                          color: Colors.black26,
-                                          child: Center(
-                                            child: Icon(Icons.movie_outlined),
-                                          ),
-                                        )
-                                      : Image.network(
-                                          card.cover,
-                                          headers: {
-                                            'User-Agent':
-                                                supjavVerificationUserAgent,
-                                            'Referer': widget.config.url,
-                                          },
-                                          fit: BoxFit.cover,
-                                          width: double.infinity,
-                                          errorBuilder: (_, _, _) =>
-                                              const ColoredBox(
-                                                color: Colors.black26,
-                                                child: Center(
-                                                  child: Icon(
-                                                    Icons.movie_outlined,
-                                                  ),
-                                                ),
-                                              ),
-                                        ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  card.title,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                // Resolution cover: the WebView stays hidden while
-                // resolving, so an ad page can never be seen even if a
-                // redirect slips past the guard before it is aborted.
-                // Only a real challenge sets _showWebView and lifts it.
-                if (_resolving && !_showWebView)
-                  Positioned.fill(
-                    child: ColoredBox(
-                      color: Theme.of(context).scaffoldBackgroundColor,
-                      child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const CircularProgressIndicator(),
-                            const SizedBox(height: 16),
-                            Text(_status),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                if (pointerActive)
-                  Positioned(
-                    left: _pointer.dx * size.width - 14,
-                    top: _pointer.dy * size.height - 14,
-                    child: const IgnorePointer(
-                      child: Icon(
-                        Icons.navigation_rounded,
-                        size: 28,
-                        color: Colors.amber,
-                        shadows: [Shadow(color: Colors.black, blurRadius: 6)],
-                      ),
-                    ),
-                  ),
-                    ],
-                  ),
+              onSubmitted: (query) {
+                final q = query.trim();
+                if (q.isEmpty) return;
+                unawaited(
+                  _navigateAndExtract(widget.config.searchUrl(q), '搜尋中…'),
                 );
               },
             ),
           ),
-        ],
-      ),
+        if (_verified && widget.config.categories.isNotEmpty)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Row(
+              children: [
+                for (final category in widget.config.categories)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(category.name),
+                      selected: _selectedCategory == category.name,
+                      onSelected: _busy
+                          ? null
+                          : (_) {
+                              setState(() => _selectedCategory = category.name);
+                              unawaited(
+                                _navigateAndExtract(
+                                  category.url,
+                                  '載入${category.name}…',
+                                ),
+                              );
+                            },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final size = Size(constraints.maxWidth, constraints.maxHeight);
+              final pointerActive =
+                  AppLayout.isTelevision(context) && _pointerActive;
+              return Focus(
+                focusNode: _pointerFocus,
+                autofocus: pointerActive,
+                canRequestFocus: pointerActive,
+                onKeyEvent: pointerActive
+                    ? (node, event) => _onPointerKey(event, size)
+                    : null,
+                child: Stack(
+                  children: [
+                    // WebView stays alive (session/fingerprint) under the
+                    // catalog grid; it is the data path, not just verification.
+                    Positioned.fill(child: _webview()),
+                    if (!_verified && !_pageLoaded)
+                      Positioned.fill(
+                        child: ColoredBox(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const CircularProgressIndicator(),
+                                const SizedBox(height: 16),
+                                Text(
+                                  _loadTimedOut
+                                      ? '驗證頁載入逾時，請檢查網路後重試'
+                                      : '正在載入 ${widget.config.name} 驗證頁…',
+                                ),
+                                if (_loadTimedOut) ...[
+                                  const SizedBox(height: 16),
+                                  FilledButton.icon(
+                                    onPressed: () {
+                                      setState(() {
+                                        _loadTimedOut = false;
+                                        _status = '正在重新載入驗證頁…';
+                                      });
+                                      unawaited(_loadUrl(widget.config.url));
+                                    },
+                                    icon: const Icon(Icons.refresh_rounded),
+                                    label: const Text('重新載入'),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (_verified && !_showWebView)
+                      Positioned.fill(
+                        child: ColoredBox(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          child: GridView.builder(
+                            padding: const EdgeInsets.all(12),
+                            gridDelegate:
+                                const SliverGridDelegateWithMaxCrossAxisExtent(
+                                  maxCrossAxisExtent: 220,
+                                  mainAxisSpacing: 12,
+                                  crossAxisSpacing: 12,
+                                  childAspectRatio: 0.62,
+                                ),
+                            itemCount: _cards.length,
+                            itemBuilder: (context, index) {
+                              final card = _cards[index];
+                              return InkWell(
+                                autofocus:
+                                    index == 0 &&
+                                    AppLayout.isTelevision(context),
+                                onTap: _busy
+                                    ? null
+                                    : () => widget.debugOnPlay != null
+                                          ? widget.debugOnPlay!(card)
+                                          : _play(card),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: card.cover.isEmpty
+                                          ? const ColoredBox(
+                                              color: Colors.black26,
+                                              child: Center(
+                                                child: Icon(
+                                                  Icons.movie_outlined,
+                                                ),
+                                              ),
+                                            )
+                                          : Image.network(
+                                              card.cover,
+                                              headers: {
+                                                'User-Agent':
+                                                    supjavVerificationUserAgent,
+                                                'Referer': widget.config.url,
+                                              },
+                                              fit: BoxFit.cover,
+                                              width: double.infinity,
+                                              errorBuilder: (_, _, _) =>
+                                                  const ColoredBox(
+                                                    color: Colors.black26,
+                                                    child: Center(
+                                                      child: Icon(
+                                                        Icons.movie_outlined,
+                                                      ),
+                                                    ),
+                                                  ),
+                                            ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      card.title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    // Resolution cover: the WebView stays hidden while
+                    // resolving, so an ad page can never be seen even if a
+                    // redirect slips past the guard before it is aborted.
+                    // Only a real challenge sets _showWebView and lifts it.
+                    if (_resolving && !_showWebView)
+                      Positioned.fill(
+                        child: ColoredBox(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const CircularProgressIndicator(),
+                                const SizedBox(height: 16),
+                                Text(_status),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (pointerActive)
+                      Positioned(
+                        left: _pointer.dx * size.width - 14,
+                        top: _pointer.dy * size.height - 14,
+                        child: const IgnorePointer(
+                          child: Icon(
+                            Icons.navigation_rounded,
+                            size: 28,
+                            color: Colors.amber,
+                            shadows: [
+                              Shadow(color: Colors.black, blurRadius: 6),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

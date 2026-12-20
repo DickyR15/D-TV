@@ -58,11 +58,28 @@ const czDetailFixture = `<html><head>
 
 func TestCZCategoriesAndValidation(t *testing.T) {
 	categories := czCategories()
-	if len(categories) != 12 {
-		t.Fatalf("czCategories() = %d entries, want 12", len(categories))
+	// 最新電影 is not listed: 全部 ("") already defaults to
+	// /zuixindianying, so the chip duplicated the 全部 catalog
+	// (Chen, 2026-12-20).
+	if len(categories) != 11 {
+		t.Fatalf("czCategories() = %d entries, want 11", len(categories))
 	}
-	if categories[0].ID != "zuixindianying" || categories[0].Name != "最新電影" {
+	if categories[0].ID != "movie_bt/movie_bt_series/dyy" || categories[0].Name != "電影" {
 		t.Fatalf("first category = %+v", categories[0])
+	}
+	for _, category := range categories {
+		if category.ID == "zuixindianying" || category.Name == "最新電影" {
+			t.Fatalf("duplicate 最新電影 chip still listed: %+v", category)
+		}
+	}
+	// A saved zuixindianying selection stays valid and loads the
+	// same catalog as 全部.
+	if !validCZCategory("zuixindianying") {
+		t.Fatal("legacy zuixindianying selection must stay valid")
+	}
+	legacyURL, err := czCatalogURL(1, "zuixindianying", "")
+	if err != nil || legacyURL != "https://www.4kcz.com/zuixindianying" {
+		t.Fatalf("legacy category URL = %q, %v", legacyURL, err)
 	}
 	foundAnime := false
 	for _, category := range categories {
@@ -381,16 +398,33 @@ func TestCZCatalogAddressesFallbackForms(t *testing.T) {
 		t.Fatalf("first attempts = %+v, want canonical then /page/1 mobile", attempts[:2])
 	}
 	sawAlt, sawDesktop := false, false
-	for _, attempt := range attempts {
+	backupIndex, lastTwinIndex := -1, -1
+	for index, attempt := range attempts {
 		if strings.HasPrefix(attempt.address, "https://4kcz.com/") {
 			sawAlt = true
+			lastTwinIndex = index
 		}
 		if attempt.userAgent == adultUserAgent {
 			sawDesktop = true
 		}
+		if strings.HasPrefix(attempt.address, "https://www.czzy.site/") && backupIndex < 0 {
+			backupIndex = index
+		}
 	}
 	if !sawAlt || !sawDesktop {
 		t.Fatalf("attempts missing alt-host or desktop-UA switch: %+v", attempts)
+	}
+	// The backup host must be reachable from www.4kcz.com (the twin
+	// swap alone never got there) and only after the twin stage.
+	if backupIndex < 0 || backupIndex < lastTwinIndex {
+		t.Fatalf("backup-host attempt index = %d, last twin = %d; want backup after twin: %+v",
+			backupIndex, lastTwinIndex, attempts)
+	}
+	if czBackupHostAddress("https://www.4kcz.com/zuixindianying") != "https://www.czzy.site/zuixindianying" ||
+		czBackupHostAddress("https://4kcz.com/zuixindianying") != "https://www.czzy.site/zuixindianying" ||
+		czBackupHostAddress("https://www.czzy.site/zuixindianying") != "" ||
+		czBackupHostAddress("https://example.com/zuixindianying") != "" {
+		t.Fatal("czBackupHostAddress boundary changed")
 	}
 }
 
@@ -644,8 +678,9 @@ func TestCZResolveMediaVariantSequentialFallback(t *testing.T) {
 }
 
 // An actor-name search legitimately matches no title: after a few
-// irrelevant listings the first result is returned instead of
-// walking the whole fallback matrix.
+// irrelevant listings (plus the bounded search-form discovery
+// stage, which finds no form here) the first result is returned
+// instead of walking the whole fallback matrix.
 func TestCZCatalogIrrelevantSearchStopsEarly(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -661,8 +696,8 @@ func TestCZCatalogIrrelevantSearchStopsEarly(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("irrelevant search = %+v, %v; want first listing kept", items, err)
 	}
-	if got := requests.Load(); got > 3 {
-		t.Fatalf("irrelevant search made %d requests, want at most 3", got)
+	if got := requests.Load(); got > 5 {
+		t.Fatalf("irrelevant search made %d requests, want at most 5 (3 listings + 2 discovery pages)", got)
 	}
 }
 
@@ -851,5 +886,174 @@ func TestCZCoverRefererIsDetailPage(t *testing.T) {
 	want := "https://www.4kcz.com/movie_bt/movie_bt_series/abc123.html"
 	if got != want {
 		t.Fatalf("cz cover referer = %q, want detail page %q", got, want)
+	}
+}
+
+// A category that loads on the first attempt must still cost exactly
+// one request: the twin/desktop/backup/discovery stages are failure
+// paths only.
+func TestCZCatalogNormalPathSingleRequest(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Write([]byte(czGenericCardFixture))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/hj", "", server.URL, czTestJar(t))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("normal catalog = %d items, %v", len(items), err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("normal catalog made %d requests, want 1", got)
+	}
+}
+
+// Homepage navigation discovery: simplified labels match traditional
+// category names, 動漫 finds 动画 via alias, and off-site / query /
+// detail links are never accepted as a category path.
+func TestCZDiscoverCategoryPathNavFixture(t *testing.T) {
+	home := `<html><body><header><nav><ul>
+	<li><a href="/">首页</a></li>
+	<li><a href="/zuixindianying">最新电影</a></li>
+	<li><a href="/dianshiju-new">电视剧</a></li>
+	<li><a href="https://www.czzy.site/dongman">动画</a></li>
+	<li><a href="https://evil.example/hanju">韩剧</a></li>
+	<li><a href="/hanju?from=nav">韩剧</a></li>
+	<li><a href="/movie_bt/movie_bt_series/abc.html">日剧</a></li>
+	<li><a href="/meiju-list">美剧 128</a></li>
+	</ul></nav></header></body></html>`
+	cases := map[string]string{
+		"movie_bt/movie_bt_series/dianshiju": "/dianshiju-new",
+		"movie_bt/movie_bt_series/dohua":     "/dongman",
+		"movie_bt/movie_bt_series/mj":        "/meiju-list",
+		"":                                   "/zuixindianying",
+		// Only off-site/query links carry the 韓劇 label: rejected.
+		"movie_bt/movie_bt_series/hj": "",
+		// Only a detail-page link carries the 日劇 label: rejected.
+		"movie_bt/movie_bt_series/rj": "",
+		"fanju":                       "",
+	}
+	for category, want := range cases {
+		if got := czDiscoverCategoryPath(home, czBaseURL, category); got != want {
+			t.Fatalf("czDiscoverCategoryPath(%q) = %q, want %q", category, got, want)
+		}
+	}
+	if got := czSafeDiscoveredPath("//evil.example/x", czBaseURL); got != "" {
+		t.Fatalf("protocol-relative off-site path accepted: %q", got)
+	}
+	if got := czSafeDiscoveredPath("/a/../b", czBaseURL); got != "" {
+		t.Fatalf("dot-segment path accepted: %q", got)
+	}
+	if got := czSafeDiscoveredPath("/"+strings.Repeat("a", 300), czBaseURL); got != "" {
+		t.Fatalf("overlong path accepted: %q", got)
+	}
+}
+
+// The rule's slug 404s on every form/host/agent, but the homepage
+// navigation points at the category's real path: discovery loads it.
+func TestCZCatalogCategoryDiscoveryFallback(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/":
+			w.Write([]byte(`<html><body><nav>
+			<a href="/zuixindianying">最新电影</a>
+			<a href="/hanju-list">韩剧</a>
+			</nav></body></html>`))
+		case "/hanju-list":
+			w.Write([]byte(czGenericCardFixture))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/hj", "", server.URL, czTestJar(t))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("category discovery = %d items, %v; want cards from discovered /hanju-list", len(items), err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	foundHome, foundDiscovered := false, false
+	for _, path := range paths {
+		if path == "/" {
+			foundHome = true
+		}
+		if path == "/hanju-list" {
+			foundDiscovered = true
+		}
+	}
+	if !foundHome || !foundDiscovered {
+		t.Fatalf("request paths = %v, want homepage then discovered path", paths)
+	}
+}
+
+// Search-form discovery: GET form with a keyword input and hidden
+// fields is parsed; POST and off-site forms are rejected.
+func TestCZDiscoverSearchFormFixture(t *testing.T) {
+	home := `<html><body>
+	<form method="post" action="/post-search"><input type="text" name="wd"></form>
+	<form action="https://evil.example/search"><input type="text" name="q"></form>
+	<form action="/sousuo" method="get">
+	<input type="hidden" name="f" value="all">
+	<input type="text" name="wd" placeholder="搜索影片">
+	<input type="submit" value="搜索">
+	</form></body></html>`
+	form, ok := czDiscoverSearchForm(home, czBaseURL)
+	if !ok || form.actionPath != "/sousuo" || form.field != "wd" || form.extra.Get("f") != "all" {
+		t.Fatalf("discovered form = %+v, %v; want /sousuo wd f=all", form, ok)
+	}
+	addresses := czSearchFormAddresses(czBaseURL, form, 1, "現在就出發")
+	if len(addresses) != 2 ||
+		!strings.Contains(addresses[0], "wd=%E7%8F%BE%E5%9C%A8") ||
+		!strings.Contains(addresses[1], "wd=%E7%8E%B0%E5%9C%A8") ||
+		!strings.Contains(addresses[0], "f=all") {
+		t.Fatalf("search form addresses = %v, want traditional then simplified keyword", addresses)
+	}
+	if _, ok := czDiscoverSearchForm(
+		`<form method="post" action="/s"><input name="q"></form>`, czBaseURL); ok {
+		t.Fatal("POST search form must be rejected")
+	}
+	if _, ok := czDiscoverSearchForm(
+		`<form action="/login"><input name="username"><input type="password" name="password"></form>`,
+		czBaseURL); ok {
+		t.Fatal("login form must not be taken as search form")
+	}
+}
+
+// The rule's search endpoint 404s in every variant, but the site's
+// own search form answers: season search recovers through it.
+func TestCZCatalogSearchFormDiscoveryFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Write([]byte(`<html><body>
+			<form action="/sousuo" method="get">
+			<input type="hidden" name="f" value="all">
+			<input type="text" name="wd" placeholder="搜索">
+			</form></body></html>`))
+		case "/sousuo":
+			if r.URL.Query().Get("wd") == "现在就出发" && r.URL.Query().Get("f") == "all" {
+				w.Write([]byte(czSearchSeasonFixture))
+				return
+			}
+			w.Write([]byte(`<html><body><p>暫無內容</p></body></html>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "", "現在就出發", server.URL, czTestJar(t))
+	if err != nil || len(items) != 6 {
+		t.Fatalf("search form discovery = %d items, %v; want season fixture cards", len(items), err)
 	}
 }

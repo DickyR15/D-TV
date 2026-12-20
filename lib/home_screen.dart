@@ -103,6 +103,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _submittedQuery = '';
   final _categorySelections = <String, String>{};
   late final CatalogBrowser _browser;
+  final _verificationController = HumanVerificationCatalogController();
   bool _searchVisible = false;
   bool _categoriesLoading = false;
   // Last successfully fetched remote sort/filter groups per
@@ -189,6 +190,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           .where((group) => group.id == (_allSources ? 'all' : _source.groupId))
           .firstOrNull ??
       SourceGroup(_source.groupId, _source.groupName, [_source]);
+  /// Single verification-walled source selected: its catalog is the
+  /// embedded WebView view on this 瀏覽 page (Chen 2026-12-20), not
+  /// the native catalog. Null for every other group, including
+  /// 全部站源 aggregation.
+  String? get _verificationSourceId =>
+      !_allSources &&
+          _group.sources.length == 1 &&
+          sourceNeedsHumanVerification(_group.sources.single.id)
+      ? _group.sources.single.id
+      : null;
   bool get _onlineSearch => _group.sources.any((source) => source.onlineSearch);
   bool get _searchSuggestions =>
       _group.sources.any((source) => source.searchSuggestions);
@@ -278,6 +289,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool cacheOnly = false,
   }) async {
     _categoriesNeedsReload = false;
+    if (_verificationSourceId != null) return;
     final generation = ++_categoryGeneration;
     final group = _group;
     setState(() {
@@ -494,31 +506,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (changed) {
       _changeSource(group.sources.first, allSources: group.id == 'all');
     }
-    // Chen 2026-12-20: selecting a verification-walled source opens the
-    // in-app human verification directly; selecting 全部站源 prompts for
-    // enabled sources that still need verification. No settings entry.
-    if (group.id == 'all') {
-      if (changed) unawaited(_promptPendingVerification());
-    } else if (sourceNeedsHumanVerification(group.sources.first.id)) {
-      unawaited(_openVerificationBrowse(group.sources.first));
+    // Chen 2026-12-20: selecting a verification-walled source shows
+    // its catalog on this 瀏覽 page (embedded WebView view; human
+    // verification appears in place only when the site demands it,
+    // then the catalog loads automatically). Selecting 全部站源
+    // prompts for enabled sources that still need verification.
+    // No settings entry, no separate verification page.
+    if (group.id == 'all' && changed) {
+      unawaited(_promptPendingVerification());
     }
-  }
-
-  // Verification-walled sources browse inside the WebView itself: the
-  // Go client reusing the clearance cookie across TLS fingerprints gets
-  // HTTP 403 (Chen device evidence 2026-12-20), so catalog/search/detail
-  // extraction runs in the WebView and only results cross back.
-  Future<void> _openVerificationBrowse(SourceSite source) async {
-    if (!mounted) return;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => HumanVerificationBrowseScreen(
-          repository: widget.repository,
-          store: widget.store,
-          sourceId: source.id,
-        ),
-      ),
-    );
   }
 
   Future<void> _promptPendingVerification() async {
@@ -545,8 +541,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       if (!mounted) return;
       if (go == true) {
+        // Switch to that source: the 瀏覽 page shows its embedded
+        // catalog view and verification starts there in place.
         _changeSource(source);
-        await _openVerificationBrowse(source);
       }
       return;
     }
@@ -1407,6 +1404,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool cacheOnly = false,
   }) async {
     if (_showRecommendations) return;
+    // Verification-walled single source: catalog comes from the
+    // embedded WebView view, never the native catalog (its client
+    // is fingerprint-blocked). 全部站源 aggregation is unaffected.
+    if (_verificationSourceId != null) return;
     if (more && (_loading || _loadingMore || !_hasMore)) return;
     final generation = ++_generation;
     final group = _group;
@@ -1607,6 +1608,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _submitSearch(String query) {
+    if (_verificationSourceId != null) {
+      _search.text = query.trim();
+      _debounce?.cancel();
+      if (_search.text.isNotEmpty) {
+        unawaited(
+          saveUserChange(
+            context,
+            () => widget.store.rememberSearch(_search.text),
+          ),
+        );
+        _verificationController.search(_search.text);
+      }
+      return;
+    }
     if (_showRecommendations) {
       _showRecommendations = false;
       _categorySelections[_group.id] = '';
@@ -2545,6 +2560,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       '[Catalog] manual_refresh group=${_group.id} '
                       'category=$_category',
                     );
+                    if (_verificationSourceId != null) {
+                      _verificationController.refresh();
+                      return;
+                    }
                     unawaited(_load(force: true));
                     unawaited(_loadCategories(force: true));
                   },
@@ -3416,6 +3435,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _catalog() {
+    final verificationSourceId = _verificationSourceId;
+    if (verificationSourceId != null && !_searchResultsOnCurrentTab) {
+      // 瀏覽 page catalog for a verification-walled source: chips
+      // （全部/最新）, search and poster grid from the WebView, with
+      // the WebView hidden but alive underneath (Chen 2026-12-20).
+      return HumanVerificationCatalogView(
+        key: ValueKey('verification-catalog-$verificationSourceId'),
+        repository: widget.repository,
+        store: widget.store,
+        sourceId: verificationSourceId,
+        controller: _verificationController,
+      );
+    }
     final items = _reveal(_visible);
     final formFactor = AppLayout.formFactorOf(context);
     final television = formFactor == FormFactor.television;

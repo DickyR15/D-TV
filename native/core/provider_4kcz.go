@@ -62,6 +62,19 @@ import (
 // twin, then a desktop user agent, whenever an attempt 404s, is
 // refused, or parses to zero cards; card parsing accepts generic
 // a+img cards, not only <li> cards.
+//
+// Follow-up (Chen, Windows unified build, 2026-12-20): playback works
+// and the hijack announcement is gone, but 「最新電影」 duplicated
+// 「全部」 (both are /zuixindianying), some categories still 404, and
+// seasons still fail. The display list therefore drops 最新電影
+// (全部 keeps the same default path; a saved zuixindianying selection
+// stays valid), the attempt matrix gains the site's own backup host
+// www.czzy.site as a late stage (from www.4kcz.com the twin swap
+// alone never reached it), and a category/search that exhausts the
+// matrix falls back to discovering the real path from the site's own
+// homepage navigation / search form instead of trusting only the
+// rule's slugs. Discovery runs only after total failure, so the
+// normal path still costs one request.
 
 const (
 	sourceCZ     = "4kcz"
@@ -82,9 +95,12 @@ var (
 
 // czCategories mirrors the rule's category table. IDs are the rule's
 // cateId path values; names use Taiwan wording （动画 shown as 動漫）.
+// 最新電影 (zuixindianying) is not listed: 「全部」 (ID "") already
+// defaults to that exact path, so the chip duplicated the 全部
+// catalog (Chen, 2026-12-20). validCZCategory still accepts a saved
+// zuixindianying selection so an old preference keeps loading.
 func czCategories() []nativeCategory {
 	return []nativeCategory{
-		{ID: "zuixindianying", Name: "最新電影"},
 		{ID: "movie_bt/movie_bt_series/dyy", Name: "電影"},
 		{ID: "movie_bt/movie_bt_series/dianshiju", Name: "電視劇"},
 		{ID: "movie_bt/movie_bt_series/guochanju", Name: "國產劇"},
@@ -104,12 +120,53 @@ func validCZCategory(category string) bool {
 	if category == "" {
 		return true
 	}
+	// Legacy display chip, removed as a duplicate of 全部； a saved
+	// selection must keep loading the same /zuixindianying catalog
+	// instead of erroring as an invalid category.
+	if category == "zuixindianying" {
+		return true
+	}
 	for _, candidate := range czCategories() {
 		if candidate.ID == category {
 			return true
 		}
 	}
 	return false
+}
+
+// czCategoryName is the display name for a category ID, including
+// the legacy zuixindianying chip and the 全部 default.
+func czCategoryName(category string) string {
+	category = strings.TrimSpace(category)
+	if category == "" || category == "zuixindianying" {
+		return "最新電影"
+	}
+	for _, candidate := range czCategories() {
+		if candidate.ID == category {
+			return candidate.Name
+		}
+	}
+	return ""
+}
+
+// czCategoryAliases lists the navigation labels a category may carry
+// on the site itself, for homepage path discovery. Traditional/
+// simplified variants fold together in hongguoSearchText （電視劇 →
+// 电视剧）, so only labels that fold differently need explicit
+// aliases: 動漫 vs the site's 动画， and the legacy 最新電影 chip.
+func czCategoryAliases(category string) []string {
+	switch strings.TrimSpace(category) {
+	case "", "zuixindianying":
+		return []string{"最新電影", "最新电影", "最新"}
+	case "movie_bt/movie_bt_series/dohua":
+		return []string{"動漫", "动画", "動畫", "动漫"}
+	case "dbtop250":
+		return []string{"豆瓣Top250", "豆瓣250"}
+	}
+	if name := czCategoryName(category); name != "" {
+		return []string{name}
+	}
+	return nil
 }
 
 // validCZID accepts a detail-page path slug (one or more safe path
@@ -514,16 +571,38 @@ func czAltHostAddress(address string) string {
 	return parsed.String()
 }
 
+// czBackupHostAddress rewrites a main-host address onto the site's
+// own backup host www.czzy.site (the address its announcement tells
+// users to switch to; the cookie allowlist already covers it).
+// czAltHostAddress alone never reaches it from www.4kcz.com: www
+// swaps to the non-www twin, and only the twin swaps to czzy.site,
+// so a catalog starting at the main host could 404/be refused on
+// both twins without ever trying the backup. "" for other hosts.
+func czBackupHostAddress(address string) string {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "www.4kcz.com", "4kcz.com":
+		parsed.Host = "www.czzy.site"
+		return parsed.String()
+	}
+	return ""
+}
+
 // czFetch fetches a 廠長資源 page (or an embed page it points at). A
 // redirect loop, a WAF refusal, or a 404/410 earns another attempt:
 // first the www/non-www twin (site hosts only), then the
 // same address with a desktop user agent, in case the mobile agent is
 // what the WAF is challenging or the path only exists on one host /
-// layout. Timeouts and other errors return at once, so a dead network
-// is never retried three ways. The shared jar means a cookie earned on
-// any attempt is presented on the next. Catalog pages use the wider
-// attempt matrix in fetchCZCatalogFrom, which also reacts to a 200
-// page that parses to zero cards.
+// layout, then the backup host www.czzy.site (mobile, then desktop)
+// once the main host and its twin have both failed. Timeouts and
+// other errors return at once, so a dead network is never retried
+// every way. The shared jar means a cookie earned on any attempt is
+// presented on the next. Catalog pages use the wider attempt matrix
+// in fetchCZCatalogFrom, which also reacts to a 200 page that parses
+// to zero cards.
 func (d *Downloader) czFetch(ctx context.Context, address, referer string) (string, error) {
 	return d.czFetchWithJar(ctx, address, referer, czJar())
 }
@@ -541,6 +620,21 @@ func (d *Downloader) czFetchWithJar(ctx context.Context, address, referer string
 	// frame that 404s or challenges the mobile agent may answer the
 	// desktop layout.
 	attempts = append(attempts, attempt{address, adultUserAgent})
+	// Backup host last (site hosts only, deduplicated against the
+	// twin swap, which already lands there from 4kcz.com): it is
+	// tried only after the main host and its twin both failed, so a
+	// page that loads normally costs exactly one request.
+	if backup := czBackupHostAddress(address); backup != "" {
+		seen := map[string]bool{}
+		for _, existing := range attempts {
+			seen[existing.address+"\x00"+existing.userAgent] = true
+		}
+		for _, userAgent := range []string{czUserAgent, adultUserAgent} {
+			if !seen[backup+"\x00"+userAgent] {
+				attempts = append(attempts, attempt{backup, userAgent})
+			}
+		}
+	}
 	var body string
 	var lastErr error
 	for _, current := range attempts {
@@ -966,9 +1060,11 @@ type czCatalogAttempt struct {
 // with the rule's mobile agent first (canonical vs /page/1 is the
 // likeliest category failure), then the www/non-www twin of the main
 // forms, then a desktop agent (different layout markup, or the mobile
-// agent is what the WAF challenges), then both. The common case still
-// costs exactly one request: the first attempt that parses to cards
-// wins.
+// agent is what the WAF challenges), then both, and finally the
+// backup host www.czzy.site (mobile, then desktop) — reached only
+// when the main host and its twin have both 404ed, been refused, or
+// parsed empty. The common case still costs exactly one request:
+// the first attempt that parses to cards wins.
 func czCatalogAttempts(addresses []string) []czCatalogAttempt {
 	var attempts []czCatalogAttempt
 	seen := map[string]bool{}
@@ -995,6 +1091,12 @@ func czCatalogAttempts(addresses []string) []czCatalogAttempt {
 	for _, address := range main {
 		add(czAltHostAddress(address), adultUserAgent)
 	}
+	for _, address := range main {
+		add(czBackupHostAddress(address), czUserAgent)
+	}
+	for _, address := range main {
+		add(czBackupHostAddress(address), adultUserAgent)
+	}
 	return attempts
 }
 
@@ -1008,9 +1110,13 @@ func (d *Downloader) fetchCZCatalog(ctx context.Context, page int, category, que
 // irrelevant search listing all earn the next attempt; a transport
 // failure/timeout stops at once so a dead network is not retried a
 // dozen ways, and a host+agent combination the WAF refused is not
-// retried under other address forms. Exhaustion is reported, never
-// silently empty, except a search that only ever returned empty
-// pages, which is a legitimate "no results".
+// retried under other address forms. A matrix that exhausts without
+// usable cards earns one discovery stage — the category's real path
+// from the homepage navigation, or the site's actual search form —
+// because the rule's slugs/endpoint are unproven and may have
+// drifted (Chen: some categories 404, seasons fail). Exhaustion is
+// reported, never silently empty, except a search that only ever
+// returned empty pages, which is a legitimate "no results".
 func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category, query, base string, jar http.CookieJar) ([]Drama, bool, error) {
 	addresses, err := czCatalogAddressesFrom(base, page, category, query)
 	if err != nil {
@@ -1032,6 +1138,8 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 	var lastErr error
 	var blockedBody string
 	sawEmpty := false
+	lastStatus := 0
+	transportFailed := false
 	for _, attempt := range czCatalogAttempts(addresses) {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
@@ -1044,6 +1152,9 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 			continue
 		}
 		body, status, fetchErr := d.czFetchOnce(ctx, attempt.address, strings.TrimRight(base, "/")+"/", attempt.userAgent, jar)
+		if status != 0 {
+			lastStatus = status
+		}
 		if fetchErr != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, false, err
@@ -1051,7 +1162,9 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 			lastErr = fetchErr
 			if status == 0 && !errors.Is(fetchErr, errCZRedirectLoop) {
 				// Transport failure/timeout: other forms share the
-				// same network path and would only repeat it.
+				// same network path and would only repeat it. The
+				// discovery stage is skipped for the same reason.
+				transportFailed = true
 				break
 			}
 			if errors.Is(fetchErr, errCZRedirectLoop) ||
@@ -1089,10 +1202,15 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 			}
 			irrelevantSeen++
 			if irrelevantSeen >= 3 {
-				// The endpoint is answering with listings that simply
-				// do not carry the keyword in a title (actor/director
-				// search); more variants would only repeat that.
-				return firstIrrelevant, firstIrrelevantHasMore, nil
+				// The endpoint is answering with listings that do
+				// not carry the keyword in a title: either an
+				// actor/director search, or the rule's endpoint no
+				// longer searches at all (season discovery then
+				// silently finds nothing). More parameter variants
+				// would only repeat it; the search-form discovery
+				// stage below gets one chance, and its failure
+				// still returns this first listing.
+				break
 			}
 			continue
 		}
@@ -1107,6 +1225,22 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 		})
 		return bestPosterless, bestPosterlessHasMore, nil
 	}
+	// Discovery stage: the whole matrix (address forms × twin ×
+	// backup host × agents) failed to produce usable cards, so the
+	// rule's slug/endpoint itself is suspect. Ask the site's own
+	// homepage where this category / its search form actually lives.
+	// A transport failure skips it: the homepage shares the dead
+	// network path.
+	if !transportFailed && ctx.Err() == nil {
+		d.czRecordCatalogDiagnostic(category, "matrix_exhausted", lastStatus, false, "")
+		if query != "" {
+			if items, hasMore, ok := d.czSearchFormDiscovery(ctx, page, query, base, jar); ok {
+				return items, hasMore, nil
+			}
+		} else if items, hasMore, ok := d.czCategoryDiscovery(ctx, page, category, base, jar); ok {
+			return items, hasMore, nil
+		}
+	}
 	if firstIrrelevant != nil {
 		return firstIrrelevant, firstIrrelevantHasMore, nil
 	}
@@ -1120,6 +1254,436 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 		return nil, false, czFriendlyError("目錄讀取", blockedBody, lastErr)
 	}
 	return nil, false, czFriendlyError("目錄讀取", blockedBody, nil)
+}
+
+// czRecordCatalogDiagnostic logs one catalog-fallback stage:
+// category ID, HTTP status, stage and whether a discovered path was
+// used. hostPath is host+path only — never a query string or cookie.
+func (d *Downloader) czRecordCatalogDiagnostic(category, stage string, status int, discovered bool, hostPath string) {
+	d.recordDiagnostic(diagnosticEvent{
+		Level: "warn", Event: "catalog.category_fallback", Source: sourceCZ,
+		HTTPStatus: status,
+		Message: fmt.Sprintf("category=%s stage=%s status=%d discovered=%t hostpath=%s",
+			category, stage, status, discovered, hostPath),
+	})
+}
+
+// czTryDiscoveryPages fetches the pages that carry the site's own
+// navigation/search chrome — homepage first, then the proven
+// /zuixindianying catalog page — on the main host, then the backup
+// host, handing each loaded body to try until it reports success.
+// Bounded (at most four fetches) and only reached after the whole
+// attempt matrix failed. Returns whether try succeeded and the last
+// HTTP status seen.
+func (d *Downloader) czTryDiscoveryPages(ctx context.Context, base string, jar http.CookieJar, try func(body, origin string) bool) (bool, int) {
+	origins := []string{strings.TrimRight(base, "/")}
+	if backup := czBackupHostAddress(base + "/"); backup != "" {
+		origins = append(origins, strings.TrimRight(backup, "/"))
+	}
+	lastStatus := 0
+	for _, origin := range origins {
+		for _, path := range []string{"/", "/zuixindianying"} {
+			if ctx.Err() != nil {
+				return false, lastStatus
+			}
+			body, status, err := d.czFetchOnce(ctx, origin+path, origin+"/", czUserAgent, jar)
+			if status != 0 {
+				lastStatus = status
+			}
+			if err != nil || czBlocked(body, nil) {
+				continue
+			}
+			if try(body, origin) {
+				return true, lastStatus
+			}
+		}
+	}
+	return false, lastStatus
+}
+
+// czSiteHostAllowed reports whether host is one of the site's own
+// hosts (main, twin, backup, alternate). Discovered links may point
+// at any of them; only their path is ever reused, on the origin
+// that actually answered.
+func czSiteHostAllowed(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "4kcz.com", "www.4kcz.com", "czzy.site", "www.czzy.site", "cz01.vip", "www.cz01.vip":
+		return true
+	}
+	return false
+}
+
+// czSafeDiscoveredPath validates a homepage link as a category path:
+// same-site (relative, the base host, or a known site host), no
+// query string to inject parameters through, bounded length, safe
+// path segments, and not a detail/play/search page. Only the path
+// is returned, so a discovered link can never send the fetcher
+// off-site.
+func czSafeDiscoveredPath(href, base string) string {
+	href = strings.TrimSpace(htmlstd.UnescapeString(href))
+	if href == "" || strings.HasPrefix(href, "#") {
+		return ""
+	}
+	lower := strings.ToLower(href)
+	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "mailto:") ||
+		strings.HasPrefix(lower, "tel:") || strings.HasPrefix(lower, "data:") {
+		return ""
+	}
+	baseURL, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	reference, err := url.Parse(href)
+	if err != nil || reference.User != nil || reference.RawQuery != "" ||
+		strings.Contains(reference.Path, "..") {
+		// Dot segments are checked on the raw reference:
+		// ResolveReference would silently clean /a/../b to /b.
+		return ""
+	}
+	resolved := baseURL.ResolveReference(reference)
+	if resolved.Scheme != "https" && resolved.Scheme != "http" {
+		return ""
+	}
+	host := strings.ToLower(resolved.Hostname())
+	if host != strings.ToLower(baseURL.Hostname()) && !czSiteHostAllowed(host) {
+		return ""
+	}
+	path := resolved.Path
+	if len(path) < 2 || len(path) > 200 || strings.ContainsAny(path, "\\ \t\r\n") ||
+		strings.Contains(path, "..") || strings.Contains(path, "//") {
+		return ""
+	}
+	trimmed := strings.Trim(path, "/")
+	if trimmed == "" || !validCZID(trimmed) || strings.HasSuffix(strings.ToLower(trimmed), ".html") {
+		return ""
+	}
+	segments := strings.Split(trimmed, "/")
+	switch segments[0] {
+	case "play", "search", "page":
+		return ""
+	}
+	if strings.HasPrefix(segments[0], "vodplay") || strings.HasPrefix(segments[0], "daoyongjiek") {
+		return ""
+	}
+	return "/" + trimmed
+}
+
+// czDiscoverCategoryPath finds the category's real path in a page's
+// navigation: an anchor whose label matches the category name with
+// traditional/simplified folding （電視劇 finds 电视剧， 動漫 finds
+// 动画 via the alias table). A trailing count （电视剧123) is
+// tolerated; anything else must match exactly so a similarly named
+// section is never substituted.
+func czDiscoverCategoryPath(body, base, category string) string {
+	aliases := czCategoryAliases(category)
+	if len(aliases) == 0 {
+		return ""
+	}
+	wanted := map[string]bool{}
+	for _, alias := range aliases {
+		wanted[hongguoSearchText(alias)] = true
+	}
+	document, err := htmlnet.Parse(strings.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	for _, anchor := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "a"
+	}) {
+		label := hongguoSearchText(providerHTMLText(anchor))
+		if label == "" {
+			label = hongguoSearchText(providerHTMLAttr(anchor, "title"))
+		}
+		matched := wanted[label]
+		if !matched {
+			for alias := range wanted {
+				if strings.HasPrefix(label, alias) &&
+					strings.Trim(label[len(alias):], "0123456789") == "" &&
+					len(label) > len(alias) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			continue
+		}
+		if path := czSafeDiscoveredPath(providerHTMLAttr(anchor, "href"), base); path != "" {
+			return path
+		}
+	}
+	return ""
+}
+
+// czCategoryDiscovery is the category fallback after the matrix:
+// discover the path from the homepage navigation and try its
+// canonical and /page/{n} forms on the origin that answered.
+func (d *Downloader) czCategoryDiscovery(ctx context.Context, page int, category, base string, jar http.CookieJar) ([]Drama, bool, bool) {
+	effective := strings.TrimSpace(category)
+	if effective == "" {
+		effective = "zuixindianying"
+	}
+	var result []Drama
+	resultHasMore := false
+	discoveredPath := ""
+	status := 0
+	found, discoveryStatus := d.czTryDiscoveryPages(ctx, base, jar, func(body, origin string) bool {
+		path := czDiscoverCategoryPath(body, origin, category)
+		if path == "" || path == "/"+effective {
+			// No nav match, or the nav confirms the slug the matrix
+			// already exhausted on every host/agent.
+			return false
+		}
+		var forms []string
+		if page == 1 {
+			forms = []string{origin + path, origin + path + "/page/1"}
+		} else {
+			forms = []string{
+				origin + path + "/page/" + strconv.Itoa(page),
+				origin + path + "/page/" + strconv.Itoa(page) + "/",
+			}
+		}
+		type attempt struct {
+			address   string
+			userAgent string
+		}
+		attempts := make([]attempt, 0, len(forms)+1)
+		for _, form := range forms {
+			attempts = append(attempts, attempt{form, czUserAgent})
+		}
+		attempts = append(attempts, attempt{forms[0], adultUserAgent})
+		for _, current := range attempts {
+			if ctx.Err() != nil {
+				return false
+			}
+			pageBody, pageStatus, err := d.czFetchOnce(ctx, current.address, origin+"/", current.userAgent, jar)
+			if pageStatus != 0 {
+				status = pageStatus
+			}
+			if err != nil || czBlocked(pageBody, nil) {
+				continue
+			}
+			items := czParseCards(pageBody, current.address)
+			if len(items) == 0 {
+				continue
+			}
+			result = items
+			resultHasMore = czHasMorePages(pageBody, page, len(items))
+			discoveredPath = path
+			if parsed, parseErr := url.Parse(origin); parseErr == nil {
+				discoveredPath = parsed.Host + path
+			}
+			return true
+		}
+		return false
+	})
+	if status == 0 {
+		status = discoveryStatus
+	}
+	d.czRecordCatalogDiagnostic(category, "discovery_category", status, found, discoveredPath)
+	if !found {
+		return nil, false, false
+	}
+	return result, resultHasMore, true
+}
+
+type czSearchForm struct {
+	actionPath string
+	field      string
+	extra      url.Values
+}
+
+var czSearchFieldPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,31}$`)
+
+// czDiscoverSearchForm parses the site's own search form out of a
+// page: a GET form carrying a keyword input (q/wd/keyword/…), its
+// action path and hidden fields. The rule's obfuscated search
+// endpoint is unproven; the form the site itself renders is the
+// ground truth for where search actually goes. Off-site actions,
+// POST forms and unsafe field names are rejected.
+func czDiscoverSearchForm(body, base string) (czSearchForm, bool) {
+	document, err := htmlnet.Parse(strings.NewReader(body))
+	if err != nil {
+		return czSearchForm{}, false
+	}
+	strongFields := map[string]bool{
+		"q": true, "wd": true, "keyword": true, "searchword": true,
+		"search_word": true, "kw": true, "keywords": true,
+	}
+	weakFields := map[string]bool{
+		"search": true, "query": true, "key": true, "s": true, "w": true,
+	}
+	var fallback *czSearchForm
+	for _, form := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "form"
+	}) {
+		if method := strings.ToLower(strings.TrimSpace(providerHTMLAttr(form, "method"))); method != "" && method != "get" {
+			continue
+		}
+		action := strings.TrimSpace(htmlstd.UnescapeString(providerHTMLAttr(form, "action")))
+		if action == "" {
+			action = "/"
+		}
+		baseURL, err := url.Parse(base)
+		if err != nil {
+			return czSearchForm{}, false
+		}
+		reference, err := url.Parse(action)
+		if err != nil || reference.User != nil || strings.Contains(reference.Path, "..") {
+			continue
+		}
+		resolved := baseURL.ResolveReference(reference)
+		if resolved.Scheme != "https" && resolved.Scheme != "http" {
+			continue
+		}
+		host := strings.ToLower(resolved.Hostname())
+		if host != strings.ToLower(baseURL.Hostname()) && !czSiteHostAllowed(host) {
+			continue
+		}
+		actionPath := resolved.Path
+		if actionPath == "" {
+			actionPath = "/"
+		}
+		if len(actionPath) > 200 || strings.ContainsAny(actionPath, "\\ \t\r\n") ||
+			strings.Contains(actionPath, "..") {
+			continue
+		}
+		extra := resolved.Query()
+		field := ""
+		strong := false
+		for _, input := range providerHTMLNodes(form, func(node *htmlnet.Node) bool {
+			return node.Type == htmlnet.ElementNode && node.Data == "input"
+		}) {
+			name := strings.TrimSpace(providerHTMLAttr(input, "name"))
+			if name == "" || !czSearchFieldPattern.MatchString(name) {
+				continue
+			}
+			inputType := strings.ToLower(strings.TrimSpace(providerHTMLAttr(input, "type")))
+			if inputType == "hidden" {
+				if value := providerHTMLAttr(input, "value"); len(value) <= 128 {
+					extra.Set(name, value)
+				}
+				continue
+			}
+			if field != "" {
+				continue
+			}
+			hint := strings.ToLower(providerHTMLAttr(input, "placeholder") + " " +
+				providerHTMLAttr(input, "id") + " " + providerHTMLAttr(input, "class") + " " + actionPath)
+			searchHint := strings.Contains(hint, "search") || strings.Contains(hint, "搜索") ||
+				strings.Contains(hint, "搜尋") || strings.Contains(hint, "关键词") ||
+				strings.Contains(hint, "關鍵字")
+			switch {
+			case strongFields[strings.ToLower(name)]:
+				field, strong = name, true
+			case weakFields[strings.ToLower(name)] && searchHint:
+				field = name
+			case (inputType == "search" || inputType == "text" || inputType == "") && searchHint:
+				field = name
+			}
+		}
+		if field == "" {
+			continue
+		}
+		extra.Del(field)
+		discovered := czSearchForm{actionPath: actionPath, field: field, extra: extra}
+		if strong {
+			return discovered, true
+		}
+		if fallback == nil {
+			candidate := discovered
+			fallback = &candidate
+		}
+	}
+	if fallback != nil {
+		return *fallback, true
+	}
+	return czSearchForm{}, false
+}
+
+// czSearchFormAddresses builds the discovered search URLs: the
+// keyword as typed, then simplified (site titles are simplified),
+// carrying the form's hidden fields and page parameter.
+func czSearchFormAddresses(origin string, form czSearchForm, page int, query string) []string {
+	keywords := []string{query}
+	if simplified := strings.Map(hongguoSimplifiedRune, query); simplified != query {
+		keywords = append(keywords, simplified)
+	}
+	var addresses []string
+	for _, keyword := range keywords {
+		values := url.Values{}
+		for key, entries := range form.extra {
+			values[key] = append([]string(nil), entries...)
+		}
+		values.Set(form.field, keyword)
+		pageSet := false
+		for _, pageKey := range []string{"p", "page", "pg"} {
+			if values.Has(pageKey) {
+				values.Set(pageKey, strconv.Itoa(page))
+				pageSet = true
+			}
+		}
+		if !pageSet && page > 1 {
+			values.Set("p", strconv.Itoa(page))
+		}
+		addresses = append(addresses, strings.TrimRight(origin, "/")+form.actionPath+"?"+values.Encode())
+	}
+	return addresses
+}
+
+// czSearchFormDiscovery is the search fallback after the matrix:
+// submit the site's own search form (discovered on the homepage)
+// instead of the rule's endpoint. Only a relevant result counts, so
+// a form that ignores the keyword cannot mask the failure.
+func (d *Downloader) czSearchFormDiscovery(ctx context.Context, page int, query, base string, jar http.CookieJar) ([]Drama, bool, bool) {
+	var result []Drama
+	resultHasMore := false
+	discoveredPath := ""
+	status := 0
+	found, discoveryStatus := d.czTryDiscoveryPages(ctx, base, jar, func(body, origin string) bool {
+		form, ok := czDiscoverSearchForm(body, origin)
+		if !ok {
+			return false
+		}
+		// The matrix already exhausted these exact endpoint+field
+		// combinations in every parameter variant.
+		if form.field == "q" && (form.actionPath == "/daoyongjiek0shibushiyoubing" ||
+			form.actionPath == "/search") {
+			return false
+		}
+		for _, address := range czSearchFormAddresses(origin, form, page, query) {
+			if ctx.Err() != nil {
+				return false
+			}
+			pageBody, pageStatus, err := d.czFetchOnce(ctx, address, origin+"/", czUserAgent, jar)
+			if pageStatus != 0 {
+				status = pageStatus
+			}
+			if err != nil || czBlocked(pageBody, nil) {
+				continue
+			}
+			items := czParseCards(pageBody, address)
+			if len(items) == 0 || !czSearchRelevant(items, query) {
+				continue
+			}
+			result = items
+			resultHasMore = czHasMorePages(pageBody, page, len(items))
+			discoveredPath = form.actionPath
+			if parsed, parseErr := url.Parse(origin); parseErr == nil {
+				discoveredPath = parsed.Host + form.actionPath
+			}
+			return true
+		}
+		return false
+	})
+	if status == 0 {
+		status = discoveryStatus
+	}
+	d.czRecordCatalogDiagnostic("", "discovery_search_form", status, found, discoveredPath)
+	if !found {
+		return nil, false, false
+	}
+	return result, resultHasMore, true
 }
 
 // czMetaField reads one labelled detail field （年份：/地区：/类型：/上映：/

@@ -62,11 +62,9 @@ func jableTestDownloader(client *http.Client) *Downloader {
 
 func TestJableCategoriesAndIDValidation(t *testing.T) {
 	categories := jableCategories()
+	// 只保留最新（全部由 nativeCategories 前置，Chen 2026-12-20）。
 	want := []nativeCategory{
 		{ID: "latest", Name: "最新"},
-		{ID: "hot", Name: "熱門"},
-		{ID: "chinese-subtitle", Name: "中文字幕"},
-		{ID: "uncensored", Name: "無碼"},
 	}
 	if len(categories) != len(want) {
 		t.Fatalf("jableCategories = %#v", categories)
@@ -81,6 +79,16 @@ func TestJableCategoriesAndIDValidation(t *testing.T) {
 	}
 	if !validJableCategory("") || validJableCategory("roleplay") || validJableCategory("../hot") {
 		t.Fatal("Jable 分類驗證不正確")
+	}
+	// 舊存分類仍有效，目錄降級為最新，不回分類無效。
+	for _, legacy := range []string{"hot", "chinese-subtitle", "uncensored"} {
+		if !validJableCategory(legacy) {
+			t.Fatalf("legacy Jable category %q must stay valid", legacy)
+		}
+		if urls := jableCatalogURLs(jableBaseURL, 2, legacy, ""); len(urls) != 1 ||
+			urls[0] != "https://jable.tv/latest-updates/2/" {
+			t.Fatalf("legacy Jable category %q URLs = %v, want latest", legacy, urls)
+		}
 	}
 	for _, id := range []string{"HND-765", "hnd-765", "ABC123", "a_b.c-d"} {
 		if !validJableID(id) {
@@ -109,19 +117,10 @@ func TestJableCatalogURLs(t *testing.T) {
 	}{
 		{1, "latest", "", []string{"https://jable.tv/latest-updates/1/"}},
 		{3, "", "", []string{"https://jable.tv/latest-updates/3/"}},
-		{2, "hot", "", []string{"https://jable.tv/hot/2/"}},
-		{1, "chinese-subtitle", "", []string{
-			"https://jable.tv/categories/chinese-subtitle/?sort_by=post_date",
-			"https://jable.tv/categories/chinese-subtitle/1/?sort_by=post_date",
-		}},
-		{2, "chinese-subtitle", "", []string{
-			"https://jable.tv/categories/chinese-subtitle/?sort_by=post_date&from=2",
-			"https://jable.tv/categories/chinese-subtitle/2/?sort_by=post_date",
-		}},
-		{4, "uncensored", "", []string{
-			"https://jable.tv/categories/uncensored/?sort_by=post_date&from=4",
-			"https://jable.tv/categories/uncensored/4/?sort_by=post_date",
-		}},
+		// 舊分類降級為最新。
+		{2, "hot", "", []string{"https://jable.tv/latest-updates/2/"}},
+		{1, "chinese-subtitle", "", []string{"https://jable.tv/latest-updates/1/"}},
+		{4, "uncensored", "", []string{"https://jable.tv/latest-updates/4/"}},
 		{1, "latest", "HND 765", []string{
 			"https://jable.tv/search/?q=HND+765",
 			"https://jable.tv/search/HND%20765/",
