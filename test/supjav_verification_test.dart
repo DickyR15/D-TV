@@ -2753,7 +2753,7 @@ void main() {
         ],
         'javrate': ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'],
         'huaduys': ['中文字幕', '無字幕', '國產', '動漫', '歐美'],
-        'xo': ['最新上傳', '最受歡迎', '字幕'],
+        'xo': ['最新上傳'],
       };
       seeds.forEach((id, names) {
         expect(sourceNeedsHumanVerification(id), isTrue, reason: id);
@@ -2876,6 +2876,29 @@ void main() {
         hdSite.map((c) => c.name).toList(),
         ['中文字幕', '無字幕', '國產', '動漫', '歐美'],
       );
+      // xo (Chen 2026-12-20): poster-category index, DOM/group
+      // order, counts stripped, duplicates and group headings out.
+      final xo = humanVerificationConfigs['xo']!;
+      final xoSite = verificationSiteCategories(xo, [
+        {'name': '中文字幕 1114 部影片', 'url': 'https://xojav.tv/categories/chinese-subtitle', 'group': '按主題'},
+        {'name': '無碼解放', 'url': 'https://xojav.tv/categories/uncensored', 'group': '按主題'},
+        {'name': '台灣AV', 'url': 'https://xojav.tv/categories/taiwan', 'group': '按主題'},
+        {'name': '絲襪', 'url': 'https://xojav.tv/categories/stockings', 'group': '按主題'},
+        {'name': '婚紗', 'url': 'https://xojav.tv/categories/wedding-dress', 'group': '衣著'},
+        {'name': '絲襪', 'url': 'https://xojav.tv/categories/stockings', 'group': '衣著'},
+        {'name': '按主題', 'url': 'https://xojav.tv/categories/theme', 'group': ''},
+        {'name': '作品', 'url': 'https://xojav.tv/video/ABC-123', 'group': '按主題'},
+        {'name': '巨乳', 'url': 'https://xojav.tv/categories/big-boobs', 'group': '身材'},
+      ]);
+      expect(
+        xoSite.map((c) => c.name).toList(),
+        ['中文字幕', '無碼解放', '台灣AV', '絲襪', '婚紗', '巨乳'],
+      );
+      final xoScript = verificationPosterCategoriesFetchScript(const [
+        'https://xojav.tv/categories/',
+      ]);
+      expect(xoScript, contains('部影片'));
+      expect(xoScript, contains('__dtvCategoriesResult'));
     });
 
     test('saved card path rebuilds verbatim, bare slug uses template', () {

@@ -977,6 +977,19 @@ bool verificationIsNonCategoryLabel(String name) {
         '官方電報群',
         '成人直播',
         '標籤找a片',
+        // xo category-page group headings and retired seed chips
+        // (Chen 2026-12-20): groups organize the poster cards,
+        // they are not loadable catalogs themselves.
+        '按主題',
+        '衣著',
+        '身材',
+        '交合',
+        '玩法',
+        '劇情',
+        '角色',
+        '地點',
+        '雜項',
+        '最受歡迎',
       }.contains(value);
 }
 
@@ -1117,7 +1130,11 @@ List<HumanVerificationCategory> verificationSiteCategories(
   };
   for (final row in rows) {
     if (row is! Map) continue;
-    var name = '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ');
+    var name = '${row['name'] ?? ''}'
+        .trim()
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'[\s(（]*[\d,]+\s*部影片[)）]?\s*$'), '')
+        .trim();
     final url = '${row['url'] ?? ''}'.trim();
     if (allowOrder.isNotEmpty) {
       if (name.toUpperCase() == '4K4K') name = '4K';
@@ -2520,6 +2537,84 @@ String verificationCategoriesFetchScript(String categoriesUrl) {
 ''';
 }
 
+
+/// xo's categories live on a poster-card index page grouped by
+/// 按主題/衣著/身材/交合/玩法/劇情/角色/地點/雜項 (Chen 2026-12-20
+/// screenshot, ~130 cards each with a video count). Harvest that
+/// page same-origin inside the verified WebView, in DOM order
+/// (group order preserved), trying the candidate index addresses
+/// until one yields cards. A category card carries a poster and a
+/// "N 部影片" count; group headings are tracked for the log but
+/// never become chips. Dart re-validates every row
+/// (verificationSiteCategories). Result stashes on
+/// `window.__dtvCategoriesResult` for Dart to poll.
+String verificationPosterCategoriesFetchScript(List<String> urls) {
+  final encoded = jsonEncode(urls);
+  return """
+(() => {
+  window.__dtvCategoriesResult = null;
+  (async () => {
+    const clean = (t) => (t || '').trim().replace(/\\s+/g, ' ');
+    const blocked = new Set(['video','videos','watch','detail','play',
+      'search','login','register','signup','account','actor','actors',
+      'model','models','studio','page','feed','api','voddetail',
+      'vodplay','wp-admin']);
+    let last = {ok: false, error: 'no-url'};
+    for (const target of $encoded) {
+      try {
+        const r = await fetch(target, {
+          credentials: 'include', redirect: 'follow',
+          referrer: location.href,
+        });
+        const text = (await r.text()).slice(0, 3000000);
+        const doc = new DOMParser().parseFromString(text, 'text/html');
+        const categories = [];
+        let group = '';
+        doc.querySelectorAll('h1, h2, h3, a[href]').forEach(el => {
+          if (el.tagName !== 'A') {
+            const heading = clean(el.textContent);
+            if (heading && heading.length <= 12) group = heading;
+            return;
+          }
+          let u;
+          try { u = new URL(el.getAttribute('href'), r.url); }
+          catch (e) { return; }
+          if (u.hostname !== location.hostname) return;
+          if ([...u.searchParams.keys()].some(k => /sort/i.test(k))) return;
+          const segments = u.pathname.split('/').filter(Boolean);
+          if (segments.length === 0 || segments.length > 3) return;
+          if (segments.some(s => blocked.has(s.toLowerCase()))) return;
+          if (/^\\d+$/.test(segments[segments.length - 1])) return;
+          const raw = clean(el.textContent);
+          const hasCount = /[\\d,]+\\s*部影片/.test(raw);
+          const headingEl = el.querySelector('h6, h5, h4, [class*=title]');
+          if (!hasCount && !headingEl) return;
+          if (!el.querySelector('img') && !hasCount) return;
+          let name = clean(headingEl && headingEl.textContent) || raw;
+          name = name.replace(/[\\s(（]*[\\d,]+\\s*部影片[)）]?\\s*\$/, '')
+                     .replace(/[\\s(（]*[\\d,]+[)）]?\\s*\$/, '').trim();
+          if (!name || name.length > 24) return;
+          if (/telegram|優先|排序/i.test(name)) return;
+          categories.push({name, url: u.href, group});
+        });
+        last = {
+          ok: true, status: r.status, indexUrl: target,
+          challenge: text.includes('Just a moment') ||
+            text.includes('challenge-form'),
+          categories: categories.slice(0, 240),
+        };
+        if (!last.challenge && categories.length >= 3) break;
+      } catch (e) {
+        last = {ok: false, error: String((e && e.name) || e)};
+      }
+    }
+    window.__dtvCategoriesResult = JSON.stringify(last);
+  })();
+  return 'started';
+})()
+""";
+}
+
 /// Detail extraction: every iframe's lazy attributes (data-src /
 /// data-embed / guard-preserved data-dtv-src), attribute candidates
 /// resolved against the page (relative embed paths included), and
@@ -3694,9 +3789,14 @@ class _HumanVerificationCatalogViewState
   /// and Jable's 最新影片/熱門影片 (listings, not
   /// /categories/`slug`/ entries), so the landing catalog always
   /// matches its selected chip.
-  void _applySiteCategories(Map<String, dynamic>? data) {
+  void _applySiteCategories(Map<String, dynamic>? data,
+      {bool fromIndex = false}) {
     final rows = data?['categories'];
     if (rows is! List) return;
+    // xo chips come only from its poster-category index page
+    // (Chen 2026-12-20); landing-page nav harvest must not shrink
+    // them to a handful of nav entries.
+    if (widget.sourceId == 'xo' && !fromIndex) return;
     final site = verificationSiteCategories(widget.config, rows);
     if (site.isEmpty) return;
     _categories = switch (widget.sourceId) {
@@ -3711,6 +3811,10 @@ class _HumanVerificationCatalogViewState
         ),
         const HumanVerificationCategory('熱門影片', 'https://jable.tv/hot/'),
         ...site,
+      ],
+      'xo' => [
+        const HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
+        ...site.where((c) => c.name != '最新上傳'),
       ],
       _ => site,
     };
@@ -3733,12 +3837,23 @@ class _HumanVerificationCatalogViewState
   /// the index same-origin inside the WebView (no navigation, the
   /// catalog grid stays) and adopt its names/order. One attempt
   /// per catalog session; any failure keeps the seed/nav list.
-  Future<void> _fetchJableCategoriesOnce() async {
-    if (widget.sourceId != 'jable' || _siteCategoriesFetched) return;
+  Future<void> _fetchSiteCategoriesOnce() async {
+    if (!const {'jable', 'xo'}.contains(widget.sourceId) ||
+        _siteCategoriesFetched) {
+      return;
+    }
     _siteCategoriesFetched = true;
     try {
       await _runJs(
-        verificationCategoriesFetchScript('https://jable.tv/categories/'),
+        widget.sourceId == 'jable'
+            ? verificationCategoriesFetchScript(
+                'https://jable.tv/categories/')
+            : verificationPosterCategoriesFetchScript(const [
+                'https://xojav.tv/categories/',
+                'https://xojav.tv/category/',
+                'https://xojav.tv/genres/',
+                'https://xojav.tv/tags/',
+              ]),
       );
     } catch (_) {
       return;
@@ -3750,13 +3865,13 @@ class _HumanVerificationCatalogViewState
       );
       if (data == null) continue;
       DiaryService.add(
-        '[VerifyCatalog] source=jable categories-fetch '
+        '[VerifyCatalog] source=${widget.sourceId} categories-fetch '
         'ok=${data['ok'] == true} status=${data['status'] ?? '-'} '
         'challenge=${data['challenge'] == true} '
         'rows=${(data['categories'] as List? ?? const []).length}',
       );
       if (data['ok'] == true && data['challenge'] != true && mounted) {
-        setState(() => _applySiteCategories(data));
+        setState(() => _applySiteCategories(data, fromIndex: true));
       }
       return;
     }
@@ -3835,7 +3950,7 @@ class _HumanVerificationCatalogViewState
       _status = '';
     });
     _logCatalog(1, items.length, _catalogNextUrl);
-    unawaited(_fetchJableCategoriesOnce());
+    unawaited(_fetchSiteCategoriesOnce());
   }
 
   Future<void> _navigateAndExtract(
@@ -3928,7 +4043,7 @@ class _HumanVerificationCatalogViewState
             _status = '';
           });
           _logCatalog(page, added, _catalogNextUrl);
-          unawaited(_fetchJableCategoriesOnce());
+          unawaited(_fetchSiteCategoriesOnce());
         }
         return;
       }

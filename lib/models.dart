@@ -486,6 +486,8 @@ String normalizedDramaCategory(String source, String category) {
     },
     '5lxtv': {'女優', '標籤', '排行', '加入桌面', '收藏', '首頁', '分類', '最新日本AV', '中文字幕A片', '無碼片', '本土國產', 'FC2素人'},
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
+    // xo group headings / retired seed chips (Chen 2026-12-20).
+    'xo': {'按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項', '最受歡迎', '字幕'},
   };
   if (verificationJunkChips[source]?.contains(compact) ?? false) {
     return '';
