@@ -1,0 +1,123 @@
+package core
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestVerificationSessionSaveLoadAndStale(t *testing.T) {
+	dir := t.TempDir()
+	engine := &nativeEngine{directory: dir}
+	if err := engine.saveVerificationSession(sourceSupJav, "cf_clearance=abc123; other=1", "UA-Test"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "verification", "supjav.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("session file perm = %o, want 600", info.Mode().Perm())
+	}
+	session, ok := engine.loadVerificationSession(sourceSupJav)
+	if !ok || session.UserAgent != "UA-Test" || session.stale() {
+		t.Fatalf("loaded session = %+v ok=%v", session, ok)
+	}
+	session.VerifiedAt = time.Now().Add(-31 * time.Minute)
+	if !session.stale() {
+		t.Fatal("31-minute-old session must be stale")
+	}
+}
+
+func TestVerificationSessionRejectsInvalid(t *testing.T) {
+	engine := &nativeEngine{directory: t.TempDir()}
+	if err := engine.saveVerificationSession(sourceSupJav, "other=1", "UA"); err == nil {
+		t.Fatal("cookie without cf_clearance must be rejected")
+	}
+	if err := engine.saveVerificationSession("kkys", "cf_clearance=abc", "UA"); err == nil {
+		t.Fatal("unsupported source must be rejected")
+	}
+	if _, ok := engine.loadVerificationSession(sourceSupJav); ok {
+		t.Fatal("no session should load after rejected saves")
+	}
+}
+
+func TestVerificationSessionJableSaveStatusClear(t *testing.T) {
+	dir := t.TempDir()
+	engine := &nativeEngine{directory: dir}
+	status, err := engine.verificationStatus(sourceJable)
+	if err != nil || status["exists"] != false || status["stale"] != true {
+		t.Fatalf("empty status = %v err=%v", status, err)
+	}
+	if err := engine.saveVerificationSession(sourceJable, "cf_clearance=xyz; a=1", "UA-Jable"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "verification", "jable.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("jable session file perm = %o, want 600", info.Mode().Perm())
+	}
+	status, err = engine.verificationStatus(sourceJable)
+	if err != nil || status["exists"] != true || status["stale"] != false {
+		t.Fatalf("fresh status = %v err=%v", status, err)
+	}
+	if _, leaked := status["cookieHeader"]; leaked {
+		t.Fatal("status must never carry the cookie")
+	}
+	// Sites are isolated: a jable session is not a supjav session.
+	if _, ok := engine.loadVerificationSession(sourceSupJav); ok {
+		t.Fatal("jable session leaked into supjav")
+	}
+	if err := engine.clearVerificationSession(sourceJable); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := engine.loadVerificationSession(sourceJable); ok {
+		t.Fatal("session still loads after clear")
+	}
+	if err := engine.clearVerificationSession(sourceJable); err != nil {
+		t.Fatalf("clearing an absent session must be a no-op: %v", err)
+	}
+}
+
+func TestApplyVerificationSessionAllowlist(t *testing.T) {
+	dir := t.TempDir()
+	engine := &nativeEngine{directory: dir}
+	if err := engine.saveVerificationSession(sourceJable, "cf_clearance=xyz", "UA-Jable"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		address string
+		want    bool
+	}{
+		{"https://jable.tv/latest-updates/1/", true},
+		{"https://www.jable.tv/videos/HND-765/", true},
+		{"https://cdn.jable.tv/hls/master.m3u8", true},
+		{"https://jable.tv.evil.example/", false},
+		{"https://notjable.tv/", false},
+		{"https://cdn.example.net/hls/master.m3u8", false},
+		{"https://supjav.com/zh/", false},
+	} {
+		req, err := http.NewRequest(http.MethodGet, tc.address, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyVerificationSession(req, dir, sourceJable)
+		got := req.Header.Get("Cookie") != ""
+		if got != tc.want {
+			t.Fatalf("apply to %s cookie=%v, want %v", tc.address, got, tc.want)
+		}
+		if tc.want && req.Header.Get("User-Agent") != "UA-Jable" {
+			t.Fatalf("apply to %s UA = %q, want session UA", tc.address, req.Header.Get("User-Agent"))
+		}
+	}
+	// A supjav request never receives the jable cookie.
+	req, _ := http.NewRequest(http.MethodGet, "https://supjav.com/zh/", nil)
+	applyVerificationSession(req, dir, sourceSupJav)
+	if req.Header.Get("Cookie") != "" {
+		t.Fatal("jable cookie applied to supjav request")
+	}
+}

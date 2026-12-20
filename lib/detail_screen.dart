@@ -20,6 +20,8 @@ import 'episode_browser.dart';
 import 'playback_preloader.dart';
 import 'tmdb_cast.dart';
 import 'cast_cache.dart';
+import 'human_verification_browse.dart';
+import 'supjav_verification.dart';
 
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
@@ -64,6 +66,23 @@ class _DetailScreenState extends State<DetailScreen> {
   late final int _profileEpoch;
   bool _supportsSeriesSeasons(String source) =>
       supportsNativeSeriesSeasons(source);
+
+  /// Whether a season-lookup failure is worth showing. A movie or
+  /// single-episode work without a season marker has no seasons to
+  /// load, so its lookup failing (or finding nothing) must stay
+  /// silent — Chen saw 系列季別暫時無法載入 on a 廠長資源 movie
+  /// (2026-12-20). Multi-episode works and explicit 第N季/部 titles
+  /// still surface the error with its retry.
+  bool _seasonErrorWorthShowing(Drama drama) {
+    if (drama.seriesSeasonNumber > 0) return true;
+    if (RegExp(r'第\s*[0-9一二三四五六七八九十]+\s*[季部]').hasMatch(drama.title)) {
+      return true;
+    }
+    final episodeCount = _detail?.drama.id == drama.id
+        ? _detail!.episodes.length
+        : drama.episodes;
+    return episodeCount > 1;
+  }
 
   bool _isIkanbotMovie(Drama drama) {
     if (drama.source != SourceSite.ikanbot.id) return false;
@@ -153,7 +172,7 @@ class _DetailScreenState extends State<DetailScreen> {
       _loading = true;
       _error = null;
       _cast = const [];
-    _castSource = '';
+      _castSource = '';
       _castSource = '';
       if (!keepSeasons) _seriesSeasons = const [];
       _seriesSeasonsError = null;
@@ -445,6 +464,28 @@ class _DetailScreenState extends State<DetailScreen> {
       episodes,
       warning: detail.warning,
     );
+    // Verification-walled source: the embed zone demands browser
+    // verification the native client cannot pass (Chen 2026-12-20
+    // HTTP 403). Resolve playback inside the in-app WebView instead,
+    // where the user passes that verification personally.
+    if (sourceNeedsHumanVerification(detail.drama.source)) {
+      final detailUrl = humanVerificationConfigs[detail.drama.source]!
+          .detailUrl(detail.drama.sourceId);
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => HumanVerificationBrowseScreen(
+            repository: widget.repository,
+            store: widget.store,
+            sourceId: detail.drama.source,
+            initialPlayUrl: detailUrl,
+            initialPlayTitle: detail.drama.title,
+            initialPlayCover: detail.drama.cover,
+          ),
+        ),
+      );
+      if (mounted) setState(() {});
+      return;
+    }
     if (episodes[index].vip && detail.drama.source != SourceSite.dsd.id) {
       final accepted = await showDialog<bool>(
         context: context,
@@ -582,7 +623,7 @@ class _DetailScreenState extends State<DetailScreen> {
       _detail = null;
       _error = null;
       _cast = const [];
-    _castSource = '';
+      _castSource = '';
       _castSource = '';
       _loading = true;
       _selectedPlayLine = '';
@@ -697,7 +738,12 @@ class _DetailScreenState extends State<DetailScreen> {
                         Expanded(
                           child: Column(
                             children: [
-                              _cast.isEmpty && _castLoading ? const TmdbCastSkeleton() : TmdbCastRow(cast: _cast, source: _castSource),
+                              _cast.isEmpty && _castLoading
+                                  ? const TmdbCastSkeleton()
+                                  : TmdbCastRow(
+                                      cast: _cast,
+                                      source: _castSource,
+                                    ),
                               _seriesSelector(drama),
                               if (_loading ||
                                   _error != null ||
@@ -740,7 +786,11 @@ class _DetailScreenState extends State<DetailScreen> {
                         ),
                       ),
                       SliverToBoxAdapter(child: _seriesSelector(drama)),
-                      SliverToBoxAdapter(child: _cast.isEmpty && _castLoading ? const TmdbCastSkeleton() : TmdbCastRow(cast: _cast, source: _castSource)),
+                      SliverToBoxAdapter(
+                        child: _cast.isEmpty && _castLoading
+                            ? const TmdbCastSkeleton()
+                            : TmdbCastRow(cast: _cast, source: _castSource),
+                      ),
                       if (_loading)
                         SliverFillRemaining(
                           hasScrollBody: false,
@@ -1041,7 +1091,8 @@ class _DetailScreenState extends State<DetailScreen> {
               Icon(Icons.grid_view_rounded, color: colors.onSurfaceVariant),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(                  movieOptions ? current : '選集 · ${episodes.length} 集$current',
+                child: Text(
+                  movieOptions ? current : '選集 · ${episodes.length} 集$current',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(
@@ -1077,8 +1128,8 @@ class _DetailScreenState extends State<DetailScreen> {
         render.size.width,
         episodes,
         movieOptions:
-          _isIkanbotMovie(_detail?.drama ?? _activeDrama) ||
-          episodesAreVersionOptions(episodes),
+            _isIkanbotMovie(_detail?.drama ?? _activeDrama) ||
+            episodesAreVersionOptions(episodes),
       );
       final target =
           start +
@@ -1300,7 +1351,9 @@ class _DetailScreenState extends State<DetailScreen> {
       );
     }
     final seasons = _seriesSeasons;
-    if (_seriesSeasonsError != null && seasons.isEmpty) {
+    if (_seriesSeasonsError != null &&
+        seasons.isEmpty &&
+        _seasonErrorWorthShowing(drama)) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
         child: Row(

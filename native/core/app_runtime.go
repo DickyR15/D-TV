@@ -176,6 +176,8 @@ type nativeInput struct {
 	StartMS                     int64                   `json:"startMs"`
 	Force                       bool                    `json:"force"`
 	CacheOnly                   bool                    `json:"cacheOnly"`
+	VerificationCookie          string                  `json:"verificationCookie"`
+	VerificationUserAgent       string                  `json:"verificationUserAgent"`
 }
 
 type nativeCatalogResult struct {
@@ -714,6 +716,20 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.saveResourceSettings(input.Settings)
 	case "testResourceConnection":
 		return engine.testResourceConnection(ctx)
+	case "setVerificationSession":
+		if err := engine.saveVerificationSession(input.Source, input.VerificationCookie, input.VerificationUserAgent); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"saved": true}, nil
+	case "verificationProbe":
+		return engine.verificationProbe(ctx, input.Source)
+	case "verificationStatus":
+		return engine.verificationStatus(input.Source)
+	case "clearVerificationSession":
+		if err := engine.clearVerificationSession(input.Source); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"cleared": true}, nil
 	case "clearSourceCache":
 		return map[string]bool{"cleared": true}, engine.clearSourceCache()
 	case "deleteAllData":
@@ -1031,6 +1047,17 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
+	if query != "" && (source == sourceDDYS || source == sourceCZ || source == sourceJable) {
+		items, more, err := d.fetchBlockedSourceCatalog(ctx, source, page, "", query)
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
 	if query != "" && (source == sourceMissAV || source == sourceSupJav || source == sourcePPP || source == sourceMadou || source == source91Porna) {
 		items, more, err := d.fetchAdultCatalog(ctx, source, page, "", query)
 		if err != nil {
@@ -1152,6 +1179,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
 	case sourceIkanBot:
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
+	case sourceDDYS, sourceCZ, sourceJable:
+		items, result.HasMore, err = d.fetchBlockedSourceCatalog(ctx, source, page, category, "")
 	case sourceChaoliu:
 		items, result.HasMore, err = d.fetchChaoliuCatalogPage(ctx, page, category, "")
 	case sourceHuangguoVideo:
@@ -1260,6 +1289,12 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:
 		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)
+	case sourceDDYS:
+		raw, chapters, err = engine.downloader.fetchDDYSDetail(ctx, sourceID)
+	case sourceCZ:
+		raw, chapters, err = engine.downloader.fetchCZDetail(ctx, sourceID)
+	case sourceJable:
+		raw, chapters, err = engine.downloader.fetchJableDetail(ctx, sourceID)
 	default:
 		title, chapters, err = engine.downloader.GetHuangguoChapters(ctx, source, sourceID)
 	}

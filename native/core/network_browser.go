@@ -77,6 +77,8 @@ func (transport *huangguoBrowserTransport) source(request *http.Request) string 
 		return sourceMissAV
 	case "supjav.blog", "www.supjav.blog", "supjav.com", "www.supjav.com", "lk1.supremejav.com":
 		return sourceSupJav
+	case "jable.tv", "www.jable.tv":
+		return "jable"
 	default:
 		return ""
 	}

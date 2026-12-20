@@ -213,6 +213,23 @@ func nativeCoverRefererForDrama(downloader *Downloader, drama nativeDrama, addre
 	if source == sourceMissAV {
 		return strings.TrimRight(downloader.providerBaseURL(source), "/") + "/cn/"
 	}
+	if source == sourceCZ {
+		// The poster is shown on the title's detail page; a homepage-only
+		// Referer can be hotlink-rejected by the image host even though
+		// the same image loads from the detail page (Chen: many
+		// categories show no posters while detail/playback work).
+		if _, sourceID, valid := splitProviderDramaID(drama.ID); valid {
+			if detail := czDetailURL(sourceID); detail != "" {
+				return detail
+			}
+		}
+		if drama.SourceID != "" {
+			if detail := czDetailURL(drama.SourceID); detail != "" {
+				return detail
+			}
+		}
+		return czBaseURL + "/"
+	}
 	if source == sourceDuoduo {
 		// Bilibili's CDN requires its own site Referer to avoid returning its
 		// "image hotlink disabled" placeholder. Other original catalogue
@@ -736,7 +753,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			if coverSource == sourceDuoduo {
 				attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
 			}
-			if isManifestPresetSource(coverSource) && referer != "" {
+			if (isManifestPresetSource(coverSource) || coverSource == sourceCZ) && referer != "" {
 				// kkys/fourkvm cover CDNs may hotlink-reject the site
 				// Referer while serving the same image without one.
 				// Retry once with no Referer, only after a 401/403.
@@ -846,7 +863,23 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 	delete(cache.pending, key)
 	close(call.done)
 	if err != nil {
-		cache.downloader.recordDiagnostic(diagnosticEvent{Event: "cover_failed", Source: drama.Source, DramaID: drama.ID, Message: err.Error()})
+		// Host + status only (never the full poster URL), so a device
+		// log can tell "no poster URL parsed" (catalog.covers) apart
+		// from "poster URL rejected" and by which host/status.
+		host := ""
+		if parsed, parseErr := url.Parse(strings.TrimSpace(drama.Cover)); parseErr == nil {
+			host = strings.ToLower(parsed.Hostname())
+		}
+		status := 0
+		var statusErr *nativeCoverHTTPStatusError
+		if errors.As(err, &statusErr) {
+			status = statusErr.StatusCode
+		}
+		cache.downloader.recordDiagnostic(diagnosticEvent{
+			Level: "warn", Event: "cover_failed", Source: drama.Source,
+			DramaID: drama.ID, Host: host, HTTPStatus: status,
+			Message: err.Error(),
+		})
 	}
 }
 
@@ -858,6 +891,13 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 		return nil, err
 	}
 	request.Header.Set("User-Agent", userAgent)
+	if source == sourceCZ {
+		// Align with the catalog/detail fetches: same mobile agent, and
+		// site-family poster hosts sit behind the same SafeLine WAF, so
+		// they need the cookie the page fetches already earned. The jar
+		// itself refuses to send cookies anywhere else.
+		request.Header.Set("User-Agent", czUserAgent)
+	}
 	if referer != "" {
 		request.Header.Set("Referer", referer)
 	}
@@ -865,6 +905,9 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
 	client := *cache.downloader.client
+	if source == sourceCZ {
+		client.Jar = czJar()
+	}
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !validNativeCoverURL(request.URL) {
 			return errors.New("海報重新導向位址無效")

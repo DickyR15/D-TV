@@ -1,0 +1,2307 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	htmlnet "golang.org/x/net/html"
+)
+
+// 低端影視 (ddys.io) adapter.
+//
+// Evidence levels (2026-12-19): the site's own pages were observed from a
+// network where ddys.io opens normally — homepage cards link to
+// /movie/<slug> with title/year/type/score/line-count, detail pages carry
+// the poster at https://img.ddys.io/movies/<slug>.webp plus 又名，
+// 年份·地區·類型， 豆瓣評分/豆瓣ID/IMDb, 導演/主演， 劇情介紹， 在线播放
+// and 網盤資源 sections, and the mirror domains below are the site's
+// published alternates. The site also documents an open API under
+// https://ddys.io/api/v1 whose read tools (movies/latest/hot/search/
+// suggest/movie/sources/types/genres/regions) need no API key; only
+// logged-in tools do.
+//
+// NOT verified from this environment (its egress is Cloudflare-blocked
+// with HTTP 403, so no live ddys.io response was ever seen here): the
+// exact API paths/parameters/response shapes and the playback page
+// structure. The API paths below are the presumed REST mapping
+// (/movies, /latest, /hot, /search?q=, /movies/{slug},
+// /movies/{slug}/sources) and every response is parsed generically
+// (field-name aliases, object-array walking) with an HTML fallback, so a
+// wrong guess degrades to page parsing instead of failing. Playback
+// resolution scans the play/detail page (and one iframe/embed layer) for
+// m3u8/mp4 candidates. All of this still needs on-device verification
+// from a network where the site opens; when the site blocks the request
+// we surface a friendly error and never try to bypass the verification.
+//
+// Device-verified corrections (Chen, Windows, 2026-12-19): a movie's
+// play entries are labelled 播放源1/2/3 (one episode, several lines —
+// not three episodes), and the 電視劇 category failed with a mirror
+// HTTP 404 when type=tv was guessed. The site's own type values are
+// movie/series/variety/anime (homepage filters 電影/剧集/综艺/动漫；
+// the official static-mirror data uses the same English values), so
+// 電視劇 maps to type=series first, with tv/drama/剧集 as fallbacks.
+const (
+	sourceDDYS       = "ddys"
+	ddysBaseURL      = "https://ddys.io"
+	ddysAPIBaseURL   = "https://ddys.io/api/v1"
+	ddysSourceName   = "低端影視"
+	ddysCatalogLimit = 30
+	ddysMaxCards     = 200
+	ddysMaxChapters  = 2000
+)
+
+var ddysMirrorBaseURLs = []string{
+	"https://dduanys.lol",
+	"https://dduanys.homes",
+	"https://dduanys.beauty",
+}
+
+var (
+	ddysIDPattern       = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._-]{0,127}$`)
+	ddysMP4Pattern      = regexp.MustCompile(`(?i)https?://[^"'<>\s]+\.(?:mp4|m4v|webm)(?:\?[^"'<>\s]*)?`)
+	ddysYearPattern     = regexp.MustCompile(`(?:19|20)[0-9]{2}`)
+	ddysScorePattern    = regexp.MustCompile(`(?:豆瓣)?(?:評分|评分)\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)`)
+	ddysCardScorePat    = regexp.MustCompile(`(?:^|[\s·|/])([0-9]\.[0-9])(?:\s*分)?(?:$|[\s·|/])`)
+	ddysDoubanIDPattern = regexp.MustCompile(`(?i)(?:douban\.com/subject/|豆瓣\s*(?:ID|id)?\s*[:：]?\s*)([0-9]{5,})`)
+	ddysIMDbPattern     = regexp.MustCompile(`(?i)\btt[0-9]{7,}\b`)
+	ddysLinesPattern    = regexp.MustCompile(`([0-9]+)\s*(?:條|条)?\s*(?:線路|线路|播放源)`)
+	ddysIframePattern   = regexp.MustCompile(`(?is)<iframe\b[^>]*\b(?:data-lazy-src|data-src|src)\s*=\s*['"]([^'"]+)['"]`)
+	ddysAnchorHrefPat   = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*['"]([^'"]+)['"]`)
+	ddysHTTPStatusPat   = regexp.MustCompile(`HTTP\s+([0-9]{3})`)
+	// A pure play-line label: 播放源1 / 播放來源 2 / 線路3 / 第1線路 /
+	// line 1. The number is the line number, never an episode number.
+	ddysPureLineLabelPat = regexp.MustCompile(`(?i)^\s*(?:(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[-_#]?\s*(?:[0-9]+|[一二三四五六七八九十]+)?|第\s*[0-9一二三四五六七八九十]+\s*(?:條|条)?\s*(?:線路|线路))\s*$`)
+	// 播放源：ddys.io — a line label carrying the line's own name.
+	ddysNamedLineLabelPat = regexp.MustCompile(`(?i)^\s*(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[:：]\s*(\S{1,64})\s*$`)
+	// A line token embedded in a longer label, e.g. 播放源1 第2集.
+	ddysLineTokenPat = regexp.MustCompile(`(?i)(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[-_#]?\s*[0-9]+`)
+)
+
+// ddysCategories lists the category chips after the host's 全部. There
+// is no 最新 chip: 全部 already loads the latest listing (both mapped
+// to /latest), and Chen confirmed on device (2026-12-20) the two were
+// identical. 熱門 stays — it loads the distinct /hot listing.
+func ddysCategories() []nativeCategory {
+	return []nativeCategory{
+		{ID: "hot", Name: "熱門"},
+		{ID: "movie", Name: "電影"},
+		{ID: "tv", Name: "電視劇"},
+		{ID: "variety", Name: "綜藝"},
+		{ID: "anime", Name: "動漫"},
+	}
+}
+
+func validDDYSCategory(category string) bool {
+	// "latest" is no longer a chip (identical to 全部), but a stored
+	// selection from an older build must keep loading as 全部 instead
+	// of erroring.
+	if category == "" || category == "latest" {
+		return true
+	}
+	for _, item := range ddysCategories() {
+		if item.ID == category {
+			return true
+		}
+	}
+	return false
+}
+
+// ddysCategoryTypeSlugs maps a D-TV category id to the site's type
+// values, most likely first. The site's own values are
+// movie/series/variety/anime — 電視劇 is "series", not the guessed
+// "tv" that made the category fail on device (2026-12-19). The
+// remaining entries are documented aliases (the homepage filter labels
+// 电影/剧集/综艺/动漫 and the common English synonyms) tried in order
+// when the primary value returns nothing.
+func ddysCategoryTypeSlugs(category string) []string {
+	switch category {
+	case "movie":
+		return []string{"movie", "电影"}
+	case "tv":
+		return []string{"series", "tv", "drama", "剧集"}
+	case "variety":
+		return []string{"variety", "综艺"}
+	case "anime":
+		return []string{"anime", "动漫"}
+	}
+	return nil
+}
+
+// ddysCategoryTypeName is the localized type name a category's items
+// should carry, used to reject an unfiltered/wrong-type answer.
+func ddysCategoryTypeName(category string) string {
+	switch category {
+	case "movie":
+		return "電影"
+	case "tv":
+		return "電視劇"
+	case "variety":
+		return "綜藝"
+	case "anime":
+		return "動漫"
+	}
+	return ""
+}
+
+// ddysFilterCategoryItems drops items whose recognized type is not the
+// requested category (a wrong type slug can return the unfiltered
+// catalog or another type). Items with no type, or an unrecognized
+// type string (e.g. a genre leaked into the type field), are kept —
+// only a recognized mismatch is evidence against the item. When every
+// item is a recognized mismatch the result is empty so the caller
+// tries the next slug/base instead of showing the wrong category.
+func ddysFilterCategoryItems(items []Drama, category string) []Drama {
+	want := ddysCategoryTypeName(category)
+	if want == "" || len(items) == 0 {
+		return items
+	}
+	recognized := map[string]bool{
+		"電影": true, "電視劇": true, "綜藝": true, "動漫": true, "紀錄片": true,
+	}
+	var kept []Drama
+	for _, item := range items {
+		if item.TypeName == want || !recognized[item.TypeName] {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+// ddysFriendlyFailure is the user-facing form of a fetch failure: the
+// HTTP status when known, never the raw error text — that text carries
+// mirror hostnames (dduanys.*) the user should not have to read.
+func ddysFriendlyFailure(prefix string, err error) error {
+	if err != nil {
+		if match := ddysHTTPStatusPat.FindStringSubmatch(err.Error()); len(match) > 1 {
+			return fmt.Errorf("%s（HTTP %s），請稍後重試", prefix, match[1])
+		}
+	}
+	return errors.New(prefix + "，請稍後重試")
+}
+
+// validDDYSID accepts the slug shape used by /movie/<slug> and the poster
+// URL pattern: letters/digits plus . _ -, never a path or a reserved word
+// that would collide with the site's own routes.
+func validDDYSID(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" || strings.Contains(id, "..") || !ddysIDPattern.MatchString(id) {
+		return false
+	}
+	switch strings.ToLower(id) {
+	case "latest", "hot", "search", "suggest", "movie", "movies", "api",
+		"types", "genres", "regions", "sources", "play", "watch":
+		return false
+	}
+	return true
+}
+
+func ddysDetailURL(id string) string {
+	return ddysDetailURLForBase(ddysBaseURL, id)
+}
+
+func ddysDetailURLForBase(base, id string) string {
+	id = strings.TrimSpace(id)
+	if !validDDYSID(id) {
+		return ""
+	}
+	return strings.TrimRight(base, "/") + "/movie/" + url.PathEscape(id)
+}
+
+func ddysPosterURL(id string) string {
+	id = strings.TrimSpace(id)
+	if !validDDYSID(id) {
+		return ""
+	}
+	return "https://img.ddys.io/movies/" + url.PathEscape(id) + ".webp"
+}
+
+func ddysBases() []string {
+	bases := make([]string, 0, len(ddysMirrorBaseURLs)+1)
+	seen := map[string]bool{}
+	for _, base := range append([]string{ddysBaseURL}, ddysMirrorBaseURLs...) {
+		base = strings.TrimRight(strings.TrimSpace(base), "/")
+		if base != "" && !seen[base] {
+			seen[base] = true
+			bases = append(bases, base)
+		}
+	}
+	return bases
+}
+
+func ddysIsSiteHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "ddys.io", "www.ddys.io", "img.ddys.io",
+		"dduanys.lol", "www.dduanys.lol",
+		"dduanys.homes", "www.dduanys.homes",
+		"dduanys.beauty", "www.dduanys.beauty":
+		return true
+	}
+	return false
+}
+
+// ddysBlockedError is the single user-facing message for Cloudflare /
+// verification blocks. We never attempt to solve or bypass the check.
+func ddysBlockedError() error {
+	return errors.New("低端影視站方暫時無法連線（可能需要完成網頁驗證），請稍後重試")
+}
+
+func ddysIsBlockedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	lower := strings.ToLower(message)
+	return strings.Contains(message, "HTTP 403") ||
+		strings.Contains(message, "HTTP 429") ||
+		strings.Contains(lower, "cloudflare") ||
+		strings.Contains(lower, "just a moment") ||
+		strings.Contains(lower, "attention required") ||
+		strings.Contains(message, "瀏覽器驗證") ||
+		strings.Contains(message, "要求驗證") ||
+		strings.Contains(message, "暫時無法連線")
+}
+
+func ddysBodyBlocked(body string) bool {
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "_cf_chl") || strings.Contains(lower, "cf-challenge") {
+		return true
+	}
+	if !strings.Contains(lower, "cloudflare") {
+		return false
+	}
+	return strings.Contains(lower, "just a moment") ||
+		strings.Contains(lower, "attention required") ||
+		strings.Contains(lower, "sorry, you have been blocked") ||
+		strings.Contains(lower, "you are unable to access") ||
+		strings.Contains(lower, "verify you are human")
+}
+
+// ddysFetch is fetchProviderText with a browser user agent plus challenge
+// page detection for 200 responses that are really a verification wall.
+func (d *Downloader) ddysFetch(ctx context.Context, address, referer string) (string, error) {
+	requestContext := context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
+	body, err := d.fetchProviderText(requestContext, address, referer)
+	if err != nil {
+		return "", err
+	}
+	if ddysBodyBlocked(body) {
+		return "", ddysBlockedError()
+	}
+	return body, nil
+}
+
+// Presumed REST mapping for the documented open API (see header comment);
+// every caller falls back to HTML when these guesses miss. The category
+// type value comes from ddysCategoryTypeSlugs (電視劇 = series first).
+func ddysAPICatalogURL(base string, page int, category, query string) string {
+	typeSlug := ""
+	if slugs := ddysCategoryTypeSlugs(category); len(slugs) > 0 {
+		typeSlug = slugs[0]
+	}
+	return ddysAPICatalogURLForType(base, page, category, query, typeSlug)
+}
+
+func ddysAPICatalogURLForType(base string, page int, category, query, typeSlug string) string {
+	apiBase := strings.TrimRight(base, "/") + "/api/v1"
+	if strings.TrimRight(base, "/") == ddysBaseURL {
+		apiBase = ddysAPIBaseURL
+	}
+	params := url.Values{}
+	params.Set("page", strconv.Itoa(page))
+	params.Set("limit", strconv.Itoa(ddysCatalogLimit))
+	path := "/movies"
+	switch {
+	case strings.TrimSpace(query) != "":
+		path = "/search"
+		params.Set("q", strings.TrimSpace(query))
+		params.Set("keyword", strings.TrimSpace(query))
+	case category == "latest" || category == "":
+		path = "/latest"
+	case category == "hot":
+		path = "/hot"
+	default:
+		path = "/movies"
+		params.Set("type", typeSlug)
+	}
+	return apiBase + path + "?" + params.Encode()
+}
+
+func ddysHTMLCatalogURL(base string, page int, category, query string) string {
+	typeSlug := ""
+	if slugs := ddysCategoryTypeSlugs(category); len(slugs) > 0 {
+		typeSlug = slugs[0]
+	}
+	return ddysHTMLCatalogURLForType(base, page, category, query, typeSlug)
+}
+
+func ddysHTMLCatalogURLForType(base string, page int, category, query, typeSlug string) string {
+	base = strings.TrimRight(base, "/")
+	params := url.Values{}
+	if page > 1 {
+		params.Set("page", strconv.Itoa(page))
+	}
+	path := "/"
+	switch {
+	case strings.TrimSpace(query) != "":
+		path = "/search"
+		params.Set("q", strings.TrimSpace(query))
+	case category == "latest" || category == "":
+		path = "/"
+	case category == "hot":
+		path = "/hot"
+	default:
+		path = "/movies"
+		params.Set("type", typeSlug)
+	}
+	address := base + path
+	if encoded := params.Encode(); encoded != "" {
+		address += "?" + encoded
+	}
+	return address
+}
+
+func ddysAPIMovieURL(base, id string) string {
+	return strings.TrimRight(base, "/") + "/api/v1/movies/" + url.PathEscape(id)
+}
+
+func ddysAPISourcesURL(base, id string) string {
+	return ddysAPIMovieURL(base, id) + "/sources"
+}
+
+func (d *Downloader) fetchDDYSCatalog(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
+	if page < 1 || page > 100000 {
+		return nil, false, errors.New("目錄頁碼無效")
+	}
+	if !validDDYSCategory(category) {
+		return nil, false, errors.New("低端影視分類無效")
+	}
+	query = strings.TrimSpace(query)
+	if len([]rune(query)) > 256 {
+		return nil, false, errors.New("搜尋關鍵字過長")
+	}
+	// Main site first, mirrors only as fallback. A mirror failure must
+	// not override the main site's result or error, so the main site's
+	// outcome is tracked separately and preferred at the end.
+	var lastErr, mainErr error
+	blocked := false
+	sawEmptyPage := false
+	mainRespondedEmpty := false
+	record := func(base string, err error) {
+		if err == nil {
+			return
+		}
+		lastErr = err
+		if base == ddysBaseURL {
+			mainErr = err
+		}
+		if ddysIsBlockedError(err) {
+			blocked = true
+		}
+	}
+	// Typed categories try each documented type value in order
+	// （電視劇： series, tv, drama, 剧集）; search/latest/hot have one
+	// fixed path.
+	typeSlugs := ddysCategoryTypeSlugs(category)
+	if query != "" || len(typeSlugs) == 0 {
+		typeSlugs = []string{""}
+	}
+	for _, base := range ddysBases() {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		// Strategy 1: the official open API (presumed REST paths).
+		for _, typeSlug := range typeSlugs {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+			body, err := d.ddysFetch(ctx, ddysAPICatalogURLForType(base, page, category, query, typeSlug), base+"/")
+			if err != nil {
+				record(base, err)
+				continue
+			}
+			if items, more := parseDDYSAPICatalog(body, base, page); len(items) > 0 {
+				if query == "" {
+					items = ddysFilterCategoryItems(items, category)
+				}
+				if len(items) > 0 {
+					return items, more, nil
+				}
+			}
+			if base == ddysBaseURL && (query != "" || page > 1) {
+				if _, isJSON := ddysDecodeJSON(body); isJSON {
+					// The main site answered with a parseable but
+					// empty catalog: that is its result, and a
+					// mirror 404 afterwards must not turn it into
+					// an error.
+					mainRespondedEmpty = true
+				}
+			}
+		}
+		// Strategy 2: homepage / category / search page card anchors.
+		// HTML attempts are bounded to the primary and Chinese type
+		// values; the API loop above already covers every alias.
+		htmlSlugs := typeSlugs
+		if len(htmlSlugs) > 2 {
+			htmlSlugs = []string{typeSlugs[0], typeSlugs[len(typeSlugs)-1]}
+		}
+		for _, typeSlug := range htmlSlugs {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+			body, err := d.ddysFetch(ctx, ddysHTMLCatalogURLForType(base, page, category, query, typeSlug), base+"/")
+			if err != nil {
+				record(base, err)
+				continue
+			}
+			items := parseDDYSCards(body, base)
+			if query != "" {
+				items = ddysFilterSearchItems(items, query)
+			} else {
+				items = ddysFilterCategoryItems(items, category)
+			}
+			if len(items) > 0 {
+				return items, adultCatalogHasMorePages(body, page, len(items)), nil
+			}
+			// A real page with no (matching) cards is a legitimate
+			// empty result (end of list / no search match), not a
+			// failure.
+			sawEmptyPage = true
+		}
+	}
+	if sawEmptyPage || mainRespondedEmpty {
+		return []Drama{}, false, nil
+	}
+	if blocked && (mainErr == nil || ddysIsBlockedError(mainErr)) {
+		return nil, false, ddysBlockedError()
+	}
+	if mainErr != nil {
+		return nil, false, ddysFriendlyFailure("低端影視目錄讀取失敗", mainErr)
+	}
+	if lastErr != nil {
+		return nil, false, ddysFriendlyFailure("低端影視目錄讀取失敗", lastErr)
+	}
+	return []Drama{}, false, nil
+}
+
+// ddysFilterSearchItems guards against a search URL whose query parameter
+// the site ignores (returning the generic homepage): unrelated cards must
+// not be presented as search results. Alias/original-title matches can be
+// lost here, which is why this only applies to the HTML fallback — the
+// API search result is trusted as-is.
+func ddysFilterSearchItems(items []Drama, query string) []Drama {
+	needle := strings.ToLower(strings.TrimSpace(query))
+	if needle == "" {
+		return items
+	}
+	var matched []Drama
+	for _, item := range items {
+		if strings.Contains(strings.ToLower(item.Title), needle) {
+			matched = append(matched, item)
+		}
+	}
+	return matched
+}
+
+func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []Chapter, error) {
+	id = strings.TrimSpace(id)
+	if !validDDYSID(id) {
+		return Drama{}, nil, errors.New("低端影視作品識別碼無效")
+	}
+	var lastErr, mainErr error
+	blocked := false
+	record := func(base string, err error) {
+		if err == nil {
+			return
+		}
+		lastErr = err
+		if base == ddysBaseURL {
+			mainErr = err
+		}
+		if ddysIsBlockedError(err) {
+			blocked = true
+		}
+	}
+	for _, base := range ddysBases() {
+		if err := ctx.Err(); err != nil {
+			return Drama{}, nil, err
+		}
+		detailURL := ddysDetailURLForBase(base, id)
+		var drama Drama
+		haveDrama := false
+		var chapters []Chapter
+		// Strategy 1: API movie (+ embedded sources), then API sources.
+		body, err := d.ddysFetch(ctx, ddysAPIMovieURL(base, id), detailURL)
+		if err == nil {
+			if parsed, ok := parseDDYSAPIDetail(body, base, id); ok {
+				drama, haveDrama = parsed, true
+				chapters = ddysChaptersFromJSON(body, base, id, detailURL)
+			}
+		} else {
+			record(base, err)
+		}
+		if haveDrama && len(chapters) == 0 {
+			body, err = d.ddysFetch(ctx, ddysAPISourcesURL(base, id), detailURL)
+			if err == nil {
+				chapters = ddysChaptersFromJSON(body, base, id, detailURL)
+			} else {
+				record(base, err)
+			}
+		}
+		// Strategy 2: HTML detail page — full fallback, or metadata /
+		// chapter enrichment when the API answer was partial.
+		if !haveDrama || len(chapters) == 0 {
+			body, err = d.ddysFetch(ctx, detailURL, base+"/")
+			if err == nil {
+				if htmlDrama, htmlChapters, ok := parseDDYSDetailHTML(body, base, id); ok {
+					if !haveDrama {
+						drama, haveDrama = htmlDrama, true
+					} else {
+						drama = ddysMergeDrama(drama, htmlDrama)
+					}
+					if len(chapters) == 0 {
+						chapters = htmlChapters
+					}
+				}
+			} else {
+				record(base, err)
+			}
+		}
+		if haveDrama {
+			if len(chapters) == 0 {
+				chapters = []Chapter{ddysFallbackChapter(id, detailURL)}
+			}
+			drama.TotalEpisode = len(chapters)
+			drama.EpisodeCount = len(chapters)
+			return drama, chapters, nil
+		}
+	}
+	if blocked && (mainErr == nil || ddysIsBlockedError(mainErr)) {
+		return Drama{}, nil, ddysBlockedError()
+	}
+	if mainErr != nil {
+		return Drama{}, nil, ddysFriendlyFailure("低端影視作品詳情讀取失敗", mainErr)
+	}
+	if lastErr != nil {
+		return Drama{}, nil, ddysFriendlyFailure("低端影視作品詳情讀取失敗", lastErr)
+	}
+	return Drama{}, nil, errors.New("低端影視詳情頁缺少作品標題，請稍後重試")
+}
+
+func ddysFallbackChapter(id, detailURL string) Chapter {
+	return Chapter{
+		ID:             providerChapterID(sourceDDYS, id, "main"),
+		Source:         sourceDDYS,
+		Title:          "正片",
+		VideoURL:       "adult-page://" + detailURL,
+		PageURL:        detailURL,
+		Referer:        detailURL,
+		CurrentEpisode: rawEpisode(1),
+	}
+}
+
+func ddysMergeDrama(primary, extra Drama) Drama {
+	if primary.Desc == "" || len([]rune(extra.Desc)) > len([]rune(primary.Desc)) {
+		primary.Desc, primary.Intro = extra.Desc, extra.Intro
+	}
+	if cover, _ := primary.Cover.(string); cover == "" {
+		primary.Cover, primary.CoverURL = extra.Cover, extra.CoverURL
+		primary.CoverCandidates = extra.CoverCandidates
+	}
+	if primary.Score == "" {
+		primary.Score = extra.Score
+	}
+	if primary.DoubanID == "" {
+		primary.DoubanID = extra.DoubanID
+	}
+	if primary.IMDbID == "" {
+		primary.IMDbID = extra.IMDbID
+	}
+	if primary.OnlineDate == "" {
+		primary.OnlineDate = extra.OnlineDate
+	}
+	if primary.TypeName == "" {
+		primary.TypeName = extra.TypeName
+	}
+	if primary.CategoryName == "" || primary.CategoryName == ddysSourceName {
+		primary.CategoryName = extra.CategoryName
+	}
+	if primary.CategoryName == ddysSourceName {
+		primary.CategoryName = primary.TypeName
+	}
+	seen := map[string]bool{}
+	for _, tag := range primary.Tags {
+		seen[tag] = true
+	}
+	for _, tag := range extra.Tags {
+		if tag != "" && !seen[tag] {
+			seen[tag] = true
+			primary.Tags = append(primary.Tags, tag)
+		}
+	}
+	return primary
+}
+
+// ---------------------------------------------------------------------------
+// Generic JSON parsing. The API response shape is unconfirmed, so objects
+// are matched by field-name aliases (case/underscore-insensitive) and the
+// whole document is walked for candidate movie / episode objects instead
+// of assuming one envelope layout.
+// ---------------------------------------------------------------------------
+
+func ddysNormalizeKey(key string) string {
+	key = strings.ToLower(strings.TrimSpace(key))
+	key = strings.ReplaceAll(key, "_", "")
+	key = strings.ReplaceAll(key, "-", "")
+	return key
+}
+
+func ddysNormalizedMap(object map[string]any) map[string]any {
+	normalized := make(map[string]any, len(object))
+	for key, value := range object {
+		normalized[ddysNormalizeKey(key)] = value
+	}
+	return normalized
+}
+
+func ddysJSONText(value any) string {
+	switch item := value.(type) {
+	case string:
+		return strings.TrimSpace(item)
+	case json.Number:
+		return item.String()
+	case float64:
+		return strconv.FormatFloat(item, 'f', -1, 64)
+	case map[string]any:
+		normalized := ddysNormalizedMap(item)
+		for _, key := range []string{"url", "src", "name", "title", "value"} {
+			if text := ddysJSONText(normalized[key]); text != "" {
+				return text
+			}
+		}
+	case []any:
+		for _, entry := range item {
+			if text := ddysJSONText(entry); text != "" {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
+func ddysMapString(object map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if text := ddysJSONText(object[ddysNormalizeKey(key)]); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func ddysMapStrings(object map[string]any, keys ...string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(text string) {
+		text = adultClean(text)
+		if text != "" && !seen[text] {
+			seen[text] = true
+			out = append(out, text)
+		}
+	}
+	for _, key := range keys {
+		switch value := object[ddysNormalizeKey(key)].(type) {
+		case string:
+			for _, part := range strings.FieldsFunc(value, func(r rune) bool {
+				return r == '/' || r == ',' || r == '、' || r == '|' || r == '，'
+			}) {
+				add(part)
+			}
+		case []any:
+			for _, entry := range value {
+				add(ddysJSONText(entry))
+			}
+		}
+	}
+	return out
+}
+
+func ddysDecodeJSON(body string) (any, bool) {
+	decoder := json.NewDecoder(strings.NewReader(strings.TrimSpace(body)))
+	decoder.UseNumber()
+	var root any
+	if err := decoder.Decode(&root); err != nil {
+		return nil, false
+	}
+	return root, true
+}
+
+func ddysSlugFromValue(raw string) string {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, `\/`, "/"))
+	if raw == "" {
+		return ""
+	}
+	if parsed, err := url.Parse(raw); err == nil && parsed.Path != "" {
+		segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+		for index := 0; index+1 < len(segments); index++ {
+			if segments[index] == "movie" || segments[index] == "movies" {
+				slug, unescapeErr := url.PathUnescape(segments[index+1])
+				if unescapeErr == nil && validDDYSID(slug) {
+					return slug
+				}
+				return ""
+			}
+		}
+		if strings.Contains(raw, "/") {
+			return ""
+		}
+	}
+	if validDDYSID(raw) {
+		return raw
+	}
+	return ""
+}
+
+func ddysTypeName(raw string) string {
+	value := strings.ToLower(adultClean(raw))
+	switch {
+	case value == "":
+		return ""
+	case strings.Contains(value, "電影") || strings.Contains(value, "电影") ||
+		value == "movie" || value == "film":
+		return "電影"
+	case strings.Contains(value, "電視劇") || strings.Contains(value, "电视剧") ||
+		strings.Contains(value, "劇集") || strings.Contains(value, "剧集") ||
+		value == "tv" || value == "series" || value == "drama":
+		return "電視劇"
+	case strings.Contains(value, "綜藝") || strings.Contains(value, "综艺") ||
+		value == "variety" || value == "show":
+		return "綜藝"
+	case strings.Contains(value, "動漫") || strings.Contains(value, "动漫") ||
+		strings.Contains(value, "動畫") || strings.Contains(value, "动画") ||
+		value == "anime" || value == "animation":
+		return "動漫"
+	case strings.Contains(value, "紀錄") || strings.Contains(value, "纪录") ||
+		value == "documentary":
+		return "紀錄片"
+	}
+	if len([]rune(value)) <= 12 {
+		return adultClean(raw)
+	}
+	return ""
+}
+
+func ddysScoreText(raw string) string {
+	score, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || score <= 0 || score > 10 {
+		return ""
+	}
+	return strconv.FormatFloat(score, 'f', -1, 64)
+}
+
+func ddysYearText(raw string) string {
+	return ddysYearPattern.FindString(raw)
+}
+
+func ddysDoubanIDText(raw string) string {
+	if match := ddysDoubanIDPattern.FindStringSubmatch(raw); len(match) > 1 {
+		return match[1]
+	}
+	raw = strings.TrimSpace(raw)
+	if raw != "" && len(raw) >= 5 {
+		for _, r := range raw {
+			if r < '0' || r > '9' {
+				return ""
+			}
+		}
+		return raw
+	}
+	return ""
+}
+
+func ddysIMDbIDText(raw string) string {
+	return strings.ToLower(ddysIMDbPattern.FindString(raw))
+}
+
+func ddysResolveCover(base, raw, slug string) (string, []string) {
+	cover := ""
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, `\/`, "/"))
+	if raw != "" {
+		if !strings.Contains(raw, "/") && !strings.Contains(raw, ":") {
+			// Bare filename: the site serves posters from img.ddys.io.
+			cover = "https://img.ddys.io/movies/" + url.PathEscape(raw)
+		} else {
+			cover = adultSafeImageURL(base, raw)
+		}
+	}
+	poster := ddysPosterURL(slug)
+	if cover == "" {
+		return poster, nil
+	}
+	if poster != "" && poster != cover {
+		return cover, []string{poster}
+	}
+	return cover, nil
+}
+
+func ddysDramaFromJSONObject(object map[string]any, base string) (Drama, int, bool) {
+	normalized := ddysNormalizedMap(object)
+	title := adultClean(ddysMapString(normalized,
+		"title", "name", "movie_title", "cn_title", "zh_title",
+		"display_title", "original_title"))
+	if title == "" {
+		return Drama{}, 0, false
+	}
+	slug := ""
+	for _, key := range []string{"slug", "url", "link", "detail_url", "path", "href",
+		"movie_id", "id", "code", "key", "uuid"} {
+		if slug = ddysSlugFromValue(ddysMapString(normalized, key)); slug != "" {
+			break
+		}
+	}
+	if slug == "" {
+		return Drama{}, 0, false
+	}
+	// Dictionary entries (genres/types/regions: {name, slug} only) are
+	// not works. A real catalog object carries at least one substantive
+	// field; without this the genre list renders as poster cards.
+	substantive := false
+	for _, key := range []string{
+		"poster", "poster_url", "cover", "cover_url", "image", "image_url",
+		"img", "pic", "picture", "thumbnail", "thumb",
+		"year", "release_year", "publish_year", "release_date", "date",
+		"type", "type_name", "category", "category_name", "kind",
+		"description", "desc", "intro", "synopsis", "overview", "summary",
+		"douban_score", "douban_rating", "score", "rating",
+		"episode_count", "total_episodes", "episodes_count", "total_episode",
+		"douban_id", "imdb_id", "actors", "directors",
+	} {
+		if ddysMapString(normalized, key) != "" {
+			substantive = true
+			break
+		}
+	}
+	if !substantive {
+		return Drama{}, 0, false
+	}
+	score := 0
+	cover, coverCandidates := ddysResolveCover(base, ddysMapString(normalized,
+		"poster", "poster_url", "cover", "cover_url", "image", "image_url",
+		"img", "pic", "picture", "thumbnail", "thumb", "backdrop", "backdrop_url"), slug)
+	if cover != "" {
+		score += 2
+	}
+	typeName := ddysTypeName(ddysMapString(normalized,
+		"type", "type_name", "category", "category_name", "kind"))
+	year := ddysYearText(ddysMapString(normalized,
+		"year", "release_year", "publish_year", "release_date", "date", "online_date"))
+	rating := ddysScoreText(ddysMapString(normalized,
+		"douban_score", "douban_rating", "score", "rating", "rate", "imdb_score"))
+	if rating != "" {
+		score++
+	}
+	if year != "" {
+		score++
+	}
+	if typeName != "" {
+		score++
+	}
+	desc := providerHTMLPlainText(ddysMapString(normalized,
+		"description", "desc", "intro", "synopsis", "overview", "summary", "plot", "content"))
+	if desc != "" {
+		score += 2
+	}
+	doubanID := ddysDoubanIDText(ddysMapString(normalized, "douban_id", "doubanid", "douban"))
+	imdbID := ddysIMDbIDText(ddysMapString(normalized, "imdb_id", "imdbid", "imdb"))
+	if doubanID != "" || imdbID != "" {
+		score++
+	}
+	tags := []string{}
+	seenTags := map[string]bool{}
+	addTags := func(values []string) {
+		for _, tag := range values {
+			tag = adultClean(tag)
+			if tag != "" && len([]rune(tag)) <= 24 && !seenTags[tag] && len(tags) < 12 {
+				seenTags[tag] = true
+				tags = append(tags, tag)
+			}
+		}
+	}
+	if typeName != "" {
+		addTags([]string{typeName})
+	}
+	addTags(ddysMapStrings(normalized, "genres", "genre", "tags", "categories"))
+	addTags(ddysMapStrings(normalized, "region", "regions", "area", "country", "countries"))
+	episodeCount := 0
+	for _, key := range []string{"episode_count", "total_episodes", "episodes_count",
+		"total_episode", "chapter_count", "episodes", "series_count"} {
+		if count, err := strconv.Atoi(ddysMapString(normalized, key)); err == nil && count > 0 && count < 100000 {
+			episodeCount = count
+			break
+		}
+	}
+	remarkParts := []string{}
+	if year != "" {
+		remarkParts = append(remarkParts, year)
+	}
+	if typeName != "" {
+		remarkParts = append(remarkParts, typeName)
+	}
+	if lines := ddysMapString(normalized, "source_count", "line_count", "lines_count", "sources_count"); lines != "" {
+		if count, err := strconv.Atoi(lines); err == nil && count > 0 {
+			remarkParts = append(remarkParts, fmt.Sprintf("%d 條線路", count))
+		}
+	}
+	drama := Drama{
+		ID: providerDramaID(sourceDDYS, slug), Source: sourceDDYS, SourceID: slug,
+		Title: truncate(title, 512), Name: truncate(title, 512),
+		Desc: truncate(desc, 12000), Intro: truncate(desc, 12000),
+		Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates,
+		ChannelName: ddysSourceName, CategoryName: typeName,
+		TypeName: typeName, Score: rating, OnlineDate: year,
+		DoubanID: doubanID, IMDbID: imdbID, Tags: tags,
+		Remark:        strings.Join(remarkParts, " · "),
+		ReleaseStatus: adultClean(ddysMapString(normalized, "status", "update_status", "release_status", "remark")),
+		Badge:         truncate(adultClean(ddysMapString(normalized, "quality", "definition", "label", "badge")), 24),
+	}
+	if episodeCount > 0 {
+		drama.TotalEpisode = episodeCount
+		drama.EpisodeCount = episodeCount
+	}
+	// 又名 / 導演 / 主演 have no dedicated Drama fields; keep them at the
+	// top of the synopsis so the detail page still shows them.
+	prefix := []string{}
+	if aka := ddysMapStrings(normalized, "aka", "alias", "aliases", "other_names", "also_known_as"); len(aka) > 0 {
+		prefix = append(prefix, "又名："+strings.Join(aka, " / "))
+	}
+	if directors := ddysMapStrings(normalized, "directors", "director"); len(directors) > 0 {
+		prefix = append(prefix, "導演："+strings.Join(directors, " / "))
+	}
+	if actors := ddysMapStrings(normalized, "actors", "actor", "cast", "starring", "stars"); len(actors) > 0 {
+		prefix = append(prefix, "主演："+strings.Join(actors, " / "))
+	}
+	if len(prefix) > 0 {
+		full := strings.Join(prefix, "\n")
+		if desc != "" {
+			full += "\n\n" + desc
+		}
+		drama.Desc = truncate(full, 12000)
+		drama.Intro = drama.Desc
+		score++
+	}
+	return drama, score, true
+}
+
+// ddysCollectJSONDramas walks the document collecting candidate movie
+// objects in first-seen order, keeping the richest copy per slug. Nested
+// episode/source/related blocks of a matched movie are not recursed into,
+// so episode rows cannot masquerade as catalog entries.
+func ddysCollectJSONDramas(root any, base string) []Drama {
+	type entry struct {
+		drama Drama
+		score int
+	}
+	positions := map[string]int{}
+	var entries []entry
+	var walk func(value any, depth int)
+	walk = func(value any, depth int) {
+		if depth > 12 || len(entries) >= ddysMaxCards {
+			return
+		}
+		switch item := value.(type) {
+		case map[string]any:
+			if drama, score, ok := ddysDramaFromJSONObject(item, base); ok {
+				if index, exists := positions[drama.SourceID]; exists {
+					if score > entries[index].score {
+						entries[index] = entry{drama: drama, score: score}
+					}
+				} else {
+					positions[drama.SourceID] = len(entries)
+					entries = append(entries, entry{drama: drama, score: score})
+				}
+				for key, child := range item {
+					switch ddysNormalizeKey(key) {
+					case "episodes", "sources", "playsources", "lines", "related",
+						"recommendations", "recommends", "actors", "cast", "directors",
+						"genres", "dictionaries", "dictionary", "types",
+						"regions", "categories", "tags":
+						continue
+					}
+					walk(child, depth+1)
+				}
+				return
+			}
+			for key, child := range item {
+				switch ddysNormalizeKey(key) {
+				case "genres", "dictionaries", "dictionary", "types",
+					"regions", "categories", "tags":
+					continue
+				}
+				walk(child, depth+1)
+			}
+		case []any:
+			for _, child := range item {
+				walk(child, depth+1)
+			}
+		}
+	}
+	walk(root, 0)
+	items := make([]Drama, 0, len(entries))
+	for _, entry := range entries {
+		items = append(items, entry.drama)
+	}
+	return items
+}
+
+func ddysJSONHasMore(root any, page, itemCount int) bool {
+	more := itemCount >= 20
+	var walk func(value any, depth int)
+	walk = func(value any, depth int) {
+		if depth > 8 {
+			return
+		}
+		switch item := value.(type) {
+		case map[string]any:
+			normalized := ddysNormalizedMap(item)
+			for _, key := range []string{"totalpages", "totalpage", "pages", "pagecount", "lastpage"} {
+				if total, err := strconv.Atoi(ddysJSONText(normalized[key])); err == nil && total > page {
+					more = true
+				}
+			}
+			for _, key := range []string{"hasmore", "hasnext", "nextpage"} {
+				text := strings.ToLower(ddysJSONText(normalized[key]))
+				if text == "true" || text == "1" {
+					more = true
+				}
+			}
+			if next := ddysJSONText(normalized["next"]); next != "" && next != "null" {
+				more = true
+			}
+			for _, key := range []string{"total", "count", "totalcount"} {
+				if total, err := strconv.Atoi(ddysJSONText(normalized[key])); err == nil &&
+					itemCount > 0 && total > page*itemCount {
+					more = true
+				}
+			}
+			for _, child := range item {
+				walk(child, depth+1)
+			}
+		case []any:
+			for _, child := range item {
+				walk(child, depth+1)
+			}
+		}
+	}
+	walk(root, 0)
+	return more
+}
+
+func parseDDYSAPICatalog(body, base string, page int) ([]Drama, bool) {
+	root, ok := ddysDecodeJSON(body)
+	if !ok {
+		return nil, false
+	}
+	items := ddysCollectJSONDramas(root, base)
+	if len(items) == 0 {
+		return nil, false
+	}
+	return items, ddysJSONHasMore(root, page, len(items))
+}
+
+func parseDDYSAPIDetail(body, base, id string) (Drama, bool) {
+	root, ok := ddysDecodeJSON(body)
+	if !ok {
+		return Drama{}, false
+	}
+	items := ddysCollectJSONDramas(root, base)
+	for _, item := range items {
+		if item.SourceID == id {
+			return item, true
+		}
+	}
+	// A single-object answer whose slug field we could not read still
+	// describes the requested work; adopt it under the requested id.
+	if len(items) == 1 {
+		item := items[0]
+		item.ID = providerDramaID(sourceDDYS, id)
+		item.SourceID = id
+		if cover, _ := item.Cover.(string); cover == "" {
+			item.Cover = ddysPosterURL(id)
+			item.CoverURL = item.Cover
+		}
+		return item, true
+	}
+	return Drama{}, false
+}
+
+type ddysEpisodeCandidate struct {
+	Label string
+	Line  string
+	URL   string
+	Order int
+}
+
+func ddysIsImageURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	path := strings.ToLower(parsed.Path)
+	for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".avif"} {
+		if strings.HasSuffix(path, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// ddysIsNetdiskURL excludes cloud-drive / download links: the detail page
+// lists download resources next to the online-play section, and only the
+// latter is playable here. Hosts are matched by generic drive/download
+// words in the hostname rather than a per-service list.
+func ddysIsNetdiskURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return false
+	}
+	// Non-http schemes (download-manager links) are never playable.
+	if colon := strings.Index(lower, ":"); colon > 0 {
+		scheme := lower[:colon]
+		if scheme != "http" && scheme != "https" && !strings.Contains(scheme, "/") {
+			return true
+		}
+	}
+	parsed, err := url.Parse(lower)
+	if err != nil {
+		return false
+	}
+	host := parsed.Hostname()
+	for _, label := range strings.Split(host, ".") {
+		switch label {
+		case "pan", "drive", "download", "downloads":
+			return true
+		}
+	}
+	return strings.Contains(host, "pan") && strings.Contains(parsed.Path, "/s/")
+}
+
+func ddysIsMediaURL(raw string) bool {
+	if !isProviderHTTPMediaURL(raw) || ddysIsNetdiskURL(raw) {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	path := strings.ToLower(parsed.Path)
+	for _, ext := range []string{".m3u8", ".mp4", ".m4v", ".webm", ".mov", ".flv", ".ts"} {
+		if strings.HasSuffix(path, ext) {
+			return true
+		}
+	}
+	return strings.Contains(path, "/stream") &&
+		strings.Contains(strings.ToLower(parsed.RawQuery), "m3u8")
+}
+
+// ddysSafeFetchURL gates page fetches (play pages, iframe/embed targets):
+// https only, no credentials, no loopback/private literal hosts.
+func ddysSafeFetchURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".local") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback() && !ip.IsPrivate() &&
+			!ip.IsLinkLocalUnicast() && !ip.IsUnspecified()
+	}
+	return true
+}
+
+func ddysResolveCandidateURL(base, raw string) string {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, `\/`, "/"))
+	raw = strings.Trim(raw, "\"'")
+	if raw == "" || ddysIsNetdiskURL(raw) || ddysIsImageURL(raw) {
+		return ""
+	}
+	resolved := adultResolvePlaybackURL(base, raw)
+	if resolved == "" {
+		// adultResolvePlaybackURL insists on https; keep an explicit
+		// http media URL as-is (the media layer accepts http).
+		if isProviderHTTPMediaURL(raw) {
+			resolved = raw
+		} else {
+			return ""
+		}
+	}
+	if ddysIsMediaURL(resolved) {
+		if parsed, err := url.Parse(resolved); err == nil {
+			if ip := net.ParseIP(parsed.Hostname()); ip != nil &&
+				(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+				return ""
+			}
+		}
+		return resolved
+	}
+	if !ddysSafeFetchURL(resolved) {
+		return ""
+	}
+	return resolved
+}
+
+// ddysLooksLikePlayTarget reports whether a URL plausibly leads to
+// playback (media file or a play/watch/episode page), as opposed to a
+// detail, listing, or external reference link.
+func ddysLooksLikePlayTarget(raw string) bool {
+	if ddysIsMediaURL(raw) {
+		return true
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	path := strings.ToLower(parsed.Path)
+	for _, marker := range []string{"/play", "/watch", "/episode", "/player", "/embed", "/stream"} {
+		if strings.Contains(path, marker) {
+			return true
+		}
+	}
+	query := parsed.Query()
+	return query.Get("ep") != "" || query.Get("episode") != "" || query.Get("play") != ""
+}
+
+func ddysEpisodeLabelish(label string) bool {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return false
+	}
+	if _, isLine := ddysLineLabelName(label); isLine {
+		return true
+	}
+	if ikanbotEpisodeOrder(label, 0) > 0 {
+		return true
+	}
+	for _, marker := range []string{"正片", "播放", "第", "集", "話", "话", "期", "EP", "ep"} {
+		if strings.Contains(label, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func ddysGenericJSONKey(key string) bool {
+	switch ddysNormalizeKey(key) {
+	case "url", "link", "href", "src", "file", "playurl", "videourl",
+		"streamurl", "m3u8", "sourceurl", "name", "title", "label",
+		"source", "provider", "line", "server", "flag", "from",
+		"poster", "cover", "image", "slug", "id", "type", "year",
+		"score", "rating", "description", "desc":
+		return true
+	}
+	return false
+}
+
+// ddysChaptersFromJSON generically extracts episode/line candidates from
+// an API movie or sources document: {name,url} objects, line objects with
+// nested episode arrays, {"第1集": url} maps, and bare media URL arrays.
+// Download-resource and reference links are excluded.
+func ddysChaptersFromJSON(body, base, id, detailURL string) []Chapter {
+	root, ok := ddysDecodeJSON(body)
+	if !ok {
+		return nil
+	}
+	var candidates []ddysEpisodeCandidate
+	order := 0
+	add := func(label, line, raw string) {
+		resolved := ddysResolveCandidateURL(base, raw)
+		if resolved == "" {
+			return
+		}
+		// The movie's own detail link is not an episode.
+		if slug := ddysSlugFromValue(resolved); slug == id && !ddysLooksLikePlayTarget(resolved) {
+			return
+		}
+		if parsed, err := url.Parse(resolved); err == nil &&
+			(parsed.Path == "" || parsed.Path == "/") && !ddysIsMediaURL(resolved) {
+			return
+		}
+		label = adultClean(label)
+		line = adultClean(line)
+		for _, marker := range []string{"網盤", "网盘", "下載", "下载", "豆瓣", "IMDb", "imdb"} {
+			if strings.Contains(label, marker) || strings.Contains(line, marker) {
+				return
+			}
+		}
+		if !ddysIsMediaURL(resolved) && !ddysLooksLikePlayTarget(resolved) &&
+			!ddysEpisodeLabelish(label) && line == "" {
+			return
+		}
+		order++
+		candidates = append(candidates, ddysEpisodeCandidate{
+			Label: label, Line: line, URL: resolved, Order: order,
+		})
+	}
+	var walk func(value any, line string, depth int)
+	walk = func(value any, line string, depth int) {
+		if depth > 12 || len(candidates) >= ddysMaxChapters {
+			return
+		}
+		switch item := value.(type) {
+		case map[string]any:
+			normalized := ddysNormalizedMap(item)
+			label := ddysMapString(normalized,
+				"name", "title", "label", "episode_name", "ep_name", "episode_title")
+			ownLine := ddysMapString(normalized,
+				"source", "provider", "line", "line_name", "server", "flag", "from")
+			rawURL := ddysMapString(normalized,
+				"play_url", "playurl", "video_url", "videourl", "stream_url",
+				"streamurl", "m3u8", "url", "link", "href", "file", "src", "source_url")
+			if rawURL != "" {
+				add(label, firstNonEmpty(ownLine, line), rawURL)
+			}
+			childLine := firstNonEmpty(ownLine, line)
+			if label != "" && rawURL == "" {
+				if _, _, isDrama := ddysDramaFromJSONObject(item, base); !isDrama {
+					// {name: "ddys.io", episodes: [...]} — the name is
+					// the line. A movie object's title is not.
+					childLine = label
+				}
+			}
+			for key, child := range item {
+				switch ddysNormalizeKey(key) {
+				case "poster", "cover", "image", "img", "pic", "thumbnail",
+					"douban", "imdb", "related", "recommendations", "genres",
+					"tags", "actors", "cast", "directors", "aka", "aliases":
+					continue
+				}
+				if text, isText := child.(string); isText {
+					// {"第1集": "https://.../1.m3u8"} map form.
+					if !ddysGenericJSONKey(key) &&
+						(ddysEpisodeLabelish(key) || ddysIsMediaURL(ddysResolveCandidateURL(base, text))) {
+						add(key, childLine, text)
+					}
+					continue
+				}
+				walk(child, childLine, depth+1)
+			}
+		case []any:
+			for _, child := range item {
+				if text, isText := child.(string); isText {
+					if ddysIsMediaURL(ddysResolveCandidateURL(base, text)) {
+						add("", line, text)
+					}
+					continue
+				}
+				walk(child, line, depth+1)
+			}
+		}
+	}
+	walk(root, "", 0)
+	return ddysBuildChapters(id, detailURL, candidates)
+}
+
+// ddysLineLabelName reports whether a label is purely a play-line
+// label （播放源1 / 播放來源 2 / 線路3 / 第1線路 / 播放源：ddys.io) and
+// returns the line name to show as PlayLine. Such a label names a
+// line, not an episode: its number must never become an episode
+// number (Chen's movie detail showed 播放來源 1/2/3 as three
+// episodes, 2026-12-19).
+func ddysLineLabelName(label string) (string, bool) {
+	label = adultClean(label)
+	if label == "" {
+		return "", false
+	}
+	if ddysPureLineLabelPat.MatchString(label) {
+		return label, true
+	}
+	if match := ddysNamedLineLabelPat.FindStringSubmatch(label); len(match) > 1 {
+		name := adultClean(match[1])
+		// 播放源：第1集 names an episode, not a line.
+		if name != "" && (ikanbotQualityOnlyLabel(name) ||
+			(ikanbotEpisodeOrder(name, 0) == 0 && !ddysEpisodeLabelish(name))) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// ddysParseEpisodeLabel splits a candidate label into its episode
+// number, embedded line name, and the label with any line token
+// removed. A pure line label has no episode; a combined label
+// （播放源1 第2集 / 第2集 播放源1) yields episode 2 on line 播放源1.
+func ddysParseEpisodeLabel(label string) (episode int, line string, pureLine bool, stripped string) {
+	label = adultClean(label)
+	if name, isLine := ddysLineLabelName(label); isLine {
+		return 0, name, true, ""
+	}
+	stripped = label
+	if token := ddysLineTokenPat.FindString(label); token != "" {
+		line = adultClean(token)
+		stripped = adultClean(strings.Trim(
+			ddysLineTokenPat.ReplaceAllString(label, " "), " :：-·|/"))
+		if stripped == "" {
+			return 0, line, true, ""
+		}
+	}
+	return ikanbotEpisodeOrder(stripped, 0), line, false, stripped
+}
+
+func ddysEpisodeIdentity(label string, episode, index int) string {
+	_, _, pureLine, stripped := ddysParseEpisodeLabel(label)
+	if pureLine {
+		// Every pure line label shares one identity: a movie's
+		// 播放源1/2/3 are lines of a single chapter.
+		return "line"
+	}
+	if episode > 0 {
+		// Variety parts （上/下/加更/花絮/特輯） sharing one 期 number are
+		// distinct episodes and must not collapse into one chapter.
+		for _, marker := range []string{"上", "下", "加更", "花絮", "特輯", "特辑", "先導", "先导", "預告", "预告"} {
+			if strings.Contains(stripped, marker) {
+				return providerEpisodeIdentity(stripped, index)
+			}
+		}
+		return fmt.Sprintf("ep:%d", episode)
+	}
+	return providerEpisodeIdentity(stripped, index)
+}
+
+func ddysCandidateRank(candidate ddysEpisodeCandidate) int {
+	// Prefer direct media over play pages, HLS over progressive files.
+	if ddysIsMediaURL(candidate.URL) {
+		if strings.Contains(strings.ToLower(candidate.URL), ".m3u8") {
+			return 0
+		}
+		return 1
+	}
+	return 2
+}
+
+// ddysBuildChapters groups candidates by episode identity: multiple lines
+// for the same episode collapse into one chapter whose variants are the
+// alternate media URLs (plain) and play pages ("page:<url>"). Pure line
+// labels （播放源1/2/3) are lines of one chapter, never episodes: when
+// every candidate is a line label they form a single 正片 chapter, and
+// when episode-labelled candidates also exist the line candidates ride
+// along as variants of the first episode instead of becoming fake
+// episodes of their own.
+func ddysBuildChapters(id, detailURL string, candidates []ddysEpisodeCandidate) []Chapter {
+	type group struct {
+		identity string
+		episode  int
+		order    int
+		lineOnly bool
+		members  []ddysEpisodeCandidate
+	}
+	// One unnamed (or quality-only) entry per line is that line's
+	// movie entry; several unnamed entries on the same line are
+	// distinct episodes and keep their positional identity.
+	unlabeledLineCounts := map[string]int{}
+	for _, candidate := range candidates {
+		label := adultClean(candidate.Label)
+		if (label == "" || ikanbotQualityOnlyLabel(label)) && adultClean(candidate.Line) != "" {
+			unlabeledLineCounts[adultClean(candidate.Line)]++
+		}
+	}
+	groups := map[string]*group{}
+	var ordered []*group
+	seenURLs := map[string]bool{}
+	for index, candidate := range candidates {
+		if candidate.URL == "" || seenURLs[candidate.URL] {
+			continue
+		}
+		seenURLs[candidate.URL] = true
+		episode, lineName, pureLine, stripped := ddysParseEpisodeLabel(candidate.Label)
+		if pureLine {
+			if lineName != "" {
+				candidate.Line = lineName
+			}
+		} else if candidate.Line == "" && lineName != "" {
+			candidate.Line = lineName
+		}
+		label := adultClean(candidate.Label)
+		if !pureLine && (label == "" || ikanbotQualityOnlyLabel(label)) &&
+			candidate.Line != "" && unlabeledLineCounts[adultClean(candidate.Line)] == 1 {
+			pureLine = true
+			episode = 0
+			stripped = ""
+		}
+		identity := "line"
+		if !pureLine {
+			identity = ddysEpisodeIdentity(stripped, episode, index)
+		}
+		existing, found := groups[identity]
+		if !found {
+			existing = &group{
+				identity: identity, episode: episode,
+				order: candidate.Order, lineOnly: pureLine,
+			}
+			groups[identity] = existing
+			ordered = append(ordered, existing)
+		}
+		existing.members = append(existing.members, candidate)
+		if len(ordered) >= ddysMaxChapters {
+			break
+		}
+	}
+	// Mixed episode + line candidates: the line entries are alternate
+	// lines (variants), not extra episodes.
+	if len(ordered) > 1 {
+		var lineGroup *group
+		var rest []*group
+		for _, item := range ordered {
+			if item.lineOnly {
+				lineGroup = item
+			} else {
+				rest = append(rest, item)
+			}
+		}
+		if lineGroup != nil && len(rest) > 0 {
+			target := rest[0]
+			for _, item := range rest {
+				if item.episode > 0 && (target.episode == 0 || item.episode < target.episode) {
+					target = item
+				}
+			}
+			target.members = append(target.members, lineGroup.members...)
+			ordered = rest
+		}
+	}
+	sort.SliceStable(ordered, func(left, right int) bool {
+		a, b := ordered[left], ordered[right]
+		if a.episode > 0 && b.episode > 0 && a.episode != b.episode {
+			return a.episode < b.episode
+		}
+		if (a.episode > 0) != (b.episode > 0) {
+			return a.episode > 0
+		}
+		return a.order < b.order
+	})
+	episodeCounts := map[int]int{}
+	for _, item := range ordered {
+		if item.episode > 0 {
+			episodeCounts[item.episode]++
+		}
+	}
+	chapters := make([]Chapter, 0, len(ordered))
+	for position, item := range ordered {
+		members := append([]ddysEpisodeCandidate(nil), item.members...)
+		sort.SliceStable(members, func(left, right int) bool {
+			if ddysCandidateRank(members[left]) != ddysCandidateRank(members[right]) {
+				return ddysCandidateRank(members[left]) < ddysCandidateRank(members[right])
+			}
+			return members[left].Order < members[right].Order
+		})
+		primary := members[0]
+		var variants []string
+		for _, member := range members[1:] {
+			if ddysIsMediaURL(member.URL) {
+				variants = append(variants, member.URL)
+			} else {
+				variants = append(variants, "page:"+member.URL)
+			}
+		}
+		// The title comes from the first real episode label; a pure
+		// line label （播放源1) is the PlayLine, never the title.
+		title := ""
+		for _, member := range members {
+			_, _, memberPureLine, memberStripped := ddysParseEpisodeLabel(member.Label)
+			if !memberPureLine && memberStripped != "" &&
+				!ikanbotQualityOnlyLabel(memberStripped) {
+				title = memberStripped
+				break
+			}
+		}
+		if title == "" {
+			if len(ordered) == 1 {
+				title = "正片"
+			} else if item.episode > 0 {
+				title = fmt.Sprintf("第%d集", item.episode)
+			} else {
+				title = fmt.Sprintf("第%d集", position+1)
+			}
+		}
+		current := position + 1
+		if item.episode > 0 && episodeCounts[item.episode] == 1 {
+			current = item.episode
+		}
+		chapter := Chapter{
+			ID:               providerChapterID(sourceDDYS, id, item.identity),
+			Source:           sourceDDYS,
+			Title:            truncate(title, 128),
+			PageURL:          detailURL,
+			Referer:          detailURL,
+			PlayLine:         truncate(primary.Line, 64),
+			PlaybackVariants: variants,
+			CurrentEpisode:   rawEpisode(current),
+		}
+		if ddysIsMediaURL(primary.URL) {
+			chapter.VideoURL = primary.URL
+		} else {
+			chapter.PageURL = primary.URL
+			chapter.VideoURL = "adult-page://" + primary.URL
+		}
+		chapters = append(chapters, chapter)
+	}
+	return chapters
+}
+
+// ---------------------------------------------------------------------------
+// HTML parsing: homepage/category/search cards and the detail page.
+// ---------------------------------------------------------------------------
+
+func ddysSlugFromHref(href, base string) string {
+	href = strings.TrimSpace(href)
+	if href == "" {
+		return ""
+	}
+	resolved := adultResolvePlaybackURL(base, href)
+	if resolved == "" {
+		return ""
+	}
+	parsed, err := url.Parse(resolved)
+	if err != nil || !ddysIsSiteHost(parsed.Hostname()) {
+		return ""
+	}
+	segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(segments) != 2 || (segments[0] != "movie" && segments[0] != "movies") {
+		return ""
+	}
+	slug, err := url.PathUnescape(segments[1])
+	if err != nil || !validDDYSID(slug) {
+		return ""
+	}
+	return slug
+}
+
+func ddysCardImage(card *htmlnet.Node, base string) string {
+	for _, node := range providerHTMLNodes(card, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "img"
+	}) {
+		for _, attr := range []string{"data-src", "data-original", "data-lazy-src", "src"} {
+			raw := strings.TrimSpace(providerHTMLAttr(node, attr))
+			if raw == "" || strings.HasPrefix(strings.ToLower(raw), "data:") {
+				continue
+			}
+			if cover := adultSafeImageURL(base, raw); cover != "" &&
+				adultImageCandidateScore(cover, 0, 0, providerHTMLAttr(node, "class")) >= 0 {
+				return cover
+			}
+		}
+		if srcset := providerHTMLAttr(node, "srcset"); srcset != "" {
+			for _, candidate := range adultImageSrcsetCandidates(srcset) {
+				if cover := adultSafeImageURL(base, candidate); cover != "" {
+					return cover
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func ddysCleanCardTitle(title string) string {
+	title = adultClean(title)
+	// Card text often concatenates title + year + type + score + lines;
+	// strip those trailing fragments when the title came from raw text.
+	title = ddysLinesPattern.ReplaceAllString(title, " ")
+	title = regexp.MustCompile(`\s*(?:19|20)[0-9]{2}\s*(?:·|・|\|)?\s*(?:電影|电影|劇集|剧集|電視劇|电视剧|綜藝|综艺|動漫|动漫)?\s*(?:[0-9]\.[0-9]\s*分?)?\s*$`).ReplaceAllString(title, "")
+	title = regexp.MustCompile(`\s*[0-9]\.[0-9]\s*分?\s*$`).ReplaceAllString(title, "")
+	return strings.TrimSpace(title)
+}
+
+func parseDDYSCards(body, base string) []Drama {
+	document, err := htmlnet.Parse(strings.NewReader(body))
+	if err != nil {
+		return nil
+	}
+	var items []Drama
+	positions := map[string]int{}
+	anchors := providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "a"
+	})
+	for _, anchor := range anchors {
+		slug := ddysSlugFromHref(providerHTMLAttr(anchor, "href"), base)
+		if slug == "" {
+			continue
+		}
+		// Climb to the smallest card ancestor that still belongs to this
+		// slug alone (a grid container holding many cards is too far).
+		card := anchor
+		for parent, depth := anchor.Parent, 0; parent != nil && depth < 5; parent, depth = parent.Parent, depth+1 {
+			if parent.Type != htmlnet.ElementNode {
+				continue
+			}
+			switch parent.Data {
+			case "div", "article", "li", "section":
+			default:
+				continue
+			}
+			otherSlug := false
+			for _, sibling := range providerHTMLNodes(parent, func(node *htmlnet.Node) bool {
+				return node.Type == htmlnet.ElementNode && node.Data == "a"
+			}) {
+				if other := ddysSlugFromHref(providerHTMLAttr(sibling, "href"), base); other != "" && other != slug {
+					otherSlug = true
+					break
+				}
+			}
+			if otherSlug {
+				depth = 5
+				break
+			}
+			if ddysCardImage(parent, base) != "" {
+				card = parent
+				depth = 5
+			}
+		}
+		title := adultClean(providerHTMLAttr(anchor, "title"))
+		if title == "" {
+			title = adultClean(providerHTMLAttr(anchor, "aria-label"))
+		}
+		if title == "" {
+			for _, node := range providerHTMLNodes(card, func(node *htmlnet.Node) bool {
+				return node.Type == htmlnet.ElementNode && node.Data == "img"
+			}) {
+				if alt := adultClean(providerHTMLAttr(node, "alt")); alt != "" {
+					title = alt
+					break
+				}
+			}
+		}
+		if title == "" {
+			for _, tag := range []string{"h2", "h3", "h4"} {
+				heading := adultHTMLFirst(card, func(node *htmlnet.Node) bool {
+					return node.Type == htmlnet.ElementNode && node.Data == tag
+				})
+				if heading != nil {
+					title = adultClean(providerHTMLText(heading))
+					if title != "" {
+						break
+					}
+				}
+			}
+		}
+		if title == "" {
+			title = ddysCleanCardTitle(providerHTMLText(anchor))
+		}
+		if title == "" {
+			title = ddysCleanCardTitle(providerHTMLText(card))
+		}
+		if title == "" {
+			title = slug
+		}
+		cardText := providerHTMLText(card)
+		cover := ddysCardImage(card, base)
+		poster := ddysPosterURL(slug)
+		var coverCandidates []string
+		if cover == "" {
+			cover = poster
+		} else if poster != "" && poster != cover {
+			coverCandidates = []string{poster}
+		}
+		year := ddysYearPattern.FindString(cardText)
+		typeName := ""
+		for _, marker := range []string{"電影", "电影", "劇集", "剧集", "電視劇", "电视剧", "綜藝", "综艺", "動漫", "动漫"} {
+			if strings.Contains(cardText, marker) {
+				typeName = ddysTypeName(marker)
+				break
+			}
+		}
+		rating := ""
+		if match := ddysScorePattern.FindStringSubmatch(cardText); len(match) > 1 {
+			rating = ddysScoreText(match[1])
+		}
+		if rating == "" {
+			if match := ddysCardScorePat.FindStringSubmatch(" " + cardText + " "); len(match) > 1 {
+				rating = ddysScoreText(match[1])
+			}
+		}
+		remarkParts := []string{}
+		if year != "" {
+			remarkParts = append(remarkParts, year)
+		}
+		if typeName != "" {
+			remarkParts = append(remarkParts, typeName)
+		}
+		if match := ddysLinesPattern.FindStringSubmatch(cardText); len(match) > 1 {
+			remarkParts = append(remarkParts, match[1]+" 條線路")
+		}
+		var tags []string
+		if typeName != "" {
+			tags = []string{typeName}
+		}
+		drama := Drama{
+			ID: providerDramaID(sourceDDYS, slug), Source: sourceDDYS, SourceID: slug,
+			Title: truncate(title, 512), Name: truncate(title, 512),
+			Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates,
+			ChannelName: ddysSourceName, CategoryName: typeName,
+			TypeName: typeName, Score: rating, OnlineDate: year, Tags: tags,
+			Remark: strings.Join(remarkParts, " · "),
+		}
+		if index, exists := positions[slug]; exists {
+			// Keep the richer copy (real title / cover beats a bare link).
+			existing := items[index]
+			if (existing.Title == slug && title != slug) ||
+				(existing.Score == "" && rating != "") {
+				items[index] = drama
+			}
+			continue
+		}
+		positions[slug] = len(items)
+		items = append(items, drama)
+		if len(items) >= ddysMaxCards {
+			break
+		}
+	}
+	return items
+}
+
+func ddysDetailTitle(body string, document *htmlnet.Node) string {
+	title := adultClean(adultMetaValue(body, "og:title"))
+	if title == "" {
+		if heading := adultHTMLFirst(document, func(node *htmlnet.Node) bool {
+			return node.Type == htmlnet.ElementNode && node.Data == "h1"
+		}); heading != nil {
+			title = adultClean(providerHTMLText(heading))
+		}
+	}
+	if title == "" {
+		if match := regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`).FindStringSubmatch(body); len(match) > 1 {
+			title = adultClean(match[1])
+		}
+	}
+	// Strip site-name suffixes like "片名 - 低端影視" / "片名 | ddys.io".
+	for _, separator := range []string{" - ", " | ", " – ", " — ", "_"} {
+		if index := strings.LastIndex(title, separator); index > 0 {
+			suffix := strings.ToLower(title[index+len(separator):])
+			if strings.Contains(suffix, "低端") || strings.Contains(suffix, "ddys") ||
+				strings.Contains(suffix, "dduanys") || strings.Contains(suffix, "影視") ||
+				strings.Contains(suffix, "影视") {
+				title = strings.TrimSpace(title[:index])
+			}
+		}
+	}
+	return title
+}
+
+func ddysTextField(text string, labels []string, stopLabels []string) string {
+	for _, label := range labels {
+		pattern := regexp.MustCompile(regexp.QuoteMeta(label) + `\s*[:：]?\s*(.{1,160}?)(?:\s+(?:` +
+			strings.Join(stopLabels, "|") + `)(?:\s*[:：]|\s|$)|\s+(?:(?:19|20)[0-9]{2}\s*[·・|]|豆瓣|IMDb)|$)`)
+		if match := pattern.FindStringSubmatch(text); len(match) > 1 {
+			value := adultClean(match[1])
+			value = strings.Trim(value, "·・|/ ")
+			if value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func parseDDYSDetailHTML(body, base, id string) (Drama, []Chapter, bool) {
+	document, err := htmlnet.Parse(strings.NewReader(body))
+	if err != nil {
+		return Drama{}, nil, false
+	}
+	title := ddysDetailTitle(body, document)
+	if title == "" {
+		return Drama{}, nil, false
+	}
+	detailURL := ddysDetailURLForBase(base, id)
+	text := providerHTMLText(document)
+	cover := ""
+	if raw := firstNonEmpty(adultMetaValue(body, "og:image"), adultMetaValue(body, "twitter:image")); raw != "" {
+		cover = adultSafeImageURL(base, raw)
+	}
+	poster := ddysPosterURL(id)
+	var coverCandidates []string
+	if cover == "" {
+		cover = poster
+	} else if poster != "" && poster != cover {
+		coverCandidates = []string{poster}
+	}
+	// 年份·地區·類型 line, e.g. "2024 · 中國大陸 · 電視劇".
+	year, region, typeName := "", "", ""
+	metaLine := regexp.MustCompile(`((?:19|20)[0-9]{2})\s*[·・|/]\s*([^\s·・|/]{2,12})\s*[·・|/]\s*(電影|电影|劇集|剧集|電視劇|电视剧|綜藝|综艺|動漫|动漫|紀錄片|纪录片)`)
+	if match := metaLine.FindStringSubmatch(text); len(match) > 3 {
+		year, region, typeName = match[1], match[2], ddysTypeName(match[3])
+	}
+	if year == "" {
+		year = ddysYearText(ddysTextField(text,
+			[]string{"年份", "上映年份", "年代"},
+			[]string{"地區", "地区", "類型", "类型", "導演", "导演", "主演"}))
+	}
+	if region == "" {
+		region = ddysTextField(text,
+			[]string{"地區", "地区", "國家", "国家", "產地", "产地"},
+			[]string{"類型", "类型", "題材", "题材", "導演", "导演", "主演", "語言", "语言"})
+	}
+	if typeName == "" {
+		typeName = ddysTypeName(ddysTextField(text,
+			[]string{"類型", "类型"},
+			[]string{"題材", "题材", "導演", "导演", "主演", "年份", "地區", "地区"}))
+	}
+	rating := ""
+	if match := ddysScorePattern.FindStringSubmatch(text); len(match) > 1 {
+		rating = ddysScoreText(match[1])
+	}
+	doubanID := ddysDoubanIDText(text)
+	imdbID := ddysIMDbIDText(text)
+	stop := []string{"導演", "导演", "主演", "編劇", "编剧", "類型", "类型", "題材", "题材",
+		"年份", "地區", "地区", "劇情介紹", "剧情介绍", "簡介", "简介", "在线播放", "在線播放"}
+	aka := ddysTextField(text, []string{"又名", "別名", "别名"}, stop)
+	directors := ddysTextField(text, []string{"導演", "导演"}, stop)
+	actors := ddysTextField(text, []string{"主演", "演員", "演员"}, stop)
+	genres := ddysTextField(text, []string{"題材", "题材"}, stop)
+	// Synopsis: prefer the 劇情介紹 section, fall back to meta description.
+	desc := ""
+	if match := regexp.MustCompile(`(?:劇情介紹|剧情介绍|劇情簡介|剧情简介|內容簡介|内容简介|簡介|简介)\s*[:：]?\s*(.{20,1000}?)(?:在线播放|在線播放|播放源|網盤資源|网盘资源|相關推薦|相关推荐|猜你喜歡|猜你喜欢|$)`).FindStringSubmatch(text); len(match) > 1 {
+		desc = adultClean(match[1])
+	}
+	metaDesc := adultClean(firstNonEmpty(
+		adultMetaValue(body, "og:description"), adultMetaValue(body, "description")))
+	if len([]rune(metaDesc)) > len([]rune(desc)) {
+		desc = metaDesc
+	}
+	prefix := []string{}
+	if aka != "" {
+		prefix = append(prefix, "又名："+aka)
+	}
+	if directors != "" {
+		prefix = append(prefix, "導演："+directors)
+	}
+	if actors != "" {
+		prefix = append(prefix, "主演："+actors)
+	}
+	if len(prefix) > 0 {
+		full := strings.Join(prefix, "\n")
+		if desc != "" {
+			full += "\n\n" + desc
+		}
+		desc = full
+	}
+	tags := []string{}
+	seenTags := map[string]bool{}
+	for _, tag := range append([]string{typeName, region},
+		strings.FieldsFunc(genres, func(r rune) bool {
+			return r == '/' || r == ',' || r == '、' || r == '|' || r == '，' || r == ' '
+		})...) {
+		tag = adultClean(tag)
+		if tag != "" && len([]rune(tag)) <= 24 && !seenTags[tag] && len(tags) < 12 {
+			seenTags[tag] = true
+			tags = append(tags, tag)
+		}
+	}
+	drama := Drama{
+		ID: providerDramaID(sourceDDYS, id), Source: sourceDDYS, SourceID: id,
+		Title: truncate(title, 512), Name: truncate(title, 512),
+		Desc: truncate(desc, 12000), Intro: truncate(desc, 12000),
+		Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates,
+		ChannelName: ddysSourceName, CategoryName: typeName,
+		TypeName: typeName, Score: rating, OnlineDate: year, Tags: tags,
+		DoubanID: doubanID, IMDbID: imdbID,
+	}
+	chapters := ddysChaptersFromDetailHTML(body, document, base, id, detailURL)
+	return drama, chapters, true
+}
+
+// ddysChaptersFromDetailHTML harvests episode/play anchors and data-*
+// media attributes from the detail page, excluding download resources,
+// other titles' detail links, and reference sites.
+func ddysChaptersFromDetailHTML(body string, document *htmlnet.Node, base, id, detailURL string) []Chapter {
+	var candidates []ddysEpisodeCandidate
+	order := 0
+	add := func(label, raw string) {
+		resolved := ddysResolveCandidateURL(base, raw)
+		if resolved == "" {
+			return
+		}
+		label = adultClean(label)
+		for _, marker := range []string{"網盤", "网盘", "下載", "下载", "豆瓣", "IMDb", "imdb"} {
+			if strings.Contains(label, marker) {
+				return
+			}
+		}
+		if slug := ddysSlugFromHref(resolved, base); slug != "" && slug != id {
+			return // another title's card / recommendation
+		}
+		if !ddysIsMediaURL(resolved) && !ddysLooksLikePlayTarget(resolved) &&
+			!ddysEpisodeLabelish(label) {
+			return
+		}
+		if resolved == detailURL && !ddysEpisodeLabelish(label) {
+			return
+		}
+		order++
+		candidates = append(candidates, ddysEpisodeCandidate{
+			Label: label, URL: resolved, Order: order,
+		})
+	}
+	for _, anchor := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "a"
+	}) {
+		href := providerHTMLAttr(anchor, "href")
+		if href == "" {
+			continue
+		}
+		label := firstNonEmpty(providerHTMLAttr(anchor, "title"), providerHTMLText(anchor))
+		add(label, href)
+	}
+	for _, node := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode
+	}) {
+		for _, attr := range []string{"data-url", "data-src", "data-play", "data-hls", "data-video"} {
+			raw := providerHTMLAttr(node, attr)
+			if raw == "" {
+				continue
+			}
+			label := firstNonEmpty(providerHTMLAttr(node, "data-name"),
+				providerHTMLAttr(node, "title"), providerHTMLText(node))
+			if ddysIsMediaURL(ddysResolveCandidateURL(base, raw)) || ddysEpisodeLabelish(label) {
+				add(label, raw)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		// An embedded player on the detail page itself.
+		for _, media := range ddysMediaCandidates(body, detailURL) {
+			order++
+			candidates = append(candidates, ddysEpisodeCandidate{URL: media, Order: order})
+		}
+	}
+	return ddysBuildChapters(id, detailURL, candidates)
+}
+
+// ddysMediaCandidates scans page text/scripts for m3u8/mp4 URLs (HLS
+// first), reusing the adult providers' extraction helpers.
+func ddysMediaCandidates(body, pageURL string) []string {
+	normalized := strings.ReplaceAll(body, `\/`, "/")
+	normalized = strings.ReplaceAll(normalized, `\u0026`, "&")
+	var hls, progressive []string
+	seen := map[string]bool{}
+	add := func(raw string, target *[]string) {
+		candidate := strings.TrimRight(strings.TrimSpace(raw), ".,;:)]}>\"'")
+		resolved := ddysResolveCandidateURL(pageURL, candidate)
+		if resolved == "" || !ddysIsMediaURL(resolved) || seen[resolved] {
+			return
+		}
+		seen[resolved] = true
+		*target = append(*target, resolved)
+	}
+	if found := adultFindM3U8(normalized, pageURL); found != "" {
+		add(found, &hls)
+	}
+	if found := parseDataHLS(normalized, pageURL); found != "" {
+		add(found, &hls)
+	}
+	for _, match := range adultM3U8Pattern.FindAllString(normalized, -1) {
+		add(match, &hls)
+	}
+	for _, match := range ddysMP4Pattern.FindAllString(normalized, -1) {
+		add(match, &progressive)
+	}
+	candidates := append(hls, progressive...)
+	if len(candidates) > 8 {
+		candidates = candidates[:8]
+	}
+	return candidates
+}
+
+// ddysEmbedCandidates returns one layer of iframe/embed/player targets to
+// scan when the play page itself carries no media URL.
+func ddysEmbedCandidates(body, pageURL string) []string {
+	var candidates []string
+	seen := map[string]bool{pageURL: true}
+	add := func(raw string) {
+		resolved := ddysResolveCandidateURL(pageURL, raw)
+		if resolved == "" || seen[resolved] || ddysIsMediaURL(resolved) {
+			return
+		}
+		if !ddysSafeFetchURL(resolved) || ddysIsNetdiskURL(resolved) {
+			return
+		}
+		seen[resolved] = true
+		candidates = append(candidates, resolved)
+	}
+	for _, match := range ddysIframePattern.FindAllStringSubmatch(body, -1) {
+		if len(match) > 1 {
+			add(match[1])
+		}
+	}
+	for _, match := range ddysAnchorHrefPat.FindAllStringSubmatch(body, -1) {
+		if len(match) > 1 && ddysLooksLikePlayTarget(match[1]) {
+			add(match[1])
+		}
+		if len(candidates) >= 4 {
+			break
+		}
+	}
+	if len(candidates) > 4 {
+		candidates = candidates[:4]
+	}
+	return candidates
+}
+
+func (d *Downloader) ddysPrepareMedia(ctx context.Context, mediaURLs []string, referer string) (providerMedia, error) {
+	var urls []string
+	seen := map[string]bool{}
+	for _, raw := range mediaURLs {
+		resolved := ddysResolveCandidateURL(referer, raw)
+		if resolved == "" || !ddysIsMediaURL(resolved) || seen[resolved] {
+			continue
+		}
+		seen[resolved] = true
+		urls = append(urls, resolved)
+		if len(urls) >= 6 {
+			break
+		}
+	}
+	if len(urls) == 0 {
+		return providerMedia{}, errors.New("低端影視沒有可用的播放線路")
+	}
+	credentials := &providerMediaCredentials{referer: referer, userAgent: adultUserAgent}
+	media := providerMedia{
+		URL: urls[0], Referer: referer, credentials: credentials,
+		StandardHTTP: runtime.GOOS == "android",
+	}
+	for _, variant := range urls[1:] {
+		media.Variants = append(media.Variants, providerMedia{
+			URL: variant, Referer: referer, credentials: credentials,
+			StandardHTTP: runtime.GOOS == "android",
+		})
+	}
+	return d.prepareWebProviderMediaWithFallback(ctx, media, sourceDDYS, ddysSourceName)
+}
+
+// resolveDDYSMedia: direct media chapters prepare immediately; play-page
+// chapters are fetched and scanned for m3u8/mp4, following one
+// iframe/embed layer when needed. Referer is the detail page. The exact
+// player structure is unconfirmed (see header comment), so every step
+// degrades to the next candidate instead of failing hard.
+func (d *Downloader) resolveDDYSMedia(ctx context.Context, task Task) (providerMedia, error) {
+	chapter := task.Chapter
+	sourceID := ""
+	if source, id, ok := strings.Cut(strings.TrimSpace(task.DramaID), ":"); ok &&
+		canonicalProviderSource(source) == sourceDDYS {
+		sourceID = strings.TrimSpace(id)
+	}
+	if chapter.Source != sourceDDYS && sourceID == "" {
+		return providerMedia{}, errors.New("低端影視播放分集資訊無效，請重新整理")
+	}
+	detailURL := ddysDetailURL(sourceID)
+	referer := firstNonEmpty(chapter.Referer, detailURL, ddysBaseURL+"/")
+	pageURL := strings.TrimSpace(chapter.PageURL)
+	if pageURL == "" && strings.HasPrefix(chapter.VideoURL, "adult-page://") {
+		pageURL = strings.TrimPrefix(chapter.VideoURL, "adult-page://")
+	}
+	if pageURL == "" {
+		pageURL = detailURL
+	}
+	// Direct media first, with variant media as fallbacks.
+	var directMedia []string
+	if ddysIsMediaURL(chapter.VideoURL) {
+		directMedia = append(directMedia, chapter.VideoURL)
+	}
+	var variantPages []string
+	for _, variant := range chapter.PlaybackVariants {
+		if strings.HasPrefix(variant, "page:") {
+			variantPages = append(variantPages, strings.TrimPrefix(variant, "page:"))
+		} else if ddysIsMediaURL(variant) {
+			directMedia = append(directMedia, variant)
+		} else if ddysSafeFetchURL(variant) {
+			variantPages = append(variantPages, variant)
+		}
+	}
+	var lastErr error
+	blocked := false
+	record := func(err error) {
+		if err == nil {
+			return
+		}
+		lastErr = err
+		if ddysIsBlockedError(err) {
+			blocked = true
+		}
+	}
+	if len(directMedia) > 0 {
+		media, err := d.ddysPrepareMedia(ctx, directMedia, referer)
+		if err == nil {
+			return media, nil
+		}
+		record(err)
+		if ctx.Err() != nil {
+			return providerMedia{}, ctx.Err()
+		}
+		// Stale direct URLs fall through to a fresh page scan.
+	}
+	pages := []string{}
+	seenPages := map[string]bool{}
+	for _, page := range append(append([]string{}, variantPages...), pageURL, detailURL) {
+		page = strings.TrimSpace(page)
+		if page != "" && ddysSafeFetchURL(page) && !seenPages[page] {
+			seenPages[page] = true
+			pages = append(pages, page)
+		}
+	}
+	for _, page := range pages {
+		if err := ctx.Err(); err != nil {
+			return providerMedia{}, err
+		}
+		body, err := d.ddysFetch(ctx, page, referer)
+		if err != nil {
+			record(err)
+			continue
+		}
+		if candidates := ddysMediaCandidates(body, page); len(candidates) > 0 {
+			media, err := d.ddysPrepareMedia(ctx, candidates, page)
+			if err == nil {
+				return media, nil
+			}
+			record(err)
+			if ctx.Err() != nil {
+				return providerMedia{}, ctx.Err()
+			}
+		}
+		// One iframe/embed layer.
+		for _, embed := range ddysEmbedCandidates(body, page) {
+			if err := ctx.Err(); err != nil {
+				return providerMedia{}, err
+			}
+			embedBody, err := d.ddysFetch(ctx, embed, page)
+			if err != nil {
+				record(err)
+				continue
+			}
+			candidates := ddysMediaCandidates(embedBody, embed)
+			if len(candidates) == 0 {
+				continue
+			}
+			media, err := d.ddysPrepareMedia(ctx, candidates, embed)
+			if err == nil {
+				return media, nil
+			}
+			record(err)
+			if ctx.Err() != nil {
+				return providerMedia{}, ctx.Err()
+			}
+		}
+	}
+	if blocked {
+		return providerMedia{}, ddysBlockedError()
+	}
+	if lastErr != nil {
+		return providerMedia{}, ddysFriendlyFailure("低端影視播放解析失敗", lastErr)
+	}
+	return providerMedia{}, errors.New("低端影視目前沒有可用的播放網址；站方可能要求驗證、封鎖請求或已變更播放器")
+}

@@ -87,7 +87,9 @@ bool supportsNativeSeriesSeasons(String source) =>
     source == 'ikanbot' ||
     source == 'fourkvm' ||
     source == 'kkys' ||
-    source == 'xykk';
+    source == 'xykk' ||
+    source == 'ddys' ||
+    source == '4kcz';
 
 class AppFailure implements Exception {
   AppFailure(String message, {this.code = ''})
@@ -123,6 +125,17 @@ abstract class AppRepository {
   ) async => throw AppFailure('目前環境不支援資源設定');
   Future<Map<String, dynamic>> testResourceConnection() async =>
       throw AppFailure('目前環境不支援連線測試');
+  Future<Map<String, dynamic>> setVerificationSession({
+    required String source,
+    required String cookieHeader,
+    required String userAgent,
+  }) async => throw AppFailure('目前環境不支援人工驗證 session');
+  Future<Map<String, dynamic>> verificationProbe(String source) async =>
+      throw AppFailure('目前環境不支援人工驗證測試');
+  Future<Map<String, dynamic>> verificationStatus(String source) async =>
+      throw AppFailure('目前環境不支援人工驗證狀態');
+  Future<Map<String, dynamic>> clearVerificationSession(String source) async =>
+      throw AppFailure('目前環境不支援清除人工驗證 session');
   Future<void> clearSourceCache() async => throw AppFailure('目前環境不支援清除片源快取');
   Future<void> deleteAllData() async => throw AppFailure('目前環境不支援刪除全部資料');
   final catalogUpdates = CatalogUpdates();
@@ -402,6 +415,39 @@ class NativeRepository extends AppRepository {
   }
 
   @override
+  Future<Map<String, dynamic>> setVerificationSession({
+    required String source,
+    required String cookieHeader,
+    required String userAgent,
+  }) {
+    _adminPermission();
+    return _call({
+      'action': 'setVerificationSession',
+      'source': source,
+      'verificationCookie': cookieHeader,
+      'verificationUserAgent': userAgent,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> verificationProbe(String source) {
+    _adminPermission();
+    return _call({'action': 'verificationProbe', 'source': source});
+  }
+
+  @override
+  Future<Map<String, dynamic>> verificationStatus(String source) {
+    _adminPermission();
+    return _call({'action': 'verificationStatus', 'source': source});
+  }
+
+  @override
+  Future<Map<String, dynamic>> clearVerificationSession(String source) {
+    _adminPermission();
+    return _call({'action': 'clearVerificationSession', 'source': source});
+  }
+
+  @override
   Future<void> clearSourceCache() async {
     _adminPermission();
     await _coverDecoder.prepareForCacheClear();
@@ -429,6 +475,24 @@ class NativeRepository extends AppRepository {
     RankingSearchCache.clear();
   }
 
+  /// The core only accepts read sessions of [A-Za-z0-9\-_:.] up to 128
+  /// chars, but scopes embed drama ids and category paths that can
+  /// contain '/' (e.g. 廠長資源 detail ids and deep categories) —
+  /// those reads failed with 請求標記無效 before reaching the provider
+  /// (Chen, 2026-12-20: season lookup on every 廠長資源 detail). Map
+  /// the scope to a safe, bounded, collision-resistant session: the
+  /// sanitized prefix stays readable, an FNV-1a hash of the full
+  /// scope keeps distinct scopes distinct.
+  String _readSession(String scope) {
+    var hash = 0x811c9dc5;
+    for (final unit in scope.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
+    }
+    final safe = scope.replaceAll(RegExp(r'[^A-Za-z0-9\-_:.]'), '_');
+    final prefix = safe.length > 80 ? safe.substring(0, 80) : safe;
+    return '$_readOwner:$prefix-${hash.toRadixString(16)}';
+  }
+
   Future<Map<String, dynamic>> _read(
     String scope,
     Map<String, dynamic> input,
@@ -438,7 +502,7 @@ class NativeRepository extends AppRepository {
     try {
       return await _call({
         ...input,
-        'session': '$_readOwner:$scope',
+        'session': _readSession(scope),
         'sequence': sequence,
       });
     } finally {
@@ -455,7 +519,7 @@ class NativeRepository extends AppRepository {
         try {
           await _call({
             'action': 'cancelRead',
-            'session': '$_readOwner:${entry.key}',
+            'session': _readSession(entry.key),
             'sequence': entry.value,
           });
         } catch (_) {}

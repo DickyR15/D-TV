@@ -17,8 +17,8 @@ void main() {
 
   test('adult metadata is independent from advanced source membership', () {
     expect(SourceSite.missav.adult, isTrue);
-    expect(SourceSite.isAvailable('supjav'), isFalse);
-    expect(SourceSite.isLegacyRecordOnly('supjav'), isTrue);
+    expect(SourceSite.isRestricted('supjav'), isTrue);
+    expect(SourceSite.isLegacyRecordOnly('supjav'), isFalse);
     expect(SourceSite.byId('supjav').adult, isTrue);
     expect(SourceSite.isKnown('guipian'), isTrue);
     expect(SourceSite.isAvailable('guipian'), isFalse);
@@ -101,7 +101,7 @@ void main() {
     expect(find.text('電影 · 電視劇 · 動漫'), findsOneWidget);
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
     expect(
-      find.textContaining('預設開啟 7 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看。'),
+      find.textContaining('預設開啟 9 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看、低端影視、廠長資源。'),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('hongguo-module-settings')), findsNothing);
@@ -297,7 +297,7 @@ void main() {
       expect(find.text('管理功能已上鎖'), findsOneWidget);
       expect(find.text('進階片源'), findsNothing);
       expect(
-        find.textContaining('預設開啟 7 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看。'),
+        find.textContaining('預設開啟 9 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看、低端影視、廠長資源。'),
         findsOneWidget,
       );
       expect(find.textContaining('七個進階片源'), findsNothing);

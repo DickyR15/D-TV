@@ -67,7 +67,7 @@ class LocalProfile {
     // source missing) is untouched, and restricted/adult sources are
     // never granted here. Add future general sources to this set in
     // the release that introduces them.
-    const newPrimarySources = {'xykk'};
+    const newPrimarySources = {'xykk', 'ddys', '4kcz'};
     if (!admin) {
       final otherPrimaries = SourceSite.primaryValues
           .map((site) => site.id)

@@ -118,13 +118,13 @@ func TestHongguoCategoriesUseCurrentBuiltInList(t *testing.T) {
 	}
 }
 
-func TestRetiredHeitaoSupJavCatalogAndCategoriesFailFormally(t *testing.T) {
+func TestRetiredHeitaoCatalogAndCategoriesFailFormally(t *testing.T) {
 	requests := 0
 	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
 		requests++
 		return nil, errors.New("retired source must not reach the network")
 	})
-	for _, source := range []string{sourceHeitao, sourceSupJav} {
+	for _, source := range []string{sourceHeitao} {
 		if validNativeCategory(source, "") {
 			t.Fatalf("%s category still valid", source)
 		}

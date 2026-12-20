@@ -35,7 +35,7 @@ var nativeAICategories = []nativeCategory{
 // verified and the source is deleted rather than shipped broken).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceSupJav, sourceGuipian, sourceJisu:
+	case sourceHeitao, sourceGuipian, sourceJisu:
 		return true
 	}
 	return false
@@ -64,7 +64,12 @@ func validNativeCategory(source, category string) bool {
 	if category == "" {
 		return true
 	}
-	if len(category) > 128 || strings.ContainsAny(category, "|/\\\x00\r\n") {
+	if len(category) > 128 || strings.ContainsAny(category, "|\\\x00\r\n") {
+		return false
+	}
+	// 廠長資源 category ids are site paths containing slashes; every
+	// other source's category is a single token.
+	if source != sourceCZ && strings.Contains(category, "/") {
 		return false
 	}
 	switch source {
@@ -99,7 +104,13 @@ func validNativeCategory(source, category string) bool {
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
-	case sourceMissAV, sourcePPP, sourceMadou, source91Porna:
+	case sourceDDYS:
+		return validDDYSCategory(category)
+	case sourceCZ:
+		return validCZCategory(category)
+	case sourceJable:
+		return validJableCategory(category)
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		return validAdultProviderCategory(source, category)
 	case sourceChaoliu:
 		return validChaoliuCategory(category)
@@ -125,6 +136,12 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return all, nil
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
+	case sourceDDYS:
+		return append(all, ddysCategories()...), nil
+	case sourceCZ:
+		return append(all, czCategories()...), nil
+	case sourceJable:
+		return append(all, jableCategories()...), nil
 	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		categories, err := engine.downloader.manifestCategories(ctx, source)
 		if err != nil {
@@ -135,7 +152,7 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 			return nil, err
 		}
 		return append(all, categories...), nil
-	case sourcePPP, sourceMadou, source91Porna:
+	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourceChaoliu:
 		return append(all, chaoliuCategories...), nil

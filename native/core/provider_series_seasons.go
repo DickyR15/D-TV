@@ -20,7 +20,7 @@ import (
 
 func genericSeriesSeasonSource(source string) bool {
 	switch source {
-	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK:
+	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourceDDYS, sourceCZ:
 		return true
 	}
 	return false
@@ -36,6 +36,10 @@ func (d *Downloader) seriesSeasonSearch(source string) seriesSeasonSearchFunc {
 			return d.fetchHanxiaoquanCatalogPage(ctx, page, "", query)
 		case sourceIkanBot:
 			return d.fetchIkanbotCatalogPage(ctx, page, "", query)
+		case sourceDDYS:
+			return d.fetchDDYSCatalog(ctx, page, "", query)
+		case sourceCZ:
+			return d.fetchCZCatalog(ctx, page, "", query)
 		default:
 			return d.fetchManifestCatalog(ctx, source, page, "", query, nil)
 		}
@@ -51,6 +55,10 @@ func (d *Downloader) seriesSeasonDetailCount(source string) seriesSeasonDetailCo
 			_, chapters, err = d.fetchHanxiaoquanDetail(ctx, item.SourceID)
 		case sourceIkanBot:
 			_, chapters, err = d.fetchIkanbotDetail(ctx, item.SourceID)
+		case sourceDDYS:
+			_, chapters, err = d.fetchDDYSDetail(ctx, item.SourceID)
+		case sourceCZ:
+			_, chapters, err = d.fetchCZDetail(ctx, item.SourceID)
 		default:
 			_, chapters, err = d.fetchManifestDetail(ctx, source, item.SourceID)
 		}

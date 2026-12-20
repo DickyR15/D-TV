@@ -37,7 +37,11 @@ class SourceSite {
       id == 'ppp' ||
       id == 'madou' ||
       id == 'ikanbot' ||
-      id == 'chaoliu';
+      id == 'ddys' ||
+      id == '4kcz' ||
+      id == 'jable' ||
+      id == 'chaoliu' ||
+      id == 'supjav';
   bool get searchSuggestions => id == 'hongguo';
   // These providers must remain independent in
   // source switching and ranking filters.
@@ -88,6 +92,22 @@ class SourceSite {
     '小鴨看看',
     '動漫 · 電影 · 電視劇 · 綜藝 · 短劇',
   );
+  static const ddys = SourceSite('ddys', '低端影視', '熱門 · 電影 · 電視劇 · 綜藝 · 動漫');
+  static const cz = SourceSite('4kcz', '廠長資源', '電影 · 電視劇 · 動漫 · 番劇');
+  static const jable = SourceSite(
+    'jable',
+    'Jable',
+    '分類 · 搜尋 · 播放（需人工驗證）',
+    adult: true,
+    contentKind: SourceContentKind.restricted,
+  );
+  static const supjav = SourceSite(
+    'supjav',
+    'supjav',
+    '分類 · 搜尋 · 播放（需人工驗證）',
+    adult: true,
+    contentKind: SourceContentKind.restricted,
+  );
   static const chaoliu = SourceSite(
     'chaoliu',
     'chaoliu',
@@ -104,7 +124,7 @@ class SourceSite {
   );
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
-  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk];
+  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk, ddys, cz];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   /// 站源 sheet 分組：進階片源依限制級短劇（黃果影片/黃果AI/野果/
@@ -157,16 +177,17 @@ class SourceSite {
       contentKind: SourceContentKind.restricted,
     ),
     chaoliu,
+    jable,
+    supjav,
   ];
 
   /// Retired providers remain recognizable for saved library records only.
   /// They are not available for new catalog browsing or source management.
   static const legacyValues = [
     SourceSite('cloudfront', '黃果舊版', '已停止提供新目錄；保留舊紀錄相容性'),
-    // 黑桃全站付費牆、SupJav 播放全數瀏覽器驗證，皆不繞過；停用新目錄，
+    // 黑桃全站付費牆不繞過；停用新目錄，
     // 僅保留舊紀錄的身分與名稱對照。
     SourceSite('heitao', '黑桃', '已停止提供新目錄；保留舊紀錄相容性'),
-    SourceSite('supjav', 'SupJav', '已停止提供新目錄；保留舊紀錄相容性', adult: true),
     // 鬼片站已失效（2026-12-17 實測列表/詳情為空殼頁），移除入口；
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照。
     SourceSite('guipian', '鬼片', '已停止提供新目錄；保留舊紀錄相容性'),
@@ -286,7 +307,7 @@ String normalizedDramaCategory(String source, String category) {
   }
   if (compact == '影集' && source == 'kkys') return '連續劇';
   if (compact == '影集' && source == 'ikanbot') return '電視劇';
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot'}
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot', 'ddys', '4kcz'}
           .contains(source) &&
       const {'動畫', '动画'}.contains(compact)) {
     return '動漫';
