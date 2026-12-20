@@ -99,7 +99,8 @@ void main() {
     expect(find.text('可可影視'), findsOneWidget);
     expect(find.text('極速追劇'), findsNothing);
     expect(find.text('電影 · 電影 · 動漫 · 綜藝'), findsNothing);
-    expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsOneWidget);
+    // 多多影視 and 愛看機器人 share this description.
+    expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsAtLeastNWidgets(1));
     expect(find.text('電影 · 電視劇 · 動漫'), findsOneWidget);
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
     expect(
