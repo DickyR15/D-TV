@@ -41,7 +41,19 @@ class SourceSite {
       id == '4kcz' ||
       id == 'jable' ||
       id == 'chaoliu' ||
-      id == 'supjav';
+      id == 'supjav' ||
+      id == 'hsck123' ||
+      id == '123av' ||
+      id == '7mmtv' ||
+      id == 'rou' ||
+      id == 'xmorex' ||
+      id == 'sex8zy' ||
+      id == 'hsck' ||
+      id == 'getav' ||
+      id == '5lxtv' ||
+      id == 'javrate' ||
+      id == 'huaduys' ||
+      id == 'xo';
   bool get searchSuggestions => id == 'hongguo';
   // These providers must remain independent in
   // source switching and ranking filters.
@@ -179,6 +191,93 @@ class SourceSite {
     chaoliu,
     jable,
     supjav,
+    SourceSite(
+      '7mmtv',
+      '7MMTV',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      '123av',
+      '123AV',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'rou',
+      'rou',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'hsck123',
+      'hsck123',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    // 2026-12-20 batch (Chen): native providers first, then the
+    // human-verification WebView sources. All restricted,
+    // admin-authorized, default off like the rest of this list.
+    SourceSite(
+      'xmorex',
+      'XMOREX',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'sex8zy',
+      'sex8zy',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'hsck',
+      'hsck',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'getav',
+      'GetAV',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      '5lxtv',
+      '5lxtv',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'javrate',
+      'javrate',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'huaduys',
+      'huaduys',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'xo',
+      'xo',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
   ];
 
   /// Retired providers remain recognizable for saved library records only.

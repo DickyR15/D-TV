@@ -83,12 +83,23 @@ var (
 	ddysAnchorHrefPat        = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*['"]([^'"]+)['"]`)
 	ddysHTTPStatusPat        = regexp.MustCompile(`HTTP\s+([0-9]{3})`)
 	// A pure play-line label: 播放源1 / 播放來源 2 / 線路3 / 第1線路 /
-	// line 1. The number is the line number, never an episode number.
-	ddysPureLineLabelPat = regexp.MustCompile(`(?i)^\s*(?:(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[-_#]?\s*(?:[0-9]+|[一二三四五六七八九十]+)?|第\s*[0-9一二三四五六七八九十]+\s*(?:條|条)?\s*(?:線路|线路))\s*$`)
-	// 播放源：ddys.io — a line label carrying the line's own name.
-	ddysNamedLineLabelPat = regexp.MustCompile(`(?i)^\s*(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[:：]\s*(\S{1,64})\s*$`)
-	// A line token embedded in a longer label, e.g. 播放源1 第2集.
-	ddysLineTokenPat = regexp.MustCompile(`(?i)(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[-_#]?\s*[0-9]+`)
+	// line 1, optionally carrying a quality suffix — the site's own
+	// heading for 《小城大事》 is 「播放源 2 (1080P)」 with only that
+	// one line present (Chen, 2026-12-20). Without the suffix the
+	// label was not a line at all and "(1080P)" was read as episode
+	// 1080, collapsing 第01-04集 into one chapter. The numbers are
+	// the line number and the resolution, never an episode number.
+	ddysPureLineLabelPat = regexp.MustCompile(`(?i)^\s*(?:(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[-_#]?\s*(?:[0-9]+|[一二三四五六七八九十]+)?|第\s*[0-9一二三四五六七八九十]+\s*(?:條|条)?\s*(?:線路|线路))(?:\s*[-·|/]?\s*(?:\(\s*)?(?:4320|2160|1440|1080|720|576|540|480|360|240)p?\s*(?:\))?|\s*[-·|/]?\s*(?:\(\s*)?(?:4k|uhd|fhd|hd|sd|藍光|蓝光|高清|超清)(?:\s*\))?)?\s*$`)
+	// 播放源：ddys.io — a line label carrying the line's own name,
+	// again with an optional quality suffix.
+	ddysNamedLineLabelPat = regexp.MustCompile(`(?i)^\s*(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[:：]\s*(\S{1,64}?)(?:\s*\(\s*(?:4320|2160|1440|1080|720|576|540|480|360|240)p?\s*\))?\s*$`)
+	// A line token embedded in a longer label, e.g. 播放源1 第2集 or
+	// 播放源 2 (1080P) 第01集 — the quality part rides with the token
+	// so it cannot leak into the episode label.
+	ddysLineTokenPat = regexp.MustCompile(`(?i)(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[-_#]?\s*[0-9]+(?:\s*\(\s*(?:4320|2160|1440|1080|720|576|540|480|360|240)p?\s*\))?`)
+	// A standalone quality token inside an episode label, e.g.
+	// "(1080P) 第01集" / "第01集 1080P": resolution, never an episode.
+	ddysQualityTokenPat = regexp.MustCompile(`(?i)(?:\(\s*|\[\s*|【\s*)?(?:4320|2160|1440|1080|720|576|540|480|360|240)p(?:\s*\)|\s*\]|\s*】)?`)
 )
 
 // ddysCategories lists the category chips after the host's 全部,
@@ -565,6 +576,11 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 		// may an empty chapter list be reported as "no online
 		// source" instead of a transient failure.
 		sourcesAnswered, htmlAnswered := false, false
+		// htmlOnlineEvidence: the detail page shows an online-play
+		// section. With it, zero parsed chapters is a parser miss —
+		// never a netdisk-only verdict or exclusion record.
+		htmlOnlineEvidence := false
+		htmlNetdiskEvidence := false
 		// apiNetdiskOnly: the API detail document itself marks the
 		// work netdisk-only, which is a verdict even if the sources
 		// document then fails to answer.
@@ -577,11 +593,17 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 			if len(chapters) == 0 {
 				return true
 			}
-			if len(chapters) > 1 || !haveDrama {
+			if !haveDrama {
 				return false
 			}
-			if count, ok := drama.EpisodeCount.(int); ok && count > 1 {
+			// The API's own episode count outranks a partial parse
+			// at any length: stopping at 2 of 4 episodes is the
+			// same defect as stopping at 1 (小城大事 第01-04集).
+			if count, ok := drama.EpisodeCount.(int); ok && count > len(chapters) {
 				return true
+			}
+			if len(chapters) > 1 {
+				return false
 			}
 			switch drama.TypeName {
 			case "電視劇", "綜藝", "動漫", "紀錄片":
@@ -618,6 +640,9 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 		if !haveDrama || needsMoreChapters() {
 			body, err = d.ddysFetch(ctx, detailURL, base+"/")
 			if err == nil {
+				text := providerHTMLPlainText(body)
+				htmlOnlineEvidence = ddysPageOnlineEvidence(text)
+				htmlNetdiskEvidence = ddysPageNetdiskOnlyEvidence(text)
 				if htmlDrama, htmlChapters, ok := parseDDYSDetailHTML(body, base, id); ok {
 					htmlAnswered = true
 					if !haveDrama {
@@ -635,7 +660,17 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 		}
 		if haveDrama {
 			if len(chapters) == 0 {
-				if sourcesAnswered || htmlAnswered || apiNetdiskOnly {
+				// Positive-evidence bar: mark/record only when the
+				// API itself says netdisk-only, or the detail page
+				// shows netdisk resources with no online section,
+				// or both documents answered with neither online
+				// evidence nor chapters. An online section with a
+				// parser miss keeps the fallback chapter and is
+				// never recorded (他鄉的童年 第二季誤判).
+				confirmedNoOnline := !htmlOnlineEvidence &&
+					(apiNetdiskOnly || htmlNetdiskEvidence ||
+						(sourcesAnswered && htmlAnswered))
+				if confirmedNoOnline {
 					// Confirmed no online source: no fake fallback
 					// chapter, so detail shows no episode count
 					// and no play button (Chen 2026-12-20). The
@@ -652,10 +687,9 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 				} else {
 					chapters = []Chapter{ddysFallbackChapter(id, detailURL)}
 				}
-			} else if !apiNetdiskOnly {
-				// Playable again: clear any earlier verdict. An
-				// API-marked netdisk-only work keeps its record
-				// even if a residual candidate chapter survived.
+			} else {
+				// Parsed playable chapters are online evidence and
+				// win over any API netdisk flag: clear the verdict.
 				d.ddysClearNetdiskOnly(id)
 			}
 			// Poster-pattern extension variants as cover fallbacks:
@@ -680,6 +714,9 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 			drama.Desc = ddysCleanShareText(drama.Desc)
 			drama.Intro = drama.Desc
 			drama.Tags = ddysCleanShareList(drama.Tags)
+			// The warning lives only in Remark (rendered once);
+			// stale tag/desc copies never reach the detail page.
+			drama = ddysStripNoOnlineWarning(drama)
 			drama.TotalEpisode = len(chapters)
 			drama.EpisodeCount = len(chapters)
 			return drama, chapters, nil
@@ -704,20 +741,57 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 // (Chen, 2026-12-20: 《陳子昂》《洛陽味道》沒有可用的播放網址）.
 const ddysNoOnlineSourceTag = "目前沒有線上播放來源"
 
+// ddysStripNoOnlineWarning removes the no-online-source warning
+// from a description/tags: the warning is shown exactly once, as
+// the detail warning (app_runtime derives it from Remark), and
+// must not also ride in the tag chips, the synopsis, or the 又名
+// prefix line (Chen, 2026-12-20: 他鄉的童年 warning 重複出現在
+// 標籤與簡介). Stale cached copies carrying the old tag/desc
+// prefix are cleaned by the same path.
+func ddysStripNoOnlineWarning(drama Drama) Drama {
+	var tags []string
+	for _, tag := range drama.Tags {
+		if !strings.Contains(tag, ddysNoOnlineSourceTag) {
+			tags = append(tags, tag)
+		}
+	}
+	drama.Tags = tags
+	strip := func(value string) string {
+		var lines []string
+		for _, line := range strings.Split(value, "\n") {
+			cleaned := line
+			for _, phrase := range []string{
+				ddysNoOnlineSourceTag + "（站方可能僅提供網盤資源）",
+				ddysNoOnlineSourceTag + "(站方可能僅提供網盤資源)",
+				ddysNoOnlineSourceTag,
+			} {
+				cleaned = strings.ReplaceAll(cleaned, phrase, "")
+			}
+			cleaned = strings.ReplaceAll(cleaned, "又名： / ", "又名：")
+			cleaned = strings.ReplaceAll(cleaned, "又名：/", "又名：")
+			cleaned = strings.Trim(cleaned, " \t·・|/：:，,、-—")
+			if cleaned != "" && cleaned != "又名" && cleaned != "又名：" {
+				lines = append(lines, cleaned)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	drama.Desc = strip(drama.Desc)
+	drama.Intro = strip(drama.Intro)
+	if drama.Intro == "" {
+		drama.Intro = drama.Desc
+	}
+	return drama
+}
+
 // ddysMarkNoOnlineSource labels a work the site answered for but
 // offers no online source for (netdisk-only or none), so the
-// detail page says so instead of playback failing cold.
+// detail page says so instead of playback failing cold. Only
+// Remark carries the signal; the visible warning is rendered
+// once from it, never duplicated into tags or synopsis.
 func ddysMarkNoOnlineSource(drama Drama) Drama {
+	drama = ddysStripNoOnlineWarning(drama)
 	drama.Remark = ddysNoOnlineSourceTag
-	drama.Tags = append([]string{ddysNoOnlineSourceTag},
-		ddysCleanShareList(drama.Tags)...)
-	note := ddysNoOnlineSourceTag + "（站方可能僅提供網盤資源）"
-	if drama.Desc == "" {
-		drama.Desc = note
-	} else if !strings.Contains(drama.Desc, ddysNoOnlineSourceTag) {
-		drama.Desc = note + "\n\n" + drama.Desc
-	}
-	drama.Intro = drama.Desc
 	return drama
 }
 
@@ -760,10 +834,40 @@ var ddysNetdiskMarkers = []string{
 	"magnet", "torrent", "種子", "种子",
 }
 
-// ddysOnlineMarkers describe an online-play line/source.
+// ddysOnlineMarkers describe an online-play line/source. The
+// section-heading variants matter for variety/documentary works
+// （他鄉的童年 第二季， Chen 2026-12-20): a detail page whose play
+// section is headed 在线观看/播放列表 instead of 在线播放 was read
+// as "netdisk and nothing online" and the work was excluded even
+// though the site plays it. A marker only ever keeps a work
+// visible / playable — it never excludes — so the list errs wide.
 var ddysOnlineMarkers = []string{
 	"在線播放", "在线播放", "線上播放", "线上播放", "播放源", "播放來源",
-	"播放来源", "線路", "线路", "online", "stream", "hls", "m3u8",
+	"播放来源", "線路", "线路", "在線觀看", "在线观看", "線上觀看",
+	"线上观看", "播放列表", "選集播放", "选集播放", "立即播放",
+	"online", "stream", "hls", "m3u8",
+}
+
+// ddysEpisodeEvidencePattern matches update/episode-count wording
+// （更新至第5期 / 全12集 / 第01集）: a card or catalog object carrying
+// it beside a netdisk word is not proven netdisk-only — the
+// prefilter probe / detail evidence decides, not the badge.
+var ddysEpisodeEvidencePattern = regexp.MustCompile(`(?:更新至|更新到|全|共)\s*第?\s*[0-9]+\s*[集話话期回]|第\s*0*[0-9]+\s*[集話话期回]`)
+
+// ddysPageOnlineEvidence reports whether a detail page's text
+// carries an online-play section. When it does, an empty chapter
+// parse is a parser miss, never a netdisk-only verdict.
+func ddysPageOnlineEvidence(text string) bool {
+	return ddysTextHasAny(text, ddysOnlineMarkers)
+}
+
+// ddysPageNetdiskOnlyEvidence is the positive-evidence bar for
+// excluding a work from its detail page: netdisk resources are
+// present AND no online-play section is. Anything weaker (no
+// chapters parsed, a netdisk word alone) keeps the work.
+func ddysPageNetdiskOnlyEvidence(text string) bool {
+	return ddysTextHasAny(text, ddysNetdiskMarkers) &&
+		!ddysPageOnlineEvidence(text)
 }
 
 func ddysTextHasAny(text string, markers []string) bool {
@@ -844,6 +948,10 @@ func ddysJSONCount(normalized map[string]any, keys ...string) (int, bool) {
 func ddysSourceEntryKind(entry any, base string) string {
 	switch item := entry.(type) {
 	case string:
+		if len(ddysParsePlayListString(item)) > 0 &&
+			!ddysTextHasAny(item, ddysNetdiskMarkers) {
+			return "online"
+		}
 		if ddysIsNetdiskURL(item) || ddysTextHasAny(item, ddysNetdiskMarkers) {
 			return "netdisk"
 		}
@@ -862,11 +970,21 @@ func ddysSourceEntryKind(entry any, base string) string {
 		}
 		rawURL := ddysMapString(normalized,
 			"url", "link", "href", "play_url", "video_url", "stream_url",
+			"episode_url", "watch_url", "play_link", "video_link",
+			"stream_link", "player_url", "embed_url",
 			"m3u8", "file", "src", "source_url", "address", "download_url",
 			"netdisk_url", "pan_url")
-		// Nested episode rows: any playable row makes the line online.
-		for _, key := range []string{"episodes", "episode", "items", "list", "urls", "links"} {
-			if rows, ok := normalized[ddysNormalizeKey(key)].([]any); ok {
+		// Nested episode rows: any playable row makes the line
+		// online. Variety/documentary sources nest under more key
+		// spellings than series do; a missed key here once left an
+		// online line "unknown" beside a netdisk entry.
+		for _, key := range []string{
+			"episodes", "episode", "items", "list", "urls", "links",
+			"chapters", "videos", "play_list", "playlist", "playlists",
+			"data", "children", "eps", "parts",
+		} {
+			switch rows := normalized[ddysNormalizeKey(key)].(type) {
+			case []any:
 				kind := ""
 				for _, row := range rows {
 					switch ddysSourceEntryKind(row, base) {
@@ -878,6 +996,29 @@ func ddysSourceEntryKind(entry any, base string) string {
 				}
 				if kind != "" {
 					return kind
+				}
+			case map[string]any:
+				// {"第01期": "https://.../play/1"} map form.
+				kind := ""
+				for rowLabel, row := range rows {
+					if text, isText := row.(string); isText &&
+						ddysEpisodeLabelish(rowLabel) &&
+						ddysResolveCandidateURL(base, text) != "" &&
+						!ddysIsNetdiskURL(text) {
+						return "online"
+					}
+					if ddysSourceEntryKind(row, base) == "netdisk" {
+						kind = "netdisk"
+					}
+				}
+				if kind != "" {
+					return kind
+				}
+			case string:
+				// TVBox-style play list "第01集$url#第02集$url".
+				if len(ddysParsePlayListString(rows)) > 0 &&
+					!ddysTextHasAny(rows, ddysNetdiskMarkers) {
+					return "online"
 				}
 			}
 		}
@@ -908,12 +1049,6 @@ func ddysSourceEntryKind(entry any, base string) string {
 // source. See the layer comment above for the evidence rules.
 func ddysObjectNetdiskOnly(object map[string]any, base string) bool {
 	normalized := ddysNormalizedMap(object)
-	// Explicit "only netdisk" wording in a status/remark field.
-	for _, key := range []string{"status", "remark", "note", "label", "badge", "quality"} {
-		if ddysExplicitNetdiskOnlyText(ddysMapString(normalized, key)) {
-			return true
-		}
-	}
 	netdiskSignal := false
 	if value, present := ddysJSONBool(normalized,
 		"has_netdisk", "has_download", "netdisk_available", "has_pan"); present && value {
@@ -930,8 +1065,23 @@ func ddysObjectNetdiskOnly(object map[string]any, base string) bool {
 			netdiskSignal = true
 		}
 	}
-	// A sources list carried by the catalog object itself.
-	for _, key := range []string{"sources", "play_sources", "playSources", "lines", "resources"} {
+	// Online evidence anywhere wins over every netdisk signal
+	// below — flags, zero counts and an all-netdisk list under one
+	// key included. The online lines of a variety/documentary work
+	// can sit under online_sources/play_list while its netdisk
+	// entries sit under resources; scanning only the old key list
+	// read that shape as netdisk-only and excluded a playable
+	// work (他鄉的童年 第二季, Chen 2026-12-20).
+	if count, present := ddysJSONCount(normalized,
+		"online_source_count", "play_source_count", "online_count",
+		"source_count", "line_count", "lines_count", "sources_count"); present && count > 0 {
+		return false
+	}
+	allNetdiskList := false
+	for _, key := range []string{
+		"sources", "play_sources", "online_sources", "lines",
+		"resources", "play_list", "playlist", "episodes", "videos",
+	} {
 		rows, ok := normalized[ddysNormalizeKey(key)].([]any)
 		if !ok || len(rows) == 0 {
 			continue
@@ -951,10 +1101,19 @@ func ddysObjectNetdiskOnly(object map[string]any, base string) bool {
 			return false
 		}
 		if netdisk > 0 && unknown == 0 {
-			return true
+			allNetdiskList = true
 		}
 		if netdisk > 0 {
 			netdiskSignal = true
+		}
+	}
+	if allNetdiskList {
+		return true
+	}
+	// Explicit "only netdisk" wording in a status/remark field.
+	for _, key := range []string{"status", "remark", "note", "label", "badge", "quality"} {
+		if ddysExplicitNetdiskOnlyText(ddysMapString(normalized, key)) {
+			return true
 		}
 	}
 	// Explicit no-online flags. The unambiguous names stand alone;
@@ -969,10 +1128,17 @@ func ddysObjectNetdiskOnly(object map[string]any, base string) bool {
 		return true
 	}
 	// Zero online lines beside a netdisk marker. The count alone is
-	// not enough: an unpopulated 0 default must not empty the catalog.
+	// not enough: an unpopulated 0 default must not empty the
+	// catalog, and update/episode wording beside it (更新至第5期)
+	// means the probe/detail evidence decides instead.
 	if count, present := ddysJSONCount(normalized,
 		"source_count", "line_count", "lines_count", "sources_count",
 		"online_count", "play_count"); present && count == 0 && netdiskSignal {
+		for _, key := range []string{"status", "remark", "note", "label", "badge", "update_status"} {
+			if ddysEpisodeEvidencePattern.MatchString(ddysMapString(normalized, key)) {
+				return false
+			}
+		}
 		return true
 	}
 	return false
@@ -990,7 +1156,12 @@ func ddysCardNetdiskOnly(cardText string) bool {
 		return false
 	}
 	if ddysLinesPattern.MatchString(cardText) ||
-		ddysTextHasAny(cardText, ddysOnlineMarkers) {
+		ddysTextHasAny(cardText, ddysOnlineMarkers) ||
+		ddysEpisodeEvidencePattern.MatchString(cardText) {
+		// A variety/documentary card can carry 更新至第5期 beside a
+		// 網盤 badge with no line count （他鄉的童年 第二季）; that is
+		// not positive netdisk-only evidence. Keep the card and let
+		// the prefilter probe decide from the detail page.
 		return false
 	}
 	return true
@@ -1254,10 +1425,53 @@ func (d *Downloader) ddysKnownVerdict(id string) ddysPlayableVerdict {
 	return ddysVerdictUnknown
 }
 
+// ddysProbeVerdict judges one work from its sources document and
+// detail page (either may be empty when that fetch failed). Online
+// evidence in either document — parsed chapters or an online-play
+// section — always wins; a netdisk verdict needs positive evidence
+// and no online evidence anywhere. Split out of the fetch loop so
+// the 他鄉的童年 (playable variety) and 夜玲瓏 (netdisk-only)
+// shapes are fixture-testable without the live site.
+func ddysProbeVerdict(sourcesBody, detailBody, base, id string) ddysPlayableVerdict {
+	netdiskEvidence := false
+	if sourcesBody != "" {
+		if chapters := ddysChaptersFromJSON(sourcesBody, base, id,
+			ddysDetailURLForBase(base, id)); len(chapters) > 0 {
+			return ddysVerdictPlayable
+		}
+		if value, isJSON := ddysDecodeJSON(sourcesBody); isJSON {
+			if object, ok := value.(map[string]any); ok &&
+				ddysObjectNetdiskOnly(object, base) {
+				netdiskEvidence = true
+			}
+		}
+	}
+	if detailBody != "" {
+		if _, chapters, _ := parseDDYSDetailHTML(detailBody, base, id); len(chapters) > 0 {
+			return ddysVerdictPlayable
+		}
+		text := providerHTMLPlainText(detailBody)
+		if ddysPageOnlineEvidence(text) {
+			// The site shows an online-play section even though
+			// chapter parsing found nothing: playable, never
+			// excluded on a parser miss.
+			return ddysVerdictPlayable
+		}
+		if ddysPageNetdiskOnlyEvidence(text) {
+			netdiskEvidence = true
+		}
+	}
+	if netdiskEvidence {
+		return ddysVerdictNetdiskOnly
+	}
+	return ddysVerdictUnknown
+}
+
 // ddysProbePlayable checks one work's sources/detail evidence. The
-// sources API is tried first (one small JSON answer); an ambiguous
-// or failed answer falls through to the detail page, whose
-// 在线播放/网盘资源 sections are the ground truth Chen screenshotted.
+// sources API is tried first (one small JSON answer); the detail
+// page is always consulted before a netdisk verdict is returned,
+// because its 在线播放/在线观看 section is the ground truth and a
+// sources-shape misread must not exclude a playable work.
 // Mirrors are tried only when a base does not answer at all.
 func (d *Downloader) ddysProbePlayable(ctx context.Context, id string) ddysPlayableVerdict {
 	if !validDDYSID(id) {
@@ -1268,39 +1482,20 @@ func (d *Downloader) ddysProbePlayable(ctx context.Context, id string) ddysPlaya
 			return ddysVerdictUnknown
 		}
 		answered := false
+		sourcesBody, detailBody := "", ""
 		if body, err := d.ddysFetch(ctx, ddysAPISourcesURL(base, id), base+"/"); err == nil {
 			answered = true
-			if chapters := ddysChaptersFromJSON(body, base, id, ddysDetailURLForBase(base, id)); len(chapters) > 0 {
-				return ddysVerdictPlayable
-			}
-			if value, isJSON := ddysDecodeJSON(body); isJSON {
-				if object, ok := value.(map[string]any); ok &&
-					ddysObjectNetdiskOnly(object, base) {
-					return ddysVerdictNetdiskOnly
-				}
+			sourcesBody = body
+			if verdict := ddysProbeVerdict(sourcesBody, "", base, id); verdict == ddysVerdictPlayable {
+				return verdict
 			}
 		}
 		if body, err := d.ddysFetch(ctx, ddysDetailURLForBase(base, id), base+"/"); err == nil {
 			answered = true
-			if _, chapters, _ := parseDDYSDetailHTML(body, base, id); len(chapters) > 0 {
-				return ddysVerdictPlayable
-			}
-			text := providerHTMLPlainText(body)
-			hasNetdisk := ddysTextHasAny(text, ddysNetdiskMarkers)
-			hasOnline := ddysTextHasAny(text, ddysOnlineMarkers)
-			if hasNetdisk && !hasOnline {
-				return ddysVerdictNetdiskOnly
-			}
-			if hasOnline {
-				return ddysVerdictPlayable
-			}
+			detailBody = body
 		}
 		if answered {
-			// This base answered without decisive evidence; a
-			// mirror carries the same work, so do not multiply
-			// requests. Unknown stays visible and re-probes
-			// next load.
-			return ddysVerdictUnknown
+			return ddysProbeVerdict(sourcesBody, detailBody, base, id)
 		}
 	}
 	return ddysVerdictUnknown
@@ -2291,6 +2486,35 @@ func ddysGenericJSONKey(key string) bool {
 	return false
 }
 
+// ddysParsePlayListString parses a TVBox-style play list carried
+// as one string: "第01集$url#第02集$url" (a bare "$url" entry is
+// allowed). Returns label/URL pairs; anything without the $/#
+// structure returns nil so ordinary text is never read as episodes.
+func ddysParsePlayListString(value string) [][2]string {
+	value = strings.TrimSpace(value)
+	if !strings.Contains(value, "$") {
+		return nil
+	}
+	var pairs [][2]string
+	for _, entry := range strings.Split(value, "#") {
+		label, raw, found := strings.Cut(strings.TrimSpace(entry), "$")
+		if !found {
+			continue
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" || ddysIsNetdiskURL(raw) {
+			continue
+		}
+		if !strings.HasPrefix(raw, "http://") &&
+			!strings.HasPrefix(raw, "https://") &&
+			!strings.HasPrefix(raw, "/") {
+			continue
+		}
+		pairs = append(pairs, [2]string{adultClean(label), raw})
+	}
+	return pairs
+}
+
 // ddysChaptersFromJSON generically extracts episode/line candidates from
 // an API movie or sources document: {name,url} objects, line objects with
 // nested episode arrays, {"第1集": url} maps, and bare media URL arrays.
@@ -2307,16 +2531,24 @@ func ddysChaptersFromJSON(body, base, id, detailURL string) []Chapter {
 		if resolved == "" {
 			return
 		}
-		// The movie's own detail link is not an episode.
-		if slug := ddysSlugFromValue(resolved); slug == id && !ddysLooksLikePlayTarget(resolved) {
+		label = adultClean(label)
+		line = adultClean(line)
+		// The movie's own detail link is not an episode — unless
+		// the entry itself is episode/line-labelled, which is how
+		// a variety work's episodes can point back at the detail
+		// URL with a source/episode query the play-target check
+		// does not recognise (?source=1&e=1). Dropping those made
+		// a playable work parse to zero chapters and read as
+		// netdisk-only (他鄉的童年 第二季).
+		if slug := ddysSlugFromValue(resolved); slug == id &&
+			!ddysLooksLikePlayTarget(resolved) &&
+			!ddysEpisodeLabelish(label) {
 			return
 		}
 		if parsed, err := url.Parse(resolved); err == nil &&
 			(parsed.Path == "" || parsed.Path == "/") && !ddysIsMediaURL(resolved) {
 			return
 		}
-		label = adultClean(label)
-		line = adultClean(line)
 		for _, marker := range []string{"網盤", "网盘", "下載", "下载", "豆瓣", "IMDb", "imdb"} {
 			if strings.Contains(label, marker) || strings.Contains(line, marker) {
 				return
@@ -2340,16 +2572,19 @@ func ddysChaptersFromJSON(body, base, id, detailURL string) []Chapter {
 		case map[string]any:
 			normalized := ddysNormalizedMap(item)
 			label := ddysMapString(normalized,
-				"name", "title", "label", "episode_name", "ep_name", "episode_title")
+				"name", "title", "label", "episode_name", "ep_name", "episode_title",
+				"ep_title", "chapter_name", "chapter_title")
 			ownLine := ddysMapString(normalized,
-				"source", "provider", "line", "line_name", "server", "flag", "from")
+				"source", "provider", "line", "line_name", "server", "flag", "from",
+				"source_name", "line_title", "provider_name")
 			rawURL := ddysMapString(normalized,
 				"play_url", "playurl", "video_url", "videourl", "stream_url",
 				"streamurl", "m3u8", "m3u8_url", "mp4", "mp4_url", "hls", "hls_url",
 				"video", "embed", "embed_url", "iframe", "iframe_url", "player",
 				"player_url", "play", "watch_url", "url", "link", "href", "file",
 				"src", "source_url", "address", "link_url", "target_url",
-				"play_link", "watch", "stream", "file_url", "media_url", "media")
+				"play_link", "watch", "stream", "file_url", "media_url", "media",
+				"episode_url", "watch_link", "video_link", "stream_link")
 			if rawURL == "" {
 				// Embed/player HTML carried in a code field:
 				// {"embed_code": "<iframe src=...>"}.
@@ -2401,6 +2636,18 @@ func ddysChaptersFromJSON(body, base, id, detailURL string) []Chapter {
 					continue
 				}
 				if text, isText := child.(string); isText {
+					// TVBox-style play list under a sources key:
+					// {"play_list": "第01集$url#第02集$url"}.
+					if pairs := ddysParsePlayListString(text); len(pairs) > 0 {
+						listLine := childLine
+						if _, isLine := ddysLineLabelName(key); isLine {
+							listLine = key
+						}
+						for _, pair := range pairs {
+							add(pair[0], listLine, pair[1])
+						}
+						continue
+					}
 					// {"第1集": "https://.../1.m3u8"} map form.
 					if !ddysGenericJSONKey(key) &&
 						(ddysEpisodeLabelish(key) || ddysIsMediaURL(ddysResolveCandidateURL(base, text))) {
@@ -2413,6 +2660,12 @@ func ddysChaptersFromJSON(body, base, id, detailURL string) []Chapter {
 		case []any:
 			for _, child := range item {
 				if text, isText := child.(string); isText {
+					if pairs := ddysParsePlayListString(text); len(pairs) > 0 {
+						for _, pair := range pairs {
+							add(pair[0], line, pair[1])
+						}
+						continue
+					}
 					if ddysIsMediaURL(ddysResolveCandidateURL(base, text)) {
 						add("", line, text)
 					}
@@ -2465,9 +2718,23 @@ func ddysParseEpisodeLabel(label string) (episode int, line string, pureLine boo
 		line = adultClean(token)
 		stripped = adultClean(strings.Trim(
 			ddysLineTokenPat.ReplaceAllString(label, " "), " :：-·|/"))
-		if stripped == "" {
+	}
+	// A quality token left beside the episode （播放源 2 (1080P)
+	// 第01集 already loses it with the line token; "(1080P) 第01集"
+	// and "第01集 1080P" do not) is resolution, not an episode:
+	// ikanbotEpisodeOrder would otherwise read 1080 as the episode
+	// and merge every episode of the line into one chapter.
+	if cleaned := adultClean(strings.Trim(
+		ddysQualityTokenPat.ReplaceAllString(stripped, " "), " :：-·|/()[]【】")); cleaned != "" {
+		stripped = cleaned
+	} else if line != "" {
+		return 0, line, true, ""
+	}
+	if stripped == "" {
+		if line != "" {
 			return 0, line, true, ""
 		}
+		return 0, "", false, ""
 	}
 	return ikanbotEpisodeOrder(stripped, 0), line, false, stripped
 }
@@ -3241,18 +3508,25 @@ func ddysChaptersFromDetailHTML(body string, document *htmlnet.Node, base, id, d
 		if href == "" {
 			continue
 		}
-		label := firstNonEmpty(providerHTMLAttr(anchor, "title"), providerHTMLText(anchor))
+		label := firstNonEmpty(providerHTMLAttr(anchor, "title"),
+			providerHTMLAttr(anchor, "aria-label"), providerHTMLText(anchor))
 		add(label, href)
 	}
 	for _, node := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
 		return node.Type == htmlnet.ElementNode
 	}) {
-		for _, attr := range []string{"data-url", "data-src", "data-play", "data-hls", "data-video"} {
+		for _, attr := range []string{
+			"data-url", "data-src", "data-play", "data-hls", "data-video",
+			"data-href", "data-link", "data-play-url", "data-episode-url",
+			"data-watch-url", "data-stream-url",
+		} {
 			raw := providerHTMLAttr(node, attr)
 			if raw == "" {
 				continue
 			}
 			label := firstNonEmpty(providerHTMLAttr(node, "data-name"),
+				providerHTMLAttr(node, "data-title"),
+				providerHTMLAttr(node, "aria-label"),
 				providerHTMLAttr(node, "title"), providerHTMLText(node))
 			if episode := firstNonEmpty(providerHTMLAttr(node, "data-episode"),
 				providerHTMLAttr(node, "data-ep")); episode != "" {

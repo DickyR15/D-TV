@@ -1261,6 +1261,32 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Widget _overview(Drama drama) {
     final colors = Theme.of(context).colorScheme;
+    // The no-online-source warning renders exactly once (below,
+    // from the detail warning). It must not also appear as a tag
+    // chip, in the synopsis, or in the 又名 line — stale cached
+    // dramas can still carry it in tags/description, so strip it
+    // here as well as in the provider (Chen, 2026-12-20:
+    // 他鄉的童年 warning 重複出現在標籤與簡介).
+    const noOnlineWarning = '目前沒有線上播放來源';
+    final visibleTags = drama.tags
+        .where((tag) => !tag.contains(noOnlineWarning))
+        .toList();
+    final visibleDescription = drama.description
+        .split('\n')
+        .map(
+          (line) => line
+              .replaceAll('$noOnlineWarning（站方可能僅提供網盤資源）', '')
+              .replaceAll(noOnlineWarning, '')
+              .replaceAll('又名： / ', '又名：')
+              .trim(),
+        )
+        .where((line) => line.isNotEmpty && line != '又名：')
+        .join('\n');
+    final detailWarning = _detail?.warning.isNotEmpty == true
+        ? _detail!.warning
+        : drama.tags.any((tag) => tag.contains(noOnlineWarning))
+        ? '$noOnlineWarning（站方可能僅提供網盤資源）'
+        : '';
     final meta = [
       SourceSite.byId(drama.source).name,
       if (!_isIkanbotMovie(drama) &&
@@ -1312,17 +1338,6 @@ class _DetailScreenState extends State<DetailScreen> {
                         style: TextStyle(color: colors.onSurfaceVariant),
                       ),
                     ),
-                  if (drama.tags.contains('目前沒有線上播放來源'))
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        '目前沒有線上播放來源（站方可能僅提供網盤資源）',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
                   if (drama.source == 'huangdou')
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
@@ -1358,14 +1373,14 @@ class _DetailScreenState extends State<DetailScreen> {
               style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
             ),
           ),
-        if (drama.tags.isNotEmpty)
+        if (visibleTags.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 12),
             child: Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [
-                for (final tag in drama.tags.take(12))
+                for (final tag in visibleTags.take(12))
                   DecoratedBox(
                     decoration: BoxDecoration(
                       color: colors.surfaceContainerHighest,
@@ -1385,18 +1400,18 @@ class _DetailScreenState extends State<DetailScreen> {
               ],
             ),
           ),
-        if (drama.description.trim().isNotEmpty) ...[
+        if (visibleDescription.trim().isNotEmpty) ...[
           const SizedBox(height: 12),
           Text(
-            uiTraditional(drama.description),
+            uiTraditional(visibleDescription),
             style: TextStyle(color: colors.onSurfaceVariant, height: 1.6),
           ),
         ],
-        if (_detail?.warning.isNotEmpty == true)
+        if (detailWarning.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              uiTraditional(_detail!.warning),
+              uiTraditional(detailWarning),
               style: TextStyle(color: colors.error),
             ),
           ),

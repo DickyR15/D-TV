@@ -1506,9 +1506,18 @@ void main() {
       int messageGeneration = 0,
       required int resolveGeneration,
       String kind = 'stream',
+      String streamUrl = '',
+      String requestHost = '',
+      int capturedAtMs = 3000,
+      int playStartedAtMs = 1000,
+      int detailNavCompletedAtMs = 2000,
+      int requestStartedAtMs = 0,
+      bool serverAjax = false,
+      int serverClickedAtMs = 0,
     }) => verificationGuardAccepts(
       kind: kind,
       origin: origin,
+      sourceId: detailUrl.contains('jable.tv') ? 'jable' : 'supjav',
       pageHost: pageHost,
       pagePath: pagePath,
       stage: stage,
@@ -1516,6 +1525,14 @@ void main() {
       embedHost: embedHost,
       messageGeneration: messageGeneration,
       resolveGeneration: resolveGeneration,
+      streamUrl: streamUrl,
+      requestHost: requestHost,
+      capturedAtMs: capturedAtMs,
+      playStartedAtMs: playStartedAtMs,
+      detailNavCompletedAtMs: detailNavCompletedAtMs,
+      requestStartedAtMs: requestStartedAtMs,
+      serverAjax: serverAjax,
+      serverClickedAtMs: serverClickedAtMs,
     );
 
     test('supjav A -> jable B -> supjav C never cross-pollute', () {
@@ -1539,6 +1556,9 @@ void main() {
         ),
         isFalse,
       );
+      // Ambient detail-page fetch hls is always rejected; only a
+      // SERVER-click AJAX answer (request after the click) or a
+      // fetch of the embed line itself may carry supjav's stream.
       expect(
         accepts(
           origin: 'fetch',
@@ -1549,6 +1569,35 @@ void main() {
           embedHost: 'playrandom.click',
           messageGeneration: 1,
           resolveGeneration: 1,
+        ),
+        isFalse,
+      );
+      expect(
+        accepts(
+          origin: 'fetch',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/111.html',
+          stage: 'detail',
+          detailUrl: detailA,
+          messageGeneration: 1,
+          resolveGeneration: 1,
+          serverAjax: true,
+          serverClickedAtMs: 2500,
+          requestStartedAtMs: 2600,
+        ),
+        isTrue,
+      );
+      expect(
+        accepts(
+          origin: 'fetch',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/111.html',
+          stage: 'fetch',
+          detailUrl: detailA,
+          embedHost: 'playrandom.click',
+          messageGeneration: 1,
+          resolveGeneration: 1,
+          requestHost: 'playrandom.click',
         ),
         isTrue,
       );
@@ -1677,6 +1726,396 @@ void main() {
         ),
         isFalse,
       );
+    });
+
+    // Chen 2026-12-20 log sequence: Jable dsod-169 -> dsod-151
+    // (late edge-hls capture 0.1s after play-start) -> idpc-012 ->
+    // ebwh-363 -> supjav, every play gen=1, and dsod-151's stream
+    // played for all of them. Five consecutive cross-source plays
+    // with late captures / replayed old messages must never cross.
+    test('five sequential plays jable x3 -> supjav x2 never cross', () {
+      final plays =
+          <
+            ({
+              String sourceId,
+              String detailUrl,
+              String pageHost,
+              String pagePath,
+              String ownStream,
+            })
+          >[
+            (
+              sourceId: 'jable',
+              detailUrl: 'https://jable.tv/videos/dsod-169/',
+              pageHost: 'jable.tv',
+              pagePath: '/videos/dsod-169/',
+              ownStream: 'https://edge-hls.growcdnssedge.com/hls/dsod-169.m3u8',
+            ),
+            (
+              sourceId: 'jable',
+              detailUrl: 'https://jable.tv/videos/dsod-151/',
+              pageHost: 'jable.tv',
+              pagePath: '/videos/dsod-151/',
+              ownStream: 'https://edge-hls.growcdnssedge.com/hls/dsod-151.m3u8',
+            ),
+            (
+              sourceId: 'jable',
+              detailUrl: 'https://jable.tv/videos/idpc-012/',
+              pageHost: 'jable.tv',
+              pagePath: '/videos/idpc-012/',
+              ownStream: 'https://edge-hls.growcdnssedge.com/hls/idpc-012.m3u8',
+            ),
+            (
+              sourceId: 'supjav',
+              detailUrl: 'https://supjav.com/zh/111.html',
+              pageHost: 'supjav.com',
+              pagePath: '/zh/111.html',
+              ownStream: 'https://cdn.example.com/supjav/111.m3u8',
+            ),
+            (
+              sourceId: 'supjav',
+              detailUrl: 'https://supjav.com/zh/222.html',
+              pageHost: 'supjav.com',
+              pagePath: '/zh/222.html',
+              ownStream: 'https://cdn.example.com/supjav/222.m3u8',
+            ),
+          ];
+
+      var previousGen = 0;
+      // The leaking capture: dsod-151's stream, posted late with
+      // its request-start generation, replayed into every later
+      // play exactly as the log showed.
+      ({int gen, int capturedAtMs, String stream})? leaked;
+      for (var i = 0; i < plays.length; i++) {
+        final play = plays[i];
+        final gen = verificationNextResolveGeneration();
+        expect(
+          gen,
+          greaterThan(previousGen),
+          reason: 'generation is global monotonic across plays',
+        );
+        previousGen = gen;
+        final playStart = 100000 + i * 100000;
+        final navDone = playStart + 2000;
+
+        String? decide({
+          required int messageGeneration,
+          required int capturedAtMs,
+          required String origin,
+          required String streamUrl,
+          String? pageHost,
+          String? pagePath,
+          String stage = 'detail',
+          String embedHost = '',
+          String requestHost = '',
+          bool serverAjax = false,
+          int serverClickedAtMs = 0,
+          int requestStartedAtMs = 0,
+          int navCompletedAtMs = -1,
+        }) => verificationGuardRejection(
+          kind: 'stream',
+          origin: origin,
+          sourceId: play.sourceId,
+          pageHost: pageHost ?? play.pageHost,
+          pagePath: pagePath ?? play.pagePath,
+          stage: stage,
+          detailUrl: play.detailUrl,
+          embedHost: embedHost,
+          messageGeneration: messageGeneration,
+          resolveGeneration: gen,
+          streamUrl: streamUrl,
+          requestHost: requestHost,
+          capturedAtMs: capturedAtMs,
+          playStartedAtMs: playStart,
+          detailNavCompletedAtMs: navCompletedAtMs < 0
+              ? navDone
+              : navCompletedAtMs,
+          requestStartedAtMs: requestStartedAtMs,
+          serverAjax: serverAjax,
+          serverClickedAtMs: serverClickedAtMs,
+        );
+
+        // Replay of the previous title's late capture (old rid,
+        // fresh arrival time): stale-gen, never this play's stream.
+        if (leaked != null) {
+          expect(
+            decide(
+              messageGeneration: leaked.gen,
+              capturedAtMs: navDone + 100,
+              origin: 'fetch',
+              streamUrl: leaked.stream,
+            ),
+            'stale-gen',
+            reason: 'play $i replayed previous capture',
+          );
+          // Same leak retagged with the current rid (the old bug:
+          // response-time rid) still cannot cross: Jable fetch
+          // streams must carry this slug, supjav rejects the
+          // Jable CDN outright.
+          expect(
+            decide(
+              messageGeneration: gen,
+              capturedAtMs: navDone + 100,
+              origin: 'fetch',
+              streamUrl: leaked.stream,
+            ),
+            play.sourceId == 'supjav' ? 'foreign-cdn' : 'wrong-slug',
+            reason: 'play $i retagged previous capture',
+          );
+        }
+        // Untagged reports never count.
+        expect(
+          decide(
+            messageGeneration: 0,
+            capturedAtMs: navDone + 100,
+            origin: 'dom',
+            streamUrl: play.ownStream,
+          ),
+          'stale-gen',
+        );
+        // Capture from before this detail navigation completed
+        // (alreadyLoaded previous page still posting): before-nav.
+        expect(
+          decide(
+            messageGeneration: gen,
+            capturedAtMs: navDone - 100,
+            origin: 'dom',
+            streamUrl: play.ownStream,
+          ),
+          'before-nav',
+        );
+        expect(
+          decide(
+            messageGeneration: gen,
+            capturedAtMs: navDone + 100,
+            origin: 'dom',
+            streamUrl: play.ownStream,
+            navCompletedAtMs: 0,
+          ),
+          'before-nav',
+        );
+        // Wrong-slug page fetch (previous detail still live).
+        expect(
+          decide(
+            messageGeneration: gen,
+            capturedAtMs: navDone + 100,
+            origin: 'fetch',
+            streamUrl: play.ownStream,
+            pagePath: play.sourceId == 'jable'
+                ? '/videos/zzz-999/'
+                : '/zh/999.html',
+          ),
+          'wrong-slug',
+        );
+
+        // This play's own stream, by its legitimate route only.
+        if (play.sourceId == 'jable') {
+          // hlsUrl from this slug's detail DOM.
+          expect(
+            decide(
+              messageGeneration: gen,
+              capturedAtMs: navDone + 300,
+              origin: 'dom',
+              streamUrl: play.ownStream,
+            ),
+            isNull,
+            reason: 'play $i own hlsUrl',
+          );
+          // Fetch capture carrying this slug.
+          expect(
+            decide(
+              messageGeneration: gen,
+              capturedAtMs: navDone + 300,
+              origin: 'fetch',
+              streamUrl: play.ownStream,
+            ),
+            isNull,
+          );
+        } else {
+          // Ambient detail fetch/dom hls always rejected, even
+          // after a SERVER click if the request predates it.
+          expect(
+            decide(
+              messageGeneration: gen,
+              capturedAtMs: navDone + 300,
+              origin: 'fetch',
+              streamUrl: play.ownStream,
+            ),
+            'detail-fetch-hls',
+          );
+          expect(
+            decide(
+              messageGeneration: gen,
+              capturedAtMs: navDone + 300,
+              origin: 'dom',
+              streamUrl: play.ownStream,
+            ),
+            'detail-dom-hls',
+          );
+          expect(
+            decide(
+              messageGeneration: gen,
+              capturedAtMs: navDone + 300,
+              origin: 'fetch',
+              streamUrl: play.ownStream,
+              serverAjax: true,
+              serverClickedAtMs: navDone + 200,
+              requestStartedAtMs: navDone + 100,
+            ),
+            'detail-fetch-hls',
+            reason: 'request started before the SERVER click',
+          );
+          // SERVER AJAX answer and embed navigation are the
+          // legitimate supjav routes.
+          expect(
+            decide(
+              messageGeneration: gen,
+              capturedAtMs: navDone + 300,
+              origin: 'fetch',
+              streamUrl: play.ownStream,
+              serverAjax: true,
+              serverClickedAtMs: navDone + 200,
+              requestStartedAtMs: navDone + 250,
+            ),
+            isNull,
+            reason: 'play $i own SERVER AJAX stream',
+          );
+          expect(
+            decide(
+              messageGeneration: gen,
+              capturedAtMs: navDone + 300,
+              origin: 'dom',
+              streamUrl: play.ownStream,
+              pageHost: 'playrandom.click',
+              pagePath: '/embed/x',
+              stage: 'navigate',
+              embedHost: 'playrandom.click',
+            ),
+            isNull,
+          );
+        }
+
+        if (i == 1) {
+          leaked = (
+            gen: gen,
+            capturedAtMs: navDone + 100,
+            stream: play.ownStream,
+          );
+        }
+      }
+    });
+
+    test('guard script tags request-start identity and resets', () {
+      final script = verificationGuardScript(
+        humanVerificationConfigs['jable']!,
+      );
+      // Timestamp + request-start meta on every report.
+      expect(script, contains('ts: Date.now()'));
+      expect(script, contains('requestMeta'));
+      expect(script, contains('serverAjax'));
+      expect(script, contains('reqAt'));
+      // Play-start / nav-complete reset clears captured state.
+      expect(script, contains('__dtvGuardReset'));
+      expect(script, contains('seenStream.clear()'));
+      expect(script, contains('seenEmbed.clear()'));
+      expect(verificationGuardResetScript(7), contains('__dtvGuardReset(7)'));
+      // SERVER click stamps its time/gen for the AJAX binding.
+      expect(
+        verificationServerClickScript(0),
+        contains('__dtvServerClickAt = Date.now()'),
+      );
+      // Fetch-parse results carry generation + embed host.
+      final fetch = verificationFetchParseScript(
+        'https://playrandom.click/embed/1',
+      );
+      expect(fetch, contains('rid: window.__dtvResolveId'));
+      expect(fetch, contains('reqHost'));
+    });
+  });
+  group('2026-12-20 restricted batch', () {
+    test('native and verification sources are restricted', () {
+      for (final id in [
+        'xmorex', 'sex8zy', 'hsck',
+        'getav', '5lxtv', 'javrate', 'huaduys', 'xo',
+      ]) {
+        expect(SourceSite.isRestricted(id), isTrue, reason: id);
+        expect(SourceSite.byId(id).adult, isTrue, reason: id);
+        expect(
+          SourceSite.byId(id).contentKind,
+          SourceContentKind.restricted,
+          reason: id,
+        );
+        expect(SourceSite.byId(id).pagedSearch, isTrue, reason: id);
+      }
+      // hsck coexists with hsck123 as a different source.
+      expect(SourceSite.byId('hsck').id, isNot(SourceSite.byId('hsck123').id));
+    });
+
+    test('verification batch registry seeds and host allowlist', () {
+      final seeds = {
+        'getav': ['最新更新', '中文字幕', '4K', '無碼', '新作'],
+        '5lxtv': ['最新日本AV', '中文字幕A片', '無碼片', '本土國產', 'FC2素人'],
+        'javrate': ['最新更新', '中文字幕', '無碼破解', '國產AV'],
+        'huaduys': ['全部'],
+        'xo': ['最新上傳', '最受歡迎', '字幕'],
+      };
+      seeds.forEach((id, names) {
+        expect(sourceNeedsHumanVerification(id), isTrue, reason: id);
+        final config = humanVerificationConfigs[id]!;
+        expect(
+          config.categories.map((c) => c.name).toList(),
+          names,
+          reason: id,
+        );
+        // Only the site's own domain (plus challenge host).
+        expect(config.hostAllowed(Uri.parse(config.url).host), isTrue);
+        expect(config.hostAllowed('evil.example'), isFalse, reason: id);
+        expect(config.hostAllowed('challenges.cloudflare.com'), isTrue);
+      });
+    });
+
+    test('generic category extraction replaces the seed', () {
+      final config = humanVerificationConfigs['getav']!;
+      final site = verificationSiteCategories(config, [
+        {'name': '中文字幕', 'url': 'https://getav.net/zh-TW/chinese-subtitle'},
+        {'name': '4K', 'url': 'https://getav.net/zh-TW/4k'},
+        {'name': '無碼', 'url': 'https://getav.net/zh-TW/uncensored'},
+        // Detail/search/sort/external rows never become chips.
+        {'name': '作品', 'url': 'https://getav.net/zh-TW/videos/ABC-123'},
+        {'name': '搜尋', 'url': 'https://getav.net/zh-TW/search?q=x'},
+        {'name': '熱度優先', 'url': 'https://getav.net/zh-TW/4k?sort_by=hot'},
+        {'name': '外站', 'url': 'https://evil.example/zh-TW/4k'},
+      ]);
+      expect(site.map((c) => c.name).toList(), ['中文字幕', '4K', '無碼']);
+      // MacCMS type listings keep their long shape.
+      final huaduys = humanVerificationConfigs['huaduys']!;
+      expect(
+        verificationIsCategoryUrl(
+          huaduys,
+          'https://skbf.huaduys.vip/index.php/vod/type/id/1.html',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationIsCategoryUrl(
+          huaduys,
+          'https://skbf.huaduys.vip/index.php/vod/detail/id/9.html',
+        ),
+        isFalse,
+      );
+    });
+
+    test('saved card path rebuilds verbatim, bare slug uses template', () {
+      final getav = humanVerificationConfigs['getav']!;
+      expect(
+        getav.detailUrl('zh-TW/videos/ABC-123'),
+        'https://getav.net/zh-TW/videos/ABC-123',
+      );
+      expect(
+        getav.detailUrl('ABC-123'),
+        'https://getav.net/zh-TW/videos/ABC-123',
+      );
+      expect(getav.searchUrl('ABC 123'), contains('ABC+123'));
     });
   });
 }

@@ -101,6 +101,13 @@ class HumanVerificationConfig {
         slug = 'video/$slug';
       }
     }
+    // Generic verification sources save the card's full site path
+    // as the id; rebuilding it verbatim on the source host is the
+    // only shape known to be right, so the template below serves
+    // bare slugs only.
+    if (sourceId != 'jable' && sourceId != 'supjav' && slug.contains('/')) {
+      return Uri.parse(url).resolve('/$slug').toString();
+    }
     if (detailUrlTemplate.isNotEmpty) {
       return detailUrlTemplate.replaceAll('{id}', slug);
     }
@@ -203,6 +210,83 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     ],
     searchUrlTemplate: 'https://jable.tv/search/?q={q}',
     detailUrlTemplate: 'https://jable.tv/videos/{id}/',
+  ),
+  // 2026-12-20 batch (Chen). Category names below are seeds only:
+  // their URL shapes are unconfirmed from the build network, so
+  // every seed points at the landing listing and the site's own
+  // navigation links extracted inside the verified WebView
+  // (verificationSiteCategories) replace names/order/URLs on first
+  // catalog load. Search/detail templates are reasonable shapes,
+  // likewise untested; saved card paths rebuild verbatim (see
+  // detailUrl). Hosts allow only the site's own domain.
+  'getav': HumanVerificationConfig(
+    sourceId: 'getav',
+    name: 'GetAV',
+    url: 'https://getav.net/zh-TW',
+    hosts: ['getav.net'],
+    categories: [
+      HumanVerificationCategory('最新更新', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('中文字幕', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('4K', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('無碼', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('新作', 'https://getav.net/zh-TW'),
+    ],
+    // Untested shapes; detail /zh-TW/videos/{番號} per Chen.
+    searchUrlTemplate: 'https://getav.net/zh-TW/search?q={q}',
+    detailUrlTemplate: 'https://getav.net/zh-TW/videos/{id}',
+  ),
+  '5lxtv': HumanVerificationConfig(
+    sourceId: '5lxtv',
+    name: '5lxtv',
+    url: 'https://5lxtv.com/',
+    hosts: ['5lxtv.com'],
+    categories: [
+      HumanVerificationCategory('最新日本AV', 'https://5lxtv.com/'),
+      HumanVerificationCategory('中文字幕A片', 'https://5lxtv.com/'),
+      HumanVerificationCategory('無碼片', 'https://5lxtv.com/'),
+      HumanVerificationCategory('本土國產', 'https://5lxtv.com/'),
+      HumanVerificationCategory('FC2素人', 'https://5lxtv.com/'),
+    ],
+    searchUrlTemplate: 'https://5lxtv.com/search?q={q}',
+    detailUrlTemplate: 'https://5lxtv.com/video/{id}',
+  ),
+  'javrate': HumanVerificationConfig(
+    sourceId: 'javrate',
+    name: 'javrate',
+    url: 'https://www.javrate.com/',
+    hosts: ['javrate.com'],
+    categories: [
+      HumanVerificationCategory('最新更新', 'https://www.javrate.com/'),
+      HumanVerificationCategory('中文字幕', 'https://www.javrate.com/'),
+      HumanVerificationCategory('無碼破解', 'https://www.javrate.com/'),
+      HumanVerificationCategory('國產AV', 'https://www.javrate.com/'),
+    ],
+    searchUrlTemplate: 'https://www.javrate.com/search?q={q}',
+    detailUrlTemplate: 'https://www.javrate.com/video/{id}',
+  ),
+  'huaduys': HumanVerificationConfig(
+    sourceId: 'huaduys',
+    name: 'huaduys',
+    url: 'https://skbf.huaduys.vip/',
+    hosts: ['huaduys.vip'],
+    categories: [
+      HumanVerificationCategory('全部', 'https://skbf.huaduys.vip/'),
+    ],
+    searchUrlTemplate: 'https://skbf.huaduys.vip/search?q={q}',
+    detailUrlTemplate: 'https://skbf.huaduys.vip/video/{id}',
+  ),
+  'xo': HumanVerificationConfig(
+    sourceId: 'xo',
+    name: 'xo',
+    url: 'https://xojav.tv/',
+    hosts: ['xojav.tv'],
+    categories: [
+      HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
+      HumanVerificationCategory('最受歡迎', 'https://xojav.tv/'),
+      HumanVerificationCategory('字幕', 'https://xojav.tv/'),
+    ],
+    searchUrlTemplate: 'https://xojav.tv/search?q={q}',
+    detailUrlTemplate: 'https://xojav.tv/video/{id}',
   ),
 };
 

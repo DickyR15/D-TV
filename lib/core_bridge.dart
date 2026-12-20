@@ -146,7 +146,15 @@ abstract class AppRepository {
   /// WebView only; a core preload would fail against the verification
   /// wall (Chen 2026-12-20 log) and must not be attempted.
   String? preloadUnavailableReason(Drama drama) =>
-      const {'supjav', 'jable'}.contains(drama.source)
+      const {
+        'supjav',
+        'jable',
+        'getav',
+        '5lxtv',
+        'javrate',
+        'huaduys',
+        'xo',
+      }.contains(drama.source)
       ? '人工驗證片源在內置瀏覽器解析，不預載'
       : null;
   Future<PlaybackPlan?> preload(

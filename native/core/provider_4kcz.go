@@ -1011,16 +1011,26 @@ func czCoverWithCandidates(covers []string) (string, []string) {
 			candidates = append(candidates, candidate)
 		}
 	}
+	httpOriginal := ""
 	if parsed, err := url.Parse(primary); err == nil && parsed.Scheme == "http" &&
 		parsed.Hostname() != "" && parsed.Hostname() != "localhost" {
 		upgraded := *parsed
 		upgraded.Scheme = "https"
 		primary = upgraded.String()
-		add(covers[0])
+		httpOriginal = covers[0]
+	}
+	// HTTPS candidates before any http one: cover repair tries
+	// candidates in order, and an http URL costs a redirect leg
+	// (or a mixed-content block) per poster on the first screen.
+	for _, cover := range covers[1:] {
+		if strings.HasPrefix(strings.ToLower(cover), "https://") {
+			add(cover)
+		}
 	}
 	for _, cover := range covers[1:] {
 		add(cover)
 	}
+	add(httpOriginal)
 	return primary, candidates
 }
 
@@ -1137,11 +1147,53 @@ func czCardTitle(anchor, container, image *htmlnet.Node, remark string) string {
 			title = strings.TrimSpace(strings.TrimSuffix(title, remark))
 			title = strings.Trim(title, " /|·-")
 		}
+		title = czCleanWorkTitle(title)
 		if czMeaningfulCardTitle(title) {
 			return title
 		}
 	}
 	return ""
+}
+
+// czCleanWorkTitle strips the update/quality/year suffixes the
+// site glues onto card and detail titles （現在就出發 第四季
+// 更新至第10集 / xxx 第二季【HD中字】/ xxx 2025). Season
+// discovery matches an anchored 第N季 title, so a glued suffix
+// silently hid the season chips (Chen, 2026-12-20: 季別沒顯示）.
+// Edition words （加更版/特別篇） are deliberately kept: they are
+// variant editions the season matcher must keep rejecting.
+var czTitleSuffixPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)[\s·|/\-—]*(?:【[^】]{0,24}】|\[[^\]]{0,24}\]|\([^)]{0,24}\))\s*$`),
+	regexp.MustCompile(`(?i)[\s·|/\-—]*(?:更新至第?[0-9]+[集话話期回]|更新到第?[0-9]+[集话話期回]|全[0-9]+[集话話期回]|已完结|已完結|完结|完結)\s*$`),
+	regexp.MustCompile(`(?i)[\s·|/\-—]*(?:HD中字|HD|1080P|720P|4K|蓝光|藍光|高清|超清|中字|国语|國語|粤语|粵語)\s*$`),
+	regexp.MustCompile(`[\s·|/\-—]*(?:19|20)[0-9]{2}\s*$`),
+}
+
+func czCleanWorkTitle(title string) string {
+	title = adultClean(title)
+	for {
+		cleaned := title
+		for _, pattern := range czTitleSuffixPatterns {
+			// A bracketed suffix is only chrome when its content
+			// is quality/update/year wording; a bracketed part of
+			// a real title （xxx【下】) stays.
+			if match := pattern.FindString(cleaned); match != "" {
+				inner := strings.Trim(match, " \t·|/-—【】[]()")
+				if strings.ContainsAny(match, "【[(") &&
+					!czRemarkPattern.MatchString(inner) &&
+					!czYearPattern.MatchString(inner) &&
+					inner != "HD" && inner != "4K" {
+					continue
+				}
+				cleaned = adultClean(pattern.ReplaceAllString(cleaned, ""))
+			}
+		}
+		cleaned = strings.Trim(cleaned, " /|·-—")
+		if cleaned == title || cleaned == "" {
+			return title
+		}
+		title = cleaned
+	}
 }
 
 func czHasMorePages(body string, page, parsedItemCount int) bool {
@@ -1176,6 +1228,18 @@ type czCatalogAttempt struct {
 // parsed empty. The common case still costs exactly one request:
 // the first attempt that parses to cards wins.
 func czCatalogAttempts(addresses []string) []czCatalogAttempt {
+	return czCatalogAttemptsFor(addresses, false)
+}
+
+// czCatalogAttemptsFor is czCatalogAttempts with a search order:
+// a search has many same-host parameter variants, and walking all
+// of them with the mobile agent before ever trying the desktop
+// layout / twin host burned the irrelevant-listing budget and
+// season discovery silently found nothing. Search therefore tries
+// the first three mobile variants (rule form, simplified query,
+// compact query), then desktop + twin, then the remaining
+// parameter variants, then the backup host.
+func czCatalogAttemptsFor(addresses []string, search bool) []czCatalogAttempt {
 	var attempts []czCatalogAttempt
 	seen := map[string]bool{}
 	add := func(address, userAgent string) {
@@ -1185,18 +1249,37 @@ func czCatalogAttempts(addresses []string) []czCatalogAttempt {
 			attempts = append(attempts, czCatalogAttempt{address, userAgent})
 		}
 	}
-	for _, address := range addresses {
-		add(address, czUserAgent)
-	}
 	main := addresses
 	if len(main) > 2 {
 		main = main[:2]
 	}
-	for _, address := range main {
-		add(czAltHostAddress(address), czUserAgent)
-	}
-	for _, address := range main {
-		add(address, adultUserAgent)
+	if search {
+		head := addresses
+		if len(head) > 3 {
+			head = head[:3]
+		}
+		for _, address := range head {
+			add(address, czUserAgent)
+		}
+		for _, address := range main {
+			add(address, adultUserAgent)
+		}
+		for _, address := range main {
+			add(czAltHostAddress(address), czUserAgent)
+		}
+		for _, address := range addresses {
+			add(address, czUserAgent)
+		}
+	} else {
+		for _, address := range addresses {
+			add(address, czUserAgent)
+		}
+		for _, address := range main {
+			add(czAltHostAddress(address), czUserAgent)
+		}
+		for _, address := range main {
+			add(address, adultUserAgent)
+		}
 	}
 	for _, address := range main {
 		add(czAltHostAddress(address), adultUserAgent)
@@ -1238,8 +1321,164 @@ var czCatalogMu sync.Mutex
 // of an error. Fallback only: a fresh walk always runs first.
 var czCatalogSuccessCache = struct {
 	sync.Mutex
-	entries map[string]czCatalogCacheEntry
-}{entries: map[string]czCatalogCacheEntry{}}
+	entries    map[string]czCatalogCacheEntry
+	refreshing map[string]bool
+	loadedFor  string
+}{
+	entries:    map[string]czCatalogCacheEntry{},
+	refreshing: map[string]bool{},
+}
+
+const (
+	czCatalogCacheFileName = "cz_catalog_cache.json"
+	// Instant stale-while-revalidate window for the first screen;
+	// older entries still serve as the error fallback (no red
+	// banner over a usable cached catalog) up to the max age.
+	czCatalogSWRMaxAge   = 24 * time.Hour
+	czCatalogCacheMaxAge = 7 * 24 * time.Hour
+)
+
+// czEnsureCatalogCacheLoaded restores the persisted last-successful
+// category pages once per data directory. The in-memory cache
+// alone meant every cold start paid the full attempt-matrix walk
+// before the first poster, and a WAF refusal then showed an error
+// banner over the app-level cached catalog (Chen, 2026-12-20:
+// 第一次海報慢、錯誤紅 banner 但下方有快取目錄）. Entries are
+// re-validated on load; anything malformed is dropped.
+func (d *Downloader) czEnsureCatalogCacheLoaded() {
+	if d == nil || strings.TrimSpace(d.cfg.dataDir) == "" {
+		return
+	}
+	path := filepath.Join(d.cfg.dataDir, czCatalogCacheFileName)
+	czCatalogSuccessCache.Lock()
+	if czCatalogSuccessCache.loadedFor == path {
+		czCatalogSuccessCache.Unlock()
+		return
+	}
+	czCatalogSuccessCache.loadedFor = path
+	czCatalogSuccessCache.Unlock()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var file struct {
+		Version int `json:"version"`
+		Entries map[string]struct {
+			Items   []Drama `json:"items"`
+			HasMore bool    `json:"hasMore"`
+			At      int64   `json:"at"`
+		} `json:"entries"`
+	}
+	if json.Unmarshal(body, &file) != nil {
+		return
+	}
+	czCatalogSuccessCache.Lock()
+	defer czCatalogSuccessCache.Unlock()
+	for key, entry := range file.Entries {
+		if len(czCatalogSuccessCache.entries) >= 64 {
+			break
+		}
+		if _, exists := czCatalogSuccessCache.entries[key]; exists {
+			continue
+		}
+		at := time.Unix(entry.At, 0)
+		if entry.At <= 0 || time.Since(at) > czCatalogCacheMaxAge ||
+			len(entry.Items) == 0 || len(entry.Items) > 200 {
+			continue
+		}
+		parts := strings.Split(key, "|")
+		if len(parts) != 3 || !validCZCategory(parts[2]) {
+			continue
+		}
+		if page, pageErr := strconv.Atoi(parts[1]); pageErr != nil || page < 1 {
+			continue
+		}
+		items := make([]Drama, 0, len(entry.Items))
+		valid := true
+		for _, item := range entry.Items {
+			if item.Source != sourceCZ || !validCZID(item.SourceID) ||
+				item.ID != providerDramaID(sourceCZ, item.SourceID) ||
+				strings.TrimSpace(item.DisplayTitle()) == "" {
+				valid = false
+				break
+			}
+			if cover, _ := item.Cover.(string); cover != "" {
+				parsed, parseErr := url.Parse(cover)
+				if parseErr != nil || parsed.User != nil ||
+					(parsed.Scheme != "https" && parsed.Scheme != "http") {
+					item.Cover, item.CoverURL = "", ""
+				}
+			}
+			if len(item.CoverCandidates) > 6 {
+				item.CoverCandidates = item.CoverCandidates[:6]
+			}
+			items = append(items, item)
+		}
+		if valid && len(items) > 0 {
+			czCatalogSuccessCache.entries[key] = czCatalogCacheEntry{
+				items: items, hasMore: entry.HasMore, at: at,
+			}
+		}
+	}
+}
+
+// czPersistCatalogCache writes the success cache atomically
+// (tmp + rename, 0600). Best-effort.
+func (d *Downloader) czPersistCatalogCache() {
+	if d == nil || strings.TrimSpace(d.cfg.dataDir) == "" {
+		return
+	}
+	type persistedEntry struct {
+		Items   []Drama `json:"items"`
+		HasMore bool    `json:"hasMore"`
+		At      int64   `json:"at"`
+	}
+	czCatalogSuccessCache.Lock()
+	entries := make(map[string]persistedEntry, len(czCatalogSuccessCache.entries))
+	for key, entry := range czCatalogSuccessCache.entries {
+		if time.Since(entry.at) > czCatalogCacheMaxAge || len(entry.items) == 0 {
+			continue
+		}
+		items := entry.items
+		if len(items) > 200 {
+			items = items[:200]
+		}
+		entries[key] = persistedEntry{
+			Items: append([]Drama(nil), items...), HasMore: entry.hasMore,
+			At: entry.at.Unix(),
+		}
+	}
+	czCatalogSuccessCache.Unlock()
+	body, err := json.Marshal(struct {
+		Version int                       `json:"version"`
+		Entries map[string]persistedEntry `json:"entries"`
+	}{Version: 1, Entries: entries})
+	if err != nil {
+		return
+	}
+	path := filepath.Join(d.cfg.dataDir, czCatalogCacheFileName)
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, body, 0600) != nil {
+		return
+	}
+	if os.Rename(tmp, path) != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// czStoreCatalogCache records one successful category page in
+// memory and on disk.
+func (d *Downloader) czStoreCatalogCache(key string, items []Drama, hasMore bool) {
+	czCatalogSuccessCache.Lock()
+	if len(czCatalogSuccessCache.entries) >= 64 {
+		czCatalogSuccessCache.entries = map[string]czCatalogCacheEntry{}
+	}
+	czCatalogSuccessCache.entries[key] = czCatalogCacheEntry{
+		items: append([]Drama(nil), items...), hasMore: hasMore, at: time.Now(),
+	}
+	czCatalogSuccessCache.Unlock()
+	d.czPersistCatalogCache()
+}
 
 type czCatalogCacheEntry struct {
 	items   []Drama
@@ -1383,6 +1622,7 @@ func (d *Downloader) czPersistDiscoveredPaths() {
 
 func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category, query, base string, jar http.CookieJar) ([]Drama, bool, error) {
 	d.czEnsureDiscoveredPathsLoaded()
+	d.czEnsureCatalogCacheLoaded()
 	// Stale-while-revalidate (Chen 2026-12-20: 點分類載入速度):
 	// a recent successful page returns instantly; a stale one
 	// returns at once and refreshes in the background so the next
@@ -1397,7 +1637,7 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 			if age < 3*time.Minute {
 				return append([]Drama(nil), cached.items...), cached.hasMore, nil
 			}
-			if age < 30*time.Minute {
+			if age < czCatalogSWRMaxAge {
 				go d.czRefreshCatalogCache(page, category, base, jar, key)
 				return append([]Drama(nil), cached.items...), cached.hasMore, nil
 			}
@@ -1421,19 +1661,18 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 		return items, hasMore, err
 	}
 	key := strings.TrimRight(base, "/") + "|" + strconv.Itoa(page) + "|" + strings.TrimSpace(category)
-	czCatalogSuccessCache.Lock()
-	defer czCatalogSuccessCache.Unlock()
 	if err == nil && len(items) > 0 {
-		if len(czCatalogSuccessCache.entries) >= 64 {
-			czCatalogSuccessCache.entries = map[string]czCatalogCacheEntry{}
-		}
-		czCatalogSuccessCache.entries[key] = czCatalogCacheEntry{
-			items: append([]Drama(nil), items...), hasMore: hasMore, at: time.Now(),
-		}
+		d.czStoreCatalogCache(key, items, hasMore)
 		return items, hasMore, nil
 	}
 	if err != nil && ctx.Err() == nil {
-		if cached, ok := czCatalogSuccessCache.entries[key]; ok && len(cached.items) > 0 {
+		czCatalogSuccessCache.Lock()
+		cached, ok := czCatalogSuccessCache.entries[key]
+		czCatalogSuccessCache.Unlock()
+		if ok && len(cached.items) > 0 &&
+			time.Since(cached.at) <= czCatalogCacheMaxAge {
+			// A usable cached catalog is shown with no error, so
+			// the UI never puts a red banner over it.
 			d.recordDiagnostic(diagnosticEvent{
 				Level: "warn", Event: "catalog.cache_fallback", Source: sourceCZ,
 				Message: fmt.Sprintf("category=%s page=%d cached_items=%d age_s=%d",
@@ -1448,19 +1687,34 @@ func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category,
 // czRefreshCatalogCache re-walks one category page in the
 // background and replaces its success-cache entry.
 func (d *Downloader) czRefreshCatalogCache(page int, category, base string, jar http.CookieJar, key string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	// One background refresh per page: repeated category taps
+	// must not queue a walk each behind the catalog mutex, where
+	// they would also delay foreground search/season requests.
+	czCatalogSuccessCache.Lock()
+	if czCatalogSuccessCache.refreshing[key] {
+		czCatalogSuccessCache.Unlock()
+		return
+	}
+	czCatalogSuccessCache.refreshing[key] = true
+	czCatalogSuccessCache.Unlock()
+	defer func() {
+		czCatalogSuccessCache.Lock()
+		delete(czCatalogSuccessCache.refreshing, key)
+		czCatalogSuccessCache.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	czCatalogMu.Lock()
+	if !czCatalogMu.TryLock() {
+		// A foreground walk is already running and will store
+		// its result; never queue behind it.
+		return
+	}
 	defer czCatalogMu.Unlock()
 	items, hasMore, err := d.fetchCZCatalogWalk(ctx, page, category, "", base, jar)
 	if err != nil || len(items) == 0 {
 		return
 	}
-	czCatalogSuccessCache.Lock()
-	defer czCatalogSuccessCache.Unlock()
-	czCatalogSuccessCache.entries[key] = czCatalogCacheEntry{
-		items: append([]Drama(nil), items...), hasMore: hasMore, at: time.Now(),
-	}
+	d.czStoreCatalogCache(key, items, hasMore)
 }
 
 // czAggregateSeriesCatalog merges the 電視劇 subcategories that do
@@ -1539,6 +1793,12 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 	var bestPosterless []Drama
 	bestPosterlessHasMore := false
 	posterlessExtra := 0
+	// Host+agent combinations that already answered posterless:
+	// another address form on the same host with the same agent
+	// renders the same layout, so chasing posters through it only
+	// delays the first screen. Skip straight to a different
+	// layout (desktop agent / twin / backup host).
+	posterlessCombos := map[string]bool{}
 	var lastErr error
 	var blockedBody string
 	sawEmpty := false
@@ -1555,7 +1815,7 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 	// 全部/豆瓣Top250 loaded).
 	mainFormFailures := 0
 	discoveryTried := false
-	attempts := czCatalogAttempts(addresses)
+	attempts := czCatalogAttemptsFor(addresses, query != "")
 	for _, attempt := range attempts {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
@@ -1580,6 +1840,9 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 			combo = strings.ToLower(parsed.Hostname()) + "|" + attempt.userAgent
 		}
 		if blockedCombos[combo] {
+			continue
+		}
+		if bestPosterless != nil && posterlessCombos[combo] {
 			continue
 		}
 		if query == "" && !discoveryTried && mainFormFailures >= 2 &&
@@ -1679,6 +1942,7 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 				bestPosterless = items
 				bestPosterlessHasMore = czHasMorePages(body, page, len(items))
 			}
+			posterlessCombos[combo] = true
 			posterlessExtra++
 			continue
 		}
@@ -2727,6 +2991,7 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 			break
 		}
 	}
+	title = czCleanWorkTitle(title)
 	if title == "" {
 		return Drama{}, nil, errors.New("廠長資源詳情頁缺少作品標題")
 	}

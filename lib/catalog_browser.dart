@@ -77,6 +77,14 @@ bool suppressedCategoryChip(String source, String displayName) {
   if (source == 'jable' && const {'jable', 'Jable'}.contains(displayName)) {
     return true;
   }
+  // Same source-name chip suppression for the 2026-12-20 batch.
+  if (const {
+        'xmorex', 'sex8zy', 'hsck', 'getav', '5lxtv', 'javrate',
+        'huaduys', 'xo',
+      }.contains(source) &&
+      displayName.toLowerCase() == source) {
+    return true;
+  }
   // 低端影視/廠長資源 have a fixed native menu; anything else a cached
   // row remembers (the site name 低端影視 as a category, detail 类型
   // genres such as 喜劇/動畫連載, navigation labels) is not a chip.

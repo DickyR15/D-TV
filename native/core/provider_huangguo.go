@@ -106,7 +106,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
 		return true
 	default:
 		return false
@@ -173,6 +173,30 @@ func canonicalProviderSource(source string) string {
 		return sourceCZ
 	case "jable", "jable.tv", "www.jable.tv":
 		return sourceJable
+	case "hsck123", "hsck123.25img.com", "hsck123.26img.com":
+		return sourceHSck123
+	case "123av", "123av.com", "www.123av.com":
+		return sourceAV123
+	case "7mmtv", "7mmtv.sx", "www.7mmtv.sx":
+		return source7MMTV
+	case "rou", "rou.video", "www.rou.video":
+		return sourceRou
+	case "xmorex", "xmorex.com", "www.xmorex.com", "tw.xmorex.com":
+		return sourceXMOREX
+	case "sex8zy", "sex8zy1.com", "www.sex8zy1.com", "sex8zy.com", "www.sex8zy.com":
+		return sourceSex8zy
+	case "hsck", "hsck.la", "www.hsck.la":
+		return sourceHSck
+	case "getav", "getav.net", "www.getav.net":
+		return sourceGetAV
+	case "5lxtv", "5lxtv.com", "www.5lxtv.com":
+		return source5lxtv
+	case "javrate", "javrate.com", "www.javrate.com":
+		return sourceJavrate
+	case "huaduys", "huaduys.vip", "www.huaduys.vip", "skbf.huaduys.vip":
+		return sourceHuaduys
+	case "xo", "xojav.tv", "www.xojav.tv":
+		return sourceXO
 	default:
 		return strings.TrimSpace(source)
 	}
@@ -296,6 +320,9 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 		return drama.DisplayTitle(), chapters, err
 	case sourceChaoliu:
 		drama, chapters, err := d.fetchChaoliuDetail(ctx, sourceID)
+		return drama.DisplayTitle(), chapters, err
+	case sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
+		drama, chapters, err := d.fetchNewSourceDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceMissAV, sourcePPP, sourceMadou, source91Porna:
 		drama, chapters, err := d.fetchAdultDetail(ctx, canonicalProviderSource(source), sourceID)

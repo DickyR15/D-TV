@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Fixtures follow the third-party TVBox rule's documented markup; the
@@ -1546,5 +1547,181 @@ func TestCZSeriesAggregateFromSubcategories(t *testing.T) {
 		context.Background(), 1, "movie_bt/movie_bt_series/dianshiju", "", server.URL, czTestJar(t))
 	if err != nil || len(items) != 2 {
 		t.Fatalf("aggregate = %d items, %v; want deduped subcategory cards", len(items), err)
+	}
+}
+
+// Season chips (Chen, 2026-12-20: 季別沒顯示）: site titles glue
+// update/quality/year suffixes onto the season marker, which the
+// anchored 第N季 matcher then rejects. Card/detail titles must be
+// cleaned of that chrome — but not of edition words （加更版）,
+// which must stay rejected as variant editions.
+func TestCZTitleSuffixCleanupBuildsSeasons(t *testing.T) {
+	for title, want := range map[string]string{
+		"现在就出发 第四季 更新至第10集": "现在就出发 第四季",
+		"现在就出发 第二季【HD中字】":   "现在就出发 第二季",
+		"现在就出发 第三季 2025":    "现在就出发 第三季",
+		"现在就出发 第四季加更版":      "现在就出发 第四季加更版",
+		"範例電影 HD中字":         "範例電影",
+		"1917":              "1917",
+		"斗破苍穹 年番":           "斗破苍穹 年番",
+	} {
+		if got := czCleanWorkTitle(title); got != want {
+			t.Fatalf("czCleanWorkTitle(%q) = %q, want %q", title, got, want)
+		}
+	}
+	body := `<html><body><main>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s1.html"><img data-original="https://img.example.com/s1.jpg" alt="现在就出发 全12集"></a><span class="jidi">全12集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s2.html"><img data-original="https://img.example.com/s2.jpg" alt="现在就出发 第二季【HD中字】"></a><span class="jidi">全12集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s3.html"><img data-original="https://img.example.com/s3.jpg" alt="现在就出发 第三季 2025"></a><span class="jidi">全12集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s4.html"><img data-original="https://img.example.com/s4.jpg" alt="现在就出发 第四季 更新至第10集"></a><span class="jidi">更新至第10集</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/s4x.html"><img data-original="https://img.example.com/s4x.jpg" alt="现在就出发 第四季加更版"></a><span class="jidi">更新至第3集</span></div>
+</main></body></html>`
+	rows := czParseCards(body, czBaseURL)
+	current := nativeDrama{
+		ID: "4kcz:movie_bt/movie_bt_series/s4.html", Source: sourceCZ,
+		SourceID: "movie_bt/movie_bt_series/s4.html", Title: "現在就出發 第四季",
+	}
+	seasons, err := fetchGenericSeriesSeasonsWith(
+		context.Background(), current,
+		func(_ context.Context, page int, _ string) ([]Drama, bool, error) {
+			if page > 1 {
+				return nil, false, nil
+			}
+			return rows, false, nil
+		},
+		func(_ context.Context, _ Drama) (int, error) { return 12, nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seasons) != 4 {
+		t.Fatalf("seasons = %d, want 4 from suffixed titles: %+v (rows %+v)",
+			len(seasons), seasons, rows)
+	}
+	// Search attempts interleave the desktop layout before the
+	// remaining same-host parameter variants, so an irrelevant
+	// mobile listing cannot burn the whole budget before a
+	// different layout is tried.
+	search, err := czCatalogAddressesFrom(czBaseURL, 1, "", "現在就出發")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := czCatalogAttemptsFor(search, true)
+	desktopAt := -1
+	for index, attempt := range attempts {
+		if attempt.userAgent == adultUserAgent {
+			desktopAt = index
+			break
+		}
+	}
+	if desktopAt < 0 || desktopAt > 3 {
+		t.Fatalf("search desktop attempt at %d, want within first 4: %+v",
+			desktopAt, attempts)
+	}
+}
+
+// First-screen posters + error banner (Chen, 2026-12-20): the
+// last successful category page persists across restarts, so a
+// cold start paints from cache instantly and a WAF refusal over
+// that cache returns items with no error (no red banner).
+func TestCZCatalogCachePersistsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	var blocked atomic.Bool
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if blocked.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write([]byte("SafeLine WAF"))
+			return
+		}
+		w.Write([]byte(czGenericCardFixture))
+	}))
+	defer server.Close()
+	downloader := &Downloader{cfg: Config{dataDir: dir}}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/guochanju", "", server.URL, czTestJar(t))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("first catalog = %d items, %v", len(items), err)
+	}
+	// Simulate a restart: drop the in-memory cache, reload from disk.
+	czCatalogSuccessCache.Lock()
+	czCatalogSuccessCache.entries = map[string]czCatalogCacheEntry{}
+	czCatalogSuccessCache.loadedFor = ""
+	czCatalogSuccessCache.Unlock()
+	blocked.Store(true)
+	before := requests.Load()
+	restarted := &Downloader{cfg: Config{dataDir: dir}}
+	cached, _, err := restarted.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/guochanju", "", server.URL, czTestJar(t))
+	if err != nil || len(cached) != 2 {
+		t.Fatalf("restart cached catalog = %d items, %v; want cache with no error",
+			len(cached), err)
+	}
+	if got := requests.Load() - before; got != 0 {
+		t.Fatalf("fresh persisted cache made %d requests, want 0 (instant first screen)", got)
+	}
+	if cover, _ := cached[0].Cover.(string); cover == "" {
+		t.Fatalf("persisted cache lost poster URLs: %+v", cached[0])
+	}
+	// A stale (2h) entry still returns instantly with no error
+	// while the background refresh fails against the WAF.
+	key := server.URL + "|1|movie_bt/movie_bt_series/guochanju"
+	czCatalogSuccessCache.Lock()
+	entry := czCatalogSuccessCache.entries[key]
+	entry.at = time.Now().Add(-2 * time.Hour)
+	czCatalogSuccessCache.entries[key] = entry
+	czCatalogSuccessCache.Unlock()
+	stale, _, err := restarted.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/guochanju", "", server.URL, czTestJar(t))
+	if err != nil || len(stale) != 2 {
+		t.Fatalf("stale SWR catalog = %d items, %v; want instant cache, no banner error",
+			len(stale), err)
+	}
+	// Let the background refresh finish so it cannot hold the
+	// catalog mutex into later tests.
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		czCatalogSuccessCache.Lock()
+		refreshing := czCatalogSuccessCache.refreshing[key]
+		czCatalogSuccessCache.Unlock()
+		if !refreshing {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Posterless-layout chase must jump straight to a different
+// layout instead of re-fetching every address form on the same
+// host with the same agent (first-screen poster speed).
+func TestCZPosterlessChaseSkipsSameLayout(t *testing.T) {
+	textOnly := `<html><body>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/t1.html"><span class="title">文字卡電影一</span></a><span class="jidi">HD</span></div>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/t2.html"><span class="title">文字卡電影二</span></a><span class="jidi">HD</span></div>
+</body></html>`
+	var mu sync.Mutex
+	var agents []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		agents = append(agents, r.Header.Get("User-Agent"))
+		mu.Unlock()
+		if r.Header.Get("User-Agent") == adultUserAgent {
+			w.Write([]byte(czGenericCardFixture))
+			return
+		}
+		w.Write([]byte(textOnly))
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/rj", "", server.URL, czTestJar(t))
+	if err != nil || len(items) == 0 || czCoverCount(items) == 0 {
+		t.Fatalf("posterless chase = %+v, %v; want poster layout", items, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(agents) != 2 || agents[0] != czUserAgent || agents[1] != adultUserAgent {
+		t.Fatalf("posterless chase agents = %v, want [mobile desktop] with no same-layout repeats", agents)
 	}
 }

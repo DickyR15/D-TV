@@ -25,7 +25,8 @@ import (
 // user-passed challenge there is no session and requests fail formally
 // as before — nothing here bypasses the verification wall.
 //
-// Supported sites: supjav and jable. Both use the same Chen flow
+// Supported sites: supjav, jable, and the 2026-12-20 batch
+// (GetAV, 5lxtv, javrate, huaduys, xo). All use the same Chen flow
 // (2026-12-20): selecting the source opens in-app verification and the
 // catalog auto-loads; selecting 全部站源 prompts for unverified sources;
 // there is no settings entry. Catalog/search/detail/playback extraction
@@ -60,6 +61,39 @@ var verificationSites = []verificationSite{
 		name:     jableSiteName,
 		probeURL: jableBaseURL + "/",
 		domains:  []string{"jable.tv"},
+	},
+	// 2026-12-20 batch: only the site's own domain is allowlisted;
+	// catalog/detail/playback extraction runs in the WebView and
+	// shapes are untested from the build network.
+	{
+		source:   sourceGetAV,
+		name:     "GetAV",
+		probeURL: getavBaseURL + "/zh-TW",
+		domains:  []string{"getav.net"},
+	},
+	{
+		source:   source5lxtv,
+		name:     "5lxtv",
+		probeURL: lxtvBaseURL + "/",
+		domains:  []string{"5lxtv.com"},
+	},
+	{
+		source:   sourceJavrate,
+		name:     "javrate",
+		probeURL: javrateBaseURL + "/",
+		domains:  []string{"javrate.com"},
+	},
+	{
+		source:   sourceHuaduys,
+		name:     "huaduys",
+		probeURL: huaduysBaseURL + "/",
+		domains:  []string{"huaduys.vip"},
+	},
+	{
+		source:   sourceXO,
+		name:     "xo",
+		probeURL: xoBaseURL + "/",
+		domains:  []string{"xojav.tv"},
 	},
 }
 

@@ -754,11 +754,24 @@ func TestDDYSRelativeMediaAndNoOnlineMark(t *testing.T) {
 	if len(candidates) != 1 || candidates[0] != "https://ddys.io/hls/abc/index.m3u8?token=x" {
 		t.Fatalf("relative candidates = %v", candidates)
 	}
-	drama := ddysMarkNoOnlineSource(Drama{Title: "陳子昂", Desc: "簡介", Tags: []string{"紀錄片"}})
+	// The warning lives only in Remark (rendered once as the
+	// detail warning); tags/synopsis/又名 never carry it, and a
+	// stale copy that does is cleaned by the mark.
+	drama := ddysMarkNoOnlineSource(Drama{
+		Title: "陳子昂",
+		Desc:  ddysNoOnlineSourceTag + "（站方可能僅提供網盤資源）\n\n又名：" + ddysNoOnlineSourceTag + " / 唐詩流星\n\n簡介",
+		Tags:  []string{ddysNoOnlineSourceTag, "紀錄片"},
+	})
 	if drama.Remark != ddysNoOnlineSourceTag ||
-		len(drama.Tags) == 0 || drama.Tags[0] != ddysNoOnlineSourceTag ||
-		!strings.Contains(drama.Desc, ddysNoOnlineSourceTag) {
+		strings.Contains(drama.Desc, ddysNoOnlineSourceTag) ||
+		!strings.Contains(drama.Desc, "又名：唐詩流星") ||
+		!strings.Contains(drama.Desc, "簡介") {
 		t.Fatalf("marked drama = %+v", drama)
+	}
+	for _, tag := range drama.Tags {
+		if strings.Contains(tag, ddysNoOnlineSourceTag) {
+			t.Fatalf("warning leaked into tags: %v", drama.Tags)
+		}
 	}
 }
 
@@ -965,5 +978,224 @@ func TestDDYSPrefilterKnownVerdicts(t *testing.T) {
 	restarted := &Downloader{cfg: Config{dataDir: dir}}
 	if got := restarted.ddysKnownVerdict("playable-one"); got != ddysVerdictPlayable {
 		t.Fatalf("persisted playable verdict = %v", got)
+	}
+}
+
+// Regression (Chen, 2026-12-20): 《小城大事》官網只有「在线播放
+// 播放源 2 (1080P) 第01-04集」— DTV 集數不對. The quality suffix
+// made the line label unrecognisable and "(1080P)" was read as
+// episode 1080, collapsing 4 episodes into 1. Every shape the
+// sources document can take must yield exactly 第01-04集, and a
+// second line must merge as variants, never duplicate episodes.
+func TestDDYSXiaoChengDaShiSource2QualityLabel(t *testing.T) {
+	id := "xiao-cheng-da-shi"
+	detailURL := ddysDetailURL(id)
+	check4 := func(name string, chapters []Chapter) {
+		t.Helper()
+		if len(chapters) != 4 {
+			t.Fatalf("%s chapters = %d, want 4: %+v", name, len(chapters), chapters)
+		}
+		for index, chapter := range chapters {
+			want := fmt.Sprintf("%d", index+1)
+			if chapter.EpisodeString(0) != want {
+				t.Fatalf("%s chapter %d episode = %q, want %q (%+v)",
+					name, index, chapter.EpisodeString(0), want, chapter)
+			}
+		}
+	}
+	// Flat per-episode entries carrying only the line label.
+	flat := `{"data":[
+		{"name":"播放源 2 (1080P)","url":"https://cdn.example.com/x/1.m3u8"},
+		{"name":"播放源 2 (1080P)","url":"https://cdn.example.com/x/2.m3u8"},
+		{"name":"播放源 2 (1080P)","url":"https://cdn.example.com/x/3.m3u8"},
+		{"name":"播放源 2 (1080P)","url":"https://cdn.example.com/x/4.m3u8"}]}`
+	check4("flat", ddysChaptersFromJSON(flat, ddysBaseURL, id, detailURL))
+	// Nested line object, zero-padded episode labels.
+	nested := `{"data":[{"name":"播放源 2 (1080P)","episodes":[
+		{"name":"第01集","url":"https://cdn.example.com/x/1.m3u8"},
+		{"name":"第02集","url":"https://cdn.example.com/x/2.m3u8"},
+		{"name":"第03集","url":"https://cdn.example.com/x/3.m3u8"},
+		{"name":"第04集","url":"https://cdn.example.com/x/4.m3u8"}]}]}`
+	chapters := ddysChaptersFromJSON(nested, ddysBaseURL, id, detailURL)
+	check4("nested", chapters)
+	if chapters[0].Title != "第01集" || chapters[3].Title != "第04集" {
+		t.Fatalf("nested titles = %q..%q, want 第01集..第04集",
+			chapters[0].Title, chapters[3].Title)
+	}
+	// Explicit episode-number field beside the quality line label.
+	numbered := `{"data":[
+		{"name":"播放源 2 (1080P)","episode":1,"url":"https://cdn.example.com/x/1.m3u8"},
+		{"name":"播放源 2 (1080P)","episode":2,"url":"https://cdn.example.com/x/2.m3u8"},
+		{"name":"播放源 2 (1080P)","episode":3,"url":"https://cdn.example.com/x/3.m3u8"},
+		{"name":"播放源 2 (1080P)","episode":4,"url":"https://cdn.example.com/x/4.m3u8"}]}`
+	check4("numbered", ddysChaptersFromJSON(numbered, ddysBaseURL, id, detailURL))
+	// Combined labels and a second line: merge by episode, no dupes.
+	multi := `{"data":[
+		{"name":"播放源 2 (1080P) 第01集","url":"https://cdn.example.com/x/a1.m3u8"},
+		{"name":"播放源 2 (1080P) 第02集","url":"https://cdn.example.com/x/a2.m3u8"},
+		{"name":"播放源 2 (1080P) 第03集","url":"https://cdn.example.com/x/a3.m3u8"},
+		{"name":"播放源 2 (1080P) 第04集","url":"https://cdn.example.com/x/a4.m3u8"},
+		{"name":"播放源1","episodes":[
+			{"name":"第1集","url":"https://cdn.example.com/x/b1.m3u8"},
+			{"name":"第2集","url":"https://cdn.example.com/x/b2.m3u8"},
+			{"name":"第3集","url":"https://cdn.example.com/x/b3.m3u8"},
+			{"name":"第4集","url":"https://cdn.example.com/x/b4.m3u8"}]}]}`
+	chapters = ddysChaptersFromJSON(multi, ddysBaseURL, id, detailURL)
+	check4("multi", chapters)
+	for index, chapter := range chapters {
+		if len(chapter.PlaybackVariants) != 1 {
+			t.Fatalf("multi chapter %d variants = %v, want 1 merged line",
+				index, chapter.PlaybackVariants)
+		}
+	}
+	// The HTML detail shape Chen screenshotted.
+	html := `<html><head><meta property="og:title" content="小城大事 - 低端影視"></head><body>
+	<h1>小城大事</h1><div>2026 · 中國大陸 · 電視劇</div>
+	<section><h2>在线播放</h2><div>播放源 2 (1080P)</div>
+	<a href="/play/xiao-2-1">第01集</a><a href="/play/xiao-2-2">第02集</a>
+	<a href="/play/xiao-2-3">第03集</a><a href="/play/xiao-2-4">第04集</a>
+	</section><section><h2>网盘资源</h2><a href="https://pan.example.com/s/x">網盤</a></section>
+	</body></html>`
+	_, htmlChapters, ok := parseDDYSDetailHTML(html, ddysBaseURL, id)
+	if !ok {
+		t.Fatal("detail not parsed")
+	}
+	check4("html", htmlChapters)
+	// Label parsing: line number + resolution, never an episode.
+	episode, line, pureLine, _ := ddysParseEpisodeLabel("播放源 2 (1080P)")
+	if !pureLine || episode != 0 || line != "播放源 2 (1080P)" {
+		t.Fatalf("quality line label = ep %d line %q pure %v", episode, line, pureLine)
+	}
+	episode, _, pureLine, stripped := ddysParseEpisodeLabel("播放源 2 (1080P) 第01集")
+	if pureLine || episode != 1 || stripped != "第01集" {
+		t.Fatalf("combined label = ep %d pure %v stripped %q", episode, pureLine, stripped)
+	}
+}
+
+// Regression (Chen, 2026-12-20): 《他鄉的童年 第二季》誤判
+// 「目前沒有線上播放來源（站方可能僅提供網盤資源）」. A playable
+// variety/documentary work — online lines under a differently
+// named key, episodes pointing back at the detail URL, a play
+// section headed 在线观看, an update remark beside a netdisk
+// badge — must never read as netdisk-only at catalog, probe or
+// detail-evidence level.
+func TestDDYSTaXiangDeTongNianPlayableVariety(t *testing.T) {
+	id := "ta-xiang-de-tong-nian-2"
+	// Catalog object: online under online_sources, netdisk under
+	// resources, zero source_count beside an update remark.
+	object := map[string]any{
+		"slug": id, "title": "他乡的童年 第二季", "type": "纪录片",
+		"source_count": 0, "netdisk_count": 1, "remark": "更新至第5期",
+		"online_sources": []any{map[string]any{
+			"name": "播放源 1 (1080P)",
+			"chapters": []any{
+				map[string]any{"name": "第01期", "episode_url": "https://ddys.io/movie/" + id + "?source=1&e=1"},
+				map[string]any{"name": "第02期", "episode_url": "https://ddys.io/movie/" + id + "?source=1&e=2"},
+			},
+		}},
+		"resources": []any{map[string]any{
+			"name": "网盘资源", "url": "https://pan.example.com/s/tx",
+		}},
+	}
+	if ddysObjectNetdiskOnly(object, ddysBaseURL) {
+		t.Fatal("playable variety object read as netdisk-only")
+	}
+	// Sources document: episodes point back at the detail URL.
+	sources := `{"data":[{"name":"播放源 1 (1080P)","chapters":[
+		{"name":"第01期","episode_url":"https://ddys.io/movie/` + id + `?source=1&e=1"},
+		{"name":"第02期","episode_url":"https://ddys.io/movie/` + id + `?source=1&e=2"},
+		{"name":"第03期","episode_url":"https://ddys.io/movie/` + id + `?source=1&e=3"}]},
+		{"name":"网盘资源","url":"https://pan.example.com/s/tx"}]}`
+	chapters := ddysChaptersFromJSON(sources, ddysBaseURL, id, ddysDetailURL(id))
+	if len(chapters) != 3 {
+		t.Fatalf("variety chapters = %d, want 3: %+v", len(chapters), chapters)
+	}
+	// Detail page headed 在线观看 with button-style episodes and a
+	// netdisk section: playable evidence, never a verdict.
+	html := `<html><head><meta property="og:title" content="他乡的童年 第二季 - 低端影視"></head><body>
+	<h1>他乡的童年 第二季</h1><div>2025 · 中國大陸 · 紀錄片</div>
+	<div>又名：他鄉的童年2</div>
+	<section><h2>在线观看</h2><div>播放源 1 (1080P)</div>
+	<button data-play-url="/play/tx-1-1">第01期</button>
+	<button data-play-url="/play/tx-1-2">第02期</button>
+	</section><section><h2>网盘资源</h2><a href="https://pan.example.com/s/tx">網盤下載</a></section>
+	</body></html>`
+	_, htmlChapters, ok := parseDDYSDetailHTML(html, ddysBaseURL, id)
+	if !ok || len(htmlChapters) != 2 {
+		t.Fatalf("variety html chapters = %+v ok=%v, want 2", htmlChapters, ok)
+	}
+	if verdict := ddysProbeVerdict(sources, html, ddysBaseURL, id); verdict != ddysVerdictPlayable {
+		t.Fatalf("probe verdict = %v, want playable", verdict)
+	}
+	// Even when chapter parsing finds nothing, the online section
+	// alone keeps the work playable at probe/detail level.
+	sectionOnly := `<html><head><meta property="og:title" content="他乡的童年 第二季"></head><body>
+	<h1>他乡的童年 第二季</h1><section><h2>在线观看</h2><p>播放列表載入中</p></section>
+	<section><h2>网盘资源</h2><a href="https://pan.example.com/s/tx">網盤</a></section>
+	</body></html>`
+	if verdict := ddysProbeVerdict("", sectionOnly, ddysBaseURL, id); verdict != ddysVerdictPlayable {
+		t.Fatalf("section-only probe verdict = %v, want playable", verdict)
+	}
+	if ddysPageNetdiskOnlyEvidence(providerHTMLPlainText(sectionOnly)) {
+		t.Fatal("online section read as netdisk-only evidence")
+	}
+	// Card with update remark + netdisk badge, no line count: kept
+	// for the probe instead of excluded at parse time.
+	card := `<html><body><div class="card">
+		<a href="/movie/` + id + `" title="他乡的童年 第二季">
+		<img data-src="https://img.ddys.io/movies/` + id + `.webp" alt="他乡的童年 第二季"></a>
+		<div>2025 · 紀錄片 · 更新至第5期 · 網盤</div></div></body></html>`
+	if items := parseDDYSCards(card, ddysBaseURL); len(items) != 1 {
+		t.Fatalf("variety card excluded at parse: %+v", items)
+	}
+}
+
+// 《夜玲瓏》形狀 (Chen, 2026-12-20): genuinely netdisk-only —
+// the prefilter/detail verdict must still exclude it, with the
+// warning shown once (Remark only).
+func TestDDYSYeLingLongNetdiskOnlyShape(t *testing.T) {
+	id := "ye-linglong"
+	sources := `{"data":{"slug":"` + id + `","title":"夜玲瓏","type":"movie",
+		"has_online_source":false,"has_netdisk":true,
+		"sources":[{"name":"网盘资源","url":"https://pan.example.com/s/yl"},
+		           {"type":"download","url":"magnet:?xt=urn:btih:yl"}]}}`
+	if chapters := ddysChaptersFromJSON(sources, ddysBaseURL, id, ddysDetailURL(id)); len(chapters) != 0 {
+		t.Fatalf("netdisk-only chapters = %+v, want 0", chapters)
+	}
+	html := `<html><head><meta property="og:title" content="夜玲瓏 - 低端影視"></head><body>
+	<h1>夜玲瓏</h1><div>2025 · 中國大陸 · 電影</div>
+	<div>又名：夜玲珑</div><p>劇情介紹：一段足夠長的簡介文字用來驗證簡介保留。</p>
+	<section><h2>网盘资源</h2><a href="https://pan.example.com/s/yl">百度網盤下載</a></section>
+	</body></html>`
+	drama, chapters, ok := parseDDYSDetailHTML(html, ddysBaseURL, id)
+	if !ok || len(chapters) != 0 {
+		t.Fatalf("netdisk-only detail = %+v chapters %+v ok=%v", drama, chapters, ok)
+	}
+	if verdict := ddysProbeVerdict(sources, html, ddysBaseURL, id); verdict != ddysVerdictNetdiskOnly {
+		t.Fatalf("probe verdict = %v, want netdisk-only", verdict)
+	}
+	if !ddysPageNetdiskOnlyEvidence(providerHTMLPlainText(html)) {
+		t.Fatal("netdisk-only page evidence not detected")
+	}
+	marked := ddysMarkNoOnlineSource(drama)
+	if marked.Remark != ddysNoOnlineSourceTag ||
+		strings.Contains(marked.Desc, ddysNoOnlineSourceTag) {
+		t.Fatalf("marked = %+v, want warning in Remark only", marked)
+	}
+	for _, tag := range marked.Tags {
+		if strings.Contains(tag, ddysNoOnlineSourceTag) {
+			t.Fatalf("warning leaked into tags: %v", marked.Tags)
+		}
+	}
+	if !strings.Contains(marked.Desc, "又名：") {
+		t.Fatalf("aka line lost: %q", marked.Desc)
+	}
+	// Card badge shape still excluded at parse time.
+	card := `<html><body><div class="card">
+		<a href="/movie/` + id + `" title="夜玲瓏">
+		<img data-src="https://img.ddys.io/movies/` + id + `.webp" alt="夜玲瓏"></a>
+		<div>2025 · 電影 · 網盤</div></div></body></html>`
+	if items := parseDDYSCards(card, ddysBaseURL); len(items) != 0 {
+		t.Fatalf("netdisk-only card kept: %+v", items)
 	}
 }

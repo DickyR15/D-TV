@@ -605,6 +605,12 @@ bool verificationIsNonCategoryLabel(String name) {
 /// their sort variants must never be harvested as categories).
 /// supjav: strictly its menu shapes /zh/popular and
 /// /zh/category/`slug`. Any sort query disqualifies the link.
+/// Generic verification sources (2026-12-20 batch: GetAV, 5lxtv,
+/// javrate, huaduys, xo): the site's own navigation links, harvested
+/// by the extraction script from nav/menu/category containers only,
+/// accepted when the path is a short listing shape — never a
+/// detail/search/account/tag/page address. Their seed categories
+/// are replaced by these extracted names/order/URLs.
 bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
   if (!verificationIsSourceUrl(config, url)) return false;
   final uri = Uri.parse(url);
@@ -621,7 +627,36 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
     return path == '/zh/popular/' ||
         RegExp(r'^/zh/category/[^/]+/$').hasMatch(path);
   }
-  return false;
+  // MacCMS type listings keep their long shape (huaduys may be one).
+  if (RegExp(r'/(vod/type/id/\d+|vodtype/\d+)(\.html)?/?$')
+      .hasMatch(uri.path)) {
+    return true;
+  }
+  final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+  if (segments.isEmpty || segments.length > 3) return false;
+  const blocked = {
+    'video', 'videos', 'watch', 'detail', 'play', 'search', 'login',
+    'register', 'signup', 'account', 'tag', 'tags', 'actor', 'actors',
+    'model', 'models', 'studio', 'page', 'feed', 'api', 'wp-admin',
+    'wp-login.php', 'voddetail', 'vodplay',
+  };
+  if (segments.any((e) => blocked.contains(e.toLowerCase()))) return false;
+  final last = segments.last.toLowerCase();
+  // A trailing numeric or detail-file segment is a work/page, not a
+  // listing; MacCMS type listings (vodtype/1.html) stay allowed.
+  if (int.tryParse(last) != null) return false;
+  if (RegExp(r'^\d+\.html?$').hasMatch(last) &&
+      !segments.any((e) => e.toLowerCase().contains('type'))) {
+    return false;
+  }
+  // Only type/category-style query keys may ride along.
+  const allowedQuery = {'type', 'cat', 'category', 'id', 't'};
+  if (uri.queryParameters.keys.any(
+    (key) => !allowedQuery.contains(key.toLowerCase()),
+  )) {
+    return false;
+  }
+  return true;
 }
 
 /// Site categories extracted from the verified page's own category
@@ -1037,26 +1072,69 @@ bool verificationDetailPageMatches(String detailUrl, String pageUrl) {
   return stem(pageSlug) == stem(value);
 }
 
-/// Whether one guard-script report may join the current resolve.
+/// Global monotonic resolve generation (Chen 2026-12-20 log: every
+/// play logged gen=1). The counter must outlive any single catalog /
+/// resolve widget and be shared across sources: a fresh widget per
+/// play restarted at 1, so a late capture from the previous title
+/// (Jable edge-hls) carried a "matching" generation into the next
+/// Jable play and even into supjav. Static/top-level, only ever
+/// increments; guard rid is compared against it and any older (or
+/// untagged rid=0) report is rejected as stale-gen.
+int _verificationResolveGenerationCounter = 0;
+int verificationNextResolveGeneration() =>
+    ++_verificationResolveGenerationCounter;
+int get verificationCurrentResolveGeneration =>
+    _verificationResolveGenerationCounter;
+
+/// Slug stem of a detail address (`dsod-169`, `479962` from
+/// `479962.html`): the identity a captured stream must bind to.
+String verificationDetailSlug(String detailUrl) {
+  final uri = Uri.tryParse(detailUrl);
+  if (uri == null) return '';
+  final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+  if (segments.isEmpty) return '';
+  return segments.last.toLowerCase().replaceAll(RegExp(r'\.(html?|php)$'), '');
+}
+
+/// Jable's CDN hosts. A stream from here can only be a Jable title;
+/// appearing inside a supjav resolve it is by definition the
+/// previous Jable play leaking across (Chen 2026-12-20 log:
+/// supjav EVS click played the edge-hls stream 0.3s later).
+bool verificationIsJableCdnHost(String host) {
+  final value = host.toLowerCase();
+  return value.contains('growcdnssedge.com') || value.startsWith('edge-hls.');
+}
+
+/// Whether one guard-script report may join the current resolve,
+/// returning the rejection reason (null = accept) for the log.
 ///
-/// Identity isolation (Chen, 2026-12-20: supjav every poster the
-/// same film; Jable first play normal, second play supjav's film):
-/// a captured stream/embed is only this title's when the report
-/// proves where it came from —
-/// - a stale resolve generation (previous play's page still
-///   posting from the reused catalog WebView) never counts;
-/// - fetch/XHR response text is the current page's own request
-///   answer (a SERVER click's AJAX, or the fetch-parse embed
-///   HTML) and counts in any resolve stage;
-/// - DOM/performance scans count only on this title's detail page
-///   during detail collection, or on the embed host itself after
-///   navigation landed there. During fetch-parse the page is
-///   still the detail page, whose DOM carries a fixed preview
-///   stream — accepting that scan resolved the same preview film
-///   for every poster and discarded the real fetch result.
-bool verificationGuardAccepts({
+/// Identity isolation (Chen, 2026-12-20: sequential plays kept
+/// playing an earlier title — Jable dsod-151's late edge-hls
+/// capture then played for idpc-012, ebwh-363 and a supjav title).
+/// A capture counts only when it proves it belongs to THIS play:
+/// - generation: rid must equal the current global generation;
+///   stale or untagged (rid=0) reports never count. Fetch/XHR
+///   reports carry the generation captured when the REQUEST
+///   started, so a late response cannot adopt the new play's rid.
+/// - time: capturedAtMs must be after this play started AND after
+///   this title's detail navigation completed (before-nav);
+///   ambient page state from before the navigation is the
+///   previous title's.
+/// - slug: the reporting page must be this title's detail page,
+///   or the embed host of the line being resolved.
+/// - supjav streams come only from embed navigation, a fetch of
+///   the embed line itself, or a SERVER-button AJAX response
+///   (request started after the click); an hls sniffed from the
+///   detail page's own ambient fetch/DOM is a preview or a leak
+///   and is always rejected (detail-fetch-hls), as is any Jable
+///   CDN host inside supjav (foreign-cdn).
+/// - Jable streams must contain this slug, except origin=dom on
+///   this slug's detail page (the hlsUrl variable); fetch-origin
+///   streams on a wrong-slug page are the previous title's.
+String? verificationGuardRejection({
   required String kind,
   required String origin,
+  required String sourceId,
   required String pageHost,
   required String pagePath,
   required String stage,
@@ -1064,27 +1142,140 @@ bool verificationGuardAccepts({
   required String embedHost,
   required int messageGeneration,
   required int resolveGeneration,
+  String streamUrl = '',
+  String requestHost = '',
+  int capturedAtMs = 0,
+  int playStartedAtMs = 0,
+  int detailNavCompletedAtMs = 0,
+  int requestStartedAtMs = 0,
+  bool serverAjax = false,
+  int serverClickedAtMs = 0,
 }) {
-  if (kind != 'stream' && kind != 'embed') return false;
-  if (messageGeneration != 0 && messageGeneration != resolveGeneration) {
-    return false;
+  if (kind != 'stream' && kind != 'embed') return 'wrong-kind';
+  if (messageGeneration == 0 || messageGeneration != resolveGeneration) {
+    return 'stale-gen';
+  }
+  if (capturedAtMs <= playStartedAtMs) return 'before-play';
+  if (detailNavCompletedAtMs == 0 || capturedAtMs <= detailNavCompletedAtMs) {
+    return 'before-nav';
+  }
+  final slug = verificationDetailSlug(detailUrl);
+  final pageSlugMatches =
+      pageHost.isNotEmpty &&
+      verificationDetailPageMatches(detailUrl, 'https://$pageHost$pagePath');
+  final onEmbedHost =
+      embedHost.isNotEmpty && pageHost.toLowerCase() == embedHost.toLowerCase();
+  final streamHost = Uri.tryParse(streamUrl)?.host ?? '';
+  if (kind == 'embed') {
+    // Embed lines are collected from this detail page (SERVER AJAX
+    // markup) or from the embed line being resolved; anything else
+    // is another page's line.
+    if (pageSlugMatches || onEmbedHost) return null;
+    return 'wrong-slug';
+  }
+  if (sourceId == 'supjav' && verificationIsJableCdnHost(streamHost)) {
+    return 'foreign-cdn';
+  }
+  final streamHasSlug =
+      slug.isNotEmpty && Uri.decodeFull(streamUrl).toLowerCase().contains(slug);
+  if (onEmbedHost &&
+      (stage == 'navigate' || stage == 'same-origin' || stage == 'fetch')) {
+    return null;
+  }
+  if (!pageSlugMatches) return 'wrong-slug';
+  if (sourceId == 'supjav') {
+    if (origin == 'fetch' || origin == 'xhr') {
+      // Fetch of the embed line itself (fetch-parse) is bound to
+      // this title by the line collection; a SERVER AJAX answer
+      // is bound by the click that started the request.
+      if (embedHost.isNotEmpty &&
+          requestHost.toLowerCase() == embedHost.toLowerCase()) {
+        return null;
+      }
+      if (serverAjax &&
+          serverClickedAtMs > 0 &&
+          requestStartedAtMs > serverClickedAtMs) {
+        return null;
+      }
+      return 'detail-fetch-hls';
+    }
+    return 'detail-dom-hls';
+  }
+  if (sourceId == 'jable') {
+    if (origin == 'dom' && stage == 'detail') return null;
+    if (streamHasSlug) return null;
+    return 'wrong-slug';
   }
   if (origin == 'fetch' || origin == 'xhr') {
-    return stage == 'detail' ||
-        stage == 'fetch' ||
-        stage == 'same-origin' ||
-        stage == 'navigate';
+    return stage == 'detail' || stage == 'fetch' ? null : 'wrong-stage';
   }
-  if (stage == 'detail') {
-    return pageHost.isNotEmpty &&
-        verificationDetailPageMatches(detailUrl, 'https://$pageHost$pagePath');
-  }
-  if (stage == 'navigate' || stage == 'same-origin') {
-    return embedHost.isNotEmpty &&
-        pageHost.toLowerCase() == embedHost.toLowerCase();
-  }
-  return false;
+  return stage == 'detail' ? null : 'wrong-stage';
 }
+
+bool verificationGuardAccepts({
+  required String kind,
+  required String origin,
+  required String sourceId,
+  required String pageHost,
+  required String pagePath,
+  required String stage,
+  required String detailUrl,
+  required String embedHost,
+  required int messageGeneration,
+  required int resolveGeneration,
+  String streamUrl = '',
+  String requestHost = '',
+  int capturedAtMs = 0,
+  int playStartedAtMs = 0,
+  int detailNavCompletedAtMs = 0,
+  int requestStartedAtMs = 0,
+  bool serverAjax = false,
+  int serverClickedAtMs = 0,
+}) =>
+    verificationGuardRejection(
+      kind: kind,
+      origin: origin,
+      sourceId: sourceId,
+      pageHost: pageHost,
+      pagePath: pagePath,
+      stage: stage,
+      detailUrl: detailUrl,
+      embedHost: embedHost,
+      messageGeneration: messageGeneration,
+      resolveGeneration: resolveGeneration,
+      streamUrl: streamUrl,
+      requestHost: requestHost,
+      capturedAtMs: capturedAtMs,
+      playStartedAtMs: playStartedAtMs,
+      detailNavCompletedAtMs: detailNavCompletedAtMs,
+      requestStartedAtMs: requestStartedAtMs,
+      serverAjax: serverAjax,
+      serverClickedAtMs: serverClickedAtMs,
+    ) ==
+    null;
+
+/// Page-side guard reset for a new play (and again once the detail
+/// navigation completes): clears the captured-stream/embed seen
+/// sets and the fetch-hook server-click state, and retags the page
+/// with the new global generation. Without this, the reused
+/// WebView page kept its seen set across plays (legit re-captures
+/// suppressed) while late fetch responses posted under whatever
+/// rid was current when they landed. Pending fetch promises cannot
+/// be cancelled, but they post with the request-start rid, so Dart
+/// rejects them as stale-gen.
+String verificationGuardResetScript(int generation) =>
+    '''
+(() => {
+  if (typeof window.__dtvGuardReset === 'function') {
+    window.__dtvGuardReset($generation);
+  } else {
+    window.__dtvResolveId = $generation;
+    window.__dtvServerClickAt = 0;
+    window.__dtvServerClickGen = 0;
+  }
+  return 'reset';
+})()
+''';
 
 /// Dean Edwards packer unpack (`eval(function(p,a,c,k,e,d){…})`), the
 /// obfuscation embed players commonly wrap their stream config in.
@@ -1215,6 +1406,9 @@ String verificationFetchParseScript(String embedUrl) {
         .slice(0, 3).map(m => m[0].slice(0, 300000));
       window.__dtvFetchResult = JSON.stringify({
         ok: true, status: r.status, finalUrl: r.url, credentials,
+        rid: window.__dtvResolveId || 0,
+        reqHost: (() => { try { return new URL($encoded).hostname; }
+          catch (e) { return ''; } })(),
         length: text.length, elapsedMs: Date.now() - started,
         challenge: text.includes('Just a moment') ||
           text.includes('challenge-form') || text.includes('cf-turnstile'),
@@ -1315,12 +1509,35 @@ String verificationGuardScript(HumanVerificationConfig config) {
     try { return new URL(u, location.href).hostname.toLowerCase(); }
     catch (e) { return ''; }
   };
-  const post = (kind, data) => {
+  // Identity meta captured when a fetch/XHR REQUEST starts, not
+  // when its response lands: a late response from the previous
+  // title must post with the old rid/reqAt so Dart rejects it as
+  // stale-gen instead of adopting the new play (Chen 2026-12-20:
+  // dsod-151's edge-hls capture played for the next three titles).
+  const requestMeta = (url) => {
+    const rid = window.__dtvResolveId || 0;
+    const reqAt = Date.now();
+    return {
+      rid: rid,
+      reqAt: reqAt,
+      reqHost: hostOf(url),
+      serverAjax: !!window.__dtvServerClickAt &&
+        window.__dtvServerClickGen === rid &&
+        reqAt >= window.__dtvServerClickAt &&
+        reqAt - window.__dtvServerClickAt < 30000,
+    };
+  };
+  const post = (kind, data, meta) => {
     try {
       const m = Object.assign({
         dtv: 1, kind: kind,
         page: location.pathname,
-        rid: window.__dtvResolveId || 0,
+        host: location.hostname,
+        rid: (meta && meta.rid) || window.__dtvResolveId || 0,
+        ts: Date.now(),
+        reqAt: (meta && meta.reqAt) || 0,
+        reqHost: (meta && meta.reqHost) || '',
+        serverAjax: !!(meta && meta.serverAjax),
       }, data || {});
       if (window.chrome && window.chrome.webview) {
         window.chrome.webview.postMessage(m);
@@ -1330,8 +1547,21 @@ String verificationGuardScript(HumanVerificationConfig config) {
   };
   const seenStream = new Set();
   const seenEmbed = new Set();
+  // Dart calls this at every play start and again once the detail
+  // navigation completes: captured-stream/embed state and the
+  // fetch-hook server-click marker never carry across plays, and
+  // clearing seen lets this title's own stream re-post with a
+  // timestamp after the navigation instead of staying suppressed
+  // by the previous page's scan.
+  window.__dtvGuardReset = (gen) => {
+    seenStream.clear();
+    seenEmbed.clear();
+    window.__dtvResolveId = gen;
+    window.__dtvServerClickAt = 0;
+    window.__dtvServerClickGen = 0;
+  };
   const adHost = (h) => /mayzaent|pinkyplayground|mnaspm/.test(h || '');
-  const postEmbed = (raw, origin) => {
+  const postEmbed = (raw, origin, meta) => {
     try {
       const u = new URL(
         String(raw).replace(/\\\\\\//g, '/').replace(/&amp;/g, '&'),
@@ -1339,11 +1569,11 @@ String verificationGuardScript(HumanVerificationConfig config) {
       if (!u.startsWith('https://') || adHost(hostOf(u))) return;
       if (!seenEmbed.has(u)) {
         seenEmbed.add(u);
-        post('embed', {url: u, host: location.hostname, origin: origin || 'dom'});
+        post('embed', {url: u, origin: origin || 'dom'}, meta);
       }
     } catch (e) {}
   };
-  const scanText = (t, origin) => {
+  const scanText = (t, origin, meta) => {
     if (!t) return;
     const text = String(t);
     const ms = text.match(
@@ -1352,7 +1582,7 @@ String verificationGuardScript(HumanVerificationConfig config) {
       u = u.replace(/\\\\\\//g, '/').replace(/&amp;/g, '&');
       if (!seenStream.has(u)) {
         seenStream.add(u);
-        post('stream', {url: u, host: location.hostname, origin: origin || 'dom'});
+        post('stream', {url: u, origin: origin || 'dom'}, meta);
       }
     });
     // A SERVER-button click loads its player by JS/AJAX: the answer
@@ -1365,11 +1595,11 @@ String verificationGuardScript(HumanVerificationConfig config) {
     const frameRe =
       /<iframe[^>]+(?:src|data-src|data-embed|data-url)\\s*=\\s*["']([^"']+)["']/gi;
     let fm;
-    while ((fm = frameRe.exec(flat)) !== null) postEmbed(fm[1], origin);
+    while ((fm = frameRe.exec(flat)) !== null) postEmbed(fm[1], origin, meta);
     const embedRe =
       /https?:\\/\\/[^"'\\s<>]+\\/(?:embed|player|stream)[^"'\\s<>]*/gi;
     let em;
-    while ((em = embedRe.exec(flat)) !== null) postEmbed(em[0], origin);
+    while ((em = embedRe.exec(flat)) !== null) postEmbed(em[0], origin, meta);
   };
   const scanDom = () => {
     try {
@@ -1389,8 +1619,10 @@ String verificationGuardScript(HumanVerificationConfig config) {
     const origFetch = window.fetch;
     if (origFetch) {
       window.fetch = function(input) {
+        const reqUrl = typeof input === 'string' ? input : input && input.url;
+        const meta = requestMeta(reqUrl);
         try {
-          scanText(typeof input === 'string' ? input : input && input.url, 'fetch');
+          scanText(reqUrl, 'fetch', meta);
         } catch (e) {}
         const pending = origFetch.apply(this, arguments);
         // Player configs often arrive as a fetch/XHR response body
@@ -1400,7 +1632,7 @@ String verificationGuardScript(HumanVerificationConfig config) {
           pending.then((r) => {
             try {
               r.clone().text().then(
-                (t) => scanText(String(t).slice(0, 500000), 'fetch'),
+                (t) => scanText(String(t).slice(0, 500000), 'fetch', meta),
                 () => {});
             } catch (e) {}
           }, () => {});
@@ -1410,12 +1642,13 @@ String verificationGuardScript(HumanVerificationConfig config) {
     }
     const origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {
-      try { scanText(url, 'xhr'); } catch (e) {}
+      const meta = requestMeta(url);
+      try { scanText(url, 'xhr', meta); } catch (e) {}
       try {
         this.addEventListener('load', function() {
           try {
             if (typeof this.responseText === 'string') {
-              scanText(this.responseText.slice(0, 500000), 'xhr');
+              scanText(this.responseText.slice(0, 500000), 'xhr', meta);
             }
           } catch (e) {}
         });
@@ -1627,8 +1860,17 @@ const _extractCardsJs = r"""
       if ([...u.searchParams.keys()].some(k => /sort/i.test(k))) return;
       path = u.pathname;
     } catch (e) { return; }
-    if (!/^\/categories\/[^\/]+\/?$/.test(path) &&
-        !/^\/zh\/(popular|category\/[^\/]+)\/?$/.test(path)) return;
+    const strictShape = /^\/categories\/[^\/]+\/?$/.test(path) ||
+        /^\/zh\/(popular|category\/[^\/]+)\/?$/.test(path);
+    // Generic verification sources (2026-12-20 batch) harvest
+    // their own navigation links; Dart re-validates the path
+    // shape per source, so detail/search links never chip.
+    const inNav = !!a.closest(
+        'nav, header, [class*="nav" i], [class*="menu" i], ' +
+        '[class*="categor" i], [id*="nav" i], [id*="menu" i], ' +
+        '[id*="categor" i]');
+    if (!strictShape && !inNav) return;
+    if (path === '/') return;
     const heading = a.querySelector('h6, h5, h4, [class*=title]');
     const name = clean(heading && heading.textContent) ||
       clean(a.textContent).replace(/[\s(（]*[\d,]+[)）]?\s*$/, '').trim();
@@ -1881,6 +2123,11 @@ String verificationServerClickScript(
   } catch (e) {}
   el.addEventListener('click', (e) => e.preventDefault(),
     {capture: true, once: true});
+  // Stamp the SERVER click so the guard fetch/XHR hooks can prove
+  // a response belongs to this click (serverAjax) instead of the
+  // detail page's ambient traffic or a previous title's late reply.
+  window.__dtvServerClickAt = Date.now();
+  window.__dtvServerClickGen = window.__dtvResolveId || 0;
   if ($mouseSequence) {
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -2048,15 +2295,24 @@ class _HumanVerificationCatalogViewState
   // line died in, host only — never cookies/session/full URLs.
   String _resolveStage = 'idle';
   int _embedIndex = -1;
-  // Per-play identity: generation increments every _play so guard
-  // reports from a previous title's page (reused catalog WebView)
-  // are rejected; detailUrl/embedHost pin where a capture may
-  // legitimately come from (see verificationGuardAccepts).
+  // Per-play identity: the generation comes from the GLOBAL
+  // monotonic counter (verificationNextResolveGeneration), never a
+  // per-widget field — a fresh resolve widget per play restarted
+  // at gen=1 and let the previous title's late capture match the
+  // next play across sources (Chen 2026-12-20 log). Timestamps
+  // pin captures to after this play started and after this
+  // title's detail navigation completed; detailUrl/embedHost pin
+  // where a capture may legitimately come from
+  // (see verificationGuardRejection).
   int _resolveGeneration = 0;
   String _resolveDetailUrl = '';
   String _resolveEmbedHost = '';
+  int _playStartedAtMs = 0;
+  int _detailNavCompletedAtMs = 0;
+  int _serverClickedAtMs = 0;
   String? _capturedStream;
   String _capturedStreamOrigin = '';
+  int _capturedStreamAtMs = 0;
   // Embed lines the guard captured instantly from DOM/fetch/XHR
   // text (a SERVER click's AJAX iframe markup may never become a
   // live iframe before the poll). Strictly filtered on arrival;
@@ -2067,6 +2323,9 @@ class _HumanVerificationCatalogViewState
   // stream-captured log dedup: one line per stream host per resolve
   // (Jable's detail HTML carries dozens of same-host stream URLs).
   final Set<String> _loggedStreamHosts = {};
+  // Rejected-capture log dedup: one line per reason/host/gen per
+  // play, so a leaking previous page is visible without flooding.
+  final Set<String> _loggedRejected = {};
   StreamSubscription<String>? _winUrlSub;
   StreamSubscription<dynamic>? _winMessageSub;
   Timer? _loadTimer;
@@ -2257,7 +2516,7 @@ class _HumanVerificationCatalogViewState
   @override
   void dispose() {
     _resolving = false;
-    _resolveGeneration++;
+    _resolveGeneration = -1;
     _capturedStream = null;
     _capturedEmbedLines.clear();
     _loadTimer?.cancel();
@@ -2349,7 +2608,10 @@ class _HumanVerificationCatalogViewState
   Future<void> _injectGuard() async {
     try {
       await _runJs(verificationGuardScript(widget.config));
-      await _runJs('window.__dtvResolveId = $_resolveGeneration');
+      await _runJs(
+        'window.__dtvResolveId = window.__dtvResolveId || '
+        '$_resolveGeneration',
+      );
     } catch (_) {}
   }
 
@@ -2394,7 +2656,12 @@ class _HumanVerificationCatalogViewState
 
   /// Guard-script reports: a stream captured the instant it appeared
   /// (before any ad redirect could destroy the page), or a blocked
-  /// ad script/iframe/redirect host for the debug log.
+  /// ad script/iframe/redirect host for the debug log. Every
+  /// stream/embed report is identity-checked
+  /// (verificationGuardRejection); rejections are logged with the
+  /// reason and capture time delta (host only, never a full URL or
+  /// cookie) so a leaking previous title is visible in the log
+  /// instead of silently playing (Chen 2026-12-20).
   void _handleGuardMessage(Object? raw) {
     var value = raw;
     if (value is String) {
@@ -2407,23 +2674,51 @@ class _HumanVerificationCatalogViewState
     if (value is! Map || value['dtv'] != 1) return;
     final kind = '${value['kind'] ?? ''}';
     final origin = '${value['origin'] ?? 'dom'}';
-    final accepted =
-        _resolving &&
-        verificationGuardAccepts(
-          kind: kind,
-          origin: origin,
-          pageHost: '${value['host'] ?? ''}',
-          pagePath: '${value['page'] ?? ''}',
-          stage: _resolveStage,
-          detailUrl: _resolveDetailUrl,
-          embedHost: _resolveEmbedHost,
-          messageGeneration: (value['rid'] as num?)?.toInt() ?? 0,
-          resolveGeneration: _resolveGeneration,
+    final url = '${value['url'] ?? ''}';
+    final messageGeneration = (value['rid'] as num?)?.toInt() ?? 0;
+    final capturedAtMs = (value['ts'] as num?)?.toInt() ?? 0;
+    final rejection = !_resolving
+        ? 'not-resolving'
+        : verificationGuardRejection(
+            kind: kind,
+            origin: origin,
+            sourceId: widget.sourceId,
+            pageHost: '${value['host'] ?? ''}',
+            pagePath: '${value['page'] ?? ''}',
+            stage: _resolveStage,
+            detailUrl: _resolveDetailUrl,
+            embedHost: _resolveEmbedHost,
+            messageGeneration: messageGeneration,
+            resolveGeneration: _resolveGeneration,
+            streamUrl: url,
+            requestHost: '${value['reqHost'] ?? ''}',
+            capturedAtMs: capturedAtMs,
+            playStartedAtMs: _playStartedAtMs,
+            detailNavCompletedAtMs: _detailNavCompletedAtMs,
+            requestStartedAtMs: (value['reqAt'] as num?)?.toInt() ?? 0,
+            serverAjax: value['serverAjax'] == true,
+            serverClickedAtMs: _serverClickedAtMs,
+          );
+    final deltaMs = capturedAtMs - _playStartedAtMs;
+    final navDeltaMs = _detailNavCompletedAtMs == 0
+        ? -1
+        : capturedAtMs - _detailNavCompletedAtMs;
+    void logRejected(String reason) {
+      final host = Uri.tryParse(url)?.host ?? '';
+      if (_loggedRejected.add('$kind:$reason:$host:$messageGeneration')) {
+        _logResolve(
+          '$kind-rejected reason=$reason stage=$_resolveStage '
+          'embed=$_embedIndex origin=$origin host=$host '
+          'gen=$messageGeneration currentGen=$_resolveGeneration '
+          'deltaMs=$deltaMs navDeltaMs=$navDeltaMs',
         );
+      }
+    }
+
     if (kind == 'stream') {
-      final url = '${value['url'] ?? ''}';
-      if (accepted &&
-          url.startsWith('http') &&
+      if (rejection != null) {
+        logRejected(rejection);
+      } else if (url.startsWith('http') &&
           verificationStreamUrlsIn(url).isNotEmpty) {
         // Best-ranked wins, not first: a preview mp4 captured
         // early must yield to the real m3u8 captured later.
@@ -2432,6 +2727,7 @@ class _HumanVerificationCatalogViewState
                 verificationStreamScore(_capturedStream!)) {
           _capturedStream = url;
           _capturedStreamOrigin = origin;
+          _capturedStreamAtMs = capturedAtMs;
         }
         // One log line per stream host per resolve: Jable detail
         // pages carry dozens of same-host stream URLs and flooded
@@ -2440,16 +2736,18 @@ class _HumanVerificationCatalogViewState
         if (_loggedStreamHosts.add(host)) {
           _logResolve(
             'stream-captured stage=$_resolveStage embed=$_embedIndex '
-            'host=$host',
+            'origin=$origin host=$host gen=$_resolveGeneration '
+            'deltaMs=$deltaMs navDeltaMs=$navDeltaMs',
           );
         }
       }
     } else if (kind == 'embed') {
-      final url = '${value['url'] ?? ''}';
       // Same strict line test as polled frames: known embed host or
       // player-shaped path, ad hosts (mayzaent/pinkyplayground/
       // mnaspm class) never become lines and are never revealed.
-      if (accepted && verificationIsEmbedLine(widget.config, url)) {
+      if (rejection != null) {
+        logRejected(rejection);
+      } else if (verificationIsEmbedLine(widget.config, url)) {
         if (!_capturedEmbedLines.contains(url) &&
             _capturedEmbedLines.length < maxVerificationEmbedLines) {
           _capturedEmbedLines.add(url);
@@ -2458,7 +2756,9 @@ class _HumanVerificationCatalogViewState
         if (_loggedEmbedHosts.add(host)) {
           _logResolve(
             'embed-captured stage=$_resolveStage embed=$_embedIndex '
-            '${verificationUrlShape(url)}',
+            'origin=$origin ${verificationUrlShape(url)} '
+            'gen=$_resolveGeneration deltaMs=$deltaMs '
+            'navDeltaMs=$navDeltaMs',
           );
         }
       }
@@ -2497,7 +2797,26 @@ class _HumanVerificationCatalogViewState
       final data = await _extract(
         'window.__dtvFetchResult ? window.__dtvFetchResult : null',
       );
-      if (data != null) return data;
+      if (data != null) {
+        // The stash is page state shared across plays/lines: only
+        // a result tagged with this play's generation and this
+        // embed's host may join; a previous play's late fetch
+        // result is stale identity, not this title's stream.
+        final rid = (data['rid'] as num?)?.toInt() ?? 0;
+        final reqHost = '${data['reqHost'] ?? ''}';
+        final embedHost = Uri.tryParse(embed)?.host ?? '';
+        if (data['ok'] == true &&
+            (rid != _resolveGeneration ||
+                reqHost.toLowerCase() != embedHost.toLowerCase())) {
+          _logResolve(
+            'fetch-rejected reason=stale-gen embed=$_embedIndex '
+            'gen=$rid currentGen=$_resolveGeneration '
+            'host=$reqHost embedHost=$embedHost',
+          );
+          return null;
+        }
+        return data;
+      }
     }
     _logResolve(
       'fetch-timeout embed=$_embedIndex '
@@ -2846,11 +3165,40 @@ class _HumanVerificationCatalogViewState
   /// Streams from a fetch-parse result or a detail/navigate
   /// extraction payload, including packed-script blocks (the
   /// detail page's own player config may be packed too).
-  List<String> _streamsFromFetched(Map<String, dynamic>? fetched) {
+  List<String> _streamsFromFetched(
+    Map<String, dynamic>? fetched, {
+    bool detailDom = false,
+  }) {
     if (fetched == null) return const [];
+    // Identity filter for extracted (non-guard) streams: a Jable
+    // CDN stream inside supjav is the previous Jable title, and
+    // on a Jable detail page only the hlsUrl variable (detail DOM,
+    // page slug already verified by the caller) or streams
+    // carrying this slug may play — the page's related-title
+    // preview streams must never win (Chen 2026-12-20).
+    bool identityOk(String url, {bool isHlsUrl = false}) {
+      final host = Uri.tryParse(url)?.host ?? '';
+      if (widget.sourceId == 'supjav' && verificationIsJableCdnHost(host)) {
+        _logResolve(
+          'stream-rejected reason=foreign-cdn stage=$_resolveStage '
+          'embed=$_embedIndex origin=extract host=$host '
+          'gen=$_resolveGeneration',
+        );
+        return false;
+      }
+      if (detailDom && widget.sourceId == 'jable' && !isHlsUrl) {
+        final slug = verificationDetailSlug(_resolveDetailUrl);
+        return slug.isNotEmpty &&
+            Uri.decodeFull(url).toLowerCase().contains(slug);
+      }
+      return true;
+    }
+
     final hlsUrl = '${fetched['hlsUrl'] ?? ''}';
-    if (hlsUrl.startsWith('http')) return [hlsUrl];
-    final streams = _stringList(fetched['streams']);
+    if (hlsUrl.startsWith('http') && identityOk(hlsUrl, isHlsUrl: true)) {
+      return [hlsUrl];
+    }
+    final streams = _stringList(fetched['streams']).where(identityOk).toList();
     final seen = streams.toSet();
     for (final snippet in (fetched['packed'] as List? ?? const []).map(
       (e) => '$e',
@@ -2858,7 +3206,7 @@ class _HumanVerificationCatalogViewState
       final unpacked = verificationUnpackPacked(snippet);
       if (unpacked == null) continue;
       for (final url in verificationStreamUrlsIn(unpacked)) {
-        if (seen.add(url)) streams.add(url);
+        if (identityOk(url) && seen.add(url)) streams.add(url);
       }
     }
     if (streams.length > _stringList(fetched['streams']).length) {
@@ -2946,6 +3294,7 @@ class _HumanVerificationCatalogViewState
     // being left (detail preview, previous line) is not this line.
     _capturedStream = null;
     _capturedStreamOrigin = '';
+    _capturedStreamAtMs = 0;
     await _loadUrl(embed);
     var challengeRevealed = false;
     var result = 'timeout';
@@ -3112,15 +3461,22 @@ class _HumanVerificationCatalogViewState
       _challengeSeen = false;
       _resolveStage = 'detail';
       _embedIndex = -1;
-      _resolveGeneration++;
+      // Global monotonic generation across widgets/sources/plays:
+      // the previous title's late reports can never match again.
+      _resolveGeneration = verificationNextResolveGeneration();
       _resolveDetailUrl = card.url;
       _resolveEmbedHost = '';
+      _playStartedAtMs = DateTime.now().millisecondsSinceEpoch;
+      _detailNavCompletedAtMs = 0;
+      _serverClickedAtMs = 0;
       _capturedStream = null;
       _capturedStreamOrigin = '';
+      _capturedStreamAtMs = 0;
       _capturedEmbedLines.clear();
       _loggedEmbedHosts.clear();
       _loggedBlocked.clear();
       _loggedStreamHosts.clear();
+      _loggedRejected.clear();
       _status = '正在解析播放串流…';
     });
     _logResolve(
@@ -3129,11 +3485,15 @@ class _HumanVerificationCatalogViewState
       'gen=$_resolveGeneration '
       '${verificationUrlShape(card.url)} alreadyLoaded=$alreadyLoaded',
     );
-    // Tag this play in the page so guard reports from a previous
-    // title's still-live page carry a stale generation and are
-    // rejected (embedded catalog WebView reuse).
+    // Reset the page-side guard state (seen stream/embed sets,
+    // fetch-hook server-click marker) and tag this play's global
+    // generation, so reports from a previous title's still-live
+    // page or its late fetch responses carry a stale rid and are
+    // rejected (embedded catalog WebView reuse). Dart-side pending
+    // state was cleared above; any platform-channel message queued
+    // from before this play fails the generation/timestamp check.
     try {
-      await _runJs('window.__dtvResolveId = $_resolveGeneration');
+      await _runJs(verificationGuardResetScript(_resolveGeneration));
     } catch (_) {}
     try {
       if (!alreadyLoaded) {
@@ -3230,6 +3590,22 @@ class _HumanVerificationCatalogViewState
         final onDetailNow =
             verificationIsSourceUrl(widget.config, pageUrl) &&
             verificationDetailPageMatches(detailUrl, pageUrl);
+        if (onDetailNow && _detailNavCompletedAtMs == 0) {
+          // This title's detail navigation has completed: captures
+          // before this moment were the previous page's and were
+          // rejected as before-nav. Reset the page guard so this
+          // page's own stream/embed state re-posts with a fresh
+          // timestamp instead of staying suppressed by seen sets.
+          _detailNavCompletedAtMs = DateTime.now().millisecondsSinceEpoch;
+          _logResolve(
+            'detail-nav-complete gen=$_resolveGeneration '
+            'deltaMs=${_detailNavCompletedAtMs - _playStartedAtMs} '
+            'alreadyLoaded=$alreadyLoaded',
+          );
+          try {
+            await _runJs(verificationGuardResetScript(_resolveGeneration));
+          } catch (_) {}
+        }
         if (onDetailNow &&
             _capturedStream != null &&
             (widget.sourceId != 'supjav' ||
@@ -3246,7 +3622,10 @@ class _HumanVerificationCatalogViewState
             data?['challenge'] != true &&
             '${data?['readyState'] ?? ''}' == 'complete') {
           _capturedStream = null;
+          _capturedStreamOrigin = '';
+          _capturedStreamAtMs = 0;
           _capturedEmbedLines.clear();
+          _detailNavCompletedAtMs = 0;
           if (detailReloads >= 2) break;
           detailReloads++;
           _logResolve(
@@ -3263,7 +3642,7 @@ class _HumanVerificationCatalogViewState
         // real line only exists after a SERVER click, so direct
         // detail streams never short-circuit that cycle.
         final streams = onDetailNow && widget.sourceId != 'supjav'
-            ? _streamsFromFetched(data)
+            ? _streamsFromFetched(data, detailDom: true)
             : const <String>[];
         if (streams.isNotEmpty) {
           await _openPlayer(
@@ -3403,6 +3782,7 @@ class _HumanVerificationCatalogViewState
               !awaitingRetried &&
               awaitingWaitPolls >= verificationServerWaitPolls ~/ 2) {
             awaitingRetried = true;
+            _serverClickedAtMs = DateTime.now().millisecondsSinceEpoch;
             final retry = await _extract(
               verificationServerClickScript(
                 awaiting.elementIndex,
@@ -3441,6 +3821,7 @@ class _HumanVerificationCatalogViewState
           awaitingSettlePolls = 0;
           awaitingLinesBefore = frames.length;
           awaitingRetried = false;
+          _serverClickedAtMs = DateTime.now().millisecondsSinceEpoch;
           final click = await _extract(
             verificationServerClickScript(next.elementIndex),
           );
@@ -3525,6 +3906,7 @@ class _HumanVerificationCatalogViewState
         _resolveEmbedHost = Uri.tryParse(embed)?.host ?? '';
         _capturedStream = null;
         _capturedStreamOrigin = '';
+        _capturedStreamAtMs = 0;
         _loggedBlocked.clear();
         var result = 'timeout';
         // Unknown-host embed-like lines (rotated embed zone) are
@@ -3752,6 +4134,7 @@ class _HumanVerificationCatalogViewState
       'play-start source=${widget.sourceId} '
       'slug=${Uri.tryParse(card.url)?.pathSegments.where((e) => e.isNotEmpty).lastOrNull ?? ''} '
       'gen=$_resolveGeneration origin=$_capturedStreamOrigin '
+      'captureDeltaMs=${_capturedStreamAtMs == 0 ? -1 : _capturedStreamAtMs - _playStartedAtMs} '
       'stage=$_resolveStage embed=$_embedIndex '
       'streamHost=${Uri.tryParse(stream)?.host ?? ''} '
       'referer=${verificationUrlShape(referer)}',

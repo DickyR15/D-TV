@@ -66,6 +66,30 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = czBaseURL
 	case sourceJable:
 		fallback = jableBaseURL
+	case sourceHSck123:
+		fallback = hsck123BaseURLs[0]
+	case sourceAV123:
+		fallback = av123BaseURL
+	case source7MMTV:
+		fallback = sevenMMBaseURL
+	case sourceRou:
+		fallback = rouBaseURL
+	case sourceXMOREX:
+		fallback = xmorexBaseURL
+	case sourceSex8zy:
+		fallback = sex8zyBaseURLs[0]
+	case sourceHSck:
+		fallback = hsckBaseURL
+	case sourceGetAV:
+		fallback = getavBaseURL
+	case source5lxtv:
+		fallback = lxtvBaseURL
+	case sourceJavrate:
+		fallback = javrateBaseURL
+	case sourceHuaduys:
+		fallback = huaduysBaseURL
+	case sourceXO:
+		fallback = xoBaseURL
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
@@ -151,6 +175,30 @@ func providerSourceForURL(raw string) string {
 		return sourceCZ
 	case host == "jable.tv" || host == "www.jable.tv":
 		return sourceJable
+	case host == "hsck123.25img.com" || host == "hsck123.26img.com":
+		return sourceHSck123
+	case host == "123av.com" || host == "www.123av.com":
+		return sourceAV123
+	case host == "7mmtv.sx" || host == "www.7mmtv.sx":
+		return source7MMTV
+	case host == "rou.video" || host == "www.rou.video":
+		return sourceRou
+	case host == "xmorex.com" || host == "www.xmorex.com" || host == "tw.xmorex.com":
+		return sourceXMOREX
+	case host == "sex8zy1.com" || host == "www.sex8zy1.com" || host == "sex8zy.com" || host == "www.sex8zy.com":
+		return sourceSex8zy
+	case host == "hsck.la" || host == "www.hsck.la":
+		return sourceHSck
+	case host == "getav.net" || host == "www.getav.net":
+		return sourceGetAV
+	case host == "5lxtv.com" || host == "www.5lxtv.com":
+		return source5lxtv
+	case host == "javrate.com" || host == "www.javrate.com":
+		return sourceJavrate
+	case host == "huaduys.vip" || strings.HasSuffix(host, ".huaduys.vip"):
+		return sourceHuaduys
+	case host == "xojav.tv" || host == "www.xojav.tv":
+		return sourceXO
 	default:
 		return ""
 	}
@@ -205,7 +253,8 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
 		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
-		source == sourceMadou || source == source91Porna || source == sourceDDYS || source == sourceCZ || source == sourceJable {
+		source == sourceMadou || source == source91Porna || source == sourceDDYS || source == sourceCZ || source == sourceJable ||
+		isNewRestrictedSource(source) {
 		return []string{raw}
 	}
 	d.providerMu.Lock()
@@ -289,6 +338,9 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	}
 	if chapter.Source == sourceJable {
 		return d.resolveJableMedia(ctx, task)
+	}
+	if isNewRestrictedSource(chapter.Source) {
+		return d.resolveNewSourceMedia(ctx, task)
 	}
 	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou || chapter.Source == source91Porna {
 		return d.resolveAdultMedia(ctx, task)
