@@ -1267,6 +1267,15 @@ func czDiscoveredCategoryPath(base, category string) string {
 	return czDiscoveredCategoryPaths.paths[strings.TrimRight(base, "/")+"|"+strings.TrimSpace(category)]
 }
 
+// czForgetDiscoveredCategoryPath evicts a remembered path that
+// now 404s, so a stale entry cannot block re-discovery forever.
+func czForgetDiscoveredCategoryPath(base, category string) {
+	czDiscoveredCategoryPaths.Lock()
+	defer czDiscoveredCategoryPaths.Unlock()
+	delete(czDiscoveredCategoryPaths.paths,
+		strings.TrimRight(base, "/")+"|"+strings.TrimSpace(category))
+}
+
 func czRememberDiscoveredCategoryPath(base, category, origin, path string) {
 	if path == "" || strings.TrimSpace(category) == "" {
 		return
@@ -1604,6 +1613,11 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 		if fetchErr != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, false, err
+			}
+			if status == http.StatusNotFound && query == "" &&
+				czDiscoveredCategoryPath(base, category) == attempt.address {
+				czForgetDiscoveredCategoryPath(base, category)
+				d.czPersistDiscoveredPaths()
 			}
 			lastErr = fetchErr
 			if isMainForm && (status == http.StatusNotFound || status == http.StatusGone) {

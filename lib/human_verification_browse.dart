@@ -1676,6 +1676,12 @@ const _extractStreamJs = r"""
   });
   const streams = [...html.matchAll(/https?:[^"'\\\s]+\.(?:m3u8|mp4)(?:\?[^"'\\\s]*)?/g)]
     .map(m => m[0].replace(/\\\//g, '/'));
+  // Jable's main stream is the hlsUrl variable (Go provider trusts
+  // only it / <source> m3u8); the page also carries dozens of
+  // related-title preview streams that must never win.
+  const hlsMatch = html.replace(/\\\//g, '/')
+    .match(/hlsUrl\s*[:=]\s*["'](https?:[^"']+\.m3u8[^"']*)["']/);
+  const hlsUrl = hlsMatch ? hlsMatch[1] : '';
   // Playback-line candidates ONLY: server-line controls and
   // data-embed/data-player/data-video attributes, plus
   // embed/player/stream URLs in script text. Ordinary anchors are
@@ -1783,6 +1789,7 @@ const _extractStreamJs = r"""
     servers,
     frames: [...new Set(frames)],
     streams: [...new Set(streams)],
+    hlsUrl,
     packed,
     candidates: [...new Set(candidates)].slice(0, 40),
   });
@@ -2760,6 +2767,8 @@ class _HumanVerificationCatalogViewState
   /// detail page's own player config may be packed too).
   List<String> _streamsFromFetched(Map<String, dynamic>? fetched) {
     if (fetched == null) return const [];
+    final hlsUrl = '${fetched['hlsUrl'] ?? ''}';
+    if (hlsUrl.startsWith('http')) return [hlsUrl];
     final streams = _stringList(fetched['streams']);
     final seen = streams.toSet();
     for (final snippet in (fetched['packed'] as List? ?? const []).map(
@@ -3114,7 +3123,9 @@ class _HumanVerificationCatalogViewState
         final onDetailNow =
             verificationIsSourceUrl(widget.config, pageUrl) &&
             verificationDetailPageMatches(detailUrl, pageUrl);
-        if (onDetailNow && _capturedStream != null) {
+        if (onDetailNow &&
+            _capturedStream != null &&
+            (widget.sourceId != 'supjav' || clickedNames.isNotEmpty)) {
           await _openPlayer(card, _capturedStream!, detailUrl);
           return;
         }
@@ -3138,7 +3149,10 @@ class _HumanVerificationCatalogViewState
           await _loadUrl(detailUrl);
           continue;
         }
-        final streams = onDetailNow
+        // supjav detail pages carry fixed preview streams; the
+        // real line only exists after a SERVER click, so direct
+        // detail streams never short-circuit that cycle.
+        final streams = onDetailNow && widget.sourceId != 'supjav'
             ? _streamsFromFetched(data)
             : const <String>[];
         if (streams.isNotEmpty) {
