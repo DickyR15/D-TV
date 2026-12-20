@@ -108,6 +108,8 @@ func validNativeCategory(source, category string) bool {
 		return validDDYSCategory(category)
 	case sourceCZ:
 		return validCZCategory(category)
+	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+		return validGeneralNewCategory(source, category)
 	case sourceJable:
 		return validJableCategory(category)
 	case sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
@@ -142,6 +144,12 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return append(all, ddysCategories()...), nil
 	case sourceCZ:
 		return append(all, czCategories()...), nil
+	case sourceDDMF:
+		// No 全部 aggregate: it would mix in 福利視頻/直播.
+		// Only the four general categories are offered.
+		return generalNewCategories(source), nil
+	case sourcePPNix, sourceSA, sourceHaopian, sourceJuchangTV:
+		return append(all, generalNewCategories(source)...), nil
 	case sourceJable:
 		return append(all, jableCategories()...), nil
 	case sourceFourKVM, sourceKKYS, sourceXYKK:

@@ -193,7 +193,7 @@ void main() {
       await _openSourceSheet(tester);
       await _remoteSelectSource(tester, 'duoduo');
       await tester.pump(const Duration(milliseconds: 700));
-      expect(find.text('多多追劇'), findsWidgets);
+      expect(find.text('多多影視'), findsWidgets);
       expect(repository.requests, contains('duoduo'));
       expect(find.text('duoduo 專屬劇'), findsWidgets);
 
@@ -254,7 +254,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('切換站源'), findsNothing);
-    expect(find.text('多多追劇'), findsWidgets);
+    expect(find.text('多多影視'), findsWidgets);
   });
 
   testWidgets('TV first browse load still reports a persistent failure', (

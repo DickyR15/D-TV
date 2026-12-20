@@ -20,6 +20,11 @@ const animeCategorySources = {
   'ikanbot',
   'ddys',
   '4kcz',
+  'ppnix',
+  'sa',
+  'ddmf',
+  'haopian',
+  'juchangtv',
 };
 
 String categoryName(String name, {String source = ''}) {
@@ -60,7 +65,7 @@ String categoryName(String name, {String source = ''}) {
 /// junk for the manifest preset sources (empty category, site type tag).
 bool suppressedCategoryChip(String source, String displayName) {
   const junk = {'未分類', '未分类', '影視', '影视'};
-  if (const {'kkys', 'fourkvm', 'xykk', 'duoduo', 'ddys', '4kcz'}.contains(source) &&
+  if (const {'kkys', 'fourkvm', 'xykk', 'duoduo', 'ddys', '4kcz', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}.contains(source) &&
       junk.contains(displayName)) {
     return true;
   }
@@ -107,6 +112,18 @@ bool suppressedCategoryChip(String source, String displayName) {
       '歐美電影',
       '豆瓣Top250',
     }.contains(displayName);
+  }
+  // 2026-12-20 general batch: fixed native menus (allowlist).
+  const generalNewMenus = {
+    'ppnix': {'電影', '電視劇'},
+    'sa': {'電影', '連續劇', '綜藝', '動漫', '紀錄片'},
+    'ddmf': {'電影', '電視劇', '綜藝', '動漫'},
+    'haopian': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇'},
+    'juchangtv': {'電影', '劇集', '動漫', '綜藝'},
+  };
+  final generalNewMenu = generalNewMenus[source];
+  if (generalNewMenu != null) {
+    return !generalNewMenu.contains(displayName);
   }
   return false;
 }
@@ -447,6 +464,11 @@ class CatalogBrowser {
       // 廠長 detail genres) must never add chips beside the menu.
       'ddys',
       '4kcz',
+      'ppnix',
+      'sa',
+      'ddmf',
+      'haopian',
+      'juchangtv',
     };
     final names = <String>{
       for (final source in group.sources)
@@ -478,7 +500,11 @@ class CatalogBrowser {
   }
 
   List<CatalogCategory> categories(SourceGroup group) => [
-    CatalogCategory.all,
+    // 蛋蛋魔法 has no 全部 aggregate: it would mix in 福利視頻/直播.
+    // Only its four general categories are offered (an empty
+    // selection loads 電影 natively).
+    if (!group.sources.every((source) => source.id == 'ddmf'))
+      CatalogCategory.all,
     for (final choice in _choices(group)) choice.category,
   ];
 

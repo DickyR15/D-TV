@@ -29,7 +29,7 @@ var duoduoAPIHosts = []string{
 	"dduotv01.top",
 }
 
-var errDuoduoNoDirectPlayback = errors.New("多多追劇目前沒有可直接播放的影片線路")
+var errDuoduoNoDirectPlayback = errors.New("多多影視目前沒有可直接播放的影片線路")
 
 type duoduoPlayEpisode struct {
 	Title string
@@ -364,7 +364,7 @@ func duoduoDramaFromRow(row map[string]any) Drama {
 		ID: providerDramaID(sourceDuoduo, id), Source: sourceDuoduo, SourceID: id,
 		Title: truncate(title, 512), Name: truncate(title, 512),
 		Desc: truncate(description, 12000), Intro: truncate(description, 12000),
-		Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates, ChannelName: "多多追劇",
+		Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates, ChannelName: "多多影視",
 		CategoryName: category,
 		Remark: truncate(remarks, 96), Score: duoduoString(row["vod_douban_score"]),
 		Heat: duoduoString(row["vod_hits"]), OnlineDate: year,
@@ -385,7 +385,7 @@ func htmlUnescapeDuoduo(value string) string {
 
 func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params url.Values) (map[string]any, string, error) {
 	if !strings.HasPrefix(route, "/api.php/web/") || strings.ContainsAny(route, "?#\x00\r\n") {
-		return nil, "", errors.New("多多追劇 API 路徑無效")
+		return nil, "", errors.New("多多影視 API 路徑無效")
 	}
 	hosts := append([]string(nil), duoduoAPIHosts...)
 	d.providerMu.Lock()
@@ -442,12 +442,12 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 			continue
 		}
 		if len(body) > 4<<20 {
-			lastErr = errors.New("多多追劇 API 回應超過大小限制")
+			lastErr = errors.New("多多影視 API 回應超過大小限制")
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			lastErr = fmt.Errorf("多多追劇 API HTTP %d", response.StatusCode)
+			lastErr = fmt.Errorf("多多影視 API HTTP %d", response.StatusCode)
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
@@ -455,17 +455,17 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 		decoder := json.NewDecoder(strings.NewReader(string(body)))
 		decoder.UseNumber()
 		if err := decoder.Decode(&payload); err != nil {
-			lastErr = fmt.Errorf("多多追劇 API JSON 格式錯誤：%w", err)
+			lastErr = fmt.Errorf("多多影視 API JSON 格式錯誤：%w", err)
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
 		if duoduoString(payload["code"]) != "200" {
-			lastErr = fmt.Errorf("多多追劇 API：%s", firstNonEmpty(duoduoString(payload["msg"]), "回應失敗"))
+			lastErr = fmt.Errorf("多多影視 API：%s", firstNonEmpty(duoduoString(payload["msg"]), "回應失敗"))
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
 		if _, ok := payload["data"]; !ok {
-			lastErr = errors.New("多多追劇 API 缺少 data 欄位")
+			lastErr = errors.New("多多影視 API 缺少 data 欄位")
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
@@ -479,9 +479,9 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 		return payload, base, nil
 	}
 	if lastErr == nil {
-		lastErr = errors.New("多多追劇目前沒有可用的 API 鏡像站")
+		lastErr = errors.New("多多影視目前沒有可用的 API 鏡像站")
 	}
-	return nil, "", fmt.Errorf("多多追劇連線失敗：%w", lastErr)
+	return nil, "", fmt.Errorf("多多影視連線失敗：%w", lastErr)
 }
 
 func (d *Downloader) fetchDuoduoHomeData(ctx context.Context) (map[string]any, error) {
@@ -491,7 +491,7 @@ func (d *Downloader) fetchDuoduoHomeData(ctx context.Context) (map[string]any, e
 	}
 	data, ok := payload["data"].(map[string]any)
 	if !ok {
-		return nil, errors.New("多多追劇首頁沒有回傳有效資料")
+		return nil, errors.New("多多影視首頁沒有回傳有效資料")
 	}
 	return data, nil
 }
@@ -518,7 +518,7 @@ func (d *Downloader) fetchDuoduoCategories(ctx context.Context) ([]nativeCategor
 	}
 	categories := duoduoCategoriesFromHome(data)
 	if len(categories) == 0 {
-		return nil, errors.New("多多追劇目前沒有可用的影片分類")
+		return nil, errors.New("多多影視目前沒有可用的影片分類")
 	}
 	return categories, nil
 }
@@ -658,7 +658,7 @@ func (d *Downloader) fetchDuoduoCatalogPage(ctx context.Context, page int, categ
 
 func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, category, query string, filters map[string]string, requestedSort ...string) ([]Drama, bool, error) {
 	if page < 1 || page > 100000 || len(query) > 256 || category != "" && len(category) > 16 {
-		return nil, false, errors.New("多多追劇目錄查詢參數無效")
+		return nil, false, errors.New("多多影視目錄查詢參數無效")
 	}
 	sortValue := "hits"
 	if len(requestedSort) > 0 && strings.TrimSpace(requestedSort[0]) != "" {
@@ -667,7 +667,7 @@ func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, c
 	switch sortValue {
 	case "hits", "time", "score", "year":
 	default:
-		return nil, false, errors.New("多多追劇排序選項無效")
+		return nil, false, errors.New("多多影視排序選項無效")
 	}
 	var route string
 	params := url.Values{"page": {strconv.Itoa(page)}}
@@ -703,7 +703,7 @@ func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, c
 			// The upstream web API filters by type_name; type_id is only the
 			// identifier used by its category menu and is ignored by the filter.
 			if catalogCategoryName == "" {
-				return nil, false, errors.New("多多追劇分類名稱無效")
+				return nil, false, errors.New("多多影視分類名稱無效")
 			}
 			params.Set("type_name", catalogCategoryName)
 		}
@@ -749,7 +749,7 @@ func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, c
 
 func (d *Downloader) fetchDuoduoAggregate(ctx context.Context, sourceID string) ([]duoduoPlayLine, error) {
 	if !webProviderNumericID.MatchString(sourceID) {
-		return nil, errors.New("多多追劇影片 ID 無效")
+		return nil, errors.New("多多影視影片 ID 無效")
 	}
 	payload, _, err := d.fetchDuoduoAPI(ctx, "/api.php/web/internal/search_aggregate", url.Values{"vod_id": {sourceID}})
 	if err != nil {
@@ -760,7 +760,7 @@ func (d *Downloader) fetchDuoduoAggregate(ctx context.Context, sourceID string) 
 
 func (d *Downloader) fetchDuoduoDetailRow(ctx context.Context, sourceID string) (Drama, map[string]any, map[string]any, string, error) {
 	if !webProviderNumericID.MatchString(sourceID) {
-		return Drama{}, nil, nil, "", errors.New("多多追劇影片 ID 無效")
+		return Drama{}, nil, nil, "", errors.New("多多影視影片 ID 無效")
 	}
 	payload, base, err := d.fetchDuoduoAPI(ctx, "/api.php/web/vod/get_detail", url.Values{"vod_id": {sourceID}})
 	if err != nil {
@@ -768,12 +768,12 @@ func (d *Downloader) fetchDuoduoDetailRow(ctx context.Context, sourceID string) 
 	}
 	rows := duoduoRows(payload["data"])
 	if len(rows) == 0 {
-		return Drama{}, nil, nil, "", errors.New("多多追劇目前沒有回傳這部影片的詳情")
+		return Drama{}, nil, nil, "", errors.New("多多影視目前沒有回傳這部影片的詳情")
 	}
 	row := rows[0]
 	drama := duoduoDramaFromRow(row)
 	if drama.ID == "" || drama.SourceID != sourceID {
-		return Drama{}, nil, nil, "", errors.New("多多追劇詳情與查詢影片不符")
+		return Drama{}, nil, nil, "", errors.New("多多影視詳情與查詢影片不符")
 	}
 	return drama, row, payload, base, nil
 }
@@ -1095,7 +1095,7 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 	source, sourceID, valid := splitProviderDramaID(task.DramaID)
 	prefix := providerChapterID(source, sourceID, "")
 	if !valid || source != sourceDuoduo || task.Chapter.Source != source || !strings.HasPrefix(task.Chapter.ID, prefix) {
-		return providerMedia{}, errors.New("多多追劇播放分集資訊無效，請重新整理詳情")
+		return providerMedia{}, errors.New("多多影視播放分集資訊無效，請重新整理詳情")
 	}
 	key := strings.TrimPrefix(task.Chapter.ID, prefix)
 	lineOrdinal := 0
@@ -1103,14 +1103,14 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 	if lineKey, episodeValue, found := strings.Cut(key, "-"); found {
 		parsedLine, parseErr := strconv.Atoi(lineKey)
 		if parseErr != nil || parsedLine < 1 || parsedLine > 1000 {
-			return providerMedia{}, errors.New("多多追劇播放線路編號無效")
+			return providerMedia{}, errors.New("多多影視播放線路編號無效")
 		}
 		lineOrdinal = parsedLine
 		episodeKey = episodeValue
 	}
 	episodeIndex, err := strconv.Atoi(episodeKey)
 	if err != nil || episodeIndex < 1 || episodeIndex > 100000 {
-		return providerMedia{}, errors.New("多多追劇播放集數無效")
+		return providerMedia{}, errors.New("多多影視播放集數無效")
 	}
 	// Keep Duoduo on the dedicated stream transport used by the 1.0.1 player.
 	// It pins media requests to HTTP/1.1 and retains the CDN/TLS fallback path;
@@ -1204,7 +1204,7 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 		}
 	}
 	if len(options) == 0 {
-		return providerMedia{}, errors.New("多多追劇目前找不到這一集可直接播放的線路")
+		return providerMedia{}, errors.New("多多影視目前找不到這一集可直接播放的線路")
 	}
 	optionURLs := make([]string, 0, len(options))
 	for _, option := range options {

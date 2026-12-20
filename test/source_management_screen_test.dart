@@ -91,7 +91,7 @@ void main() {
     expect(find.text('紅果'), findsOneWidget);
     expect(find.text('韓小圈'), findsOneWidget);
     expect(find.text('鬼片'), findsNothing);
-    expect(find.text('多多追劇'), findsOneWidget);
+    expect(find.text('多多影視'), findsOneWidget);
     expect(find.text('愛看機器人'), findsOneWidget);
     expect(find.text('4K影視'), findsOneWidget);
     expect(find.text('可可影視'), findsOneWidget);
@@ -101,7 +101,7 @@ void main() {
     expect(find.text('電影 · 電視劇 · 動漫'), findsOneWidget);
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
     expect(
-      find.textContaining('預設開啟 9 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看、低端影視、廠長資源。'),
+      find.textContaining('預設開啟 9 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、低端影視、廠長資源。'),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('hongguo-module-settings')), findsNothing);
@@ -287,7 +287,7 @@ void main() {
       expect(find.text('紅果'), findsOneWidget);
       expect(find.text('韓小圈'), findsOneWidget);
       expect(find.text('鬼片'), findsNothing);
-      expect(find.text('多多追劇'), findsOneWidget);
+      expect(find.text('多多影視'), findsOneWidget);
       expect(find.text('暴風'), findsNothing);
       expect(find.text('極速'), findsNothing);
       expect(find.text('360'), findsNothing);
@@ -297,7 +297,7 @@ void main() {
       expect(find.text('管理功能已上鎖'), findsOneWidget);
       expect(find.text('進階片源'), findsNothing);
       expect(
-        find.textContaining('預設開啟 9 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看、低端影視、廠長資源。'),
+        find.textContaining('預設開啟 9 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、低端影視、廠長資源。'),
         findsOneWidget,
       );
       expect(find.textContaining('七個進階片源'), findsNothing);

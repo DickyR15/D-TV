@@ -889,7 +889,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		switch duoduoSort {
 		case "hits", "time", "score", "year":
 		default:
-			return nativeCatalogResult{}, errors.New("多多追劇排序選項無效")
+			return nativeCatalogResult{}, errors.New("多多影視排序選項無效")
 		}
 	}
 	// Manifest preset sources (kkys/fourkvm) take the module's own
@@ -915,7 +915,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			}
 		}
 		if !validDuoduoFilters(duoduoFilters) {
-			return nativeCatalogResult{}, errors.New("多多追劇篩選選項無效")
+			return nativeCatalogResult{}, errors.New("多多影視篩選選項無效")
 		}
 	}
 	bypassUnsortedDuoduoCache :=
@@ -1047,7 +1047,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceDDYS || source == sourceCZ || source == sourceJable) {
+	if query != "" && (source == sourceDDYS || source == sourceCZ || source == sourceJable || isGeneralNewSource(source)) {
 		items, more, err := d.fetchBlockedSourceCatalog(ctx, source, page, "", query)
 		if err != nil {
 			return result, err
@@ -1190,6 +1190,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
 	case sourceDDYS, sourceCZ, sourceJable:
 		items, result.HasMore, err = d.fetchBlockedSourceCatalog(ctx, source, page, category, "")
+	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+		items, result.HasMore, err = d.fetchGeneralNewCatalog(ctx, source, page, category, "")
 	case sourceChaoliu:
 		items, result.HasMore, err = d.fetchChaoliuCatalogPage(ctx, page, category, "")
 	case sourceHuangguoVideo:
@@ -1304,6 +1306,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchDDYSDetail(ctx, sourceID)
 	case sourceCZ:
 		raw, chapters, err = engine.downloader.fetchCZDetail(ctx, sourceID)
+	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+		raw, chapters, err = engine.downloader.fetchGeneralNewDetail(ctx, source, sourceID)
 	case sourceJable:
 		raw, chapters, err = engine.downloader.fetchJableDetail(ctx, sourceID)
 	default:

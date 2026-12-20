@@ -64,6 +64,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = ddysBaseURL
 	case sourceCZ:
 		fallback = czBaseURL
+	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+		fallback = generalNewBaseURL(source)
 	case sourceJable:
 		fallback = jableBaseURL
 	case sourceHSck123:
@@ -175,6 +177,16 @@ func providerSourceForURL(raw string) string {
 		return sourceCZ
 	case host == "jable.tv" || host == "www.jable.tv":
 		return sourceJable
+	case host == "ppnix.com" || host == "www.ppnix.com":
+		return sourcePPNix
+	case host == "lsjys11.com" || host == "www.lsjys11.com":
+		return sourceSA
+	case host == "ddmf.net" || host == "www.ddmf.net":
+		return sourceDDMF
+	case host == "haopianwang.com" || host == "www.haopianwang.com":
+		return sourceHaopian
+	case host == "juchangtv.cc" || host == "www.juchangtv.cc":
+		return sourceJuchangTV
 	case host == "hsck123.25img.com" || host == "hsck123.26img.com":
 		return sourceHSck123
 	case host == "123av.com" || host == "www.123av.com":
@@ -253,7 +265,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
 		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
-		source == sourceMadou || source == source91Porna || source == sourceDDYS || source == sourceCZ || source == sourceJable ||
+		source == sourceMadou || source == source91Porna || source == sourceDDYS || source == sourceCZ || source == sourceJable || isGeneralNewSource(source) ||
 		isNewRestrictedSource(source) {
 		return []string{raw}
 	}
@@ -335,6 +347,9 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	}
 	if chapter.Source == sourceCZ {
 		return d.resolveCZMedia(ctx, task)
+	}
+	if isGeneralNewSource(chapter.Source) {
+		return d.resolveGeneralNewMedia(ctx, task)
 	}
 	if chapter.Source == sourceJable {
 		return d.resolveJableMedia(ctx, task)

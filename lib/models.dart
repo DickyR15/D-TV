@@ -39,6 +39,11 @@ class SourceSite {
       id == 'ikanbot' ||
       id == 'ddys' ||
       id == '4kcz' ||
+      id == 'ppnix' ||
+      id == 'sa' ||
+      id == 'ddmf' ||
+      id == 'haopian' ||
+      id == 'juchangtv' ||
       id == 'jable' ||
       id == 'chaoliu' ||
       id == 'supjav' ||
@@ -90,7 +95,7 @@ class SourceSite {
     '影片分類 · 線上搜尋',
     contentKind: SourceContentKind.restricted,
   );
-  static const duoduo = SourceSite('duoduo', '多多追劇', '電影 · 電視劇 · 動漫 · 綜藝');
+  static const duoduo = SourceSite('duoduo', '多多影視', '電影 · 電視劇 · 動漫 · 綜藝');
   static const hanxiaoquan = SourceSite(
     'hanxiaoquan',
     '韓小圈',
@@ -106,6 +111,18 @@ class SourceSite {
   );
   static const ddys = SourceSite('ddys', '低端影視', '熱門 · 電影 · 電視劇 · 綜藝 · 動漫');
   static const cz = SourceSite('4kcz', '廠長資源', '電影 · 電視劇 · 動漫 · 番劇');
+  // 2026-12-20 batch (Chen): general sources, default on like the
+  // rest of primaryValues. 蛋蛋魔法 only exposes its four general
+  // categories; 福利視頻/直播 are never offered.
+  static const ppnix = SourceSite('ppnix', 'ppnix', '電影 · 電視劇');
+  static const sa = SourceSite('sa', 'SA影視', '電影 · 連續劇 · 綜藝 · 動漫 · 紀錄片');
+  static const ddmf = SourceSite('ddmf', '蛋蛋魔法', '電影 · 電視劇 · 綜藝 · 動漫');
+  static const haopian = SourceSite(
+    'haopian',
+    '好片嚴選',
+    '電影 · 電視劇 · 綜藝 · 動漫 · 紀錄片 · 短劇',
+  );
+  static const juchangtv = SourceSite('juchangtv', '劇場TV', '電影 · 劇集 · 動漫 · 綜藝');
   static const jable = SourceSite(
     'jable',
     'Jable',
@@ -136,7 +153,10 @@ class SourceSite {
   );
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
-  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk, ddys, cz];
+  static const primaryValues = [
+    hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk, ddys, cz,
+    ppnix, sa, ddmf, haopian, juchangtv,
+  ];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   /// 站源 sheet 分組：進階片源依限制級短劇（黃果影片/黃果AI/野果/
@@ -406,7 +426,7 @@ String normalizedDramaCategory(String source, String category) {
   }
   if (compact == '影集' && source == 'kkys') return '連續劇';
   if (compact == '影集' && source == 'ikanbot') return '電視劇';
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot', 'ddys', '4kcz'}
+  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot', 'ddys', '4kcz', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv'}
           .contains(source) &&
       const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}
           .contains(compact)) {
@@ -423,6 +443,18 @@ String normalizedDramaCategory(String source, String category) {
         '電影', '電視劇', '國產劇', '美劇', '韓劇', '日劇', '動漫', '番劇',
         '華語電影', '歐美電影', '豆瓣Top250', '',
       }.contains(compact)) {
+    return '';
+  }
+  // 2026-12-20 general batch: fixed native menus, same rule.
+  const generalNewMenus = {
+    'ppnix': {'電影', '電視劇', ''},
+    'sa': {'電影', '連續劇', '綜藝', '動漫', '紀錄片', ''},
+    'ddmf': {'電影', '電視劇', '綜藝', '動漫', ''},
+    'haopian': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', ''},
+    'juchangtv': {'電影', '劇集', '動漫', '綜藝', ''},
+  };
+  final generalNewMenu = generalNewMenus[source];
+  if (generalNewMenu != null && !generalNewMenu.contains(compact)) {
     return '';
   }
   return category;

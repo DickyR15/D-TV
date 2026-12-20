@@ -212,7 +212,7 @@ void main() {
     () async {
       final repository = CategoryRepository();
       final browser = CatalogBrowser(repository);
-      const group = SourceGroup('duoduo', '多多追劇', [SourceSite.duoduo]);
+      const group = SourceGroup('duoduo', '多多影視', [SourceSite.duoduo]);
 
       await browser.loadCategories(group);
       final anime = browser.categories(group).singleWhere(
@@ -604,7 +604,7 @@ void main() {
       ),
     ]);
     final browser = CatalogBrowser(repository);
-    const duoduo = SourceGroup('duoduo', '多多追劇', [SourceSite.duoduo]);
+    const duoduo = SourceGroup('duoduo', '多多影視', [SourceSite.duoduo]);
     const hanxiaoquan = SourceGroup(
       'hanxiaoquan',
       '韓小圈',
@@ -858,5 +858,42 @@ void main() {
     expect(names, isNot(contains('喜劇')));
     expect(names, isNot(contains('動畫連載')));
     expect(names, isNot(contains('廠長資源')));
+  });
+
+  test('2026-12-20 general batch keeps fixed menus, ddmf adult sections out', () {
+    expect(suppressedCategoryChip('ddmf', '福利視頻'), isTrue);
+    expect(suppressedCategoryChip('ddmf', '直播'), isTrue);
+    expect(suppressedCategoryChip('ddmf', '全部'), isTrue);
+    final ddmfBrowser = CatalogBrowser(CategoryRepository());
+    const ddmfGroup = SourceGroup('ddmf', '蛋蛋魔法', [SourceSite.ddmf]);
+    expect(
+      ddmfBrowser.categories(ddmfGroup).map((c) => c.name),
+      isNot(contains('全部')),
+    );
+    expect(suppressedCategoryChip('ddmf', '電影'), isFalse);
+    expect(normalizedDramaCategory('ddmf', '福利視頻'), '');
+    expect(normalizedDramaCategory('ddmf', '動畫'), '動漫');
+    expect(suppressedCategoryChip('ppnix', '綜藝'), isTrue);
+    expect(suppressedCategoryChip('sa', '紀錄片'), isFalse);
+    expect(suppressedCategoryChip('sa', '短劇'), isTrue);
+    expect(suppressedCategoryChip('haopian', '短劇'), isFalse);
+    expect(suppressedCategoryChip('juchangtv', '劇集'), isFalse);
+    for (final id in ['ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv']) {
+      expect(SourceSite.byId(id).contentKind, SourceContentKind.normal, reason: id);
+      expect(SourceSite.byId(id).adult, isFalse, reason: id);
+      expect(SourceSite.byId(id).pagedSearch, isTrue, reason: id);
+      expect(
+        SourceSite.primaryValues.any((site) => site.id == id),
+        isTrue,
+        reason: id,
+      );
+    }
+    expect(SourceSite.byId('sa').name, 'SA影視');
+    expect(SourceSite.byId('ddmf').name, '蛋蛋魔法');
+    expect(SourceSite.isLegacyRecordOnly('jisuzhuiju'), isTrue);
+    expect(
+      SourceSite.primaryValues.any((site) => site.id == 'jisuzhuiju'),
+      isFalse,
+    );
   });
 }

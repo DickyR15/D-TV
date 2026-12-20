@@ -75,7 +75,13 @@ class _DetailScreenState extends State<DetailScreen> {
   /// sources load seasons in the background after the detail is
   /// shown; official season relations （紅果 etc.) stay concurrent.
   bool _seasonsAfterDetail(String source) =>
-      source == 'ddys' || source == '4kcz';
+      source == 'ddys' ||
+      source == '4kcz' ||
+      source == 'ppnix' ||
+      source == 'sa' ||
+      source == 'ddmf' ||
+      source == 'haopian' ||
+      source == 'juchangtv';
 
   /// Whether a season-lookup failure is worth showing. A movie or
   /// single-episode work without a season marker has no seasons to

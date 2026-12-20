@@ -16,11 +16,14 @@ void main() {
     SharedPreferences.setMockInitialValues({'source': 'huangdou'});
     final store = testStore(await SharedPreferences.getInstance());
     expect(appSlug, 'dtv');
-    // 一般版與全片源版都預設開啟紅果、韓小圈、多多追劇及愛看機器人（鬼片已移除）。
+    // 一般版與全片源版都預設開啟紅果、韓小圈、多多影視及愛看機器人（鬼片已移除）。
     expect(store.sources.length, SourceSite.primaryValues.length);
     expect(
       store.sources.map((source) => source.id),
-      ['hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm', 'kkys', 'xykk', 'ddys', '4kcz'],
+      [
+        'hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm', 'kkys',
+        'xykk', 'ddys', '4kcz', 'ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv',
+      ],
     );
     expect(
       SourceSite.values.any((source) => source.id == 'dsd'),
@@ -87,6 +90,31 @@ void main() {
       store.dispose();
     },
   );
+
+  test('old full-general profile auto-grants the 2026-12-20 batch', () {
+    final restored = LocalProfile.fromJson({
+      'id': 'viewer',
+      'name': '舊使用者',
+      'admin': false,
+      'sources': [
+        'hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm',
+        'kkys', 'xykk', 'ddys', '4kcz',
+      ],
+      'download': true,
+    });
+    for (final id in ['ppnix', 'sa', 'ddmf', 'haopian', 'juchangtv']) {
+      expect(restored.allows(id), isTrue, reason: id);
+    }
+    final restricted = LocalProfile.fromJson({
+      'id': 'viewer',
+      'name': '受限使用者',
+      'admin': false,
+      'sources': ['hongguo'],
+      'download': true,
+    });
+    expect(restricted.allows('ppnix'), isFalse);
+    expect(restricted.sources, ['hongguo']);
+  });
 
   test('restored DSD profile data follows edition availability', () async {
     SharedPreferences.setMockInitialValues({

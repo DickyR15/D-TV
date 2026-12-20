@@ -21,7 +21,7 @@ import (
 
 func genericSeriesSeasonSource(source string) bool {
 	switch source {
-	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourceDDYS, sourceCZ:
+	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourceDDYS, sourceCZ, sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
 		return true
 	}
 	return false
@@ -41,6 +41,8 @@ func (d *Downloader) seriesSeasonSearch(source string) seriesSeasonSearchFunc {
 			return d.fetchDDYSCatalog(ctx, page, "", query)
 		case sourceCZ:
 			return d.fetchCZCatalog(ctx, page, "", query)
+		case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+			return d.fetchGeneralNewCatalog(ctx, source, page, "", query)
 		default:
 			return d.fetchManifestCatalog(ctx, source, page, "", query, nil)
 		}
@@ -60,6 +62,8 @@ func (d *Downloader) seriesSeasonDetailCount(source string) seriesSeasonDetailCo
 			_, chapters, err = d.fetchDDYSDetail(ctx, item.SourceID)
 		case sourceCZ:
 			_, chapters, err = d.fetchCZDetail(ctx, item.SourceID)
+		case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+			_, chapters, err = d.fetchGeneralNewDetail(ctx, source, item.SourceID)
 		default:
 			_, chapters, err = d.fetchManifestDetail(ctx, source, item.SourceID)
 		}
@@ -84,7 +88,7 @@ func (d *Downloader) fetchGenericSeriesSeasons(
 	// season error on the detail page (Chen, 2026-12-20: 季別還是
 	// 失敗）. Other sources keep returning the search error. A
 	// successful multi-season search still returns the seasons.
-	degrade := source == sourceCZ
+	degrade := source == sourceCZ || isGeneralNewSource(source)
 	var onSearchError func(error)
 	if degrade {
 		onSearchError = func(err error) {
@@ -93,7 +97,7 @@ func (d *Downloader) fetchGenericSeriesSeasons(
 				status, _ = strconv.Atoi(match[1])
 			}
 			d.recordDiagnostic(diagnosticEvent{
-				Level: "warn", Event: "series.seasons", Source: sourceCZ,
+				Level: "warn", Event: "series.seasons", Source: source,
 				HTTPStatus: status,
 				Message:    fmt.Sprintf("stage=search status=%d degraded=no_seasons", status),
 			})
@@ -114,7 +118,7 @@ func (d *Downloader) fetchGenericSeriesSeasons(
 			}
 		}
 		d.recordDiagnostic(diagnosticEvent{
-			Level: "info", Event: "series.seasons", Source: sourceCZ,
+			Level: "info", Event: "series.seasons", Source: source,
 			HTTPStatus: status,
 			Message: fmt.Sprintf("stage=result seasons=%d err=%v",
 				len(seasons), err != nil),

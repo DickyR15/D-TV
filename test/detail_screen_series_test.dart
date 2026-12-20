@@ -400,6 +400,11 @@ void main() {
       'xykk',
       'ddys',
       '4kcz',
+      'ppnix',
+      'sa',
+      'ddmf',
+      'haopian',
+      'juchangtv',
     };
     for (final id in supported) {
       expect(supportsNativeSeriesSeasons(id), isTrue, reason: id);

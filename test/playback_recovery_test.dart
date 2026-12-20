@@ -521,7 +521,7 @@ void main() {
 
 
   test('Duoduo and Guipian get bounded retries then one clean player recreation', () {
-    for (final source in ['多多追劇', '鬼片網']) {
+    for (final source in ['多多影視', '鬼片網']) {
       final recovery = PlaybackRecovery();
       const alternativeLimit = 2;
       const durationLimit = Duration(seconds: 60);

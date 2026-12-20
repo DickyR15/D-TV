@@ -398,7 +398,7 @@ func ikanbotEpisodeOrder(name string, fallback int) int {
 }
 
 // providerEpisodeIdentity is the cross-line identity of one episode
-// for general sources （愛看機器人/多多追劇）.
+// for general sources （愛看機器人/多多影視）.
 // Plain numbered episodes ("第1集", "01", "EP1") share an identity so
 // naming variants across lines merge into one chapter with playback
 // variants. Everything else (variety parts like "第1期上"/"第1期下"/

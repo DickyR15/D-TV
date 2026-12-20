@@ -89,7 +89,12 @@ bool supportsNativeSeriesSeasons(String source) =>
     source == 'kkys' ||
     source == 'xykk' ||
     source == 'ddys' ||
-    source == '4kcz';
+    source == '4kcz' ||
+    source == 'ppnix' ||
+    source == 'sa' ||
+    source == 'ddmf' ||
+    source == 'haopian' ||
+    source == 'juchangtv';
 
 class AppFailure implements Exception {
   AppFailure(String message, {this.code = ''})

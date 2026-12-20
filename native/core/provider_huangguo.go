@@ -106,7 +106,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
 		return true
 	default:
 		return false
@@ -173,6 +173,16 @@ func canonicalProviderSource(source string) string {
 		return sourceCZ
 	case "jable", "jable.tv", "www.jable.tv":
 		return sourceJable
+	case "ppnix", "ppnix.com", "www.ppnix.com":
+		return sourcePPNix
+	case "sa", "lsjys11.com", "www.lsjys11.com":
+		return sourceSA
+	case "ddmf", "ddmf.net", "www.ddmf.net":
+		return sourceDDMF
+	case "haopian", "haopianwang.com", "www.haopianwang.com":
+		return sourceHaopian
+	case "juchangtv", "juchangtv.cc", "www.juchangtv.cc":
+		return sourceJuchangTV
 	case "hsck123", "hsck123.25img.com", "hsck123.26img.com":
 		return sourceHSck123
 	case "123av", "123av.com", "www.123av.com":
@@ -335,6 +345,9 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 		return drama.DisplayTitle(), chapters, err
 	case sourceCZ:
 		drama, chapters, err := d.fetchCZDetail(ctx, sourceID)
+		return drama.DisplayTitle(), chapters, err
+	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+		drama, chapters, err := d.fetchGeneralNewDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceJable:
 		drama, chapters, err := d.fetchJableDetail(ctx, sourceID)

@@ -21,6 +21,8 @@ func (d *Downloader) fetchBlockedSourceCatalog(ctx context.Context, source strin
 		return d.fetchCZCatalog(ctx, page, category, query)
 	case sourceJable:
 		return d.fetchJableCatalog(ctx, page, category, query)
+	case sourcePPNix, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV:
+		return d.fetchGeneralNewCatalog(ctx, source, page, category, query)
 	default:
 		return nil, false, fmt.Errorf("unsupported provider source: %s", source)
 	}

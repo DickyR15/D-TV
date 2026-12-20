@@ -245,6 +245,21 @@ func nativeCoverRefererForDrama(downloader *Downloader, drama nativeDrama, addre
 		}
 		return czBaseURL + "/"
 	}
+	if isGeneralNewSource(source) {
+		// Detail-page Referer, like 廠長資源： poster hosts may
+		// hotlink-reject a homepage-only Referer.
+		if _, sourceID, valid := splitProviderDramaID(drama.ID); valid {
+			if detail := generalNewDetailURL(source, sourceID); detail != "" {
+				return detail
+			}
+		}
+		if drama.SourceID != "" {
+			if detail := generalNewDetailURL(source, drama.SourceID); detail != "" {
+				return detail
+			}
+		}
+		return generalNewBaseURL(source) + "/"
+	}
 	if source == sourceDuoduo {
 		// Bilibili's CDN requires its own site Referer to avoid returning its
 		// "image hotlink disabled" placeholder. Other original catalogue
@@ -772,7 +787,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			if coverSource == sourceDuoduo {
 				attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
 			}
-			if (isManifestPresetSource(coverSource) || coverSource == sourceCZ) && referer != "" {
+			if (isManifestPresetSource(coverSource) || coverSource == sourceCZ || isGeneralNewSource(coverSource)) && referer != "" {
 				// kkys/fourkvm cover CDNs may hotlink-reject the site
 				// Referer while serving the same image without one.
 				// Retry once with no Referer, only after a 401/403.
@@ -985,12 +1000,12 @@ func nativeValidateDuoduoProviderPoster(data []byte) error {
 		if format == "" && nativeIsCoverImage(data) {
 			return nil
 		}
-		return fmt.Errorf("多多追劇海報尺寸檢查失敗：%w", err)
+		return fmt.Errorf("多多影視海報尺寸檢查失敗：%w", err)
 	}
 	if config.Width < nativeDuoduoPosterMinimumWidth ||
 		config.Height < nativeDuoduoPosterMinimumHeight {
 		return fmt.Errorf(
-			"多多追劇海報尺寸過小（%dx%d），疑似防盜鏈佔位圖",
+			"多多影視海報尺寸過小（%dx%d），疑似防盜鏈佔位圖",
 			config.Width, config.Height,
 		)
 	}
