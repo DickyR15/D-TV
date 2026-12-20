@@ -8,6 +8,7 @@ import 'package:webview_flutter_windows/webview_flutter_windows.dart'
     as win_webview;
 
 import 'core_bridge.dart';
+import 'diary_service.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'player_screen.dart';
@@ -105,62 +106,260 @@ List<String> verificationAllowedFrames(
       .toList();
 }
 
-/// Injected before page scripts where the platform supports it, and on
-/// every page start/finish otherwise: neutralizes popups/popunders,
-/// blocks clicks/form submits/top-level redirects to non-allowlisted
-/// hosts, drops ad meta-refresh, and blanks non-allowlisted iframes.
-/// `location.href =` assignment cannot be intercepted reliably, so the
-/// Dart-side URL polling and navigation delegate are the backstop.
+/// Stream URLs embedded in page HTML / player config text. Handles the
+/// escaped-slash form player configs commonly use.
+List<String> verificationStreamUrlsIn(String text) {
+  final pattern = RegExp(r'''https?:[^"'\s]+\.(?:m3u8|mp4)(?:\?[^"'\s]*)?''');
+  final seen = <String>{};
+  final out = <String>[];
+  for (final match in pattern.allMatches(text.replaceAll(r'\/', '/'))) {
+    final url = match.group(0)!.replaceAll('&amp;', '&');
+    if (seen.add(url)) out.add(url);
+  }
+  return out;
+}
+
+/// Iframe sources in fetched embed HTML, resolved against the embed URL.
+/// Fetch-parse never executes the page, so ad scripts cannot hijack
+/// anything; nested lines are then filtered to the allowlist by caller.
+List<String> verificationFramesInHtml(String html, String baseUrl) {
+  final pattern = RegExp(
+    r'''<iframe[^>]+src\s*=\s*["']([^"']+)["']''',
+    caseSensitive: false,
+  );
+  final base = Uri.tryParse(baseUrl);
+  final seen = <String>{};
+  final out = <String>[];
+  for (final match in pattern.allMatches(html)) {
+    var src = match.group(1)!.replaceAll('&amp;', '&').trim();
+    if (src.startsWith('//')) src = 'https:$src';
+    final resolved = base?.resolve(src).toString() ?? src;
+    if (resolved.startsWith('http') && seen.add(resolved)) out.add(resolved);
+  }
+  return out;
+}
+
+/// Starts an in-WebView fetch of an embed page (same session/fingerprint,
+/// credentials included) and stashes the parsed result on
+/// `window.__dtvFetchResult` for Dart to poll. The embed HTML is parsed
+/// as text only — its scripts never run, so the ad redirect that killed
+/// all three lines on Chen's 2026-12-20 retest cannot fire. A redirect
+/// to a non-allowlisted host is reported via finalUrl, not followed into
+/// a rendered page. Cross-origin embeds without CORS headers fail with
+/// a TypeError, which the caller treats as "fall back to navigation".
+String verificationFetchParseScript(String embedUrl) {
+  final encoded = jsonEncode(embedUrl);
+  return '''
+(() => {
+  window.__dtvFetchResult = null;
+  (async () => {
+    try {
+      const r = await fetch($encoded, {
+        credentials: 'include',
+        redirect: 'follow',
+        referrer: location.href,
+      });
+      const text = (await r.text()).slice(0, 2000000);
+      const streams = [...new Set(
+        [...text.replace(/\\\\\\//g, '/').matchAll(
+          /https?:[^"'\\s]+\\.(?:m3u8|mp4)(?:\\?[^"'\\s]*)?/g)]
+          .map(m => m[0].replace(/&amp;/g, '&')))];
+      const frames = [...text.matchAll(
+        /<iframe[^>]+src\\s*=\\s*["']([^"']+)["']/gi)]
+        .map(m => m[1].replace(/&amp;/g, '&'));
+      window.__dtvFetchResult = JSON.stringify({
+        ok: true, status: r.status, finalUrl: r.url,
+        challenge: text.includes('Just a moment') ||
+          text.includes('challenge-form') || text.includes('cf-turnstile'),
+        streams, frames,
+      });
+    } catch (e) {
+      window.__dtvFetchResult = JSON.stringify({
+        ok: false, error: String((e && e.name) || e),
+      });
+    }
+  })();
+  return 'started';
+})()
+''';
+}
+
+/// Injected before page scripts where the platform supports it
+/// (Windows: addScriptToExecuteOnDocumentCreated; elsewhere on page
+/// start/finish, with the navigation delegate as the hard backstop —
+/// webview_flutter_windows exposes no NavigationStarting /
+/// WebResourceRequested interception, so early capture + instant
+/// host reporting is the strongest available layer there).
+///
+/// v2 (Chen 2026-12-20: all 3 embed lines were hijacked before the
+/// 700ms poll could extract a stream):
+/// - Captures stream URLs the moment they appear (DOM scan every 50ms,
+///   fetch/XHR hooks, performance entries) and posts them to Dart
+///   immediately via chrome.webview.postMessage / DtvGuard channel,
+///   so a later ad redirect cannot take the stream with it.
+/// - Reports blocked script/iframe hosts (host only) for diagnostics.
+/// - On embed-zone hosts, removes non-allowlisted script/iframe nodes
+///   injected after initial parse (ad slots/popunders) while keeping
+///   parser-inserted player scripts; source/catalog pages are untouched
+///   so site and challenge functionality cannot break.
+/// - Neutralizes popups, off-allowlist clicks/form submits/meta
+///   refresh, and attempts Location guards (Chromium makes location
+///   largely unforgeable, so this is best-effort only).
 String verificationGuardScript(HumanVerificationConfig config) {
   final hosts = [
     ...config.hosts,
     'challenges.cloudflare.com',
   ].map((h) => "'$h'").join(',');
+  final sourceHost = Uri.parse(config.url).host;
   return '''
 (() => {
   if (window.__dtvGuard) return;
   window.__dtvGuard = true;
   const allowed = [$hosts];
+  const sourceHost = '$sourceHost';
   const ok = (u) => {
     try {
       const h = new URL(u, location.href).hostname.toLowerCase();
       return allowed.some(a => h === a || h.endsWith('.' + a));
     } catch (e) { return false; }
   };
+  const hostOf = (u) => {
+    try { return new URL(u, location.href).hostname.toLowerCase(); }
+    catch (e) { return ''; }
+  };
+  const post = (kind, data) => {
+    try {
+      const m = Object.assign({dtv: 1, kind: kind}, data || {});
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage(m);
+      }
+      if (window.DtvGuard) window.DtvGuard.postMessage(JSON.stringify(m));
+    } catch (e) {}
+  };
+  const seenStream = new Set();
+  const scanText = (t) => {
+    if (!t) return;
+    const ms = String(t).match(
+      /https?:[^"'\\s]+\\.(?:m3u8|mp4)(?:\\?[^"'\\s]*)?/g) || [];
+    ms.forEach((u) => {
+      u = u.replace(/\\\\\\//g, '/').replace(/&amp;/g, '&');
+      if (!seenStream.has(u)) {
+        seenStream.add(u);
+        post('stream', {url: u, host: location.hostname});
+      }
+    });
+  };
+  const scanDom = () => {
+    try {
+      if (document.documentElement) {
+        scanText(document.documentElement.outerHTML.slice(0, 2000000));
+      }
+      performance.getEntriesByType('resource').forEach(
+        (e) => scanText(e.name));
+    } catch (e) {}
+  };
+  let scans = 0;
+  const scanTimer = setInterval(() => {
+    scanDom();
+    if (++scans > 400) clearInterval(scanTimer);
+  }, 50);
+  try {
+    const origFetch = window.fetch;
+    if (origFetch) {
+      window.fetch = function(input) {
+        try {
+          scanText(typeof input === 'string' ? input : input && input.url);
+        } catch (e) {}
+        return origFetch.apply(this, arguments);
+      };
+    }
+    const origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      try { scanText(url); } catch (e) {}
+      return origOpen.apply(this, arguments);
+    };
+  } catch (e) {}
   window.open = () => null;
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest && e.target.closest('a[href]');
-    if (a && !ok(a.href)) { e.preventDefault(); e.stopPropagation(); }
+    if (a && !ok(a.href)) {
+      e.preventDefault();
+      e.stopPropagation();
+      post('blocked', {what: 'click', host: hostOf(a.href)});
+    }
   }, true);
   document.addEventListener('submit', (e) => {
     const f = e.target;
-    if (f && f.action && !ok(f.action)) e.preventDefault();
+    if (f && f.action && !ok(f.action)) {
+      e.preventDefault();
+      post('blocked', {what: 'form', host: hostOf(f.action)});
+    }
   }, true);
   try {
     const loc = window.location;
     const assign = loc.assign.bind(loc);
     const replace = loc.replace.bind(loc);
-    loc.assign = (u) => { if (ok(u)) assign(u); };
-    loc.replace = (u) => { if (ok(u)) replace(u); };
+    loc.assign = (u) => {
+      if (ok(u)) { assign(u); }
+      else { post('blocked', {what: 'assign', host: hostOf(u)}); }
+    };
+    loc.replace = (u) => {
+      if (ok(u)) { replace(u); }
+      else { post('blocked', {what: 'replace', host: hostOf(u)}); }
+    };
   } catch (e) {}
+  const onEmbedHost = location.hostname.toLowerCase() !== sourceHost;
+  const reported = new Set();
+  const reportBlocked = (what, url) => {
+    const host = hostOf(url);
+    const key = what + ':' + host;
+    if (host && !reported.has(key)) {
+      reported.add(key);
+      post('blocked', {what: what, host: host});
+    }
+  };
   const scrub = () => {
     document.querySelectorAll('meta[http-equiv="refresh" i]').forEach(m => {
       const match = /url\\s*=\\s*(.+)\$/i.exec(m.content || '');
-      if (!match || !ok(match[1].trim().replace(/^['"]|['"]\$/g, ''))) m.remove();
+      if (!match || !ok(match[1].trim().replace(/^['"]|['"]\$/g, ''))) {
+        if (match) reportBlocked('meta-refresh', match[1]);
+        m.remove();
+      }
     });
     document.querySelectorAll('iframe[src]').forEach(f => {
-      if (f.src && f.src !== 'about:blank' && !ok(f.src)) f.src = 'about:blank';
+      if (f.src && f.src !== 'about:blank' && !ok(f.src)) {
+        reportBlocked('iframe', f.src);
+        f.src = 'about:blank';
+      }
+    });
+    if (onEmbedHost && document.readyState !== 'loading') {
+      document.querySelectorAll('script[src]').forEach(sc => {
+        if (sc.src && !ok(sc.src) && !sc.__dtvKept) {
+          reportBlocked('script', sc.src);
+          sc.remove();
+        }
+      });
+    }
+  };
+  const markKept = () => {
+    document.querySelectorAll('script[src]').forEach(sc => {
+      sc.__dtvKept = true;
     });
   };
   const start = () => {
+    markKept();
     scrub();
-    if (document.documentElement) {
-      new MutationObserver(scrub).observe(document.documentElement,
-        {childList: true, subtree: true});
-    }
+    scanDom();
+    const root = document.documentElement || document;
+    new MutationObserver(scrub).observe(root,
+      {childList: true, subtree: true});
   };
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', start);
+    try {
+      new MutationObserver(scrub).observe(document,
+        {childList: true, subtree: true});
+    } catch (e) {}
   } else {
     start();
   }
@@ -234,6 +433,14 @@ class _HumanVerificationBrowseScreenState
   int _blockedFrameCount = 0;
   bool _challengeSeen = false;
   bool _initialPlayStarted = false;
+  // Resolution diagnostics (Chen 2026-12-20): which stage each embed
+  // line died in, host only — never cookies/session/full URLs.
+  String _resolveStage = 'idle';
+  int _embedIndex = -1;
+  String? _capturedStream;
+  final Set<String> _loggedBlocked = {};
+  StreamSubscription<String>? _winUrlSub;
+  StreamSubscription<dynamic>? _winMessageSub;
   Timer? _loadTimer;
   String _status = '正在載入驗證頁…';
   List<_Card> _cards = const [];
@@ -268,7 +475,13 @@ class _HumanVerificationBrowseScreenState
               if (verificationNavigationAllowed(widget.config, request.url)) {
                 return NavigationDecision.navigate;
               }
+              // Prevented before loading: the embed page stays alive
+              // and resolution continues; count + log the attempt.
               _hijackCount++;
+              _logResolve(
+                'hijack-blocked stage=$_resolveStage embed=$_embedIndex '
+                'host=${Uri.tryParse(request.url)?.host ?? ''}',
+              );
               return NavigationDecision.prevent;
             },
             onPageStarted: (_) => unawaited(_injectGuard()),
@@ -278,6 +491,10 @@ class _HumanVerificationBrowseScreenState
               unawaited(_maybeEnterCatalog());
             },
           ),
+        )
+        ..addJavaScriptChannel(
+          'DtvGuard',
+          onMessageReceived: (message) => _handleGuardMessage(message.message),
         )
         ..loadRequest(Uri.parse(widget.initialPlayUrl ?? widget.config.url));
     }
@@ -303,6 +520,22 @@ class _HumanVerificationBrowseScreenState
       await controller.addScriptToExecuteOnDocumentCreated(
         verificationGuardScript(widget.config),
       );
+      // No NavigationStarting in this plugin: the URL stream is the
+      // earliest hijack signal available — stop the load the moment a
+      // non-allowlisted host appears during resolution instead of
+      // discovering it on the next 700ms poll. The guard script's
+      // stream capture (webMessage) usually beats the redirect anyway.
+      _winUrlSub = controller.url.listen((url) {
+        if (!_resolving || url.isEmpty || url == 'about:blank') return;
+        if (verificationNavigationAllowed(widget.config, url)) return;
+        _hijackCount++;
+        _logResolve(
+          'hijack-url stage=$_resolveStage embed=$_embedIndex '
+          'host=${Uri.tryParse(url)?.host ?? ''}',
+        );
+        unawaited(_stopLoading());
+      });
+      _winMessageSub = controller.webMessage.listen(_handleGuardMessage);
       controller.loadingState.listen((state) {
         if (state == win_webview.LoadingState.navigationCompleted) {
           unawaited(_injectGuard());
@@ -322,6 +555,8 @@ class _HumanVerificationBrowseScreenState
   @override
   void dispose() {
     _loadTimer?.cancel();
+    unawaited(_winUrlSub?.cancel() ?? Future<void>.value());
+    unawaited(_winMessageSub?.cancel() ?? Future<void>.value());
     _search.dispose();
     unawaited(_winController?.dispose() ?? Future<void>.value());
     super.dispose();
@@ -382,6 +617,71 @@ class _HumanVerificationBrowseScreenState
     } catch (_) {
       return null;
     }
+  }
+
+  void _logResolve(String message) =>
+      DiaryService.add('[VerifyResolve] $message');
+
+  /// Guard-script reports: a stream captured the instant it appeared
+  /// (before any ad redirect could destroy the page), or a blocked
+  /// ad script/iframe/redirect host for the debug log.
+  void _handleGuardMessage(Object? raw) {
+    var value = raw;
+    if (value is String) {
+      try {
+        value = jsonDecode(value);
+      } catch (_) {
+        return;
+      }
+    }
+    if (value is! Map || value['dtv'] != 1) return;
+    final kind = '${value['kind'] ?? ''}';
+    if (kind == 'stream') {
+      final url = '${value['url'] ?? ''}';
+      if (_resolving &&
+          url.startsWith('http') &&
+          verificationStreamUrlsIn(url).isNotEmpty) {
+        _capturedStream ??= url;
+        _logResolve(
+          'stream-captured stage=$_resolveStage embed=$_embedIndex '
+          'host=${Uri.tryParse(url)?.host ?? ''}',
+        );
+      }
+    } else if (kind == 'blocked') {
+      final key = '${value['what']}:${value['host']}';
+      if (_loggedBlocked.add(key)) {
+        _logResolve(
+          'blocked stage=$_resolveStage embed=$_embedIndex '
+          'what=${value['what']} host=${value['host']}',
+        );
+      }
+    }
+  }
+
+  /// Fetch-parse one embed line without navigating to it: the HTML is
+  /// fetched inside the WebView (session/fingerprint intact) and parsed
+  /// as text, so ad scripts never execute. Returns the parsed result,
+  /// or null on timeout. CORS-blocked embeds report ok=false.
+  Future<Map<String, dynamic>?> _fetchParseEmbed(String embed) async {
+    _resolveStage = 'fetch';
+    try {
+      await _runJs(verificationFetchParseScript(embed));
+    } catch (_) {
+      return null;
+    }
+    for (var attempt = 0; attempt < 30; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      if (_capturedStream != null) return null;
+      final data = await _extract(
+        'window.__dtvFetchResult ? window.__dtvFetchResult : null',
+      );
+      if (data != null) return data;
+    }
+    _logResolve(
+      'fetch-timeout embed=$_embedIndex '
+      'host=${Uri.tryParse(embed)?.host ?? ''}',
+    );
+    return null;
   }
 
   Future<void> _maybeEnterCatalog() async {
@@ -487,6 +787,10 @@ class _HumanVerificationBrowseScreenState
       _hijackCount = 0;
       _blockedFrameCount = 0;
       _challengeSeen = false;
+      _resolveStage = 'detail';
+      _embedIndex = -1;
+      _capturedStream = null;
+      _loggedBlocked.clear();
       _status = '正在解析播放串流…';
     });
     try {
@@ -499,8 +803,12 @@ class _HumanVerificationBrowseScreenState
       // Upload18.to login page hijacked resolution).
       final frames = <String>[];
       var detailReloads = 0;
-      for (var attempt = 0; attempt < 30; attempt++) {
-        await Future<void>.delayed(const Duration(milliseconds: 700));
+      for (var attempt = 0; attempt < 60; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        if (_capturedStream != null) {
+          await _openPlayer(card, _capturedStream!, card.url);
+          return;
+        }
         final data = await _extract(_extractStreamJs);
         final pageUrl = '${data?['url'] ?? ''}';
         if (pageUrl.isNotEmpty &&
@@ -508,6 +816,9 @@ class _HumanVerificationBrowseScreenState
           // Top-level ad hijack slipped past the guard: stop it, reload
           // the detail page, and keep resolving under the overlay.
           _hijackCount++;
+          _logResolve(
+            'hijack-detail host=${Uri.tryParse(pageUrl)?.host ?? ''}',
+          );
           await _stopLoading();
           if (detailReloads >= 2) break;
           detailReloads++;
@@ -540,26 +851,94 @@ class _HumanVerificationBrowseScreenState
         }
       }
       // Index loop: nested allowlisted lines append while iterating.
+      // Per line: fetch-parse first (no navigation, ad scripts never
+      // run); only when fetch cannot work (CORS, challenge page, no
+      // stream in static HTML) fall back to navigating the embed under
+      // the guard, where stream capture posts back instantly.
       for (var index = 0; index < frames.length; index++) {
         final embed = frames[index];
+        _embedIndex = index;
+        _capturedStream = null;
+        _loggedBlocked.clear();
+        final fetched = await _fetchParseEmbed(embed);
+        if (_capturedStream != null) {
+          await _openPlayer(card, _capturedStream!, embed);
+          return;
+        }
+        var navigate = true;
+        if (fetched != null && fetched['ok'] == true) {
+          final finalUrl = '${fetched['finalUrl'] ?? ''}';
+          final status = fetched['status'];
+          final streams = _stringList(fetched['streams']);
+          _logResolve(
+            'fetch embed=$index host=${Uri.tryParse(embed)?.host ?? ''} '
+            'status=$status streams=${streams.length} '
+            'challenge=${fetched['challenge'] == true}',
+          );
+          if (finalUrl.isNotEmpty &&
+              !verificationNavigationAllowed(widget.config, finalUrl)) {
+            // Embed server itself redirects to an ad host: navigating
+            // would be hijacked too — skip straight to the next line.
+            _hijackCount++;
+            _logResolve(
+              'hijack-fetch-redirect embed=$index '
+              'host=${Uri.tryParse(finalUrl)?.host ?? ''}',
+            );
+            continue;
+          }
+          if (streams.isNotEmpty) {
+            await _openPlayer(card, streams.first, embed);
+            return;
+          }
+          final nested = verificationAllowedFrames(
+            widget.config,
+            _stringList(
+              fetched['frames'],
+            ).map((f) => Uri.parse(embed).resolve(f).toString()).toList(),
+          ).where((f) => f != embed && !frames.contains(f)).toList();
+          if (nested.isNotEmpty && fetched['challenge'] != true) {
+            frames.addAll(nested);
+            navigate = false;
+          }
+          // Challenge HTML or a stream built only by page scripts:
+          // navigate so the user can verify / the player can run.
+        } else if (fetched != null) {
+          _logResolve(
+            'fetch-failed embed=$index '
+            'host=${Uri.tryParse(embed)?.host ?? ''} '
+            'error=${fetched['error']}',
+          );
+        }
+        if (!navigate) continue;
+        _resolveStage = 'navigate';
         await _loadUrl(embed);
         var challengeRevealed = false;
-        // ~18s per line normally; once a real challenge is revealed the
-        // user gets up to ~84s to complete it personally.
-        for (var inner = 0; inner < 120; inner++) {
-          if (!challengeRevealed && inner >= 25) break;
-          await Future<void>.delayed(const Duration(milliseconds: 700));
+        // Poll fast (150ms) and check instant capture first; full DOM
+        // extraction every ~600ms. ~15s per line normally; once a real
+        // challenge is revealed the user gets ~84s to complete it.
+        for (var inner = 0; inner < 560; inner++) {
+          if (!challengeRevealed && inner >= 100) break;
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          if (_capturedStream != null) {
+            await _openPlayer(card, _capturedStream!, embed);
+            return;
+          }
+          if (inner % 4 != 3) continue;
           final data = await _extract(_extractStreamJs);
           final pageUrl = '${data?['url'] ?? ''}';
           if (pageUrl.isNotEmpty &&
               !verificationNavigationAllowed(widget.config, pageUrl)) {
-            // This embed was hijacked by an ad redirect: abort it at
-            // once and fall through to the next line, still covered.
-            _hijackCount++;
+            // Hijacked despite the guard (Windows has no navigation
+            // interception): abort at once, next line, still covered.
+            // The URL-stream listener may already have counted this.
             await _stopLoading();
             if (mounted && _showWebView) {
               setState(() => _showWebView = false);
             }
+            _logResolve(
+              'hijack-navigate embed=$index '
+              'host=${Uri.tryParse(pageUrl)?.host ?? ''}',
+            );
             break;
           }
           final streams = _stringList(data?['streams']);
@@ -567,7 +946,6 @@ class _HumanVerificationBrowseScreenState
             await _openPlayer(card, streams.first, embed);
             return;
           }
-          // Nested embed line inside this embed (allowlisted only).
           final found = _stringList(data?['frames']);
           final nested = verificationAllowedFrames(
             widget.config,
@@ -590,13 +968,19 @@ class _HumanVerificationBrowseScreenState
             _revealWebView('播放站需要人工驗證，請在下方頁面親自完成，完成後會自動播放');
           }
         }
+        _logResolve(
+          'embed-done embed=$index '
+          'host=${Uri.tryParse(embed)?.host ?? ''} '
+          'hijacks=$_hijackCount challenge=$challengeRevealed',
+        );
       }
+      _resolveStage = 'done';
       if (mounted) {
         // Failure category stays screenshot-distinguishable without
         // exposing ad domains or English errors.
         setState(() {
           _status = _hijackCount > 0
-              ? '播放解析失敗：線路被廣告跳轉攔截（$_hijackCount 次），請換一部或稍後重試'
+              ? '播放解析失敗：線路被廣告跳轉攔截（$_hijackCount 次），請換一部或稍後重試（詳情見播放除錯紀錄）'
               : _challengeSeen
               ? '播放解析失敗：驗證未完成或已逾時，請再試一次'
               : frames.isEmpty && _blockedFrameCount > 0

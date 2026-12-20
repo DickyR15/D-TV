@@ -203,5 +203,51 @@ void main() {
       expect(script, contains("'challenges.cloudflare.com'"));
       expect(script, isNot(contains('upload18')));
     });
+
+    // Chen 2026-12-20 retest: ad page hidden, but all 3 embed lines
+    // were hijacked before the 700ms poll extracted a stream.
+    test('guard captures streams instantly and reports blocked hosts', () {
+      final script = verificationGuardScript(config);
+      expect(script, contains('chrome.webview.postMessage'));
+      expect(script, contains('DtvGuard'));
+      expect(script, contains("post('stream'"));
+      expect(script, contains("post('blocked'"));
+      // fetch/XHR hooks catch player stream requests as they happen.
+      expect(script, contains('origFetch'));
+      expect(script, contains('XMLHttpRequest.prototype.open'));
+      // Late-injected ad scripts on embed hosts are removed.
+      expect(script, contains('onEmbedHost'));
+      expect(script, contains('sc.remove()'));
+    });
+
+    test('fetch-parse reads embed HTML without executing its scripts', () {
+      final script = verificationFetchParseScript(
+        'https://playrandom.click/embed/1',
+      );
+      expect(script, contains("credentials: 'include'"));
+      expect(script, contains('__dtvFetchResult'));
+      expect(script, contains('finalUrl'));
+      // No navigation is triggered by the fetch-parse script.
+      expect(script, isNot(contains('location.href =')));
+      expect(script, isNot(contains('location.assign')));
+    });
+
+    test('stream and frame extraction from fetched HTML', () {
+      const html =
+          r'<script>var c={file:"https:\/\/cdn.example.com\/v\/a.m3u8?t=1"};</script>'
+          '<iframe src="//lk1.supremejav.com/embed/2"></iframe>'
+          '<iframe src="/embed/3"></iframe>';
+      expect(verificationStreamUrlsIn(html), [
+        'https://cdn.example.com/v/a.m3u8?t=1',
+      ]);
+      expect(
+        verificationFramesInHtml(html, 'https://playrandom.click/embed/1'),
+        [
+          'https://lk1.supremejav.com/embed/2',
+          'https://playrandom.click/embed/3',
+        ],
+      );
+      expect(verificationStreamUrlsIn('no media here'), isEmpty);
+    });
   });
 }
