@@ -70,6 +70,104 @@ bool isVerificationCatalogCard(String title, String url) {
   return title.trim().length >= 4;
 }
 
+/// Strict navigation allowlist (Chen 2026-12-20: stream resolution was
+/// hijacked by an ad login page). Only the source host, known embed-zone
+/// hosts, and the Cloudflare challenge host may ever load; anything else
+/// is an ad/redirect hijack and must be blocked before it renders.
+bool verificationNavigationAllowed(HumanVerificationConfig config, String url) {
+  if (url == 'about:blank') return true;
+  final uri = Uri.tryParse(url);
+  if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+    return false;
+  }
+  return config.hostAllowed(uri.host);
+}
+
+/// The WebView is uncovered ONLY for a real verification challenge on an
+/// allowlisted host, so the user can complete it personally. Ad, login,
+/// or unrelated pages are never revealed.
+bool verificationRevealAllowed(
+  HumanVerificationConfig config, {
+  required bool challenge,
+  required String url,
+}) {
+  return challenge && verificationNavigationAllowed(config, url);
+}
+
+/// Embed lines worth loading: allowlisted hosts only. Non-allowlisted
+/// frames are ad slots, never playback lines.
+List<String> verificationAllowedFrames(
+  HumanVerificationConfig config,
+  List<String> frames,
+) {
+  return frames
+      .where((frame) => verificationNavigationAllowed(config, frame))
+      .toList();
+}
+
+/// Injected before page scripts where the platform supports it, and on
+/// every page start/finish otherwise: neutralizes popups/popunders,
+/// blocks clicks/form submits/top-level redirects to non-allowlisted
+/// hosts, drops ad meta-refresh, and blanks non-allowlisted iframes.
+/// `location.href =` assignment cannot be intercepted reliably, so the
+/// Dart-side URL polling and navigation delegate are the backstop.
+String verificationGuardScript(HumanVerificationConfig config) {
+  final hosts = [
+    ...config.hosts,
+    'challenges.cloudflare.com',
+  ].map((h) => "'$h'").join(',');
+  return '''
+(() => {
+  if (window.__dtvGuard) return;
+  window.__dtvGuard = true;
+  const allowed = [$hosts];
+  const ok = (u) => {
+    try {
+      const h = new URL(u, location.href).hostname.toLowerCase();
+      return allowed.some(a => h === a || h.endsWith('.' + a));
+    } catch (e) { return false; }
+  };
+  window.open = () => null;
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest && e.target.closest('a[href]');
+    if (a && !ok(a.href)) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  document.addEventListener('submit', (e) => {
+    const f = e.target;
+    if (f && f.action && !ok(f.action)) e.preventDefault();
+  }, true);
+  try {
+    const loc = window.location;
+    const assign = loc.assign.bind(loc);
+    const replace = loc.replace.bind(loc);
+    loc.assign = (u) => { if (ok(u)) assign(u); };
+    loc.replace = (u) => { if (ok(u)) replace(u); };
+  } catch (e) {}
+  const scrub = () => {
+    document.querySelectorAll('meta[http-equiv="refresh" i]').forEach(m => {
+      const match = /url\\s*=\\s*(.+)\$/i.exec(m.content || '');
+      if (!match || !ok(match[1].trim().replace(/^['"]|['"]\$/g, ''))) m.remove();
+    });
+    document.querySelectorAll('iframe[src]').forEach(f => {
+      if (f.src && f.src !== 'about:blank' && !ok(f.src)) f.src = 'about:blank';
+    });
+  };
+  const start = () => {
+    scrub();
+    if (document.documentElement) {
+      new MutationObserver(scrub).observe(document.documentElement,
+        {childList: true, subtree: true});
+    }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})()
+''';
+}
+
 const _extractCardsJs = r'''
 (() => {
   const seen = new Set(), out = [];
@@ -97,6 +195,7 @@ const _extractCardsJs = r'''
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
       !!document.querySelector('#challenge-form, .cf-turnstile'),
+    url: location.href,
     title: document.title,
     items: out.slice(0, 80),
   });
@@ -111,7 +210,9 @@ const _extractStreamJs = r'''
   const streams = [...html.matchAll(/https?:[^"'\\\s]+\.(?:m3u8|mp4)(?:\?[^"'\\\s]*)?/g)]
     .map(m => m[0].replace(/\\\//g, '/'));
   return JSON.stringify({
-    challenge: document.title.includes('Just a moment'),
+    challenge: document.title.includes('Just a moment') ||
+      !!document.querySelector('#challenge-form, .cf-turnstile'),
+    url: location.href,
     title: document.title, frames, streams: [...new Set(streams)],
   });
 })()
@@ -128,6 +229,10 @@ class _HumanVerificationBrowseScreenState
   bool _pageLoaded = false;
   bool _loadTimedOut = false;
   bool _showWebView = false;
+  bool _resolving = false;
+  int _hijackCount = 0;
+  int _blockedFrameCount = 0;
+  bool _challengeSeen = false;
   bool _initialPlayStarted = false;
   Timer? _loadTimer;
   String _status = '正在載入驗證頁…';
@@ -158,14 +263,17 @@ class _HumanVerificationBrowseScreenState
         ..setNavigationDelegate(
           NavigationDelegate(
             onNavigationRequest: (request) {
-              final host = Uri.tryParse(request.url)?.host ?? '';
-              // Embed hosts are allowed during stream resolution.
-              if (_busy || widget.config.hostAllowed(host)) {
+              // Strict allowlist at all times, including during stream
+              // resolution: ad redirects must never load or render.
+              if (verificationNavigationAllowed(widget.config, request.url)) {
                 return NavigationDecision.navigate;
               }
+              _hijackCount++;
               return NavigationDecision.prevent;
             },
+            onPageStarted: (_) => unawaited(_injectGuard()),
             onPageFinished: (_) {
+              unawaited(_injectGuard());
               if (mounted) setState(() => _pageLoaded = true);
               unawaited(_maybeEnterCatalog());
             },
@@ -188,8 +296,16 @@ class _HumanVerificationBrowseScreenState
       await controller.setPopupWindowPolicy(
         win_webview.WebviewPopupWindowPolicy.deny,
       );
+      // Guard runs before any page script on every navigation: popups
+      // and ad redirects are neutralized at the source. Windows has no
+      // navigation-request delegate, so Dart-side URL polling during
+      // resolution is the backstop that aborts a hijacked embed.
+      await controller.addScriptToExecuteOnDocumentCreated(
+        verificationGuardScript(widget.config),
+      );
       controller.loadingState.listen((state) {
         if (state == win_webview.LoadingState.navigationCompleted) {
+          unawaited(_injectGuard());
           if (mounted) setState(() => _pageLoaded = true);
           unawaited(_maybeEnterCatalog());
         }
@@ -224,6 +340,22 @@ class _HumanVerificationBrowseScreenState
     } else {
       await _controller?.loadRequest(Uri.parse(url));
     }
+  }
+
+  Future<void> _injectGuard() async {
+    try {
+      await _runJs(verificationGuardScript(widget.config));
+    } catch (_) {}
+  }
+
+  Future<void> _stopLoading() async {
+    try {
+      if (Platform.isWindows) {
+        await _winController?.stop();
+      } else {
+        await _controller?.runJavaScript('window.stop()');
+      }
+    } catch (_) {}
   }
 
   Map<String, dynamic>? _decode(Object? raw) {
@@ -275,6 +407,17 @@ class _HumanVerificationBrowseScreenState
     await Future<void>.delayed(const Duration(milliseconds: 800));
     final data = await _extract(_extractCardsJs);
     if (!mounted || data == null) return;
+    final pageUrl = '${data['url'] ?? ''}';
+    if (pageUrl.isNotEmpty &&
+        !verificationNavigationAllowed(widget.config, pageUrl)) {
+      // Ad hijack during verification/catalog load: abort and return to
+      // the source page instead of leaving the ad on screen.
+      _hijackCount++;
+      await _stopLoading();
+      setState(() => _status = '已攔截廣告跳轉，正在重新載入驗證頁…');
+      await _loadUrl(widget.config.url);
+      return;
+    }
     final items = (data['items'] as List? ?? const [])
         .whereType<Map>()
         .map(
@@ -339,61 +482,133 @@ class _HumanVerificationBrowseScreenState
     if (_busy) return;
     setState(() {
       _busy = true;
+      _resolving = true;
+      _showWebView = false;
+      _hijackCount = 0;
+      _blockedFrameCount = 0;
+      _challengeSeen = false;
       _status = '正在解析播放串流…';
     });
     try {
       if (!alreadyLoaded) await _loadUrl(card.url);
-      // Detail page: collect every embed line, then try each in turn.
-      // An embed zone may demand its own human verification (Chen
-      // 2026-12-20: playrandom.click HTTP 403) — uncover the WebView so
-      // the user can pass it personally; never bypass it automatically.
+      // Detail page: collect allowlisted embed lines, then try each in
+      // turn. An embed zone may demand its own human verification (Chen
+      // 2026-12-20: playrandom.click HTTP 403) — uncover the WebView only
+      // for that real challenge so the user can pass it personally; ad
+      // redirects are blocked and never revealed (Chen 2026-12-20:
+      // Upload18.to login page hijacked resolution).
       final frames = <String>[];
+      var detailReloads = 0;
       for (var attempt = 0; attempt < 30; attempt++) {
         await Future<void>.delayed(const Duration(milliseconds: 700));
         final data = await _extract(_extractStreamJs);
+        final pageUrl = '${data?['url'] ?? ''}';
+        if (pageUrl.isNotEmpty &&
+            !verificationNavigationAllowed(widget.config, pageUrl)) {
+          // Top-level ad hijack slipped past the guard: stop it, reload
+          // the detail page, and keep resolving under the overlay.
+          _hijackCount++;
+          await _stopLoading();
+          if (detailReloads >= 2) break;
+          detailReloads++;
+          await _loadUrl(card.url);
+          continue;
+        }
         final streams = _stringList(data?['streams']);
         if (streams.isNotEmpty) {
           await _openPlayer(card, streams.first, card.url);
           return;
         }
+        final found = _stringList(data?['frames']);
+        _blockedFrameCount +=
+            found.length -
+            verificationAllowedFrames(widget.config, found).length;
         frames.addAll(
-          _stringList(data?['frames']).where((f) => !frames.contains(f)),
+          verificationAllowedFrames(
+            widget.config,
+            found,
+          ).where((f) => !frames.contains(f)),
         );
         if (frames.isNotEmpty) break;
-        if (data?['challenge'] == true) {
+        if (verificationRevealAllowed(
+          widget.config,
+          challenge: data?['challenge'] == true,
+          url: pageUrl,
+        )) {
+          _challengeSeen = true;
           _revealWebView('請在下方頁面親自完成驗證，完成後會自動繼續');
         }
       }
-      for (final embed in frames) {
+      // Index loop: nested allowlisted lines append while iterating.
+      for (var index = 0; index < frames.length; index++) {
+        final embed = frames[index];
         await _loadUrl(embed);
+        var challengeRevealed = false;
+        // ~18s per line normally; once a real challenge is revealed the
+        // user gets up to ~84s to complete it personally.
         for (var inner = 0; inner < 120; inner++) {
+          if (!challengeRevealed && inner >= 25) break;
           await Future<void>.delayed(const Duration(milliseconds: 700));
           final data = await _extract(_extractStreamJs);
+          final pageUrl = '${data?['url'] ?? ''}';
+          if (pageUrl.isNotEmpty &&
+              !verificationNavigationAllowed(widget.config, pageUrl)) {
+            // This embed was hijacked by an ad redirect: abort it at
+            // once and fall through to the next line, still covered.
+            _hijackCount++;
+            await _stopLoading();
+            if (mounted && _showWebView) {
+              setState(() => _showWebView = false);
+            }
+            break;
+          }
           final streams = _stringList(data?['streams']);
           if (streams.isNotEmpty) {
             await _openPlayer(card, streams.first, embed);
             return;
           }
-          // Nested embed line inside this embed.
-          final nested = _stringList(
-            data?['frames'],
+          // Nested embed line inside this embed (allowlisted only).
+          final found = _stringList(data?['frames']);
+          final nested = verificationAllowedFrames(
+            widget.config,
+            found,
           ).where((f) => f != embed && !frames.contains(f)).toList();
+          _blockedFrameCount +=
+              found.length -
+              verificationAllowedFrames(widget.config, found).length;
           if (nested.isNotEmpty && data?['challenge'] != true) {
             frames.addAll(nested);
             break;
           }
-          if (data?['challenge'] == true || inner == 8) {
+          if (verificationRevealAllowed(
+            widget.config,
+            challenge: data?['challenge'] == true,
+            url: pageUrl,
+          )) {
+            _challengeSeen = true;
+            challengeRevealed = true;
             _revealWebView('播放站需要人工驗證，請在下方頁面親自完成，完成後會自動播放');
           }
         }
       }
       if (mounted) {
-        setState(() => _status = '找不到可播放串流，請回報此畫面');
+        // Failure category stays screenshot-distinguishable without
+        // exposing ad domains or English errors.
+        setState(() {
+          _status = _hijackCount > 0
+              ? '播放解析失敗：線路被廣告跳轉攔截（$_hijackCount 次），請換一部或稍後重試'
+              : _challengeSeen
+              ? '播放解析失敗：驗證未完成或已逾時，請再試一次'
+              : frames.isEmpty && _blockedFrameCount > 0
+              ? '播放解析失敗：播放線路不在允許清單（攔截 $_blockedFrameCount 條），請回報此畫面'
+              : '播放解析失敗：找不到可播放串流（線路逾時），請換一部或稍後重試';
+        });
       }
     } finally {
       if (mounted) {
         setState(() {
           _busy = false;
+          _resolving = false;
           _showWebView = false;
         });
       }
@@ -629,6 +844,26 @@ class _HumanVerificationBrowseScreenState
                             ),
                           );
                         },
+                      ),
+                    ),
+                  ),
+                // Resolution cover: the WebView stays hidden while
+                // resolving, so an ad page can never be seen even if a
+                // redirect slips past the guard before it is aborted.
+                // Only a real challenge sets _showWebView and lifts it.
+                if (_resolving && !_showWebView)
+                  Positioned.fill(
+                    child: ColoredBox(
+                      color: Theme.of(context).scaffoldBackgroundColor,
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 16),
+                            Text(_status),
+                          ],
+                        ),
                       ),
                     ),
                   ),

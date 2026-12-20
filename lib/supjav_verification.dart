@@ -51,7 +51,10 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     sourceId: 'supjav',
     name: 'supjav',
     url: supjavVerificationUrl,
-    hosts: ['supjav.com', 'supremejav.com'],
+    // Known embed-zone hosts (Chen 2026-12-20: playrandom.click embed
+    // returned HTTP 403). Navigation outside this list is treated as an
+    // ad hijack and blocked; add rotating embed hosts here as reported.
+    hosts: ['supjav.com', 'supremejav.com', 'playrandom.click'],
   ),
   'jable': HumanVerificationConfig(
     sourceId: 'jable',
