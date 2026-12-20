@@ -520,14 +520,14 @@ func TestParseRouEmbeddedCards(t *testing.T) {
 	items := parseNewSourceCards(sourceRou, list)
 	if len(items) != 2 || items[0].SourceID != "cmxu6rzr0001rmuoo12o7s08h" ||
 		items[0].Title != `測試作品 "引號"` || items[0].Remark != "18:32" ||
-		!strings.Contains(items[0].Cover, "/m/abc/") ||
-		!strings.Contains(items[1].Cover, "/m/def/") {
+		items[0].Cover != "https://v.example/m/abc/rs:fit:640:0:0:0/cover.jpg" ||
+		items[1].Cover != "https://v.example/m/def/cover.jpg" {
 		t.Fatalf("rou embedded list cards = %+v", items)
 	}
 	search := `videos:$R[17]=[$R[18]={createdAt:"2021-02-15T07:50:10Z",duration:3359.232,groupId:"ckslpznso16354w8ap8c7ulo6",id:"ckslpznso16354w8ap8c7ulo6",isEpisode:!1,likeCount:158,name:"麻豆測試",nameZh:"麻豆测试",sources:$R[19]=[$R[20]={resolution:720}],tags:$R[22]=["國產AV","麻豆傳媒"],viewCount:477777,coverImageUrl:"https://v.example/m/ghi/cover.jpg"}]`
 	items = parseNewSourceCards(sourceRou, search)
 	if len(items) != 1 || items[0].Title != "麻豆測試" || items[0].Remark != "55:59" ||
-		!strings.Contains(items[0].Cover, "/m/ghi/") {
+		items[0].Cover != "https://v.example/m/ghi/cover.jpg" {
 		t.Fatalf("rou embedded search cards = %+v", items)
 	}
 	// SPA shell without embedded videos parses empty; the catalog
