@@ -121,12 +121,13 @@ void main() {
   test(
     'extra lane runs beside the shared lane without taking its slots',
     () async {
-      // 廠長資源 (4kcz) posters get their own lane: six shared + six
-      // extra run at once, and a queued shared request still waits
-      // for a shared slot even while extra slots free up.
+      // 廠長資源 (4kcz) posters get their own lane: six shared +
+      // twelve extra run at once (first posters were slow, Chen
+      // 2026-12-20), and a queued shared request still waits for
+      // a shared slot even while extra slots free up.
       final started = <int>[];
       final gates = <int, Completer<void>>{
-        for (var id = 1; id <= 14; id++) id: Completer<void>(),
+        for (var id = 1; id <= 20; id++) id: Completer<void>(),
       };
       final jobs = <int, Future<void>>{};
 
@@ -144,25 +145,25 @@ void main() {
         for (var id = 1; id <= 6; id++) {
           enqueue(id);
         }
-        for (var id = 7; id <= 12; id++) {
+        for (var id = 7; id <= 18; id++) {
           enqueue(id, extraLane: true);
         }
-        enqueue(13);
-        enqueue(14, extraLane: true);
-        expect(started, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        enqueue(19);
+        enqueue(20, extraLane: true);
+        expect(started, [for (var id = 1; id <= 18; id++) id]);
 
         // Freeing an extra slot starts the queued extra request,
         // never the queued shared one.
         gates[7]!.complete();
         await Future<void>.delayed(Duration.zero);
         await Future<void>.delayed(Duration.zero);
-        expect(started, contains(14));
-        expect(started, isNot(contains(13)));
+        expect(started, contains(20));
+        expect(started, isNot(contains(19)));
 
         gates[1]!.complete();
         await Future<void>.delayed(Duration.zero);
         await Future<void>.delayed(Duration.zero);
-        expect(started, contains(13));
+        expect(started, contains(19));
       } finally {
         for (final gate in gates.values) {
           if (!gate.isCompleted) gate.complete();

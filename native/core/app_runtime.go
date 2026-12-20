@@ -1338,6 +1338,24 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		return nil, err
 	}
 	if len(chapters) == 0 {
+		// 低端影視 netdisk-only work opened from favorites/history:
+		// return the metadata with zero episodes and the
+		// no-online-source notice instead of a generic error, so
+		// the detail page shows 目前沒有線上播放來源 and no fake
+		// 共1集 (Chen, 2026-12-20). Catalog/search no longer list
+		// these works (prefilter), so this is only the residual
+		// direct-open path.
+		if source == sourceDDYS && raw.Remark == ddysNoOnlineSourceTag {
+			if raw.ID == drama.ID {
+				drama = mergeNativeDrama(drama, nativeNormalize(raw))
+			}
+			drama.Source, drama.SourceID, drama.Episodes = source, sourceID, 0
+			return map[string]any{
+				"drama":    drama,
+				"chapters": []Chapter{},
+				"warning":  ddysNoOnlineSourceTag + "（站方可能僅提供網盤資源）",
+			}, nil
+		}
 		return nil, errors.New("该剧暂时没有可播放的分集")
 	}
 	if title != "" && title != "短剧" {

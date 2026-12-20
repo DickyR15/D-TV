@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -926,5 +927,43 @@ func TestDDYSNavDictionaryWordIsNotEpisode(t *testing.T) {
 	}
 	if len(chapters) != 0 {
 		t.Fatalf("netdisk-only detail with nav = %d chapters, want 0: %+v", len(chapters), chapters)
+	}
+}
+
+// Chen 2026-12-20: netdisk-only works must be deleted from the
+// catalog before display, not after opening detail. The prefilter
+// drops persisted netdisk verdicts, keeps persisted playable and
+// line-count-evidence works without probing, and keeps unknowns
+// it cannot prove (never empties the catalog on a guess).
+func TestDDYSPrefilterKnownVerdicts(t *testing.T) {
+	dir := t.TempDir()
+	downloader := &Downloader{cfg: Config{dataDir: dir}}
+	downloader.ddysRecordNetdiskOnly("ye-linglong")
+	downloader.ddysClearNetdiskOnly("playable-one") // records playable
+	if got := downloader.ddysKnownVerdict("ye-linglong"); got != ddysVerdictNetdiskOnly {
+		t.Fatalf("netdisk verdict = %v", got)
+	}
+	if got := downloader.ddysKnownVerdict("playable-one"); got != ddysVerdictPlayable {
+		t.Fatalf("playable verdict = %v", got)
+	}
+	items := []Drama{
+		{SourceID: "ye-linglong", Title: "夜玲瓏"},
+		{SourceID: "playable-one", Title: "可播"},
+		{SourceID: "line-count", Title: "有線路", Remark: "2026 · 電影 · 3 條線路"},
+		{SourceID: "!!", Title: "未知"},
+	}
+	kept := downloader.ddysPrefilterNetdiskOnly(context.Background(), items)
+	if len(kept) != 3 {
+		t.Fatalf("prefilter kept %d, want 3: %+v", len(kept), kept)
+	}
+	for _, item := range kept {
+		if item.SourceID == "ye-linglong" {
+			t.Fatal("netdisk-only work survived prefilter")
+		}
+	}
+	// Playable verdict persists across restart.
+	restarted := &Downloader{cfg: Config{dataDir: dir}}
+	if got := restarted.ddysKnownVerdict("playable-one"); got != ddysVerdictPlayable {
+		t.Fatalf("persisted playable verdict = %v", got)
 	}
 }

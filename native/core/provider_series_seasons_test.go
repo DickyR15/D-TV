@@ -203,3 +203,38 @@ func TestGenericSeriesSeasonsCZSearchFailureDegrades(t *testing.T) {
 		t.Fatalf("CZ successful seasons = %d, err=%v; want 3 seasons", len(seasons), err)
 	}
 }
+
+// Chen 2026-12-20: 廠長季別沒顯示 — per-candidate detail hydration
+// delayed the answer past the UI budget. Degrade mode must return
+// matched seasons without any detail-count request.
+func TestGenericSeriesSeasonsCZSkipsDetailHydration(t *testing.T) {
+	current := nativeDrama{
+		ID: "4kcz:movie_bt/movie_bt_series/s2.html", Source: sourceCZ,
+		SourceID: "movie_bt/movie_bt_series/s2.html", Title: "甜豌豆 第二季",
+	}
+	rows := []Drama{
+		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s1.html", "甜豌豆"),
+		seasonFixtureDrama(sourceCZ, "movie_bt/movie_bt_series/s2.html", "甜豌豆 第二季"),
+	}
+	detailCalls := 0
+	seasons, err := fetchGenericSeriesSeasonsMode(
+		context.Background(), current,
+		func(_ context.Context, page int, _ string) ([]Drama, bool, error) {
+			if page > 1 {
+				return nil, false, nil
+			}
+			return rows, false, nil
+		},
+		func(_ context.Context, _ Drama) (int, error) {
+			detailCalls++
+			return 12, nil
+		},
+		true, nil,
+	)
+	if err != nil || len(seasons) != 2 {
+		t.Fatalf("CZ seasons = %d, err=%v; want 2", len(seasons), err)
+	}
+	if detailCalls != 0 {
+		t.Fatalf("detail hydration calls = %d, want 0", detailCalls)
+	}
+}

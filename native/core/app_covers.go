@@ -40,6 +40,13 @@ func nativeCoverFetchTimeout(source string) time.Duration {
 	if source == sourceDuoduo {
 		return nativeCoverDuoduoFetchBudget
 	}
+	if source == sourceCZ {
+		// 廠長資源 first posters were slow (Chen, 2026-12-20):
+		// bound the direct attempt so the no-Referer retry and
+		// repair pipeline start sooner instead of holding a
+		// slot for the full generic budget.
+		return 10 * time.Second
+	}
 	return 25 * time.Second
 }
 
@@ -50,6 +57,9 @@ func nativeCoverAlternativeTimeout(source, cacheClass string) time.Duration {
 	return 0
 }
 func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) time.Duration {
+	if source == sourceCZ {
+		return 5 * time.Second
+	}
 	if source == sourceHongguo {
 		// Single byteimg CDN with a long tail: fail fast and retry
 		// once immediately instead of holding a blank poster for 12s.
@@ -103,6 +113,10 @@ type nativeCoverCache struct {
 	nodeFailures map[string]time.Time
 	nodeStreaks  map[string]int
 	slots        chan struct{}
+	// czSlots is 廠長資源's own download lane, mirroring the
+	// Flutter scheduler's extra lane: the shared six slots made
+	// its first grid queue behind every other source's posters.
+	czSlots chan struct{}
 	// refreshSlots bounds background stale-while-revalidate downloads
 	// so a screen full of expired posters cannot occupy every
 	// download slot ahead of foreground misses.
@@ -121,7 +135,8 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		nodeFailures: map[string]time.Time{},
 		nodeStreaks:  map[string]int{},
 		// Match the six-request Flutter scheduler for the first visible grid.
-		slots: make(chan struct{}, 6), limit: nativeCoverCacheBytes,
+		slots: make(chan struct{}, 6), czSlots: make(chan struct{}, 12),
+		limit:        nativeCoverCacheBytes,
 		refreshSlots: make(chan struct{}, 2),
 		repairSlots:  make(chan struct{}, nativeCoverRepairConcurrency), repairs: map[string]*nativeCoverRepair{},
 	}
@@ -741,9 +756,13 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			err = queueCtx.Err()
 		}
 	}
+	slots := cache.slots
+	if coverSource == sourceCZ && cache.czSlots != nil {
+		slots = cache.czSlots
+	}
 	if err == nil {
 		select {
-		case cache.slots <- struct{}{}:
+		case slots <- struct{}{}:
 			// Duoduo image mirrors can spend a long time on dead hosts or Referer
 			// retries. Bound the initial poster path so the repair pipeline can start
 			// sooner; other providers retain the existing 25-second budget.
@@ -830,7 +849,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			// catalogue poster fails; that used to add one full network round trip
 			// before the actual fallback pipeline could even start.
 
-			<-cache.slots
+			<-slots
 		case <-queueCtx.Done():
 			err = queueCtx.Err()
 		}

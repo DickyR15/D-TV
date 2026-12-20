@@ -99,10 +99,28 @@ func (d *Downloader) fetchGenericSeriesSeasons(
 			})
 		}
 	}
-	return fetchGenericSeriesSeasonsMode(
+	seasons, err := fetchGenericSeriesSeasonsMode(
 		ctx, current, d.seriesSeasonSearch(source), d.seriesSeasonDetailCount(source),
 		degrade, onSearchError,
 	)
+	if degrade {
+		// Season chips silently missing is undiagnosable from the
+		// device (Chen, 2026-12-20: 季別沒顯示）; record the outcome
+		// shape (counts only, no title/URL).
+		status := 0
+		if err != nil {
+			if match := czHTTPStatusPattern.FindStringSubmatch(err.Error()); match != nil {
+				status, _ = strconv.Atoi(match[1])
+			}
+		}
+		d.recordDiagnostic(diagnosticEvent{
+			Level: "info", Event: "series.seasons", Source: sourceCZ,
+			HTTPStatus: status,
+			Message: fmt.Sprintf("stage=result seasons=%d err=%v",
+				len(seasons), err != nil),
+		})
+	}
+	return seasons, err
 }
 
 func fetchGenericSeriesSeasonsWith(
@@ -216,16 +234,28 @@ func fetchGenericSeriesSeasonsMode(
 
 	// Hydrate chapter counts (bounded) to show episode totals and to pick
 	// the most complete record when a season has duplicate entries.
-	type counted struct {
-		number int
-		item   Drama
-		count  int
-	}
+	type counted = genericSeasonCounted
 	var jobs []counted
 	for number, items := range candidates {
 		for _, item := range items {
 			jobs = append(jobs, counted{number: number, item: item})
 		}
+	}
+	if degradeSearchError {
+		// 廠長資源： return the matched seasons immediately.
+		// Per-candidate detail hydration is a WAF burst that
+		// delayed the answer past the detail page's budget, so
+		// the chips never appeared. Duplicate seasons keep the
+		// best-scored record; episode counts come from the
+		// catalog rows when present.
+		best := map[int]counted{}
+		for _, job := range jobs {
+			existing, found := best[job.number]
+			if !found || genericSeasonCandidateBetter(job.item, job.count, existing.item, existing.count, current.ID) {
+				best[job.number] = job
+			}
+		}
+		return buildGenericSeasons(current, baseKey, unit, best), nil
 	}
 	hydrateCtx, cancelHydrate := context.WithTimeout(ctx, 60*time.Second)
 	defer cancelHydrate()
@@ -260,8 +290,16 @@ func fetchGenericSeriesSeasonsMode(
 			best[result.number] = result
 		}
 	}
+	return buildGenericSeasons(current, baseKey, unit, best), nil
+}
+
+func buildGenericSeasons(
+	current nativeDrama,
+	baseKey, unit string,
+	best map[int]genericSeasonCounted,
+) []nativeDramaSeason {
 	if len(best) < 2 {
-		return nil, nil
+		return nil
 	}
 	groupID := current.Source + "-series:" + baseKey + ":" + unit
 	numbers := make([]int, 0, len(best))
@@ -291,7 +329,13 @@ func fetchGenericSeriesSeasonsMode(
 			Playable: !upcoming,
 		})
 	}
-	return seasons, nil
+	return seasons
+}
+
+type genericSeasonCounted struct {
+	number int
+	item   Drama
+	count  int
 }
 
 func genericSeasonCandidateBetter(candidate Drama, candidateCount int, existing Drama, existingCount int, currentID string) bool {

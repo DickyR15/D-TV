@@ -198,9 +198,15 @@ class _DetailScreenState extends State<DetailScreen> {
           _profileEpoch != widget.store.profileEpoch) {
         return;
       }
-      final merged = widget.repository.catalogUpdates
+      var merged = widget.repository.catalogUpdates
           .current(requestedDrama)
           .merge(detail.drama);
+      if (detail.episodes.isEmpty) {
+        // The detail answered with no playable episode (e.g. a
+        // netdisk-only work): the catalog count is stale and must
+        // not render as 共1集 beside the no-source notice.
+        merged = merged.withEpisodes(0);
+      }
       final availableLines = _playLineNames(detail.episodes);
       final selectedLine = availableLines.contains(_selectedPlayLine)
           ? _selectedPlayLine
@@ -386,9 +392,16 @@ class _DetailScreenState extends State<DetailScreen> {
     try {
       // Bounded background lookup: a slow season search must not
       // leave the detail page in a loading state indefinitely.
+      // Search-based sources （低端/廠長） walk a WAF-guarded
+      // catalog matrix; 25s cut their season lookup off before it
+      // answered and the chips never appeared (Chen, 2026-12-20:
+      // 季別沒顯示）. They get a longer background budget; the
+      // detail page itself is already shown.
       final seasons = await widget.repository
           .seasons(drama)
-          .timeout(const Duration(seconds: 25));
+          .timeout(
+            Duration(seconds: _seasonsAfterDetail(drama.source) ? 60 : 25),
+          );
       if (!mounted ||
           generation != _generation ||
           _profileEpoch != widget.store.profileEpoch ||
@@ -1250,7 +1263,9 @@ class _DetailScreenState extends State<DetailScreen> {
     final colors = Theme.of(context).colorScheme;
     final meta = [
       SourceSite.byId(drama.source).name,
-      if (!_isIkanbotMovie(drama) && drama.episodes > 0)
+      if (!_isIkanbotMovie(drama) &&
+          drama.episodes > 0 &&
+          !(_detail != null && _detail!.episodes.isEmpty))
         '共 ${drama.episodes} 集',
       if (drama.releaseStatus.isNotEmpty && drama.releaseStatus != 'unknown')
         uiTraditional(drama.releaseLabel),

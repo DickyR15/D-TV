@@ -1037,6 +1037,55 @@ bool verificationDetailPageMatches(String detailUrl, String pageUrl) {
   return stem(pageSlug) == stem(value);
 }
 
+/// Whether one guard-script report may join the current resolve.
+///
+/// Identity isolation (Chen, 2026-12-20: supjav every poster the
+/// same film; Jable first play normal, second play supjav's film):
+/// a captured stream/embed is only this title's when the report
+/// proves where it came from —
+/// - a stale resolve generation (previous play's page still
+///   posting from the reused catalog WebView) never counts;
+/// - fetch/XHR response text is the current page's own request
+///   answer (a SERVER click's AJAX, or the fetch-parse embed
+///   HTML) and counts in any resolve stage;
+/// - DOM/performance scans count only on this title's detail page
+///   during detail collection, or on the embed host itself after
+///   navigation landed there. During fetch-parse the page is
+///   still the detail page, whose DOM carries a fixed preview
+///   stream — accepting that scan resolved the same preview film
+///   for every poster and discarded the real fetch result.
+bool verificationGuardAccepts({
+  required String kind,
+  required String origin,
+  required String pageHost,
+  required String pagePath,
+  required String stage,
+  required String detailUrl,
+  required String embedHost,
+  required int messageGeneration,
+  required int resolveGeneration,
+}) {
+  if (kind != 'stream' && kind != 'embed') return false;
+  if (messageGeneration != 0 && messageGeneration != resolveGeneration) {
+    return false;
+  }
+  if (origin == 'fetch' || origin == 'xhr') {
+    return stage == 'detail' ||
+        stage == 'fetch' ||
+        stage == 'same-origin' ||
+        stage == 'navigate';
+  }
+  if (stage == 'detail') {
+    return pageHost.isNotEmpty &&
+        verificationDetailPageMatches(detailUrl, 'https://$pageHost$pagePath');
+  }
+  if (stage == 'navigate' || stage == 'same-origin') {
+    return embedHost.isNotEmpty &&
+        pageHost.toLowerCase() == embedHost.toLowerCase();
+  }
+  return false;
+}
+
 /// Dean Edwards packer unpack (`eval(function(p,a,c,k,e,d){…})`), the
 /// obfuscation embed players commonly wrap their stream config in.
 /// Fetch-parse can read the packed text without executing the page,
@@ -1268,7 +1317,11 @@ String verificationGuardScript(HumanVerificationConfig config) {
   };
   const post = (kind, data) => {
     try {
-      const m = Object.assign({dtv: 1, kind: kind}, data || {});
+      const m = Object.assign({
+        dtv: 1, kind: kind,
+        page: location.pathname,
+        rid: window.__dtvResolveId || 0,
+      }, data || {});
       if (window.chrome && window.chrome.webview) {
         window.chrome.webview.postMessage(m);
       }
@@ -1278,7 +1331,7 @@ String verificationGuardScript(HumanVerificationConfig config) {
   const seenStream = new Set();
   const seenEmbed = new Set();
   const adHost = (h) => /mayzaent|pinkyplayground|mnaspm/.test(h || '');
-  const postEmbed = (raw) => {
+  const postEmbed = (raw, origin) => {
     try {
       const u = new URL(
         String(raw).replace(/\\\\\\//g, '/').replace(/&amp;/g, '&'),
@@ -1286,11 +1339,11 @@ String verificationGuardScript(HumanVerificationConfig config) {
       if (!u.startsWith('https://') || adHost(hostOf(u))) return;
       if (!seenEmbed.has(u)) {
         seenEmbed.add(u);
-        post('embed', {url: u, host: location.hostname});
+        post('embed', {url: u, host: location.hostname, origin: origin || 'dom'});
       }
     } catch (e) {}
   };
-  const scanText = (t) => {
+  const scanText = (t, origin) => {
     if (!t) return;
     const text = String(t);
     const ms = text.match(
@@ -1299,7 +1352,7 @@ String verificationGuardScript(HumanVerificationConfig config) {
       u = u.replace(/\\\\\\//g, '/').replace(/&amp;/g, '&');
       if (!seenStream.has(u)) {
         seenStream.add(u);
-        post('stream', {url: u, host: location.hostname});
+        post('stream', {url: u, host: location.hostname, origin: origin || 'dom'});
       }
     });
     // A SERVER-button click loads its player by JS/AJAX: the answer
@@ -1312,19 +1365,19 @@ String verificationGuardScript(HumanVerificationConfig config) {
     const frameRe =
       /<iframe[^>]+(?:src|data-src|data-embed|data-url)\\s*=\\s*["']([^"']+)["']/gi;
     let fm;
-    while ((fm = frameRe.exec(flat)) !== null) postEmbed(fm[1]);
+    while ((fm = frameRe.exec(flat)) !== null) postEmbed(fm[1], origin);
     const embedRe =
       /https?:\\/\\/[^"'\\s<>]+\\/(?:embed|player|stream)[^"'\\s<>]*/gi;
     let em;
-    while ((em = embedRe.exec(flat)) !== null) postEmbed(em[0]);
+    while ((em = embedRe.exec(flat)) !== null) postEmbed(em[0], origin);
   };
   const scanDom = () => {
     try {
       if (document.documentElement) {
-        scanText(document.documentElement.outerHTML.slice(0, 2000000));
+        scanText(document.documentElement.outerHTML.slice(0, 2000000), 'dom');
       }
       performance.getEntriesByType('resource').forEach(
-        (e) => scanText(e.name));
+        (e) => scanText(e.name, 'performance'));
     } catch (e) {}
   };
   let scans = 0;
@@ -1337,7 +1390,7 @@ String verificationGuardScript(HumanVerificationConfig config) {
     if (origFetch) {
       window.fetch = function(input) {
         try {
-          scanText(typeof input === 'string' ? input : input && input.url);
+          scanText(typeof input === 'string' ? input : input && input.url, 'fetch');
         } catch (e) {}
         const pending = origFetch.apply(this, arguments);
         // Player configs often arrive as a fetch/XHR response body
@@ -1347,7 +1400,7 @@ String verificationGuardScript(HumanVerificationConfig config) {
           pending.then((r) => {
             try {
               r.clone().text().then(
-                (t) => scanText(String(t).slice(0, 500000)),
+                (t) => scanText(String(t).slice(0, 500000), 'fetch'),
                 () => {});
             } catch (e) {}
           }, () => {});
@@ -1357,12 +1410,12 @@ String verificationGuardScript(HumanVerificationConfig config) {
     }
     const origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {
-      try { scanText(url); } catch (e) {}
+      try { scanText(url, 'xhr'); } catch (e) {}
       try {
         this.addEventListener('load', function() {
           try {
             if (typeof this.responseText === 'string') {
-              scanText(this.responseText.slice(0, 500000));
+              scanText(this.responseText.slice(0, 500000), 'xhr');
             }
           } catch (e) {}
         });
@@ -1995,7 +2048,15 @@ class _HumanVerificationCatalogViewState
   // line died in, host only — never cookies/session/full URLs.
   String _resolveStage = 'idle';
   int _embedIndex = -1;
+  // Per-play identity: generation increments every _play so guard
+  // reports from a previous title's page (reused catalog WebView)
+  // are rejected; detailUrl/embedHost pin where a capture may
+  // legitimately come from (see verificationGuardAccepts).
+  int _resolveGeneration = 0;
+  String _resolveDetailUrl = '';
+  String _resolveEmbedHost = '';
   String? _capturedStream;
+  String _capturedStreamOrigin = '';
   // Embed lines the guard captured instantly from DOM/fetch/XHR
   // text (a SERVER click's AJAX iframe markup may never become a
   // live iframe before the poll). Strictly filtered on arrival;
@@ -2195,6 +2256,10 @@ class _HumanVerificationCatalogViewState
 
   @override
   void dispose() {
+    _resolving = false;
+    _resolveGeneration++;
+    _capturedStream = null;
+    _capturedEmbedLines.clear();
     _loadTimer?.cancel();
     _verifyPoll?.cancel();
     _pointerFocus.dispose();
@@ -2284,6 +2349,7 @@ class _HumanVerificationCatalogViewState
   Future<void> _injectGuard() async {
     try {
       await _runJs(verificationGuardScript(widget.config));
+      await _runJs('window.__dtvResolveId = $_resolveGeneration');
     } catch (_) {}
   }
 
@@ -2340,9 +2406,23 @@ class _HumanVerificationCatalogViewState
     }
     if (value is! Map || value['dtv'] != 1) return;
     final kind = '${value['kind'] ?? ''}';
+    final origin = '${value['origin'] ?? 'dom'}';
+    final accepted =
+        _resolving &&
+        verificationGuardAccepts(
+          kind: kind,
+          origin: origin,
+          pageHost: '${value['host'] ?? ''}',
+          pagePath: '${value['page'] ?? ''}',
+          stage: _resolveStage,
+          detailUrl: _resolveDetailUrl,
+          embedHost: _resolveEmbedHost,
+          messageGeneration: (value['rid'] as num?)?.toInt() ?? 0,
+          resolveGeneration: _resolveGeneration,
+        );
     if (kind == 'stream') {
       final url = '${value['url'] ?? ''}';
-      if (_resolving &&
+      if (accepted &&
           url.startsWith('http') &&
           verificationStreamUrlsIn(url).isNotEmpty) {
         // Best-ranked wins, not first: a preview mp4 captured
@@ -2351,6 +2431,7 @@ class _HumanVerificationCatalogViewState
             verificationStreamScore(url) >
                 verificationStreamScore(_capturedStream!)) {
           _capturedStream = url;
+          _capturedStreamOrigin = origin;
         }
         // One log line per stream host per resolve: Jable detail
         // pages carry dozens of same-host stream URLs and flooded
@@ -2368,7 +2449,7 @@ class _HumanVerificationCatalogViewState
       // Same strict line test as polled frames: known embed host or
       // player-shaped path, ad hosts (mayzaent/pinkyplayground/
       // mnaspm class) never become lines and are never revealed.
-      if (_resolving && verificationIsEmbedLine(widget.config, url)) {
+      if (accepted && verificationIsEmbedLine(widget.config, url)) {
         if (!_capturedEmbedLines.contains(url) &&
             _capturedEmbedLines.length < maxVerificationEmbedLines) {
           _capturedEmbedLines.add(url);
@@ -2860,6 +2941,11 @@ class _HumanVerificationCatalogViewState
     List<String> frames,
   ) async {
     _resolveStage = 'navigate';
+    _resolveEmbedHost = Uri.tryParse(embed)?.host ?? '';
+    // Nothing captured before this navigation may play: the page
+    // being left (detail preview, previous line) is not this line.
+    _capturedStream = null;
+    _capturedStreamOrigin = '';
     await _loadUrl(embed);
     var challengeRevealed = false;
     var result = 'timeout';
@@ -2915,7 +3001,16 @@ class _HumanVerificationCatalogViewState
         result = 'hijack';
         break;
       }
-      final streams = _streamsFromFetched(data);
+      // Extraction counts only once navigation has landed on the
+      // embed host (or a known embed host): before that the DOM
+      // is still the page being left, whose streams are another
+      // title's (Chen, 2026-12-20).
+      final landedHost = Uri.tryParse(pageUrl)?.host.toLowerCase() ?? '';
+      final landed =
+          landedHost.isNotEmpty &&
+          (landedHost == _resolveEmbedHost.toLowerCase() ||
+              verificationIsKnownEmbedHost(widget.config, landedHost));
+      final streams = landed ? _streamsFromFetched(data) : const <String>[];
       if (streams.isNotEmpty) {
         await _openPlayer(
           card,
@@ -2924,7 +3019,7 @@ class _HumanVerificationCatalogViewState
         );
         return 'played';
       }
-      final found = _stringList(data?['frames']);
+      final found = landed ? _stringList(data?['frames']) : const <String>[];
       final nested = verificationEmbedLines(
         widget.config,
         found,
@@ -3017,7 +3112,11 @@ class _HumanVerificationCatalogViewState
       _challengeSeen = false;
       _resolveStage = 'detail';
       _embedIndex = -1;
+      _resolveGeneration++;
+      _resolveDetailUrl = card.url;
+      _resolveEmbedHost = '';
       _capturedStream = null;
+      _capturedStreamOrigin = '';
       _capturedEmbedLines.clear();
       _loggedEmbedHosts.clear();
       _loggedBlocked.clear();
@@ -3026,8 +3125,16 @@ class _HumanVerificationCatalogViewState
     });
     _logResolve(
       'detail-start source=${widget.sourceId} '
+      'slug=${Uri.tryParse(card.url)?.pathSegments.where((e) => e.isNotEmpty).lastOrNull ?? ''} '
+      'gen=$_resolveGeneration '
       '${verificationUrlShape(card.url)} alreadyLoaded=$alreadyLoaded',
     );
+    // Tag this play in the page so guard reports from a previous
+    // title's still-live page carry a stale generation and are
+    // rejected (embedded catalog WebView reuse).
+    try {
+      await _runJs('window.__dtvResolveId = $_resolveGeneration');
+    } catch (_) {}
     try {
       if (!alreadyLoaded) {
         await _returnToSourcePageIfNeeded();
@@ -3125,7 +3232,10 @@ class _HumanVerificationCatalogViewState
             verificationDetailPageMatches(detailUrl, pageUrl);
         if (onDetailNow &&
             _capturedStream != null &&
-            (widget.sourceId != 'supjav' || clickedNames.isNotEmpty)) {
+            (widget.sourceId != 'supjav' ||
+                (clickedNames.isNotEmpty &&
+                    (_capturedStreamOrigin == 'fetch' ||
+                        _capturedStreamOrigin == 'xhr')))) {
           await _openPlayer(card, _capturedStream!, detailUrl);
           return;
         }
@@ -3165,13 +3275,23 @@ class _HumanVerificationCatalogViewState
         }
         final found = _stringList(data?['frames']);
         final candidateUrls = _stringList(data?['candidates']);
+        // Lines count only from THIS title's detail page (or its
+        // challenge): early polls can still extract the previous
+        // page's DOM (catalog, or the last title's detail in the
+        // reused WebView), and unioning those frames resolved the
+        // previous film for the next poster (Chen, 2026-12-20).
+        final onDetailPage =
+            verificationIsSourceUrl(widget.config, pageUrl) &&
+            verificationDetailPageMatches(detailUrl, pageUrl);
         // Guard-captured embeds (SERVER-click AJAX markup) union
         // with polled frames/candidates under the same strict
         // filter; ad iframes never enter either list as lines.
-        final lines = verificationEmbedLines(widget.config, found, [
-          ...candidateUrls,
-          ..._capturedEmbedLines,
-        ], detailUrl: detailUrl);
+        final lines = onDetailPage || data?['challenge'] == true
+            ? verificationEmbedLines(widget.config, found, [
+                ...candidateUrls,
+                ..._capturedEmbedLines,
+              ], detailUrl: detailUrl)
+            : const <String>[];
         // Excluded frames this poll (ad slots), not a running sum
         // inflated by every poll.
         _blockedFrameCount = found.where((f) => !lines.contains(f)).length;
@@ -3183,9 +3303,6 @@ class _HumanVerificationCatalogViewState
         // detail page itself, never the previous catalog DOM):
         // known buttons keep their identity with a fresh element
         // index, new buttons append in DOM order.
-        final onDetailPage =
-            verificationIsSourceUrl(widget.config, pageUrl) &&
-            verificationDetailPageMatches(detailUrl, pageUrl);
         if (onDetailPage && data?['servers'] is List) {
           for (final button in verificationServerButtons(
             data!['servers'] as List,
@@ -3405,7 +3522,9 @@ class _HumanVerificationCatalogViewState
       for (var index = 0; index < frames.length; index++) {
         final embed = frames[index];
         _embedIndex = index;
+        _resolveEmbedHost = Uri.tryParse(embed)?.host ?? '';
         _capturedStream = null;
+        _capturedStreamOrigin = '';
         _loggedBlocked.clear();
         var result = 'timeout';
         // Unknown-host embed-like lines (rotated embed zone) are
@@ -3630,7 +3749,10 @@ class _HumanVerificationCatalogViewState
     // player: if playback still fails after this line, the fault
     // is stream access (referer/UA/CDN), not line collection.
     _logResolve(
-      'play-start stage=$_resolveStage embed=$_embedIndex '
+      'play-start source=${widget.sourceId} '
+      'slug=${Uri.tryParse(card.url)?.pathSegments.where((e) => e.isNotEmpty).lastOrNull ?? ''} '
+      'gen=$_resolveGeneration origin=$_capturedStreamOrigin '
+      'stage=$_resolveStage embed=$_embedIndex '
       'streamHost=${Uri.tryParse(stream)?.host ?? ''} '
       'referer=${verificationUrlShape(referer)}',
     );

@@ -1452,6 +1452,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ? null
             : result.warning;
       });
+      // First-screen poster preload for the slow 廠長資源 host:
+      // start the first grid's covers through its extra lane as
+      // soon as the catalog lands, instead of waiting for each
+      // card to mount (Chen, 2026-12-20: 第一次海報比較慢出來）.
+      // The repository dedupes in-flight cover requests, so the
+      // cards reuse these instead of double-downloading.
+      for (final item in result.items.take(18)) {
+        if (item.source != '4kcz' || item.cover.isEmpty) continue;
+        if (widget.repository.coverCached(item)) continue;
+        CoverRequestScheduler.add(
+          () => unawaited(
+            CoverRequestScheduler.run(
+              () => widget.repository
+                  .cover(item)
+                  .then((_) => '', onError: (_) => ''),
+              extraLane: true,
+            ),
+          ),
+          priority: true,
+          extraLane: true,
+        );
+      }
       if (identical(result, refreshed)) return;
       refreshed = result;
       // A cache-only refresh is advisory. An empty result means "no usable
@@ -3612,30 +3634,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         else ...[
           if (_loading && _items.isNotEmpty)
             const LinearProgressIndicator(minHeight: 2),
-          // Stale cache paints first; a failed refresh must still surface
-          // as a formal error with retry instead of silently looking
-          // current.
+          // Stale cache paints first. A failed background refresh
+          // over a visible cached catalog is a low-key notice, not
+          // a red error banner: the catalog below is usable and the
+          // full WAF error text only alarms (Chen, 2026-12-20:
+          // 第一次海報慢、會出現錯誤紅 banner 但下方有快取目錄）.
+          // The empty-catalog error panel below keeps the formal
+          // message.
           if (!_loading && _items.isNotEmpty && _error != null)
             Container(
               key: const ValueKey('catalog-warning-banner'),
               width: double.infinity,
-              color: Theme.of(context).colorScheme.errorContainer,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
               child: Row(
                 children: [
                   Icon(
-                    Icons.wifi_off_rounded,
-                    size: 18,
-                    color: Theme.of(context).colorScheme.onErrorContainer,
+                    Icons.info_outline_rounded,
+                    size: 16,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      uiTraditional(_error!),
-                      maxLines: 2,
+                      '目錄更新失敗，顯示上次內容',
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: Theme.of(context).colorScheme.onErrorContainer,
+                        fontSize: 13,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ),

@@ -450,7 +450,7 @@ func (d *Downloader) fetchDDYSCatalog(ctx context.Context, page int, category, q
 					// Detail-confirmed netdisk-only works stay out
 					// of catalog and search alike; if that empties
 					// the page it is still this page's result.
-					return d.ddysFilterNetdiskOnly(items), more, nil
+					return d.ddysPrefilterNetdiskOnly(ctx, items), more, nil
 				}
 			}
 			if base == ddysBaseURL && (query != "" || page > 1) {
@@ -490,7 +490,7 @@ func (d *Downloader) fetchDDYSCatalog(ctx context.Context, page int, category, q
 				items = ddysFilterCategoryItems(items, category)
 			}
 			if len(items) > 0 {
-				return d.ddysFilterNetdiskOnly(items),
+				return d.ddysPrefilterNetdiskOnly(ctx, items),
 					adultCatalogHasMorePages(body, page, len(items)), nil
 			}
 			// A real page with no (matching) cards is a legitimate
@@ -724,8 +724,7 @@ func ddysMarkNoOnlineSource(drama Drama) Drama {
 // ---------------------------------------------------------------------------
 // Netdisk-only works (Chen, 2026-12-20: 《陳子昂：劃破唐詩蒼穹的流星》
 // 只有網盤 — a work with no online-play source must not be shown at
-// all, not merely labelled). Three layers, cheapest first, and never
-// a detail request per catalog card:
+// all, not merely labelled). Layers, cheapest first:
 //
 //  1. Catalog/search payloads that themselves say so (an explicit
 //     no-online flag, a sources list whose every entry is a netdisk/
@@ -749,6 +748,8 @@ const (
 	ddysNetdiskOnlyFileName = "ddys_netdisk_only.json"
 	ddysNetdiskOnlyMaxAge   = 30 * 24 * time.Hour
 	ddysNetdiskOnlyMaxItems = 2000
+	ddysPlayableMaxAge      = 7 * 24 * time.Hour
+	ddysPlayableMaxItems    = 4000
 )
 
 // ddysNetdiskMarkers are words that only describe download/netdisk
@@ -1000,9 +1001,10 @@ func ddysCardNetdiskOnly(cardText string) bool {
 // Downloader (registry pattern, like route health) so no Downloader
 // struct change is needed; one engine owns one Downloader.
 type ddysNetdiskOnlyStore struct {
-	mu      sync.Mutex
-	loaded  bool
-	entries map[string]int64
+	mu       sync.Mutex
+	loaded   bool
+	entries  map[string]int64
+	playable map[string]int64
 }
 
 var ddysNetdiskOnlyStores sync.Map // map[*Downloader]*ddysNetdiskOnlyStore
@@ -1012,7 +1014,8 @@ func (d *Downloader) ddysNetdiskOnly() *ddysNetdiskOnlyStore {
 		return nil
 	}
 	store, _ := ddysNetdiskOnlyStores.LoadOrStore(d, &ddysNetdiskOnlyStore{
-		entries: map[string]int64{},
+		entries:  map[string]int64{},
+		playable: map[string]int64{},
 	})
 	return store.(*ddysNetdiskOnlyStore)
 }
@@ -1046,8 +1049,9 @@ func (d *Downloader) ddysEnsureNetdiskOnlyLoaded() *ddysNetdiskOnlyStore {
 		return store
 	}
 	var file struct {
-		Version int              `json:"version"`
-		Entries map[string]int64 `json:"entries"`
+		Version  int              `json:"version"`
+		Entries  map[string]int64 `json:"entries"`
+		Playable map[string]int64 `json:"playable"`
 	}
 	if json.Unmarshal(body, &file) != nil {
 		return store
@@ -1056,6 +1060,14 @@ func (d *Downloader) ddysEnsureNetdiskOnlyLoaded() *ddysNetdiskOnlyStore {
 	for slug, at := range file.Entries {
 		if validDDYSID(slug) && at >= cutoff {
 			store.entries[slug] = at
+		}
+	}
+	playableCutoff := time.Now().Add(-ddysPlayableMaxAge).Unix()
+	for slug, at := range file.Playable {
+		if validDDYSID(slug) && at >= playableCutoff {
+			if _, excluded := store.entries[slug]; !excluded {
+				store.playable[slug] = at
+			}
 		}
 	}
 	return store
@@ -1079,10 +1091,20 @@ func (d *Downloader) ddysPersistNetdiskOnlyLocked(store *ddysNetdiskOnlyStore) {
 		}
 		delete(store.entries, oldest)
 	}
+	for len(store.playable) > ddysPlayableMaxItems {
+		oldest, oldestAt := "", int64(0)
+		for slug, at := range store.playable {
+			if oldest == "" || at < oldestAt {
+				oldest, oldestAt = slug, at
+			}
+		}
+		delete(store.playable, oldest)
+	}
 	body, err := json.Marshal(struct {
-		Version int              `json:"version"`
-		Entries map[string]int64 `json:"entries"`
-	}{Version: 1, Entries: store.entries})
+		Version  int              `json:"version"`
+		Entries  map[string]int64 `json:"entries"`
+		Playable map[string]int64 `json:"playable"`
+	}{Version: 2, Entries: store.entries, Playable: store.playable})
 	if err != nil {
 		return
 	}
@@ -1109,6 +1131,7 @@ func (d *Downloader) ddysRecordNetdiskOnly(id string) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.entries[id] = time.Now().Unix()
+	delete(store.playable, id)
 	d.ddysPersistNetdiskOnlyLocked(store)
 }
 
@@ -1125,8 +1148,17 @@ func (d *Downloader) ddysClearNetdiskOnly(id string) {
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	changed := false
 	if _, exists := store.entries[id]; exists {
 		delete(store.entries, id)
+		changed = true
+	}
+	if at, exists := store.playable[id]; !exists ||
+		at < time.Now().Add(-ddysPlayableMaxAge).Unix() {
+		store.playable[id] = time.Now().Unix()
+		changed = true
+	}
+	if changed {
 		d.ddysPersistNetdiskOnlyLocked(store)
 	}
 }
@@ -1173,6 +1205,181 @@ func (d *Downloader) ddysFilterNetdiskOnly(items []Drama) []Drama {
 			continue
 		}
 		kept = append(kept, item)
+	}
+	return kept
+}
+
+// Catalog/search pre-filter (Chen, 2026-12-20: 網盤-only 直接刪除
+// 不顯示，不能靠點開才排除）. The catalog payload carries no
+// online-source marker for these works, so each unknown work on the
+// page is probed once — bounded-parallel, per-item timeout, overall
+// budget — and the verdict is persisted (netdisk-only into the
+// exclusion list, playable into the playable list) so later pages
+// cost zero requests. A work is dropped only on positive evidence:
+// an answered sources/detail page with netdisk resources and no
+// online section/chapters. Unknowns (timeout, block, ambiguous
+// answer) stay visible rather than emptying the catalog on a guess;
+// they are re-probed on the next load because no verdict was stored.
+const (
+	ddysPrefilterConcurrency = 6
+	ddysPrefilterItemTimeout = 4 * time.Second
+	ddysPrefilterBudget      = 10 * time.Second
+)
+
+type ddysPlayableVerdict int
+
+const (
+	ddysVerdictUnknown ddysPlayableVerdict = iota
+	ddysVerdictPlayable
+	ddysVerdictNetdiskOnly
+)
+
+// ddysKnownVerdict returns the persisted verdict for slug, if any.
+func (d *Downloader) ddysKnownVerdict(id string) ddysPlayableVerdict {
+	store := d.ddysEnsureNetdiskOnlyLoaded()
+	if store == nil {
+		return ddysVerdictUnknown
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	id = strings.TrimSpace(id)
+	if at, exists := store.entries[id]; exists &&
+		at >= time.Now().Add(-ddysNetdiskOnlyMaxAge).Unix() {
+		return ddysVerdictNetdiskOnly
+	}
+	if at, exists := store.playable[id]; exists &&
+		at >= time.Now().Add(-ddysPlayableMaxAge).Unix() {
+		return ddysVerdictPlayable
+	}
+	return ddysVerdictUnknown
+}
+
+// ddysProbePlayable checks one work's sources/detail evidence. The
+// sources API is tried first (one small JSON answer); an ambiguous
+// or failed answer falls through to the detail page, whose
+// 在线播放/网盘资源 sections are the ground truth Chen screenshotted.
+// Mirrors are tried only when a base does not answer at all.
+func (d *Downloader) ddysProbePlayable(ctx context.Context, id string) ddysPlayableVerdict {
+	if !validDDYSID(id) {
+		return ddysVerdictUnknown
+	}
+	for _, base := range ddysBases() {
+		if ctx.Err() != nil {
+			return ddysVerdictUnknown
+		}
+		answered := false
+		if body, err := d.ddysFetch(ctx, ddysAPISourcesURL(base, id), base+"/"); err == nil {
+			answered = true
+			if chapters := ddysChaptersFromJSON(body, base, id, ddysDetailURLForBase(base, id)); len(chapters) > 0 {
+				return ddysVerdictPlayable
+			}
+			if value, isJSON := ddysDecodeJSON(body); isJSON {
+				if object, ok := value.(map[string]any); ok &&
+					ddysObjectNetdiskOnly(object, base) {
+					return ddysVerdictNetdiskOnly
+				}
+			}
+		}
+		if body, err := d.ddysFetch(ctx, ddysDetailURLForBase(base, id), base+"/"); err == nil {
+			answered = true
+			if _, chapters, _ := parseDDYSDetailHTML(body, base, id); len(chapters) > 0 {
+				return ddysVerdictPlayable
+			}
+			text := providerHTMLPlainText(body)
+			hasNetdisk := ddysTextHasAny(text, ddysNetdiskMarkers)
+			hasOnline := ddysTextHasAny(text, ddysOnlineMarkers)
+			if hasNetdisk && !hasOnline {
+				return ddysVerdictNetdiskOnly
+			}
+			if hasOnline {
+				return ddysVerdictPlayable
+			}
+		}
+		if answered {
+			// This base answered without decisive evidence; a
+			// mirror carries the same work, so do not multiply
+			// requests. Unknown stays visible and re-probes
+			// next load.
+			return ddysVerdictUnknown
+		}
+	}
+	return ddysVerdictUnknown
+}
+
+// ddysPrefilterNetdiskOnly drops exclusion-listed works and probes
+// unknown works on the page before display. Works whose catalog
+// remark already carries a line count are playable evidence and
+// skip the probe.
+func (d *Downloader) ddysPrefilterNetdiskOnly(ctx context.Context, items []Drama) []Drama {
+	items = d.ddysFilterNetdiskOnly(items)
+	if len(items) == 0 {
+		return items
+	}
+	type probe struct {
+		index   int
+		verdict ddysPlayableVerdict
+	}
+	unknown := make([]int, 0, len(items))
+	for index, item := range items {
+		if ddysLinesPattern.MatchString(item.Remark) {
+			continue
+		}
+		if d.ddysKnownVerdict(item.SourceID) == ddysVerdictUnknown {
+			unknown = append(unknown, index)
+		}
+	}
+	if len(unknown) == 0 {
+		return items
+	}
+	budgetCtx, cancel := context.WithTimeout(ctx, ddysPrefilterBudget)
+	defer cancel()
+	results := make(chan probe, len(unknown))
+	semaphore := make(chan struct{}, ddysPrefilterConcurrency)
+	var workers sync.WaitGroup
+	for _, index := range unknown {
+		workers.Add(1)
+		go func(index int) {
+			defer workers.Done()
+			select {
+			case semaphore <- struct{}{}:
+			case <-budgetCtx.Done():
+				results <- probe{index: index}
+				return
+			}
+			defer func() { <-semaphore }()
+			itemCtx, cancelItem := context.WithTimeout(budgetCtx, ddysPrefilterItemTimeout)
+			verdict := d.ddysProbePlayable(itemCtx, items[index].SourceID)
+			cancelItem()
+			results <- probe{index: index, verdict: verdict}
+		}(index)
+	}
+	go func() { workers.Wait(); close(results) }()
+	dropped := map[int]bool{}
+	probed, netdisk := 0, 0
+	for result := range results {
+		probed++
+		switch result.verdict {
+		case ddysVerdictNetdiskOnly:
+			dropped[result.index] = true
+			netdisk++
+			d.ddysRecordNetdiskOnly(items[result.index].SourceID)
+		case ddysVerdictPlayable:
+			d.ddysClearNetdiskOnly(items[result.index].SourceID)
+		}
+	}
+	d.recordDiagnostic(diagnosticEvent{
+		Level: "info", Event: "catalog.prefilter", Source: sourceDDYS,
+		Message: fmt.Sprintf("items=%d unknown=%d probed=%d netdisk_dropped=%d",
+			len(items), len(unknown), probed, netdisk),
+	})
+	if len(dropped) == 0 {
+		return items
+	}
+	kept := make([]Drama, 0, len(items)-len(dropped))
+	for index, item := range items {
+		if !dropped[index] {
+			kept = append(kept, item)
+		}
 	}
 	return kept
 }

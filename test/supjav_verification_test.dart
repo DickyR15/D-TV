@@ -1490,4 +1490,193 @@ void main() {
       expect(find.textContaining('已載入'), findsNothing);
     });
   });
+
+  group('guard identity isolation sequence', () {
+    // Chen 2026-12-20: supjav every poster the same film; Jable
+    // first play normal, second play supjav's film. Simulate the
+    // sequential plays supjav A (gen 1) -> Jable B (gen 2) ->
+    // supjav C (gen 3) and assert no capture crosses titles.
+    bool accepts({
+      required String origin,
+      required String pageHost,
+      required String pagePath,
+      required String stage,
+      required String detailUrl,
+      String embedHost = '',
+      int messageGeneration = 0,
+      required int resolveGeneration,
+      String kind = 'stream',
+    }) => verificationGuardAccepts(
+      kind: kind,
+      origin: origin,
+      pageHost: pageHost,
+      pagePath: pagePath,
+      stage: stage,
+      detailUrl: detailUrl,
+      embedHost: embedHost,
+      messageGeneration: messageGeneration,
+      resolveGeneration: resolveGeneration,
+    );
+
+    test('supjav A -> jable B -> supjav C never cross-pollute', () {
+      const detailA = 'https://supjav.com/zh/111.html';
+      const detailB = 'https://jable.tv/videos/abc-123/';
+      const detailC = 'https://supjav.com/zh/222.html';
+
+      // Play A: detail DOM preview scan is A's page, but during
+      // fetch-parse the same DOM scan must not win over the embed
+      // fetch result; the SERVER AJAX fetch answer counts.
+      expect(
+        accepts(
+          origin: 'dom',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/111.html',
+          stage: 'fetch',
+          detailUrl: detailA,
+          embedHost: 'playrandom.click',
+          messageGeneration: 1,
+          resolveGeneration: 1,
+        ),
+        isFalse,
+      );
+      expect(
+        accepts(
+          origin: 'fetch',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/111.html',
+          stage: 'fetch',
+          detailUrl: detailA,
+          embedHost: 'playrandom.click',
+          messageGeneration: 1,
+          resolveGeneration: 1,
+        ),
+        isTrue,
+      );
+
+      // Play B (Jable): A's page still posting (stale generation,
+      // wrong slug) is rejected in every stage; B's own detail
+      // DOM stream counts.
+      for (final stage in ['detail', 'fetch', 'navigate']) {
+        expect(
+          accepts(
+            origin: 'dom',
+            pageHost: 'supjav.com',
+            pagePath: '/zh/111.html',
+            stage: stage,
+            detailUrl: detailB,
+            messageGeneration: 1,
+            resolveGeneration: 2,
+          ),
+          isFalse,
+          reason: 'stale supjav A report in stage $stage',
+        );
+        expect(
+          accepts(
+            origin: 'fetch',
+            pageHost: 'supjav.com',
+            pagePath: '/zh/111.html',
+            stage: stage,
+            detailUrl: detailB,
+            messageGeneration: 1,
+            resolveGeneration: 2,
+          ),
+          isFalse,
+          reason: 'stale supjav A fetch report in stage $stage',
+        );
+      }
+      expect(
+        accepts(
+          origin: 'dom',
+          pageHost: 'jable.tv',
+          pagePath: '/videos/abc-123/',
+          stage: 'detail',
+          detailUrl: detailB,
+          messageGeneration: 2,
+          resolveGeneration: 2,
+        ),
+        isTrue,
+      );
+      // B's catalog page DOM (previous page before detail loads)
+      // never counts as B's stream.
+      expect(
+        accepts(
+          origin: 'dom',
+          pageHost: 'jable.tv',
+          pagePath: '/latest-updates/',
+          stage: 'detail',
+          detailUrl: detailB,
+          messageGeneration: 2,
+          resolveGeneration: 2,
+        ),
+        isFalse,
+      );
+
+      // Play C (supjav again): B's reports and A's slug rejected;
+      // C's SERVER fetch answer and landed embed DOM count.
+      expect(
+        accepts(
+          origin: 'dom',
+          pageHost: 'jable.tv',
+          pagePath: '/videos/abc-123/',
+          stage: 'detail',
+          detailUrl: detailC,
+          messageGeneration: 2,
+          resolveGeneration: 3,
+        ),
+        isFalse,
+      );
+      expect(
+        accepts(
+          origin: 'dom',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/111.html',
+          stage: 'detail',
+          detailUrl: detailC,
+          messageGeneration: 3,
+          resolveGeneration: 3,
+        ),
+        isFalse,
+      );
+      expect(
+        accepts(
+          origin: 'xhr',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/222.html',
+          stage: 'detail',
+          detailUrl: detailC,
+          messageGeneration: 3,
+          resolveGeneration: 3,
+          kind: 'embed',
+        ),
+        isTrue,
+      );
+      expect(
+        accepts(
+          origin: 'dom',
+          pageHost: 'playrandom.click',
+          pagePath: '/embed/xyz',
+          stage: 'navigate',
+          detailUrl: detailC,
+          embedHost: 'playrandom.click',
+          messageGeneration: 3,
+          resolveGeneration: 3,
+        ),
+        isTrue,
+      );
+      // Navigate stage before landing: detail-page DOM rejected.
+      expect(
+        accepts(
+          origin: 'dom',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/222.html',
+          stage: 'navigate',
+          detailUrl: detailC,
+          embedHost: 'playrandom.click',
+          messageGeneration: 3,
+          resolveGeneration: 3,
+        ),
+        isFalse,
+      );
+    });
+  });
 }

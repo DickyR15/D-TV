@@ -249,7 +249,7 @@ class CoverRequestScheduler {
   // 2026-12-20). It gets its own extra lane of the same width
   // that does not consume the shared slots, so other sources keep
   // exactly their previous concurrency.
-  static const _extraLaneLimit = 6;
+  static const _extraLaneLimit = 12;
   static final Queue<_CoverRequest> _waiting = Queue<_CoverRequest>();
   static var _running = 0;
   static var _extraRunning = 0;

@@ -539,6 +539,36 @@ class Drama {
     badge: badge,
   );
 
+  /// Same drama with an authoritative episode count. A detail load
+  /// that answered with zero playable episodes must clear a stale
+  /// catalog count instead of showing a fake 共1集 (Chen,
+  /// 2026-12-20: 網盤-only detail 左側共1集）.
+  Drama withEpisodes(int value) => Drama(
+    id: id,
+    source: source,
+    sourceId: sourceId,
+    seriesGroupId: seriesGroupId,
+    seriesSeasonNumber: seriesSeasonNumber,
+    seriesSeasonUnit: seriesSeasonUnit,
+    title: title,
+    description: description,
+    cover: cover,
+    coverCandidates: coverCandidates,
+    episodes: value,
+    episodesVerified: episodesVerified,
+    category: category,
+    doubanId: doubanId,
+    imdbId: imdbId,
+    vip: vipStatus,
+    heat: heat,
+    views: views,
+    score: score,
+    onlineDate: onlineDate,
+    tags: tags,
+    releaseStatus: releaseStatus,
+    badge: badge,
+  );
+
   Drama merge(Drama fresh) {
     if (stableId != fresh.stableId) return fresh;
     const genericCategories = {
