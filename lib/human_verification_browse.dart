@@ -2550,17 +2550,17 @@ String verificationCategoriesFetchScript(String categoriesUrl) {
 /// `window.__dtvCategoriesResult` for Dart to poll.
 String verificationPosterCategoriesFetchScript(List<String> urls) {
   final encoded = jsonEncode(urls);
-  return """
+  return r"""
 (() => {
   window.__dtvCategoriesResult = null;
   (async () => {
-    const clean = (t) => (t || '').trim().replace(/\\s+/g, ' ');
+    const clean = (t) => (t || '').trim().replace(/\s+/g, ' ');
     const blocked = new Set(['video','videos','watch','detail','play',
       'search','login','register','signup','account','actor','actors',
       'model','models','studio','page','feed','api','voddetail',
       'vodplay','wp-admin']);
     let last = {ok: false, error: 'no-url'};
-    for (const target of $encoded) {
+    for (const target of __DTv_URLS__) {
       try {
         const r = await fetch(target, {
           credentials: 'include', redirect: 'follow',
@@ -2584,15 +2584,15 @@ String verificationPosterCategoriesFetchScript(List<String> urls) {
           const segments = u.pathname.split('/').filter(Boolean);
           if (segments.length === 0 || segments.length > 3) return;
           if (segments.some(s => blocked.has(s.toLowerCase()))) return;
-          if (/^\\d+$/.test(segments[segments.length - 1])) return;
+          if (/^\d+$/.test(segments[segments.length - 1])) return;
           const raw = clean(el.textContent);
-          const hasCount = /[\\d,]+\\s*部影片/.test(raw);
+          const hasCount = /[\d,]+\s*部影片/.test(raw);
           const headingEl = el.querySelector('h6, h5, h4, [class*=title]');
           if (!hasCount && !headingEl) return;
           if (!el.querySelector('img') && !hasCount) return;
           let name = clean(headingEl && headingEl.textContent) || raw;
-          name = name.replace(/[\\s(（]*[\\d,]+\\s*部影片[)）]?\\s*\$/, '')
-                     .replace(/[\\s(（]*[\\d,]+[)）]?\\s*\$/, '').trim();
+          name = name.replace(/[\s(（]*[\d,]+\s*部影片[)）]?\s*$/, '')
+                     .replace(/[\s(（]*[\d,]+[)）]?\s*$/, '').trim();
           if (!name || name.length > 24) return;
           if (/telegram|優先|排序/i.test(name)) return;
           categories.push({name, url: u.href, group});
@@ -2612,7 +2612,7 @@ String verificationPosterCategoriesFetchScript(List<String> urls) {
   })();
   return 'started';
 })()
-""";
+""".replaceAll('__DTv_URLS__', encoded);
 }
 
 /// Detail extraction: every iframe's lazy attributes (data-src /
