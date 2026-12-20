@@ -1109,26 +1109,80 @@ func czResolveSiteURL(base, raw string) string {
 // that resolveCZMedia resolves as fallback routes); episodes only a
 // shorter-list line has are appended so no episode is lost.
 
-// czCleanAnnouncement strips site-announcement text (hijack/DNS/backup
-// address notices) that the detail markup mixes into meta fields; it
-// rendered as a giant tag chip and polluted the synopsis.
-func czCleanAnnouncement(value string) string {
-	for _, marker := range []string{
-		"已被惡意劫持", "已被恶意劫持", "惡意劫持跳轉", "恶意劫持跳转",
-		"備用地址", "备用地址", "czzy.site", "Telegram 官方群",
-		"關於本站-公告", "关于本站-公告",
-	} {
-		if index := strings.Index(value, marker); index >= 0 {
-			// Announcement may precede the real value; keep the part
-			// after the announcement block when a title-like tail
-			// remains, otherwise drop from the marker on.
-			value = strings.TrimSpace(value[:index])
+// czAnnouncementMarkers are phrases that only occur in the site's own
+// announcement block (hijack/DNS/backup-address/Telegram notices),
+// never in a work's synopsis or meta values.
+var czAnnouncementMarkers = []string{
+	"惡意劫持", "恶意劫持", "劫持跳轉", "劫持跳转",
+	"備用地址", "备用地址", "czzy.site", "Telegram",
+	"關於本站", "关于本站", "求片須知", "求片须知",
+	"分類篩選", "分类筛选", "保證正常存取", "保证正常存取",
+	"確保正常觀看", "确保正常观看", "谷歌瀏覽器", "谷歌浏览器",
+	"分享給身邊朋友", "分享给身边朋友", "223.5.5.5", "119.29.29.29",
+}
+
+func czHasAnnouncement(value string) bool {
+	for _, marker := range czAnnouncementMarkers {
+		if strings.Contains(value, marker) {
+			return true
 		}
 	}
-	if strings.Contains(value, "DNS") && strings.Contains(value, "223.5.5.5") {
-		return ""
+	return strings.Contains(value, "DNS") &&
+		(strings.Contains(value, "設為") || strings.Contains(value, "设为"))
+}
+
+// czCleanAnnouncement strips site-announcement text that the detail
+// markup mixes into meta fields and the synopsis. Chen's device
+// (2026-12-20) still showed the whole announcement as a giant tag
+// box: it arrived through the uncleaned region field, not the kind
+// field the earlier cleanup covered. Cleaning is sentence-wise so a
+// synopsis sharing the field with the announcement survives; a field
+// that is only announcement (the region case) becomes empty.
+func czCleanAnnouncement(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || !czHasAnnouncement(value) {
+		return value
 	}
-	return strings.TrimSpace(value)
+	// The announcement block ends with the Telegram join line, and
+	// the synopsis can follow it in the same sentence with no
+	// terminator between (…點此加入（需魔法）超級倒霉日，英文名為…).
+	// Cut the block through its end marker first so the synopsis
+	// tail is not dropped with it.
+	firstMarker := len(value)
+	for _, marker := range czAnnouncementMarkers {
+		if index := strings.Index(value, marker); index >= 0 && index < firstMarker {
+			firstMarker = index
+		}
+	}
+	if firstMarker <= 24 {
+		for _, endMarker := range []string{"（需魔法）", "(需魔法)", "點此加入", "点此加入"} {
+			if index := strings.Index(value, endMarker); index >= 0 {
+				value = strings.TrimSpace(value[index+len(endMarker):])
+				break
+			}
+		}
+	}
+	if !czHasAnnouncement(value) {
+		return value
+	}
+	// Split into sentences, keeping the terminators, and drop every
+	// sentence carrying an announcement marker.
+	var kept []string
+	start := 0
+	flush := func(end int) {
+		sentence := strings.TrimSpace(value[start:end])
+		if sentence != "" && !czHasAnnouncement(sentence) {
+			kept = append(kept, sentence)
+		}
+	}
+	for index, r := range value {
+		if r == '。' || r == '！' || r == '？' || r == '\n' {
+			flush(index + len(string(r)))
+			start = index + len(string(r))
+		}
+	}
+	flush(len(value))
+	return strings.TrimSpace(strings.Join(kept, ""))
 }
 
 func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
@@ -1178,22 +1232,27 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 		intro = czCleanAnnouncement(adultClean(providerHTMLText(node)))
 	}
 	if intro == "" {
-		intro = adultClean(adultMetaValue(body, "description"))
+		intro = czCleanAnnouncement(adultClean(adultMetaValue(body, "description")))
 	}
 	text := providerHTMLText(document)
 	year := czMetaField(text, "年份")
 	if match := czYearPattern.FindString(year); match != "" {
 		year = match
 	}
-	region := firstNonEmpty(czMetaField(text, "地区"), czMetaField(text, "地區"))
+	// Every meta field goes through announcement cleanup: the block
+	// has been seen glued onto 类型 and, on Chen's device, filling
+	// 地区 wholesale (rendered as a giant tag box above the synopsis).
+	region := czCleanAnnouncement(firstNonEmpty(czMetaField(text, "地区"), czMetaField(text, "地區")))
 	kind := czCleanAnnouncement(firstNonEmpty(czMetaField(text, "类型"), czMetaField(text, "類型")))
-	online := czMetaField(text, "上映")
-	director := firstNonEmpty(czMetaField(text, "导演"), czMetaField(text, "導演"))
-	actors := czMetaField(text, "主演")
+	online := czCleanAnnouncement(czMetaField(text, "上映"))
+	director := czCleanAnnouncement(firstNonEmpty(czMetaField(text, "导演"), czMetaField(text, "導演")))
+	actors := czCleanAnnouncement(czMetaField(text, "主演"))
 	var tags []string
 	seenTag := map[string]bool{}
 	for _, tag := range append([]string{year, region}, czSplitTags(kind)...) {
-		if tag != "" && !seenTag[tag] {
+		// A tag is a short label; anything long or announcement-like
+		// is markup leakage, never a tag.
+		if tag != "" && len([]rune(tag)) <= 24 && !czHasAnnouncement(tag) && !seenTag[tag] {
 			seenTag[tag] = true
 			tags = append(tags, tag)
 		}
@@ -1213,7 +1272,7 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 	for _, node := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
 		return node.Type == htmlnet.ElementNode && providerHTMLClass(node, "ypxingq")
 	}) {
-		if name := adultClean(providerHTMLText(node)); name != "" {
+		if name := czCleanAnnouncement(adultClean(providerHTMLText(node))); name != "" {
 			lineTitles = append(lineTitles, name)
 		}
 	}
@@ -1445,13 +1504,15 @@ func (d *Downloader) resolveCZMedia(ctx context.Context, task Task) (providerMed
 	return d.resolveCZMediaFrom(ctx, task, czBaseURL, czJar())
 }
 
-// resolveCZMediaFrom collects media candidates from the primary play
-// page and every alternate-line page in order, then hands them to
-// prepareWebProviderMediaWithFallback, which validates each playlist
-// sequentially and promotes the first that answers — so a dead
-// primary line falls through to the next line instead of failing.
-// Each page contributes at most three candidates so junk URLs on the
-// primary page cannot crowd the alternate lines out of the list.
+// resolveCZMediaFrom walks the play pages in line order and prepares
+// each page's candidates as soon as that page answers: the first
+// usable line starts playback without fetching the remaining lines
+// (Chen, 2026-12-20: 正在準備播放 waited noticeably — the old code
+// fetched every line's play page, each with its own retry matrix,
+// before validating anything). Only when a page yields no candidate
+// or every candidate's playlist fails does the next line get fetched,
+// so a dead primary still falls through to the alternate line. Each
+// page contributes at most three candidates.
 func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base string, jar http.CookieJar) (providerMedia, error) {
 	pageURL := strings.TrimSpace(task.Chapter.PageURL)
 	if pageURL == "" {
@@ -1474,7 +1535,6 @@ func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base str
 	if len(pages) == 0 {
 		return providerMedia{}, errors.New("廠長資源播放頁網址無效，請重新整理詳情")
 	}
-	var candidates []providerMedia
 	seenMedia := map[string]bool{}
 	var lastErr error
 	for _, page := range pages {
@@ -1505,32 +1565,35 @@ func (d *Downloader) resolveCZMediaFrom(ctx context.Context, task Task, base str
 			}
 			found = append(found, czMediaCandidates(embedBody, embed)...)
 		}
-		pageCandidates := 0
+		var candidates []providerMedia
 		for _, address := range found {
-			if seenMedia[address] || pageCandidates >= 3 {
+			if seenMedia[address] || len(candidates) >= 3 {
 				continue
 			}
-			pageCandidates++
 			seenMedia[address] = true
 			candidates = append(candidates, providerMedia{
 				URL: address, Referer: page, Label: task.Chapter.PlayLine,
 				credentials: &providerMediaCredentials{referer: page, userAgent: czUserAgent},
 			})
-			if len(candidates) >= 8 {
-				break
-			}
 		}
-		if len(candidates) >= 8 {
-			break
+		if len(candidates) == 0 {
+			continue
 		}
+		// First usable line wins immediately; alternate-line pages
+		// are fetched only if this page's candidates all fail.
+		media := candidates[0]
+		media.Variants = candidates[1:]
+		prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, sourceCZ, czSourceName)
+		if err == nil {
+			return prepared, nil
+		}
+		if ctx.Err() != nil {
+			return providerMedia{}, ctx.Err()
+		}
+		lastErr = err
 	}
-	if len(candidates) == 0 {
-		if lastErr != nil {
-			return providerMedia{}, lastErr
-		}
-		return providerMedia{}, errors.New("廠長資源播放頁沒有可辨識的播放網址，站方可能已變更播放器")
+	if lastErr != nil {
+		return providerMedia{}, lastErr
 	}
-	media := candidates[0]
-	media.Variants = candidates[1:]
-	return d.prepareWebProviderMediaWithFallback(ctx, media, sourceCZ, czSourceName)
+	return providerMedia{}, errors.New("廠長資源播放頁沒有可辨識的播放網址，站方可能已變更播放器")
 }

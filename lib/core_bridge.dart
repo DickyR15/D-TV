@@ -475,6 +475,24 @@ class NativeRepository extends AppRepository {
     RankingSearchCache.clear();
   }
 
+  /// The core only accepts read sessions of [A-Za-z0-9\-_:.] up to 128
+  /// chars, but scopes embed drama ids and category paths that can
+  /// contain '/' (e.g. 廠長資源 detail ids and deep categories) —
+  /// those reads failed with 請求標記無效 before reaching the provider
+  /// (Chen, 2026-12-20: season lookup on every 廠長資源 detail). Map
+  /// the scope to a safe, bounded, collision-resistant session: the
+  /// sanitized prefix stays readable, an FNV-1a hash of the full
+  /// scope keeps distinct scopes distinct.
+  String _readSession(String scope) {
+    var hash = 0x811c9dc5;
+    for (final unit in scope.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
+    }
+    final safe = scope.replaceAll(RegExp(r'[^A-Za-z0-9\-_:.]'), '_');
+    final prefix = safe.length > 80 ? safe.substring(0, 80) : safe;
+    return '$_readOwner:$prefix-${hash.toRadixString(16)}';
+  }
+
   Future<Map<String, dynamic>> _read(
     String scope,
     Map<String, dynamic> input,
@@ -484,7 +502,7 @@ class NativeRepository extends AppRepository {
     try {
       return await _call({
         ...input,
-        'session': '$_readOwner:$scope',
+        'session': _readSession(scope),
         'sequence': sequence,
       });
     } finally {
@@ -501,7 +519,7 @@ class NativeRepository extends AppRepository {
         try {
           await _call({
             'action': 'cancelRead',
-            'session': '$_readOwner:${entry.key}',
+            'session': _readSession(entry.key),
             'sequence': entry.value,
           });
         } catch (_) {}

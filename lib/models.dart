@@ -91,7 +91,7 @@ class SourceSite {
     '小鴨看看',
     '動漫 · 電影 · 電視劇 · 綜藝 · 短劇',
   );
-  static const ddys = SourceSite('ddys', '低端影視', '最新 · 熱門 · 電影 · 電視劇 · 動漫');
+  static const ddys = SourceSite('ddys', '低端影視', '熱門 · 電影 · 電視劇 · 綜藝 · 動漫');
   static const cz = SourceSite('4kcz', '廠長資源', '電影 · 電視劇 · 動漫 · 番劇');
   static const jable = SourceSite(
     'jable',

@@ -696,3 +696,78 @@ func TestCZCategorySlashAndDetailCleanup(t *testing.T) {
 		}
 	}
 }
+
+// Chen's device detail (2026-12-20) showed the whole announcement as
+// a tag box above the synopsis: it filled the 地区 field, which the
+// earlier cleanup never touched. Every field must be cleaned, and a
+// synopsis sharing its field with the announcement must survive.
+func TestCZDetailAnnouncementInRegionAndIntro(t *testing.T) {
+	announcement := "已被惡意劫持跳轉，為保證正常存取本站，請將本機DNS設為223.5.5.5與119.29.29.29 " +
+		"關於本站-公告 分類篩選 美劇 日劇 韓劇 求片須知 廠長資源備用地址：www.czzy.site " +
+		"歡迎大家分享給身邊朋友！為確保正常觀看，請使用谷歌瀏覽器。" +
+		"Telegram 官方群：點此加入（需魔法）"
+	body := `<html><head><meta property="og:title" content="超級倒霉日"></head><body>
+	<h1>超級倒霉日</h1>
+	<div class="yp_context">` + announcement + `超級倒霉日，英文名為Bad Day，是2026年上映的美國喜劇電影。</div>
+	<p>年份：2026 地区：` + announcement + ` 类型：喜劇 上映：2026-12-11</p>
+	<div class="paly_list_btn"><a href="/play/1.html">1-1080P</a></div>
+	</body></html>`
+	drama, chapters, err := czParseDetail(body, "movie_bt/sample.html", czBaseURL+"/movie_bt/sample.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 1 {
+		t.Fatalf("chapters = %+v", chapters)
+	}
+	for _, field := range []string{drama.Desc, drama.Intro, drama.TypeName, drama.CategoryName, drama.OnlineDate} {
+		if czHasAnnouncement(field) {
+			t.Fatalf("announcement leaked into field: %q", field)
+		}
+	}
+	for _, tag := range drama.Tags {
+		if czHasAnnouncement(tag) || len([]rune(tag)) > 24 {
+			t.Fatalf("announcement leaked into tags: %q", tag)
+		}
+	}
+	if !strings.Contains(drama.Desc, "Bad Day") || !strings.Contains(drama.Desc, "美國喜劇電影") {
+		t.Fatalf("synopsis lost in cleanup: %q", drama.Desc)
+	}
+}
+
+// First usable line starts playback: when the primary line's playlist
+// answers, alternate-line play pages must not be fetched at all
+// (Chen, 2026-12-20: 正在準備播放 waited on every line).
+func TestCZResolveMediaFirstLineSkipsAlternatePages(t *testing.T) {
+	var altPageRequests atomic.Int32
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/play/main-1-1.html":
+			w.Write([]byte(`<html><script>var p={"url":"` + server.URL + `/good/index.m3u8"};</script></html>`))
+		case "/play/alt-2-1.html":
+			altPageRequests.Add(1)
+			w.Write([]byte(`<html><script>var p={"url":"` + server.URL + `/alt/index.m3u8"};</script></html>`))
+		case "/good/index.m3u8", "/alt/index.m3u8":
+			w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10,\nseg1.ts\n#EXT-X-ENDLIST\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	task := Task{Chapter: Chapter{
+		Source:           sourceCZ,
+		PageURL:          server.URL + "/play/main-1-1.html",
+		PlaybackVariants: []string{server.URL + "/play/alt-2-1.html"},
+	}}
+	downloader := &Downloader{client: &http.Client{}}
+	media, err := downloader.resolveCZMediaFrom(context.Background(), task, server.URL, czTestJar(t))
+	if err != nil {
+		t.Fatalf("resolveCZMediaFrom: %v", err)
+	}
+	if media.URL != server.URL+"/good/index.m3u8" {
+		t.Fatalf("media = %q, want primary line", media.URL)
+	}
+	if got := altPageRequests.Load(); got != 0 {
+		t.Fatalf("alternate play page fetched %d times, want 0", got)
+	}
+}

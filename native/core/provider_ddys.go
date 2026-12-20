@@ -86,9 +86,12 @@ var (
 	ddysLineTokenPat = regexp.MustCompile(`(?i)(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[-_#]?\s*[0-9]+`)
 )
 
+// ddysCategories lists the category chips after the host's 全部. There
+// is no 最新 chip: 全部 already loads the latest listing (both mapped
+// to /latest), and Chen confirmed on device (2026-12-20) the two were
+// identical. 熱門 stays — it loads the distinct /hot listing.
 func ddysCategories() []nativeCategory {
 	return []nativeCategory{
-		{ID: "latest", Name: "最新"},
 		{ID: "hot", Name: "熱門"},
 		{ID: "movie", Name: "電影"},
 		{ID: "tv", Name: "電視劇"},
@@ -98,7 +101,10 @@ func ddysCategories() []nativeCategory {
 }
 
 func validDDYSCategory(category string) bool {
-	if category == "" {
+	// "latest" is no longer a chip (identical to 全部), but a stored
+	// selection from an older build must keep loading as 全部 instead
+	// of erroring.
+	if category == "" || category == "latest" {
 		return true
 	}
 	for _, item := range ddysCategories() {

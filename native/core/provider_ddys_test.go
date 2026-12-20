@@ -9,7 +9,7 @@ import (
 
 func TestDDYSCategoriesAndIDValidation(t *testing.T) {
 	categories := ddysCategories()
-	wantIDs := []string{"latest", "hot", "movie", "tv", "variety", "anime"}
+	wantIDs := []string{"hot", "movie", "tv", "variety", "anime"}
 	if len(categories) != len(wantIDs) {
 		t.Fatalf("categories = %+v", categories)
 	}
@@ -21,7 +21,7 @@ func TestDDYSCategoriesAndIDValidation(t *testing.T) {
 			t.Fatalf("category name must use 動漫, got %q", categories[index].Name)
 		}
 	}
-	if categories[5].Name != "動漫" || categories[3].Name != "電視劇" {
+	if categories[4].Name != "動漫" || categories[2].Name != "電視劇" {
 		t.Fatalf("category names = %+v", categories)
 	}
 	for _, valid := range []string{"", "latest", "hot", "movie", "tv", "variety", "anime"} {

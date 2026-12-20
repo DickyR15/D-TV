@@ -65,6 +65,23 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _supportsSeriesSeasons(String source) =>
       supportsNativeSeriesSeasons(source);
 
+  /// Whether a season-lookup failure is worth showing. A movie or
+  /// single-episode work without a season marker has no seasons to
+  /// load, so its lookup failing (or finding nothing) must stay
+  /// silent — Chen saw 系列季別暫時無法載入 on a 廠長資源 movie
+  /// (2026-12-20). Multi-episode works and explicit 第N季/部 titles
+  /// still surface the error with its retry.
+  bool _seasonErrorWorthShowing(Drama drama) {
+    if (drama.seriesSeasonNumber > 0) return true;
+    if (RegExp(r'第\s*[0-9一二三四五六七八九十]+\s*[季部]').hasMatch(drama.title)) {
+      return true;
+    }
+    final episodeCount = _detail?.drama.id == drama.id
+        ? _detail!.episodes.length
+        : drama.episodes;
+    return episodeCount > 1;
+  }
+
   bool _isIkanbotMovie(Drama drama) {
     if (drama.source != SourceSite.ikanbot.id) return false;
     final category = drama.category.trim().toLowerCase();
@@ -1300,7 +1317,9 @@ class _DetailScreenState extends State<DetailScreen> {
       );
     }
     final seasons = _seriesSeasons;
-    if (_seriesSeasonsError != null && seasons.isEmpty) {
+    if (_seriesSeasonsError != null &&
+        seasons.isEmpty &&
+        _seasonErrorWorthShowing(drama)) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
         child: Row(
