@@ -1,7 +1,9 @@
 package core
 
 // Batch of restricted sources added 2026-12-19 (Chen request):
-// hsck123, 123AV and 7MMTV. Each was verified against the live site
+// 123AV and 7MMTV (hsck123 was deleted outright 2026-12-20 in
+// favour of the single hsck entry; only its retired identity
+// remains, see retiredCatalogSource). Each was verified against the live site
 // (catalog/search/detail/playback decode) before integration. Sites that
 // could not be verified playable from the build network (jable.tv,
 // supjav.com) are intentionally not registered here.
@@ -34,6 +36,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
@@ -56,7 +60,6 @@ const (
 )
 
 var (
-	hsck123BaseURLs = []string{"https://hsck123.25img.com", "https://hsck123.26img.com"}
 	av123BaseURL    = "https://123av.com"
 	sevenMMBaseURL  = "https://7mmtv.sx"
 	rouBaseURL      = "https://rou.video"
@@ -72,7 +75,7 @@ var (
 
 func isNewRestrictedSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
 		return true
 	}
 	return false
@@ -80,8 +83,6 @@ func isNewRestrictedSource(source string) bool {
 
 func newSourceName(source string) string {
 	switch canonicalProviderSource(source) {
-	case sourceHSck123:
-		return "hsck123"
 	case sourceAV123:
 		return "123AV"
 	case source7MMTV:
@@ -100,34 +101,19 @@ func newSourceName(source string) string {
 
 func newSourceCategories(source string) []nativeCategory {
 	switch canonicalProviderSource(source) {
-	case sourceHSck123:
-		return []nativeCategory{
-			{ID: "ycgc", Name: "國產新片"},
-			{ID: "gcjp", Name: "國產舊篇"},
-			{ID: "wz", Name: "無碼中文字幕"},
-			{ID: "yz", Name: "有碼中文字幕"},
-			{ID: "rw", Name: "日本無碼"},
-			{ID: "ry", Name: "日本有碼"},
-			{ID: "qp", Name: "騎兵破解"},
-			{ID: "gc", Name: "國產影片"},
-			{ID: "om", Name: "歐美高清"},
-			{ID: "dm", Name: "動漫劇情"},
-		}
 	case sourceAV123:
-		// Official site navigation order/names (verified live
-		// 2026-12-20: nav 新/熱門/最近/趨勢▸今天·本週·本月/
-		// 類型▸有碼·無碼·無碼洩露， page titles 新發布/熱門/
-		// 最近添加/全部作品）. 全部 loads /tw/all （全部作品）,
-		// distinct from 新發布 /tw/new. 收藏/業餘/無碼 dropdowns
-		// （類別/女演員/製作商/系列/tags/makers) are index pages,
-		// not video catalogs, and stay out.
+		// Chen 2026-12-20 (site screenshots): no 趨勢 chip (its
+		// 今天/本週/本月 windows go with it), 最近添加 renamed to
+		// the site's 最近加入， and 業餘/無碼 are big categories
+		// whose site-nav subcategories merge into one catalog
+		// (av123MergedCatalogPaths) instead of a chip per
+		// subcategory. 全部 loads /tw/all （全部作品）, distinct
+		// from 新發布 /tw/new, 熱門 /tw/hot, 最近加入 /tw/recent.
 		return []nativeCategory{
 			{ID: "new", Name: "新發布"},
 			{ID: "hot", Name: "熱門"},
-			{ID: "recent", Name: "最近添加"},
-			{ID: "today", Name: "今天"},
-			{ID: "week", Name: "本週"},
-			{ID: "month", Name: "本月"},
+			{ID: "recent", Name: "最近加入"},
+			{ID: "amateur", Name: "業餘"},
 			{ID: "censored", Name: "有碼"},
 			{ID: "uncensored", Name: "無碼"},
 			{ID: "uncensored-leaked", Name: "無碼洩露"},
@@ -152,28 +138,44 @@ func newSourceCategories(source string) []nativeCategory {
 			{ID: "OnlyFans", Name: "OnlyFans"},
 		}
 	case sourceXMOREX:
-		// Site menu paths /videos/<slug>; the empty 全部 category
-		// loads the homepage listing （首頁推薦/最近更新）.
+		// Chen 2026-12-20 order: 最近更新→無碼流出→無碼→素人，
+		// no 日本AV chip and no 全部 chip. Verified against the
+		// site 2026-12-20: the homepage 最近更新 section's 更多
+		// opens /videos/japanese (the 日本AV listing, default
+		// sort 最近更新）, 無碼流出 is /videos/uncensored-leak and
+		// 素人 is /videos/amateur. 最近更新 is the default (empty
+		// id) catalog, replacing the old homepage 全部， so it is
+		// the first chip instead of a duplicate 全部 beside it.
 		return []nativeCategory{
-			{ID: "japanese", Name: "日本AV"},
-			{ID: "uncensored", Name: "無碼"},
+			{ID: "", Name: "最近更新"},
 			{ID: "uncensored-leak", Name: "無碼流出"},
+			{ID: "uncensored", Name: "無碼"},
+			{ID: "amateur", Name: "素人"},
 		}
 	case sourceSex8zy:
-		// Chen 2026-12-20: chips are the site's five zones
-		// （視頻一區..五區， MacCMS type ids 1..5); sub-category
-		// names （日韓無碼 etc.) are not separate chips.
+		// Site nav verified live 2026-12-20 (sex8zy1.com 杏吧資源站）:
+		// the five zones are MacCMS parent types 1/69/56/79/90, NOT
+		// 1..5 (types 2-5 are empty shells, which is why 二區..五區
+		// chips loaded nothing). Each zone listing already merges
+		// its seven subcategories （一區： 日韓無碼/國產主播/日韓精品/
+		// 歐美勁爆/自拍偷拍/倫理影片/成人黃劇 etc.), so subcategories
+		// are not separate chips. 全部 aggregates all five zones;
+		// it is not 一區 alone.
 		return []nativeCategory{
 			{ID: "1", Name: "視頻一區"},
-			{ID: "2", Name: "視頻二區"},
-			{ID: "3", Name: "視頻三區"},
-			{ID: "4", Name: "視頻四區"},
-			{ID: "5", Name: "視頻五區"},
+			{ID: "69", Name: "視頻二區"},
+			{ID: "56", Name: "視頻三區"},
+			{ID: "79", Name: "視頻四區"},
+			{ID: "90", Name: "視頻五區"},
 		}
 	case sourceHSck:
-		// MacCMS type ids; 1 麻豆 and 5 日韓 evidenced, 2-4
-		// （中字/國產/歐美） inferred from the site menu order and
-		// untested from the build network.
+		// hsck.la （黃色倉庫） nav verified live 2026-12-20:
+		// 麻豆/中字/國產/歐美/日韓 are MacCMS types 1..5 in this
+		// order, no subcategories in the nav. Cards link straight
+		// to vod/play/id/{id} (see macCMSCardPattern). 全部
+		// aggregates all five; it is not 麻豆 alone. hsck123
+		// (25img/26img) was deleted outright 2026-12-20: no entry,
+		// no mirror fallback, only retired identity for old records.
 		return []nativeCategory{
 			{ID: "1", Name: "麻豆"},
 			{ID: "2", Name: "中字"},
@@ -190,24 +192,126 @@ func newSourceCategories(source string) []nativeCategory {
 // That category must not also appear as its own chip (全部/最新同目錄
 // duplicate, Chen 2026-12-20), and its catalog cache key normalizes
 // to the 全部 key so the two selections can never diverge.
-// rou （全部 = latest listing), xmorex （全部 = homepage) and 123AV
-// （全部 = /tw/all 全部作品， distinct from 新發布） have no menu
-// equivalent and return "".
+// rou （全部 = latest listing), xmorex （最近更新 default), 123AV
+// （全部 = /tw/all 全部作品， distinct from 新發布） and sex8zy/hsck
+// （全部 aggregates every zone/category, fetchMacCMSAllCatalog)
+// have no menu equivalent and return "".
 func newSourceDefaultCategory(source string) string {
 	switch canonicalProviderSource(source) {
-	case sourceHSck123:
-		return "ycgc"
 	case source7MMTV:
 		return "chinese"
-	case sourceSex8zy, sourceHSck:
-		return "1"
 	}
 	return ""
+}
+
+// normalizeSex8zyCategory maps the retired 1..5 zone ids (types
+// 2-5 never existed as zones) and zone display names to the real
+// MacCMS parent type ids, so an old stored selection or cache key
+// lands on the zone the user actually picked.
+func normalizeSex8zyCategory(category string) string {
+	switch strings.TrimSpace(category) {
+	case "2", "視頻二區", "视频二区":
+		return "69"
+	case "3", "視頻三區", "视频三区":
+		return "56"
+	case "4", "視頻四區", "视频四区":
+		return "79"
+	case "5", "視頻五區", "视频五区":
+		return "90"
+	case "視頻一區", "视频一区":
+		return "1"
+	}
+	return category
+}
+
+// normalizeXMOREXCategory maps the retired 日本AV chip (id
+// japanese, the same /videos/japanese listing 最近更新 loads) and
+// display names to current category ids, so an old stored
+// selection lands on 最近更新 and 日本AV never reappears as a chip.
+func normalizeXMOREXCategory(category string) string {
+	switch strings.TrimSpace(category) {
+	case "japanese", "日本AV", "日本", "最近更新", "全部":
+		return ""
+	case "無碼流出":
+		return "uncensored-leak"
+	case "無碼":
+		return "uncensored"
+	case "素人":
+		return "amateur"
+	}
+	return category
+}
+
+// normalizeHSckCategory maps hsck display names (including the
+// simplified site spellings) to their MacCMS type ids.
+func normalizeHSckCategory(category string) string {
+	switch strings.TrimSpace(category) {
+	case "麻豆":
+		return "1"
+	case "中字":
+		return "2"
+	case "國產", "国产":
+		return "3"
+	case "歐美", "欧美":
+		return "4"
+	case "日韓", "日韩":
+		return "5"
+	}
+	return category
+}
+
+// normalizeAV123Category maps retired 123AV selections to their
+// current equivalent so an old stored selection or cache key can
+// never resurrect a removed chip: 趨勢 and its 今天/本週/本月
+// windows (today/week/month, plus the display names) downgrade to
+// 全部， and the old 最近添加 name resolves to 最近加入 (recent).
+func normalizeAV123Category(category string) string {
+	switch strings.TrimSpace(category) {
+	case "today", "week", "month", "trend", "trending",
+		"趨勢", "今天", "本週", "本月", "最新", "123AV", "123av":
+		return ""
+	case "最近添加", "最近加入":
+		return "recent"
+	case "新發布":
+		return "new"
+	case "熱門":
+		return "hot"
+	case "業餘":
+		return "amateur"
+	case "有碼":
+		return "censored"
+	case "無碼":
+		return "uncensored"
+	case "無碼洩露":
+		return "uncensored-leaked"
+	}
+	return category
 }
 
 func validNewSourceCategory(source, category string) bool {
 	if category == "" {
 		return true
+	}
+	if canonicalProviderSource(source) == sourceAV123 {
+		// Legacy ids stay valid only as input to normalization;
+		// they are not menu categories and fetch maps them to 全部.
+		category = normalizeAV123Category(category)
+		if category == "" {
+			return true
+		}
+	}
+	// Legacy sex8zy zone ids / hsck names stay valid only as input
+	// to normalization; fetch maps them to the real type ids.
+	switch canonicalProviderSource(source) {
+	case sourceSex8zy:
+		category = normalizeSex8zyCategory(category)
+	case sourceHSck:
+		category = normalizeHSckCategory(category)
+	case sourceXMOREX:
+		category = normalizeXMOREXCategory(category)
+		if category == "" {
+			return true
+		}
 	}
 	for _, item := range newSourceCategories(source) {
 		if item.ID == category {
@@ -218,7 +322,6 @@ func validNewSourceCategory(source, category string) bool {
 }
 
 var (
-	hsck123IDPattern = regexp.MustCompile(`^[a-z0-9]{4,32}$`)
 	// Underscore ids occur on uncensored listings (1pondo-121926_001);
 	// rejecting them silently dropped a quarter of that catalog.
 	av123IDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,80}$`)
@@ -235,8 +338,6 @@ var (
 
 func validNewSourceID(source, id string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHSck123:
-		return hsck123IDPattern.MatchString(id)
 	case sourceAV123:
 		return av123IDPattern.MatchString(id)
 	case source7MMTV:
@@ -256,8 +357,6 @@ func newSourceDetailURL(source, id string) string {
 		return ""
 	}
 	switch canonicalProviderSource(source) {
-	case sourceHSck123:
-		return hsck123BaseURLs[0] + "/view/?id=" + url.QueryEscape(id)
 	case sourceAV123:
 		return av123BaseURL + "/tw/v/" + url.PathEscape(id)
 	case source7MMTV:
@@ -303,8 +402,6 @@ func macCMSPlayURL(source, id string) string {
 // newSourceMirrors lists failover bases for sources with mirrors.
 func newSourceMirrors(source string) []string {
 	switch canonicalProviderSource(source) {
-	case sourceHSck123:
-		return hsck123BaseURLs
 	case sourceSex8zy:
 		return sex8zyBaseURLs
 	}
@@ -312,7 +409,7 @@ func newSourceMirrors(source string) []string {
 }
 
 // fetchNewSourceText fetches a page with the adult browser UA. Mirror
-// bases (hsck123, sex8zy) are tried in order so a dead mirror fails
+// bases (sex8zy) are tried in order so a dead mirror fails
 // over automatically.
 func (d *Downloader) fetchNewSourceText(ctx context.Context, source, address, referer string) (string, string, error) {
 	ctx = context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
@@ -338,36 +435,268 @@ func (d *Downloader) fetchNewSourceText(ctx context.Context, source, address, re
 	return body, address, err
 }
 
-// hsck123SearchToken reads the rotating search token from the homepage
-// inline script, falling back to the last verified value.
-func (d *Downloader) hsck123SearchToken(ctx context.Context) string {
-	body, _, err := d.fetchNewSourceText(ctx, sourceHSck123, hsck123BaseURLs[0]+"/", hsck123BaseURLs[0]+"/")
-	if err == nil {
-		for _, pattern := range []string{
-			`nmefafej\s*=\s*["']([a-z0-9]{6,32})["']`,
-			`search2=([a-z0-9]{6,32})`,
-		} {
-			if m := regexp.MustCompile(pattern).FindStringSubmatch(body); len(m) > 1 {
-				return m[1]
+// av123CatalogURL maps a category id to the official listing URL:
+// 全部 is /tw/all （全部作品）, the rest are /tw/<slug> (12
+// cards/page, ?page= paging; shapes verified live 2026-12-20).
+// Retired 趨勢 windows normalize to 全部 before reaching here.
+func av123CatalogURL(category string) string {
+	category = normalizeAV123Category(category)
+	if category == "" {
+		return av123BaseURL + "/tw/all"
+	}
+	return av123BaseURL + "/tw/" + url.PathEscape(category)
+}
+
+// 123AV 業餘/無碼 big categories (Chen 2026-12-20): the site nav
+// dropdowns list subcategories (tag listings under /tw/tags/<slug>)
+// and the plain /tw/uncensored listing does not contain them all,
+// so each big category merges every subcategory listing into one
+// catalog. Subcategory paths are read from the site navigation
+// when reachable (anchor text = subcategory name, href = its
+// listing); the known list below is the fallback and is noted as
+// such — slugs siro/luxu/gana/ara are evidenced by the site's tag
+// pages (200GANA's tag slug is gana), the rest follow the same
+// /tw/tags/<name> shape and await Chen's device confirmation.
+type av123Subcategory struct {
+	name string   // nav display name
+	slug string   // fallback /tw/tags/<slug>
+	keys []string // normalized nav-text aliases
+}
+
+var av123AmateurSubcategories = []av123Subcategory{
+	{"SIRO", "siro", []string{"siro"}},
+	{"LUXU", "luxu", []string{"luxu"}},
+	{"200GANA", "gana", []string{"200gana", "gana"}},
+	{"PRESTIGE", "prestige", []string{"prestige"}},
+	{"ORECO", "oreco", []string{"oreco"}},
+	{"S-CUTE", "s-cute", []string{"s-cute", "scute"}},
+	{"ARA", "ara", []string{"ara"}},
+	{"390JAC", "390jac", []string{"390jac"}},
+}
+
+var av123UncensoredSubcategories = []av123Subcategory{
+	{"FC2", "fc2", []string{"fc2"}},
+	{"HEYZO", "heyzo", []string{"heyzo"}},
+	{"1pondo", "1pondo", []string{"1pondo"}},
+	{"Caribbeancom", "caribbeancom", []string{"caribbeancom"}},
+	{"10musume", "10musume", []string{"10musume"}},
+	{"Pacopacomama", "pacopacomama", []string{"pacopacomama"}},
+	{"Tokyo Hot", "tokyohot", []string{"tokyohot", "tokyo-hot"}},
+	{"XXX-AV", "xxx-av", []string{"xxx-av", "xxxav"}},
+}
+
+func av123Subcategories(category string) []av123Subcategory {
+	switch category {
+	case "amateur":
+		return av123AmateurSubcategories
+	case "uncensored":
+		return av123UncensoredSubcategories
+	}
+	return nil
+}
+
+var av123AnchorPattern = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a>`)
+var av123TagStripPattern = regexp.MustCompile(`(?s)<[^>]*>`)
+
+func av123NavKey(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(text), ""))
+}
+
+// parseAV123NavSubcategories extracts subcategory listing paths
+// from site navigation HTML: an anchor whose visible text is a
+// known subcategory name (or the 業餘/無碼 dropdown header itself)
+// contributes its /tw/… listing path. Only same-site listing paths
+// are accepted (never /tw/v/ detail pages or external hosts).
+func parseAV123NavSubcategories(body string) map[string][]string {
+	byKey := map[string]string{} // nav key -> big category
+	for _, sub := range av123AmateurSubcategories {
+		for _, key := range sub.keys {
+			byKey[key] = "amateur"
+		}
+	}
+	for _, sub := range av123UncensoredSubcategories {
+		for _, key := range sub.keys {
+			byKey[key] = "uncensored"
+		}
+	}
+	found := map[string][]string{}
+	seen := map[string]bool{}
+	for _, m := range av123AnchorPattern.FindAllStringSubmatch(body, -1) {
+		href := strings.TrimSpace(adultAttribute("<a "+m[1]+">", "href"))
+		text := av123NavKey(adultClean(av123TagStripPattern.ReplaceAllString(m[2], " ")))
+		category, ok := byKey[text]
+		if !ok {
+			switch text {
+			case "業餘":
+				category = "amateur"
+			case "無碼":
+				category = "uncensored"
+			default:
+				continue
+			}
+		}
+		parsed, err := url.Parse(href)
+		if err != nil || (parsed.Host != "" && parsed.Host != "123av.com") ||
+			!strings.HasPrefix(parsed.Path, "/tw/") ||
+			strings.HasPrefix(parsed.Path, "/tw/v/") ||
+			parsed.Path == "/tw" || parsed.Path == "/tw/" {
+			continue
+		}
+		path := parsed.Path
+		if seen[category+"|"+path] {
+			continue
+		}
+		seen[category+"|"+path] = true
+		found[category] = append(found[category], path)
+	}
+	return found
+}
+
+var (
+	av123NavMu      sync.Mutex
+	av123NavPaths   map[string][]string
+	av123NavFetched time.Time
+)
+
+// av123MergedCatalogPaths returns every listing path merged into a
+// big category: nav-discovered paths when the navigation could be
+// read (cached 30m), otherwise the known subcategory tag paths.
+// 無碼 always also merges the plain /tw/uncensored listing so
+// titles outside every named subcategory are not lost.
+func (d *Downloader) av123MergedCatalogPaths(ctx context.Context, category string) []string {
+	subs := av123Subcategories(category)
+	if len(subs) == 0 {
+		return nil
+	}
+	av123NavMu.Lock()
+	cached, fetched := av123NavPaths, av123NavFetched
+	av123NavMu.Unlock()
+	if cached == nil || time.Since(fetched) > 30*time.Minute {
+		if body, _, err := d.fetchNewSourceText(ctx, sourceAV123,
+			av123BaseURL+"/tw", av123BaseURL+"/tw"); err == nil {
+			if parsed := parseAV123NavSubcategories(body); len(parsed) > 0 {
+				cached = parsed
+				av123NavMu.Lock()
+				av123NavPaths, av123NavFetched = parsed, time.Now()
+				av123NavMu.Unlock()
 			}
 		}
 	}
-	return "ndafeoafa"
+	paths := append([]string{}, cached[category]...)
+	// Nav is authoritative only when it actually lists most
+	// subcategories; a partial read (renamed labels, trimmed
+	// mobile nav) falls back to the known list per missing name.
+	if len(paths) < len(subs)/2 {
+		paths = paths[:0]
+		for _, sub := range subs {
+			paths = append(paths, "/tw/tags/"+sub.slug)
+		}
+	}
+	if category == "uncensored" {
+		hasBase := false
+		for _, path := range paths {
+			if path == "/tw/uncensored" {
+				hasBase = true
+			}
+		}
+		if !hasBase {
+			paths = append([]string{"/tw/uncensored"}, paths...)
+		}
+	}
+	return paths
 }
 
-// av123CatalogURL maps a category id to the official listing URL:
-// 全部 is /tw/all （全部作品）, 趨勢 windows are /tw/all?sort=…, the
-// rest are /tw/<slug>. Every shape verified live 2026-12-20
-// (12 cards/page, ?page= paging).
-func av123CatalogURL(category string) string {
-	switch category {
-	case "":
-		return av123BaseURL + "/tw/all"
-	case "today", "week", "month":
-		return av123BaseURL + "/tw/all?sort=" + category
-	default:
-		return av123BaseURL + "/tw/" + url.PathEscape(category)
+// mergeAV123CatalogPages interleaves one page from every merged
+// listing (round-robin, so no subcategory monopolizes page 1),
+// deduplicates by source id, and reports more while any listing
+// returned a full page — paging therefore walks every subcategory
+// to its end (complete union, duplicates collapsed).
+func mergeAV123CatalogPages(pages [][]Drama) ([]Drama, bool) {
+	seen := map[string]bool{}
+	var items []Drama
+	more := false
+	longest := 0
+	for _, pageItems := range pages {
+		if len(pageItems) >= 12 {
+			more = true
+		}
+		if len(pageItems) > longest {
+			longest = len(pageItems)
+		}
 	}
+	for index := 0; index < longest; index++ {
+		for _, pageItems := range pages {
+			if index >= len(pageItems) {
+				continue
+			}
+			item := pageItems[index]
+			if seen[item.SourceID] {
+				continue
+			}
+			seen[item.SourceID] = true
+			items = append(items, item)
+		}
+	}
+	return items, more
+}
+
+// fetchAV123MergedCatalog loads one merged page of 業餘/無碼:
+// page N of every subcategory listing in parallel (bounded),
+// merged and deduplicated. A single failing subcategory does not
+// sink the big category; all failing is a formal error.
+func (d *Downloader) fetchAV123MergedCatalog(ctx context.Context, page int, category string) ([]Drama, bool, error) {
+	paths := d.av123MergedCatalogPaths(ctx, category)
+	if len(paths) == 0 {
+		return nil, false, errors.New("123AV 分類目錄條件無效")
+	}
+	pages := make([][]Drama, len(paths))
+	errs := make([]error, len(paths))
+	slots := make(chan struct{}, 4)
+	var group sync.WaitGroup
+	for index, path := range paths {
+		group.Add(1)
+		go func(index int, path string) {
+			defer group.Done()
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-ctx.Done():
+				errs[index] = ctx.Err()
+				return
+			}
+			address := av123BaseURL + path
+			if page > 1 {
+				address += "?page=" + strconv.Itoa(page)
+			}
+			body, _, err := d.fetchNewSourceText(ctx, sourceAV123, address, av123BaseURL+"/tw")
+			if err != nil {
+				errs[index] = err
+				return
+			}
+			pages[index] = parseNewSourceCards(sourceAV123, body)
+		}(index, path)
+	}
+	group.Wait()
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	items, more := mergeAV123CatalogPages(pages)
+	if len(items) == 0 {
+		for _, err := range errs {
+			if err != nil {
+				return nil, false, fmt.Errorf("123AV 目錄讀取失敗：%w", err)
+			}
+		}
+		return nil, false, nil
+	}
+	// A failed subcategory may still have later pages; keep paging
+	// so its titles are not silently truncated.
+	for _, err := range errs {
+		if err != nil {
+			more = true
+		}
+	}
+	return items, more, nil
 }
 
 func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, page int, category, query string) ([]Drama, bool, error) {
@@ -378,20 +707,13 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 	query = strings.TrimSpace(query)
 	var address, referer, altAddress string
 	switch source {
-	case sourceHSck123:
-		if query != "" {
-			address = hsck123BaseURLs[0] + "/?search2=" + d.hsck123SearchToken(ctx) + "&search=" + url.QueryEscape(query)
-			if page > 1 {
-				address += "&p=" + strconv.Itoa(page)
-			}
-		} else {
-			if category == "" {
-				category = newSourceDefaultCategory(source)
-			}
-			address = fmt.Sprintf("%s/?type=%s&p=%d", hsck123BaseURLs[0], url.QueryEscape(category), page)
-		}
-		referer = hsck123BaseURLs[0] + "/"
 	case sourceAV123:
+		category = normalizeAV123Category(category)
+		if query == "" && len(av123Subcategories(category)) > 0 {
+			// 業餘/無碼 big categories merge their subcategory
+			// listings; there is no single complete listing URL.
+			return d.fetchAV123MergedCatalog(ctx, page, category)
+		}
 		if query != "" {
 			address = av123BaseURL + "/tw/search?keyword=" + url.QueryEscape(query)
 		} else {
@@ -424,28 +746,33 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 		}
 		referer = rouBaseURL + "/home"
 	case sourceXMOREX:
+		category = normalizeXMOREXCategory(category)
 		if query != "" {
 			address = fmt.Sprintf("%s/search/videos/%s?page=%d", xmorexBaseURL, url.PathEscape(query), page)
 		} else if category != "" {
 			address = fmt.Sprintf("%s/videos/%s?page=%d", xmorexBaseURL, url.PathEscape(category), page)
 		} else {
-			// 全部： homepage listing （首頁推薦/最近更新）.
-			address = fmt.Sprintf("%s/?page=%d", xmorexBaseURL, page)
+			// 最近更新 (default catalog, no 全部 chip): the
+			// /videos/japanese listing in its default 最近更新
+			// sort — the homepage 最近更新 section's 更多 target.
+			address = fmt.Sprintf("%s/videos/japanese?page=%d", xmorexBaseURL, page)
 		}
 		referer = xmorexBaseURL + "/"
 	case sourceSex8zy:
-		// MacCMS old-style shapes, untested from the build network:
+		// MacCMS old-style shapes, verified live 2026-12-20:
 		// category /index.php/vodtype/{id}.html paging to
-		// vodtype/{id}-{page}.html, search vodsearch.html?wd=.
-		// The alternate shapes are tried once when the primary
-		// fetch fails or parses empty.
+		// vodtype/{id}-{page}.html (40/page), search
+		// vodsearch.html?wd= (40/page). The alternate shapes are
+		// tried once when the primary fetch fails or parses empty.
+		// 全部 (empty category) aggregates all five zones.
+		category = normalizeSex8zyCategory(category)
+		if query == "" && category == "" {
+			return d.fetchMacCMSAllCatalog(ctx, source, page)
+		}
 		if query != "" {
 			address = fmt.Sprintf("%s/index.php/vodsearch.html?wd=%s&page=%d", sex8zyBaseURLs[0], url.QueryEscape(query), page)
 			altAddress = fmt.Sprintf("%s/index.php/vod/search/wd/%s/page/%d.html", sex8zyBaseURLs[0], url.PathEscape(query), page)
 		} else {
-			if category == "" {
-				category = newSourceDefaultCategory(source)
-			}
 			if page > 1 {
 				address = fmt.Sprintf("%s/index.php/vodtype/%s-%d.html", sex8zyBaseURLs[0], category, page)
 				altAddress = fmt.Sprintf("%s/index.php/vodtype/%s.html?page=%d", sex8zyBaseURLs[0], category, page)
@@ -455,15 +782,18 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 		}
 		referer = sex8zyBaseURLs[0] + "/"
 	case sourceHSck:
-		// MacCMS v10 shapes: /index.php/vod/type/id/{id}.html
-		// paging /page/{n}.html, search vod/search.html?wd=.
+		// MacCMS v10 shapes, verified live 2026-12-20:
+		// /index.php/vod/type/id/{id}.html paging /page/{n}.html
+		// (40/page), search vod/search.html?wd= (25/page).
+		// 全部 (empty category) aggregates all five categories.
+		category = normalizeHSckCategory(category)
+		if query == "" && category == "" {
+			return d.fetchMacCMSAllCatalog(ctx, source, page)
+		}
 		if query != "" {
 			address = fmt.Sprintf("%s/index.php/vod/search.html?wd=%s&page=%d", hsckBaseURL, url.QueryEscape(query), page)
 			altAddress = fmt.Sprintf("%s/index.php/vod/search/wd/%s/page/%d.html", hsckBaseURL, url.PathEscape(query), page)
 		} else {
-			if category == "" {
-				category = newSourceDefaultCategory(source)
-			}
 			if page > 1 {
 				address = fmt.Sprintf("%s/index.php/vod/type/id/%s/page/%d.html", hsckBaseURL, category, page)
 			} else {
@@ -489,12 +819,100 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 	if err != nil {
 		return nil, false, fmt.Errorf("%s 目錄讀取失敗：%w", newSourceName(source), err)
 	}
-	more := len(items) >= 20
-	if source == sourceRou {
-		more = len(items) >= 26
+	if len(items) == 0 && page == 1 && query == "" {
+		// An empty first catalog page is a failure, not a complete
+		// empty catalog: returning it as success let the runtime
+		// cache/report it as 「片源尚未提供劇集」 with no cause
+		// (rou SPA relaunch, 2026-12-20). A formal error is never
+		// cached as a complete catalog. Empty search results and
+		// empty later pages stay legitimate empty results.
+		return nil, false, newSourceEmptyCatalogError(source, body)
 	}
-	if source == sourceAV123 {
+	more := len(items) >= 20
+	switch {
+	case source == sourceRou:
+		more = len(items) >= 26
+	case source == sourceAV123:
 		more = len(items) >= 12
+	case source == sourceSex8zy:
+		more = len(items) >= 40
+	case source == sourceHSck && query != "":
+		more = len(items) >= 25
+	case source == sourceHSck:
+		more = len(items) >= 40
+	case source == sourceXMOREX:
+		// Listing pages carry 12 cards (site crawl 2026-12-20);
+		// the generic >=20 threshold would end paging at page 1.
+		more = len(items) >= 12
+	}
+	return items, more, nil
+}
+
+// newSourceEmptyCatalogError distinguishes why a first catalog
+// page parsed to zero items, in Taiwan wording, so the user sees
+// the real cause instead of a generic empty-library message.
+func newSourceEmptyCatalogError(source, body string) error {
+	name := newSourceName(source)
+	lower := strings.ToLower(body)
+	switch {
+	case strings.Contains(lower, "_cf_chl_opt") ||
+		strings.Contains(lower, "just a moment") ||
+		strings.Contains(lower, "captcha") ||
+		strings.Contains(body, "人機驗證") || strings.Contains(body, "人机验证"):
+		return fmt.Errorf("%s 要求瀏覽器驗證，目前無法載入目錄，請稍後重新整理", name)
+	case len(body) < 2048:
+		return fmt.Errorf("%s 目前沒有回傳目錄內容，請稍後重新整理", name)
+	default:
+		return fmt.Errorf("%s 目錄格式可能已變更，暫時無法解析，請稍後重新整理", name)
+	}
+}
+
+// fetchMacCMSAllCatalog is the 全部 catalog for sex8zy/hsck: page N
+// of every zone/category merged round-robin and deduplicated, so
+// 全部 is the complete union and paging walks every category to
+// its end. One failing category does not sink 全部； all failing
+// (or all empty) is a formal error, never a cached empty catalog.
+func (d *Downloader) fetchMacCMSAllCatalog(ctx context.Context, source string, page int) ([]Drama, bool, error) {
+	categories := newSourceCategories(source)
+	pages := make([][]Drama, len(categories))
+	errs := make([]error, len(categories))
+	var group sync.WaitGroup
+	for index, category := range categories {
+		group.Add(1)
+		go func(index int, categoryID string) {
+			defer group.Done()
+			items, _, err := d.fetchNewSourceCatalog(ctx, source, page, categoryID, "")
+			pages[index], errs[index] = items, err
+		}(index, category.ID)
+	}
+	group.Wait()
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	items, _ := mergeAV123CatalogPages(pages)
+	more := false
+	for _, pageItems := range pages {
+		if len(pageItems) >= 40 {
+			more = true
+		}
+	}
+	if len(items) == 0 {
+		for _, err := range errs {
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if page > 1 {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("%s 目前沒有可顯示的作品，請稍後重新整理", newSourceName(source))
+	}
+	// A failed category may still have later pages; keep paging so
+	// its titles are not silently truncated.
+	for _, err := range errs {
+		if err != nil {
+			more = true
+		}
 	}
 	return items, more, nil
 }
@@ -511,16 +929,33 @@ func (d *Downloader) fetch7MMTVSearch(ctx context.Context, page int, query strin
 }
 
 var (
-	hsckCardPattern  = regexp.MustCompile(`(?is)<a[^>]+class="stui-vodlist__thumb[^"]*"[^>]+href="/view/\?id=([a-z0-9]+)"[^>]*>`)
-	av123CardPattern = regexp.MustCompile(`(?is)<a[^>]+class="card__cover"[^>]+href="/tw/v/([a-z0-9-]+)"[^>]*>(.*?)</a>`)
+	// Underscore ids (1pondo-121926_001, pacopacomama-121526_100)
+	// are common on 無碼 listings; excluding "_" dropped those
+	// cards entirely and made the 無碼 catalog look incomplete.
+	av123CardPattern = regexp.MustCompile(`(?is)<a[^>]+class="card__cover"[^>]+href="/tw/v/([a-z0-9_-]+)"[^>]*>(.*?)</a>`)
 	rouCardPattern   = regexp.MustCompile(`(?is)<a href="/v/([a-z0-9]+)"[^>]*>\s*<div[^>]*>\s*<img src="([^"]+)" alt="([^"]*)"`)
+	// rou relaunched as a SPA (TanStack SSR, verified live
+	// 2026-12-20): listing pages carry no card HTML at all, the
+	// videos live in the embedded $R stream as JS objects.
+	// Catalog/detail shape: {id:"…",vid:null,name:"…",tags:…,
+	// duration:…,coverImageUrl:"…"}; search shape is alphabetical:
+	// {createdAt:…,duration:…,groupId:"…",id:"…",isEpisode:!1,
+	// likeCount:…,name:"…",…,coverImageUrl:"…"}. The cover is the
+	// first coverImageUrl after the name within the same object.
+	rouEmbeddedPattern       = regexp.MustCompile(`\{id:"([a-z0-9]{10,40})",vid:(?:null|"[^"]*"),name:"((?:[^"\\]|\\.)*)"`)
+	rouSearchEmbeddedPattern = regexp.MustCompile(`duration:([0-9]+(?:\.[0-9]+)?),groupId:"[a-z0-9]+",id:"([a-z0-9]{10,40})",isEpisode:!(?:0|1),likeCount:[0-9]+,name:"((?:[^"\\]|\\.)*)"`)
+	rouCoverPattern          = regexp.MustCompile(`coverImageUrl:"([^"]+)"`)
+	rouDurationPattern       = regexp.MustCompile(`duration:([0-9]+(?:\.[0-9]+)?)`)
 	sevenMMCardPat   = regexp.MustCompile(`(?is)<a[^>]+href="https://7mmtv\.sx/zh/([a-z-]+_content/[0-9]+/[A-Za-z0-9._-]+)\.html"[^>]*>\s*<img[^>]+(?:data-src|src)='([^']+)'[^>]*alt='([^']*)'`)
 	// XMOREX cards link /video/<20 hex> (absolute or relative) with
 	// an img.xmorex.com poster; parsed generically from anchors.
 	xmorexCardPattern = regexp.MustCompile(`(?is)<a\b[^>]*href=["'](?:https?://(?:tw\.|www\.)?xmorex\.com)?/video/([0-9a-f]{20})["'][^>]*>`)
 	// MacCMS detail links: sex8zy old-style voddetail/{id}.html and
 	// hsck v10 vod/detail/id/{id}.html share one card shape.
-	macCMSCardPattern = regexp.MustCompile(`(?is)<a\b[^>]*href=["'][^"']*?(?:voddetail/|vod/detail/id/)([0-9]{1,12})(?:\.html|/|\?|["'])`)
+	// hsck cards link straight to the play page (vod/play/id/{id}/
+	// sid/1/nid/1.html, verified live 2026-12-20); without that
+	// alternative the whole hsck catalog parsed to zero items.
+	macCMSCardPattern = regexp.MustCompile(`(?is)<a\b[^>]*href=["'][^"']*?(?:voddetail/|vod/detail/id/|vod/play/id/)([0-9]{1,12})(?:\.html|/|\?|["'])`)
 )
 
 // newSourceCardCover picks the first usable poster from a card chunk
@@ -586,6 +1021,68 @@ func newSourceCardTitle(anchorTag, chunk string) string {
 	return ""
 }
 
+type rouEmbeddedCard struct {
+	id, title, cover, remark string
+}
+
+// unescapeJSString undoes JS string escapes in the rou SSR stream
+// (\uXXXX, \", \\, \/); unparseable input returns as-is.
+func unescapeJSString(value string) string {
+	value = strings.ReplaceAll(value, `\/`, "/")
+	if unquoted, err := strconv.Unquote(`"` + value + `"`); err == nil {
+		return unquoted
+	}
+	return value
+}
+
+func rouDurationRemark(seconds string) string {
+	value, err := strconv.ParseFloat(seconds, 64)
+	if err != nil || value <= 0 {
+		return ""
+	}
+	total := int(value)
+	if total >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", total/3600, total%3600/60, total%60)
+	}
+	return fmt.Sprintf("%d:%02d", total/60, total%60)
+}
+
+// parseRouEmbeddedCards reads the videos embedded in rou's SSR
+// stream (catalog, category, search and detail related lists all
+// use it). The cover/duration are read from the same object: the
+// first coverImageUrl after the name, bounded so a following
+// video's fields can never be attributed to this one.
+func parseRouEmbeddedCards(body string) []rouEmbeddedCard {
+	var cards []rouEmbeddedCard
+	seen := map[string]bool{}
+	appendCard := func(id, rawTitle, remark string, from int) {
+		if seen[id] || !rouIDPattern.MatchString(id) {
+			return
+		}
+		seen[id] = true
+		cover := ""
+		if m := rouCoverPattern.FindStringSubmatch(body[from:min(len(body), from+1600)]); len(m) > 1 {
+			cover = unescapeJSString(m[1])
+		}
+		cards = append(cards, rouEmbeddedCard{
+			id: id, title: unescapeJSString(rawTitle),
+			cover: cover, remark: remark,
+		})
+	}
+	for _, m := range rouEmbeddedPattern.FindAllStringSubmatchIndex(body, -1) {
+		remark := ""
+		if dm := rouDurationPattern.FindStringSubmatch(body[m[1]:min(len(body), m[1]+800)]); len(dm) > 1 {
+			remark = rouDurationRemark(dm[1])
+		}
+		appendCard(body[m[2]:m[3]], body[m[4]:m[5]], remark, m[1])
+	}
+	for _, m := range rouSearchEmbeddedPattern.FindAllStringSubmatchIndex(body, -1) {
+		appendCard(body[m[4]:m[5]], body[m[6]:m[7]],
+			rouDurationRemark(body[m[2]:m[3]]), m[1])
+	}
+	return cards
+}
+
 func parseNewSourceCards(source, body string) []Drama {
 	source = canonicalProviderSource(source)
 	var items []Drama
@@ -614,14 +1111,6 @@ func parseNewSourceCards(source, body string) []Drama {
 		})
 	}
 	switch source {
-	case sourceHSck123:
-		for _, m := range hsckCardPattern.FindAllStringSubmatchIndex(body, -1) {
-			chunk := body[m[0]:min(len(body), m[0]+1200)]
-			id := body[m[2]:m[3]]
-			title := adultAttribute(chunk, "title")
-			cover := adultAttribute(chunk, "data-original")
-			add(id, title, cover, "")
-		}
 	case sourceAV123:
 		for _, m := range av123CardPattern.FindAllStringSubmatch(body, -1) {
 			id, inner := m[1], m[2]
@@ -646,6 +1135,10 @@ func parseNewSourceCards(source, body string) []Drama {
 			add(m[1], m[3], m[2], "")
 		}
 	case sourceRou:
+		for _, card := range parseRouEmbeddedCards(body) {
+			add(card.id, card.title, card.cover, card.remark)
+		}
+		// Pre-SPA card HTML, kept as a fallback shape.
 		for _, m := range rouCardPattern.FindAllStringSubmatch(body, -1) {
 			add(m[1], m[3], m[2], "")
 		}
@@ -707,6 +1200,23 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 			coverCandidates = append(coverCandidates, candidate)
 		}
 	}
+	if source == sourceRou {
+		// The detail page's embedded video object is authoritative
+		// for title/poster; related videos share the page, so only
+		// the entry whose id matches this work may override.
+		for _, card := range parseRouEmbeddedCards(body) {
+			if card.id != id {
+				continue
+			}
+			if card.title != "" {
+				title = card.title
+			}
+			if card.cover != "" && !providerCoverLooksLikePlaceholder(card.cover) {
+				cover = card.cover
+			}
+			break
+		}
+	}
 	drama := Drama{
 		ID: providerDramaID(source, id), Source: source, SourceID: id,
 		Title: truncate(title, 512), Name: truncate(title, 512),
@@ -750,13 +1260,6 @@ func (d *Downloader) resolveNewSourceMedia(ctx context.Context, task Task) (prov
 		return providerMedia{}, fmt.Errorf("%s 播放頁讀取失敗：%w", newSourceName(source), err)
 	}
 	switch source {
-	case sourceHSck123:
-		media := adultM3U8FromText(body, final)
-		if media == "" {
-			return providerMedia{}, errors.New("hsck123 詳情頁沒有提供 HLS 網址")
-		}
-		cred := &providerMediaCredentials{referer: final, userAgent: adultUserAgent}
-		return d.prepareWebProviderMedia(ctx, providerMedia{URL: media, Referer: final, credentials: cred}, source, "hsck123")
 	case sourceAV123:
 		return d.resolveAV123Media(ctx, body, final)
 	case source7MMTV:

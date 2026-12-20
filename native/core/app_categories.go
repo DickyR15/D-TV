@@ -34,16 +34,21 @@ var nativeAICategories = []nativeCategory{
 // returns an empty reply on multiple networks, so playback cannot be
 // verified and the source is deleted rather than shipped broken), or
 // Chen directed deletion instead of further repair (ddys/4kcz,
-// 2026-12-20).
+// 2026-12-20), or the source was merged into another entry and
+// deleted outright with no mirror fallback (hsck123 → hsck,
+// 2026-12-20; its provider code is gone, only identity remains).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ:
+	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123:
 		return true
 	}
 	return false
 }
 
 func retiredSourceError(source string) error {
+	if canonicalProviderSource(source) == sourceHSck123 {
+		return errors.New("hsck123 已併入 hsck 並停止提供，僅保留舊紀錄相容性")
+	}
 	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
@@ -54,6 +59,29 @@ func retiredSourceError(source string) error {
 func nativeCatalogKey(source, category string) string {
 	source = canonicalProviderSource(source)
 	category = strings.TrimSpace(category)
+	if source == sourceAV123 {
+		// Retired 趨勢 windows / old 最近添加 name share the
+		// current catalog's cache entry; the old keys (and their
+		// rows) are never read back as a chip or selection.
+		category = normalizeAV123Category(category)
+	}
+	// Retired sex8zy zone ids (2-5) and hsck display names share
+	// the real type id's cache entry, so an old selection reads
+	// and writes the same catalog as the current chip. Note the
+	// pre-merge sex8zy/hsck 全部 cache (key = source) held only
+	// 一區/麻豆 rows; it expires by TTL and the aggregate refills
+	// it, never the other way around.
+	switch source {
+	case sourceSex8zy:
+		category = normalizeSex8zyCategory(category)
+	case sourceHSck:
+		category = normalizeHSckCategory(category)
+	case sourceXMOREX:
+		// Retired 日本AV selection shares the 最近更新 (empty
+		// category) cache entry; the old homepage-全部 rows under
+		// the same key expire by TTL.
+		category = normalizeXMOREXCategory(category)
+	}
 	// 全部 and the source's default menu category are the same
 	// catalog (123AV 全部 = 最新）: one cache entry, so posters and
 	// rows can never diverge between the two selections.
@@ -115,7 +143,7 @@ func validNativeCategory(source, category string) bool {
 		return validGeneralNewCategory(source, category)
 	case sourceJable:
 		return validJableCategory(category)
-	case sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
 		return validNewSourceCategory(source, category)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		return validAdultProviderCategory(source, category)
@@ -161,7 +189,11 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 			return nil, err
 		}
 		return append(all, categories...), nil
-	case sourceHSck123, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceHSck:
+	case sourceXMOREX:
+		// No 全部 chip (Chen 2026-12-20): 最近更新 is the default
+		// catalog and the first chip, in the specified order.
+		return newSourceCategories(source), nil
+	case sourceAV123, source7MMTV, sourceRou, sourceSex8zy, sourceHSck:
 		// Drop the default category from the menu: 全部 already
 		// loads it, so its chip （最新/中字AV/…) only duplicated 全部.
 		defaultCategory := newSourceDefaultCategory(source)

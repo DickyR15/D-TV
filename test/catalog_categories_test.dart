@@ -846,12 +846,12 @@ void main() {
     // including from old cached rows.
     const restricted = {
       'hsck123': ['hsck123', '國產新片'],
-      '123av': ['123AV', '最新', '趨勢'],
+      '123av': ['123AV', '最新', '趨勢', '今天', '本週', '本月', '最近添加'],
       '7mmtv': ['7MMTV', '中字AV'],
       'rou': ['rou'],
-      'xmorex': ['XMOREX'],
-      'sex8zy': ['sex8zy', '視頻一區'],
-      'hsck': ['hsck', '麻豆'],
+      'xmorex': ['XMOREX', '日本AV', '全部'],
+      'sex8zy': ['sex8zy'],
+      'hsck': ['hsck'],
       'getav': ['GetAV'],
       '5lxtv': ['5lxtv'],
       'javrate': ['javrate'],
@@ -879,10 +879,34 @@ void main() {
     expect(suppressedCategoryChip('supjav', '最新'), isFalse);
     expect(suppressedCategoryChip('hongguo', '123AV'), isFalse);
     expect(normalizedDramaCategory('123av', '有碼'), '有碼');
-    // Official 123AV chips stay: 新發布/熱門/最近添加/今天/本週/本月.
-    for (final chip in ['新發布', '熱門', '最近添加', '今天', '本週', '本月']) {
+    // Chen 2026-12-20: chips are 新發布/熱門/最近加入/業餘/無碼
+    // (no 趨勢/今天/本週/本月/最近添加/站名); old cached rows
+    // normalize: 趨勢系列消失、最近添加→最近加入、子分類併入大分類.
+    for (final chip in ['新發布', '熱門', '最近加入', '業餘', '無碼']) {
       expect(suppressedCategoryChip('123av', chip), isFalse, reason: chip);
     }
+    expect(categoryName('最近添加', source: '123av'), '最近加入');
+    expect(normalizedDramaCategory('123av', '趨勢'), '');
+    expect(normalizedDramaCategory('123av', '今天'), '');
+    expect(normalizedDramaCategory('123av', '最近添加'), '最近加入');
+    // sex8zy 一區 / hsck 麻豆 are real chips （全部 aggregates all
+    // zones/categories, Chen 2026-12-20); XMOREX chips are
+    // 最近更新/無碼流出/無碼/素人 with 日本AV retired.
+    for (final chip in ['視頻一區', '視頻二區', '視頻三區', '視頻四區', '視頻五區']) {
+      expect(suppressedCategoryChip('sex8zy', chip), isFalse, reason: chip);
+    }
+    for (final chip in ['麻豆', '中字', '國產', '歐美', '日韓']) {
+      expect(suppressedCategoryChip('hsck', chip), isFalse, reason: chip);
+    }
+    for (final chip in ['最近更新', '無碼流出', '無碼', '素人']) {
+      expect(suppressedCategoryChip('xmorex', chip), isFalse, reason: chip);
+    }
+    expect(normalizedDramaCategory('xmorex', '日本AV'), '');
+    expect(normalizedDramaCategory('xmorex', '全部'), '');
+    expect(normalizedDramaCategory('123av', 'SIRO'), '業餘');
+    expect(normalizedDramaCategory('123av', '200GANA'), '業餘');
+    expect(normalizedDramaCategory('123av', 'FC2'), '無碼');
+    expect(normalizedDramaCategory('123av', 'Tokyo Hot'), '無碼');
   });
 
   test('123AV logo placeholder never replaces a real poster', () {

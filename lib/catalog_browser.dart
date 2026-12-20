@@ -27,6 +27,9 @@ const animeCategorySources = {
 
 String categoryName(String name, {String source = ''}) {
   final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
+  // 123AV: 最近添加 was renamed to the site's 最近加入 (Chen
+  // 2026-12-20); old menus/caches must show the new name only.
+  if (source == '123av' && compact == '最近添加') return '最近加入';
   if (animeCategorySources.contains(source) &&
       const {
         '動畫',
@@ -72,16 +75,29 @@ bool suppressedCategoryChip(String source, String displayName) {
   if (compactId(displayName) == compactId(source)) return true;
   // The menu category 全部 already loads must not reappear as its
   // own chip from cached rows or a stored selection （全部/最新同
-  // 目錄）: 7MMTV 中字AV, hsck123 國產新片， sex8zy
-  // 視頻一區， hsck 麻豆 are each source's 全部 catalog.
+  // 目錄）: 7MMTV 中字AV and legacy hsck123 國產新片 are their
+  // source's 全部 catalog. sex8zy 視頻一區 and hsck 麻豆 are real
+  // chips since 2026-12-20 （全部 aggregates every zone/category),
+  // and XMOREX 日本AV was retired for 最近更新 (Chen 2026-12-20):
+  // old cached rows must not resurrect it.
   const defaultCatalogChips = {
-    // 123AV old chip names; official menu is now 新發布/熱門/…
-    // with 全部 = /tw/all, so these only arrive from old caches.
-    '123av': {'最新', '趨勢'},
+    // 123AV: 趨勢 (and its 今天/本週/本月 windows) deleted and
+    // 最近添加 renamed 最近加入 (Chen 2026-12-20); these names
+    // only arrive from old caches/selections and must not
+    // reappear as chips. 全部 = /tw/all, distinct from 新發布.
+    '123av': {'最新', '趨勢', '今天', '本週', '本月', '最近添加'},
     '7mmtv': {'中字AV'},
     'hsck123': {'國產新片', '国产新片'},
-    'sex8zy': {'視頻一區', '视频一区'},
-    'hsck': {'麻豆'},
+    'xmorex': {'日本AV', '全部'},
+    // GetAV/5lxtv/javrate nav+footer junk harvested as chips by
+    // the generic extraction (Chen 2026-12-20 screenshots); old
+    // cached rows must not resurrect them.
+    'getav': {
+      '演員', '題材', '片商', '系列', '番號', '導演', '資料庫', '遊戲中心',
+      '服務條款', '隱私政策', 'DMCA', '檢舉濫用', 'AI去碼', '4K4K',
+    },
+    '5lxtv': {'女優', '標籤', '排行', '加入桌面', '收藏', '首頁', '分類', '最新日本AV', '中文字幕A片', '無碼片', '本土國產', 'FC2素人'},
+    'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
   };
   if (defaultCatalogChips[source]?.contains(displayName) ?? false) {
     return true;
@@ -538,7 +554,12 @@ class CatalogBrowser {
         : category.startsWith('local:')
         ? category.substring('local:'.length)
         : '';
-    if (storedName.isNotEmpty &&
+    // 123AV old selection 最近添加 follows the rename to 最近加入
+    // instead of downgrading to 全部 (Chen 2026-12-20).
+    if (storedName == '最近添加' &&
+        group.sources.any((source) => source.id == '123av')) {
+      category = 'category:最近加入';
+    } else if (storedName.isNotEmpty &&
         group.sources.every(
           (source) => suppressedCategoryChip(source.id, storedName),
         )) {

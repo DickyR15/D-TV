@@ -2729,15 +2729,29 @@ void main() {
         );
         expect(SourceSite.byId(id).pagedSearch, isTrue, reason: id);
       }
-      // hsck coexists with hsck123 as a different source.
-      expect(SourceSite.byId('hsck').id, isNot(SourceSite.byId('hsck123').id));
+      // hsck123 merged into the single hsck entry (Chen
+      // 2026-12-20): no restricted/list entry of its own, identity
+      // retained as legacy for old favorites/history only.
+      expect(SourceSite.isRestricted('hsck123'), isFalse);
+      expect(SourceSite.isAvailable('hsck123'), isFalse);
+      expect(SourceSite.isLegacyRecordOnly('hsck123'), isTrue);
+      expect(SourceSite.byId('hsck123').name, 'hsck');
+      expect(
+        SourceSite.restrictedValues.where((site) => site.id == 'hsck').length,
+        1,
+      );
     });
 
     test('verification batch registry seeds and host allowlist', () {
       final seeds = {
-        'getav': ['最新更新', '中文字幕', '4K', '無碼', '新作'],
-        '5lxtv': ['最新日本AV', '中文字幕A片', '無碼片', '本土國產', 'FC2素人'],
-        'javrate': ['最新更新', '中文字幕', '無碼破解', '國產AV'],
+        'getav': ['熱門', '有碼', '無碼', '4K'],
+        '5lxtv': [
+          '最新', '短劇', '無碼a片', '歐美AV', '有碼A片', '偷拍盜攝', '中文字幕',
+          '素人影片', '國產AV', 'H動漫畫', 'onlyfans訂閱影音', '網紅UP主',
+          '黑料吃瓜', 'FC2外流', '綠帽NTR', '二次元寫真', '美女脫衣', '成人短劇',
+          '無碼中文', '無碼破解',
+        ],
+        'javrate': ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'],
         'huaduys': ['全部'],
         'xo': ['最新上傳', '最受歡迎', '字幕'],
       };
@@ -2768,7 +2782,7 @@ void main() {
         {'name': '熱度優先', 'url': 'https://getav.net/zh-TW/4k?sort_by=hot'},
         {'name': '外站', 'url': 'https://evil.example/zh-TW/4k'},
       ]);
-      expect(site.map((c) => c.name).toList(), ['中文字幕', '4K', '無碼']);
+      expect(site.map((c) => c.name).toList(), ['無碼', '4K', '中文字幕']);
       // MacCMS type listings keep their long shape.
       final huaduys = humanVerificationConfigs['huaduys']!;
       expect(
@@ -2784,6 +2798,67 @@ void main() {
           'https://skbf.huaduys.vip/index.php/vod/detail/id/9.html',
         ),
         isFalse,
+      );
+    });
+
+    test('GetAV/5lxtv/javrate nav junk never chips or cards', () {
+      // Chen 2026-12-20 screenshots: index/footer/feature links
+      // harvested as categories and posterless junk cards.
+      final getav = humanVerificationConfigs['getav']!;
+      final site = verificationSiteCategories(getav, [
+        {'name': '熱門', 'url': 'https://getav.net/zh-TW/hot'},
+        {'name': '有碼', 'url': 'https://getav.net/zh-TW/censored'},
+        {'name': '無碼', 'url': 'https://getav.net/zh-TW/uncensored'},
+        {'name': '4K4K', 'url': 'https://getav.net/zh-TW/4k'},
+        {'name': '演員', 'url': 'https://getav.net/zh-TW/actors'},
+        {'name': '題材', 'url': 'https://getav.net/zh-TW/genres'},
+        {'name': '資料庫', 'url': 'https://getav.net/zh-TW/database'},
+        {'name': '遊戲中心', 'url': 'https://getav.net/zh-TW/games'},
+        {'name': '服務條款', 'url': 'https://getav.net/zh-TW/terms'},
+        {'name': '隱私政策', 'url': 'https://getav.net/zh-TW/privacy'},
+      ]);
+      expect(site.map((c) => c.name).toList(), ['熱門', '有碼', '無碼', '4K']);
+      for (final junk in ['AI去碼', '4K4K', '遊戲中心', '服務條款', '隱私政策', 'DMCA', '檢舉濫用']) {
+        expect(
+          isVerificationCatalogCard(junk, 'https://getav.net/zh-TW/terms'),
+          isFalse,
+          reason: junk,
+        );
+      }
+      expect(
+        isVerificationCatalogCard(
+          'SNOS-525 標題',
+          'https://getav.net/zh-TW/videos/snos-525',
+        ),
+        isTrue,
+      );
+      final lx = humanVerificationConfigs['5lxtv']!;
+      final lxSite = verificationSiteCategories(lx, [
+        {'name': '女優', 'url': 'https://5lxtv.com/actors'},
+        {'name': '標籤', 'url': 'https://5lxtv.com/tags'},
+        {'name': '排行', 'url': 'https://5lxtv.com/ranking'},
+        {'name': '加入桌面', 'url': 'https://5lxtv.com/install'},
+        {'name': '收藏', 'url': 'https://5lxtv.com/favorites'},
+        {'name': '最新', 'url': 'https://5lxtv.com/latest'},
+        {'name': '短劇', 'url': 'https://5lxtv.com/ai-drama'},
+        {'name': '成人短劇', 'url': 'https://5lxtv.com/ai-drama'},
+        {'name': '無碼破解', 'url': 'https://5lxtv.com/decensored'},
+      ]);
+      expect(lxSite.map((c) => c.name).toList(), ['最新', '短劇', '無碼破解']);
+      final javrate = humanVerificationConfigs['javrate']!;
+      final jrSite = verificationSiteCategories(javrate, [
+        {'name': 'AV女優', 'url': 'https://www.javrate.com/actors'},
+        {'name': '分類找片', 'url': 'https://www.javrate.com/categories'},
+        {'name': '官方電報群', 'url': 'https://www.javrate.com/telegram'},
+        {'name': '成人直播', 'url': 'https://www.javrate.com/live'},
+        {'name': '最新更新', 'url': 'https://www.javrate.com/latest'},
+        {'name': '無碼A片', 'url': 'https://www.javrate.com/uncensored'},
+        {'name': '日本A片', 'url': 'https://www.javrate.com/japanese'},
+        {'name': '無碼破解', 'url': 'https://www.javrate.com/decensored'},
+      ]);
+      expect(
+        jrSite.map((c) => c.name).toList(),
+        ['最新更新', '無碼A片', '日本A片', '無碼破解'],
       );
     });
 

@@ -150,8 +150,31 @@ class HumanVerificationBrowseScreen extends StatelessWidget {
 bool isVerificationCatalogCard(String title, String url) {
   const navTitles = {'english', '中文', '日本語', '简体中文', '繁體中文', 'home', '首頁'};
   if (navTitles.contains(title.trim().toLowerCase())) return false;
+  // Index/footer/feature links are not works (Chen 2026-12-20
+  // GetAV screenshot: AI去碼/4K4K/遊戲中心/服務條款/隱私政策/
+  // DMCA/檢舉濫用 became posterless junk cards above the real
+  // SNOS-525/535 works). Exact-label match only, so a real title
+  // merely containing one of these words survives.
+  const junkTitles = {
+    '演員', '題材', '片商', '系列', '番號', '導演', '資料庫', '遊戲中心',
+    '服務條款', '隱私政策', 'dmca', '檢舉濫用', 'ai去碼', '4k4k',
+    '熱門', '有碼', '無碼', '4k', '中文字幕', '英文字幕', '新作',
+    '最新更新', '最新影片', '熱門影片', '大家正在看', '新作上市',
+  };
+  if (junkTitles.contains(title.trim().toLowerCase())) return false;
   final uri = Uri.tryParse(url);
   if (uri == null || !uri.hasScheme) return false;
+  // GetAV works live only at /zh-TW/videos/<番號> (verified
+  // 2026-12-20: /zh-TW/videos/snos-525); every other GetAV link
+  // is navigation, an index, or a footer page, never a card.
+  if (uri.host.toLowerCase() == 'getav.net' ||
+      uri.host.toLowerCase().endsWith('.getav.net')) {
+    return RegExp(
+          r'^/zh-TW/videos/[a-z0-9][a-z0-9-]*/?$',
+          caseSensitive: false,
+        ).hasMatch(uri.path) &&
+        title.trim().length >= 4;
+  }
   final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
   if (segments.length < 2) return false;
   const navSegments = {
@@ -166,8 +189,31 @@ bool isVerificationCatalogCard(String title, String url) {
     'channels',
     'latest-updates',
     'hot',
+    // Index/footer/feature sections (GetAV screenshot, generic
+    // guard for every verification source).
+    'actors',
+    'actresses',
+    'genres',
+    'studios',
+    'makers',
+    'series',
+    'directors',
+    'database',
+    'codes',
+    'games',
+    'game',
+    'terms',
+    'privacy',
+    'dmca',
+    'report',
+    'about',
+    'contact',
+    'login',
+    'register',
   };
-  if (segments.any(navSegments.contains)) return false;
+  if (segments.any((e) => navSegments.contains(e.toLowerCase()))) {
+    return false;
+  }
   return title.trim().length >= 4;
 }
 
@@ -901,6 +947,36 @@ bool verificationIsNonCategoryLabel(String name) {
         '繁體中文',
         'home',
         '首頁',
+        // Index entries and footer/feature links, never video
+        // categories (Chen 2026-12-20 GetAV screenshot: 演員/題材/
+        // 片商/系列/番號/導演/資料庫/遊戲中心/服務條款/隱私政策
+        // became chips; 4K4K is the site's duplicated 4K label,
+        // normalized to 4K by verificationSiteCategories).
+        '演員',
+        '題材',
+        '片商',
+        '系列',
+        '番號',
+        '導演',
+        '資料庫',
+        '遊戲中心',
+        '服務條款',
+        '隱私政策',
+        'dmca',
+        '檢舉濫用',
+        'ai去碼',
+        '女優',
+        'av女優',
+        '標籤',
+        '排行',
+        '加入桌面',
+        '收藏',
+        'a片廠商',
+        '分類找片',
+        '最多人看',
+        '官方電報群',
+        '成人直播',
+        '標籤找a片',
       }.contains(value);
 }
 
@@ -932,6 +1008,23 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
   if (config.sourceId == 'supjav') {
     return path == '/zh/popular/' ||
         RegExp(r'^/zh/category/[^/]+/$').hasMatch(path);
+  }
+  if (config.sourceId == 'getav') {
+    // GetAV listings are single-segment /zh-TW/<slug> addresses;
+    // index sections （演員/題材/片商/系列/番號/導演/資料庫） and
+    // footer/feature pages share that shape, so the label
+    // allowlist in verificationSiteCategories decides, and these
+    // segments are refused outright however they were labelled.
+    const blocked = {
+      'videos', 'actors', 'actresses', 'genres', 'studios', 'makers',
+      'series', 'directors', 'database', 'codes', 'games', 'game',
+      'terms', 'privacy', 'dmca', 'report', 'about', 'contact',
+      'login', 'register', 'search', 'tags', 'tag',
+    };
+    final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+    return segments.length == 2 &&
+        segments.first == 'zh-TW' &&
+        !blocked.contains(segments.last.toLowerCase());
   }
   // MacCMS type listings keep their long shape (huaduys may be one).
   if (RegExp(r'/(vod/type/id/\d+|vodtype/\d+)(\.html)?/?$')
@@ -983,10 +1076,37 @@ List<HumanVerificationCategory> verificationSiteCategories(
   final seenUrls = <String>{};
   final seenNames = <String>{};
   final out = <HumanVerificationCategory>[];
+  // GetAV: only the site's real video categories may chip, in the
+  // nav's order (Chen 2026-12-20 screenshot: 熱門/有碼/無碼/4K,
+  // then the index entries 演員/題材/… which are not categories).
+  // The duplicated 4K4K label normalizes to 4K. Anything else the
+  // nav/footer harvest produced is dropped, however it was shaped.
+  const getavOrder = ['熱門', '有碼', '無碼', '4K', '中文字幕', '英文字幕', '新作', '最新更新'];
+  // 5lxtv (Chen 2026-12-20): 最新/短劇 first, then /channels
+  // 所有分類 in site order, 無碼破解 once. 成人短劇 shares the
+  // 短劇 listing (/ai-drama) — same URL dedupes to 短劇.
+  const lxOrder = [
+    '最新', '短劇', '無碼a片', '歐美AV', '有碼A片', '偷拍盜攝', '中文字幕',
+    '素人影片', '國產AV', 'H動漫畫', 'onlyfans訂閱影音', '網紅UP主',
+    '黑料吃瓜', 'FC2外流', '綠帽NTR', '二次元寫真', '美女脫衣', '成人短劇',
+    '無碼中文', '無碼破解',
+  ];
+  // javrate (Chen 2026-12-20): only the six nav categories.
+  const javrateOrder = ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'];
+  final allowOrder = switch (config.sourceId) {
+    'getav' => getavOrder,
+    '5lxtv' => lxOrder,
+    'javrate' => javrateOrder,
+    _ => const <String>[],
+  };
   for (final row in rows) {
     if (row is! Map) continue;
-    final name = '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ');
+    var name = '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ');
     final url = '${row['url'] ?? ''}'.trim();
+    if (allowOrder.isNotEmpty) {
+      if (name.toUpperCase() == '4K4K') name = '4K';
+      if (!allowOrder.contains(name)) continue;
+    }
     if (name.isEmpty || name.length > 24) continue;
     if (name.toLowerCase() == config.name.toLowerCase()) continue;
     if (verificationIsNonCategoryLabel(name)) continue;
@@ -1000,6 +1120,12 @@ List<HumanVerificationCategory> verificationSiteCategories(
     ).toString();
     if (!seenUrls.add(normalized) || !seenNames.add(name)) continue;
     out.add(HumanVerificationCategory(name, normalized));
+  }
+  if (allowOrder.isNotEmpty) {
+    out.sort(
+      (a, b) =>
+          allowOrder.indexOf(a.name).compareTo(allowOrder.indexOf(b.name)),
+    );
   }
   return out.length >= 3 ? out : const [];
 }
@@ -2192,7 +2318,10 @@ const _extractCardsJs = r"""
   const out = [];
   const nav = new Set(['english','中文','日本語','简体中文','繁體中文']);
   const navSeg = ['category','categories','tag','tags','page','search',
-    'author','models','channels','latest-updates','hot'];
+    'author','models','channels','latest-updates','hot','actors',
+    'actresses','genres','studios','makers','series','directors',
+    'database','codes','games','game','terms','privacy','dmca',
+    'report','about','contact','login','register'];
   const clean = (t) => (t || '').trim().replace(/\s+/g, ' ');
   const durationOf = (t) => {
     const m = (t || '').match(/\b\d{1,2}:\d{2}(?::\d{2})?\b/);
@@ -2245,6 +2374,12 @@ const _extractCardsJs = r"""
     const duration = durationOf(box.textContent);
     title = clean(title.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' '));
     if (nav.has(title.toLowerCase())) title = '';
+    // Index/footer/feature labels are not works (GetAV junk cards).
+    const junkTitles = new Set(['演員','題材','片商','系列','番號','導演',
+      '資料庫','遊戲中心','服務條款','隱私政策','dmca','檢舉濫用',
+      'ai去碼','4k4k','熱門','有碼','無碼','4k','中文字幕','英文字幕',
+      '新作','最新更新','女優','標籤','排行','加入桌面','收藏']);
+    if (junkTitles.has(title.trim().toLowerCase())) return;
     const covers = coverRaws(box);
     if (!title && covers.length === 0) return;
     out.push({title, url: href, covers, duration});
@@ -2290,7 +2425,10 @@ const _extractCardsJs = r"""
     const heading = a.querySelector('h6, h5, h4, [class*=title]');
     const name = clean(heading && heading.textContent) ||
       clean(a.textContent).replace(/[\s(（]*[\d,]+[)）]?\s*$/, '').trim();
-    if (name && !/telegram|優先|排序/i.test(name)) {
+    if (name && !/telegram|優先|排序/i.test(name) &&
+        !['演員','題材','片商','系列','番號','導演','資料庫','遊戲中心',
+          '服務條款','隱私政策','DMCA','檢舉濫用','AI去碼','女優','標籤',
+          '排行','加入桌面','收藏','首頁'].includes(name)) {
       categories.push({name, url: a.href});
     }
   });
@@ -2403,6 +2541,24 @@ const _extractStreamJs = r"""
   });
   const streams = [...html.matchAll(/https?:[^"'\\\s]+\.(?:m3u8|mp4)(?:\?[^"'\\\s]*)?/g)]
     .map(m => m[0].replace(/\\\//g, '/'));
+  // 5lxtv keeps no m3u8 in the page (Chen 2026-12-20 resolve
+  // timeout): the player fetches /api/play/<slug>?t=&n= on play
+  // click and feeds the playlist text to hls.js. The slug/t/n
+  // vars are in the page script; build the same signed playlist
+  // address (native-HLS form) as a stream candidate. Segments
+  // are AES-128 .jpg files — playback needs extension_picky=0
+  // (playbackDemuxerOptions). Verified decodable 2026-12-20.
+  const apiPlay = html.match(/\/api\/play\//);
+  if (apiPlay) {
+    const slugM = html.match(/var slug\s*=\s*["']([^"']+)["']/);
+    const tM = html.match(/var t\s*=\s*(\d+)/);
+    const nM = html.match(/var n\s*=\s*["']([^"']+)["']/);
+    if (slugM && tM && nM) {
+      streams.unshift(location.origin + '/api/play/' +
+        encodeURIComponent(slugM[1]) + '?t=' + tM[1] +
+        '&n=' + encodeURIComponent(nM[1]) + '&hls=1');
+    }
+  }
   // Jable's main stream is the hlsUrl variable (Go provider trusts
   // only it / <source> m3u8); the page also carries dozens of
   // related-title preview streams that must never win.

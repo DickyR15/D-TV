@@ -253,12 +253,17 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     name: 'GetAV',
     url: 'https://getav.net/zh-TW',
     hosts: ['getav.net'],
+    // Chen 2026-12-20 screenshot nav order: 熱門/有碼/無碼/4K
+    // (site label 4K4K normalized to 4K), then index entries
+    // 演員/題材/片商/系列/番號/導演/資料庫 which are NOT
+    // categories. Seed URLs point at the landing listing; the
+    // extracted nav links replace them (allowlist-filtered in
+    // verificationSiteCategories).
     categories: [
-      HumanVerificationCategory('最新更新', 'https://getav.net/zh-TW'),
-      HumanVerificationCategory('中文字幕', 'https://getav.net/zh-TW'),
-      HumanVerificationCategory('4K', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('熱門', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('有碼', 'https://getav.net/zh-TW'),
       HumanVerificationCategory('無碼', 'https://getav.net/zh-TW'),
-      HumanVerificationCategory('新作', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('4K', 'https://getav.net/zh-TW'),
     ],
     // Untested shapes; detail /zh-TW/videos/{番號} per Chen.
     searchUrlTemplate: 'https://getav.net/zh-TW/search?q={q}',
@@ -269,26 +274,54 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     name: '5lxtv',
     url: 'https://5lxtv.com/',
     hosts: ['5lxtv.com'],
+    // Chen 2026-12-20: 最新/短劇 first, then the site's
+    // /channels 所有分類 in site order; 無碼破解 once (last, its
+    // channels position). Slugs verified from /channels links
+    // 2026-12-20. 女優/標籤/排行/加入桌面/收藏/首頁 are nav,
+    // never chips.
     categories: [
-      HumanVerificationCategory('最新日本AV', 'https://5lxtv.com/'),
-      HumanVerificationCategory('中文字幕A片', 'https://5lxtv.com/'),
-      HumanVerificationCategory('無碼片', 'https://5lxtv.com/'),
-      HumanVerificationCategory('本土國產', 'https://5lxtv.com/'),
-      HumanVerificationCategory('FC2素人', 'https://5lxtv.com/'),
+      HumanVerificationCategory('最新', 'https://5lxtv.com/latest'),
+      HumanVerificationCategory('短劇', 'https://5lxtv.com/ai-drama'),
+      HumanVerificationCategory('無碼a片', 'https://5lxtv.com/uncensored'),
+      HumanVerificationCategory('歐美AV', 'https://5lxtv.com/western'),
+      HumanVerificationCategory('有碼A片', 'https://5lxtv.com/censored'),
+      HumanVerificationCategory('偷拍盜攝', 'https://5lxtv.com/selfie'),
+      HumanVerificationCategory('中文字幕', 'https://5lxtv.com/chinese'),
+      HumanVerificationCategory('素人影片', 'https://5lxtv.com/amateur'),
+      HumanVerificationCategory('國產AV', 'https://5lxtv.com/exclusive'),
+      HumanVerificationCategory('H動漫畫', 'https://5lxtv.com/anime'),
+      HumanVerificationCategory('onlyfans訂閱影音', 'https://5lxtv.com/of'),
+      HumanVerificationCategory('網紅UP主', 'https://5lxtv.com/upzhu'),
+      HumanVerificationCategory('黑料吃瓜', 'https://5lxtv.com/scandal'),
+      HumanVerificationCategory('FC2外流', 'https://5lxtv.com/fc2'),
+      HumanVerificationCategory('綠帽NTR', 'https://5lxtv.com/cuckold'),
+      HumanVerificationCategory('二次元寫真', 'https://5lxtv.com/cos'),
+      HumanVerificationCategory('美女脫衣', 'https://5lxtv.com/ai'),
+      HumanVerificationCategory('成人短劇', 'https://5lxtv.com/ai-drama'),
+      HumanVerificationCategory('無碼中文', 'https://5lxtv.com/uncensored-chinese'),
+      HumanVerificationCategory('無碼破解', 'https://5lxtv.com/decensored'),
     ],
     searchUrlTemplate: 'https://5lxtv.com/search?q={q}',
-    detailUrlTemplate: 'https://5lxtv.com/video/{id}',
+    detailUrlTemplate: 'https://5lxtv.com/videos/{id}',
   ),
   'javrate': HumanVerificationConfig(
     sourceId: 'javrate',
     name: 'javrate',
     url: 'https://www.javrate.com/',
     hosts: ['javrate.com'],
+    // Chen 2026-12-20 screenshot nav order: 最新更新/無碼A片/
+    // 日本A片/國產AV/中文字幕/無碼破解 — only these six chip.
+    // AV女優/A片廠商/分類找片/最多人看/官方電報群/成人直播 and
+    // the 標籤找A片 hashtags are not categories. Seed URLs point
+    // at the landing listing; extracted nav links replace them
+    // (allowlist-filtered in verificationSiteCategories).
     categories: [
       HumanVerificationCategory('最新更新', 'https://www.javrate.com/'),
+      HumanVerificationCategory('無碼A片', 'https://www.javrate.com/'),
+      HumanVerificationCategory('日本A片', 'https://www.javrate.com/'),
+      HumanVerificationCategory('國產AV', 'https://www.javrate.com/'),
       HumanVerificationCategory('中文字幕', 'https://www.javrate.com/'),
       HumanVerificationCategory('無碼破解', 'https://www.javrate.com/'),
-      HumanVerificationCategory('國產AV', 'https://www.javrate.com/'),
     ],
     searchUrlTemplate: 'https://www.javrate.com/search?q={q}',
     detailUrlTemplate: 'https://www.javrate.com/video/{id}',

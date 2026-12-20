@@ -143,7 +143,7 @@ void main() {
   test('source names and descriptions use Taiwan Traditional Chinese', () {
     expect(
       SourceSite.allValues.map((source) => source.name).toList(),
-      ['紅果', '韓小圈', '多多影視', '愛看機器人', '4K影視', '可可影視', '小鴨看看', 'ppnix', 'SA影視', '蛋蛋魔法', '好片嚴選', '劇場TV', '黃豆', '劇果', '野果', '帝果', '黃果影片', '黃果 AI', 'MissAV', 'ppp', 'madou', 'chaoliu', 'Jable', 'supjav', '7MMTV', '123AV', 'rou', 'hsck123', 'XMOREX', 'sex8zy', 'hsck', 'GetAV', '5lxtv', 'javrate', 'huaduys', 'xo', '黃果舊版', '黑桃', '鬼片', '極速追劇', '低端影視', '廠長資源'],
+      ['紅果', '韓小圈', '多多影視', '愛看機器人', '4K影視', '可可影視', '小鴨看看', 'ppnix', 'SA影視', '蛋蛋魔法', '好片嚴選', '劇場TV', '黃豆', '劇果', '野果', '帝果', '黃果影片', '黃果 AI', 'MissAV', 'ppp', 'madou', 'chaoliu', 'Jable', 'supjav', '7MMTV', '123AV', 'rou', 'XMOREX', 'sex8zy', 'hsck', 'GetAV', '5lxtv', 'javrate', 'huaduys', 'xo', '黃果舊版', '黑桃', '鬼片', '極速追劇', '低端影視', '廠長資源', 'hsck'],
     );
     expect(SourceSite.duoduo.description, '電影 · 電視劇 · 動漫 · 綜藝');
     expect(SourceSite.ikanbot.name, '愛看機器人');

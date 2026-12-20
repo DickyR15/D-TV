@@ -228,13 +228,6 @@ class SourceSite {
       adult: true,
       contentKind: SourceContentKind.restricted,
     ),
-    SourceSite(
-      'hsck123',
-      'hsck123',
-      '分類 · 搜尋 · 播放',
-      adult: true,
-      contentKind: SourceContentKind.restricted,
-    ),
     // 2026-12-20 batch (Chen): native providers first, then the
     // human-verification WebView sources. All restricted,
     // admin-authorized, default off like the rest of this list.
@@ -313,6 +306,12 @@ class SourceSite {
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
     SourceSite('ddys', '低端影視', '已停止提供新目錄；保留舊紀錄相容性'),
     SourceSite('4kcz', '廠長資源', '已停止提供新目錄；保留舊紀錄相容性'),
+    // hsck123 （黃色倉庫舊入口，25img/26img) deleted outright
+    // 2026-12-20 (Chen): only hsck (hsck.la) remains, no mirror
+    // fallback and no list/authorization/search entry; identity
+    // retained so old favorites/history resolve and formally
+    // report 已停止提供， like other retired sources.
+    SourceSite('hsck123', 'hsck', '已併入 hsck 並停止提供；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -452,6 +451,45 @@ String normalizedDramaCategory(String source, String category) {
   String compactId(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
   if (compactId(compact) == compactId(source)) return '';
+  if (source == '123av') {
+    // Chen 2026-12-20: 趨勢 (今天/本週/本月) deleted, 最近添加
+    // renamed 最近加入, and 業餘/無碼 subcategories merge into
+    // their big category — old cached rows normalize accordingly
+    // and never resurrect the removed chips.
+    if (const {'趨勢', '今天', '本週', '本月', '最新'}.contains(compact)) {
+      return '';
+    }
+    if (compact == '最近添加') return '最近加入';
+    const amateurSubs = {
+      'SIRO', 'LUXU', '200GANA', 'GANA', 'PRESTIGE', 'ORECO',
+      'S-CUTE', 'ARA', '390JAC',
+    };
+    if (amateurSubs.contains(compact.toUpperCase())) return '業餘';
+    const uncensoredSubs = {
+      'FC2', 'HEYZO', '1PONDO', 'CARIBBEANCOM', '10MUSUME',
+      'PACOPACOMAMA', 'TOKYOHOT', 'TOKYO-HOT', 'XXX-AV',
+    };
+    if (uncensoredSubs.contains(compact.toUpperCase())) return '無碼';
+  }
+  // XMOREX 日本AV retired for 最近更新 and no 全部 chip
+  // (Chen 2026-12-20): old cached rows normalize away.
+  if (source == 'xmorex' && const {'日本AV', '全部'}.contains(compact)) {
+    return '';
+  }
+  // GetAV/5lxtv/javrate junk chips from old caches normalize away
+  // (Chen 2026-12-20); 4K4K is GetAV's duplicated 4K label.
+  if (source == 'getav' && compact.toUpperCase() == '4K4K') return '4K';
+  const verificationJunkChips = {
+    'getav': {
+      '演員', '題材', '片商', '系列', '番號', '導演', '資料庫', '遊戲中心',
+      '服務條款', '隱私政策', 'DMCA', '檢舉濫用', 'AI去碼',
+    },
+    '5lxtv': {'女優', '標籤', '排行', '加入桌面', '收藏', '首頁', '分類', '最新日本AV', '中文字幕A片', '無碼片', '本土國產', 'FC2素人'},
+    'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
+  };
+  if (verificationJunkChips[source]?.contains(compact) ?? false) {
+    return '';
+  }
   if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source) &&
       const {'影視', '影视', '未分類', '未分类'}.contains(compact)) {
     return '';
@@ -948,6 +986,9 @@ String playbackDemuxerOptions(PlaybackPlan plan) {
     'seg_max_retry=3',
     'strict=experimental',
     'allowed_extensions=ALL',
+    // Segment files disguised as .jpg (5lxtv) fail the HLS
+    // extension check without this (verified 2026-12-20).
+    'extension_picky=0',
     plan.local
         ? 'protocol_whitelist=[file,crypto,data]'
         : 'protocol_whitelist=[http,https,tcp,tls,crypto,data,file]',
