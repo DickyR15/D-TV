@@ -259,9 +259,24 @@ bool verificationIsPlayerPath(String url) {
 /// host (rotated embed zone). Everything else — footer/blogroll/
 /// external-site links, source navigation, ad hosts — is excluded,
 /// however it was harvested.
+/// Ad-network hosts seen as detail-page iframes (Chen 2026-12-20:
+/// go.mayzaent / pinkyplayground / go.mnaspm class). They are never
+/// playback lines and never revealed, even if an ad address happens
+/// to carry an embed/player-shaped path.
+bool verificationIsAdHost(String host) {
+  final value = host.trim().toLowerCase();
+  return value.contains('mayzaent') ||
+      value.contains('pinkyplayground') ||
+      value.contains('mnaspm');
+}
+
+bool verificationIsAdUrl(String url) =>
+    verificationIsAdHost(Uri.tryParse(url)?.host ?? '');
+
 bool verificationIsEmbedLine(HumanVerificationConfig config, String url) {
   final uri = Uri.tryParse(url);
   if (uri == null || uri.scheme != 'https') return false;
+  if (verificationIsAdHost(uri.host)) return false;
   if (RegExp(r'\.(m3u8|mp4)(\?|$)').hasMatch(uri.path)) return false;
   if (verificationIsKnownEmbedHost(config, uri.host)) return true;
   return verificationIsPlayerPath(url);
@@ -562,14 +577,64 @@ String verificationSanitizedNextUrl(
   return value;
 }
 
+/// Sort-menu and external-channel labels that must never become
+/// category chips (Chen 2026-12-20: Jable chips showed 新片優先/
+/// 熱度優先/Telegram頻道 — the sort links reuse the listing paths
+/// with a sort query, so a path-only filter let them in, and the
+/// Telegram link is an external channel, not a category).
+bool verificationIsNonCategoryLabel(String name) {
+  final value = name.trim().toLowerCase();
+  return value.contains('telegram') ||
+      value.contains('優先') ||
+      value.contains('排序') ||
+      const {
+        'english',
+        '中文',
+        '日本語',
+        '简体中文',
+        '繁體中文',
+        'home',
+        '首頁',
+      }.contains(value);
+}
+
+/// Whether [url] is a real category address for this source.
+/// Jable: strictly /categories/`slug`/ (Chen 2026-12-20: the real
+/// category list is https://jable.tv/categories/; /latest-updates/
+/// and /hot/ are the fixed listings prepended by the caller, and
+/// their sort variants must never be harvested as categories).
+/// supjav: strictly its menu shapes /zh/popular and
+/// /zh/category/`slug`. Any sort query disqualifies the link.
+bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
+  if (!verificationIsSourceUrl(config, url)) return false;
+  final uri = Uri.parse(url);
+  if (uri.queryParameters.keys.any(
+    (key) => key.toLowerCase().contains('sort'),
+  )) {
+    return false;
+  }
+  final path = uri.path.endsWith('/') ? uri.path : '${uri.path}/';
+  if (config.sourceId == 'jable') {
+    return RegExp(r'^/categories/[^/]+/$').hasMatch(path);
+  }
+  if (config.sourceId == 'supjav') {
+    return path == '/zh/popular/' ||
+        RegExp(r'^/zh/category/[^/]+/$').hasMatch(path);
+  }
+  return false;
+}
+
 /// Site categories extracted from the verified page's own category
-/// links (Jable: header/nav /latest-updates/, /hot/,
-/// /categories/SLUG/ in DOM order), deduplicated by address and
-/// by name so a repeated nav/footer entry or a same-catalog alias
-/// never becomes two chips. Labels arrive with trailing counts
-/// stripped by the extraction script. Fewer than three usable
-/// entries means extraction missed the nav; the caller keeps the
-/// registry seed instead of shrinking the chip row.
+/// links, in DOM order (the categories page's name/order for
+/// Jable), deduplicated by address and by name so a repeated
+/// nav/footer entry or a same-catalog alias never becomes two
+/// chips. Only strict category addresses survive
+/// ([verificationIsCategoryUrl]); sort options, Telegram and
+/// external links are excluded however they were harvested.
+/// Labels arrive with trailing counts stripped by the extraction
+/// script. Fewer than three usable entries means extraction
+/// missed the list; the caller keeps the registry seed instead of
+/// shrinking the chip row.
 List<HumanVerificationCategory> verificationSiteCategories(
   HumanVerificationConfig config,
   List<dynamic> rows,
@@ -583,25 +648,15 @@ List<HumanVerificationCategory> verificationSiteCategories(
     final url = '${row['url'] ?? ''}'.trim();
     if (name.isEmpty || name.length > 24) continue;
     if (name.toLowerCase() == config.name.toLowerCase()) continue;
-    // Language-switch entries are not categories (Chen 2026-12-20).
-    if (const {
-      'english',
-      '中文',
-      '日本語',
-      '简体中文',
-      '繁體中文',
-      'home',
-      '首頁',
-    }.contains(name.toLowerCase())) {
-      continue;
-    }
-    if (!verificationIsSourceUrl(config, url)) continue;
+    if (verificationIsNonCategoryLabel(name)) continue;
+    if (!verificationIsCategoryUrl(config, url)) continue;
     final uri = Uri.parse(url);
     final path = uri.path.endsWith('/') ? uri.path : '${uri.path}/';
-    final normalized = uri.replace(path: path, query: '').toString();
-    // The homepage repeats the latest listing; it is not a
-    // category. Language roots (/en/ /zh/ /ja/) likewise.
-    if (path == '/' || RegExp(r'^/(en|zh|ja)/$').hasMatch(path)) continue;
+    final normalized = Uri(
+      scheme: uri.scheme,
+      host: uri.host,
+      path: path,
+    ).toString();
     if (!seenUrls.add(normalized) || !seenNames.add(name)) continue;
     out.add(HumanVerificationCategory(name, normalized));
   }
@@ -618,11 +673,18 @@ HumanVerificationCategory verificationResolveCategory(
   String selectedName,
 ) {
   for (final category in categories) {
-    if (category.name == selectedName) return category;
+    if (category.name == selectedName &&
+        !verificationIsNonCategoryLabel(category.name)) {
+      return category;
+    }
   }
-  if (selectedName == '全部' || selectedName == '最新') {
-    // Legacy 全部/最新 downgrades to the site's latest listing
-    // （最新影片 on Jable, 最新更新 on supjav), never an error.
+  if (selectedName == '全部' ||
+      selectedName == '最新' ||
+      verificationIsNonCategoryLabel(selectedName)) {
+    // Legacy 全部/最新 — and a stale sort/Telegram chip stored by
+    // the build that harvested them as categories — downgrades to
+    // the site's latest listing （最新影片 on Jable, 最新更新 on
+    // supjav), never an error.
     for (final category in categories) {
       final path = Uri.tryParse(category.url)?.path ?? '';
       if (path == '/latest-updates/' ||
@@ -678,6 +740,257 @@ List<String> verificationEmbedLines(
     add(raw);
   }
   return lines.take(maxVerificationEmbedLines).toList();
+}
+
+/// One SERVER button on a detail page (Chen 2026-12-20 evidence:
+/// supjav's playback source is a SERVER row — EVS / VAS / ST / VOE /
+/// LUC, EVS selected — and the player iframe only loads via JS/AJAX
+/// after a button is clicked; polling for an iframe without clicking
+/// sat at iframes=0 lines=0 for ~21s). [elementIndex] addresses the
+/// element the extraction script tagged `data-dtv-server="<index>"`
+/// so the click script hits exactly this button, never a generic
+/// line/episode control.
+class VerificationServerButton {
+  const VerificationServerButton({
+    required this.name,
+    required this.key,
+    required this.elementIndex,
+    this.selected = false,
+  });
+
+  /// Short display/diagnostic label (EVS, VAS, …), sanitized to
+  /// `[A-Z0-9_-]` so a log line can never carry a URL or cookie.
+  final String name;
+
+  /// Identity across polls (name + data-server/data-id value).
+  final String key;
+  final int elementIndex;
+  final bool selected;
+
+  VerificationServerButton copyWith({int? elementIndex, bool? selected}) =>
+      VerificationServerButton(
+        name: name,
+        key: key,
+        elementIndex: elementIndex ?? this.elementIndex,
+        selected: selected ?? this.selected,
+      );
+}
+
+/// Server labels evidenced on supjav's SERVER row. A button whose
+/// text is exactly one of these is a server button wherever it sits;
+/// other labels need a data-server attribute or a server container.
+const verificationKnownServerNames = {'EVS', 'VAS', 'ST', 'VOE', 'LUC'};
+
+String _verificationServerLabel(String raw) {
+  // URL/cookie-shaped input is dropped whole, never mangled into a
+  // label that still carries fragments of it into the log.
+  if (RegExp(r'[/:=;?]').hasMatch(raw)) return '';
+  final value = raw.trim().toUpperCase().replaceAll(
+    RegExp(r'[^A-Z0-9_-]+'),
+    '',
+  );
+  return value.length > 16 ? value.substring(0, 16) : value;
+}
+
+/// SERVER buttons from extraction rows (`_extractStreamJs`): each row
+/// carries the element's text, data-* attributes, selected state and
+/// whether it sits in a server container. Accepted when the text is
+/// a known server label, a data-server attribute names it, or a
+/// short label sits in a server container / carries a
+/// data-embed/data-id line identity. Pagination, category and other
+/// short controls outside a server container are rejected, so the
+/// click cycle can never wander onto unrelated controls again.
+/// DOM order is preserved; duplicates collapse by identity.
+List<VerificationServerButton> verificationServerButtons(List<dynamic> rows) {
+  final seen = <String>{};
+  final out = <VerificationServerButton>[];
+  for (final row in rows) {
+    if (row is! Map) continue;
+    final text = '${row['text'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final attrs = row['attrs'] is Map
+        ? (row['attrs'] as Map).map((k, v) => MapEntry('$k', '$v'))
+        : const <String, String>{};
+    final inServer = row['inServer'] == true;
+    final textLabel = _verificationServerLabel(text);
+    final dataServer = attrs['data-server']?.trim() ?? '';
+    // A data-server value that is itself an address is a line URL,
+    // not a label; it must never reach the diagnostic log.
+    final dataLabel = dataServer.contains('://') || dataServer.contains('/')
+        ? ''
+        : _verificationServerLabel(dataServer);
+    final known =
+        verificationKnownServerNames.contains(textLabel) &&
+        text.toUpperCase() == textLabel;
+    final shortLabel =
+        textLabel.isNotEmpty &&
+        text.length <= 16 &&
+        RegExp(r'^[A-Za-z0-9][A-Za-z0-9 _-]*$').hasMatch(text);
+    final hasLineIdentity =
+        (attrs['data-embed']?.trim().isNotEmpty ?? false) ||
+        (attrs['data-id']?.trim().isNotEmpty ?? false) ||
+        (attrs['data-video']?.trim().isNotEmpty ?? false) ||
+        (attrs['data-player']?.trim().isNotEmpty ?? false);
+    if (!known &&
+        dataLabel.isEmpty &&
+        !(inServer && shortLabel) &&
+        !(hasLineIdentity && shortLabel)) {
+      continue;
+    }
+    final name = known
+        ? textLabel
+        : dataLabel.isNotEmpty
+        ? dataLabel
+        : textLabel;
+    if (name.isEmpty) continue;
+    final identity =
+        (dataServer.isNotEmpty ? dataServer : attrs['data-id']?.trim() ?? '')
+            .toLowerCase();
+    final key = '$name|$identity';
+    if (!seen.add(key)) continue;
+    out.add(
+      VerificationServerButton(
+        name: name,
+        key: key,
+        elementIndex: (row['index'] as num?)?.toInt() ?? -1,
+        selected: row['selected'] == true,
+      ),
+    );
+    if (out.length >= maxVerificationEmbedLines) break;
+  }
+  return out;
+}
+
+/// Click order for the SERVER row: the selected button first (its
+/// line is the site's default), then the rest in DOM order. With no
+/// selection marked, DOM order stands (first button first).
+List<VerificationServerButton> verificationServerClickOrder(
+  List<VerificationServerButton> buttons,
+) {
+  return [
+    ...buttons.where((b) => b.selected),
+    ...buttons.where((b) => !b.selected),
+  ];
+}
+
+/// Diagnosis-safe SERVER summary, e.g.
+/// `servers=EVS,VAS,ST,VOE,LUC clicked=EVS lines=1`. Names are
+/// re-sanitized here so no caller can smuggle a full URL, query or
+/// cookie into the log Chen sends back.
+String verificationServerDiagnostic({
+  required Iterable<String> servers,
+  required Iterable<String> clicked,
+  required int lines,
+}) {
+  String names(Iterable<String> values) {
+    final seen = <String>{};
+    final labels = <String>[];
+    for (final value in values) {
+      final label = _verificationServerLabel(value);
+      if (label.isNotEmpty && seen.add(label)) labels.add(label);
+    }
+    return labels.isEmpty ? '-' : labels.join(',');
+  }
+
+  return 'servers=${names(servers)} clicked=${names(clicked)} lines=$lines';
+}
+
+/// Embed/player addresses inside response or page text: iframe
+/// sources plus embed/player/stream URLs, escaped-slash form
+/// included. This is the Dart mirror of the guard script's
+/// fetch/XHR response scan — a SERVER click's AJAX answer often
+/// carries the iframe markup as text and never enters the DOM as a
+/// live frame before the next poll. Ad hosts are dropped here;
+/// callers still apply [verificationIsEmbedLine] strictly.
+List<String> verificationEmbedUrlsIn(String text, {String baseUrl = ''}) {
+  final flat = text
+      .replaceAll(r'\/', '/')
+      .replaceAll(r'\"', '"')
+      .replaceAll(r"\'", "'")
+      .replaceAll('&amp;', '&');
+  final base = Uri.tryParse(baseUrl);
+  final seen = <String>{};
+  final out = <String>[];
+  void add(String raw) {
+    var value = raw.trim();
+    if (value.isEmpty || value == 'about:blank') return;
+    if (value.startsWith('//')) value = 'https:$value';
+    final resolved = base?.resolve(value).toString() ?? value;
+    if (!resolved.startsWith('https://')) return;
+    if (verificationIsAdUrl(resolved)) return;
+    if (seen.add(resolved)) out.add(resolved);
+  }
+
+  for (final match in RegExp(
+    r'''<iframe[^>]+(?:src|data-src|data-embed|data-url)\s*=\s*["']([^"']+)["']''',
+    caseSensitive: false,
+  ).allMatches(flat)) {
+    add(match.group(1)!);
+  }
+  for (final match in RegExp(
+    r'''https?://[^"'\s<>]+/(?:embed|player|stream)[^"'\s<>]*''',
+    caseSensitive: false,
+  ).allMatches(flat)) {
+    add(match.group(0)!);
+  }
+  return out;
+}
+
+/// Detail-collection timing (350ms polls). A detail page with no
+/// SERVER buttons, no lines and no challenge fails fast instead of
+/// empty-waiting ~21s (Chen 2026-12-20 log): once the target page
+/// itself is settled (readyState complete on the detail address)
+/// for a few polls, or at a hard ~9.8s cap while it never settles.
+/// With buttons, each click gets a bounded wait and the whole
+/// collection a bounded budget; a real challenge is exempt (the
+/// user needs time to complete it personally).
+const verificationDetailPollMs = 350;
+const verificationDetailNoServerSettledPolls = 3;
+const verificationDetailNoServerMinPolls = 12;
+const verificationDetailNoServerMaxPolls = 28;
+const verificationServerWaitPolls = 8;
+const verificationServerSettlePolls = 2;
+const verificationDetailCollectMaxPolls = 64;
+
+bool verificationDetailNoServerFastFail({
+  required int effectivePolls,
+  required int settledPolls,
+  required bool hasServers,
+  required bool hasLines,
+  required bool challenge,
+}) {
+  if (hasServers || hasLines || challenge) return false;
+  if (effectivePolls >= verificationDetailNoServerMaxPolls) return true;
+  return effectivePolls >= verificationDetailNoServerMinPolls &&
+      settledPolls >= verificationDetailNoServerSettledPolls;
+}
+
+/// A clicked SERVER button is done waiting when a new line arrived
+/// and held stable briefly, or when its bounded wait expires — the
+/// cycle then moves to the next server instead of stalling.
+bool verificationServerWaitDone({
+  required int waitPolls,
+  required int newLines,
+  required int settlePolls,
+}) {
+  if (waitPolls >= verificationServerWaitPolls) return true;
+  return newLines > 0 && settlePolls >= verificationServerSettlePolls;
+}
+
+/// Whether an extraction payload is the detail page we navigated to
+/// (same last path segment), not the previous catalog page still
+/// showing while navigation commits. Canonical redirects that keep
+/// the work slug still match.
+bool verificationDetailPageMatches(String detailUrl, String pageUrl) {
+  final detail = Uri.tryParse(detailUrl);
+  final page = Uri.tryParse(pageUrl);
+  if (detail == null || page == null) return false;
+  String slug(Uri uri) {
+    final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+    return segments.isEmpty ? '' : segments.last.toLowerCase();
+  }
+
+  final value = slug(detail);
+  return value.isNotEmpty && slug(page) == value;
 }
 
 /// Dean Edwards packer unpack (`eval(function(p,a,c,k,e,d){…})`), the
@@ -747,44 +1060,120 @@ List<String> verificationStreamsInHtml(String html) {
 /// to a non-allowlisted host is reported via finalUrl, not followed into
 /// a rendered page. Cross-origin embeds without CORS headers fail with
 /// a TypeError, which the caller treats as "fall back to navigation".
+///
+/// A credentialed cross-origin fetch also fails when the embed
+/// answers `Access-Control-Allow-Origin: *` (wildcard is invalid
+/// with credentials), while the same fetch without credentials is
+/// readable — so a TypeError retries once with
+/// `credentials: 'omit'` and reports which mode answered. The
+/// result carries counts/length/status for diagnosis; Dart logs
+/// host/status/counts only, never the full URL or cookies.
 String verificationFetchParseScript(String embedUrl) {
   final encoded = jsonEncode(embedUrl);
   return '''
 (() => {
   window.__dtvFetchResult = null;
+  const started = Date.now();
   (async () => {
+    let credentials = 'include';
+    let r;
     try {
-      const r = await fetch($encoded, {
-        credentials: 'include',
+      r = await fetch($encoded, {
+        credentials, mode: 'cors',
         redirect: 'follow',
         referrer: location.href,
       });
+    } catch (first) {
+      try {
+        credentials = 'omit';
+        r = await fetch($encoded, {
+          credentials, mode: 'cors',
+          redirect: 'follow',
+          referrer: location.href,
+        });
+      } catch (e) {
+        window.__dtvFetchResult = JSON.stringify({
+          ok: false, credentials,
+          error: String((e && e.name) || e),
+          message: String((e && e.message) || '').slice(0, 160),
+          elapsedMs: Date.now() - started,
+        });
+        return;
+      }
+    }
+    try {
       const text = (await r.text()).slice(0, 2000000);
+      const flat = text.replace(/\\\\\\//g, '/');
       const streams = [...new Set(
-        [...text.replace(/\\\\\\//g, '/').matchAll(
+        [...flat.matchAll(
           /https?:[^"'\\s]+\\.(?:m3u8|mp4)(?:\\?[^"'\\s]*)?/g)]
           .map(m => m[0].replace(/&amp;/g, '&')))];
       const frames = [...text.matchAll(
-        /<iframe[^>]+src\\s*=\\s*["']([^"']+)["']/gi)]
+        /<iframe[^>]+(?:src|data-src|data-embed|data-url)\\s*=\\s*["']([^"']+)["']/gi)]
         .map(m => m[1].replace(/&amp;/g, '&'));
+      // Nested embed/player addresses that exist only in script or
+      // attribute text (no iframe element yet).
+      const embeds = [...new Set(
+        (flat.match(
+          /https?:\\/\\/[^"'\\s<>]+\\/(?:embed|player|stream)[^"'\\s<>]*/g) || [])
+          .map(u => u.replace(/&amp;/g, '&')))].slice(0, 20);
       const packed = [...text.matchAll(
         /eval\\(function\\(p,a,c,k,e,d\\)[\\s\\S]*?\\.split\\('\\|'\\)[^)]*\\)\\)/g)]
         .slice(0, 3).map(m => m[0].slice(0, 300000));
       window.__dtvFetchResult = JSON.stringify({
-        ok: true, status: r.status, finalUrl: r.url,
+        ok: true, status: r.status, finalUrl: r.url, credentials,
+        length: text.length, elapsedMs: Date.now() - started,
         challenge: text.includes('Just a moment') ||
           text.includes('challenge-form') || text.includes('cf-turnstile'),
-        streams, frames, packed,
+        streams, frames, embeds, packed,
       });
     } catch (e) {
       window.__dtvFetchResult = JSON.stringify({
-        ok: false, error: String((e && e.name) || e),
+        ok: false, credentials,
+        error: String((e && e.name) || e),
+        message: String((e && e.message) || '').slice(0, 160),
+        elapsedMs: Date.now() - started,
       });
     }
   })();
   return 'started';
 })()
 ''';
+}
+
+/// Diagnosis-safe one-liner pieces: host + path shape only, never
+/// the full URL, query, or any cookie/session material.
+String verificationUrlShape(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.host.isEmpty) return 'host=- shape=-';
+  final shape = verificationIsPlayerPath(url)
+      ? 'player'
+      : uri.pathSegments.where((e) => e.isNotEmpty).length <= 1
+      ? 'root'
+      : 'page';
+  return 'host=${uri.host} shape=$shape';
+}
+
+/// Fetch error text with any embedded URL stripped and length
+/// capped, safe for the debug log Chen sends back.
+String verificationSanitizedError(Object? raw) {
+  final text = '${raw ?? ''}'
+      .replaceAll(RegExp(r'https?://\S+'), '<url>')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return text.length <= 80 ? text : text.substring(0, 80);
+}
+
+/// Per-result counts for the resolve-failed summary line
+/// (e.g. `timeout:2,redirect:1`), so one log line says how every
+/// line died without reading the whole resolve.
+String verificationResultSummary(List<String> results) {
+  if (results.isEmpty) return '-';
+  final counts = <String, int>{};
+  for (final result in results) {
+    counts[result] = (counts[result] ?? 0) + 1;
+  }
+  return counts.entries.map((e) => '${e.key}:${e.value}').join(',');
 }
 
 /// Injected before page scripts where the platform supports it
@@ -799,7 +1188,10 @@ String verificationFetchParseScript(String embedUrl) {
 /// - Captures stream URLs the moment they appear (DOM scan every 50ms,
 ///   fetch/XHR hooks, performance entries) and posts them to Dart
 ///   immediately via chrome.webview.postMessage / DtvGuard channel,
-///   so a later ad redirect cannot take the stream with it.
+///   so a later ad redirect cannot take the stream with it. Embed
+///   addresses in the same text (a SERVER click's AJAX iframe markup)
+///   post as kind=embed for Dart's strict line filter; known ad
+///   hosts (mayzaent/pinkyplayground/mnaspm class) never post.
 /// - Reports blocked script/iframe hosts (host only) for diagnostics.
 /// - On embed-zone hosts, removes non-allowlisted script/iframe nodes
 ///   injected after initial parse (ad slots/popunders) while keeping
@@ -840,9 +1232,24 @@ String verificationGuardScript(HumanVerificationConfig config) {
     } catch (e) {}
   };
   const seenStream = new Set();
+  const seenEmbed = new Set();
+  const adHost = (h) => /mayzaent|pinkyplayground|mnaspm/.test(h || '');
+  const postEmbed = (raw) => {
+    try {
+      const u = new URL(
+        String(raw).replace(/\\\\\\//g, '/').replace(/&amp;/g, '&'),
+        location.href).href;
+      if (!u.startsWith('https://') || adHost(hostOf(u))) return;
+      if (!seenEmbed.has(u)) {
+        seenEmbed.add(u);
+        post('embed', {url: u, host: location.hostname});
+      }
+    } catch (e) {}
+  };
   const scanText = (t) => {
     if (!t) return;
-    const ms = String(t).match(
+    const text = String(t);
+    const ms = text.match(
       /https?:[^"'\\s]+\\.(?:m3u8|mp4)(?:\\?[^"'\\s]*)?/g) || [];
     ms.forEach((u) => {
       u = u.replace(/\\\\\\//g, '/').replace(/&amp;/g, '&');
@@ -851,6 +1258,21 @@ String verificationGuardScript(HumanVerificationConfig config) {
         post('stream', {url: u, host: location.hostname});
       }
     });
+    // A SERVER-button click loads its player by JS/AJAX: the answer
+    // is often iframe markup or an embed address inside a fetch/XHR
+    // response body, captured here the moment it lands instead of
+    // waiting for a live iframe poll. Dart re-filters strictly
+    // (known embed host or player-shaped path; ad hosts dropped).
+    if (!/embed|player|stream|<iframe/i.test(text)) return;
+    const flat = text.replace(/\\\\\\//g, '/').replace(/\\\\"/g, '"');
+    const frameRe =
+      /<iframe[^>]+(?:src|data-src|data-embed|data-url)\\s*=\\s*["']([^"']+)["']/gi;
+    let fm;
+    while ((fm = frameRe.exec(flat)) !== null) postEmbed(fm[1]);
+    const embedRe =
+      /https?:\\/\\/[^"'\\s<>]+\\/(?:embed|player|stream)[^"'\\s<>]*/gi;
+    let em;
+    while ((em = embedRe.exec(flat)) !== null) postEmbed(em[0]);
   };
   const scanDom = () => {
     try {
@@ -873,12 +1295,34 @@ String verificationGuardScript(HumanVerificationConfig config) {
         try {
           scanText(typeof input === 'string' ? input : input && input.url);
         } catch (e) {}
-        return origFetch.apply(this, arguments);
+        const pending = origFetch.apply(this, arguments);
+        // Player configs often arrive as a fetch/XHR response body
+        // and never enter the DOM: scan a clone as text the moment
+        // it lands, before any ad redirect can destroy the page.
+        try {
+          pending.then((r) => {
+            try {
+              r.clone().text().then(
+                (t) => scanText(String(t).slice(0, 500000)),
+                () => {});
+            } catch (e) {}
+          }, () => {});
+        } catch (e) {}
+        return pending;
       };
     }
     const origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {
       try { scanText(url); } catch (e) {}
+      try {
+        this.addEventListener('load', function() {
+          try {
+            if (typeof this.responseText === 'string') {
+              scanText(this.responseText.slice(0, 500000));
+            }
+          } catch (e) {}
+        });
+      } catch (e) {}
       return origOpen.apply(this, arguments);
     };
   } catch (e) {}
@@ -1070,25 +1514,30 @@ const _extractCardsJs = r"""
           /next/i.test(a.className || '')) { next = a.href; break; }
     }
   }
-  // Site navigation categories in DOM order (Jable chips mirror the
-  // website: 最新影片/熱門影片//categories/SLUG/…; Chen
-  // 2026-12-20). Header/nav links come first in the document, so
-  // first occurrence wins in Dart's dedupe; labels lose trailing
-  // counts. Dart validates host/shape and keeps its seed when this
-  // finds too little (supjav keeps its fixed 全部/最新 chips).
+  // Site categories in DOM order, strictly category addresses
+  // only: Jable /categories/`slug`/, supjav /zh/popular and
+  // /zh/category/`slug` (Chen 2026-12-20). The sort menu reuses
+  // the listing paths with a ?sort_by= query （新片優先/熱度優先)
+  // and the Telegram/external links are not categories — both
+  // are excluded here and again in Dart
+  // (verificationSiteCategories). Labels lose trailing counts.
   const categories = [];
   document.querySelectorAll('a[href]').forEach(a => {
     let path = '';
     try {
       const u = new URL(a.href);
       if (u.hostname !== location.hostname) return;
+      if ([...u.searchParams.keys()].some(k => /sort/i.test(k))) return;
       path = u.pathname;
     } catch (e) { return; }
-    if (!/^\/(latest-updates|hot|categories\/[^\/]+)\/?$/.test(path) &&
-        !/^\/(zh\/)?(popular|category\/[^\/]+)\/?$/.test(path)) return;
-    const name = clean(a.textContent)
-      .replace(/[\s(（]*[\d,]+[)）]?\s*$/, '').trim();
-    if (name) categories.push({name, url: a.href});
+    if (!/^\/categories\/[^\/]+\/?$/.test(path) &&
+        !/^\/zh\/(popular|category\/[^\/]+)\/?$/.test(path)) return;
+    const heading = a.querySelector('h6, h5, h4, [class*=title]');
+    const name = clean(heading && heading.textContent) ||
+      clean(a.textContent).replace(/[\s(（]*[\d,]+[)）]?\s*$/, '').trim();
+    if (name && !/telegram|優先|排序/i.test(name)) {
+      categories.push({name, url: a.href});
+    }
   });
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
@@ -1101,6 +1550,63 @@ const _extractCardsJs = r"""
   });
 })()
 """;
+
+/// Fetch the site's categories index page same-origin inside the
+/// verified WebView and harvest its category links (Jable:
+/// https://jable.tv/categories/ — the catalog page's nav may only
+/// carry a few categories, and navigating away would lose the
+/// catalog grid, so the index is read as text via DOMParser
+/// instead). Strictly /categories/`slug`/ links, in page order,
+/// sort/Telegram/external excluded; Dart re-validates every row
+/// (verificationSiteCategories). Result stashes on
+/// `window.__dtvCategoriesResult` for Dart to poll.
+String verificationCategoriesFetchScript(String categoriesUrl) {
+  final encoded = jsonEncode(categoriesUrl);
+  return '''
+(() => {
+  window.__dtvCategoriesResult = null;
+  (async () => {
+    try {
+      const r = await fetch($encoded, {
+        credentials: 'include',
+        redirect: 'follow',
+        referrer: location.href,
+      });
+      const text = (await r.text()).slice(0, 2000000);
+      const doc = new DOMParser().parseFromString(text, 'text/html');
+      const clean = (t) => (t || '').trim().replace(/\\s+/g, ' ');
+      const categories = [];
+      doc.querySelectorAll('a[href]').forEach(a => {
+        let u;
+        try { u = new URL(a.getAttribute('href'), r.url); }
+        catch (e) { return; }
+        if (u.hostname !== location.hostname) return;
+        if ([...u.searchParams.keys()].some(k => /sort/i.test(k))) return;
+        if (!/^\\/categories\\/[^\\/]+\\/?\$/.test(u.pathname)) return;
+        const heading = a.querySelector('h6, h5, h4, [class*=title]');
+        const name = clean(heading && heading.textContent) ||
+          clean(a.textContent)
+            .replace(/[\\s(（]*[\\d,]+[)）]?\\s*\$/, '').trim();
+        if (name && !/telegram|優先|排序/i.test(name)) {
+          categories.push({name, url: u.href});
+        }
+      });
+      window.__dtvCategoriesResult = JSON.stringify({
+        ok: true, status: r.status,
+        challenge: text.includes('Just a moment') ||
+          text.includes('challenge-form'),
+        categories: categories.slice(0, 200),
+      });
+    } catch (e) {
+      window.__dtvCategoriesResult = JSON.stringify({
+        ok: false, error: String((e && e.name) || e),
+      });
+    }
+  })();
+  return 'started';
+})()
+''';
+}
 
 /// Detail extraction: every iframe's lazy attributes (data-src /
 /// data-embed / guard-preserved data-dtv-src), attribute candidates
@@ -1133,11 +1639,14 @@ const _extractStreamJs = r"""
   // candidate list with junk lines (Chen 2026-12-20: 43 external
   // candidates tried one by one). Dart re-filters strictly.
   const candidates = [];
-  document.querySelectorAll(
+  const controlEls = document.querySelectorAll(
     '[data-embed], [data-player], [data-video], [data-server], ' +
-    '[class*=server] a[href], [class*=server] button, .server-item, ' +
-    '[class*=line] a[href]'
-  ).forEach(el => {
+    '[class*=server] a[href], [class*=server] button, [class*=server] li, ' +
+    '[id*=server] a[href], [id*=server] button, [id*=server] li, ' +
+    '.server-item, [class*=line] a[href], ' +
+    '[onclick*=embed i], [onclick*=player i]'
+  );
+  controlEls.forEach(el => {
     for (const attr of ['data-embed','data-player','data-video',
         'data-server','data-src','data-url','href','onclick']) {
       const value = el.getAttribute && el.getAttribute(attr);
@@ -1155,48 +1664,132 @@ const _extractStreamJs = r"""
   const textEmbeds = html.replace(/\\\//g, '/')
     .match(/https?:\/\/[^"'\s<>]+\/(?:embed|player|stream)[^"'\s<>]*/g) || [];
   textEmbeds.forEach(u => candidates.push(u));
+  // Packed player configs on the detail page itself: the stream
+  // only exists after unpacking, which Dart does as text.
+  const packed = [...html.matchAll(
+    /eval\(function\(p,a,c,k,e,d\)[\s\S]*?\.split\('\|'\)[^)]*\)\)/g)]
+    .slice(0, 3).map(m => m[0].slice(0, 300000));
+  // SERVER button row (Chen 2026-12-20: EVS/VAS/ST/VOE/LUC): the
+  // player iframe only loads after one of these is clicked, so the
+  // buttons themselves are the collection targets. Plausible rows
+  // are tagged data-dtv-server="<index>" for the click script;
+  // Dart (verificationServerButtons) makes the final call, so
+  // pagination/category controls harvested here are rejected there
+  // and never clicked.
+  const knownServers = new Set(['EVS','VAS','ST','VOE','LUC']);
+  const clean = (t) => (t || '').trim().replace(/\s+/g, ' ');
+  const servers = [];
+  const seenServerEl = new Set();
+  const serverCandEls = document.querySelectorAll(
+    '[data-server], [data-embed], [data-id], [data-video], ' +
+    '[data-player], button, a, li, ' +
+    '[class*=server] *, [id*=server] *');
+  for (const el of serverCandEls) {
+    if (servers.length >= 24) break;
+    if (seenServerEl.has(el)) continue;
+    seenServerEl.add(el);
+    // Prefer the deepest control: a wrapper li/div around an a/button
+    // would double-report the same button.
+    if (!/^(A|BUTTON)$/.test(el.tagName) &&
+        el.querySelector && el.querySelector('a, button')) continue;
+    const text = clean(el.textContent).slice(0, 40);
+    const attrs = {};
+    for (const attr of ['data-server','data-embed','data-id',
+        'data-video','data-player','data-url','data-src','data-name',
+        'href','title','aria-label']) {
+      const v = el.getAttribute && el.getAttribute(attr);
+      if (v) attrs[attr] = v.slice(0, 300);
+    }
+    const classId = ((el.className || '') + ' ' + (el.id || ''));
+    const container = el.closest &&
+      el.closest('[class*=server i], [id*=server i]');
+    const inServer = !!container || /server/i.test(classId);
+    const label = text.toUpperCase();
+    const shortLabel = text.length >= 1 && text.length <= 16 &&
+      /^[A-Za-z0-9][A-Za-z0-9 _-]*$/.test(text);
+    const plausible = knownServers.has(label) || !!attrs['data-server'] ||
+      (inServer && shortLabel) ||
+      (shortLabel && (attrs['data-embed'] || attrs['data-id'] ||
+        attrs['data-video'] || attrs['data-player']));
+    if (!plausible) continue;
+    const rect = el.getBoundingClientRect
+      ? el.getBoundingClientRect() : {width: 1, height: 1};
+    if ((rect.width === 0 || rect.height === 0) &&
+        !attrs['data-server'] && !knownServers.has(label)) continue;
+    const selected =
+      /(^|[\s_-])(active|selected|current|on)([\s_-]|$)/i.test(classId) ||
+      el.getAttribute('aria-selected') === 'true' ||
+      el.getAttribute('aria-pressed') === 'true' ||
+      ['true','1'].includes(
+        (el.getAttribute('data-selected') || '').toLowerCase());
+    el.dataset.dtvServer = String(servers.length);
+    servers.push({
+      text, attrs, inServer, selected,
+      index: servers.length,
+    });
+  }
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
       !!document.querySelector('#challenge-form, .cf-turnstile'),
     url: location.href,
     title: document.title,
+    readyState: document.readyState,
     iframeCount: iframeEls.length,
+    controlCount: controlEls.length,
+    servers,
     frames: [...new Set(frames)],
     streams: [...new Set(streams)],
+    packed,
     candidates: [...new Set(candidates)].slice(0, 40),
   });
 })()
 """;
 
-/// Wake lazy detail lines: scroll the player area into view (lazy
-/// iframes only load near the viewport, and the WebView sits covered
-/// under the catalog grid) and activate the [index]-th server-line
-/// control, whose click swaps in that line's iframe for collection.
-/// Only in-page line-switch controls (no link / fragment / data-*)
-/// are clicked, so ad anchors are never activated.
-String _activateDetailLinesJs(int index) =>
+/// Click exactly one SERVER button: the element the extraction
+/// script tagged `data-dtv-server="<elementIndex>"` and Dart
+/// accepted ([verificationServerButtons]). Generic episode/source/
+/// line controls are never clicked — that was the wrong-control
+/// cycle that left supjav at iframes=0 (Chen 2026-12-20). The
+/// button is scrolled into view first (the WebView sits covered
+/// under the catalog grid, lazy players load near the viewport),
+/// and an anchor button's default navigation is prevented while
+/// the site's own JS/AJAX handler still runs, so clicking a server
+/// can never navigate the detail page away or reveal an ad.
+/// [mouseSequence] retries with pointer/mouse events for handlers
+/// bound to mousedown instead of click. Returns JSON
+/// `{clicked, reason}`; the button label is logged from Dart's
+/// sanitized copy, never from page text.
+String verificationServerClickScript(
+  int elementIndex, {
+  bool mouseSequence = false,
+}) =>
     '''
 (() => {
+  const el = document.querySelector(
+    '[data-dtv-server="$elementIndex"]');
+  if (!el) {
+    return JSON.stringify({clicked: false, reason: 'missing'});
+  }
+  try { el.scrollIntoView({block: 'center'}); } catch (e) {}
   try {
     document.querySelectorAll('iframe').forEach(
       f => f.scrollIntoView({block: 'center'}));
-    window.scrollTo(0, Math.floor(document.body.scrollHeight / 3));
   } catch (e) {}
-  const controls = [...document.querySelectorAll(
-    '[data-server], [data-embed], [class*=server] a, [class*=server] button, ' +
-    '.server-item, [class*=episode] a, [class*=source] a, [class*=line] a')]
-    .filter(el => {
-      // Only in-page line switches: no link, a fragment link, or a
-      // data-server/data-embed control. Same-site navigation links
-      // (categories, other works) are never clicked.
-      const href = el.getAttribute && el.getAttribute('href');
-      return !href || href.startsWith('#') ||
-        href.startsWith('javascript:') ||
-        el.hasAttribute('data-server') || el.hasAttribute('data-embed');
-    });
-  const el = controls[$index % Math.max(controls.length, 1)];
-  if (el) { el.click(); return 'clicked ' + controls.length; }
-  return 'none';
+  el.addEventListener('click', (e) => e.preventDefault(),
+    {capture: true, once: true});
+  if ($mouseSequence) {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    for (const type of ['pointerdown','mousedown','pointerup',
+        'mouseup','click']) {
+      el.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, cancelable: true,
+        clientX: cx, clientY: cy, view: window}));
+    }
+  } else {
+    el.click();
+  }
+  return JSON.stringify({clicked: true, reason: 'ok'});
 })()
 ''';
 
@@ -1352,6 +1945,12 @@ class _HumanVerificationCatalogViewState
   String _resolveStage = 'idle';
   int _embedIndex = -1;
   String? _capturedStream;
+  // Embed lines the guard captured instantly from DOM/fetch/XHR
+  // text (a SERVER click's AJAX iframe markup may never become a
+  // live iframe before the poll). Strictly filtered on arrival;
+  // unioned into detail collection and the resolve queue.
+  final List<String> _capturedEmbedLines = [];
+  final Set<String> _loggedEmbedHosts = {};
   final Set<String> _loggedBlocked = {};
   // stream-captured log dedup: one line per stream host per resolve
   // (Jable's detail HTML carries dozens of same-host stream URLs).
@@ -1707,6 +2306,24 @@ class _HumanVerificationCatalogViewState
           );
         }
       }
+    } else if (kind == 'embed') {
+      final url = '${value['url'] ?? ''}';
+      // Same strict line test as polled frames: known embed host or
+      // player-shaped path, ad hosts (mayzaent/pinkyplayground/
+      // mnaspm class) never become lines and are never revealed.
+      if (_resolving && verificationIsEmbedLine(widget.config, url)) {
+        if (!_capturedEmbedLines.contains(url) &&
+            _capturedEmbedLines.length < maxVerificationEmbedLines) {
+          _capturedEmbedLines.add(url);
+        }
+        final host = Uri.tryParse(url)?.host ?? '';
+        if (_loggedEmbedHosts.add(host)) {
+          _logResolve(
+            'embed-captured stage=$_resolveStage embed=$_embedIndex '
+            '${verificationUrlShape(url)}',
+          );
+        }
+      }
     } else if (kind == 'blocked') {
       final key = '${value['what']}:${value['host']}';
       if (_loggedBlocked.add(key)) {
@@ -1726,10 +2343,17 @@ class _HumanVerificationCatalogViewState
     _resolveStage = 'fetch';
     try {
       await _runJs(verificationFetchParseScript(embed));
-    } catch (_) {
+    } catch (error) {
+      // Script injection itself failed (page mid-navigation): log
+      // it distinctly from a CORS TypeError or a fetch timeout.
+      _logResolve(
+        'fetch-inject-failed embed=$_embedIndex '
+        '${verificationUrlShape(embed)} '
+        'error=${verificationSanitizedError(error)}',
+      );
       return null;
     }
-    for (var attempt = 0; attempt < 30; attempt++) {
+    for (var attempt = 0; attempt < 40; attempt++) {
       await Future<void>.delayed(const Duration(milliseconds: 200));
       if (_capturedStream != null) return null;
       final data = await _extract(
@@ -1789,30 +2413,83 @@ class _HumanVerificationCatalogViewState
         page,
       );
 
-  /// Chips mirror the website's navigation (Chen 2026-12-20, both
+  bool _siteCategoriesFetched = false;
+  String _categoriesSignature = '';
+
+  /// Chips mirror the website's categories (Chen 2026-12-20, both
   /// Jable and supjav): replace the registry seed with the
   /// extracted site categories, keeping the current selection (or
-  /// its legacy downgrade).
+  /// its legacy/stale-chip downgrade). The fixed listings stay in
+  /// front: supjav's 最新更新 (the /zh/ landing, not a menu entry)
+  /// and Jable's 最新影片/熱門影片 (listings, not
+  /// /categories/`slug`/ entries), so the landing catalog always
+  /// matches its selected chip.
   void _applySiteCategories(Map<String, dynamic>? data) {
     final rows = data?['categories'];
     if (rows is! List) return;
     final site = verificationSiteCategories(widget.config, rows);
     if (site.isEmpty) return;
-    // supjav's extracted menu has no 最新更新 entry (it is the /zh/
-    // landing listing, excluded as a language root); keep it first
-    // so the landing catalog matches its selected chip.
-    _categories =
-        widget.sourceId == 'supjav' &&
-            !site.any((c) => Uri.tryParse(c.url)?.path == '/zh/')
-        ? [
-            const HumanVerificationCategory('最新更新', supjavVerificationUrl),
-            ...site,
-          ]
-        : site;
+    _categories = switch (widget.sourceId) {
+      'supjav' => [
+        const HumanVerificationCategory('最新更新', supjavVerificationUrl),
+        ...site,
+      ],
+      'jable' => [
+        const HumanVerificationCategory(
+          '最新影片',
+          'https://jable.tv/latest-updates/',
+        ),
+        const HumanVerificationCategory('熱門影片', 'https://jable.tv/hot/'),
+        ...site,
+      ],
+      _ => site,
+    };
     _selectedCategory = verificationResolveCategory(
-      site,
+      _categories,
       _selectedCategory,
     ).name;
+    final signature = _categories.map((c) => c.name).join('/');
+    if (signature != _categoriesSignature) {
+      _categoriesSignature = signature;
+      DiaryService.add(
+        '[VerifyCatalog] source=${widget.sourceId} '
+        'categories=${_categories.length} selected=$_selectedCategory',
+      );
+    }
+  }
+
+  /// Jable's full category list lives on /categories/; the catalog
+  /// page's nav may carry only a few of them. Once verified, read
+  /// the index same-origin inside the WebView (no navigation, the
+  /// catalog grid stays) and adopt its names/order. One attempt
+  /// per catalog session; any failure keeps the seed/nav list.
+  Future<void> _fetchJableCategoriesOnce() async {
+    if (widget.sourceId != 'jable' || _siteCategoriesFetched) return;
+    _siteCategoriesFetched = true;
+    try {
+      await _runJs(
+        verificationCategoriesFetchScript('https://jable.tv/categories/'),
+      );
+    } catch (_) {
+      return;
+    }
+    for (var attempt = 0; attempt < 30; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      final data = await _extract(
+        'window.__dtvCategoriesResult ? window.__dtvCategoriesResult : null',
+      );
+      if (data == null) continue;
+      DiaryService.add(
+        '[VerifyCatalog] source=jable categories-fetch '
+        'ok=${data['ok'] == true} status=${data['status'] ?? '-'} '
+        'challenge=${data['challenge'] == true} '
+        'rows=${(data['categories'] as List? ?? const []).length}',
+      );
+      if (data['ok'] == true && data['challenge'] != true && mounted) {
+        setState(() => _applySiteCategories(data));
+      }
+      return;
+    }
   }
 
   /// Catalog pagination diagnostic: page/added/next host+path only
@@ -1888,6 +2565,7 @@ class _HumanVerificationCatalogViewState
       _status = '';
     });
     _logCatalog(1, items.length, _catalogNextUrl);
+    unawaited(_fetchJableCategoriesOnce());
   }
 
   Future<void> _navigateAndExtract(
@@ -1980,6 +2658,7 @@ class _HumanVerificationCatalogViewState
             _status = '';
           });
           _logCatalog(page, added, _catalogNextUrl);
+          unawaited(_fetchJableCategoriesOnce());
         }
         return;
       }
@@ -2026,8 +2705,11 @@ class _HumanVerificationCatalogViewState
     await _navigateAndExtract(url, '載入更多…', append: true, page: nextPage);
   }
 
-  /// Streams from a fetch-parse result, including packed-script blocks.
-  List<String> _streamsFromFetched(Map<String, dynamic> fetched) {
+  /// Streams from a fetch-parse result or a detail/navigate
+  /// extraction payload, including packed-script blocks (the
+  /// detail page's own player config may be packed too).
+  List<String> _streamsFromFetched(Map<String, dynamic>? fetched) {
+    if (fetched == null) return const [];
     final streams = _stringList(fetched['streams']);
     final seen = streams.toSet();
     for (final snippet in (fetched['packed'] as List? ?? const []).map(
@@ -2097,6 +2779,10 @@ class _HumanVerificationCatalogViewState
         if (mounted && _showWebView) {
           setState(() => _showWebView = false);
         }
+        _logResolve(
+          'same-origin-landed embed=$index '
+          '${verificationUrlShape(pageUrl)} attempt=$attempt',
+        );
         return _fetchParseEmbed(embed);
       }
     }
@@ -2132,9 +2818,9 @@ class _HumanVerificationCatalogViewState
       // Click the play affordance (guard still blocks popups and
       // off-allowlist navigation; the overlay keeps ads unseen).
       if (!challengeRevealed && (inner == 13 || inner == 40)) {
-        _logResolve('auto-click embed=$index');
+        var clickResult = 'error';
         try {
-          await _runJs(r'''
+          final raw = await _runJs(r'''
 (() => {
   const el = document.querySelector(
     '.vjs-big-play-button, .jw-icon-display, [class*=play-button], ' +
@@ -2146,7 +2832,9 @@ class _HumanVerificationCatalogViewState
   return 'none';
 })()
 ''');
+          clickResult = '${raw ?? ''}'.replaceAll('"', '');
         } catch (_) {}
+        _logResolve('auto-click embed=$index result=$clickResult');
         continue;
       }
       if (inner % 4 != 3) continue;
@@ -2168,7 +2856,7 @@ class _HumanVerificationCatalogViewState
         result = 'hijack';
         break;
       }
-      final streams = _stringList(data?['streams']);
+      final streams = _streamsFromFetched(data);
       if (streams.isNotEmpty) {
         await _openPlayer(card, streams.first, embed);
         return 'played';
@@ -2267,45 +2955,76 @@ class _HumanVerificationCatalogViewState
       _resolveStage = 'detail';
       _embedIndex = -1;
       _capturedStream = null;
+      _capturedEmbedLines.clear();
+      _loggedEmbedHosts.clear();
       _loggedBlocked.clear();
       _loggedStreamHosts.clear();
       _status = '正在解析播放串流…';
     });
-    _logResolve('detail-start host=${Uri.tryParse(card.url)?.host ?? ''}');
+    _logResolve(
+      'detail-start source=${widget.sourceId} '
+      '${verificationUrlShape(card.url)} alreadyLoaded=$alreadyLoaded',
+    );
     try {
       if (!alreadyLoaded) {
         await _returnToSourcePageIfNeeded();
         await _loadUrl(card.url);
       }
       // Detail page: collect ALL allowlisted embed lines, then try
-      // each in turn. Collection waits until the line count is
-      // stable (lazy-loaded server tabs) instead of breaking on the
-      // first iframe — Chen's 2026-12-20 log shows only embed=0 was
-      // ever tried. An embed zone may demand its own human
-      // verification — uncover the WebView only for that real
-      // challenge so the user can pass it personally; ad redirects
-      // are blocked and never revealed.
+      // each in turn. On supjav the lines do not exist until the
+      // SERVER buttons (EVS/VAS/ST/VOE/LUC) are clicked — each
+      // click loads its player iframe by JS/AJAX (Chen 2026-12-20:
+      // polling alone sat at iframes=0 lines=0 for ~21s, and the
+      // old generic activation clicked the wrong controls). So:
+      // extract the SERVER row, click it one button at a time
+      // (selected first), wait boundedly after each click for the
+      // iframe/embed/stream (guard instant capture + poll), union
+      // every line, and move to the next server on timeout. No
+      // buttons and no lines fails fast instead of empty-waiting.
+      // Only a real challenge uncovers the WebView, for the user
+      // to pass personally; ad redirects/iframes are blocked and
+      // never revealed. Jable exposes its stream immediately, so
+      // the click cycle never runs on its working path.
       final frames = <String>[];
       var detailReloads = 0;
       var stablePolls = 0;
       var lastFrameCount = 0;
+      var controlCount = 0;
       var detailUrl = card.url;
       var lastDiagSignature = '';
+      // SERVER row state across polls (DOM may be replaced by the
+      // click's AJAX, so element indexes refresh every extraction).
+      final servers = <VerificationServerButton>[];
+      final clickedKeys = <String>{};
+      final clickedNames = <String>[];
+      VerificationServerButton? awaitingServer;
+      var awaitingWaitPolls = 0;
+      var awaitingSettlePolls = 0;
+      var awaitingLinesBefore = 0;
+      var awaitingRetried = false;
+      var settledPolls = 0;
+      final clickMissingCounts = <String, int>{};
+      var budgetResetAttempt = 0;
+      var challengeActive = false;
+      String serverDiag() => verificationServerDiagnostic(
+        servers: servers.map((s) => s.name),
+        clicked: clickedNames,
+        lines: frames.length,
+      );
       for (var attempt = 0; attempt < 300; attempt++) {
-        if (!_challengeSeen && attempt >= 60) break;
-        await Future<void>.delayed(const Duration(milliseconds: 350));
+        // Non-challenge collection is bounded (~22s with buttons,
+        // fast-fail below without); a revealed challenge gets the
+        // full window for the user to complete it personally.
+        if (!_challengeSeen &&
+            attempt - budgetResetAttempt >= verificationDetailCollectMaxPolls) {
+          break;
+        }
+        await Future<void>.delayed(
+          const Duration(milliseconds: verificationDetailPollMs),
+        );
         if (_capturedStream != null) {
           await _openPlayer(card, _capturedStream!, detailUrl);
           return;
-        }
-        // Wake lazy lines only while nothing has been collected:
-        // scroll the player into view and cycle server-line
-        // controls. Jable exposes its stream immediately, so this
-        // never runs on its working path.
-        if (frames.isEmpty && attempt >= 4 && attempt % 4 == 0) {
-          try {
-            await _runJs(_activateDetailLinesJs(attempt ~/ 4));
-          } catch (_) {}
         }
         final data = await _extract(_extractStreamJs);
         final pageUrl = '${data?['url'] ?? ''}';
@@ -2315,29 +3034,41 @@ class _HumanVerificationCatalogViewState
           // Top-level navigation off the source host during detail
           // collection (ad hijack or mirror redirect): stop it,
           // reload the detail page, keep resolving under the overlay.
+          // A SERVER click that navigated straight to its embed line
+          // still yields that line before the reload.
+          if (verificationIsEmbedLine(widget.config, pageUrl) &&
+              !frames.contains(pageUrl) &&
+              frames.length < maxVerificationEmbedLines) {
+            frames.add(pageUrl);
+          }
           _hijackCount++;
           _logResolve(
-            'hijack-detail host=${Uri.tryParse(pageUrl)?.host ?? ''}',
+            'hijack-detail host=${Uri.tryParse(pageUrl)?.host ?? ''} '
+            '${serverDiag()}',
           );
           await _stopLoading();
           if (detailReloads >= 2) break;
           detailReloads++;
+          awaitingServer = null;
+          budgetResetAttempt = attempt;
+          settledPolls = 0;
           await _loadUrl(detailUrl);
           continue;
         }
-        final streams = _stringList(data?['streams']);
+        final streams = _streamsFromFetched(data);
         if (streams.isNotEmpty) {
           await _openPlayer(card, streams.first, detailUrl);
           return;
         }
         final found = _stringList(data?['frames']);
         final candidateUrls = _stringList(data?['candidates']);
-        final lines = verificationEmbedLines(
-          widget.config,
-          found,
-          candidateUrls,
-          detailUrl: detailUrl,
-        );
+        // Guard-captured embeds (SERVER-click AJAX markup) union
+        // with polled frames/candidates under the same strict
+        // filter; ad iframes never enter either list as lines.
+        final lines = verificationEmbedLines(widget.config, found, [
+          ...candidateUrls,
+          ..._capturedEmbedLines,
+        ], detailUrl: detailUrl);
         // Excluded frames this poll (ad slots), not a running sum
         // inflated by every poll.
         _blockedFrameCount = found.where((f) => !lines.contains(f)).length;
@@ -2345,22 +3076,65 @@ class _HumanVerificationCatalogViewState
           if (frames.length >= maxVerificationEmbedLines) break;
           if (!frames.contains(line)) frames.add(line);
         }
-        // Diagnosis (host/count only): how many iframes exist, how
-        // many candidates, and on which hosts — logged only when
-        // the picture changes.
+        // Refresh the SERVER row from this extraction (only on the
+        // detail page itself, never the previous catalog DOM):
+        // known buttons keep their identity with a fresh element
+        // index, new buttons append in DOM order.
+        final onDetailPage =
+            verificationIsSourceUrl(widget.config, pageUrl) &&
+            verificationDetailPageMatches(detailUrl, pageUrl);
+        if (onDetailPage && data?['servers'] is List) {
+          for (final button in verificationServerButtons(
+            data!['servers'] as List,
+          )) {
+            final existing = servers.indexWhere((s) => s.key == button.key);
+            if (existing >= 0) {
+              servers[existing] = servers[existing].copyWith(
+                elementIndex: button.elementIndex,
+                selected: button.selected,
+              );
+            } else if (servers.length < maxVerificationEmbedLines) {
+              servers.add(button);
+            }
+          }
+        }
+        final challengeNow = data?['challenge'] == true;
+        if (challengeNow && !challengeActive) {
+          challengeActive = true;
+        } else if (!challengeNow && challengeActive) {
+          // Challenge cleared by the user: restart the collection
+          // budget so buttons get their full click cycle.
+          challengeActive = false;
+          budgetResetAttempt = attempt;
+          settledPolls = 0;
+        }
+        if (onDetailPage &&
+            '${data?['readyState'] ?? ''}' == 'complete' &&
+            !challengeNow) {
+          settledPolls++;
+        } else if (!onDetailPage) {
+          settledPolls = 0;
+        }
+        // Diagnosis (names/hosts/counts only, never a full URL or
+        // cookie): logged only when the picture changes.
         final hosts = <String>{
           for (final f in [...found, ...candidateUrls])
             Uri.tryParse(f)?.host ?? '',
         }..remove('');
+        controlCount = (data?['controlCount'] as num?)?.toInt() ?? 0;
         final signature =
-            '${data?['iframeCount']}/${found.length}/'
-            '${candidateUrls.length}/${frames.length}/${hosts.join(',')}';
+            '${data?['iframeCount']}/$controlCount/${found.length}/'
+            '${candidateUrls.length}/${frames.length}/'
+            '$challengeNow/${hosts.join(',')}/${serverDiag()}';
         if (signature != lastDiagSignature) {
           lastDiagSignature = signature;
           _logResolve(
             'detail-poll iframes=${data?['iframeCount'] ?? -1} '
+            'controls=$controlCount '
             'frames=${found.length} candidates=${candidateUrls.length} '
-            'lines=${frames.length} hosts=${hosts.join(',')}',
+            '${serverDiag()} '
+            'challenge=$challengeNow '
+            'hosts=${hosts.join(',')}',
           );
         }
         if (frames.length == lastFrameCount) {
@@ -2369,26 +3143,156 @@ class _HumanVerificationCatalogViewState
           stablePolls = 0;
           lastFrameCount = frames.length;
         }
-        // ~1s of stability after the first line, or ~6s total with
-        // at least one line: enough for lazy server tabs to appear.
-        if (frames.isNotEmpty && (stablePolls >= 3 || attempt >= 17)) {
-          break;
-        }
         if (verificationRevealAllowed(
           widget.config,
-          challenge: data?['challenge'] == true,
+          challenge: challengeNow,
           url: pageUrl,
         )) {
+          // Real challenge only: reveal for the user personally,
+          // pause the click cycle, never reveal an ad page.
           _challengeSeen = true;
           _revealWebView('請在下方頁面親自完成驗證，完成後會自動繼續');
-        } else if (_showWebView && data?['challenge'] != true) {
-          if (mounted) setState(() => _showWebView = false);
+          continue;
+        }
+        if (_showWebView && !challengeNow && mounted) {
+          setState(() => _showWebView = false);
+        }
+        if (challengeNow) continue;
+        final effectivePolls = attempt - budgetResetAttempt;
+        // Await the clicked server's line: guard instant capture
+        // and this poll both feed `frames`. One mouse-sequence
+        // retry midway for mousedown-bound handlers, then the
+        // bounded wait expires and the next server gets its turn.
+        if (awaitingServer != null) {
+          var awaiting = awaitingServer;
+          // The click's AJAX may have replaced the DOM; keep the
+          // awaited button's element index fresh for the retry.
+          for (final button in servers) {
+            if (button.key == awaiting.key) {
+              awaiting = button;
+              awaitingServer = button;
+              break;
+            }
+          }
+          awaitingWaitPolls++;
+          final newLines = frames.length - awaitingLinesBefore;
+          awaitingSettlePolls = newLines > 0 && stablePolls > 0
+              ? awaitingSettlePolls + 1
+              : 0;
+          if (newLines == 0 &&
+              !awaitingRetried &&
+              awaitingWaitPolls >= verificationServerWaitPolls ~/ 2) {
+            awaitingRetried = true;
+            final retry = await _extract(
+              verificationServerClickScript(
+                awaiting.elementIndex,
+                mouseSequence: true,
+              ),
+            );
+            _logResolve(
+              'detail-server-retry clicked=${awaiting.name} '
+              'ok=${retry?['clicked'] == true} ${serverDiag()}',
+            );
+          }
+          if (verificationServerWaitDone(
+            waitPolls: awaitingWaitPolls,
+            newLines: newLines,
+            settlePolls: awaitingSettlePolls,
+          )) {
+            _logResolve(
+              'detail-server-done clicked=${awaiting.name} '
+              'result=${newLines > 0 ? 'line' : 'timeout'} '
+              '${serverDiag()}',
+            );
+            awaitingServer = null;
+          }
+          continue;
+        }
+        // Click the next unclicked SERVER button, selected first.
+        final pending = verificationServerClickOrder(
+          servers,
+        ).where((s) => !clickedKeys.contains(s.key)).toList();
+        if (pending.isNotEmpty && onDetailPage) {
+          final next = pending.first;
+          clickedKeys.add(next.key);
+          clickedNames.add(next.name);
+          awaitingServer = next;
+          awaitingWaitPolls = 0;
+          awaitingSettlePolls = 0;
+          awaitingLinesBefore = frames.length;
+          awaitingRetried = false;
+          final click = await _extract(
+            verificationServerClickScript(next.elementIndex),
+          );
+          _logResolve(
+            'detail-server-click ${serverDiag()} '
+            'ok=${click?['clicked'] == true}',
+          );
+          if (click?['clicked'] != true) {
+            // Element vanished (DOM replaced between extract and
+            // click): unmark so the next extraction's fresh index
+            // retries it, but give up on a button that keeps
+            // vanishing instead of clicking at air every poll.
+            awaitingServer = null;
+            final missing = (clickMissingCounts[next.key] ?? 0) + 1;
+            clickMissingCounts[next.key] = missing;
+            if (missing < 3) {
+              clickedKeys.remove(next.key);
+              clickedNames.remove(next.name);
+            }
+          }
+          continue;
+        }
+        if (servers.isNotEmpty && pending.isEmpty) {
+          // Every SERVER button clicked and awaited: collection is
+          // done, lines (if any) go to the resolve loop below.
+          break;
+        }
+        if (servers.isNotEmpty &&
+            !onDetailPage &&
+            effectivePolls >= verificationDetailNoServerMaxPolls) {
+          // Buttons were seen but the page moved off the detail
+          // address: do not burn the full collection budget.
+          break;
+        }
+        // No SERVER buttons: lines already present settle briefly
+        // (Jable shape); nothing at all fails fast, never ~21s.
+        if (frames.isNotEmpty) {
+          if (effectivePolls >= 6 && stablePolls >= 3) break;
+          continue;
+        }
+        if (verificationDetailNoServerFastFail(
+          effectivePolls: effectivePolls,
+          settledPolls: settledPolls,
+          hasServers: servers.isNotEmpty,
+          hasLines: frames.isNotEmpty,
+          challenge: challengeNow,
+        )) {
+          _logResolve(
+            'detail-no-servers polls=$effectivePolls '
+            'settled=$settledPolls ${serverDiag()}',
+          );
+          break;
         }
       }
+      // Last-moment guard captures (a click answer landing after
+      // its bounded wait) still join the resolve queue.
+      for (final line in verificationEmbedLines(
+        widget.config,
+        const [],
+        _capturedEmbedLines,
+        detailUrl: detailUrl,
+      )) {
+        if (frames.length >= maxVerificationEmbedLines) break;
+        if (!frames.contains(line)) frames.add(line);
+      }
       _logResolve(
-        'detail-done embeds=${frames.length} blocked=$_blockedFrameCount '
+        'detail-done embeds=${frames.length} controls=$controlCount '
+        '${serverDiag()} '
+        'blocked=$_blockedFrameCount '
         'hijacks=$_hijackCount challenge=$_challengeSeen',
       );
+      final embedResults = <String>[];
       // Index loop: nested allowlisted lines append while iterating,
       // and EVERY line is tried. Per line: fetch-parse first (no
       // navigation, ad scripts never run); on CORS failure retry
@@ -2405,6 +3309,11 @@ class _HumanVerificationCatalogViewState
         // fetch-parsed as text only: never navigated to, never
         // revealed, no same-origin visit to their origin.
         final allowedLine = verificationNavigationAllowed(widget.config, embed);
+        _logResolve(
+          'embed-start embed=$index of=${frames.length} '
+          '${verificationUrlShape(embed)} allowed=$allowedLine '
+          'knownEmbed=${verificationIsKnownEmbedHost(widget.config, Uri.tryParse(embed)?.host ?? '')}',
+        );
         var fetched = await _fetchParseEmbed(embed);
         if (_capturedStream != null) {
           await _openPlayer(card, _capturedStream!, embed);
@@ -2413,8 +3322,11 @@ class _HumanVerificationCatalogViewState
         if (fetched != null && fetched['ok'] != true) {
           _logResolve(
             'fetch-failed embed=$index '
-            'host=${Uri.tryParse(embed)?.host ?? ''} '
-            'error=${fetched['error']}',
+            '${verificationUrlShape(embed)} '
+            'error=${fetched['error']} '
+            'credentials=${fetched['credentials'] ?? '-'} '
+            'elapsedMs=${fetched['elapsedMs'] ?? '-'} '
+            'message=${verificationSanitizedError(fetched['message'])}',
           );
           fetched = allowedLine
               ? await _sameOriginFetchParse(embed, index)
@@ -2429,8 +3341,16 @@ class _HumanVerificationCatalogViewState
           final finalUrl = '${fetched['finalUrl'] ?? ''}';
           final streams = _streamsFromFetched(fetched);
           _logResolve(
-            'fetch embed=$index host=${Uri.tryParse(embed)?.host ?? ''} '
-            'status=${fetched['status']} streams=${streams.length} '
+            'fetch embed=$index ${verificationUrlShape(embed)} '
+            'status=${fetched['status']} '
+            'credentials=${fetched['credentials'] ?? '-'} '
+            'length=${fetched['length'] ?? '-'} '
+            'elapsedMs=${fetched['elapsedMs'] ?? '-'} '
+            'streams=${streams.length} '
+            'frames=${_stringList(fetched['frames']).length} '
+            'embeds=${_stringList(fetched['embeds']).length} '
+            'packed=${(fetched['packed'] as List? ?? const []).length} '
+            'final=${verificationUrlShape(finalUrl)} '
             'challenge=${fetched['challenge'] == true}',
           );
           if (finalUrl.isNotEmpty &&
@@ -2454,7 +3374,7 @@ class _HumanVerificationCatalogViewState
               _stringList(
                 fetched['frames'],
               ).map((f) => Uri.parse(embed).resolve(f).toString()).toList(),
-              const [],
+              _stringList(fetched['embeds']),
               detailUrl: embed,
             ).where((f) => f != embed && !frames.contains(f)).toList();
             if (nested.isNotEmpty && fetched['challenge'] != true) {
@@ -2473,15 +3393,30 @@ class _HumanVerificationCatalogViewState
           result = await _navigateEmbed(card, embed, index, frames);
           if (result == 'played') return;
         }
+        // Guard-captured nested embeds from this line's fetch/
+        // navigation join the queue and are tried in turn.
+        for (final line in verificationEmbedLines(
+          widget.config,
+          const [],
+          _capturedEmbedLines,
+          detailUrl: embed,
+        )) {
+          if (frames.length >= maxVerificationEmbedLines) break;
+          if (!frames.contains(line)) frames.add(line);
+        }
+        embedResults.add(result);
         _logResolve(
           'embed-done embed=$index of=${frames.length} '
-          'host=${Uri.tryParse(embed)?.host ?? ''} '
+          '${verificationUrlShape(embed)} '
           'result=$result hijacks=$_hijackCount',
         );
       }
       _resolveStage = 'done';
       _logResolve(
-        'resolve-failed embeds=${frames.length} hijacks=$_hijackCount '
+        'resolve-failed embeds=${frames.length} '
+        '${serverDiag()} '
+        'results=${verificationResultSummary(embedResults)} '
+        'hijacks=$_hijackCount '
         'blocked=$_blockedFrameCount challenge=$_challengeSeen',
       );
       // Park the hidden WebView; the catalog grid stays in front.
@@ -2584,6 +3519,14 @@ class _HumanVerificationCatalogViewState
     String referer,
   ) async {
     if (!mounted) return;
+    // Resolution succeeded and the stream is handed to the
+    // player: if playback still fails after this line, the fault
+    // is stream access (referer/UA/CDN), not line collection.
+    _logResolve(
+      'play-start stage=$_resolveStage embed=$_embedIndex '
+      'streamHost=${Uri.tryParse(stream)?.host ?? ''} '
+      'referer=${verificationUrlShape(referer)}',
+    );
     final drama = Drama(
       id: '${widget.sourceId}:${Uri.parse(card.url).path}',
       source: widget.sourceId,

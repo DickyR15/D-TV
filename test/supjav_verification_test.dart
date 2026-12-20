@@ -237,12 +237,53 @@ void main() {
       final script = verificationFetchParseScript(
         'https://playrandom.click/embed/1',
       );
-      expect(script, contains("credentials: 'include'"));
+      expect(script, contains("credentials = 'include'"));
+      // Wildcard-CORS embeds reject credentialed fetches but answer
+      // uncredentialed ones: one omit retry before giving up.
+      expect(script, contains("credentials = 'omit'"));
       expect(script, contains('__dtvFetchResult'));
       expect(script, contains('finalUrl'));
+      // Diagnosis fields + nested text embeds ride along.
+      expect(script, contains('elapsedMs'));
+      expect(script, contains('embeds'));
       // No navigation is triggered by the fetch-parse script.
       expect(script, isNot(contains('location.href =')));
       expect(script, isNot(contains('location.assign')));
+    });
+
+    test('resolve diagnostics never carry full URLs', () {
+      expect(
+        verificationUrlShape('https://playrandom.click/embed/abc?t=secret'),
+        'host=playrandom.click shape=player',
+      );
+      expect(
+        verificationSanitizedError(
+          'Failed to fetch https://playrandom.click/embed/abc?t=secret',
+        ),
+        'Failed to fetch <url>',
+      );
+      expect(
+        verificationResultSummary(['timeout', 'redirect', 'timeout']),
+        'timeout:2,redirect:1',
+      );
+      expect(verificationResultSummary(const []), '-');
+    });
+
+    test('guard captures streams from fetch/XHR response bodies', () {
+      final script = verificationGuardScript(
+        humanVerificationConfigs['supjav']!,
+      );
+      expect(script, contains('r.clone().text()'));
+      expect(script, contains('responseText'));
+    });
+
+    test('categories index fetch harvests only category links', () {
+      final script = verificationCategoriesFetchScript(
+        'https://jable.tv/categories/',
+      );
+      expect(script, contains('__dtvCategoriesResult'));
+      expect(script, contains(r'\/categories\/'));
+      expect(script, contains('telegram'));
     });
 
     test('stream and frame extraction from fetched HTML', () {
@@ -276,6 +317,8 @@ void main() {
         '最新影片',
         '熱門影片',
         '中文字幕',
+        '無碼',
+        '角色劇情',
       ]);
       expect(
         humanVerificationConfigs['supjav']!.categories
@@ -681,6 +724,379 @@ void main() {
     });
   });
 
+  // Chen 2026-12-20: supjav's playback source is a SERVER button
+  // row (EVS/VAS/ST/VOE/LUC, EVS selected); the player iframe only
+  // loads after a click, so polling alone sat at iframes=0 lines=0
+  // for ~21s and resolve failed with embeds=0.
+  group('supjav SERVER button line collection', () {
+    final config = humanVerificationConfigs['supjav']!;
+
+    test('SERVER buttons are extracted by text, selected first', () {
+      final buttons = verificationServerButtons([
+        {
+          'text': 'EVS',
+          'attrs': {},
+          'inServer': true,
+          'selected': true,
+          'index': 0,
+        },
+        {
+          'text': 'VAS',
+          'attrs': {},
+          'inServer': true,
+          'selected': false,
+          'index': 1,
+        },
+        {
+          'text': 'ST',
+          'attrs': {},
+          'inServer': true,
+          'selected': false,
+          'index': 2,
+        },
+        {
+          'text': 'VOE',
+          'attrs': {},
+          'inServer': true,
+          'selected': false,
+          'index': 3,
+        },
+        {
+          'text': 'LUC',
+          'attrs': {},
+          'inServer': true,
+          'selected': false,
+          'index': 4,
+        },
+        // Pagination / category controls are never server buttons.
+        {
+          'text': '2',
+          'attrs': {},
+          'inServer': false,
+          'selected': false,
+          'index': 5,
+        },
+        {
+          'text': '有碼',
+          'attrs': {'href': 'https://supjav.com/zh/category/x'},
+          'inServer': false,
+          'selected': false,
+          'index': 6,
+        },
+      ]);
+      expect(buttons.map((b) => b.name), ['EVS', 'VAS', 'ST', 'VOE', 'LUC']);
+      expect(buttons.map((b) => b.elementIndex), [0, 1, 2, 3, 4]);
+      expect(verificationServerClickOrder(buttons).map((b) => b.name), [
+        'EVS',
+        'VAS',
+        'ST',
+        'VOE',
+        'LUC',
+      ]);
+    });
+
+    test('click order starts at the selected server, then DOM order', () {
+      final buttons = verificationServerButtons([
+        {
+          'text': 'EVS',
+          'attrs': {},
+          'inServer': true,
+          'selected': false,
+          'index': 0,
+        },
+        {
+          'text': 'VAS',
+          'attrs': {},
+          'inServer': true,
+          'selected': false,
+          'index': 1,
+        },
+        {
+          'text': 'ST',
+          'attrs': {},
+          'inServer': true,
+          'selected': true,
+          'index': 2,
+        },
+        {
+          'text': 'VOE',
+          'attrs': {},
+          'inServer': true,
+          'selected': false,
+          'index': 3,
+        },
+      ]);
+      expect(verificationServerClickOrder(buttons).map((b) => b.name), [
+        'ST',
+        'EVS',
+        'VAS',
+        'VOE',
+      ]);
+      // No selection marked: first button first.
+      final unselected = verificationServerButtons([
+        {
+          'text': 'VAS',
+          'attrs': {},
+          'inServer': true,
+          'selected': false,
+          'index': 0,
+        },
+        {
+          'text': 'EVS',
+          'attrs': {},
+          'inServer': true,
+          'selected': false,
+          'index': 1,
+        },
+      ]);
+      expect(verificationServerClickOrder(unselected).map((b) => b.name), [
+        'VAS',
+        'EVS',
+      ]);
+    });
+
+    test('SERVER buttons are extracted by data-* attributes', () {
+      final buttons = verificationServerButtons([
+        // data-server names the button even with empty text.
+        {
+          'text': '',
+          'attrs': {'data-server': 'evs'},
+          'inServer': false,
+          'selected': true,
+          'index': 0,
+        },
+        // Short label + data-id line identity inside the row.
+        {
+          'text': 'Server 2',
+          'attrs': {'data-id': 'vas-9'},
+          'inServer': true,
+          'selected': false,
+          'index': 1,
+        },
+        // data-embed identity with a short label.
+        {
+          'text': 'VOE2',
+          'attrs': {'data-embed': 'https://playrandom.click/embed/x'},
+          'inServer': false,
+          'selected': false,
+          'index': 2,
+        },
+        // A data-server URL is a line address, never a label: the
+        // known text wins and no URL reaches diagnostics.
+        {
+          'text': 'LUC',
+          'attrs': {'data-server': 'https://playrandom.click/embed/y?t=secret'},
+          'inServer': true,
+          'selected': false,
+          'index': 3,
+        },
+        // Duplicate identity collapses.
+        {
+          'text': 'EVS',
+          'attrs': {'data-server': 'evs'},
+          'inServer': true,
+          'selected': false,
+          'index': 4,
+        },
+      ]);
+      expect(buttons.map((b) => b.name), ['EVS', 'SERVER2', 'VOE2', 'LUC']);
+      expect(buttons.first.selected, isTrue);
+      expect(
+        verificationServerDiagnostic(
+          servers: buttons.map((b) => b.name),
+          clicked: const ['EVS'],
+          lines: 1,
+        ),
+        'servers=EVS,SERVER2,VOE2,LUC clicked=EVS lines=1',
+      );
+    });
+
+    test('ad iframe hosts never become lines, even embed-shaped', () {
+      for (final url in [
+        'https://go.mayzaent.com/embed/1',
+        'https://pinkyplayground.example/embed/2',
+        'https://go.mnaspm.com/player/3',
+        'https://ads.go.mayzaent.net/stream/4',
+      ]) {
+        expect(verificationIsAdUrl(url), isTrue, reason: url);
+        expect(verificationIsEmbedLine(config, url), isFalse, reason: url);
+      }
+      final lines = verificationEmbedLines(
+        config,
+        [
+          'https://go.mayzaent.com/embed/1',
+          'https://playrandom.click/embed/aaa',
+        ],
+        ['https://pinkyplayground.example/embed/2'],
+        detailUrl: 'https://supjav.com/zh/video/abc-123',
+      );
+      expect(lines, ['https://playrandom.click/embed/aaa']);
+      // Guard never posts ad embeds; Dart scan drops them too.
+      final script = verificationGuardScript(config);
+      expect(script, contains('mayzaent|pinkyplayground|mnaspm'));
+      expect(script, contains("post('embed'"));
+      expect(
+        verificationEmbedUrlsIn(
+          '<iframe src="https://go.mnaspm.com/embed/9"></iframe>'
+          '<iframe src="https://playrandom.click/embed/aaa"></iframe>',
+        ),
+        ['https://playrandom.click/embed/aaa'],
+      );
+    });
+
+    test('SERVER click AJAX text yields embed lines', () {
+      // The click answer carries iframe markup / escaped embed
+      // addresses as response text, not a live iframe yet.
+      expect(
+        verificationEmbedUrlsIn(
+          r'{"html":"<iframe src=\"https:\/\/lk1.supremejav.com\/embed\/b1\"></iframe>"}',
+        ),
+        ['https://lk1.supremejav.com/embed/b1'],
+      );
+      expect(
+        verificationEmbedUrlsIn(
+          'var u="https://rotated.example/embed/xyz?t=1";',
+        ),
+        ['https://rotated.example/embed/xyz?t=1'],
+      );
+      // Relative iframe sources resolve against the detail page.
+      expect(
+        verificationEmbedUrlsIn(
+          '<iframe data-src="/embed/local"></iframe>',
+          baseUrl: 'https://supjav.com/zh/video/abc-123',
+        ),
+        ['https://supjav.com/embed/local'],
+      );
+    });
+
+    test('no SERVER buttons fails fast instead of waiting ~21s', () {
+      // Settled detail page, nothing found: fail at the minimum
+      // poll count once settled, hard cap well under 21s.
+      expect(
+        verificationDetailNoServerFastFail(
+          effectivePolls: verificationDetailNoServerMinPolls,
+          settledPolls: verificationDetailNoServerSettledPolls,
+          hasServers: false,
+          hasLines: false,
+          challenge: false,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationDetailNoServerFastFail(
+          effectivePolls: verificationDetailNoServerMaxPolls,
+          settledPolls: 0,
+          hasServers: false,
+          hasLines: false,
+          challenge: false,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationDetailNoServerMaxPolls * verificationDetailPollMs,
+        lessThan(21000),
+      );
+      // Still loading / buttons present / lines present / real
+      // challenge: never fast-fail.
+      for (final args in [
+        (polls: 4, settled: 3, servers: false, lines: false, challenge: false),
+        (polls: 28, settled: 3, servers: true, lines: false, challenge: false),
+        (polls: 28, settled: 3, servers: false, lines: true, challenge: false),
+        (polls: 28, settled: 3, servers: false, lines: false, challenge: true),
+      ]) {
+        expect(
+          verificationDetailNoServerFastFail(
+            effectivePolls: args.polls,
+            settledPolls: args.settled,
+            hasServers: args.servers,
+            hasLines: args.lines,
+            challenge: args.challenge,
+          ),
+          isFalse,
+        );
+      }
+    });
+
+    test('each SERVER click wait is bounded', () {
+      // New line + brief stability: move on early.
+      expect(
+        verificationServerWaitDone(waitPolls: 3, newLines: 1, settlePolls: 2),
+        isTrue,
+      );
+      expect(
+        verificationServerWaitDone(waitPolls: 3, newLines: 1, settlePolls: 1),
+        isFalse,
+      );
+      // No line: bounded timeout, next server gets its turn.
+      expect(
+        verificationServerWaitDone(
+          waitPolls: verificationServerWaitPolls,
+          newLines: 0,
+          settlePolls: 0,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationServerWaitPolls * verificationDetailPollMs,
+        lessThan(4000),
+      );
+    });
+
+    test('diagnostic format carries names/counts, never full URLs', () {
+      final diag = verificationServerDiagnostic(
+        servers: ['EVS', 'VAS', 'ST', 'VOE', 'LUC'],
+        clicked: ['EVS'],
+        lines: 0,
+      );
+      expect(diag, 'servers=EVS,VAS,ST,VOE,LUC clicked=EVS lines=0');
+      final hostile = verificationServerDiagnostic(
+        servers: ['https://playrandom.click/embed/x?t=secret'],
+        clicked: ['EVS; cookie=cf_clearance=abc'],
+        lines: 2,
+      );
+      expect(hostile, 'servers=- clicked=- lines=2');
+      expect(
+        verificationServerDiagnostic(
+          servers: const [],
+          clicked: const [],
+          lines: 0,
+        ),
+        'servers=- clicked=- lines=0',
+      );
+    });
+
+    test('click script hits only the tagged SERVER button', () {
+      final script = verificationServerClickScript(2);
+      expect(script, contains('[data-dtv-server="2"]'));
+      expect(script, contains('el.click()'));
+      // Anchor default navigation is prevented; the site AJAX
+      // handler still runs and no navigation is triggered by us.
+      expect(script, contains('e.preventDefault()'));
+      expect(script, isNot(contains('location.href =')));
+      expect(script, isNot(contains('location.assign')));
+      final retry = verificationServerClickScript(2, mouseSequence: true);
+      expect(retry, contains('mousedown'));
+      expect(retry, contains('[data-dtv-server="2"]'));
+    });
+
+    test('detail page match ignores canonical prefix changes', () {
+      expect(
+        verificationDetailPageMatches(
+          'https://supjav.com/zh/video/abc-123',
+          'https://supjav.com/zh/video/abc-123/',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationDetailPageMatches(
+          'https://supjav.com/zh/video/abc-123',
+          'https://supjav.com/zh/',
+        ),
+        isFalse,
+      );
+    });
+  });
+
   group('catalog pagination beyond the first pages', () {
     final supjav = humanVerificationConfigs['supjav']!;
     final jable = humanVerificationConfigs['jable']!;
@@ -823,8 +1239,20 @@ void main() {
   group('jable site categories', () {
     final config = humanVerificationConfigs['jable']!;
 
-    test('extracted nav categories dedupe in site order', () {
+    test('only /categories/<slug>/ links become chips, in page order', () {
+      // Chen 2026-12-20: chips showed 新片優先/熱度優先/
+      // Telegram頻道. Sort links reuse the listing paths with a
+      // sort query; Telegram is external. Neither is a category,
+      // and the fixed listings are prepended by the caller, not
+      // harvested.
       final categories = verificationSiteCategories(config, [
+        {
+          'name': '新片優先',
+          'url': 'https://jable.tv/latest-updates/?sort_by=post_date',
+        },
+        {'name': '熱度優先', 'url': 'https://jable.tv/hot/?sort_by=video_viewed'},
+        {'name': 'Telegram頻道', 'url': 'https://t.me/jable'},
+        {'name': 'Telegram頻道', 'url': 'https://jable.tv/categories/telegram/'},
         {'name': '首頁', 'url': 'https://jable.tv/'},
         {'name': '最新影片', 'url': 'https://jable.tv/latest-updates/'},
         {'name': '熱門影片', 'url': 'https://jable.tv/hot/'},
@@ -832,29 +1260,56 @@ void main() {
           'name': '中文字幕',
           'url': 'https://jable.tv/categories/chinese-subtitle/',
         },
-        // Footer repeats and a same-name alias: one chip only.
-        {'name': '最新影片', 'url': 'https://jable.tv/latest-updates/'},
+        {'name': '無碼', 'url': 'https://jable.tv/categories/uncensored/'},
+        {'name': '角色劇情', 'url': 'https://jable.tv/categories/roleplay/'},
+        // A category link carrying a sort query is the sort menu,
+        // not the category entry.
+        {
+          'name': '中文字幕',
+          'url':
+              'https://jable.tv/categories/chinese-subtitle/?sort_by=post_date',
+        },
+        // Footer repeat and external lookalike: one chip only.
         {'name': '中文字幕', 'url': 'https://jable.tv/categories/chinese-subtitle'},
-        {'name': 'Jable', 'url': 'https://jable.tv/categories/jable/'},
         {'name': '外站', 'url': 'https://ads.example/categories/x/'},
       ]);
-      expect(categories.map((c) => c.name).toList(), ['最新影片', '熱門影片', '中文字幕']);
+      expect(categories.map((c) => c.name).toList(), ['中文字幕', '無碼', '角色劇情']);
+      expect(
+        categories.every(
+          (c) =>
+              RegExp(r'^https://jable\.tv/categories/[^/]+/$').hasMatch(c.url),
+        ),
+        isTrue,
+      );
     });
 
     test('too few extracted categories keep the seed', () {
       expect(
         verificationSiteCategories(config, [
           {'name': '最新影片', 'url': 'https://jable.tv/latest-updates/'},
+          {
+            'name': '中文字幕',
+            'url': 'https://jable.tv/categories/chinese-subtitle/',
+          },
         ]),
         isEmpty,
       );
     });
 
-    test('legacy 全部/最新 selection downgrades without error', () {
+    test('legacy and stale-chip selections downgrade without error', () {
       final categories = config.categories;
       expect(verificationResolveCategory(categories, '全部').name, '最新影片');
       expect(verificationResolveCategory(categories, '最新').name, '最新影片');
+      // Stale chips stored by the build that harvested the sort
+      // menu / Telegram link as categories.
+      expect(verificationResolveCategory(categories, '新片優先').name, '最新影片');
+      expect(verificationResolveCategory(categories, '熱度優先').name, '最新影片');
+      expect(
+        verificationResolveCategory(categories, 'Telegram頻道').name,
+        '最新影片',
+      );
       expect(verificationResolveCategory(categories, '熱門影片').name, '熱門影片');
+      expect(verificationResolveCategory(categories, '無碼').name, '無碼');
       expect(verificationResolveCategory(categories, '不存在的分類').name, '最新影片');
     });
   });

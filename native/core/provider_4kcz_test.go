@@ -1289,3 +1289,240 @@ func TestCZResolve403HeaderCombosAndEmbedReferer(t *testing.T) {
 		t.Fatalf("embed referer resolve = %+v, %v", media, err)
 	}
 }
+
+// Regression (Chen, 2026-12-20): 《鬥破蒼穹劇場版雙帝之戰》96 分鐘
+// 顯示共 2 集 1080P-1/1080P-2 — two lines of one movie, not two
+// episodes. Quality/line labels merge into one 正片 chapter with
+// the other line as a playback variant, in either label order and
+// whether they sit in one list or one list per line.
+func TestCZParseDetailMovieQualityLinesMerge(t *testing.T) {
+	id := "movie_bt/movie_bt_series/doupo.html"
+	singleList := `<html><head><meta property="og:title" content="鬥破蒼穹劇場版雙帝之戰 - 厂长资源"></head><body>
+<h1>鬥破蒼穹劇場版雙帝之戰</h1>
+<p>年份：2026 类型：動畫電影</p>
+<div class="ypxingq">厂长专线</div>
+<div class="paly_list_btn">
+<a href="/play/doupo-1-1.html">1080P-1</a>
+<a href="/play/doupo-1-2.html">1080P-2</a>
+</div></body></html>`
+	drama, chapters, err := czParseDetail(singleList, id, czDetailURL(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 1 || chapters[0].Title != "正片" || drama.TotalEpisode != 1 {
+		t.Fatalf("movie chapters = %+v total=%v, want one 正片", chapters, drama.TotalEpisode)
+	}
+	if chapters[0].PageURL != "https://www.4kcz.com/play/doupo-1-1.html" ||
+		len(chapters[0].PlaybackVariants) != 1 ||
+		chapters[0].PlaybackVariants[0] != "https://www.4kcz.com/play/doupo-1-2.html" {
+		t.Fatalf("merged chapter = %+v, want line 2 as variant", chapters[0])
+	}
+	// Reversed label order (1-1080P) and one list per line.
+	twoLists := `<html><head><meta property="og:title" content="範例電影"></head><body>
+<h1>範例電影</h1><p>年份：2026 类型：电影</p>
+<div class="ypxingq">线路一</div>
+<div class="paly_list_btn"><a href="/play/m-1-1.html">1-1080P</a></div>
+<div class="ypxingq">线路二</div>
+<div class="paly_list_btn"><a href="/play/m-2-1.html">1080P-2</a></div>
+</body></html>`
+	_, chapters, err = czParseDetail(twoLists, id, czDetailURL(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 1 || chapters[0].Title != "正片" ||
+		len(chapters[0].PlaybackVariants) != 1 {
+		t.Fatalf("two-list movie chapters = %+v, want one 正片 with variant", chapters)
+	}
+	// Label classification boundaries: episode labels and bare
+	// numbers are never line labels.
+	for label, wantLine := range map[string]bool{
+		"1080P-1": true, "1-1080P": true, "HD中字2": true, "線路1": true,
+		"正片": true, "藍光": true,
+		"第1集": false, "EP1": false, "1": false, "上集": false, "1080P 第1集": false,
+	} {
+		if _, isLine := czQualityLineLabel(label); isLine != wantLine {
+			t.Fatalf("czQualityLineLabel(%q) line=%v, want %v", label, isLine, wantLine)
+		}
+	}
+	if got := czNormalizeEpisodeTitle("1080P 第3集"); got != "第3集" {
+		t.Fatalf("quality prefix not stripped: %q", got)
+	}
+}
+
+// A real multi-episode series must never collapse: episode labels
+// stay, many uniquely numbered quality labels are episodes renamed
+// 第N集, and a mixed list only folds a line label that duplicates
+// an existing episode number.
+func TestCZParseDetailSeriesNotMerged(t *testing.T) {
+	id := "movie_bt/movie_bt_series/series.html"
+	body := `<html><head><meta property="og:title" content="範例長劇"></head><body>
+<h1>範例長劇</h1><p>年份：2026 类型：电视剧</p>
+<div class="paly_list_btn">`
+	for episode := 1; episode <= 12; episode++ {
+		body += `<a href="/play/s-1-` + itoaForTest(episode) + `.html">1080P-` + itoaForTest(episode) + `</a>`
+	}
+	body += `</div></body></html>`
+	drama, chapters, err := czParseDetail(body, id, czDetailURL(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 12 || drama.TotalEpisode != 12 {
+		t.Fatalf("series chapters = %d, want 12 (never collapsed)", len(chapters))
+	}
+	for index, chapter := range chapters {
+		if want := "第" + itoaForTest(index+1) + "集"; chapter.Title != want {
+			t.Fatalf("chapter %d title = %q, want %q", index, chapter.Title, want)
+		}
+	}
+	// Mixed: 第1集/第2集 plus an alternate-line 1080P-1 folds into
+	// episode 1 as a variant; 1080P-3 beyond the episodes keeps
+	// its own chapter as 第3集.
+	mixed := `<html><head><meta property="og:title" content="混合劇"></head><body>
+<h1>混合劇</h1><p>年份：2026 类型：电视剧</p>
+<div class="paly_list_btn">
+<a href="/play/x-1-1.html">第1集</a>
+<a href="/play/x-1-2.html">第2集</a>
+<a href="/play/x-2-1.html">1080P-1</a>
+<a href="/play/x-1-3.html">1080P-3</a>
+</div></body></html>`
+	_, chapters, err = czParseDetail(mixed, id, czDetailURL(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 3 || chapters[0].Title != "第1集" ||
+		len(chapters[0].PlaybackVariants) != 1 ||
+		chapters[0].PlaybackVariants[0] != "https://www.4kcz.com/play/x-2-1.html" ||
+		chapters[2].Title != "第3集" {
+		t.Fatalf("mixed chapters = %+v", chapters)
+	}
+}
+
+func itoaForTest(value int) string {
+	if value < 10 {
+		return string(rune('0' + value))
+	}
+	return string(rune('0'+value/10)) + string(rune('0'+value%10))
+}
+
+// Regression (Chen, 2026-12-20): only the 電視劇 category 404s.
+// Its address forms include the top-level alternates, and homepage
+// discovery derives the aggregate parent from subcategory links
+// when the 電視劇 nav anchor itself is a dropdown "#".
+func TestCZTVCategoryAlternatePathsAndDiscovery(t *testing.T) {
+	addresses, err := czCatalogAddressesFrom(czBaseURL, 1,
+		"movie_bt/movie_bt_series/dianshiju", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(addresses, " ")
+	for _, want := range []string{
+		"https://www.4kcz.com/movie_bt/movie_bt_series/dianshiju",
+		"https://www.4kcz.com/dianshiju",
+		"https://www.4kcz.com/dianshiju.html",
+		"https://www.4kcz.com/movie_bt/movie_bt_series",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("tv addresses = %v, missing %q", addresses, want)
+		}
+	}
+	if alternates := czCategoryAlternatePaths("movie_bt/movie_bt_series/hj"); len(alternates) != 0 {
+		t.Fatalf("non-tv alternates = %v, want none", alternates)
+	}
+	home := `<html><body><header><nav><ul>
+	<li><a href="/zuixindianying">最新电影</a></li>
+	<li><a href="#">电视剧</a><ul>
+	<li><a href="/movie_bt/movie_bt_series/guochanju">国产剧</a></li>
+	<li><a href="/movie_bt/movie_bt_series/mj">美剧</a></li>
+	<li><a href="/movie_bt/movie_bt_series/hj">韩剧</a></li>
+	<li><a href="/movie_bt/movie_bt_series/rj">日剧</a></li>
+	</ul></li></ul></nav></header></body></html>`
+	if got := czDiscoverCategoryPath(home, czBaseURL,
+		"movie_bt/movie_bt_series/dianshiju"); got != "/movie_bt/movie_bt_series" {
+		t.Fatalf("tv parent derivation = %q, want /movie_bt/movie_bt_series", got)
+	}
+	// End to end: rule slug and top-level forms 404, homepage nav
+	// is a dropdown, the derived parent listing serves the cards.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Write([]byte(home))
+		case "/movie_bt/movie_bt_series":
+			w.Write([]byte(czGenericCardFixture))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	downloader := &Downloader{}
+	items, _, err := downloader.fetchCZCatalogFrom(
+		context.Background(), 1, "movie_bt/movie_bt_series/dianshiju", "", server.URL, czTestJar(t))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("tv catalog = %d items, %v; want cards via derived parent", len(items), err)
+	}
+}
+
+// Poster completeness/speed (Chen, 2026-12-20: 分類海報出來但慢）:
+// cards carry every poster candidate (primary + fallbacks) so one
+// dead URL needs no serial detail repair, and an http poster is
+// upgraded to https primary with the http form kept as fallback.
+func TestCZCardCoverCandidatesAndHTTPSUpgrade(t *testing.T) {
+	body := `<html><body>
+<div class="vod-card"><a href="/movie_bt/movie_bt_series/p1.html">
+<img data-original="http://img.example.com/p1.jpg" data-src="https://img2.example.com/p1.jpg" alt="海報電影">
+</a><span class="jidi">HD</span></div>
+</body></html>`
+	items := czParseCards(body, czBaseURL)
+	if len(items) != 1 {
+		t.Fatalf("items = %+v", items)
+	}
+	if cover, _ := items[0].Cover.(string); cover != "https://img.example.com/p1.jpg" {
+		t.Fatalf("cover = %q, want https-upgraded primary", cover)
+	}
+	joined := strings.Join(items[0].CoverCandidates, " ")
+	if !strings.Contains(joined, "http://img.example.com/p1.jpg") ||
+		!strings.Contains(joined, "https://img2.example.com/p1.jpg") {
+		t.Fatalf("cover candidates = %v, want http original + second host", items[0].CoverCandidates)
+	}
+}
+
+// Discovered category paths persist across restarts so a deep
+// category loads in one request instead of re-walking the matrix.
+func TestCZDiscoveredPathsPersist(t *testing.T) {
+	dir := t.TempDir()
+	downloader := &Downloader{cfg: Config{dataDir: dir}}
+	czRememberDiscoveredCategoryPath(czBaseURL,
+		"movie_bt/movie_bt_series/dianshiju", czBaseURL, "/dianshiju")
+	downloader.czPersistDiscoveredPaths()
+	// Simulate a restart: clear the in-memory table, reload from disk.
+	czDiscoveredCategoryPaths.Lock()
+	czDiscoveredCategoryPaths.paths = map[string]string{}
+	czDiscoveredCategoryPaths.loadedFor = ""
+	czDiscoveredCategoryPaths.Unlock()
+	restarted := &Downloader{cfg: Config{dataDir: dir}}
+	restarted.czEnsureDiscoveredPathsLoaded()
+	if got := czDiscoveredCategoryPath(czBaseURL,
+		"movie_bt/movie_bt_series/dianshiju"); got != "https://www.4kcz.com/dianshiju" {
+		t.Fatalf("persisted discovered path = %q", got)
+	}
+}
+
+// A short series typed 電視劇 with quality-numbered labels keeps
+// its episodes; only movies/untyped works merge line labels.
+func TestCZParseDetailShortSeriesQualityLabelsKept(t *testing.T) {
+	id := "movie_bt/movie_bt_series/short.html"
+	body := `<html><head><meta property="og:title" content="短劇集"></head><body>
+<h1>短劇集</h1><p>年份：2026 类型：电视剧</p>
+<div class="paly_list_btn">
+<a href="/play/sh-1-1.html">1080P-1</a>
+<a href="/play/sh-1-2.html">1080P-2</a>
+<a href="/play/sh-1-3.html">1080P-3</a>
+<a href="/play/sh-1-4.html">1080P-4</a>
+</div></body></html>`
+	_, chapters, err := czParseDetail(body, id, czDetailURL(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 4 || chapters[0].Title != "第1集" || chapters[3].Title != "第4集" {
+		t.Fatalf("short series chapters = %+v, want 4 episodes", chapters)
+	}
+}

@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	htmlnet "golang.org/x/net/html"
 )
@@ -87,13 +91,15 @@ var (
 	ddysLineTokenPat = regexp.MustCompile(`(?i)(?:播放源|播放來源|播放来源|線路|线路|line|source|server)\s*[-_#]?\s*[0-9]+`)
 )
 
-// ddysCategories lists the category chips after the host's 全部. There
-// is no 最新 chip: 全部 already loads the latest listing (both mapped
-// to /latest), and Chen confirmed on device (2026-12-20) the two were
-// identical. 熱門 stays — it loads the distinct /hot listing.
+// ddysCategories lists the category chips after the host's 全部,
+// mirroring the site's own navigation （首頁/電影/劇集/綜藝/動漫 →
+// 全部/電影/電視劇/綜藝/動漫）. There is no 最新 chip: 全部 already
+// loads the latest listing (both mapped to /latest), and Chen
+// confirmed on device (2026-12-20) the two were identical. 熱門 is
+// likewise not a site navigation entry, so it is not a chip either
+// (2026-12-20); a stored "hot" selection downgrades to 全部.
 func ddysCategories() []nativeCategory {
 	return []nativeCategory{
-		{ID: "hot", Name: "熱門"},
 		{ID: "movie", Name: "電影"},
 		{ID: "tv", Name: "電視劇"},
 		{ID: "variety", Name: "綜藝"},
@@ -102,10 +108,10 @@ func ddysCategories() []nativeCategory {
 }
 
 func validDDYSCategory(category string) bool {
-	// "latest" is no longer a chip (identical to 全部), but a stored
-	// selection from an older build must keep loading as 全部 instead
-	// of erroring.
-	if category == "" || category == "latest" ||
+	// "latest"/"hot" are no longer chips (the site navigation has
+	// neither), but a stored selection from an older build must keep
+	// loading as 全部 instead of erroring.
+	if category == "" || category == "latest" || category == "hot" ||
 		category == ddysSourceName || category == "低端影视" {
 		// A stored 低端影視 selection from a build that leaked the site
 		// name as a chip downgrades to 全部 instead of erroring.
@@ -328,10 +334,10 @@ func ddysAPICatalogURLForType(base string, page int, category, query, typeSlug s
 		path = "/search"
 		params.Set("q", strings.TrimSpace(query))
 		params.Set("keyword", strings.TrimSpace(query))
-	case category == "latest" || category == "" || category == ddysSourceName || category == "低端影视":
+	case category == "latest" || category == "hot" || category == "" || category == ddysSourceName || category == "低端影视":
+		// Stored 最新/熱門 selections downgrade to 全部 (see
+		// ddysCategories); neither is a site navigation entry.
 		path = "/latest"
-	case category == "hot":
-		path = "/hot"
 	default:
 		path = "/movies"
 		params.Set("type", typeSlug)
@@ -358,10 +364,8 @@ func ddysHTMLCatalogURLForType(base string, page int, category, query, typeSlug 
 	case strings.TrimSpace(query) != "":
 		path = "/search"
 		params.Set("q", strings.TrimSpace(query))
-	case category == "latest" || category == "" || category == ddysSourceName || category == "低端影视":
+	case category == "latest" || category == "hot" || category == "" || category == ddysSourceName || category == "低端影视":
 		path = "/"
-	case category == "hot":
-		path = "/hot"
 	default:
 		path = "/movies"
 		params.Set("type", typeSlug)
@@ -432,12 +436,21 @@ func (d *Downloader) fetchDDYSCatalog(ctx context.Context, page int, category, q
 				record(base, err)
 				continue
 			}
-			if items, more := parseDDYSAPICatalog(body, base, page); len(items) > 0 {
+			if items, more := parseDDYSAPICatalog(body, base, page); items != nil {
+				if len(items) == 0 {
+					// The page answered but every work on it is
+					// netdisk-only: a legitimate empty page, not a
+					// reason to ask mirrors for the same page.
+					return items, more, nil
+				}
 				if query == "" {
 					items = ddysFilterCategoryItems(items, category)
 				}
 				if len(items) > 0 {
-					return items, more, nil
+					// Detail-confirmed netdisk-only works stay out
+					// of catalog and search alike; if that empties
+					// the page it is still this page's result.
+					return d.ddysFilterNetdiskOnly(items), more, nil
 				}
 			}
 			if base == ddysBaseURL && (query != "" || page > 1) {
@@ -467,13 +480,18 @@ func (d *Downloader) fetchDDYSCatalog(ctx context.Context, page int, category, q
 				continue
 			}
 			items := parseDDYSCards(body, base)
+			if items != nil && len(items) == 0 {
+				// Cards answered but every one is netdisk-only.
+				return items, adultCatalogHasMorePages(body, page, 0), nil
+			}
 			if query != "" {
 				items = ddysFilterSearchItems(items, query)
 			} else {
 				items = ddysFilterCategoryItems(items, category)
 			}
 			if len(items) > 0 {
-				return items, adultCatalogHasMorePages(body, page, len(items)), nil
+				return d.ddysFilterNetdiskOnly(items),
+					adultCatalogHasMorePages(body, page, len(items)), nil
 			}
 			// A real page with no (matching) cards is a legitimate
 			// empty result (end of list / no search match), not a
@@ -547,6 +565,10 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 		// may an empty chapter list be reported as "no online
 		// source" instead of a transient failure.
 		sourcesAnswered, htmlAnswered := false, false
+		// apiNetdiskOnly: the API detail document itself marks the
+		// work netdisk-only, which is a verdict even if the sources
+		// document then fails to answer.
+		apiNetdiskOnly := false
 		// needsMoreChapters: a single chapter for a work the API
 		// itself calls multi-episode (or a series/variety type) is
 		// the line-level partial answer Chen saw on 《家族計畫》
@@ -573,6 +595,7 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 			if parsed, ok := parseDDYSAPIDetail(body, base, id); ok {
 				drama, haveDrama = parsed, true
 				chapters = ddysChaptersFromJSON(body, base, id, detailURL)
+				apiNetdiskOnly = ddysDetailBodyNetdiskOnly(body, base, id)
 			}
 		} else {
 			record(base, err)
@@ -613,9 +636,18 @@ func (d *Downloader) fetchDDYSDetail(ctx context.Context, id string) (Drama, []C
 		if haveDrama {
 			if len(chapters) == 0 {
 				chapters = []Chapter{ddysFallbackChapter(id, detailURL)}
-				if sourcesAnswered || htmlAnswered {
+				if sourcesAnswered || htmlAnswered || apiNetdiskOnly {
 					drama = ddysMarkNoOnlineSource(drama)
+					// Detail-confirmed netdisk-only: record the
+					// verdict so catalog/search stop showing the
+					// work (Chen, 2026-12-20). The detail page
+					// itself still opens from favorites/history
+					// with the notice above.
+					d.ddysRecordNetdiskOnly(id)
 				}
+			} else {
+				// Playable again: clear any earlier verdict.
+				d.ddysClearNetdiskOnly(id)
 			}
 			// Poster-pattern extension variants as cover fallbacks:
 			// some titles' poster is .jpg/.png, not .webp, and the
@@ -678,6 +710,462 @@ func ddysMarkNoOnlineSource(drama Drama) Drama {
 	}
 	drama.Intro = drama.Desc
 	return drama
+}
+
+// ---------------------------------------------------------------------------
+// Netdisk-only works (Chen, 2026-12-20: 《陳子昂：劃破唐詩蒼穹的流星》
+// 只有網盤 — a work with no online-play source must not be shown at
+// all, not merely labelled). Three layers, cheapest first, and never
+// a detail request per catalog card:
+//
+//  1. Catalog/search payloads that themselves say so (an explicit
+//     no-online flag, a sources list whose every entry is a netdisk/
+//     download entry, a zero online-line count beside a netdisk
+//     marker, or a 僅網盤 card badge) are excluded at parse time.
+//  2. A work whose detail/sources documents answered but carried no
+//     playable chapter is recorded in a persisted exclusion list;
+//     later catalog/search loads filter it out without re-asking.
+//  3. If a later detail load finds playable chapters again (the site
+//     added a line), the exclusion is cleared — the list is a cache
+//     of a site state, not a permanent ban. Entries also expire
+//     after ddysNetdiskOnlyMaxAge so a stale verdict is re-earned.
+//
+// Detection is deliberately conservative: a netdisk marker alone
+// never excludes (most works carry both), and an unclassifiable
+// sources entry keeps the work. Only positive evidence of "netdisk
+// and nothing online" excludes.
+// ---------------------------------------------------------------------------
+
+const (
+	ddysNetdiskOnlyFileName = "ddys_netdisk_only.json"
+	ddysNetdiskOnlyMaxAge   = 30 * 24 * time.Hour
+	ddysNetdiskOnlyMaxItems = 2000
+)
+
+// ddysNetdiskMarkers are words that only describe download/netdisk
+// resources, never an online-play line.
+var ddysNetdiskMarkers = []string{
+	"網盤", "网盘", "雲盤", "云盘", "下載", "下载", "download", "netdisk",
+	"百度盤", "百度盘", "夸克", "阿里雲盤", "阿里云盘", "迅雷", "磁力",
+	"magnet", "torrent", "種子", "种子",
+}
+
+// ddysOnlineMarkers describe an online-play line/source.
+var ddysOnlineMarkers = []string{
+	"在線播放", "在线播放", "線上播放", "线上播放", "播放源", "播放來源",
+	"播放来源", "線路", "线路", "online", "stream", "hls", "m3u8",
+}
+
+func ddysTextHasAny(text string, markers []string) bool {
+	lower := strings.ToLower(text)
+	for _, marker := range markers {
+		if strings.Contains(lower, strings.ToLower(marker)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ddysExplicitNetdiskOnlyText matches phrases that state outright
+// that only a netdisk resource exists.
+func ddysExplicitNetdiskOnlyText(text string) bool {
+	for _, phrase := range []string{
+		"僅網盤", "仅网盘", "只有網盤", "只有网盘", "僅提供網盤", "仅提供网盘",
+		"僅有網盤", "仅有网盘", "無線上播放", "无在线播放", "沒有線上播放",
+		"没有在线播放", "暫無播放源", "暂无播放源", "無播放源", "无播放源",
+		"netdisk only", "download only",
+	} {
+		if strings.Contains(strings.ToLower(text), strings.ToLower(phrase)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ddysJSONBool reads a boolean-ish field: JSON bool, 0/1 number, or
+// "true"/"false"/"yes"/"no" string. present=false when the field is
+// absent or unreadable, so a missing flag is never read as false.
+func ddysJSONBool(normalized map[string]any, keys ...string) (value, present bool) {
+	for _, key := range keys {
+		raw, ok := normalized[ddysNormalizeKey(key)]
+		if !ok {
+			continue
+		}
+		switch item := raw.(type) {
+		case bool:
+			return item, true
+		case json.Number:
+			if number, err := item.Int64(); err == nil {
+				return number != 0, true
+			}
+		case float64:
+			return item != 0, true
+		case string:
+			switch strings.ToLower(strings.TrimSpace(item)) {
+			case "true", "yes", "1", "是", "有":
+				return true, true
+			case "false", "no", "0", "否", "無", "无":
+				return false, true
+			}
+		}
+	}
+	return false, false
+}
+
+// ddysJSONCount reads an integer count field, reporting presence so
+// an explicit 0 is distinguishable from an absent field.
+func ddysJSONCount(normalized map[string]any, keys ...string) (int, bool) {
+	for _, key := range keys {
+		text := ddysJSONText(normalized[ddysNormalizeKey(key)])
+		if text == "" {
+			continue
+		}
+		if count, err := strconv.Atoi(text); err == nil {
+			return count, true
+		}
+	}
+	return 0, false
+}
+
+// ddysSourceEntryKind classifies one sources-list entry as "online",
+// "netdisk" or "" (unknown). A nested episodes array with any
+// playable-looking URL is online; an entry whose type/name says
+// netdisk, or whose only URL is a netdisk/download URL, is netdisk.
+func ddysSourceEntryKind(entry any, base string) string {
+	switch item := entry.(type) {
+	case string:
+		if ddysIsNetdiskURL(item) || ddysTextHasAny(item, ddysNetdiskMarkers) {
+			return "netdisk"
+		}
+		if resolved := ddysResolveCandidateURL(base, item); resolved != "" &&
+			(ddysIsMediaURL(resolved) || ddysLooksLikePlayTarget(resolved)) {
+			return "online"
+		}
+		return ""
+	case map[string]any:
+		normalized := ddysNormalizedMap(item)
+		label := ddysMapString(normalized,
+			"type", "kind", "source_type", "category", "name", "title",
+			"label", "provider", "flag", "from")
+		if ddysExplicitNetdiskOnlyText(label) {
+			return "netdisk"
+		}
+		rawURL := ddysMapString(normalized,
+			"url", "link", "href", "play_url", "video_url", "stream_url",
+			"m3u8", "file", "src", "source_url", "address", "download_url",
+			"netdisk_url", "pan_url")
+		// Nested episode rows: any playable row makes the line online.
+		for _, key := range []string{"episodes", "episode", "items", "list", "urls", "links"} {
+			if rows, ok := normalized[ddysNormalizeKey(key)].([]any); ok {
+				kind := ""
+				for _, row := range rows {
+					switch ddysSourceEntryKind(row, base) {
+					case "online":
+						return "online"
+					case "netdisk":
+						kind = "netdisk"
+					}
+				}
+				if kind != "" {
+					return kind
+				}
+			}
+		}
+		if rawURL != "" && ddysIsNetdiskURL(rawURL) {
+			return "netdisk"
+		}
+		if ddysTextHasAny(label, ddysNetdiskMarkers) &&
+			!ddysTextHasAny(label, ddysOnlineMarkers) {
+			return "netdisk"
+		}
+		if rawURL != "" {
+			if resolved := ddysResolveCandidateURL(base, rawURL); resolved != "" &&
+				(ddysIsMediaURL(resolved) || ddysLooksLikePlayTarget(resolved) ||
+					ddysEpisodeLabelish(label)) {
+				return "online"
+			}
+		}
+		if ddysTextHasAny(label, ddysOnlineMarkers) {
+			return "online"
+		}
+		return ""
+	}
+	return ""
+}
+
+// ddysObjectNetdiskOnly reports whether a catalog/search movie
+// object positively states it has netdisk resources and no online
+// source. See the layer comment above for the evidence rules.
+func ddysObjectNetdiskOnly(object map[string]any, base string) bool {
+	normalized := ddysNormalizedMap(object)
+	// Explicit "only netdisk" wording in a status/remark field.
+	for _, key := range []string{"status", "remark", "note", "label", "badge", "quality"} {
+		if ddysExplicitNetdiskOnlyText(ddysMapString(normalized, key)) {
+			return true
+		}
+	}
+	netdiskSignal := false
+	if value, present := ddysJSONBool(normalized,
+		"has_netdisk", "has_download", "netdisk_available", "has_pan"); present && value {
+		netdiskSignal = true
+	}
+	if count, present := ddysJSONCount(normalized,
+		"netdisk_count", "download_count", "pan_count"); present && count > 0 {
+		netdiskSignal = true
+	}
+	for _, key := range []string{
+		"netdisk_url", "pan_url", "download_url", "netdisk", "pan", "downloads",
+	} {
+		if ddysMapString(normalized, key) != "" {
+			netdiskSignal = true
+		}
+	}
+	// A sources list carried by the catalog object itself.
+	for _, key := range []string{"sources", "play_sources", "playSources", "lines", "resources"} {
+		rows, ok := normalized[ddysNormalizeKey(key)].([]any)
+		if !ok || len(rows) == 0 {
+			continue
+		}
+		online, netdisk, unknown := 0, 0, 0
+		for _, row := range rows {
+			switch ddysSourceEntryKind(row, base) {
+			case "online":
+				online++
+			case "netdisk":
+				netdisk++
+			default:
+				unknown++
+			}
+		}
+		if online > 0 {
+			return false
+		}
+		if netdisk > 0 && unknown == 0 {
+			return true
+		}
+		if netdisk > 0 {
+			netdiskSignal = true
+		}
+	}
+	// Explicit no-online flags. The unambiguous names stand alone;
+	// the ambiguous ones (playable/online) need a netdisk companion
+	// so a region/VIP flag is never read as netdisk-only.
+	if value, present := ddysJSONBool(normalized,
+		"has_online_source", "has_play_source", "has_online", "has_stream"); present && !value {
+		return true
+	}
+	if value, present := ddysJSONBool(normalized,
+		"playable", "online_available", "can_play", "has_video"); present && !value && netdiskSignal {
+		return true
+	}
+	// Zero online lines beside a netdisk marker. The count alone is
+	// not enough: an unpopulated 0 default must not empty the catalog.
+	if count, present := ddysJSONCount(normalized,
+		"source_count", "line_count", "lines_count", "sources_count",
+		"online_count", "play_count"); present && count == 0 && netdiskSignal {
+		return true
+	}
+	return false
+}
+
+// ddysCardNetdiskOnly reads an HTML catalog card's text: an explicit
+// 僅網盤 phrase, or a 網盤 badge with no line/online marker beside
+// it. Cards normally show title/year/type/score/line-count, so a
+// netdisk word with no line count is the site's netdisk-only badge.
+func ddysCardNetdiskOnly(cardText string) bool {
+	if ddysExplicitNetdiskOnlyText(cardText) {
+		return true
+	}
+	if !ddysTextHasAny(cardText, ddysNetdiskMarkers) {
+		return false
+	}
+	if ddysLinesPattern.MatchString(cardText) ||
+		ddysTextHasAny(cardText, ddysOnlineMarkers) {
+		return false
+	}
+	return true
+}
+
+// ddysNetdiskOnlyStore is the persisted exclusion list: slug →
+// unix time the detail verdict was recorded. It lives beside the
+// Downloader (registry pattern, like route health) so no Downloader
+// struct change is needed; one engine owns one Downloader.
+type ddysNetdiskOnlyStore struct {
+	mu      sync.Mutex
+	loaded  bool
+	entries map[string]int64
+}
+
+var ddysNetdiskOnlyStores sync.Map // map[*Downloader]*ddysNetdiskOnlyStore
+
+func (d *Downloader) ddysNetdiskOnly() *ddysNetdiskOnlyStore {
+	if d == nil {
+		return nil
+	}
+	store, _ := ddysNetdiskOnlyStores.LoadOrStore(d, &ddysNetdiskOnlyStore{
+		entries: map[string]int64{},
+	})
+	return store.(*ddysNetdiskOnlyStore)
+}
+
+func (d *Downloader) ddysNetdiskOnlyPath() string {
+	if d == nil || strings.TrimSpace(d.cfg.dataDir) == "" {
+		return ""
+	}
+	return filepath.Join(d.cfg.dataDir, ddysNetdiskOnlyFileName)
+}
+
+// ddysEnsureNetdiskOnlyLoaded lazily reads the persisted list once;
+// expired or invalid entries are dropped on load.
+func (d *Downloader) ddysEnsureNetdiskOnlyLoaded() *ddysNetdiskOnlyStore {
+	store := d.ddysNetdiskOnly()
+	if store == nil {
+		return nil
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.loaded {
+		return store
+	}
+	store.loaded = true
+	path := d.ddysNetdiskOnlyPath()
+	if path == "" {
+		return store
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return store
+	}
+	var file struct {
+		Version int              `json:"version"`
+		Entries map[string]int64 `json:"entries"`
+	}
+	if json.Unmarshal(body, &file) != nil {
+		return store
+	}
+	cutoff := time.Now().Add(-ddysNetdiskOnlyMaxAge).Unix()
+	for slug, at := range file.Entries {
+		if validDDYSID(slug) && at >= cutoff {
+			store.entries[slug] = at
+		}
+	}
+	return store
+}
+
+// ddysPersistNetdiskOnlyLocked writes the list atomically (tmp +
+// rename, 0600). Best-effort: a failed write keeps the in-memory
+// exclusion for this run. Caller holds store.mu.
+func (d *Downloader) ddysPersistNetdiskOnlyLocked(store *ddysNetdiskOnlyStore) {
+	path := d.ddysNetdiskOnlyPath()
+	if path == "" {
+		return
+	}
+	// Cap the list, evicting the oldest verdicts first.
+	for len(store.entries) > ddysNetdiskOnlyMaxItems {
+		oldest, oldestAt := "", int64(0)
+		for slug, at := range store.entries {
+			if oldest == "" || at < oldestAt {
+				oldest, oldestAt = slug, at
+			}
+		}
+		delete(store.entries, oldest)
+	}
+	body, err := json.Marshal(struct {
+		Version int              `json:"version"`
+		Entries map[string]int64 `json:"entries"`
+	}{Version: 1, Entries: store.entries})
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, body, 0600) != nil {
+		return
+	}
+	if os.Rename(tmp, path) != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// ddysRecordNetdiskOnly records (or refreshes) a detail-confirmed
+// netdisk-only verdict and persists it.
+func (d *Downloader) ddysRecordNetdiskOnly(id string) {
+	id = strings.TrimSpace(id)
+	if !validDDYSID(id) {
+		return
+	}
+	store := d.ddysEnsureNetdiskOnlyLoaded()
+	if store == nil {
+		return
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.entries[id] = time.Now().Unix()
+	d.ddysPersistNetdiskOnlyLocked(store)
+}
+
+// ddysClearNetdiskOnly removes a verdict after a detail load found
+// playable chapters again.
+func (d *Downloader) ddysClearNetdiskOnly(id string) {
+	id = strings.TrimSpace(id)
+	if !validDDYSID(id) {
+		return
+	}
+	store := d.ddysEnsureNetdiskOnlyLoaded()
+	if store == nil {
+		return
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if _, exists := store.entries[id]; exists {
+		delete(store.entries, id)
+		d.ddysPersistNetdiskOnlyLocked(store)
+	}
+}
+
+// ddysIsNetdiskOnly reports whether slug is on the exclusion list
+// (and unexpired).
+func (d *Downloader) ddysIsNetdiskOnly(id string) bool {
+	store := d.ddysEnsureNetdiskOnlyLoaded()
+	if store == nil {
+		return false
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	at, exists := store.entries[strings.TrimSpace(id)]
+	if !exists {
+		return false
+	}
+	if at < time.Now().Add(-ddysNetdiskOnlyMaxAge).Unix() {
+		delete(store.entries, strings.TrimSpace(id))
+		return false
+	}
+	return true
+}
+
+// ddysFilterNetdiskOnly drops exclusion-listed works from a
+// catalog/search page. No per-item request is made.
+func (d *Downloader) ddysFilterNetdiskOnly(items []Drama) []Drama {
+	if len(items) == 0 {
+		return items
+	}
+	store := d.ddysEnsureNetdiskOnlyLoaded()
+	if store == nil {
+		return items
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.entries) == 0 {
+		return items
+	}
+	cutoff := time.Now().Add(-ddysNetdiskOnlyMaxAge).Unix()
+	kept := items[:0:0]
+	for _, item := range items {
+		if at, exists := store.entries[item.SourceID]; exists && at >= cutoff {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
 }
 
 var (
@@ -1208,13 +1696,19 @@ func ddysDramaFromJSONObject(object map[string]any, base string) (Drama, int, bo
 // ddysCollectJSONDramas walks the document collecting candidate movie
 // objects in first-seen order, keeping the richest copy per slug. Nested
 // episode/source/related blocks of a matched movie are not recursed into,
-// so episode rows cannot masquerade as catalog entries.
-func ddysCollectJSONDramas(root any, base string) []Drama {
+// so episode rows cannot masquerade as catalog entries. With
+// excludeNetdiskOnly (catalog/search), a work the payload itself
+// marks netdisk-only is dropped entirely (Chen, 2026-12-20); detail
+// parsing keeps it so a stored favorite still opens with the
+// no-online-source notice.
+func ddysCollectJSONDramas(root any, base string, excludeNetdiskOnly bool) []Drama {
 	type entry struct {
-		drama Drama
-		score int
+		drama   Drama
+		score   int
+		removed bool
 	}
 	positions := map[string]int{}
+	excluded := map[string]bool{}
 	var entries []entry
 	var walk func(value any, depth int)
 	walk = func(value any, depth int) {
@@ -1224,13 +1718,23 @@ func ddysCollectJSONDramas(root any, base string) []Drama {
 		switch item := value.(type) {
 		case map[string]any:
 			if drama, score, ok := ddysDramaFromJSONObject(item, base); ok {
-				if index, exists := positions[drama.SourceID]; exists {
-					if score > entries[index].score {
-						entries[index] = entry{drama: drama, score: score}
+				if excludeNetdiskOnly && ddysObjectNetdiskOnly(item, base) {
+					// Positive netdisk-only evidence in any copy
+					// of the work excludes it, even if a thinner
+					// copy was already collected.
+					excluded[drama.SourceID] = true
+					if index, exists := positions[drama.SourceID]; exists {
+						entries[index].removed = true
 					}
-				} else {
-					positions[drama.SourceID] = len(entries)
-					entries = append(entries, entry{drama: drama, score: score})
+				} else if !excluded[drama.SourceID] {
+					if index, exists := positions[drama.SourceID]; exists {
+						if score > entries[index].score {
+							entries[index] = entry{drama: drama, score: score}
+						}
+					} else {
+						positions[drama.SourceID] = len(entries)
+						entries = append(entries, entry{drama: drama, score: score})
+					}
 				}
 				for key, child := range item {
 					switch ddysNormalizeKey(key) {
@@ -1261,7 +1765,9 @@ func ddysCollectJSONDramas(root any, base string) []Drama {
 	walk(root, 0)
 	items := make([]Drama, 0, len(entries))
 	for _, entry := range entries {
-		items = append(items, entry.drama)
+		if !entry.removed {
+			items = append(items, entry.drama)
+		}
 	}
 	return items
 }
@@ -1309,16 +1815,58 @@ func ddysJSONHasMore(root any, page, itemCount int) bool {
 	return more
 }
 
+// parseDDYSAPICatalog excludes netdisk-only works the payload
+// itself marks. A non-nil empty result means the page answered but
+// every work on it was netdisk-only — a legitimate empty page the
+// caller returns as-is instead of trying mirrors for the same page.
 func parseDDYSAPICatalog(body, base string, page int) ([]Drama, bool) {
 	root, ok := ddysDecodeJSON(body)
 	if !ok {
 		return nil, false
 	}
-	items := ddysCollectJSONDramas(root, base)
+	items := ddysCollectJSONDramas(root, base, true)
 	if len(items) == 0 {
+		if raw := ddysCollectJSONDramas(root, base, false); len(raw) > 0 {
+			return []Drama{}, ddysJSONHasMore(root, page, len(raw))
+		}
 		return nil, false
 	}
 	return items, ddysJSONHasMore(root, page, len(items))
+}
+
+// ddysDetailBodyNetdiskOnly reports whether the API detail document
+// itself marks the requested work netdisk-only (see
+// ddysObjectNetdiskOnly), so the exclusion verdict does not depend
+// on the sources document also answering.
+func ddysDetailBodyNetdiskOnly(body, base, id string) bool {
+	root, ok := ddysDecodeJSON(body)
+	if !ok {
+		return false
+	}
+	found := false
+	var walk func(value any, depth int)
+	walk = func(value any, depth int) {
+		if found || depth > 12 {
+			return
+		}
+		switch item := value.(type) {
+		case map[string]any:
+			if drama, _, isDrama := ddysDramaFromJSONObject(item, base); isDrama &&
+				drama.SourceID == id && ddysObjectNetdiskOnly(item, base) {
+				found = true
+				return
+			}
+			for _, child := range item {
+				walk(child, depth+1)
+			}
+		case []any:
+			for _, child := range item {
+				walk(child, depth+1)
+			}
+		}
+	}
+	walk(root, 0)
+	return found
 }
 
 func parseDDYSAPIDetail(body, base, id string) (Drama, bool) {
@@ -1326,7 +1874,7 @@ func parseDDYSAPIDetail(body, base, id string) (Drama, bool) {
 	if !ok {
 		return Drama{}, false
 	}
-	items := ddysCollectJSONDramas(root, base)
+	items := ddysCollectJSONDramas(root, base, false)
 	for _, item := range items {
 		if item.SourceID == id {
 			return item, true
@@ -2011,6 +2559,10 @@ func ddysCleanCardTitle(title string) string {
 	return strings.TrimSpace(title)
 }
 
+// parseDDYSCards parses catalog/search cards, dropping netdisk-only
+// works the card itself marks （僅網盤 badge, or a 網盤 badge with no
+// line count — Chen, 2026-12-20). A non-nil empty result means cards
+// answered but every one was netdisk-only.
 func parseDDYSCards(body, base string) []Drama {
 	document, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
@@ -2018,6 +2570,7 @@ func parseDDYSCards(body, base string) []Drama {
 	}
 	var items []Drama
 	positions := map[string]int{}
+	excluded := map[string]bool{}
 	anchors := providerHTMLNodes(document, func(node *htmlnet.Node) bool {
 		return node.Type == htmlnet.ElementNode && node.Data == "a"
 	})
@@ -2096,6 +2649,13 @@ func parseDDYSCards(body, base string) []Drama {
 			continue
 		}
 		cardText := providerHTMLText(card)
+		if excluded[slug] || ddysCardNetdiskOnly(cardText) ||
+			ddysExplicitNetdiskOnlyText(providerHTMLAttr(anchor, "title")) {
+			// Netdisk-only card: never shown. A bare poster anchor
+			// for the same slug collected earlier is removed below.
+			excluded[slug] = true
+			continue
+		}
 		cover := ddysCardImage(card, base)
 		poster := ddysPosterURL(slug)
 		var coverCandidates []string
@@ -2157,6 +2717,15 @@ func parseDDYSCards(body, base string) []Drama {
 		if len(items) >= ddysMaxCards {
 			break
 		}
+	}
+	if len(excluded) > 0 {
+		kept := make([]Drama, 0, len(items))
+		for _, item := range items {
+			if !excluded[item.SourceID] {
+				kept = append(kept, item)
+			}
+		}
+		items = kept
 	}
 	return items
 }

@@ -307,6 +307,11 @@ class _SeriesSeasonsCacheEntry {
 class NativeRepository extends AppRepository {
   static final _coverDecoder = CoverDecoder();
   static final _coverPaths = <String, String>{};
+  // In-flight poster downloads by cache key: the same cover is
+  // routinely requested twice at once (grid tile + detail page,
+  // remounted tiles), and each duplicate used to pay a second
+  // native download of the same slow poster.
+  static final _coverInFlight = <String, Future<String>>{};
   NativeRepository({this.background = false, this.testCallOverride});
   final bool background;
 
@@ -459,6 +464,7 @@ class NativeRepository extends AppRepository {
     await _coverDecoder.prepareForCacheClear();
     await _call({'action': 'clearSourceCache'});
     _coverPaths.clear();
+    _coverInFlight.clear();
     _invalidatePureStatus();
     _detailCache.clear();
     _seriesCacheGeneration++;
@@ -473,6 +479,7 @@ class NativeRepository extends AppRepository {
     await _coverDecoder.prepareForCacheClear();
     await _call({'action': 'deleteAllData'});
     _coverPaths.clear();
+    _coverInFlight.clear();
     _invalidatePureStatus();
     _detailCache.clear();
     _seriesCacheGeneration++;
@@ -1806,7 +1813,22 @@ class NativeRepository extends AppRepository {
       _coverPaths.containsKey(_coverCacheKey(drama));
 
   @override
-  Future<String> cover(Drama drama, {bool force = false}) async {
+  Future<String> cover(Drama drama, {bool force = false}) {
+    if (!force) {
+      final pending = _coverInFlight[_coverCacheKey(drama)];
+      if (pending != null) return pending;
+    }
+    late final Future<String> request;
+    request = _cover(drama, force: force).whenComplete(() {
+      if (identical(_coverInFlight[_coverCacheKey(drama)], request)) {
+        _coverInFlight.remove(_coverCacheKey(drama));
+      }
+    });
+    if (!force) _coverInFlight[_coverCacheKey(drama)] = request;
+    return request;
+  }
+
+  Future<String> _cover(Drama drama, {bool force = false}) async {
     final key = _coverCacheKey(drama);
     final known = force ? null : _coverPaths[key];
     if (known != null) {

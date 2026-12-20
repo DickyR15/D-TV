@@ -9,20 +9,30 @@ import (
 
 func TestDDYSCategoriesAndIDValidation(t *testing.T) {
 	categories := ddysCategories()
-	wantIDs := []string{"hot", "movie", "tv", "variety", "anime"}
+	// Mirrors the site navigation 首頁/電影/劇集/綜藝/動漫 (host adds
+	// 全部）: no 最新/熱門 chip (Chen, 2026-12-20).
+	wantIDs := []string{"movie", "tv", "variety", "anime"}
+	wantNames := []string{"電影", "電視劇", "綜藝", "動漫"}
 	if len(categories) != len(wantIDs) {
 		t.Fatalf("categories = %+v", categories)
 	}
 	for index, want := range wantIDs {
-		if categories[index].ID != want {
-			t.Fatalf("category[%d] = %+v, want id %q", index, categories[index], want)
+		if categories[index].ID != want || categories[index].Name != wantNames[index] {
+			t.Fatalf("category[%d] = %+v, want %q/%q", index, categories[index], want, wantNames[index])
 		}
 		if strings.Contains(categories[index].Name, "動畫") {
 			t.Fatalf("category name must use 動漫, got %q", categories[index].Name)
 		}
 	}
-	if categories[4].Name != "動漫" || categories[2].Name != "電視劇" {
-		t.Fatalf("category names = %+v", categories)
+	// A stored 熱門/最新 selection downgrades to 全部 instead of
+	// erroring or loading a non-navigation listing.
+	for _, legacy := range []string{"hot", "latest"} {
+		if got := ddysAPICatalogURL(ddysBaseURL, 1, legacy, ""); !strings.Contains(got, "/api/v1/latest?") {
+			t.Fatalf("legacy %q api url = %q, want /latest downgrade", legacy, got)
+		}
+		if got := ddysHTMLCatalogURL(ddysBaseURL, 1, legacy, ""); got != "https://ddys.io/" {
+			t.Fatalf("legacy %q html url = %q, want homepage downgrade", legacy, got)
+		}
 	}
 	for _, valid := range []string{"", "latest", "hot", "movie", "tv", "variety", "anime"} {
 		if !validDDYSCategory(valid) {
@@ -748,5 +758,147 @@ func TestDDYSRelativeMediaAndNoOnlineMark(t *testing.T) {
 		len(drama.Tags) == 0 || drama.Tags[0] != ddysNoOnlineSourceTag ||
 		!strings.Contains(drama.Desc, ddysNoOnlineSourceTag) {
 		t.Fatalf("marked drama = %+v", drama)
+	}
+}
+
+// Regression (Chen, 2026-12-20): 《陳子昂：劃破唐詩蒼穹的流星》只有
+// 網盤 — a netdisk-only work (no online-play source) must not be
+// shown in catalog/search at all, not merely labelled. The payload
+// itself marking it (sources list all netdisk, explicit flag, zero
+// lines beside a netdisk marker, 僅網盤 badge) excludes it at parse
+// time; a netdisk marker beside an online line keeps the work.
+func TestDDYSNetdiskOnlyCatalogExclusion(t *testing.T) {
+	body := `{"data":{"list":[
+		{"slug":"chen-ziang","title":"陳子昂：劃破唐詩蒼穹的流星","year":2025,"type":"movie",
+		 "sources":[{"name":"網盤資源","url":"https://pan.example.com/s/abc"},
+		            {"type":"download","url":"magnet:?xt=urn:btih:abc"}]},
+		{"slug":"flag-only","title":"旗標網盤片","year":2025,"type":"movie",
+		 "has_online_source":false,"has_netdisk":true},
+		{"slug":"zero-lines","title":"零線路網盤片","year":2025,"type":"movie",
+		 "source_count":0,"netdisk_count":2},
+		{"slug":"badge-only","title":"標籤網盤片","year":2025,"type":"movie",
+		 "remark":"僅網盤"},
+		{"slug":"both-kinds","title":"雙有片","year":2025,"type":"movie","source_count":2,
+		 "sources":[{"name":"播放源1","url":"https://cdn.example.com/a/1.m3u8"},
+		            {"name":"網盤資源","url":"https://pan.example.com/s/xyz"}]},
+		{"slug":"netdisk-plus-unknown","title":"網盤加未知片","year":2025,"type":"movie",
+		 "sources":[{"name":"網盤資源","url":"https://pan.example.com/s/abc"},
+		            {"name":"神秘來源","url":"https://example.com/watch/1"}]},
+		{"slug":"plain","title":"普通片","year":2025,"type":"movie","source_count":3}
+	],"total_pages":2}}`
+	items, more := parseDDYSAPICatalog(body, ddysBaseURL, 1)
+	if !more {
+		t.Fatal("hasMore = false, want true from total_pages")
+	}
+	kept := map[string]bool{}
+	for _, item := range items {
+		kept[item.SourceID] = true
+	}
+	for _, excluded := range []string{"chen-ziang", "flag-only", "zero-lines", "badge-only"} {
+		if kept[excluded] {
+			t.Fatalf("netdisk-only %q still in catalog: %+v", excluded, items)
+		}
+	}
+	for _, want := range []string{"both-kinds", "netdisk-plus-unknown", "plain"} {
+		if !kept[want] {
+			t.Fatalf("playable %q wrongly excluded: %+v", want, items)
+		}
+	}
+	// A page where every work is netdisk-only is a legitimate empty
+	// page (non-nil), not a parse failure that retries mirrors.
+	onlyBody := `{"data":{"list":[
+		{"slug":"chen-ziang","title":"陳子昂","year":2025,"type":"movie",
+		 "has_online_source":false,"has_netdisk":true}],"total_pages":3}}`
+	empty, more := parseDDYSAPICatalog(onlyBody, ddysBaseURL, 1)
+	if empty == nil || len(empty) != 0 || !more {
+		t.Fatalf("all-netdisk page = %v more=%v, want non-nil empty with hasMore", empty, more)
+	}
+	// Detail parsing keeps the work so a stored favorite still opens
+	// with the no-online-source notice.
+	if _, ok := parseDDYSAPIDetail(
+		`{"data":{"slug":"chen-ziang","title":"陳子昂","year":2025,"type":"movie",
+		  "has_online_source":false,"has_netdisk":true}}`,
+		ddysBaseURL, "chen-ziang"); !ok {
+		t.Fatal("detail parse must keep a netdisk-only work")
+	}
+	if !ddysDetailBodyNetdiskOnly(
+		`{"data":{"slug":"chen-ziang","title":"陳子昂","year":2025,"type":"movie",
+		  "has_online_source":false,"has_netdisk":true}}`,
+		ddysBaseURL, "chen-ziang") {
+		t.Fatal("detail body netdisk-only verdict not detected")
+	}
+}
+
+// HTML cards: a 網盤 badge with no line count excludes the card; a
+// card showing both a line count and a netdisk word stays.
+func TestDDYSNetdiskOnlyCardExclusion(t *testing.T) {
+	body := `<html><body><div class="grid">
+		<div class="card"><a href="/movie/chen-ziang" title="陳子昂">
+			<img data-src="https://img.ddys.io/movies/chen-ziang.webp" alt="陳子昂"></a>
+			<div>2025 · 電影 · 網盤</div></div>
+		<div class="card"><a href="/movie/both-kinds" title="雙有片">
+			<img data-src="https://img.ddys.io/movies/both-kinds.webp" alt="雙有片"></a>
+			<div>2025 · 電影 · 2條線路 · 網盤</div></div>
+		<div class="card"><a href="/movie/plain" title="普通片">
+			<img data-src="https://img.ddys.io/movies/plain.webp" alt="普通片"></a>
+			<div>2025 · 電影 · 3條線路</div></div>
+	</div></body></html>`
+	items := parseDDYSCards(body, ddysBaseURL)
+	if len(items) != 2 {
+		t.Fatalf("cards = %+v, want both-kinds + plain only", items)
+	}
+	for _, item := range items {
+		if item.SourceID == "chen-ziang" {
+			t.Fatalf("netdisk-only card still shown: %+v", items)
+		}
+	}
+}
+
+// Detail-confirmed verdicts persist: after recording, catalog/search
+// filtering drops the work across a fresh Downloader (restart), the
+// accumulated catalog cache does not resurrect it, and clearing the
+// verdict (playable again) restores it.
+func TestDDYSNetdiskOnlyExclusionListPersists(t *testing.T) {
+	dir := t.TempDir()
+	downloader := &Downloader{cfg: Config{dataDir: dir}}
+	downloader.ddysRecordNetdiskOnly("chen-ziang")
+	if !downloader.ddysIsNetdiskOnly("chen-ziang") {
+		t.Fatal("recorded verdict not visible")
+	}
+	items := []Drama{
+		{SourceID: "chen-ziang", Title: "陳子昂"},
+		{SourceID: "plain", Title: "普通片"},
+	}
+	if kept := downloader.ddysFilterNetdiskOnly(items); len(kept) != 1 || kept[0].SourceID != "plain" {
+		t.Fatalf("filtered = %+v, want plain only", kept)
+	}
+	// Restart: a new Downloader over the same data dir loads the list.
+	restarted := &Downloader{cfg: Config{dataDir: dir}}
+	if !restarted.ddysIsNetdiskOnly("chen-ziang") {
+		t.Fatal("verdict did not persist across restart")
+	}
+	// The accumulated catalog cache must not resurrect it either.
+	engine := &nativeEngine{
+		downloader:    restarted,
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	engine.catalogs[sourceDDYS] = []nativeDrama{
+		{ID: "ddys:chen-ziang", Source: sourceDDYS, SourceID: "chen-ziang", Title: "陳子昂"},
+		{ID: "ddys:plain", Source: sourceDDYS, SourceID: "plain", Title: "普通片"},
+	}
+	if cached := engine.nativeCached(sourceDDYS); len(cached.Items) != 1 ||
+		cached.Items[0].SourceID != "plain" {
+		t.Fatalf("cached catalog = %+v, want plain only", cached.Items)
+	}
+	if preview := engine.nativeCachedPreview(sourceDDYS); len(preview.Items) != 1 ||
+		preview.Items[0].SourceID != "plain" {
+		t.Fatalf("cached preview = %+v, want plain only", preview.Items)
+	}
+	// Playable again clears the verdict, persisted too.
+	restarted.ddysClearNetdiskOnly("chen-ziang")
+	again := &Downloader{cfg: Config{dataDir: dir}}
+	if again.ddysIsNetdiskOnly("chen-ziang") {
+		t.Fatal("cleared verdict still persisted")
 	}
 }

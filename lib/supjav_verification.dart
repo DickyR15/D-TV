@@ -159,23 +159,39 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     name: 'Jable',
     url: 'https://jable.tv/latest-updates/',
     hosts: ['jable.tv'],
-    // Chen 2026-12-20 (superseding the earlier 全部/最新-only chips):
-    // Jable chips mirror the website's own navigation/categories, in
-    // the site's names and order. The full list is extracted from
-    // the verified page's category links inside the WebView
-    // (verificationSiteCategories) and replaces this seed as soon as
-    // the catalog loads; the seed only covers the first paint and
-    // an extraction miss, and uses only paths evidenced in the Go
-    // provider (latest-updates / hot / categories/chinese-subtitle).
-    // No 全部 chip (the homepage repeats 最新影片) and no site-name
-    // chip; a stored 全部/最新 selection downgrades to the matching
-    // site category instead of erroring.
+    // Chen 2026-12-20: Jable's real categories live at
+    // https://jable.tv/categories/ as /categories/<slug>/ links.
+    // The chip row is 最新影片/熱門影片 (the site's two listings)
+    // followed by those categories in the categories page's own
+    // names/order, extracted inside the verified WebView
+    // (verificationSiteCategories strictly accepts only
+    // /categories/<slug>/ — the sort menu's 新片優先/熱度優先
+    // links reuse the listing paths with a sort query, and the
+    // Telegram/external links are not categories; both previously
+    // leaked into the chip row). This seed only covers the first
+    // paint and an extraction miss, so it lists only categories
+    // evidenced in public indexes, never invented slugs:
+    // chinese-subtitle (Go provider + public tooling),
+    // uncensored (urlscan.io index of jable.tv/categories/
+    // uncensored/), roleplay (yt-dlp's Jable extractor test URL
+    // jable.tv/categories/roleplay/); the 無碼/角色劇情 labels are
+    // the ones public Jable reviews list for those categories.
+    // A stored 全部/最新 or stale sort/Telegram chip selection
+    // downgrades to 最新影片 instead of erroring.
     categories: [
       HumanVerificationCategory('最新影片', 'https://jable.tv/latest-updates/'),
       HumanVerificationCategory('熱門影片', 'https://jable.tv/hot/'),
       HumanVerificationCategory(
         '中文字幕',
         'https://jable.tv/categories/chinese-subtitle/',
+      ),
+      HumanVerificationCategory(
+        '無碼',
+        'https://jable.tv/categories/uncensored/',
+      ),
+      HumanVerificationCategory(
+        '角色劇情',
+        'https://jable.tv/categories/roleplay/',
       ),
     ],
     searchUrlTemplate: 'https://jable.tv/search/?q={q}',

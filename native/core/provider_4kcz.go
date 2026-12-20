@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	htmlstd "html"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -328,12 +331,47 @@ func czCatalogAddressesFrom(base string, page int, category, query string) ([]st
 		add(base + "/" + category + "/page/1")
 		add(base + "/" + category + "/")
 		add(base + "/" + category + "/page/1/")
+		for _, alternate := range czCategoryAlternatePaths(category) {
+			add(base + alternate)
+		}
 		return addresses, nil
 	}
 	add(base + "/" + category + "/page/" + strconv.Itoa(page))
 	add(base + "/" + category + "/page/" + strconv.Itoa(page) + "/")
 	add(base + "/" + category + "?page=" + strconv.Itoa(page))
+	for _, alternate := range czCategoryAlternatePaths(category) {
+		if strings.HasSuffix(alternate, ".html") {
+			continue
+		}
+		add(base + alternate + "/page/" + strconv.Itoa(page))
+	}
 	return addresses, nil
+}
+
+// czCategoryAlternatePaths lists fallback paths for a category
+// whose rule slug is known to 404 on device while its siblings
+// load. Only 電視劇 qualifies (Chen, 2026-12-20: 只剩電視劇分類
+// HTTP 404): its subcategories （國產劇/美劇/韓劇/日劇） load, so
+// the aggregate 電視劇 entry most likely lives elsewhere — the
+// site's other aggregate categories are top-level （最新電影
+// zuixindianying, 番劇 fanju, 豆瓣Top250 dbtop250), hence
+// /dianshiju first, then the .html CMS form, the shallower
+// /movie_bt/dianshiju, and finally the parent listing that the
+// subcategory slugs share. Every form is only accepted when it
+// parses to cards, and homepage discovery still runs before these
+// late forms are reached. Unverified from this WAF-blocked
+// environment; Chen's device is the ground truth.
+func czCategoryAlternatePaths(category string) []string {
+	if strings.TrimSpace(category) == "movie_bt/movie_bt_series/dianshiju" {
+		return []string{
+			"/dianshiju",
+			"/dianshiju/page/1",
+			"/dianshiju.html",
+			"/movie_bt/dianshiju",
+			"/movie_bt/movie_bt_series",
+		}
+	}
+	return nil
 }
 
 // czSearchRelevant reports whether any parsed card title actually
@@ -685,7 +723,7 @@ func czParseCards(body, base string) []Drama {
 	type card struct {
 		id       string
 		title    string
-		cover    string
+		covers   []string
 		remark   string
 		hasImage bool
 	}
@@ -725,7 +763,7 @@ func czParseCards(body, base string) []Drama {
 				}
 			}
 		}
-		cover := czCardCover(anchor, container, base)
+		covers := czCardCoverCandidates(anchor, container, base)
 		remark := czCardRemark(container)
 		title := czCardTitle(anchor, container, image, remark)
 		entry := byID[id]
@@ -737,13 +775,22 @@ func czParseCards(body, base string) []Drama {
 		if entry.title == "" {
 			entry.title = title
 		}
-		if entry.cover == "" {
-			entry.cover = cover
+		for _, cover := range covers {
+			found := false
+			for _, existing := range entry.covers {
+				if existing == cover {
+					found = true
+					break
+				}
+			}
+			if !found && len(entry.covers) < 6 {
+				entry.covers = append(entry.covers, cover)
+			}
 		}
 		if entry.remark == "" {
 			entry.remark = remark
 		}
-		if image != nil || cover != "" {
+		if image != nil || len(covers) > 0 {
 			entry.hasImage = true
 		}
 	}
@@ -753,10 +800,11 @@ func czParseCards(body, base string) []Drama {
 			if entry.title == "" || !accept(entry) {
 				continue
 			}
+			cover, candidates := czCoverWithCandidates(entry.covers)
 			items = append(items, Drama{
 				ID: providerDramaID(sourceCZ, entry.id), Source: sourceCZ, SourceID: entry.id,
 				Title: truncate(entry.title, 512), Name: truncate(entry.title, 512),
-				Cover: entry.cover, CoverURL: entry.cover,
+				Cover: cover, CoverURL: cover, CoverCandidates: candidates,
 				ChannelName: czSourceName, CategoryName: "",
 				Remark: truncate(entry.remark, 128),
 			})
@@ -836,18 +884,20 @@ func czFirstImage(root *htmlnet.Node) *htmlnet.Node {
 	return nil
 }
 
-// czImageURL reads a poster from the lazy-load attribute variants the
-// site family uses, skipping placeholder/loading art so a card never
-// shows a spinner as its cover.
-func czImageURL(image *htmlnet.Node, base string) string {
-	candidates := []string{}
+// czImageURLs reads every poster candidate from the lazy-load
+// attribute variants the site family uses, in priority order,
+// skipping placeholder/loading art so a card never shows a spinner
+// as its cover. Returning all candidates (not just the first) lets
+// cover repair fall back without a per-poster detail fetch.
+func czImageURLs(image *htmlnet.Node, base string) []string {
+	rawCandidates := []string{}
 	for _, attribute := range []string{
 		"data-original", "data-src", "data-lazy-src", "data-lazy",
 		"data-echo", "data-original-src", "data-url", "data-img",
 		"data-poster", "data-bg", "data-background", "data-thumb",
 		"data-image", "data-pic", "data-cover",
 	} {
-		candidates = append(candidates, providerHTMLAttr(image, attribute))
+		rawCandidates = append(rawCandidates, providerHTMLAttr(image, attribute))
 	}
 	for _, attribute := range []string{"srcset", "data-srcset"} {
 		srcset := providerHTMLAttr(image, attribute)
@@ -855,11 +905,13 @@ func czImageURL(image *htmlnet.Node, base string) string {
 			continue
 		}
 		if fields := strings.Fields(strings.ReplaceAll(srcset, ",", " ")); len(fields) > 0 {
-			candidates = append(candidates, fields[0])
+			rawCandidates = append(rawCandidates, fields[0])
 		}
 	}
-	candidates = append(candidates, providerHTMLAttr(image, "src"))
-	for _, raw := range candidates {
+	rawCandidates = append(rawCandidates, providerHTMLAttr(image, "src"))
+	var covers []string
+	seen := map[string]bool{}
+	for _, raw := range rawCandidates {
 		lower := strings.ToLower(strings.TrimSpace(raw))
 		if raw == "" || strings.HasPrefix(lower, "data:") ||
 			strings.Contains(lower, "loading") ||
@@ -873,36 +925,50 @@ func czImageURL(image *htmlnet.Node, base string) string {
 			strings.Contains(lower, "arrow") {
 			continue
 		}
-		if resolved := adultSafeImageURL(base, raw); resolved != "" {
-			return resolved
+		if resolved := adultSafeImageURL(base, raw); resolved != "" && !seen[resolved] {
+			seen[resolved] = true
+			covers = append(covers, resolved)
 		}
 	}
-	return ""
+	return covers
 }
 
 var czBackgroundURLPattern = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+)['"]?\s*\)`)
 
-// czCardCover finds a card's poster wherever the layout puts it: any
-// <img> in the anchor or its container (the first image is often a
-// play/rating overlay or a lazy-load spinner while the poster sits in
-// a later img or a <picture><source>), a background-image style on the
-// anchor/container/descendant, or a data-* poster attribute on the
-// anchor itself. Chen reported many categories showing no posters
-// while playback worked, so a single first-img read is not enough.
-func czCardCover(anchor, container *htmlnet.Node, base string) string {
+// czCardCoverCandidates finds a card's poster candidates wherever
+// the layout puts them: any <img>/<source> in the anchor or its
+// container (the first image is often a play/rating overlay or a
+// lazy-load spinner while the poster sits in a later img or a
+// <picture><source>), a background-image style, or a data-* poster
+// attribute. Chen reported many categories showing no posters while
+// playback worked, so a single first-img read is not enough; the
+// full candidate list also means one dead poster URL no longer
+// costs a serial detail-page repair fetch per card.
+func czCardCoverCandidates(anchor, container *htmlnet.Node, base string) []string {
 	roots := []*htmlnet.Node{anchor}
 	if container != nil && container != anchor {
 		roots = append(roots, container)
+	}
+	var covers []string
+	seen := map[string]bool{}
+	add := func(cover string) {
+		if cover != "" && !seen[cover] && len(covers) < 6 {
+			seen[cover] = true
+			covers = append(covers, cover)
+		}
 	}
 	for _, root := range roots {
 		for _, node := range providerHTMLNodes(root, func(node *htmlnet.Node) bool {
 			return node.Type == htmlnet.ElementNode &&
 				(node.Data == "img" || node.Data == "source")
 		}) {
-			if cover := czImageURL(node, base); cover != "" {
-				return cover
+			for _, cover := range czImageURLs(node, base) {
+				add(cover)
 			}
 		}
+	}
+	if len(covers) > 0 {
+		return covers
 	}
 	for _, root := range roots {
 		for _, node := range providerHTMLNodes(root, func(node *htmlnet.Node) bool {
@@ -914,21 +980,48 @@ func czCardCover(anchor, container *htmlnet.Node, base string) string {
 				"data-cover",
 			} {
 				if raw := providerHTMLAttr(node, attribute); raw != "" {
-					if cover := adultSafeImageURL(base, raw); cover != "" {
-						return cover
-					}
+					add(adultSafeImageURL(base, raw))
 				}
 			}
 			if style := providerHTMLAttr(node, "style"); style != "" {
 				if match := czBackgroundURLPattern.FindStringSubmatch(style); match != nil {
-					if cover := adultSafeImageURL(base, match[1]); cover != "" {
-						return cover
-					}
+					add(adultSafeImageURL(base, match[1]))
 				}
 			}
 		}
 	}
-	return ""
+	return covers
+}
+
+// czCoverWithCandidates picks the primary cover and its fallbacks.
+// An http poster URL is upgraded to https as the primary (the http
+// form costs a redirect leg per poster and can be blocked as mixed
+// content); the original http URL stays as a fallback candidate in
+// case the host truly has no https.
+func czCoverWithCandidates(covers []string) (string, []string) {
+	if len(covers) == 0 {
+		return "", nil
+	}
+	primary := covers[0]
+	var candidates []string
+	seen := map[string]bool{}
+	add := func(candidate string) {
+		if candidate != "" && candidate != primary && !seen[candidate] {
+			seen[candidate] = true
+			candidates = append(candidates, candidate)
+		}
+	}
+	if parsed, err := url.Parse(primary); err == nil && parsed.Scheme == "http" &&
+		parsed.Hostname() != "" && parsed.Hostname() != "localhost" {
+		upgraded := *parsed
+		upgraded.Scheme = "https"
+		primary = upgraded.String()
+		add(covers[0])
+	}
+	for _, cover := range covers[1:] {
+		add(cover)
+	}
+	return primary, candidates
 }
 
 // czCoverCount counts cards that carry a poster URL, so the catalog
@@ -959,17 +1052,33 @@ var czRemarkPattern = regexp.MustCompile(`(?i)(更新至第?[0-9]+[集话話期�
 // jidi/furk classes or the common remark-class variants, falling back
 // to an update-status phrase in the card text.
 func czCardRemark(container *htmlnet.Node) string {
-	for _, keyword := range []string{
+	// Single scan keeping the highest-priority keyword's first
+	// match (the old form rescanned the container per keyword,
+	// which adds up over a full category page).
+	keywords := []string{
 		"jidi", "furk", "remark", "episode", "update", "status",
 		"note", "score", "rating", "year",
-	} {
-		for _, node := range providerHTMLNodes(container, func(node *htmlnet.Node) bool {
-			return node.Type == htmlnet.ElementNode && czClassContains(node, keyword)
-		}) {
+	}
+	bestPriority := len(keywords)
+	best := ""
+	for _, node := range providerHTMLNodes(container, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && providerHTMLAttr(node, "class") != ""
+	}) {
+		class := strings.ToLower(providerHTMLAttr(node, "class"))
+		for priority, keyword := range keywords {
+			if priority >= bestPriority || !strings.Contains(class, keyword) {
+				continue
+			}
 			if text := adultClean(providerHTMLText(node)); text != "" && len([]rune(text)) <= 64 {
-				return text
+				bestPriority, best = priority, text
 			}
 		}
+		if bestPriority == 0 {
+			break
+		}
+	}
+	if best != "" {
+		return best
 	}
 	if match := czRemarkPattern.FindString(providerHTMLText(container)); match != "" {
 		return match
@@ -1146,8 +1255,11 @@ type czCatalogCacheEntry struct {
 // loaded, every deep category failed).
 var czDiscoveredCategoryPaths = struct {
 	sync.Mutex
-	paths map[string]string
+	paths     map[string]string
+	loadedFor string
 }{paths: map[string]string{}}
+
+const czDiscoveredPathsFileName = "cz_discovered_categories.json"
 
 func czDiscoveredCategoryPath(base, category string) string {
 	czDiscoveredCategoryPaths.Lock()
@@ -1168,7 +1280,100 @@ func czRememberDiscoveredCategoryPath(base, category, origin, path string) {
 		strings.TrimRight(origin, "/") + path
 }
 
+// czEnsureDiscoveredPathsLoaded restores persisted discovered
+// category paths once per data directory, so after a restart a
+// deep category goes straight to its real path (one request)
+// instead of re-walking the attempt matrix + discovery burst that
+// makes category loads slow and can trip the WAF (Chen,
+// 2026-12-20: 分類海報出來但慢）. Entries are re-validated on load:
+// only known site hosts (or the key's own base host) and safe
+// category paths survive.
+func (d *Downloader) czEnsureDiscoveredPathsLoaded() {
+	if d == nil || strings.TrimSpace(d.cfg.dataDir) == "" {
+		return
+	}
+	path := filepath.Join(d.cfg.dataDir, czDiscoveredPathsFileName)
+	czDiscoveredCategoryPaths.Lock()
+	if czDiscoveredCategoryPaths.loadedFor == path {
+		czDiscoveredCategoryPaths.Unlock()
+		return
+	}
+	czDiscoveredCategoryPaths.loadedFor = path
+	czDiscoveredCategoryPaths.Unlock()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var file struct {
+		Version int               `json:"version"`
+		Paths   map[string]string `json:"paths"`
+	}
+	if json.Unmarshal(body, &file) != nil {
+		return
+	}
+	czDiscoveredCategoryPaths.Lock()
+	defer czDiscoveredCategoryPaths.Unlock()
+	for key, value := range file.Paths {
+		if len(czDiscoveredCategoryPaths.paths) >= 64 {
+			break
+		}
+		base, category, found := strings.Cut(key, "|")
+		if !found || !validCZCategory(category) || category == "" {
+			continue
+		}
+		parsed, parseErr := url.Parse(value)
+		if parseErr != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
+			parsed.User != nil || parsed.RawQuery != "" {
+			continue
+		}
+		host := strings.ToLower(parsed.Hostname())
+		baseHost := ""
+		if baseURL, baseErr := url.Parse(base); baseErr == nil {
+			baseHost = strings.ToLower(baseURL.Hostname())
+		}
+		if host != baseHost && !czSiteHostAllowed(host) {
+			continue
+		}
+		if czSafeDiscoveredPath(parsed.Path, value) != parsed.Path {
+			continue
+		}
+		if _, exists := czDiscoveredCategoryPaths.paths[key]; !exists {
+			czDiscoveredCategoryPaths.paths[key] = value
+		}
+	}
+}
+
+// czPersistDiscoveredPaths writes the discovered-path table
+// atomically (tmp + rename, 0600). Best-effort.
+func (d *Downloader) czPersistDiscoveredPaths() {
+	if d == nil || strings.TrimSpace(d.cfg.dataDir) == "" {
+		return
+	}
+	czDiscoveredCategoryPaths.Lock()
+	snapshot := make(map[string]string, len(czDiscoveredCategoryPaths.paths))
+	for key, value := range czDiscoveredCategoryPaths.paths {
+		snapshot[key] = value
+	}
+	czDiscoveredCategoryPaths.Unlock()
+	body, err := json.Marshal(struct {
+		Version int               `json:"version"`
+		Paths   map[string]string `json:"paths"`
+	}{Version: 1, Paths: snapshot})
+	if err != nil {
+		return
+	}
+	path := filepath.Join(d.cfg.dataDir, czDiscoveredPathsFileName)
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, body, 0600) != nil {
+		return
+	}
+	if os.Rename(tmp, path) != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
 func (d *Downloader) fetchCZCatalogFrom(ctx context.Context, page int, category, query, base string, jar http.CookieJar) ([]Drama, bool, error) {
+	d.czEnsureDiscoveredPathsLoaded()
 	czCatalogMu.Lock()
 	defer czCatalogMu.Unlock()
 	items, hasMore, err := d.fetchCZCatalogWalk(ctx, page, category, query, base, jar)
@@ -1222,9 +1427,14 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 	irrelevantSeen := 0
 	// A layout variant can parse to cards yet carry almost no poster
 	// URLs (mobile text rows vs the desktop poster grid). Keep the best
-	// such result and spend a few more attempts looking for a layout
+	// such result and spend a couple more attempts looking for a layout
 	// with posters instead of returning a posterless category at once
-	// (Chen: many categories show no posters, playback normal).
+	// (Chen: many categories show no posters, playback normal). The
+	// chase is bounded tight — under a quarter of cards with covers,
+	// at most two extra attempts — because every extra attempt is a
+	// full catalog fetch that delays the category the user is waiting
+	// on (Chen, 2026-12-20: 分類海報出來但慢）; a mostly-postered page
+	// returns immediately and cover repair fills the gaps.
 	var bestPosterless []Drama
 	bestPosterlessHasMore := false
 	posterlessExtra := 0
@@ -1342,7 +1552,14 @@ func (d *Downloader) fetchCZCatalogWalk(ctx context.Context, page int, category,
 			}
 			continue
 		}
-		if czCoverCount(items)*2 < len(items) && posterlessExtra < 4 {
+		// Chase budget: a page with some posters gets two extra
+		// attempts; a page with none at all is a broken layout and
+		// earns a longer chase across host/agent combinations.
+		posterlessLimit := 2
+		if czCoverCount(items) == 0 {
+			posterlessLimit = 6
+		}
+		if czCoverCount(items)*4 < len(items) && posterlessExtra < posterlessLimit {
 			if bestPosterless == nil || czCoverCount(items) > czCoverCount(bestPosterless) {
 				bestPosterless = items
 				bestPosterlessHasMore = czHasMorePages(body, page, len(items))
@@ -1450,7 +1667,12 @@ func (d *Downloader) czTryDiscoveryPages(ctx context.Context, base string, jar h
 			// lives on the parent 電視劇/電影 page, not the homepage.
 			paths = append(paths,
 				"/movie_bt/movie_bt_series/dianshiju",
-				"/movie_bt/movie_bt_series/dyy")
+				"/movie_bt/movie_bt_series/dyy",
+				// The shared parent of the subcategory slugs: its
+				// navigation carries the subcategory links the
+				// aggregate 電視劇/電影 derivation needs, and it may
+				// itself be the aggregate listing.
+				"/movie_bt/movie_bt_series")
 		}
 		for _, path := range paths {
 			if ctx.Err() != nil {
@@ -1549,10 +1771,6 @@ func czDiscoverCategoryPath(body, base, category string) string {
 	if len(aliases) == 0 {
 		return ""
 	}
-	wanted := map[string]bool{}
-	for _, alias := range aliases {
-		wanted[hongguoSearchText(alias)] = true
-	}
 	document, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
 		return ""
@@ -1567,52 +1785,113 @@ func czDiscoverCategoryPath(body, base, category string) string {
 		}
 		return label
 	}
-	// Pass 1: exact label (trailing count tolerated).
-	for _, anchor := range anchors {
-		label := labelOf(anchor)
-		matched := wanted[label]
-		if !matched {
+	findByAliases := func(aliases []string) string {
+		wanted := map[string]bool{}
+		for _, alias := range aliases {
+			wanted[hongguoSearchText(alias)] = true
+		}
+		// Pass 1: exact label (trailing count tolerated).
+		for _, anchor := range anchors {
+			label := labelOf(anchor)
+			matched := wanted[label]
+			if !matched {
+				for alias := range wanted {
+					if strings.HasPrefix(label, alias) &&
+						strings.Trim(label[len(alias):], "0123456789") == "" &&
+						len(label) > len(alias) {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				continue
+			}
+			if path := czSafeDiscoveredPath(providerHTMLAttr(anchor, "href"), base); path != "" {
+				return path
+			}
+		}
+		// Pass 2: label containing the alias with only a short
+		// decoration around it (e.g. 韓劇專區， 熱門韓劇）. 最新電影 must
+		// never satisfy 電影， and a long sentence containing the alias
+		// is not navigation.
+		for _, anchor := range anchors {
+			label := labelOf(anchor)
+			if label == "" || strings.HasPrefix(label, "最新") {
+				continue
+			}
+			matched := false
 			for alias := range wanted {
-				if strings.HasPrefix(label, alias) &&
-					strings.Trim(label[len(alias):], "0123456789") == "" &&
-					len(label) > len(alias) {
+				if strings.Contains(label, alias) &&
+					len([]rune(label)) <= len([]rune(alias))+4 {
 					matched = true
 					break
 				}
 			}
-		}
-		if !matched {
-			continue
-		}
-		if path := czSafeDiscoveredPath(providerHTMLAttr(anchor, "href"), base); path != "" {
-			return path
-		}
-	}
-	// Pass 2: label containing the alias with only a short
-	// decoration around it (e.g. 韓劇專區， 熱門韓劇）. 最新電影 must
-	// never satisfy 電影， and a long sentence containing the alias
-	// is not navigation.
-	for _, anchor := range anchors {
-		label := labelOf(anchor)
-		if label == "" || strings.HasPrefix(label, "最新") {
-			continue
-		}
-		matched := false
-		for alias := range wanted {
-			if strings.Contains(label, alias) &&
-				len([]rune(label)) <= len([]rune(alias))+4 {
-				matched = true
-				break
+			if !matched {
+				continue
+			}
+			if path := czSafeDiscoveredPath(providerHTMLAttr(anchor, "href"), base); path != "" {
+				return path
 			}
 		}
-		if !matched {
-			continue
-		}
-		if path := czSafeDiscoveredPath(providerHTMLAttr(anchor, "href"), base); path != "" {
-			return path
+		return ""
+	}
+	if path := findByAliases(aliases); path != "" {
+		return path
+	}
+	// Aggregate categories （電視劇/電影） are often a dropdown parent
+	// whose own anchor is "#" or javascript:, while the subcategory
+	// anchors carry real paths (Chen, 2026-12-20: only 電視劇 404s,
+	// its subcategories load). Derive the aggregate from the common
+	// parent of at least two subcategory paths; the caller only
+	// accepts it when that page parses to cards.
+	children := czCategoryChildLabels(category)
+	if len(children) == 0 {
+		return ""
+	}
+	var childPaths []string
+	for _, child := range children {
+		if path := findByAliases([]string{child}); path != "" {
+			childPaths = append(childPaths, path)
 		}
 	}
-	return ""
+	if len(childPaths) < 2 {
+		return ""
+	}
+	prefix := strings.Split(strings.Trim(childPaths[0], "/"), "/")
+	for _, path := range childPaths[1:] {
+		segments := strings.Split(strings.Trim(path, "/"), "/")
+		common := 0
+		for common < len(prefix) && common < len(segments) &&
+			prefix[common] == segments[common] {
+			common++
+		}
+		prefix = prefix[:common]
+	}
+	if len(prefix) == 0 {
+		return ""
+	}
+	parent := "/" + strings.Join(prefix, "/")
+	for _, path := range childPaths {
+		if parent == path {
+			return ""
+		}
+	}
+	return parent
+}
+
+// czCategoryChildLabels lists the subcategory navigation labels of
+// an aggregate category, for parent-path derivation when the
+// aggregate's own nav anchor carries no usable href.
+func czCategoryChildLabels(category string) []string {
+	switch strings.TrimSpace(category) {
+	case "movie_bt/movie_bt_series/dianshiju":
+		return []string{"國產劇", "美劇", "韓劇", "日劇"}
+	case "movie_bt/movie_bt_series/dyy":
+		return []string{"華語電影", "歐美電影"}
+	}
+	return nil
 }
 
 // czCategoryDiscovery is the category fallback after the matrix:
@@ -1685,6 +1964,8 @@ func (d *Downloader) czCategoryDiscovery(ctx context.Context, page int, category
 	if !found {
 		return nil, false, false
 	}
+	// Persist so the next app run skips the matrix/discovery burst.
+	d.czPersistDiscoveredPaths()
 	return result, resultHasMore, true
 }
 
@@ -2090,6 +2371,208 @@ func czCleanAnnouncement(value string) string {
 	return strings.TrimSpace(strings.Join(kept, ""))
 }
 
+// czQualityLineWords are label words that name a play line or its
+// quality, never an episode. Longest first so 播放來源 is consumed
+// before 播放源 and 1080p before its digits can be read as a number.
+var czQualityLineWords = []string{
+	"播放來源", "播放来源", "播放源", "廠長專線", "厂长专线", "備用線路",
+	"备用线路", "專線", "专线", "線路", "线路", "藍光", "蓝光", "高清",
+	"超清", "中字", "字幕", "國語", "国语", "粵語", "粤语", "原聲",
+	"原声", "完整版", "劇場版", "剧场版", "正片",
+	"2160p", "1440p", "1080p", "720p", "480p", "360p",
+	"web-dl", "webdl", "source", "server", "line",
+	"fhd", "uhd", "dvd", "4k", "8k", "2k", "hd", "bd", "ts",
+}
+
+// czQualityLineLabel reports whether a chapter label is purely a
+// quality/line label (1080P-1, 1-1080P, HD中字2, 線路1, 正片…) and
+// returns its line number (0 when unnumbered). A label carrying an
+// episode marker （第1集, EP1, 上/下…) or any other word is not a
+// line label, and a bare number ("1") is an episode, not a line.
+func czQualityLineLabel(label string) (int, bool) {
+	label = adultClean(label)
+	if label == "" {
+		return 0, false
+	}
+	rest := strings.ToLower(label)
+	matched := false
+	for _, word := range czQualityLineWords {
+		if strings.Contains(rest, word) {
+			matched = true
+			rest = strings.ReplaceAll(rest, word, " ")
+		}
+	}
+	if !matched {
+		return 0, false
+	}
+	number := 0
+	for _, field := range strings.FieldsFunc(rest, func(r rune) bool {
+		return r == '-' || r == '_' || r == '#' || r == ' ' || r == '·' ||
+			r == '|' || r == '/' || r == '：' || r == ':'
+	}) {
+		value, err := strconv.Atoi(field)
+		if err != nil {
+			return 0, false
+		}
+		number = value
+	}
+	return number, true
+}
+
+var czQualityPrefixPattern = regexp.MustCompile(
+	`(?i)^(?:2160p|1440p|1080p|720p|480p|360p|4k|8k|2k|fhd|uhd|hd|bd|藍光|蓝光|高清|超清|中字)[\s\-_·|/：:]*(第[0-9]+[集话話期回].*)$`)
+
+// czNormalizeEpisodeTitle strips a quality prefix glued onto a real
+// episode label (1080P 第1集 → 第1集） so episode buttons never show
+// the quality as part of the episode name.
+func czNormalizeEpisodeTitle(title string) string {
+	title = adultClean(title)
+	if match := czQualityPrefixPattern.FindStringSubmatch(title); match != nil {
+		return match[1]
+	}
+	return title
+}
+
+// czNormalizeChapters folds quality/line-labelled chapters into the
+// episode they belong to:
+//
+//   - Every chapter is a line label and there are few of them (or
+//     the work is a movie/劇場版）: one 正片 chapter, the other lines
+//     as playback variants. This is Chen's 《鬥破蒼穹劇場版》case
+//     (1080P-1/1080P-2 = two lines, not two episodes).
+//   - Every chapter is a line label but there are many with unique
+//     numbers: those numbers are episode numbers in disguise, so
+//     the chapters stay separate, renamed 第N集 — a real series is
+//     never collapsed into one chapter.
+//   - Mixed labels: a line-labelled chapter whose number duplicates
+//     an existing episode （第1集 beside 1080P-1) is that episode's
+//     alternate line and merges into it as a variant; a number
+//     beyond the existing episodes keeps its own chapter, renamed
+//     第N集. An unnumbered line label （正片/HD) keeps its chapter,
+//     renamed 正片.
+//
+// Chapter IDs/episode numbers are reassigned by final position so
+// they stay unique and sequential after any merge.
+func czNormalizeChapters(chapters []Chapter, id, kind, title string) []Chapter {
+	if len(chapters) == 0 {
+		return chapters
+	}
+	for index := range chapters {
+		chapters[index].Title = czNormalizeEpisodeTitle(chapters[index].Title)
+	}
+	type labelled struct {
+		number int
+		isLine bool
+	}
+	labels := make([]labelled, len(chapters))
+	lineCount := 0
+	for index, chapter := range chapters {
+		number, isLine := czQualityLineLabel(chapter.Title)
+		labels[index] = labelled{number: number, isLine: isLine}
+		if isLine {
+			lineCount++
+		}
+	}
+	mergeInto := func(target *Chapter, other Chapter) {
+		seen := map[string]bool{target.PageURL: true}
+		for _, variant := range target.PlaybackVariants {
+			seen[variant] = true
+		}
+		for _, candidate := range append([]string{other.PageURL}, other.PlaybackVariants...) {
+			if candidate != "" && !seen[candidate] {
+				seen[candidate] = true
+				target.PlaybackVariants = append(target.PlaybackVariants, candidate)
+			}
+		}
+	}
+	movieLike := strings.Contains(kind, "電影") || strings.Contains(kind, "电影") ||
+		strings.Contains(kind, "劇場版") || strings.Contains(kind, "剧场版") ||
+		strings.Contains(title, "劇場版") || strings.Contains(title, "剧场版")
+	// A series-typed work's numbered quality labels are its
+	// episodes even when there are only a few; merging is for
+	// movies and untyped works.
+	seriesLike := !movieLike && (strings.Contains(kind, "電視劇") ||
+		strings.Contains(kind, "电视剧") || strings.Contains(kind, "國產劇") ||
+		strings.Contains(kind, "国产剧") || strings.Contains(kind, "美劇") ||
+		strings.Contains(kind, "美剧") || strings.Contains(kind, "韓劇") ||
+		strings.Contains(kind, "韩剧") || strings.Contains(kind, "日劇") ||
+		strings.Contains(kind, "日剧") || strings.Contains(kind, "連載") ||
+		strings.Contains(kind, "连载") || strings.Contains(kind, "綜藝") ||
+		strings.Contains(kind, "综艺"))
+	switch {
+	case lineCount == len(chapters) && (movieLike || (!seriesLike && len(chapters) <= 6)):
+		merged := chapters[0]
+		merged.Title = "正片"
+		for _, other := range chapters[1:] {
+			mergeInto(&merged, other)
+		}
+		chapters = []Chapter{merged}
+	case lineCount == len(chapters):
+		// Many uniquely numbered line labels are episodes.
+		seen := map[int]bool{}
+		unique := true
+		for _, label := range labels {
+			if label.number <= 0 || seen[label.number] {
+				unique = false
+			}
+			seen[label.number] = true
+		}
+		if unique {
+			for index := range chapters {
+				chapters[index].Title = fmt.Sprintf("第%d集", labels[index].number)
+			}
+		} else {
+			// Repeated numbers across lines: position within the
+			// list is the episode, as with 低端影視 flat line lists.
+			for index := range chapters {
+				chapters[index].Title = fmt.Sprintf("第%d集", index+1)
+			}
+		}
+	case lineCount > 0:
+		episodeNumbers := map[int]int{} // episode number → chapter index
+		for index, chapter := range chapters {
+			if labels[index].isLine {
+				continue
+			}
+			// The episode number comes from the label itself
+			// （第5集）, not the list position.
+			if number := ikanbotEpisodeOrder(chapter.Title, 0); number > 0 {
+				if _, exists := episodeNumbers[number]; !exists {
+					episodeNumbers[number] = index
+				}
+			}
+		}
+		removed := map[int]bool{}
+		for index := range chapters {
+			if !labels[index].isLine {
+				continue
+			}
+			if target, exists := episodeNumbers[labels[index].number]; exists && labels[index].number > 0 {
+				mergeInto(&chapters[target], chapters[index])
+				removed[index] = true
+			} else if labels[index].number > 0 {
+				chapters[index].Title = fmt.Sprintf("第%d集", labels[index].number)
+			} else {
+				chapters[index].Title = "正片"
+			}
+		}
+		if len(removed) > 0 {
+			kept := make([]Chapter, 0, len(chapters)-len(removed))
+			for index, chapter := range chapters {
+				if !removed[index] {
+					kept = append(kept, chapter)
+				}
+			}
+			chapters = kept
+		}
+	}
+	for index := range chapters {
+		chapters[index].ID = providerChapterID(sourceCZ, id, strconv.Itoa(index+1))
+		chapters[index].CurrentEpisode = rawEpisode(index + 1)
+	}
+	return chapters
+}
+
 func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 	if !validCZID(id) {
 		return Drama{}, nil, errors.New("廠長資源作品識別碼無效")
@@ -2117,21 +2600,34 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 	if title == "" {
 		return Drama{}, nil, errors.New("廠長資源詳情頁缺少作品標題")
 	}
-	cover := ""
-	if raw := adultMetaValue(body, "og:image"); raw != "" {
-		cover = adultSafeImageURL(pageURL, raw)
-	}
-	if cover == "" {
-		for _, image := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
-			return node.Type == htmlnet.ElementNode && node.Data == "img" &&
-				providerHTMLAttr(node, "data-original") != ""
-		}) {
-			if resolved := adultSafeImageURL(pageURL, providerHTMLAttr(image, "data-original")); resolved != "" {
-				cover = resolved
-				break
-			}
+	// Collect every poster candidate (og:image first, then page
+	// <img> lazy-load variants) so a dead primary falls back
+	// without another fetch.
+	var coverCandidates []string
+	seenCover := map[string]bool{}
+	addCover := func(raw string) {
+		if resolved := adultSafeImageURL(pageURL, raw); resolved != "" &&
+			!seenCover[resolved] && len(coverCandidates) < 6 {
+			seenCover[resolved] = true
+			coverCandidates = append(coverCandidates, resolved)
 		}
 	}
+	addCover(adultMetaValue(body, "og:image"))
+	for _, image := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "img"
+	}) {
+		// Related-title posters carry another title in alt; only
+		// this work's poster (alt matching the title, or no alt)
+		// may act as a fallback.
+		if alt := adultClean(providerHTMLAttr(image, "alt")); alt != "" &&
+			!strings.Contains(title, alt) && !strings.Contains(alt, title) {
+			continue
+		}
+		for _, candidate := range czImageURLs(image, pageURL) {
+			addCover(candidate)
+		}
+	}
+	cover, coverFallbacks := czCoverWithCandidates(coverCandidates)
 	intro := ""
 	if node := providerHTMLFirstClass(document, "yp_context"); node != nil {
 		intro = czCleanAnnouncement(adultClean(providerHTMLText(node)))
@@ -2192,7 +2688,7 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 		ID: providerDramaID(sourceCZ, id), Source: sourceCZ, SourceID: id,
 		Title: truncate(title, 512), Name: truncate(title, 512),
 		Desc: truncate(intro, 12000), Intro: truncate(intro, 12000),
-		Cover: cover, CoverURL: cover,
+		Cover: cover, CoverURL: cover, CoverCandidates: coverFallbacks,
 		ChannelName: czSourceName, CategoryName: czKindCategoryName(kind),
 		TypeName: truncate(kind, 128), OnlineDate: truncate(online, 64),
 		Tags: tags,
@@ -2283,29 +2779,12 @@ func czParseDetail(body, id, pageURL string) (Drama, []Chapter, error) {
 			}
 		}
 	}
-	// Movie line labels such as 1-1080P/2-1080P are alternate lines of
-	// one work, not episodes (same defect as 低端影視 播放源1/2/3).
-	if len(chapters) > 1 {
-		lineLabel := regexp.MustCompile(`(?i)^[0-9]+\s*[-_ ]\s*(1080p|720p|480p|4k|hd|bd|ts)$`)
-		allLines := true
-		for _, chapter := range chapters {
-			if !lineLabel.MatchString(strings.TrimSpace(chapter.Title)) {
-				allLines = false
-				break
-			}
-		}
-		if allLines {
-			merged := chapters[0]
-			merged.Title = "正片"
-			for _, other := range chapters[1:] {
-				merged.PlaybackVariants = append(
-					merged.PlaybackVariants, other.PageURL)
-				merged.PlaybackVariants = append(
-					merged.PlaybackVariants, other.PlaybackVariants...)
-			}
-			chapters = []Chapter{merged}
-		}
-	}
+	// Quality/line labels (1080P-1/1080P-2, 1-1080P, HD-2, 線路1…)
+	// are alternate lines of one work, not episodes (Chen,
+	// 2026-12-20: 《鬥破蒼穹劇場版雙帝之戰》96 分鐘顯示共 2 集
+	// 1080P-1/1080P-2). Normalize/merge them without ever collapsing
+	// a real multi-episode series.
+	chapters = czNormalizeChapters(chapters, id, kind, title)
 	drama.TotalEpisode = len(chapters)
 	drama.EpisodeCount = len(chapters)
 	drama.EpisodesVerified = true

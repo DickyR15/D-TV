@@ -166,21 +166,21 @@ class DramaCover extends StatelessWidget {
             ),
           if (showGradient)
             Positioned.fill(
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.center,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.black.withValues(alpha: .78),
-                    ],
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.center,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.transparent,
+                        Colors.black.withValues(alpha: .78),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
           if (showEpisodeBadge &&
               (drama.badge.isNotEmpty || drama.canShowEpisodeCount))
             Positioned(
@@ -238,14 +238,21 @@ class CachedCoverImage extends StatefulWidget {
 /// Coordinates poster downloads so background grids do not compete with
 /// detail-page navigation and playback. Priority covers may still load while
 /// background requests are paused.
-typedef _CoverRequest = ({VoidCallback start, bool priority});
+typedef _CoverRequest = ({VoidCallback start, bool priority, bool extraLane});
 
 class CoverRequestScheduler {
   // Match the official app's six-way poster loading so the first visible
   // screen is not unnecessarily serialized on slower Android TV hardware.
   static const _limit = 6;
+  // 廠長資源 (4kcz) posters come from a slow host and a category
+  // grid paints one row at a time at six-way concurrency (Chen
+  // 2026-12-20). It gets its own extra lane of the same width
+  // that does not consume the shared slots, so other sources keep
+  // exactly their previous concurrency.
+  static const _extraLaneLimit = 6;
   static final Queue<_CoverRequest> _waiting = Queue<_CoverRequest>();
   static var _running = 0;
+  static var _extraRunning = 0;
   static var _backgroundPauseCount = 0;
 
   static bool get backgroundPaused => _backgroundPauseCount > 0;
@@ -259,8 +266,12 @@ class CoverRequestScheduler {
     _drain();
   }
 
-  static void add(VoidCallback start, {bool priority = false}) {
-    _waiting.addLast((start: start, priority: priority));
+  static void add(
+    VoidCallback start, {
+    bool priority = false,
+    bool extraLane = false,
+  }) {
+    _waiting.addLast((start: start, priority: priority, extraLane: extraLane));
     _drain();
   }
 
@@ -272,39 +283,50 @@ class CoverRequestScheduler {
       ..addAll(retained);
   }
 
-  static _CoverRequest? _takeNext() {
-    if (_waiting.isEmpty) return null;
-    if (_backgroundPauseCount == 0) return _waiting.removeFirst();
-
-    // While playback/detail is active, preserve FIFO order among priority
-    // requests but leave ordinary background work queued until playback ends.
-    _CoverRequest? nextPriority;
-    for (final entry in _waiting) {
-      if (entry.priority) {
-        nextPriority = entry;
-        break;
-      }
-    }
-    if (nextPriority == null) return null;
-    _waiting.remove(nextPriority);
-    return nextPriority;
+  static bool _eligible(_CoverRequest entry) {
+    // While playback/detail is active, only priority requests run;
+    // ordinary background work stays queued until playback ends.
+    if (_backgroundPauseCount > 0 && !entry.priority) return false;
+    return entry.extraLane
+        ? _extraRunning < _extraLaneLimit
+        : _running < _limit;
   }
 
-  static Future<String> run(Future<String> Function() request) async {
+  static Future<String> run(
+    Future<String> Function() request, {
+    bool extraLane = false,
+  }) async {
     try {
       return await request();
     } finally {
-      _running--;
+      if (extraLane) {
+        _extraRunning--;
+      } else {
+        _running--;
+      }
       _drain();
     }
   }
 
   static void _drain() {
-    while (_running < _limit && _waiting.isNotEmpty) {
-      final entry = _takeNext();
-      if (entry == null) return;
-      _running++;
-      entry.start();
+    while (_waiting.isNotEmpty) {
+      // FIFO among eligible entries: a full lane never blocks the
+      // other lane's queue behind it.
+      _CoverRequest? next;
+      for (final entry in _waiting) {
+        if (_eligible(entry)) {
+          next = entry;
+          break;
+        }
+      }
+      if (next == null) return;
+      _waiting.remove(next);
+      if (next.extraLane) {
+        _extraRunning++;
+      } else {
+        _running++;
+      }
+      next.start();
     }
   }
 }
@@ -336,9 +358,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   @override
   void initState() {
     super.initState();
-    _coverRevision = widget.repository.catalogUpdates.coverRevision(
-      _dramaId,
-    );
+    _coverRevision = widget.repository.catalogUpdates.coverRevision(_dramaId);
     widget.repository.catalogUpdates.addListener(_metadataChanged);
     _request();
   }
@@ -352,16 +372,24 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     _file = null;
     // Schedule uncached posters immediately. The request scheduler already
     // limits concurrent network/decode work, so a per-poster timer only adds
-    // latency to the first visible row.
+    // latency to the first visible row. The placeholder (icon +
+    // title) paints first; the poster swaps in when it lands.
     _delay = Timer(
       Duration.zero,
-      () => CoverRequestScheduler.add(_start, priority: widget.priority),
+      () => CoverRequestScheduler.add(
+        _start,
+        priority: widget.priority,
+        extraLane: widget.drama.source == '4kcz',
+      ),
     );
   }
 
   void _start() {
     final drama = widget.drama;
-    final file = CoverRequestScheduler.run(() => widget.repository.cover(drama));
+    final file = CoverRequestScheduler.run(
+      () => widget.repository.cover(drama),
+      extraLane: drama.source == '4kcz',
+    );
     setState(() {
       _file = file;
     });
@@ -388,17 +416,13 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       _failedPath = null;
       _autoRetries = 0;
       _autoRetryTimer?.cancel();
-      _coverRevision = widget.repository.catalogUpdates.coverRevision(
-        _dramaId,
-      );
+      _coverRevision = widget.repository.catalogUpdates.coverRevision(_dramaId);
       _request();
     }
   }
 
   void _metadataChanged() {
-    final revision = widget.repository.catalogUpdates.coverRevision(
-      _dramaId,
-    );
+    final revision = widget.repository.catalogUpdates.coverRevision(_dramaId);
     if (revision == _coverRevision) return;
     _coverRevision = revision;
     _retryOnFailure = true;
@@ -494,10 +518,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
             style: IconButton.styleFrom(
               backgroundColor: colors.surface.withValues(alpha: .72),
             ),
-            icon: Icon(
-              Icons.refresh_rounded,
-              color: colors.onSurfaceVariant,
-            ),
+            icon: Icon(Icons.refresh_rounded, color: colors.onSurfaceVariant),
           ),
         ),
       ],
@@ -576,6 +597,7 @@ class DramaTile extends StatelessWidget {
   final bool? selected;
   final VoidCallback? onMore;
   final VoidCallback? onLongPress;
+
   /// Padding around a TV focus target; can match custom poster grids.
   final EdgeInsets remotePadding;
 
@@ -647,7 +669,10 @@ class DramaTile extends StatelessWidget {
                       border: Border.all(color: const Color(0x66FFFFFF)),
                     ),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
                       child: Text(
                         statusBadge!,
                         maxLines: 1,
@@ -656,7 +681,9 @@ class DramaTile extends StatelessWidget {
                           color: Colors.white,
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
+                          shadows: [
+                            Shadow(color: Colors.black54, blurRadius: 4),
+                          ],
                         ),
                       ),
                     ),
@@ -708,7 +735,9 @@ class DramaTile extends StatelessWidget {
           child: SizedBox(
             height: subtitleHeight(context),
             child: Text(
-              subtitle != null ? uiTraditional(subtitle!) : uiDramaCategory(drama.source, drama.category),
+              subtitle != null
+                  ? uiTraditional(subtitle!)
+                  : uiDramaCategory(drama.source, drama.category),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -818,27 +847,22 @@ class StatusPanel extends StatelessWidget {
 }
 
 SliverGridDelegate dramaGridDelegate(BuildContext context, double width) {
-  final (columns, spacing, mainSpacing) =
-      switch (AppLayout.formFactorOf(context)) {
-        FormFactor.phone => (3, 10.0, 22.0),
-        FormFactor.pad => (
-          (width / 180).floor().clamp(4, 9).toInt(),
-          18.0,
-          22.0,
-        ),
-        FormFactor.window => (
-          ((width + 18) / 178).floor() < 2
-              ? 2
-              : ((width + 18) / 178).floor(),
-          18.0,
-          24.0,
-        ),
-        FormFactor.television => (
-          ((width + 20) / 120).floor().clamp(3, 8).toInt(),
-          20.0,
-          24.0,
-        ),
-      };
+  final (columns, spacing, mainSpacing) = switch (AppLayout.formFactorOf(
+    context,
+  )) {
+    FormFactor.phone => (3, 10.0, 22.0),
+    FormFactor.pad => ((width / 180).floor().clamp(4, 9).toInt(), 18.0, 22.0),
+    FormFactor.window => (
+      ((width + 18) / 178).floor() < 2 ? 2 : ((width + 18) / 178).floor(),
+      18.0,
+      24.0,
+    ),
+    FormFactor.television => (
+      ((width + 20) / 120).floor().clamp(3, 8).toInt(),
+      20.0,
+      24.0,
+    ),
+  };
   final tileWidth = (width - (columns - 1) * spacing) / columns;
   return SliverGridDelegateWithFixedCrossAxisCount(
     crossAxisCount: columns,
@@ -852,7 +876,6 @@ String formatPosition(double seconds) {
   final value = seconds.isFinite ? seconds.toInt().clamp(0, 999999) : 0;
   return '${value ~/ 60}:${(value % 60).toString().padLeft(2, '0')}';
 }
-
 
 /// Bottom-centred D-TV branded message used by the TV exit prompt and settings.
 void showDtvToast(
@@ -912,10 +935,10 @@ class DtvBrandMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        width: size,
-        height: size,
-        child: CustomPaint(painter: const _DtvBrandMarkPainter()),
-      );
+    width: size,
+    height: size,
+    child: CustomPaint(painter: const _DtvBrandMarkPainter()),
+  );
 }
 
 class _DtvBrandMarkPainter extends CustomPainter {
@@ -933,16 +956,40 @@ class _DtvBrandMarkPainter extends CustomPainter {
     final outer = Path()
       ..moveTo(side * .18, side * .10)
       ..lineTo(side * .50, side * .10)
-      ..cubicTo(side * .81, side * .10, side * .92, side * .30,
-          side * .92, side * .50)
-      ..cubicTo(side * .92, side * .70, side * .81, side * .90,
-          side * .50, side * .90)
+      ..cubicTo(
+        side * .81,
+        side * .10,
+        side * .92,
+        side * .30,
+        side * .92,
+        side * .50,
+      )
+      ..cubicTo(
+        side * .92,
+        side * .70,
+        side * .81,
+        side * .90,
+        side * .50,
+        side * .90,
+      )
       ..lineTo(side * .18, side * .90)
-      ..cubicTo(side * .14, side * .90, side * .12, side * .87,
-          side * .12, side * .82)
+      ..cubicTo(
+        side * .14,
+        side * .90,
+        side * .12,
+        side * .87,
+        side * .12,
+        side * .82,
+      )
       ..lineTo(side * .12, side * .18)
-      ..cubicTo(side * .12, side * .13, side * .14, side * .10,
-          side * .18, side * .10)
+      ..cubicTo(
+        side * .12,
+        side * .13,
+        side * .14,
+        side * .10,
+        side * .18,
+        side * .10,
+      )
       ..close();
 
     canvas.saveLayer(rect, Paint());
@@ -972,10 +1019,22 @@ class _DtvBrandMarkPainter extends CustomPainter {
     final inner = Path()
       ..moveTo(side * .34, side * .27)
       ..lineTo(side * .49, side * .27)
-      ..cubicTo(side * .65, side * .27, side * .72, side * .38,
-          side * .72, side * .50)
-      ..cubicTo(side * .72, side * .63, side * .65, side * .73,
-          side * .49, side * .73)
+      ..cubicTo(
+        side * .65,
+        side * .27,
+        side * .72,
+        side * .38,
+        side * .72,
+        side * .50,
+      )
+      ..cubicTo(
+        side * .72,
+        side * .63,
+        side * .65,
+        side * .73,
+        side * .49,
+        side * .73,
+      )
       ..lineTo(side * .34, side * .73)
       ..close();
     canvas.drawPath(inner, Paint()..blendMode = BlendMode.clear);
@@ -983,8 +1042,14 @@ class _DtvBrandMarkPainter extends CustomPainter {
     final bevel = Path()
       ..moveTo(side * .19, side * .13)
       ..lineTo(side * .49, side * .13)
-      ..cubicTo(side * .68, side * .13, side * .79, side * .20,
-          side * .85, side * .33);
+      ..cubicTo(
+        side * .68,
+        side * .13,
+        side * .79,
+        side * .20,
+        side * .85,
+        side * .33,
+      );
     canvas.drawPath(
       bevel,
       Paint()
