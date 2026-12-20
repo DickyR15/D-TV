@@ -808,7 +808,7 @@ void main() {
     });
     expect(drama.category, '連續劇');
   });
-  test('2026-12-20 general batch keeps fixed menus, ddmf/haopian deleted', () {
+  test('2026-12-20 general batch keeps fixed menus, ddmf/haopian/SA deleted', () {
     // 蛋蛋魔法 deleted outright (Chen 2026-12-20): retired identity
     // only, never a primary/catalog entry.
     expect(SourceSite.isLegacyRecordOnly('ddmf'), isTrue);
@@ -823,6 +823,14 @@ void main() {
     );
     expect(SourceSite.byId('haopian').name, '好片嚴選');
     expect(SourceSite.byId('haopian').pagedSearch, isFalse);
+    // SA影視 deleted outright 2026-12-21 (Chen): retired identity
+    // only, never a primary/catalog/search entry; old cached
+    // categories/chips never resurrect.
+    expect(SourceSite.isLegacyRecordOnly('sa'), isTrue);
+    expect(SourceSite.primaryValues.any((site) => site.id == 'sa'), isFalse);
+    expect(SourceSite.byId('sa').name, 'SA影視');
+    expect(SourceSite.byId('sa').pagedSearch, isFalse);
+    expect(normalizedDramaCategory('sa', '電影'), '');
     // ppnix chips: only 全部/電影/電視劇； 熱門電影 deleted and
     // genre/area filters never chip (Chen screenshot).
     for (final chip in ['熱門電影', '首頁', '喜劇', '動作', '中國大陸', '2026']) {
@@ -831,11 +839,20 @@ void main() {
     for (final chip in ['電影', '電視劇']) {
       expect(suppressedCategoryChip('ppnix', chip), isFalse, reason: chip);
     }
-    // SA/劇場TV main categories per Chen screenshots.
-    for (final chip in ['電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', '音樂']) {
-      expect(suppressedCategoryChip('sa', chip), isFalse, reason: chip);
+    // Retired SA影視 chips never resurrect from old caches.
+    for (final chip in [
+      '電影',
+      '電視劇',
+      '綜藝',
+      '動漫',
+      '紀錄片',
+      '短劇',
+      '音樂',
+      '連續劇',
+    ]) {
+      expect(suppressedCategoryChip('sa', chip), isTrue, reason: chip);
     }
-    expect(suppressedCategoryChip('sa', '連續劇'), isTrue);
+    // 劇場TV main categories per Chen screenshots.
     for (final chip in ['電影', '電視劇', '綜藝', '動漫', '紀錄片']) {
       expect(suppressedCategoryChip('juchangtv', chip), isFalse, reason: chip);
     }
@@ -875,7 +892,7 @@ void main() {
     expect(categoryName('动漫', source: 'hongguo'), '動漫');
     expect(categoryName('動畫', source: 'hongguo'), '動漫');
     expect(categoryName('日本動畫', source: 'ikanbot'), '日本動畫');
-    for (final id in ['ppnix', 'sa', 'juchangtv']) {
+    for (final id in ['ppnix', 'juchangtv']) {
       expect(
         SourceSite.byId(id).contentKind,
         SourceContentKind.normal,
@@ -889,7 +906,6 @@ void main() {
         reason: id,
       );
     }
-    expect(SourceSite.byId('sa').name, 'SA影視');
     expect(SourceSite.isLegacyRecordOnly('jisuzhuiju'), isTrue);
     expect(
       SourceSite.primaryValues.any((site) => site.id == 'jisuzhuiju'),

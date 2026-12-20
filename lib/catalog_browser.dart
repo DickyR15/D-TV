@@ -61,6 +61,9 @@ bool suppressedCategoryChip(String source, String displayName) {
   String compactId(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
   if (compactId(displayName) == compactId(source)) return true;
+  // SA影視 deleted outright 2026-12-21 (Chen): retired rows must
+  // not resurrect any chip from old caches.
+  if (source == 'sa') return true;
   // Retired category names must not reappear as chips from cached
   // rows or a stored selection. sex8zy 視頻一區 is a
   // real chip since 2026-12-20 （全部 aggregates every
@@ -167,7 +170,6 @@ bool suppressedCategoryChip(String source, String displayName) {
         'xykk',
         'duoduo',
         'ppnix',
-        'sa',
         'juchangtv',
       }.contains(source) &&
       junk.contains(displayName)) {
@@ -202,7 +204,6 @@ bool suppressedCategoryChip(String source, String displayName) {
   // 2026-12-20 general batch: fixed native menus (allowlist).
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇'},
-    'sa': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', '音樂'},
     'juchangtv': {'電影', '電視劇', '綜藝', '動漫', '紀錄片'},
     // huaduys (Chen 2026-12-20 screenshot): only these five chips;
     // subcategories live in 排序與篩選， never as chips.
@@ -534,7 +535,6 @@ class CatalogBrowser {
       // Fixed native menus: local row categories must never add
       // chips beside the menu.
       'ppnix',
-      'sa',
       'juchangtv',
     };
     final names = <String>{
@@ -886,7 +886,6 @@ class CatalogBrowser {
                       'kkys',
                       'fourkvm',
                       'xykk',
-                      'sa',
                       'juchangtv',
                     }.contains(source))
             ? await repository.catalogWithSort(
@@ -901,7 +900,6 @@ class CatalogBrowser {
                       'kkys',
                       'fourkvm',
                       'xykk',
-                      'sa',
                       'juchangtv',
                     }.contains(source)
                     ? filters

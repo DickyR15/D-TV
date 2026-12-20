@@ -7,8 +7,8 @@ import (
 )
 
 // Fixture tests for the 2026-12-20 general batch. Shapes come from
-// the probe notes and the live-site evidence of 2026-12-20 (SA
-// Nuxt payload, 劇場TV /v/ + /p/ routes);
+// the probe notes and the live-site evidence of 2026-12-20
+// （劇場TV /v/ + /p/ routes);
 // live catalog/playback stays pending Chen's device verification.
 
 func TestGeneralNewCategories(t *testing.T) {
@@ -16,7 +16,6 @@ func TestGeneralNewCategories(t *testing.T) {
 	// subcategories live in 排序與篩選.
 	want := map[string][]string{
 		sourcePPNix:     {"電影", "電視劇"},
-		sourceSA:        {"電影", "電視劇", "綜藝", "動漫", "紀錄片", "短劇", "音樂"},
 		sourceJuchangTV: {"電影", "電視劇", "綜藝", "動漫", "紀錄片"},
 	}
 	for source, names := range want {
@@ -48,7 +47,6 @@ func TestGeneralNewCategories(t *testing.T) {
 	}
 	// Legacy stored category ids normalize to the semantic ids.
 	legacy := []struct{ source, in, out string }{
-		{sourceSA, "series", "tv"},
 		{sourceJuchangTV, "1", "movie"}, {sourceJuchangTV, "20", "documentary"},
 	}
 	for _, tc := range legacy {
@@ -125,58 +123,38 @@ func TestParsePPNixCards(t *testing.T) {
 	}
 }
 
-// saPayloadFixture mirrors the live __NUXT_DATA__ devalue shape:
-// flat array, objects reference values by index, one ad row and
-// one search-highlight title among the works.
-const saPayloadFixture = `<html><body><script id="__NUXT_DATA__" type="application/json">` +
-	`[["ShallowReactive",1],{"data":2,"state":3,"once":4,"_errors":5,"serverRendered":6,"path":7},` +
-	`{"/search/movie-POST-{\"cat_id\":13}":8},{} ,[],{},{},"/movie/list",` +
-	`{"data":9,"total":10},[11,12,13],100,` +
-	`{"id":14,"name":15,"img":16,"type":17,"slug":18,"category":19,"duration":20},` +
-	`{"id":21,"name":22,"img":23,"type":24,"slug":25,"category":26,"duration":27},` +
-	`{"id":28,"name":29,"img":30,"type":31,"slug":32},` +
-	`"aaaa1111","範例<em>電影</em>","https://img.example/sa1.jpg","video","fanli-dianying","電影","HD",` +
-	`"bbbb2222","範例劇集","https://img.example/sa2.jpg","video","fanli-ju","連續劇","更新至第10集",` +
-	`"cccc3333","廣告","https://img.example/ad.jpg","ad","ad-slug"]</script></body></html>`
-
-func TestParseSAPayloadCards(t *testing.T) {
-	items := parseGeneralNewCards(sourceSA, saPayloadFixture, "movie")
-	if len(items) != 2 {
-		t.Fatalf("SA payload items = %+v (ad row must drop)", items)
+func TestSADeletedRetired(t *testing.T) {
+	// SA影視 deleted outright 2026-12-21 (Chen): playback/posters
+	// have no legitimate path, so no entry, provider, search
+	// aggregation, authorization, TMDB cast or season lookup;
+	// old records keep retired identity with a formal notice,
+	// mirroring 蛋蛋魔法/好片嚴選.
+	if isGeneralNewSource(sourceSA) || nativePrimarySource(sourceSA) ||
+		genericSeriesSeasonSource(sourceSA) || tmdbCastEligibleSource(sourceSA) {
+		t.Fatal("sa must not be an active source")
 	}
-	if items[0].ID != "sa:fanli-dianying-aaaa1111" || items[0].Title != "範例電影" ||
-		items[0].Cover != "https://img.example/sa1.jpg" || items[0].CategoryName != "電影" {
-		t.Fatalf("sa movie card = %+v", items[0])
+	if !retiredCatalogSource(sourceSA) {
+		t.Fatal("sa must be retired for old records")
 	}
-	if items[1].Title != "範例劇集" || items[1].TotalEpisode != 10 {
-		t.Fatalf("sa series card = %+v", items[1])
+	engine := &nativeEngine{}
+	if _, err := engine.nativeCategories(context.Background(), sourceSA, false); err == nil ||
+		!strings.Contains(err.Error(), "SA影視已停止提供新目錄，僅保留舊紀錄相容性") {
+		t.Fatalf("sa categories err = %v", err)
 	}
-	// Evidenced SSR shapes; page widens page_size for slicing.
-	catalog := generalNewCatalogURLs(sourceSA, 2, "tv", "", nil)
-	if !strings.Contains(catalog[0], "/movie/list?cat_id=12") ||
-		!strings.Contains(catalog[0], "page_size=96") {
-		t.Fatalf("sa catalog urls = %v", catalog)
+	if got := canonicalProviderSource("lsjys11.com"); got != sourceSA {
+		t.Fatalf("sa identity lost: %q", got)
 	}
-	search := generalNewCatalogURLs(sourceSA, 1, "", "範例", nil)
-	if !strings.Contains(search[0], "/search?keywords=") {
-		t.Fatalf("sa search urls = %v", search)
+	if got := canonicalProviderSource("sa"); got != sourceSA {
+		t.Fatalf("sa id identity lost: %q", got)
 	}
-	filtered := generalNewCatalogURLs(sourceSA, 1, "movie", "",
-		map[string]string{"tag_id": "23", "area": "中国大陆", "order": "score"})
-	if !strings.Contains(filtered[0], "tag_id=23") ||
-		!strings.Contains(filtered[0], "order=score") {
-		t.Fatalf("sa filtered urls = %v", filtered)
+	if urls := generalNewCatalogURLs(sourceSA, 1, "movie", "", nil); len(urls) != 0 {
+		t.Fatalf("sa catalog urls must be gone: %v", urls)
 	}
-}
-
-func TestSAGarbageCardNotCatalogSuccess(t *testing.T) {
-	// Chen's SA screenshot: only 播放 and a slug-hash card, no
-	// posters. Both are garbage and must not survive.
-	body := `<a href="/movie/detail/jiajincha-fc15b595df3238d3">播放</a>
-<a href="/movie/detail/jiajincha-fc15b595df3238d3"><span>jiajincha-fc15b595df3238d3</span></a>
-<div class="card"><a href="/movie/detail/fanli-ju-a1b2c3d4"><span>共10集</span></a></div>`
-	if items := parseGeneralNewCards(sourceSA, body, "tv"); len(items) != 0 {
-		t.Fatalf("garbage SA cards survived: %+v", items)
+	if groups := generalNewFilterGroups(sourceSA, "movie"); len(groups) != 0 {
+		t.Fatalf("sa filter groups must be gone: %+v", groups)
+	}
+	if validGeneralNewFilters(sourceSA, map[string]string{"tag_id": "33"}) {
+		t.Fatal("sa filters must be gone")
 	}
 }
 
@@ -261,12 +239,9 @@ func TestParseJuchangCardsAndDetail(t *testing.T) {
 
 func TestGeneralNewFilterGroups(t *testing.T) {
 	// Subcategories belong to 排序與篩選 (Chen 2026-12-20).
-	sa := generalNewFilterGroups(sourceSA, "movie")
-	if len(sa) == 0 || sa[0].ID != "tag_id" {
-		t.Fatalf("sa filter groups = %+v", sa)
-	}
-	if groups := generalNewFilterGroups(sourceSA, "music"); len(groups) == 0 {
-		t.Fatal("sa music must still offer area/year/order")
+	if groups := generalNewFilterGroups(sourceJuchangTV, "movie"); len(groups) == 0 ||
+		groups[0].ID != "class" {
+		t.Fatalf("juchang filter groups = %+v", groups)
 	}
 	if groups := generalNewFilterGroups(sourceHaopian, "movie"); len(groups) != 0 {
 		t.Fatalf("haopian filter groups must be gone: %+v", groups)
@@ -351,10 +326,10 @@ func TestGeneralNewSearchFilter(t *testing.T) {
 }
 
 func TestGeneralNewDetailShellFailsFormally(t *testing.T) {
-	if _, _, err := parseGeneralNewDetail(sourceSA, "fanli-ju-a1b2c3d4",
-		`<html><head><title>SA影視</title></head><body><div id="app"></div></body></html>`,
-		"https://www.lsjys11.com/movie/detail/fanli-ju-a1b2c3d4"); err == nil {
-		t.Fatal("SA shell detail must fail formally")
+	if _, _, err := parseGeneralNewDetail(sourceJuchangTV, "105",
+		`<html><head><title>劇場TV</title></head><body><div id="app"></div></body></html>`,
+		"https://www.juchangtv.cc/v/105-fanli.html"); err == nil {
+		t.Fatal("shell detail must fail formally")
 	}
 }
 
@@ -384,28 +359,5 @@ func TestGeneralNewHasNextPage(t *testing.T) {
 	if generalNewHasNextPage(`<p>目錄</p>`, 1, 5) ||
 		!generalNewHasNextPage(`<p>目錄</p>`, 1, 24) {
 		t.Fatal("count fallback wrong")
-	}
-}
-
-func TestSADecodableCover(t *testing.T) {
-	// SA posters are .bnc (undecodable transformed bytes, live
-	// 2026-12-21): no cover, but the card itself survives.
-	if got := saDecodableCover("https://cdn.example/poster-small.bnc"); got != "" {
-		t.Fatalf("bnc cover = %q, want empty", got)
-	}
-	if got := saDecodableCover("https://img.example/sa1.jpg"); got != "https://img.example/sa1.jpg" {
-		t.Fatalf("jpg cover = %q", got)
-	}
-	body := strings.Replace(saPayloadFixture,
-		"https://img.example/sa1.jpg", "https://cdn.example/p-small.bnc", 1)
-	items := parseGeneralNewCards(sourceSA, body, "movie")
-	if len(items) != 2 || items[0].Cover != "" || items[0].Title != "範例電影" {
-		t.Fatalf("bnc card must survive coverless: %+v", items)
-	}
-	// Generic anchor fallback must not leak .bnc covers either.
-	anchor := `<a href="/movie/detail/fanli-a1b2"><img src="https://cdn.example/p-small.bnc" alt="範例電影"></a>`
-	items = parseGeneralNewCards(sourceSA, anchor, "movie")
-	if len(items) != 1 || items[0].Cover != "" {
-		t.Fatalf("generic bnc card = %+v", items)
 	}
 }

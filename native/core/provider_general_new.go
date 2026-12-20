@@ -1,7 +1,7 @@
 package core
 
-// General （影視） sources added 2026-12-20 (Chen request): ppnix,
-// SA影視 and 劇場TV （蛋蛋魔法 and 好片嚴選 deleted outright at
+// General （影視） sources added 2026-12-20 (Chen request): ppnix
+// and 劇場TV （蛋蛋魔法， 好片嚴選 and SA影視 deleted outright at
 // Chen's direction; only their retired identities remain).
 // They join the primary
 // general group (default on, old full-general profiles auto-granted
@@ -48,14 +48,13 @@ const (
 
 var (
 	ppnixBaseURL     = "https://www.ppnix.com"
-	saBaseURL        = "https://www.lsjys11.com"
 	juchangTVBaseURL = "https://www.juchangtv.cc"
 )
 
 // isGeneralNewSource reports whether source is one of this batch.
 func isGeneralNewSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourcePPNix, sourceSA, sourceJuchangTV:
+	case sourcePPNix, sourceJuchangTV:
 		return true
 	}
 	return false
@@ -65,8 +64,6 @@ func generalNewName(source string) string {
 	switch canonicalProviderSource(source) {
 	case sourcePPNix:
 		return "ppnix"
-	case sourceSA:
-		return "SA影視"
 	case sourceJuchangTV:
 		return "劇場TV"
 	}
@@ -77,8 +74,6 @@ func generalNewBaseURL(source string) string {
 	switch canonicalProviderSource(source) {
 	case sourcePPNix:
 		return ppnixBaseURL
-	case sourceSA:
-		return saBaseURL
 	case sourceJuchangTV:
 		return juchangTVBaseURL
 	}
@@ -87,8 +82,7 @@ func generalNewBaseURL(source string) string {
 
 // generalNewCategories mirrors each site's own main navigation
 // (Chen 2026-12-20 screenshots): ppnix 電影/電視劇 （熱門電影
-// deleted; genre/area/year are filters, never chips), SA影視
-// 電影/電視劇/綜藝/動漫/紀錄片/短劇/音樂， 劇場TV
+// deleted; genre/area/year are filters, never chips), 劇場TV
 // 電影/電視劇/綜藝/動漫/紀錄片. The host 全部 chip is the site
 // 首頁 aggregate. Subcategories live in the 排序與篩選 panel
 // (generalNewFilterGroups), never in the chip row. Category ids
@@ -101,16 +95,6 @@ func generalNewCategories(source string) []nativeCategory {
 		return []nativeCategory{
 			{ID: "movie", Name: "電影"},
 			{ID: "tv", Name: "電視劇"},
-		}
-	case sourceSA:
-		return []nativeCategory{
-			{ID: "movie", Name: "電影"},
-			{ID: "tv", Name: "電視劇"},
-			{ID: "variety", Name: "綜藝"},
-			{ID: "anime", Name: "動漫"},
-			{ID: "documentary", Name: "紀錄片"},
-			{ID: "short", Name: "短劇"},
-			{ID: "music", Name: "音樂"},
 		}
 	case sourceJuchangTV:
 		return []nativeCategory{
@@ -127,15 +111,10 @@ func generalNewCategories(source string) []nativeCategory {
 // generalNewNormalizeCategory maps legacy category ids (stored
 // selections / cache keys from the first build) onto the current
 // semantic ids, preserving what the user actually selected:
-// SA 連續劇 (series) is 電視劇； 劇場TV numeric type ids map to
-// their section.
+// 劇場TV numeric type ids map to their section.
 func generalNewNormalizeCategory(source, category string) string {
 	category = strings.TrimSpace(category)
 	switch canonicalProviderSource(source) {
-	case sourceSA:
-		if category == "series" {
-			return "tv"
-		}
 	case sourceJuchangTV:
 		switch category {
 		case "1":
@@ -178,7 +157,6 @@ func generalNewCategoryName(source, category string) string {
 
 var (
 	ppnixIDPattern = regexp.MustCompile(`^(?:movie|tv)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	saIDPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$`)
 	// 劇場TV detail addresses are /v/{numeric id}-{slug}.html
 	// (verified 2026-12-20); the stored id is the numeric part so
 	// detail/play addresses rebuild without the slug.
@@ -190,8 +168,6 @@ func validGeneralNewID(source, id string) bool {
 	switch canonicalProviderSource(source) {
 	case sourcePPNix:
 		return ppnixIDPattern.MatchString(id)
-	case sourceSA:
-		return saIDPattern.MatchString(id)
 	case sourceJuchangTV:
 		return juchangIDPattern.MatchString(id)
 	}
@@ -208,8 +184,6 @@ func generalNewDetailURLs(source, id string) []string {
 	case sourcePPNix:
 		// /tw/{movie|tv}/{id}.html evidenced; no-/tw fallback.
 		return []string{base + "/tw/" + id + ".html", base + "/" + id + ".html"}
-	case sourceSA:
-		return []string{base + "/movie/detail/" + url.PathEscape(id)}
 	case sourceJuchangTV:
 		// /v/{id}-{slug}.html is the evidenced shape; the bare
 		// /v/{id}.html and MacCMS shapes stay as fallbacks.
@@ -231,30 +205,8 @@ func generalNewDetailURL(source, id string) string {
 }
 
 // Site type ids behind the semantic category ids, verified
-// against the live sites 2026-12-20: SA影視 cat_id
-// （電影13/電視劇12/綜藝11/動漫14/紀錄片15/短劇16/音樂17 from its
-// SSR filter payload), 劇場TV /t/{id}/ （電影1/電視劇2/綜藝3/
-// 動漫4/紀錄片20).
-func saCategoryID(category string) string {
-	switch generalNewNormalizeCategory(sourceSA, category) {
-	case "movie":
-		return "13"
-	case "tv":
-		return "12"
-	case "variety":
-		return "11"
-	case "anime":
-		return "14"
-	case "documentary":
-		return "15"
-	case "short":
-		return "16"
-	case "music":
-		return "17"
-	}
-	return ""
-}
-
+// against the live site 2026-12-20: 劇場TV /t/{id}/ （電影1/
+// 電視劇2/綜藝3/動漫4/紀錄片20).
 func juchangCategoryID(category string) string {
 	switch generalNewNormalizeCategory(sourceJuchangTV, category) {
 	case "movie":
@@ -312,28 +264,6 @@ func generalNewCatalogURLs(source string, page int, category, query string, filt
 			add(base + "/tw/" + category + "/" + pageText + ".html")
 			add(base + "/" + category + "/?page=" + pageText)
 		}
-	case sourceSA:
-		// SSR list/search pages carry the results in the Nuxt
-		// payload (the JSON API answers obfuscated and is not
-		// touched). The SSR page parameter is ignored by the
-		// site, so pagination widens page_size and the caller
-		// slices this page's window out of the payload.
-		pageSize := strconv.Itoa(saCatalogPageSize * page)
-		if query != "" {
-			add(base + "/search?keywords=" + url.QueryEscape(query) +
-				"&page_size=" + pageSize)
-		} else {
-			params := url.Values{"position": {"movie"}, "page_size": {pageSize}}
-			if catID := saCategoryID(category); catID != "" {
-				params.Set("cat_id", catID)
-			}
-			for _, key := range []string{"tag_id", "area", "language", "year", "update_status", "order"} {
-				if value := strings.TrimSpace(filters[key]); value != "" {
-					params.Set(key, value)
-				}
-			}
-			add(base + "/movie/list?" + params.Encode())
-		}
 	case sourceJuchangTV:
 		if query != "" {
 			kw := url.QueryEscape(query)
@@ -370,8 +300,6 @@ func generalNewCatalogURLs(source string, page int, category, query string, filt
 	return urls
 }
 
-const saCatalogPageSize = 48
-
 func (d *Downloader) fetchGeneralNewText(ctx context.Context, address, referer string) (string, error) {
 	ctx = context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
 	body, err := d.fetchProviderText(ctx, address, referer)
@@ -394,7 +322,6 @@ func generalNewBlockedBody(body string) bool {
 		"verify you are human", "人機驗證", "人机验证", "安全驗證", "安全验证",
 	} {
 		if strings.Contains(lower, marker) && !strings.Contains(lower, "voddetail") &&
-			!strings.Contains(lower, "/movie/detail/") &&
 			!strings.Contains(lower, "vodplay") && !strings.Contains(lower, "/vod/") {
 			return true
 		}
@@ -435,16 +362,6 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 				continue
 			}
 			items = matched
-		}
-		if source == sourceSA {
-			// SSR pagination widens page_size; slice this page's
-			// window (ads already dropped by the payload parser).
-			start := (page - 1) * saCatalogPageSize
-			if start >= len(items) {
-				return nil, false, fmt.Errorf("%s 目錄沒有更多作品", generalNewName(source))
-			}
-			end := min(len(items), start+saCatalogPageSize)
-			return items[start:end], end < len(items) || len(items) >= saCatalogPageSize*page, nil
 		}
 		if len(items) == 0 {
 			lastErr = fmt.Errorf("%s 目錄沒有可辨識的作品卡片", generalNewName(source))
@@ -528,11 +445,6 @@ func generalNewIDFromHref(source, href string) string {
 		if len(m) > 2 {
 			id = m[1] + "/" + m[2]
 		}
-	case sourceSA:
-		m := regexp.MustCompile(`^/movie/detail/([A-Za-z0-9][A-Za-z0-9._-]*)/?$`).FindStringSubmatch(path)
-		if len(m) > 1 {
-			id = m[1]
-		}
 	case sourceJuchangTV:
 		// Evidenced detail shape /v/{numeric id}-{slug}.html.
 		m := regexp.MustCompile(`^/v/([0-9]{1,12})-[A-Za-z0-9._-]+\.html$`).FindStringSubmatch(path)
@@ -573,8 +485,8 @@ func generalNewChunkCategory(source, chunk string) string {
 	return ""
 }
 
-// JSON field vocabularies for SPA/MacCMS payloads (SA影視 Nuxt
-// data, MacCMS JSON-LD): title and poster hide under many keys.
+// JSON field vocabularies for SPA/MacCMS payloads (MacCMS
+// JSON-LD): title and poster hide under many keys.
 var (
 	generalNewJSONTitleKeys = []string{
 		"vod_name", "name", "title", "vod_title", "movie_name",
@@ -701,211 +613,26 @@ func generalNewCardCover(anchorTag, chunk, base string) string {
 	return ""
 }
 
-// --- SA影視 Nuxt payload -------------------------------------------------
-//
-// SA影視 list/search/detail pages are SSR: the results ride the
-// __NUXT_DATA__ devalue payload (the JSON API answers obfuscated
-// and is deliberately not touched). The payload is a flat array;
-// objects reference values by index, and ["ShallowReactive", n] /
-// ["Reactive", n] wrappers point at their payload. Resolving it
-// yields the site's own card fields (name/slug/id/img/category/
-// duration), so no anchor scraping is involved and ad entries
-// (type "ad") are dropped by type, never shown as works.
-
-func parseNuxtPayload(body string) []any {
-	match := regexp.MustCompile(`(?is)<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>`).
-		FindStringSubmatch(body)
-	if len(match) < 2 {
-		return nil
-	}
-	var data []any
-	if err := json.Unmarshal([]byte(match[1]), &data); err != nil {
-		return nil
-	}
-	return data
-}
-
-func nuxtResolve(data []any, value any, depth int) any {
-	if depth > 24 {
-		return nil
-	}
-	switch typed := value.(type) {
-	case float64:
-		index := int(typed)
-		if typed == float64(index) && index >= 0 && index < len(data) {
-			return nuxtResolve(data, data[index], depth+1)
-		}
-		return typed
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for key, item := range typed {
-			out[key] = nuxtResolve(data, item, depth+1)
-		}
-		return out
-	case []any:
-		if len(typed) == 2 {
-			if _, ok := typed[0].(string); ok {
-				if _, ok := typed[1].(float64); ok {
-					return nuxtResolve(data, typed[1], depth+1)
-				}
-			}
-		}
-		out := make([]any, len(typed))
-		for index, item := range typed {
-			out[index] = nuxtResolve(data, item, depth+1)
-		}
-		return out
-	}
-	return value
-}
-
-// nuxtDataEntry resolves the payload entry whose key starts with
-// prefix (e.g. "/search/movie-POST-"), or nil.
-func nuxtDataEntry(body, prefix string) any {
-	data := parseNuxtPayload(body)
-	if len(data) < 3 {
-		return nil
-	}
-	// data[1] is {data: <root index>, state: …, …}; the root map
-	// carries the "/search/movie-POST-…" style keys.
-	var roots []map[string]any
-	if head, ok := data[1].(map[string]any); ok {
-		if index, ok := head["data"].(float64); ok &&
-			int(index) >= 0 && int(index) < len(data) {
-			if root, ok := data[int(index)].(map[string]any); ok {
-				roots = append(roots, root)
-			}
-		}
-	}
-	for _, item := range data {
-		if root, ok := item.(map[string]any); ok {
-			roots = append(roots, root)
-		}
-	}
-	for _, root := range roots {
-		for key, value := range root {
-			if strings.HasPrefix(key, prefix) {
-				return nuxtResolve(data, value, 0)
-			}
-		}
-	}
-	return nil
-}
-
-func nuxtString(object map[string]any, key string) string {
-	if value, ok := object[key].(string); ok {
-		return strings.TrimSpace(value)
-	}
-	return ""
-}
-
-// saDecodableCover returns the poster address only when it is a
-// plain image the app can decode. Most SA影視 posters are .bnc
-// files (verified live 2026-12-21 across categories;
-// application/octet-stream, bytes are not any image
-// format — the site's own JS transforms them in-browser, and
-// plain .jpg/.webp variants of the same address answer 403).
-// Handing the .bnc address to the image pipeline only produced
-// blank cards after a futile download on device, so it is
-// treated as no poster (clean placeholder + title) and the card
-// itself is kept. The transform is not reverse-engineered.
-func saDecodableCover(raw string) string {
-	cover := adultSafeImageURL(saBaseURL+"/", raw)
-	if cover == "" {
-		return ""
-	}
-	parsed, err := url.Parse(cover)
-	if err == nil && strings.HasSuffix(strings.ToLower(parsed.Path), ".bnc") {
-		return ""
-	}
-	return cover
-}
-
-// parseSACatalogPayload reads /search/movie results from the SSR
-// payload: real works only (type video, real title; poster
-// optional because SA .bnc posters are undecodable, see
-// saDecodableCover);
-// search highlight markup is stripped from titles.
-func parseSACatalogPayload(body, category string) []Drama {
-	entry, ok := nuxtDataEntry(body, "/search/movie-POST-").(map[string]any)
-	if !ok {
-		return nil
-	}
-	rows, _ := entry["data"].([]any)
-	requested := generalNewCategoryName(sourceSA, category)
-	var items []Drama
-	seen := map[string]bool{}
-	for _, row := range rows {
-		object, ok := row.(map[string]any)
-		if !ok || nuxtString(object, "type") != "video" {
-			continue
-		}
-		slug := nuxtString(object, "slug")
-		rawID := nuxtString(object, "id")
-		if slug == "" || rawID == "" {
-			continue
-		}
-		id := slug + "-" + rawID
-		title := adultClean(regexp.MustCompile(`(?s)<[^>]*>`).
-			ReplaceAllString(nuxtString(object, "name"), ""))
-		cover := saDecodableCover(nuxtString(object, "img"))
-		if seen[id] || generalNewGarbageTitle(title, id) {
-			continue
-		}
-		seen[id] = true
-		cardCategory := requested
-		if cardCategory == "" {
-			cardCategory = generalNewChunkCategory(sourceSA,
-				nuxtString(object, "category"))
-		}
-		remark := nuxtString(object, "duration")
-		episodes := 0
-		if m := generalNewEpisodeCount.FindStringSubmatch(remark); len(m) > 1 {
-			episodes, _ = strconv.Atoi(m[1])
-		}
-		items = append(items, Drama{
-			ID: providerDramaID(sourceSA, id), Source: sourceSA, SourceID: id,
-			Title: truncate(title, 512), Name: truncate(title, 512),
-			Cover: cover, CoverURL: cover,
-			ChannelName:  generalNewName(sourceSA),
-			CategoryName: cardCategory, TypeName: cardCategory,
-			Remark:       truncate(remark, 64),
-			TotalEpisode: episodes, EpisodeCount: episodes,
-		})
-	}
-	return items
-}
-
 // parseGeneralNewCards parses catalog/search cards generically:
 // detail anchors with poster + title, plus detail paths embedded
-// in SPA JSON (SA影視） with nearby title/cover fields. category is
+// in SPA JSON with nearby title/cover fields. category is
 // the requested category id ("" for 全部/search): cards from a
 // category page carry that category; search/all cards carry the
-// category read from the card itself. For ddmf the adult filter
-// always applies and a search/all card whose category cannot be
-// recognized is dropped rather than risk surfacing 福利/直播.
+// category read from the card itself.
 //
 // A card whose title cannot be repaired past its own id/slug is
-// garbage (SA影視 SPA shell card, 好片嚴選 numeric-id title): it is
+// garbage (SPA shell card, 好片嚴選 numeric-id title): it is
 // dropped without marking the id seen, so a later anchor/JSON
 // object for the same work can still repair it, and a catalog of
 // only garbage fails formally instead of succeeding with one
 // slug card. ppnix keeps its original extraction untouched.
 func parseGeneralNewCards(source, body, category string) []Drama {
 	source = canonicalProviderSource(source)
-	if source == sourceSA {
-		if items := parseSACatalogPayload(body, category); len(items) > 0 {
-			return items
-		}
-	}
 	base := generalNewBaseURL(source)
 	requested := generalNewCategoryName(source, category)
 	var items []Drama
 	seen := map[string]bool{}
 	add := func(id, title, cover, remark, chunk string) {
-		if source == sourceSA {
-			cover = saDecodableCover(cover)
-		}
 		if id == "" || seen[id] {
 			return
 		}
@@ -956,8 +683,8 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 		anchorTag := newSourceAnchorTag(body, m[0])
 		// Bound the card chunk at the next different work's detail
 		// anchor so title/poster/category/adult/episode evidence
-		// cannot bleed across cards (ddmf adult filter and the
-		// SA garbage card both depend on this).
+		// cannot bleed across cards (the garbage-card repair
+		// depends on this).
 		chunkEnd := min(len(body), m[0]+1800)
 		for _, next := range anchorMatches[index+1:] {
 			if next[0] >= chunkEnd {
@@ -989,7 +716,7 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 		}
 	}
 	// SPA/JSON fallback: detail paths inside script JSON with
-	// title/cover fields nearby (SA影視 catalog API payloads).
+	// title/cover fields nearby.
 	// Each chunk is bounded by the neighbouring different work's
 	// detail path, and the field closest to this work's path
 	// wins, so titles/posters/episode counts cannot bleed across
@@ -999,7 +726,7 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 		start, end int
 	}
 	var jsonCards []jsonCard
-	for _, m := range regexp.MustCompile(`(?i)(?:/movie/detail/|/voddetail/|/vod/)([A-Za-z0-9][A-Za-z0-9._-]*)`).
+	for _, m := range regexp.MustCompile(`(?i)(?:/voddetail/|/vod/)([A-Za-z0-9][A-Za-z0-9._-]*)`).
 		FindAllStringSubmatchIndex(body, -1) {
 		// Re-derive through the href rules so /vod/show-style
 		// routes and invalid ids never become cards.
@@ -1037,44 +764,6 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 		add(card.id, title, cover, remark, evidence)
 		if len(items) >= 200 {
 			return items
-		}
-	}
-	if source == sourceSA {
-		// Nuxt payloads may list works as slug objects with no
-		// detail path at all (the router builds /movie/detail/
-		// {slug} client-side). A slug/id object counts only with
-		// a real title AND a poster in its own bounded chunk.
-		slugPattern := regexp.MustCompile(`(?i)"(?:slug|vod_slug|detail_slug|id)"\s*:\s*"([A-Za-z0-9][A-Za-z0-9._-]*-[A-Za-z0-9._-]*)"`)
-		matches := slugPattern.FindAllStringSubmatchIndex(body, -1)
-		for index, m := range matches {
-			id := body[m[2]:m[3]]
-			if seen[id] || !validGeneralNewID(source, id) {
-				continue
-			}
-			start := max(0, m[0]-1200)
-			end := min(len(body), m[1]+1200)
-			for _, prev := range matches[:index] {
-				if prev[1] > start && prev[1] <= m[0] &&
-					body[prev[2]:prev[3]] != id {
-					start = prev[1]
-				}
-			}
-			for _, next := range matches[index+1:] {
-				if next[0] < end && next[0] >= m[1] &&
-					body[next[2]:next[3]] != id {
-					end = next[0]
-					break
-				}
-			}
-			title, cover, remark, evidence := generalNewJSONCardFields(
-				source, body, start, end, m[0], m[1], id, base)
-			if cover == "" {
-				continue
-			}
-			add(id, title, cover, remark, evidence)
-			if len(items) >= 200 {
-				break
-			}
 		}
 	}
 	return items
@@ -1188,76 +877,6 @@ func generalNewJSONStringField(chunk string, keys ...string) string {
 	return ""
 }
 
-// parseSADetailPayload reads the /movie/detail SSR payload: real
-// title/poster/category plus the episode list (links items carry
-// each episode's lid). Playback itself goes through the site's
-// obfuscated API, which is not touched; chapters resolve from
-// the detail page and fail formally if no stream is exposed.
-func parseSADetailPayload(id, body, pageURL string) (Drama, []Chapter, bool) {
-	entry, ok := nuxtDataEntry(body, "/movie/detail-POST-").(map[string]any)
-	if !ok {
-		return Drama{}, nil, false
-	}
-	data, ok := entry["data"].(map[string]any)
-	if !ok {
-		return Drama{}, nil, false
-	}
-	title := adultClean(nuxtString(data, "name"))
-	if generalNewGarbageTitle(title, id) {
-		return Drama{}, nil, false
-	}
-	cover := saDecodableCover(nuxtString(data, "img"))
-	category := ""
-	if categoryObject, ok := data["category"].(map[string]any); ok {
-		category = generalNewChunkCategory(sourceSA,
-			nuxtString(categoryObject, "name"))
-	}
-	desc := adultClean(nuxtString(data, "description"))
-	drama := Drama{
-		ID: providerDramaID(sourceSA, id), Source: sourceSA, SourceID: id,
-		Title: truncate(title, 512), Name: truncate(title, 512),
-		Desc: truncate(desc, 12000), Intro: truncate(desc, 12000),
-		Cover: cover, CoverURL: cover,
-		ChannelName:  generalNewName(sourceSA),
-		CategoryName: category, TypeName: category,
-	}
-	var chapters []Chapter
-	if links, ok := data["links"].([]any); ok && len(links) > 0 {
-		if group, ok := links[0].(map[string]any); ok {
-			if episodes, ok := group["items"].([]any); ok {
-				for index, row := range episodes {
-					object, ok := row.(map[string]any)
-					if !ok {
-						continue
-					}
-					episodeTitle := adultClean(nuxtString(object, "name"))
-					if episodeTitle == "" {
-						episodeTitle = fmt.Sprintf("第%d集", index+1)
-					}
-					chapters = append(chapters, Chapter{
-						ID:     providerChapterID(sourceSA, id, strconv.Itoa(index+1)),
-						Source: sourceSA, Title: episodeTitle,
-						PageURL: pageURL, Referer: saBaseURL + "/",
-						VideoURL:       "adult-page://" + pageURL,
-						CurrentEpisode: rawEpisode(index + 1),
-					})
-				}
-			}
-		}
-	}
-	if len(chapters) == 0 {
-		chapters = []Chapter{{
-			ID: providerChapterID(sourceSA, id, "1"), Source: sourceSA,
-			Title: "正片", PageURL: pageURL, Referer: saBaseURL + "/",
-			VideoURL: "adult-page://" + pageURL, CurrentEpisode: rawEpisode(1),
-		}}
-	}
-	drama.TotalEpisode = len(chapters)
-	drama.EpisodeCount = len(chapters)
-	drama.EpisodesVerified = len(chapters) > 1
-	return drama, chapters, true
-}
-
 func (d *Downloader) fetchGeneralNewDetail(ctx context.Context, source, id string) (Drama, []Chapter, error) {
 	source = canonicalProviderSource(source)
 	if !validGeneralNewID(source, id) {
@@ -1289,11 +908,6 @@ func (d *Downloader) fetchGeneralNewDetail(ctx context.Context, source, id strin
 
 func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, error) {
 	source = canonicalProviderSource(source)
-	if source == sourceSA {
-		if drama, chapters, ok := parseSADetailPayload(id, body, pageURL); ok {
-			return drama, chapters, nil
-		}
-	}
 	base := generalNewBaseURL(source)
 	title := extraAdultTitle(body, id)
 	title = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:ppnix.*|SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*|劇場TV.*|剧场TV.*)$`).
@@ -1347,15 +961,6 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 			}
 		}
 		covers = nativeUniqueCoverAddresses(append(declared, covers...)...)
-	}
-	if source == sourceSA {
-		decodable := covers[:0]
-		for _, candidate := range covers {
-			if address := saDecodableCover(candidate); address != "" {
-				decodable = append(decodable, address)
-			}
-		}
-		covers = decodable
 	}
 	cover := ""
 	if len(covers) > 0 {

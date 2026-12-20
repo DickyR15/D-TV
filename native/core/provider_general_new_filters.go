@@ -4,9 +4,8 @@ package core
 // (Chen: main categories are chips; subcategory/genre/area/year
 // belong in 排序與篩選， never in the chip row). Option values are
 // the sites' own filter parameters, verified live 2026-12-20:
-// SA影視 tag_id/area/language/year/update_status/order from its
-// SSR filter payload, 劇場TV class/area/year/by query
-// values. ppnix filters live in its WebView catalog (the site
+// 劇場TV class/area/year/by query values. ppnix filters live
+// in its WebView catalog (the site
 // blocks native fetches), so it offers no native groups here.
 
 import (
@@ -30,50 +29,6 @@ func generalNewYearGroup() catalogFilterGroup {
 		options = append(options, catalogFilterOption{ID: value, Name: value})
 	}
 	return catalogFilterGroup{ID: "year", Name: "年份", Options: options}
-}
-
-// saTagFilters: per-category subcategory tags (tag_id values from
-// the site's filter payload; labels traditionalized for display,
-// values unchanged).
-var saTagFilters = map[string][][2]string{
-	"movie": {
-		{"33", "近期熱門"}, {"219", "劇情片"}, {"227", "喜劇片"},
-		{"222", "動作片"}, {"234", "驚悚片"}, {"235", "愛情片"},
-		{"226", "科幻片"}, {"239", "犯罪片"}, {"231", "懸疑片"},
-		{"225", "奇幻片"}, {"236", "恐怖片"}, {"259", "戰爭片"},
-		{"245", "動畫電影"}, {"243", "網路電影"}, {"242", "冒險片"},
-		{"255", "同性片"}, {"280", "災難片"}, {"240", "歌舞片"},
-		{"303", "經典片"},
-	},
-	"tv": {
-		{"220", "國產劇"}, {"217", "歐美劇"}, {"228", "韓劇"},
-		{"218", "日劇"}, {"232", "港劇"}, {"244", "台劇"},
-		{"229", "泰劇"}, {"238", "男男劇"}, {"233", "其他劇"},
-		{"237", "百合劇"}, {"241", "新馬劇"},
-	},
-	"variety": {
-		{"216", "國產綜藝"}, {"224", "韓國綜藝"}, {"251", "歐美綜藝"},
-		{"261", "港台綜藝"}, {"267", "日本綜藝"}, {"254", "耽美綜藝"},
-		{"281", "新馬泰綜藝"}, {"274", "其他綜藝"},
-	},
-	"anime": {
-		{"221", "日本動漫"}, {"223", "國產動漫"}, {"257", "耽美動漫"},
-		{"248", "歐美動漫"}, {"296", "港台動漫"}, {"305", "韓國動漫"},
-		{"290", "其他動漫"},
-	},
-	"documentary": {
-		{"230", "紀錄片"},
-	},
-	"short": {
-		{"263", "逆襲"}, {"308", "都市"}, {"265", "重生"},
-		{"269", "穿越"}, {"264", "甜寵"}, {"268", "虐戀"},
-		{"262", "強者"}, {"311", "職場"}, {"41", "系統"},
-		{"810", "萌寶"}, {"312", "民國"}, {"313", "現代"},
-		{"40", "AI"}, {"310", "年代"}, {"314", "架空"},
-		{"309", "鄉村"}, {"316", "宮廷"}, {"317", "古代"},
-		{"809", "神豪"}, {"36", "校園"}, {"37", "復仇"},
-		{"277", "韓國"}, {"256", "中文BL短劇"},
-	},
 }
 
 // juchangClasses: per-category 類型 values (site filter links;
@@ -103,18 +58,9 @@ var juchangClasses = map[string][]string{
 	},
 }
 
-var (
-	juchangAreas = []string{
-		"大陆", "香港", "台湾", "美国", "韩国", "日本", "英国", "泰国",
-	}
-	saAreas = []string{
-		"内地剧", "美剧", "日剧", "韩剧", "港剧", "泰剧", "台剧", "印度剧",
-	}
-	saLanguages = []string{
-		"国语", "英语", "日语", "韩语", "粤语", "泰语", "法语",
-		"西班牙", "德语", "意大利", "其他",
-	}
-)
+var juchangAreas = []string{
+	"大陆", "香港", "台湾", "美国", "韩国", "日本", "英国", "泰国",
+}
 
 func generalNewValuePairs(values []string) [][2]string {
 	pairs := make([][2]string, 0, len(values))
@@ -134,25 +80,6 @@ func generalNewFilterGroups(source, category string) []catalogFilterGroup {
 		category = "movie"
 	}
 	switch source {
-	case sourceSA:
-		groups := []catalogFilterGroup{}
-		if tags := saTagFilters[category]; len(tags) > 0 {
-			groups = append(groups, generalNewFilterGroup("tag_id", "類型", tags...))
-		}
-		groups = append(groups,
-			generalNewFilterGroup("area", "地區", generalNewValuePairs(saAreas)...),
-			generalNewFilterGroup("language", "語言", generalNewValuePairs(saLanguages)...),
-			generalNewFilterGroup("year", "年份",
-				[2]string{"current", "今年"}, [2]string{"last", "去年"},
-				[2]string{"before", "更早"}, [2]string{"90", "90年代"},
-				[2]string{"80", "80年代"}, [2]string{"old", "懷舊"}),
-			generalNewFilterGroup("update_status", "連載狀態",
-				[2]string{"1", "全集"}, [2]string{"0", "連載中"}),
-			generalNewFilterGroup("order", "排序",
-				[2]string{"issue_date", "上映時間"}, [2]string{"hot", "人氣高低"},
-				[2]string{"score", "評分高低"}),
-		)
-		return groups
 	case sourceJuchangTV:
 		groups := []catalogFilterGroup{}
 		if classes := juchangClasses[category]; len(classes) > 0 {

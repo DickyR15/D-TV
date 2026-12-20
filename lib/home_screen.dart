@@ -244,7 +244,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       : '';
 
   /// Single-source catalog whose filters are remote (manifest presets,
-  /// Duoduo's verified year/area/class, SA影視/劇場TV
+  /// Duoduo's verified year/area/class, 劇場TV
   /// subcategories — Chen 2026-12-20 — and XMOREX 素人/無碼 plus
   /// sex8zy zone subcategories — Chen 2026-12-21): selections are
   /// sent to the host and changing them reloads the catalog.
@@ -254,7 +254,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ? 'duoduo'
       : _group.sources.length == 1 &&
             const {
-              'sa',
               'juchangtv',
               'xmorex',
               'sex8zy',

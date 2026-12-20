@@ -355,6 +355,7 @@ bool isVerificationCatalogCard(
       lowerPath.contains('/vod/show/') ||
       lowerPath.contains('/type/id/')) {
     return false;
+  }
   // supjav works live only at /<lang>/video/<slug> (and the legacy
   // /<lang>/<id>.html shape); the 熱門 sort tabs (/zh/popular,
   // /zh/popular/day, ?period=week…), category and search listings
@@ -433,7 +434,6 @@ bool isVerificationCatalogCard(
   // posterless, durationless label on these two hosts is
   // navigation however its address is shaped, including
   // label variants the exact lists above have not seen.
-  final host = uri.host.toLowerCase();
   if ((host == 'javrate.com' ||
           host.endsWith('.javrate.com') ||
           host == 'huaduys.vip' ||

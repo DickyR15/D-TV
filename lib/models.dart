@@ -38,7 +38,6 @@ class SourceSite {
       id == 'madou' ||
       id == 'ikanbot' ||
       id == 'ppnix' ||
-      id == 'sa' ||
       id == 'juchangtv' ||
       id == 'jable' ||
       id == 'chaoliu' ||
@@ -103,11 +102,6 @@ class SourceSite {
   // rest of primaryValues. Descriptions mirror each site's main
   // navigation; subcategories live in 排序與篩選.
   static const ppnix = SourceSite('ppnix', 'ppnix', '電影 · 電視劇');
-  static const sa = SourceSite(
-    'sa',
-    'SA影視',
-    '電影 · 電視劇 · 綜藝 · 動漫 · 紀錄片 · 短劇 · 音樂',
-  );
   static const juchangtv = SourceSite(
     'juchangtv',
     '劇場TV',
@@ -152,7 +146,6 @@ class SourceSite {
     kkys,
     xykk,
     ppnix,
-    sa,
     juchangtv,
   ];
 
@@ -316,6 +309,10 @@ class SourceSite {
     // 好片嚴選於 2026-12-21 依 Chen 指示直接刪除、不再修復；
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
     SourceSite('haopian', '好片嚴選', '已停止提供新目錄；保留舊紀錄相容性'),
+    // SA影視於 2026-12-21 依 Chen 指示刪除：播放/海報無合法路徑
+    // （海報為不可解的 .bnc、播放走混淆 API 不觸碰），不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('sa', 'SA影視', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -653,9 +650,9 @@ String normalizedDramaCategory(String source, String category) {
   if (verificationJunkChips[source]?.contains(compact) ?? false) {
     return '';
   }
-  // Retired hsck/hsck123 rows carry no live category; old
+  // Retired hsck/hsck123/SA影視 rows carry no live category; old
   // cached rows must not resurrect a chip (Chen 2026-12-21).
-  if (source == 'hsck' || source == 'hsck123') return '';
+  if (source == 'hsck' || source == 'hsck123' || source == 'sa') return '';
   // javrate (Chen 2026-12-21): only the six nav categories;
   // nav/tag labels stored by the junk-card build （AV女優/
   // 分類找片/最多人看/最新A片/中文字幕A片…) normalize away.
@@ -709,7 +706,6 @@ String normalizedDramaCategory(String source, String category) {
         'xykk',
         'ikanbot',
         'ppnix',
-        'sa',
         'juchangtv',
       }.contains(source) &&
       const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}.contains(compact)) {
@@ -718,7 +714,6 @@ String normalizedDramaCategory(String source, String category) {
   // 2026-12-20 general batch: fixed native menus, same rule.
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇', ''},
-    'sa': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', '短劇', '音樂', ''},
     'juchangtv': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', ''},
   };
   final generalNewMenu = generalNewMenus[source];
