@@ -255,6 +255,8 @@ bool isVerificationCatalogCard(
     '3d动漫',
     'ai短劇',
     'ai短剧',
+    '歐美中字',
+    '欧美中字',
   };
   if (junkTitles.contains(title.trim().toLowerCase())) return false;
   // ppnix filter values harvested as cards (Chen 2026-12-20:
@@ -501,6 +503,51 @@ String verificationSourceHost(HumanVerificationConfig config) =>
 bool _hostIsOrUnder(String host, String domain) =>
     host == domain || host.endsWith('.$domain');
 
+/// Registrable domain approximation (last two labels, three for
+/// the common multi-part public suffixes). Embed zones rotate
+/// between sibling subdomains of one zone (www./play./cdn. of the
+/// same domain); a redirect inside that zone is the same line
+/// moving, not a new host to re-prove (Chen 2026-12-21: 攔截 6 條
+/// with dynamic authorization never covering the lines).
+String verificationRegistrableDomain(String host) {
+  final value = host.trim().toLowerCase();
+  final labels = value.split('.').where((e) => e.isNotEmpty).toList();
+  if (labels.length <= 2) return value;
+  const multiPart = {
+    'co.uk',
+    'org.uk',
+    'com.tw',
+    'com.hk',
+    'com.cn',
+    'com.au',
+    'co.jp',
+    'co.kr',
+    'com.br',
+    'com.mx',
+  };
+  final lastTwo = labels.sublist(labels.length - 2).join('.');
+  if (multiPart.contains(lastTwo) && labels.length >= 3) {
+    return labels.sublist(labels.length - 3).join('.');
+  }
+  return lastTwo;
+}
+
+/// Two hosts in the same embed zone: same registrable domain,
+/// both plausible public hosts, neither a known ad host. A
+/// sibling subdomain of an authorized embed host may be
+/// authorized as that line's redirect target; an unrelated
+/// domain never qualifies this way.
+bool verificationSameEmbedZone(String a, String b) {
+  final left = a.trim().toLowerCase();
+  final right = b.trim().toLowerCase();
+  if (!verificationIsPlausibleEmbedHost(left) ||
+      !verificationIsPlausibleEmbedHost(right)) {
+    return false;
+  }
+  return verificationRegistrableDomain(left) ==
+      verificationRegistrableDomain(right);
+}
+
 /// True only for the source site's own pages. Catalog cards and
 /// detail pages must live here: Chen's 2026-12-20 log shows a card
 /// whose address was an ad host, so resolution started on the ad
@@ -654,6 +701,26 @@ bool verificationIsPlausibleEmbedHost(String host) {
 ///   dynamic authorization never fired). Frames already present
 ///   before the first click (ad slots, ambient embeds) never
 ///   authorize this way, and known ad hosts stay blocked.
+/// - `detail-frame`: an iframe actually present on this title's
+///   detail page that is player-shaped by evidence the older
+///   paths ignored — player container ancestry, player-sized
+///   16:9-ish box, or appearing/changing after a SERVER click
+///   (see [verificationDetailFrameCandidates]). Chen 2026-12-21
+///   #2970: 攔截 6 條 again — every SERVER line sat on the detail
+///   page as a frame, but none matched the narrow embed-like
+///   shape (non-player path, generic class), no AJAX text named
+///   it, and the buttons carried no data-* address, so no path
+///   ever authorized the host the page itself was using. The
+///   detail page's own player frame is now the evidence; ad
+///   containers/hosts and banner/hidden slots still never
+///   authorize, and a popup or off-zone redirect from an
+///   authorized line fails that line and moves to the next.
+/// - `embed-nested`: an iframe named by an already authorized /
+///   known embed page (the next player layer), and
+///   `embed-redirect`: a redirect target inside the same embed
+///   zone (sibling subdomain) as an authorized / known line.
+///   Authorization registered only after a line was parsed is
+///   therefore covered instead of stranding the line.
 /// Authorization is exact-host, this generation only: [reset] for
 /// the next play (or [revoke] when the play ends) drops every
 /// host, so a previous title's embed zone never carries across
@@ -698,10 +765,29 @@ class VerificationEmbedAuthorization {
     required int serverClickedAtMs,
     required int requestStartedAtMs,
     required String requestHost,
+    String parentHost = '',
   }) {
     if (_generation == 0 || generation != _generation) return false;
-    if (via != 'server-ajax' && via != 'server-data' && via != 'server-frame') {
-      return false;
+    const vias = {
+      'server-ajax',
+      'server-data',
+      'server-frame',
+      'detail-frame',
+      'embed-nested',
+      'embed-redirect',
+    };
+    if (!vias.contains(via)) return false;
+    // Nested/redirect authorization is only as good as its
+    // parent line: the parent host must already be authorized
+    // for this play or be a known embed-zone host. An ambient
+    // page naming a frame authorizes nothing this way.
+    if (via == 'embed-nested' || via == 'embed-redirect') {
+      final parent = parentHost.trim().toLowerCase();
+      if (parent.isEmpty ||
+          (!_hosts.containsKey(parent) &&
+              !verificationIsKnownEmbedHost(config, parent))) {
+        return false;
+      }
     }
     // Slug binding: the naming page/response must be this title's.
     if (_slug.isEmpty ||
@@ -751,6 +837,7 @@ class VerificationEmbedAuthorization {
     int serverClickedAtMs = 0,
     int requestStartedAtMs = 0,
     String requestHost = '',
+    String parentHost = '',
   }) {
     if (!_bindingOk(
       config,
@@ -760,6 +847,7 @@ class VerificationEmbedAuthorization {
       serverClickedAtMs: serverClickedAtMs,
       requestStartedAtMs: requestStartedAtMs,
       requestHost: requestHost,
+      parentHost: parentHost,
     )) {
       return const [];
     }
@@ -779,6 +867,13 @@ class VerificationEmbedAuthorization {
       }
       final host = uri.host.toLowerCase();
       if (!_authorizable(config, host)) continue;
+      // A redirect may only move within the parent line's embed
+      // zone; landing on an unrelated domain is a hijack, and
+      // that line fails over to the next server instead.
+      if (via == 'embed-redirect' &&
+          !verificationSameEmbedZone(host, parentHost)) {
+        continue;
+      }
       if (_hosts.containsKey(host)) continue;
       _hosts[host] = via;
       newly.add(host);
@@ -797,6 +892,7 @@ class VerificationEmbedAuthorization {
     int serverClickedAtMs = 0,
     int requestStartedAtMs = 0,
     String requestHost = '',
+    String parentHost = '',
   }) {
     if (!_bindingOk(
       config,
@@ -806,6 +902,7 @@ class VerificationEmbedAuthorization {
       serverClickedAtMs: serverClickedAtMs,
       requestStartedAtMs: requestStartedAtMs,
       requestHost: requestHost,
+      parentHost: parentHost,
     )) {
       return const [];
     }
@@ -863,6 +960,135 @@ List<String> verificationPostClickEmbedFrames({
   ];
 }
 
+/// One iframe actually present on a detail page, with the
+/// evidence `_extractStreamJs` can see: box size, player/ad
+/// container ancestry, and the legacy embed-like shape. The
+/// address may be the guard-preserved `data-dtv-src` of a frame
+/// the scrub already blanked — the element, its size and its
+/// container are still the page's own player slot.
+class VerificationDetailFrame {
+  const VerificationDetailFrame({
+    required this.url,
+    this.width = 0,
+    this.height = 0,
+    this.embedLike = false,
+    this.playerContainer = false,
+    this.adContainer = false,
+  });
+
+  final String url;
+  final int width;
+  final int height;
+  final bool embedLike;
+  final bool playerContainer;
+  final bool adContainer;
+
+  /// Player-sized box: wide enough for a phone-width player and
+  /// roughly video-shaped. Banner slots (728x90, 320x50),
+  /// rectangles (300x250) and hidden/popunder frames (0-1px)
+  /// are not player-sized.
+  bool get playerSized {
+    if (width < 300 || height < 160) return false;
+    final aspect = width / height;
+    // 16:9-ish; the 300x250 ad rectangle (aspect 1.2) is out.
+    return aspect >= 1.35 && aspect <= 2.6;
+  }
+
+  bool get visibleSized => width >= 200 && height >= 100;
+}
+
+/// Detail frames from extraction rows (`frameRows`); malformed
+/// rows are dropped, never guessed at.
+List<VerificationDetailFrame> verificationDetailFrames(List<dynamic> rows) {
+  final out = <VerificationDetailFrame>[];
+  for (final row in rows) {
+    if (row is! Map) continue;
+    final url = '${row['url'] ?? ''}'.trim();
+    if (!url.startsWith('http')) continue;
+    out.add(
+      VerificationDetailFrame(
+        url: url,
+        width: (row['width'] as num?)?.toInt() ?? 0,
+        height: (row['height'] as num?)?.toInt() ?? 0,
+        embedLike: row['embedLike'] == true,
+        playerContainer: row['playerContainer'] == true,
+        adContainer: row['adContainer'] == true,
+      ),
+    );
+  }
+  return out;
+}
+
+/// Detail-page frames whose host may be authorized for this
+/// play (`detail-frame`), best evidence first. This is the
+/// redesign after Chen 2026-12-21 #2970 （攔截 6 條）: the lines
+/// were frames on this title's own detail page, but their path
+/// was not player-shaped and their class was generic, so the
+/// embed-like gate never let authorization see them. Evidence
+/// that counts, in order: appeared/changed after a SERVER
+/// click, player-container ancestry, embed-like shape,
+/// player-sized box. A pre-click frame counts only with
+/// player evidence (the selected server's default player);
+/// banner/hidden/ad-container frames and known ad hosts never
+/// count, however they arrived. http addresses upgrade to
+/// https (mixed content never loads in the WebView anyway).
+/// Returned addresses are the normalized line addresses.
+List<String> verificationDetailFrameCandidates(
+  HumanVerificationConfig config,
+  List<VerificationDetailFrame> frames, {
+  required Set<String> preClickFrames,
+  required bool serverClicked,
+}) {
+  final scored = <(int, int, String)>[];
+  final seen = <String>{};
+  for (var i = 0; i < frames.length; i++) {
+    final frame = frames[i];
+    var url = frame.url.replaceAll('&amp;', '&').trim();
+    if (url.startsWith('http://')) url = 'https://${url.substring(7)}';
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https') continue;
+    if (verificationIsAdHost(uri.host)) continue;
+    if (!verificationIsPlausibleEmbedHost(uri.host)) continue;
+    if (_hostIsOrUnder(
+          uri.host.toLowerCase(),
+          verificationSourceHost(config),
+        ) ||
+        uri.host.toLowerCase() == 'challenges.cloudflare.com') {
+      continue;
+    }
+    if (RegExp(
+      r'\.(m3u8|mp4|js|css|jpg|jpeg|png|gif|svg|ico|webp|woff2?|ttf)$',
+      caseSensitive: false,
+    ).hasMatch(uri.path)) {
+      continue;
+    }
+    if (frame.adContainer && !frame.playerContainer) continue;
+    final postClickNew =
+        serverClicked &&
+        !preClickFrames.contains(frame.url) &&
+        !preClickFrames.contains(url);
+    // Container/shape evidence counts only for a frame that is
+    // actually laid out visibly; a hidden popunder inside a
+    // player container is still a popunder.
+    final playerEvidence =
+        ((frame.playerContainer || frame.embedLike) && frame.visibleSized) ||
+        frame.playerSized;
+    if (!playerEvidence && !(postClickNew && frame.visibleSized)) continue;
+    if (!seen.add(url)) continue;
+    var score = 0;
+    if (postClickNew) score += 100;
+    if (frame.playerContainer) score += 40;
+    if (frame.embedLike) score += 30;
+    if (frame.playerSized) score += 20;
+    scored.add((score, i, url));
+  }
+  scored.sort((a, b) {
+    final byScore = b.$1.compareTo(a.$1);
+    return byScore != 0 ? byScore : a.$2.compareTo(b.$2);
+  });
+  return [for (final entry in scored) entry.$3];
+}
+
 /// Page-side mirror of the authorized embed hosts: the guard
 /// script's navigation/click/scrub checks consult
 /// `window.__dtvAuthorizedEmbedHosts`, so an authorized embed page
@@ -892,14 +1118,26 @@ List<String> verificationAllowedFrames(
       .toList();
 }
 
-/// Stream URLs embedded in page HTML / player config text. Handles the
-/// escaped-slash form player configs commonly use.
+/// Stream URLs embedded in page HTML / player config text. Handles
+/// the escaped-slash and unicode-escaped forms player configs
+/// commonly use, protocol-relative addresses, and DASH (.mpd)
+/// beside HLS/MP4 (GetAV playback error, Chen 2026-12-21: a
+/// stream shape the old https-only m3u8/mp4 scan never saw left
+/// nothing playable). Relative addresses are resolved by the
+/// in-page extraction, which knows the page origin.
 List<String> verificationStreamUrlsIn(String text) {
-  final pattern = RegExp(r'''https?:[^"'\s]+\.(?:m3u8|mp4)(?:\?[^"'\s]*)?''');
+  final pattern = RegExp(
+    r'''(?:https?:)?//[^"'\s]+\.(?:m3u8|mpd|mp4)(?:\?[^"'\s]*)?''',
+  );
+  final flat = text
+      .replaceAll(r'\/', '/')
+      .replaceAll(r'\u002f', '/')
+      .replaceAll(r'\u002F', '/');
   final seen = <String>{};
   final out = <String>[];
-  for (final match in pattern.allMatches(text.replaceAll(r'\/', '/'))) {
-    final url = match.group(0)!.replaceAll('&amp;', '&');
+  for (final match in pattern.allMatches(flat)) {
+    var url = match.group(0)!.replaceAll('&amp;', '&');
+    if (url.startsWith('//')) url = 'https:$url';
     if (seen.add(url)) out.add(url);
   }
   return out;
@@ -1023,6 +1261,23 @@ List<String> verificationCoverCandidates(
   return out;
 }
 
+/// Work identity for deduplication: www/trailing-slash/fragment
+/// variants of one detail address are the same work, so a next
+/// page served from the apex host cannot re-append page 1's cards
+/// as duplicates (and verificationNewCardCount agrees with the
+/// merge about what is new).
+String verificationCardKey(String url) {
+  final uri = Uri.tryParse(url.split('#').first);
+  if (uri == null || uri.host.isEmpty) return url.split('#').first;
+  var host = uri.host.toLowerCase();
+  if (host.startsWith('www.')) host = host.substring(4);
+  var path = uri.path;
+  if (path.length > 1 && path.endsWith('/')) {
+    path = path.substring(0, path.length - 1);
+  }
+  return '$host$path';
+}
+
 /// Merge catalog pages / duplicate anchors for the same work: first
 /// occurrence keeps its position, later rows only fill missing
 /// title/cover/duration and union poster candidates. Jable splits a
@@ -1034,7 +1289,7 @@ List<VerificationCard> verificationMergeCards(
   final order = <String>[];
   final byUrl = <String, VerificationCard>{};
   for (final card in cards) {
-    final key = card.url.split('#').first;
+    final key = verificationCardKey(card.url);
     final existing = byUrl[key];
     if (existing == null) {
       order.add(key);
@@ -1125,19 +1380,54 @@ String verificationNextPageUrl(
   // old-style vodtype/<id>.html -> vodtype/<id>-<n>.html). A
   // derived ?page=N on those shapes is ignored by the site and
   // re-serves page 1, which read as a finished catalog.
-  final macType = RegExp(r'^(.*/vod/type/id/\d+)(?:/page/\d+)?\.html$')
-      .firstMatch(uri.path);
+  final macType = RegExp(
+    r'^(.*/vod/type/id/\d+)(?:/page/\d+)?\.html$',
+  ).firstMatch(uri.path);
   if (macType != null) {
     return uri
         .replace(path: '${macType.group(1)}/page/$nextPage.html')
         .toString();
   }
-  final macOldType = RegExp(r'^(.*/vodtype/\d+)(?:-\d+)?\.html$')
-      .firstMatch(uri.path);
+  // ppnix listings page inside the filter address
+  // (/tw/movie/{類型}-{國家}-{年代}-{page}-{sort}.html, page
+  // 0-based — verified live 2026-12-21); a derived ?page=N is
+  // ignored by the site and re-serves page 1, which would end a
+  // filtered catalog at its first page. The listing's own
+  // 下一頁 link still wins in the caller.
+  final ppnixListing = RegExp(
+    r'^(/tw/(?:movie|tv)/[^-]*-[^-]*-[^-]*-)[^-]*(-[^-]*\.html)$',
+  ).firstMatch(Uri.decodeFull(uri.path));
+  if (ppnixListing != null) {
+    return uri
+        .replace(
+          path:
+              '${ppnixListing.group(1)}${nextPage - 1}'
+              '${ppnixListing.group(2)}',
+        )
+        .toString();
+  }
+  final macOldType = RegExp(
+    r'^(.*/vodtype/\d+)(?:-\d+)?\.html$',
+  ).firstMatch(uri.path);
   if (macOldType != null) {
     return uri
         .replace(path: '${macOldType.group(1)}-$nextPage.html')
         .toString();
+  }
+  // MacCMS filter listings (huaduys 按類型/按字母 show pages)
+  // page inside the path like type listings:
+  // /vod/show/id/<n>/letter/<A>.html ->
+  // /vod/show/id/<n>/letter/<A>/page/<n>.html. The listing's own
+  // next link still wins over this derivation in the caller.
+  if (uri.path.toLowerCase().contains('/vod/show/')) {
+    final showPage = RegExp(
+      r'^(.*?)(?:/page/\d+)?\.html$',
+    ).firstMatch(uri.path);
+    if (showPage != null) {
+      return uri
+          .replace(path: '${showPage.group(1)}/page/$nextPage.html')
+          .toString();
+    }
   }
   if (uri.queryParameters.containsKey('page')) {
     return uri
@@ -1180,7 +1470,7 @@ String verificationNextPageUrl(
 int? verificationListingPageNumber(String url) {
   final uri = Uri.tryParse(url);
   if (uri == null) return null;
-  for (final key in const ['page', 'from', 'p']) {
+  for (final key in const ['page', 'from', 'p', 'pg']) {
     final value = int.tryParse(uri.queryParameters[key] ?? '');
     if (value != null) return value;
   }
@@ -1202,7 +1492,161 @@ int? verificationListingPageNumber(String url) {
       segments[segments.length - 2].toLowerCase().contains('type')) {
     return int.tryParse(oldType.group(1)!);
   }
+  final pageSegment = RegExp(
+    r'^page[-_]?(\d+)(?:\.html?)?$',
+  ).firstMatch(segments.last.toLowerCase());
+  if (pageSegment != null) return int.tryParse(pageSegment.group(1)!);
   return int.tryParse(segments.last);
+}
+
+/// Identity of a listing independent of its page marker: host
+/// (www-insensitive), path with the page shape stripped
+/// (?page=N, /page/N(.html), trailing /N/, MacCMS
+/// vodtype/id-n.html, page-N), plus the search term when the
+/// listing is a search. Two addresses of the same category/search
+/// at different pages share a key; a different category, a detail
+/// page, or the site home do not. This is what lets pagination
+/// accept a next page whose address shape was derived (or
+/// canonicalized by the site) instead of demanding the exact
+/// guessed URL, while never appending another listing's cards.
+String verificationListingKey(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.host.isEmpty) return '';
+  var host = uri.host.toLowerCase();
+  if (host.startsWith('www.')) host = host.substring(4);
+  var segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
+  String stem(String value) =>
+      value.replaceAll(RegExp(r'\.html?$', caseSensitive: false), '');
+  if (segments.length >= 2 &&
+      segments[segments.length - 2].toLowerCase() == 'page' &&
+      int.tryParse(stem(segments.last)) != null) {
+    segments = segments.sublist(0, segments.length - 2);
+  } else if (segments.isNotEmpty) {
+    final last = segments.last;
+    final oldType = RegExp(r'^(\d+)-\d+\.html?$').firstMatch(last);
+    if (oldType != null &&
+        segments.length >= 2 &&
+        segments[segments.length - 2].toLowerCase().contains('type')) {
+      segments = [
+        ...segments.sublist(0, segments.length - 1),
+        oldType.group(1)!,
+      ];
+    } else if (RegExp(
+      r'^page[-_]?\d+(?:\.html?)?$',
+      caseSensitive: false,
+    ).hasMatch(last)) {
+      segments = segments.sublist(0, segments.length - 1);
+    } else if (int.tryParse(last) != null &&
+        !(segments.length >= 2 &&
+            segments[segments.length - 2].toLowerCase() == 'id')) {
+      segments = segments.sublist(0, segments.length - 1);
+    }
+  }
+  if (segments.isNotEmpty) {
+    segments = [
+      ...segments.sublist(0, segments.length - 1),
+      stem(segments.last),
+    ];
+  }
+  final search = [
+    for (final key in const ['q', 'query', 'keyword', 'search', 's'])
+      if ((uri.queryParameters[key] ?? '').isNotEmpty)
+        '$key=${uri.queryParameters[key]}',
+  ].join('&');
+  return '$host/${segments.join('/')}?$search';
+}
+
+bool verificationSameListing(String a, String b) {
+  final keyA = verificationListingKey(a);
+  return keyA.isNotEmpty && keyA == verificationListingKey(b);
+}
+
+/// Ordered next-page addresses to try for 載入更多： the site's own
+/// next link first, then the registry-shaped derivation, then the
+/// other common shapes (?page=N, /page/N/, trailing /N/, ?p=N,
+/// ?from=N). javrate/xo (Chen 2026-12-21: 載入更多沒反應 in every
+/// category) page in a shape the single derivation guessed wrong
+/// and their pager markup was missed by extraction, so the one
+/// derived address re-served page 1, never matched the strict
+/// page-number check, and the load timed out with no visible
+/// result at the button. Trying each shape and accepting the
+/// first that yields genuinely new cards of the same listing
+/// (verificationSameListing + verificationNewCardCount) makes
+/// the button work whichever shape the site uses; a shape that
+/// re-serves page 1 or 404s is definitively exhausted and the
+/// next shape is tried. Jable/supjav keep only their verified
+/// derivation (plus the site link) — their pagination already
+/// works on device and must not change.
+List<String> verificationNextPageCandidates(
+  HumanVerificationConfig config,
+  String baseUrl,
+  int nextPage, {
+  String siteNext = '',
+}) {
+  final out = <String>[];
+  void add(String url) {
+    final value = url.trim();
+    if (value.isNotEmpty && !out.contains(value)) out.add(value);
+  }
+
+  add(siteNext);
+  add(verificationNextPageUrl(config, baseUrl, nextPage));
+  if (const {'jable', 'supjav'}.contains(config.sourceId)) return out;
+  final uri = Uri.tryParse(baseUrl);
+  if (uri == null) return out;
+  // Strip any existing page marker so alternatives build on the
+  // listing itself, not on page N-1's address.
+  final key = verificationListingKey(baseUrl);
+  final keyPath = key.isEmpty
+      ? uri.path
+      : '/${key.substring(key.indexOf('/') + 1).split('?').first}';
+  final baseSegments = keyPath.split('/').where((e) => e.isNotEmpty).toList();
+  final query = Map<String, String>.from(uri.queryParameters)
+    ..removeWhere((k, _) => const {'page', 'p', 'pg', 'from'}.contains(k));
+  String withQuery(Map<String, String> extra) => uri
+      .replace(
+        pathSegments: baseSegments,
+        queryParameters: {...query, ...extra},
+      )
+      .toString();
+  add(
+    uri
+        .replace(
+          pathSegments: [...baseSegments, 'page', '$nextPage', ''],
+          queryParameters: query.isEmpty ? null : query,
+        )
+        .toString(),
+  );
+  add(
+    uri
+        .replace(
+          pathSegments: [...baseSegments, '$nextPage', ''],
+          queryParameters: query.isEmpty ? null : query,
+        )
+        .toString(),
+  );
+  add(withQuery({'page': '$nextPage'}));
+  add(withQuery({'p': '$nextPage'}));
+  add(withQuery({'from': '$nextPage'}));
+  return out;
+}
+
+/// How many of [items] are not already shown: the ground truth
+/// for "this really is a next page". A re-served page 1 (wrong
+/// derived shape) adds 0 and must not read as a finished catalog
+/// until every candidate shape is exhausted; a page with new
+/// cards appends even when its address carries no page marker
+/// the parser recognizes (cursor pagination).
+int verificationNewCardCount(
+  Iterable<VerificationCard> existing,
+  Iterable<VerificationCard> items,
+) {
+  final seen = {for (final card in existing) verificationCardKey(card.url)};
+  var added = 0;
+  for (final card in items) {
+    if (seen.add(verificationCardKey(card.url))) added++;
+  }
+  return added;
 }
 
 /// Whether a listing page plausibly has a next page: the site's
@@ -1220,8 +1664,11 @@ bool verificationHasMore(
   String nextUrl,
 ) {
   if (nextUrl.isNotEmpty) return true;
+  // 8, not 12: a short first page (small category grid) must not
+  // end the catalog before 載入更多 is even offered; exhausting
+  // every candidate shape is what proves the end.
   final threshold = const {'xo', 'javrate', 'huaduys'}.contains(config.sourceId)
-      ? 12
+      ? 8
       : 20;
   return itemCount >= threshold;
 }
@@ -1236,23 +1683,43 @@ bool verificationHasMore(
 String verificationNextFromPageLinks(
   HumanVerificationConfig config,
   List<dynamic> rows,
-  int currentPage,
-) {
+  int currentPage, {
+  String currentUrl = '',
+}) {
   String best = '';
   int? bestPage;
+  String cursorNext = '';
   for (final row in rows) {
     if (row is! Map) continue;
     final url = '${row['url'] ?? ''}'.trim();
     if (url.isEmpty || !verificationIsSourceUrl(config, url)) continue;
+    // Extraction now harvests numeric/next-labelled anchors site-
+    // wide (pager markup varies too much for container selectors
+    // alone); only links of THIS listing may page it — a numeric
+    // label on another category/detail must never become next.
+    if (currentUrl.isNotEmpty && !verificationSameListing(url, currentUrl)) {
+      continue;
+    }
     final label = '${row['label'] ?? ''}'.trim();
     final page = int.tryParse(label) ?? verificationListingPageNumber(url);
-    if (page == null || page <= currentPage) continue;
+    if (page == null) {
+      // Cursor-style next （下一頁 with an opaque query): same
+      // listing, different address — follow it verbatim.
+      if (cursorNext.isEmpty &&
+          currentUrl.isNotEmpty &&
+          url != currentUrl &&
+          RegExp(r'下一[頁页]|next|›|»|→', caseSensitive: false).hasMatch(label)) {
+        cursorNext = url;
+      }
+      continue;
+    }
+    if (page <= currentPage) continue;
     if (bestPage == null || page < bestPage) {
       bestPage = page;
       best = url;
     }
   }
-  return best;
+  return best.isNotEmpty ? best : cursorNext;
 }
 
 /// The listing's own next-page link, accepted only when it stays on
@@ -1265,10 +1732,16 @@ String verificationNextFromPageLinks(
 String verificationSanitizedNextUrl(
   HumanVerificationConfig config,
   String next,
-  int currentPage,
-) {
+  int currentPage, {
+  String currentUrl = '',
+}) {
   final value = next.trim();
   if (value.isEmpty || !verificationIsSourceUrl(config, value)) return '';
+  // A rel=next pointing at another listing/detail is not this
+  // catalog's next page.
+  if (currentUrl.isNotEmpty && !verificationSameListing(value, currentUrl)) {
+    return '';
+  }
   final page = verificationListingPageNumber(value);
   if (page != null && page <= currentPage) return '';
   return value;
@@ -1345,6 +1818,8 @@ bool verificationIsNonCategoryLabel(String name) {
         '3d动漫',
         'ai短劇',
         'ai短剧',
+        '歐美中字',
+        '欧美中字',
         // xo category-page group headings and retired seed chips
         // (Chen 2026-12-20): groups organize the poster cards,
         // they are not loadable catalogs themselves.
@@ -1422,14 +1897,31 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
       'tag',
     };
     final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
-    return segments.length == 2 &&
-        segments.first == 'zh-TW' &&
-        !blocked.contains(segments.last.toLowerCase());
+    // /zh-TW/<slug> is the known shape; a nested listing segment
+    // (/zh-TW/<slug>/<sub>) or a locale-less /<slug> link must not
+    // silently drop a real category (Chen 2026-12-21: AI去碼 chip
+    // missing while the other four showed). The label allowlist
+    // in verificationSiteCategories is the real gate; detail and
+    // index segments stay refused however they were labelled.
+    if (segments.isEmpty || segments.length > 3) return false;
+    final rest = segments.first.toLowerCase() == 'zh-tw'
+        ? segments.sublist(1)
+        : segments;
+    if (rest.isEmpty || rest.length > 2) return false;
+    if (rest.any((e) => blocked.contains(e.toLowerCase()))) return false;
+    return int.tryParse(rest.last) == null;
   }
   // MacCMS type listings keep their long shape (huaduys may be one).
   if (RegExp(
     r'/(vod/type/id/\d+|vodtype/\d+)(\.html)?/?$',
   ).hasMatch(uri.path)) {
+    return true;
+  }
+  // MacCMS filter listings (huaduys 按類型/按字母 panel links:
+  // /index.php/vod/show/id/<n>/letter/<A>.html and kin) are
+  // loadable filtered listings for the 排序與篩選 panel; the
+  // per-source label allowlists keep them out of the chip row.
+  if (RegExp(r'/vod/show(/|$)').hasMatch(uri.path.toLowerCase())) {
     return true;
   }
   final segments = uri.pathSegments.where((e) => e.isNotEmpty).toList();
@@ -1477,6 +1969,27 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
     return false;
   }
   return true;
+}
+
+/// Allowlisted category named by a badge-decorated label: the
+/// compact label starts or ends with the category name and the
+/// remainder is latin/digit badge text only (NEW/HOT/4K…), never
+/// more Chinese — so 無碼破解/國產傳媒 style subcategory labels
+/// can never masquerade as their big category.
+String? _verificationBadgeLabelMatch(String compact, List<String> allowOrder) {
+  String? best;
+  for (final entry in allowOrder) {
+    String? rest;
+    if (compact.startsWith(entry) && compact.length > entry.length) {
+      rest = compact.substring(entry.length);
+    } else if (compact.endsWith(entry) && compact.length > entry.length) {
+      rest = compact.substring(0, compact.length - entry.length);
+    }
+    if (rest == null) continue;
+    if (!RegExp(r'^[A-Za-z0-9+\-·|/()（）]+$').hasMatch(rest)) continue;
+    if (best == null || entry.length > best.length) best = entry;
+  }
+  return best;
 }
 
 /// Site categories extracted from the verified page's own category
@@ -1570,15 +2083,46 @@ List<HumanVerificationCategory> verificationSiteCategories(
         name = huaduysAliases[name] ?? name;
       }
       if (!allowOrder.contains(name)) {
-        // 5lxtv /channels cards label categories with an English
-        // prefix ("Uncensored 無碼a片", verified live 2026-12-21);
-        // a harvested label ending in an allowlisted category name
-        // is that category. Longest match wins （無碼中文 over 無碼）.
-        final suffix = allowOrder
-            .where((entry) => name.endsWith(entry))
-            .fold<String>('', (a, b) => b.length > a.length ? b : a);
-        if (suffix.isEmpty) continue;
-        name = suffix;
+        // Compact/alias forms: the site may render a category
+        // with a space ("AI 去碼"), in simplified Chinese
+        // (AI去码/有码/无码), or under its long label （中文字幕
+        // for GetAV's 字幕). Exact-match failure here dropped
+        // the AI去碼 chip while the other four showed
+        // (Chen 2026-12-21).
+        final compact = name.replaceAll(RegExp(r'\s+'), '');
+        const labelAliases = {
+          '有码': '有碼',
+          '无码': '無碼',
+          'AI去码': 'AI去碼',
+          'ai去碼': 'AI去碼',
+          'ai去码': 'AI去碼',
+          '中文字幕': '字幕',
+          '4k': '4K',
+        };
+        final aliased = config.sourceId == 'getav'
+            ? labelAliases[compact] ?? labelAliases[compact.toLowerCase()]
+            : null;
+        if (aliased != null && allowOrder.contains(aliased)) {
+          name = aliased;
+        } else if (allowOrder.contains(compact)) {
+          name = compact;
+        } else if (config.sourceId == 'getav' &&
+            _verificationBadgeLabelMatch(compact, allowOrder) != null) {
+          // Badge-decorated label ("AI去碼NEW", "HOT無碼"): the
+          // allowlisted name plus latin/digit badge text only.
+          name = _verificationBadgeLabelMatch(compact, allowOrder)!;
+        } else {
+          // 5lxtv /channels cards label categories with an
+          // English prefix ("Uncensored 無碼a片", verified live
+          // 2026-12-21); a harvested label ending in an
+          // allowlisted category name is that category. Longest
+          // match wins （無碼中文 over 無碼）.
+          final suffix = allowOrder
+              .where((entry) => name.endsWith(entry))
+              .fold<String>('', (a, b) => b.length > a.length ? b : a);
+          if (suffix.isEmpty) continue;
+          name = suffix;
+        }
       }
     }
     if (name.isEmpty || name.length > 24) continue;
@@ -1616,116 +2160,256 @@ List<HumanVerificationCategory> verificationSiteCategories(
   return out.length >= 3 ? out : const [];
 }
 
-/// ppnix 排序與篩選 groups (Chen 2026-12-20): the genre/area/year
-/// links harvested beside the main categories are filter options,
-/// grouped for the panel. 熱門電影/首頁 are deleted outright and
-/// never appear anywhere.
-List<(String, List<HumanVerificationCategory>)> verificationPpnixFilterGroups(
-  HumanVerificationConfig config,
-  List<dynamic> rows,
-) {
-  const genres = {
-    '喜劇',
-    '動作',
-    '驚悚',
-    '愛情',
-    '犯罪',
-    '冒險',
-    '恐怖',
-    '懸疑',
-    '奇幻',
-    '科幻',
-    '動漫',
-    '劇情',
-    '戰爭',
-    '歷史',
-    '家庭',
-    '傳記',
-    '音樂',
-    '黑色電影',
-    '西部',
-    '運動',
-    '紀錄',
-    '短片',
-  };
-  const areas = {
-    '中國大陸',
-    '中國香港',
-    '中國台灣',
-    '美國',
-    '日本',
-    '韓國',
-    '英國',
-    '法國',
-    '德國',
-    '印度',
-    '泰國',
-    '西班牙',
-    '意大利',
-    '加拿大',
-    '澳大利亞',
-    '俄羅斯',
-    '馬來西亞',
-    '印度尼西亞',
-    '羅馬尼亞',
-  };
-  const excluded = {'首頁', '熱門電影', '全部', '電影', '電視劇'};
-  final groups = <String, List<HumanVerificationCategory>>{
-    '類型': [],
-    '地區': [],
-    '年份': [],
-    '其他': [],
-  };
+/// ppnix 排序與篩選 (Chen 2026-12-21 screenshots): 電影 and
+/// 電視劇 each carry the site's own 類型/國家/年代 filter rows
+/// (plus its 按時間/人氣/評分排序 links). The site encodes a
+/// filtered listing as /tw/{movie|tv}/{類型}-{國家}-{年代}-
+/// {page}-{sort}.html with empty segments for 全部 (verified
+/// live 2026-12-21: 劇情-美國-2024-0-.html lists 24 works,
+/// title 2024美國劇情電影； page is 0-based). Options are parsed
+/// from the site's own filter links — never hardcoded values —
+/// separately per 電影/電視劇 context, because the two rows
+/// differ (movie 類型 starts 劇情/喜劇/動作…, tv starts
+/// 劇情/犯罪/愛情…; 國家/年代 sets differ too).
+class PpnixFilterOption {
+  const PpnixFilterOption(this.label, this.value);
+  final String label;
+  final String value;
+}
+
+/// One ppnix filter selection for a 電影/電視劇 context; an
+/// empty field is that group's 全部.
+class PpnixFilterSelection {
+  const PpnixFilterSelection({
+    this.genre = '',
+    this.country = '',
+    this.year = '',
+    this.sort = '',
+  });
+  final String genre;
+  final String country;
+  final String year;
+  final String sort;
+
+  bool get isEmpty =>
+      genre.isEmpty && country.isEmpty && year.isEmpty && sort.isEmpty;
+
+  PpnixFilterSelection copyWith({
+    String? genre,
+    String? country,
+    String? year,
+    String? sort,
+  }) => PpnixFilterSelection(
+    genre: genre ?? this.genre,
+    country: country ?? this.country,
+    year: year ?? this.year,
+    sort: sort ?? this.sort,
+  );
+
+  String describe() => [
+    if (genre.isNotEmpty) genre,
+    if (country.isNotEmpty) country,
+    if (year.isNotEmpty) year,
+  ].join('・');
+}
+
+/// Filtered listing address for [context] ('movie'/'tv') and
+/// [selection], page 1 (the site's 0-based page segment).
+String ppnixFilterUrl(String context, PpnixFilterSelection selection) {
+  final segment =
+      '${selection.genre}-${selection.country}-${selection.year}'
+      '-0-${selection.sort}.html';
+  return Uri(
+    scheme: 'https',
+    host: 'www.ppnix.com',
+    pathSegments: ['tw', context, segment],
+  ).toString();
+}
+
+final _ppnixFilterPath = RegExp(
+  r'^/tw/(movie|tv)/([^-]*)-([^-]*)-([^-]*)-([^-]*)-([^-]*)\.html$',
+);
+
+/// Parses one harvested ppnix filter link into its context and
+/// group （類型/國家/年代/排序）. A link naming exactly one
+/// filter value is that group's option; combined/pagination/
+/// 全部 links return null. The display label is the link text,
+/// with the site's 動畫 shown as 動漫 (Chen: display 動漫，
+/// never 動畫） while the URL value keeps the site's spelling.
+({String context, String group, PpnixFilterOption option})?
+ppnixParseFilterLink(String name, String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.host.toLowerCase().endsWith('ppnix.com')) {
+    return null;
+  }
+  final match = _ppnixFilterPath.firstMatch(Uri.decodeFull(uri.path));
+  if (match == null) return null;
+  final values = [match.group(2)!, match.group(3)!, match.group(4)!];
+  final sort = match.group(6)!;
+  final filled =
+      values.where((v) => v.isNotEmpty).length + (sort.isNotEmpty ? 1 : 0);
+  if (filled != 1) return null;
+  var label = name.trim();
+  const groups = ['類型', '國家', '年代'];
+  for (var i = 0; i < 3; i++) {
+    if (values[i].isEmpty) continue;
+    if (label.isEmpty || label == '全部') label = values[i];
+    if (label == '動畫') label = '動漫';
+    return (
+      context: match.group(1)!,
+      group: groups[i],
+      option: PpnixFilterOption(label, values[i]),
+    );
+  }
+  // 排序 links: 按時間排序/按人氣排序/按評分排序 → 時間/人氣/評分.
+  label = label.replaceAll(RegExp(r'^按|排序$'), '').trim();
+  if (label.isEmpty) label = sort;
+  return (
+    context: match.group(1)!,
+    group: '排序',
+    option: PpnixFilterOption(label, sort),
+  );
+}
+
+/// Per-context 排序與篩選 groups from harvested filter-link rows,
+/// in site order: {'movie': [(類型， […]), （國家， […]), …],
+/// 'tv': […]}. Contexts with no harvested options are absent.
+Map<String, List<(String, List<PpnixFilterOption>)>>
+verificationPpnixFilterOptions(List<dynamic> rows) {
+  const groupOrder = ['類型', '國家', '年代', '排序'];
+  final byContext = <String, Map<String, List<PpnixFilterOption>>>{};
   final seen = <String>{};
   for (final row in rows) {
     if (row is! Map) continue;
-    final name = '${row['name'] ?? ''}'.trim();
-    final url = '${row['url'] ?? ''}'.trim();
-    if (name.isEmpty || name.length > 24 || excluded.contains(name)) {
-      continue;
-    }
-    if (verificationIsNonCategoryLabel(name)) continue;
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.host != Uri.parse(config.url).host) continue;
-    if (!seen.add(name)) continue;
-    final group = genres.contains(name)
-        ? '類型'
-        : areas.contains(name)
-        ? '地區'
-        : RegExp(r'^(19|20)\d{2}$').hasMatch(name)
-        ? '年份'
-        : '其他';
-    groups[group]!.add(HumanVerificationCategory(name, url));
+    final parsed = ppnixParseFilterLink(
+      '${row['name'] ?? ''}',
+      '${row['url'] ?? ''}',
+    );
+    if (parsed == null) continue;
+    final key = '${parsed.context}|${parsed.group}|${parsed.option.value}';
+    if (!seen.add(key)) continue;
+    byContext
+        .putIfAbsent(parsed.context, () => {})
+        .putIfAbsent(parsed.group, () => [])
+        .add(parsed.option);
   }
-  return [
-    for (final entry in groups.entries)
-      if (entry.value.isNotEmpty) (entry.key, entry.value),
-  ];
+  return {
+    for (final entry in byContext.entries)
+      entry.key: [
+        for (final group in groupOrder)
+          if ((entry.value[group] ?? const []).isNotEmpty)
+            (group, entry.value[group]!),
+      ],
+  };
 }
 
-/// huaduys 子分類 for the 排序與篩選 panel (Chen 2026-12-21):
-/// the subcategory links harvested beside the five main
-/// categories （中字無碼/中字有碼/步兵無碼/騎兵有碼/糖心Vlog/
-/// 國產傳媒/國產精品/中字裡番/3D動漫/AI短劇） are filter options,
-/// never chips and never cards. Site simplified labels display
-/// traditional; only real category addresses (MacCMS type
-/// listings) qualify, in the order above.
+/// Union of two harvests (current page + fetched filter pages):
+/// [primary] order wins, [extra] only appends unseen values, so
+/// a later partial harvest never shrinks the panel.
+Map<String, List<(String, List<PpnixFilterOption>)>> mergePpnixFilterOptions(
+  Map<String, List<(String, List<PpnixFilterOption>)>> primary,
+  Map<String, List<(String, List<PpnixFilterOption>)>> extra,
+) {
+  final merged = <String, Map<String, List<PpnixFilterOption>>>{};
+  for (final source in [primary, extra]) {
+    for (final entry in source.entries) {
+      final groups = merged.putIfAbsent(entry.key, () => {});
+      for (final (group, options) in entry.value) {
+        final list = groups.putIfAbsent(group, () => []);
+        final values = list.map((o) => o.value).toSet();
+        for (final option in options) {
+          if (values.add(option.value)) list.add(option);
+        }
+      }
+    }
+  }
+  const groupOrder = ['類型', '國家', '年代', '排序'];
+  return {
+    for (final entry in merged.entries)
+      entry.key: [
+        for (final group in groupOrder)
+          if ((entry.value[group] ?? const []).isNotEmpty)
+            (group, entry.value[group]!),
+      ],
+  };
+}
+
+/// Fetch both ppnix filter pages same-origin inside the verified
+/// WebView (the homepage carries no filter links, and each of
+/// 電影/電視劇 has its own 類型/國家/年代 rows — Chen
+/// 2026-12-21 screenshots). Anchors matching the site's filter
+/// address shape stash as {name,url} rows on
+/// `window.__dtvPpnixFiltersResult`; Dart re-validates every row
+/// (verificationPpnixFilterOptions).
+String verificationPpnixFiltersFetchScript() {
+  return r"""
+(() => {
+  window.__dtvPpnixFiltersResult = null;
+  (async () => {
+    const clean = (t) => (t || '').trim().replace(/\s+/g, ' ');
+    const rows = [];
+    let ok = false;
+    for (const target of [
+      'https://www.ppnix.com/tw/movie/----.html',
+      'https://www.ppnix.com/tw/tv/----.html',
+    ]) {
+      try {
+        const r = await fetch(target, {
+          credentials: 'include', redirect: 'follow',
+          referrer: location.href,
+        });
+        const text = (await r.text()).slice(0, 2000000);
+        if (text.includes('Just a moment') ||
+            text.includes('challenge-form')) continue;
+        const doc = new DOMParser().parseFromString(text, 'text/html');
+        doc.querySelectorAll('a[href]').forEach(a => {
+          let u;
+          try { u = new URL(a.getAttribute('href'), r.url); }
+          catch (e) { return; }
+          if (!/(^|\.)ppnix\.com$/i.test(u.hostname)) return;
+          let path = u.pathname;
+          try { path = decodeURIComponent(path); } catch (e) {}
+          if (!/^\/tw\/(movie|tv)\/[^-]*-[^-]*-[^-]*-[^-]*-[^-]*\.html$/
+              .test(path)) return;
+          const name = clean(a.textContent);
+          if (name && name.length <= 24) rows.push({name, url: u.href});
+        });
+        ok = true;
+      } catch (e) {}
+    }
+    window.__dtvPpnixFiltersResult = JSON.stringify({
+      ok, categories: rows.slice(0, 1200),
+    });
+  })();
+  return 'started';
+})()
+""";
+}
+
+/// huaduys 子分類 for the 排序與篩選 panel (Chen 2026-12-21
+/// screenshots): the site filter panel is 按分類 (the five chips)
+/// / 按類型 (全部 + the selected category's subcategories) /
+/// 按字母 (全部 + A-Z). Subcategories per main category, in site
+/// order: 中文字幕：中字無碼/中字有碼；無字幕：步兵無碼/騎兵有碼；
+/// 國產：糖心Vlog/國產傳媒/國產精品；動漫：中字里番/3D動漫/AI短劇；
+/// 歐美：歐美中字. Options are the site's own harvested links
+/// (MacCMS type/show listings), so picking one loads that exact
+/// filtered listing; simplified site labels display traditional.
+/// With no selected category, every main category's group is
+/// offered. Letter options come from the harvested 按字母 links.
 List<(String, List<HumanVerificationCategory>)> verificationHuaduysFilterGroups(
   HumanVerificationConfig config,
-  List<dynamic> rows,
-) {
-  const order = [
-    '中字無碼',
-    '中字有碼',
-    '步兵無碼',
-    '騎兵有碼',
-    '糖心Vlog',
-    '國產傳媒',
-    '國產精品',
-    '中字裡番',
-    '3D動漫',
-    'AI短劇',
-  ];
+  List<dynamic> rows, {
+  String selectedCategory = '',
+  String selectedCategoryUrl = '',
+}) {
+  const subsByMain = <String, List<String>>{
+    '中文字幕': ['中字無碼', '中字有碼'],
+    '無字幕': ['步兵無碼', '騎兵有碼'],
+    '國產': ['糖心Vlog', '國產傳媒', '國產精品'],
+    '動漫': ['中字里番', '3D動漫', 'AI短劇'],
+    '歐美': ['歐美中字'],
+  };
   const aliases = {
     '中字无码': '中字無碼',
     '中字有码': '中字有碼',
@@ -1733,25 +2417,68 @@ List<(String, List<HumanVerificationCategory>)> verificationHuaduysFilterGroups(
     '骑兵有码': '騎兵有碼',
     '国产传媒': '國產傳媒',
     '国产精品': '國產精品',
-    '中字里番': '中字裡番',
+    '中字裡番': '中字里番',
     '3D动漫': '3D動漫',
     'AI短剧': 'AI短劇',
+    '欧美中字': '歐美中字',
   };
   final found = <String, HumanVerificationCategory>{};
+  final letters = <String, HumanVerificationCategory>{};
   for (final row in rows) {
     if (row is! Map) continue;
     var name = '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), '');
     name = aliases[name] ?? name;
     final url = '${row['url'] ?? ''}'.trim();
-    if (!order.contains(name) || found.containsKey(name)) continue;
+    if (url.isEmpty || !verificationIsSourceUrl(config, url)) continue;
+    if (RegExp(r'^[A-Z]$').hasMatch(name)) {
+      // 按字母 option: only a MacCMS filter/show (or letter-
+      // bearing) address qualifies, never a random one-letter
+      // nav label.
+      final lower = url.toLowerCase();
+      if ((lower.contains('/vod/show') ||
+              lower.contains('letter') ||
+              lower.contains('/vod/type/')) &&
+          !letters.containsKey(name)) {
+        letters[name] = HumanVerificationCategory(name, url);
+      }
+      continue;
+    }
+    final known = subsByMain.values.any((subs) => subs.contains(name));
+    if (!known || found.containsKey(name)) continue;
     if (!verificationIsCategoryUrl(config, url)) continue;
     found[name] = HumanVerificationCategory(name, url);
   }
-  final options = [
-    for (final name in order)
-      if (found[name] != null) found[name]!,
-  ];
-  return options.isEmpty ? const [] : [('子分類', options)];
+  final groups = <(String, List<HumanVerificationCategory>)>[];
+  final mains = subsByMain.containsKey(selectedCategory)
+      ? [selectedCategory]
+      : subsByMain.keys.toList();
+  for (final main in mains) {
+    final options = [
+      for (final name in subsByMain[main]!)
+        if (found[name] != null) found[name]!,
+    ];
+    if (options.isEmpty) continue;
+    groups.add((
+      mains.length == 1 ? '按類型' : '$main子分類',
+      [
+        if (selectedCategoryUrl.isNotEmpty)
+          HumanVerificationCategory('全部', selectedCategoryUrl),
+        ...options,
+      ],
+    ));
+  }
+  if (letters.isNotEmpty) {
+    final sorted = letters.keys.toList()..sort();
+    groups.add((
+      '按字母',
+      [
+        if (selectedCategoryUrl.isNotEmpty)
+          HumanVerificationCategory('全部', selectedCategoryUrl),
+        for (final letter in sorted) letters[letter]!,
+      ],
+    ));
+  }
+  return groups;
 }
 
 /// Which category a stored/selected name resolves to after the
@@ -2147,6 +2874,32 @@ bool verificationServerWaitDone({
   return newLines > 0 && settlePolls >= verificationServerSettlePolls;
 }
 
+/// Generic verification sources (GetAV/huaduys/javrate/xo/5lxtv/
+/// ppnix): the detail page's own player often loads its stream
+/// only after its play icon is clicked (GetAV playback error,
+/// Chen 2026-12-21 — no SERVER row, no stream in the page, fast
+/// fail). Bounded play-icon activation on the detail page itself,
+/// spaced across polls, never on Jable (verified path, untouched)
+/// or supjav (its own SERVER-click flow). The captured stream
+/// still goes to the DTV player; the web player is only how the
+/// stream is obtained.
+bool verificationDetailPlayClickDue({
+  required String sourceId,
+  required bool onDetailPage,
+  required bool challenge,
+  required bool hasServers,
+  required bool hasLines,
+  required int attempts,
+  required int effectivePolls,
+  required int lastAttemptPoll,
+}) {
+  if (sourceId == 'jable' || sourceId == 'supjav') return false;
+  if (!onDetailPage || challenge || hasServers || hasLines) return false;
+  if (attempts >= 3) return false;
+  if (effectivePolls < 4) return false;
+  return lastAttemptPoll < 0 || effectivePolls - lastAttemptPoll >= 4;
+}
+
 /// Whether an extraction payload is the detail page we navigated to
 /// (same last path segment), not the previous catalog page still
 /// showing while navigation commits. Canonical redirects that keep
@@ -2163,6 +2916,7 @@ int verificationStreamScore(String url) {
   final lower = url.toLowerCase();
   var score = 0;
   if (lower.contains('.m3u8')) score += 100;
+  if (lower.contains('.mpd')) score += 50;
   if (RegExp(r'preview|sample|trailer|teaser|thumb').hasMatch(lower)) {
     score -= 200;
   }
@@ -2286,6 +3040,7 @@ String? verificationGuardRejection({
   int requestStartedAtMs = 0,
   bool serverAjax = false,
   int serverClickedAtMs = 0,
+  Set<String> embedHosts = const {},
 }) {
   if (kind != 'stream' && kind != 'embed') return 'wrong-kind';
   if (messageGeneration == 0 || messageGeneration != resolveGeneration) {
@@ -2299,8 +3054,21 @@ String? verificationGuardRejection({
   final pageSlugMatches =
       pageHost.isNotEmpty &&
       verificationDetailPageMatches(detailUrl, 'https://$pageHost$pagePath');
+  // The reporting page is this play's embed line: the line being
+  // navigated, a host authorized for this play, a known embed
+  // host, or a sibling subdomain of the line's zone (redirect).
+  // During detail collection _resolveEmbedHost is still empty,
+  // so without the authorized set a stream captured inside the
+  // detail page's own player iframe was rejected wrong-slug and
+  // the in-page SERVER -> play-icon flow could never yield it
+  // (Chen 2026-12-21). Jable passes no embed hosts, unchanged.
+  final pageHostLower = pageHost.toLowerCase();
   final onEmbedHost =
-      embedHost.isNotEmpty && pageHost.toLowerCase() == embedHost.toLowerCase();
+      (embedHost.isNotEmpty && pageHostLower == embedHost.toLowerCase()) ||
+      embedHosts.contains(pageHostLower) ||
+      (embedHost.isNotEmpty &&
+          embedHosts.contains(embedHost.toLowerCase()) &&
+          verificationSameEmbedZone(pageHostLower, embedHost));
   final streamHost = Uri.tryParse(streamUrl)?.host ?? '';
   if (kind == 'embed') {
     // Embed lines are collected from this detail page (SERVER AJAX
@@ -2315,7 +3083,10 @@ String? verificationGuardRejection({
   final streamHasSlug =
       slug.isNotEmpty && Uri.decodeFull(streamUrl).toLowerCase().contains(slug);
   if (onEmbedHost &&
-      (stage == 'navigate' || stage == 'same-origin' || stage == 'fetch')) {
+      (stage == 'navigate' ||
+          stage == 'same-origin' ||
+          stage == 'fetch' ||
+          stage == 'detail')) {
     return null;
   }
   if (!pageSlugMatches) return 'wrong-slug';
@@ -2367,6 +3138,7 @@ bool verificationGuardAccepts({
   int requestStartedAtMs = 0,
   bool serverAjax = false,
   int serverClickedAtMs = 0,
+  Set<String> embedHosts = const {},
 }) =>
     verificationGuardRejection(
       kind: kind,
@@ -2387,6 +3159,7 @@ bool verificationGuardAccepts({
       requestStartedAtMs: requestStartedAtMs,
       serverAjax: serverAjax,
       serverClickedAtMs: serverClickedAtMs,
+      embedHosts: embedHosts,
     ) ==
     null;
 
@@ -2635,14 +3408,29 @@ String verificationGuardScript(HumanVerificationConfig config) {
     'challenges.cloudflare.com',
   ].map((h) => "'$h'").join(',');
   final sourceHost = Uri.parse(config.url).host;
+  // supjav-only widening (Chen 2026-12-21 #2970): its embed zone
+  // rotates between sibling subdomains and its player frame is
+  // not embed-like shaped. Jable's verified path keeps the exact
+  // guard it shipped with (flag false, branches never taken).
+  final supjav = config.sourceId == 'supjav';
   return '''
 (() => {
   if (window.__dtvGuard) return;
   window.__dtvGuard = true;
   const allowed = [$hosts];
   const sourceHost = '$sourceHost';
+  const dtvDetailFrames = $supjav;
   const adHost = (h) =>
     /mayzaent|pinkyplayground|mnaspm|upload18/.test(h || '');
+  const zoneOf = (h) => {
+    const labels = String(h || '').split('.').filter(Boolean);
+    if (labels.length <= 2) return labels.join('.');
+    const multi = ['co.uk','org.uk','com.tw','com.hk','com.cn',
+      'com.au','co.jp','co.kr','com.br','com.mx'];
+    const lastTwo = labels.slice(-2).join('.');
+    return multi.indexOf(lastTwo) >= 0
+      ? labels.slice(-3).join('.') : lastTwo;
+  };
   const ok = (u) => {
     try {
       const h = new URL(u, location.href).hostname.toLowerCase();
@@ -2651,6 +3439,13 @@ String verificationGuardScript(HumanVerificationConfig config) {
       // answer / button data-*); cleared when the play ends.
       const authorized = window.__dtvAuthorizedEmbedHosts || [];
       if (authorized.indexOf(h) >= 0) return true;
+      // Same embed zone as an authorized host (sibling subdomain
+      // redirect): the same line moving, not a hijack. Dart
+      // registers the exact host on sight; popups and off-zone
+      // navigation stay blocked.
+      if (dtvDetailFrames && authorized.some(a => zoneOf(a) === zoneOf(h))) {
+        return true;
+      }
       return allowed.some(a => h === a || h.endsWith('.' + a));
     } catch (e) { return false; }
   };
@@ -2892,10 +3687,31 @@ String verificationGuardScript(HumanVerificationConfig config) {
       // preserved either way for collection.
       let path = '';
       try { path = new URL(f.src, location.href).pathname; } catch (e) {}
+      // the detail player frame may have a generic class and a
+      // non-player path (Chen 2026-12-21 #2970: blanked before
+      // Dart's poll could authorize it, so the in-page player
+      // never loaded). Player-container ancestry or a
+      // video-shaped box keeps it loaded under the cover; Dart
+      // authorizes its host from the detail frame evidence.
+      let containerHints = '';
+      if (dtvDetailFrames) {
+        let node = f;
+        for (let depth = 0; depth < 4 && node; depth++) {
+          containerHints += ' ' + (node.className || '') + ' ' +
+            (node.id || '');
+          node = node.parentElement;
+        }
+      }
+      const aspect = f.offsetHeight > 0
+        ? f.offsetWidth / f.offsetHeight : 0;
       const embedLike =
         /(^|\\/)(embed|player|stream)(\\/|\$|[-_])/i.test(path) ||
         /player|embed|video/i.test((f.className || '') + ' ' + (f.id || '')) ||
-        (f.offsetWidth >= 400 && f.offsetHeight >= 225);
+        (f.offsetWidth >= 400 && f.offsetHeight >= 225) ||
+        (dtvDetailFrames &&
+          (/player|embed|video|server/i.test(containerHints) ||
+            (f.offsetWidth >= 300 && f.offsetHeight >= 160 &&
+              aspect >= 1.35 && aspect <= 2.6)));
       if (!f.dataset.dtvSrc) f.dataset.dtvSrc = f.src;
       if (embedLike) {
         reportBlocked('embed-kept', f.src);
@@ -3090,7 +3906,7 @@ const _extractCardsJs = r"""
       '中字无码','中字有碼','中字有码','步兵無碼','步兵无码',
       '騎兵有碼','骑兵有码','糖心vlog','國產傳媒','国产传媒',
       '國產精品','国产精品','中字裡番','中字里番','3d動漫',
-      '3d动漫','ai短劇','ai短剧',
+      '3d动漫','ai短劇','ai短剧','歐美中字','欧美中字',
       // Sort-window tabs, never works (supjav 熱門 Day/Week/Month).
       'day','week','month','today','本日','今日','本週','本月']);
     if (junkTitles.has(title.trim().toLowerCase())) return;
@@ -3099,26 +3915,59 @@ const _extractCardsJs = r"""
     out.push({title, url: href, covers, duration});
   });
   let next = '';
-  const relNext = document.querySelector('a[rel="next"][href]');
+  // rel=next usually lives on a <link> in <head>, not an <a> —
+  // the a-only selector missed it on every such site.
+  const relNext = document.querySelector(
+      'link[rel="next"][href], a[rel="next"][href]');
   if (relNext) next = relNext.href;
   // Every pagination link (numbered pages included), so Dart
   // can follow the site's own page address shape instead of a
-  // derived guess (xo categories stopped at page 1, Chen
-  // 2026-12-21). MacCMS pagers use .page / .pages containers
-  // and 下一页 labels.
+  // derived guess (xo/javrate 載入更多沒反應， Chen 2026-12-21:
+  // their pager markup matched none of the container selectors,
+  // so no site next link was ever harvested). Container shapes
+  // first, then any anchor whose label is a page number or a
+  // next-page label, or whose href carries a page marker —
+  // Dart re-validates every row against this listing's identity
+  // (verificationSameListing), so site-wide harvesting cannot
+  // page the catalog into another category.
   const pages = [];
+  const pageSeen = new Set();
+  const addPage = (label, url) => {
+    const key = label + '|' + url;
+    if (!url || pageSeen.has(key)) return;
+    pageSeen.add(key);
+    pages.push({label, url});
+  };
+  const nextLabel = /下一[頁页]|next\s*(page)?|›|»|→/i;
   for (const a of document.querySelectorAll(
       '.pagination a[href], [class*=pagination] a[href], ' +
-      '.pager a[href], [class*=pager] a[href], .page a[href], ' +
-      '.pages a[href], [class*=paging] a[href]')) {
+      '[id*=pagination] a[href], .pager a[href], ' +
+      '[class*=pager] a[href], .page a[href], .pages a[href], ' +
+      '[class*=paging] a[href], [class*=pagenavi] a[href], ' +
+      '[class*=page-numbers] a[href], .nav-links a[href], ' +
+      '[class*=page-nav] a[href], [aria-label*=pagination i] a[href]')) {
     const label = clean(a.textContent);
-    if (label && label.length <= 12) pages.push({label, url: a.href});
-    if (!next && (/^(›|»|>|→|下一頁|下一页|next)$/i.test(label) ||
+    if (label && label.length <= 16) addPage(label, a.href);
+    if (!next && (nextLabel.test(label) ||
         /next/i.test(a.className || '') ||
         /next/i.test(a.getAttribute('title') || ''))) {
       next = a.href;
     }
   }
+  document.querySelectorAll('a[href]').forEach(a => {
+    let u;
+    try { u = new URL(a.href); } catch (e) { return; }
+    if (u.hostname !== location.hostname) return;
+    const label = clean(a.textContent);
+    const pageHref = /[?&](page|p|pg|from)=\d+/.test(u.search) ||
+        /\/page\/\d+(\.html?)?\/?$/.test(u.pathname) ||
+        /\/\d+\/?$/.test(u.pathname);
+    if (/^\d{1,4}$/.test(label) || nextLabel.test(label) ||
+        (pageHref && label.length <= 16)) {
+      if (label.length <= 16) addPage(label, a.href);
+      if (!next && nextLabel.test(label)) next = a.href;
+    }
+  });
   // Site categories in DOM order, strictly category addresses
   // only: Jable /categories/`slug`/, supjav /zh/popular and
   // /zh/category/`slug` (Chen 2026-12-20). The sort menu reuses
@@ -3144,8 +3993,8 @@ const _extractCardsJs = r"""
         'nav, header, aside, [class*="nav" i], [class*="menu" i], ' +
         '[class*="categor" i], [class*="sidebar" i], ' +
         '[class*="drawer" i], [class*="filter" i], ' +
-        '[class*="type" i], [id*="nav" i], [id*="menu" i], ' +
-        '[id*="categor" i], [id*="sidebar" i]');
+        '[class*="screen" i], [class*="type" i], [id*="nav" i], ' +
+        '[id*="menu" i], [id*="categor" i], [id*="sidebar" i]');
     // Generic verification sources keep category links in
     // sidebars/drawers/channel grids (GetAV/5lxtv) and MacCMS
     // type listings are categories by shape (huaduys); Dart
@@ -3155,7 +4004,12 @@ const _extractCardsJs = r"""
         !segments.some(x => navSeg.includes(x));
     const macType = /\/(vod\/type\/id\/\d+|vodtype\/\d+)(\.html)?\/?$/
       .test(path);
-    if (!strictShape && !inNav && !listingShape && !macType) return;
+    // MacCMS filter-panel links (huaduys 按類型/按字母：
+    // /index.php/vod/show/id/<n>/letter/<A>.html) are harvested
+    // for the 排序與篩選 panel; Dart label allowlists keep them
+    // out of the chip row and the card grid.
+    const macShow = /\/vod\/show(\/|$)/i.test(path);
+    if (!strictShape && !inNav && !listingShape && !macType && !macShow) return;
     if (path === '/') return;
     const heading = a.querySelector('h6, h5, h4, [class*=title]');
     const name = clean(heading && heading.textContent) ||
@@ -3174,9 +4028,39 @@ const _extractCardsJs = r"""
     title: document.title,
     items: out.slice(0, 240),
     next,
-    pages: pages.slice(0, 60),
+    pages: pages.slice(0, 80),
+    navMark: window.__dtvNavMark || '',
     categories: categories.slice(0, 240),
   });
+})()
+""";
+
+/// Drive a listing's own in-page pagination: scroll to the
+/// bottom (infinite-scroll sites fetch the next page on scroll)
+/// and press its load-more control when it has one. Only exact
+/// load-more labels on visible button-like elements are pressed,
+/// never navigation links.
+const _inPageLoadMoreJs = r"""
+(() => {
+  try {
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    document.dispatchEvent(new Event('scroll', {bubbles: true}));
+    window.dispatchEvent(new Event('scroll'));
+  } catch (e) {}
+  const label = /^(載入更多|加载更多|顯示更多|显示更多|查看更多|更多影片|更多視頻|load more|show more|more videos)$/i;
+  for (const el of document.querySelectorAll(
+      'button, a[href], [role="button"], input[type="button"]')) {
+    const text = (el.textContent || el.value || '').trim()
+        .replace(/\s+/g, ' ');
+    if (!label.test(text)) continue;
+    if (el.offsetParent === null && el.getClientRects().length === 0) {
+      continue;
+    }
+    el.scrollIntoView({block: 'center'});
+    el.click();
+    return 'clicked';
+  }
+  return 'scrolled';
 })()
 """;
 
@@ -3335,6 +4219,11 @@ const _extractStreamJs = r"""
   // this title's detail page (server-frame); banner-sized ad
   // slots and hidden popunder frames never qualify.
   const embedLikeFrames = [];
+  // Frame evidence rows for Dart's detail-frame authorization
+  // (Chen 2026-12-21 #2970): box size and player/ad container
+  // ancestry, because supjav's player frame may carry a generic
+  // class and a non-player path and match no embed-like shape.
+  const frameRows = [];
   iframeEls.forEach(f => {
     let path = '';
     try { path = new URL(f.src, location.href).pathname; } catch (e) {}
@@ -3342,6 +4231,16 @@ const _extractStreamJs = r"""
       /(^|\/)(embed|player|stream)(\/|$|[-_])/i.test(path) ||
       /player|embed|video/i.test((f.className || '') + ' ' + (f.id || '')) ||
       (f.offsetWidth >= 400 && f.offsetHeight >= 225);
+    let hints = '';
+    let node = f;
+    for (let depth = 0; depth < 4 && node; depth++) {
+      hints += ' ' + (node.className || '') + ' ' + (node.id || '');
+      node = node.parentElement;
+    }
+    const playerContainer = /player|embed|video|server/i.test(hints);
+    const adContainer =
+      /(^|[\s_-])(ad|ads|banner|popup|popunder|promo|sponsor)([\s_-]|$)/i
+        .test(hints);
     for (const attr of ['src','data-src','data-lazy-src','data-embed',
         'data-url','data-dtv-src']) {
       const v = f.getAttribute(attr);
@@ -3350,11 +4249,40 @@ const _extractStreamJs = r"""
       if (u.startsWith('http')) {
         frames.push(u);
         if (embedLike) embedLikeFrames.push(u);
+        frameRows.push({
+          url: u,
+          width: f.offsetWidth || 0,
+          height: f.offsetHeight || 0,
+          embedLike, playerContainer, adContainer,
+        });
       }
     }
   });
-  const streams = [...html.matchAll(/https?:[^"'\\\s]+\.(?:m3u8|mp4)(?:\?[^"'\\\s]*)?/g)]
-    .map(m => m[0].replace(/\\\//g, '/'));
+  const flatHtml = html.replace(/\\\//g, '/')
+    .replace(/\\u002f/gi, '/');
+  const streams = [...flatHtml.matchAll(
+      /(?:https?:)?\/\/[^"'\\\s]+\.(?:m3u8|mpd|mp4)(?:\?[^"'\\\s]*)?/g)]
+    .map(m => m[0].startsWith('//') ? 'https:' + m[0] : m[0]);
+  // Relative stream addresses and the player element itself
+  // (GetAV playback error, Chen 2026-12-21): a same-origin
+  // /path/stream.m3u8 config value or a <video>/<source> src
+  // never matched the absolute-URL scan above.
+  for (const m of flatHtml.matchAll(
+      /["'](\/[^"'\\\s]+\.(?:m3u8|mpd|mp4)(?:\?[^"'\\\s]*)?)["']/g)) {
+    const u = resolve(m[1]);
+    if (u.startsWith('http')) streams.push(u);
+  }
+  document.querySelectorAll('video, video source').forEach(el => {
+    for (const v of [el.currentSrc, el.src,
+        el.getAttribute && el.getAttribute('src'),
+        el.getAttribute && el.getAttribute('data-src')]) {
+      if (!v) continue;
+      const u = resolve(String(v).replace(/\\\//g, '/'));
+      if (/^https?:/.test(u) && /\.(m3u8|mpd|mp4)(\?|$)/i.test(u)) {
+        streams.push(u);
+      }
+    }
+  });
   // 5lxtv keeps no m3u8 in the page (Chen 2026-12-20 resolve
   // timeout): the player fetches /api/play/<slug>?t=&n= on play
   // click and feeds the playlist text to hls.js. The slug/t/n
@@ -3386,6 +4314,10 @@ const _extractStreamJs = r"""
   // candidate list with junk lines (Chen 2026-12-20: 43 external
   // candidates tried one by one). Dart re-filters strictly.
   const candidates = [];
+  // Attribute-named candidates only (data-embed/data-player/… on
+  // a control): stronger evidence than script text, so Dart may
+  // authorize their host as this detail page's embed host.
+  const attrCandidates = [];
   const controlEls = document.querySelectorAll(
     '[data-embed], [data-player], [data-video], [data-server], ' +
     '[class*=server] a[href], [class*=server] button, [class*=server] li, ' +
@@ -3399,11 +4331,19 @@ const _extractStreamJs = r"""
       const value = el.getAttribute && el.getAttribute(attr);
       if (!value) continue;
       const found = value.match(/https?:\/\/[^"'\s)]+/g) || [];
-      found.forEach(u => candidates.push(u.replace(/\\\//g, '/')));
+      found.forEach(u => {
+        candidates.push(u.replace(/\\\//g, '/'));
+        if (attr.startsWith('data-')) {
+          attrCandidates.push(u.replace(/\\\//g, '/'));
+        }
+      });
       if (attr !== 'onclick' && attr !== 'href' &&
           (/^\//.test(value) || /embed|player|stream/i.test(value))) {
         const u = resolve(value.trim().replace(/\\\//g, '/'));
-        if (u.startsWith('http')) candidates.push(u);
+        if (u.startsWith('http')) {
+          candidates.push(u);
+          if (attr.startsWith('data-')) attrCandidates.push(u);
+        }
       }
     }
   });
@@ -3496,10 +4436,12 @@ const _extractStreamJs = r"""
     servers,
     frames: [...new Set(frames)],
     embedLikeFrames: [...new Set(embedLikeFrames)],
+    frameRows: frameRows.slice(0, 40),
     streams: [...new Set(streams)],
     hlsUrl,
     packed,
     candidates: [...new Set(candidates)].slice(0, 40),
+    attrCandidates: [...new Set(attrCandidates)].slice(0, 40),
   });
 })()
 """;
@@ -3672,7 +4614,8 @@ String verificationDetailEmbedPlayClickScript(List<String> frameUrls) {
   const wanted = new Set($encoded);
   const inner = ${jsonEncode(verificationEmbedPlayClickScript)};
   for (const frame of document.querySelectorAll('iframe')) {
-    if (!wanted.has(frame.src)) continue;
+    if (!wanted.has(frame.src) &&
+        !(frame.dataset && wanted.has(frame.dataset.dtvSrc))) continue;
     try {
       const doc = frame.contentDocument;
       const win = frame.contentWindow;
@@ -3956,10 +4899,15 @@ class _HumanVerificationCatalogViewState
   // address, pages loaded so far, and the listing's own next link
   // when extraction found one.
   String _catalogBaseUrl = '';
+  String _catalogCurrentUrl = '';
   String _catalogNextUrl = '';
   int _catalogPage = 1;
   bool _hasMore = false;
   bool _loadingMore = false;
+  // 載入更多 failure shown at the button itself (the top status
+  // row is off-screen when the user is at the grid bottom, so a
+  // failure reported only there read as 沒反應， Chen 2026-12-21).
+  String _loadMoreError = '';
   final _gridScroll = ScrollController();
 
   /// First page to load: the play-mode detail address only when it
@@ -3976,7 +4924,9 @@ class _HumanVerificationCatalogViewState
   void initState() {
     super.initState();
     _gridScroll.addListener(() {
-      if (!_gridScroll.hasClients || _loadingMore || !_hasMore) return;
+      if (!_gridScroll.hasClients || _loadingMore || _busy || !_hasMore) {
+        return;
+      }
       if (_gridScroll.position.extentAfter < 600) {
         unawaited(_loadMore());
       }
@@ -4047,10 +4997,13 @@ class _HumanVerificationCatalogViewState
               // challenge host, a known embed host, or an embed host
               // authorized for this play.
               if (verificationNavigationAllowed(
-                widget.config,
-                request.url,
-                authorizedEmbedHosts: _embedAuthorization.hosts,
-              )) {
+                    widget.config,
+                    request.url,
+                    authorizedEmbedHosts: _embedAuthorization.hosts,
+                  ) ||
+                  // Same-zone redirect of the line being resolved:
+                  // authorize the landing host, keep resolving.
+                  (_resolving && _authorizeEmbedRedirect(request.url))) {
                 return NavigationDecision.navigate;
               }
               // Prevented before loading: the embed page stays alive
@@ -4107,10 +5060,11 @@ class _HumanVerificationCatalogViewState
       _winUrlSub = controller.url.listen((url) {
         if (!_resolving || url.isEmpty || url == 'about:blank') return;
         if (verificationNavigationAllowed(
-          widget.config,
-          url,
-          authorizedEmbedHosts: _embedAuthorization.hosts,
-        )) {
+              widget.config,
+              url,
+              authorizedEmbedHosts: _embedAuthorization.hosts,
+            ) ||
+            _authorizeEmbedRedirect(url)) {
           return;
         }
         _hijackCount++;
@@ -4322,10 +5276,12 @@ class _HumanVerificationCatalogViewState
     int serverClickedAtMs = 0,
     int requestStartedAtMs = 0,
     String requestHost = '',
+    String parentHost = '',
+    bool countBlockedAd = true,
   }) {
     for (final url in urls) {
       if (verificationIsAdUrl(url)) {
-        _logEmbedBlocked(url, reason: 'ad-host');
+        _logEmbedBlocked(url, reason: 'ad-host', count: countBlockedAd);
       }
     }
     for (final host in hosts) {
@@ -4343,6 +5299,7 @@ class _HumanVerificationCatalogViewState
         serverClickedAtMs: serverClickedAtMs,
         requestStartedAtMs: requestStartedAtMs,
         requestHost: requestHost,
+        parentHost: parentHost,
       ),
       ..._embedAuthorization.authorizeHosts(
         widget.config,
@@ -4353,6 +5310,7 @@ class _HumanVerificationCatalogViewState
         serverClickedAtMs: serverClickedAtMs,
         requestStartedAtMs: requestStartedAtMs,
         requestHost: requestHost,
+        parentHost: parentHost,
       ),
     ];
     // A named host authorization could not vouch for (binding
@@ -4386,9 +5344,11 @@ class _HumanVerificationCatalogViewState
     for (final host in newly) {
       // A frame polled before this authorization landed may have
       // been counted blocked; it is a line now, not a block.
-      _blockedEmbedUrls.removeWhere(
-        (url) => Uri.tryParse(url)?.host.toLowerCase() == host,
-      );
+      // Subdomains of the authorized host count the same way.
+      _blockedEmbedUrls.removeWhere((url) {
+        final blockedHost = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+        return _hostIsOrUnder(blockedHost, host);
+      });
       _logResolve(
         'embed-authorized host=$host via=$via gen=$_resolveGeneration',
       );
@@ -4401,6 +5361,45 @@ class _HumanVerificationCatalogViewState
       );
     }
     return newly;
+  }
+
+  /// Hosts whose pages may legitimately report this play's
+  /// stream/embed lines: authorized for this play plus the
+  /// registry's known embed-zone hosts.
+  Set<String> get _embedLineHosts => {
+    ..._embedAuthorization.hosts,
+    for (final host in widget.config.hosts)
+      if (verificationIsKnownEmbedHost(widget.config, host))
+        host.toLowerCase(),
+  };
+
+  /// A line redirecting inside its own embed zone (sibling
+  /// subdomain) authorizes the landing host for this play and
+  /// keeps resolving; a redirect off-zone stays a hijack and
+  /// that line fails over to the next server. Returns true when
+  /// [url] may proceed. supjav only — Jable has no embed zone.
+  bool _authorizeEmbedRedirect(String url, {String parentHost = ''}) {
+    if (widget.sourceId != 'supjav') return false;
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    if (host.isEmpty || verificationIsAdHost(host)) return false;
+    if (_embedAuthorization.isAuthorized(host) ||
+        verificationIsKnownEmbedHost(widget.config, host)) {
+      return true;
+    }
+    final parent = parentHost.isNotEmpty
+        ? parentHost.toLowerCase()
+        : _resolveEmbedHost.toLowerCase();
+    if (parent.isEmpty || !verificationSameEmbedZone(host, parent)) {
+      return false;
+    }
+    _authorizeEmbedHosts(
+      urls: [url],
+      via: 'embed-redirect',
+      generation: _resolveGeneration,
+      detailUrl: _resolveDetailUrl,
+      parentHost: parent,
+    );
+    return _embedAuthorization.isAuthorized(host);
   }
 
   /// Guard-script reports: a stream captured the instant it appeared
@@ -4456,6 +5455,9 @@ class _HumanVerificationCatalogViewState
             requestStartedAtMs: requestStartedAtMs,
             serverAjax: serverAjax,
             serverClickedAtMs: effectiveServerClickMs,
+            embedHosts: widget.sourceId == 'supjav'
+                ? _embedLineHosts
+                : const {},
           );
     final deltaMs = capturedAtMs - _playStartedAtMs;
     final navDeltaMs = _detailNavCompletedAtMs == 0
@@ -4523,6 +5525,21 @@ class _HumanVerificationCatalogViewState
             requestStartedAtMs: requestStartedAtMs,
             requestHost: '${value['reqHost'] ?? ''}',
           );
+        } else if (widget.sourceId == 'supjav') {
+          // An embed named by this play's own authorized/known
+          // embed page is the next player layer: authorize its
+          // host before judging it as a line, so authorization
+          // landing after the parse still covers the line.
+          final pageHost = '${value['host'] ?? ''}'.toLowerCase();
+          if (_embedLineHosts.contains(pageHost)) {
+            _authorizeEmbedHosts(
+              urls: [url],
+              via: 'embed-nested',
+              generation: messageGeneration,
+              detailUrl: _resolveDetailUrl,
+              parentHost: pageHost,
+            );
+          }
         }
         if (verificationIsEmbedLine(
           widget.config,
@@ -4656,10 +5673,17 @@ class _HumanVerificationCatalogViewState
   }
 
   String _nextFromExtraction(Map<String, dynamic>? data, int page) {
+    final extractedUrl = '${data?['url'] ?? ''}';
+    final currentUrl =
+        extractedUrl.isNotEmpty &&
+            verificationIsSourceUrl(widget.config, extractedUrl)
+        ? extractedUrl
+        : _catalogBaseUrl;
     final next = verificationSanitizedNextUrl(
       widget.config,
       '${data?['next'] ?? ''}',
       page,
+      currentUrl: currentUrl,
     );
     if (next.isNotEmpty) return next;
     // No explicit next link: follow the listing's own numbered
@@ -4667,7 +5691,12 @@ class _HumanVerificationCatalogViewState
     // Chen 2026-12-21) before any derived guess.
     final rows = data?['pages'];
     return rows is List
-        ? verificationNextFromPageLinks(widget.config, rows, page)
+        ? verificationNextFromPageLinks(
+            widget.config,
+            rows,
+            page,
+            currentUrl: currentUrl,
+          )
         : '';
   }
 
@@ -4675,9 +5704,22 @@ class _HumanVerificationCatalogViewState
   String _categoriesSignature = '';
 
   /// 排序與篩選 groups harvested beside the main categories:
-  /// ppnix genre/area/year (Chen 2026-12-20) and huaduys
-  /// subcategories (Chen 2026-12-21); empty for other sources.
+  /// huaduys subcategories (Chen 2026-12-21); empty for others.
   List<(String, List<HumanVerificationCategory>)> _filterGroups = const [];
+
+  /// ppnix 排序與篩選 (Chen 2026-12-21): per-電影/電視劇
+  /// 類型/國家/年代/排序 options parsed from the site's own
+  /// filter links, and the applied selection per context. The
+  /// selection only ever describes the listing on screen: a
+  /// chip tap loads the unfiltered listing and clears it, so a
+  /// filtered result never masquerades as the plain catalog
+  /// (and vice versa).
+  Map<String, List<(String, List<PpnixFilterOption>)>> _ppnixFilters = const {};
+  final _ppnixSelection = <String, PpnixFilterSelection>{
+    'movie': const PpnixFilterSelection(),
+    'tv': const PpnixFilterSelection(),
+  };
+  bool _ppnixFiltersFetched = false;
 
   /// Chips mirror the website's categories (Chen 2026-12-20, both
   /// Jable and supjav): replace the registry seed with the
@@ -4698,10 +5740,23 @@ class _HumanVerificationCatalogViewState
     // them to a handful of nav entries.
     if (widget.sourceId == 'xo' && !fromIndex) return;
     if (widget.sourceId == 'ppnix') {
-      final groups = verificationPpnixFilterGroups(widget.config, rows);
-      if (groups.isNotEmpty) _filterGroups = groups;
+      // Merge, never replace: the homepage harvests no filter
+      // links and one context's page harvests only its own rows.
+      _ppnixFilters = mergePpnixFilterOptions(
+        _ppnixFilters,
+        verificationPpnixFilterOptions(rows),
+      );
     } else if (widget.sourceId == 'huaduys') {
-      final groups = verificationHuaduysFilterGroups(widget.config, rows);
+      final selected = verificationResolveCategory(
+        _categories,
+        _selectedCategory,
+      );
+      final groups = verificationHuaduysFilterGroups(
+        widget.config,
+        rows,
+        selectedCategory: selected.name,
+        selectedCategoryUrl: selected.url,
+      );
       if (groups.isNotEmpty) _filterGroups = groups;
     }
     final site = verificationSiteCategories(widget.config, rows);
@@ -4739,11 +5794,17 @@ class _HumanVerificationCatalogViewState
     }
   }
 
-  /// 排序與篩選 panel: ppnix genre/area/year or huaduys
-  /// subcategory options harvested from the site; picking one
-  /// loads that filtered listing while the main-category chip
-  /// context stays selected.
+  /// 排序與篩選 panel. ppnix (Chen 2026-12-21): 電影/電視劇
+  /// context toggle plus that context's 類型/國家/年代/排序
+  /// groups, each single-select with 全部； applying loads the
+  /// combined filtered listing and selects the matching main
+  /// chip （全部/電影/電視劇 stay the only chips). huaduys keeps
+  /// its single-pick subcategory panel.
   Future<void> _showFilters() async {
+    if (widget.sourceId == 'ppnix') {
+      await _showPpnixFilters();
+      return;
+    }
     final picked = await showModalBottomSheet<HumanVerificationCategory>(
       context: context,
       showDragHandle: true,
@@ -4779,6 +5840,204 @@ class _HumanVerificationCatalogViewState
     );
     if (picked == null || !mounted) return;
     unawaited(_navigateAndExtract(picked.url, '篩選：${picked.name}…'));
+  }
+
+  Future<void> _showPpnixFilters() async {
+    // Options normally arrive with the catalog (fetched filter
+    // pages); if the panel opens first, fetch now and rebuild.
+    unawaited(_fetchPpnixFiltersOnce());
+    var contextId = _selectedCategory == '電視劇' ? 'tv' : 'movie';
+    var draft = _ppnixSelection[contextId]!;
+    final applied = await showModalBottomSheet<(String, PpnixFilterSelection)>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          final groups = _ppnixFilters[contextId] ?? const [];
+          String valueOf(String group) => switch (group) {
+            '類型' => draft.genre,
+            '國家' => draft.country,
+            '年代' => draft.year,
+            _ => draft.sort,
+          };
+          void pick(String group, String value) {
+            setSheetState(() {
+              draft = switch (group) {
+                '類型' => draft.copyWith(genre: value),
+                '國家' => draft.copyWith(country: value),
+                '年代' => draft.copyWith(year: value),
+                _ => draft.copyWith(sort: value),
+              };
+            });
+          }
+
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.85,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                    child: Row(
+                      children: [
+                        Text(
+                          '排序與篩選',
+                          style: Theme.of(sheetContext).textTheme.titleMedium,
+                        ),
+                        const SizedBox(width: 16),
+                        SegmentedButton<String>(
+                          segments: const [
+                            ButtonSegment(value: 'movie', label: Text('電影')),
+                            ButtonSegment(value: 'tv', label: Text('電視劇')),
+                          ],
+                          selected: {contextId},
+                          onSelectionChanged: (selected) {
+                            setSheetState(() {
+                              contextId = selected.first;
+                              draft = _ppnixSelection[contextId]!;
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (groups.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 24),
+                              child: Text('正在讀取站方篩選選項…'),
+                            ),
+                          for (final (group, options) in groups) ...[
+                            const SizedBox(height: 14),
+                            Text(
+                              group,
+                              style: Theme.of(
+                                sheetContext,
+                              ).textTheme.labelLarge,
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                ChoiceChip(
+                                  label: const Text('全部'),
+                                  selected: valueOf(group).isEmpty,
+                                  onSelected: (_) => pick(group, ''),
+                                ),
+                                for (final option in options)
+                                  ChoiceChip(
+                                    label: Text(option.label),
+                                    selected: valueOf(group) == option.value,
+                                    onSelected: (_) =>
+                                        pick(group, option.value),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    child: Row(
+                      children: [
+                        TextButton(
+                          onPressed: () => setSheetState(
+                            () => draft = const PpnixFilterSelection(),
+                          ),
+                          child: const Text('清除'),
+                        ),
+                        const Spacer(),
+                        FilledButton(
+                          key: const ValueKey('ppnix-filter-apply'),
+                          onPressed: groups.isEmpty
+                              ? null
+                              : () => Navigator.pop(sheetContext, (
+                                  contextId,
+                                  draft,
+                                )),
+                          child: const Text('套用篩選'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (applied == null || !mounted) return;
+    final (appliedContext, selection) = applied;
+    setState(() {
+      _ppnixSelection[appliedContext] = selection;
+      _selectedCategory = appliedContext == 'tv' ? '電視劇' : '電影';
+    });
+    final label = selection.describe();
+    unawaited(
+      _navigateAndExtract(
+        ppnixFilterUrl(appliedContext, selection),
+        label.isEmpty
+            ? '載入$_selectedCategory…'
+            : '篩選：$_selectedCategory・$label…',
+      ),
+    );
+  }
+
+  /// Read ppnix's 電影/電視劇 filter pages same-origin once per
+  /// catalog session (the homepage has no filter links, so the
+  /// panel would otherwise stay empty until a listing visit —
+  /// Chen 2026-12-21). Failure keeps whatever the current page
+  /// harvested; the panel retries on open.
+  Future<void> _fetchPpnixFiltersOnce() async {
+    if (widget.sourceId != 'ppnix' || _ppnixFiltersFetched) return;
+    _ppnixFiltersFetched = true;
+    try {
+      await _runJs(verificationPpnixFiltersFetchScript());
+    } catch (_) {
+      _ppnixFiltersFetched = false;
+      return;
+    }
+    for (var attempt = 0; attempt < 40; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      final data = await _extract(
+        'window.__dtvPpnixFiltersResult ? '
+        'window.__dtvPpnixFiltersResult : null',
+      );
+      if (data == null) continue;
+      final rows = data['categories'];
+      if (data['ok'] == true && rows is List && mounted) {
+        setState(() {
+          _ppnixFilters = mergePpnixFilterOptions(
+            verificationPpnixFilterOptions(rows),
+            _ppnixFilters,
+          );
+        });
+        DiaryService.add(
+          '[VerifyCatalog] source=ppnix filters '
+          'movie=${_ppnixFilters['movie']?.fold(0, (a, g) => a + g.$2.length) ?? 0} '
+          'tv=${_ppnixFilters['tv']?.fold(0, (a, g) => a + g.$2.length) ?? 0}',
+        );
+      } else {
+        _ppnixFiltersFetched = false;
+      }
+      return;
+    }
+    _ppnixFiltersFetched = false;
   }
 
   /// Jable's full category list lives on /categories/; the catalog
@@ -4833,10 +6092,20 @@ class _HumanVerificationCatalogViewState
     final nextLabel = uri == null || next.isEmpty
         ? '-'
         : '${uri.host}${uri.path}';
+    // Poster-parse diagnostic (counts + image hosts only, never a
+    // full URL): separates "no poster address harvested" from
+    // "poster host rejected the download" in the log Chen sends
+    // back (GetAV/huaduys blank posters, 2026-12-21).
+    final withCover = _cards.where((c) => c.cover.isNotEmpty).length;
+    final coverHosts = <String>{
+      for (final card in _cards)
+        if (card.cover.isNotEmpty) Uri.tryParse(card.cover)?.host ?? '',
+    }..remove('');
     DiaryService.add(
       '[VerifyCatalog] source=${widget.sourceId} page=$page '
       'added=$added total=${_cards.length} next=$nextLabel '
-      'hasMore=$_hasMore',
+      'hasMore=$_hasMore covers=$withCover/${_cards.length} '
+      'coverHosts=${coverHosts.join(',')}',
     );
   }
 
@@ -4915,6 +6184,7 @@ class _HumanVerificationCatalogViewState
       _applySiteCategories(data);
       _cards = items;
       _catalogBaseUrl = widget.config.url;
+      _catalogCurrentUrl = pageUrl.isNotEmpty ? pageUrl : widget.config.url;
       _catalogNextUrl = _nextFromExtraction(data, 1);
       _catalogPage = 1;
       _hasMore = verificationHasMore(
@@ -4926,6 +6196,7 @@ class _HumanVerificationCatalogViewState
     });
     _logCatalog(1, items.length, _catalogNextUrl);
     unawaited(_fetchSiteCategoriesOnce());
+    unawaited(_fetchPpnixFiltersOnce());
   }
 
   Future<void> _navigateAndExtract(
@@ -4940,13 +6211,24 @@ class _HumanVerificationCatalogViewState
       if (!append) _pendingCatalogNav = (url: url, label: label);
       return;
     }
+    if (append) {
+      await _appendNextPage(page);
+      return;
+    }
     setState(() {
-      if (append) {
-        _loadingMore = true;
-      } else {
-        _busy = true;
-        _status = label;
-      }
+      _busy = true;
+      _status = label;
+      // 切分類/搜尋/重新整理： pagination state resets with the
+      // listing, immediately — a failed or slow category load
+      // must never leave the previous category's page/next link
+      // armed behind the new chip (載入更多 would append the old
+      // category, or silently do nothing while busy).
+      _catalogBaseUrl = url;
+      _catalogCurrentUrl = url;
+      _catalogNextUrl = '';
+      _catalogPage = 1;
+      _hasMore = false;
+      _loadMoreError = '';
     });
     try {
       await _loadUrl(url);
@@ -4977,15 +6259,17 @@ class _HumanVerificationCatalogViewState
         if (items.isEmpty) {
           // Target page reached but still empty after settling:
           // a genuine no-result search/category, not a timeout.
-          if (!append && attempt >= 8 && mounted) {
+          if (attempt >= 8 && mounted) {
             setState(() {
               _verified = true;
               _applySiteCategories(data);
               _cards = const [];
               _catalogBaseUrl = url;
+              _catalogCurrentUrl = '${data?['url'] ?? url}';
               _catalogNextUrl = '';
               _catalogPage = page;
               _hasMore = false;
+              _loadMoreError = '';
               _status = '找不到作品，請換個關鍵字或分類';
             });
             _logCatalog(page, 0, '');
@@ -4995,43 +6279,29 @@ class _HumanVerificationCatalogViewState
         }
         unawaited(SupjavVerificationStore.saveVerifiedAt(widget.sourceId));
         if (mounted) {
-          var added = items.length;
           setState(() {
             _verified = true;
             _applySiteCategories(data);
             final next = _nextFromExtraction(data, page);
-            if (append) {
-              final merged = verificationMergeCards([..._cards, ...items]);
-              added = merged.length - _cards.length;
-              // Only a target page that genuinely adds nothing is
-              // the end; a full page or a valid next link keeps
-              // pagination alive past any fixed count.
-              _hasMore =
-                  added > 0 &&
-                  verificationHasMore(widget.config, items.length, next);
-              _cards = merged;
-            } else {
-              _cards = items;
-              _catalogBaseUrl = url;
-              _hasMore = verificationHasMore(widget.config, items.length, next);
-            }
+            _cards = items;
+            _catalogBaseUrl = url;
+            _catalogCurrentUrl = '${data?['url'] ?? url}';
+            _hasMore = verificationHasMore(widget.config, items.length, next);
             _catalogNextUrl = next;
             _catalogPage = page;
             _status = '';
+            _loadMoreError = '';
           });
-          _logCatalog(page, added, _catalogNextUrl);
+          _logCatalog(page, items.length, _catalogNextUrl);
           unawaited(_fetchSiteCategoriesOnce());
+          unawaited(_fetchPpnixFiltersOnce());
         }
         return;
       }
       if (mounted) {
         setState(() {
-          // A timed-out append is not the end of the catalog: keep
-          // 載入更多 available for retry instead of claiming the
-          // listing is finished.
-          _status = append
-              ? '載入更多失敗：站方沒有回應，已顯示目前目錄，可再按載入更多重試'
-              : '載入逾時：站方沒有回應作品列表，請檢查網路後重試';
+          _loadMoreError = '';
+          _status = '載入逾時：站方沒有回應作品列表，請檢查網路後重試';
         });
       }
     } finally {
@@ -5049,11 +6319,194 @@ class _HumanVerificationCatalogViewState
     }
   }
 
+  /// 載入更多： try, in order, the site's own next link, the
+  /// in-page mechanism (infinite scroll / the site's own
+  /// load-more button, when no site next link was harvested),
+  /// and each derived address shape — accepting the first that
+  /// yields genuinely new cards of this listing. A candidate
+  /// that definitively re-serves this page (or an empty listing)
+  /// is exhausted and the next shape is tried; only when every
+  /// candidate is definitively exhausted is the catalog finished
+  /// （已經看到這裡的全部劇集）. Inconclusive timeouts keep the
+  /// button armed for retry with the failure shown at the
+  /// button. javrate/xo previously derived one guessed shape,
+  /// re-served page 1, timed out against the strict page-number
+  /// check, and reported only in the off-screen top status row —
+  /// 載入更多沒反應 in every category (Chen 2026-12-21).
+  /// Jable/supjav keep their verified single derivation.
+  Future<void> _appendNextPage(int page) async {
+    setState(() {
+      _loadingMore = true;
+      _loadMoreError = '';
+    });
+    var definitive = 0;
+    var inconclusive = 0;
+    try {
+      final urls = verificationNextPageCandidates(
+        widget.config,
+        _catalogBaseUrl,
+        page,
+        siteNext: _catalogNextUrl,
+      );
+      final verifiedShape = const {'jable', 'supjav'}.contains(widget.sourceId);
+      // null = in-page scroll/load-more-button attempt.
+      final attempts = <String?>[
+        if (!verifiedShape && _catalogNextUrl.isEmpty) null,
+        ...urls,
+        if (!verifiedShape && _catalogNextUrl.isNotEmpty) null,
+      ];
+      for (final attempt in attempts) {
+        if (!mounted) return;
+        final result = await _tryAppendCandidate(attempt, page);
+        if (result == 'added') return;
+        if (result == 'challenge') {
+          if (mounted) {
+            setState(() {
+              _verified = false;
+              _hasMore = false;
+              _status = '驗證已過期或站方仍阻擋：請在下方頁面重新完成人工驗證，完成後會自動載入';
+            });
+          }
+          return;
+        }
+        if (result == 'exhausted') {
+          definitive++;
+        } else {
+          inconclusive++;
+        }
+      }
+      if (!mounted) return;
+      if (definitive > 0 && inconclusive == 0) {
+        // Every shape definitively added nothing: the end, shown
+        // at the button as 已經看到這裡的全部劇集.
+        setState(() {
+          _hasMore = false;
+          _catalogNextUrl = '';
+          _status = '';
+          _loadMoreError = '';
+        });
+        _logCatalog(page, 0, '');
+      } else {
+        setState(() {
+          _loadMoreError = '載入更多失敗：站方沒有回應，可再按載入更多重試';
+          _status = '載入更多失敗：站方沒有回應，已顯示目前目錄，可再按載入更多重試';
+        });
+        _logCatalog(page, 0, _catalogNextUrl);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loadingMore = false);
+      }
+      final pending = _pendingCatalogNav;
+      _pendingCatalogNav = null;
+      if (pending != null && mounted) {
+        unawaited(_navigateAndExtract(pending.url, pending.label));
+      }
+    }
+  }
+
+  /// One 載入更多 candidate: [url] navigates to that address;
+  /// null reloads the current listing page and drives its own
+  /// infinite-scroll / load-more button. Returns 'added' (new
+  /// cards appended), 'exhausted' (this listing definitively
+  /// answered with no new cards), 'challenge', or
+  /// 'inconclusive' (no definitive answer — retryable).
+  Future<String> _tryAppendCandidate(String? url, int page) async {
+    // Mark the current document: extraction still carrying the
+    // mark is the stale previous page, however long navigation
+    // takes — it must neither satisfy nor exhaust this attempt.
+    final token = '${DateTime.now().microsecondsSinceEpoch}';
+    try {
+      await _runJs("window.__dtvNavMark = '$token'");
+    } catch (_) {}
+    await _loadUrl(
+      url ??
+          (_catalogCurrentUrl.isNotEmpty
+              ? _catalogCurrentUrl
+              : _catalogBaseUrl),
+    );
+    var settledNoNew = 0;
+    var misses = 0;
+    for (var attempt = 0; attempt < 16; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      if (url == null && settledNoNew > 0) {
+        // On the listing with no new cards yet: scroll to the
+        // bottom and press the site's own load-more control.
+        try {
+          await _runJs(_inPageLoadMoreJs);
+        } catch (_) {}
+      }
+      final data = await _extract(_extractCardsJs);
+      if (data == null) continue;
+      if (data['challenge'] == true) return 'challenge';
+      if ('${data['navMark'] ?? ''}' == token) continue; // stale DOM
+      final pageUrl = '${data['url'] ?? ''}';
+      if (pageUrl.isEmpty || pageUrl == 'about:blank') continue;
+      if (!verificationIsSourceUrl(widget.config, pageUrl)) {
+        // Ad hijack / foreign landing: not a definitive answer.
+        if (++misses >= 5) return 'inconclusive';
+        continue;
+      }
+      final sameListing = verificationSameListing(pageUrl, _catalogBaseUrl);
+      final matchesTarget =
+          url != null &&
+          verificationExtractionMatchesTarget(widget.config, data, url, page);
+      final items = _cardsFromExtraction(data);
+      final newCount = verificationNewCardCount(_cards, items);
+      // Never accept on page number alone: an invalid shape can
+      // redirect to the home listing's page 2, whose new cards
+      // are not this category's.
+      if (items.isNotEmpty && newCount > 0 && (sameListing || matchesTarget)) {
+        unawaited(SupjavVerificationStore.saveVerifiedAt(widget.sourceId));
+        if (!mounted) return 'added';
+        var added = 0;
+        setState(() {
+          _verified = true;
+          _applySiteCategories(data);
+          final next = _nextFromExtraction(data, page);
+          final merged = verificationMergeCards([..._cards, ...items]);
+          added = merged.length - _cards.length;
+          _cards = merged;
+          _catalogCurrentUrl = pageUrl;
+          _catalogNextUrl = next;
+          _catalogPage = page;
+          _hasMore =
+              added > 0 &&
+              verificationHasMore(widget.config, items.length, next);
+          _status = '';
+          _loadMoreError = '';
+        });
+        _logCatalog(page, added, _catalogNextUrl);
+        unawaited(_fetchSiteCategoriesOnce());
+        return 'added';
+      }
+      if (sameListing || matchesTarget) {
+        // This listing answered with only already-shown (or no)
+        // cards. Give lazy rendering / the in-page mechanism a
+        // few polls, then this candidate is definitively done.
+        if (++settledNoNew >= (url == null ? 5 : 4)) return 'exhausted';
+      } else {
+        // Redirected to another listing/home: this address shape
+        // does not page this catalog.
+        if (++misses >= 4) return 'exhausted';
+      }
+    }
+    return 'inconclusive';
+  }
+
   /// Scroll/button pagination for 全部/最新 and search alike: the
   /// listing's own next link first, registry-shaped derivation as
   /// fallback; appended pages are deduplicated by work URL.
+  /// A click that cannot run still answers visibly at the button
+  /// instead of silently returning （沒反應）.
   Future<void> _loadMore() async {
-    if (!_hasMore || _busy || _loadingMore || _catalogBaseUrl.isEmpty) {
+    if (_loadingMore) return;
+    if (_busy) {
+      setState(() => _loadMoreError = '正在載入目錄，請稍候再按載入更多');
+      return;
+    }
+    if (!_hasMore || _catalogBaseUrl.isEmpty) {
+      setState(() => _loadMoreError = '目錄尚未載入完成，請稍候再試');
       return;
     }
     final nextPage = _catalogPage + 1;
@@ -5061,10 +6514,12 @@ class _HumanVerificationCatalogViewState
       setState(() => _hasMore = false);
       return;
     }
-    final url = _catalogNextUrl.isNotEmpty
-        ? _catalogNextUrl
-        : verificationNextPageUrl(widget.config, _catalogBaseUrl, nextPage);
-    await _navigateAndExtract(url, '載入更多…', append: true, page: nextPage);
+    await _navigateAndExtract(
+      _catalogNextUrl,
+      '載入更多…',
+      append: true,
+      page: nextPage,
+    );
   }
 
   /// Streams from a fetch-parse result or a detail/navigate
@@ -5149,10 +6604,11 @@ class _HumanVerificationCatalogViewState
       final pageUrl = '${data?['url'] ?? ''}';
       if (pageUrl.isEmpty || pageUrl == 'about:blank') continue;
       if (!verificationNavigationAllowed(
-        widget.config,
-        pageUrl,
-        authorizedEmbedHosts: _embedAuthorization.hosts,
-      )) {
+            widget.config,
+            pageUrl,
+            authorizedEmbedHosts: _embedAuthorization.hosts,
+          ) &&
+          !_authorizeEmbedRedirect(pageUrl, parentHost: uri.host)) {
         _hijackCount++;
         _logResolve(
           'hijack-same-origin embed=$index '
@@ -5179,7 +6635,9 @@ class _HumanVerificationCatalogViewState
         }
         continue;
       }
-      if (Uri.tryParse(pageUrl)?.host.toLowerCase() == uri.host.toLowerCase()) {
+      final landedHost = Uri.tryParse(pageUrl)?.host.toLowerCase() ?? '';
+      if (landedHost == uri.host.toLowerCase() ||
+          _embedAuthorization.isAuthorized(landedHost)) {
         if (mounted && _showWebView) {
           setState(() => _showWebView = false);
         }
@@ -5267,7 +6725,11 @@ class _HumanVerificationCatalogViewState
             widget.config,
             pageUrl,
             authorizedEmbedHosts: _embedAuthorization.hosts,
-          )) {
+          ) &&
+          // Same-zone redirect authorizes the landing host and
+          // keeps this line (play-icon click then runs there);
+          // off-zone is a hijack and the next server is tried.
+          !_authorizeEmbedRedirect(pageUrl, parentHost: _resolveEmbedHost)) {
         // Hijacked despite the guard (Windows has no navigation
         // interception): abort at once, next line, still covered.
         await _stopLoading();
@@ -5304,6 +6766,29 @@ class _HumanVerificationCatalogViewState
         return 'played';
       }
       final found = landed ? _stringList(data?['frames']) : const <String>[];
+      // Nested player layer on the landed embed page: authorize
+      // player-evidence frames before judging them as lines.
+      if (landed && widget.sourceId == 'supjav') {
+        final nestedCandidates = verificationDetailFrameCandidates(
+          widget.config,
+          verificationDetailFrames(
+            data?['frameRows'] is List
+                ? data!['frameRows'] as List
+                : const [],
+          ),
+          preClickFrames: const {},
+          serverClicked: false,
+        );
+        if (nestedCandidates.isNotEmpty) {
+          _authorizeEmbedHosts(
+            urls: nestedCandidates,
+            via: 'embed-nested',
+            generation: _resolveGeneration,
+            detailUrl: _resolveDetailUrl,
+            parentHost: landedHost,
+          );
+        }
+      }
       final nested = verificationEmbedLines(
         widget.config,
         found,
@@ -5476,6 +6961,7 @@ class _HumanVerificationCatalogViewState
       // the click cycle never runs on its working path.
       final frames = <String>[];
       var detailReloads = 0;
+      var embedNavReloads = 0;
       var stablePolls = 0;
       var lastFrameCount = 0;
       var controlCount = 0;
@@ -5497,6 +6983,7 @@ class _HumanVerificationCatalogViewState
       final preClickLines = <String>{};
       var preClickSnapshotTaken = false;
       var detailPlayClicks = 0;
+      var lastDetailPlayClickPoll = -1;
       VerificationServerButton? awaitingServer;
       var awaitingWaitPolls = 0;
       var awaitingSettlePolls = 0;
@@ -5527,24 +7014,46 @@ class _HumanVerificationCatalogViewState
         final pageHost = Uri.tryParse(pageUrl)?.host.toLowerCase() ?? '';
         if (pageUrl.isNotEmpty &&
             pageUrl != 'about:blank' &&
-            _embedAuthorization.isAuthorized(pageHost) &&
-            verificationIsEmbedLine(
-              widget.config,
-              pageUrl,
-              authorizedEmbedHosts: _embedAuthorization.hosts,
-            )) {
-          // A SERVER click navigated straight to this play's
-          // authorized embed line: allowed navigation, not a
-          // hijack. Collect the line, then return to the detail
-          // page so the remaining SERVER buttons still get clicked.
+            pageHost.isNotEmpty &&
+            !verificationIsSourceUrl(widget.config, pageUrl) &&
+            pageHost != 'challenges.cloudflare.com' &&
+            ((_embedAuthorization.isAuthorized(pageHost) &&
+                    verificationIsEmbedLine(
+                      widget.config,
+                      pageUrl,
+                      authorizedEmbedHosts: _embedAuthorization.hosts,
+                    )) ||
+                // A SERVER click navigated straight to a rotated
+                // embed host nothing had authorized yet: the
+                // click's own landing is the detail page's embed
+                // evidence. Authorize and collect it as a line;
+                // known ad hosts stay hijacks, and an off-zone
+                // redirect while resolving it fails to the next
+                // server.
+                (widget.sourceId == 'supjav' &&
+                    awaitingServer != null &&
+                    pageUrl.startsWith('https://') &&
+                    !verificationIsAdHost(pageHost) &&
+                    verificationIsPlausibleEmbedHost(pageHost)))) {
+          if (!_embedAuthorization.isAuthorized(pageHost)) {
+            _authorizeEmbedHosts(
+              urls: [pageUrl],
+              via: 'detail-frame',
+              generation: _resolveGeneration,
+              detailUrl: detailUrl,
+              requestHost: verificationSourceHost(widget.config),
+            );
+          }
+          // Collect the line, then return to the detail page so
+          // the remaining SERVER buttons still get clicked.
           if (!frames.contains(pageUrl) &&
               frames.length < maxVerificationEmbedLines) {
             frames.add(pageUrl);
           }
           _logResolve('detail-embed-navigation host=$pageHost ${serverDiag()}');
           await _stopLoading();
-          if (detailReloads >= 2) break;
-          detailReloads++;
+          if (embedNavReloads >= maxVerificationEmbedLines) break;
+          embedNavReloads++;
           awaitingServer = null;
           budgetResetAttempt = attempt;
           settledPolls = 0;
@@ -5619,12 +7128,14 @@ class _HumanVerificationCatalogViewState
             await _runJs(verificationGuardResetScript(_resolveGeneration));
           } catch (_) {}
         }
-        if (onDetailNow &&
-            _capturedStream != null &&
-            (widget.sourceId != 'supjav' ||
-                (clickedNames.isNotEmpty &&
-                    (_capturedStreamOrigin == 'fetch' ||
-                        _capturedStreamOrigin == 'xhr')))) {
+        // A guard-accepted capture already proved its identity
+        // (generation, after-nav, detail slug or this play's
+        // authorized embed host; supjav detail preview/ambient
+        // streams are rejected in verificationGuardRejection).
+        // The old extra supjav gate (clicked + fetch/xhr origin)
+        // also discarded the in-page player iframe's own capture
+        // after SERVER + play-icon, stranding a playable stream.
+        if (onDetailNow && _capturedStream != null) {
           await _openPlayer(card, _capturedStream!, detailUrl);
           return;
         }
@@ -5717,17 +7228,23 @@ class _HumanVerificationCatalogViewState
             }
           }
         }
-        // Post-click embed frame authorization (supjav only;
-        // Jable's path is untouched): the SERVER click's handler
-        // may build the embed address in page JS, so no AJAX
-        // answer ever names it as text and server-ajax never
-        // fires — the inserted player iframe is the naming
-        // evidence (Chen 2026-12-20 #2960: 攔截 7 條). Authorize
-        // BEFORE lines are judged/blocked below, in this same
-        // poll, bound to this play's generation + detail slug
-        // and to a click that already happened; frames present
-        // before the first click and known ad hosts never
-        // authorize.
+        // Detail-frame authorization (supjav only; Jable's path
+        // is untouched): the player iframe actually present on
+        // this title's detail page is the naming evidence. The
+        // older paths each missed the real shape in turn —
+        // server-ajax needs AJAX text naming the address,
+        // server-data needs button data-*, server-frame needs
+        // an embed-like path/class/size — and Chen 2026-12-21
+        // #2970 still showed 攔截 6 條 with every SERVER line
+        // sitting on the page as a frame. Now player-container
+        // ancestry, a player-sized box, or appearing/changing
+        // after a SERVER click authorizes that frame's host for
+        // this play, BEFORE lines are judged/blocked below, in
+        // this same poll, bound to generation + detail slug.
+        // Banner/hidden/ad-container frames and known ad hosts
+        // never authorize; popups and off-zone redirects from an
+        // authorized line fail that line to the next server.
+        var detailFrameLines = const <String>[];
         if (onDetailPage && widget.sourceId == 'supjav') {
           if (clickedNames.isEmpty) {
             preClickFrames.addAll(found);
@@ -5749,14 +7266,50 @@ class _HumanVerificationCatalogViewState
               );
             }
           }
+          detailFrameLines = verificationDetailFrameCandidates(
+            widget.config,
+            verificationDetailFrames(
+              data?['frameRows'] is List
+                  ? data!['frameRows'] as List
+                  : const [],
+            ),
+            preClickFrames: preClickFrames,
+            serverClicked: clickedNames.isNotEmpty,
+          );
+          if (detailFrameLines.isNotEmpty) {
+            _authorizeEmbedHosts(
+              urls: detailFrameLines,
+              via: 'detail-frame',
+              generation: _resolveGeneration,
+              detailUrl: detailUrl,
+              requestHost: pageHost,
+            );
+          }
+          // data-embed/data-player attributes on detail controls
+          // name the embed host the same way a SERVER button's
+          // data-* does; script-text URLs do not authorize.
+          final attrCandidates = _stringList(data?['attrCandidates']);
+          if (attrCandidates.isNotEmpty) {
+            _authorizeEmbedHosts(
+              urls: attrCandidates,
+              via: 'detail-frame',
+              generation: _resolveGeneration,
+              detailUrl: detailUrl,
+              requestHost: pageHost,
+              countBlockedAd: false,
+            );
+          }
         }
         // Guard-captured embeds (SERVER-click AJAX markup) union
         // with polled frames/candidates under the same strict
         // filter; ad iframes never enter either list as lines.
+        // Detail-frame lines lead, best evidence first, so the
+        // bounded per-line fallback spends its budget on the
+        // page's actual player before ambient frames.
         final lines = onDetailPage || data?['challenge'] == true
             ? verificationEmbedLines(
                 widget.config,
-                found,
+                [...detailFrameLines, ...found],
                 [...candidateUrls, ..._capturedEmbedLines],
                 detailUrl: detailUrl,
                 authorizedEmbedHosts: _embedAuthorization.hosts,
@@ -5767,6 +7320,13 @@ class _HumanVerificationCatalogViewState
         // and count distinct addresses toward 攔截 N 條.
         if (onDetailPage) {
           for (final frame in found.toSet()) {
+            // An http frame whose https upgrade was authorized
+            // above is a collected line, not a block.
+            if (_embedAuthorization.isAuthorized(
+              Uri.tryParse(frame)?.host ?? '',
+            )) {
+              continue;
+            }
             if (!verificationIsEmbedLine(
               widget.config,
               frame,
@@ -5925,9 +7485,9 @@ class _HumanVerificationCatalogViewState
           continue;
         }
         // Click the next unclicked SERVER button, selected first.
-        final pending = verificationServerClickOrder(servers)
-            .where((s) => !clickedKeys.contains(s.key))
-            .toList();
+        final pending = verificationServerClickOrder(
+          servers,
+        ).where((s) => !clickedKeys.contains(s.key)).toList();
         if (pending.isNotEmpty && onDetailPage) {
           final next = pending.first;
           if (!preClickSnapshotTaken) {
@@ -5983,13 +7543,47 @@ class _HumanVerificationCatalogViewState
           if (effectivePolls >= 6 && stablePolls >= 3) break;
           continue;
         }
-        if (verificationDetailNoServerFastFail(
-          effectivePolls: effectivePolls,
-          settledPolls: settledPolls,
+        // Generic detail player: click its play icon (bounded)
+        // so the stream loads and the guard/poll can capture it,
+        // instead of fast-failing on a page that simply had not
+        // been played yet (GetAV, Chen 2026-12-21).
+        if (verificationDetailPlayClickDue(
+          sourceId: widget.sourceId,
+          onDetailPage: onDetailPage,
+          challenge: challengeNow,
           hasServers: servers.isNotEmpty,
           hasLines: frames.isNotEmpty,
-          challenge: challengeNow,
+          attempts: detailPlayClicks,
+          effectivePolls: effectivePolls,
+          lastAttemptPoll: lastDetailPlayClickPoll,
         )) {
+          detailPlayClicks++;
+          lastDetailPlayClickPoll = effectivePolls;
+          var clickResult = 'error';
+          try {
+            final raw = await _runJs(verificationEmbedPlayClickScript);
+            clickResult = '${raw ?? ''}'.replaceAll('"', '');
+          } catch (_) {}
+          _logResolve(
+            'detail-play-click source=${widget.sourceId} '
+            'attempt=$detailPlayClicks result=$clickResult '
+            '${serverDiag()}',
+          );
+          continue;
+        }
+        if (verificationDetailNoServerFastFail(
+              effectivePolls: effectivePolls,
+              settledPolls: settledPolls,
+              hasServers: servers.isNotEmpty,
+              hasLines: frames.isNotEmpty,
+              challenge: challengeNow,
+            ) &&
+            // Play-icon activation still owed: do not fast-fail
+            // before the bounded clicks have had their chance.
+            !(widget.sourceId != 'jable' &&
+                widget.sourceId != 'supjav' &&
+                detailPlayClicks < 3 &&
+                effectivePolls < verificationDetailNoServerMaxPolls)) {
           _logResolve(
             'detail-no-servers polls=$effectivePolls '
             'settled=$settledPolls ${serverDiag()}',
@@ -6098,9 +7692,17 @@ class _HumanVerificationCatalogViewState
                 finalUrl,
                 authorizedEmbedHosts: _embedAuthorization.hosts,
               ) &&
-              Uri.tryParse(finalUrl)?.host != Uri.tryParse(embed)?.host) {
-            // Embed server itself redirects to an ad host: navigating
-            // would be hijacked too — skip straight to the next line.
+              Uri.tryParse(finalUrl)?.host != Uri.tryParse(embed)?.host &&
+              // Same-zone redirect (sibling subdomain) authorizes
+              // the landing host and keeps this line; only an
+              // off-zone landing is a hijack.
+              !_authorizeEmbedRedirect(
+                finalUrl,
+                parentHost: Uri.tryParse(embed)?.host ?? '',
+              )) {
+            // Embed server itself redirects off-zone (ad host):
+            // navigating would be hijacked too — this line fails
+            // and the next server line is tried.
             _hijackCount++;
             _logResolve(
               'hijack-fetch-redirect embed=$index '
@@ -6121,6 +7723,20 @@ class _HumanVerificationCatalogViewState
             final fetchedFrames = _stringList(
               fetched['frames'],
             ).map((f) => Uri.parse(embed).resolve(f).toString()).toList();
+            // Authorization after parse: this authorized/known
+            // embed page's own nested player layer names the
+            // next host. Authorize before judging nested lines
+            // (supjav only; ad hosts still never authorize, and
+            // nested lines queue behind the remaining servers).
+            if (widget.sourceId == 'supjav') {
+              _authorizeEmbedHosts(
+                urls: [...fetchedFrames, ..._stringList(fetched['embeds'])],
+                via: 'embed-nested',
+                generation: _resolveGeneration,
+                detailUrl: _resolveDetailUrl,
+                parentHost: Uri.tryParse(embed)?.host ?? '',
+              );
+            }
             for (final frame in fetchedFrames.toSet()) {
               if (!verificationIsEmbedLine(
                 widget.config,
@@ -6328,6 +7944,15 @@ class _HumanVerificationCatalogViewState
             headers: {
               'Referer': referer,
               'User-Agent': supjavVerificationUserAgent,
+              // Generic verification sources (GetAV/huaduys/…):
+              // some stream CDNs policy-check Origin beside
+              // Referer; the browser player sends both. Jable/
+              // supjav keep their verified header set.
+              if (widget.sourceId != 'jable' &&
+                  widget.sourceId != 'supjav' &&
+                  Uri.tryParse(referer)?.host.isNotEmpty == true)
+                'Origin':
+                    '${Uri.parse(referer).scheme}://${Uri.parse(referer).host}',
             },
           ),
           allowOnlineFallback: false,
@@ -6435,7 +8060,21 @@ class _HumanVerificationCatalogViewState
             category: _selectedCategory,
             onCategory: (name) {
               final category = verificationResolveCategory(_categories, name);
-              setState(() => _selectedCategory = category.name);
+              setState(() {
+                _selectedCategory = category.name;
+                if (widget.sourceId == 'ppnix') {
+                  // Chip loads the unfiltered listing; the panel
+                  // selection must not claim otherwise.
+                  if (category.name == '電影') {
+                    _ppnixSelection['movie'] = const PpnixFilterSelection();
+                  } else if (category.name == '電視劇') {
+                    _ppnixSelection['tv'] = const PpnixFilterSelection();
+                  } else {
+                    _ppnixSelection['movie'] = const PpnixFilterSelection();
+                    _ppnixSelection['tv'] = const PpnixFilterSelection();
+                  }
+                }
+              });
               unawaited(
                 _navigateAndExtract(category.url, '載入${category.name}…'),
               );
@@ -6448,8 +8087,8 @@ class _HumanVerificationCatalogViewState
               unawaited(_navigateAndExtract(category.url, '重新載入目錄…'));
             },
             trailing:
-                const {'ppnix', 'huaduys'}.contains(widget.sourceId) &&
-                    _filterGroups.isNotEmpty
+                widget.sourceId == 'ppnix' ||
+                    (widget.sourceId == 'huaduys' && _filterGroups.isNotEmpty)
                 ? Padding(
                     padding: const EdgeInsets.only(right: 12),
                     child: OutlinedButton.icon(
@@ -6570,15 +8209,63 @@ class _HumanVerificationCatalogViewState
                                       ),
                                       child: Center(
                                         child: _loadingMore
-                                            ? const CircularProgressIndicator()
+                                            ? const Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  SizedBox(
+                                                    width: 18,
+                                                    height: 18,
+                                                    child:
+                                                        CircularProgressIndicator(
+                                                          strokeWidth: 2,
+                                                        ),
+                                                  ),
+                                                  SizedBox(width: 10),
+                                                  Text('載入更多…'),
+                                                ],
+                                              )
+                                            : _busy
+                                            ? const Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  SizedBox(
+                                                    width: 18,
+                                                    height: 18,
+                                                    child:
+                                                        CircularProgressIndicator(
+                                                          strokeWidth: 2,
+                                                        ),
+                                                  ),
+                                                  SizedBox(width: 10),
+                                                  Text('載入中…'),
+                                                ],
+                                              )
                                             : _hasMore
-                                            ? OutlinedButton.icon(
-                                                onPressed: () =>
-                                                    unawaited(_loadMore()),
-                                                icon: const Icon(
-                                                  Icons.expand_more_rounded,
-                                                ),
-                                                label: const Text('載入更多'),
+                                            ? Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  if (_loadMoreError
+                                                      .isNotEmpty) ...[
+                                                    Text(
+                                                      _loadMoreError,
+                                                      style: TextStyle(
+                                                        color: Theme.of(
+                                                          context,
+                                                        ).colorScheme.error,
+                                                        fontSize: 12,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 8),
+                                                  ],
+                                                  OutlinedButton.icon(
+                                                    onPressed: () =>
+                                                        unawaited(_loadMore()),
+                                                    icon: const Icon(
+                                                      Icons.expand_more_rounded,
+                                                    ),
+                                                    label: const Text('載入更多'),
+                                                  ),
+                                                ],
                                               )
                                             : Text(
                                                 '已經看到這裡的全部劇集',

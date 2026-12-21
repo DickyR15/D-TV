@@ -168,7 +168,17 @@ func adultImageCandidates(fragment, base, source string) []string {
 }
 
 func adultMetaValue(body, wanted string) string {
-	for _, tag := range adultMetaPattern.FindAllString(body, -1) {
+	// Stop at the matching tag: FindAllString scanned the whole
+	// page first, so every meta lookup (og:title, description,
+	// og:image, ...) cost a full-body regex pass even when the
+	// tag sat in the head (劇場TV detail, Chen 2026-12-21).
+	for offset := 0; offset < len(body); {
+		loc := adultMetaPattern.FindStringIndex(body[offset:])
+		if loc == nil {
+			break
+		}
+		tag := body[offset+loc[0] : offset+loc[1]]
+		offset += loc[1]
 		name := adultAttribute(tag, "property")
 		if name == "" {
 			name = adultAttribute(tag, "name")
@@ -178,6 +188,38 @@ func adultMetaValue(body, wanted string) string {
 		}
 	}
 	return ""
+}
+
+// adultMetaValues reads several meta values in one pass over
+// the page's meta tags, stopping once every wanted name is
+// found. Detail parsing previously rescanned the body once per
+// name (description, og:description, og:image, twitter:image,
+// image) — five full passes when a template omitted them
+// (劇場TV detail, Chen 2026-12-21).
+func adultMetaValues(body string, wanted ...string) map[string]string {
+	values := make(map[string]string, len(wanted))
+	remaining := make(map[string]bool, len(wanted))
+	for _, name := range wanted {
+		remaining[strings.ToLower(name)] = true
+	}
+	for offset := 0; offset < len(body) && len(remaining) > 0; {
+		loc := adultMetaPattern.FindStringIndex(body[offset:])
+		if loc == nil {
+			break
+		}
+		tag := body[offset+loc[0] : offset+loc[1]]
+		offset += loc[1]
+		name := adultAttribute(tag, "property")
+		if name == "" {
+			name = adultAttribute(tag, "name")
+		}
+		key := strings.ToLower(name)
+		if remaining[key] {
+			values[key] = adultAttribute(tag, "content")
+			delete(remaining, key)
+		}
+	}
+	return values
 }
 
 func adultHTMLClass(node *htmlnet.Node, wanted string) bool {

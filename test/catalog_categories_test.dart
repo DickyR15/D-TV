@@ -858,6 +858,33 @@ void main() {
     }
     expect(suppressedCategoryChip('juchangtv', '劇集'), isTrue);
     expect(suppressedCategoryChip('juchangtv', '短劇'), isTrue);
+    // gimyai (Chen 2026-12-21 screenshots): six nav categories in
+    // site order; 首頁/排行 and 類型/地區/年份 filter values never
+    // chip, and subtype rows normalize to their chip category.
+    for (final chip in ['電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇']) {
+      expect(suppressedCategoryChip('gimyai', chip), isFalse, reason: chip);
+      expect(normalizedDramaCategory('gimyai', chip), chip, reason: chip);
+    }
+    for (final chip in [
+      '首頁',
+      '排行',
+      '陸劇',
+      'AI短劇',
+      '紀錄片',
+      '劇情片',
+      '動畫電影',
+      '中國大陸',
+      '2026',
+      'gimyai劇迷',
+    ]) {
+      expect(suppressedCategoryChip('gimyai', chip), isTrue, reason: chip);
+    }
+    expect(normalizedDramaCategory('gimyai', '陸劇'), '電視劇');
+    expect(normalizedDramaCategory('gimyai', 'AI短劇'), '漫劇');
+    expect(normalizedDramaCategory('gimyai', '動畫電影'), '電影');
+    expect(normalizedDramaCategory('gimyai', '動畫'), '動漫');
+    expect(SourceSite.byId('gimyai').name, 'gimyai劇迷');
+    expect(SourceSite.byId('gimyai').contentKind, SourceContentKind.normal);
     // huaduys: only the five Chen categories chip (2026-12-20).
     for (final chip in ['中文字幕', '無字幕', '國產', '動漫', '歐美']) {
       expect(suppressedCategoryChip('huaduys', chip), isFalse, reason: chip);
@@ -892,7 +919,7 @@ void main() {
     expect(categoryName('动漫', source: 'hongguo'), '動漫');
     expect(categoryName('動畫', source: 'hongguo'), '動漫');
     expect(categoryName('日本動畫', source: 'ikanbot'), '日本動畫');
-    for (final id in ['ppnix', 'juchangtv']) {
+    for (final id in ['ppnix', 'juchangtv', 'gimyai']) {
       expect(
         SourceSite.byId(id).contentKind,
         SourceContentKind.normal,

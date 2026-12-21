@@ -75,7 +75,8 @@ class _DetailScreenState extends State<DetailScreen> {
   /// official season relations （紅果 etc.) stay concurrent.
   bool _seasonsAfterDetail(String source) =>
       source == 'ppnix' ||
-      source == 'juchangtv';
+      source == 'juchangtv' ||
+      source == 'gimyai';
 
   /// Whether a season-lookup failure is worth showing. A movie or
   /// single-episode work without a season marker has no seasons to

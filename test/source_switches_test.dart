@@ -162,6 +162,7 @@ void main() {
         'xykk',
         'ppnix',
         'juchangtv',
+        'gimyai',
       ]);
       expect(store.permittedSources.length, SourceSite.values.length);
       expect(store.sourceEnabled('hongguo'), isTrue);

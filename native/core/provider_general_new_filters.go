@@ -76,10 +76,12 @@ func generalNewValuePairs(values []string) [][2]string {
 func generalNewFilterGroups(source, category string) []catalogFilterGroup {
 	source = canonicalProviderSource(source)
 	category = generalNewNormalizeCategory(source, category)
-	if category == "" {
+	if category == "" && source != sourceGimyAI {
 		category = "movie"
 	}
 	switch source {
+	case sourceGimyAI:
+		return gimyFilterGroups(category)
 	case sourceJuchangTV:
 		groups := []catalogFilterGroup{}
 		if classes := juchangClasses[category]; len(classes) > 0 {

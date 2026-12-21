@@ -1,0 +1,365 @@
+package core
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+// Fixture tests for gimyai劇迷 (2026-12-21, Chen screenshots).
+// Shapes come from the screenshots, indexed site URLs
+// (/explore/21--hits_week---------2018.html,
+// /find/-eb---------1---.html, /detail/256503.html,
+// /play/257946-2-1279.html) and the site's public MacCMS layout;
+// the build VM is Cloudflare-blocked by the site, so live
+// catalog/playback stays pending Chen's device verification.
+
+func TestGimyCategoriesNavOrder(t *testing.T) {
+	// Chen screenshots: 電視劇/短劇/電影/動漫/綜藝/漫劇 in site
+	// navigation order; 首頁/排行 are not categories.
+	want := []string{"電視劇", "短劇", "電影", "動漫", "綜藝", "漫劇"}
+	categories := generalNewCategories(sourceGimyAI)
+	if len(categories) != len(want) {
+		t.Fatalf("gimy categories = %v", categories)
+	}
+	for index, name := range want {
+		if categories[index].Name != name {
+			t.Fatalf("gimy category %d = %q, want %q",
+				index, categories[index].Name, name)
+		}
+		if !validGeneralNewCategory(sourceGimyAI, categories[index].ID) {
+			t.Fatalf("gimy category id %q invalid", categories[index].ID)
+		}
+	}
+	for _, bogus := range []string{"首頁", "排行", "紀錄片", "AI短劇", "bogus"} {
+		if validGeneralNewCategory(sourceGimyAI, bogus) {
+			t.Fatalf("gimy accepted non-menu category %q", bogus)
+		}
+	}
+	if !nativePrimarySource(sourceGimyAI) ||
+		!isHuangguoProviderSource(sourceGimyAI) ||
+		!genericSeriesSeasonSource(sourceGimyAI) ||
+		!tmdbCastEligibleSource(sourceGimyAI) ||
+		!isGeneralNewSource(sourceGimyAI) {
+		t.Fatal("gimyai not registered as a primary general source")
+	}
+	if generalNewName(sourceGimyAI) != "gimyai劇迷" {
+		t.Fatalf("gimy name = %q", generalNewName(sourceGimyAI))
+	}
+	engine := &nativeEngine{}
+	all, err := engine.nativeCategories(context.Background(), sourceGimyAI, false)
+	if err != nil || len(all) != 7 || all[0].Name != "全部" ||
+		all[1].Name != "電視劇" || all[6].Name != "漫劇" {
+		t.Fatalf("gimy native categories = %v err=%v", all, err)
+	}
+	for alias, wantSource := range map[string]string{
+		"gimyai": sourceGimyAI, "gimyai.tw": sourceGimyAI,
+		"www.gimyai.tw": sourceGimyAI,
+	} {
+		if got := canonicalProviderSource(alias); got != wantSource {
+			t.Fatalf("canonical %q = %q, want %q", alias, got, wantSource)
+		}
+		if strings.Contains(alias, ".") {
+			if got := providerSourceForURL("https://" + alias + "/x"); got != wantSource {
+				t.Fatalf("host %q = %q, want %q", alias, got, wantSource)
+			}
+		}
+	}
+	if !validGeneralNewID(sourceGimyAI, "256503") ||
+		validGeneralNewID(sourceGimyAI, "movie/1") ||
+		validGeneralNewID(sourceGimyAI, "") {
+		t.Fatal("gimy id validation wrong")
+	}
+	if got := generalNewDetailURL(sourceGimyAI, "256503"); got !=
+		"https://gimyai.tw/detail/256503.html" {
+		t.Fatalf("gimy detail url = %q", got)
+	}
+}
+
+func TestGimyFilterGroupsMatchScreenshots(t *testing.T) {
+	optionNames := func(groups []catalogFilterGroup, id string) []string {
+		for _, group := range groups {
+			if group.ID == id {
+				names := []string{}
+				for _, option := range group.Options {
+					names = append(names, option.Name)
+				}
+				return names
+			}
+		}
+		return nil
+	}
+	join := func(values []string) string { return strings.Join(values, "/") }
+
+	// 電視劇/短劇/漫劇 share the 類型/地區 rows (Chen screenshots).
+	seriesTypes := "全部/陸劇/韓劇/美劇/日劇/台劇/港劇/短劇/AI短劇/海外劇/紀錄片"
+	seriesAreas := "全部/中國大陸/韓國/日本/台灣/香港/美國/歐美/泰國/英國/法國/新加坡/越南/其他"
+	for _, category := range []string{"tv", "short", "comic", ""} {
+		groups := generalNewFilterGroups(sourceGimyAI, category)
+		if got := join(optionNames(groups, "type")); got != seriesTypes {
+			t.Fatalf("gimy %q types = %q", category, got)
+		}
+		if got := join(optionNames(groups, "area")); got != seriesAreas {
+			t.Fatalf("gimy %q areas = %q", category, got)
+		}
+	}
+	// 電影： 動畫電影 is a 類型 name and keeps its display name.
+	movie := generalNewFilterGroups(sourceGimyAI, "movie")
+	if got := join(optionNames(movie, "type")); got !=
+		"全部/劇情片/動作片/科幻片/喜劇片/恐怖片/愛情片/戰爭片/動畫電影" {
+		t.Fatalf("gimy movie types = %q", got)
+	}
+	if got := join(optionNames(movie, "area")); got !=
+		"全部/美國/歐美/韓國/中國大陸/日本/台灣/香港/泰國/英國/新加坡/其他" {
+		t.Fatalf("gimy movie areas = %q", got)
+	}
+	// 綜藝： 類型 only 全部.
+	variety := generalNewFilterGroups(sourceGimyAI, "variety")
+	if got := join(optionNames(variety, "type")); got != "全部" {
+		t.Fatalf("gimy variety types = %q", got)
+	}
+	if got := join(optionNames(variety, "area")); got !=
+		"全部/韓國/中國大陸/日本/美國/歐美/台灣/香港" {
+		t.Fatalf("gimy variety areas = %q", got)
+	}
+	// 年份 starts at next year like the site row.
+	years := optionNames(generalNewFilterGroups(sourceGimyAI, "tv"), "year")
+	if len(years) < 3 || years[0] != "全部" || years[1] <= years[2] {
+		t.Fatalf("gimy years = %v", years)
+	}
+	// Validation: panel values only.
+	if !validGeneralNewFilters(sourceGimyAI, map[string]string{
+		"type": "20", "area": "韓國", "year": "2026", "by": "hits",
+	}) {
+		t.Fatal("gimy valid filters rejected")
+	}
+	for _, filters := range []map[string]string{
+		{"type": "999"}, {"area": "火星"}, {"year": "1800"},
+		{"by": "random"}, {"class": "動作"},
+	} {
+		if validGeneralNewFilters(sourceGimyAI, filters) {
+			t.Fatalf("gimy accepted invalid filters %v", filters)
+		}
+	}
+}
+
+func TestGimyCatalogURLs(t *testing.T) {
+	cases := []struct {
+		page     int
+		category string
+		query    string
+		filters  map[string]string
+		want     string
+	}{
+		{1, "", "", nil, "https://gimyai.tw/"},
+		{1, "tv", "", nil, "https://gimyai.tw/explore/2-----------.html"},
+		{2, "tv", "", nil, "https://gimyai.tw/explore/2--------2---.html"},
+		{1, "short", "", nil, "https://gimyai.tw/explore/34-----------.html"},
+		{1, "comic", "", nil, "https://gimyai.tw/explore/38-----------.html"},
+		{1, "movie", "", nil, "https://gimyai.tw/explore/1-----------.html"},
+		{1, "anime", "", nil, "https://gimyai.tw/explore/4-----------.html"},
+		{1, "variety", "", nil, "https://gimyai.tw/explore/29-----------.html"},
+		// 類型 selection loads the subtype listing (韓劇 = 20).
+		{1, "tv", "", map[string]string{"type": "20"},
+			"https://gimyai.tw/explore/20-----------.html"},
+		// 地區/年份/排序 ride their explore segments.
+		{3, "movie", "", map[string]string{
+			"type": "6", "area": "美國", "year": "2026", "by": "hits_week",
+		}, "https://gimyai.tw/explore/6-%E7%BE%8E%E5%9C%8B-hits_week------3---2026.html"},
+		// A stored 類型 from another chip never loads under this
+		// chip: 韓劇 (20) under 電影 falls back to 電影 (1).
+		{1, "movie", "", map[string]string{"type": "20"},
+			"https://gimyai.tw/explore/1-----------.html"},
+		// A stored 地區 from another chip is likewise ignored.
+		{1, "variety", "", map[string]string{"area": "法國"},
+			"https://gimyai.tw/explore/29-----------.html"},
+		// Search shape from indexed site URLs.
+		{1, "", "範例", nil,
+			"https://gimyai.tw/find/-%E7%AF%84%E4%BE%8B---------1---.html"},
+		{2, "", "eb", nil, "https://gimyai.tw/find/-eb---------2---.html"},
+	}
+	for _, tc := range cases {
+		urls := generalNewCatalogURLs(sourceGimyAI, tc.page, tc.category,
+			tc.query, tc.filters)
+		if len(urls) != 1 || urls[0] != tc.want {
+			t.Fatalf("gimy urls page=%d category=%q query=%q filters=%v = %v, want %q",
+				tc.page, tc.category, tc.query, tc.filters, urls, tc.want)
+		}
+	}
+}
+
+func TestParseGimyCards(t *testing.T) {
+	body := `<section><h2>熱播推薦</h2><div class="rail__track">
+<a class="poster" href="/detail/111.html"><img src="https://imgs.example/rail.jpg">
+<span class="poster__status">更新至第9集</span>
+<span class="poster__title">推薦不該入列</span></a></div></section>
+<main>
+<a class="poster" href="/detail/256503.html"><img src="https://imgs.example/a.jpg">
+<span class="poster__status">更新第24集</span>
+<span class="poster__title">範例陸劇</span><span>陸劇 · 2026</span></a>
+<a class="poster" href="/detail/256504.html"><img data-src="https://imgs.example/b.webp">
+<span class="poster__status">35集全</span>
+<span class="poster__title">範例短劇</span></a>
+<a class="poster" href="/detail/256503.html"><span class="poster__title">重複卡</span></a>
+<a class="poster" href="/genre/13.html"><span class="poster__title">陸劇</span></a>
+</main>
+<nav class="pager"><a rel="next" href="/explore/2------2---.html">下一頁</a></nav>`
+	items := parseGeneralNewCards(sourceGimyAI, body, "tv")
+	if len(items) != 2 {
+		t.Fatalf("gimy cards = %+v", items)
+	}
+	if items[0].ID != "gimyai:256503" || items[0].Title != "範例陸劇" ||
+		items[0].Cover != "https://imgs.example/a.jpg" ||
+		items[0].CategoryName != "電視劇" || items[0].EpisodeCount != 24 {
+		t.Fatalf("gimy card 0 = %+v", items[0])
+	}
+	if items[1].Title != "範例短劇" || items[1].EpisodeCount != 35 ||
+		items[1].Cover != "https://imgs.example/b.webp" {
+		t.Fatalf("gimy card 1 = %+v", items[1])
+	}
+	// Search/全部 cards take the category from their own type word.
+	search := parseGeneralNewCards(sourceGimyAI, body, "")
+	if len(search) != 2 || search[0].CategoryName != "電視劇" {
+		t.Fatalf("gimy search cards = %+v", search)
+	}
+	if !gimyHasNextPage(body, 1) {
+		t.Fatal("gimy pager rel=next missed")
+	}
+	if gimyHasNextPage(`<main><a class="poster" href="/detail/1.html"></a></main>`, 1) {
+		t.Fatal("gimy page without pager must not claim more")
+	}
+	if !gimyHasNextPage(`<a href="/find/-eb---------2---.html">2</a>`, 1) {
+		t.Fatal("gimy find next page missed")
+	}
+}
+
+func TestParseGimyDetailLinesAndCast(t *testing.T) {
+	body := `<html><head><title>範例劇線上看 - Gimy 劇迷</title>
+<meta property="og:image" content="https://imgs.example/og.jpg"></head><body>
+<nav class="crumb"><a href="/genre/2.html">電視劇</a>
+<a href="/genre/13.html">陸劇</a></nav>
+<h1 class="detail__title">範例劇</h1>
+<div class="detail__poster"><img src="https://imgs.example/poster.jpg"></div>
+<div class="detail__meta">
+<div><span class="k">狀態</span>更新至第3集</div>
+<div><span class="k">類別</span><a href="/genre/13.html">陸劇</a> 2026</div>
+<div><span class="k">地區</span>中國大陸</div>
+<div><span class="k">主演</span><a>演員甲</a><a>演員乙</a></div>
+</div>
+<p data-desc>範例簡介文字</p>
+<h3 class="route-title">優質雲</h3>
+<div class="episodes-route">
+<a class="ep" href="/play/256503-1-1.html">第01集</a>
+<a class="ep" href="/play/256503-1-2.html">第02集</a>
+<a class="ep" href="/play/256503-1-3.html">第03集</a>
+</div>
+<h3 class="route-title">清晰雲</h3>
+<div class="episodes-route">
+<a class="ep" href="/play/256503-2-1.html">第1集</a>
+<a class="ep" href="/play/256503-2-2.html">第2集</a>
+</div>
+<h3 class="route-title">備用線路</h3>
+<div class="episodes-route">
+<a class="ep" href="/play/256503-3-1.html">第1集</a>
+<a class="ep" href="/play/256503-3-2.html">第2集</a>
+<a class="ep" href="/play/256503-3-3.html">第3集</a>
+<a class="ep" href="/play/256503-3-4.html">第4集</a>
+</div>
+<div class="rail__track">
+<a class="poster" href="/detail/999.html">
+<span class="poster__title">推薦作品</span></a></div>
+</body></html>`
+	drama, chapters, err := parseGeneralNewDetail(sourceGimyAI, "256503",
+		body, "https://gimyai.tw/detail/256503.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drama.Title != "範例劇" || drama.Cover != "https://imgs.example/poster.jpg" ||
+		drama.CategoryName != "電視劇" || drama.Desc != "範例簡介文字" ||
+		drama.OnlineDate != "2026" || drama.ReleaseStatus != "ongoing" {
+		t.Fatalf("gimy drama = %+v", drama)
+	}
+	foundCast := false
+	for _, tag := range drama.Tags {
+		if tag == "主演：演員甲/演員乙" {
+			foundCast = true
+		}
+	}
+	if !foundCast {
+		t.Fatalf("gimy site cast tag missing: %v", drama.Tags)
+	}
+	// Parser line （備用線路） excluded even though it lists more
+	// episodes; 清晰雲 is a variant route, not extra episodes.
+	if len(chapters) != 3 {
+		t.Fatalf("gimy chapters = %+v", chapters)
+	}
+	if chapters[0].PlayLine != "優質雲" ||
+		len(chapters[0].PlaybackVariants) != 1 ||
+		!strings.Contains(chapters[0].PlaybackVariants[0], "/play/256503-2-1.html") {
+		t.Fatalf("gimy chapter line/variants = %+v", chapters[0])
+	}
+	if len(chapters[2].PlaybackVariants) != 0 {
+		t.Fatalf("gimy chapter 3 variants = %+v", chapters[2])
+	}
+}
+
+func TestParseGimyDetailMovieAndDateVariety(t *testing.T) {
+	movie := `<h1 class="detail__title">範例電影</h1>
+<nav class="crumb"><a href="/genre/1.html">電影</a></nav>
+<h3 class="route-title">優質雲</h3>
+<div class="episodes-route"><a class="ep" href="/play/100-1-1.html">HD</a></div>
+<h3 class="route-title">清晰雲</h3>
+<div class="episodes-route"><a class="ep" href="/play/100-2-1.html">全集</a></div>`
+	drama, chapters, err := parseGeneralNewDetail(sourceGimyAI, "100",
+		movie, "https://gimyai.tw/detail/100.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drama.CategoryName != "電影" || len(chapters) != 1 ||
+		chapters[0].Title != "正片" || len(chapters[0].PlaybackVariants) != 1 {
+		t.Fatalf("gimy movie = %+v chapters=%+v", drama, chapters)
+	}
+
+	// Date-named variety: lines name episodes differently and no
+	// line has them all; the union is oldest-first.
+	variety := `<h1 class="detail__title">範例綜藝</h1>
+<nav class="crumb"><a href="/genre/29.html">綜藝</a></nav>
+<h3 class="route-title">優質雲</h3>
+<div class="episodes-route">
+<a class="ep" href="/play/200-1-1.html">20260103期</a>
+<a class="ep" href="/play/200-1-2.html">20260117期</a>
+</div>
+<h3 class="route-title">高速雲</h3>
+<div class="episodes-route">
+<a class="ep" href="/play/200-2-1.html">第20260110期</a>
+<a class="ep" href="/play/200-2-2.html">20260117期</a>
+</div>`
+	_, chapters, err = parseGeneralNewDetail(sourceGimyAI, "200",
+		variety, "https://gimyai.tw/detail/200.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 3 ||
+		!strings.Contains(chapters[0].Title, "20260103") ||
+		!strings.Contains(chapters[1].Title, "20260110") ||
+		!strings.Contains(chapters[2].Title, "20260117") ||
+		len(chapters[2].PlaybackVariants) != 1 {
+		t.Fatalf("gimy variety chapters = %+v", chapters)
+	}
+}
+
+func TestGimyDetailShellFailsFormally(t *testing.T) {
+	if _, _, err := parseGeneralNewDetail(sourceGimyAI, "256503",
+		`<html><head><title>Gimy 劇迷</title></head><body><div id="app"></div></body></html>`,
+		"https://gimyai.tw/detail/256503.html"); err == nil {
+		t.Fatal("gimy shell detail must fail formally")
+	}
+	// player_aaaa direct m3u8 harvesting (the …雲 lines).
+	body := `<script>var player_aaaa={"url":"https:\/\/cdn.example\/vod\/index.m3u8","encrypt":0,"trysee":0,"points":0};var player_data={}</script>`
+	candidates := generalNewMediaCandidates(body,
+		"https://gimyai.tw/play/256503-1-1.html")
+	if len(candidates) == 0 ||
+		candidates[0] != "https://cdn.example/vod/index.m3u8" {
+		t.Fatalf("gimy media candidates = %v", candidates)
+	}
+}

@@ -18,6 +18,13 @@ type providerTextUserAgentKey struct{}
 type providerTextNoCacheKey struct{}
 type providerTextCookieKey struct{}
 
+// Per-request fetch budget overrides (劇場TV detail/play,
+// Chen 2026-12-21: the default 12s x 3 attempts with backoff
+// turned one slow page into ~41s before any fallback shape or
+// line was even tried). Zero values keep the defaults.
+type providerTextTimeoutKey struct{}
+type providerTextAttemptsKey struct{}
+
 var webProviderNumericID = regexp.MustCompile(`^[1-9][0-9]{0,17}$`)
 
 func webProviderInteger(value any, maximum int) (int, bool) {
@@ -142,6 +149,12 @@ func webProviderPreparePolicy(sourceID string) (source string, timeout time.Dura
 		return sourceChaoliu, 6 * time.Second, 1
 	case sourceKKYS, sourceXYKK:
 		return sourceID, 7 * time.Second, 1
+	case sourceJuchangTV:
+		// One bounded playlist probe per line; a stalled line
+		// falls to the next variant instead of burning the
+		// default 20s x 2 before playback can start
+		// (Chen 2026-12-21: 點擊播放很慢才有反應).
+		return sourceID, 8 * time.Second, 1
 	case "":
 		return "", 20 * time.Second, 2
 	default:

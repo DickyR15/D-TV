@@ -428,6 +428,7 @@ void main() {
       'xykk',
       'ppnix',
       'juchangtv',
+      'gimyai',
     };
     for (final id in supported) {
       expect(supportsNativeSeriesSeasons(id), isTrue, reason: id);

@@ -39,6 +39,7 @@ class SourceSite {
       id == 'ikanbot' ||
       id == 'ppnix' ||
       id == 'juchangtv' ||
+      id == 'gimyai' ||
       id == 'jable' ||
       id == 'chaoliu' ||
       id == 'supjav' ||
@@ -107,6 +108,13 @@ class SourceSite {
     '劇場TV',
     '電影 · 電視劇 · 綜藝 · 動漫 · 紀錄片',
   );
+  // 2026-12-21 (Chen): description mirrors the site navigation
+  // order; 類型/地區/年份 live in 排序與篩選.
+  static const gimyai = SourceSite(
+    'gimyai',
+    'gimyai劇迷',
+    '電視劇 · 短劇 · 電影 · 動漫 · 綜藝 · 漫劇',
+  );
   static const jable = SourceSite(
     'jable',
     'Jable',
@@ -147,6 +155,7 @@ class SourceSite {
     xykk,
     ppnix,
     juchangtv,
+    gimyai,
   ];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
@@ -707,14 +716,43 @@ String normalizedDramaCategory(String source, String category) {
         'ikanbot',
         'ppnix',
         'juchangtv',
+        'gimyai',
       }.contains(source) &&
       const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}.contains(compact)) {
     return '動漫';
   }
-  // 2026-12-20 general batch: fixed native menus, same rule.
+  // gimyai subtype rows （陸劇/AI短劇/劇情片…) normalize to their
+  // chip category; 動畫電影 is a 類型 name and stays a filter
+  // option, never a chip (Chen 2026-12-21).
+  if (source == 'gimyai') {
+    const gimySubtypes = {
+      '陸劇': '電視劇',
+      '韓劇': '電視劇',
+      '美劇': '電視劇',
+      '日劇': '電視劇',
+      '台劇': '電視劇',
+      '港劇': '電視劇',
+      '海外劇': '電視劇',
+      '紀錄片': '電視劇',
+      'AI短劇': '漫劇',
+      'AI漫劇': '漫劇',
+      '劇情片': '電影',
+      '動作片': '電影',
+      '科幻片': '電影',
+      '喜劇片': '電影',
+      '恐怖片': '電影',
+      '愛情片': '電影',
+      '戰爭片': '電影',
+      '動畫電影': '電影',
+    };
+    final parent = gimySubtypes[compact];
+    if (parent != null) return parent;
+  }
+  // Fixed native menus: only the site's main categories chip.
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇', ''},
     'juchangtv': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', ''},
+    'gimyai': {'電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇', ''},
   };
   final generalNewMenu = generalNewMenus[source];
   if (generalNewMenu != null && !generalNewMenu.contains(compact)) {

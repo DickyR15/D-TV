@@ -149,7 +149,7 @@ func validNativeCategory(source, category string) bool {
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
-	case sourcePPNix, sourceJuchangTV:
+	case sourcePPNix, sourceJuchangTV, sourceGimyAI:
 		return validGeneralNewCategory(source, category)
 	case sourceJable:
 		return validJableCategory(category)
@@ -181,7 +181,7 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return all, nil
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
-	case sourcePPNix, sourceJuchangTV:
+	case sourcePPNix, sourceJuchangTV, sourceGimyAI:
 		return append(all, generalNewCategories(source)...), nil
 	case sourceJable:
 		return append(all, jableCategories()...), nil

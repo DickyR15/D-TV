@@ -131,11 +131,11 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
       HumanVerificationCategory('全部', 'https://www.ppnix.com/tw/'),
       HumanVerificationCategory(
         '電影',
-        'https://www.ppnix.com/tw/movie/---1-.html',
+        'https://www.ppnix.com/tw/movie/---0-.html',
       ),
       HumanVerificationCategory(
         '電視劇',
-        'https://www.ppnix.com/tw/tv/---1-.html',
+        'https://www.ppnix.com/tw/tv/---0-.html',
       ),
     ],
     searchUrlTemplate: 'https://www.ppnix.com/tw/search?q={q}',

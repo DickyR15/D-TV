@@ -788,6 +788,13 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 	if source == sourceDuoduo && cacheClass == "provider" {
 		attempts = duoduoPosterAttemptsForDrama(address, cache.downloader, drama)
 	}
+	// Provider-class alternatives (catalog cover candidates,
+	// detail posters) of the restricted batch get the same
+	// policy-retry matrix as the primary poster; external
+	// artwork keeps its own trusted Referer only.
+	if cacheClass == "provider" && nativeCoverRetrySource(source) {
+		attempts = nativeCoverAttemptsForDrama(address, cache.downloader, drama, referer)
+	}
 	startIndex := 0
 	sawAuthError := false
 	if source == sourceDuoduo && cacheClass == "provider" {
@@ -798,7 +805,7 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			}
 		}
 		data, startIndex, downloadErr = cache.downloadDuoduoPosterPair(requestCtx, drama, attempts)
-		sawAuthError = nativeCoverAuthError(downloadErr)
+		sawAuthError = nativeCoverPolicyError(downloadErr)
 	}
 	if startIndex == 0 || downloadErr != nil {
 		for index := startIndex; index < len(attempts); index++ {
@@ -817,7 +824,8 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 				downloadErr = errors.New("海報節點暫時冷卻，略過重複請求")
 				continue
 			}
-			if !force && cache.coverOnCooldown(attempt.address, attempt.referer) {
+			if !force && !attempt.rootRefererRetry &&
+				cache.coverOnCooldown(attempt.address, attempt.referer) {
 				downloadErr = errors.New("海報網址暫時冷卻，略過重複請求")
 				continue
 			}
@@ -827,6 +835,7 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			)
 			data, downloadErr = cache.downloadAttempt(
 				attemptCtx, attempt.address, attempt.referer, source, cacheClass,
+				attempt.userAgent,
 			)
 			attemptCancel()
 			cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, downloadErr)
@@ -835,7 +844,7 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 				cache.clearCoverNodeFailure(attempt.address)
 				break
 			}
-			if nativeCoverAuthError(downloadErr) {
+			if nativeCoverPolicyError(downloadErr) {
 				sawAuthError = true
 			}
 			cache.noteCoverFailure(attempt.address, attempt.referer, downloadErr)

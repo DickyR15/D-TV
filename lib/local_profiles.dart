@@ -72,6 +72,8 @@ class LocalProfile {
       'xykk',
       // 2026-12-20 general batch.
       'ppnix', 'juchangtv',
+      // 2026-12-21 general addition.
+      'gimyai',
     };
     if (!admin) {
       final otherPrimaries = SourceSite.primaryValues

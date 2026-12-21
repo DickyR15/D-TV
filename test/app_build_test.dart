@@ -28,6 +28,7 @@ void main() {
       'xykk',
       'ppnix',
       'juchangtv',
+      'gimyai',
     ]);
     expect(
       SourceSite.values.any((source) => source.id == 'dsd'),
@@ -108,7 +109,7 @@ void main() {
       ],
       'download': true,
     });
-    for (final id in ['ppnix', 'juchangtv']) {
+    for (final id in ['ppnix', 'juchangtv', 'gimyai']) {
       expect(restored.allows(id), isTrue, reason: id);
     }
     final restricted = LocalProfile.fromJson({

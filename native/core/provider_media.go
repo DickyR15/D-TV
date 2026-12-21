@@ -64,7 +64,7 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = ddysBaseURL
 	case sourceCZ:
 		fallback = czBaseURL
-	case sourcePPNix, sourceJuchangTV:
+	case sourcePPNix, sourceJuchangTV, sourceGimyAI:
 		fallback = generalNewBaseURL(source)
 	case sourceJable:
 		fallback = jableBaseURL
@@ -183,6 +183,8 @@ func providerSourceForURL(raw string) string {
 		return sourceHaopian
 	case host == "juchangtv.cc" || host == "www.juchangtv.cc":
 		return sourceJuchangTV
+	case host == "gimyai.tw" || host == "www.gimyai.tw":
+		return sourceGimyAI
 	case host == "hsck123.25img.com" || host == "hsck123.26img.com":
 		return sourceHSck123
 	case host == "123av.com" || host == "www.123av.com":

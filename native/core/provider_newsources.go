@@ -61,16 +61,16 @@ const (
 )
 
 var (
-	av123BaseURL    = "https://123av.com"
-	sevenMMBaseURL  = "https://7mmtv.sx"
-	rouBaseURL      = "https://rou.video"
-	xmorexBaseURL   = "https://tw.xmorex.com"
-	sex8zyBaseURLs  = []string{"https://sex8zy1.com", "https://www.sex8zy.com"}
-	getavBaseURL    = "https://getav.net"
-	lxtvBaseURL     = "https://5lxtv.com"
-	javrateBaseURL  = "https://www.javrate.com"
-	huaduysBaseURL  = "https://skbf.huaduys.vip"
-	xoBaseURL       = "https://xojav.tv"
+	av123BaseURL   = "https://123av.com"
+	sevenMMBaseURL = "https://7mmtv.sx"
+	rouBaseURL     = "https://rou.video"
+	xmorexBaseURL  = "https://tw.xmorex.com"
+	sex8zyBaseURLs = []string{"https://sex8zy1.com", "https://www.sex8zy.com"}
+	getavBaseURL   = "https://getav.net"
+	lxtvBaseURL    = "https://5lxtv.com"
+	javrateBaseURL = "https://www.javrate.com"
+	huaduysBaseURL = "https://skbf.huaduys.vip"
+	xoBaseURL      = "https://xojav.tv"
 )
 
 func isNewRestrictedSource(source string) bool {
@@ -829,6 +829,32 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 		// empty later pages stay legitimate empty results.
 		return nil, false, newSourceEmptyCatalogError(source, body)
 	}
+	// Poster-parse diagnostic (counts + image hosts only, never a
+	// full URL): separates "no poster address harvested" from
+	// "poster host rejected the download" (cover_failed) in the
+	// log Chen sends back (XMOREX blank posters, 2026-12-21).
+	if len(items) > 0 {
+		withCover := 0
+		hosts := map[string]bool{}
+		for _, item := range items {
+			if cover, ok := item.Cover.(string); ok && cover != "" {
+				withCover++
+				if parsed, err := url.Parse(cover); err == nil {
+					hosts[strings.ToLower(parsed.Hostname())] = true
+				}
+			}
+		}
+		hostList := make([]string, 0, len(hosts))
+		for host := range hosts {
+			hostList = append(hostList, host)
+		}
+		sort.Strings(hostList)
+		d.recordDiagnostic(diagnosticEvent{
+			Level: "info", Event: "catalog.covers", Source: source,
+			Message: fmt.Sprintf("items=%d withCover=%d hosts=%s",
+				len(items), withCover, strings.Join(hostList, ",")),
+		})
+	}
 	more := len(items) >= 20
 	switch {
 	case source == sourceRou:
@@ -992,10 +1018,10 @@ var (
 	rouSearchEmbeddedPattern = regexp.MustCompile(`duration:([0-9]+(?:\.[0-9]+)?),groupId:"[a-z0-9]+",id:"([a-z0-9]{10,40})",isEpisode:!(?:0|1),likeCount:[0-9]+,name:"((?:[^"\\]|\\.)*)"`)
 	rouCoverPattern          = regexp.MustCompile(`coverImageUrl:"([^"]+)"`)
 	rouDurationPattern       = regexp.MustCompile(`duration:([0-9]+(?:\.[0-9]+)?)`)
-	sevenMMCardPat   = regexp.MustCompile(`(?is)<a[^>]+href="https://7mmtv\.sx/zh/([a-z-]+_content/[0-9]+/[A-Za-z0-9._-]+)\.html"[^>]*>\s*<img[^>]+(?:data-src|src)='([^']+)'[^>]*alt='([^']*)'`)
+	sevenMMCardPat           = regexp.MustCompile(`(?is)<a[^>]+href="https://7mmtv\.sx/zh/([a-z-]+_content/[0-9]+/[A-Za-z0-9._-]+)\.html"[^>]*>\s*<img[^>]+(?:data-src|src)='([^']+)'[^>]*alt='([^']*)'`)
 	// XMOREX cards link /video/<20 hex> (absolute or relative) with
 	// an img.xmorex.com poster; parsed generically from anchors.
-	xmorexCardPattern = regexp.MustCompile(`(?is)<a\b[^>]*href=["'](?:https?://(?:tw\.|www\.)?xmorex\.com)?/video/([0-9a-f]{20})["'][^>]*>`)
+	xmorexCardPattern = regexp.MustCompile(`(?is)<a\b[^>]*href=["'](?:https?://(?:tw\.|www\.)?xmorex\.com)?/video/([0-9a-f]{20})(?:/|\?[^"']*)?["'][^>]*>`)
 	// MacCMS detail links: sex8zy old-style voddetail/{id}.html
 	// (the vod/detail/id and vod/play/id alternatives are the
 	// generic MacCMS v10 shapes other templates use).
@@ -1013,13 +1039,38 @@ var (
 // those shapes are read now, placeholder/logo artwork still
 // excluded, and the shared adult image scorer is the fallback.
 func newSourceCardCover(anchorTag, chunk, base string) string {
-	usable := func(raw string) string {
+	covers := newSourceCardCovers(anchorTag, chunk, base)
+	if len(covers) == 0 {
+		return ""
+	}
+	return covers[0]
+}
+
+var newSourceScriptImagePattern = regexp.MustCompile(
+	`(?i)(?:https?:)?//[^\s"'<>()\\]+\.(?:jpg|jpeg|png|webp|avif)(?:\?[^\s"'<>()\\]*)?`,
+)
+
+// newSourceCardCovers collects every usable poster address in a
+// card chunk in priority order, deduplicated: the first is the
+// card cover, the rest ride along as cover candidates so the
+// shared cover loader can fall through when the first address is
+// hotlink-rejected (XMOREX/GetAV/huaduys blank posters,
+// 2026-12-21 — a single harvested address was a single point of
+// failure). Script/JSON-embedded image addresses (escaped-slash
+// form included) are scanned last, before the scored fallback.
+func newSourceCardCovers(anchorTag, chunk, base string) []string {
+	var covers []string
+	seen := map[string]bool{}
+	add := func(raw string) {
 		raw = strings.TrimSpace(raw)
 		if raw == "" || strings.HasPrefix(strings.ToLower(raw), "data:") ||
 			providerCoverLooksLikePlaceholder(raw) {
-			return ""
+			return
 		}
-		return adultSafeImageURL(base, raw)
+		if cover := adultSafeImageURL(base, raw); cover != "" && !seen[cover] {
+			seen[cover] = true
+			covers = append(covers, cover)
+		}
 	}
 	// MacCMS stui thumbs carry the poster in the anchor's own
 	// data-original; other templates use an inner img.
@@ -1027,13 +1078,9 @@ func newSourceCardCover(anchorTag, chunk, base string) string {
 		"data-original", "data-src", "data-poster", "data-cover",
 		"data-thumb", "data-image", "data-lazy-src", "data-lazy",
 	} {
-		if cover := usable(adultAttribute(anchorTag, attribute)); cover != "" {
-			return cover
-		}
+		add(adultAttribute(anchorTag, attribute))
 	}
-	if cover := usable(newSourceStyleCover(anchorTag)); cover != "" {
-		return cover
-	}
+	add(newSourceStyleCover(anchorTag))
 	// img and picture>source tags, lazy attributes and srcset
 	// entries before src.
 	for _, tag := range newSourceImageTagPattern.FindAllString(chunk, -1) {
@@ -1042,46 +1089,43 @@ func newSourceCardCover(anchorTag, chunk, base string) string {
 			"data-lazy", "data-echo", "data-poster", "data-cover",
 			"data-thumb", "data-image", "poster",
 		} {
-			if cover := usable(adultAttribute(tag, attribute)); cover != "" {
-				return cover
-			}
+			add(adultAttribute(tag, attribute))
 		}
 		for _, attribute := range []string{"data-srcset", "srcset"} {
 			for _, candidate := range adultImageSrcsetCandidates(adultAttribute(tag, attribute)) {
-				if cover := usable(candidate); cover != "" {
-					return cover
-				}
+				add(candidate)
 			}
 		}
-		if cover := usable(adultAttribute(tag, "src")); cover != "" {
-			return cover
-		}
-		if cover := usable(newSourceStyleCover(tag)); cover != "" {
-			return cover
-		}
+		add(adultAttribute(tag, "src"))
+		add(newSourceStyleCover(tag))
 	}
 	// Poster attributes / CSS backgrounds on non-img elements in
-	// the card (thumb divs), then the shared scored image scan.
-	for _, attribute := range []string{"data-poster", "data-cover", "data-thumb", "data-background-image", "data-bg"} {
-		if m := regexp.MustCompile(`(?is)\b` + attribute + `\s*=\s*["']([^"']+)["']`).FindStringSubmatch(chunk); len(m) > 1 {
-			if cover := usable(m[1]); cover != "" {
-				return cover
+	// the card (thumb divs).
+	for _, attribute := range []string{"data-poster", "data-cover", "data-thumb", "data-background-image", "data-bg", "data-original", "data-src"} {
+		for _, m := range regexp.MustCompile(`(?is)\b`+attribute+`\s*=\s*["']([^"']+)["']`).FindAllStringSubmatch(chunk, -1) {
+			if len(m) > 1 {
+				add(m[1])
 			}
 		}
 	}
 	for _, m := range adultCSSImagePattern.FindAllStringSubmatch(chunk, -1) {
 		if len(m) > 1 {
-			if cover := usable(strings.Trim(strings.TrimSpace(m[1]), `\"'`)); cover != "" {
-				return cover
-			}
+			add(strings.Trim(strings.TrimSpace(m[1]), `\"'`))
 		}
+	}
+	// Image addresses embedded in script/JSON text of the card
+	// (player/thumb config), escaped slashes unescaped first.
+	flat := strings.NewReplacer(`\/`, "/", `\u002f`, "/", `\u002F`, "/").Replace(chunk)
+	for _, candidate := range newSourceScriptImagePattern.FindAllString(flat, -1) {
+		add(candidate)
 	}
 	for _, candidate := range adultImageCandidates(chunk, base, "") {
-		if cover := usable(candidate); cover != "" {
-			return cover
-		}
+		add(candidate)
 	}
-	return ""
+	if len(covers) > 8 {
+		covers = covers[:8]
+	}
+	return covers
 }
 
 var newSourceImageTagPattern = regexp.MustCompile(`(?is)<(?:img|source|video)\b[^>]*>`)
@@ -1211,17 +1255,64 @@ func parseRouEmbeddedCards(body string) []rouEmbeddedCard {
 func parseNewSourceCards(source, body string) []Drama {
 	source = canonicalProviderSource(source)
 	var items []Drama
-	seen := map[string]bool{}
-	add := func(id, title, cover, remark string) {
-		if !validNewSourceID(source, id) || seen[id] {
+	seen := map[string]int{}
+	// addWithCovers keeps every harvested poster address: the
+	// first is the cover, the rest are candidates the cover
+	// loader falls through to on a hotlink rejection. A card
+	// usually links twice (poster anchor + title anchor); the
+	// second occurrence merges its poster addresses/title into
+	// the first instead of being discarded — the poster markup
+	// often sits beside only one of the two anchors.
+	addWithCovers := func(id, title string, covers []string, remark string) {
+		if !validNewSourceID(source, id) {
 			return
 		}
-		seen[id] = true
-		// A site logo / loading placeholder is not a poster: keep the
-		// cover empty so repair can fill it, never cache the logo as
-		// artwork (123AV placeholder, Chen 2026-12-20).
-		if providerCoverLooksLikePlaceholder(cover) {
-			cover = ""
+		// A site logo / loading placeholder is not a poster: keep
+		// it out entirely so repair can fill the cover, never
+		// cache the logo as artwork (123AV, Chen 2026-12-20).
+		var usable []string
+		for _, cover := range covers {
+			if cover != "" && !providerCoverLooksLikePlaceholder(cover) {
+				usable = append(usable, cover)
+			}
+		}
+		if index, duplicate := seen[id]; duplicate {
+			item := &items[index]
+			merged := []string{}
+			if existing, ok := item.Cover.(string); ok && existing != "" {
+				merged = append(merged, existing)
+			}
+			merged = append(merged, item.CoverCandidates...)
+			for _, cover := range usable {
+				found := false
+				for _, have := range merged {
+					if have == cover {
+						found = true
+						break
+					}
+				}
+				if !found {
+					merged = append(merged, cover)
+				}
+			}
+			if len(merged) > 0 {
+				item.Cover = merged[0]
+				item.CoverURL = merged[0]
+				item.CoverCandidates = nativeCoverBackupAddresses(merged)
+			}
+			if cleaned := adultClean(title); cleaned != "" &&
+				(item.Title == id || item.Title == "") {
+				item.Title = truncate(cleaned, 512)
+				item.Name = truncate(cleaned, 512)
+			}
+			return
+		}
+		seen[id] = len(items)
+		cover := ""
+		var candidates []string
+		if len(usable) > 0 {
+			cover = usable[0]
+			candidates = nativeCoverBackupAddresses(usable)
 		}
 		title = adultClean(title)
 		if title == "" {
@@ -1230,10 +1321,13 @@ func parseNewSourceCards(source, body string) []Drama {
 		items = append(items, Drama{
 			ID: providerDramaID(source, id), Source: source, SourceID: id,
 			Title: truncate(title, 512), Name: truncate(title, 512),
-			Cover: cover, CoverURL: cover,
+			Cover: cover, CoverURL: cover, CoverCandidates: candidates,
 			ChannelName: newSourceName(source), CategoryName: newSourceName(source),
 			Remark: truncate(remark, 64), TotalEpisode: 1, EpisodeCount: 1,
 		})
+	}
+	add := func(id, title, cover, remark string) {
+		addWithCovers(id, title, []string{cover}, remark)
 	}
 	switch source {
 	case sourceAV123:
@@ -1273,8 +1367,8 @@ func parseNewSourceCards(source, body string) []Drama {
 			chunk := newSourceCardChunk(body, matches, index)
 			id := strings.ToLower(body[m[2]:m[3]])
 			anchorTag := newSourceAnchorTag(body, m[0])
-			add(id, newSourceCardTitle(anchorTag, chunk),
-				newSourceCardCover(anchorTag, chunk, xmorexBaseURL+"/"), "")
+			addWithCovers(id, newSourceCardTitle(anchorTag, chunk),
+				newSourceCardCovers(anchorTag, chunk, xmorexBaseURL+"/"), "")
 		}
 	case sourceSex8zy:
 		// MacCMS list cards; a card without a list poster keeps an
@@ -1289,8 +1383,8 @@ func parseNewSourceCards(source, body string) []Drama {
 				remark = adultClean(rm[1])
 			}
 			anchorTag := newSourceAnchorTag(body, m[0])
-			add(body[m[2]:m[3]], newSourceCardTitle(anchorTag, chunk),
-				newSourceCardCover(anchorTag, chunk, base+"/"), remark)
+			addWithCovers(body[m[2]:m[3]], newSourceCardTitle(anchorTag, chunk),
+				newSourceCardCovers(anchorTag, chunk, base+"/"), remark)
 		}
 	}
 	return items

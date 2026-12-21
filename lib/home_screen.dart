@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'app_layout.dart';
 import 'app_update_service.dart';
 import 'update_prompt_dialog.dart';
+import 'update_download_dialog.dart';
 import 'playback_failure_panel.dart';
 import 'television_action_dialog.dart';
 import 'app_bottom_navigation.dart';
@@ -255,6 +256,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       : _group.sources.length == 1 &&
             const {
               'juchangtv',
+              'gimyai',
               'xmorex',
               'sex8zy',
             }.contains(_group.sources.single.id)
@@ -1917,35 +1919,72 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
+    // One progress dialog for the Windows ZIP / Android APK / macOS DMG
+    // flows. Progress ticks only update this notifier; the dialog rebuilds
+    // its content without touching focus (see UpdateDownloadProgressDialog).
+    final progress = ValueNotifier<AppUpdateDownloadProgress>(
+      AppUpdateDownloadProgress(receivedBytes: 0, totalBytes: asset.size),
+    );
     var progressDialogOpen = true;
     final progressDialog = showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        title: const Text('正在下載 D TV 更新'),
-        content: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(
-              width: 28,
-              height: 28,
-              child: CircularProgressIndicator(strokeWidth: 3),
-            ),
-            const SizedBox(width: 18),
-            Expanded(child: Text(asset.name)),
-          ],
-        ),
+      builder: (_) => UpdateDownloadProgressDialog(
+        assetName: asset.name,
+        progress: progress,
+        onOpenReleasePage: () {
+          unawaited(
+            AppDevice.openExternalUrl(update.releaseUrl).catchError((
+              Object openError,
+            ) {
+              DiaryService.add(
+                '[Update] fallback_release_page_failed=' +
+                    openError.toString(),
+              );
+            }),
+          );
+        },
       ),
     );
-    unawaited(progressDialog.then<void>((_) {}));
+    unawaited(
+      progressDialog.whenComplete(() {
+        progressDialogOpen = false;
+        progress.dispose();
+      }),
+    );
+
+    final File file;
     try {
       await Future<void>.delayed(Duration.zero);
-      final file = await service.downloadAsset(asset);
-      if (!mounted) return;
-      if (progressDialogOpen) {
-        Navigator.of(context, rootNavigator: true).pop();
-        progressDialogOpen = false;
+      file = await service.downloadAsset(
+        asset,
+        onProgress: (value) {
+          if (progressDialogOpen) progress.value = value;
+        },
+      );
+    } catch (error) {
+      DiaryService.add('[Update] download_failed=' + error.toString());
+      if (mounted && progressDialogOpen) {
+        // Keep the failure in the dialog so it is readable and dismissible
+        // with a TV remote, instead of a transient SnackBar.
+        progress.value = progress.value.copyWith(
+          status: AppUpdateDownloadStatus.failed,
+          errorMessage: uiTraditional(error.toString()),
+        );
+        await progressDialog;
       }
+      return;
+    }
+    if (!mounted) return;
+    // Let the completed (100%) state be seen briefly before installing.
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    if (progressDialogOpen && mounted) {
+      Navigator.of(context, rootNavigator: true).pop();
+      await progressDialog;
+    }
+    if (!mounted) return;
+
+    try {
 
       if (Platform.isAndroid) {
         await AppDevice.installApk(file.path);
@@ -1977,15 +2016,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await AppDevice.openExternalUrl(update.releaseUrl);
       }
     } catch (error) {
-      if (progressDialogOpen && mounted) {
-        Navigator.of(context, rootNavigator: true).maybePop();
-        progressDialogOpen = false;
-      }
-      DiaryService.add('[Update] download_failed=' + error.toString());
+      DiaryService.add('[Update] install_failed=' + error.toString());
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('下載或啟動更新失敗：${uiTraditional(error.toString())}'),
+            content: Text('啟動更新失敗：${uiTraditional(error.toString())}'),
             action: SnackBarAction(
               label: '開啟更新頁',
               onPressed: () {

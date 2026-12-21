@@ -39,6 +39,7 @@ bool tmdbCastEligibleSource(String source) => const {
   'xykk',
   'ppnix',
   'juchangtv',
+  'gimyai',
 }.contains(source);
 
 /// Allowlist for avatar URLs: only the TMDB image CDN and Douban's

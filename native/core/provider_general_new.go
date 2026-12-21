@@ -33,6 +33,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	htmlnet "golang.org/x/net/html"
@@ -40,6 +41,7 @@ import (
 
 const (
 	sourcePPNix     = "ppnix"
+	sourceGimyAI    = "gimyai"
 	sourceSA        = "sa"
 	sourceDDMF      = "ddmf"
 	sourceHaopian   = "haopian"
@@ -49,12 +51,13 @@ const (
 var (
 	ppnixBaseURL     = "https://www.ppnix.com"
 	juchangTVBaseURL = "https://www.juchangtv.cc"
+	gimyAIBaseURL    = "https://gimyai.tw"
 )
 
 // isGeneralNewSource reports whether source is one of this batch.
 func isGeneralNewSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourcePPNix, sourceJuchangTV:
+	case sourcePPNix, sourceJuchangTV, sourceGimyAI:
 		return true
 	}
 	return false
@@ -66,6 +69,8 @@ func generalNewName(source string) string {
 		return "ppnix"
 	case sourceJuchangTV:
 		return "劇場TV"
+	case sourceGimyAI:
+		return "gimyai劇迷"
 	}
 	return "影視片源"
 }
@@ -76,6 +81,8 @@ func generalNewBaseURL(source string) string {
 		return ppnixBaseURL
 	case sourceJuchangTV:
 		return juchangTVBaseURL
+	case sourceGimyAI:
+		return gimyAIBaseURL
 	}
 	return ""
 }
@@ -104,6 +111,8 @@ func generalNewCategories(source string) []nativeCategory {
 			{ID: "anime", Name: "動漫"},
 			{ID: "documentary", Name: "紀錄片"},
 		}
+	case sourceGimyAI:
+		return gimyCategories()
 	}
 	return nil
 }
@@ -170,6 +179,8 @@ func validGeneralNewID(source, id string) bool {
 		return ppnixIDPattern.MatchString(id)
 	case sourceJuchangTV:
 		return juchangIDPattern.MatchString(id)
+	case sourceGimyAI:
+		return juchangIDPattern.MatchString(id)
 	}
 	return false
 }
@@ -184,6 +195,8 @@ func generalNewDetailURLs(source, id string) []string {
 	case sourcePPNix:
 		// /tw/{movie|tv}/{id}.html evidenced; no-/tw fallback.
 		return []string{base + "/tw/" + id + ".html", base + "/" + id + ".html"}
+	case sourceGimyAI:
+		return []string{base + "/detail/" + id + ".html"}
 	case sourceJuchangTV:
 		// /v/{id}-{slug}.html is the evidenced shape; the bare
 		// /v/{id}.html and MacCMS shapes stay as fallbacks.
@@ -296,12 +309,32 @@ func generalNewCatalogURLs(source string, page int, category, query string, filt
 				add(base + "/t/" + typeID + "/?" + params.Encode())
 			}
 		}
+	case sourceGimyAI:
+		for _, address := range gimyCatalogURLs(page, category, query, filters) {
+			add(address)
+		}
 	}
 	return urls
 }
 
-func (d *Downloader) fetchGeneralNewText(ctx context.Context, address, referer string) (string, error) {
+// fetchGeneralNewText fetches one general-batch page. 劇場TV
+// gets a bounded budget (Chen 2026-12-21: 海報詳情載入有點久、
+// 點擊播放很慢才有反應）: 8s per attempt instead of the default
+// 12s, and callers that already fall back across address
+// shapes / play pages / lines pass providerTextAttemptsKey=1
+// so one stalled page cannot burn 12s x 3 + backoff (~41s)
+// before the fallback is tried. Correctness is unchanged: the
+// same shapes, lines and formal errors, just bounded waits.
+func (d *Downloader) fetchGeneralNewText(ctx context.Context, source, address, referer string) (string, error) {
 	ctx = context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
+	if canonicalProviderSource(source) == sourceJuchangTV {
+		if _, ok := ctx.Value(providerTextTimeoutKey{}).(time.Duration); !ok {
+			ctx = context.WithValue(ctx, providerTextTimeoutKey{}, 8*time.Second)
+		}
+		if _, ok := ctx.Value(providerTextAttemptsKey{}).(int); !ok {
+			ctx = context.WithValue(ctx, providerTextAttemptsKey{}, 2)
+		}
+	}
 	body, err := d.fetchProviderText(ctx, address, referer)
 	if err != nil {
 		return "", err
@@ -344,7 +377,7 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 	base := generalNewBaseURL(source)
 	var lastErr error
 	for _, address := range generalNewCatalogURLs(source, page, category, query, filters) {
-		body, err := d.fetchGeneralNewText(ctx, address, base+"/")
+		body, err := d.fetchGeneralNewText(ctx, source, address, base+"/")
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -366,6 +399,9 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 		if len(items) == 0 {
 			lastErr = fmt.Errorf("%s 目錄沒有可辨識的作品卡片", generalNewName(source))
 			continue
+		}
+		if source == sourceGimyAI {
+			return items, gimyHasNextPage(body, page), nil
 		}
 		return items, generalNewHasNextPage(body, page, len(items)), nil
 	}
@@ -451,6 +487,10 @@ func generalNewIDFromHref(source, href string) string {
 		if len(m) > 1 {
 			id = m[1]
 		}
+	case sourceGimyAI:
+		if m := gimyDetailHrefPattern.FindStringSubmatch(path); len(m) > 1 {
+			id = m[1]
+		}
 	}
 	if !validGeneralNewID(source, id) {
 		return ""
@@ -474,6 +514,7 @@ func generalNewChunkCategory(source, chunk string) string {
 		"連續劇": {"連續劇", "连续剧"}, "劇集": {"劇集", "剧集"},
 		"綜藝": {"綜藝", "综艺"}, "動漫": {"動漫", "动漫", "動畫", "动画"},
 		"紀錄片": {"紀錄片", "纪录片"}, "短劇": {"短劇", "短剧"}, "音樂": {"音樂", "音乐"},
+		"漫劇": {"漫劇", "漫剧", "AI短劇", "AI漫劇"},
 	}
 	for _, item := range generalNewCategories(source) {
 		for _, alias := range aliases[item.Name] {
@@ -511,7 +552,7 @@ func generalNewGarbageTitle(title, id string) bool {
 	}
 	switch title {
 	case "SA影視", "SA影视", "蛋蛋魔法", "好片嚴選", "好片严选",
-		"劇場TV", "剧场TV",
+		"劇場TV", "剧场TV", "gimyai劇迷", "Gimy 劇迷", "Gimy劇迷", "劇迷",
 		// Page/button labels posing as titles (Chen 2026-12-20:
 		// 好片嚴選 cards titled 影片詳情， SA影視 a 播放 card).
 		"影片詳情", "影片详情", "查看詳情", "查看详情", "詳情", "详情",
@@ -628,6 +669,12 @@ func generalNewCardCover(anchorTag, chunk, base string) string {
 // slug card. ppnix keeps its original extraction untouched.
 func parseGeneralNewCards(source, body, category string) []Drama {
 	source = canonicalProviderSource(source)
+	if source == sourceGimyAI {
+		if items := parseGimyCards(body, category); len(items) > 0 {
+			return items
+		}
+		// Template drift: shared card extraction still applies.
+	}
 	base := generalNewBaseURL(source)
 	requested := generalNewCategoryName(source, category)
 	var items []Drama
@@ -865,9 +912,20 @@ func generalNewJSONUnescape(raw string) string {
 
 // generalNewJSONStringField reads a string field from a JSON-ish
 // chunk, undoing \/ and \uXXXX escapes via the JSON decoder.
+var generalNewJSONFieldPatterns sync.Map // key -> *regexp.Regexp
+
 func generalNewJSONStringField(chunk string, keys ...string) string {
 	for _, key := range keys {
-		pattern := regexp.MustCompile(`(?i)"` + regexp.QuoteMeta(key) + `"\s*:\s*"((?:\\.|[^"\\])*)"`)
+		// Most pages carry none of these keys; a substring probe
+		// avoids a full-body regex scan per key, and compiled
+		// patterns are cached instead of rebuilt per call
+		// (劇場TV detail parse, Chen 2026-12-21).
+		if !strings.Contains(chunk, `"`+key+`"`) {
+			continue
+		}
+		cached, _ := generalNewJSONFieldPatterns.LoadOrStore(key,
+			regexp.MustCompile(`(?i)"`+regexp.QuoteMeta(key)+`"\s*:\s*"((?:\\.|[^"\\])*)"`))
+		pattern := cached.(*regexp.Regexp)
 		if m := pattern.FindStringSubmatch(chunk); len(m) > 1 {
 			if value := generalNewJSONUnescape(m[1]); value != "" {
 				return value
@@ -884,8 +942,12 @@ func (d *Downloader) fetchGeneralNewDetail(ctx context.Context, source, id strin
 	}
 	base := generalNewBaseURL(source)
 	var lastErr error
+	// One attempt per address shape: the shape list itself is
+	// the redundancy, so a stalled shape fails over in seconds
+	// instead of retrying in place (劇場TV detail, 2026-12-21).
+	detailCtx := context.WithValue(ctx, providerTextAttemptsKey{}, 1)
 	for _, address := range generalNewDetailURLs(source, id) {
-		body, err := d.fetchGeneralNewText(ctx, address, base+"/")
+		body, err := d.fetchGeneralNewText(detailCtx, source, address, base+"/")
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -908,6 +970,9 @@ func (d *Downloader) fetchGeneralNewDetail(ctx context.Context, source, id strin
 
 func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, error) {
 	source = canonicalProviderSource(source)
+	if source == sourceGimyAI {
+		return parseGimyDetail(id, body, pageURL)
+	}
 	base := generalNewBaseURL(source)
 	title := extraAdultTitle(body, id)
 	title = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:ppnix.*|SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*|劇場TV.*|剧场TV.*)$`).
@@ -940,9 +1005,11 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 	if title == "" {
 		title = id
 	}
-	desc := adultClean(adultMetaValue(body, "description"))
+	meta := adultMetaValues(body,
+		"description", "og:description", "og:image", "twitter:image", "image")
+	desc := adultClean(meta["description"])
 	if desc == "" {
-		desc = adultClean(adultMetaValue(body, "og:description"))
+		desc = adultClean(meta["og:description"])
 	}
 	covers := extraAdultDetailCoverCandidates(body, base+"/", source)
 	if source != sourcePPNix {
@@ -950,12 +1017,15 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 		// had none because only scored <img> candidates were
 		// trusted); JSON poster fields cover SPA shells.
 		var declared []string
-		for _, raw := range []string{
-			adultMetaValue(body, "og:image"),
-			adultMetaValue(body, "twitter:image"),
-			adultMetaValue(body, "image"),
-			generalNewJSONStringField(body, generalNewJSONCoverKeys...),
-		} {
+		metaCovers := []string{meta["og:image"], meta["twitter:image"], meta["image"]}
+		if metaCovers[0] == "" && metaCovers[1] == "" && metaCovers[2] == "" {
+			// JSON poster fields only when no meta poster is
+			// declared; scanning the body for them on every
+			// detail was pure cost when og:image existed.
+			metaCovers = append(metaCovers,
+				generalNewJSONStringField(body, generalNewJSONCoverKeys...))
+		}
+		for _, raw := range metaCovers {
 			if address := adultSafeImageURL(base+"/", raw); address != "" {
 				declared = append(declared, address)
 			}
@@ -1050,6 +1120,10 @@ var (
 // resolving from the detail page when no play list is in the markup.
 func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 	base := generalNewBaseURL(source)
+	var juchangLabels []string
+	if source == sourceJuchangTV {
+		juchangLabels = juchangLineLabels(body)
+	}
 	var links []generalNewEpisodeLink
 	seenURL := map[string]bool{}
 	addLink := func(line, episode int, title, rawURL, lineName string) {
@@ -1104,7 +1178,7 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 				line, _ := strconv.Atoi(pm[2])
 				episode, _ := strconv.Atoi(pm[3])
 				// Line label rides the playlist tab's data-label.
-				addLink(line, episode, label, href, juchangLineLabel(body, line))
+				addLink(line, episode, label, href, juchangLineLabel(juchangLabels, line))
 				continue
 			}
 		}
@@ -1127,7 +1201,14 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 	// Playlist nodes （江南云线路） sometimes expose vodplay routes
 	// outside anchors (data-url/onclick/JS lists); harvest those
 	// too so the episode list survives a non-anchor template.
-	for _, pattern := range []*regexp.Regexp{generalNewMacCMSPlayPattern, generalNewMacCMSPlayV10} {
+	// 劇場TV routes are /p/ anchors (handled above; vodplay
+	// anchors still match in that loop), so its detail skips
+	// these two extra full-body scans.
+	macPatterns := []*regexp.Regexp{generalNewMacCMSPlayPattern, generalNewMacCMSPlayV10}
+	if source == sourceJuchangTV {
+		macPatterns = nil
+	}
+	for _, pattern := range macPatterns {
 		for _, m := range pattern.FindAllStringSubmatchIndex(body, -1) {
 			if body[m[2]:m[3]] != id {
 				continue
@@ -1337,20 +1418,30 @@ func generalNewDecodedMediaURLs(candidate string) []string {
 // juchangLineLabel reads the playlist tab label （高清线路1） for a
 // line index from the detail page's data-label attributes, in
 // DOM order.
-func juchangLineLabel(body string, line int) string {
-	labels := regexp.MustCompile(`data-label="([^"]+)"`).
-		FindAllStringSubmatch(body, -1)
+var juchangDataLabelPattern = regexp.MustCompile(`data-label="([^"]+)"`)
+
+// juchangLineLabels reads every playlist tab label （高清线路1）
+// from the detail page's data-label attributes, in DOM order,
+// once per page. The previous per-episode call recompiled the
+// pattern and rescanned the whole body for every play link
+// (a 40-episode x 3-line series = 120 full scans before the
+// detail could render; Chen 2026-12-21 詳情載入有點久）.
+func juchangLineLabels(body string) []string {
 	seen := map[string]bool{}
 	var ordered []string
-	for _, match := range labels {
+	for _, match := range juchangDataLabelPattern.FindAllStringSubmatch(body, -1) {
 		label := adultClean(html.UnescapeString(match[1]))
 		if label != "" && !seen[label] {
 			seen[label] = true
 			ordered = append(ordered, label)
 		}
 	}
-	if line >= 1 && line <= len(ordered) {
-		return ordered[line-1]
+	return ordered
+}
+
+func juchangLineLabel(labels []string, line int) string {
+	if line >= 1 && line <= len(labels) {
+		return labels[line-1]
 	}
 	return ""
 }
@@ -1412,12 +1503,15 @@ func (d *Downloader) resolveJuchangMedia(ctx context.Context, page, body string)
 	if len(choices) == 0 {
 		return nil, errors.New("劇場TV此集沒有可用線路")
 	}
-	post := func(address string, payload map[string]any) (map[string]any, error) {
+	post := func(postCtx context.Context, address string, payload map[string]any) (map[string]any, error) {
 		encoded, err := json.Marshal(payload)
 		if err != nil {
 			return nil, err
 		}
-		requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		// 8s per ticket/resolve POST (was 20s): a stalled line
+		// fails over to the parallel lines instead of holding
+		// playback for most of a minute.
+		requestCtx, cancel := context.WithTimeout(postCtx, 8*time.Second)
 		defer cancel()
 		request, err := http.NewRequestWithContext(requestCtx,
 			http.MethodPost, address, bytes.NewReader(encoded))
@@ -1443,48 +1537,95 @@ func (d *Downloader) resolveJuchangMedia(ctx context.Context, page, body string)
 		}
 		return decoded, nil
 	}
+	// Lines resolve in parallel (Chen 2026-12-21: 點擊播放很慢
+	// 才有反應）: the old serial loop paid ticket+resolve for
+	// every line — up to 3 streams — before playback could
+	// start, so three healthy lines cost ~3x one line. Each
+	// line still runs ticket then resolve (dependent), results
+	// keep preference order, and once one line succeeds the
+	// rest get only a short grace to land as fallbacks instead
+	// of holding playback hostage; with no success yet, every
+	// line is awaited so the formal error is unchanged.
+	type lineResult struct {
+		index  int
+		stream string
+		err    error
+	}
+	resolveCtx, cancelResolve := context.WithCancel(ctx)
+	defer cancelResolve()
+	results := make(chan lineResult, len(choices))
+	for index, choice := range choices {
+		go func(index int, choice lineChoice) {
+			sourceVodID := choice.sourceVodID
+			if sourceVodID == 0 {
+				sourceVodID = vodID
+			}
+			ticket, err := post(resolveCtx, fmt.Sprintf("%s/api/v2/vods/%d/play/ticket",
+				juchangTVBaseURL, vodID), map[string]any{
+				"vod_id": vodID, "line_id": choice.lineID,
+				"url_id": choice.urlID, "source_vod_id": sourceVodID,
+			})
+			if err != nil {
+				results <- lineResult{index, "", err}
+				return
+			}
+			token := ""
+			if data, ok := ticket["data"].(map[string]any); ok {
+				token, _ = data["token"].(string)
+			}
+			if token == "" {
+				results <- lineResult{index, "", errors.New("劇場TV播放票證被拒絕")}
+				return
+			}
+			resolved, err := post(resolveCtx, juchangTVBaseURL+"/api/v2/play/resolve",
+				map[string]any{"token": token})
+			if err != nil {
+				results <- lineResult{index, "", err}
+				return
+			}
+			playURL := ""
+			if data, ok := resolved["data"].(map[string]any); ok {
+				playURL, _ = data["play_url"].(string)
+			}
+			if address := generalResolveMediaURL(page, playURL); address != "" &&
+				isProviderHTTPMediaURL(address) {
+				results <- lineResult{index, address, nil}
+			} else {
+				results <- lineResult{index, "", errors.New("劇場TV播放服務沒有回傳串流")}
+			}
+		}(index, choice)
+	}
+	byIndex := make([]lineResult, len(choices))
+	received := make([]bool, len(choices))
+	pending := len(choices)
+	var grace <-chan time.Time
+	for pending > 0 {
+		select {
+		case result := <-results:
+			byIndex[result.index] = result
+			received[result.index] = true
+			pending--
+			if result.stream != "" && grace == nil && pending > 0 {
+				grace = time.After(1500 * time.Millisecond)
+			}
+		case <-grace:
+			pending = 0
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	var streams []string
 	var lastErr error
-	for _, choice := range choices {
-		if len(streams) >= 3 {
-			break
-		}
-		sourceVodID := choice.sourceVodID
-		if sourceVodID == 0 {
-			sourceVodID = vodID
-		}
-		ticket, err := post(fmt.Sprintf("%s/api/v2/vods/%d/play/ticket",
-			juchangTVBaseURL, vodID), map[string]any{
-			"vod_id": vodID, "line_id": choice.lineID,
-			"url_id": choice.urlID, "source_vod_id": sourceVodID,
-		})
-		if err != nil {
-			lastErr = err
+	for index, result := range byIndex {
+		if !received[index] {
 			continue
 		}
-		token := ""
-		if data, ok := ticket["data"].(map[string]any); ok {
-			token, _ = data["token"].(string)
-		}
-		if token == "" {
-			lastErr = errors.New("劇場TV播放票證被拒絕")
-			continue
-		}
-		resolved, err := post(juchangTVBaseURL+"/api/v2/play/resolve",
-			map[string]any{"token": token})
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		playURL := ""
-		if data, ok := resolved["data"].(map[string]any); ok {
-			playURL, _ = data["play_url"].(string)
-		}
-		if address := generalResolveMediaURL(page, playURL); address != "" &&
-			isProviderHTTPMediaURL(address) && !containsString(streams, address) {
-			streams = append(streams, address)
-		} else {
-			lastErr = errors.New("劇場TV播放服務沒有回傳串流")
+		if result.stream != "" {
+			if !containsString(streams, result.stream) && len(streams) < 3 {
+				streams = append(streams, result.stream)
+			}
+		} else if result.err != nil {
+			lastErr = result.err
 		}
 	}
 	if len(streams) == 0 && lastErr != nil {
@@ -1529,8 +1670,11 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 		return providerMedia{}, fmt.Errorf("%s 播放頁網址無效，請重新整理詳情", name)
 	}
 	var lastErr error
+	// One attempt per play page: variant pages are the
+	// redundancy (劇場TV playback, 2026-12-21).
+	pageCtx := context.WithValue(ctx, providerTextAttemptsKey{}, 1)
 	for _, page := range pages {
-		body, err := d.fetchGeneralNewText(ctx, page, base+"/")
+		body, err := d.fetchGeneralNewText(pageCtx, source, page, base+"/")
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -1555,7 +1699,7 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 		if len(found) == 0 {
 			// One iframe/embed layer of the play page.
 			for _, embed := range generalEmbedURLs(body, page) {
-				embedBody, embedErr := d.fetchGeneralNewText(ctx, embed, page)
+				embedBody, embedErr := d.fetchGeneralNewText(pageCtx, source, embed, page)
 				if embedErr != nil {
 					lastErr = embedErr
 					continue

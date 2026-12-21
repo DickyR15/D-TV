@@ -2,8 +2,14 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // Fixture tests for the 2026-12-20 general batch. Shapes come from
@@ -359,5 +365,188 @@ func TestGeneralNewHasNextPage(t *testing.T) {
 	if generalNewHasNextPage(`<p>目錄</p>`, 1, 5) ||
 		!generalNewHasNextPage(`<p>目錄</p>`, 1, 24) {
 		t.Fatal("count fallback wrong")
+	}
+}
+
+// 劇場TV speed (Chen 2026-12-21: 詳情載入有點久、點擊播放很慢）:
+// lines resolve in parallel with preference order preserved, a
+// stalled line only gets the post-success grace, and total
+// failure stays a formal error. The fake site delays every
+// ticket/resolve POST by 250ms, so the old serial loop needed
+// ~1.5s for three lines; parallel needs ~0.5s.
+func TestResolveJuchangMediaParallelLines(t *testing.T) {
+	var mu sync.Mutex
+	posts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		posts++
+		mu.Unlock()
+		time.Sleep(250 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/play/ticket") {
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			line := int(payload["line_id"].(float64))
+			fmt.Fprintf(w, `{"data":{"token":"tok-%d"}}`, line)
+			return
+		}
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		token, _ := payload["token"].(string)
+		fmt.Fprintf(w, `{"data":{"play_url":"https://cdn.example/%s/index.m3u8"}}`, token)
+	}))
+	defer server.Close()
+	original := juchangTVBaseURL
+	juchangTVBaseURL = server.URL
+	defer func() { juchangTVBaseURL = original }()
+
+	body := `<script data-play-catalog>{"vod_id":143670,"lines":[
+		{"line_id":11,"source_vod_id":143670,"episodes":[{"url_id":101,"episode_no":1}]},
+		{"line_id":12,"source_vod_id":143670,"episodes":[{"url_id":102,"episode_no":1}]},
+		{"line_id":13,"source_vod_id":143670,"episodes":[{"url_id":103,"episode_no":1}]}
+	]}</script>`
+	downloader := &Downloader{client: server.Client(), cfg: defaultConfig()}
+	started := time.Now()
+	streams, err := downloader.resolveJuchangMedia(
+		context.Background(), server.URL+"/p/143670-2-1.html", body)
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Preferred line (sid=2) first, then the rest in order.
+	want := []string{
+		"https://cdn.example/tok-12/index.m3u8",
+		"https://cdn.example/tok-11/index.m3u8",
+		"https://cdn.example/tok-13/index.m3u8",
+	}
+	if len(streams) != len(want) {
+		t.Fatalf("streams = %v", streams)
+	}
+	for i := range want {
+		if streams[i] != want[i] {
+			t.Fatalf("streams = %v, want %v", streams, want)
+		}
+	}
+	if elapsed > 1100*time.Millisecond {
+		t.Fatalf("parallel resolve took %v (serial would be ~1.5s)", elapsed)
+	}
+	t.Logf("3 lines x 2 POST x 250ms resolved in %v", elapsed)
+}
+
+// A line that hangs must not hold playback once another line
+// succeeded (grace), and when every line is refused the error
+// stays formal.
+func TestResolveJuchangMediaGraceAndFormalError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/play/ticket") {
+			if int(payload["line_id"].(float64)) == 11 {
+				// Stalled line; unblocks when the client gives up.
+				select {
+				case <-time.After(3 * time.Second):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			fmt.Fprint(w, `{"data":{"token":"tok"}}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"play_url":"https://cdn.example/ok/index.m3u8"}}`)
+	}))
+	defer server.Close()
+	original := juchangTVBaseURL
+	juchangTVBaseURL = server.URL
+	defer func() { juchangTVBaseURL = original }()
+	body := `<script data-play-catalog>{"vod_id":1,"lines":[
+		{"line_id":11,"episodes":[{"url_id":101,"episode_no":1}]},
+		{"line_id":12,"episodes":[{"url_id":102,"episode_no":1}]}
+	]}</script>`
+	downloader := &Downloader{client: server.Client(), cfg: defaultConfig()}
+	started := time.Now()
+	streams, err := downloader.resolveJuchangMedia(
+		context.Background(), server.URL+"/p/1-1-1.html", body)
+	if err != nil || len(streams) != 1 {
+		t.Fatalf("streams=%v err=%v", streams, err)
+	}
+	if elapsed := time.Since(started); elapsed > 2500*time.Millisecond {
+		t.Fatalf("stalled line held playback for %v", elapsed)
+	}
+
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":{}}`)
+	}))
+	defer refused.Close()
+	juchangTVBaseURL = refused.URL
+	downloader = &Downloader{client: refused.Client(), cfg: defaultConfig()}
+	if _, err := downloader.resolveJuchangMedia(
+		context.Background(), refused.URL+"/p/1-1-1.html", body); err == nil ||
+		!strings.Contains(err.Error(), "票證被拒絕") {
+		t.Fatalf("refused lines err = %v", err)
+	}
+}
+
+// The bounded fetch budget: one attempt, short timeout, so a
+// stalled 劇場TV page fails over to the next shape/line in
+// well under the old 12s x 3 + backoff.
+func TestProviderTextBudgetOverride(t *testing.T) {
+	var mu sync.Mutex
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		time.Sleep(2 * time.Second)
+		fmt.Fprint(w, "late")
+	}))
+	defer server.Close()
+	downloader := &Downloader{client: server.Client(), cfg: defaultConfig(),
+		providerHosts: map[string]string{},
+		limiter:       newRequestLimiter(3, 0)}
+	ctx := context.WithValue(context.Background(), providerTextTimeoutKey{}, 200*time.Millisecond)
+	ctx = context.WithValue(ctx, providerTextAttemptsKey{}, 1)
+	started := time.Now()
+	if _, err := downloader.fetchProviderText(ctx, server.URL+"/v/1-v.html", server.URL+"/"); err == nil {
+		t.Fatal("stalled page must error")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("budgeted fetch took %v", elapsed)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits != 1 {
+		t.Fatalf("attempts = %d, want 1", hits)
+	}
+	if _, timeout, attempts := webProviderPreparePolicy(sourceJuchangTV); timeout != 8*time.Second || attempts != 1 {
+		t.Fatalf("juchang prepare policy = %v/%d", timeout, attempts)
+	}
+}
+
+// Detail parse cost for a long series (3 lines x 60 episodes in
+// a ~200KB page): line labels are read once, not rescanned per
+// episode link.
+func BenchmarkParseJuchangDetailManyEpisodes(b *testing.B) {
+	var body strings.Builder
+	body.WriteString(`<html><head><title>观看《範例長劇》2026年 - 剧场tv</title></head><body>`)
+	for line := 1; line <= 3; line++ {
+		fmt.Fprintf(&body, `<button data-label="高清线路%d">高清线路%d</button>`, line, line)
+		for episode := 1; episode <= 60; episode++ {
+			fmt.Fprintf(&body, `<a href="/p/143670-%d-%d.html">第%d集</a>`, line, episode, episode)
+		}
+	}
+	body.WriteString(strings.Repeat(`<div class="related">推薦作品卡片文字填充</div>`, 4000))
+	body.WriteString(`</body></html>`)
+	page := body.String()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		_, chapters, err := parseGeneralNewDetail(
+			sourceJuchangTV, "143670", page,
+			"https://www.juchangtv.cc/v/143670-v.html")
+		if err != nil || len(chapters) != 60 {
+			b.Fatalf("chapters=%d err=%v", len(chapters), err)
+		}
 	}
 }
