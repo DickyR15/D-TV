@@ -89,6 +89,31 @@ var verificationSites = []verificationSite{
 		probeURL: huaduysBaseURL + "/",
 		domains:  []string{"huaduys.vip", "huaduys.com"},
 	},
+	// General sources whose Dart registry entry already routes
+	// catalog/playback through the WebView (ppnix, 123Kubo) or
+	// playback only (gimyai: native catalog/detail work, the
+	// play page answers native requests with HTTP 403 demanding
+	// browser verification, Chen log 2026-12-21). Without a
+	// native site entry saveVerificationSession rejected their
+	// sessions and cover downloads never carried them.
+	{
+		source:   sourcePPNix,
+		name:     "ppnix",
+		probeURL: ppnixBaseURL + "/tw/",
+		domains:  []string{"ppnix.com"},
+	},
+	{
+		source:   sourceKubo,
+		name:     "123Kubo",
+		probeURL: kuboBaseURL + "/",
+		domains:  []string{"123kubo.net"},
+	},
+	{
+		source:   sourceGimyAI,
+		name:     "gimyai劇迷",
+		probeURL: gimyAIBaseURL + "/",
+		domains:  []string{"gimyai.tw"},
+	},
 	{
 		source:   sourceXO,
 		name:     "xo",

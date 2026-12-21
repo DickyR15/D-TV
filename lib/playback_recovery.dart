@@ -185,10 +185,12 @@ class PlaybackHealth {
 
   static Duration startupTimeoutForSource(String source, int routeIndex) {
     final normalized = source.trim().toLowerCase();
-    if (routeIndex <= 0 && normalized == 'duoduo') {
-      // This provider can return a syntactically valid first URL that never
-      // yields playable bytes. It has alternate routes, so keep only a
-      // short grace window, then let the same-episode route fallback run.
+    if (routeIndex <= 0 &&
+        const {'duoduo', 'maple', 'gimyai'}.contains(normalized)) {
+      // These providers can return a syntactically valid first URL that
+      // never yields playable bytes (楓林網/gimyai carry many same-episode
+      // site lines as routes). Keep only a short grace window, then let
+      // the same-episode route fallback switch to the next line.
       return alternativeStartupStallTimeout;
     }
     return startupTimeoutForRoute(routeIndex);

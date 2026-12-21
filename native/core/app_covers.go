@@ -358,7 +358,11 @@ func nativeCoverPolicyError(err error) bool {
 // https address, or the desktop UA the catalog was fetched with
 // blanked every card. Jable/supjav keep their verified paths.
 func nativeCoverRetrySource(source string) bool {
-	if isNewRestrictedSource(source) {
+	if isNewRestrictedSource(source) || isGeneralNewSource(source) {
+		// General batch too (ppnix/gimyai/123Kubo/楓林網): their
+		// posters previously got exactly one detail-Referer
+		// attempt, so a hotlink policy wanting the homepage or
+		// no Referer blanked the grid the same way.
 		return true
 	}
 	switch canonicalProviderSource(source) {
@@ -915,7 +919,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 					drama.Cover, cache.downloader, drama, referer,
 				)
 			}
-			if (isManifestPresetSource(coverSource) || isGeneralNewSource(coverSource)) && referer != "" {
+			if isManifestPresetSource(coverSource) && referer != "" {
 				// kkys/fourkvm cover CDNs may hotlink-reject the site
 				// Referer while serving the same image without one.
 				// Retry once with no Referer, only after a 401/403.
@@ -1109,7 +1113,8 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	// allowlisted hosts and only while the session is fresh;
 	// Jable/supjav poster paths are untouched.
 	switch canonicalProviderSource(source) {
-	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO,
+		sourcePPNix, sourceKubo, sourceGimyAI:
 		if cache.downloader != nil {
 			applyVerificationSession(request, cache.downloader.cfg.dataDir, source)
 		}

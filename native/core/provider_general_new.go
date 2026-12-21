@@ -1216,7 +1216,8 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 		})
 		known[link.url] = true
 		for _, variant := range variants {
-			known[variant] = true
+			_, address := generalNewVariantParts(variant)
+			known[address] = true
 		}
 	}
 	for position, link := range lines[primary] {
@@ -1226,17 +1227,25 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 				continue
 			}
 			candidate := ""
+			candidateLine := ""
 			for _, other := range lines[line] {
 				if link.episode > 0 && other.episode == link.episode {
 					candidate = other.url
+					candidateLine = other.lineName
 					break
 				}
 			}
 			if candidate == "" && position < len(lines[line]) {
 				candidate = lines[line][position].url
+				candidateLine = lines[line][position].lineName
 			}
-			if candidate != "" && candidate != link.url && !containsString(variants, candidate) {
-				variants = append(variants, candidate)
+			if candidateLine == "" {
+				candidateLine = fmt.Sprintf("線路%d", line)
+			}
+			if candidate != "" && candidate != link.url &&
+				!generalNewVariantKnown(variants, candidate) {
+				variants = append(variants,
+					generalNewVariant(candidateLine, candidate))
 			}
 		}
 		appendChapter(link, variants)
@@ -1348,6 +1357,35 @@ func generalNewDecodedMediaURLs(candidate string) []string {
 	return out
 }
 
+// PlaybackVariants entries may carry their site line name as
+// "label\turl" (楓林網/gimyai same-episode lines), so each fallback
+// route keeps its own label instead of inheriting the primary
+// line's. Plain URLs (retained chapters, other sources) parse with
+// an empty label and keep working.
+func generalNewVariant(label, address string) string {
+	label = strings.TrimSpace(strings.ReplaceAll(label, "\t", " "))
+	if label == "" {
+		return address
+	}
+	return label + "\t" + address
+}
+
+func generalNewVariantParts(variant string) (label, address string) {
+	if label, address, found := strings.Cut(variant, "\t"); found {
+		return strings.TrimSpace(label), strings.TrimSpace(address)
+	}
+	return "", strings.TrimSpace(variant)
+}
+
+func generalNewVariantKnown(variants []string, address string) bool {
+	for _, variant := range variants {
+		if _, known := generalNewVariantParts(variant); known == address {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (providerMedia, error) {
 	source, id, ok := splitProviderDramaID(task.DramaID)
 	if !ok || !isGeneralNewSource(source) {
@@ -1359,9 +1397,10 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 	}
 	name := generalNewName(source)
 	base := generalNewBaseURL(source)
-	pages := []string{}
+	type playPage struct{ url, label string }
+	pages := []playPage{}
 	seenPage := map[string]bool{}
-	addPage := func(candidate string) {
+	addPage := func(candidate, label string) {
 		candidate = strings.TrimSpace(strings.TrimPrefix(candidate, "adult-page://"))
 		if candidate == "" || seenPage[candidate] {
 			return
@@ -1370,15 +1409,16 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 			return
 		}
 		seenPage[candidate] = true
-		pages = append(pages, candidate)
+		pages = append(pages, playPage{candidate, label})
 	}
-	addPage(task.Chapter.PageURL)
+	addPage(task.Chapter.PageURL, task.Chapter.PlayLine)
 	for _, variant := range task.Chapter.PlaybackVariants {
-		addPage(variant)
+		label, address := generalNewVariantParts(variant)
+		addPage(address, label)
 	}
 	if len(pages) == 0 && validGeneralNewID(source, id) {
 		// Rebuild from identity: MacCMS play page, then detail.
-		addPage(generalNewDetailURL(source, id))
+		addPage(generalNewDetailURL(source, id), task.Chapter.PlayLine)
 	}
 	if len(pages) == 0 {
 		return providerMedia{}, fmt.Errorf("%s 播放頁網址無效，請重新整理詳情", name)
@@ -1386,42 +1426,42 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 	// One attempt per play page: variant pages are the
 	// redundancy.
 	pageCtx := context.WithValue(ctx, providerTextAttemptsKey{}, 1)
-	type foundMedia struct{ address, referer string }
+	type foundMedia struct{ address, referer, label string }
 	// pageCandidates resolves one play page to its stream
 	// candidates. gimyai pages resolve through player_aaaa only
 	// (see gimyPlayerStreamURL): a parser-code url or an
 	// unrelated page m3u8 must not pose as this episode's stream
 	// and block the other lines.
-	pageCandidates := func(page string) ([]foundMedia, error) {
-		body, err := d.fetchGeneralNewText(pageCtx, source, page, base+"/")
+	pageCandidates := func(page playPage) ([]foundMedia, error) {
+		body, err := d.fetchGeneralNewText(pageCtx, source, page.url, base+"/")
 		if err != nil {
 			return nil, err
 		}
 		var found []foundMedia
 		if (source == sourceGimyAI || source == sourceMaple) && gimyHasPlayerConfig(body) {
-			if stream := gimyPlayerStreamURL(body, page); stream != "" {
-				found = append(found, foundMedia{stream, page})
+			if stream := gimyPlayerStreamURL(body, page.url); stream != "" {
+				found = append(found, foundMedia{stream, page.url, page.label})
 			}
 		} else {
-			for _, address := range generalNewMediaCandidates(body, page) {
-				found = append(found, foundMedia{address, page})
+			for _, address := range generalNewMediaCandidates(body, page.url) {
+				found = append(found, foundMedia{address, page.url, page.label})
 			}
 		}
 		if len(found) == 0 {
 			// One iframe/embed layer of the play page.
-			for _, embed := range generalEmbedURLs(body, page) {
-				embedBody, embedErr := d.fetchGeneralNewText(pageCtx, source, embed, page)
+			for _, embed := range generalEmbedURLs(body, page.url) {
+				embedBody, embedErr := d.fetchGeneralNewText(pageCtx, source, embed, page.url)
 				if embedErr != nil {
 					err = embedErr
 					continue
 				}
 				if (source == sourceGimyAI || source == sourceMaple) && gimyHasPlayerConfig(embedBody) {
 					if stream := gimyPlayerStreamURL(embedBody, embed); stream != "" {
-						found = append(found, foundMedia{stream, embed})
+						found = append(found, foundMedia{stream, embed, page.label})
 					}
 				} else {
 					for _, address := range generalNewMediaCandidates(embedBody, embed) {
-						found = append(found, foundMedia{address, embed})
+						found = append(found, foundMedia{address, embed, page.label})
 					}
 				}
 				if len(found) > 0 {
@@ -1439,25 +1479,34 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 	}
 	toCandidates := func(found []foundMedia, limit int) []providerMedia {
 		var candidates []providerMedia
-		for _, item := range found {
+		appendCandidate := func(item foundMedia, referer string) {
 			if len(candidates) >= limit {
-				break
+				return
+			}
+			label := item.label
+			if label == "" {
+				label = task.Chapter.PlayLine
 			}
 			candidates = append(candidates, providerMedia{
-				URL: item.address, Referer: item.referer, Label: task.Chapter.PlayLine,
-				credentials: &providerMediaCredentials{referer: item.referer, userAgent: adultUserAgent},
+				URL: item.address, Referer: referer, Label: label,
+				credentials: &providerMediaCredentials{referer: referer, userAgent: adultUserAgent},
 			})
-			if (source == sourceGimyAI || source == sourceMaple) && item.referer != base+"/" {
-				// Some line CDNs accept the site root as Referer
-				// but refuse the play page (or the reverse at
-				// segment time); keep both readings as routes.
-				if len(candidates) >= limit {
-					break
+		}
+		// Distinct site lines first: automatic fallback must switch
+		// to the next line, not retry the same stream with another
+		// Referer while untried lines wait (Chen 2026-12-21:
+		// 楓林網站方八條線路，DTV 無自動換線）. Some line CDNs accept
+		// the site root as Referer but refuse the play page (or the
+		// reverse at segment time), so both readings stay as routes,
+		// root-referer duplicates after every distinct line.
+		for _, item := range found {
+			appendCandidate(item, item.referer)
+		}
+		if source == sourceGimyAI || source == sourceMaple {
+			for _, item := range found {
+				if item.referer != base+"/" {
+					appendCandidate(item, base+"/")
 				}
-				candidates = append(candidates, providerMedia{
-					URL: item.address, Referer: base + "/", Label: task.Chapter.PlayLine,
-					credentials: &providerMediaCredentials{referer: base + "/", userAgent: adultUserAgent},
-				})
 			}
 		}
 		return candidates
@@ -1473,8 +1522,10 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 		// for the player's route fallback, and a primary line
 		// that refuses at playlist time falls to the next line
 		// inside prepare.
-		if len(pages) > 4 {
-			pages = pages[:4]
+		// 楓林網 lists up to eight same-episode lines; the old
+		// four-page cap silently dropped half of them.
+		if len(pages) > 10 {
+			pages = pages[:10]
 		}
 		type pageResult struct {
 			found []foundMedia
@@ -1484,7 +1535,7 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 		var wait sync.WaitGroup
 		for index, page := range pages {
 			wait.Add(1)
-			go func(index int, page string) {
+			go func(index int, page playPage) {
 				defer wait.Done()
 				found, err := pageCandidates(page)
 				results[index] = pageResult{found, err}
@@ -1505,7 +1556,7 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 			found = append(found, result.found[0])
 		}
 		if len(found) > 0 {
-			candidates := toCandidates(found, 8)
+			candidates := toCandidates(found, 20)
 			media := candidates[0]
 			media.Variants = candidates[1:]
 			prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, source, name)

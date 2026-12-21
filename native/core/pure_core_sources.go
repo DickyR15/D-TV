@@ -52,7 +52,7 @@ var xykkPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
 const kkysPresetSHA256 = "2ea0122db4bef79b29c5bd9e7d56e641176f019c16f1d587e3bf7883e8b055a7"
-const fourkvmPresetSHA256 = "67cade56d226a1fe2d1d96aed718d7b3eb1ca407e90b0ba0a54996d9a5a9b235"
+const fourkvmPresetSHA256 = "b20ff2540f3f62530798d1e5d8656ae1c2b288f889132ff7fe3840cd65039a70"
 const xykkPresetSHA256 = "c847dcf4a51363448d36b48ce9796e50ac73cf0c617fce0389d5a785a4acd245"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing

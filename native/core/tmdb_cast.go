@@ -48,6 +48,29 @@ type tmdbCastMember struct {
 	ProfileURL string `json:"profileUrl,omitempty"`
 }
 
+// cleanCastName strips label punctuation and whitespace clinging to
+// the edges of a cast name (Chen 2026-12-21: 楓林網 site cast showed
+// ": 郭麒麟" because the 主演 tag's colon rode into the first name).
+// Interior characters are untouched. Applied on the TMDB, Douban
+// and site-cast paths alike; Dart mirrors it for the immediate
+// site-cast row and the retained cast cache.
+func cleanCastName(value string) string {
+	return strings.Trim(value, " \t\r\n:：;；,，、/／|·•-—_~～")
+}
+
+// cleanCastNames cleans and deduplicates site-supplied 主演 names
+// before they ride a drama tag.
+func cleanCastNames(names []string) []string {
+	var cleaned []string
+	for _, name := range names {
+		if name = cleanCastName(name); name != "" &&
+			!containsString(cleaned, name) {
+			cleaned = append(cleaned, name)
+		}
+	}
+	return cleaned
+}
+
 type tmdbCastResult struct {
 	Configured bool             `json:"configured"`
 	Status     string           `json:"status"`           // unconfigured | ok | no_match | error | ineligible
@@ -545,9 +568,10 @@ func tmdbCredits(ctx context.Context, client *http.Client, key, mediaType string
 	})
 	items := []tmdbCastMember{}
 	seen := map[int]bool{}
+	seenNames := map[string]bool{}
 	for _, row := range payload.Cast {
-		name := strings.TrimSpace(row.Name)
-		if name == "" || (row.ID > 0 && seen[row.ID]) {
+		name := cleanCastName(row.Name)
+		if name == "" || seenNames[name] || (row.ID > 0 && seen[row.ID]) {
 			continue
 		}
 		// TMDB cast rows occasionally carry crew (Dialogue Coach,
@@ -560,9 +584,10 @@ func tmdbCredits(ctx context.Context, client *http.Client, key, mediaType string
 			continue
 		}
 		seen[row.ID] = true
+		seenNames[name] = true
 		items = append(items, tmdbCastMember{
 			Name:       name,
-			Character:  strings.TrimSpace(row.Character),
+			Character:  cleanCastName(row.Character),
 			ProfileURL: tmdbProfileURL(row.ProfilePath),
 		})
 		if len(items) >= tmdbCastLimit {
@@ -632,11 +657,11 @@ func siteActorsCast(drama nativeDrama) []tmdbCastMember {
 	seen := map[string]bool{}
 	for _, chunk := range raw {
 		chunk = strings.TrimLeft(chunk, "：: ")
-		for _, part := range strings.FieldsFunc(chunk, func(r rune) bool {
+		for _, part := range strings.FieldsFunc(cleanCastName(chunk), func(r rune) bool {
 			return r == '/' || r == '／' || r == ',' || r == '，' || r == '、' || r == ';' || r == '；'
 		}) {
 			for _, name := range strings.Fields(part) {
-				name = strings.TrimSpace(name)
+				name = cleanCastName(name)
 				if name == "" || seen[name] || len([]rune(name)) > 12 || tmdbCrewCharacter(name) {
 					continue
 				}
@@ -784,7 +809,7 @@ func doubanLookupCast(ctx context.Context, client *http.Client, drama nativeDram
 	items := []tmdbCastMember{}
 	seen := map[string]bool{}
 	for _, row := range payload.Actors {
-		name := strings.TrimSpace(row.Name)
+		name := cleanCastName(row.Name)
 		if name == "" || seen[name] {
 			continue
 		}
@@ -792,9 +817,9 @@ func doubanLookupCast(ctx context.Context, client *http.Client, drama nativeDram
 			continue
 		}
 		seen[name] = true
-		character := strings.TrimSpace(row.Character)
-		character = strings.TrimSpace(strings.TrimPrefix(character, "饰"))
-		character = strings.TrimSpace(strings.TrimPrefix(character, "飾"))
+		character := cleanCastName(row.Character)
+		character = cleanCastName(strings.TrimPrefix(character, "饰"))
+		character = cleanCastName(strings.TrimPrefix(character, "飾"))
 		avatar := doubanAvatarURL(row.Avatar.Large)
 		if avatar == "" {
 			avatar = doubanAvatarURL(row.Avatar.Normal)

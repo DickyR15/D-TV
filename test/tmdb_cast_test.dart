@@ -116,4 +116,33 @@ void main() {
     expect(find.byType(SizedBox), findsWidgets);
     expect(tester.takeException(), isNull);
   });
+
+  group('cast name cleaning (楓林網 leading colon)', () {
+    test('cleanCastName strips edge punctuation only', () {
+      expect(cleanCastName(': 郭麒麟'), '郭麒麟');
+      expect(cleanCastName('：郭麒麟'), '郭麒麟');
+      expect(cleanCastName(' 金晨 '), '金晨');
+      expect(cleanCastName('晏紫東、'), '晏紫東');
+      expect(cleanCastName('Jean-Luc'), 'Jean-Luc');
+      expect(cleanCastName(':'), '');
+      expect(castInitial(': 郭麒麟'), '郭');
+    });
+
+    test('siteActorsFromTags cleans and deduplicates', () {
+      final items = siteActorsFromTags(['主演：: 郭麒麟/金晨/郭麒麟/晏紫東、']);
+      expect(items.map((m) => m.name), ['郭麒麟', '金晨', '晏紫東']);
+      final spaced = siteActorsFromTags(['主演 : 郭麒麟 / 金晨']);
+      expect(spaced.map((m) => m.name), ['郭麒麟', '金晨']);
+    });
+
+    test('fromJson cleans TMDB/Douban/cache names', () {
+      final member = TmdbCastMember.fromJson({
+        'name': ': 郭麒麟',
+        'character': '：潘岩',
+        'profileUrl': '',
+      });
+      expect(member.name, '郭麒麟');
+      expect(member.character, '潘岩');
+    });
+  });
 }

@@ -34,6 +34,7 @@ class HumanVerificationConfig {
     this.categories = const [],
     this.searchUrlTemplate = '',
     this.detailUrlTemplate = '',
+    this.catalogInWebView = true,
   });
 
   final String sourceId;
@@ -50,6 +51,18 @@ class HumanVerificationConfig {
   /// Detail-page address with an `{id}` placeholder for the drama's
   /// source id (used when a saved/favorite record opens playback).
   final String detailUrlTemplate;
+
+  /// False when only playback is verification-walled and the
+  /// native catalog/detail/episodes already work (gimyai:
+  /// catalog/detail load natively, the play page answers the
+  /// native client with HTTP 403 demanding browser verification,
+  /// Chen log 2026-12-21). The 瀏覽 catalog then stays native
+  /// with its real categories/filters/episodes, and only Play
+  /// routes into the WebView resolve; 全部站源 does not prompt
+  /// for it. True (default) keeps the ppnix/123Kubo shape:
+  /// selecting the source verifies in place and the catalog
+  /// auto-loads in 瀏覽.
+  final bool catalogInWebView;
 
   bool hostAllowed(String host) {
     final value = host.trim().toLowerCase();
@@ -166,6 +179,51 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     ],
     searchUrlTemplate: 'https://123kubo.net/search?wd={q}',
     detailUrlTemplate: 'https://123kubo.net/play/{id}/1',
+  ),
+  // gimyai劇迷 (Chen 2026-12-21 log): native catalog/detail/
+  // episodes load, but playback resolution gets HTTP 403
+  // 「片源要求瀏覽器驗證」 from the play page, and reusing a
+  // WebView cookie in the native client cannot pass (TLS
+  // fingerprint binding), so Play resolves inside the WebView
+  // session at the episode's own /play/{id}-{line}-{episode}.html
+  // address. Categories mirror the site navigation
+  // 電視劇/短劇/電影/動漫/綜藝/漫劇 (explore type ids
+  // 2/34/1/4/29/38); 類型/地區/年份/排序 stay in the native
+  // 排序與篩選 panel. No settings entry.
+  'gimyai': HumanVerificationConfig(
+    sourceId: 'gimyai',
+    name: 'gimyai劇迷',
+    url: 'https://gimyai.tw/',
+    hosts: ['gimyai.tw'],
+    catalogInWebView: false,
+    categories: [
+      HumanVerificationCategory(
+        '電視劇',
+        'https://gimyai.tw/explore/2-----------.html',
+      ),
+      HumanVerificationCategory(
+        '短劇',
+        'https://gimyai.tw/explore/34-----------.html',
+      ),
+      HumanVerificationCategory(
+        '電影',
+        'https://gimyai.tw/explore/1-----------.html',
+      ),
+      HumanVerificationCategory(
+        '動漫',
+        'https://gimyai.tw/explore/4-----------.html',
+      ),
+      HumanVerificationCategory(
+        '綜藝',
+        'https://gimyai.tw/explore/29-----------.html',
+      ),
+      HumanVerificationCategory(
+        '漫劇',
+        'https://gimyai.tw/explore/38-----------.html',
+      ),
+    ],
+    searchUrlTemplate: 'https://gimyai.tw/find/-{q}---------1---.html',
+    detailUrlTemplate: 'https://gimyai.tw/detail/{id}.html',
   ),
   'supjav': HumanVerificationConfig(
     sourceId: 'supjav',
@@ -284,10 +342,21 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // 系列/番號/導演/資料庫 are NOT categories. Seed URLs point at
     // the landing listing; the extracted nav links replace them
     // (allowlist-filtered in verificationSiteCategories).
+    // Seed addresses are the site's own listing shapes
+    // (Chen log 2026-12-21 next-page links /zh-TW/censored and
+    // /zh-TW/uncensored; AI去碼 is the censored listing with
+    // source=uc, verified live 2026-12-21 — seeding it at the
+    // landing page loaded the 有碼 catalog under the AI去碼
+    // chip whenever extraction missed). 字幕/4K shapes are
+    // still unconfirmed, so they keep the landing seed and the
+    // extracted nav links replace them.
     categories: [
-      HumanVerificationCategory('有碼', 'https://getav.net/zh-TW'),
-      HumanVerificationCategory('無碼', 'https://getav.net/zh-TW'),
-      HumanVerificationCategory('AI去碼', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('有碼', 'https://getav.net/zh-TW/censored'),
+      HumanVerificationCategory('無碼', 'https://getav.net/zh-TW/uncensored'),
+      HumanVerificationCategory(
+        'AI去碼',
+        'https://getav.net/zh-TW/censored?source=uc&sort=latest&page=1',
+      ),
       HumanVerificationCategory('字幕', 'https://getav.net/zh-TW'),
       HumanVerificationCategory('4K', 'https://getav.net/zh-TW'),
     ],
@@ -385,22 +454,39 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // ~130 categories), harvested dynamically inside the WebView
     // (verificationPosterCategoriesFetchScript); only the fixed
     // 最新上傳 landing listing is seeded.
-    categories: [
-      HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
-    ],
+    categories: [HumanVerificationCategory('最新上傳', 'https://xojav.tv/')],
     searchUrlTemplate: 'https://xojav.tv/search?q={q}',
     detailUrlTemplate: 'https://xojav.tv/video/{id}',
   ),
+  // gimyai劇迷 (Chen 2026-12-21): native resolve answered HTTP
+  // 403 demanding browser verification on device, so it joins
+  // the WebView-internal path like ppnix/123Kubo — selecting it
+  // verifies directly, 全部站源 prompts, catalog returns to
+  // 瀏覽 in DTV poster format, detail playback resolves inside
+  // the verified WebView. Categories mirror the site navigation
+  // （電視劇/短劇/電影/動漫/綜藝/漫劇）; seed URLs are the site's
+  // explore listings by type id (native provider evidence:
+  // /explore/{typeId}-…-…------{page}---{year}.html), replaced
+  // by extracted nav links when the harvest sees them. 類型/
+  // 地區/年份/排序 live in 排序與篩選
 };
 
 bool sourceNeedsHumanVerification(String sourceId) =>
     humanVerificationConfigs.containsKey(sourceId);
 
+/// True when selecting the source shows the WebView catalog on
+/// 瀏覽 (verification in place, then auto-load). Playback-only
+/// sources (gimyai) keep their native catalog.
+bool sourceCatalogInWebView(String sourceId) =>
+    humanVerificationConfigs[sourceId]?.catalogInWebView ?? false;
+
 /// True when the source is verification-walled and the user has not
 /// passed verification inside the WebView within the last ~30 minutes
 /// (Cloudflare Challenge Passage lifetime).
 Future<bool> humanVerificationPending(String sourceId) async {
-  if (!sourceNeedsHumanVerification(sourceId)) return false;
+  // Playback-only sources never prompt from 全部站源: their
+  // catalog loads natively and verification happens at Play.
+  if (!sourceCatalogInWebView(sourceId)) return false;
   final verifiedAt = await SupjavVerificationStore.readVerifiedAt(sourceId);
   if (verifiedAt != null &&
       DateTime.now().difference(verifiedAt) <= const Duration(minutes: 30)) {

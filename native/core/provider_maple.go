@@ -599,7 +599,7 @@ func parseMapleDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 					if len(names) > 12 {
 						names = names[:12]
 					}
-					tags = append(tags, "主演："+strings.Join(names, "/"))
+					tags = append(tags, "主演："+strings.Join(cleanCastNames(names), "/"))
 				}
 			case "簡介", "简介":
 				if desc == "" {

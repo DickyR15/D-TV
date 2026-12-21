@@ -21,8 +21,8 @@ class TmdbCastMember {
   final String profileUrl;
 
   factory TmdbCastMember.fromJson(Map<String, dynamic> json) => TmdbCastMember(
-    name: (json['name'] as String? ?? '').trim(),
-    character: (json['character'] as String? ?? '').trim(),
+    name: cleanCastName(json['name'] as String? ?? ''),
+    character: cleanCastName(json['character'] as String? ?? ''),
     profileUrl: tmdbAvatarUrl(json['profileUrl'] as String? ?? ''),
   );
 }
@@ -67,11 +67,23 @@ class CastResult {
   static const empty = CastResult([], '');
 }
 
+/// Strips label punctuation and whitespace clinging to the edges of a
+/// cast name (Chen 2026-12-21: 楓林網 site cast showed ": 郭麒麟"
+/// because the 主演 tag's colon rode into the first name). Interior
+/// characters (hyphens, apostrophes, middle dots in transliterated
+/// names) are untouched. Applied on every cast path: TMDB/Douban
+/// JSON, site tags, and the retained cast cache.
+String cleanCastName(String value) => value
+    .trim()
+    .replaceAll(RegExp(r'^[\s:：;；,，、/／|·•\-—_~～]+'), '')
+    .replaceAll(RegExp(r'[\s:：;；,，、/／|·•\-—_~～]+$'), '')
+    .trim();
+
 /// Surname-initial shown in the circular placeholder avatar: the first
 /// character of the name (姓氏首字 for Chinese names), upper-cased for
 /// Latin names. Empty names show a neutral placeholder.
 String castInitial(String name) {
-  final trimmed = name.trim();
+  final trimmed = cleanCastName(name);
   if (trimmed.isEmpty) return '?';
   final first = String.fromCharCode(trimmed.runes.first);
   return first.toUpperCase();
@@ -242,9 +254,9 @@ List<TmdbCastMember> siteActorsFromTags(List<String> tags) {
       }
     }
     if (rest == null) continue;
-    for (final part in rest.split(RegExp(r'[/／,，、;；]'))) {
+    for (final part in cleanCastName(rest).split(RegExp(r'[/／,，、;；]'))) {
       for (final name in part.trim().split(RegExp(r'\s+'))) {
-        final value = name.trim();
+        final value = cleanCastName(name);
         if (value.isEmpty || seen.contains(value) || value.runes.length > 12) {
           continue;
         }

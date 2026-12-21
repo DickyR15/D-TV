@@ -467,6 +467,13 @@ function qualityFor(entry) {
 }
 
 function resolveMedia(task) {
+  if (!SIGN_SECRET || SIGN_SECRET.indexOf("__DTV_") === 0) {
+    // No staged signing material in this build (e.g. a PR test
+    // build, where CI private staging does not run): fail formally
+    // instead of masking the token with the placeholder and
+    // reporting a site verification failure.
+    throw new Error("4K影視播放簽名未設定，此版本無法播放，請使用正式版");
+  }
   var key = chapterKey(task.chapter);
   var split = key.indexOf("_");
   var dataid = split > 0 ? key.slice(0, split) : key;
@@ -824,8 +831,13 @@ function splitNames(value) {
   var names = [];
   var parts = extStr(value).split("/");
   for (var i = 0; i < parts.length; i++) {
-    var name = parts[i].trim();
-    if (name) {
+    // Strip label punctuation clinging to the edges (": name")
+    // and deduplicate, mirroring the host cast cleaning.
+    var name = parts[i].trim()
+      .replace(/^[\s:：;；,，、|·•\-—_~～]+/, "")
+      .replace(/[\s:：;；,，、|·•\-—_~～]+$/, "")
+      .trim();
+    if (name && names.indexOf(name) < 0) {
       names.push(name);
     }
   }

@@ -520,13 +520,17 @@ class _DetailScreenState extends State<DetailScreen> {
     // HTTP 403). Resolve playback inside the in-app WebView instead,
     // where the user passes that verification personally.
     if (sourceNeedsHumanVerification(detail.drama.source)) {
-      var detailUrl = humanVerificationConfigs[detail.drama.source]!
-          .detailUrl(detail.drama.sourceId);
-      // 123Kubo episodes are /play/{id}/{episode} addresses: play
-      // the selected episode, not always episode 1.
-      if (detail.drama.source == '123kubo') {
+      var detailUrl = humanVerificationConfigs[detail.drama.source]!.detailUrl(
+        detail.drama.sourceId,
+      );
+      // 123Kubo/gimyai episodes carry their own play-page
+      // address: play the selected episode, not always
+      // episode 1. Only the source host's play shape counts.
+      if (detail.drama.source == '123kubo' || detail.drama.source == 'gimyai') {
         final pageUrl = '${episodes[index].raw['pageUrl'] ?? ''}';
-        if (pageUrl.startsWith('https://123kubo.net/play/')) {
+        if (pageUrl.startsWith('https://123kubo.net/play/') ||
+            pageUrl.startsWith('https://gimyai.tw/play/') ||
+            pageUrl.startsWith('https://gimyai.tw/detail/')) {
           detailUrl = pageUrl;
         }
       }

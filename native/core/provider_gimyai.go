@@ -461,6 +461,18 @@ func gimyEpisodeKey(label string) string {
 	return compact
 }
 
+func gimyNumericKeys(keys []string) bool {
+	if len(keys) == 0 {
+		return false
+	}
+	for _, key := range keys {
+		if _, err := strconv.Atoi(key); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func gimyIsDateKey(key string) bool {
 	return len(key) == 8 && strings.HasPrefix(key, "20") &&
 		regexp.MustCompile(`^[0-9]{8}$`).MatchString(key)
@@ -565,7 +577,8 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string) []Chapter
 		var variants []string
 		for _, line := range ordered[1:] {
 			if line.episodes[0].url != primary.episodes[0].url {
-				variants = append(variants, line.episodes[0].url)
+				variants = append(variants,
+					generalNewVariant(line.label, line.episodes[0].url))
 			}
 		}
 		entries = append(entries, entry{
@@ -605,8 +618,9 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string) []Chapter
 					target.lineName = line.label
 					target.url = episode.url
 				} else if episode.url != target.url &&
-					!containsString(target.variants, episode.url) {
-					target.variants = append(target.variants, episode.url)
+					!generalNewVariantKnown(target.variants, episode.url) {
+					target.variants = append(target.variants,
+						generalNewVariant(line.label, episode.url))
 				}
 			}
 		}
@@ -617,6 +631,16 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string) []Chapter
 					return jDate
 				}
 				return keys[i] < keys[j]
+			})
+		} else if gimyNumericKeys(keys) {
+			// A side line can carry an episode the primary line
+			// lacks (楓林網 lines hold 38/36/12/9 episodes of one
+			// show); union extras belong at their episode number,
+			// not appended after the finale.
+			sort.SliceStable(keys, func(i, j int) bool {
+				left, _ := strconv.Atoi(keys[i])
+				right, _ := strconv.Atoi(keys[j])
+				return left < right
 			})
 		}
 		for _, key := range keys {
@@ -783,7 +807,7 @@ func parseGimyDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 					if len(names) > 12 {
 						names = names[:12]
 					}
-					tags = append(tags, "主演："+strings.Join(names, "/"))
+					tags = append(tags, "主演："+strings.Join(cleanCastNames(names), "/"))
 				}
 			case strings.HasPrefix(key, "類別"), strings.HasPrefix(key, "类别"):
 				if category == "" {

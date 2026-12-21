@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -239,7 +242,7 @@ func TestParseMapleDetail(t *testing.T) {
 		chapters[0].PlayLine != "速通線路" ||
 		len(chapters[0].PlaybackVariants) != 1 ||
 		chapters[0].PlaybackVariants[0] !=
-			"https://play.8maple.st/play/5SaC-1-1.html" ||
+			"無界線路\thttps://play.8maple.st/play/5SaC-1-1.html" ||
 		chapters[0].Source != sourceMaple {
 		t.Fatalf("maple chapter 1 = %+v", chapters[0])
 	}
@@ -257,5 +260,145 @@ func TestMaplePlayerStream(t *testing.T) {
 	got := gimyPlayerStreamURL(body, "https://play.8maple.st/play/JFYC-3-1.html")
 	if got != "https://bfikuncdn.com/20261002/x/index.m3u8" {
 		t.Fatalf("maple stream = %q", got)
+	}
+}
+
+// Chen 2026-12-21: the site lists eight same-episode lines
+// （愛看/快雲/八雲/幕雲/高光/秒光/無界/百事） with uneven episode
+// counts. Every line must ride as a labelled fallback route of
+// the same episode, never as extra episodes, and a union episode
+// only a side line carries sorts at its episode number.
+func TestParseMapleDetailEightLines(t *testing.T) {
+	labels := []string{"愛看線路", "快雲線路", "八雲線路", "幕雲線路",
+		"高光線路", "秒光線路", "無界線路", "百事線路"}
+	counts := []int{36, 38, 36, 12, 36, 36, 36, 9}
+	var body strings.Builder
+	body.WriteString(`<h1 class="title">平凡之路</h1>` +
+		`<p class="data actor_info"><span class="text-muted">主演：</span>` +
+		`&nbsp;<a href="/search/-a------------.html">: 郭麒麟</a>` +
+		`&nbsp;<a href="/search/-b------------.html">金晨</a>` +
+		`&nbsp;<a href="/search/-c------------.html">郭麒麟</a></p>`)
+	body.WriteString(`<ul class="nav nav-tabs">`)
+	for index, label := range labels {
+		fmt.Fprintf(&body, `<li><a href="#playlist%d">%s</a></li>`,
+			index+1, label)
+	}
+	body.WriteString(`</ul><div class="tab-content">`)
+	for index, count := range counts {
+		fmt.Fprintf(&body, `<div id="playlist%d" class="tab-pane"><ul>`,
+			index+1)
+		for episode := 1; episode <= count; episode++ {
+			fmt.Fprintf(&body,
+				`<li><a href="//play.8maple.st/play/N7UC-%d-%d.html">第%02d集</a></li>`,
+				index+1, episode, episode)
+		}
+		body.WriteString(`</ul></div>`)
+	}
+	body.WriteString(`</div>`)
+	drama, chapters, err := parseMapleDetail("N7UC", body.String(),
+		"https://8maple.st/video/N7UC.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cast tag: leading colon stripped, duplicate removed.
+	if joined := strings.Join(drama.Tags, "|"); !strings.Contains(
+		joined, "主演：郭麒麟/金晨") {
+		t.Fatalf("maple cast tag = %v", drama.Tags)
+	}
+	if len(chapters) != 38 {
+		t.Fatalf("maple chapters = %d, want 38 episodes", len(chapters))
+	}
+	episode10 := chapters[9]
+	if episode10.PlayLine != "快雲線路" ||
+		len(episode10.PlaybackVariants) != 6 {
+		t.Fatalf("episode 10 line/variants = %+v", episode10)
+	}
+	seenLabels := map[string]bool{episode10.PlayLine: true}
+	for _, variant := range episode10.PlaybackVariants {
+		label, address := generalNewVariantParts(variant)
+		if label == "" || seenLabels[label] ||
+			!strings.Contains(address, "-10.html") {
+			t.Fatalf("episode 10 variant = %q", variant)
+		}
+		seenLabels[label] = true
+	}
+	if !seenLabels["高光線路"] || seenLabels["百事線路"] {
+		t.Fatalf("episode 10 labels = %v", seenLabels)
+	}
+	// Episode 38 exists only on the primary line.
+	if len(chapters[37].PlaybackVariants) != 0 {
+		t.Fatalf("episode 38 variants = %v",
+			chapters[37].PlaybackVariants)
+	}
+}
+
+// Resolve switches across distinct lines: the first three lines'
+// playlists refuse, the fourth plays, and the remaining lines
+// (plus root-referer readings) ride as labelled variants in
+// distinct-line-first order. The old four-page cap dropped lines
+// five to eight entirely.
+func TestResolveMapleMediaAcrossLines(t *testing.T) {
+	playlist := "#EXTM3U\n#EXTINF:5,\nseg1.ts\n#EXT-X-ENDLIST\n"
+	server := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/play/"):
+				line := strings.Split(
+					strings.TrimSuffix(r.URL.Path, ".html"), "-")[1]
+				fmt.Fprintf(w, `<script>var player_aaaa={"url":"http://%s/cdn/line%s/index.m3u8","encrypt":0}</script>`,
+					r.Host, line)
+			case r.URL.Path == "/cdn/line1/index.m3u8",
+				r.URL.Path == "/cdn/line2/index.m3u8",
+				r.URL.Path == "/cdn/line3/index.m3u8":
+				http.Error(w, "refused", http.StatusForbidden)
+			case strings.HasPrefix(r.URL.Path, "/cdn/"):
+				fmt.Fprint(w, playlist)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	defer server.Close()
+	original := mapleBaseURL
+	mapleBaseURL = server.URL
+	defer func() { mapleBaseURL = original }()
+
+	labels := []string{"愛看線路", "快雲線路", "八雲線路", "幕雲線路",
+		"高光線路", "秒光線路", "無界線路", "百事線路"}
+	var variants []string
+	for index, label := range labels[1:] {
+		variants = append(variants, generalNewVariant(label,
+			fmt.Sprintf("%s/play/N7UC-%d-10.html", server.URL, index+2)))
+	}
+	downloader := &Downloader{client: server.Client(),
+		cfg: defaultConfig(), providerHosts: map[string]string{},
+		limiter: newRequestLimiter(3, 0)}
+	media, err := downloader.resolveGeneralNewMedia(
+		context.Background(), Task{
+			DramaID: "maple:N7UC",
+			Chapter: Chapter{
+				ID: "maple:N7UC:10", Source: sourceMaple,
+				Title: "第10集", PlayLine: labels[0],
+				PageURL:          server.URL + "/play/N7UC-1-10.html",
+				PlaybackVariants: variants,
+			},
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(media.URL, "/cdn/line4/index.m3u8") ||
+		media.Label != "幕雲線路" {
+		t.Fatalf("media = %q label %q, want line4 幕雲線路",
+			media.URL, media.Label)
+	}
+	// Untried distinct lines come before any root-referer
+	// duplicate of an already-tried stream.
+	var variantLabels []string
+	for _, variant := range media.Variants {
+		variantLabels = append(variantLabels, variant.Label)
+	}
+	if len(variantLabels) < 4 ||
+		strings.Join(variantLabels[:4], ",") !=
+			"高光線路,秒光線路,無界線路,百事線路" {
+		t.Fatalf("variant labels = %v", variantLabels)
 	}
 }

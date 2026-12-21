@@ -37,6 +37,17 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 			return true
 		}
 	}
+	// XMOREX's real poster file is literally named default.jpg
+	// under a numeric thumbnail directory
+	// (img.xmorex.com/w_330/media/videos/tmb6/{id}/default.jpg,
+	// verified live 2026-12-21): the generic default.* rule
+	// dropped every XMOREX cover at harvest time, so titles
+	// loaded with no image at all (Chen 2026-12-21). A numeric
+	// parent directory is a per-work thumbnail, never CMS
+	// placeholder artwork.
+	if regexp.MustCompile(`/tmb[0-9]*/[0-9]+/default\.(?:jpg|jpeg|png|webp)$`).MatchString(value) {
+		return false
+	}
 	base := value
 	if index := strings.LastIndex(base, "/"); index >= 0 {
 		base = base[index+1:]
@@ -438,6 +449,26 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
 		fresh, _, err := d.fetchExtraAdultDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+		// Human-verification WebView sources have no native
+		// detail fetch (it would hit the same wall the WebView
+		// session exists for); repair walks the card's own
+		// harvested candidates instead of erroring
+		// 「不支援補齊海報」, which left a rejected first poster
+		// with no fallback at all (GetAV covers partial,
+		// Chen 2026-12-21).
+		addresses := nativeUniqueCoverAddresses(
+			append([]string{drama.Cover}, drama.CoverCandidates...)...)
+		filtered := addresses[:0]
+		for _, address := range addresses {
+			if !providerCoverLooksLikePlaceholder(address) {
+				filtered = append(filtered, address)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil, errors.New("詳情暫未提供海報網址")
+		}
+		return filtered, nil
 	case sourceCloudFront:
 		if !rankingSourceID.MatchString(id) {
 			return nil, errors.New("無效的黃果劇集 ID")

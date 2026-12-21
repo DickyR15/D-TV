@@ -228,3 +228,30 @@ func TestNormalizeManifestCategory(t *testing.T) {
 		t.Fatalf("reply categories not normalized: %+v", items)
 	}
 }
+
+// Without staged material (PR test builds, where CI private
+// staging does not run) fourkvm resolveMedia fails formally with
+// a signing-not-configured error instead of masking the token
+// with the placeholder and reporting a site verification
+// failure. The guard runs before any network fetch.
+func TestFourkvmResolveMediaPlaceholderFailsFormally(t *testing.T) {
+	if fourkvmStagedSigningMaterial != "" {
+		t.Skip("staged material present in this build")
+	}
+	root := t.TempDir()
+	importPureCorePresets(root)
+	downloader := &Downloader{cfg: Config{dataDir: root}}
+	_, err := downloader.invokeManifestPreset(context.Background(),
+		sourceFourKVM, "resolveMedia", []any{map[string]any{
+			"chapter": map[string]any{
+				"id":      "fourkvm:fixture:123_fixturekey",
+				"pageUrl": "https://www.4kvm.net/play/fixturekey",
+			},
+		}})
+	if err == nil || !strings.Contains(err.Error(), "播放簽名未設定") {
+		t.Fatalf("placeholder resolve error = %v", err)
+	}
+	if strings.Contains(err.Error(), "站方播放驗證未通過") {
+		t.Fatalf("placeholder must not pose as site rejection: %v", err)
+	}
+}

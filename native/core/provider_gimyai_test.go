@@ -455,9 +455,10 @@ func TestResolveGimyMediaAcrossLines(t *testing.T) {
 	}
 }
 
-// When the primary line works, the other line still rides as a
-// variant; and a CDN that refuses the play-page Referer but
-// accepts the site root resolves through the root-referer route.
+// Distinct lines switch before Referer readings: when the
+// primary line's play-page Referer is refused, the next line
+// plays first and the primary's root-referer reading still rides
+// as a later variant (Chen 2026-12-21: 自動換下一條線路）.
 func TestResolveGimyMediaVariantsAndRootReferer(t *testing.T) {
 	playlist := "#EXTM3U\n#EXTINF:5,\nseg1.ts\n#EXT-X-ENDLIST\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -496,18 +497,19 @@ func TestResolveGimyMediaVariantsAndRootReferer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(media.URL, "/cdn/line1/index.m3u8") ||
-		media.Referer != server.URL+"/" {
-		t.Fatalf("media = %q referer %q, want line1 via root referer",
-			media.URL, media.Referer)
+	if !strings.Contains(media.URL, "/cdn/line2/index.m3u8") {
+		t.Fatalf("media = %q, want line2 after line1 referer refusal",
+			media.URL)
 	}
-	foundLine2 := false
+	foundLine1Root := false
 	for _, variant := range media.Variants {
-		if strings.Contains(variant.URL, "/cdn/line2/index.m3u8") {
-			foundLine2 = true
+		if strings.Contains(variant.URL, "/cdn/line1/index.m3u8") &&
+			variant.Referer == server.URL+"/" {
+			foundLine1Root = true
 		}
 	}
-	if !foundLine2 {
-		t.Fatalf("line2 must ride as variant: %+v", media.Variants)
+	if !foundLine1Root {
+		t.Fatalf("line1 root-referer route must ride as variant: %+v",
+			media.Variants)
 	}
 }

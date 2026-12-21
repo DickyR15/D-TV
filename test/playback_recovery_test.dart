@@ -291,6 +291,10 @@ void main() {
     expect(PlaybackHealth.startupTimeoutForSource('guipian', 0), const Duration(seconds: 16));
     expect(PlaybackHealth.startupTimeoutForSource('other', 0), const Duration(seconds: 16));
     expect(PlaybackHealth.startupTimeoutForSource('duoduo', 1), const Duration(seconds: 8));
+    // Multi-line site sources switch to the next line quickly.
+    expect(PlaybackHealth.startupTimeoutForSource('maple', 0), const Duration(seconds: 8));
+    expect(PlaybackHealth.startupTimeoutForSource('gimyai', 0), const Duration(seconds: 8));
+    expect(PlaybackHealth.startupTimeoutForSource('kkys', 0), const Duration(seconds: 16));
     expect(stalled(0), isFalse);
     expect(stalled(10), isFalse);
     expect(stalled(15), isFalse);

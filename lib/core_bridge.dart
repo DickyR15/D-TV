@@ -151,6 +151,9 @@ abstract class AppRepository {
       const {
         'supjav',
         'jable',
+        'ppnix',
+        '123kubo',
+        'gimyai',
         'getav',
         '5lxtv',
         'javrate',

@@ -197,7 +197,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? get _verificationSourceId =>
       !_allSources &&
           _group.sources.length == 1 &&
-          sourceNeedsHumanVerification(_group.sources.single.id)
+          sourceCatalogInWebView(_group.sources.single.id)
       ? _group.sources.single.id
       : null;
   bool get _onlineSearch => _group.sources.any((source) => source.onlineSearch);
