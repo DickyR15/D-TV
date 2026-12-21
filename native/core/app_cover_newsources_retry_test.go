@@ -354,3 +354,69 @@ func TestCoverDownloadCarriesVerificationSession(t *testing.T) {
 		t.Fatalf("cookie leaked to XMOREX cover: %q", capture.cookie)
 	}
 }
+
+// One card walking its retry variants must not cool the whole
+// poster host for every other card: node failure is noted once
+// per fetch, and variants run even while the node cools
+// (XMOREX/GetAV blank grid, Chen 2026-12-21).
+func TestCoverMatrixDoesNotCoolNodePerVariant(t *testing.T) {
+	plain := hardeningCoverPNG(t)
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		// Refuse the mobile UA with a host-wide-looking 503;
+		// serve the desktop UA the catalog was fetched with.
+		if !strings.Contains(r.UserAgent(), "Chrome/") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(plain)
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drama := nativeDrama{
+		ID: "xmorex:0123456789abcdef0123", Source: sourceXMOREX,
+		SourceID: "0123456789abcdef0123", Title: "x",
+		Cover: upstream.URL + "/a.jpg",
+	}
+	path, err := engine.covers.loadAddress(context.Background(), drama, false)
+	if err != nil || path == "" {
+		t.Fatalf("loadAddress path=%q err=%v calls=%d", path, err, calls)
+	}
+	if calls < 3 {
+		t.Fatalf("expected variants to reach the desktop UA, calls=%d", calls)
+	}
+}
+
+// Retry-source poster requests are browser-shaped: language and
+// client hints beside the desktop UA, Sec-Fetch-Site classified
+// against the Referer.
+func TestCoverRetryBrowserHeaders(t *testing.T) {
+	plain := hardeningCoverPNG(t)
+	var got http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		_, _ = w.Write(plain)
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = engine.covers.download(
+		context.Background(), upstream.URL+"/a.jpg",
+		"https://tw.xmorex.com/video/0123456789abcdef0123",
+		sourceXMOREX, adultUserAgent,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Get("Accept-Language") == "" ||
+		got.Get("Sec-Ch-Ua") == "" ||
+		got.Get("Sec-Fetch-Site") != "cross-site" {
+		t.Fatalf("browser headers missing: %v", got)
+	}
+}

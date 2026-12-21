@@ -33,14 +33,23 @@ func TestVerificationSessionSaveLoadAndStale(t *testing.T) {
 
 func TestVerificationSessionRejectsInvalid(t *testing.T) {
 	engine := &nativeEngine{directory: t.TempDir()}
-	if err := engine.saveVerificationSession(sourceSupJav, "other=1", "UA"); err == nil {
-		t.Fatal("cookie without cf_clearance must be rejected")
+	// Non-Cloudflare verification sources (huaduys) carry only
+	// site session cookies; requiring cf_clearance rejected
+	// every harvested session and blanked their posters.
+	if err := engine.saveVerificationSession(sourceHuaduys, "other=1", "UA"); err != nil {
+		t.Fatalf("site session cookie must be accepted: %v", err)
+	}
+	if err := engine.saveVerificationSession(sourceSupJav, "not-a-cookie", "UA"); err == nil {
+		t.Fatal("malformed cookie header must be rejected")
+	}
+	if err := engine.saveVerificationSession(sourceSupJav, "a=1\r\nInjected: x", "UA"); err == nil {
+		t.Fatal("CRLF cookie header must be rejected")
 	}
 	if err := engine.saveVerificationSession("kkys", "cf_clearance=abc", "UA"); err == nil {
 		t.Fatal("unsupported source must be rejected")
 	}
 	if _, ok := engine.loadVerificationSession(sourceSupJav); ok {
-		t.Fatal("no session should load after rejected saves")
+		t.Fatal("no supjav session should load after rejected saves")
 	}
 }
 

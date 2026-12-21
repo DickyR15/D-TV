@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +19,7 @@ import (
 const (
 	duoduoPublicEntryURL = "https://duoduozhuiju.com/"
 	duoduoClientID       = "8f3d2a1c7b6e5d4c9a0b1f2e3d4c5b6a"
-	duoduoWebSign        = "ddtvf65f3a83d6d9ad6f"
+	duoduoWebSign        = "ddtvf65f3a83d8d9ad6f"
 	duoduoPageSize       = 15
 )
 
@@ -383,9 +384,147 @@ func htmlUnescapeDuoduo(value string) string {
 	return htmlstd.UnescapeString(value)
 }
 
+var (
+	duoduoBundleAssetPattern = regexp.MustCompile(`(?:src|href)=["']([^"']*assets/index-[A-Za-z0-9_-]+\.js)["']`)
+	duoduoWebSignPattern     = regexp.MustCompile(`web-sign["']?\s*[:=]\s*["']([A-Za-z0-9_-]{8,64})["']`)
+	duoduoWebSignVarPattern  = regexp.MustCompile(`["']web-sign["']\]\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*)`)
+	duoduoWebSignValue       = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+)
+
+func validDuoduoWebSign(sign string) bool {
+	return duoduoWebSignValue.MatchString(sign)
+}
+
+// duoduoExtractWebSign reads the sign from the public bundle. The
+// current bundle assigns it through a minified variable
+// (headers["web-sign"] = Me, with Me = "..." earlier), so both the
+// direct literal and the variable-indirect forms are accepted.
+func duoduoExtractWebSign(bundle string) (string, bool) {
+	if match := duoduoWebSignPattern.FindStringSubmatch(bundle); len(match) == 2 && validDuoduoWebSign(match[1]) {
+		return match[1], true
+	}
+	varMatch := duoduoWebSignVarPattern.FindStringSubmatch(bundle)
+	if len(varMatch) != 2 {
+		return "", false
+	}
+	assignPattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(varMatch[1]) + `\s*=\s*["']([A-Za-z0-9_-]{8,64})["']`)
+	match := assignPattern.FindStringSubmatch(bundle)
+	if len(match) != 2 || !validDuoduoWebSign(match[1]) {
+		return "", false
+	}
+	return match[1], true
+}
+
+func (d *Downloader) duoduoCurrentSign() string {
+	d.duoduoSignMu.Lock()
+	defer d.duoduoSignMu.Unlock()
+	if d.duoduoSign != "" {
+		return d.duoduoSign
+	}
+	return duoduoWebSign
+}
+
+// refreshDuoduoWebSign re-reads the current web-sign from the site's
+// public web bundle after the API rejects the bundled value with
+// HTTP 458. Only the allowlisted mirror hosts are consulted, the
+// extracted value must match the strict sign format, and attempts
+// are cooled down so a broken bundle is not refetched per request.
+func (d *Downloader) refreshDuoduoWebSign(ctx context.Context, current string) (string, bool) {
+	d.duoduoSignRefreshMu.Lock()
+	defer d.duoduoSignRefreshMu.Unlock()
+	if existing := d.duoduoCurrentSign(); existing != current {
+		return existing, true
+	}
+	if !d.duoduoSignRefreshAt.IsZero() && time.Since(d.duoduoSignRefreshAt) < 5*time.Minute {
+		return "", false
+	}
+	d.duoduoSignRefreshAt = time.Now()
+	for _, host := range duoduoAPIHosts {
+		if err := ctx.Err(); err != nil {
+			return "", false
+		}
+		base := "https://" + host
+		htmlBody, err := d.fetchDuoduoPublicText(ctx, base+"/", 1<<20)
+		if err != nil {
+			continue
+		}
+		match := duoduoBundleAssetPattern.FindStringSubmatch(htmlBody)
+		if len(match) != 2 {
+			continue
+		}
+		asset, err := url.Parse(match[1])
+		if err != nil {
+			continue
+		}
+		assetURL := (&url.URL{Scheme: "https", Host: host}).ResolveReference(asset)
+		if assetURL.Scheme != "https" || !strings.EqualFold(assetURL.Host, host) {
+			continue
+		}
+		bundle, err := d.fetchDuoduoPublicText(ctx, assetURL.String(), 16<<20)
+		if err != nil {
+			continue
+		}
+		sign, found := duoduoExtractWebSign(bundle)
+		if !found {
+			continue
+		}
+		if sign == current {
+			return "", false
+		}
+		d.duoduoSignMu.Lock()
+		d.duoduoSign = sign
+		d.duoduoSignMu.Unlock()
+		return sign, true
+	}
+	return "", false
+}
+
+func (d *Downloader) fetchDuoduoPublicText(ctx context.Context, address string, limit int64) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("User-Agent", userAgent)
+	request.Header.Set("Accept", "text/html,application/javascript,*/*")
+	response, err := d.doCatalogRequestWithTimeout(request, providerTimeout)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", fmt.Errorf("多多影視公開頁面 HTTP %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(body)) > limit {
+		return "", errors.New("多多影視公開頁面超過大小限制")
+	}
+	return string(body), nil
+}
+
+// fetchDuoduoAPI tries each mirror line in health order (remembering
+// the successful line) and, when every line rejects the web-sign
+// with HTTP 458, refreshes the sign from the public bundle and
+// retries the whole request exactly once.
 func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params url.Values) (map[string]any, string, error) {
+	sign := d.duoduoCurrentSign()
+	payload, base, rejected, err := d.fetchDuoduoAPIWithSign(ctx, route, params, sign)
+	if err == nil || !rejected {
+		return payload, base, err
+	}
+	refreshed, ok := d.refreshDuoduoWebSign(ctx, sign)
+	if !ok {
+		return nil, "", err
+	}
+	payload, base, _, err = d.fetchDuoduoAPIWithSign(ctx, route, params, refreshed)
+	return payload, base, err
+}
+
+func (d *Downloader) fetchDuoduoAPIWithSign(ctx context.Context, route string, params url.Values, sign string) (map[string]any, string, bool, error) {
 	if !strings.HasPrefix(route, "/api.php/web/") || strings.ContainsAny(route, "?#\x00\r\n") {
-		return nil, "", errors.New("多多影視 API 路徑無效")
+		return nil, "", false, errors.New("多多影視 API 路徑無效")
 	}
 	hosts := append([]string(nil), duoduoAPIHosts...)
 	d.providerMu.Lock()
@@ -403,9 +542,10 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 	}
 	hosts = d.orderProviderHostNames(sourceDuoduo, "api", duoduoUniqueStrings(hosts))
 	var lastErr error
+	signRejected := false
 	for _, host := range duoduoUniqueStrings(hosts) {
 		if err := ctx.Err(); err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		base := "https://" + host
 		address := base + route
@@ -414,12 +554,12 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		request.Header.Set("User-Agent", userAgent)
 		request.Header.Set("Accept", "application/json")
 		request.Header.Set("X-Client", duoduoClientID)
-		request.Header.Set("web-sign", duoduoWebSign)
+		request.Header.Set("web-sign", sign)
 		request.Header.Set("Origin", base)
 		request.Header.Set("Referer", base+"/")
 		started := time.Now()
@@ -446,6 +586,15 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
+		if response.StatusCode == 458 {
+			// The site rotates web-sign and answers a stale value with
+			// HTTP 458 on every mirror; switching lines cannot help, so
+			// stop and let the caller refresh the sign once.
+			signRejected = true
+			lastErr = errors.New("多多影視站方驗證已更新")
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
+			break
+		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			lastErr = fmt.Errorf("多多影視 API HTTP %d", response.StatusCode)
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
@@ -458,6 +607,12 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 			lastErr = fmt.Errorf("多多影視 API JSON 格式錯誤：%w", err)
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
+		}
+		if duoduoString(payload["code"]) == "458" {
+			signRejected = true
+			lastErr = errors.New("多多影視站方驗證已更新")
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
+			break
 		}
 		if duoduoString(payload["code"]) != "200" {
 			lastErr = fmt.Errorf("多多影視 API：%s", firstNonEmpty(duoduoString(payload["msg"]), "回應失敗"))
@@ -476,12 +631,12 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 		}
 		d.providerHosts[sourceDuoduo] = base
 		d.providerMu.Unlock()
-		return payload, base, nil
+		return payload, base, false, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("多多影視目前沒有可用的 API 鏡像站")
 	}
-	return nil, "", fmt.Errorf("多多影視連線失敗：%w", lastErr)
+	return nil, "", signRejected, fmt.Errorf("多多影視連線失敗：%w", lastErr)
 }
 
 func (d *Downloader) fetchDuoduoHomeData(ctx context.Context) (map[string]any, error) {

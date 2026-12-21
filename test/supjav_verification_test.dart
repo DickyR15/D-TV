@@ -4464,6 +4464,34 @@ void main() {
       expect(verificationHasMore(xo, 7, ''), isTrue);
       expect(verificationHasMore(xo, 1, ''), isTrue);
       expect(verificationHasMore(xo, 0, ''), isFalse);
+      // A lone far number is the pager's last-page/total
+      // link, never the next page (xo home, Chen
+      // 2026-12-21 log).
+      expect(
+        verificationNextFromPageLinks(xo, [
+          {'label': '999', 'url': 'https://xojav.tv/999'},
+        ], 1, currentUrl: 'https://xojav.tv/'),
+        '',
+      );
+      expect(
+        verificationSanitizedNextUrl(
+          xo,
+          'https://xojav.tv/999',
+          1,
+          currentUrl: 'https://xojav.tv/',
+        ),
+        '',
+      );
+      // The in-page attempt presses the site's own pager
+      // control for the target page (numbered, then next,
+      // then load-more), once per document, and reports
+      // whether a control existed at all.
+      final inPage = verificationInPageLoadMoreScript(3, 2);
+      expect(inPage, contains('clicked-numbered'));
+      expect(inPage, contains('clicked-next'));
+      expect(inPage, contains('clicked-load-more'));
+      expect(inPage, contains('__dtvPagerResult'));
+      expect(inPage, contains("'3'"));
       expect(
         verificationHasMore(humanVerificationConfigs['jable']!, 12, ''),
         isFalse,
@@ -4726,8 +4754,12 @@ void main() {
     });
 
     test('duplicate page continues bounded, re-served page 1 does not', () {
-      // Page 2 advanced but every card already shown: keep
-      // fetching, never declare the catalog finished.
+      // xo 2026-12-21 log: /categories/slug/2, /3, … each
+      // re-served page 1's exact cards with no next link.
+      // An advanced address alone is not a genuine duplicate
+      // page: exhaust that shape and try the next candidate
+      // (other shapes, then the site's own pager click)
+      // instead of hopping page numbers with no new cards.
       expect(
         verificationDuplicatePageContinues(
           newCount: 0,
@@ -4735,7 +4767,44 @@ void main() {
           targetPage: 2,
           nextUrl: '',
         ),
+        isFalse,
+      );
+      // A harvested next link past the target is the site
+      // saying pagination continues: keep fetching.
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 0,
+          actualPage: 2,
+          targetPage: 2,
+          nextUrl: 'https://xojav.tv/categories/taiwan/3/',
+          nextPage: 3,
+        ),
         isTrue,
+      );
+      // The site's own pager/load-more control was pressed
+      // for this page and still served only shown cards: a
+      // genuine duplicate page, keep fetching boundedly.
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 0,
+          actualPage: null,
+          targetPage: 2,
+          nextUrl: '',
+          siteMechanismClicked: true,
+        ),
+        isTrue,
+      );
+      // No control to press is the site offering no next
+      // page: exhausted, the catalog is finished.
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 0,
+          actualPage: null,
+          targetPage: 2,
+          nextUrl: '',
+          siteMechanismClicked: false,
+        ),
+        isFalse,
       );
       // Wrong shape re-served page 1: exhaust that shape.
       expect(
@@ -5451,11 +5520,21 @@ void main() {
         ),
         isFalse,
       );
+      // One collected line is already a competing identity: an
+      // ambient ad capture must not auto-play beside it.
       expect(
         verificationWeakCaptureHeld(
           sourceId: 'getav',
           bound: false,
           lineCount: 1,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'getav',
+          bound: false,
+          lineCount: 0,
         ),
         isFalse,
       );
@@ -5484,6 +5563,93 @@ void main() {
       expect(verificationGuardScript(getav), contains('playAjax'));
     });
 
+    test('javrate DOM capture held for activation, browser headers', () {
+      // Chen 2026-12-21 log: the unbound DOM-captured
+      // playlist answered mpv 403 on every javrate play.
+      // Hold it for the activated player's bound capture;
+      // bound/network captures and other sources play at once.
+      expect(
+        verificationActivationCaptureRequired(
+          sourceId: 'javrate',
+          bound: false,
+          origin: 'dom',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationActivationCaptureRequired(
+          sourceId: 'javrate',
+          bound: true,
+          origin: 'dom',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationActivationCaptureRequired(
+          sourceId: 'javrate',
+          bound: false,
+          origin: 'xhr',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationActivationCaptureRequired(
+          sourceId: 'xo',
+          bound: false,
+          origin: 'dom',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationActivationCaptureRequired(
+          sourceId: 'jable',
+          bound: false,
+          origin: 'dom',
+        ),
+        isFalse,
+      );
+      // Cross-origin stream: the browser player sends an
+      // origin-only Referer, never the full detail address.
+      final headers = verificationPlaybackHeaders(
+        sourceId: 'javrate',
+        referer: 'https://www.javrate.com/movie/detail/abc.html',
+        userAgent: 'UA',
+      );
+      expect(headers['Referer'], 'https://www.javrate.com/');
+      expect(headers['Origin'], 'https://www.javrate.com');
+      expect(headers['User-Agent'], 'UA');
+      // Jable keeps its verified set (full referer, no Origin);
+      // xo playback is untouched (full referer + Origin).
+      final jableHeaders = verificationPlaybackHeaders(
+        sourceId: 'jable',
+        referer: 'https://jable.tv/videos/abc/',
+        userAgent: 'UA',
+      );
+      expect(jableHeaders['Referer'], 'https://jable.tv/videos/abc/');
+      expect(jableHeaders.containsKey('Origin'), isFalse);
+      final xoHeaders = verificationPlaybackHeaders(
+        sourceId: 'xo',
+        referer: 'https://xojav.tv/videos/abc',
+        userAgent: 'UA',
+      );
+      expect(xoHeaders['Referer'], 'https://xojav.tv/videos/abc');
+      expect(xoHeaders['Origin'], 'https://xojav.tv');
+      // Probe variants: browser-like first, old set second,
+      // then progressively bare.
+      final variants = verificationJavrateHeaderVariants(
+        referer: 'https://www.javrate.com/movie/detail/abc.html',
+        userAgent: 'UA',
+      );
+      expect(variants.length, 4);
+      expect(variants[0]['Referer'], 'https://www.javrate.com/');
+      expect(
+        variants[1]['Referer'],
+        'https://www.javrate.com/movie/detail/abc.html',
+      );
+      expect(variants[2].containsKey('Origin'), isFalse);
+      expect(variants[3].keys, ['User-Agent']);
+    });
+
     test('superseded resolve is stale and never plays', () {
       expect(verificationResolveIsStale(4, 5), isTrue);
       expect(verificationResolveIsStale(5, 5), isFalse);
@@ -5498,6 +5664,168 @@ void main() {
       final c = verificationNextResolveGeneration();
       expect(verificationResolveIsStale(b, c), isTrue);
       expect(verificationResolveIsStale(c, c), isFalse);
+    });
+  });
+
+  group('fixA 2026-12-21 device log', () {
+    test('supjav SERVER AJAX to embed-zone API authorizes that line', () {
+      final config = humanVerificationConfigs['supjav']!;
+      const detail = 'https://supjav.com/zh/111111.html';
+      final auth = VerificationEmbedAuthorization()
+        ..reset(generation: 11, detailUrl: detail);
+      // Device log shape: click EVS, the AJAX request goes to an
+      // API host inside the clicked server's embed zone and the
+      // answer names three servers' embed hosts. Only the
+      // clicked zone's line authorizes; the others wait for
+      // their own click, and a foreign analytics fetch naming
+      // an unrelated host still authorizes nothing.
+      final newly = auth.authorizeUrls(
+        config,
+        const [
+          'https://play.embedzone.example/v/abc',
+          'https://play.otherzone.example/v/abc',
+          'https://play.thirdzone.example/v/abc',
+        ],
+        via: 'server-ajax',
+        generation: 11,
+        detailUrl: detail,
+        serverClickedAtMs: 1000,
+        requestStartedAtMs: 1100,
+        requestHost: 'api.embedzone.example',
+      );
+      expect(newly, ['play.embedzone.example']);
+      expect(auth.isAuthorized('play.otherzone.example'), isFalse);
+      expect(
+        auth.authorizeUrls(
+          config,
+          const ['https://play.otherzone.example/v/abc'],
+          via: 'server-ajax',
+          generation: 11,
+          detailUrl: detail,
+          serverClickedAtMs: 1000,
+          requestStartedAtMs: 1200,
+          requestHost: 'analytics.example',
+        ),
+        isEmpty,
+      );
+    });
+
+    test('SERVER-AJAX stream referer is the embed line, not detail', () {
+      const detail = 'https://supjav.com/zh/111111.html';
+      expect(
+        verificationStreamReferer(
+          streamUrl: 'https://cdn.embedzone.example/hls/a.m3u8',
+          detailUrl: detail,
+          embedLines: const [
+            'https://play.otherzone.example/v/abc',
+            'https://play.embedzone.example/v/abc',
+          ],
+        ),
+        'https://play.embedzone.example/v/abc',
+      );
+      expect(
+        verificationStreamReferer(
+          streamUrl: 'https://cdn.embedzone.example/hls/a.m3u8',
+          detailUrl: detail,
+          authorizedHosts: const ['play.embedzone.example'],
+        ),
+        'https://play.embedzone.example/',
+      );
+      expect(
+        verificationStreamReferer(
+          streamUrl: 'https://cdn.unknown.example/hls/a.m3u8',
+          detailUrl: detail,
+        ),
+        detail,
+      );
+    });
+
+    test('huaduys .com cards are source works, ad cards are not', () {
+      final config = humanVerificationConfigs['huaduys']!;
+      expect(
+        verificationIsSourceUrl(
+          config,
+          'https://www.huaduys.com/index.php/vod/detail/id/9.html',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationIsSourceUrl(config, 'https://ads.example/vod/9'),
+        isFalse,
+      );
+      expect(
+        isVerificationCatalogCard(
+          '中字有碼 完整標題範例',
+          'https://www.huaduys.com/detail9.html',
+          cover: 'https://img.example/a.jpg',
+        ),
+        isTrue,
+      );
+      expect(
+        isVerificationCatalogCard(
+          '廣告',
+          'https://www.huaduys.com/detail9.html',
+          cover: 'https://img.example/ad.jpg',
+        ),
+        isFalse,
+      );
+      expect(
+        isVerificationCatalogCard(
+          '广告 注册即送',
+          'https://www.huaduys.com/detail9.html',
+          cover: 'https://img.example/ad.jpg',
+        ),
+        isFalse,
+      );
+    });
+
+    test('GetAV ad playlists are rejected and outranked', () {
+      expect(
+        verificationIsAdStreamUrl('https://cdn.example/ads/preroll.m3u8'),
+        isTrue,
+      );
+      expect(
+        verificationIsAdStreamUrl('https://cdn.example/vast/tag.m3u8'),
+        isTrue,
+      );
+      expect(
+        verificationIsAdStreamUrl('https://cdn.example/hls/abc123/master.m3u8'),
+        isFalse,
+      );
+      expect(
+        verificationRankedStreams(const [
+          'https://cdn.example/ads/preroll.m3u8',
+          'https://cdn.example/hls/feature.m3u8',
+        ]).first,
+        contains('feature'),
+      );
+    });
+
+    test('GetAV sort links go to 排序與篩選, never chips', () {
+      final config = humanVerificationConfigs['getav']!;
+      final groups = verificationGetavFilterGroups(config, [
+        {'name': '熱門', 'url': 'https://getav.net/zh-TW?sort=hot'},
+        {'name': '最新', 'url': 'https://getav.net/zh-TW?sort=new'},
+        {'name': '有碼', 'url': 'https://getav.net/zh-TW/censored'},
+        {'name': '熱門', 'url': 'https://getav.net/zh-TW/videos/abc-123'},
+        {'name': '最新', 'url': 'https://ads.example/?sort=new'},
+      ], selectedCategoryUrl: 'https://getav.net/zh-TW/censored');
+      expect(groups.length, 1);
+      expect(groups.single.$1, '排序');
+      expect(groups.single.$2.map((c) => c.name).toList(), ['全部', '最新', '熱門']);
+    });
+
+    test('cookie header harvest drops malformed pairs', () {
+      expect(
+        verificationCookieHeader(const [
+          ('session', 'abc'),
+          ('bad name', 'x'),
+          ('empty', ''),
+          ('session', 'dup'),
+          ('ok', 'v;evil'),
+        ]),
+        'session=abc',
+      );
     });
   });
 }

@@ -87,7 +87,7 @@ var verificationSites = []verificationSite{
 		source:   sourceHuaduys,
 		name:     "huaduys",
 		probeURL: huaduysBaseURL + "/",
-		domains:  []string{"huaduys.vip"},
+		domains:  []string{"huaduys.vip", "huaduys.com"},
 	},
 	{
 		source:   sourceXO,
@@ -122,12 +122,23 @@ func verificationSessionPath(directory, source string) string {
 }
 
 func validVerificationCookieHeader(value string) bool {
-	if len(value) == 0 || len(value) > 8192 {
+	if len(value) == 0 || len(value) > 8192 ||
+		strings.ContainsAny(value, "\r\n") {
 		return false
 	}
+	// Not every verification-walled site is Cloudflare: huaduys
+	// loads without a challenge and its poster host wants the
+	// site's own session cookies, none of them cf_clearance.
+	// Requiring cf_clearance rejected every harvested session
+	// for those sources, so cover downloads always went out
+	// bare (Chen 2026-12-21 blank posters). Any well-formed
+	// name=value pair counts; the header is stored device-local
+	// (0600) and injected only for allowlisted hosts.
 	for _, part := range strings.Split(value, ";") {
 		pair := strings.TrimSpace(part)
-		if strings.HasPrefix(pair, "cf_clearance=") && len(pair) > len("cf_clearance=") {
+		name, cookieValue, found := strings.Cut(pair, "=")
+		if found && strings.TrimSpace(name) != "" &&
+			strings.TrimSpace(cookieValue) != "" {
 			return true
 		}
 	}

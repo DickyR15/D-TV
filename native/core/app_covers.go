@@ -160,6 +160,22 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 	return cache
 }
 
+// registrableDomain approximates the registrable domain (last
+// two labels, three for common multi-part public suffixes) for
+// Sec-Fetch-Site classification.
+func registrableDomain(host string) string {
+	labels := strings.Split(strings.ToLower(strings.TrimSpace(host)), ".")
+	if len(labels) <= 2 {
+		return strings.Join(labels, ".")
+	}
+	switch strings.Join(labels[len(labels)-2:], ".") {
+	case "co.uk", "org.uk", "com.tw", "com.hk", "com.cn",
+		"com.au", "co.jp", "co.kr", "com.br", "com.mx":
+		return strings.Join(labels[len(labels)-3:], ".")
+	}
+	return strings.Join(labels[len(labels)-2:], ".")
+}
+
 func nativeCoverOriginReferer(address string) string {
 	parsed, err := url.Parse(strings.TrimSpace(address))
 	if err != nil || parsed == nil {
@@ -908,6 +924,8 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 				})
 			}
 			startIndex := 0
+			nodeFailureAddress := ""
+			var nodeFailureErr error
 			if coverSource == sourceDuoduo {
 				data, startIndex, err = cache.downloadDuoduoPosterPair(ctx, drama, attempts)
 			}
@@ -931,7 +949,19 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 						!(nativeCoverRetrySource(coverSource) && sawFailure) {
 						continue
 					}
-					if cache.coverNodeOnCooldown(attempt.address) {
+					// The retry matrix's variants must run even
+					// when the node is cooling: one card walking
+					// its variants used to cool the whole poster
+					// host (each variant counted as a node
+					// failure), after which every other card
+					// skipped every variant — the matrix blanked
+					// the grid it was meant to save (XMOREX/GetAV
+					// posters, Chen 2026-12-21). Node cooldown
+					// still skips the first attempt of a fresh
+					// card; variants are bounded by the fetch
+					// budget and per-URL cooldowns.
+					if !attempt.rootRefererRetry &&
+						cache.coverNodeOnCooldown(attempt.address) {
 						err = errors.New("海報節點暫時冷卻，略過重複請求")
 						sawFailure = true
 						continue
@@ -985,8 +1015,15 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 						// URL for 90s; the UI auto-retry re-requests it.
 						cache.noteCoverFailure(attempt.address, attempt.referer, err)
 					}
-					cache.noteCoverNodeFailure(attempt.address, err)
+					// One node-failure note per fetch, not per
+					// variant (see the cooldown skip above).
+					nodeFailureAddress = attempt.address
+					nodeFailureErr = err
 				}
+			}
+
+			if err != nil && nodeFailureErr != nil {
+				cache.noteCoverNodeFailure(nodeFailureAddress, nodeFailureErr)
 			}
 
 			// Provider-detail alternatives are checked once by load() -> repair().
@@ -1079,6 +1116,32 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	}
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
+	if nativeCoverRetrySource(source) {
+		// Browser-shaped image request: the catalog itself was
+		// fetched with a desktop Chrome UA + Accept-Language,
+		// while poster downloads went out with neither language
+		// nor client hints — hotlink policies that compare the
+		// two blanked every card (XMOREX/GetAV, Chen 2026-12-21).
+		request.Header.Set("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
+		site := "cross-site"
+		if referer != "" {
+			if ref, refErr := url.Parse(referer); refErr == nil &&
+				strings.EqualFold(ref.Hostname(), request.URL.Hostname()) {
+				site = "same-origin"
+			} else if refErr == nil && ref.Hostname() != "" &&
+				registrableDomain(ref.Hostname()) ==
+					registrableDomain(request.URL.Hostname()) {
+				site = "same-site"
+			}
+		}
+		request.Header.Set("Sec-Fetch-Site", site)
+		if strings.Contains(agent, "Chrome/") {
+			request.Header.Set("Sec-Ch-Ua",
+				`"Chromium";v="131", "Google Chrome";v="131", "Not_A Brand";v="24"`)
+			request.Header.Set("Sec-Ch-Ua-Mobile", "?0")
+			request.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
+		}
+	}
 	client := *cache.downloader.client
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !validNativeCoverURL(request.URL) {

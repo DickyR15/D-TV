@@ -357,7 +357,10 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     sourceId: 'huaduys',
     name: 'huaduys',
     url: 'https://skbf.huaduys.vip/',
-    hosts: ['huaduys.vip'],
+    // The site mirrors across TLDs: landing on the .vip mirror,
+    // its logo/nav/work cards point at the .com domain (Chen
+    // 2026-12-21 screenshot); both are the same site.
+    hosts: ['huaduys.vip', 'huaduys.com'],
     // Chen 2026-12-20 screenshot: only 中文字幕/無字幕/國產/動漫/
     // 歐美， in site order. Seed URLs point at the landing listing;
     // extracted nav links replace them (allowlist-filtered in

@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
-import 'catalog_sort.dart';
 import 'app_layout.dart';
+import 'catalog_sort.dart';
+import 'filter_collapse.dart';
 import 'models.dart';
 import 'playback_failure_panel.dart';
 import 'television_action_dialog.dart';
@@ -103,30 +104,60 @@ Future<CatalogView?> chooseCatalogView(
       final group = selected;
       final currentValue =
           view.remoteFilters['$filterSource:${group.id}'] ?? '';
-      final option = await showDialog<CatalogFilterOption?>(
-        context: context,
-        builder: (dialogContext) => TelevisionActionDialog(
-          title: uiTraditional(group.name),
-          initialActionId: 'filter-${group.id}-$currentValue',
-          actions: [
-            for (final entry in group.options)
+      // Long groups （地區/年份） start converged like 可可影視's
+      // short rows; 展開全部 reveals every site option in place.
+      var expanded = false;
+      CatalogFilterOption? option;
+      while (true) {
+        final visible = collapsedFilterOptions(
+          group.options,
+          expanded: expanded,
+          selectedIndex: group.options.indexWhere(
+            (entry) => entry.id == currentValue,
+          ),
+        );
+        final picked = await showDialog<Object?>(
+          context: context,
+          builder: (dialogContext) => TelevisionActionDialog(
+            title: uiTraditional(group.name),
+            initialActionId: 'filter-${group.id}-$currentValue',
+            actions: [
+              for (final entry in visible)
+                PlaybackFailureAction(
+                  id: 'filter-${group.id}-${entry.id}',
+                  label: uiTraditional(entry.name),
+                  icon: Icons.filter_list_rounded,
+                  selected: currentValue == entry.id,
+                  onPressed: () => Navigator.pop(dialogContext, entry),
+                ),
+              if (filterOptionsNeedCollapse(group.options.length))
+                PlaybackFailureAction(
+                  id: 'filter-expand-${group.id}',
+                  label: expanded
+                      ? '收起'
+                      : '展開全部（共 ${group.options.length} 項）',
+                  icon: expanded
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                  onPressed: () => Navigator.pop(dialogContext, 'expand'),
+                ),
               PlaybackFailureAction(
-                id: 'filter-${group.id}-${entry.id}',
-                label: uiTraditional(entry.name),
-                icon: Icons.filter_list_rounded,
-                selected: currentValue == entry.id,
-                onPressed: () => Navigator.pop(dialogContext, entry),
+                id: 'cancel',
+                label: '返回',
+                icon: Icons.arrow_back_rounded,
+                onPressed: () => Navigator.pop(dialogContext),
               ),
-            PlaybackFailureAction(
-              id: 'cancel',
-              label: '返回',
-              icon: Icons.arrow_back_rounded,
-              onPressed: () => Navigator.pop(dialogContext),
-            ),
-          ],
-        ),
-      );
-      if (!context.mounted) return null;
+            ],
+          ),
+        );
+        if (!context.mounted) return null;
+        if (picked == 'expand') {
+          expanded = !expanded;
+          continue;
+        }
+        option = picked as CatalogFilterOption?;
+        break;
+      }
       if (option == null) continue;
       view = view.withRemoteFilter(filterSource, group.id, option.id);
       return view;
@@ -140,6 +171,7 @@ Future<CatalogView?> chooseCatalogView(
     builder: (context) {
       final sorts = availableSorts ?? CatalogSort.values.toSet();
       var selected = current;
+      final expandedGroups = <String>{};
       return GlassSurface(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         child: StatefulBuilder(
@@ -211,7 +243,17 @@ Future<CatalogView?> chooseCatalogView(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (final option in group.options)
+                    for (final option in collapsedFilterOptions(
+                      group.options,
+                      expanded: expandedGroups.contains(group.id),
+                      selectedIndex: group.options.indexWhere(
+                        (entry) =>
+                            entry.id ==
+                            (selected.remoteFilters[
+                                    '$filterSource:${group.id}'] ??
+                                ''),
+                      ),
+                    ))
                       PressScale(child: ChoiceChip(
                         label: Text(uiTraditional(option.name)),
                         selected:
@@ -227,6 +269,25 @@ Future<CatalogView?> chooseCatalogView(
                             option.id,
                           ),
                         ),
+                      )),
+                    if (filterOptionsNeedCollapse(group.options.length))
+                      PressScale(child: ActionChip(
+                        avatar: Icon(
+                          expandedGroups.contains(group.id)
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 18,
+                        ),
+                        label: Text(
+                          expandedGroups.contains(group.id)
+                              ? '收起'
+                              : '展開全部（共 ${group.options.length} 項）',
+                        ),
+                        onPressed: () => update(() {
+                          if (!expandedGroups.remove(group.id)) {
+                            expandedGroups.add(group.id);
+                          }
+                        }),
                       )),
                   ],
                 ),
