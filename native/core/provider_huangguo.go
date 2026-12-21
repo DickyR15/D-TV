@@ -106,7 +106,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceGimyAI, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceHSck, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceGimyAI, sourceKubo, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceHSck, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO, sourceMaple:
 		return true
 	default:
 		return false
@@ -185,6 +185,10 @@ func canonicalProviderSource(source string) string {
 		return sourceJuchangTV
 	case "gimyai", "gimyai.tw", "www.gimyai.tw":
 		return sourceGimyAI
+	case "123kubo", "kubo", "123kubo.net", "www.123kubo.net":
+		return sourceKubo
+	case "maple", "8maple", "8maple.st", "www.8maple.st", "play.8maple.st":
+		return sourceMaple
 	case "hsck123", "hsck123.25img.com", "hsck123.26img.com":
 		return sourceHSck123
 	case "123av", "123av.com", "www.123av.com":
@@ -342,7 +346,7 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceIkanBot:
 		drama, chapters, err := d.fetchIkanbotDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourcePPNix, sourceGimyAI:
+	case sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
 		drama, chapters, err := d.fetchGeneralNewDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceJable:

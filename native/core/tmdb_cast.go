@@ -61,7 +61,7 @@ type tmdbCastResult struct {
 // sources never query TMDB.
 func tmdbCastEligibleSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHanxiaoquan, sourceDuoduo, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourcePPNix, sourceGimyAI:
+	case sourceHanxiaoquan, sourceDuoduo, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
 		return true
 	default:
 		return false

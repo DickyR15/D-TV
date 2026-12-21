@@ -530,7 +530,7 @@ func parseGimyLines(document *htmlnet.Node, id, pageURL string) []gimyLine {
 // other lines become playback variants of the same episode key,
 // and date-named shows union every line's dates oldest-first.
 // Lines are fallback routes, never extra episodes.
-func gimyChapters(id string, lines []gimyLine, pageURL string) []Chapter {
+func gimyChapters(source, id string, lines []gimyLine, pageURL string) []Chapter {
 	if len(lines) == 0 {
 		return nil
 	}
@@ -631,8 +631,8 @@ func gimyChapters(id string, lines []gimyLine, pageURL string) []Chapter {
 			title = "第" + strconv.Itoa(order) + "集"
 		}
 		chapters = append(chapters, Chapter{
-			ID:     providerChapterID(sourceGimyAI, id, strconv.Itoa(order)),
-			Source: sourceGimyAI, Title: truncate(title, 128),
+			ID:     providerChapterID(source, id, strconv.Itoa(order)),
+			Source: source, Title: truncate(title, 128),
 			PlayLine: item.lineName,
 			PageURL:  item.url, Referer: pageURL,
 			VideoURL:         "adult-page://" + item.url,
@@ -812,7 +812,7 @@ func parseGimyDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 			}
 		}
 	}
-	chapters := gimyChapters(id, parseGimyLines(document, id, pageURL), pageURL)
+	chapters := gimyChapters(sourceGimyAI, id, parseGimyLines(document, id, pageURL), pageURL)
 	if len(chapters) == 0 {
 		// Template drift: shared MacCMS play-link parsing.
 		chapters = parseGeneralNewChapters(sourceGimyAI, id, body, pageURL)

@@ -105,7 +105,7 @@ void main() {
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
     expect(
       find.textContaining(
-        '預設開啟 9 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、ppnix、gimyai劇迷。',
+        '預設開啟 11 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、ppnix、gimyai劇迷、123Kubo、楓林網。',
       ),
       findsOneWidget,
     );
@@ -303,7 +303,7 @@ void main() {
       expect(find.text('進階片源'), findsNothing);
       expect(
         find.textContaining(
-          '預設開啟 9 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、ppnix、gimyai劇迷。',
+          '預設開啟 11 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、ppnix、gimyai劇迷、123Kubo、楓林網。',
         ),
         findsOneWidget,
       );

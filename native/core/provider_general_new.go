@@ -1,7 +1,7 @@
 package core
 
 // General （影視） sources added 2026-12-20/21 (Chen request):
-// ppnix and gimyai劇迷 （蛋蛋魔法， 好片嚴選， SA影視 and 劇場TV
+// ppnix, gimyai劇迷 and 123Kubo （蛋蛋魔法， 好片嚴選， SA影視 and 劇場TV
 // deleted outright at Chen's direction; only their retired
 // identities remain).
 // They join the primary
@@ -39,6 +39,8 @@ import (
 const (
 	sourcePPNix     = "ppnix"
 	sourceGimyAI    = "gimyai"
+	sourceKubo      = "123kubo"
+	sourceMaple     = "maple"
 	sourceSA        = "sa"
 	sourceDDMF      = "ddmf"
 	sourceHaopian   = "haopian"
@@ -48,12 +50,14 @@ const (
 var (
 	ppnixBaseURL  = "https://www.ppnix.com"
 	gimyAIBaseURL = "https://gimyai.tw"
+	kuboBaseURL   = "https://123kubo.net"
+	mapleBaseURL  = "https://8maple.st"
 )
 
 // isGeneralNewSource reports whether source is one of this batch.
 func isGeneralNewSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourcePPNix, sourceGimyAI:
+	case sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
 		return true
 	}
 	return false
@@ -65,6 +69,10 @@ func generalNewName(source string) string {
 		return "ppnix"
 	case sourceGimyAI:
 		return "gimyai劇迷"
+	case sourceKubo:
+		return "123Kubo"
+	case sourceMaple:
+		return "楓林網"
 	}
 	return "影視片源"
 }
@@ -75,6 +83,10 @@ func generalNewBaseURL(source string) string {
 		return ppnixBaseURL
 	case sourceGimyAI:
 		return gimyAIBaseURL
+	case sourceKubo:
+		return kuboBaseURL
+	case sourceMaple:
+		return mapleBaseURL
 	}
 	return ""
 }
@@ -97,6 +109,10 @@ func generalNewCategories(source string) []nativeCategory {
 		}
 	case sourceGimyAI:
 		return gimyCategories()
+	case sourceKubo:
+		return kuboCategories()
+	case sourceMaple:
+		return mapleCategories()
 	}
 	return nil
 }
@@ -146,6 +162,10 @@ func validGeneralNewID(source, id string) bool {
 		return ppnixIDPattern.MatchString(id)
 	case sourceGimyAI:
 		return generalNewNumericIDPattern.MatchString(id)
+	case sourceKubo:
+		return validKuboID(id)
+	case sourceMaple:
+		return mapleIDPattern.MatchString(id)
 	}
 	return false
 }
@@ -162,6 +182,10 @@ func generalNewDetailURLs(source, id string) []string {
 		return []string{base + "/tw/" + id + ".html", base + "/" + id + ".html"}
 	case sourceGimyAI:
 		return []string{base + "/detail/" + id + ".html"}
+	case sourceKubo:
+		return kuboDetailURLs(id)
+	case sourceMaple:
+		return []string{base + "/video/" + id + ".html"}
 	}
 	return nil
 }
@@ -216,6 +240,14 @@ func generalNewCatalogURLs(source string, page int, category, query string, filt
 		}
 	case sourceGimyAI:
 		for _, address := range gimyCatalogURLs(page, category, query, filters) {
+			add(address)
+		}
+	case sourceKubo:
+		for _, address := range kuboCatalogURLs(page, category, query, filters) {
+			add(address)
+		}
+	case sourceMaple:
+		for _, address := range mapleCatalogURLs(page, category, query, filters) {
 			add(address)
 		}
 	}
@@ -280,7 +312,12 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 			}
 			continue
 		}
-		items := parseGeneralNewCards(source, body, category)
+		var items []Drama
+		if source == sourceKubo {
+			items = parseKuboCards(body, category)
+		} else {
+			items = parseGeneralNewCards(source, body, category)
+		}
 		if query != "" {
 			matched := generalNewFilterSearchItems(items, query)
 			if len(matched) == 0 {
@@ -297,6 +334,12 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 		}
 		if source == sourceGimyAI {
 			return items, gimyHasNextPage(body, page), nil
+		}
+		if source == sourceKubo {
+			return items, kuboHasNextPage(body, page), nil
+		}
+		if source == sourceMaple {
+			return items, mapleHasNextPage(body, page), nil
 		}
 		return items, generalNewHasNextPage(body, page, len(items)), nil
 	}
@@ -378,6 +421,12 @@ func generalNewIDFromHref(source, href string) string {
 		if m := gimyDetailHrefPattern.FindStringSubmatch(path); len(m) > 1 {
 			id = m[1]
 		}
+	case sourceKubo:
+		id = kuboIDFromHref(path)
+	case sourceMaple:
+		if m := mapleDetailHrefPattern.FindStringSubmatch(path); len(m) > 1 {
+			id = m[1]
+		}
 	}
 	if !validGeneralNewID(source, id) {
 		return ""
@@ -397,7 +446,8 @@ func generalNewChunkCategory(source, chunk string) string {
 	}
 	text := adultClean(chunk)
 	aliases := map[string][]string{
-		"電影": {"電影", "电影"}, "電視劇": {"電視劇", "电视剧", "連續劇", "连续剧"},
+		"電影":  {"電影", "电影", "動作片", "动作片", "愛情片", "爱情片", "恐怖片", "劇情片", "剧情片", "喜劇片", "喜剧片", "科幻片"},
+		"電視劇": {"電視劇", "电视剧", "連續劇", "连续剧", "陸劇", "陆剧", "韓劇", "韩剧", "日劇", "日剧", "台劇", "台剧", "港劇", "港剧", "美劇", "美剧", "劇集", "剧集"},
 		"連續劇": {"連續劇", "连续剧"}, "劇集": {"劇集", "剧集"},
 		"綜藝": {"綜藝", "综艺"}, "動漫": {"動漫", "动漫", "動畫", "动画"},
 		"紀錄片": {"紀錄片", "纪录片"}, "短劇": {"短劇", "短剧"}, "音樂": {"音樂", "音乐"},
@@ -440,6 +490,8 @@ func generalNewGarbageTitle(title, id string) bool {
 	switch title {
 	case "SA影視", "SA影视", "蛋蛋魔法", "好片嚴選", "好片严选",
 		"劇場TV", "剧场TV", "gimyai劇迷", "Gimy 劇迷", "Gimy劇迷", "劇迷",
+		"123Kubo", "123Kubo 酷播", "酷播", "99酷播",
+		"楓林網", "枫林网",
 		// Page/button labels posing as titles (Chen 2026-12-20:
 		// 好片嚴選 cards titled 影片詳情， SA影視 a 播放 card).
 		"影片詳情", "影片详情", "查看詳情", "查看详情", "詳情", "详情",
@@ -558,6 +610,12 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 	source = canonicalProviderSource(source)
 	if source == sourceGimyAI {
 		if items := parseGimyCards(body, category); len(items) > 0 {
+			return items
+		}
+		// Template drift: shared card extraction still applies.
+	}
+	if source == sourceMaple {
+		if items := parseMapleCards(body, category); len(items) > 0 {
 			return items
 		}
 		// Template drift: shared card extraction still applies.
@@ -859,10 +917,16 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 	if source == sourceGimyAI {
 		return parseGimyDetail(id, body, pageURL)
 	}
+	if source == sourceMaple {
+		return parseMapleDetail(id, body, pageURL)
+	}
 	base := generalNewBaseURL(source)
 	title := extraAdultTitle(body, id)
 	title = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:ppnix.*|SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*)$`).
 		ReplaceAllString(title, "")
+	if source == sourceKubo {
+		title = kuboCleanTitle(title)
+	}
 	title = strings.TrimSpace(title)
 	// Site detail titles may wrap the work name:
 	// 观看《蚊子杯…》2026年…
@@ -940,6 +1004,13 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 		CategoryName:    category, TypeName: category,
 	}
 	chapters := parseGeneralNewChapters(source, id, body, pageURL)
+	if source == sourceKubo {
+		// Kubo play anchors / declared episode totals beat the
+		// generic extraction (its 選集 may load by JS).
+		if kuboChapters := parseKuboChapters(id, body, pageURL); len(kuboChapters) > 0 {
+			chapters = kuboChapters
+		}
+	}
 	if source != sourcePPNix && generalNewGarbageTitle(title, id) {
 		// No real title and no play list: this is a shell/soft-404
 		// page, not the work. Fail so the next detail shape is
@@ -1327,7 +1398,7 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 			return nil, err
 		}
 		var found []foundMedia
-		if source == sourceGimyAI && gimyHasPlayerConfig(body) {
+		if (source == sourceGimyAI || source == sourceMaple) && gimyHasPlayerConfig(body) {
 			if stream := gimyPlayerStreamURL(body, page); stream != "" {
 				found = append(found, foundMedia{stream, page})
 			}
@@ -1344,7 +1415,7 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 					err = embedErr
 					continue
 				}
-				if source == sourceGimyAI && gimyHasPlayerConfig(embedBody) {
+				if (source == sourceGimyAI || source == sourceMaple) && gimyHasPlayerConfig(embedBody) {
 					if stream := gimyPlayerStreamURL(embedBody, embed); stream != "" {
 						found = append(found, foundMedia{stream, embed})
 					}
@@ -1376,7 +1447,7 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 				URL: item.address, Referer: item.referer, Label: task.Chapter.PlayLine,
 				credentials: &providerMediaCredentials{referer: item.referer, userAgent: adultUserAgent},
 			})
-			if source == sourceGimyAI && item.referer != base+"/" {
+			if (source == sourceGimyAI || source == sourceMaple) && item.referer != base+"/" {
 				// Some line CDNs accept the site root as Referer
 				// but refuse the play page (or the reverse at
 				// segment time); keep both readings as routes.
@@ -1392,7 +1463,7 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 		return candidates
 	}
 	var lastErr error
-	if source == sourceGimyAI && len(pages) > 1 {
+	if (source == sourceGimyAI || source == sourceMaple) && len(pages) > 1 {
 		// Resolve every direct line up front (in parallel, page
 		// order preserved): the old flow returned as soon as the
 		// primary line's playlist fetched, so a line whose

@@ -256,6 +256,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       : _group.sources.length == 1 &&
             const {
               'gimyai',
+              '123kubo',
+              'maple',
               'xmorex',
               'sex8zy',
             }.contains(_group.sources.single.id)

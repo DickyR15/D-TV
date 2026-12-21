@@ -39,6 +39,8 @@ class SourceSite {
       id == 'ikanbot' ||
       id == 'ppnix' ||
       id == 'gimyai' ||
+      id == '123kubo' ||
+      id == 'maple' ||
       id == 'jable' ||
       id == 'chaoliu' ||
       id == 'supjav' ||
@@ -109,6 +111,18 @@ class SourceSite {
     'gimyai劇迷',
     '電視劇 · 短劇 · 電影 · 動漫 · 綜藝 · 漫劇',
   );
+  // 2026-12-21 (Chen): 123Kubo 酷播；站名取站方標題品牌
+  // 「123Kubo 酷播」的前段，避免與其他酷播站混淆。分類照站方
+  // 導覽（電影/電視劇/綜藝/動漫），類型/地區/語言/年份在排序與篩選。
+  static const kubo = SourceSite(
+    '123kubo',
+    '123Kubo',
+    '電影 · 電視劇 · 綜藝 · 動漫',
+  );
+  // 2026-12-21 (Chen): description mirrors the site navigation
+  // order; 倫理片 is excluded (adult content on a general
+  // source) and 類型/劇情/地區/年份/語言/排序 live in 排序與篩選.
+  static const maple = SourceSite('maple', '楓林網', '電視劇 · 電影 · 綜藝 · 動漫');
   static const jable = SourceSite(
     'jable',
     'Jable',
@@ -149,6 +163,8 @@ class SourceSite {
     xykk,
     ppnix,
     gimyai,
+    kubo,
+    maple,
   ];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
@@ -691,7 +707,9 @@ String normalizedDramaCategory(String source, String category) {
   }
   // Retired hsck/hsck123/SA影視 rows carry no live category; old
   // cached rows must not resurrect a chip (Chen 2026-12-21).
-  if (source == 'hsck' || source == 'hsck123' || source == 'sa' ||
+  if (source == 'hsck' ||
+      source == 'hsck123' ||
+      source == 'sa' ||
       source == 'juchangtv') {
     return '';
   }
@@ -749,9 +767,44 @@ String normalizedDramaCategory(String source, String category) {
         'ikanbot',
         'ppnix',
         'gimyai',
+        '123kubo',
+        'maple',
       }.contains(source) &&
       const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}.contains(compact)) {
     return '動漫';
+  }
+  // maple subtype rows （陸劇/劇情片/日韓綜藝…) normalize to their
+  // chip category; 倫理片 never chips on this general source.
+  if (source == 'maple') {
+    const mapleSubtypes = {
+      '陸劇': '電視劇',
+      '韓劇': '電視劇',
+      '美劇': '電視劇',
+      '台劇': '電視劇',
+      '日劇': '電視劇',
+      '港劇': '電視劇',
+      '泰劇': '電視劇',
+      '海外劇': '電視劇',
+      '劇情片': '電影',
+      '動作片': '電影',
+      '科幻片': '電影',
+      '喜劇片': '電影',
+      '愛情片': '電影',
+      '戰爭片': '電影',
+      '恐怖片': '電影',
+      '動畫片': '電影',
+      '動漫片': '電影',
+      '紀錄片': '電影',
+      '日韓綜藝': '綜藝',
+      '大陸綜藝': '綜藝',
+      '歐美綜藝': '綜藝',
+      '台港綜藝': '綜藝',
+      '日韓動漫': '動漫',
+      '國產動漫': '動漫',
+      '歐美動漫': '動漫',
+    };
+    final parent = mapleSubtypes[compact];
+    if (parent != null) return parent;
   }
   // gimyai subtype rows （陸劇/AI短劇/劇情片…) normalize to their
   // chip category; 動畫電影 is a 類型 name and stays a filter
@@ -780,10 +833,37 @@ String normalizedDramaCategory(String source, String category) {
     final parent = gimySubtypes[compact];
     if (parent != null) return parent;
   }
+  // 123Kubo subtype rows （陸劇/動作片…) normalize to their chip
+  // category; they are 排序與篩選 options, never chips.
+  if (source == '123kubo') {
+    const kuboSubtypes = {
+      '陸劇': '電視劇',
+      '韓劇': '電視劇',
+      '日劇': '電視劇',
+      '台劇': '電視劇',
+      '港劇': '電視劇',
+      '美劇': '電視劇',
+      '劇集': '電視劇',
+      '動作片': '電影',
+      '愛情片': '電影',
+      '恐怖片': '電影',
+      '劇情片': '電影',
+      '喜劇片': '電影',
+      '科幻片': '電影',
+      '日韓動漫': '動漫',
+      '國產動漫': '動漫',
+      '大陸動漫': '動漫',
+      '歐美動漫': '動漫',
+    };
+    final parent = kuboSubtypes[compact];
+    if (parent != null) return parent;
+  }
   // Fixed native menus: only the site's main categories chip.
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇', ''},
     'gimyai': {'電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇', ''},
+    '123kubo': {'電影', '電視劇', '綜藝', '動漫', ''},
+    'maple': {'電視劇', '電影', '綜藝', '動漫', ''},
   };
   final generalNewMenu = generalNewMenus[source];
   if (generalNewMenu != null && !generalNewMenu.contains(compact)) {

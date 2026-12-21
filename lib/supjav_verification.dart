@@ -141,6 +141,32 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     searchUrlTemplate: 'https://www.ppnix.com/tw/search?q={q}',
     detailUrlTemplate: 'https://www.ppnix.com/tw/{id}.html',
   ),
+  // 123Kubo 酷播 (Chen 2026-12-21): the site Cloudflare-challenges
+  // the build network (403 "Just a moment..."), so it joins the
+  // WebView-internal path like ppnix — selecting it verifies
+  // directly, 全部站源 prompts, catalog returns to 瀏覽 in DTV
+  // poster format. Categories mirror the site navigation
+  // （電影/電視劇/綜藝/動漫）; 電影/電視劇 seeds are the indexed
+  // current-frontend routes (/movie, /series), 綜藝/動漫 seeds the
+  // indexed legacy /show/{3,4} listings, and the site's own nav
+  // links extracted inside the verified WebView replace them.
+  // Search is the indexed /search?wd= shape; detail is the play
+  // page itself (/play/{id}/1 carries 影片介紹 + 選集）.
+  '123kubo': HumanVerificationConfig(
+    sourceId: '123kubo',
+    name: '123Kubo',
+    url: 'https://123kubo.net/',
+    hosts: ['123kubo.net'],
+    categories: [
+      HumanVerificationCategory('全部', 'https://123kubo.net/'),
+      HumanVerificationCategory('電影', 'https://123kubo.net/movie'),
+      HumanVerificationCategory('電視劇', 'https://123kubo.net/series'),
+      HumanVerificationCategory('綜藝', 'https://123kubo.net/show/3.html'),
+      HumanVerificationCategory('動漫', 'https://123kubo.net/show/4.html'),
+    ],
+    searchUrlTemplate: 'https://123kubo.net/search?wd={q}',
+    detailUrlTemplate: 'https://123kubo.net/play/{id}/1',
+  ),
   'supjav': HumanVerificationConfig(
     sourceId: 'supjav',
     name: 'supjav',

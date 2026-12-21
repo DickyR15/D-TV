@@ -28,6 +28,8 @@ void main() {
       'xykk',
       'ppnix',
       'gimyai',
+      '123kubo',
+      'maple',
     ]);
     expect(
       SourceSite.values.any((source) => source.id == 'dsd'),
@@ -108,7 +110,7 @@ void main() {
       ],
       'download': true,
     });
-    for (final id in ['ppnix', 'gimyai']) {
+    for (final id in ['ppnix', 'gimyai', '123kubo', 'maple']) {
       expect(restored.allows(id), isTrue, reason: id);
     }
     final restricted = LocalProfile.fromJson({
@@ -119,6 +121,8 @@ void main() {
       'download': true,
     });
     expect(restricted.allows('ppnix'), isFalse);
+    expect(restricted.allows('123kubo'), isFalse);
+    expect(restricted.allows('maple'), isFalse);
     expect(restricted.sources, ['hongguo']);
   });
 

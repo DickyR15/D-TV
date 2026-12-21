@@ -4,7 +4,8 @@ package core
 // categories are chips; subcategory/genre/area/year belong in
 // 排序與篩選， never in the chip row). ppnix filters live in its
 // WebView catalog (the site blocks native fetches), so it offers
-// no native groups here; gimyai groups live in provider_gimyai.go.
+// no native groups here; gimyai groups live in provider_gimyai.go
+// and 123Kubo groups in provider_kubo.go.
 
 import "strings"
 
@@ -25,13 +26,19 @@ func generalNewValuePairs(values []string) [][2]string {
 }
 
 // generalNewFilterGroups returns the 排序與篩選 groups for one
-// category ("" = 全部）. Only gimyai offers native groups;
+// category ("" = 全部）. gimyai and 123Kubo offer native groups;
 // retired sources return none.
 func generalNewFilterGroups(source, category string) []catalogFilterGroup {
 	source = canonicalProviderSource(source)
 	category = generalNewNormalizeCategory(source, category)
 	if source == sourceGimyAI {
 		return gimyFilterGroups(category)
+	}
+	if source == sourceKubo {
+		return kuboFilterGroups(category)
+	}
+	if source == sourceMaple {
+		return mapleFilterGroups(category)
 	}
 	return nil
 }

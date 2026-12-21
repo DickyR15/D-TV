@@ -3563,6 +3563,87 @@ void main() {
       }
     });
 
+    test('123kubo chips are site nav, filters go to the panel', () {
+      // Chen 2026-12-21: chips mirror the site nav
+      // 電影/電視劇/綜藝/動漫； 首頁/排行/留言 and subtype/filter
+      // links never chip, 動畫 never displays.
+      final kubo = humanVerificationConfigs['123kubo']!;
+      expect(kubo.name, '123Kubo');
+      expect(
+        kubo.categories.map((c) => c.name).toList(),
+        ['全部', '電影', '電視劇', '綜藝', '動漫'],
+      );
+      final rows = [
+        {'name': '首頁', 'url': 'https://123kubo.net/'},
+        {'name': '電影', 'url': 'https://123kubo.net/movie'},
+        {'name': '電視劇', 'url': 'https://123kubo.net/series'},
+        {'name': '綜藝', 'url': 'https://123kubo.net/show/3.html'},
+        {'name': '動漫', 'url': 'https://123kubo.net/show/4.html'},
+        {'name': '留言', 'url': 'https://123kubo.net/guestbook'},
+        {'name': '陸劇', 'url': 'https://123kubo.net/show/21.html'},
+        {'name': '動作片', 'url': 'https://123kubo.net/show/6.html'},
+        {'name': '科幻片', 'url': 'https://123kubo.net/movie?genre=scifi'},
+        {'name': '大陸', 'url': 'https://123kubo.net/series?area=cn'},
+        {'name': '2026', 'url': 'https://123kubo.net/series?year=2026'},
+      ];
+      expect(
+        verificationSiteCategories(kubo, rows).map((c) => c.name).toList(),
+        ['全部', '電影', '電視劇', '綜藝', '動漫'],
+      );
+      // Filter panel: site order 類型/地區/語言/年份/排序 with
+      // evidenced values only, per selected chip.
+      final movie = verificationKuboFilterGroups('電影');
+      expect(movie.map((g) => g.$1).toList(), ['類型', '地區', '語言', '年份', '排序']);
+      expect(
+        movie.first.$2.map((o) => o.name).toList(),
+        ['動作片', '愛情片', '科幻片', '恐怖片', '劇情片'],
+      );
+      expect(
+        movie.first.$2.firstWhere((o) => o.name == '科幻片').url,
+        'https://123kubo.net/movie?genre=scifi',
+      );
+      final tv = verificationKuboFilterGroups('電視劇');
+      expect(tv.first.$2.map((o) => o.name).toList(), ['陸劇', '港劇', '日劇']);
+      expect(
+        tv[1].$2.firstWhere((o) => o.name == '臺灣').url,
+        contains('/show/2/area/'),
+      );
+      // Work shapes only become cards; nav/filter/footer do not.
+      expect(
+        isVerificationCatalogCard(
+          '一斬蒼穹',
+          'https://123kubo.net/play/cmucxzwve00yppihrsjszd7zl/1',
+        ),
+        isTrue,
+      );
+      expect(
+        isVerificationCatalogCard('遮天', 'https://123kubo.net/vod/165460.html'),
+        isTrue,
+      );
+      for (final junk in [
+        'https://123kubo.net/movie',
+        'https://123kubo.net/series?area=kr',
+        'https://123kubo.net/show/6.html',
+        'https://123kubo.net/search?wd=x',
+        'https://123kubo.net/',
+      ]) {
+        expect(isVerificationCatalogCard('範例作品', junk), isFalse, reason: junk);
+      }
+      expect(
+        isVerificationCatalogCard(
+          '電影',
+          'https://123kubo.net/play/cmucxzwve00yppihrsjszd7zl/1',
+        ),
+        isFalse,
+      );
+      // Detail/search templates: play page carries 影片介紹+選集.
+      expect(
+        kubo.detailUrl('cmucxzwve00yppihrsjszd7zl'),
+        'https://123kubo.net/play/cmucxzwve00yppihrsjszd7zl/1',
+      );
+      expect(kubo.searchUrl('遮天'), contains('/search?wd='));
+    });
+
     test('ppnix filter panel parses site rows per context', () {
       // Chen 2026-12-21 screenshots + live filter pages: 電影
       // 類型/國家/年代 and 電視劇 類型/國家/年代 differ, values

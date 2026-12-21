@@ -149,7 +149,7 @@ func webProviderPreparePolicy(sourceID string) (source string, timeout time.Dura
 		return sourceChaoliu, 6 * time.Second, 1
 	case sourceKKYS, sourceXYKK:
 		return sourceID, 7 * time.Second, 1
-	case sourceGimyAI:
+	case sourceGimyAI, sourceMaple:
 		// One bounded playlist probe per line/referer route; a
 		// refusing line falls to the next variant instead of
 		// burning the default 20s x 2 per candidate.

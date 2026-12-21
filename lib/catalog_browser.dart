@@ -171,6 +171,8 @@ bool suppressedCategoryChip(String source, String displayName) {
         'duoduo',
         'ppnix',
         'gimyai',
+        '123kubo',
+        'maple',
       }.contains(source) &&
       junk.contains(displayName)) {
     return true;
@@ -208,6 +210,12 @@ bool suppressedCategoryChip(String source, String displayName) {
     // site order; 類型/地區/年份 are 排序與篩選 options, and
     // 首頁/排行 never chip.
     'gimyai': {'電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇'},
+    // 123Kubo (Chen 2026-12-21): site nav 電影/電視劇/綜藝/動漫；
+    // 類型/地區/語言/年份 are 排序與篩選 options, 首頁/排行 never chip.
+    '123kubo': {'電影', '電視劇', '綜藝', '動漫'},
+    // maple 楓林網 (Chen 2026-12-21): nav categories in site
+    // order; 倫理片 excluded, subcategories in 排序與篩選.
+    'maple': {'電視劇', '電影', '綜藝', '動漫'},
     // huaduys (Chen 2026-12-20 screenshot): only these five chips;
     // subcategories live in 排序與篩選， never as chips.
     'huaduys': {'中文字幕', '無字幕', '國產', '動漫', '歐美'},
@@ -539,6 +547,8 @@ class CatalogBrowser {
       // chips beside the menu.
       'ppnix',
       'gimyai',
+      '123kubo',
+      'maple',
     };
     final names = <String>{
       for (final source in group.sources)
@@ -890,6 +900,8 @@ class CatalogBrowser {
                       'fourkvm',
                       'xykk',
                       'gimyai',
+                      '123kubo',
+                      'maple',
                     }.contains(source))
             ? await repository.catalogWithSort(
                 source,
@@ -904,6 +916,8 @@ class CatalogBrowser {
                       'fourkvm',
                       'xykk',
                       'gimyai',
+                      '123kubo',
+                      'maple',
                     }.contains(source)
                     ? filters
                     : const {},

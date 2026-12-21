@@ -149,7 +149,7 @@ void main() {
   });
 
   test(
-    'nine primary sources start enabled and restricted sources start switched off',
+    'ten primary sources start enabled and restricted sources start switched off',
     () async {
       final store = await create();
       expect(store.sources.map((site) => site.id), [
@@ -162,6 +162,8 @@ void main() {
         'xykk',
         'ppnix',
         'gimyai',
+        '123kubo',
+        'maple',
       ]);
       expect(store.permittedSources.length, SourceSite.values.length);
       expect(store.sourceEnabled('hongguo'), isTrue);

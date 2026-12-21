@@ -374,6 +374,24 @@ bool isVerificationCatalogCard(
         title.trim().isNotEmpty &&
         !isYearEpisodeBadgeTitle(title);
   }
+  // 123Kubo works live only at /play/{cuid}/{episode} (current
+  // frontend, play page carries 影片介紹）, /detail/{cuid}, and
+  // the legacy /vod/{id}.html / /play/{id}-{line}-{ep}.html.
+  // Nav （電影/電視劇/綜藝/動漫）, filter (/show/…, /movie?genre=…,
+  // /series?area=…) and footer links are never cards. Short
+  // Chinese titles （遮天） are real works, so no length floor
+  // beyond a non-empty, non-filter label.
+  if (uri.host.toLowerCase().endsWith('123kubo.net')) {
+    final work = RegExp(
+      r'^/(play/[a-z][a-z0-9]{19,31}(/\d{1,5})?|detail/[a-z][a-z0-9]{19,31}|vod/\d+\.html|play/\d+-\d+-\d+\.html)/?$',
+    ).hasMatch(uri.path);
+    const junk = {
+      '電影', '電視劇', '劇集', '綜藝', '動漫', '動畫', '首頁',
+      '排行', '排行榜', '篩選', '清除全部', '123Kubo', '酷播',
+      '立即播放', '查看詳情', '詳情', '播放',
+    };
+    return work && title.trim().isNotEmpty && !junk.contains(title.trim());
+  }
   // MacCMS listing shapes are categories/search/filter pages,
   // never works (huaduys subcategories link to
   // /index.php/vod/type/id/<n>.html and became cards, Chen
@@ -2310,8 +2328,15 @@ List<HumanVerificationCategory> verificationSiteCategories(
   // filter links the harvest picked up belong to the 排序與篩選
   // panel (verificationPpnixFilterGroups), never to chips.
   const ppnixOrder = ['全部', '電影', '電視劇'];
+  // 123Kubo (Chen 2026-12-21): chips are only the site nav
+  // 全部/電影/電視劇/綜藝/動漫 (legacy nav 電影/劇集/綜藝/動漫，
+  // current titles 電視劇）; subtype/類型/地區/語言/年份/排序
+  // filter links belong to the 排序與篩選 panel, never to chips,
+  // and 動畫 never displays.
+  const kuboOrder = ['全部', '電影', '電視劇', '綜藝', '動漫'];
   final allowOrder = switch (config.sourceId) {
     'ppnix' => ppnixOrder,
+    '123kubo' => kuboOrder,
     'getav' => getavOrder,
     '5lxtv' => lxOrder,
     'javrate' => javrateOrder,
@@ -2402,10 +2427,16 @@ List<HumanVerificationCategory> verificationSiteCategories(
     // shapes stay refused however they were labelled.
     final allowlistedListing =
         allowOrder.contains(name) &&
-        (config.sourceId == 'getav' || config.sourceId == 'huaduys') &&
+        (config.sourceId == 'getav' ||
+            config.sourceId == 'huaduys' ||
+            // 123Kubo listings are /movie, /series?area=… and
+            // legacy /show/{type}.html shapes the generic check
+            // refuses; the label allowlist is the gate, detail/
+            // play shapes stay refused.
+            config.sourceId == '123kubo') &&
         verificationIsSourceUrl(config, url) &&
         !RegExp(
-          r'/(vod/detail/id/\d+|vod/play/id/\d+|voddetail/\d+|vodplay/\d+)',
+          r'/(vod/detail/id/\d+|vod/play/id/\d+|voddetail/\d+|vodplay/\d+|play/)',
         ).hasMatch(Uri.tryParse(url)?.path.toLowerCase() ?? '');
     if (!allowlistedListing && !verificationIsCategoryUrl(config, url)) {
       continue;
@@ -2432,7 +2463,7 @@ List<HumanVerificationCategory> verificationSiteCategories(
           allowOrder.indexOf(a.name).compareTo(allowOrder.indexOf(b.name)),
     );
   }
-  if (config.sourceId == 'ppnix') {
+  if (config.sourceId == 'ppnix' || config.sourceId == '123kubo') {
     // 全部 is the landing listing even when the nav harvest did
     // not surface it; 電影/電視劇 must both be present to adopt.
     final names = out.map((c) => c.name).toSet();
@@ -2445,6 +2476,107 @@ List<HumanVerificationCategory> verificationSiteCategories(
     return out;
   }
   return out.length >= 3 ? out : const [];
+}
+
+/// 123Kubo 排序與篩選 groups for one chip, mirroring the native
+/// panel (provider_kubo.go): site filter order 類型/地區/語言/
+/// 年份/排序， only values evidenced in indexed site URLs
+/// (legacy /show/{type}/area/…/lang/…/year/…/by/… listings and
+/// the current /movie?genre=scifi slug). Picking an option loads
+/// that filtered listing; it never becomes a chip.
+List<(String, List<HumanVerificationCategory>)>
+verificationKuboFilterGroups(String category) {
+  const typeIds = {'電影': '1', '電視劇': '2', '綜藝': '3', '動漫': '4'};
+  final context = typeIds.containsKey(category) ? category : '電影';
+  final typeId = typeIds[context]!;
+  HumanVerificationCategory legacy(String name, String suffix) =>
+      HumanVerificationCategory(
+        name,
+        'https://123kubo.net/show/$typeId$suffix.html',
+      );
+  final types = switch (context) {
+    '電影' => [
+      const HumanVerificationCategory(
+        '動作片',
+        'https://123kubo.net/show/6.html',
+      ),
+      const HumanVerificationCategory(
+        '愛情片',
+        'https://123kubo.net/show/8.html',
+      ),
+      const HumanVerificationCategory(
+        '科幻片',
+        'https://123kubo.net/movie?genre=scifi',
+      ),
+      const HumanVerificationCategory(
+        '恐怖片',
+        'https://123kubo.net/show/10.html',
+      ),
+      const HumanVerificationCategory(
+        '劇情片',
+        'https://123kubo.net/show/11.html',
+      ),
+    ],
+    '電視劇' => [
+      const HumanVerificationCategory(
+        '陸劇',
+        'https://123kubo.net/show/21.html',
+      ),
+      const HumanVerificationCategory(
+        '港劇',
+        'https://123kubo.net/show/14.html',
+      ),
+      const HumanVerificationCategory(
+        '日劇',
+        'https://123kubo.net/show/16.html',
+      ),
+    ],
+    '動漫' => [
+      const HumanVerificationCategory(
+        '日韓動漫',
+        'https://123kubo.net/show/33.html',
+      ),
+    ],
+    _ => const <HumanVerificationCategory>[],
+  };
+  const areas = [
+    '大陸', '香港', '臺灣', '美國', '歐美', '日本', '韓國',
+    '英國', '法國', '德國', '泰國', '加拿大', '其他',
+  ];
+  const languages = ['國語', '粵語', '韓語', '日語', '英語'];
+  final now = DateTime.now().year;
+  return [
+    ('類型', types),
+    (
+      '地區',
+      [
+        for (final area in areas)
+          legacy(area, '/area/${Uri.encodeComponent(area)}'),
+      ],
+    ),
+    (
+      '語言',
+      [
+        for (final lang in languages)
+          legacy(lang, '/lang/${Uri.encodeComponent(lang)}'),
+      ],
+    ),
+    (
+      '年份',
+      [
+        for (var year = now + 1; year >= 2000; year--)
+          legacy('$year', '/year/$year'),
+      ],
+    ),
+    (
+      '排序',
+      [
+        legacy('時間', '/by/time'),
+        legacy('人氣', '/by/hits'),
+        legacy('評分', '/by/score'),
+      ],
+    ),
+  ];
 }
 
 /// ppnix 排序與篩選 (Chen 2026-12-21 screenshots): 電影 and
@@ -4276,6 +4408,14 @@ const _extractCardsJs = r"""
     // 2026-12-21: 電視劇 titles showed the year/episode badge).
     if (host === 'ppnix.com' || host.endsWith('.ppnix.com')) {
       return /^\/tw\/(movie|tv)\/\d+\.html$/.test(path);
+    }
+    // 123Kubo works: /play/{cuid}/{episode}, /detail/{cuid},
+    // legacy /vod/{id}.html and /play/{id}-{line}-{ep}.html;
+    // nav/filter listings (/movie, /series, /show/…) never count
+    // as foreign work links when climbing to the card container.
+    if (host === '123kubo.net' || host.endsWith('.123kubo.net')) {
+      return /^\/(play\/[a-z][a-z0-9]{19,31}(\/\d{1,5})?|detail\/[a-z][a-z0-9]{19,31}|vod\/\d+\.html|play\/\d+-\d+-\d+\.html)\/?$/
+        .test(path);
     }
     // MacCMS listing shapes (huaduys subcategory type links,
     // Chen 2026-12-21) are categories, never works.
@@ -6443,6 +6583,11 @@ class _HumanVerificationCatalogViewState
     if (widget.sourceId == 'ppnix') {
       await _showPpnixFilters();
       return;
+    }
+    if (widget.sourceId == '123kubo') {
+      // Deterministic evidenced options for the selected chip;
+      // picking one loads that filtered listing in the WebView.
+      _filterGroups = verificationKuboFilterGroups(_selectedCategory);
     }
     final picked = await showModalBottomSheet<HumanVerificationCategory>(
       context: context,
@@ -9000,6 +9145,7 @@ class _HumanVerificationCatalogViewState
             },
             trailing:
                 widget.sourceId == 'ppnix' ||
+                    widget.sourceId == '123kubo' ||
                     (widget.sourceId == 'huaduys' && _filterGroups.isNotEmpty)
                 ? Padding(
                     padding: const EdgeInsets.only(right: 12),

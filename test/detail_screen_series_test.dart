@@ -428,6 +428,8 @@ void main() {
       'xykk',
       'ppnix',
       'gimyai',
+      '123kubo',
+      'maple',
     };
     for (final id in supported) {
       expect(supportsNativeSeriesSeasons(id), isTrue, reason: id);

@@ -893,6 +893,38 @@ void main() {
     expect(normalizedDramaCategory('gimyai', '動畫'), '動漫');
     expect(SourceSite.byId('gimyai').name, 'gimyai劇迷');
     expect(SourceSite.byId('gimyai').contentKind, SourceContentKind.normal);
+    // maple 楓林網 (Chen 2026-12-21): nav categories in site
+    // order; 倫理片/首頁/最近更新 and subtype/filter values never
+    // chip, and subtype rows normalize to their chip category.
+    for (final chip in ['電視劇', '電影', '綜藝', '動漫']) {
+      expect(suppressedCategoryChip('maple', chip), isFalse, reason: chip);
+      expect(normalizedDramaCategory('maple', chip), chip, reason: chip);
+    }
+    for (final chip in [
+      '倫理片',
+      '首頁',
+      '最近更新',
+      '陸劇',
+      '泰劇',
+      '劇情片',
+      '動畫片',
+      '日韓綜藝',
+      '國產動漫',
+      '大陸',
+      '2026',
+      '楓林網',
+    ]) {
+      expect(suppressedCategoryChip('maple', chip), isTrue, reason: chip);
+    }
+    expect(normalizedDramaCategory('maple', '陸劇'), '電視劇');
+    expect(normalizedDramaCategory('maple', '劇情片'), '電影');
+    expect(normalizedDramaCategory('maple', '日韓綜藝'), '綜藝');
+    expect(normalizedDramaCategory('maple', '國產動漫'), '動漫');
+    expect(normalizedDramaCategory('maple', '動畫'), '動漫');
+    expect(normalizedDramaCategory('maple', '倫理片'), '');
+    expect(SourceSite.byId('maple').name, '楓林網');
+    expect(SourceSite.byId('maple').contentKind, SourceContentKind.normal);
+    expect(SourceSite.byId('maple').pagedSearch, isTrue);
     // huaduys: only the five Chen categories chip (2026-12-20).
     for (final chip in ['中文字幕', '無字幕', '國產', '動漫', '歐美']) {
       expect(suppressedCategoryChip('huaduys', chip), isFalse, reason: chip);
@@ -927,7 +959,25 @@ void main() {
     expect(categoryName('动漫', source: 'hongguo'), '動漫');
     expect(categoryName('動畫', source: 'hongguo'), '動漫');
     expect(categoryName('日本動畫', source: 'ikanbot'), '日本動畫');
-    for (final id in ['ppnix', 'gimyai']) {
+    // 123Kubo (Chen 2026-12-21): site nav 電影/電視劇/綜藝/動漫
+    // only; 首頁/排行/留言 and subtype/filter values never chip,
+    // subtype rows normalize to their chip category, 動畫→動漫.
+    for (final chip in ['電影', '電視劇', '綜藝', '動漫']) {
+      expect(suppressedCategoryChip('123kubo', chip), isFalse, reason: chip);
+      expect(normalizedDramaCategory('123kubo', chip), chip, reason: chip);
+    }
+    for (final chip in [
+      '首頁', '排行', '留言', '陸劇', '動作片', '科幻片', '日韓動漫',
+      '大陸', '國語', '2026', '123Kubo', '酷播', '短劇',
+    ]) {
+      expect(suppressedCategoryChip('123kubo', chip), isTrue, reason: chip);
+    }
+    expect(normalizedDramaCategory('123kubo', '陸劇'), '電視劇');
+    expect(normalizedDramaCategory('123kubo', '動作片'), '電影');
+    expect(normalizedDramaCategory('123kubo', '日韓動漫'), '動漫');
+    expect(normalizedDramaCategory('123kubo', '動畫'), '動漫');
+    expect(SourceSite.byId('123kubo').name, '123Kubo');
+    for (final id in ['ppnix', 'gimyai', '123kubo']) {
       expect(
         SourceSite.byId(id).contentKind,
         SourceContentKind.normal,

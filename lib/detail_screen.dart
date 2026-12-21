@@ -74,7 +74,10 @@ class _DetailScreenState extends State<DetailScreen> {
   /// load seasons in the background after the detail is shown;
   /// official season relations （紅果 etc.) stay concurrent.
   bool _seasonsAfterDetail(String source) =>
-      source == 'ppnix' || source == 'gimyai';
+      source == 'ppnix' ||
+      source == 'gimyai' ||
+      source == '123kubo' ||
+      source == 'maple';
 
   /// Whether a season-lookup failure is worth showing. A movie or
   /// single-episode work without a season marker has no seasons to
@@ -517,8 +520,16 @@ class _DetailScreenState extends State<DetailScreen> {
     // HTTP 403). Resolve playback inside the in-app WebView instead,
     // where the user passes that verification personally.
     if (sourceNeedsHumanVerification(detail.drama.source)) {
-      final detailUrl = humanVerificationConfigs[detail.drama.source]!
+      var detailUrl = humanVerificationConfigs[detail.drama.source]!
           .detailUrl(detail.drama.sourceId);
+      // 123Kubo episodes are /play/{id}/{episode} addresses: play
+      // the selected episode, not always episode 1.
+      if (detail.drama.source == '123kubo') {
+        final pageUrl = '${episodes[index].raw['pageUrl'] ?? ''}';
+        if (pageUrl.startsWith('https://123kubo.net/play/')) {
+          detailUrl = pageUrl;
+        }
+      }
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => HumanVerificationBrowseScreen(
