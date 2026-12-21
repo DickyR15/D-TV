@@ -210,9 +210,10 @@ bool suppressedCategoryChip(String source, String displayName) {
     // site order; 類型/地區/年份 are 排序與篩選 options, and
     // 首頁/排行 never chip.
     'gimyai': {'電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇'},
-    // 123Kubo (Chen 2026-12-21): site nav 電影/電視劇/綜藝/動漫；
-    // 類型/地區/語言/年份 are 排序與篩選 options, 首頁/排行 never chip.
-    '123kubo': {'電影', '電視劇', '綜藝', '動漫'},
+    // 123Kubo (Chen 2026-12-21 device paths): 短劇/電影/AI劇集/
+    // 劇集/綜藝/動漫/紀錄片/其他； 類型/地區/語言/年份 are 排序與
+    // 篩選 options, 首頁/排行 never chip.
+    '123kubo': {'短劇', '電影', 'AI劇集', '劇集', '綜藝', '動漫', '紀錄片', '其他'},
     // maple 楓林網 (Chen 2026-12-21): nav categories in site
     // order; 倫理片 excluded, subcategories in 排序與篩選.
     'maple': {'電視劇', '電影', '綜藝', '動漫'},
@@ -902,6 +903,8 @@ class CatalogBrowser {
                       'gimyai',
                       '123kubo',
                       'maple',
+                      'xmorex',
+                      'sex8zy',
                     }.contains(source))
             ? await repository.catalogWithSort(
                 source,
@@ -918,6 +921,8 @@ class CatalogBrowser {
                       'gimyai',
                       '123kubo',
                       'maple',
+                      'xmorex',
+                      'sex8zy',
                     }.contains(source)
                     ? filters
                     : const {},

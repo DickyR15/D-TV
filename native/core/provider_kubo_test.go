@@ -16,9 +16,11 @@ import (
 // stays pending Chen's device verification.
 
 func TestKuboCategoriesNavOrder(t *testing.T) {
-	// Site nav 電影/劇集/綜藝/動漫 (legacy) with current 電視劇
-	// titles; 首頁/排行/留言 are not categories, 動畫 never shows.
-	want := []string{"電影", "電視劇", "綜藝", "動漫"}
+	// Chen's 2026-12-21 device paths in order: /browse （全部 host
+	// chip) /short /movie /ai /series /variety /anime /doc
+	// /browse?g=other. The guessed 電視劇 chip is gone (/series is
+	// 劇集）; 首頁/排行/留言 are not categories, 動畫 never shows.
+	want := []string{"短劇", "電影", "AI劇集", "劇集", "綜藝", "動漫", "紀錄片", "其他"}
 	categories := generalNewCategories(sourceKubo)
 	if len(categories) != len(want) {
 		t.Fatalf("kubo categories = %v", categories)
@@ -32,7 +34,7 @@ func TestKuboCategoriesNavOrder(t *testing.T) {
 			t.Fatalf("kubo category id %q invalid", categories[index].ID)
 		}
 	}
-	for _, bogus := range []string{"首頁", "排行", "留言", "短劇", "陸劇", "動畫", "bogus"} {
+	for _, bogus := range []string{"首頁", "排行", "留言", "電視劇", "陸劇", "動畫", "bogus"} {
 		if validGeneralNewCategory(sourceKubo, bogus) {
 			t.Fatalf("kubo accepted non-menu category %q", bogus)
 		}
@@ -49,8 +51,8 @@ func TestKuboCategoriesNavOrder(t *testing.T) {
 	}
 	engine := &nativeEngine{}
 	all, err := engine.nativeCategories(context.Background(), sourceKubo, false)
-	if err != nil || len(all) != 5 || all[0].Name != "全部" ||
-		all[1].Name != "電影" || all[4].Name != "動漫" {
+	if err != nil || len(all) != 9 || all[0].Name != "全部" ||
+		all[1].Name != "短劇" || all[8].Name != "其他" {
 		t.Fatalf("kubo native categories = %v err=%v", all, err)
 	}
 	for alias, wantSource := range map[string]string{
@@ -83,9 +85,10 @@ func TestKuboCategoriesNavOrder(t *testing.T) {
 }
 
 func TestKuboFilterGroups(t *testing.T) {
-	// Site filter order 類型/地區/語言/年份/排序 for every chip;
-	// only evidenced values are offered.
-	for _, category := range []string{"", "movie", "tv", "variety", "anime"} {
+	// Site filter order 類型/地區/語言/年份/排序 only where filter
+	// shapes are evidenced; 短劇/AI劇集/紀錄片/其他/全部 offer no
+	// guessed parameters.
+	for _, category := range []string{"movie", "series", "variety", "anime"} {
 		groups := generalNewFilterGroups(sourceKubo, category)
 		wantNames := []string{"類型", "地區", "語言", "年份", "排序"}
 		if len(groups) != len(wantNames) {
@@ -96,6 +99,11 @@ func TestKuboFilterGroups(t *testing.T) {
 				t.Fatalf("kubo %q group %d = %q, want %q",
 					category, index, groups[index].Name, name)
 			}
+		}
+	}
+	for _, category := range []string{"", "short", "ai", "doc", "other"} {
+		if groups := generalNewFilterGroups(sourceKubo, category); len(groups) != 0 {
+			t.Fatalf("kubo %q guessed filter groups = %v", category, groups)
 		}
 	}
 	movieTypes := kuboFilterGroups("movie")[0].Options
@@ -134,32 +142,41 @@ func TestKuboCatalogURLs(t *testing.T) {
 		filters  map[string]string
 		want     []string
 	}{
-		{1, "", "", nil, []string{"https://123kubo.net/"}},
+		{1, "", "", nil, []string{"https://123kubo.net/browse"}},
 		{1, "movie", "", nil, []string{
 			"https://123kubo.net/movie",
 			"https://123kubo.net/show/1.html",
 		}},
-		{1, "tv", "", map[string]string{"area": "韓國"}, []string{
+		{1, "series", "", map[string]string{"area": "韓國"}, []string{
 			"https://123kubo.net/series?area=kr",
 			"https://123kubo.net/show/2/area/%E9%9F%93%E5%9C%8B.html",
 		}},
 		// Unmapped area: current route omitted, legacy carries it.
-		{1, "tv", "", map[string]string{"area": "臺灣"}, []string{
+		{1, "series", "", map[string]string{"area": "臺灣"}, []string{
 			"https://123kubo.net/show/2/area/%E8%87%BA%E7%81%A3.html",
 		}},
 		// 類型 id: legacy only.
-		{2, "tv", "", map[string]string{"type": "21", "lang": "國語"}, []string{
+		{2, "series", "", map[string]string{"type": "21", "lang": "國語"}, []string{
 			"https://123kubo.net/show/21/lang/%E5%9C%8B%E8%AA%9E/page/2.html",
 		}},
 		// 科幻 genre slug: current only.
 		{1, "movie", "", map[string]string{"type": "scifi", "year": "2020"}, []string{
 			"https://123kubo.net/movie?genre=scifi&year=2020",
 		}},
-		// 綜藝/動漫: evidenced legacy first, guessed current last.
+		// 綜藝/動漫: Chen's current path first, legacy fallback.
 		{1, "variety", "", nil, []string{
-			"https://123kubo.net/show/3.html",
 			"https://123kubo.net/variety",
+			"https://123kubo.net/show/3.html",
 		}},
+		{1, "short", "", nil, []string{"https://123kubo.net/short"}},
+		{2, "ai", "", nil, []string{"https://123kubo.net/ai?page=2"}},
+		{1, "doc", "", nil, []string{"https://123kubo.net/doc"}},
+		{3, "other", "", nil, []string{
+			"https://123kubo.net/browse?g=other&page=3",
+		}},
+		// Stored filters on a no-filter-shape chip are ignored.
+		{1, "short", "", map[string]string{"area": "韓國", "by": "hits"},
+			[]string{"https://123kubo.net/short"}},
 		{3, "anime", "", map[string]string{"by": "hits", "year": "2021"}, []string{
 			"https://123kubo.net/show/4/year/2021/by/hits/page/3.html",
 		}},
@@ -168,8 +185,8 @@ func TestKuboCatalogURLs(t *testing.T) {
 		}},
 		// A stored type from another chip is ignored.
 		{1, "variety", "", map[string]string{"type": "6"}, []string{
-			"https://123kubo.net/show/3.html",
 			"https://123kubo.net/variety",
+			"https://123kubo.net/show/3.html",
 		}},
 	}
 	for _, tc := range cases {
@@ -183,7 +200,7 @@ func TestKuboCatalogURLs(t *testing.T) {
 
 func TestKuboParseCards(t *testing.T) {
 	body := `<html><body>
-<nav><a href="/movie">電影</a><a href="/series">電視劇</a>
+<nav><a href="/movie">電影</a><a href="/series">劇集</a>
 <a href="/show/6.html">動作片</a><a href="/">首頁</a></nav>
 <div class="card"><a href="/play/cmucxzwve00yppihrsjszd7zl/1">
 <img src="https://img.example.com/a.jpg" alt="一斬蒼穹">

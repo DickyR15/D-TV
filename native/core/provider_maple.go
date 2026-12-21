@@ -595,11 +595,19 @@ func parseMapleDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 					onlineDate = m
 				}
 			case "主演":
-				if len(names) > 0 {
-					if len(names) > 12 {
-						names = names[:12]
-					}
-					tags = append(tags, "主演："+strings.Join(cleanCastNames(names), "/"))
+				// Anchor names are the verified shape; a plain
+				// text row (MacCMS vod_actor rendered without
+				// search links) carries the names in the field
+				// value instead and must not read as no cast.
+				// siteCastTag applies the shared placeholder /
+				// length / limit rules the anchor path skipped.
+				castNames := names
+				if len(castNames) == 0 && value != "" {
+					castNames = splitSiteCastNames(value)
+				}
+				if tag := siteCastTag(castNames); tag != "" &&
+					!containsString(tags, tag) {
+					tags = append(tags, tag)
 				}
 			case "簡介", "简介":
 				if desc == "" {

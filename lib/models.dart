@@ -112,13 +112,10 @@ class SourceSite {
     '電視劇 · 短劇 · 電影 · 動漫 · 綜藝 · 漫劇',
   );
   // 2026-12-21 (Chen): 123Kubo 酷播；站名取站方標題品牌
-  // 「123Kubo 酷播」的前段，避免與其他酷播站混淆。分類照站方
-  // 導覽（電影/電視劇/綜藝/動漫），類型/地區/語言/年份在排序與篩選。
-  static const kubo = SourceSite(
-    '123kubo',
-    '123Kubo',
-    '電影 · 電視劇 · 綜藝 · 動漫',
-  );
+  // 「123Kubo 酷播」的前段，避免與其他酷播站混淆。分類照 Chen
+  // 2026-12-21 裝置路徑（短劇/電影/AI劇集/劇集/綜藝/動漫/紀錄片/
+  // 其他），類型/地區/語言/年份在排序與篩選。
+  static const kubo = SourceSite('123kubo', '123Kubo', '短劇 · 電影 · 劇集 · 動漫');
   // 2026-12-21 (Chen): description mirrors the site navigation
   // order; 倫理片 is excluded (adult content on a general
   // source) and 類型/劇情/地區/年份/語言/排序 live in 排序與篩選.
@@ -837,13 +834,13 @@ String normalizedDramaCategory(String source, String category) {
   // category; they are 排序與篩選 options, never chips.
   if (source == '123kubo') {
     const kuboSubtypes = {
-      '陸劇': '電視劇',
-      '韓劇': '電視劇',
-      '日劇': '電視劇',
-      '台劇': '電視劇',
-      '港劇': '電視劇',
-      '美劇': '電視劇',
-      '劇集': '電視劇',
+      '陸劇': '劇集',
+      '韓劇': '劇集',
+      '日劇': '劇集',
+      '台劇': '劇集',
+      '港劇': '劇集',
+      '美劇': '劇集',
+      '電視劇': '劇集',
       '動作片': '電影',
       '愛情片': '電影',
       '恐怖片': '電影',
@@ -862,7 +859,7 @@ String normalizedDramaCategory(String source, String category) {
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇', ''},
     'gimyai': {'電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇', ''},
-    '123kubo': {'電影', '電視劇', '綜藝', '動漫', ''},
+    '123kubo': {'短劇', '電影', 'AI劇集', '劇集', '綜藝', '動漫', '紀錄片', '其他', ''},
     'maple': {'電視劇', '電影', '綜藝', '動漫', ''},
   };
   final generalNewMenu = generalNewMenus[source];

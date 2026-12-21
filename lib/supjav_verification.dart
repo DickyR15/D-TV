@@ -75,9 +75,9 @@ class HumanVerificationConfig {
     if (searchUrlTemplate.isNotEmpty) {
       return searchUrlTemplate.replaceAll('{q}', encoded);
     }
-    return Uri.parse(
-      url,
-    ).replace(queryParameters: {'s': query.trim()}).toString();
+    return Uri.parse(url)
+        .replace(queryParameters: {'s': query.trim()})
+        .toString();
   }
 
   /// Detail page for [id]; an already-absolute address on the source
@@ -155,27 +155,32 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     detailUrlTemplate: 'https://www.ppnix.com/tw/{id}.html',
   ),
   // 123Kubo 酷播 (Chen 2026-12-21): the site Cloudflare-challenges
-  // the build network (403 "Just a moment..."), so it joins the
-  // WebView-internal path like ppnix — selecting it verifies
-  // directly, 全部站源 prompts, catalog returns to 瀏覽 in DTV
-  // poster format. Categories mirror the site navigation
-  // （電影/電視劇/綜藝/動漫）; 電影/電視劇 seeds are the indexed
-  // current-frontend routes (/movie, /series), 綜藝/動漫 seeds the
-  // indexed legacy /show/{3,4} listings, and the site's own nav
-  // links extracted inside the verified WebView replace them.
-  // Search is the indexed /search?wd= shape; detail is the play
-  // page itself (/play/{id}/1 carries 影片介紹 + 選集）.
+  // the build network (403 "Just a moment...", rechecked
+  // 2026-12-22), so it joins the WebView-internal path like
+  // ppnix — selecting it verifies directly, 全部站源 prompts,
+  // catalog returns to 瀏覽 in DTV poster format. Categories are
+  // Chen's own device paths in his order (/browse /short /movie
+  // /ai /series /variety /anime /doc /browse?g=other); the
+  // guessed 電影/電視劇/綜藝/動漫 set is gone (/series is 劇集）.
+  // Landing stays the site root so verification completes where
+  // Chen saw the loaded page; 全部 loads /browse. Search is the
+  // indexed /search?wd= shape; detail is the play page itself
+  // (/play/{id}/1 carries 影片介紹 + 選集）.
   '123kubo': HumanVerificationConfig(
     sourceId: '123kubo',
     name: '123Kubo',
     url: 'https://123kubo.net/',
     hosts: ['123kubo.net'],
     categories: [
-      HumanVerificationCategory('全部', 'https://123kubo.net/'),
+      HumanVerificationCategory('全部', 'https://123kubo.net/browse'),
+      HumanVerificationCategory('短劇', 'https://123kubo.net/short'),
       HumanVerificationCategory('電影', 'https://123kubo.net/movie'),
-      HumanVerificationCategory('電視劇', 'https://123kubo.net/series'),
-      HumanVerificationCategory('綜藝', 'https://123kubo.net/show/3.html'),
-      HumanVerificationCategory('動漫', 'https://123kubo.net/show/4.html'),
+      HumanVerificationCategory('AI劇集', 'https://123kubo.net/ai'),
+      HumanVerificationCategory('劇集', 'https://123kubo.net/series'),
+      HumanVerificationCategory('綜藝', 'https://123kubo.net/variety'),
+      HumanVerificationCategory('動漫', 'https://123kubo.net/anime'),
+      HumanVerificationCategory('紀錄片', 'https://123kubo.net/doc'),
+      HumanVerificationCategory('其他', 'https://123kubo.net/browse?g=other'),
     ],
     searchUrlTemplate: 'https://123kubo.net/search?wd={q}',
     detailUrlTemplate: 'https://123kubo.net/play/{id}/1',
@@ -347,9 +352,13 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // /zh-TW/uncensored; AI去碼 is the censored listing with
     // source=uc, verified live 2026-12-21 — seeding it at the
     // landing page loaded the 有碼 catalog under the AI去碼
-    // chip whenever extraction missed). 字幕/4K shapes are
-    // still unconfirmed, so they keep the landing seed and the
-    // extracted nav links replace them.
+    // chip whenever extraction missed). 字幕/4K seeds follow
+    // the reference implementations' /subtitle and /4k listing
+    // slugs (getav.co/zh, 2026-12-19 measured; getav.net is
+    // CF-walled from the build network so the zh-TW form is
+    // device-pending) instead of the landing page, which
+    // loaded the landing catalog under both chips; extracted
+    // nav links still replace them when harvest sees them.
     categories: [
       HumanVerificationCategory('有碼', 'https://getav.net/zh-TW/censored'),
       HumanVerificationCategory('無碼', 'https://getav.net/zh-TW/uncensored'),
@@ -357,8 +366,8 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
         'AI去碼',
         'https://getav.net/zh-TW/censored?source=uc&sort=latest&page=1',
       ),
-      HumanVerificationCategory('字幕', 'https://getav.net/zh-TW'),
-      HumanVerificationCategory('4K', 'https://getav.net/zh-TW'),
+      HumanVerificationCategory('字幕', 'https://getav.net/zh-TW/subtitle'),
+      HumanVerificationCategory('4K', 'https://getav.net/zh-TW/4k'),
     ],
     // Untested shapes; detail /zh-TW/videos/{番號} per Chen.
     searchUrlTemplate: 'https://getav.net/zh-TW/search?q={q}',
@@ -425,24 +434,49 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
   'huaduys': HumanVerificationConfig(
     sourceId: 'huaduys',
     name: 'huaduys',
-    url: 'https://skbf.huaduys.vip/',
-    // The site mirrors across TLDs: landing on the .vip mirror,
-    // its logo/nav/work cards point at the .com domain (Chen
-    // 2026-12-21 screenshot); both are the same site.
-    hosts: ['huaduys.vip', 'huaduys.com'],
+    // feifeicms/stui site whose live domain family is .org
+    // (reference spiders + 2026-12-22 probe: www/rb/hd
+    // .huaduys.org answer 200 with the stui catalog; the .vip
+    // mirror Chen landed on answers 403 from the build network
+    // and its MacCMS index.php shapes never existed here, so
+    // categories vanished and playback had no line). The .vip/
+    // .com mirrors stay allowlisted for saved cards; the seed
+    // and templates use the verified .org shapes.
+    url: 'https://www.huaduys.org/',
+    hosts: ['huaduys.org', 'huaduys.vip', 'huaduys.com'],
     // Chen 2026-12-20 screenshot: only 中文字幕/無字幕/國產/動漫/
-    // 歐美， in site order. Seed URLs point at the landing listing;
-    // extracted nav links replace them (allowlist-filtered in
-    // verificationSiteCategories).
+    // 歐美， in site order. Category addresses verified live
+    // 2026-12-22: /vodtype/<slug>.html; subcategories are
+    // /vodshow/<slug>-----------.html filter listings.
     categories: [
-      HumanVerificationCategory('中文字幕', 'https://skbf.huaduys.vip/'),
-      HumanVerificationCategory('無字幕', 'https://skbf.huaduys.vip/'),
-      HumanVerificationCategory('國產', 'https://skbf.huaduys.vip/'),
-      HumanVerificationCategory('動漫', 'https://skbf.huaduys.vip/'),
-      HumanVerificationCategory('歐美', 'https://skbf.huaduys.vip/'),
+      HumanVerificationCategory(
+        '中文字幕',
+        'https://www.huaduys.org/vodtype/zhongwenzimu.html',
+      ),
+      HumanVerificationCategory(
+        '無字幕',
+        'https://www.huaduys.org/vodtype/wuzimu.html',
+      ),
+      HumanVerificationCategory(
+        '國產',
+        'https://www.huaduys.org/vodtype/guochan.html',
+      ),
+      HumanVerificationCategory(
+        '動漫',
+        'https://www.huaduys.org/vodtype/dongman.html',
+      ),
+      HumanVerificationCategory(
+        '歐美',
+        'https://www.huaduys.org/vodtype/oumei.html',
+      ),
     ],
-    searchUrlTemplate: 'https://skbf.huaduys.vip/search?q={q}',
-    detailUrlTemplate: 'https://skbf.huaduys.vip/video/{id}',
+    searchUrlTemplate:
+        'https://www.huaduys.org/vodsearch/-------------.html?wd={q}',
+    // Verified detail shape /voddetail<id>.html (no slash);
+    // the old index.php/vod/detail/id/{id}.html guess never
+    // existed on this site, so saved huaduys works reopened
+    // onto a generic page and could not play.
+    detailUrlTemplate: 'https://www.huaduys.org/voddetail{id}.html',
   ),
   'xo': HumanVerificationConfig(
     sourceId: 'xo',

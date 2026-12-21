@@ -696,6 +696,24 @@ type ikanbotDetailPage struct {
 	finalURL  string
 }
 
+// ikanbotSiteCastTag extracts 主演 names from the detail meta rows:
+// alias / year / area / "導演/主演,主演" (verified live 2026-12-22).
+// Only the exact evidenced shape qualifies — at least four rows and
+// a slash+comma last row — so a differently-shaped meta block can
+// never invent a cast list.
+func ikanbotSiteCastTag(meta []string) string {
+	if len(meta) < 4 {
+		return ""
+	}
+	last := strings.TrimSpace(meta[len(meta)-1])
+	slash := strings.Index(last, "/")
+	if slash < 0 || (!strings.Contains(last[slash:], ",") &&
+		!strings.Contains(last[slash:], "，")) {
+		return ""
+	}
+	return siteCastTag(splitSiteCastNames(last[slash+1:]))
+}
+
 // fetchIkanbotDetailPage parses title, cover candidates and matching
 // metadata (year/tags/category) without touching playback lines.
 func (d *Downloader) fetchIkanbotDetailPage(ctx context.Context, sourceID string) (ikanbotDetailPage, error) {
@@ -791,6 +809,14 @@ func (d *Downloader) fetchIkanbotDetailPage(ctx context.Context, sourceID string
 		if strings.Contains(v, "/") {
 			tags = append(tags, truncate(v, 64))
 		}
+	}
+	// Site 主演 (verified live 2026-12-22, 8/8 detail pages): the
+	// last h3.meta row is unlabeled "導演,導演/主演,主演,…" — no
+	// 主演 label exists anywhere on the page. Actors are the
+	// comma list after the first slash; they ride the shared
+	// 主演 tag for the TMDB→豆瓣→站方 cast fallback.
+	if tag := ikanbotSiteCastTag(meta); tag != "" {
+		tags = append(tags, tag)
 	}
 	description := strings.Join(meta, " · ")
 	if d.bundledSourceModuleEnabled(sourceIkanBot) {

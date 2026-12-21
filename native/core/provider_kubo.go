@@ -7,10 +7,16 @@ package core
 //
 // Evidence level: fixture-tested only. The build VM's egress is
 // Cloudflare-challenged by the site (403 "Just a moment...",
-// 2026-12-21), so nothing here was verified against the live
-// site from this network; shapes below come from search-indexed
-// site pages (crawled 2026-10, i.e. ~60-90 days before this
-// change). Two URL generations coexist in the index:
+// rechecked 2026-12-22 on / and /browse: HTTP 403 challenge
+// page, i.e. blocked at the HTTP/verification layer, not DNS or
+// TLS), so nothing here was verified against the live site from
+// this network. Category paths are Chen's own 2026-12-21 list
+// from his device (/browse /short /movie /ai /series /variety
+// /anime /doc /browse?g=other, in that order); names 電影/劇集/
+// 動漫/AI劇集 come from his screenshot nav and indexed page
+// titles, 短劇/綜藝/紀錄片/其他 are the paths' own labels and
+// stay device-unverified. Other shapes come from search-indexed
+// site pages (crawled 2026-10). Two URL generations coexist:
 //   - current frontend: /movie （電影）, /series （電視劇， filters
 //     ?area=cn|kr&lang=zh|ko|yue&year=YYYY), /search?wd=…,
 //     play /play/{cuid}/{episode} with 選集/換一條線 loaded by
@@ -42,28 +48,61 @@ import (
 	"time"
 )
 
-// kuboCategories mirrors the site navigation （電影/劇集/綜藝/動漫
-// in the legacy nav, 電視劇 in current page titles; display
-// 電視劇 and 動漫， never 動畫）. 首頁/排行 are not categories;
-// the host 全部 chip is the site home aggregate. Subtypes
-// （陸劇/動作片…) live in 排序與篩選， never in the chip row.
+// kuboCategories mirrors Chen's 2026-12-21 device category paths
+// in his order: /browse （全部， the host chip) /short /movie /ai
+// /series /variety /anime /doc /browse?g=other. The guessed
+// 電影/電視劇/綜藝/動漫 set is gone: /series is 劇集 (indexed page
+// title + screenshot nav), and 短劇/AI劇集/紀錄片/其他 are real
+// chips now. Subtypes （陸劇/動作片…) live in 排序與篩選， never in
+// the chip row; display 動漫， never 動畫.
 func kuboCategories() []nativeCategory {
 	return []nativeCategory{
+		{ID: "short", Name: "短劇"},
 		{ID: "movie", Name: "電影"},
-		{ID: "tv", Name: "電視劇"},
+		{ID: "ai", Name: "AI劇集"},
+		{ID: "series", Name: "劇集"},
 		{ID: "variety", Name: "綜藝"},
 		{ID: "anime", Name: "動漫"},
+		{ID: "doc", Name: "紀錄片"},
+		{ID: "other", Name: "其他"},
 	}
 }
 
+// kuboCategoryPath is the current-frontend listing path Chen
+// supplied per category ("" = 全部 = /browse).
+func kuboCategoryPath(category string) string {
+	switch category {
+	case "", "browse":
+		return "/browse"
+	case "short":
+		return "/short"
+	case "movie":
+		return "/movie"
+	case "ai":
+		return "/ai"
+	case "series":
+		return "/series"
+	case "variety":
+		return "/variety"
+	case "anime":
+		return "/anime"
+	case "doc":
+		return "/doc"
+	case "other":
+		return "/browse?g=other"
+	}
+	return ""
+}
+
 // Legacy MacCMS type ids behind the semantic category ids
-// (indexed: /show/1 電影， /show/2 電視劇， /show/3 綜藝，
-// /show/4 動漫）.
+// (indexed: /show/1 電影， /show/2 劇集， /show/3 綜藝，
+// /show/4 動漫）. 短劇/AI劇集/紀錄片/其他 have no evidenced legacy
+// id and never guess one.
 func kuboCategoryTypeID(category string) string {
 	switch category {
 	case "movie":
 		return "1"
-	case "tv":
+	case "series":
 		return "2"
 	case "variety":
 		return "3"
@@ -78,11 +117,9 @@ func kuboCategoryTypeID(category string) string {
 // 戰爭片/紀錄片/微電影/動漫片/倫理片）. Only values evidenced in
 // indexed site URLs are offered （動作片6/愛情片8/恐怖片10/劇情片11
 // legacy ids, 科幻片 as the current genre=scifi slug, 港劇14/
-// 日劇16/陸劇21, 日韓動漫33); unevidenced subtype ids/slugs
-// （喜劇/戰爭/紀錄/微電影/動漫片/倫理， 韓劇/台劇/美劇， 綜藝 subtypes,
-// 動漫 themes) are not offered, so a selection can never load a
-// wrong listing under a guessed value — 韓劇/台劇/美劇 remain
-// reachable through the 地區 filter. 綜藝 offers only 全部.
+// 日劇16/陸劇21, 日韓動漫33); unevidenced subtype ids/slugs are
+// not offered, so a selection can never load a wrong listing
+// under a guessed value.
 func kuboTypesFor(category string) [][2]string {
 	switch category {
 	case "movie":
@@ -90,7 +127,7 @@ func kuboTypesFor(category string) [][2]string {
 			{"6", "動作片"}, {"8", "愛情片"}, {"scifi", "科幻片"},
 			{"10", "恐怖片"}, {"11", "劇情片"},
 		}
-	case "tv":
+	case "series":
 		return [][2]string{
 			{"21", "陸劇"}, {"14", "港劇"}, {"16", "日劇"},
 		}
@@ -129,12 +166,17 @@ func kuboYearGroup() catalogFilterGroup {
 	return catalogFilterGroup{ID: "year", Name: "年份", Options: options}
 }
 
-// kuboFilterGroups returns the 排序與篩選 groups for one
-// category ("" = 全部 uses the 電影 groups, the first navigation
-// entry; a filtered 全部 loads the 電影 listing).
+// kuboFilterGroups returns the 排序與篩選 groups for one category.
+// Only categories with evidenced filter shapes offer groups
+// （電影/劇集 current+legacy, 綜藝/動漫 legacy); 短劇/AI劇集/紀錄片/
+// 其他/全部 offer none rather than guessed parameters that could
+// load a wrong listing — their site filter rows are
+// device-unverified (Cloudflare wall from here).
 func kuboFilterGroups(category string) []catalogFilterGroup {
-	if category == "" {
-		category = "movie"
+	switch category {
+	case "movie", "series", "variety", "anime":
+	default:
+		return nil
 	}
 	return []catalogFilterGroup{
 		generalNewFilterGroup("type", "類型", kuboTypesFor(category)...),
@@ -170,6 +212,9 @@ func kuboCatalogURLs(page int, category, query string, filters map[string]string
 		}
 		return urls
 	}
+	if kuboCategoryPath(category) == "" {
+		category = ""
+	}
 	area := strings.TrimSpace(filters["area"])
 	if area != "" && !containsString(kuboAreas, area) {
 		area = ""
@@ -200,9 +245,6 @@ func kuboCatalogURLs(page int, category, query string, filters map[string]string
 				if _, err := strconv.Atoi(selected); err == nil {
 					typeID = selected
 				} else {
-					// Current-frontend genre slug （科幻片
-					// genre=scifi); the legacy route cannot
-					// express it.
 					genreSlug = selected
 				}
 				typeSelected = true
@@ -210,54 +252,31 @@ func kuboCatalogURLs(page int, category, query string, filters map[string]string
 			}
 		}
 	}
+	// Categories without an evidenced filter shape ignore filter
+	// selections entirely: the plain Chen path is the listing.
+	if kuboFilterGroups(category) == nil {
+		area, lang, by, year = "", "", "", ""
+		typeSelected, genreSlug = false, ""
+		typeID = kuboCategoryTypeID(category)
+	}
 	filtered := area != "" || lang != "" || by != "" || year != "" ||
 		typeSelected
-	if category == "" && !filtered {
-		// 全部 with no filter is the site home aggregate; it has
-		// no pager, so later pages walk the 電視劇 listing.
-		if page == 1 {
-			return []string{base + "/"}
-		}
-		category = "tv"
-		typeID = kuboCategoryTypeID(category)
-	}
-	if typeID == "" {
-		category = "movie"
-		typeID = kuboCategoryTypeID(category)
-	}
 
-	// Legacy /show/{type}/… route expresses every filter.
-	legacy := base + "/show/" + typeID
-	if area != "" {
-		legacy += "/area/" + url.PathEscape(area)
-	}
-	if lang != "" {
-		legacy += "/lang/" + url.PathEscape(lang)
-	}
-	if year != "" {
-		legacy += "/year/" + year
-	}
-	if by != "" {
-		legacy += "/by/" + by
-	}
-	if page > 1 {
-		legacy += "/page/" + pageText
-	}
-	legacy += ".html"
-
-	// Current-frontend route. It cannot express 類型/排序， and
-	// only evidenced area/lang codes ride it; when it cannot
-	// express the whole selection it is omitted so the filtered
-	// request cannot degrade to an unfiltered listing.
+	// Current-frontend route (Chen's paths). It cannot express
+	// 類型/排序， and only evidenced area/lang codes ride it; when
+	// it cannot express the whole selection it is omitted so the
+	// filtered request cannot degrade to an unfiltered listing.
 	current := ""
-	route := map[string]string{
-		"movie": "/movie", "tv": "/series",
-		"variety": "/variety", "anime": "/anime",
-	}[category]
-	if route != "" && (!typeSelected || genreSlug != "") && by == "" &&
+	if (!typeSelected || genreSlug != "") && by == "" &&
 		(area == "" || kuboAreaCodes[area] != "") &&
 		(lang == "" || kuboLanguageCodes[lang] != "") {
+		route := kuboCategoryPath(category)
 		params := url.Values{}
+		if strings.Contains(route, "?") {
+			parts := strings.SplitN(route, "?", 2)
+			route = parts[0]
+			params, _ = url.ParseQuery(parts[1])
+		}
 		if genreSlug != "" {
 			params.Set("genre", genreSlug)
 		}
@@ -279,25 +298,51 @@ func kuboCatalogURLs(page int, category, query string, filters map[string]string
 		}
 	}
 	if genreSlug != "" && current != "" {
-		// Only the current route expresses the genre slug; the
-		// legacy listing would be the unfiltered category.
 		return []string{current}
 	}
-	switch category {
-	case "movie", "tv":
-		// Current routes evidenced (/movie, /series).
-		if current != "" {
-			return []string{current, legacy}
+	if !filtered {
+		// Plain category listing: Chen's path first, evidenced
+		// legacy listing as fallback where one exists.
+		urls := []string{current}
+		if typeID != "" {
+			legacy := base + "/show/" + typeID
+			if page > 1 {
+				legacy += "/page/" + pageText
+			}
+			urls = append(urls, legacy+".html")
 		}
-		return []string{legacy}
-	default:
-		// 綜藝/動漫 current paths unconfirmed: legacy first,
-		// guessed current route only as a later fallback.
-		if current != "" {
-			return []string{legacy, current}
-		}
-		return []string{legacy}
+		return urls
 	}
+	// Filtered: the legacy /show/{type}/… route expresses every
+	// filter; the current route rides first only when it can
+	// express the whole selection.
+	if typeID == "" {
+		if current != "" {
+			return []string{current}
+		}
+		return []string{base + kuboCategoryPath(category)}
+	}
+	legacy := base + "/show/" + typeID
+	if area != "" {
+		legacy += "/area/" + url.PathEscape(area)
+	}
+	if lang != "" {
+		legacy += "/lang/" + url.PathEscape(lang)
+	}
+	if year != "" {
+		legacy += "/year/" + year
+	}
+	if by != "" {
+		legacy += "/by/" + by
+	}
+	if page > 1 {
+		legacy += "/page/" + pageText
+	}
+	legacy += ".html"
+	if current != "" {
+		return []string{current, legacy}
+	}
+	return []string{legacy}
 }
 
 // kuboHasNextPage reads pagination from the site's own next

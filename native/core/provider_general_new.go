@@ -123,7 +123,13 @@ func generalNewCategories(source string) []nativeCategory {
 // current source needs a mapping; retired sources never reach
 // here (retiredCatalogSource fails them first).
 func generalNewNormalizeCategory(source, category string) string {
-	return strings.TrimSpace(category)
+	category = strings.TrimSpace(category)
+	// 123Kubo's guessed 電視劇 chip id from the first build maps to
+	// the site's real 劇集 listing (/series, Chen 2026-12-21).
+	if canonicalProviderSource(source) == sourceKubo && category == "tv" {
+		return "series"
+	}
+	return category
 }
 
 func validGeneralNewCategory(source, category string) bool {
@@ -451,7 +457,8 @@ func generalNewChunkCategory(source, chunk string) string {
 		"連續劇": {"連續劇", "连续剧"}, "劇集": {"劇集", "剧集"},
 		"綜藝": {"綜藝", "综艺"}, "動漫": {"動漫", "动漫", "動畫", "动画"},
 		"紀錄片": {"紀錄片", "纪录片"}, "短劇": {"短劇", "短剧"}, "音樂": {"音樂", "音乐"},
-		"漫劇": {"漫劇", "漫剧", "AI短劇", "AI漫劇"},
+		"漫劇":   {"漫劇", "漫剧", "AI短劇", "AI漫劇"},
+		"AI劇集": {"AI劇集", "AI剧集", "AI短劇", "AI漫劇"},
 	}
 	for _, item := range generalNewCategories(source) {
 		for _, alias := range aliases[item.Name] {
@@ -912,6 +919,42 @@ func (d *Downloader) fetchGeneralNewDetail(ctx context.Context, source, id strin
 	return Drama{}, nil, fmt.Errorf("%s 作品詳情讀取失敗：%w", generalNewName(source), lastErr)
 }
 
+// generalNewSiteCastTag extracts the site's own 主演 list from a
+// detail page. ppnix links each actor (/casts/{name}--.html inside
+// the 主演/Casts product-excerpt row, verified live 2026-12-22);
+// 123Kubo legacy details carry a plain 主演：a b c / a,b row before
+// 分類/簡介 (search-indexed pages). Placeholder values （未知/內詳）
+// never become cast members.
+func generalNewSiteCastTag(source, body string) string {
+	if source == sourcePPNix {
+		row := regexp.MustCompile(
+			`(?is)(?:主演|Casts?)[：:]\s*<span>(.*?)</span>`).
+			FindStringSubmatch(body)
+		if len(row) > 1 {
+			var names []string
+			for _, anchor := range regexp.MustCompile(
+				`(?is)<a\b[^>]*>([^<]+)</a>`).
+				FindAllStringSubmatch(row[1], -1) {
+				names = append(names, adultClean(anchor[1]))
+			}
+			if tag := siteCastTag(names); tag != "" {
+				return tag
+			}
+		}
+	}
+	match := regexp.MustCompile(
+		`(?is)(?:主演|演員|演员)[：:]\s*(.*?)(?:<br|</p>|</div>|</li>|分類[：:]|分类[：:]|導演[：:]|导演[：:]|簡介[：:]|简介[：:]|劇情簡介|剧情简介)`).
+		FindStringSubmatch(body)
+	if len(match) < 2 {
+		return ""
+	}
+	text := adultClean(match[1])
+	if len([]rune(text)) > 200 {
+		text = string([]rune(text)[:200])
+	}
+	return siteCastTag(splitSiteCastNames(text))
+}
+
 func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, error) {
 	source = canonicalProviderSource(source)
 	if source == sourceGimyAI {
@@ -1002,6 +1045,14 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 		CoverCandidates: nativeCoverBackupAddresses(covers),
 		ChannelName:     generalNewName(source),
 		CategoryName:    category, TypeName: category,
+	}
+	// Site 主演 names ride the shared tag (Chen 2026-12-21 逐站
+	// 主演檢查）: ppnix product-excerpt 主演/Casts links (verified
+	// live 2026-12-22) and 123Kubo's legacy 主演 row (indexed
+	// detail pages; the current frontend is Cloudflare-walled
+	// from here, so its cast row is device-unverified).
+	if tag := generalNewSiteCastTag(source, body); tag != "" {
+		drama.Tags = append(drama.Tags, tag)
 	}
 	chapters := parseGeneralNewChapters(source, id, body, pageURL)
 	if source == sourceKubo {

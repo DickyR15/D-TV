@@ -501,6 +501,32 @@ func (d *Downloader) manifestFiltersOnce(ctx context.Context, source, category s
 	return groups, nil
 }
 
+// manifestSiteCastTag reads the preset detail contract's optional
+// cast list ([{name: …}] or bare strings) into the shared 主演 tag.
+func manifestSiteCastTag(rawDrama map[string]any) string {
+	rows, _ := rawDrama["cast"].([]any)
+	var names []string
+	for _, row := range rows {
+		switch typed := row.(type) {
+		case map[string]any:
+			// Candidate 努努影院 lists directors in the same cast
+			// array with role 导演； only actors belong in 主演.
+			if role, _ := typed["role"].(string); role == "导演" ||
+				role == "導演" || role == "director" {
+				continue
+			}
+			if name, _ := typed["name"].(string); name != "" {
+				names = append(names, name)
+			} else if name, _ := typed["actor"].(string); name != "" {
+				names = append(names, name)
+			}
+		case string:
+			names = append(names, typed)
+		}
+	}
+	return siteCastTag(names)
+}
+
 func (d *Downloader) fetchManifestDetail(ctx context.Context, source, sourceID string) (Drama, []Chapter, error) {
 	reply, err := d.invokeManifestPreset(ctx, source, "detail", []any{sourceID})
 	if err != nil {
@@ -513,6 +539,24 @@ func (d *Downloader) fetchManifestDetail(ctx context.Context, source, sourceID s
 	drama.ID = providerDramaID(source, sourceID)
 	drama.Source = source
 	drama.SourceID = sourceID
+	// The preset detail contract carries site 主演 names in
+	// drama.cast （可可 演員列 / 4K 資訊格主演 / 小鴨 detail__cast-line),
+	// but Drama has no cast field, so the names were dropped on
+	// unmarshal and the site-cast fallback never saw them (Chen
+	// 2026-12-21 逐站主演檢查）. Fold them into the shared 主演 tag
+	// unless the module already supplied one.
+	if tag := manifestSiteCastTag(rawDrama); tag != "" {
+		hasCastTag := false
+		for _, existing := range drama.Tags {
+			if strings.HasPrefix(strings.TrimSpace(existing), "主演") {
+				hasCastTag = true
+				break
+			}
+		}
+		if !hasCastTag {
+			drama.Tags = append(drama.Tags, tag)
+		}
+	}
 	drama.CategoryName = normalizeManifestCategory(source, drama.CategoryName)
 	drama.Category = normalizeManifestCategory(source, drama.Category)
 	if drama.ChannelName == "" {

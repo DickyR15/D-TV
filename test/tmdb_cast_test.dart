@@ -133,6 +133,13 @@ void main() {
       expect(items.map((m) => m.name), ['郭麒麟', '金晨', '晏紫東']);
       final spaced = siteActorsFromTags(['主演 : 郭麒麟 / 金晨']);
       expect(spaced.map((m) => m.name), ['郭麒麟', '金晨']);
+      // ppnix foreign casts keep spaces inside names; placeholder
+      // values never become actors.
+      final foreign = siteActorsFromTags(['主演：James Stewart/Kim Novak/未知']);
+      expect(foreign.map((m) => m.name), ['James Stewart', 'Kim Novak']);
+      // Separator-free legacy lists still split on whitespace.
+      final legacy = siteActorsFromTags(['主演：演員甲 演員乙']);
+      expect(legacy.map((m) => m.name), ['演員甲', '演員乙']);
     });
 
     test('fromJson cleans TMDB/Douban/cache names', () {

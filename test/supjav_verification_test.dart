@@ -883,6 +883,38 @@ void main() {
       ]);
     });
 
+    test('supjav embed fetch 429/403 failure classification', () {
+      String disposition({
+        String sourceId = 'supjav',
+        int status = 200,
+        bool challenge = false,
+        bool hasStreams = false,
+      }) => verificationEmbedFetchDisposition(
+        sourceId: sourceId,
+        status: status,
+        challenge: challenge,
+        hasStreams: hasStreams,
+      );
+      // 429 fails the SERVER line at once (next server), never
+      // navigates into the same limit.
+      expect(disposition(status: 429), 'rate-limited');
+      // 401/403 retries same-origin before any navigation.
+      expect(disposition(status: 403), 'same-origin');
+      expect(disposition(status: 401), 'same-origin');
+      // A challenge body stays on the navigate/reveal path so
+      // the user can complete it personally.
+      expect(disposition(status: 403, challenge: true), 'parse');
+      expect(disposition(status: 429, challenge: true), 'parse');
+      // An answer already carrying a stream parses as before.
+      expect(disposition(status: 403, hasStreams: true), 'parse');
+      expect(disposition(status: 200), 'parse');
+      expect(disposition(status: 404), 'parse');
+      expect(disposition(status: 0), 'parse');
+      // Other sources keep their exact flow; Jable untouched.
+      expect(disposition(sourceId: 'jable', status: 429), 'parse');
+      expect(disposition(sourceId: 'javrate', status: 403), 'parse');
+    });
+
     test('SERVER buttons are extracted by data-* attributes', () {
       final buttons = verificationServerButtons([
         // data-server names the button even with empty text.
@@ -3566,18 +3598,35 @@ void main() {
       }
     });
 
-    test('123kubo chips are site nav, filters go to the panel', () {
-      // Chen 2026-12-21: chips mirror the site nav
-      // 電影/電視劇/綜藝/動漫； 首頁/排行/留言 and subtype/filter
-      // links never chip, 動畫 never displays.
+    test('123kubo chips are Chen paths, filters go to the panel', () {
+      // Chen 2026-12-21 device paths in order: /browse /short
+      // /movie /ai /series /variety /anime /doc /browse?g=other.
+      // The guessed 電影/電視劇/綜藝/動漫 set is gone; 首頁/排行/
+      // 留言 and subtype/filter links never chip, 動畫 never
+      // displays.
       final kubo = humanVerificationConfigs['123kubo']!;
       expect(kubo.name, '123Kubo');
       expect(kubo.categories.map((c) => c.name).toList(), [
         '全部',
+        '短劇',
         '電影',
-        '電視劇',
+        'AI劇集',
+        '劇集',
         '綜藝',
         '動漫',
+        '紀錄片',
+        '其他',
+      ]);
+      expect(kubo.categories.map((c) => c.url).toList(), [
+        'https://123kubo.net/browse',
+        'https://123kubo.net/short',
+        'https://123kubo.net/movie',
+        'https://123kubo.net/ai',
+        'https://123kubo.net/series',
+        'https://123kubo.net/variety',
+        'https://123kubo.net/anime',
+        'https://123kubo.net/doc',
+        'https://123kubo.net/browse?g=other',
       ]);
       final rows = [
         {'name': '首頁', 'url': 'https://123kubo.net/'},
@@ -3592,9 +3641,12 @@ void main() {
         {'name': '大陸', 'url': 'https://123kubo.net/series?area=cn'},
         {'name': '2026', 'url': 'https://123kubo.net/series?year=2026'},
       ];
+      // Harvest saw only part of the nav (and the old 電視劇
+      // label): aliases normalize and Chen's seed paths
+      // supplement the rest, in his order.
       expect(
         verificationSiteCategories(kubo, rows).map((c) => c.name).toList(),
-        ['全部', '電影', '電視劇', '綜藝', '動漫'],
+        ['全部', '短劇', '電影', 'AI劇集', '劇集', '綜藝', '動漫', '紀錄片', '其他'],
       );
       // Filter panel: site order 類型/地區/語言/年份/排序 with
       // evidenced values only, per selected chip.
@@ -3611,13 +3663,34 @@ void main() {
         movie.first.$2.firstWhere((o) => o.name == '科幻片').url,
         'https://123kubo.net/movie?genre=scifi',
       );
-      final tv = verificationKuboFilterGroups('電視劇');
+      final tv = verificationKuboFilterGroups('劇集');
       expect(tv.first.$2.map((o) => o.name).toList(), ['陸劇', '港劇', '日劇']);
       expect(
         tv[1].$2.firstWhere((o) => o.name == '臺灣').url,
         contains('/show/2/area/'),
       );
+      // No guessed filter groups for chips without evidenced
+      // filter shapes.
+      for (final chip in ['全部', '短劇', 'AI劇集', '紀錄片', '其他']) {
+        expect(verificationKuboFilterGroups(chip), isEmpty, reason: chip);
+      }
       // Work shapes only become cards; nav/filter/footer do not.
+      // Mixed-case opaque ids are works too (JS/Dart case split
+      // emptied the catalog over a loaded page, Chen screenshot).
+      expect(
+        isVerificationCatalogCard(
+          '範例作品',
+          'https://123kubo.net/play/CmUcXzWvE00yPpIhRsJsZd7zL/1',
+        ),
+        isTrue,
+      );
+      expect(
+        isVerificationCatalogCard(
+          '正片',
+          'https://123kubo.net/play/cmucxzwve00yppihrsjszd7zl/1',
+        ),
+        isFalse,
+      );
       expect(
         isVerificationCatalogCard(
           '一斬蒼穹',
@@ -3651,6 +3724,23 @@ void main() {
         'https://123kubo.net/play/cmucxzwve00yppihrsjszd7zl/1',
       );
       expect(kubo.searchUrl('遮天'), contains('/search?wd='));
+      // Core detail id normalization for the site-主演 merge.
+      expect(
+        verificationCoreDetailId('123kubo', 'play/cmucxzwve00yppihrsjszd7zl/1'),
+        'cmucxzwve00yppihrsjszd7zl',
+      );
+      expect(verificationCoreDetailId('123kubo', 'vod/165460.html'), '165460');
+      expect(
+        verificationCoreDetailId('123kubo', 'play/165460-1-2.html'),
+        '165460',
+      );
+      expect(verificationCoreDetailId('123kubo', 'movie'), '');
+      expect(
+        verificationCoreDetailId('ppnix', 'tw/movie/111.html'),
+        'movie/111',
+      );
+      expect(verificationCoreDetailId('ppnix', 'tw/tv/9501.html'), 'tv/9501');
+      expect(verificationCoreDetailId('gimyai', 'detail/1.html'), '');
     });
 
     test('ppnix filter panel parses site rows per context', () {
@@ -4210,6 +4300,119 @@ void main() {
       expect(
         verificationNextPageUrl(huaduys, show(1, 'A'), 2),
         'https://skbf.huaduys.vip/index.php/vod/show/id/1/letter/A/page/2.html',
+      );
+    });
+
+    test('huaduys/xo: exact category addresses, A-Z fallback, xo groups', () {
+      // Chen 2026-12-22: huaduys categories loaded then
+      // vanished — chip addresses gained a trailing slash
+      // after .html (…/id/1.html/), which MacCMS does not
+      // serve, and next-page derivation stopped matching.
+      final huaduys = humanVerificationConfigs['huaduys']!;
+      String type(int id) =>
+          'https://skbf.huaduys.vip/index.php/vod/type/id/$id.html';
+      final site = verificationSiteCategories(huaduys, [
+        {'name': '中文字幕', 'url': type(1)},
+        {'name': '无字幕', 'url': type(2)},
+        {'name': '国产', 'url': type(3)},
+        {'name': '动漫', 'url': type(4)},
+        {'name': '欧美', 'url': type(5)},
+      ]);
+      expect(site.map((c) => c.url).toList(), [
+        type(1),
+        type(2),
+        type(3),
+        type(4),
+        type(5),
+      ]);
+      expect(site[3].name, '動漫');
+      expect(
+        verificationNextPageUrl(huaduys, site.first.url, 2),
+        'https://skbf.huaduys.vip/index.php/vod/type/id/1/page/2.html',
+      );
+      // A-Z panel derives from the selected type id when this
+      // extraction harvested no letter links.
+      final groups = verificationHuaduysFilterGroups(
+        huaduys,
+        const [],
+        selectedCategory: '國產',
+        selectedCategoryUrl: type(3),
+      );
+      expect(groups.map((g) => g.$1).toList(), ['按字母']);
+      expect(groups.single.$2.length, 27);
+      expect(
+        groups.single.$2[1].url,
+        'https://skbf.huaduys.vip/index.php/vod/show/id/3/letter/A.html',
+      );
+      expect(groups.single.$2.last.name, 'Z');
+      // Saved huaduys works reopen on the MacCMS detail page.
+      expect(
+        verificationCardSourceId(
+          huaduys,
+          'https://www.huaduys.com/index.php/vod/detail/id/42.html',
+        ),
+        '42',
+      );
+      expect(
+        huaduys.detailUrl('42'),
+        'https://www.huaduys.org/voddetail42.html',
+      );
+      // xo subcategories group into 排序與篩選 in site order;
+      // group headings and detail links never become options.
+      final xo = humanVerificationConfigs['xo']!;
+      final xoGroups = verificationXoFilterGroups(xo, [
+        {
+          'name': '中文字幕 1114 部影片',
+          'url': 'https://xojav.tv/categories/chinese-subtitle',
+          'group': '按主題',
+        },
+        {
+          'name': '絲襪',
+          'url': 'https://xojav.tv/categories/stockings',
+          'group': '衣著',
+        },
+        {
+          'name': '巨乳',
+          'url': 'https://xojav.tv/categories/big-boobs',
+          'group': '身材',
+        },
+        {
+          'name': '按主題',
+          'url': 'https://xojav.tv/categories/theme',
+          'group': '按主題',
+        },
+        {
+          'name': '作品',
+          'url': 'https://xojav.tv/video/ABC-123',
+          'group': '雜項',
+        },
+      ]);
+      expect(xoGroups.map((g) => g.$1).toList(), ['按主題', '衣著', '身材']);
+      expect(xoGroups.first.$2.single.name, '中文字幕');
+      // A candidate that named page 2 but landed back on the
+      // unmarked page 1 is exhausted, not a duplicate hop —
+      // however far the re-served pager links (xo stuck).
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 0,
+          actualPage: null,
+          targetPage: 2,
+          nextUrl: 'https://xojav.tv/categories/x/3',
+          nextPage: 3,
+          candidateNamedTargetPage: true,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 0,
+          actualPage: 2,
+          targetPage: 2,
+          nextUrl: 'https://xojav.tv/categories/x/3',
+          nextPage: 3,
+          candidateNamedTargetPage: true,
+        ),
+        isTrue,
       );
     });
 
@@ -6028,6 +6231,22 @@ void main() {
       expect(
         verificationFirstSegmentUrl(
           '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n720.m3u8\n',
+          'https://cdn.example/hls/master.m3u8',
+        ),
+        '',
+      );
+      // Master playlist: the variant hop the header probe
+      // follows before it can prove a segment answers.
+      expect(
+        verificationFirstVariantUrl(
+          '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n720/index.m3u8\n',
+          'https://cdn.example/hls/master.m3u8',
+        ),
+        'https://cdn.example/hls/720/index.m3u8',
+      );
+      expect(
+        verificationFirstVariantUrl(
+          '#EXTM3U\n#EXTINF:6,\nseg1.ts\n',
           'https://cdn.example/hls/master.m3u8',
         ),
         '',

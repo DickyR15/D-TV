@@ -571,8 +571,11 @@ func (d *Downloader) fetchHanxiaoquanDetail(ctx context.Context, sourceID string
 	if director := fields["导演"]; director != "" {
 		addTag("导演 " + truncate(director, 32))
 	}
-	if actors := fields["主演"]; actors != "" {
-		addTag("主演 " + truncate(actors, 48))
+	// Shared 主演 tag shape; the old raw join could exceed the
+	// 48-rune tag cap and drop the whole cast list.
+	if tag := siteCastTag(splitSiteCastNames(fields["主演"])); tag != "" {
+		seenTag[tag] = true
+		tags = append(tags, tag)
 	}
 	drama.Tags = tags
 

@@ -71,6 +71,74 @@ func cleanCastNames(names []string) []string {
 	return cleaned
 }
 
+// siteCastPlaceholderNames are site filler values, never actors
+// （未知/內詳 on 123Kubo legacy details, 暫無 on 小鴨看看）.
+var siteCastPlaceholderNames = map[string]bool{
+	"未知": true, "內詳": true, "内详": true,
+	"暫無": true, "暂无": true, "無": true, "无": true,
+	"不詳": true, "不详": true,
+}
+
+// splitSiteCastNames splits one site 主演 string into names. When
+// the site separates names with punctuation (/ ， 、 ;), spaces
+// inside a name survive (ppnix foreign casts: "James Stewart /
+// Kim Novak" — whitespace splitting shredded them into first/last
+// fragments). Only a separator-free string (韓小圈/123Kubo legacy
+// space-separated lists) splits on whitespace.
+func splitSiteCastNames(value string) []string {
+	value = cleanCastName(value)
+	if value == "" {
+		return nil
+	}
+	separator := func(r rune) bool {
+		return r == '/' || r == '／' || r == ',' || r == '，' ||
+			r == '、' || r == ';' || r == '；' || r == '|'
+	}
+	parts := strings.FieldsFunc(value, separator)
+	if len(parts) <= 1 {
+		parts = strings.Fields(value)
+	}
+	var names []string
+	for _, part := range parts {
+		name := cleanCastName(part)
+		if name == "" || siteCastPlaceholderNames[name] ||
+			len([]rune(name)) > 40 ||
+			strings.HasPrefix(name, "导演") ||
+			strings.HasPrefix(name, "導演") {
+			continue
+		}
+		if !containsString(names, name) {
+			names = append(names, name)
+		}
+		if len(names) >= tmdbCastLimit {
+			break
+		}
+	}
+	return names
+}
+
+// siteCastTag renders site 主演 names as the one detail tag every
+// cast path reads （主演：a/b/c), or "" when the site lists none.
+// Providers call this instead of hand-joining so the Dart
+// immediate row and the core fallback parse one shape.
+func siteCastTag(names []string) string {
+	cleaned := cleanCastNames(names)
+	var kept []string
+	for _, name := range cleaned {
+		if siteCastPlaceholderNames[name] || len([]rune(name)) > 40 {
+			continue
+		}
+		kept = append(kept, name)
+		if len(kept) >= tmdbCastLimit {
+			break
+		}
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return "主演：" + strings.Join(kept, "/")
+}
+
 type tmdbCastResult struct {
 	Configured bool             `json:"configured"`
 	Status     string           `json:"status"`           // unconfigured | ok | no_match | error | ineligible
@@ -155,6 +223,11 @@ func (engine *nativeEngine) nativeTMDBCast(ctx context.Context, drama nativeDram
 	key := tmdbCredential()
 	title := tmdbSearchTitle(drama.Title)
 	if title == "" {
+		// No searchable title: TMDB/Douban cannot run, but the
+		// site's own 主演 list still can.
+		if items := siteActorsCast(drama); len(items) > 0 {
+			return tmdbCastResult{Configured: key != "", Status: "ok", Source: "site", Items: items}
+		}
 		return empty("no_match", key != "")
 	}
 	year := tmdbDramaYear(drama)
@@ -198,12 +271,18 @@ func (engine *nativeEngine) nativeTMDBCast(ctx context.Context, drama nativeDram
 	// Last resort: the source detail itself lists 主演 names (韓小圈
 	// tags). Show them with initial avatars rather than no cast row
 	// (冬季2026: TMDB/Douban have no match, site lists two actors).
-	if key != "" && len(result.Items) == 0 {
+	// This path needs no credential and no network, so it also runs
+	// in builds without a staged TMDB key (PR test builds, Chen
+	// 2026-12-21: 站方主演先顯示）; the formal order stays
+	// TMDB → 豆瓣 → 站方 whenever a key is configured.
+	if len(result.Items) == 0 {
 		if items := siteActorsCast(drama); len(items) > 0 {
-			result = tmdbCastResult{Configured: true, Status: "ok", Source: "site", Items: items}
+			result = tmdbCastResult{Configured: key != "", Status: "ok", Source: "site", Items: items}
 		}
 	}
-	if result.Status == "ok" || result.Status == "no_match" {
+	// Never cache an unconfigured site-only answer: a credential
+	// staged later in the same process must still reach TMDB.
+	if key != "" && (result.Status == "ok" || result.Status == "no_match") {
 		tmdbCachePut(cacheKey, result)
 	}
 	return result
@@ -656,23 +735,14 @@ func siteActorsCast(drama nativeDrama) []tmdbCastMember {
 	items := []tmdbCastMember{}
 	seen := map[string]bool{}
 	for _, chunk := range raw {
-		chunk = strings.TrimLeft(chunk, "：: ")
-		for _, part := range strings.FieldsFunc(cleanCastName(chunk), func(r rune) bool {
-			return r == '/' || r == '／' || r == ',' || r == '，' || r == '、' || r == ';' || r == '；'
-		}) {
-			for _, name := range strings.Fields(part) {
-				name = cleanCastName(name)
-				if name == "" || seen[name] || len([]rune(name)) > 12 || tmdbCrewCharacter(name) {
-					continue
-				}
-				if strings.HasPrefix(name, "导演") || strings.HasPrefix(name, "導演") {
-					continue
-				}
-				seen[name] = true
-				items = append(items, tmdbCastMember{Name: name})
-				if len(items) >= tmdbCastLimit {
-					return items
-				}
+		for _, name := range splitSiteCastNames(strings.TrimLeft(chunk, "：: ")) {
+			if seen[name] || tmdbCrewCharacter(name) {
+				continue
+			}
+			seen[name] = true
+			items = append(items, tmdbCastMember{Name: name})
+			if len(items) >= tmdbCastLimit {
+				return items
 			}
 		}
 	}

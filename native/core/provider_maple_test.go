@@ -402,3 +402,35 @@ func TestResolveMapleMediaAcrossLines(t *testing.T) {
 		t.Fatalf("variant labels = %v", variantLabels)
 	}
 }
+
+// MacCMS vod_actor rendered as plain text (no search-link
+// anchors) must still yield the site cast tag, and placeholder
+// filler must not become an actor.
+func TestParseMapleDetailPlainTextCast(t *testing.T) {
+	body := `<h1 class="title">平凡之路</h1>` +
+		`<p class="data actor_info"><span class="text-muted">主演：</span>` +
+		`郭麒麟/金晨</p>` +
+		`<div id="playlist1" class="tab-pane"><ul>` +
+		`<li><a href="//play.8maple.st/play/N7UC-1-1.html">第01集</a></li>` +
+		`</ul></div>`
+	drama, _, err := parseMapleDetail("N7UC", body,
+		"https://8maple.st/video/N7UC.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if joined := strings.Join(drama.Tags, "|"); !strings.Contains(
+		joined, "主演：郭麒麟/金晨") {
+		t.Fatalf("maple plain-text cast tag = %v", drama.Tags)
+	}
+	placeholder := strings.Replace(body, "郭麒麟/金晨", "未知", 1)
+	drama, _, err = parseMapleDetail("N7UC", placeholder,
+		"https://8maple.st/video/N7UC.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range drama.Tags {
+		if strings.HasPrefix(tag, "主演：") {
+			t.Fatalf("placeholder cast tag = %v", drama.Tags)
+		}
+	}
+}

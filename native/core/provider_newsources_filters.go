@@ -118,13 +118,24 @@ func newSourceFilterGroups(source, category string) []catalogFilterGroup {
 			xmorexSubcategoryPairs(xmorexAmateurSubcategories)...)
 		uncensored := newSourceFilterGroup("uncensored-sub", "無碼子分類",
 			xmorexSubcategoryPairs(xmorexUncensoredSubcategories)...)
+		// Site sort tabs on every listing （最近更新 is the
+		// default order; 正在觀看/最多觀看/最受歡迎/最長 are
+		// ?o=bw|mv|tf|lg, verified 2026-12-21): 排序與篩選
+		// options, never chips. 全部 = 最近更新 default.
+		sortGroup := catalogFilterGroup{ID: "sort", Name: "排序", Options: []catalogFilterOption{
+			{ID: "", Name: "最近更新"},
+			{ID: "bw", Name: "正在觀看"},
+			{ID: "mv", Name: "最多觀看"},
+			{ID: "tf", Name: "最受歡迎"},
+			{ID: "lg", Name: "最長"},
+		}}
 		switch normalizeXMOREXCategory(category) {
 		case "amateur":
-			return []catalogFilterGroup{amateur}
+			return []catalogFilterGroup{sortGroup, amateur}
 		case "uncensored":
-			return []catalogFilterGroup{uncensored}
+			return []catalogFilterGroup{sortGroup, uncensored}
 		default:
-			return []catalogFilterGroup{uncensored, amateur}
+			return []catalogFilterGroup{sortGroup, uncensored, amateur}
 		}
 	case sourceSex8zy:
 		zone := normalizeSex8zyCategory(category)
@@ -148,7 +159,7 @@ func newSourceFilterGroups(source, category string) []catalogFilterGroup {
 // offers for some category of the source; anything else never
 // reaches a URL.
 func validNewSourceFilters(source string, filters map[string]string) bool {
-	if len(filters) > 2 {
+	if len(filters) > 4 {
 		return false
 	}
 	if len(filters) == 0 {
@@ -307,4 +318,14 @@ func (d *Downloader) xmorexSubcategoryPath(ctx context.Context, key string) stri
 		return path
 	}
 	return "/videos/" + key
+}
+
+// xmorexSortSelection returns the validated site sort value
+// ("" = 最近更新 default order).
+func xmorexSortSelection(filters map[string]string) string {
+	switch strings.TrimSpace(filters["sort"]) {
+	case "bw", "mv", "tf", "lg":
+		return strings.TrimSpace(filters["sort"])
+	}
+	return ""
 }

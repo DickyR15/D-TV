@@ -122,9 +122,8 @@ class TmdbCastRow extends StatelessWidget {
             children: [
               Text(
                 '主演陣容',
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(width: 8),
               Text(
@@ -254,16 +253,25 @@ List<TmdbCastMember> siteActorsFromTags(List<String> tags) {
       }
     }
     if (rest == null) continue;
-    for (final part in cleanCastName(rest).split(RegExp(r'[/／,，、;；]'))) {
-      for (final name in part.trim().split(RegExp(r'\s+'))) {
-        final value = cleanCastName(name);
-        if (value.isEmpty || seen.contains(value) || value.runes.length > 12) {
-          continue;
-        }
-        seen.add(value);
-        items.add(TmdbCastMember(name: value));
-        if (items.length >= 12) return items;
+    // Punctuation-separated lists keep spaces inside a name
+    // (ppnix foreign casts "James Stewart / Kim Novak");
+    // whitespace splitting shredded them. Only a separator-free
+    // list （韓小圈/123Kubo legacy) splits on whitespace. Mirrors
+    // splitSiteCastNames in the native core.
+    final chunk = cleanCastName(rest);
+    var parts = chunk.split(RegExp(r'[/／,，、;；|]'));
+    if (parts.length <= 1) parts = chunk.split(RegExp(r'\s+'));
+    for (final part in parts) {
+      final value = cleanCastName(part);
+      if (value.isEmpty ||
+          seen.contains(value) ||
+          value.runes.length > 40 ||
+          const {'未知', '內詳', '内详', '暫無', '暂无'}.contains(value)) {
+        continue;
       }
+      seen.add(value);
+      items.add(TmdbCastMember(name: value));
+      if (items.length >= 12) return items;
     }
   }
   return items;
@@ -284,9 +292,8 @@ class TmdbCastSkeleton extends StatelessWidget {
         children: [
           Text(
             '主演陣容',
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 10),
           SizedBox(

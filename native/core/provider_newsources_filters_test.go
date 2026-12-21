@@ -51,10 +51,11 @@ func Test7MMTVOfficialCategories(t *testing.T) {
 // HEYZO/一本道/Caribbeancom/Caribbeancompr/10musume/Pacopacomama/
 // XXX-AV/人妻斬/無碼頑皮4610/無碼頑皮0930, in site order.
 func TestXMOREXFilterGroups(t *testing.T) {
-	amateur := newSourceFilterGroups(sourceXMOREX, "amateur")
-	if len(amateur) != 1 || amateur[0].ID != "amateur-sub" {
-		t.Fatalf("xmorex amateur groups = %+v", amateur)
+	amateurAll := newSourceFilterGroups(sourceXMOREX, "amateur")
+	if len(amateurAll) != 2 || amateurAll[0].ID != "sort" {
+		t.Fatalf("xmorex amateur groups = %+v", amateurAll)
 	}
+	amateur := amateurAll[1:]
 	wantAmateur := []string{"全部", "SIRO", "LUXU", "GANA", "PRESTIGE PREMIUM", "S-CUTE"}
 	if len(amateur[0].Options) != len(wantAmateur) {
 		t.Fatalf("xmorex amateur options = %+v", amateur[0].Options)
@@ -64,7 +65,7 @@ func TestXMOREXFilterGroups(t *testing.T) {
 			t.Fatalf("xmorex amateur option[%d] = %+v, want %q", i, amateur[0].Options[i], name)
 		}
 	}
-	uncensored := newSourceFilterGroups(sourceXMOREX, "uncensored")
+	uncensored := newSourceFilterGroups(sourceXMOREX, "uncensored")[1:]
 	wantUncensored := []string{
 		"全部", "無碼流出", "FC2", "HEYZO", "一本道", "Caribbeancom",
 		"Caribbeancompr", "10musume", "Pacopacomama", "XXX-AV",
@@ -79,7 +80,7 @@ func TestXMOREXFilterGroups(t *testing.T) {
 		}
 	}
 	// 最近更新 offers both groups; selections validate strictly.
-	if groups := newSourceFilterGroups(sourceXMOREX, "recent"); len(groups) != 2 {
+	if groups := newSourceFilterGroups(sourceXMOREX, "recent"); len(groups) != 3 {
 		t.Fatalf("xmorex recent groups = %+v", groups)
 	}
 	if !validNewSourceFilters(sourceXMOREX, map[string]string{"amateur-sub": "siro"}) ||

@@ -333,6 +333,16 @@ func duoduoCleanYear(value string) string {
 	return value
 }
 
+// duoduoCastNames normalizes a vod_actor value (comma string or
+// list of names) into actor names.
+func duoduoCastNames(value any) []string {
+	var names []string
+	for _, entry := range duoduoStrings(value) {
+		names = append(names, splitSiteCastNames(entry)...)
+	}
+	return names
+}
+
 func duoduoDramaFromRow(row map[string]any) Drama {
 	id := firstNonEmpty(duoduoString(row["vod_id"]), duoduoString(row["id"]))
 	title := firstNonEmpty(duoduoString(row["vod_name"]), duoduoString(row["title"]), duoduoString(row["name"]))
@@ -359,6 +369,13 @@ func duoduoDramaFromRow(row map[string]any) Drama {
 			break
 		}
 		tags = append(tags, area)
+	}
+	// Site 主演 list (Chen 2026-12-21): vod_actor rides the shared
+	// 主演 tag so the detail cast row shows the site names when
+	// TMDB has no match — and in PR builds with no TMDB key at
+	// all. MacCMS rows carry it as a comma string or a list.
+	if tag := siteCastTag(duoduoCastNames(row["vod_actor"])); tag != "" {
+		tags = append(tags, tag)
 	}
 	episodeCount := duoduoEpisodeCountFromRow(row)
 	drama := Drama{

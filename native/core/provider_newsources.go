@@ -770,6 +770,12 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 		} else {
 			address = fmt.Sprintf("%s/videos/%s?page=%d", xmorexBaseURL, url.PathEscape(category), page)
 		}
+		if sort := xmorexSortSelection(filters); sort != "" && query == "" {
+			// Site sort tabs （最近更新 default / 正在觀看 o=bw /
+			// 最多觀看 o=mv / 最受歡迎 o=tf / 最長 o=lg, verified
+			// 2026-12-21) belong to 排序與篩選, never chips.
+			address += "&o=" + sort
+		}
 		referer = xmorexBaseURL + "/"
 	case sourceSex8zy:
 		// MacCMS old-style shapes, verified live 2026-12-20:
@@ -864,9 +870,14 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 	case source == sourceSex8zy:
 		more = len(items) >= 40
 	case source == sourceXMOREX:
-		// Listing pages carry 12 cards (site crawl 2026-12-20);
-		// the generic >=20 threshold would end paging at page 1.
-		more = len(items) >= 12
+		// Listing pages carry 12 cards (verified 2026-12-21:
+		// /videos/japanese, /uncensored, /amateur all 12/page,
+		// page 2 distinct). Count alone must not end paging:
+		// one dropped/ad-replaced card made 11 < 12 and the
+		// catalog read as quantity-incomplete with no 載入更多
+		// (Chen 2026-12-21). The site's own pagination links
+		// decide when present; count is only the fallback.
+		more = xmorexHasMore(body, page, len(items))
 	}
 	return items, more, nil
 }
@@ -1021,7 +1032,7 @@ var (
 	sevenMMCardPat           = regexp.MustCompile(`(?is)<a[^>]+href="https://7mmtv\.sx/zh/([a-z-]+_content/[0-9]+/[A-Za-z0-9._-]+)\.html"[^>]*>\s*<img[^>]+(?:data-src|src)='([^']+)'[^>]*alt='([^']*)'`)
 	// XMOREX cards link /video/<20 hex> (absolute or relative) with
 	// an img.xmorex.com poster; parsed generically from anchors.
-	xmorexCardPattern = regexp.MustCompile(`(?is)<a\b[^>]*href=["'](?:https?://(?:tw\.|www\.)?xmorex\.com)?/video/([0-9a-f]{20})(?:/|\?[^"']*)?["'][^>]*>`)
+	xmorexCardPattern = regexp.MustCompile(`(?is)<a\b[^>]*href=["'](?:https?:)?//(?:tw\.|www\.)?xmorex\.com/video/([0-9a-fA-F]{20})(?:[./][^"']*)?["'][^>]*>|<a\b[^>]*href=["']/video/([0-9a-fA-F]{20})(?:[./][^"']*)?["'][^>]*>`)
 	// MacCMS detail links: sex8zy old-style voddetail/{id}.html
 	// (the vod/detail/id and vod/play/id alternatives are the
 	// generic MacCMS v10 shapes other templates use).
@@ -1365,7 +1376,13 @@ func parseNewSourceCards(source, body string) []Drama {
 		matches := xmorexCardPattern.FindAllStringSubmatchIndex(body, -1)
 		for index, m := range matches {
 			chunk := newSourceCardChunk(body, matches, index)
-			id := strings.ToLower(body[m[2]:m[3]])
+			rawID := ""
+			if m[2] >= 0 {
+				rawID = body[m[2]:m[3]]
+			} else if len(m) > 5 && m[4] >= 0 {
+				rawID = body[m[4]:m[5]]
+			}
+			id := strings.ToLower(rawID)
 			anchorTag := newSourceAnchorTag(body, m[0])
 			addWithCovers(id, newSourceCardTitle(anchorTag, chunk),
 				newSourceCardCovers(anchorTag, chunk, xmorexBaseURL+"/"), "")
@@ -1386,6 +1403,72 @@ func parseNewSourceCards(source, body string) []Drama {
 			addWithCovers(body[m[2]:m[3]], newSourceCardTitle(anchorTag, chunk),
 				newSourceCardCovers(anchorTag, chunk, base+"/"), remark)
 		}
+	}
+	if source == sourceXMOREX {
+		items = xmorexBindCovers(items)
+	}
+	return items
+}
+
+var xmorexPageLinkPattern = regexp.MustCompile(`(?i)[?&]page=(\d+)`)
+
+// xmorexHasMore: the listing's own pagination (largest ?page=N
+// link) is authoritative; without pagination markup a full
+// 12-card page means more, and a short page is the end.
+func xmorexHasMore(body string, page, itemCount int) bool {
+	maxPage := 0
+	for _, m := range xmorexPageLinkPattern.FindAllStringSubmatch(body, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > maxPage {
+			maxPage = n
+		}
+	}
+	if maxPage > 0 {
+		return page < maxPage
+	}
+	return itemCount >= 12
+}
+
+var xmorexThumbPattern = regexp.MustCompile(`(?i)/media/videos/tmb[0-9]*/[0-9]+/default\.(?:jpg|jpeg|png|webp)(?:\?|$)`)
+
+// xmorexBindCovers enforces per-card poster identity on one
+// listing page: a cover address already claimed by an earlier
+// distinct work is chunk-stealing or a shared placeholder, not
+// this card's poster （無碼海報重複， Chen 2026-12-21) — drop it
+// and fall through to the card's next candidate (or empty, so
+// detail repair fills the real poster). The site's own tmb
+// thumbnail shape outranks any other harvested image.
+func xmorexBindCovers(items []Drama) []Drama {
+	claimed := map[string]string{}
+	for index := range items {
+		item := &items[index]
+		covers := []string{}
+		if cover, ok := item.Cover.(string); ok && cover != "" {
+			covers = append(covers, cover)
+		}
+		covers = append(covers, item.CoverCandidates...)
+		sort.SliceStable(covers, func(i, j int) bool {
+			return xmorexThumbPattern.MatchString(covers[i]) &&
+				!xmorexThumbPattern.MatchString(covers[j])
+		})
+		usable := covers[:0]
+		for _, cover := range covers {
+			if owner, taken := claimed[cover]; taken && owner != item.SourceID {
+				continue
+			}
+			// Only the chosen primary claims identity: a backup
+			// candidate harvested from a neighbour's chunk must
+			// not steal that neighbour's own poster.
+			if len(usable) == 0 {
+				claimed[cover] = item.SourceID
+			}
+			usable = append(usable, cover)
+		}
+		if len(usable) == 0 {
+			item.Cover, item.CoverURL, item.CoverCandidates = "", "", nil
+			continue
+		}
+		item.Cover, item.CoverURL = usable[0], usable[0]
+		item.CoverCandidates = nativeCoverBackupAddresses(usable)
 	}
 	return items
 }
