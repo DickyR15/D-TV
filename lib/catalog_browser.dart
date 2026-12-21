@@ -61,9 +61,12 @@ bool suppressedCategoryChip(String source, String displayName) {
   String compactId(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
   if (compactId(displayName) == compactId(source)) return true;
-  // SA影視/劇場TV deleted outright 2026-12-21 (Chen): retired
-  // rows must not resurrect any chip from old caches.
-  if (source == 'sa' || source == 'juchangtv') return true;
+  // SA影視/劇場TV deleted outright 2026-12-21 and 123Kubo
+  // 2026-12-22 (Chen): retired rows must not resurrect any chip
+  // from old caches.
+  if (source == 'sa' || source == 'juchangtv' || source == '123kubo') {
+    return true;
+  }
   // Retired category names must not reappear as chips from cached
   // rows or a stored selection. sex8zy 視頻一區 is a
   // real chip since 2026-12-20 （全部 aggregates every
@@ -171,7 +174,6 @@ bool suppressedCategoryChip(String source, String displayName) {
         'duoduo',
         'ppnix',
         'gimyai',
-        '123kubo',
         'maple',
       }.contains(source) &&
       junk.contains(displayName)) {
@@ -210,10 +212,6 @@ bool suppressedCategoryChip(String source, String displayName) {
     // site order; 類型/地區/年份 are 排序與篩選 options, and
     // 首頁/排行 never chip.
     'gimyai': {'電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇'},
-    // 123Kubo (Chen 2026-12-21 device paths): 短劇/電影/AI劇集/
-    // 劇集/綜藝/動漫/紀錄片/其他； 類型/地區/語言/年份 are 排序與
-    // 篩選 options, 首頁/排行 never chip.
-    '123kubo': {'短劇', '電影', 'AI劇集', '劇集', '綜藝', '動漫', '紀錄片', '其他'},
     // maple 楓林網 (Chen 2026-12-21): nav categories in site
     // order; 倫理片 excluded, subcategories in 排序與篩選.
     'maple': {'電視劇', '電影', '綜藝', '動漫'},
@@ -548,7 +546,6 @@ class CatalogBrowser {
       // chips beside the menu.
       'ppnix',
       'gimyai',
-      '123kubo',
       'maple',
     };
     final names = <String>{
@@ -714,6 +711,13 @@ class CatalogBrowser {
         // Under an active remote filter the library merge would leak
         // unfiltered titles back into the filtered result.
         for (final source in group.sources) {
+          // gimyai chips are remote site listings: splicing library
+          // rows remembered from other chips/pages back in produced
+          // duplicate titles with mismatched posters/categories, and
+          // kept stale copies after a failed refresh (Chen
+          // 2026-12-22). Its catalog is exactly the fetched/cached
+          // listing for the selected chip.
+          if (source.id == 'gimyai' && !choice.category.local) continue;
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
             if (choice.category.local ||
                 categoryName(item.category, source: item.source) ==
@@ -901,7 +905,6 @@ class CatalogBrowser {
                       'fourkvm',
                       'xykk',
                       'gimyai',
-                      '123kubo',
                       'maple',
                       'xmorex',
                       'sex8zy',
@@ -919,7 +922,6 @@ class CatalogBrowser {
                       'fourkvm',
                       'xykk',
                       'gimyai',
-                      '123kubo',
                       'maple',
                       'xmorex',
                       'sex8zy',

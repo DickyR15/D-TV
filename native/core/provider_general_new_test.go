@@ -191,6 +191,52 @@ func TestJuchangTVDeletedRetired(t *testing.T) {
 	}
 }
 
+func TestKuboDeletedRetired(t *testing.T) {
+	// 123Kubo deleted outright 2026-12-22 (Chen): no entry,
+	// provider, search aggregation, authorization, verification
+	// site, TMDB cast or season lookup; old favorites/history
+	// keep retired identity with a formal notice, mirroring
+	// 劇場TV. No eynytv or other replacement is added.
+	if isGeneralNewSource(sourceKubo) || nativePrimarySource(sourceKubo) ||
+		genericSeriesSeasonSource(sourceKubo) || tmdbCastEligibleSource(sourceKubo) {
+		t.Fatal("123kubo must not be an active source")
+	}
+	if !retiredCatalogSource(sourceKubo) {
+		t.Fatal("123kubo must be retired for old records")
+	}
+	if _, ok := verificationSiteFor(sourceKubo); ok {
+		t.Fatal("123kubo verification site must be gone")
+	}
+	engine := &nativeEngine{}
+	if _, err := engine.nativeCategories(context.Background(), sourceKubo, false); err == nil ||
+		!strings.Contains(err.Error(), "123Kubo已停止提供新目錄，僅保留舊紀錄相容性") {
+		t.Fatalf("123kubo categories err = %v", err)
+	}
+	if got := canonicalProviderSource("www.123kubo.net"); got != sourceKubo {
+		t.Fatalf("123kubo identity lost: %q", got)
+	}
+	if got := canonicalProviderSource("123kubo"); got != sourceKubo {
+		t.Fatalf("123kubo id identity lost: %q", got)
+	}
+	if urls := generalNewCatalogURLs(sourceKubo, 1, "movie", "", nil); len(urls) != 0 {
+		t.Fatalf("123kubo catalog urls must be gone: %v", urls)
+	}
+	if urls := generalNewCatalogURLs(sourceKubo, 1, "", "範例", nil); len(urls) != 0 {
+		t.Fatalf("123kubo search urls must be gone: %v", urls)
+	}
+	if groups := generalNewFilterGroups(sourceKubo, "movie"); len(groups) != 0 {
+		t.Fatalf("123kubo filter groups must be gone: %+v", groups)
+	}
+	if validGeneralNewFilters(sourceKubo, map[string]string{"type": "6"}) {
+		t.Fatal("123kubo filters must be gone")
+	}
+	if validGeneralNewID(sourceKubo, "cmucxzwve00yppihrsjszd7zl") ||
+		generalNewDetailURL(sourceKubo, "cmucxzwve00yppihrsjszd7zl") != "" ||
+		len(generalNewCategories(sourceKubo)) != 0 {
+		t.Fatal("123kubo provider shapes must be gone")
+	}
+}
+
 func TestHaopianDeletedRetired(t *testing.T) {
 	// 好片嚴選 deleted outright 2026-12-21 (Chen): no entry,
 	// provider, search aggregation, authorization, TMDB cast or

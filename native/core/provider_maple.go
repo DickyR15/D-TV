@@ -295,6 +295,18 @@ func mapleCardCategory(text string) string {
 	return ""
 }
 
+// mapleCoverURL resolves a poster address, dropping the
+// template's lazyload placeholder (statics/img/load.jpg): a
+// placeholder must never be stored as the poster or overwrite
+// the real catalog cover on merge (Chen 2026-12-22).
+func mapleCoverURL(base, raw string) string {
+	cover := adultSafeImageURL(base+"/", raw)
+	if cover == "" || providerCoverLooksLikePlaceholder(cover) {
+		return ""
+	}
+	return cover
+}
+
 // parseMapleCards parses a.myui-vodlist__thumb cards (title
 // attribute, data-original poster, pic-text status). The home
 // aggregate's ranking text lists use plain anchors, so they
@@ -341,12 +353,12 @@ func parseMapleCards(body, category string) []Drama {
 			}
 			remark = text
 		}
-		cover := adultSafeImageURL(base+"/",
+		cover := mapleCoverURL(base,
 			providerHTMLAttr(anchor, "data-original"))
 		if cover == "" {
 			if style := providerHTMLAttr(anchor, "style"); style != "" {
 				if sm := adultCSSImagePattern.FindStringSubmatch(style); len(sm) > 1 {
-					cover = adultSafeImageURL(base+"/",
+					cover = mapleCoverURL(base,
 						strings.Trim(strings.TrimSpace(sm[1]), `"'`))
 				}
 			}
@@ -356,7 +368,7 @@ func parseMapleCards(body, category string) []Drama {
 				return node.Type == htmlnet.ElementNode && node.Data == "img"
 			}); img != nil {
 				for _, attr := range []string{"data-original", "data-src", "src"} {
-					if cover = adultSafeImageURL(base+"/",
+					if cover = mapleCoverURL(base,
 						providerHTMLAttr(img, attr)); cover != "" {
 						break
 					}
@@ -494,7 +506,7 @@ func parseMapleDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 			return node.Type == htmlnet.ElementNode && node.Data == "img"
 		}); img != nil {
 			for _, attr := range []string{"data-original", "data-src", "src"} {
-				if cover = adultSafeImageURL(base+"/",
+				if cover = mapleCoverURL(base,
 					providerHTMLAttr(img, attr)); cover != "" {
 					break
 				}
@@ -509,7 +521,7 @@ func parseMapleDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 		adultMetaValue(body, "og:image"),
 		adultMetaValue(body, "twitter:image"),
 	} {
-		if address := adultSafeImageURL(base+"/", raw); address != "" {
+		if address := mapleCoverURL(base, raw); address != "" {
 			covers = append(covers, address)
 		}
 	}
@@ -629,12 +641,19 @@ func parseMapleDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 		desc = adultClean(adultMetaValue(body, "og:description"))
 	}
 	chapters := gimyChapters(sourceMaple, id,
-		parseMapleLines(document, id, pageURL), pageURL)
+		parseMapleLines(document, id, pageURL), pageURL, true)
 	if len(chapters) == 0 {
 		// Template drift: shared MacCMS play-link parsing. Its
 		// generic anchor path keys on the work id in the href,
 		// which the play-host links carry.
 		chapters = parseGeneralNewChapters(sourceMaple, id, body, pageURL)
+	}
+	if len(chapters) > 1 && category == "電影" {
+		// A multi-episode work is not a movie (Chen 2026-12-22:
+		// 分類電影卻多集）. The site subtype （劇情片…) or the
+		// catalog chip it was opened from must not label a
+		// series as 電影 beside its episode list.
+		category = "電視劇"
 	}
 	drama := Drama{
 		ID: providerDramaID(sourceMaple, id), Source: sourceMaple,

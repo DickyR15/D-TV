@@ -48,6 +48,14 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 	if regexp.MustCompile(`/tmb[0-9]*/[0-9]+/default\.(?:jpg|jpeg|png|webp)$`).MatchString(value) {
 		return false
 	}
+	// MacCMS mytheme lazyload artwork （楓林網 detail img src=
+	// /template/mytheme/statics/img/load.jpg, real poster in
+	// data-original): template-static load* files are the
+	// loading placeholder, never a poster. Scoped to template/
+	// static paths so a real upload named load.jpg survives.
+	if regexp.MustCompile(`/(?:template|statics?|assets?)/.*/(?:load|loading)(?:[_-][a-z0-9]+)?\.(?:jpg|jpeg|png|webp|gif)$`).MatchString(value) {
+		return true
+	}
 	base := value
 	if index := strings.LastIndex(base, "/"); index >= 0 {
 		base = base[index+1:]
@@ -203,7 +211,7 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, err = d.fetchIkanbotCoverDetail(ctx, id)
 	case sourceMissAV:
 		fresh, _, err = d.fetchAdultDetail(ctx, source, id)
-	case sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
+	case sourcePPNix, sourceGimyAI, sourceMaple:
 		fresh, _, err = d.fetchGeneralNewDetail(ctx, source, id)
 	case sourceJable:
 		fresh, _, err = d.fetchJableDetail(ctx, id)
@@ -437,7 +445,7 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceMissAV:
 		fresh, _, err := d.fetchAdultDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
-	case sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
+	case sourcePPNix, sourceGimyAI, sourceMaple:
 		fresh, _, err := d.fetchGeneralNewDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceJable:

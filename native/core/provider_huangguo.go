@@ -346,7 +346,7 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceIkanBot:
 		drama, chapters, err := d.fetchIkanbotDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
+	case sourcePPNix, sourceGimyAI, sourceMaple:
 		drama, chapters, err := d.fetchGeneralNewDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceJable:

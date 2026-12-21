@@ -39,7 +39,6 @@ class SourceSite {
       id == 'ikanbot' ||
       id == 'ppnix' ||
       id == 'gimyai' ||
-      id == '123kubo' ||
       id == 'maple' ||
       id == 'jable' ||
       id == 'chaoliu' ||
@@ -111,11 +110,6 @@ class SourceSite {
     'gimyai劇迷',
     '電視劇 · 短劇 · 電影 · 動漫 · 綜藝 · 漫劇',
   );
-  // 2026-12-21 (Chen): 123Kubo 酷播；站名取站方標題品牌
-  // 「123Kubo 酷播」的前段，避免與其他酷播站混淆。分類照 Chen
-  // 2026-12-21 裝置路徑（短劇/電影/AI劇集/劇集/綜藝/動漫/紀錄片/
-  // 其他），類型/地區/語言/年份在排序與篩選。
-  static const kubo = SourceSite('123kubo', '123Kubo', '短劇 · 電影 · 劇集 · 動漫');
   // 2026-12-21 (Chen): description mirrors the site navigation
   // order; 倫理片 is excluded (adult content on a general
   // source) and 類型/劇情/地區/年份/語言/排序 live in 排序與篩選.
@@ -160,7 +154,6 @@ class SourceSite {
     xykk,
     ppnix,
     gimyai,
-    kubo,
     maple,
   ];
 
@@ -331,6 +324,9 @@ class SourceSite {
     // 劇場TV於 2026-12-21 依 Chen 指示直接刪除（速度慢）；
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
     SourceSite('juchangtv', '劇場TV', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 123Kubo於 2026-12-22 依 Chen 指示整站刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('123kubo', '123Kubo', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -458,6 +454,17 @@ bool isPlaceholderCoverUrl(String value) {
   }
   for (final segment in path.split(RegExp(r'[/\-_.]'))) {
     if (segment == 'logo' || segment == 'favicon') return true;
+  }
+  // MacCMS mytheme lazyload artwork （楓林網 detail img src=
+  // /template/mytheme/statics/img/load.jpg, real poster in
+  // data-original): template-static load* files are the loading
+  // placeholder, never a poster, and must not overwrite the real
+  // catalog cover on merge. Scoped to template/static paths so a
+  // real upload named load.jpg survives.
+  if (RegExp(
+    r'/(?:template|statics?|assets?)/.*/(?:load|loading)(?:[_-][a-z0-9]+)?\.(?:jpg|jpeg|png|webp|gif)$',
+  ).hasMatch(path)) {
+    return true;
   }
   return false;
 }
@@ -702,12 +709,14 @@ String normalizedDramaCategory(String source, String category) {
   if (verificationJunkChips[source]?.contains(compact) ?? false) {
     return '';
   }
-  // Retired hsck/hsck123/SA影視 rows carry no live category; old
-  // cached rows must not resurrect a chip (Chen 2026-12-21).
+  // Retired hsck/hsck123/SA影視/123Kubo rows carry no live
+  // category; old cached rows must not resurrect a chip
+  // (Chen 2026-12-21/22).
   if (source == 'hsck' ||
       source == 'hsck123' ||
       source == 'sa' ||
-      source == 'juchangtv') {
+      source == 'juchangtv' ||
+      source == '123kubo') {
     return '';
   }
   // javrate (Chen 2026-12-21): only the six nav categories;
@@ -764,7 +773,6 @@ String normalizedDramaCategory(String source, String category) {
         'ikanbot',
         'ppnix',
         'gimyai',
-        '123kubo',
         'maple',
       }.contains(source) &&
       const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}.contains(compact)) {
@@ -830,36 +838,10 @@ String normalizedDramaCategory(String source, String category) {
     final parent = gimySubtypes[compact];
     if (parent != null) return parent;
   }
-  // 123Kubo subtype rows （陸劇/動作片…) normalize to their chip
-  // category; they are 排序與篩選 options, never chips.
-  if (source == '123kubo') {
-    const kuboSubtypes = {
-      '陸劇': '劇集',
-      '韓劇': '劇集',
-      '日劇': '劇集',
-      '台劇': '劇集',
-      '港劇': '劇集',
-      '美劇': '劇集',
-      '電視劇': '劇集',
-      '動作片': '電影',
-      '愛情片': '電影',
-      '恐怖片': '電影',
-      '劇情片': '電影',
-      '喜劇片': '電影',
-      '科幻片': '電影',
-      '日韓動漫': '動漫',
-      '國產動漫': '動漫',
-      '大陸動漫': '動漫',
-      '歐美動漫': '動漫',
-    };
-    final parent = kuboSubtypes[compact];
-    if (parent != null) return parent;
-  }
   // Fixed native menus: only the site's main categories chip.
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇', ''},
     'gimyai': {'電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇', ''},
-    '123kubo': {'短劇', '電影', 'AI劇集', '劇集', '綜藝', '動漫', '紀錄片', '其他', ''},
     'maple': {'電視劇', '電影', '綜藝', '動漫', ''},
   };
   final generalNewMenu = generalNewMenus[source];
@@ -1184,6 +1166,21 @@ class Drama {
         mergedCoverCandidates.add(normalized);
       }
     }
+    // 楓林網： a multi-episode work is not a movie (Chen
+    // 2026-12-22 《來自遠方》分類電影卻多集）. The catalog chip it
+    // was opened from （電影） or a 劇情片 subtype must not label a
+    // series as 電影 beside its episode list; single-episode
+    // movies keep 電影.
+    final mapleMultiEpisode =
+        (fresh.source.isEmpty ? source : fresh.source) == 'maple' &&
+        (fresh.episodes > 1 || (fresh.episodes == 0 && episodes > 1));
+    final mergedCategory =
+        freshCategory.isEmpty ||
+            genericCategories.contains(freshCategory) &&
+                currentCategory.isNotEmpty &&
+                !genericCategories.contains(currentCategory)
+        ? currentCategory
+        : freshCategory;
     final freshIsIkanbotMovie =
         fresh.source == 'ikanbot' &&
         const {
@@ -1237,13 +1234,9 @@ class Drama {
           : episodesVerified ||
                 fresh.episodesVerified ||
                 (fresh.episodes > 0 && fresh.source != 'hongguo'),
-      category:
-          freshCategory.isEmpty ||
-              genericCategories.contains(freshCategory) &&
-                  currentCategory.isNotEmpty &&
-                  !genericCategories.contains(currentCategory)
-          ? currentCategory
-          : freshCategory,
+      category: mapleMultiEpisode && mergedCategory == '電影'
+          ? '電視劇'
+          : mergedCategory,
       doubanId: fresh.doubanId.isEmpty ? doubanId : fresh.doubanId,
       imdbId: fresh.imdbId.isEmpty ? imdbId : fresh.imdbId,
       vip: fresh.vipStatus ?? vipStatus,

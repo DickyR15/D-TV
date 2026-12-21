@@ -59,7 +59,7 @@ class HumanVerificationConfig {
   /// Chen log 2026-12-21). The 瀏覽 catalog then stays native
   /// with its real categories/filters/episodes, and only Play
   /// routes into the WebView resolve; 全部站源 does not prompt
-  /// for it. True (default) keeps the ppnix/123Kubo shape:
+  /// for it. True (default) keeps the ppnix shape:
   /// selecting the source verifies in place and the catalog
   /// auto-loads in 瀏覽.
   final bool catalogInWebView;
@@ -153,37 +153,6 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     ],
     searchUrlTemplate: 'https://www.ppnix.com/tw/search?q={q}',
     detailUrlTemplate: 'https://www.ppnix.com/tw/{id}.html',
-  ),
-  // 123Kubo 酷播 (Chen 2026-12-21): the site Cloudflare-challenges
-  // the build network (403 "Just a moment...", rechecked
-  // 2026-12-22), so it joins the WebView-internal path like
-  // ppnix — selecting it verifies directly, 全部站源 prompts,
-  // catalog returns to 瀏覽 in DTV poster format. Categories are
-  // Chen's own device paths in his order (/browse /short /movie
-  // /ai /series /variety /anime /doc /browse?g=other); the
-  // guessed 電影/電視劇/綜藝/動漫 set is gone (/series is 劇集）.
-  // Landing stays the site root so verification completes where
-  // Chen saw the loaded page; 全部 loads /browse. Search is the
-  // indexed /search?wd= shape; detail is the play page itself
-  // (/play/{id}/1 carries 影片介紹 + 選集）.
-  '123kubo': HumanVerificationConfig(
-    sourceId: '123kubo',
-    name: '123Kubo',
-    url: 'https://123kubo.net/',
-    hosts: ['123kubo.net'],
-    categories: [
-      HumanVerificationCategory('全部', 'https://123kubo.net/browse'),
-      HumanVerificationCategory('短劇', 'https://123kubo.net/short'),
-      HumanVerificationCategory('電影', 'https://123kubo.net/movie'),
-      HumanVerificationCategory('AI劇集', 'https://123kubo.net/ai'),
-      HumanVerificationCategory('劇集', 'https://123kubo.net/series'),
-      HumanVerificationCategory('綜藝', 'https://123kubo.net/variety'),
-      HumanVerificationCategory('動漫', 'https://123kubo.net/anime'),
-      HumanVerificationCategory('紀錄片', 'https://123kubo.net/doc'),
-      HumanVerificationCategory('其他', 'https://123kubo.net/browse?g=other'),
-    ],
-    searchUrlTemplate: 'https://123kubo.net/search?wd={q}',
-    detailUrlTemplate: 'https://123kubo.net/play/{id}/1',
   ),
   // gimyai劇迷 (Chen 2026-12-21 log): native catalog/detail/
   // episodes load, but playback resolution gets HTTP 403
@@ -445,29 +414,33 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     url: 'https://www.huaduys.org/',
     hosts: ['huaduys.org', 'huaduys.vip', 'huaduys.com'],
     // Chen 2026-12-20 screenshot: only 中文字幕/無字幕/國產/動漫/
-    // 歐美， in site order. Category addresses verified live
-    // 2026-12-22: /vodtype/<slug>.html; subcategories are
-    // /vodshow/<slug>-----------.html filter listings.
+    // 歐美， in site order. Category listings verified live
+    // 2026-12-22: the /vodtype/<slug>.html page is a section
+    // page (latest 40 per subcategory, no pager), so chips
+    // load the aggregated /vodshow/<slug>-----------.html
+    // catalog (40/page; 動漫 62 pages over its three
+    // subcategories); subcategories are the same vodshow
+    // shape under their own slugs.
     categories: [
       HumanVerificationCategory(
         '中文字幕',
-        'https://www.huaduys.org/vodtype/zhongwenzimu.html',
+        'https://www.huaduys.org/vodshow/zhongwenzimu-----------.html',
       ),
       HumanVerificationCategory(
         '無字幕',
-        'https://www.huaduys.org/vodtype/wuzimu.html',
+        'https://www.huaduys.org/vodshow/wuzimu-----------.html',
       ),
       HumanVerificationCategory(
         '國產',
-        'https://www.huaduys.org/vodtype/guochan.html',
+        'https://www.huaduys.org/vodshow/guochan-----------.html',
       ),
       HumanVerificationCategory(
         '動漫',
-        'https://www.huaduys.org/vodtype/dongman.html',
+        'https://www.huaduys.org/vodshow/dongman-----------.html',
       ),
       HumanVerificationCategory(
         '歐美',
-        'https://www.huaduys.org/vodtype/oumei.html',
+        'https://www.huaduys.org/vodshow/oumei-----------.html',
       ),
     ],
     searchUrlTemplate:
@@ -494,7 +467,7 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
   ),
   // gimyai劇迷 (Chen 2026-12-21): native resolve answered HTTP
   // 403 demanding browser verification on device, so it joins
-  // the WebView-internal path like ppnix/123Kubo — selecting it
+  // the WebView-internal path like ppnix — selecting it
   // verifies directly, 全部站源 prompts, catalog returns to
   // 瀏覽 in DTV poster format, detail playback resolves inside
   // the verified WebView. Categories mirror the site navigation

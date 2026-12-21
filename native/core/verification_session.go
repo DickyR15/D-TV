@@ -90,7 +90,7 @@ var verificationSites = []verificationSite{
 		domains:  []string{"huaduys.vip", "huaduys.com"},
 	},
 	// General sources whose Dart registry entry already routes
-	// catalog/playback through the WebView (ppnix, 123Kubo) or
+	// catalog/playback through the WebView (ppnix) or
 	// playback only (gimyai: native catalog/detail work, the
 	// play page answers native requests with HTTP 403 demanding
 	// browser verification, Chen log 2026-12-21). Without a
@@ -101,12 +101,6 @@ var verificationSites = []verificationSite{
 		name:     "ppnix",
 		probeURL: ppnixBaseURL + "/tw/",
 		domains:  []string{"ppnix.com"},
-	},
-	{
-		source:   sourceKubo,
-		name:     "123Kubo",
-		probeURL: kuboBaseURL + "/",
-		domains:  []string{"123kubo.net"},
 	},
 	{
 		source:   sourceGimyAI,

@@ -39,7 +39,6 @@ bool tmdbCastEligibleSource(String source) => const {
   'xykk',
   'ppnix',
   'gimyai',
-  '123kubo',
   'maple',
 }.contains(source);
 
@@ -256,7 +255,7 @@ List<TmdbCastMember> siteActorsFromTags(List<String> tags) {
     // Punctuation-separated lists keep spaces inside a name
     // (ppnix foreign casts "James Stewart / Kim Novak");
     // whitespace splitting shredded them. Only a separator-free
-    // list （韓小圈/123Kubo legacy) splits on whitespace. Mirrors
+    // list （韓小圈 legacy) splits on whitespace. Mirrors
     // splitSiteCastNames in the native core.
     final chunk = cleanCastName(rest);
     var parts = chunk.split(RegExp(r'[/／,，、;；|]'));

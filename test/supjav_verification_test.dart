@@ -915,6 +915,163 @@ void main() {
       expect(disposition(sourceId: 'javrate', status: 403), 'parse');
     });
 
+    test('supjav SERVER lines resolve in clicked order, ambient last', () {
+      // Chen 2026-12-22 #2979: stuck at 正在解析播放串流. Lines
+      // carried no SERVER attribution, so a dead ambient line
+      // could burn its budget ahead of the selected EVS line.
+      final ordered = verificationOrderSupjavLines(
+        ['ambient', 'vas-line', 'evs-line', 'evs-line-2', 'unknown'],
+        {
+          'ambient': '',
+          'vas-line': 'VAS',
+          'evs-line': 'EVS',
+          'evs-line-2': 'EVS',
+          'unknown': 'XYZ',
+        },
+        ['EVS', 'VAS', 'ST', 'VOE', 'LUC'],
+      );
+      expect(ordered, [
+        'evs-line',
+        'evs-line-2',
+        'vas-line',
+        'unknown',
+        'ambient',
+      ]);
+      // No clicks recorded: evidenced EVS/VAS/ST/VOE/LUC priority.
+      expect(
+        verificationOrderSupjavLines(
+          ['luc', 'evs', 'st'],
+          {'luc': 'LUC', 'evs': 'EVS', 'st': 'ST'},
+          const [],
+        ),
+        ['evs', 'st', 'luc'],
+      );
+      // Duplicates collapse, first occurrence wins.
+      expect(
+        verificationOrderSupjavLines(['a', 'a', 'b'], {'a': 'EVS'}, ['EVS']),
+        ['a', 'b'],
+      );
+    });
+
+    test('supjav line budget bounds every stage, then next SERVER', () {
+      // Stage caps inside one shared line budget.
+      expect(
+        verificationSupjavStageBudgetMs(stage: 'navigate', elapsedMs: 0),
+        12000,
+      );
+      expect(
+        verificationSupjavStageBudgetMs(stage: 'fetch', elapsedMs: 12000),
+        6000,
+      );
+      expect(
+        verificationSupjavStageBudgetMs(stage: 'same-origin', elapsedMs: 15000),
+        5000,
+      );
+      // Budget exhausted: zero, the line fails and the next
+      // SERVER gets its turn instead of another stage starting.
+      expect(
+        verificationSupjavStageBudgetMs(stage: 'fetch', elapsedMs: 20000),
+        0,
+      );
+      expect(
+        verificationSupjavStageBudgetMs(stage: 'navigate', elapsedMs: 99999),
+        0,
+      );
+    });
+
+    test('supjav allowed lines navigate first, others unchanged', () {
+      expect(
+        verificationSupjavNavigateFirst(sourceId: 'supjav', allowedLine: true),
+        isTrue,
+      );
+      // Unknown-host lines stay fetch-parse-as-text only.
+      expect(
+        verificationSupjavNavigateFirst(sourceId: 'supjav', allowedLine: false),
+        isFalse,
+      );
+      // Jable and every other source keep their exact flow.
+      expect(
+        verificationSupjavNavigateFirst(sourceId: 'jable', allowedLine: true),
+        isFalse,
+      );
+      expect(
+        verificationSupjavNavigateFirst(sourceId: 'getav', allowedLine: true),
+        isFalse,
+      );
+    });
+
+    test('ambient lines cannot fill the cap ahead of a SERVER line', () {
+      final lines = [for (var i = 0; i < 9; i++) 'line$i'];
+      final servers = {for (var i = 0; i < 9; i++) 'line$i': ''};
+      // Full of ambient lines: the clicked EVS line evicts the
+      // last ambient one instead of being rejected.
+      expect(
+        verificationSupjavLineEvictionIndex(
+          lines: lines,
+          lineServers: servers,
+          server: 'EVS',
+        ),
+        8,
+      );
+      // Another ambient line is rejected at the cap.
+      expect(
+        verificationSupjavLineEvictionIndex(
+          lines: lines,
+          lineServers: servers,
+          server: '',
+        ),
+        -2,
+      );
+      // All lines server-attributed: nothing is evicted.
+      expect(
+        verificationSupjavLineEvictionIndex(
+          lines: lines,
+          lineServers: {for (var i = 0; i < 9; i++) 'line$i': 'EVS'},
+          server: 'VAS',
+        ),
+        -2,
+      );
+      // Below the cap admits without eviction.
+      expect(
+        verificationSupjavLineEvictionIndex(
+          lines: ['a'],
+          lineServers: const {},
+          server: 'EVS',
+        ),
+        -1,
+      );
+    });
+
+    test('supjav failure classes name why each SERVER died', () {
+      expect(verificationSupjavFailureClass('timeout'), 'line-timeout');
+      expect(verificationSupjavFailureClass('line-timeout'), 'line-timeout');
+      expect(verificationSupjavFailureClass('rate-limited'), 'rate-limited');
+      expect(verificationSupjavFailureClass('forbidden'), 'forbidden');
+      expect(verificationSupjavFailureClass('hijack'), 'blocked-redirect');
+      expect(verificationSupjavFailureClass('redirect'), 'blocked-redirect');
+      expect(
+        verificationSupjavFailureClass('challenge'),
+        'challenge-unfinished',
+      );
+      expect(verificationSupjavFailureClass('nested'), 'nested-line');
+      expect(verificationSupjavFailureClass('played'), 'played');
+    });
+
+    test('supjav fetch-parse aborts at its stage deadline', () {
+      final bounded = verificationFetchParseScript(
+        'https://embed.example/embed/x',
+        timeoutMs: 6000,
+      );
+      expect(bounded, contains('AbortController'));
+      expect(bounded, contains('6000'));
+      expect(bounded, contains('AbortError'));
+      // Default script (Jable/other sources) has no abort wiring.
+      final plain = verificationFetchParseScript(
+        'https://embed.example/embed/x',
+      );
+      expect(plain, isNot(contains('AbortController')));
+    });
+
     test('SERVER buttons are extracted by data-* attributes', () {
       final buttons = verificationServerButtons([
         // data-server names the button even with empty text.
@@ -3598,143 +3755,14 @@ void main() {
       }
     });
 
-    test('123kubo chips are Chen paths, filters go to the panel', () {
-      // Chen 2026-12-21 device paths in order: /browse /short
-      // /movie /ai /series /variety /anime /doc /browse?g=other.
-      // The guessed 電影/電視劇/綜藝/動漫 set is gone; 首頁/排行/
-      // 留言 and subtype/filter links never chip, 動畫 never
-      // displays.
-      final kubo = humanVerificationConfigs['123kubo']!;
-      expect(kubo.name, '123Kubo');
-      expect(kubo.categories.map((c) => c.name).toList(), [
-        '全部',
-        '短劇',
-        '電影',
-        'AI劇集',
-        '劇集',
-        '綜藝',
-        '動漫',
-        '紀錄片',
-        '其他',
-      ]);
-      expect(kubo.categories.map((c) => c.url).toList(), [
-        'https://123kubo.net/browse',
-        'https://123kubo.net/short',
-        'https://123kubo.net/movie',
-        'https://123kubo.net/ai',
-        'https://123kubo.net/series',
-        'https://123kubo.net/variety',
-        'https://123kubo.net/anime',
-        'https://123kubo.net/doc',
-        'https://123kubo.net/browse?g=other',
-      ]);
-      final rows = [
-        {'name': '首頁', 'url': 'https://123kubo.net/'},
-        {'name': '電影', 'url': 'https://123kubo.net/movie'},
-        {'name': '電視劇', 'url': 'https://123kubo.net/series'},
-        {'name': '綜藝', 'url': 'https://123kubo.net/show/3.html'},
-        {'name': '動漫', 'url': 'https://123kubo.net/show/4.html'},
-        {'name': '留言', 'url': 'https://123kubo.net/guestbook'},
-        {'name': '陸劇', 'url': 'https://123kubo.net/show/21.html'},
-        {'name': '動作片', 'url': 'https://123kubo.net/show/6.html'},
-        {'name': '科幻片', 'url': 'https://123kubo.net/movie?genre=scifi'},
-        {'name': '大陸', 'url': 'https://123kubo.net/series?area=cn'},
-        {'name': '2026', 'url': 'https://123kubo.net/series?year=2026'},
-      ];
-      // Harvest saw only part of the nav (and the old 電視劇
-      // label): aliases normalize and Chen's seed paths
-      // supplement the rest, in his order.
-      expect(
-        verificationSiteCategories(kubo, rows).map((c) => c.name).toList(),
-        ['全部', '短劇', '電影', 'AI劇集', '劇集', '綜藝', '動漫', '紀錄片', '其他'],
-      );
-      // Filter panel: site order 類型/地區/語言/年份/排序 with
-      // evidenced values only, per selected chip.
-      final movie = verificationKuboFilterGroups('電影');
-      expect(movie.map((g) => g.$1).toList(), ['類型', '地區', '語言', '年份', '排序']);
-      expect(movie.first.$2.map((o) => o.name).toList(), [
-        '動作片',
-        '愛情片',
-        '科幻片',
-        '恐怖片',
-        '劇情片',
-      ]);
-      expect(
-        movie.first.$2.firstWhere((o) => o.name == '科幻片').url,
-        'https://123kubo.net/movie?genre=scifi',
-      );
-      final tv = verificationKuboFilterGroups('劇集');
-      expect(tv.first.$2.map((o) => o.name).toList(), ['陸劇', '港劇', '日劇']);
-      expect(
-        tv[1].$2.firstWhere((o) => o.name == '臺灣').url,
-        contains('/show/2/area/'),
-      );
-      // No guessed filter groups for chips without evidenced
-      // filter shapes.
-      for (final chip in ['全部', '短劇', 'AI劇集', '紀錄片', '其他']) {
-        expect(verificationKuboFilterGroups(chip), isEmpty, reason: chip);
-      }
-      // Work shapes only become cards; nav/filter/footer do not.
-      // Mixed-case opaque ids are works too (JS/Dart case split
-      // emptied the catalog over a loaded page, Chen screenshot).
-      expect(
-        isVerificationCatalogCard(
-          '範例作品',
-          'https://123kubo.net/play/CmUcXzWvE00yPpIhRsJsZd7zL/1',
-        ),
-        isTrue,
-      );
-      expect(
-        isVerificationCatalogCard(
-          '正片',
-          'https://123kubo.net/play/cmucxzwve00yppihrsjszd7zl/1',
-        ),
-        isFalse,
-      );
-      expect(
-        isVerificationCatalogCard(
-          '一斬蒼穹',
-          'https://123kubo.net/play/cmucxzwve00yppihrsjszd7zl/1',
-        ),
-        isTrue,
-      );
-      expect(
-        isVerificationCatalogCard('遮天', 'https://123kubo.net/vod/165460.html'),
-        isTrue,
-      );
-      for (final junk in [
-        'https://123kubo.net/movie',
-        'https://123kubo.net/series?area=kr',
-        'https://123kubo.net/show/6.html',
-        'https://123kubo.net/search?wd=x',
-        'https://123kubo.net/',
-      ]) {
-        expect(isVerificationCatalogCard('範例作品', junk), isFalse, reason: junk);
-      }
-      expect(
-        isVerificationCatalogCard(
-          '電影',
-          'https://123kubo.net/play/cmucxzwve00yppihrsjszd7zl/1',
-        ),
-        isFalse,
-      );
-      // Detail/search templates: play page carries 影片介紹+選集.
-      expect(
-        kubo.detailUrl('cmucxzwve00yppihrsjszd7zl'),
-        'https://123kubo.net/play/cmucxzwve00yppihrsjszd7zl/1',
-      );
-      expect(kubo.searchUrl('遮天'), contains('/search?wd='));
-      // Core detail id normalization for the site-主演 merge.
-      expect(
-        verificationCoreDetailId('123kubo', 'play/cmucxzwve00yppihrsjszd7zl/1'),
-        'cmucxzwve00yppihrsjszd7zl',
-      );
-      expect(verificationCoreDetailId('123kubo', 'vod/165460.html'), '165460');
-      expect(
-        verificationCoreDetailId('123kubo', 'play/165460-1-2.html'),
-        '165460',
-      );
-      expect(verificationCoreDetailId('123kubo', 'movie'), '');
+    test('123kubo deleted: no verification entry or cards', () {
+      // 123Kubo deleted outright 2026-12-22 (Chen): no 全部站源
+      // prompt and no direct verification entry.
+      expect(humanVerificationConfigs.containsKey('123kubo'), isFalse);
+      expect(sourceNeedsHumanVerification('123kubo'), isFalse);
+      expect(sourceCatalogInWebView('123kubo'), isFalse);
+      expect(verificationCoreDetailId('123kubo', 'play/abc/1'), '');
+      // ppnix/gimyai core detail id shapes are unchanged.
       expect(
         verificationCoreDetailId('ppnix', 'tw/movie/111.html'),
         'movie/111',
@@ -6023,7 +6051,7 @@ void main() {
       final config = humanVerificationConfigs['gimyai']!;
       expect(sourceNeedsHumanVerification('gimyai'), isTrue);
       expect(sourceCatalogInWebView('gimyai'), isFalse);
-      expect(sourceCatalogInWebView('123kubo'), isTrue);
+      expect(sourceCatalogInWebView('123kubo'), isFalse);
       expect(sourceCatalogInWebView('ppnix'), isTrue);
       expect(config.categories.map((c) => c.name).toList(), [
         '電視劇',
@@ -6343,19 +6371,7 @@ void main() {
       );
     });
 
-    test('123Kubo opaque ids and gimyai verification chain', () {
-      expect(
-        isVerificationCatalogCard(
-          '遮天',
-          'https://123kubo.net/play/abc123xyz9/1',
-          cover: 'https://img.example/a.jpg',
-        ),
-        isTrue,
-      );
-      expect(
-        isVerificationCatalogCard('電影', 'https://123kubo.net/movie'),
-        isFalse,
-      );
+    test('gimyai verification chain', () {
       final gimyai = humanVerificationConfigs['gimyai']!;
       expect(sourceNeedsHumanVerification('gimyai'), isTrue);
       expect(gimyai.categories.map((c) => c.name).toList(), [

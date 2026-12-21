@@ -28,7 +28,6 @@ void main() {
       'xykk',
       'ppnix',
       'gimyai',
-      '123kubo',
       'maple',
     ]);
     expect(
@@ -110,7 +109,7 @@ void main() {
       ],
       'download': true,
     });
-    for (final id in ['ppnix', 'gimyai', '123kubo', 'maple']) {
+    for (final id in ['ppnix', 'gimyai', 'maple']) {
       expect(restored.allows(id), isTrue, reason: id);
     }
     final restricted = LocalProfile.fromJson({
@@ -121,7 +120,9 @@ void main() {
       'download': true,
     });
     expect(restricted.allows('ppnix'), isFalse);
+    // 123Kubo deleted outright 2026-12-22 (Chen): never granted.
     expect(restricted.allows('123kubo'), isFalse);
+    expect(restored.allows('123kubo'), isFalse);
     expect(restricted.allows('maple'), isFalse);
     expect(restricted.sources, ['hongguo']);
   });

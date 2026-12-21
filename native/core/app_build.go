@@ -11,7 +11,7 @@ var errNativeBuildSource = errors.New("目前版本不包含此片源")
 
 func nativePrimarySource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHongguo, sourceHanxiaoquan, sourceDuoduo, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
+	case sourceHongguo, sourceHanxiaoquan, sourceDuoduo, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourcePPNix, sourceGimyAI, sourceMaple:
 		return true
 	default:
 		return false

@@ -808,7 +808,7 @@ void main() {
     });
     expect(drama.category, '連續劇');
   });
-  test('2026-12-20 general batch keeps fixed menus, ddmf/haopian/SA/juchangtv deleted', () {
+  test('2026-12-20 general batch keeps fixed menus, ddmf/haopian/SA/juchangtv/123kubo deleted', () {
     // 蛋蛋魔法 deleted outright (Chen 2026-12-20): retired identity
     // only, never a primary/catalog entry.
     expect(SourceSite.isLegacyRecordOnly('ddmf'), isTrue);
@@ -959,27 +959,21 @@ void main() {
     expect(categoryName('动漫', source: 'hongguo'), '動漫');
     expect(categoryName('動畫', source: 'hongguo'), '動漫');
     expect(categoryName('日本動畫', source: 'ikanbot'), '日本動畫');
-    // 123Kubo (Chen 2026-12-21 device paths): 短劇/電影/AI劇集/
-    // 劇集/綜藝/動漫/紀錄片/其他 only; 首頁/排行/留言 and subtype/
-    // filter values never chip, subtype rows normalize to their
-    // chip category, 動畫→動漫, old 電視劇→劇集.
+    // 123Kubo deleted outright 2026-12-22 (Chen): retired
+    // identity only, never a primary/catalog/search entry; old
+    // cached categories/chips never resurrect.
+    expect(SourceSite.isLegacyRecordOnly('123kubo'), isTrue);
+    expect(
+      SourceSite.primaryValues.any((site) => site.id == '123kubo'),
+      isFalse,
+    );
+    expect(SourceSite.byId('123kubo').name, '123Kubo');
+    expect(SourceSite.byId('123kubo').pagedSearch, isFalse);
+    expect(normalizedDramaCategory('123kubo', '電影'), '');
     for (final chip in ['短劇', '電影', 'AI劇集', '劇集', '綜藝', '動漫', '紀錄片', '其他']) {
-      expect(suppressedCategoryChip('123kubo', chip), isFalse, reason: chip);
-      expect(normalizedDramaCategory('123kubo', chip), chip, reason: chip);
-    }
-    for (final chip in [
-      '首頁', '排行', '留言', '陸劇', '動作片', '科幻片', '日韓動漫',
-      '大陸', '國語', '2026', '123Kubo', '酷播', '電視劇',
-    ]) {
       expect(suppressedCategoryChip('123kubo', chip), isTrue, reason: chip);
     }
-    expect(normalizedDramaCategory('123kubo', '陸劇'), '劇集');
-    expect(normalizedDramaCategory('123kubo', '電視劇'), '劇集');
-    expect(normalizedDramaCategory('123kubo', '動作片'), '電影');
-    expect(normalizedDramaCategory('123kubo', '日韓動漫'), '動漫');
-    expect(normalizedDramaCategory('123kubo', '動畫'), '動漫');
-    expect(SourceSite.byId('123kubo').name, '123Kubo');
-    for (final id in ['ppnix', 'gimyai', '123kubo']) {
+    for (final id in ['ppnix', 'gimyai']) {
       expect(
         SourceSite.byId(id).contentKind,
         SourceContentKind.normal,

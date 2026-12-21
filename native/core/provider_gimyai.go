@@ -324,6 +324,25 @@ func gimyInsideRail(node *htmlnet.Node) bool {
 	return false
 }
 
+// gimyImgCovers reads one card/detail img's own poster addresses,
+// lazy-load attributes first (MacCMS puts a placeholder in src and
+// the real poster in data-original/data-src; 楓林網 uses the same
+// order). Placeholder-looking addresses never become the cover, so
+// they cannot overwrite a real poster downstream (Chen 2026-12-22:
+// gimyai 海報錯位）.
+func gimyImgCovers(img *htmlnet.Node) []string {
+	base := generalNewBaseURL(sourceGimyAI)
+	var covers []string
+	for _, attr := range []string{"data-original", "data-src", "src"} {
+		address := adultSafeImageURL(base+"/", providerHTMLAttr(img, attr))
+		if address == "" || providerCoverLooksLikePlaceholder(address) {
+			continue
+		}
+		covers = append(covers, address)
+	}
+	return nativeUniqueCoverAddresses(covers...)
+}
+
 func gimyFirstDescendant(node *htmlnet.Node, match func(*htmlnet.Node) bool) *htmlnet.Node {
 	matches := providerHTMLNodes(node, match)
 	if len(matches) == 0 {
@@ -340,7 +359,6 @@ func gimyFirstDescendant(node *htmlnet.Node, match func(*htmlnet.Node) bool) *ht
 // are its content. category is the requested chip id ("" for
 // 全部/search).
 func parseGimyCards(body, category string) []Drama {
-	base := generalNewBaseURL(sourceGimyAI)
 	requested := generalNewCategoryName(sourceGimyAI, category)
 	document, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
@@ -386,20 +404,30 @@ func parseGimyCards(body, category string) []Drama {
 			if statusNode != nil {
 				remark = adultClean(providerHTMLText(statusNode))
 			}
-			cover := ""
+			// Title, poster and detail id all come from this one
+			// anchor; nothing is borrowed from neighbouring cards.
+			var covers []string
 			if img := gimyFirstDescendant(anchor, func(node *htmlnet.Node) bool {
 				return node.Type == htmlnet.ElementNode && node.Data == "img"
 			}); img != nil {
-				for _, attr := range []string{"src", "data-src", "data-original"} {
-					if cover = adultSafeImageURL(base+"/",
-						providerHTMLAttr(img, attr)); cover != "" {
-						break
-					}
-				}
+				covers = gimyImgCovers(img)
 			}
-			cardCategory := requested
+			cover := ""
+			if len(covers) > 0 {
+				cover = covers[0]
+			}
+			// The card's own type word wins over the requested chip:
+			// the 電視劇 listing also carries 短劇/漫劇 subtype cards,
+			// and labelling them 電視劇 let the library merge leak
+			// them (and stale copies) across chips. Title/remark text
+			// is stripped first so a title containing 短劇/電影 does
+			// not mislabel the card.
+			cardText := adultClean(providerHTMLText(anchor))
+			cardText = strings.Replace(cardText, title, "", 1)
+			cardText = strings.Replace(cardText, remark, "", 1)
+			cardCategory := gimyCardCategory(cardText)
 			if cardCategory == "" {
-				cardCategory = gimyCardCategory(adultClean(providerHTMLText(anchor)))
+				cardCategory = requested
 			}
 			seen[id] = true
 			episodes := gimyRemarkEpisodes(remark)
@@ -408,8 +436,9 @@ func parseGimyCards(body, category string) []Drama {
 				SourceID: id,
 				Title:    truncate(title, 512), Name: truncate(title, 512),
 				Cover: cover, CoverURL: cover,
-				ChannelName:  generalNewName(sourceGimyAI),
-				CategoryName: cardCategory, TypeName: cardCategory,
+				CoverCandidates: nativeCoverBackupAddresses(covers),
+				ChannelName:     generalNewName(sourceGimyAI),
+				CategoryName:    cardCategory, TypeName: cardCategory,
 				Remark:       truncate(remark, 64),
 				TotalEpisode: episodes, EpisodeCount: episodes,
 			})
@@ -542,7 +571,15 @@ func parseGimyLines(document *htmlnet.Node, id, pageURL string) []gimyLine {
 // other lines become playback variants of the same episode key,
 // and date-named shows union every line's dates oldest-first.
 // Lines are fallback routes, never extra episodes.
-func gimyChapters(source, id string, lines []gimyLine, pageURL string) []Chapter {
+//
+// canonicalOnly （楓林網, Chen 2026-12-22 《來自遠方》共14集 vs
+// 分組12集）: the episode list is exactly the most complete
+// single line. Episodes only a side line carries do not extend
+// the list — the union made the detail count disagree with the
+// visible group and exposed the side lines as a manual 播放線路
+// picker instead of automatic fallback. Side lines still ride
+// as same-episode variants for resolve/open/stall switching.
+func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonicalOnly bool) []Chapter {
 	if len(lines) == 0 {
 		return nil
 	}
@@ -604,8 +641,32 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string) []Chapter
 			keys = append(keys, key)
 			return created
 		}
-		for _, line := range ordered {
+		for lineIndex, line := range ordered {
 			for _, episode := range line.episodes {
+				if canonicalOnly && lineIndex > 0 {
+					if _, known := byKey[episode.key]; !known {
+						// Side-line-only episode: not part of the
+						// canonical single-line list. An unnumbered
+						// single entry （高清/HD, the whole work on
+						// one line) is not an episode either, but it
+						// is a same-work fallback route: attach it
+						// to the first canonical episode so automatic
+						// switching can still reach it (live
+						// 2026-12-22: that HD line was the only one
+						// whose segment fetched).
+						if len(line.episodes) == 1 &&
+							generalNewEpisodeNumber(episode.label) == 0 &&
+							!gimyIsDateKey(episode.key) && len(keys) > 0 {
+							target := byKey[keys[0]]
+							if episode.url != target.url &&
+								!generalNewVariantKnown(target.variants, episode.url) {
+								target.variants = append(target.variants,
+									generalNewVariant(line.label, episode.url))
+							}
+						}
+						continue
+					}
+				}
 				if byDate && !gimyIsDateKey(episode.key) &&
 					line.label != primary.label {
 					// Non-date extras on side lines are not
@@ -695,6 +756,7 @@ func parseGimyDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 		return Drama{}, nil, errGimyDetailShell
 	}
 	cover := ""
+	var covers []string
 	if poster := gimyFirstDescendant(document, func(node *htmlnet.Node) bool {
 		return node.Type == htmlnet.ElementNode &&
 			providerHTMLClass(node, "detail__poster")
@@ -702,23 +764,15 @@ func parseGimyDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 		if img := gimyFirstDescendant(poster, func(node *htmlnet.Node) bool {
 			return node.Type == htmlnet.ElementNode && node.Data == "img"
 		}); img != nil {
-			for _, attr := range []string{"src", "data-src", "data-original"} {
-				if cover = adultSafeImageURL(base+"/",
-					providerHTMLAttr(img, attr)); cover != "" {
-					break
-				}
-			}
+			covers = append(covers, gimyImgCovers(img)...)
 		}
-	}
-	var covers []string
-	if cover != "" {
-		covers = append(covers, cover)
 	}
 	for _, raw := range []string{
 		adultMetaValue(body, "og:image"),
 		adultMetaValue(body, "twitter:image"),
 	} {
-		if address := adultSafeImageURL(base+"/", raw); address != "" {
+		if address := adultSafeImageURL(base+"/", raw); address != "" &&
+			!providerCoverLooksLikePlaceholder(address) {
 			covers = append(covers, address)
 		}
 	}
@@ -836,7 +890,7 @@ func parseGimyDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 			}
 		}
 	}
-	chapters := gimyChapters(sourceGimyAI, id, parseGimyLines(document, id, pageURL), pageURL)
+	chapters := gimyChapters(sourceGimyAI, id, parseGimyLines(document, id, pageURL), pageURL, false)
 	if len(chapters) == 0 {
 		// Template drift: shared MacCMS play-link parsing.
 		chapters = parseGeneralNewChapters(sourceGimyAI, id, body, pageURL)

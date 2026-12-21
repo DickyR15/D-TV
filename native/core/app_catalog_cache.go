@@ -235,17 +235,24 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Description == "" {
 		fresh.Description = previous.Description
 	}
+	// A placeholder/logo cover (lazy-load src, og:image artwork)
+	// never overwrites a real poster, mirroring the Dart merge.
+	if providerCoverLooksLikePlaceholder(fresh.Cover) &&
+		!providerCoverLooksLikePlaceholder(previous.Cover) {
+		fresh.Cover = previous.Cover
+	}
 	if fresh.Cover == "" {
 		fresh.Cover = previous.Cover
 	}
 	candidateAddresses := append([]string{}, fresh.CoverCandidates...)
-	if previous.Cover != "" && previous.Cover != fresh.Cover {
+	if previous.Cover != "" && previous.Cover != fresh.Cover &&
+		!providerCoverLooksLikePlaceholder(previous.Cover) {
 		candidateAddresses = append(candidateAddresses, previous.Cover)
 	}
 	candidateAddresses = append(candidateAddresses, previous.CoverCandidates...)
 	fresh.CoverCandidates = nil
 	for _, address := range nativeUniqueCoverAddresses(candidateAddresses...) {
-		if address != fresh.Cover {
+		if address != fresh.Cover && !providerCoverLooksLikePlaceholder(address) {
 			fresh.CoverCandidates = append(fresh.CoverCandidates, address)
 		}
 	}
@@ -301,6 +308,14 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	defer engine.mu.Unlock()
 	previous := engine.catalogs[source]
 	state := engine.catalogStates[source]
+	// gimyai chips are remote site listings: a page-1 refresh is the
+	// complete current listing, so stale rows from earlier loads
+	// (or other chips, via the base aggregate below) must not be
+	// spliced back in — that produced duplicate titles with
+	// mismatched posters/categories (Chen 2026-12-22). Same-id rows
+	// still merge metadata; pagination restarts from the fresh page.
+	baseSource, _, _ := strings.Cut(source, "|")
+	remoteListing := baseSource == sourceGimyAI
 	var items []nativeDrama
 	if result.Page == 1 {
 		items = result.Items
@@ -312,20 +327,22 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 			for index, item := range items {
 				items[index] = mergeNativeDrama(old[item.ID], item)
 			}
-			fresh := make(map[string]bool, len(items))
-			for _, item := range items {
-				fresh[item.ID] = true
-			}
-			for _, item := range previous {
-				if !fresh[item.ID] {
-					items = append(items, item)
+			if !remoteListing {
+				fresh := make(map[string]bool, len(items))
+				for _, item := range items {
+					fresh[item.ID] = true
+				}
+				for _, item := range previous {
+					if !fresh[item.ID] {
+						items = append(items, item)
+					}
+				}
+				result.Page = max(1, state.Page)
+				if source != sourceHongguo && state.Page > 1 {
+					result.HasMore = state.HasMore
 				}
 			}
 			result.Items = items
-			result.Page = max(1, state.Page)
-			if source != sourceHongguo && state.Page > 1 {
-				result.HasMore = state.HasMore
-			}
 		}
 	} else {
 		items = mergeNativeCatalog(previous, result.Items)
@@ -348,7 +365,10 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		result.Fresh = true
 	}
 	engine.catalogStates[source] = state
-	if base, _, categorized := strings.Cut(source, "|"); categorized {
+	// Remote-listing sources keep 全部 as the site home aggregate
+	// only; merging chip rows into it spliced category copies
+	// (same title, other poster/category) into the aggregate.
+	if base, _, categorized := strings.Cut(source, "|"); categorized && !remoteListing {
 		engine.catalogs[base] = mergeNativeCatalog(engine.catalogs[base], items)
 	}
 	err := engine.writeCatalogDiskLocked(source)

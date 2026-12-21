@@ -72,7 +72,7 @@ func cleanCastNames(names []string) []string {
 }
 
 // siteCastPlaceholderNames are site filler values, never actors
-// （未知/內詳 on 123Kubo legacy details, 暫無 on 小鴨看看）.
+// （未知/內詳 on legacy details, 暫無 on 小鴨看看）.
 var siteCastPlaceholderNames = map[string]bool{
 	"未知": true, "內詳": true, "内详": true,
 	"暫無": true, "暂无": true, "無": true, "无": true,
@@ -83,7 +83,7 @@ var siteCastPlaceholderNames = map[string]bool{
 // the site separates names with punctuation (/ ， 、 ;), spaces
 // inside a name survive (ppnix foreign casts: "James Stewart /
 // Kim Novak" — whitespace splitting shredded them into first/last
-// fragments). Only a separator-free string (韓小圈/123Kubo legacy
+// fragments). Only a separator-free string (韓小圈 legacy
 // space-separated lists) splits on whitespace.
 func splitSiteCastNames(value string) []string {
 	value = cleanCastName(value)
@@ -152,7 +152,7 @@ type tmdbCastResult struct {
 // sources never query TMDB.
 func tmdbCastEligibleSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHanxiaoquan, sourceDuoduo, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
+	case sourceHanxiaoquan, sourceDuoduo, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourcePPNix, sourceGimyAI, sourceMaple:
 		return true
 	default:
 		return false

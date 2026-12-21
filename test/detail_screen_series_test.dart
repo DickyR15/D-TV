@@ -428,7 +428,6 @@ void main() {
       'xykk',
       'ppnix',
       'gimyai',
-      '123kubo',
       'maple',
     };
     for (final id in supported) {
@@ -509,4 +508,135 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  // Chen 2026-12-22 #2979 《來自遠方》: 楓林網 detail showed a
+  // manual 播放線路 picker, 左欄共14集 vs 分組12集 and category
+  // 電影 beside many episodes. Lines are automatic fallback
+  // only: no picker, every episode visible, and the count is
+  // the loaded list itself.
+  testWidgets(
+    'maple hides line picker and keeps count and category consistent',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      const drama = Drama(
+        id: 'maple:Ab12',
+        source: 'maple',
+        sourceId: 'Ab12',
+        title: '來自遠方',
+        episodes: 14,
+        category: '電影',
+        cover: 'https://cdn02.kolvod.com/upload/vod/far.jpg',
+        tags: ['主演：甲/乙/丙/丁/戊'],
+      );
+      final repository = _SeriesFixtureRepository(
+        const [],
+        episodes: [
+          for (var episode = 1; episode <= 12; episode++)
+            Episode({
+              'id': 'maple:Ab12:$episode',
+              'title': '第$episode集',
+              'currentEpisode': episode,
+              'playLine': episode <= 10 ? '速通線路' : '無界線路',
+            }, episode),
+        ],
+      );
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        AppLayout(
+          television: true,
+          formFactor: FormFactor.television,
+          child: MaterialApp(
+            home: DetailScreen(
+              drama: drama,
+              repository: repository,
+              store: store,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('播放線路'), findsNothing);
+      expect(find.text('速通線路'), findsNothing);
+      for (var episode = 1; episode <= 12; episode++) {
+        expect(
+          find.byKey(ValueKey('episode-$episode')),
+          findsOneWidget,
+          reason: 'episode $episode must stay visible across lines',
+        );
+      }
+      expect(find.textContaining('共 12 集'), findsWidgets);
+      expect(find.textContaining('共 14 集'), findsNothing);
+      expect(find.text('電視劇'), findsOneWidget);
+      expect(find.text('電影'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test('maple merge: placeholder poster and movie label yield', () {
+    const placeholder =
+        'https://8maple.st/template/mytheme/statics/img/load.jpg';
+    const poster = 'https://cdn02.kolvod.com/upload/vod/far.jpg';
+    expect(isPlaceholderCoverUrl(placeholder), isTrue);
+    expect(
+      isPlaceholderCoverUrl(
+        'https://8maple.st/template/mytheme/statics/img/load_f.jpg',
+      ),
+      isTrue,
+    );
+    expect(
+      isPlaceholderCoverUrl(
+        'https://cdn02.kolvod.com/upload/vod/20260101/load.jpg',
+      ),
+      isFalse,
+    );
+    const catalog = Drama(
+      id: 'maple:Ab12',
+      source: 'maple',
+      sourceId: 'Ab12',
+      title: '來自遠方',
+      episodes: 14,
+      category: '電影',
+      cover: poster,
+    );
+    const detail = Drama(
+      id: 'maple:Ab12',
+      source: 'maple',
+      sourceId: 'Ab12',
+      title: '來自遠方',
+      episodes: 12,
+      category: '',
+      cover: placeholder,
+      coverCandidates: [placeholder],
+    );
+    final merged = catalog.merge(detail);
+    expect(merged.cover, poster);
+    expect(merged.coverCandidates, isNot(contains(placeholder)));
+    expect(merged.episodes, 12);
+    expect(merged.category, '電視劇');
+    // A single-episode maple movie keeps 電影.
+    const movieCatalog = Drama(
+      id: 'maple:Mv01',
+      source: 'maple',
+      sourceId: 'Mv01',
+      title: '單片',
+      episodes: 1,
+      category: '電影',
+    );
+    const movieDetail = Drama(
+      id: 'maple:Mv01',
+      source: 'maple',
+      sourceId: 'Mv01',
+      title: '單片',
+      episodes: 1,
+      category: '電影',
+    );
+    expect(movieCatalog.merge(movieDetail).category, '電影');
+  });
 }

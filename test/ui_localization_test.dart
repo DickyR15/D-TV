@@ -157,7 +157,6 @@ void main() {
       '小鴨看看',
       'ppnix',
       'gimyai劇迷',
-      '123Kubo',
       '楓林網',
       '黃豆',
       '劇果',
@@ -193,6 +192,7 @@ void main() {
       '好片嚴選',
       'SA影視',
       '劇場TV',
+      '123Kubo',
     ]);
     expect(SourceSite.duoduo.description, '電影 · 電視劇 · 動漫 · 綜藝');
     expect(SourceSite.ikanbot.name, '愛看機器人');

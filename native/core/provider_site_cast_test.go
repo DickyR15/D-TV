@@ -26,7 +26,7 @@ func TestSiteCastNoKeyStillShowsSiteNames(t *testing.T) {
 		})})
 	for _, source := range []string{
 		"hanxiaoquan", "duoduo", "ikanbot", "fourkvm", "kkys",
-		"xykk", "ppnix", "gimyai", "123kubo", "maple",
+		"xykk", "ppnix", "gimyai", "maple",
 	} {
 		result := engine.nativeTMDBCast(context.Background(), nativeDrama{
 			ID: source + ":1", Source: source, Title: "某作品",
@@ -58,7 +58,7 @@ func TestSplitSiteCastNamesShapes(t *testing.T) {
 		"James Stewart / Kim Novak": {"James Stewart", "Kim Novak"},
 		// 愛看/多多 comma lists.
 		"沈腾,蒋奇明,李治廷": {"沈腾", "蒋奇明", "李治廷"},
-		// 韓小圈/123Kubo legacy space-separated lists.
+		// 韓小圈 legacy space-separated lists.
 		"林煐岷 이동건": {"林煐岷", "이동건"},
 		// Placeholders never become actors.
 		"未知":      nil,
@@ -122,16 +122,6 @@ func TestGeneralNewSiteCastTag(t *testing.T) {
 	if tag := generalNewSiteCastTag(sourcePPNix, ppnix); tag !=
 		"主演：James Stewart/Kim Novak" {
 		t.Fatalf("ppnix cast tag = %q", tag)
-	}
-	// 123Kubo legacy indexed detail: plain 主演 row.
-	kubo := `<p>導演：某導演</p><p>主演：演員甲 演員乙</p><p>分類：陸劇</p>`
-	if tag := generalNewSiteCastTag(sourceKubo, kubo); tag !=
-		"主演：演員甲/演員乙" {
-		t.Fatalf("kubo cast tag = %q", tag)
-	}
-	kuboPlaceholder := `<p>主演：未知</p><p>分類：美劇</p>`
-	if tag := generalNewSiteCastTag(sourceKubo, kuboPlaceholder); tag != "" {
-		t.Fatalf("kubo placeholder cast tag = %q", tag)
 	}
 }
 

@@ -359,7 +359,7 @@ func nativeCoverPolicyError(err error) bool {
 // blanked every card. Jable/supjav keep their verified paths.
 func nativeCoverRetrySource(source string) bool {
 	if isNewRestrictedSource(source) || isGeneralNewSource(source) {
-		// General batch too (ppnix/gimyai/123Kubo/楓林網): their
+		// General batch too (ppnix/gimyai/楓林網): their
 		// posters previously got exactly one detail-Referer
 		// attempt, so a hotlink policy wanting the homepage or
 		// no Referer blanked the grid the same way.
@@ -1114,7 +1114,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	// Jable/supjav poster paths are untouched.
 	switch canonicalProviderSource(source) {
 	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO,
-		sourcePPNix, sourceKubo, sourceGimyAI:
+		sourcePPNix, sourceGimyAI:
 		if cache.downloader != nil {
 			applyVerificationSession(request, cache.downloader.cfg.dataDir, source)
 		}
@@ -1218,6 +1218,59 @@ func nativeValidateDuoduoProviderPoster(data []byte) error {
 	return nil
 }
 
+// nativeMaplePlaceholderPoster reports the site's own no-poster
+// artwork: a 100x140 near-white icon PNG (1677 bytes) hosted on
+// the poster CDN itself (Chen 2026-12-22 《來自遠方》 detail
+// poster was this icon, bound to the right detail id but not a
+// real poster). URL heuristics cannot see it; only the bytes
+// can. Scoped to maple and to tiny near-white thumbnails so a
+// real small poster with actual artwork survives. Rejecting it
+// lets the cover pipeline fall through to detail/external
+// repair instead of caching the icon for 30 days.
+func nativeMaplePlaceholderPoster(data []byte) bool {
+	if len(data) == 0 || len(data) > 4096 {
+		return false
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 ||
+		config.Width > 120 || config.Height > 168 {
+		return false
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	// The icon is entirely bright neutral gray (background
+	// 242, glyph 224, verified on the live file); real artwork
+	// at this size carries colour or dark pixels.
+	bounds := img.Bounds()
+	total, brightGray := 0, 0
+	for y := bounds.Min.Y; y < bounds.Max.Y; y += 2 {
+		for x := bounds.Min.X; x < bounds.Max.X; x += 2 {
+			r, g, b, _ := img.At(x, y).RGBA()
+			r, g, b = r>>8, g>>8, b>>8
+			total++
+			hi, lo := r, r
+			if g > hi {
+				hi = g
+			}
+			if b > hi {
+				hi = b
+			}
+			if g < lo {
+				lo = g
+			}
+			if b < lo {
+				lo = b
+			}
+			if lo >= 200 && hi-lo <= 8 {
+				brightGray++
+			}
+		}
+	}
+	return total > 0 && brightGray*100 >= total*98
+}
+
 func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 	// Retry-matrix sources too: a tiny anti-hotlink placeholder
 	// cached by an older build must be evicted on first read in a
@@ -1227,7 +1280,13 @@ func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 		return true
 	}
 	data, err := os.ReadFile(path)
-	return err == nil && nativeValidateDuoduoProviderPoster(data) == nil
+	if err != nil || nativeValidateDuoduoProviderPoster(data) != nil {
+		return false
+	}
+	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
+		return false
+	}
+	return true
 }
 
 func (cache *nativeCoverCache) downloadAttempt(
@@ -1243,6 +1302,9 @@ func (cache *nativeCoverCache) downloadAttempt(
 		if err := nativeValidateDuoduoProviderPoster(data); err != nil {
 			return nil, err
 		}
+	}
+	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
+		return nil, fmt.Errorf("%w：楓林網海報為站方佔位圖", errNativeCoverInvalidImage)
 	}
 	if nativeCoverRetrySource(source) {
 		// A tiny valid-image anti-hotlink placeholder must not

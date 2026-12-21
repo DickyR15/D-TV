@@ -1,0 +1,252 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/human_verification_browse.dart';
+import 'package:hgtv/supjav_verification.dart';
+
+// GetAV full repair (Chen 2026-12-22): the bound detail-API .txt
+// feature playlist was silently dropped by the guard-message
+// handler gate, the API fetch spent its generation on the first
+// attempt with no diagnostic, identity tokens could false-kill
+// CDN addresses, posters froze before RSC localImg arrived, and
+// a bound .txt opened the player unprobed. These tests pin the
+// handler layer itself, not only guard acceptance.
+void main() {
+  group('getav handler gate (.txt drop)', () {
+    test('bound getav-api .txt playlist is accepted by the handler', () {
+      expect(
+        verificationHandlerStreamAccepted(
+          sourceId: 'getav',
+          origin: 'getav-api',
+          url: 'https://cdn.example/hls/raw1080.txt?token=abc',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationHandlerStreamAccepted(
+          sourceId: 'getav',
+          origin: 'getav-api',
+          url: 'https://cdn.example/hls/raw1080.m3u8',
+        ),
+        isTrue,
+      );
+    });
+
+    test('ambient .txt and other sources still fail the handler gate', () {
+      for (final origin in ['dom', 'fetch', 'xhr', 'performance']) {
+        expect(
+          verificationHandlerStreamAccepted(
+            sourceId: 'getav',
+            origin: origin,
+            url: 'https://cdn.example/hls/raw1080.txt',
+          ),
+          isFalse,
+          reason: origin,
+        );
+      }
+      expect(
+        verificationHandlerStreamAccepted(
+          sourceId: 'jable',
+          origin: 'getav-api',
+          url: 'https://cdn.example/hls/raw1080.txt',
+        ),
+        isFalse,
+      );
+      // .txt only as a query value is not a playlist path.
+      expect(
+        verificationHandlerStreamAccepted(
+          sourceId: 'getav',
+          origin: 'getav-api',
+          url: 'https://cdn.example/watch?file=a.txt',
+        ),
+        isFalse,
+      );
+    });
+
+    test('guard script carries retry, reset and diagnostic paths', () {
+      final guard = verificationGuardScript(humanVerificationConfigs['getav']!);
+      // Diagnostic post kind + outcome vocabulary Dart logs.
+      expect(guard, contains("post('getav-api'"));
+      expect(guard, contains('no-full-source'));
+      expect(guard, contains('http-error'));
+      expect(guard, contains('network-error'));
+      // Bounded retry instead of a spent generation.
+      expect(guard, contains('getavApiState.attempts >= 4'));
+      // Guard reset clears the fetch state so a pre-nav fetch is
+      // retried for the same title after navigation completes.
+      expect(guard, contains('getavApiState.done = false'));
+      expect(guard, isNot(contains('getavApiGen')));
+      // previewVideoUrl is never taken.
+      expect(guard, contains("k !== 'previewVideoUrl'"));
+    });
+  });
+
+  group('getav identity tokens', () {
+    const detail = 'https://getav.net/zh-TW/videos/abc-123';
+
+    test('CDN token shapes do not false-kill this title', () {
+      for (final url in [
+        'https://cdn.example/hls/x7k9p2/index.txt?token=ab12345',
+        'https://cdn.example/hls/ab12cd34/seg.txt',
+        'https://cdn.example/library/12345/hash.mp4',
+        'https://static.example/images/cover/a1b2c3d4.jpg',
+        'https://cdn.example/raw1080/hls720/index.txt',
+        'https://cdn.example/raw1080/hls720/index.txt',
+      ]) {
+        expect(
+          verificationLineIdentityOk(
+            sourceId: 'getav',
+            url: url,
+            detailUrl: detail,
+          ),
+          isTrue,
+          reason: url,
+        );
+      }
+    });
+
+    test('another 番號 still rejects, with a loggable reason', () {
+      expect(
+        verificationLineIdentityReason(
+          sourceId: 'getav',
+          url: 'https://cdn.example/hls/xyz-999/index.txt',
+          detailUrl: detail,
+        ),
+        contains('wrong-slug'),
+      );
+      expect(
+        verificationLineIdentityOk(
+          sourceId: 'getav',
+          url: 'https://static.example/images/cover/XYZ-999_h.jpg',
+          detailUrl: detail,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationLineIdentityOk(
+          sourceId: 'getav',
+          url: 'https://static.example/images/cover/ABC-123_h.jpg',
+          detailUrl: detail,
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('getav ranked sources', () {
+    test('ranked alternates, relative shapes, preview excluded', () {
+      final ranked = verificationGetavRankedStreams({
+        'previewVideoUrl': 'https://cdn.example/preview.mp4',
+        'videoSources': [
+          {'type': 'uc-u_1080p', 'url': 'https://cdn.example/uc.txt'},
+          {'quality': 'raw_720p', 'src': '/hls/720.txt'},
+          {'type': 'raw_1080p', 'url': '//cdn.example/1080.txt'},
+          {'type': 'raw_1080p', 'url': 'https://cdn.example/1080.txt'},
+        ],
+      });
+      expect(ranked, [
+        'https://cdn.example/1080.txt',
+        'https://getav.net/hls/720.txt',
+        'https://cdn.example/uc.txt',
+      ]);
+      expect(
+        verificationGetavRankedStreams({
+          'previewVideoUrl': 'https://cdn.example/preview.mp4',
+        }),
+        isEmpty,
+      );
+    });
+  });
+
+  group('getav playlist shapes', () {
+    test('.txt master variant and segment resolution', () {
+      const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n720/index.txt\n';
+      expect(
+        verificationFirstVariantUrl(
+          master,
+          'https://cdn.example/hls/master.txt',
+        ),
+        'https://cdn.example/hls/720/index.txt',
+      );
+      expect(
+        verificationFirstSegmentUrl(
+          master,
+          'https://cdn.example/hls/master.txt',
+        ),
+        '',
+      );
+      const media = '#EXTM3U\n#EXTINF:6,\nseg1.txt\n';
+      expect(
+        verificationFirstSegmentUrl(media, 'https://cdn.example/hls/index.txt'),
+        'https://cdn.example/hls/seg1.txt',
+      );
+      expect(
+        verificationFirstVariantUrl(media, 'https://cdn.example/hls/index.txt'),
+        '',
+      );
+    });
+
+    test('.txt feature playlist ranks as a playlist', () {
+      expect(
+        verificationStreamScore('https://cdn.example/hls/raw.txt'),
+        greaterThan(verificationStreamScore('https://cdn.example/preview.mp4')),
+      );
+    });
+  });
+
+  group('getav poster wait', () {
+    test('coverless grid waits boundedly, covered grid enters', () {
+      expect(
+        verificationGetavPosterWait(
+          sourceId: 'getav',
+          itemCount: 12,
+          withCover: 2,
+          waits: 0,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationGetavPosterWait(
+          sourceId: 'getav',
+          itemCount: 12,
+          withCover: 2,
+          waits: 6,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationGetavPosterWait(
+          sourceId: 'getav',
+          itemCount: 12,
+          withCover: 10,
+          waits: 0,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationGetavPosterWait(
+          sourceId: 'jable',
+          itemCount: 12,
+          withCover: 0,
+          waits: 0,
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('getav categories', () {
+    test('five categories in site order, AI去碼 source=uc', () {
+      final getav = humanVerificationConfigs['getav']!;
+      expect(getav.categories.map((c) => c.name).toList(), [
+        '有碼',
+        '無碼',
+        'AI去碼',
+        '字幕',
+        '4K',
+      ]);
+      expect(
+        getav.categories[2].url,
+        'https://getav.net/zh-TW/censored?source=uc&sort=latest&page=1',
+      );
+    });
+  });
+}

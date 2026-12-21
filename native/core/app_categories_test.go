@@ -124,7 +124,7 @@ func TestRetiredSourcesCatalogAndCategoriesFailFormally(t *testing.T) {
 		requests++
 		return nil, errors.New("retired source must not reach the network")
 	})
-	for _, source := range []string{sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceJuchangTV} {
+	for _, source := range []string{sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceJuchangTV, sourceKubo} {
 		if validNativeCategory(source, "") {
 			t.Fatalf("%s category still valid", source)
 		}

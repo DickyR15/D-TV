@@ -76,7 +76,6 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _seasonsAfterDetail(String source) =>
       source == 'ppnix' ||
       source == 'gimyai' ||
-      source == '123kubo' ||
       source == 'maple';
 
   /// Whether a season-lookup failure is worth showing. A movie or
@@ -207,6 +206,12 @@ class _DetailScreenState extends State<DetailScreen> {
         // netdisk-only work): the catalog count is stale and must
         // not render as 共1集 beside the no-source notice.
         merged = merged.withEpisodes(0);
+      } else if (requestedDrama.source == 'maple') {
+        // 楓林網： 共N集 must equal the visible episode list (the
+        // most complete single line), never the catalog remark or
+        // a cross-line union (Chen 2026-12-22: 左欄共14集 vs
+        // 分組12集）.
+        merged = merged.withEpisodes(detail.episodes.length);
       }
       final availableLines = _playLineNames(detail.episodes);
       final selectedLine = availableLines.contains(_selectedPlayLine)
@@ -523,13 +528,12 @@ class _DetailScreenState extends State<DetailScreen> {
       var detailUrl = humanVerificationConfigs[detail.drama.source]!.detailUrl(
         detail.drama.sourceId,
       );
-      // 123Kubo/gimyai episodes carry their own play-page
-      // address: play the selected episode, not always
-      // episode 1. Only the source host's play shape counts.
-      if (detail.drama.source == '123kubo' || detail.drama.source == 'gimyai') {
+      // gimyai episodes carry their own play-page address: play
+      // the selected episode, not always episode 1. Only the
+      // source host's play shape counts.
+      if (detail.drama.source == 'gimyai') {
         final pageUrl = '${episodes[index].raw['pageUrl'] ?? ''}';
-        if (pageUrl.startsWith('https://123kubo.net/play/') ||
-            pageUrl.startsWith('https://gimyai.tw/play/') ||
+        if (pageUrl.startsWith('https://gimyai.tw/play/') ||
             pageUrl.startsWith('https://gimyai.tw/detail/')) {
           detailUrl = pageUrl;
         }
@@ -813,7 +817,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                   episodes.isEmpty)
                                 Expanded(child: _episodeStatus())
                               else ...[
-                                if (drama.source != SourceSite.ikanbot.id)
+                                if (!_autoLineSource(drama.source))
                                   _playLineSelector(playLines),
                                 Expanded(
                                   child: EpisodeBrowser(
@@ -866,7 +870,7 @@ class _DetailScreenState extends State<DetailScreen> {
                             child: _episodeStatus(),
                           )
                         else ...[
-                          if (drama.source != SourceSite.ikanbot.id)
+                          if (!_autoLineSource(drama.source))
                             SliverToBoxAdapter(
                               child: _playLineSelector(playLines),
                             ),
@@ -1020,15 +1024,25 @@ class _DetailScreenState extends State<DetailScreen> {
     ];
   }
 
+  /// Sources whose same-episode lines are automatic fallback
+  /// routes only: no manual 播放線路 picker, every episode stays
+  /// visible, and resolve/open/stall recovery switches lines by
+  /// itself. 楓林網 joined iKanBot here (Chen 2026-12-22: 不是
+  /// 自動換線嗎 — the picker also hid the episodes only a side
+  /// line carried, so 分組 disagreed with 共N集）.
+  bool _autoLineSource(String source) =>
+      source == SourceSite.ikanbot.id || source == 'maple';
+
   List<Episode> _episodesForLine(
     List<Episode> episodes, {
     String source = '',
     String? requestedLine,
   }) {
-    // iKanBot's episode list already contains the preferred URL and its
-    // alternate routes. Keep every episode visible and let playback recovery
-    // switch URLs automatically rather than filtering by a user-selected line.
-    if (source == SourceSite.ikanbot.id) return episodes;
+    // iKanBot/楓林網 episode lists already contain the preferred
+    // URL and its alternate routes. Keep every episode visible
+    // and let playback recovery switch lines automatically
+    // rather than filtering by a user-selected line.
+    if (_autoLineSource(source)) return episodes;
     final lines = _playLineNames(episodes);
     if (lines.isEmpty) return episodes;
     final selected = requestedLine ?? _selectedPlayLine;
@@ -1299,12 +1313,29 @@ class _DetailScreenState extends State<DetailScreen> {
         : drama.tags.any((tag) => tag.contains(noOnlineWarning))
         ? '$noOnlineWarning（站方可能僅提供網盤資源）'
         : '';
+    // 楓林網： the left-column count is the loaded episode list
+    // itself, so 共N集, the poster badge and 分組 can never
+    // disagree even if a stale catalog count rides in.
+    final mapleDetailCount =
+        drama.source == 'maple' &&
+            _detail != null &&
+            _detail!.drama.id == drama.id &&
+            _detail!.episodes.isNotEmpty
+        ? _detail!.episodes.length
+        : null;
+    final displayEpisodes = mapleDetailCount ?? drama.episodes;
+    final displayCategory =
+        drama.source == 'maple' &&
+            displayEpisodes > 1 &&
+            drama.category.trim() == '電影'
+        ? '電視劇'
+        : drama.category;
     final meta = [
       SourceSite.byId(drama.source).name,
       if (!_isIkanbotMovie(drama) &&
-          drama.episodes > 0 &&
+          displayEpisodes > 0 &&
           !(_detail != null && _detail!.episodes.isEmpty))
-        '共 ${drama.episodes} 集',
+        '共 $displayEpisodes 集',
       if (drama.releaseStatus.isNotEmpty && drama.releaseStatus != 'unknown')
         uiTraditional(drama.releaseLabel),
     ];
@@ -1318,7 +1349,9 @@ class _DetailScreenState extends State<DetailScreen> {
               width: 92,
               height: 138,
               child: DramaCover(
-                drama: drama,
+                drama: mapleDetailCount == null
+                    ? drama
+                    : drama.withEpisodes(mapleDetailCount),
                 repository: widget.repository,
                 coverPriority: true,
               ),
@@ -1342,11 +1375,11 @@ class _DetailScreenState extends State<DetailScreen> {
                       height: 1.5,
                     ),
                   ),
-                  if (drama.category.isNotEmpty)
+                  if (displayCategory.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: Text(
-                        uiTraditional(drama.category),
+                        uiTraditional(displayCategory),
                         style: TextStyle(color: colors.onSurfaceVariant),
                       ),
                     ),

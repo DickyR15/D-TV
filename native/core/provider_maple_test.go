@@ -1,8 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -432,5 +436,170 @@ func TestParseMapleDetailPlainTextCast(t *testing.T) {
 		if strings.HasPrefix(tag, "主演：") {
 			t.Fatalf("placeholder cast tag = %v", drama.Tags)
 		}
+	}
+}
+
+// Chen 2026-12-22 #2979 《來自遠方》: detail showed a manual
+// 播放線路 picker （速通線路）, 左欄共14集 vs 分組12集， category
+// 電影 beside many episodes, and a placeholder poster. The
+// episode list is the most complete single line (12); episodes
+// only a side line carries （高清/HD) do not extend it, side lines
+// ride as same-episode variants for automatic switching, a
+// multi-episode work is not 電影， and the lazyload placeholder
+// never becomes the poster.
+func TestParseMapleDetailMostCompleteSingleLine(t *testing.T) {
+	// Live shape of 1M3C probed 2026-12-22: 速通/愛看 hold 12
+	// episodes each, 無界/幕雲 hold one unnumbered entry each
+	// （高清/HD). Keying those labels as episodes made the union
+	// 14 while the visible group was 12.
+	var body strings.Builder
+	body.WriteString(`<meta property="og:image" content="/template/mytheme/statics/img/load.jpg">` +
+		`<div class="myui-content__thumb">` +
+		`<a class="myui-vodlist__thumb picture" href="//play.8maple.st/play/1M3C-1-1.html" title="來自遠方">` +
+		`<img class="lazyload" alt="來自遠方" src="/template/mytheme/statics/img/load.jpg" ` +
+		`data-original="https://cdn02.kolvod.com/upload/vod/far.png"/></a></div>` +
+		`<h1 class="title">來自遠方</h1>` +
+		`<p class="data"><span class="text-muted">分類：</span>` +
+		`<a href="/filter/drama-----------.html">劇情片</a></p>` +
+		`<p class="data actor_info"><span class="text-muted">主演：</span>`)
+	for _, name := range []string{"甲", "乙", "丙", "丁", "戊"} {
+		fmt.Fprintf(&body, `&nbsp;<a href="/search/-x------------.html">%s</a>`, name)
+	}
+	body.WriteString(`</p><ul class="nav nav-tabs">` +
+		`<li><a href="#playlist1">速通線路</a></li>` +
+		`<li><a href="#playlist4">愛看線路</a></li>` +
+		`<li><a href="#playlist3">幕雲線路</a></li>` +
+		`<li><a href="#playlist2">無界線路</a></li></ul>` +
+		`<div class="tab-content">`)
+	for _, line := range []int{1, 4} {
+		fmt.Fprintf(&body, `<div id="playlist%d" class="tab-pane"><ul>`, line)
+		for episode := 1; episode <= 12; episode++ {
+			fmt.Fprintf(&body,
+				`<li><a href="//play.8maple.st/play/1M3C-%d-%d.html">第%02d集</a></li>`,
+				line, episode, episode)
+		}
+		body.WriteString(`</ul></div>`)
+	}
+	body.WriteString(`<div id="playlist3" class="tab-pane"><ul>` +
+		`<li><a href="//play.8maple.st/play/1M3C-3-1.html">HD</a></li>` +
+		`</ul></div><div id="playlist2" class="tab-pane"><ul>` +
+		`<li><a href="//play.8maple.st/play/1M3C-2-1.html">高清</a></li>` +
+		`</ul></div></div>`)
+	drama, chapters, err := parseMapleDetail("1M3C", body.String(),
+		"https://8maple.st/video/1M3C.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 12 || drama.TotalEpisode != 12 ||
+		drama.EpisodeCount != 12 {
+		t.Fatalf("maple chapters=%d total=%d count=%d, want 12/12/12",
+			len(chapters), drama.TotalEpisode, drama.EpisodeCount)
+	}
+	for index, chapter := range chapters {
+		if chapter.PlayLine != "速通線路" {
+			t.Fatalf("chapter %d playLine=%q, want uniform 速通線路",
+				index+1, chapter.PlayLine)
+		}
+		want := fmt.Sprintf("https://play.8maple.st/play/1M3C-1-%d.html", index+1)
+		if chapter.PageURL != want {
+			t.Fatalf("chapter %d page=%q want %q", index+1, chapter.PageURL, want)
+		}
+	}
+	// Episode 1 carries every other line as an automatic
+	// fallback variant （愛看 ep1 + the unnumbered HD/高清
+	// entries, which are the same work, not extra episodes);
+	// episode 12 only the 愛看 line.
+	if len(chapters[0].PlaybackVariants) != 3 {
+		t.Fatalf("ep1 variants=%v, want 3 lines", chapters[0].PlaybackVariants)
+	}
+	if len(chapters[11].PlaybackVariants) != 1 ||
+		!strings.Contains(chapters[11].PlaybackVariants[0], "1M3C-4-12.html") {
+		t.Fatalf("ep12 variants=%v", chapters[11].PlaybackVariants)
+	}
+	if drama.CategoryName != "電視劇" || drama.TypeName != "電視劇" {
+		t.Fatalf("maple category=%q/%q, want 電視劇",
+			drama.CategoryName, drama.TypeName)
+	}
+	if drama.Cover != "https://cdn02.kolvod.com/upload/vod/far.png" {
+		t.Fatalf("maple cover=%q, want detail poster", drama.Cover)
+	}
+	for _, candidate := range drama.CoverCandidates {
+		if strings.Contains(candidate, "load.jpg") {
+			t.Fatalf("placeholder in cover candidates: %v",
+				drama.CoverCandidates)
+		}
+	}
+	if joined := strings.Join(drama.Tags, "|"); !strings.Contains(
+		joined, "主演：甲/乙/丙/丁/戊") {
+		t.Fatalf("maple cast tag = %v, want 5 actors", drama.Tags)
+	}
+}
+
+// A detail whose only poster-shaped address is the template
+// lazyload placeholder yields no cover at all, so the real
+// catalog poster survives the merge instead of being replaced.
+func TestParseMapleDetailPlaceholderPosterDropped(t *testing.T) {
+	body := `<meta property="og:image" content="/template/mytheme/statics/img/load.jpg">` +
+		`<div class="myui-content__thumb">` +
+		`<img class="lazyload" src="/template/mytheme/statics/img/load.jpg"/></div>` +
+		`<h1 class="title">來自遠方</h1>` +
+		`<div id="playlist7" class="tab-pane"><ul>` +
+		`<li><a href="//play.8maple.st/play/Ab12-7-1.html">第01集</a></li>` +
+		`</ul></div>`
+	drama, _, err := parseMapleDetail("Ab12", body,
+		"https://8maple.st/video/Ab12.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drama.Cover != "" || len(drama.CoverCandidates) != 0 {
+		t.Fatalf("placeholder poster kept: cover=%q candidates=%v",
+			drama.Cover, drama.CoverCandidates)
+	}
+	if !providerCoverLooksLikePlaceholder(
+		"https://8maple.st/template/mytheme/statics/img/load.jpg") ||
+		!providerCoverLooksLikePlaceholder(
+			"https://8maple.st/template/mytheme/statics/img/load_f.jpg") {
+		t.Fatal("template load artwork not recognised as placeholder")
+	}
+	if providerCoverLooksLikePlaceholder(
+		"https://cdn02.kolvod.com/upload/vod/20260101/load.jpg") {
+		t.Fatal("real upload named load.jpg must survive")
+	}
+}
+
+// The site's own no-poster icon (100x140 near-white PNG) must
+// be rejected so cover repair can find a real poster; a small
+// poster with actual artwork must survive.
+func TestMaplePlaceholderPosterBytes(t *testing.T) {
+	encode := func(fill func(x, y int) color.Color) []byte {
+		img := image.NewRGBA(image.Rect(0, 0, 100, 140))
+		for y := 0; y < 140; y++ {
+			for x := 0; x < 100; x++ {
+				img.Set(x, y, fill(x, y))
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	icon := encode(func(x, y int) color.Color {
+		if x >= 35 && x < 65 && y >= 50 && y < 90 {
+			return color.RGBA{224, 224, 224, 255}
+		}
+		return color.RGBA{242, 242, 242, 255}
+	})
+	if !nativeMaplePlaceholderPoster(icon) {
+		t.Fatalf("near-white icon (%d bytes) not recognised", len(icon))
+	}
+	artwork := encode(func(x, y int) color.Color {
+		return color.RGBA{uint8(x * 2), uint8(y), 160, 255}
+	})
+	if nativeMaplePlaceholderPoster(artwork) {
+		t.Fatal("small real artwork must survive")
+	}
+	if nativeMaplePlaceholderPoster([]byte("not an image")) {
+		t.Fatal("non-image must not read as placeholder icon")
 	}
 }

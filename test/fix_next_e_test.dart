@@ -9,11 +9,11 @@ void main() {
     test('seed is the verified .org family with real category shapes', () {
       expect(huaduys.url, 'https://www.huaduys.org/');
       expect(huaduys.categories.map((c) => c.url).toList(), [
-        'https://www.huaduys.org/vodtype/zhongwenzimu.html',
-        'https://www.huaduys.org/vodtype/wuzimu.html',
-        'https://www.huaduys.org/vodtype/guochan.html',
-        'https://www.huaduys.org/vodtype/dongman.html',
-        'https://www.huaduys.org/vodtype/oumei.html',
+        'https://www.huaduys.org/vodshow/zhongwenzimu-----------.html',
+        'https://www.huaduys.org/vodshow/wuzimu-----------.html',
+        'https://www.huaduys.org/vodshow/guochan-----------.html',
+        'https://www.huaduys.org/vodshow/dongman-----------.html',
+        'https://www.huaduys.org/vodshow/oumei-----------.html',
       ]);
       expect(
         huaduys.detailUrl('1820'),

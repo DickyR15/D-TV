@@ -1,0 +1,234 @@
+package core
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// XMOREX 無碼 posters still repeated on Chen's device in #2979
+// after the exact-string bind: variant spellings of one thumb
+// (bucket, resize prefix, scheme, query) are one identity, and
+// a stolen fallback candidate must never survive to display.
+func xmorexAssertDistinctPosters(t *testing.T, items []Drama) {
+	t.Helper()
+	primaries := map[string]string{}
+	for _, item := range items {
+		cover, _ := item.Cover.(string)
+		if cover == "" {
+			continue
+		}
+		identity := xmorexCoverIdentity(cover)
+		if owner, dup := primaries[identity]; dup && owner != item.SourceID {
+			t.Fatalf("poster identity %s shared by %s and %s: %+v",
+				identity, owner, item.SourceID, items)
+		}
+		primaries[identity] = item.SourceID
+	}
+	for _, item := range items {
+		for _, candidate := range item.CoverCandidates {
+			if owner, taken := primaries[xmorexCoverIdentity(candidate)]; taken &&
+				owner != item.SourceID {
+				t.Fatalf("candidate %q of %s is %s's poster: %+v",
+					candidate, item.SourceID, owner, items)
+			}
+		}
+	}
+}
+
+func TestXMOREXCoverIdentityVariants(t *testing.T) {
+	same := []string{
+		"https://img.xmorex.com/w_330/media/videos/tmb6/211020/default.jpg",
+		"http://img.xmorex.com/media/videos/tmb1/211020/default.jpg?v=2",
+		"https://www.xmorex.com/w_660/media/videos/tmb/211020/1.jpg",
+	}
+	for _, cover := range same {
+		if identity := xmorexCoverIdentity(cover); identity != "tmb:211020" {
+			t.Fatalf("identity(%q) = %q, want tmb:211020", cover, identity)
+		}
+	}
+	if xmorexCoverIdentity("https://img.xmorex.com/w_330/media/videos/tmb6/211021/default.jpg") == "tmb:211020" {
+		t.Fatal("different thumb numbers collapsed")
+	}
+}
+
+// Two cards whose harvested primaries are variant spellings of
+// one thumb: the later card falls through to its own next
+// candidate, never displays the shared poster.
+func TestXMOREXBindCoversVariantSpellings(t *testing.T) {
+	body := `<a href="/video/00000000000000000001" title="甲">` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb6/100/default.jpg"></a>` +
+		`<a href="/video/00000000000000000002" title="乙">` +
+		`<img src="http://img.xmorex.com/media/videos/tmb1/100/default.jpg?v=9">` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb2/101/default.jpg"></a>` +
+		`<a href="/video/00000000000000000003" title="丙">` +
+		`<img src="https://img.xmorex.com/w_660/media/videos/tmb3/100/default.jpg"></a>`
+	items := parseNewSourceCards(sourceXMOREX, body)
+	if len(items) != 3 {
+		t.Fatalf("items = %+v", items)
+	}
+	xmorexAssertDistinctPosters(t, items)
+	if !strings.Contains(items[1].Cover.(string), "/101/") {
+		t.Fatalf("card 乙 poster = %v, want its own /101/", items[1].Cover)
+	}
+	if cover, _ := items[2].Cover.(string); cover != "" {
+		t.Fatalf("card 丙 kept shared poster %q, want empty for repair", cover)
+	}
+}
+
+// A stolen candidate in either harvest direction is pruned:
+// card 1's chunk fallback holds card 2's poster and vice versa.
+func TestXMOREXBindCoversStolenCandidatesBothWays(t *testing.T) {
+	items := []Drama{
+		{SourceID: "00000000000000000001",
+			Cover:           "https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg",
+			CoverCandidates: []string{"https://img.xmorex.com/media/videos/tmb2/101/default.jpg"}},
+		{SourceID: "00000000000000000002",
+			Cover:           "https://img.xmorex.com/w_330/media/videos/tmb2/101/default.jpg",
+			CoverCandidates: []string{"https://img.xmorex.com/media/videos/tmb1/100/default.jpg"}},
+	}
+	items = xmorexBindCovers(items, nil)
+	xmorexAssertDistinctPosters(t, items)
+	for _, item := range items {
+		if len(item.CoverCandidates) != 0 {
+			t.Fatalf("stolen candidate survived: %+v", item)
+		}
+	}
+}
+
+// Provenance beats order: a chunk-stealing earlier card cannot
+// claim a poster the later card harvested inside its own anchor.
+func TestXMOREXBoundPosterWinsOverChunkSteal(t *testing.T) {
+	// Card 甲's title anchor chunk reaches card 乙's pre-anchor
+	// img; 乙 wraps its own poster in its anchor.
+	body := `<a href="/video/00000000000000000001">甲標題</a>` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb2/101/default.jpg">` +
+		`<a href="/video/00000000000000000002" title="乙">` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb2/101/default.jpg"></a>`
+	items := parseNewSourceCards(sourceXMOREX, body)
+	if len(items) != 2 {
+		t.Fatalf("items = %+v", items)
+	}
+	xmorexAssertDistinctPosters(t, items)
+	if !strings.Contains(items[1].Cover.(string), "/101/") {
+		t.Fatalf("card 乙 lost its own poster: %+v", items)
+	}
+	if cover, _ := items[0].Cover.(string); strings.Contains(cover, "/101/") {
+		t.Fatalf("card 甲 displays 乙's poster: %+v", items)
+	}
+}
+
+// Recommendation rails are excluded by heading structure, in
+// either DOM position, without losing the grid.
+func TestXMOREXRecommendationRailExcluded(t *testing.T) {
+	var grid strings.Builder
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(&grid,
+			`<div><a href="/video/%020x" title="作品%d">`+
+				`<img data-src="https://img.xmorex.com/w_330/media/videos/tmb1/%d/default.jpg" `+
+				`src="https://img.xmorex.com/w_330/media/videos/tmb1/999/default.jpg">`+
+				`</a></div>`, i+1, i, 100+i)
+	}
+	rail := `<h2>You May Also Like</h2>` +
+		`<a href="/video/00000000000000000064" title="推薦甲">` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg"></a>` +
+		`<a href="/video/00000000000000000001" title="作品0">` +
+		`<img src="https://img.xmorex.com/media/videos/tmb9/100/default.jpg"></a>` +
+		`<h2>Today's Popular</h2>` +
+		`<a href="/video/00000000000000000065" title="推薦乙">` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg"></a>`
+	for name, body := range map[string]string{
+		"rail after grid":  grid.String() + rail,
+		"rail before grid": rail + `<h1>無碼</h1>` + grid.String(),
+	} {
+		items := parseNewSourceCards(sourceXMOREX, body)
+		if len(items) != 12 {
+			t.Fatalf("%s: items = %d %+v", name, len(items), items)
+		}
+		xmorexAssertDistinctPosters(t, items)
+		for i, item := range items {
+			cover, _ := item.Cover.(string)
+			// Lazyload data-src is the real per-card poster;
+			// the shared src placeholder never wins.
+			if want := fmt.Sprintf("/%d/", 100+i); !strings.Contains(cover, want) {
+				t.Fatalf("%s: card %d poster = %q, want %s", name, i, cover, want)
+			}
+		}
+	}
+}
+
+// A rail heading whose section would swallow a heading-less
+// grid must not truncate the catalog.
+func TestXMOREXCatalogBodyKeepsGrid(t *testing.T) {
+	var body strings.Builder
+	body.WriteString(`<h2>Related Videos</h2>`)
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(&body, `<a href="/video/%020x" title="作品%d">`+
+			`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/%d/default.jpg"></a>`,
+			i+1, i, 100+i)
+	}
+	items := parseNewSourceCards(sourceXMOREX, body.String())
+	if len(items) != 12 {
+		t.Fatalf("grid swallowed by rail cut: %+v", items)
+	}
+	xmorexAssertDistinctPosters(t, items)
+}
+
+// srcset-only lazyload: the real thumb is harvested and bound
+// per card.
+func TestXMOREXSrcsetPoster(t *testing.T) {
+	body := `<a href="/video/00000000000000000001" title="甲">` +
+		`<img srcset="https://img.xmorex.com/w_165/media/videos/tmb1/100/default.jpg 165w, ` +
+		`https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg 330w"></a>` +
+		`<a href="/video/00000000000000000002" title="乙">` +
+		`<img srcset="https://img.xmorex.com/w_165/media/videos/tmb1/101/default.jpg 165w, ` +
+		`https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg 330w"></a>`
+	items := parseNewSourceCards(sourceXMOREX, body)
+	if len(items) != 2 {
+		t.Fatalf("items = %+v", items)
+	}
+	xmorexAssertDistinctPosters(t, items)
+	if !strings.Contains(items[0].Cover.(string), "/100/") ||
+		!strings.Contains(items[1].Cover.(string), "/101/") {
+		t.Fatalf("srcset posters misbound: %+v", items)
+	}
+}
+
+// Detail cover repair must not refill from the recommendation
+// rail: candidates come from the pre-rail region only.
+func TestXMOREXDetailCoverExcludesRail(t *testing.T) {
+	body := `<html><head><meta property="og:image" ` +
+		`content="https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg"></head>` +
+		`<body><h1>作品</h1><h2>Related Videos</h2>` +
+		`<a href="/video/00000000000000000064">` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/200/default.jpg"></a>` +
+		`</body></html>`
+	candidates := extraAdultDetailCoverCandidates(
+		xmorexStripRecommendationSections(body),
+		"https://tw.xmorex.com/video/00000000000000000001", sourceXMOREX)
+	for _, candidate := range candidates {
+		if strings.Contains(candidate, "/200/") {
+			t.Fatalf("rail poster in detail candidates: %v", candidates)
+		}
+	}
+	if len(candidates) == 0 || !strings.Contains(candidates[0], "/100/") {
+		t.Fatalf("detail candidates = %v, want og:image /100/ first", candidates)
+	}
+}
+
+// Category cache keys stay distinct per top category and the
+// deleted 無碼流出 selection lands on 無碼， never a shared key.
+func TestXMOREXCatalogCacheKeysDistinct(t *testing.T) {
+	keys := map[string]string{}
+	for _, category := range []string{"recent", "uncensored", "amateur"} {
+		key := nativeCatalogKey(sourceXMOREX, category)
+		if owner, dup := keys[key]; dup {
+			t.Fatalf("cache key %q shared by %s and %s", key, owner, category)
+		}
+		keys[key] = category
+	}
+	if nativeCatalogKey(sourceXMOREX, "無碼流出") !=
+		nativeCatalogKey(sourceXMOREX, "uncensored") {
+		t.Fatal("retired 無碼流出 must share the 無碼 cache entry only")
+	}
+}

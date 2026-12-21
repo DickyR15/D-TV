@@ -33,13 +33,12 @@ func TestXMOREXDefaultPosterNotPlaceholder(t *testing.T) {
 
 // Native verification registry must cover every Dart registry
 // source that routes catalog/playback through the WebView:
-// ppnix/123Kubo were missing (session save rejected, covers
-// never carried it) and gimyai joins for playback-only
+// ppnix was missing (session save rejected, covers never
+// carried it) and gimyai joins for playback-only
 // verification (native play resolve HTTP 403, Chen log).
 func TestVerificationSitesCoverGeneralBatch(t *testing.T) {
 	for source, host := range map[string]string{
 		sourcePPNix:  "www.ppnix.com",
-		sourceKubo:   "123kubo.net",
 		sourceGimyAI: "gimyai.tw",
 		sourceGetAV:  "getav.net",
 	} {
@@ -57,7 +56,7 @@ func TestVerificationSitesCoverGeneralBatch(t *testing.T) {
 // General-batch posters get the Referer/UA retry matrix, not a
 // single detail-Referer attempt.
 func TestGeneralNewCoverRetryScope(t *testing.T) {
-	for _, source := range []string{sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple} {
+	for _, source := range []string{sourcePPNix, sourceGimyAI, sourceMaple} {
 		if !nativeCoverRetrySource(source) {
 			t.Fatalf("nativeCoverRetrySource(%q) = false", source)
 		}

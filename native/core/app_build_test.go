@@ -38,7 +38,7 @@ func TestNativeBuildAuthorization(t *testing.T) {
 	if _, ok := pureCorePresetByID(sourceJisu); ok {
 		t.Fatal("Jisuzhuiju preset must not be bundled")
 	}
-	for _, source := range []string{sourceDDYS, sourceCZ, sourceJuchangTV} {
+	for _, source := range []string{sourceDDYS, sourceCZ, sourceJuchangTV, sourceKubo} {
 		if nativePrimarySource(source) || !retiredCatalogSource(source) {
 			t.Fatalf("%s must be retired: no primary entry, formal retired error", source)
 		}

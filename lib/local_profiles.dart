@@ -74,7 +74,6 @@ class LocalProfile {
       'ppnix',
       // 2026-12-21 general addition.
       'gimyai',
-      '123kubo',
       'maple',
     };
     if (!admin) {

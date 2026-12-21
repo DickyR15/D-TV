@@ -90,7 +90,6 @@ bool supportsNativeSeriesSeasons(String source) =>
     source == 'xykk' ||
     source == 'ppnix' ||
     source == 'gimyai' ||
-    source == '123kubo' ||
     source == 'maple';
 
 class AppFailure implements Exception {
@@ -152,7 +151,6 @@ abstract class AppRepository {
         'supjav',
         'jable',
         'ppnix',
-        '123kubo',
         'gimyai',
         'getav',
         '5lxtv',

@@ -22,7 +22,7 @@ import (
 
 func genericSeriesSeasonSource(source string) bool {
 	switch source {
-	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
+	case sourceHanxiaoquan, sourceIkanBot, sourceFourKVM, sourceKKYS, sourceXYKK, sourcePPNix, sourceGimyAI, sourceMaple:
 		return true
 	}
 	return false
@@ -42,7 +42,7 @@ func (d *Downloader) seriesSeasonSearch(source string) seriesSeasonSearchFunc {
 			return d.fetchHanxiaoquanCatalogPage(ctx, page, "", query)
 		case sourceIkanBot:
 			return d.fetchIkanbotCatalogPage(ctx, page, "", query)
-		case sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
+		case sourcePPNix, sourceGimyAI, sourceMaple:
 			return d.fetchGeneralNewCatalog(ctx, source, page, "", query)
 		default:
 			return d.fetchManifestCatalog(ctx, source, page, "", query, nil)
@@ -59,7 +59,7 @@ func (d *Downloader) seriesSeasonDetailCount(source string) seriesSeasonDetailCo
 			_, chapters, err = d.fetchHanxiaoquanDetail(ctx, item.SourceID)
 		case sourceIkanBot:
 			_, chapters, err = d.fetchIkanbotDetail(ctx, item.SourceID)
-		case sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
+		case sourcePPNix, sourceGimyAI, sourceMaple:
 			_, chapters, err = d.fetchGeneralNewDetail(ctx, source, item.SourceID)
 		default:
 			_, chapters, err = d.fetchManifestDetail(ctx, source, item.SourceID)

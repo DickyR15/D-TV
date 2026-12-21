@@ -513,3 +513,98 @@ func TestResolveGimyMediaVariantsAndRootReferer(t *testing.T) {
 			media.Variants)
 	}
 }
+
+// Chen 2026-12-22 (#2979): posters mismatched titles, the same
+// title appeared twice with different posters/categories. Card
+// identity (title/poster/detail id/category) must bind to the one
+// anchor, lazy-load placeholders must not win, and same-title
+// different-id works stay distinct with their own posters.
+func TestParseGimyCardsIdentityBinding(t *testing.T) {
+	body := `<main>
+<a class="poster" href="/detail/301.html"><img src="https://imgs.example/placeholder.jpg" data-original="https://imgs.example/liaozhai-tv.jpg">
+<span class="poster__status">更新至第9集</span>
+<span class="poster__title">新聊齋</span><span>陸劇 · 2026</span></a>
+<a class="poster" href="/detail/302.html"><img src="https://imgs.example/loading.gif" data-src="https://imgs.example/liaozhai-short.jpg">
+<span class="poster__status">全40集</span>
+<span class="poster__title">新聊齋</span><span>短劇 · 2026</span></a>
+<a class="poster" href="/detail/303.html"><img src="https://imgs.example/logo.png">
+<span class="poster__title">無海報劇</span><span>韓劇 · 2026</span></a>
+</main>`
+	items := parseGeneralNewCards(sourceGimyAI, body, "tv")
+	if len(items) != 3 {
+		t.Fatalf("gimy identity cards = %+v", items)
+	}
+	if items[0].ID != "gimyai:301" || items[0].Cover != "https://imgs.example/liaozhai-tv.jpg" ||
+		items[0].CategoryName != "電視劇" {
+		t.Fatalf("gimy card 301 = %+v", items[0])
+	}
+	// Same title, different id: own poster, own (subtype) category
+	// even under the 電視劇 chip.
+	if items[1].ID != "gimyai:302" || items[1].Cover != "https://imgs.example/liaozhai-short.jpg" ||
+		items[1].CategoryName != "短劇" {
+		t.Fatalf("gimy card 302 = %+v", items[1])
+	}
+	// Placeholder-only img yields no cover instead of logo artwork.
+	if items[2].Cover != "" {
+		t.Fatalf("gimy placeholder cover kept: %+v", items[2])
+	}
+	// Switching chips must not cross posters for the same id.
+	short := parseGeneralNewCards(sourceGimyAI, `<main>
+<a class="poster" href="/detail/302.html"><img data-src="https://imgs.example/liaozhai-short.jpg">
+<span class="poster__title">新聊齋</span><span>短劇 · 2026</span></a></main>`, "short")
+	if len(short) != 1 || short[0].Cover != items[1].Cover ||
+		short[0].CategoryName != "短劇" {
+		t.Fatalf("gimy short chip card = %+v", short)
+	}
+}
+
+// A page-1 refresh replaces the gimyai listing wholesale: stale
+// rows are not spliced back, chip rows never merge into the 全部
+// aggregate, and a placeholder cover cannot overwrite a real one.
+func TestGimyCatalogCacheDoesNotSpliceStale(t *testing.T) {
+	engine := &nativeEngine{
+		directory:     t.TempDir(),
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	row := func(id, title, cover, category string) nativeDrama {
+		return nativeDrama{
+			ID: "gimyai:" + id, Source: sourceGimyAI, SourceID: id,
+			Title: title, Cover: cover, Category: category,
+		}
+	}
+	stale := nativeCatalogResult{Page: 1, HasMore: true, Items: []nativeDrama{
+		row("301", "新聊齋", "https://imgs.example/old.jpg", "電視劇"),
+		row("999", "舊目錄殘留", "https://imgs.example/stale.jpg", "電視劇"),
+	}}
+	if err := engine.saveCatalogCache("gimyai|tv", &stale); err != nil {
+		t.Fatal(err)
+	}
+	fresh := nativeCatalogResult{Page: 1, HasMore: false, Items: []nativeDrama{
+		row("301", "新聊齋", "https://imgs.example/placeholder.jpg", "電視劇"),
+		row("302", "新聊齋", "https://imgs.example/short.jpg", "短劇"),
+	}}
+	if err := engine.saveCatalogCache("gimyai|tv", &fresh); err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh.Items) != 2 {
+		t.Fatalf("gimy refresh spliced stale rows: %+v", fresh.Items)
+	}
+	for _, item := range fresh.Items {
+		if item.ID == "gimyai:999" {
+			t.Fatalf("stale row survived refresh: %+v", fresh.Items)
+		}
+	}
+	if fresh.Items[0].Cover != "https://imgs.example/old.jpg" {
+		t.Fatalf("placeholder overwrote real poster: %+v", fresh.Items[0])
+	}
+	if fresh.Items[1].Cover != "https://imgs.example/short.jpg" {
+		t.Fatalf("same-title row lost own poster: %+v", fresh.Items[1])
+	}
+	if len(engine.catalogs["gimyai"]) != 0 {
+		t.Fatalf("chip rows merged into 全部 aggregate: %+v", engine.catalogs["gimyai"])
+	}
+	if fresh.HasMore {
+		t.Fatal("fresh page-1 HasMore must not inherit stale pagination")
+	}
+}

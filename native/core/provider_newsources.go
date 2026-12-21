@@ -1340,6 +1340,10 @@ func parseNewSourceCards(source, body string) []Drama {
 	add := func(id, title, cover, remark string) {
 		addWithCovers(id, title, []string{cover}, remark)
 	}
+	// XMOREX poster provenance: identities harvested inside a
+	// work's own anchor element, which outrank chunk-fallback
+	// harvests when two cards claim one poster identity.
+	xmorexBound := map[string]map[string]bool{}
 	switch source {
 	case sourceAV123:
 		for _, m := range av123CardPattern.FindAllStringSubmatch(body, -1) {
@@ -1373,7 +1377,17 @@ func parseNewSourceCards(source, body string) []Drama {
 			add(m[1], m[3], m[2], "")
 		}
 	case sourceXMOREX:
+		// Recommendation rails (You May Also Like / Today's
+		// Popular / 相關影片…) are not catalog rows: their cards
+		// polluted the grid and, when a rail repeated a grid
+		// work, merged a second poster variant into that card
+		// （無碼海報重複， Chen 2026-12-22). Sections are cut by
+		// heading structure only — no guessed class names —
+		// and the cut is abandoned when it would swallow the
+		// grid itself (see xmorexCatalogBody).
+		body = xmorexCatalogBody(body)
 		matches := xmorexCardPattern.FindAllStringSubmatchIndex(body, -1)
+		covered := map[string]bool{}
 		for index, m := range matches {
 			chunk := newSourceCardChunk(body, matches, index)
 			rawID := ""
@@ -1384,8 +1398,44 @@ func parseNewSourceCards(source, body string) []Drama {
 			}
 			id := strings.ToLower(rawID)
 			anchorTag := newSourceAnchorTag(body, m[0])
-			addWithCovers(id, newSourceCardTitle(anchorTag, chunk),
-				newSourceCardCovers(anchorTag, chunk, xmorexBaseURL+"/"), "")
+			// Harvest inside the anchor element first: the
+			// chunk runs to the next card's anchor, so a title
+			// anchor's chunk reaches into the following card's
+			// pre-anchor markup and steals its poster as a
+			// fallback candidate. The wider chunk is only a
+			// fallback for templates whose img sits outside
+			// the anchor, and a repeat anchor (poster + title)
+			// never re-harvests once the work has a cover.
+			inner := chunk
+			if end := strings.Index(strings.ToLower(chunk), "</a>"); end >= 0 {
+				inner = chunk[:end+len("</a>")]
+			}
+			var covers []string
+			if !covered[id] {
+				covers = newSourceCardCovers(anchorTag, inner, xmorexBaseURL+"/")
+				if len(covers) > 0 {
+					// Inside-anchor artwork is bound to this
+					// work; a chunk-fallback harvest is not,
+					// so it must not block the repeat anchor
+					// that actually wraps the poster.
+					covered[id] = true
+					bound := xmorexBound[id]
+					if bound == nil {
+						bound = map[string]bool{}
+						xmorexBound[id] = bound
+					}
+					for _, cover := range covers {
+						bound[xmorexCoverIdentity(cover)] = true
+					}
+				} else {
+					covers = newSourceCardCovers(anchorTag, chunk, xmorexBaseURL+"/")
+				}
+			}
+			title := newSourceCardTitle(anchorTag, inner)
+			if title == "" {
+				title = newSourceCardTitle(anchorTag, chunk)
+			}
+			addWithCovers(id, title, covers, "")
 		}
 	case sourceSex8zy:
 		// MacCMS list cards; a card without a list poster keeps an
@@ -1405,7 +1455,7 @@ func parseNewSourceCards(source, body string) []Drama {
 		}
 	}
 	if source == sourceXMOREX {
-		items = xmorexBindCovers(items)
+		items = xmorexBindCovers(items, xmorexBound)
 	}
 	return items
 }
@@ -1430,15 +1480,50 @@ func xmorexHasMore(body string, page, itemCount int) bool {
 
 var xmorexThumbPattern = regexp.MustCompile(`(?i)/media/videos/tmb[0-9]*/[0-9]+/default\.(?:jpg|jpeg|png|webp)(?:\?|$)`)
 
+var xmorexThumbIDPattern = regexp.MustCompile(`(?i)/media/videos/tmb[0-9]*/([0-9]+)/[^/?#]+\.(?:jpg|jpeg|png|webp)(?:[?#]|$)`)
+
+var xmorexResizeSegmentPattern = regexp.MustCompile(`(?i)^[wh]_[0-9]+(?:[wh]_[0-9]+)?$`)
+
+// xmorexCoverIdentity is the canonical poster identity two
+// addresses share when they are the same artwork: the site's
+// tmb thumbnail number (bucket tmbN, resize prefix w_330,
+// scheme/host and query variants of one thumb are one poster),
+// otherwise the address with scheme, query and resize segment
+// stripped. Exact-string comparison let variant spellings of
+// one poster survive as two cards' primaries （無碼海報重複
+// still on Chen's device in #2979 after the exact-string bind).
+func xmorexCoverIdentity(cover string) string {
+	cover = strings.TrimSpace(cover)
+	if m := xmorexThumbIDPattern.FindStringSubmatch(cover); len(m) > 1 {
+		return "tmb:" + m[1]
+	}
+	parsed, err := url.Parse(cover)
+	if err != nil || parsed.Host == "" {
+		return strings.ToLower(cover)
+	}
+	segments := []string{}
+	for _, segment := range strings.Split(parsed.Path, "/") {
+		if segment == "" || xmorexResizeSegmentPattern.MatchString(segment) {
+			continue
+		}
+		segments = append(segments, segment)
+	}
+	return strings.ToLower(parsed.Host) + "/" + strings.Join(segments, "/")
+}
+
 // xmorexBindCovers enforces per-card poster identity on one
-// listing page: a cover address already claimed by an earlier
-// distinct work is chunk-stealing or a shared placeholder, not
-// this card's poster （無碼海報重複， Chen 2026-12-21) — drop it
-// and fall through to the card's next candidate (or empty, so
-// detail repair fills the real poster). The site's own tmb
+// listing page （無碼海報重複， Chen 2026-12-21/22). Identity is
+// canonical (xmorexCoverIdentity), not the exact address, and
+// binding is two-pass: every card's primary claims its identity
+// first, then any cover — primary or fallback candidate —
+// whose identity another card claimed is dropped, so a stolen
+// candidate can never surface as a duplicate when the primary
+// load fails, in either harvest direction. A card left with no
+// unclaimed cover stays empty for detail repair / placeholder
+// rather than showing a neighbour's poster. The site's own tmb
 // thumbnail shape outranks any other harvested image.
-func xmorexBindCovers(items []Drama) []Drama {
-	claimed := map[string]string{}
+func xmorexBindCovers(items []Drama, bound map[string]map[string]bool) []Drama {
+	lists := make([][]string, len(items))
 	for index := range items {
 		item := &items[index]
 		covers := []string{}
@@ -1450,27 +1535,149 @@ func xmorexBindCovers(items []Drama) []Drama {
 			return xmorexThumbPattern.MatchString(covers[i]) &&
 				!xmorexThumbPattern.MatchString(covers[j])
 		})
-		usable := covers[:0]
+		seen := map[string]bool{}
 		for _, cover := range covers {
-			if owner, taken := claimed[cover]; taken && owner != item.SourceID {
+			identity := xmorexCoverIdentity(cover)
+			if cover == "" || seen[identity] {
 				continue
 			}
-			// Only the chosen primary claims identity: a backup
-			// candidate harvested from a neighbour's chunk must
-			// not steal that neighbour's own poster.
-			if len(usable) == 0 {
-				claimed[cover] = item.SourceID
-			}
-			usable = append(usable, cover)
+			seen[identity] = true
+			lists[index] = append(lists[index], cover)
 		}
-		if len(usable) == 0 {
+	}
+	// Pass 1: primaries claim identity. A cover harvested
+	// inside its own work's anchor (bound) claims before any
+	// chunk-fallback harvest, so a card that stole a
+	// neighbour's poster into its chunk cannot win that
+	// identity by appearing earlier; within each tier the
+	// first card wins and a conflicting card promotes its
+	// next unclaimed cover or stays empty.
+	claimed := map[string]string{}
+	primary := make([]string, len(items))
+	claim := func(boundOnly bool) {
+		for index := range items {
+			if primary[index] != "" {
+				continue
+			}
+			for _, cover := range lists[index] {
+				identity := xmorexCoverIdentity(cover)
+				if boundOnly && !bound[items[index].SourceID][identity] {
+					continue
+				}
+				if owner, taken := claimed[identity]; taken &&
+					owner != items[index].SourceID {
+					continue
+				}
+				claimed[identity] = items[index].SourceID
+				primary[index] = cover
+				break
+			}
+		}
+	}
+	claim(true)
+	claim(false)
+	// Pass 2: candidates claimed by another card's final
+	// primary are removed, so the cover loader's fallthrough
+	// can only reach artwork no neighbour displays.
+	for index := range items {
+		item := &items[index]
+		if primary[index] == "" {
 			item.Cover, item.CoverURL, item.CoverCandidates = "", "", nil
 			continue
+		}
+		usable := []string{primary[index]}
+		for _, cover := range lists[index] {
+			if cover == primary[index] {
+				continue
+			}
+			if owner, taken := claimed[xmorexCoverIdentity(cover)]; taken &&
+				owner != item.SourceID {
+				continue
+			}
+			usable = append(usable, cover)
 		}
 		item.Cover, item.CoverURL = usable[0], usable[0]
 		item.CoverCandidates = nativeCoverBackupAddresses(usable)
 	}
 	return items
+}
+
+var xmorexHeadingPattern = regexp.MustCompile(`(?is)<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>`)
+
+// Recommendation-rail headings, matched on heading text only.
+// Structural evidence (a heading element carrying one of these
+// labels) is required before any section is cut; no class name
+// is guessed.
+var xmorexRecommendationHeadings = []string{
+	"you may also like", "today's popular", "todays popular",
+	"related videos", "related video", "recommended videos",
+	"recommended for you", "popular videos",
+	"你可能也喜歡", "您可能也喜歡", "猜你喜歡", "為你推薦",
+	"相關影片", "相關視頻", "推薦影片", "推薦視頻",
+	"今日熱門", "熱門推薦",
+}
+
+func xmorexIsRecommendationHeading(text string) bool {
+	text = strings.ToLower(adultClean(text))
+	for _, label := range xmorexRecommendationHeadings {
+		if strings.Contains(text, label) {
+			return true
+		}
+	}
+	return false
+}
+
+// xmorexStripRecommendationSections removes each recommendation
+// rail: from its heading to the next heading of any level (or
+// end of body). Content before the first heading and sections
+// under other headings are kept, so a rail sitting before the
+// grid in DOM order is cut without touching the grid.
+func xmorexStripRecommendationSections(body string) string {
+	headings := xmorexHeadingPattern.FindAllStringSubmatchIndex(body, -1)
+	if len(headings) == 0 {
+		return body
+	}
+	var kept strings.Builder
+	cursor := 0
+	for index, heading := range headings {
+		sectionEnd := len(body)
+		if index+1 < len(headings) {
+			sectionEnd = headings[index+1][0]
+		}
+		if !xmorexIsRecommendationHeading(body[heading[2]:heading[3]]) {
+			continue
+		}
+		if heading[0] > cursor {
+			kept.WriteString(body[cursor:heading[0]])
+		}
+		cursor = sectionEnd
+	}
+	if cursor == 0 {
+		return body
+	}
+	kept.WriteString(body[cursor:])
+	return kept.String()
+}
+
+// xmorexCatalogBody applies the recommendation cut to a listing
+// page, abandoning it when the cut would swallow the grid: a
+// rail section running into a heading-less grid would otherwise
+// truncate the catalog to the few cards before the rail. A
+// full page keeps at least half its cards after a correct cut
+// (12 grid cards vs a smaller rail); when in doubt the
+// complete catalog wins and poster identity binding still
+// prevents duplicate artwork.
+func xmorexCatalogBody(body string) string {
+	stripped := xmorexStripRecommendationSections(body)
+	if stripped == body {
+		return body
+	}
+	before := len(xmorexCardPattern.FindAllStringIndex(body, -1))
+	after := len(xmorexCardPattern.FindAllStringIndex(stripped, -1))
+	if after == 0 || (before >= 12 && after*2 < before) {
+		return body
+	}
+	return stripped
 }
 
 func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string) (Drama, []Chapter, error) {
@@ -1489,9 +1696,17 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 	// Detail og:image is the site logo on 123AV (placeholder artwork
 	// elsewhere): it must never outrank or replace the catalog
 	// poster, so placeholder candidates are dropped here.
+	// XMOREX cover repair additionally scans only the
+	// pre-recommendation region: the scored whole-page fallback
+	// could pick the same rail poster on every detail page and
+	// refill many cards with one shared image （無碼海報重複）.
+	coverBody := body
+	if source == sourceXMOREX {
+		coverBody = xmorexStripRecommendationSections(body)
+	}
 	cover := ""
 	var coverCandidates []string
-	for _, candidate := range extraAdultDetailCoverCandidates(body, address, source) {
+	for _, candidate := range extraAdultDetailCoverCandidates(coverBody, address, source) {
 		if providerCoverLooksLikePlaceholder(candidate) {
 			continue
 		}

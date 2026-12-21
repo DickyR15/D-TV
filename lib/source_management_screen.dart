@@ -619,7 +619,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       'xykk',
       'ppnix',
       'gimyai',
-      '123kubo',
       'maple',
     };
     return raw.contains(source.id)

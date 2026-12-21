@@ -162,7 +162,6 @@ void main() {
         'xykk',
         'ppnix',
         'gimyai',
-        '123kubo',
         'maple',
       ]);
       expect(store.permittedSources.length, SourceSite.values.length);

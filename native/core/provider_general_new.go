@@ -1,9 +1,9 @@
 package core
 
 // General （影視） sources added 2026-12-20/21 (Chen request):
-// ppnix, gimyai劇迷 and 123Kubo （蛋蛋魔法， 好片嚴選， SA影視 and 劇場TV
-// deleted outright at Chen's direction; only their retired
-// identities remain).
+// ppnix, gimyai劇迷 and 楓林網 （蛋蛋魔法， 好片嚴選， SA影視， 劇場TV
+// and 123Kubo deleted outright at Chen's direction; only their
+// retired identities remain).
 // They join the primary
 // general group (default on, old full-general profiles auto-granted
 // in lib/local_profiles.dart).
@@ -37,10 +37,12 @@ import (
 )
 
 const (
-	sourcePPNix     = "ppnix"
-	sourceGimyAI    = "gimyai"
+	sourcePPNix  = "ppnix"
+	sourceGimyAI = "gimyai"
+	sourceMaple  = "maple"
+	// Retired identities only (deleted outright; see
+	// retiredCatalogSource): no provider, catalog or search.
 	sourceKubo      = "123kubo"
-	sourceMaple     = "maple"
 	sourceSA        = "sa"
 	sourceDDMF      = "ddmf"
 	sourceHaopian   = "haopian"
@@ -50,14 +52,13 @@ const (
 var (
 	ppnixBaseURL  = "https://www.ppnix.com"
 	gimyAIBaseURL = "https://gimyai.tw"
-	kuboBaseURL   = "https://123kubo.net"
 	mapleBaseURL  = "https://8maple.st"
 )
 
 // isGeneralNewSource reports whether source is one of this batch.
 func isGeneralNewSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourcePPNix, sourceGimyAI, sourceKubo, sourceMaple:
+	case sourcePPNix, sourceGimyAI, sourceMaple:
 		return true
 	}
 	return false
@@ -69,8 +70,6 @@ func generalNewName(source string) string {
 		return "ppnix"
 	case sourceGimyAI:
 		return "gimyai劇迷"
-	case sourceKubo:
-		return "123Kubo"
 	case sourceMaple:
 		return "楓林網"
 	}
@@ -83,8 +82,6 @@ func generalNewBaseURL(source string) string {
 		return ppnixBaseURL
 	case sourceGimyAI:
 		return gimyAIBaseURL
-	case sourceKubo:
-		return kuboBaseURL
 	case sourceMaple:
 		return mapleBaseURL
 	}
@@ -109,8 +106,6 @@ func generalNewCategories(source string) []nativeCategory {
 		}
 	case sourceGimyAI:
 		return gimyCategories()
-	case sourceKubo:
-		return kuboCategories()
 	case sourceMaple:
 		return mapleCategories()
 	}
@@ -123,13 +118,7 @@ func generalNewCategories(source string) []nativeCategory {
 // current source needs a mapping; retired sources never reach
 // here (retiredCatalogSource fails them first).
 func generalNewNormalizeCategory(source, category string) string {
-	category = strings.TrimSpace(category)
-	// 123Kubo's guessed 電視劇 chip id from the first build maps to
-	// the site's real 劇集 listing (/series, Chen 2026-12-21).
-	if canonicalProviderSource(source) == sourceKubo && category == "tv" {
-		return "series"
-	}
-	return category
+	return strings.TrimSpace(category)
 }
 
 func validGeneralNewCategory(source, category string) bool {
@@ -168,8 +157,6 @@ func validGeneralNewID(source, id string) bool {
 		return ppnixIDPattern.MatchString(id)
 	case sourceGimyAI:
 		return generalNewNumericIDPattern.MatchString(id)
-	case sourceKubo:
-		return validKuboID(id)
 	case sourceMaple:
 		return mapleIDPattern.MatchString(id)
 	}
@@ -188,8 +175,6 @@ func generalNewDetailURLs(source, id string) []string {
 		return []string{base + "/tw/" + id + ".html", base + "/" + id + ".html"}
 	case sourceGimyAI:
 		return []string{base + "/detail/" + id + ".html"}
-	case sourceKubo:
-		return kuboDetailURLs(id)
 	case sourceMaple:
 		return []string{base + "/video/" + id + ".html"}
 	}
@@ -246,10 +231,6 @@ func generalNewCatalogURLs(source string, page int, category, query string, filt
 		}
 	case sourceGimyAI:
 		for _, address := range gimyCatalogURLs(page, category, query, filters) {
-			add(address)
-		}
-	case sourceKubo:
-		for _, address := range kuboCatalogURLs(page, category, query, filters) {
 			add(address)
 		}
 	case sourceMaple:
@@ -318,12 +299,7 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 			}
 			continue
 		}
-		var items []Drama
-		if source == sourceKubo {
-			items = parseKuboCards(body, category)
-		} else {
-			items = parseGeneralNewCards(source, body, category)
-		}
+		items := parseGeneralNewCards(source, body, category)
 		if query != "" {
 			matched := generalNewFilterSearchItems(items, query)
 			if len(matched) == 0 {
@@ -340,9 +316,6 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 		}
 		if source == sourceGimyAI {
 			return items, gimyHasNextPage(body, page), nil
-		}
-		if source == sourceKubo {
-			return items, kuboHasNextPage(body, page), nil
 		}
 		if source == sourceMaple {
 			return items, mapleHasNextPage(body, page), nil
@@ -427,8 +400,6 @@ func generalNewIDFromHref(source, href string) string {
 		if m := gimyDetailHrefPattern.FindStringSubmatch(path); len(m) > 1 {
 			id = m[1]
 		}
-	case sourceKubo:
-		id = kuboIDFromHref(path)
 	case sourceMaple:
 		if m := mapleDetailHrefPattern.FindStringSubmatch(path); len(m) > 1 {
 			id = m[1]
@@ -497,7 +468,6 @@ func generalNewGarbageTitle(title, id string) bool {
 	switch title {
 	case "SA影視", "SA影视", "蛋蛋魔法", "好片嚴選", "好片严选",
 		"劇場TV", "剧场TV", "gimyai劇迷", "Gimy 劇迷", "Gimy劇迷", "劇迷",
-		"123Kubo", "123Kubo 酷播", "酷播", "99酷播",
 		"楓林網", "枫林网",
 		// Page/button labels posing as titles (Chen 2026-12-20:
 		// 好片嚴選 cards titled 影片詳情， SA影視 a 播放 card).
@@ -922,9 +892,9 @@ func (d *Downloader) fetchGeneralNewDetail(ctx context.Context, source, id strin
 // generalNewSiteCastTag extracts the site's own 主演 list from a
 // detail page. ppnix links each actor (/casts/{name}--.html inside
 // the 主演/Casts product-excerpt row, verified live 2026-12-22);
-// 123Kubo legacy details carry a plain 主演：a b c / a,b row before
-// 分類/簡介 (search-indexed pages). Placeholder values （未知/內詳）
-// never become cast members.
+// Legacy details carry a plain 主演：a b c / a,b row before
+// 分類/簡介. Placeholder values （未知/內詳） never become cast
+// members.
 func generalNewSiteCastTag(source, body string) string {
 	if source == sourcePPNix {
 		row := regexp.MustCompile(
@@ -967,9 +937,6 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 	title := extraAdultTitle(body, id)
 	title = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:ppnix.*|SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*)$`).
 		ReplaceAllString(title, "")
-	if source == sourceKubo {
-		title = kuboCleanTitle(title)
-	}
 	title = strings.TrimSpace(title)
 	// Site detail titles may wrap the work name:
 	// 观看《蚊子杯…》2026年…
@@ -1048,20 +1015,11 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 	}
 	// Site 主演 names ride the shared tag (Chen 2026-12-21 逐站
 	// 主演檢查）: ppnix product-excerpt 主演/Casts links (verified
-	// live 2026-12-22) and 123Kubo's legacy 主演 row (indexed
-	// detail pages; the current frontend is Cloudflare-walled
-	// from here, so its cast row is device-unverified).
+	// live 2026-12-22) and the legacy plain 主演 row.
 	if tag := generalNewSiteCastTag(source, body); tag != "" {
 		drama.Tags = append(drama.Tags, tag)
 	}
 	chapters := parseGeneralNewChapters(source, id, body, pageURL)
-	if source == sourceKubo {
-		// Kubo play anchors / declared episode totals beat the
-		// generic extraction (its 選集 may load by JS).
-		if kuboChapters := parseKuboChapters(id, body, pageURL); len(kuboChapters) > 0 {
-			chapters = kuboChapters
-		}
-	}
 	if source != sourcePPNix && generalNewGarbageTitle(title, id) {
 		// No real title and no play list: this is a shell/soft-404
 		// page, not the work. Fail so the next detail shape is
@@ -1301,13 +1259,18 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 		}
 		appendChapter(link, variants)
 	}
-	for _, line := range lineOrder {
-		if line == primary {
-			continue
-		}
-		for _, link := range lines[line] {
-			if !known[link.url] {
-				appendChapter(link, nil)
+	if source != sourceMaple {
+		// 楓林網 keeps exactly the most complete single line
+		// (see gimyChapters canonicalOnly); side-line-only
+		// episodes must not re-enter through this fallback.
+		for _, line := range lineOrder {
+			if line == primary {
+				continue
+			}
+			for _, link := range lines[line] {
+				if !known[link.url] {
+					appendChapter(link, nil)
+				}
 			}
 		}
 	}
