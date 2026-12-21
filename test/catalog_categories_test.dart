@@ -808,7 +808,7 @@ void main() {
     });
     expect(drama.category, '連續劇');
   });
-  test('2026-12-20 general batch keeps fixed menus, ddmf/haopian/SA deleted', () {
+  test('2026-12-20 general batch keeps fixed menus, ddmf/haopian/SA/juchangtv deleted', () {
     // 蛋蛋魔法 deleted outright (Chen 2026-12-20): retired identity
     // only, never a primary/catalog entry.
     expect(SourceSite.isLegacyRecordOnly('ddmf'), isTrue);
@@ -852,12 +852,20 @@ void main() {
     ]) {
       expect(suppressedCategoryChip('sa', chip), isTrue, reason: chip);
     }
-    // 劇場TV main categories per Chen screenshots.
-    for (final chip in ['電影', '電視劇', '綜藝', '動漫', '紀錄片']) {
-      expect(suppressedCategoryChip('juchangtv', chip), isFalse, reason: chip);
+    // 劇場TV deleted outright 2026-12-21 (Chen: 速度慢）: retired
+    // identity only, never a primary/catalog/search entry; old
+    // cached categories/chips never resurrect.
+    expect(SourceSite.isLegacyRecordOnly('juchangtv'), isTrue);
+    expect(
+      SourceSite.primaryValues.any((site) => site.id == 'juchangtv'),
+      isFalse,
+    );
+    expect(SourceSite.byId('juchangtv').name, '劇場TV');
+    expect(SourceSite.byId('juchangtv').pagedSearch, isFalse);
+    expect(normalizedDramaCategory('juchangtv', '電影'), '');
+    for (final chip in ['電影', '電視劇', '綜藝', '動漫', '紀錄片', '劇集', '短劇']) {
+      expect(suppressedCategoryChip('juchangtv', chip), isTrue, reason: chip);
     }
-    expect(suppressedCategoryChip('juchangtv', '劇集'), isTrue);
-    expect(suppressedCategoryChip('juchangtv', '短劇'), isTrue);
     // gimyai (Chen 2026-12-21 screenshots): six nav categories in
     // site order; 首頁/排行 and 類型/地區/年份 filter values never
     // chip, and subtype rows normalize to their chip category.
@@ -919,7 +927,7 @@ void main() {
     expect(categoryName('动漫', source: 'hongguo'), '動漫');
     expect(categoryName('動畫', source: 'hongguo'), '動漫');
     expect(categoryName('日本動畫', source: 'ikanbot'), '日本動畫');
-    for (final id in ['ppnix', 'juchangtv', 'gimyai']) {
+    for (final id in ['ppnix', 'gimyai']) {
       expect(
         SourceSite.byId(id).contentKind,
         SourceContentKind.normal,

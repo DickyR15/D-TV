@@ -61,9 +61,9 @@ bool suppressedCategoryChip(String source, String displayName) {
   String compactId(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
   if (compactId(displayName) == compactId(source)) return true;
-  // SA影視 deleted outright 2026-12-21 (Chen): retired rows must
-  // not resurrect any chip from old caches.
-  if (source == 'sa') return true;
+  // SA影視/劇場TV deleted outright 2026-12-21 (Chen): retired
+  // rows must not resurrect any chip from old caches.
+  if (source == 'sa' || source == 'juchangtv') return true;
   // Retired category names must not reappear as chips from cached
   // rows or a stored selection. sex8zy 視頻一區 is a
   // real chip since 2026-12-20 （全部 aggregates every
@@ -170,7 +170,6 @@ bool suppressedCategoryChip(String source, String displayName) {
         'xykk',
         'duoduo',
         'ppnix',
-        'juchangtv',
         'gimyai',
       }.contains(source) &&
       junk.contains(displayName)) {
@@ -205,7 +204,6 @@ bool suppressedCategoryChip(String source, String displayName) {
   // 2026-12-20 general batch: fixed native menus (allowlist).
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇'},
-    'juchangtv': {'電影', '電視劇', '綜藝', '動漫', '紀錄片'},
     // gimyai (Chen 2026-12-21 screenshots): six nav categories in
     // site order; 類型/地區/年份 are 排序與篩選 options, and
     // 首頁/排行 never chip.
@@ -540,7 +538,6 @@ class CatalogBrowser {
       // Fixed native menus: local row categories must never add
       // chips beside the menu.
       'ppnix',
-      'juchangtv',
       'gimyai',
     };
     final names = <String>{
@@ -892,7 +889,6 @@ class CatalogBrowser {
                       'kkys',
                       'fourkvm',
                       'xykk',
-                      'juchangtv',
                       'gimyai',
                     }.contains(source))
             ? await repository.catalogWithSort(
@@ -907,7 +903,6 @@ class CatalogBrowser {
                       'kkys',
                       'fourkvm',
                       'xykk',
-                      'juchangtv',
                       'gimyai',
                     }.contains(source)
                     ? filters

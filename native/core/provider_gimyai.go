@@ -18,11 +18,18 @@ package core
 // site (403 on every path, 2026-12-21), so catalog/detail/playback
 // are fixture-tested from Chen's screenshots, indexed site pages and
 // the public URL shapes above; poster CDN answers 200 from here.
+// Playback failed on Chen's device 2026-12-21 with catalog/detail
+// working; the play path now resolves every direct line's
+// player_aaaa stream up front (see gimyPlayerStreamURL and
+// resolveGeneralNewMedia) so a dead/refusing primary line falls
+// back to the other lines instead of failing the episode.
 // Nothing bypasses a verification wall: a blocked page fails
 // formally and Chen's device verification is the ground truth
 // before this source counts as playable.
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"sort"
@@ -833,4 +840,115 @@ type gimyDetailShellError struct{}
 
 func (*gimyDetailShellError) Error() string {
 	return "詳情頁沒有可辨識的作品資訊"
+}
+
+// gimyPlayerStreamURL reads the MacCMS player_aaaa config of a
+// gimyai play page and returns its direct stream address, or ""
+// when the page carries no player_aaaa or its url is not a direct
+// stream (a parser code/page for a 「…線路」 route, which is never
+// used). Only player_aaaa.url counts: url_next is the NEXT
+// episode's stream and any other m3u8 on the page (ads,
+// recommendations) is not this episode — harvesting those let a
+// wrong-but-fetchable playlist "succeed" prepare and blocked the
+// other lines' fallback (Chen 2026-12-21: gimyai播放失敗）.
+// encrypt follows the MacCMS convention: 1 = percent-encoded,
+// 2 = base64 (then percent-encoded); decoding a value the site
+// itself publishes is not reversing encryption.
+func gimyPlayerStreamURL(body, pageURL string) string {
+	index := strings.Index(body, "player_aaaa")
+	if index < 0 {
+		return ""
+	}
+	text := body[index:]
+	open := strings.Index(text, "{")
+	if open < 0 {
+		return ""
+	}
+	depth, inString, escaped, end := 0, false, false, -1
+scan:
+	for i := open; i < len(text); i++ {
+		value := text[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if value == '\\' {
+				escaped = true
+				continue
+			}
+			if value == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch value {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				end = i
+				break scan
+			}
+		}
+	}
+	if end < 0 {
+		return ""
+	}
+	var config struct {
+		URL     string `json:"url"`
+		Encrypt any    `json:"encrypt"`
+	}
+	if err := json.Unmarshal([]byte(text[open:end+1]), &config); err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(config.URL)
+	encrypt := 0
+	switch value := config.Encrypt.(type) {
+	case float64:
+		encrypt = int(value)
+	case string:
+		encrypt, _ = strconv.Atoi(strings.TrimSpace(value))
+	}
+	switch encrypt {
+	case 1:
+		if decoded, err := url.QueryUnescape(raw); err == nil {
+			raw = decoded
+		}
+	case 2:
+		compact := strings.NewReplacer("-", "+", "_", "/").Replace(raw)
+		decoded, err := base64.StdEncoding.DecodeString(compact)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(compact)
+		}
+		if err != nil {
+			return ""
+		}
+		raw = string(decoded)
+		if unescaped, err := url.QueryUnescape(raw); err == nil {
+			raw = unescaped
+		}
+	}
+	resolved := generalResolveMediaURL(pageURL, raw)
+	if resolved == "" || !isProviderHTTPMediaURL(resolved) {
+		return ""
+	}
+	lower := strings.ToLower(resolved)
+	if !strings.Contains(lower, ".m3u8") && !strings.Contains(lower, ".mp4") &&
+		!strings.Contains(lower, "/m3u8/") {
+		// Parser page/code, not a direct stream.
+		return ""
+	}
+	return resolved
+}
+
+// gimyHasPlayerConfig reports whether the play page carries a
+// player_aaaa config at all. When it does, only its url is this
+// episode's stream; generic page harvesting must not substitute
+// an unrelated m3u8.
+func gimyHasPlayerConfig(body string) bool {
+	return strings.Contains(body, "player_aaaa")
 }

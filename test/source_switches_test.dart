@@ -111,7 +111,7 @@ void main() {
   });
 
   test('retired sources are legacy-record-only', () {
-    for (final id in ['heitao', 'guipian', 'ddys', '4kcz']) {
+    for (final id in ['heitao', 'guipian', 'ddys', '4kcz', 'juchangtv']) {
       expect(SourceSite.isKnown(id), isTrue, reason: id);
       expect(SourceSite.isAvailable(id), isFalse, reason: id);
       expect(SourceSite.isRestricted(id), isFalse, reason: id);
@@ -149,7 +149,7 @@ void main() {
   });
 
   test(
-    'eleven primary sources start enabled and restricted sources start switched off',
+    'nine primary sources start enabled and restricted sources start switched off',
     () async {
       final store = await create();
       expect(store.sources.map((site) => site.id), [
@@ -161,7 +161,6 @@ void main() {
         'kkys',
         'xykk',
         'ppnix',
-        'juchangtv',
         'gimyai',
       ]);
       expect(store.permittedSources.length, SourceSite.values.length);

@@ -618,7 +618,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       'fourkvm',
       'xykk',
       'ppnix',
-      'juchangtv',
       'gimyai',
     };
     return raw.contains(source.id)

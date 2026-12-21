@@ -322,7 +322,10 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
       HumanVerificationCategory('無碼破解', 'https://www.javrate.com/'),
     ],
     searchUrlTemplate: 'https://www.javrate.com/search?q={q}',
-    detailUrlTemplate: 'https://www.javrate.com/video/{id}',
+    // Verified live 2026-12-21: works are
+    // /movie/detail/<uuid>.html (listings /menu/<slug>,
+    // /movie/demosaic); the old /video/{id} guess never existed.
+    detailUrlTemplate: 'https://www.javrate.com/movie/detail/{id}.html',
   ),
   'huaduys': HumanVerificationConfig(
     sourceId: 'huaduys',

@@ -27,7 +27,6 @@ void main() {
       'kkys',
       'xykk',
       'ppnix',
-      'juchangtv',
       'gimyai',
     ]);
     expect(
@@ -109,7 +108,7 @@ void main() {
       ],
       'download': true,
     });
-    for (final id in ['ppnix', 'juchangtv', 'gimyai']) {
+    for (final id in ['ppnix', 'gimyai']) {
       expect(restored.allows(id), isTrue, reason: id);
     }
     final restricted = LocalProfile.fromJson({

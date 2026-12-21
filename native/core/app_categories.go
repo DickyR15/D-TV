@@ -41,17 +41,18 @@ var nativeAICategories = []nativeCategory{
 // repair （蛋蛋魔法 2026-12-20; 好片嚴選 and SA影視 2026-12-21;
 // SA影視 playback/posters have no legitimate path — .bnc posters
 // are undecodable and playback rides an obfuscated API that is
-// not touched).
+// not touched), or deleted outright for slowness （劇場TV
+// 2026-12-21, Chen).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123, sourceHSck, sourceDDMF, sourceHaopian, sourceSA:
+	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123, sourceHSck, sourceDDMF, sourceHaopian, sourceSA, sourceJuchangTV:
 		return true
 	}
 	return false
 }
 
 func retiredSourceError(source string) error {
-	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視", sourceJuchangTV: "劇場TV"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -149,7 +150,7 @@ func validNativeCategory(source, category string) bool {
 		return validManifestCategory(source, category)
 	case sourceIkanBot:
 		return validIkanbotCategory(category)
-	case sourcePPNix, sourceJuchangTV, sourceGimyAI:
+	case sourcePPNix, sourceGimyAI:
 		return validGeneralNewCategory(source, category)
 	case sourceJable:
 		return validJableCategory(category)
@@ -181,7 +182,7 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return all, nil
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
-	case sourcePPNix, sourceJuchangTV, sourceGimyAI:
+	case sourcePPNix, sourceGimyAI:
 		return append(all, generalNewCategories(source)...), nil
 	case sourceJable:
 		return append(all, jableCategories()...), nil

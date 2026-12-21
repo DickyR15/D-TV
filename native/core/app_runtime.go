@@ -822,9 +822,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 				source, strings.TrimSpace(input.Category))}, nil
 		}
 		if isGeneralNewSource(source) {
-			// 劇場TV subcategory/genre/area/year
-			// groups for the 排序與篩選 panel (Chen 2026-12-20);
-			// ppnix offers none natively (WebView catalog).
+			// gimyai 類型/地區/年份/排序 groups for the
+			// 排序與篩選 panel (Chen 2026-12-21); ppnix offers
+			// none natively (WebView catalog).
 			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
 				return nil, errors.New("內容分類無效")
 			}
@@ -1236,7 +1236,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
 	case sourceJable:
 		items, result.HasMore, err = d.fetchBlockedSourceCatalog(ctx, source, page, category, "")
-	case sourcePPNix, sourceJuchangTV, sourceGimyAI:
+	case sourcePPNix, sourceGimyAI:
 		items, result.HasMore, err = d.fetchGeneralNewCatalog(ctx, source, page, category, "", generalFilters)
 	case sourceChaoliu:
 		items, result.HasMore, err = d.fetchChaoliuCatalogPage(ctx, page, category, "")
@@ -1348,7 +1348,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:
 		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)
-	case sourcePPNix, sourceJuchangTV, sourceGimyAI:
+	case sourcePPNix, sourceGimyAI:
 		raw, chapters, err = engine.downloader.fetchGeneralNewDetail(ctx, source, sourceID)
 	case sourceJable:
 		raw, chapters, err = engine.downloader.fetchJableDetail(ctx, sourceID)

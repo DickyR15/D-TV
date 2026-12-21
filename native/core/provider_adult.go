@@ -171,7 +171,7 @@ func adultMetaValue(body, wanted string) string {
 	// Stop at the matching tag: FindAllString scanned the whole
 	// page first, so every meta lookup (og:title, description,
 	// og:image, ...) cost a full-body regex pass even when the
-	// tag sat in the head (劇場TV detail, Chen 2026-12-21).
+	// tag sat in the head (slow detail pages, Chen 2026-12-21).
 	for offset := 0; offset < len(body); {
 		loc := adultMetaPattern.FindStringIndex(body[offset:])
 		if loc == nil {
@@ -195,7 +195,7 @@ func adultMetaValue(body, wanted string) string {
 // found. Detail parsing previously rescanned the body once per
 // name (description, og:description, og:image, twitter:image,
 // image) — five full passes when a template omitted them
-// (劇場TV detail, Chen 2026-12-21).
+// (slow detail pages, Chen 2026-12-21).
 func adultMetaValues(body string, wanted ...string) map[string]string {
 	values := make(map[string]string, len(wanted))
 	remaining := make(map[string]bool, len(wanted))

@@ -1,9 +1,15 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -158,5 +164,193 @@ func TestParseXMOREXCardCoverCandidates(t *testing.T) {
 	}
 	if items[1].Cover != "https://img.example/script.jpg" {
 		t.Fatalf("card[1] cover = %q, want script-embedded poster", items[1].Cover)
+	}
+}
+
+// Device breakpoint (Chen 2026-12-21): the persisted failure
+// cooldown from a previous build skips the first attempt with a
+// generic error, and the old policy-only gate then skipped the
+// whole retry matrix — every XMOREX/GetAV/huaduys poster blank
+// even though a variant would have been served.
+func TestCoverMatrixRunsAfterCooldownSkip(t *testing.T) {
+	plain := hardeningCoverPNG(t)
+	var referers []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		referers = append(referers, r.Header.Get("Referer"))
+		if strings.Contains(r.Header.Get("Referer"), "/video/") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write(plain)
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drama := nativeDrama{
+		ID: "xmorex:0123456789abcdef0123", Source: sourceXMOREX,
+		SourceID: "0123456789abcdef0123", Title: "x",
+		Cover: upstream.URL + "/a.jpg",
+	}
+	// Simulate the previous build's recorded failure for the
+	// exact primary address+detail Referer.
+	detailReferer := nativeCoverRefererForDrama(engine.downloader, drama, drama.Cover)
+	engine.covers.noteCoverFailure(drama.Cover, detailReferer,
+		&nativeCoverHTTPStatusError{StatusCode: http.StatusForbidden})
+	path, err := engine.covers.loadAddress(context.Background(), drama, false)
+	if err != nil || path == "" {
+		t.Fatalf("loadAddress path=%q err=%v referers=%v", path, err, referers)
+	}
+	if len(referers) == 0 || strings.Contains(referers[0], "/video/") {
+		t.Fatalf("expected a matrix variant after cooldown skip, got %v", referers)
+	}
+}
+
+// A poster host that resets/EOFs the disliked Referer instead of
+// answering 403 must still see the matrix variants.
+func TestCoverMatrixRunsAfterConnectionReset(t *testing.T) {
+	plain := hardeningCoverPNG(t)
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if strings.Contains(r.Header.Get("Referer"), "/video/") {
+			if hijacker, ok := w.(http.Hijacker); ok {
+				conn, _, hijackErr := hijacker.Hijack()
+				if hijackErr == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write(plain)
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drama := nativeDrama{
+		ID: "xmorex:0123456789abcdef0123", Source: sourceXMOREX,
+		SourceID: "0123456789abcdef0123", Title: "x",
+		Cover: upstream.URL + "/a.jpg",
+	}
+	path, err := engine.covers.loadAddress(context.Background(), drama, false)
+	if err != nil || path == "" {
+		t.Fatalf("loadAddress path=%q err=%v calls=%d", path, err, calls)
+	}
+	if calls < 2 {
+		t.Fatalf("expected a retry variant after reset, calls=%d", calls)
+	}
+}
+
+// A tiny valid-image anti-hotlink placeholder is not success:
+// the matrix must continue, and a cached placeholder from an
+// older build must fail cache validation.
+func TestCoverTinyPlaceholderRejectedAndEvicted(t *testing.T) {
+	var tiny bytes.Buffer
+	if err := png.Encode(&tiny, image.NewNRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	plain := hardeningCoverPNG(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Referer"), "/video/") {
+			_, _ = w.Write(tiny.Bytes())
+			return
+		}
+		_, _ = w.Write(plain)
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drama := nativeDrama{
+		ID: "xmorex:0123456789abcdef0123", Source: sourceXMOREX,
+		SourceID: "0123456789abcdef0123", Title: "x",
+		Cover: upstream.URL + "/a.jpg",
+	}
+	path, err := engine.covers.loadAddress(context.Background(), drama, false)
+	if err != nil || path == "" {
+		t.Fatalf("loadAddress path=%q err=%v", path, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) != len(plain) {
+		t.Fatalf("cached %d bytes, want the real poster %d (err=%v)", len(data), len(plain), err)
+	}
+	tinyPath := filepath.Join(t.TempDir(), "tiny.img")
+	if err := os.WriteFile(tinyPath, tiny.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if nativeCoverCacheImageValid(sourceXMOREX, "provider", tinyPath) {
+		t.Fatal("cached tiny placeholder must fail validation for retry sources")
+	}
+	if nativeCoverCacheImageValid(sourceGetAV, "provider", tinyPath) {
+		t.Fatal("cached tiny placeholder must fail validation for GetAV")
+	}
+}
+
+type coverCaptureTransport struct {
+	plain   []byte
+	cookie  string
+	agent   string
+	referer string
+}
+
+func (transport *coverCaptureTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	transport.cookie = request.Header.Get("Cookie")
+	transport.agent = request.Header.Get("User-Agent")
+	transport.referer = request.Header.Get("Referer")
+	return &http.Response{
+		StatusCode:    http.StatusOK,
+		Header:        make(http.Header),
+		Body:          io.NopCloser(bytes.NewReader(transport.plain)),
+		ContentLength: int64(len(transport.plain)),
+		Request:       request,
+	}, nil
+}
+
+// GetAV/huaduys posters on the site's own domain sit behind the
+// same verification wall as the catalog: the cover download must
+// carry the user-passed session (cookie + exact WebView UA) for
+// allowlisted hosts. Other sources/hosts get neither.
+func TestCoverDownloadCarriesVerificationSession(t *testing.T) {
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.saveVerificationSession(
+		sourceGetAV, "cf_clearance=test-value", "WebViewTestUA/1.0",
+	); err != nil {
+		t.Fatal(err)
+	}
+	capture := &coverCaptureTransport{plain: hardeningCoverPNG(t)}
+	engine.downloader.client = &http.Client{Transport: capture}
+	drama := nativeDrama{
+		ID: "getav:zh-TW/videos/snos-525", Source: sourceGetAV,
+		SourceID: "zh-TW/videos/snos-525", Title: "x",
+		Cover: "https://getav.net/poster.jpg",
+	}
+	if _, err := engine.covers.loadAddress(context.Background(), drama, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(capture.cookie, "cf_clearance=") ||
+		capture.agent != "WebViewTestUA/1.0" {
+		t.Fatalf("session not applied: cookie=%q ua=%q", capture.cookie, capture.agent)
+	}
+	// A non-verification source never receives the cookie.
+	capture.cookie, capture.agent = "", ""
+	xmorex := nativeDrama{
+		ID: "xmorex:0123456789abcdef0123", Source: sourceXMOREX,
+		SourceID: "0123456789abcdef0123", Title: "x",
+		Cover: "https://img.example/poster.jpg",
+	}
+	if _, err := engine.covers.loadAddress(context.Background(), xmorex, false); err != nil {
+		t.Fatal(err)
+	}
+	if capture.cookie != "" {
+		t.Fatalf("cookie leaked to XMOREX cover: %q", capture.cookie)
 	}
 }

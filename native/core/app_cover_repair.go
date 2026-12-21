@@ -797,6 +797,10 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 	}
 	startIndex := 0
 	sawAuthError := false
+	// Same matrix gate as the primary path: any failure or
+	// cooldown skip lets the Referer/UA variants run for
+	// retry-matrix sources (see app_covers.go fetch).
+	sawFailure := false
 	if source == sourceDuoduo && cacheClass == "provider" {
 		if force {
 			for _, attempt := range attempts {
@@ -806,6 +810,7 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 		}
 		data, startIndex, downloadErr = cache.downloadDuoduoPosterPair(requestCtx, drama, attempts)
 		sawAuthError = nativeCoverPolicyError(downloadErr)
+		sawFailure = downloadErr != nil
 	}
 	if startIndex == 0 || downloadErr != nil {
 		for index := startIndex; index < len(attempts); index++ {
@@ -814,7 +819,8 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 				break
 			}
 			attempt := attempts[index]
-			if attempt.rootRefererRetry && !sawAuthError {
+			if attempt.rootRefererRetry && !sawAuthError &&
+				!(nativeCoverRetrySource(source) && sawFailure) {
 				continue
 			}
 			if force {
@@ -822,11 +828,13 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			}
 			if !force && cache.coverNodeOnCooldown(attempt.address) {
 				downloadErr = errors.New("海報節點暫時冷卻，略過重複請求")
+				sawFailure = true
 				continue
 			}
 			if !force && !attempt.rootRefererRetry &&
 				cache.coverOnCooldown(attempt.address, attempt.referer) {
 				downloadErr = errors.New("海報網址暫時冷卻，略過重複請求")
+				sawFailure = true
 				continue
 			}
 			started := time.Now()
@@ -847,6 +855,7 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			if nativeCoverPolicyError(downloadErr) {
 				sawAuthError = true
 			}
+			sawFailure = true
 			cache.noteCoverFailure(attempt.address, attempt.referer, downloadErr)
 			cache.noteCoverNodeFailure(attempt.address, downloadErr)
 		}

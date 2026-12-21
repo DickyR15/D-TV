@@ -38,7 +38,6 @@ class SourceSite {
       id == 'madou' ||
       id == 'ikanbot' ||
       id == 'ppnix' ||
-      id == 'juchangtv' ||
       id == 'gimyai' ||
       id == 'jable' ||
       id == 'chaoliu' ||
@@ -103,11 +102,6 @@ class SourceSite {
   // rest of primaryValues. Descriptions mirror each site's main
   // navigation; subcategories live in 排序與篩選.
   static const ppnix = SourceSite('ppnix', 'ppnix', '電影 · 電視劇');
-  static const juchangtv = SourceSite(
-    'juchangtv',
-    '劇場TV',
-    '電影 · 電視劇 · 綜藝 · 動漫 · 紀錄片',
-  );
   // 2026-12-21 (Chen): description mirrors the site navigation
   // order; 類型/地區/年份 live in 排序與篩選.
   static const gimyai = SourceSite(
@@ -154,7 +148,6 @@ class SourceSite {
     kkys,
     xykk,
     ppnix,
-    juchangtv,
     gimyai,
   ];
 
@@ -322,6 +315,9 @@ class SourceSite {
     // （海報為不可解的 .bnc、播放走混淆 API 不觸碰），不再修復；
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
     SourceSite('sa', 'SA影視', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 劇場TV於 2026-12-21 依 Chen 指示直接刪除（速度慢）；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('juchangtv', '劇場TV', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -453,12 +449,49 @@ bool isPlaceholderCoverUrl(String value) {
   return false;
 }
 
-/// A cached row that is a sort-window option, not a work (Chen
-/// 2026-12-21: supjav's 熱門 Day/Week/Month tabs were harvested as
-/// cards and could persist in favorites/history). Old caches
-/// normalize away on load; a real supjav work keeps its
-/// `video/<slug>` (or legacy `<id>.html`) identity.
+/// A cached row that is a sort-window option or navigation
+/// link, not a work (Chen 2026-12-21: supjav's 熱門
+/// Day/Week/Month tabs were harvested as cards and could
+/// persist in favorites/history; Chen #2972: javrate's
+/// AV女優選片 nav link and actress profiles likewise). Old
+/// caches normalize away on load; a real work keeps its
+/// verified identity shape (supjav `video/<slug>` or legacy
+/// `<id>.html`, javrate `movie/detail/<uuid>.html`).
 bool isSortOptionJunkDrama(String source, String title, String sourceId) {
+  final id = sourceId.trim().toLowerCase().replaceAll(RegExp(r'^/+|/+$'), '');
+  if (source == 'javrate') {
+    const navTitles = {
+      'av女優',
+      'av女優選片',
+      '全部av女優',
+      '女優選片',
+      'a片廠商',
+      '分類找片',
+      '最多人看',
+      '官方電報群',
+      '成人直播',
+      '標籤找a片',
+      '無碼a片',
+      '日本a片',
+      '國產av',
+      '無碼破解',
+      '最新更新',
+      '中文字幕',
+    };
+    if (navTitles.contains(title.trim().toLowerCase())) return true;
+    // Actress profiles (actor/detail/…), the 選片 index
+    // (<code>/actor/list), category listings (menu/…,
+    // movie/demosaic) and every other non-work identity from
+    // the old harvest are junk rows.
+    return id.isNotEmpty && !RegExp(r'^movie/detail/[^/]+\.html$').hasMatch(id);
+  }
+  if (source == 'xo') {
+    // Category-index rows (categories/<slug>) and group
+    // headings harvested as cards are not works.
+    const groupTitles = {'按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'};
+    if (groupTitles.contains(title.trim())) return true;
+    return id == 'categories' || id.startsWith('categories/');
+  }
   if (source != 'supjav') return false;
   const sortWindowTitles = {
     'day',
@@ -473,15 +506,12 @@ bool isSortOptionJunkDrama(String source, String title, String sourceId) {
   if (sortWindowTitles.contains(title.trim().toLowerCase())) return true;
   // Identities arrive as video/<slug>, <id>.html, or the player
   // path /zh/video/<slug>; normalize the language prefix away.
-  final id = sourceId
-      .trim()
-      .toLowerCase()
-      .replaceAll(RegExp(r'^/+|/+$'), '')
-      .replaceFirst(RegExp(r'^(zh|en|ja)/'), '');
-  if (id == 'popular' || id.startsWith('popular/')) return true;
+  final supjavId = id.replaceFirst(RegExp(r'^(zh|en|ja)/'), '');
+  if (supjavId == 'popular' || supjavId.startsWith('popular/')) return true;
   // Stored identity must be a work shape; listing identities
   // (category/…, search…) are junk rows from the same harvest.
-  return !RegExp(r'^(video/[^/]+|[^/]+\.html)$').hasMatch(id) && id.isNotEmpty;
+  return !RegExp(r'^(video/[^/]+|[^/]+\.html)$').hasMatch(supjavId) &&
+      supjavId.isNotEmpty;
 }
 
 String normalizedDramaCategory(String source, String category) {
@@ -661,7 +691,10 @@ String normalizedDramaCategory(String source, String category) {
   }
   // Retired hsck/hsck123/SA影視 rows carry no live category; old
   // cached rows must not resurrect a chip (Chen 2026-12-21).
-  if (source == 'hsck' || source == 'hsck123' || source == 'sa') return '';
+  if (source == 'hsck' || source == 'hsck123' || source == 'sa' ||
+      source == 'juchangtv') {
+    return '';
+  }
   // javrate (Chen 2026-12-21): only the six nav categories;
   // nav/tag labels stored by the junk-card build （AV女優/
   // 分類找片/最多人看/最新A片/中文字幕A片…) normalize away.
@@ -715,7 +748,6 @@ String normalizedDramaCategory(String source, String category) {
         'xykk',
         'ikanbot',
         'ppnix',
-        'juchangtv',
         'gimyai',
       }.contains(source) &&
       const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}.contains(compact)) {
@@ -751,7 +783,6 @@ String normalizedDramaCategory(String source, String category) {
   // Fixed native menus: only the site's main categories chip.
   const generalNewMenus = {
     'ppnix': {'電影', '電視劇', ''},
-    'juchangtv': {'電影', '電視劇', '綜藝', '動漫', '紀錄片', ''},
     'gimyai': {'電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇', ''},
   };
   final generalNewMenu = generalNewMenus[source];
@@ -759,6 +790,43 @@ String normalizedDramaCategory(String source, String category) {
     return '';
   }
   return category;
+}
+
+/// A poster-badge label harvested as a title: a bare year, a year
+/// fused with an episode fraction (ppnix 電視劇 cards showed
+/// 「20268 / 30」 = 2026 + 8/30, Chen 2026-12-21), an episode
+/// fraction/count alone, a year+score badge, or a bare numeric id.
+/// Never a work title on ppnix, whose poster anchor carries only
+/// these badges while the real title sits in the card heading.
+bool isYearEpisodeBadgeTitle(String title) {
+  final value = title.trim().replaceAll(RegExp(r'\s+'), ' ');
+  if (value.isEmpty) return false;
+  return RegExp(r'^(19|20)\d{2}$').hasMatch(value) ||
+      RegExp(r'^(19|20)\d{2}\s*\d{1,4}\s*/\s*\d{1,4}$').hasMatch(value) ||
+      RegExp(r'^\d{1,4}\s*/\s*\d{1,4}$').hasMatch(value) ||
+      RegExp(r'^(19|20)\d{2}\s*(更新至|第)?\d{1,4}\s*集$').hasMatch(value) ||
+      RegExp(r'^\d{1,4}\s*集$').hasMatch(value) ||
+      RegExp(r'^(19|20)\d{2}\s*\d\.\d$').hasMatch(value) ||
+      RegExp(r'^\d+$').hasMatch(value);
+}
+
+/// Cached-title normalization: ppnix rows saved by the badge-title
+/// build carry 「20268 / 30」-style titles in favorites/history/
+/// catalog cache. Clear a badge-only title (a fresh catalog row
+/// with the real title then wins the merge) and strip a fused
+/// year+episode prefix when a real title follows it. Other
+/// sources keep their titles verbatim (a real work may be titled
+/// with a year elsewhere).
+String normalizedDramaTitle(String source, String title) {
+  final value = title.trim().replaceAll(RegExp(r'\s+'), ' ');
+  if (source != 'ppnix') return title;
+  if (isYearEpisodeBadgeTitle(value)) return '';
+  return value
+      .replaceFirst(
+        RegExp(r'^(19|20)\d{2}\s*\d{1,4}\s*/\s*\d{1,4}\s*(?=\D)'),
+        '',
+      )
+      .trim();
 }
 
 class Drama {
@@ -854,7 +922,10 @@ class Drama {
       seriesGroupId: json['seriesGroupId'] as String? ?? '',
       seriesSeasonNumber: intValue(json['seriesSeasonNumber']),
       seriesSeasonUnit: json['seriesSeasonUnit'] as String? ?? '',
-      title: json['title'] as String? ?? '短劇',
+      title: normalizedDramaTitle(
+        originalSource,
+        json['title'] as String? ?? '短劇',
+      ),
       description: json['description'] as String? ?? '',
       cover: isPlaceholderCoverUrl(json['cover'] as String? ?? '')
           ? ''
@@ -1057,7 +1128,19 @@ class Drama {
       seriesSeasonUnit: fresh.seriesSeasonUnit.isEmpty
           ? seriesSeasonUnit
           : fresh.seriesSeasonUnit,
-      title: fresh.title.isEmpty || fresh.title == '短劇' ? title : fresh.title,
+      // A ppnix badge title (either side) never beats a real one:
+      // the stale cache clears to empty and the fresh row wins.
+      title:
+          normalizedDramaTitle(
+                fresh.source.isEmpty ? source : fresh.source,
+                fresh.title,
+              ).isEmpty ||
+              fresh.title == '短劇'
+          ? normalizedDramaTitle(source, title)
+          : normalizedDramaTitle(
+              fresh.source.isEmpty ? source : fresh.source,
+              fresh.title,
+            ),
       description: fresh.description.isEmpty ? description : fresh.description,
       // A placeholder/logo copy (stale 全部 cache) must never
       // overwrite the real poster fetched under another category.

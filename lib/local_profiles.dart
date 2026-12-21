@@ -71,7 +71,7 @@ class LocalProfile {
     const newPrimarySources = {
       'xykk',
       // 2026-12-20 general batch.
-      'ppnix', 'juchangtv',
+      'ppnix',
       // 2026-12-21 general addition.
       'gimyai',
     };

@@ -3672,6 +3672,195 @@ void main() {
       ]);
     });
 
+    test('ppnix badge titles yield to real titles, movie cards survive', () {
+      // Chen 2026-12-21 #2972: 電視劇 posters fine but titles
+      // 「20268 / 30」 (year fused with episode fraction from the
+      // poster anchor, harvested before the heading anchor);
+      // 電影 poster badge is a bare year, which merged first and
+      // then dropped the whole card, so 電影 showed no works.
+      final tv = verificationMergeCards(const [
+        VerificationCard(
+          '20268 / 30',
+          'https://www.ppnix.com/tw/tv/9430.html',
+          'https://img.example/tv.jpg',
+        ),
+        VerificationCard('範例劇集', 'https://www.ppnix.com/tw/tv/9430.html', ''),
+      ]).single;
+      expect(tv.title, '範例劇集');
+      expect(tv.cover, 'https://img.example/tv.jpg');
+      final movie = verificationMergeCards(const [
+        VerificationCard(
+          '2026',
+          'https://www.ppnix.com/tw/movie/9497.html',
+          'https://img.example/movie.jpg',
+        ),
+        VerificationCard(
+          '範例電影',
+          'https://www.ppnix.com/tw/movie/9497.html',
+          '',
+        ),
+      ]).single;
+      expect(movie.title, '範例電影');
+      expect(movie.cover, 'https://img.example/movie.jpg');
+      expect(
+        isVerificationCatalogCard(movie.title, movie.url, cover: movie.cover),
+        isTrue,
+      );
+      // Badge/numeric-only titles are never ppnix works, however
+      // good the poster; short real titles still pass.
+      for (final badge in [
+        '20268 / 30',
+        '2026 8 / 30',
+        '8 / 30',
+        '2026',
+        '9497',
+        '2026更新至8集',
+        '',
+      ]) {
+        expect(
+          isVerificationCatalogCard(
+            badge,
+            'https://www.ppnix.com/tw/tv/9430.html',
+            cover: 'https://img.example/tv.jpg',
+          ),
+          isFalse,
+          reason: badge,
+        );
+        expect(
+          isYearEpisodeBadgeTitle(badge),
+          badge.isNotEmpty,
+          reason: badge,
+        );
+      }
+      expect(
+        isVerificationCatalogCard(
+          '狂飆',
+          'https://www.ppnix.com/tw/tv/9430.html',
+        ),
+        isTrue,
+      );
+      expect(verificationCleanCardTitle('20268 / 30 範例劇集'), '範例劇集');
+      // Old cached badge titles normalize away; real titles and
+      // other sources are untouched.
+      expect(normalizedDramaTitle('ppnix', '20268 / 30'), '');
+      expect(normalizedDramaTitle('ppnix', '2026'), '');
+      expect(normalizedDramaTitle('ppnix', '範例電影'), '範例電影');
+      expect(normalizedDramaTitle('hongguo', '2026'), '2026');
+      final cached = Drama.fromJson(const {
+        'id': 'ppnix:tw/tv/9430.html',
+        'source': 'ppnix',
+        'sourceId': 'tw/tv/9430.html',
+        'title': '20268 / 30',
+        'cover': 'https://img.example/tv.jpg',
+      });
+      expect(cached.title, '');
+      final fresh = Drama.fromJson(const {
+        'id': 'ppnix:tw/tv/9430.html',
+        'source': 'ppnix',
+        'sourceId': 'tw/tv/9430.html',
+        'title': '範例劇集',
+      });
+      expect(cached.merge(fresh).title, '範例劇集');
+      expect(fresh.merge(cached).title, '範例劇集');
+      // Playback detail address rebuilds to the real work page.
+      final ppnix = humanVerificationConfigs['ppnix']!;
+      expect(
+        ppnix.detailUrl('tw/movie/9497.html'),
+        'https://www.ppnix.com/tw/movie/9497.html',
+      );
+    });
+
+    test('ppnix pagination pages inside the filter address', () {
+      // Chen 2026-12-21: 作品數量不完整 — the 0-based page field
+      // was unrecognized, so the site next link/pager read as
+      // another listing and page 2 failed the target check.
+      final ppnix = humanVerificationConfigs['ppnix']!;
+      const page1 = 'https://www.ppnix.com/tw/movie/---0-.html';
+      const page2 = 'https://www.ppnix.com/tw/movie/---1-.html';
+      expect(verificationListingPageNumber(page1), 1);
+      expect(verificationListingPageNumber(page2), 2);
+      expect(
+        verificationListingPageNumber(
+          'https://www.ppnix.com/tw/tv/%E5%8A%87%E6%83%85---2-.html',
+        ),
+        3,
+      );
+      expect(
+        verificationListingPageNumber(
+          'https://www.ppnix.com/tw/movie/9497.html',
+        ),
+        isNull,
+      );
+      expect(verificationSameListing(page1, page2), isTrue);
+      expect(
+        verificationSameListing(
+          page1,
+          'https://www.ppnix.com/tw/tv/---1-.html',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationSameListing(
+          'https://www.ppnix.com/tw/movie/----.html',
+          page1,
+        ),
+        isTrue,
+      );
+      // Site next link and numbered pager now arm pagination.
+      expect(
+        verificationSanitizedNextUrl(ppnix, page2, 1, currentUrl: page1),
+        page2,
+      );
+      expect(
+        verificationSanitizedNextUrl(ppnix, page1, 1, currentUrl: page1),
+        '',
+      );
+      expect(
+        verificationNextFromPageLinks(
+          ppnix,
+          [
+            {'label': '1', 'url': page1},
+            {'label': '2', 'url': page2},
+            {
+              'label': '3',
+              'url': 'https://www.ppnix.com/tw/movie/---2-.html',
+            },
+          ],
+          1,
+          currentUrl: page1,
+        ),
+        page2,
+      );
+      expect(verificationHasMore(ppnix, 12, ''), isTrue);
+      expect(verificationHasMore(ppnix, 12, page2), isTrue);
+      // Only the site link + derived filter-address shape are
+      // tried; no generic junk shapes.
+      expect(
+        verificationNextPageCandidates(ppnix, page1, 2, siteNext: page2),
+        [page2],
+      );
+      expect(verificationNextPageCandidates(ppnix, page1, 2), [page2]);
+      // Page 2 extraction matches its target; stale page 1 and a
+      // canonicalized first page behave correctly.
+      expect(
+        verificationExtractionMatchesTarget(ppnix, {'url': page2}, page2, 2),
+        isTrue,
+      );
+      expect(
+        verificationExtractionMatchesTarget(ppnix, {'url': page1}, page2, 2),
+        isFalse,
+      );
+      expect(
+        verificationExtractionMatchesTarget(
+          ppnix,
+          {'url': 'https://www.ppnix.com/tw/movie/----.html'},
+          page1,
+          1,
+        ),
+        isTrue,
+      );
+    });
+
     test('catalog entry decision is bounded, challenge waits', () {
       expect(
         verificationCatalogEntryDecision(
@@ -3736,7 +3925,7 @@ void main() {
         expect(
           isVerificationCatalogCard(
             junk,
-            'https://www.javrate.com/video/abc-123',
+            'https://www.javrate.com/movie/detail/abc-123.html',
             cover: 'https://img.example/x.jpg',
           ),
           isFalse,
@@ -3787,7 +3976,7 @@ void main() {
       expect(
         isVerificationCatalogCard(
           'ABC-123 真實作品',
-          'https://www.javrate.com/video/abc-123',
+          'https://www.javrate.com/movie/detail/abc-123.html',
           cover: 'https://img.example/x.jpg',
         ),
         isTrue,
@@ -3797,14 +3986,14 @@ void main() {
       expect(
         isVerificationCatalogCard(
           '未知分類',
-          'https://www.javrate.com/video/abc-123',
+          'https://www.javrate.com/movie/detail/abc-123.html',
         ),
         isFalse,
       );
       expect(
         isVerificationCatalogCard(
           '未知分類',
-          'https://www.javrate.com/video/abc-123',
+          'https://www.javrate.com/movie/detail/abc-123.html',
           cover: 'https://img.example/x.jpg',
         ),
         isTrue,
@@ -3928,7 +4117,7 @@ void main() {
       );
       expect(anime.first.$2.map((c) => c.name).toList(), [
         '全部',
-        '中字里番',
+        '中字裡番',
         '3D動漫',
         'AI短劇',
       ]);
@@ -3976,6 +4165,129 @@ void main() {
         verificationIsCategoryUrl(getav, 'https://getav.net/zh-TW/actors'),
         isFalse,
       );
+    });
+
+    test('huaduys category: works parse, copyright junk never cards', () {
+      // Chen 2026-12-21: huaduys category showed no works, only a
+      // Copyright © footer card. Sibling-subdomain detail links,
+      // MacCMS detail shapes (incl. query-style) are works; the
+      // footer line is not, however it is addressed.
+      final huaduys = humanVerificationConfigs['huaduys']!;
+      expect(
+        verificationIsSourceUrl(
+          huaduys,
+          'https://www.huaduys.vip/index.php/vod/detail/id/9.html',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationIsSourceUrl(huaduys, 'https://huaduys.vip.evil.example/'),
+        isFalse,
+      );
+      expect(
+        isVerificationCatalogCard(
+          'Copyright © 2023-2026 huaduys',
+          'https://skbf.huaduys.vip/index.php/vod/type/id/1.html',
+        ),
+        isFalse,
+      );
+      expect(
+        isVerificationCatalogCard(
+          '某作品完整標題',
+          'https://www.huaduys.vip/index.php/vod/detail/id/9.html',
+          cover: 'https://img.example/p.jpg',
+        ),
+        isTrue,
+      );
+      expect(
+        isVerificationCatalogCard(
+          '某作品完整標題',
+          'https://skbf.huaduys.vip/index.php?m=vod-detail-id-9.html',
+          cover: 'https://img.example/p.jpg',
+        ),
+        isTrue,
+      );
+      expect(
+        isVerificationCatalogCard(
+          '某作品完整標題',
+          'https://skbf.huaduys.vip/index.php/voddetail/9.html',
+          cover: 'https://img.example/p.jpg',
+        ),
+        isTrue,
+      );
+      // Query-style category/subcategory listings chip and filter,
+      // query preserved (dropping it loaded the homepage).
+      final site = verificationSiteCategories(huaduys, [
+        {
+          'name': '中文字幕',
+          'url': 'https://skbf.huaduys.vip/index.php?m=vod-type-id-1.html',
+        },
+        {
+          'name': '无字幕',
+          'url': 'https://skbf.huaduys.vip/index.php?m=vod-type-id-2.html',
+        },
+        {
+          'name': '国产',
+          'url': 'https://skbf.huaduys.vip/index.php?m=vod-type-id-3.html',
+        },
+        {
+          'name': '动漫',
+          'url': 'https://skbf.huaduys.vip/index.php?m=vod-type-id-4.html',
+        },
+        {
+          'name': '欧美',
+          'url': 'https://skbf.huaduys.vip/index.php?m=vod-type-id-5.html',
+        },
+      ]);
+      expect(site.map((c) => c.name).toList(), [
+        '中文字幕',
+        '無字幕',
+        '國產',
+        '動漫',
+        '歐美',
+      ]);
+      expect(site.first.url, contains('m=vod-type-id-1.html'));
+      final groups = verificationHuaduysFilterGroups(
+        huaduys,
+        [
+          {
+            'name': '中字无码（123部）',
+            'url': 'https://skbf.huaduys.vip/index.php?m=vod-type-id-6.html',
+          },
+          {
+            'name': '中字有码',
+            'url': 'https://skbf.huaduys.vip/index.php?m=vod-type-id-7.html',
+          },
+        ],
+        selectedCategory: '中文字幕',
+        selectedCategoryUrl: site.first.url,
+      );
+      expect(groups.first.$2.map((c) => c.name).toList(), [
+        '全部',
+        '中字無碼',
+        '中字有碼',
+      ]);
+    });
+
+    test('GetAV AI去碼專區 label and nested listing chip', () {
+      final getav = humanVerificationConfigs['getav']!;
+      final site = verificationSiteCategories(getav, [
+        {'name': '有碼', 'url': 'https://getav.net/zh-TW/censored'},
+        {'name': '無碼', 'url': 'https://getav.net/zh-TW/uncensored'},
+        {
+          'name': 'AI去碼專區',
+          'url': 'https://getav.net/zh-TW/videos/ai-decensored',
+        },
+        {'name': '字幕', 'url': 'https://getav.net/zh-TW/subtitle'},
+        {'name': '4K', 'url': 'https://getav.net/zh-TW/4k'},
+      ]);
+      expect(site.map((c) => c.name).toList(), [
+        '有碼',
+        '無碼',
+        'AI去碼',
+        '字幕',
+        '4K',
+      ]);
     });
 
     test('stream extraction: protocol-relative, mpd, unicode escapes', () {
@@ -4064,9 +4376,13 @@ void main() {
         verificationListingPageNumber('https://xojav.tv/categories/taiwan/3/'),
         3,
       );
-      // A short xo page still has more; other sources keep 20.
+      // xo never ends on card count (Chen #2972: short page,
+      // missed next link, 已經看到這裡的全部劇集 with an
+      // incomplete count); other sources keep their threshold.
       expect(verificationHasMore(xo, 8, ''), isTrue);
-      expect(verificationHasMore(xo, 7, ''), isFalse);
+      expect(verificationHasMore(xo, 7, ''), isTrue);
+      expect(verificationHasMore(xo, 1, ''), isTrue);
+      expect(verificationHasMore(xo, 0, ''), isFalse);
       expect(
         verificationHasMore(humanVerificationConfigs['jable']!, 12, ''),
         isFalse,
@@ -4247,6 +4563,229 @@ void main() {
       // A re-served page 1 adds nothing: exhausted, not appended.
       expect(verificationNewCardCount(page1, page1), 0);
       expect(verificationNewCardCount(merged, page2), 0);
+    });
+
+    test('xo/javrate end only on site pager or exhausted attempt', () {
+      final xo = humanVerificationConfigs['xo']!;
+      final javrate = humanVerificationConfigs['javrate']!;
+      // Short pages never end these two catalogs by count.
+      for (final config in [xo, javrate]) {
+        expect(verificationHasMore(config, 3, ''), isTrue);
+        expect(verificationHasMore(config, 0, ''), isFalse);
+      }
+      // The site's own pager with no page past current is the
+      // finished signal; a pager still offering pages, a lone
+      // self link, another listing's pager, or a next link are
+      // not.
+      expect(
+        verificationPagerExhausted(
+          xo,
+          [
+            {'label': '1', 'url': 'https://xojav.tv/categories/taiwan/'},
+            {'label': '2', 'url': 'https://xojav.tv/categories/taiwan/2/'},
+            {'label': '3', 'url': 'https://xojav.tv/categories/taiwan/3/'},
+          ],
+          3,
+          currentUrl: 'https://xojav.tv/categories/taiwan/3/',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationPagerExhausted(
+          xo,
+          [
+            {'label': '1', 'url': 'https://xojav.tv/categories/taiwan/'},
+            {'label': '2', 'url': 'https://xojav.tv/categories/taiwan/2/'},
+            {'label': '3', 'url': 'https://xojav.tv/categories/taiwan/3/'},
+          ],
+          2,
+          currentUrl: 'https://xojav.tv/categories/taiwan/2/',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationPagerExhausted(
+          xo,
+          [
+            {'label': '1', 'url': 'https://xojav.tv/categories/taiwan/'},
+          ],
+          1,
+          currentUrl: 'https://xojav.tv/categories/taiwan/',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationPagerExhausted(
+          xo,
+          [
+            {'label': '1', 'url': 'https://xojav.tv/categories/japan/'},
+            {'label': '2', 'url': 'https://xojav.tv/categories/japan/2/'},
+          ],
+          3,
+          currentUrl: 'https://xojav.tv/categories/taiwan/3/',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationPagerExhausted(
+          xo,
+          [
+            {'label': '2', 'url': 'https://xojav.tv/categories/taiwan/2/'},
+            {'label': '3', 'url': 'https://xojav.tv/categories/taiwan/3/'},
+            {
+              'label': '下一頁',
+              'url': 'https://xojav.tv/categories/taiwan/?cursor=xyz',
+            },
+          ],
+          3,
+          currentUrl: 'https://xojav.tv/categories/taiwan/3/',
+        ),
+        isFalse,
+      );
+    });
+
+    test('duplicate page continues bounded, re-served page 1 does not', () {
+      // Page 2 advanced but every card already shown: keep
+      // fetching, never declare the catalog finished.
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 0,
+          actualPage: 2,
+          targetPage: 2,
+          nextUrl: '',
+        ),
+        isTrue,
+      );
+      // Wrong shape re-served page 1: exhaust that shape.
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 0,
+          actualPage: 1,
+          targetPage: 2,
+          nextUrl: 'https://xojav.tv/categories/taiwan/2/',
+          nextPage: 2,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 0,
+          actualPage: null,
+          targetPage: 2,
+          nextUrl: 'https://xojav.tv/categories/taiwan/2/',
+          nextPage: 2,
+        ),
+        isFalse,
+      );
+      // Cursor pagination: no markers, opaque next continues.
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 0,
+          actualPage: null,
+          targetPage: 2,
+          nextUrl: 'https://xojav.tv/categories/taiwan/?cursor=xyz',
+        ),
+        isTrue,
+      );
+      // New cards are an append, not a continuation.
+      expect(
+        verificationDuplicatePageContinues(
+          newCount: 5,
+          actualPage: 2,
+          targetPage: 2,
+          nextUrl: '',
+        ),
+        isFalse,
+      );
+    });
+
+    test('winning page shape is tried first on the next press', () {
+      const candidates = [
+        'https://www.javrate.com/movie/demosaic?page=3',
+        'https://www.javrate.com/movie/demosaic/page/3/',
+        'https://www.javrate.com/movie/demosaic/3/',
+        'https://www.javrate.com/movie/demosaic?p=3',
+      ];
+      expect(verificationPageShapeOf(candidates[0], 3), 'query:page');
+      expect(verificationPageShapeOf(candidates[1], 3), 'path:page');
+      expect(verificationPageShapeOf(candidates[2], 3), 'path:trailing');
+      expect(
+        verificationOrderPageCandidates(candidates, 'path:trailing', 3).first,
+        candidates[2],
+      );
+      // The site's own next link stays pinned at the head.
+      expect(
+        verificationOrderPageCandidates(
+          candidates,
+          'path:trailing',
+          3,
+          keepFirst: true,
+        ).first,
+        candidates[0],
+      );
+      expect(verificationOrderPageCandidates(candidates, '', 3), candidates);
+    });
+
+    test('javrate only /movie/detail works are cards (Chen #2972)', () {
+      // Verified live 2026-12-21 shapes: listing /movie/demosaic
+      // （無碼破解） and /menu/uncensored, work
+      // /movie/detail/<uuid>.html, actress profile
+      // /actor/detail/<uuid>.html, 選片 index /<code>/actor/list.
+      expect(
+        isVerificationCatalogCard(
+          'MIUM-1419 真實作品標題',
+          'https://www.javrate.com/movie/detail/4c77eb2a-7023-4bf5-bee9-6dcfe14745a3.html',
+          cover: 'https://img.example/x.jpg',
+        ),
+        isTrue,
+      );
+      for (final (title, url) in [
+        ('AV女優選片', 'https://www.javrate.com/9gc2w7/actor/list'),
+        ('全部AV女優', 'https://www.javrate.com/9gc2w7/actor/list'),
+        ('AV女優', 'https://www.javrate.com/9gc2w7/actor/list'),
+        // Actress profile: poster + long stats title.
+        (
+          '大槻响 136部AV 38歲 160cm',
+          'https://www.javrate.com/actor/detail/34453d3f-6eb0-4a11-9c1d-de1076a8c5f3.html',
+        ),
+        ('無碼破解', 'https://www.javrate.com/movie/demosaic'),
+        ('無碼A片', 'https://www.javrate.com/menu/uncensored'),
+        ('某個分類名稱', 'https://www.javrate.com/menu/uncensored'),
+      ]) {
+        expect(
+          isVerificationCatalogCard(
+            title,
+            url,
+            cover: 'https://img.example/x.jpg',
+          ),
+          isFalse,
+          reason: '$title $url',
+        );
+      }
+      // Old-cache junk rows normalize away on load; a real
+      // saved work keeps its movie/detail identity.
+      expect(
+        isSortOptionJunkDrama('javrate', 'AV女優選片', '9gc2w7/actor/list'),
+        isTrue,
+      );
+      expect(
+        isSortOptionJunkDrama(
+          'javrate',
+          '大槻响',
+          'actor/detail/34453d3f-6eb0-4a11-9c1d-de1076a8c5f3.html',
+        ),
+        isTrue,
+      );
+      expect(
+        isSortOptionJunkDrama(
+          'javrate',
+          'MIUM-1419 真實作品',
+          'movie/detail/4c77eb2a-7023-4bf5-bee9-6dcfe14745a3.html',
+        ),
+        isFalse,
+      );
+      expect(isSortOptionJunkDrama('xo', '台灣', 'categories/taiwan'), isTrue);
+      expect(isSortOptionJunkDrama('xo', '真實作品標題', 'video/abc-123'), isFalse);
     });
 
     test('harvested page links are filtered to this listing', () {
@@ -4564,6 +5103,320 @@ void main() {
         ),
         'wrong-slug',
       );
+    });
+  });
+
+  // Chen 2026-12-21 #2972: supjav still 攔截 6 條， every SERVER
+  // timed out. Log: blocked what=click host= at the EVS click,
+  // then only an ad-zone fetch (go.* -> video.* + edge stream)
+  // answered; no player iframe ever appeared. Root cause: the
+  // guard's capture-phase click blocker stopped the synthetic
+  // click on the javascript: SERVER anchor before the site's
+  // handler ran. GetAV same log: candidates=2 lines=2 yet the
+  // wrong film played, and the previous title's resolve kept
+  // running across the next title's playback.
+  group('supjav SERVER click + GetAV identity (Chen 2026-12-21)', () {
+    final supjav = humanVerificationConfigs['supjav']!;
+    final getav = humanVerificationConfigs['getav']!;
+    final jable = humanVerificationConfigs['jable']!;
+    const getavDetail = 'https://getav.net/zh-TW/videos/abc-123';
+
+    test('guard never stops the SERVER anchor click; Jable unchanged', () {
+      // javascript:/void/# anchors are the site's own control.
+      for (final href in ['javascript:void(0)', 'javascript:load(1)', '#']) {
+        expect(
+          verificationGuardClickPasses(
+            sourceId: 'supjav',
+            href: href,
+            isServerButton: true,
+            serverClickFresh: true,
+          ),
+          isTrue,
+          reason: href,
+        );
+      }
+      // A tagged SERVER button inside this play's click window
+      // passes even with an http href (navigation still faces
+      // the allowlist + the click script's preventDefault).
+      expect(
+        verificationGuardClickPasses(
+          sourceId: 'supjav',
+          href: 'https://embed.example/v/1',
+          isServerButton: true,
+          serverClickFresh: true,
+        ),
+        isTrue,
+      );
+      // Ordinary external anchors still block, and a stale
+      // server marker passes nothing.
+      expect(
+        verificationGuardClickPasses(
+          sourceId: 'supjav',
+          href: 'https://ads.example/click',
+          isServerButton: false,
+          serverClickFresh: true,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationGuardClickPasses(
+          sourceId: 'supjav',
+          href: 'https://embed.example/v/1',
+          isServerButton: true,
+          serverClickFresh: false,
+        ),
+        isFalse,
+      );
+      // Jable regression lock: no pass-through at all, and its
+      // guard flag stays false while supjav/GetAV enable it.
+      expect(
+        verificationGuardClickPasses(
+          sourceId: 'jable',
+          href: 'javascript:void(0)',
+          isServerButton: true,
+          serverClickFresh: true,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationGuardScript(jable),
+        contains('const dtvClickPass = false;'),
+      );
+      expect(
+        verificationGuardScript(supjav),
+        contains('const dtvClickPass = true;'),
+      );
+      expect(
+        verificationGuardScript(getav),
+        contains('const dtvClickPass = true;'),
+      );
+      // The click script itself must not preventDefault a
+      // javascript: SERVER href (that cancels the handler).
+      final click = verificationServerClickScript(0);
+      expect(click, contains('javascript:'));
+      expect(click, contains('rawHref'));
+    });
+
+    test('ad-zone answer still authorizes nothing', () {
+      // The #2972 fetch went to a go.* ad host, not the source:
+      // server-ajax binding keeps rejecting it and its stream
+      // stays foreign-cdn on the detail page. Authorizing that
+      // zone would play the ad, not the film.
+      final auth = VerificationEmbedAuthorization()
+        ..reset(generation: 3, detailUrl: 'https://supjav.com/zh/111.html');
+      expect(
+        auth.authorizeUrls(
+          supjav,
+          ['https://video.ads.example/v/1'],
+          via: 'server-ajax',
+          generation: 3,
+          detailUrl: 'https://supjav.com/zh/111.html',
+          serverClickedAtMs: 1000,
+          requestStartedAtMs: 1200,
+          requestHost: 'go.ads.example',
+        ),
+        isEmpty,
+      );
+      expect(
+        verificationGuardRejection(
+          kind: 'stream',
+          origin: 'fetch',
+          sourceId: 'supjav',
+          pageHost: 'supjav.com',
+          pagePath: '/zh/111.html',
+          stage: 'detail',
+          detailUrl: 'https://supjav.com/zh/111.html',
+          embedHost: '',
+          messageGeneration: 3,
+          resolveGeneration: 3,
+          streamUrl: 'https://edge-hls.growcdnssedge.com/ad.m3u8',
+          capturedAtMs: 3000,
+          playStartedAtMs: 1000,
+          detailNavCompletedAtMs: 2000,
+          requestStartedAtMs: 2500,
+          serverAjax: true,
+          serverClickedAtMs: 2400,
+        ),
+        'foreign-cdn',
+      );
+      // But the same CDN reported BY this play's authorized
+      // embed line is bound by that line and plays.
+      expect(
+        verificationGuardAccepts(
+          kind: 'stream',
+          origin: 'fetch',
+          sourceId: 'supjav',
+          pageHost: 'zone-a.example',
+          pagePath: '/v/111',
+          stage: 'detail',
+          detailUrl: 'https://supjav.com/zh/111.html',
+          embedHost: '',
+          messageGeneration: 3,
+          resolveGeneration: 3,
+          streamUrl: 'https://edge-hls.growcdnssedge.com/film.m3u8',
+          capturedAtMs: 3000,
+          playStartedAtMs: 1000,
+          detailNavCompletedAtMs: 2000,
+          embedHosts: {'zone-a.example'},
+        ),
+        isTrue,
+      );
+    });
+
+    test('GetAV line/stream naming another title is rejected', () {
+      expect(verificationSlugTokensInUrl(getavDetail), {'abc123'});
+      expect(
+        verificationLineIdentityOk(
+          sourceId: 'getav',
+          url: 'https://getav.net/player/xyz-999',
+          detailUrl: getavDetail,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationLineIdentityOk(
+          sourceId: 'getav',
+          url: 'https://getav.net/player/abc-123',
+          detailUrl: getavDetail,
+        ),
+        isTrue,
+      );
+      // No 番號 token (CDN library id) passes identity here;
+      // provenance binding decides it.
+      expect(
+        verificationLineIdentityOk(
+          sourceId: 'getav',
+          url: 'https://cdn.example/library/12345/hash.mp4',
+          detailUrl: getavDetail,
+        ),
+        isTrue,
+      );
+      // Other sources are untouched by the GetAV rule.
+      expect(
+        verificationLineIdentityOk(
+          sourceId: 'jable',
+          url: 'https://jable.tv/player/xyz-999',
+          detailUrl: 'https://jable.tv/videos/abc-123/',
+        ),
+        isTrue,
+      );
+      // candidates=2: only this film's line survives collection.
+      final lines = verificationEmbedLines(
+        getav,
+        const [],
+        const [
+          'https://getav.net/player/xyz-999',
+          'https://getav.net/player/abc-123',
+        ],
+        detailUrl: getavDetail,
+      );
+      expect(lines, ['https://getav.net/player/abc-123']);
+    });
+
+    test('GetAV ambient foreign fetch binds nothing; own API does', () {
+      String? reject({required String requestHost, String? stream}) =>
+          verificationGuardRejection(
+            kind: 'stream',
+            origin: 'fetch',
+            sourceId: 'getav',
+            pageHost: 'getav.net',
+            pagePath: '/zh-TW/videos/abc-123',
+            stage: 'detail',
+            detailUrl: getavDetail,
+            embedHost: '',
+            messageGeneration: 5,
+            resolveGeneration: 5,
+            streamUrl: stream ?? 'https://cdn.example/library/1/a.mp4',
+            requestHost: requestHost,
+            capturedAtMs: 3000,
+            playStartedAtMs: 1000,
+            detailNavCompletedAtMs: 2000,
+            sourceHost: 'getav.net',
+          );
+      expect(reject(requestHost: 'ads.example'), 'foreign-fetch');
+      expect(reject(requestHost: 'getav.net'), isNull);
+      // A slug-carrying stream binds itself from any host.
+      expect(
+        reject(
+          requestHost: 'ads.example',
+          stream: 'https://cdn.example/abc-123.mp4',
+        ),
+        isNull,
+      );
+      // A stream naming another title is wrong-slug outright.
+      expect(
+        reject(
+          requestHost: 'getav.net',
+          stream: 'https://cdn.example/xyz-999.mp4',
+        ),
+        'wrong-slug',
+      );
+    });
+
+    test('weak capture held only with competing GetAV lines', () {
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'getav',
+          bound: false,
+          lineCount: 2,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'getav',
+          bound: true,
+          lineCount: 2,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'getav',
+          bound: false,
+          lineCount: 1,
+        ),
+        isFalse,
+      );
+      // Jable/supjav capture flow unchanged.
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'jable',
+          bound: false,
+          lineCount: 2,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationWeakCaptureHeld(
+          sourceId: 'supjav',
+          bound: false,
+          lineCount: 5,
+        ),
+        isFalse,
+      );
+      // Play-icon activation stamps the bound-capture marker.
+      expect(
+        verificationEmbedPlayClickScript,
+        contains('__dtvPlayClickAt'),
+      );
+      expect(verificationGuardScript(getav), contains('playAjax'));
+    });
+
+    test('superseded resolve is stale and never plays', () {
+      expect(verificationResolveIsStale(4, 5), isTrue);
+      expect(verificationResolveIsStale(5, 5), isFalse);
+      expect(verificationResolveIsStale(-1, 5), isTrue);
+      expect(verificationResolveIsStale(0, 0), isTrue);
+      // Sequence: supjav A -> Jable B -> supjav C; A's late
+      // capture is stale-gen in C and A itself is stale once B
+      // starts, so neither A nor B can open C's player.
+      final a = verificationNextResolveGeneration();
+      final b = verificationNextResolveGeneration();
+      expect(verificationResolveIsStale(a, b), isTrue);
+      final c = verificationNextResolveGeneration();
+      expect(verificationResolveIsStale(b, c), isTrue);
+      expect(verificationResolveIsStale(c, c), isFalse);
     });
   });
 }

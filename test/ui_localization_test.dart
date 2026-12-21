@@ -127,7 +127,7 @@ void main() {
   test('anime category is displayed as 動漫 for every source', () {
     // Chen 2026-12-20: 網站分類動漫必須顯示動漫，不得改成動畫，
     // and the rule covers all sources, not one whitelist.
-    for (final source in ['duoduo', 'hongguo', 'huaduys', 'juchangtv', 'jable']) {
+    for (final source in ['duoduo', 'hongguo', 'huaduys', 'gimyai', 'jable']) {
       expect(uiDramaCategory(source, '動畫'), '動漫', reason: source);
       expect(uiDramaCategory(source, '动画'), '動漫', reason: source);
       expect(uiDramaCategory(source, '動漫'), '動漫', reason: source);
@@ -156,7 +156,6 @@ void main() {
       '可可影視',
       '小鴨看看',
       'ppnix',
-      '劇場TV',
       'gimyai劇迷',
       '黃豆',
       '劇果',
@@ -191,6 +190,7 @@ void main() {
       '蛋蛋魔法',
       '好片嚴選',
       'SA影視',
+      '劇場TV',
     ]);
     expect(SourceSite.duoduo.description, '電影 · 電視劇 · 動漫 · 綜藝');
     expect(SourceSite.ikanbot.name, '愛看機器人');

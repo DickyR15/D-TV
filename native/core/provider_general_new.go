@@ -1,8 +1,9 @@
 package core
 
-// General （影視） sources added 2026-12-20 (Chen request): ppnix
-// and 劇場TV （蛋蛋魔法， 好片嚴選 and SA影視 deleted outright at
-// Chen's direction; only their retired identities remain).
+// General （影視） sources added 2026-12-20/21 (Chen request):
+// ppnix and gimyai劇迷 （蛋蛋魔法， 好片嚴選， SA影視 and 劇場TV
+// deleted outright at Chen's direction; only their retired
+// identities remain).
 // They join the primary
 // general group (default on, old full-general profiles auto-granted
 // in lib/local_profiles.dart).
@@ -19,22 +20,18 @@ package core
 // be guaranteed; its legacy identity stays retired.
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
-	"io"
-	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	htmlnet "golang.org/x/net/html"
 )
@@ -49,15 +46,14 @@ const (
 )
 
 var (
-	ppnixBaseURL     = "https://www.ppnix.com"
-	juchangTVBaseURL = "https://www.juchangtv.cc"
-	gimyAIBaseURL    = "https://gimyai.tw"
+	ppnixBaseURL  = "https://www.ppnix.com"
+	gimyAIBaseURL = "https://gimyai.tw"
 )
 
 // isGeneralNewSource reports whether source is one of this batch.
 func isGeneralNewSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourcePPNix, sourceJuchangTV, sourceGimyAI:
+	case sourcePPNix, sourceGimyAI:
 		return true
 	}
 	return false
@@ -67,8 +63,6 @@ func generalNewName(source string) string {
 	switch canonicalProviderSource(source) {
 	case sourcePPNix:
 		return "ppnix"
-	case sourceJuchangTV:
-		return "劇場TV"
 	case sourceGimyAI:
 		return "gimyai劇迷"
 	}
@@ -79,8 +73,6 @@ func generalNewBaseURL(source string) string {
 	switch canonicalProviderSource(source) {
 	case sourcePPNix:
 		return ppnixBaseURL
-	case sourceJuchangTV:
-		return juchangTVBaseURL
 	case sourceGimyAI:
 		return gimyAIBaseURL
 	}
@@ -88,9 +80,9 @@ func generalNewBaseURL(source string) string {
 }
 
 // generalNewCategories mirrors each site's own main navigation
-// (Chen 2026-12-20 screenshots): ppnix 電影/電視劇 （熱門電影
-// deleted; genre/area/year are filters, never chips), 劇場TV
-// 電影/電視劇/綜藝/動漫/紀錄片. The host 全部 chip is the site
+// (Chen screenshots): ppnix 電影/電視劇 （熱門電影 deleted;
+// genre/area/year are filters, never chips) and gimyai's six
+// categories. The host 全部 chip is the site
 // 首頁 aggregate. Subcategories live in the 排序與篩選 panel
 // (generalNewFilterGroups), never in the chip row. Category ids
 // are semantic so a site renumbering cannot silently remap a
@@ -103,14 +95,6 @@ func generalNewCategories(source string) []nativeCategory {
 			{ID: "movie", Name: "電影"},
 			{ID: "tv", Name: "電視劇"},
 		}
-	case sourceJuchangTV:
-		return []nativeCategory{
-			{ID: "movie", Name: "電影"},
-			{ID: "tv", Name: "電視劇"},
-			{ID: "variety", Name: "綜藝"},
-			{ID: "anime", Name: "動漫"},
-			{ID: "documentary", Name: "紀錄片"},
-		}
 	case sourceGimyAI:
 		return gimyCategories()
 	}
@@ -119,26 +103,11 @@ func generalNewCategories(source string) []nativeCategory {
 
 // generalNewNormalizeCategory maps legacy category ids (stored
 // selections / cache keys from the first build) onto the current
-// semantic ids, preserving what the user actually selected:
-// 劇場TV numeric type ids map to their section.
+// semantic ids, preserving what the user actually selected. No
+// current source needs a mapping; retired sources never reach
+// here (retiredCatalogSource fails them first).
 func generalNewNormalizeCategory(source, category string) string {
-	category = strings.TrimSpace(category)
-	switch canonicalProviderSource(source) {
-	case sourceJuchangTV:
-		switch category {
-		case "1":
-			return "movie"
-		case "2":
-			return "tv"
-		case "3":
-			return "variety"
-		case "4":
-			return "anime"
-		case "20":
-			return "documentary"
-		}
-	}
-	return category
+	return strings.TrimSpace(category)
 }
 
 func validGeneralNewCategory(source, category string) bool {
@@ -166,10 +135,8 @@ func generalNewCategoryName(source, category string) string {
 
 var (
 	ppnixIDPattern = regexp.MustCompile(`^(?:movie|tv)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	// 劇場TV detail addresses are /v/{numeric id}-{slug}.html
-	// (verified 2026-12-20); the stored id is the numeric part so
-	// detail/play addresses rebuild without the slug.
-	juchangIDPattern = regexp.MustCompile(`^[0-9]{1,12}$`)
+	// gimyai detail addresses are /detail/{numeric id}.html.
+	generalNewNumericIDPattern = regexp.MustCompile(`^[0-9]{1,12}$`)
 )
 
 func validGeneralNewID(source, id string) bool {
@@ -177,10 +144,8 @@ func validGeneralNewID(source, id string) bool {
 	switch canonicalProviderSource(source) {
 	case sourcePPNix:
 		return ppnixIDPattern.MatchString(id)
-	case sourceJuchangTV:
-		return juchangIDPattern.MatchString(id)
 	case sourceGimyAI:
-		return juchangIDPattern.MatchString(id)
+		return generalNewNumericIDPattern.MatchString(id)
 	}
 	return false
 }
@@ -197,15 +162,6 @@ func generalNewDetailURLs(source, id string) []string {
 		return []string{base + "/tw/" + id + ".html", base + "/" + id + ".html"}
 	case sourceGimyAI:
 		return []string{base + "/detail/" + id + ".html"}
-	case sourceJuchangTV:
-		// /v/{id}-{slug}.html is the evidenced shape; the bare
-		// /v/{id}.html and MacCMS shapes stay as fallbacks.
-		return []string{
-			base + "/v/" + id + "-v.html",
-			base + "/v/" + id + ".html",
-			base + "/vod/" + id,
-			base + "/voddetail/" + id + ".html",
-		}
 	}
 	return nil
 }
@@ -213,25 +169,6 @@ func generalNewDetailURLs(source, id string) []string {
 func generalNewDetailURL(source, id string) string {
 	if urls := generalNewDetailURLs(source, id); len(urls) > 0 {
 		return urls[0]
-	}
-	return ""
-}
-
-// Site type ids behind the semantic category ids, verified
-// against the live site 2026-12-20: 劇場TV /t/{id}/ （電影1/
-// 電視劇2/綜藝3/動漫4/紀錄片20).
-func juchangCategoryID(category string) string {
-	switch generalNewNormalizeCategory(sourceJuchangTV, category) {
-	case "movie":
-		return "1"
-	case "tv":
-		return "2"
-	case "variety":
-		return "3"
-	case "anime":
-		return "4"
-	case "documentary":
-		return "20"
 	}
 	return ""
 }
@@ -277,38 +214,6 @@ func generalNewCatalogURLs(source string, page int, category, query string, filt
 			add(base + "/tw/" + category + "/" + pageText + ".html")
 			add(base + "/" + category + "/?page=" + pageText)
 		}
-	case sourceJuchangTV:
-		if query != "" {
-			kw := url.QueryEscape(query)
-			add(base + "/search?q=" + kw + "&page=" + pageText)
-			add(base + "/search?wd=" + kw + "&page=" + pageText)
-		} else {
-			typeID := juchangCategoryID(category)
-			if typeID == "" {
-				if page == 1 {
-					add(base + "/")
-				}
-				typeID = "1"
-			}
-			params := url.Values{}
-			for _, key := range []string{"class", "area", "year", "by"} {
-				if value := strings.TrimSpace(filters[key]); value != "" {
-					params.Set(key, value)
-				}
-			}
-			if page > 1 {
-				params.Set("page", pageText)
-			}
-			if len(params) == 0 {
-				add(base + "/t/" + typeID + "/")
-			} else if filters["class"] != "" || filters["area"] != "" ||
-				filters["year"] != "" || filters["by"] != "" {
-				// Filtered listings live under /t/{id}/s/?…
-				add(base + "/t/" + typeID + "/s/?" + params.Encode())
-			} else {
-				add(base + "/t/" + typeID + "/?" + params.Encode())
-			}
-		}
 	case sourceGimyAI:
 		for _, address := range gimyCatalogURLs(page, category, query, filters) {
 			add(address)
@@ -317,24 +222,14 @@ func generalNewCatalogURLs(source string, page int, category, query string, filt
 	return urls
 }
 
-// fetchGeneralNewText fetches one general-batch page. 劇場TV
-// gets a bounded budget (Chen 2026-12-21: 海報詳情載入有點久、
-// 點擊播放很慢才有反應）: 8s per attempt instead of the default
-// 12s, and callers that already fall back across address
-// shapes / play pages / lines pass providerTextAttemptsKey=1
-// so one stalled page cannot burn 12s x 3 + backoff (~41s)
-// before the fallback is tried. Correctness is unchanged: the
-// same shapes, lines and formal errors, just bounded waits.
+// fetchGeneralNewText fetches one general-batch page. Callers
+// that already fall back across address shapes / play pages /
+// lines pass providerTextAttemptsKey=1 so one stalled page
+// cannot burn 12s x 3 + backoff (~41s) before the fallback is
+// tried. Correctness is unchanged: the same shapes, lines and
+// formal errors, just bounded waits.
 func (d *Downloader) fetchGeneralNewText(ctx context.Context, source, address, referer string) (string, error) {
 	ctx = context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
-	if canonicalProviderSource(source) == sourceJuchangTV {
-		if _, ok := ctx.Value(providerTextTimeoutKey{}).(time.Duration); !ok {
-			ctx = context.WithValue(ctx, providerTextTimeoutKey{}, 8*time.Second)
-		}
-		if _, ok := ctx.Value(providerTextAttemptsKey{}).(int); !ok {
-			ctx = context.WithValue(ctx, providerTextAttemptsKey{}, 2)
-		}
-	}
 	body, err := d.fetchProviderText(ctx, address, referer)
 	if err != nil {
 		return "", err
@@ -412,14 +307,12 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 }
 
 // generalNewHasNextPage decides pagination from the site's own
-// next-page link, never from a card-count threshold: 劇場TV
-// 紀錄片 page 1 carries only 17 works yet links ?page=2 (live
-// 2026-12-21; 電影/電視劇/綜藝/動漫 page 1 carry 23-24 and later
-// pages dip below 20 before the end), so the old len>=20 rule
-// truncated 紀錄片 at page 1 and any sparse later page. A page
-// with no next link is the end however full it is; the count
-// fallback only covers shapes whose pagination markup carries
-// no recognizable next link at all.
+// next-page link, never from a card-count threshold: a sparse
+// page (17 works) can still link ?page=2, and the old len>=20
+// rule truncated such listings at page 1. A page with no next
+// link is the end however full it is; the count fallback only
+// covers shapes whose pagination markup carries no recognizable
+// next link at all.
 func generalNewHasNextPage(body string, page, itemCount int) bool {
 	next := strconv.Itoa(page + 1)
 	for _, pattern := range []string{
@@ -480,12 +373,6 @@ func generalNewIDFromHref(source, href string) string {
 		m := regexp.MustCompile(`^/(?:tw/)?(movie|tv)/([A-Za-z0-9][A-Za-z0-9._-]*)\.html$`).FindStringSubmatch(path)
 		if len(m) > 2 {
 			id = m[1] + "/" + m[2]
-		}
-	case sourceJuchangTV:
-		// Evidenced detail shape /v/{numeric id}-{slug}.html.
-		m := regexp.MustCompile(`^/v/([0-9]{1,12})-[A-Za-z0-9._-]+\.html$`).FindStringSubmatch(path)
-		if len(m) > 1 {
-			id = m[1]
 		}
 	case sourceGimyAI:
 		if m := gimyDetailHrefPattern.FindStringSubmatch(path); len(m) > 1 {
@@ -918,8 +805,7 @@ func generalNewJSONStringField(chunk string, keys ...string) string {
 	for _, key := range keys {
 		// Most pages carry none of these keys; a substring probe
 		// avoids a full-body regex scan per key, and compiled
-		// patterns are cached instead of rebuilt per call
-		// (劇場TV detail parse, Chen 2026-12-21).
+		// patterns are cached instead of rebuilt per call.
 		if !strings.Contains(chunk, `"`+key+`"`) {
 			continue
 		}
@@ -944,7 +830,7 @@ func (d *Downloader) fetchGeneralNewDetail(ctx context.Context, source, id strin
 	var lastErr error
 	// One attempt per address shape: the shape list itself is
 	// the redundancy, so a stalled shape fails over in seconds
-	// instead of retrying in place (劇場TV detail, 2026-12-21).
+	// instead of retrying in place.
 	detailCtx := context.WithValue(ctx, providerTextAttemptsKey{}, 1)
 	for _, address := range generalNewDetailURLs(source, id) {
 		body, err := d.fetchGeneralNewText(detailCtx, source, address, base+"/")
@@ -975,10 +861,10 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 	}
 	base := generalNewBaseURL(source)
 	title := extraAdultTitle(body, id)
-	title = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:ppnix.*|SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*|劇場TV.*|剧场TV.*)$`).
+	title = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:ppnix.*|SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*)$`).
 		ReplaceAllString(title, "")
 	title = strings.TrimSpace(title)
-	// Site detail titles wrap the work name: 劇場TV
+	// Site detail titles may wrap the work name:
 	// 观看《蚊子杯…》2026年…
 	// The bracketed name is the title; an alias after '/' drops.
 	if m := regexp.MustCompile(`《([^》/]+)(?:/[^》]*)?》`).FindStringSubmatch(title); len(m) > 1 {
@@ -993,7 +879,7 @@ func parseGeneralNewDetail(source, id, body, pageURL string) (Drama, []Chapter, 
 			adultMetaValue(body, "twitter:title"),
 		} {
 			candidate = adultClean(candidate)
-			candidate = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*|劇場TV.*|剧场TV.*)$`).
+			candidate = regexp.MustCompile(`(?i)\s*[-|—_]\s*(?:SA影視.*|SA影视.*|蛋蛋魔法.*|好片嚴選.*|好片严选.*)$`).
 				ReplaceAllString(candidate, "")
 			if !generalNewGarbageTitle(candidate, id) &&
 				candidate != generalNewName(source) {
@@ -1102,15 +988,13 @@ func generalNewLineNameBefore(body string, offset int) string {
 
 var (
 	// MacCMS play routes: optional /tw/ language prefix,
-	// optional index.php, alphanumeric work id （劇場TV), and the
+	// optional index.php, alphanumeric work id, and the
 	// .html suffix may be absent. The id group excludes '-' so the
 	// -{line}-{episode} tail stays unambiguous.
 	generalNewMacCMSPlayPattern = regexp.MustCompile(`(?i)(?:^|/)(?:tw/)?(?:index\.php/)?vodplay/([A-Za-z0-9]{1,64})-([0-9]{1,3})-([0-9]{1,5})(?:\.html)?(?:[/?#"'<>\s]|$)`)
 	generalNewMacCMSPlayV10     = regexp.MustCompile(`(?i)(?:^|/)(?:tw/)?(?:index\.php/)?vod/play/id/([A-Za-z0-9]{1,64})/sid/([0-9]{1,3})/nid/([0-9]{1,5})`)
-	// 劇場TV play routes: /p/{numeric id}-{line}-{episode}.html.
-	generalNewJuchangPlayPattern = regexp.MustCompile(`(?i)(?:^|/)p/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html(?:[/?#"'<>\s]|$)`)
-	generalNewLineNamePattern    = regexp.MustCompile(`([^\s<>|]{1,24}(?:线路|線路))`)
-	generalNewEpisodeTitlePat    = regexp.MustCompile(`第\s*([0-9]+)\s*[集話话期回]|(?i)\bEP?\s*([0-9]+)\b|^\s*([0-9]+)\s*$`)
+	generalNewLineNamePattern   = regexp.MustCompile(`([^\s<>|]{1,24}(?:线路|線路))`)
+	generalNewEpisodeTitlePat   = regexp.MustCompile(`第\s*([0-9]+)\s*[集話话期回]|(?i)\bEP?\s*([0-9]+)\b|^\s*([0-9]+)\s*$`)
 )
 
 // parseGeneralNewChapters builds the episode list: MacCMS play
@@ -1120,10 +1004,6 @@ var (
 // resolving from the detail page when no play list is in the markup.
 func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 	base := generalNewBaseURL(source)
-	var juchangLabels []string
-	if source == sourceJuchangTV {
-		juchangLabels = juchangLineLabels(body)
-	}
 	var links []generalNewEpisodeLink
 	seenURL := map[string]bool{}
 	addLink := func(line, episode int, title, rawURL, lineName string) {
@@ -1170,18 +1050,6 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 			addLink(line, episode, label, href, generalNewLineNameBefore(body, m[0]))
 			continue
 		}
-		if source == sourceJuchangTV {
-			if pm := generalNewJuchangPlayPattern.FindStringSubmatch(href); len(pm) > 3 {
-				if pm[1] != id {
-					continue
-				}
-				line, _ := strconv.Atoi(pm[2])
-				episode, _ := strconv.Atoi(pm[3])
-				// Line label rides the playlist tab's data-label.
-				addLink(line, episode, label, href, juchangLineLabel(juchangLabels, line))
-				continue
-			}
-		}
 		// Generic play/episode anchors: the href must look like a
 		// play route for this work (carries the id) or the label
 		// must read as an episode of a play route.
@@ -1201,13 +1069,7 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 	// Playlist nodes （江南云线路） sometimes expose vodplay routes
 	// outside anchors (data-url/onclick/JS lists); harvest those
 	// too so the episode list survives a non-anchor template.
-	// 劇場TV routes are /p/ anchors (handled above; vodplay
-	// anchors still match in that loop), so its detail skips
-	// these two extra full-body scans.
 	macPatterns := []*regexp.Regexp{generalNewMacCMSPlayPattern, generalNewMacCMSPlayV10}
-	if source == sourceJuchangTV {
-		macPatterns = nil
-	}
 	for _, pattern := range macPatterns {
 		for _, m := range pattern.FindAllStringSubmatchIndex(body, -1) {
 			if body[m[2]:m[3]] != id {
@@ -1415,225 +1277,6 @@ func generalNewDecodedMediaURLs(candidate string) []string {
 	return out
 }
 
-// juchangLineLabel reads the playlist tab label （高清线路1） for a
-// line index from the detail page's data-label attributes, in
-// DOM order.
-var juchangDataLabelPattern = regexp.MustCompile(`data-label="([^"]+)"`)
-
-// juchangLineLabels reads every playlist tab label （高清线路1）
-// from the detail page's data-label attributes, in DOM order,
-// once per page. The previous per-episode call recompiled the
-// pattern and rescanned the whole body for every play link
-// (a 40-episode x 3-line series = 120 full scans before the
-// detail could render; Chen 2026-12-21 詳情載入有點久）.
-func juchangLineLabels(body string) []string {
-	seen := map[string]bool{}
-	var ordered []string
-	for _, match := range juchangDataLabelPattern.FindAllStringSubmatch(body, -1) {
-		label := adultClean(html.UnescapeString(match[1]))
-		if label != "" && !seen[label] {
-			seen[label] = true
-			ordered = append(ordered, label)
-		}
-	}
-	return ordered
-}
-
-func juchangLineLabel(labels []string, line int) string {
-	if line >= 1 && line <= len(labels) {
-		return labels[line-1]
-	}
-	return ""
-}
-
-type juchangPlayCatalog struct {
-	VodID int64 `json:"vod_id"`
-	Lines []struct {
-		LineID      int64 `json:"line_id"`
-		SourceVodID int64 `json:"source_vod_id"`
-		Episodes    []struct {
-			URLID     int64 `json:"url_id"`
-			EpisodeNo int   `json:"episode_no"`
-		} `json:"episodes"`
-	} `json:"lines"`
-}
-
-// resolveJuchangMedia runs the site's own public playback flow
-// (verified live 2026-12-20): the play page embeds
-// script[data-play-catalog] with line/episode ids; POST
-// /api/v2/vods/{id}/play/ticket {vod_id,line_id,url_id,
-// source_vod_id} with the site Origin returns a token, and POST
-// /api/v2/play/resolve {token} returns play_url. No verification
-// or paywall is bypassed; a refused ticket fails formally.
-func (d *Downloader) resolveJuchangMedia(ctx context.Context, page, body string) ([]string, error) {
-	match := regexp.MustCompile(`(?i)/p/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html`).
-		FindStringSubmatch(page)
-	if len(match) < 4 {
-		return nil, errors.New("劇場TV播放頁形狀無效")
-	}
-	vodID, _ := strconv.ParseInt(match[1], 10, 64)
-	sid, _ := strconv.Atoi(match[2])
-	nid, _ := strconv.Atoi(match[3])
-	catalogMatch := regexp.MustCompile(`(?is)<script[^>]*data-play-catalog[^>]*>(.*?)</script>`).
-		FindStringSubmatch(body)
-	if len(catalogMatch) < 2 {
-		return nil, errors.New("劇場TV播放頁沒有線路資料")
-	}
-	var catalog juchangPlayCatalog
-	if err := json.Unmarshal([]byte(catalogMatch[1]), &catalog); err != nil {
-		return nil, errors.New("劇場TV線路資料無法解析")
-	}
-	if catalog.VodID != 0 {
-		vodID = catalog.VodID
-	}
-	type lineChoice struct{ lineID, urlID, sourceVodID int64 }
-	var choices []lineChoice
-	for index, line := range catalog.Lines {
-		for _, episode := range line.Episodes {
-			if episode.EpisodeNo == nid && episode.URLID > 0 {
-				choice := lineChoice{line.LineID, episode.URLID, line.SourceVodID}
-				if index == sid-1 {
-					choices = append([]lineChoice{choice}, choices...)
-				} else {
-					choices = append(choices, choice)
-				}
-			}
-		}
-	}
-	if len(choices) == 0 {
-		return nil, errors.New("劇場TV此集沒有可用線路")
-	}
-	post := func(postCtx context.Context, address string, payload map[string]any) (map[string]any, error) {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return nil, err
-		}
-		// 8s per ticket/resolve POST (was 20s): a stalled line
-		// fails over to the parallel lines instead of holding
-		// playback for most of a minute.
-		requestCtx, cancel := context.WithTimeout(postCtx, 8*time.Second)
-		defer cancel()
-		request, err := http.NewRequestWithContext(requestCtx,
-			http.MethodPost, address, bytes.NewReader(encoded))
-		if err != nil {
-			return nil, err
-		}
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Origin", juchangTVBaseURL)
-		request.Header.Set("Referer", page)
-		request.Header.Set("User-Agent", adultUserAgent)
-		response, err := d.client.Do(request)
-		if err != nil {
-			return nil, err
-		}
-		defer response.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-		if err != nil {
-			return nil, err
-		}
-		var decoded map[string]any
-		if err := json.Unmarshal(raw, &decoded); err != nil {
-			return nil, errors.New("劇場TV播放服務回應無法解析")
-		}
-		return decoded, nil
-	}
-	// Lines resolve in parallel (Chen 2026-12-21: 點擊播放很慢
-	// 才有反應）: the old serial loop paid ticket+resolve for
-	// every line — up to 3 streams — before playback could
-	// start, so three healthy lines cost ~3x one line. Each
-	// line still runs ticket then resolve (dependent), results
-	// keep preference order, and once one line succeeds the
-	// rest get only a short grace to land as fallbacks instead
-	// of holding playback hostage; with no success yet, every
-	// line is awaited so the formal error is unchanged.
-	type lineResult struct {
-		index  int
-		stream string
-		err    error
-	}
-	resolveCtx, cancelResolve := context.WithCancel(ctx)
-	defer cancelResolve()
-	results := make(chan lineResult, len(choices))
-	for index, choice := range choices {
-		go func(index int, choice lineChoice) {
-			sourceVodID := choice.sourceVodID
-			if sourceVodID == 0 {
-				sourceVodID = vodID
-			}
-			ticket, err := post(resolveCtx, fmt.Sprintf("%s/api/v2/vods/%d/play/ticket",
-				juchangTVBaseURL, vodID), map[string]any{
-				"vod_id": vodID, "line_id": choice.lineID,
-				"url_id": choice.urlID, "source_vod_id": sourceVodID,
-			})
-			if err != nil {
-				results <- lineResult{index, "", err}
-				return
-			}
-			token := ""
-			if data, ok := ticket["data"].(map[string]any); ok {
-				token, _ = data["token"].(string)
-			}
-			if token == "" {
-				results <- lineResult{index, "", errors.New("劇場TV播放票證被拒絕")}
-				return
-			}
-			resolved, err := post(resolveCtx, juchangTVBaseURL+"/api/v2/play/resolve",
-				map[string]any{"token": token})
-			if err != nil {
-				results <- lineResult{index, "", err}
-				return
-			}
-			playURL := ""
-			if data, ok := resolved["data"].(map[string]any); ok {
-				playURL, _ = data["play_url"].(string)
-			}
-			if address := generalResolveMediaURL(page, playURL); address != "" &&
-				isProviderHTTPMediaURL(address) {
-				results <- lineResult{index, address, nil}
-			} else {
-				results <- lineResult{index, "", errors.New("劇場TV播放服務沒有回傳串流")}
-			}
-		}(index, choice)
-	}
-	byIndex := make([]lineResult, len(choices))
-	received := make([]bool, len(choices))
-	pending := len(choices)
-	var grace <-chan time.Time
-	for pending > 0 {
-		select {
-		case result := <-results:
-			byIndex[result.index] = result
-			received[result.index] = true
-			pending--
-			if result.stream != "" && grace == nil && pending > 0 {
-				grace = time.After(1500 * time.Millisecond)
-			}
-		case <-grace:
-			pending = 0
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	var streams []string
-	var lastErr error
-	for index, result := range byIndex {
-		if !received[index] {
-			continue
-		}
-		if result.stream != "" {
-			if !containsString(streams, result.stream) && len(streams) < 3 {
-				streams = append(streams, result.stream)
-			}
-		} else if result.err != nil {
-			lastErr = result.err
-		}
-	}
-	if len(streams) == 0 && lastErr != nil {
-		return nil, lastErr
-	}
-	return streams, nil
-}
-
 func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (providerMedia, error) {
 	source, id, ok := splitProviderDramaID(task.DramaID)
 	if !ok || !isGeneralNewSource(source) {
@@ -1669,43 +1312,46 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 	if len(pages) == 0 {
 		return providerMedia{}, fmt.Errorf("%s 播放頁網址無效，請重新整理詳情", name)
 	}
-	var lastErr error
 	// One attempt per play page: variant pages are the
-	// redundancy (劇場TV playback, 2026-12-21).
+	// redundancy.
 	pageCtx := context.WithValue(ctx, providerTextAttemptsKey{}, 1)
-	for _, page := range pages {
+	type foundMedia struct{ address, referer string }
+	// pageCandidates resolves one play page to its stream
+	// candidates. gimyai pages resolve through player_aaaa only
+	// (see gimyPlayerStreamURL): a parser-code url or an
+	// unrelated page m3u8 must not pose as this episode's stream
+	// and block the other lines.
+	pageCandidates := func(page string) ([]foundMedia, error) {
 		body, err := d.fetchGeneralNewText(pageCtx, source, page, base+"/")
 		if err != nil {
-			lastErr = err
-			if ctx.Err() != nil {
-				return providerMedia{}, ctx.Err()
-			}
-			continue
+			return nil, err
 		}
-		type foundMedia struct{ address, referer string }
 		var found []foundMedia
-		if source == sourceJuchangTV {
-			if streams, err := d.resolveJuchangMedia(ctx, page, body); err == nil {
-				for _, address := range streams {
-					found = append(found, foundMedia{address, page})
-				}
-			} else {
-				lastErr = err
+		if source == sourceGimyAI && gimyHasPlayerConfig(body) {
+			if stream := gimyPlayerStreamURL(body, page); stream != "" {
+				found = append(found, foundMedia{stream, page})
 			}
-		}
-		for _, address := range generalNewMediaCandidates(body, page) {
-			found = append(found, foundMedia{address, page})
+		} else {
+			for _, address := range generalNewMediaCandidates(body, page) {
+				found = append(found, foundMedia{address, page})
+			}
 		}
 		if len(found) == 0 {
 			// One iframe/embed layer of the play page.
 			for _, embed := range generalEmbedURLs(body, page) {
 				embedBody, embedErr := d.fetchGeneralNewText(pageCtx, source, embed, page)
 				if embedErr != nil {
-					lastErr = embedErr
+					err = embedErr
 					continue
 				}
-				for _, address := range generalNewMediaCandidates(embedBody, embed) {
-					found = append(found, foundMedia{address, embed})
+				if source == sourceGimyAI && gimyHasPlayerConfig(embedBody) {
+					if stream := gimyPlayerStreamURL(embedBody, embed); stream != "" {
+						found = append(found, foundMedia{stream, embed})
+					}
+				} else {
+					for _, address := range generalNewMediaCandidates(embedBody, embed) {
+						found = append(found, foundMedia{address, embed})
+					}
 				}
 				if len(found) > 0 {
 					break
@@ -1713,28 +1359,114 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 			}
 		}
 		if len(found) == 0 {
-			lastErr = fmt.Errorf("%s 播放頁沒有提供可播放串流（m3u8/mp4）", name)
-			continue
+			if err == nil {
+				err = fmt.Errorf("%s 播放頁沒有提供可播放串流（m3u8/mp4）", name)
+			}
+			return nil, err
 		}
+		return found, nil
+	}
+	toCandidates := func(found []foundMedia, limit int) []providerMedia {
 		var candidates []providerMedia
 		for _, item := range found {
-			if len(candidates) >= 4 {
+			if len(candidates) >= limit {
 				break
 			}
 			candidates = append(candidates, providerMedia{
 				URL: item.address, Referer: item.referer, Label: task.Chapter.PlayLine,
 				credentials: &providerMediaCredentials{referer: item.referer, userAgent: adultUserAgent},
 			})
+			if source == sourceGimyAI && item.referer != base+"/" {
+				// Some line CDNs accept the site root as Referer
+				// but refuse the play page (or the reverse at
+				// segment time); keep both readings as routes.
+				if len(candidates) >= limit {
+					break
+				}
+				candidates = append(candidates, providerMedia{
+					URL: item.address, Referer: base + "/", Label: task.Chapter.PlayLine,
+					credentials: &providerMediaCredentials{referer: base + "/", userAgent: adultUserAgent},
+				})
+			}
 		}
-		media := candidates[0]
-		media.Variants = candidates[1:]
-		prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, source, name)
-		if err == nil {
-			return prepared, nil
+		return candidates
+	}
+	var lastErr error
+	if source == sourceGimyAI && len(pages) > 1 {
+		// Resolve every direct line up front (in parallel, page
+		// order preserved): the old flow returned as soon as the
+		// primary line's playlist fetched, so a line whose
+		// segments then refused playback had no other-line route
+		// left and the episode failed outright (Chen 2026-12-21:
+		// gimyai播放失敗）. Other lines now ride as media variants
+		// for the player's route fallback, and a primary line
+		// that refuses at playlist time falls to the next line
+		// inside prepare.
+		if len(pages) > 4 {
+			pages = pages[:4]
 		}
-		lastErr = err
+		type pageResult struct {
+			found []foundMedia
+			err   error
+		}
+		results := make([]pageResult, len(pages))
+		var wait sync.WaitGroup
+		for index, page := range pages {
+			wait.Add(1)
+			go func(index int, page string) {
+				defer wait.Done()
+				found, err := pageCandidates(page)
+				results[index] = pageResult{found, err}
+			}(index, page)
+		}
+		wait.Wait()
 		if ctx.Err() != nil {
 			return providerMedia{}, ctx.Err()
+		}
+		var found []foundMedia
+		for _, result := range results {
+			if result.err != nil {
+				lastErr = result.err
+				continue
+			}
+			// One stream per line: extra candidates from the
+			// same page are the same route, not redundancy.
+			found = append(found, result.found[0])
+		}
+		if len(found) > 0 {
+			candidates := toCandidates(found, 8)
+			media := candidates[0]
+			media.Variants = candidates[1:]
+			prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, source, name)
+			if err == nil {
+				return prepared, nil
+			}
+			lastErr = err
+			if ctx.Err() != nil {
+				return providerMedia{}, ctx.Err()
+			}
+		}
+	} else {
+		for _, page := range pages {
+			found, err := pageCandidates(page)
+			if err != nil {
+				lastErr = err
+				if ctx.Err() != nil {
+					return providerMedia{}, ctx.Err()
+				}
+				continue
+			}
+			candidates := toCandidates(found, 4)
+			media := candidates[0]
+			media.Variants = candidates[1:]
+			prepared, err := d.prepareWebProviderMediaWithFallback(ctx, media, source, name)
+			if err == nil {
+				return prepared, nil
+			}
+			lastErr = err
+			if ctx.Err() != nil {
+				return providerMedia{}, ctx.Err()
+			}
 		}
 	}
 	if lastErr == nil {

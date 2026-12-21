@@ -55,6 +55,13 @@ func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) tim
 		// once immediately instead of holding a blank poster for 12s.
 		return 3 * time.Second
 	}
+	if nativeCoverRetrySource(source) {
+		// The compatibility matrix walks up to ~11 Referer/UA/scheme
+		// variants inside the 25s fetch budget; a 12s per-attempt
+		// budget let one hanging variant starve every later one
+		// (XMOREX/GetAV/huaduys blank posters, Chen 2026-12-21).
+		return 6 * time.Second
+	}
 	if source == sourceDuoduo {
 		parsed, err := url.Parse(strings.TrimSpace(address))
 		if err == nil && strings.EqualFold(parsed.Hostname(), "wsrv.nl") {
@@ -298,10 +305,13 @@ type duoduoPosterAttempt struct {
 	// desktop Chrome UA the catalog itself was fetched with.
 	userAgent string
 	// rootRefererRetry marks the compatibility retry group. It
-	// only runs after a policy answer (401/403 hotlink rejection
-	// or a 200 that is not an image, e.g. a challenge page);
-	// timeouts, EOF and 404s cannot be fixed by changing the
-	// Referer/UA/scheme, so the group is skipped for those.
+	// runs after any first-attempt failure (or cooldown skip):
+	// poster hosts also answer a disliked Referer/UA with EOF,
+	// a reset, a fake 404 or a hang, and the previous
+	// policy-answer-only gate meant those hosts never saw a
+	// single variant — every card stayed blank on Chen's device
+	// (2026-12-21) while the matrix existed. The group stays
+	// bounded by the fetch budget and per-variant cooldowns.
 	rootRefererRetry bool
 }
 
@@ -382,17 +392,21 @@ func nativeCoverAttemptsForDrama(
 			userAgent: candidateUA, rootRefererRetry: true,
 		})
 	}
+	// Most-likely-served first: homepage/no Referer, then the
+	// desktop UA the catalog itself was fetched with, then the
+	// https upgrade of an http address. The fetch budget is
+	// finite, so ordering decides which variants actually run.
 	add(address, rootReferer, "")
 	add(address, "", "")
-	add(secure, referer, "")
-	add(secure, rootReferer, "")
-	add(secure, "", "")
-	add(address, referer, adultUserAgent)
 	add(address, rootReferer, adultUserAgent)
 	add(address, "", adultUserAgent)
-	add(secure, referer, adultUserAgent)
+	add(address, referer, adultUserAgent)
+	add(secure, rootReferer, "")
+	add(secure, "", "")
+	add(secure, referer, "")
 	add(secure, rootReferer, adultUserAgent)
 	add(secure, "", adultUserAgent)
+	add(secure, referer, adultUserAgent)
 	return attempts
 }
 
@@ -783,6 +797,9 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 		if source == sourceDuoduo {
 			attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
 		}
+		if nativeCoverRetrySource(source) {
+			attempts = nativeCoverAttemptsForDrama(drama.Cover, cache.downloader, drama, referer)
+		}
 		for _, attempt := range attempts {
 			cache.clearCoverFailure(attempt.address, attempt.referer)
 		}
@@ -896,17 +913,27 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			}
 			if startIndex == 0 || err != nil {
 				sawAuthError := nativeCoverPolicyError(err)
+				// Retry-matrix sources: any first failure — or a
+				// cooldown skip of the first attempt, which the
+				// persisted failure cache from a previous build
+				// produces for every card — must still let the
+				// Referer/UA variants run. The old policy-only
+				// gate read the generic cooldown error as "not a
+				// policy answer" and skipped the whole matrix.
+				sawFailure := err != nil
 				for index := startIndex; index < len(attempts); index++ {
 					if ctx.Err() != nil {
 						err = ctx.Err()
 						break
 					}
 					attempt := attempts[index]
-					if attempt.rootRefererRetry && !sawAuthError {
+					if attempt.rootRefererRetry && !sawAuthError &&
+						!(nativeCoverRetrySource(coverSource) && sawFailure) {
 						continue
 					}
 					if cache.coverNodeOnCooldown(attempt.address) {
 						err = errors.New("海報節點暫時冷卻，略過重複請求")
+						sawFailure = true
 						continue
 					}
 					// A deliberate policy retry in this same load
@@ -916,6 +943,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 					if !attempt.rootRefererRetry &&
 						cache.coverOnCooldown(attempt.address, attempt.referer) {
 						err = errors.New("海報網址暫時冷卻，略過重複請求")
+						sawFailure = true
 						continue
 					}
 					cacheClass := ""
@@ -951,6 +979,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 					if nativeCoverPolicyError(err) {
 						sawAuthError = true
 					}
+					sawFailure = true
 					if !(coverSource == sourceHongguo && nativeCoverTransientError(err)) {
 						// A transient Hongguo failure must not cool this
 						// URL for 90s; the UI auto-retry re-requests it.
@@ -1034,6 +1063,20 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 		request.Header.Set("Referer", referer)
 	}
 	request.Header.Set("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
+	// Human-verification batch (GetAV/huaduys/…): posters served
+	// from the site's own domain sit behind the same Cloudflare
+	// wall as the catalog. The cover download never carried the
+	// user-passed session, so every Referer/UA variant was
+	// challenged and all posters stayed blank (Chen 2026-12-21).
+	// applyVerificationSession only injects for that source's
+	// allowlisted hosts and only while the session is fresh;
+	// Jable/supjav poster paths are untouched.
+	switch canonicalProviderSource(source) {
+	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+		if cache.downloader != nil {
+			applyVerificationSession(request, cache.downloader.cfg.dataDir, source)
+		}
+	}
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
 	client := *cache.downloader.client
@@ -1108,7 +1151,11 @@ func nativeValidateDuoduoProviderPoster(data []byte) error {
 }
 
 func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
-	if source != sourceDuoduo || cacheClass != "provider" {
+	// Retry-matrix sources too: a tiny anti-hotlink placeholder
+	// cached by an older build must be evicted on first read in a
+	// fresh process instead of being served for the 30-day TTL.
+	if !(source == sourceDuoduo && cacheClass == "provider") &&
+		!nativeCoverRetrySource(source) {
 		return true
 	}
 	data, err := os.ReadFile(path)
@@ -1127,6 +1174,15 @@ func (cache *nativeCoverCache) downloadAttempt(
 	if source == sourceDuoduo && cacheClass == "provider" {
 		if err := nativeValidateDuoduoProviderPoster(data); err != nil {
 			return nil, err
+		}
+	}
+	if nativeCoverRetrySource(source) {
+		// A tiny valid-image anti-hotlink placeholder must not
+		// count as success: it was cached for 30 days and the
+		// retry matrix never ran again. Rejecting it as an
+		// invalid image keeps the variants walking.
+		if err := nativeValidateDuoduoProviderPoster(data); err != nil {
+			return nil, fmt.Errorf("%w：%v", errNativeCoverInvalidImage, err)
 		}
 	}
 	return data, nil

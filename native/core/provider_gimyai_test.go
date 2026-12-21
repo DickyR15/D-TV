@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -361,5 +364,150 @@ func TestGimyDetailShellFailsFormally(t *testing.T) {
 	if len(candidates) == 0 ||
 		candidates[0] != "https://cdn.example/vod/index.m3u8" {
 		t.Fatalf("gimy media candidates = %v", candidates)
+	}
+}
+
+func TestGimyPlayerStreamURL(t *testing.T) {
+	page := "https://gimyai.tw/play/256503-1-1.html"
+	// Direct line: player_aaaa.url is the stream; url_next (next
+	// episode) and unrelated page m3u8s never substitute.
+	body := `<script>var player_aaaa={"flag":"play","encrypt":0,"trysee":0,"points":0,"link":"\/play\/256503-1-1.html","link_next":"\/play\/256503-1-2.html","url":"https:\/\/cdn.example\/vod\/ep1\/index.m3u8","url_next":"https:\/\/cdn.example\/vod\/ep2\/index.m3u8","from":"youzhi","server":"no","id":"256503","sid":1,"nid":1}</script>
+<script>var ad="https://ads.example/pre.m3u8"</script>`
+	if got := gimyPlayerStreamURL(body, page); got != "https://cdn.example/vod/ep1/index.m3u8" {
+		t.Fatalf("player stream = %q", got)
+	}
+	// encrypt=1 percent, encrypt=2 base64(+percent) readings.
+	encoded := `<script>var player_aaaa={"url":"https%3A%2F%2Fcdn.example%2Fjn%2Findex.m3u8","encrypt":1}</script>`
+	if got := gimyPlayerStreamURL(encoded, page); got != "https://cdn.example/jn/index.m3u8" {
+		t.Fatalf("percent player stream = %q", got)
+	}
+	encoded = `<script>var player_aaaa={"url":"aHR0cHM6Ly9jZG4uZXhhbXBsZS9qbi9tb3ZpZS5tcDQ=","encrypt":"2"}</script>`
+	if got := gimyPlayerStreamURL(encoded, page); got != "https://cdn.example/jn/movie.mp4" {
+		t.Fatalf("base64 player stream = %q", got)
+	}
+	// Parser line: url is a code/page, never a direct stream, and
+	// a page m3u8 elsewhere must not pose as this episode.
+	parser := `<script>var player_aaaa={"url":"https://jx.example/?url=abc123","encrypt":0,"from":"parse"}</script>
+<script>var ad="https://ads.example/pre.m3u8"</script>`
+	if got := gimyPlayerStreamURL(parser, page); got != "" {
+		t.Fatalf("parser url accepted as stream: %q", got)
+	}
+	if !gimyHasPlayerConfig(parser) || gimyHasPlayerConfig(`<p>沒有播放器</p>`) {
+		t.Fatal("player config detection wrong")
+	}
+	if got := gimyPlayerStreamURL(`<p>沒有播放器</p>`, page); got != "" {
+		t.Fatalf("stream without player config = %q", got)
+	}
+}
+
+// Playback resolves every direct line up front: a primary line
+// whose playlist refuses falls to the next line inside prepare,
+// and when the primary works the other line still rides as a
+// media variant for segment-time fallback (Chen 2026-12-21:
+// gimyai播放失敗 with catalog/detail working).
+func TestResolveGimyMediaAcrossLines(t *testing.T) {
+	playlist := "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:5,\nseg1.ts\n#EXT-X-ENDLIST\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/play/"):
+			line := strings.Split(strings.TrimSuffix(r.URL.Path, ".html"), "-")[1]
+			fmt.Fprintf(w, `<script>var player_aaaa={"url":"http://%s/cdn/line%s/index.m3u8","encrypt":0,"url_next":"http://%s/cdn/next/index.m3u8"}</script>`,
+				r.Host, line, r.Host)
+		case r.URL.Path == "/cdn/line1/index.m3u8":
+			// Primary line refuses the playlist outright.
+			http.Error(w, "refused", http.StatusForbidden)
+		case strings.HasPrefix(r.URL.Path, "/cdn/"):
+			fmt.Fprint(w, playlist)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	original := gimyAIBaseURL
+	gimyAIBaseURL = server.URL
+	defer func() { gimyAIBaseURL = original }()
+
+	downloader := &Downloader{client: server.Client(), cfg: defaultConfig(),
+		providerHosts: map[string]string{}, limiter: newRequestLimiter(3, 0)}
+	task := Task{
+		DramaID: "gimyai:256503",
+		Chapter: Chapter{
+			ID: "gimyai:256503:1", Source: sourceGimyAI, Title: "第01集",
+			PlayLine:         "優質雲",
+			PageURL:          server.URL + "/play/256503-1-1.html",
+			PlaybackVariants: []string{server.URL + "/play/256503-2-1.html"},
+		},
+	}
+	media, err := downloader.resolveGeneralNewMedia(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(media.URL, "/cdn/line2/index.m3u8") {
+		t.Fatalf("media = %q, want line2 after line1 refusal", media.URL)
+	}
+	if strings.Contains(media.URL, "next") {
+		t.Fatalf("url_next leaked into playback: %q", media.URL)
+	}
+	for _, variant := range media.Variants {
+		if strings.Contains(variant.URL, "/cdn/next/") {
+			t.Fatalf("url_next leaked into variants: %+v", media.Variants)
+		}
+	}
+}
+
+// When the primary line works, the other line still rides as a
+// variant; and a CDN that refuses the play-page Referer but
+// accepts the site root resolves through the root-referer route.
+func TestResolveGimyMediaVariantsAndRootReferer(t *testing.T) {
+	playlist := "#EXTM3U\n#EXTINF:5,\nseg1.ts\n#EXT-X-ENDLIST\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/play/"):
+			line := strings.Split(strings.TrimSuffix(r.URL.Path, ".html"), "-")[1]
+			fmt.Fprintf(w, `<script>var player_aaaa={"url":"http://%s/cdn/line%s/index.m3u8","encrypt":0}</script>`,
+				r.Host, line)
+		case r.URL.Path == "/cdn/line1/index.m3u8":
+			if strings.Contains(r.Header.Get("Referer"), "/play/") {
+				http.Error(w, "bad referer", http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, playlist)
+		case strings.HasPrefix(r.URL.Path, "/cdn/"):
+			fmt.Fprint(w, playlist)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	original := gimyAIBaseURL
+	gimyAIBaseURL = server.URL
+	defer func() { gimyAIBaseURL = original }()
+
+	downloader := &Downloader{client: server.Client(), cfg: defaultConfig(),
+		providerHosts: map[string]string{}, limiter: newRequestLimiter(3, 0)}
+	media, err := downloader.resolveGeneralNewMedia(context.Background(), Task{
+		DramaID: "gimyai:256503",
+		Chapter: Chapter{
+			ID: "gimyai:256503:1", Source: sourceGimyAI, Title: "第01集",
+			PageURL:          server.URL + "/play/256503-1-1.html",
+			PlaybackVariants: []string{server.URL + "/play/256503-2-1.html"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(media.URL, "/cdn/line1/index.m3u8") ||
+		media.Referer != server.URL+"/" {
+		t.Fatalf("media = %q referer %q, want line1 via root referer",
+			media.URL, media.Referer)
+	}
+	foundLine2 := false
+	for _, variant := range media.Variants {
+		if strings.Contains(variant.URL, "/cdn/line2/index.m3u8") {
+			foundLine2 = true
+		}
+	}
+	if !foundLine2 {
+		t.Fatalf("line2 must ride as variant: %+v", media.Variants)
 	}
 }

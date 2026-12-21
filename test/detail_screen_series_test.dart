@@ -427,7 +427,6 @@ void main() {
       'kkys',
       'xykk',
       'ppnix',
-      'juchangtv',
       'gimyai',
     };
     for (final id in supported) {
