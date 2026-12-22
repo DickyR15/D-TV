@@ -1019,6 +1019,13 @@ void main() {
       'xo': ['xo'],
       'supjav': ['SupJav'],
       'jable': ['Jable'],
+      // Restricted audit 2026-12-22 group A: older advanced
+      // sources + restricted short drama.
+      'missav': ['MissAV', '全部'],
+      'ppp': ['ppp', '全部', '中國', '日本', '素人自拍', '日本片商'],
+      'madou': ['madou'],
+      'chaoliu': ['chaoliu', '全部'],
+      'huangju': ['劇果', '最新'],
     };
     for (final entry in restricted.entries) {
       for (final chip in entry.value) {
@@ -1034,6 +1041,14 @@ void main() {
         '',
         reason: '${entry.key} stored category must normalize away',
       );
+    }
+    // Group A legit main-section chips stay (2026-12-22).
+    for (final chip in ['今日熱門', '中文字幕', '最近更新', '無碼流出']) {
+      expect(suppressedCategoryChip('missav', chip), isFalse, reason: chip);
+    }
+    expect(suppressedCategoryChip('ppp', '最新上架'), isFalse);
+    for (final chip in ['中文字幕', '有碼 AV', '無碼 AV', '國產自拍']) {
+      expect(suppressedCategoryChip('chaoliu', chip), isFalse, reason: chip);
     }
     // Legit chips on other sources are untouched.
     expect(suppressedCategoryChip('supjav', '最新'), isFalse);

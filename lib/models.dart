@@ -545,6 +545,17 @@ String normalizedDramaCategory(String source, String category) {
   String compactId(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
   if (compactId(compact) == compactId(source)) return '';
+  // Restricted audit 2026-12-22 group A: Chinese station names
+  // stored as row categories normalize away the same way.
+  const stationNames = {
+    'huangju': {'劇果', '剧果'},
+    'yeguo': {'野果'},
+    'huangdou': {'黃豆', '黄豆'},
+    'huangguo-video': {'黃果影片', '黄果影片'},
+    'huangguoai': {'黃果AI', '黄果AI'},
+    'dsd': {'帝果'},
+  };
+  if (stationNames[source]?.contains(compact) ?? false) return '';
   if (source == '123av') {
     // Chen 2026-12-20: 趨勢 (今天/本週/本月) deleted, 最近添加
     // renamed 最近加入, and 業餘/無碼 subcategories merge into
@@ -703,6 +714,9 @@ String normalizedDramaCategory(String source, String category) {
       '本土國產',
       'FC2素人',
       '最新',
+      // Sort tabs live in 排序與篩選 (audit C), never chips.
+      '最新上架',
+      '最多觀看',
     },
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
   };

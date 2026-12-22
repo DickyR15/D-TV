@@ -220,19 +220,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   String get _category {
     final stored = _categorySelections[_group.id] ?? '';
-    // XMOREX has no 全部 chip (Chen 2026-12-21: top level is only
-    // 最近更新/無碼/素人）: an empty/legacy selection lands on
-    // 最近更新 instead of an unlabelled 全部 catalog.
-    if (stored.isEmpty &&
-        _group.sources.length == 1 &&
-        _group.sources.single.id == 'xmorex') {
-      return 'category:最近更新';
+    // Sources whose 全部 duplicated their default section have no
+    // 全部 chip (XMOREX Chen 2026-12-21; chaoliu/ppp/MissAV
+    // restricted audit 2026-12-22): an empty/legacy selection
+    // lands on the default section instead of an unlabelled
+    // 全部 catalog.
+    if (stored.isEmpty && _group.sources.length == 1) {
+      final fallback = switch (_group.sources.single.id) {
+        'xmorex' => 'category:最近更新',
+        'chaoliu' => 'category:中文字幕',
+        'ppp' => 'category:最新上架',
+        'missav' => 'category:最近更新',
+        _ => '',
+      };
+      if (fallback.isNotEmpty) return fallback;
     }
     return stored;
   }
 
-  bool get _isXMOREXCatalog =>
-      _group.sources.length == 1 && _group.sources.single.id == 'xmorex';
+  bool get _noAllChip =>
+      _group.sources.length == 1 &&
+      const {
+        'xmorex',
+        'chaoliu',
+        'ppp',
+        'missav',
+      }.contains(_group.sources.single.id);
+
   bool get _isDuoduoCatalog =>
       _group.sources.length == 1 && _group.sources.single.id == 'duoduo';
 
@@ -246,9 +260,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// Single-source catalog whose filters are remote (manifest presets,
   /// Duoduo's verified year/area/class, gimyai 類型/地區/年份
-  /// — Chen 2026-12-21 — and XMOREX 素人/無碼 plus
-  /// sex8zy zone subcategories — Chen 2026-12-21): selections are
-  /// sent to the host and changing them reloads the catalog.
+  /// — Chen 2026-12-21 — XMOREX 素人/無碼 plus sex8zy zone
+  /// subcategories — Chen 2026-12-21 — and 123AV 業餘/無碼
+  /// subcategories plus rou site sort, audit B 2026-12-22):
+  /// selections are sent to the host and changing them reloads
+  /// the catalog.
   String get _remoteFilterSource => _manifestFilterSource.isNotEmpty
       ? _manifestFilterSource
       : _isDuoduoCatalog
@@ -259,6 +275,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               'maple',
               'xmorex',
               'sex8zy',
+              // Restricted audit 2026-12-22: panel selections
+              // reload the catalog from the host.
+              'missav',
+              'ppp',
+              'madou',
+              'dsd',
+              'yeguo',
+              'huangju',
+              '123av',
+              'rou',
             }.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
@@ -272,6 +298,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             'hongguo',
             'hanxiaoquan',
             'ikanbot',
+            // No evidenced site filter parameter; 類型/年份
+            // derive from loaded rows (restricted audit
+            // 2026-12-22).
+            'huangdou',
+            'huangguoai',
           }.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
@@ -303,7 +334,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<CatalogCategory> get _displayCategories => [
     // XMOREX top level is only 最近更新/無碼/素人 (Chen
     // 2026-12-21): no 全部 chip duplicating 最近更新.
-    if (!_isXMOREXCatalog) CatalogCategory.all,
+    if (!_noAllChip) CatalogCategory.all,
     if (_group.id == 'hongguo')
       const CatalogCategory(_recommendationCategory, '推薦'),
     ..._categories.where((entry) => entry.id.isNotEmpty),

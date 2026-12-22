@@ -101,6 +101,19 @@ func nativeCatalogKey(source, category string) string {
 	if category != "" && category == newSourceDefaultCategory(source) {
 		category = ""
 	}
+	// Older restricted sources alias their default section the same
+	// way （全部 and the section chip are one catalog, one cache
+	// entry): MissAV/ppp 最近更新/最新上架 (new), chaoliu 中文字幕.
+	switch source {
+	case sourceMissAV, sourcePPP:
+		if category == "new" {
+			category = ""
+		}
+	case sourceChaoliu:
+		if category == "chinese" {
+			category = ""
+		}
+	}
 	if category != "" {
 		return source + "|" + category
 	}
@@ -214,34 +227,47 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 			}
 		}
 		return all, nil
-	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceSupJav, source91Porna:
 		return append(all, parseExtraAdultCategories(source)...), nil
+	case sourcePPP:
+		// No 全部 chip: it duplicated 最新上架 (/new/). The
+		// /categories/<slug> region/type listings live in
+		// 排序與篩選 (Chen 2026-12-22 restricted audit).
+		return []nativeCategory{{ID: "new", Name: "最新上架"}}, nil
+	case sourceMadou:
+		// Studio listings are subcategories: 排序與篩選 廠牌,
+		// never 31 chips (the first also read as the station
+		// name). 全部 is the site homepage catalog.
+		return all, nil
 	case sourceChaoliu:
-		return append(all, chaoliuCategories...), nil
+		// No 全部 chip: it duplicated 中文字幕, the default
+		// section. Chips are the site sections in order.
+		return append([]nativeCategory{}, chaoliuCategories...), nil
 	case sourceMissAV:
-		engine.mu.Lock()
-		cached := append([]nativeCategory{}, engine.categoryOptions[source]...)
-		engine.mu.Unlock()
-		if len(cached) > 1 && !force {
-			return cached, nil
-		}
-		categories, err := engine.downloader.fetchAdultCategories(ctx, source)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, categories...)
-		engine.mu.Lock()
-		if engine.categoryOptions == nil {
-			engine.categoryOptions = map[string][]nativeCategory{}
-		}
-		engine.categoryOptions[source] = all
-		engine.writeCatalogDiskLocked()
-		engine.mu.Unlock()
+		// Main sections chip; the dynamic genre list (up to
+		// 200) is 排序與篩選 類型, never chips. No 全部 chip:
+		// it duplicated 最近更新 (/cn/new).
+		return adultProviderCategories(sourceMissAV), nil
+	case sourceYeguo:
+		// The site's video_filter dimensions are panel
+		// groups, not flattened chips; 全部 is the
+		// unfiltered explore catalog.
 		return all, nil
 	}
 	engine.mu.Lock()
 	cached := append([]nativeCategory{}, engine.categoryOptions[source]...)
 	engine.mu.Unlock()
+	if source == sourceHuangju {
+		// 最新 moved to 排序與篩選 排序 (2026-12-22); a menu
+		// cached by an older build must not resurrect its chip.
+		kept := cached[:0]
+		for _, category := range cached {
+			if category.ID != huangjuNewestCategory {
+				kept = append(kept, category)
+			}
+		}
+		cached = kept
+	}
 	if len(cached) > 1 && !force {
 		return cached, nil
 	}
@@ -266,12 +292,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 	case sourceHuangju:
 		var categories []nativeCategory
 		categories, err = d.fetchHuangjuCategories(ctx)
-		if err == nil {
-			all = append(all, categories...)
-		}
-	case sourceYeguo:
-		var categories []nativeCategory
-		categories, err = d.fetchYeguoCategories(ctx)
 		if err == nil {
 			all = append(all, categories...)
 		}
@@ -317,7 +337,10 @@ func parseHuangguoVideoCategories(body string) []nativeCategory {
 	for _, match := range categoryAnchorPattern.FindAllStringSubmatch(body, -1) {
 		href := html.UnescapeString(extractAttr("<a "+match[1]+">", "href"))
 		address, err := url.Parse(href)
-		if err != nil || address.Path != "" && strings.TrimRight(address.Path, "/") != "/videos" {
+		// External anchors must never become chips: only the
+		// site's own /videos category links count.
+		if err != nil || address.Host != "" && strings.ToLower(address.Hostname()) != "huangguo.video" && !strings.HasSuffix(strings.ToLower(address.Hostname()), ".huangguo.video") ||
+			address.Path != "" && strings.TrimRight(address.Path, "/") != "/videos" {
 			continue
 		}
 		id := address.Query().Get("category")

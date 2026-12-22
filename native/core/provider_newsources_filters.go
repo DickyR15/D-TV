@@ -5,6 +5,19 @@ package core
 // 視頻一到五區）, their site subcategories live in the filter
 // panel, never in the chip row and never as work cards.
 //
+// Audit B (2026-12-22) adds the two restricted sources whose
+// panel was missing entirely: 123AV 業餘/無碼 subcategories
+// (the same site-nav dropdown entries the merged big-category
+// catalog already aggregates; picking one loads only that
+// subcategory's listing) and rou's site sort （時間/觀看/點贊 =
+// order=createdAt/viewCount/likeCount; createdAt is already the
+// production 全部 order, the other two keys are from a public
+// rou parser — provisional until Chen's device confirms the
+// ordering actually changes). 7MMTV gets no group: its genre
+// （影片類別） ids per section and maker listing shapes are not
+// evidenced completely enough to offer without inventing
+// options, so it keeps the generic local sort only.
+//
 // sex8zy subcategory MacCMS type ids were verified live
 // 2026-12-21 against the sex8zy1.com navigation (each zone lists
 // exactly these seven; 小說專區 is excluded per Chen). Labels are
@@ -106,13 +119,52 @@ func xmorexSubcategoryPairs(subs []newSourceSubcategory) [][2]string {
 	return pairs
 }
 
+func av123SubcategoryPairs(subs []av123Subcategory) [][2]string {
+	pairs := make([][2]string, 0, len(subs))
+	for _, sub := range subs {
+		pairs = append(pairs, [2]string{sub.slug, sub.name})
+	}
+	return pairs
+}
+
 // newSourceFilterGroups returns the 排序與篩選 groups for one
 // category. XMOREX: the selected big category's subcategories
 // （最近更新 offers both groups, since it is the landing catalog).
 // sex8zy: the selected zone's seven subcategories; 全部 offers
 // every zone's group so a subcategory can be picked directly.
+// 123AV: 業餘/無碼 subcategories under their big category, both
+// under 全部； other chips offer none, so a panel pick can never
+// be silently ignored by a catalog it does not apply to.
+// rou: the site sort on every chip （全部 and each tag listing
+// take the same order parameter).
 func newSourceFilterGroups(source, category string) []catalogFilterGroup {
 	switch canonicalProviderSource(source) {
+	case sourceAV123:
+		amateur := newSourceFilterGroup("amateur-sub", "業餘子分類",
+			av123SubcategoryPairs(av123AmateurSubcategories)...)
+		uncensored := newSourceFilterGroup("uncensored-sub", "無碼子分類",
+			av123SubcategoryPairs(av123UncensoredSubcategories)...)
+		switch normalizeAV123Category(category) {
+		case "amateur":
+			return []catalogFilterGroup{amateur}
+		case "uncensored":
+			return []catalogFilterGroup{uncensored}
+		case "":
+			return []catalogFilterGroup{amateur, uncensored}
+		}
+		return nil
+	case sourceRou:
+		// Site sort tabs 時間/觀看/點贊 (order=createdAt/
+		// viewCount/likeCount): 排序與篩選 options, never
+		// chips. 時間 is the default order （全部 already
+		// loads order=createdAt in production).
+		return []catalogFilterGroup{
+			{ID: "sort", Name: "排序", Options: []catalogFilterOption{
+				{ID: "", Name: "時間"},
+				{ID: "viewCount", Name: "觀看"},
+				{ID: "likeCount", Name: "點贊"},
+			}},
+		}
 	case sourceXMOREX:
 		amateur := newSourceFilterGroup("amateur-sub", "素人子分類",
 			xmorexSubcategoryPairs(xmorexAmateurSubcategories)...)
@@ -325,6 +377,104 @@ func (d *Downloader) xmorexSubcategoryPath(ctx context.Context, key string) stri
 func xmorexSortSelection(filters map[string]string) string {
 	switch strings.TrimSpace(filters["sort"]) {
 	case "bw", "mv", "tf", "lg":
+		return strings.TrimSpace(filters["sort"])
+	}
+	return ""
+}
+
+// av123SubcategorySelection returns the picked 123AV subcategory
+// (parent big category, slug) for the selected chip. A stale
+// selection from the other big category never hijacks this
+// catalog: 業餘 only applies its own subcategories, 無碼 only
+// its own, and 全部 either. Chips without a group （熱門/最近加入/
+// 有碼/無碼洩露） apply none.
+func av123SubcategorySelection(category string, filters map[string]string) (string, string) {
+	switch normalizeAV123Category(category) {
+	case "amateur":
+		return "amateur", strings.TrimSpace(filters["amateur-sub"])
+	case "uncensored":
+		return "uncensored", strings.TrimSpace(filters["uncensored-sub"])
+	case "":
+		if value := strings.TrimSpace(filters["amateur-sub"]); value != "" {
+			return "amateur", value
+		}
+		return "uncensored", strings.TrimSpace(filters["uncensored-sub"])
+	}
+	return "", ""
+}
+
+// parseAV123NavSubcategoryPaths extracts one listing path per
+// subcategory slug from site navigation HTML (anchor text = the
+// subcategory name), with the same acceptance rules as the
+// merged-catalog nav parse: same-site /tw/… listings only,
+// never /tw/v/ detail pages or external hosts.
+func parseAV123NavSubcategoryPaths(body string) map[string]string {
+	byKey := map[string]string{}
+	for _, subs := range [][]av123Subcategory{
+		av123AmateurSubcategories, av123UncensoredSubcategories,
+	} {
+		for _, sub := range subs {
+			for _, key := range sub.keys {
+				byKey[key] = sub.slug
+			}
+		}
+	}
+	found := map[string]string{}
+	for _, m := range av123AnchorPattern.FindAllStringSubmatch(body, -1) {
+		href := strings.TrimSpace(adultAttribute("<a "+m[1]+">", "href"))
+		text := av123NavKey(adultClean(av123TagStripPattern.ReplaceAllString(m[2], " ")))
+		slug, ok := byKey[text]
+		if !ok || found[slug] != "" {
+			continue
+		}
+		parsed, err := url.Parse(href)
+		if err != nil || (parsed.Host != "" && parsed.Host != "123av.com") ||
+			!strings.HasPrefix(parsed.Path, "/tw/") ||
+			strings.HasPrefix(parsed.Path, "/tw/v/") ||
+			parsed.Path == "/tw" || parsed.Path == "/tw/" {
+			continue
+		}
+		found[slug] = parsed.Path
+	}
+	return found
+}
+
+var (
+	av123SubNavMu      sync.Mutex
+	av123SubNavPaths   map[string]string
+	av123SubNavFetched time.Time
+)
+
+// av123SubcategoryPath resolves a picked subcategory slug to its
+// listing path: the site navigation's own path when it could be
+// read (cached 30m), otherwise the /tw/tags/<slug> shape the
+// merged catalog's fallback already uses.
+func (d *Downloader) av123SubcategoryPath(ctx context.Context, slug string) string {
+	av123SubNavMu.Lock()
+	cached, fetched := av123SubNavPaths, av123SubNavFetched
+	av123SubNavMu.Unlock()
+	if cached == nil || time.Since(fetched) > 30*time.Minute {
+		if body, _, err := d.fetchNewSourceText(ctx, sourceAV123,
+			av123BaseURL+"/tw", av123BaseURL+"/tw"); err == nil {
+			if parsed := parseAV123NavSubcategoryPaths(body); len(parsed) > 0 {
+				cached = parsed
+				av123SubNavMu.Lock()
+				av123SubNavPaths, av123SubNavFetched = parsed, time.Now()
+				av123SubNavMu.Unlock()
+			}
+		}
+	}
+	if path := cached[slug]; path != "" {
+		return path
+	}
+	return "/tw/tags/" + slug
+}
+
+// rouSortSelection returns the validated site sort order value
+// ("" = 時間， the createdAt default order).
+func rouSortSelection(filters map[string]string) string {
+	switch strings.TrimSpace(filters["sort"]) {
+	case "viewCount", "likeCount":
 		return strings.TrimSpace(filters["sort"])
 	}
 	return ""

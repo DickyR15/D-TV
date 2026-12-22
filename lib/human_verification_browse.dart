@@ -262,6 +262,10 @@ bool isVerificationCatalogCard(
     '官方電報群',
     '成人直播',
     '標籤找a片',
+    // 5lxtv sort tabs (audit C, live 2026-12-22): 排序與篩選
+    // options, never work cards.
+    '最新上架',
+    '最多觀看',
     // huaduys main categories and subcategories harvested as
     // posterless cards (Chen 2026-12-21 screenshot: 中字無碼/
     // 中字有碼/步兵無碼/騎兵有碼/糖心Vlog/國產傳媒/國產精品/
@@ -2751,6 +2755,9 @@ bool verificationIsNonCategoryLabel(String name) {
         '最新a片',
         '中文字幕a片',
         '手指插入',
+        // 5lxtv sort tabs (audit C): panel options, never chips.
+        '最新上架',
+        '最多觀看',
         // huaduys subcategories are 排序與篩選 options, never
         // chips (Chen 2026-12-21), trad + simplified.
         '中字無碼',
@@ -3836,16 +3843,22 @@ List<(String, List<HumanVerificationCategory>)> verificationXoFilterGroups(
     if (row is! Map) continue;
     final group = '${row['group'] ?? ''}'.trim();
     if (!groupOrder.contains(group)) continue;
-    final name = '${row['name'] ?? ''}'
+    var name = '${row['name'] ?? ''}'
         .trim()
         .replaceAll(RegExp(r'\s+'), ' ')
         .replaceAll(RegExp(r'[\s(（]*[\d,]+\s*(部影片|部|個|个)?[)）]?\s*$'), '')
         .trim();
+    // Display 動漫， never 動畫 (exact name only, audit C).
+    if (name == '動畫' || name == '动画' || name == '动漫') name = '動漫';
     final url = '${row['url'] ?? ''}'.trim();
     if (name.isEmpty || name.length > 24) continue;
     if (verificationIsNonCategoryLabel(name)) continue;
     if (!verificationIsCategoryUrl(config, url)) continue;
-    if (!seen.add('$group|$name|$url')) continue;
+    // One option per subcategory name inside a group: a repeat
+    // harvest under a variant address must not duplicate it
+    // (the same name under two different groups stays, as the
+    // site lists it in both).
+    if (!seen.add('$group|$name')) continue;
     byGroup
         .putIfAbsent(group, () => [])
         .add(HumanVerificationCategory(name, url));
@@ -3909,6 +3922,139 @@ List<(String, List<HumanVerificationCategory>)> verificationGetavFilterGroups(
           if (found[label] != null) found[label]!,
       ],
     ),
+  ];
+}
+
+/// 5lxtv 排序與篩選 (audit C, live-verified 2026-12-22): every
+/// category listing carries 最新上架 (the plain listing) /
+/// 最多觀看 (?sort=views) sort tabs — verified on /uncensored,
+/// where ?sort=views reorders by view count. The tabs are sort
+/// options, never chips or work cards. Harvested tab links win;
+/// when the harvest missed them, the verified shape is rebuilt
+/// from the selected category's own listing address (same-site
+/// category paths only — the ?sort=views shape on sibling
+/// categories is provisional until Chen's device confirms).
+/// Picking an option loads that exact sorted listing.
+List<(String, List<HumanVerificationCategory>)> verification5lxtvFilterGroups(
+  HumanVerificationConfig config,
+  List<dynamic> rows, {
+  String selectedCategoryUrl = '',
+}) {
+  const sortLabels = ['最新上架', '最多觀看'];
+  final selected = Uri.tryParse(selectedCategoryUrl);
+  final categoryPaths = {
+    for (final category in config.categories)
+      Uri.tryParse(category.url)?.path ?? '',
+  }..remove('');
+  final found = <String, HumanVerificationCategory>{};
+  for (final row in rows) {
+    if (row is! Map) continue;
+    final name = '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), '');
+    final url = '${row['url'] ?? ''}'.trim();
+    if (!sortLabels.contains(name) || found.containsKey(name)) continue;
+    if (url.isEmpty || !verificationIsSourceUrl(config, url)) continue;
+    final uri = Uri.tryParse(url);
+    if (uri == null || !categoryPaths.contains(uri.path)) continue;
+    // The tab must sort the selected category, not another one.
+    if (selected != null &&
+        selected.path.isNotEmpty &&
+        uri.path != selected.path) {
+      continue;
+    }
+    final sort = uri.queryParameters['sort'];
+    if (name == '最多觀看' && sort != 'views') continue;
+    if (name == '最新上架' && sort != null && sort.isNotEmpty) continue;
+    found[name] = HumanVerificationCategory(name, url);
+  }
+  if (found.length < sortLabels.length &&
+      selected != null &&
+      categoryPaths.contains(selected.path)) {
+    final base = selected
+        .replace(queryParameters: const {})
+        .toString()
+        .replaceFirst(RegExp(r'\?$'), '');
+    found.putIfAbsent('最新上架', () => HumanVerificationCategory('最新上架', base));
+    found.putIfAbsent(
+      '最多觀看',
+      () => HumanVerificationCategory('最多觀看', '$base?sort=views'),
+    );
+  }
+  if (found.isEmpty) return const [];
+  return [
+    (
+      '排序',
+      [
+        for (final label in sortLabels)
+          if (found[label] != null) found[label]!,
+      ],
+    ),
+  ];
+}
+
+/// javrate 排序與篩選 (audit C): chips stay the six nav
+/// categories; the site's sort listings （最多人看…) and its
+/// 熱門標籤/類型 hashtags belong to the panel, never to chips
+/// or work cards (Chen spec). Harvest-only, like GetAV: an
+/// option exists only when the site's own link was harvested
+/// on the source host — no label or URL is invented, so a page
+/// without those links yields no panel (provisional until
+/// Chen's device harvest confirms the shapes). Tag options
+/// keep site order, dedupe by name, and the panel's long-list
+/// collapse (first 24 + 展開全部） covers a long hashtag row.
+/// Picking an option loads that exact listing.
+List<(String, List<HumanVerificationCategory>)> verificationJavrateFilterGroups(
+  HumanVerificationConfig config,
+  List<dynamic> rows, {
+  String selectedCategoryUrl = '',
+}) {
+  const sortLabels = ['最多人看', '最多觀看', '熱門', '熱門A片', '評分最高', '最高評分', '最多收藏'];
+  final sorts = <String, HumanVerificationCategory>{};
+  final tags = <HumanVerificationCategory>[];
+  final seenTags = <String>{};
+  for (final row in rows) {
+    if (row is! Map) continue;
+    var name = '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final url = '${row['url'] ?? ''}'.trim();
+    if (url.isEmpty || !verificationIsSourceUrl(config, url)) continue;
+    final uri = Uri.tryParse(url);
+    if (uri == null) continue;
+    final path = uri.path.toLowerCase();
+    // Detail/actress/index addresses are never panel options.
+    if (path.contains('/movie/detail/') ||
+        path.contains('/actor/') ||
+        path == '/' ||
+        path.isEmpty) {
+      continue;
+    }
+    final compact = name.replaceAll(' ', '');
+    if (sortLabels.contains(compact)) {
+      sorts.putIfAbsent(compact, () => HumanVerificationCategory(compact, url));
+      continue;
+    }
+    final isTagLink =
+        name.startsWith('#') ||
+        RegExp(r'/(tags?|keywords?|genre|type)/').hasMatch(path);
+    if (!isTagLink) continue;
+    name = name.replaceFirst(RegExp(r'^#\s*'), '').trim();
+    // Display 動漫， never 動畫 (exact name only).
+    if (name == '動畫' || name == '动画' || name == '动漫') name = '動漫';
+    if (name.isEmpty || name.length > 24) continue;
+    if (verificationIsNonCategoryLabel(name)) continue;
+    if (!seenTags.add(name)) continue;
+    tags.add(HumanVerificationCategory(name, url));
+  }
+  return [
+    if (sorts.isNotEmpty)
+      (
+        '排序',
+        [
+          if (selectedCategoryUrl.isNotEmpty)
+            HumanVerificationCategory('全部', selectedCategoryUrl),
+          for (final label in sortLabels)
+            if (sorts[label] != null) sorts[label]!,
+        ],
+      ),
+    if (tags.isNotEmpty) ('標籤', tags),
   ];
 }
 
@@ -7163,7 +7309,8 @@ const _extractCardsJs = r"""
       '無碼a片','日本a片','國產av','av女優','av女優選片',
       '全部av女優','女優選片','分類找片','最多人看',
       '無碼破解','最新a片','中文字幕a片','手指插入','a片廠商',
-      '官方電報群','成人直播','標籤找a片','無字幕','无字幕','國產',
+      '官方電報群','成人直播','標籤找a片','最新上架','最多觀看',
+      '無字幕','无字幕','國產',
       '国产','動漫','动漫','動畫','动画','歐美','欧美','中字無碼',
       '中字无码','中字有碼','中字有码','步兵無碼','步兵无码',
       '騎兵有碼','骑兵有码','糖心vlog','國產傳媒','国产传媒',
@@ -7268,8 +7415,12 @@ const _extractCardsJs = r"""
       // categories=4 on device. Dart's label allowlist keeps
       // sort-menu labels out of chips and routes them to
       // 排序與篩選 instead.
-      const getavHost = /(^|\.)getav\.net$/i.test(location.hostname);
-      if (!getavHost &&
+      // 5lxtv sort tabs ride ?sort=views and javrate sort
+      // listings may carry a sort query too (audit C): those
+      // rows feed 排序與篩選 in Dart, never chips.
+      const sortHost = /(^|\.)(getav\.net|5lxtv\.com|javrate\.com)$/i
+        .test(location.hostname);
+      if (!sortHost &&
           [...u.searchParams.keys()].some(k => /sort/i.test(k))) return;
       path = u.pathname;
       search = u.search.toLowerCase();
@@ -7300,7 +7451,13 @@ const _extractCardsJs = r"""
     // for the 排序與篩選 panel; Dart label allowlists keep them
     // out of the chip row and the card grid.
     const macShow = /\/(vod\/show(\/|$)|vodshow\/)/i.test(path);
-    if (!strictShape && !inNav && !listingShape && !macType && !macShow) return;
+    // javrate hashtag/tag listings are 排序與篩選 options
+    // (audit C); harvest them by shape even outside nav
+    // containers — Dart re-validates label and host.
+    const tagShape = /(^|\.)javrate\.com$/i.test(location.hostname) &&
+        /\/(tags?|keywords?|genre|type)\//i.test(path);
+    if (!strictShape && !inNav && !listingShape && !macType && !macShow &&
+        !tagShape) return;
     if (path === '/') return;
     const heading = a.querySelector('h6, h5, h4, [class*=title]');
     const name = clean(heading && heading.textContent) ||
@@ -10686,22 +10843,41 @@ class _HumanVerificationCatalogViewState
         _ppnixFilters,
         verificationPpnixFilterOptions(rows),
       );
-    } else if (widget.sourceId == 'getav' || widget.sourceId == 'supjav') {
+    } else if (const {
+      'getav',
+      'supjav',
+      '5lxtv',
+      'javrate',
+    }.contains(widget.sourceId)) {
       final selected = verificationResolveCategory(
         _categories,
         _selectedCategory,
       );
-      final groups = widget.sourceId == 'getav'
-          ? verificationGetavFilterGroups(
-              widget.config,
-              rows,
-              selectedCategoryUrl: selected.url,
-            )
-          : verificationSupjavFilterGroups(
-              widget.config,
-              rows,
-              selectedCategoryUrl: selected.url,
-            );
+      // 5lxtv 最新上架/最多觀看 sort tabs and javrate sort/tag
+      // links are 排序與篩選 options (audit C), harvested beside
+      // the chips exactly like GetAV's sort links.
+      final groups = switch (widget.sourceId) {
+        'getav' => verificationGetavFilterGroups(
+          widget.config,
+          rows,
+          selectedCategoryUrl: selected.url,
+        ),
+        '5lxtv' => verification5lxtvFilterGroups(
+          widget.config,
+          rows,
+          selectedCategoryUrl: selected.url,
+        ),
+        'javrate' => verificationJavrateFilterGroups(
+          widget.config,
+          rows,
+          selectedCategoryUrl: selected.url,
+        ),
+        _ => verificationSupjavFilterGroups(
+          widget.config,
+          rows,
+          selectedCategoryUrl: selected.url,
+        ),
+      };
       // Same guard as huaduys: an extraction of the SAME
       // category that harvested no sort links must not blank a
       // panel that was already correct; a category switch
@@ -10818,8 +10994,12 @@ class _HumanVerificationCatalogViewState
       return;
     }
     if (widget.sourceId == 'xo' && _filterGroups.isEmpty) {
+      // Await the index harvest (bounded poll inside) instead of
+      // opening an empty sheet that never rebuilds when the
+      // subcategories arrive (audit C routing check).
       _siteCategoriesFetched = false;
-      unawaited(_fetchSiteCategoriesOnce());
+      await _fetchSiteCategoriesOnce();
+      if (!mounted) return;
     }
     // xo group chip (Chen 2026-12-22): the panel shows only
     // that group's subcategories; the 排序與篩選 button shows
@@ -10849,6 +11029,11 @@ class _HumanVerificationCatalogViewState
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text('排序與篩選', style: Theme.of(context).textTheme.titleMedium),
+                if (visibleGroups.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Text('正在讀取站方篩選選項…'),
+                  ),
                 for (final (group, options) in visibleGroups) ...[
                   const SizedBox(height: 14),
                   Text(group, style: Theme.of(context).textTheme.labelLarge),
@@ -15687,6 +15872,8 @@ class _HumanVerificationCatalogViewState
                     widget.sourceId == 'gimyai' ||
                     ((widget.sourceId == 'huaduys' ||
                             widget.sourceId == 'getav' ||
+                            widget.sourceId == '5lxtv' ||
+                            widget.sourceId == 'javrate' ||
                             widget.sourceId == 'supjav' ||
                             widget.sourceId == 'xo') &&
                         _filterGroups.isNotEmpty)

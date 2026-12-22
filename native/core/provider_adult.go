@@ -83,7 +83,14 @@ func adultCategoryURL(source, category string) (string, error) {
 		!validAdultProviderCategory(source, category) {
 		return "", errors.New("片源分類無效")
 	}
-	if category == "" { return base + "/cn/new", nil }
+	if category == "" || category == "new" { return base + "/cn/new", nil }
+	switch category {
+	case "today-hot", "weekly-hot", "monthly-hot", "release":
+		// Main sections live at /cn/<slug>; only genre slugs
+		// (including the chinese-subtitle/uncensored-leak
+		// sections) live under /cn/genres/.
+		return base + "/cn/" + url.PathEscape(category), nil
+	}
 	return base + "/cn/genres/" + url.PathEscape(category), nil
 }
 
@@ -730,7 +737,17 @@ func adultCatalogHasMorePages(body string, page, parsedItemCount int) bool {
 }
 
 func (d *Downloader) fetchAdultCatalog(ctx context.Context, source string, page int, category, query string) ([]Drama, bool, error) {
+	return d.fetchAdultCatalogFiltered(ctx, source, page, category, query, nil)
+}
+
+// fetchAdultCatalogFiltered applies the 排序與篩選 selection: a
+// MissAV genre / ppp category / madou studio pick replaces the
+// chip category for this load (the site serves one listing).
+func (d *Downloader) fetchAdultCatalogFiltered(ctx context.Context, source string, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
 	source = canonicalProviderSource(source)
+	if query == "" {
+		category = restrictedFilterSelection(source, category, filters)
+	}
 	if source != sourceMissAV { return d.fetchExtraAdultCatalog(ctx, source, page, category, query) }
 	if page < 1 || page > 100000 {
 		return nil, false, errors.New("目錄頁碼無效")

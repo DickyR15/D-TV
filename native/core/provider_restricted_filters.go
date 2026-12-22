@@ -1,0 +1,221 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"strings"
+)
+
+// Restricted-source sort/filter panel groups (Chen 2026-12-22: every
+// 限制級 source, including the older advanced sources and the
+// restricted short-drama sources, gets the same chip/panel audit as
+// the new restricted sources). Main categories chip; subcategories,
+// type/region and sort live in 排序與篩選 and selecting one really
+// reloads the catalog through nativeCatalog's filter routing.
+//
+// Evidence grades: group shapes below come from the providers' own
+// evidenced routes/parsers (provisional site taxonomy), not from a
+// fresh site-navigation confirmation, except 帝果's homepage
+// sections. Nothing here invents a parameter the provider code does
+// not already evidence, except 帝果's MacCMS show/by sort route,
+// which its pagination parser already accepts.
+
+func isRestrictedFilterSource(source string) bool {
+	switch canonicalProviderSource(source) {
+	case sourceMissAV, sourcePPP, sourceMadou, sourceDSD, sourceYeguo, sourceHuangju:
+		return true
+	}
+	return false
+}
+
+func restrictedFilterGroup(id, name string, pairs ...[2]string) catalogFilterGroup {
+	options := []catalogFilterOption{{ID: "", Name: "全部"}}
+	for _, pair := range pairs {
+		options = append(options, catalogFilterOption{ID: pair[0], Name: pair[1]})
+	}
+	return catalogFilterGroup{ID: id, Name: name, Options: options}
+}
+
+func restrictedCategoryPairs(categories []nativeCategory) [][2]string {
+	pairs := make([][2]string, 0, len(categories))
+	for _, category := range categories {
+		pairs = append(pairs, [2]string{category.ID, category.Name})
+	}
+	return pairs
+}
+
+// pppFilterCategories are the site's /categories/<slug> listings:
+// region listings first, then type listings, in the order the
+// provider registry already carried them as chips. They are one
+// panel group because the site serves one listing at a time;
+// two groups would let the panel hold a region and a type the
+// catalog cannot combine.
+func pppFilterCategories() []nativeCategory {
+	var categories []nativeCategory
+	for _, category := range extraAdultCategoriesFor(sourcePPP) {
+		if category.ID == "new" {
+			continue
+		}
+		categories = append(categories, category)
+	}
+	return categories
+}
+
+// restrictedFilterGroups returns the panel groups for one source.
+// MissAV genres and 野果 filter fields are fetched from the site
+// (dynamic, long lists collapse in the panel); the rest are the
+// provider registries' evidenced listings.
+func (engine *nativeEngine) restrictedFilterGroups(ctx context.Context, source string) ([]catalogFilterGroup, error) {
+	switch canonicalProviderSource(source) {
+	case sourceMissAV:
+		genres, err := engine.missAVGenres(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// 中文字幕/無碼流出 already chip as main sections; the
+		// panel must not offer the same catalog a second time.
+		var pairs [][2]string
+		for _, genre := range genres {
+			if genre.ID == "chinese-subtitle" || genre.ID == "uncensored-leak" {
+				continue
+			}
+			pairs = append(pairs, [2]string{genre.ID, genre.Name})
+		}
+		return []catalogFilterGroup{restrictedFilterGroup("genre", "類型", pairs...)}, nil
+	case sourcePPP:
+		return []catalogFilterGroup{
+			restrictedFilterGroup("category", "地區與類型", restrictedCategoryPairs(pppFilterCategories())...),
+		}, nil
+	case sourceMadou:
+		return []catalogFilterGroup{
+			restrictedFilterGroup("studio", "廠牌", restrictedCategoryPairs(extraAdultCategoriesFor(sourceMadou))...),
+		}, nil
+	case sourceDSD:
+		return []catalogFilterGroup{{
+			ID:   "sort",
+			Name: "排序",
+			Options: []catalogFilterOption{
+				{ID: "", Name: "預設"},
+				{ID: "time", Name: "最新"},
+				{ID: "hits", Name: "熱門"},
+				{ID: "score", Name: "評分"},
+			},
+		}}, nil
+	case sourceYeguo:
+		return engine.downloader.fetchYeguoFilterGroups(ctx)
+	case sourceHuangju:
+		return []catalogFilterGroup{{
+			ID:   "sort",
+			Name: "排序",
+			Options: []catalogFilterOption{
+				{ID: "", Name: "熱門"},
+				{ID: "new", Name: "最新"},
+			},
+		}}, nil
+	}
+	return nil, errors.New("請選擇有效的片源")
+}
+
+// missAVGenres caches the dynamic genre list beside (never inside)
+// the chip menu cache, so panel fetches cannot resurrect genre
+// chips.
+func (engine *nativeEngine) missAVGenres(ctx context.Context) ([]nativeCategory, error) {
+	const cacheKey = sourceMissAV + "|genres"
+	engine.mu.Lock()
+	cached := append([]nativeCategory{}, engine.categoryOptions[cacheKey]...)
+	engine.mu.Unlock()
+	if len(cached) > 0 {
+		return cached, nil
+	}
+	genres, err := engine.downloader.fetchAdultCategories(ctx, sourceMissAV)
+	if err != nil {
+		return nil, err
+	}
+	engine.mu.Lock()
+	if engine.categoryOptions == nil {
+		engine.categoryOptions = map[string][]nativeCategory{}
+	}
+	engine.categoryOptions[cacheKey] = genres
+	engine.mu.Unlock()
+	return genres, nil
+}
+
+// validRestrictedFilters accepts only selections the panel itself
+// offers (dynamic groups validate by shape: MissAV genre slugs,
+// 野果 field values); anything else never reaches a URL.
+func validRestrictedFilters(source string, filters map[string]string) bool {
+	if len(filters) > 8 {
+		return false
+	}
+	for key, value := range filters {
+		if value == "" {
+			continue
+		}
+		switch canonicalProviderSource(source) {
+		case sourceMissAV:
+			if key != "genre" || !adultSlugPattern.MatchString(value) ||
+				value == "chinese-subtitle" || value == "uncensored-leak" {
+				return false
+			}
+			for _, main := range adultProviderCategories(sourceMissAV) {
+				if value == main.ID {
+					return false
+				}
+			}
+		case sourcePPP:
+			if key != "category" {
+				return false
+			}
+			found := false
+			for _, category := range pppFilterCategories() {
+				if value == category.ID {
+					found = true
+				}
+			}
+			if !found {
+				return false
+			}
+		case sourceMadou:
+			if key != "studio" || !extraAdultValidCategory(sourceMadou, value) || value == "0" {
+				return false
+			}
+		case sourceDSD:
+			if key != "sort" || value != "time" && value != "hits" && value != "score" {
+				return false
+			}
+		case sourceYeguo:
+			if !validYeguoCategory(key + ":" + value) {
+				return false
+			}
+		case sourceHuangju:
+			if key != "sort" || value != "new" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// restrictedFilterSelection folds a panel selection into the
+// category the catalog fetch should load, for sources whose panel
+// picks one of the site's listings (MissAV genre, ppp category,
+// madou studio). The chip category stays the fallback.
+func restrictedFilterSelection(source, category string, filters map[string]string) string {
+	switch canonicalProviderSource(source) {
+	case sourceMissAV:
+		if genre := strings.TrimSpace(filters["genre"]); genre != "" {
+			return genre
+		}
+	case sourcePPP:
+		if selected := strings.TrimSpace(filters["category"]); selected != "" {
+			return selected
+		}
+	case sourceMadou:
+		if studio := strings.TrimSpace(filters["studio"]); studio != "" {
+			return studio
+		}
+	}
+	return category
+}

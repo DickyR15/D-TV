@@ -815,15 +815,29 @@ func nativeDispatch(input nativeInput) (any, error) {
 		if source == sourceDuoduo {
 			return map[string]any{"items": duoduoFilterGroups()}, nil
 		}
-		if source == sourceXMOREX || source == sourceSex8zy {
+		if source == sourceXMOREX || source == sourceSex8zy ||
+			source == sourceAV123 || source == sourceRou {
 			// XMOREX 素人/無碼 and sex8zy zone subcategories for
-			// the 排序與篩選 panel (Chen 2026-12-21); they are
-			// never chips or work cards.
+			// the 排序與篩選 panel (Chen 2026-12-21), plus
+			// 123AV 業餘/無碼 subcategories and rou site sort
+			// (audit B 2026-12-22); they are never chips or
+			// work cards.
 			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
 				return nil, errors.New("內容分類無效")
 			}
 			return map[string]any{"items": newSourceFilterGroups(
 				source, strings.TrimSpace(input.Category))}, nil
+		}
+		if isRestrictedFilterSource(source) {
+			// Older restricted sources (MissAV/ppp/madou/帝果）
+			// and restricted short drama （野果/劇果） panel
+			// groups (Chen 2026-12-22): subcategories, type/
+			// region, studio, filter dimensions and sort.
+			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
+				return nil, errors.New("內容分類無效")
+			}
+			groups, err := engine.restrictedFilterGroups(ctx, source)
+			return map[string]any{"items": groups}, err
 		}
 		if isGeneralNewSource(source) {
 			// gimyai 類型/地區/年份/排序 groups for the
@@ -935,7 +949,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		}
 	}
 	newSourceFilters := map[string]string{}
-	if (source == sourceXMOREX || source == sourceSex8zy) && query == "" {
+	if (source == sourceXMOREX || source == sourceSex8zy ||
+		source == sourceAV123 || source == sourceRou) && query == "" {
 		for key, value := range input.Filters {
 			if strings.TrimSpace(value) != "" {
 				newSourceFilters[key] = strings.TrimSpace(value)
@@ -956,6 +971,17 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			return nativeCatalogResult{}, errors.New(generalNewName(source) + "篩選選項無效")
 		}
 	}
+	restrictedFilters := map[string]string{}
+	if isRestrictedFilterSource(source) && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				restrictedFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validRestrictedFilters(source, restrictedFilters) {
+			return nativeCatalogResult{}, errors.New("排序與篩選選項無效")
+		}
+	}
 	duoduoFilters := map[string]string{}
 	if source == sourceDuoduo && query == "" {
 		for key, value := range input.Filters {
@@ -970,7 +996,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	bypassUnsortedDuoduoCache :=
 		source == sourceDuoduo && query == "" && (duoduoSort != "hits" || len(duoduoFilters) > 0) ||
 			len(manifestFilters) > 0 || len(generalFilters) > 0 ||
-		len(newSourceFilters) > 0
+		len(newSourceFilters) > 0 || len(restrictedFilters) > 0
 	if query == "" && !bypassUnsortedDuoduoCache {
 		if retried, err := engine.retryCatalogSave(); retried {
 			cached := engine.nativeCached(cacheKey)
@@ -1219,11 +1245,11 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	case sourceHuangguoAI:
 		items, result.HasMore, err = d.fetchHuangguoAICatalogPage(ctx, page, category)
 	case sourceHuangju:
-		items, result.HasMore, err = d.fetchHuangjuCatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchHuangjuCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
 	case sourceYeguo:
-		items, result.HasMore, err = d.fetchYeguoCatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchYeguoCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
 	case sourceDSD:
-		items, result.HasMore, err = d.fetchDSDCatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchDSDCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
 	case sourceDuoduo:
 		items, result.HasMore, err = d.fetchDuoduoCatalogFiltered(ctx, page, category, "", duoduoFilters, duoduoSort)
 	case sourceHanxiaoquan:
@@ -1235,7 +1261,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		items, result.HasMore, err = d.fetchNewSourceCatalogFiltered(ctx, source, page, category, "", newSourceFilters)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
-		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
+		items, result.HasMore, err = d.fetchAdultCatalogFiltered(ctx, source, page, category, "", restrictedFilters)
 	case sourceIkanBot:
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
 	case sourceJable:

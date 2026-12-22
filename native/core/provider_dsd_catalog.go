@@ -254,14 +254,22 @@ func (d *Downloader) dsdPageLimit(category string) (int, bool) {
 	return limit.pages, found && time.Since(limit.updatedAt) < 15*time.Minute
 }
 
+// fetchDSDPage loads one category page; sortBy is the panel 排序
+// selection (MacCMS show/by route: time/hits/score), empty for the
+// default type listing.
 func (d *Downloader) fetchDSDPage(ctx context.Context, page int, category nativeCategory, query string) ([]Drama, bool, error) {
+	return d.fetchDSDPageSorted(ctx, page, category, query, "")
+}
+
+func (d *Downloader) fetchDSDPageSorted(ctx context.Context, page int, category nativeCategory, query, sortBy string) ([]Drama, bool, error) {
+	limitKey := category.ID + "|" + sortBy
 	if query == "" && page > 1 {
-		limit, known := d.dsdPageLimit(category.ID)
+		limit, known := d.dsdPageLimit(limitKey)
 		if !known {
-			if _, _, err := d.fetchDSDPage(ctx, 1, category, ""); err != nil {
+			if _, _, err := d.fetchDSDPageSorted(ctx, 1, category, "", sortBy); err != nil {
 				return nil, false, err
 			}
-			limit, known = d.dsdPageLimit(category.ID)
+			limit, known = d.dsdPageLimit(limitKey)
 		}
 		if known && page > limit {
 			return []Drama{}, false, nil
@@ -269,6 +277,9 @@ func (d *Downloader) fetchDSDPage(ctx context.Context, page int, category native
 	}
 	site := d.providerBaseURL(sourceDSD)
 	address := fmt.Sprintf("%s/index.php/vod/type/id/%s/page/%d.html", site, category.ID, page)
+	if sortBy != "" {
+		address = fmt.Sprintf("%s/index.php/vod/show/id/%s/by/%s/page/%d.html", site, category.ID, sortBy, page)
+	}
 	if query != "" {
 		address = site + "/index.php/vod/search.html?" + url.Values{"wd": {query}, "page": {strconv.Itoa(page)}}.Encode()
 	}
@@ -296,13 +307,24 @@ func (d *Downloader) fetchDSDPage(ctx context.Context, page int, category native
 		if state.limits == nil {
 			state.limits = map[string]dsdPageLimit{}
 		}
-		state.limits[category.ID] = dsdPageLimit{pages: pages, updatedAt: time.Now()}
+		state.limits[limitKey] = dsdPageLimit{pages: pages, updatedAt: time.Now()}
 		state.mu.Unlock()
 	}
 	return items, pages > page, nil
 }
 
 func (d *Downloader) fetchDSDCatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
+	return d.fetchDSDCatalogPageFiltered(ctx, page, category, query, nil)
+}
+
+func (d *Downloader) fetchDSDCatalogPageFiltered(ctx context.Context, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
+	sortBy := ""
+	if query == "" {
+		switch filters["sort"] {
+		case "time", "hits", "score":
+			sortBy = filters["sort"]
+		}
+	}
 	if page < 1 || page > 1000000 || len(query) > 1024 || category != "" && !webProviderNumericID.MatchString(category) {
 		return nil, false, errors.New("帝果目錄查詢參數無效")
 	}
@@ -316,7 +338,7 @@ func (d *Downloader) fetchDSDCatalogPage(ctx context.Context, page int, category
 	if category != "" {
 		for _, item := range categories {
 			if item.ID == category {
-				return d.fetchDSDPage(ctx, page, item, "")
+				return d.fetchDSDPageSorted(ctx, page, item, "", sortBy)
 			}
 		}
 		return nil, false, errors.New("帝果分類已變更，請重新整理分類")
@@ -340,7 +362,7 @@ func (d *Downloader) fetchDSDCatalogPage(ctx context.Context, page int, category
 				results[index].err = ctx.Err()
 				return
 			}
-			results[index].items, results[index].more, results[index].err = d.fetchDSDPage(ctx, page, category, "")
+			results[index].items, results[index].more, results[index].err = d.fetchDSDPageSorted(ctx, page, category, "", sortBy)
 		}(index, category)
 	}
 	group.Wait()

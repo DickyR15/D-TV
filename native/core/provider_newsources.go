@@ -715,7 +715,8 @@ func (d *Downloader) fetchNewSourceCatalog(ctx context.Context, source string, p
 }
 
 // fetchNewSourceCatalogFiltered additionally applies the 排序與篩選
-// subcategory selection (XMOREX/sex8zy, Chen 2026-12-21). A
+// subcategory/sort selection (XMOREX/sex8zy Chen 2026-12-21,
+// 123AV/rou audit B 2026-12-22). A
 // picked subcategory loads its own listing instead of the big
 // category's; selections are validated against the panel's own
 // options before any URL is built.
@@ -730,6 +731,21 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 	switch source {
 	case sourceAV123:
 		category = normalizeAV123Category(category)
+		if query == "" {
+			if _, sub := av123SubcategorySelection(category, filters); sub != "" {
+				// 排序與篩選 subcategory （業餘/無碼 dropdowns,
+				// audit B 2026-12-22): only that subcategory's
+				// own listing, resolved from the site
+				// navigation when readable, instead of the
+				// merged big-category catalog.
+				address = av123BaseURL + d.av123SubcategoryPath(ctx, sub)
+				if page > 1 {
+					address += "?page=" + strconv.Itoa(page)
+				}
+				referer = av123BaseURL + "/tw"
+				break
+			}
+		}
 		if query == "" && len(av123Subcategories(category)) > 0 {
 			// 業餘/無碼 big categories merge their subcategory
 			// listings; there is no single complete listing URL.
@@ -762,12 +778,19 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 		address = fmt.Sprintf("%s/zh/%s_list/all/%d.html", sevenMMBaseURL, category, page)
 		referer = sevenMMBaseURL + "/zh/"
 	case sourceRou:
+		// Site sort （時間/觀看/點贊， audit B 2026-12-22) rides
+		// the same order parameter on the 全部 listing and on
+		// each tag listing; search keeps the site default.
+		order := rouSortSelection(filters)
+		if order == "" {
+			order = "createdAt"
+		}
 		if query != "" {
 			address = fmt.Sprintf("%s/search?q=%s&page=%d", rouBaseURL, url.QueryEscape(query), page)
 		} else if category != "" {
-			address = fmt.Sprintf("%s/t/%s?page=%d", rouBaseURL, url.PathEscape(category), page)
+			address = fmt.Sprintf("%s/t/%s?order=%s&page=%d", rouBaseURL, url.PathEscape(category), order, page)
 		} else {
-			address = fmt.Sprintf("%s/v?order=createdAt&page=%d", rouBaseURL, page)
+			address = fmt.Sprintf("%s/v?order=%s&page=%d", rouBaseURL, order, page)
 		}
 		referer = rouBaseURL + "/home"
 	case sourceXMOREX:

@@ -2856,6 +2856,18 @@ void main() {
       ]);
       // No window tabs harvested: no panel is invented.
       expect(verificationSupjavFilterGroups(config, const []), isEmpty);
+      // Chinese window labels land in the panel too (audit B
+      // 2026-12-22: 今日/本週/本月 tabs).
+      final zhGroups = verificationSupjavFilterGroups(config, [
+        {'name': '今日', 'url': 'https://supjav.com/zh/popular/day'},
+        {'name': '本週', 'url': 'https://supjav.com/zh/popular/week'},
+        {'name': '本月', 'url': 'https://supjav.com/zh/popular/month'},
+      ]);
+      expect(zhGroups.single.$2.map((c) => c.name).toList(), [
+        '今日',
+        '本週',
+        '本月',
+      ]);
     });
 
     test('partial menu harvest supplements the seed, no duplicate chip', () {

@@ -78,7 +78,14 @@ bool suppressedCategoryChip(String source, String displayName) {
     // deleted, 最近添加 renamed 最近加入 (Chen 2026-12-20/21);
     // these names only arrive from old caches/selections and must
     // not reappear as chips. 全部 = /tw/all.
-    '123av': {'最新', '趨勢', '今天', '本週', '本月', '最近添加', '新發布'},
+    // 123AV 業餘/無碼 subcategory names live in 排序與篩選
+    // (audit B 2026-12-22), never as chips.
+    '123av': {
+      '最新', '趨勢', '今天', '本週', '本月', '最近添加', '新發布',
+      'SIRO', 'LUXU', '200GANA', 'PRESTIGE', 'ORECO', 'S-CUTE',
+      'ARA', '390JAC', 'FC2', 'HEYZO', '1pondo', 'Caribbeancom',
+      '10musume', 'Pacopacomama', 'Tokyo Hot', 'XXX-AV',
+    },
     'hsck123': {'國產新片', '国产新片'},
     // XMOREX (Chen 2026-12-21): top level is only 最近更新/無碼/
     // 素人; 無碼流出 and the 素人/無碼 subcategory names live in
@@ -158,8 +165,27 @@ bool suppressedCategoryChip(String source, String displayName) {
       'FC2素人',
       '最新',
       '短劇',
+      // Sort tabs live in 排序與篩選 (audit C), never chips.
+      '最新上架',
+      '最多觀看',
     },
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
+    // Restricted audit 2026-12-22: subcategories/sort moved to
+    // 排序與篩選 must not resurrect as chips from old caches or
+    // stored selections; 全部 duplicated the default section on
+    // chaoliu/ppp/MissAV.
+    'chaoliu': {'全部'},
+    'ppp': {
+      '全部', '中國', '日本', '台灣', '韓國', '香港', '東南亞', '素人自拍',
+      '角色扮演', '直播主', '第一人稱', '中國成人影片', '日本片商',
+    },
+    'missav': {'全部'},
+    'huangju': {'劇果', '剧果', '最新'},
+    'yeguo': {'野果', '短劇', '短剧'},
+    'huangdou': {'黃豆', '黄豆'},
+    'huangguo-video': {'黃果影片', '黄果影片', 'video', 'series'},
+    'huangguoai': {'黃果 AI', '黄果 AI', '黃果AI', '黄果AI'},
+    'dsd': {'帝果'},
   };
   if (defaultCatalogChips[source]?.contains(displayName) ?? false) {
     return true;
@@ -548,6 +574,19 @@ class CatalogBrowser {
       'ppnix',
       'gimyai',
       'maple',
+      // Restricted audit 2026-12-22: fixed native menus (or a
+      // single 全部）; row categories （站名/短劇/video/series/…)
+      // must never add chips beside the menu.
+      'missav',
+      'ppp',
+      'madou',
+      'chaoliu',
+      'dsd',
+      'huangguo-video',
+      'huangguoai',
+      'yeguo',
+      'huangdou',
+      'huangju',
     };
     final names = <String>{
       for (final source in group.sources)

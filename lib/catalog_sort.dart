@@ -62,6 +62,40 @@ class CatalogView {
     },
   );
 
+  /// Applies one panel pick. Subcategory groups of one source
+  /// are mutually exclusive listings, not combinable dimensions:
+  /// XMOREX 素人/無碼， 123AV 業餘/無碼 and the sex8zy zone
+  /// groups each load a single subcategory catalog, so picking
+  /// in one group clears the sibling groups — otherwise the
+  /// earlier stored pick kept winning host-side precedence and
+  /// the new pick silently changed nothing (audit B
+  /// 2026-12-22). Combinable dimensions （類型/地區/年份/排序）
+  /// are untouched.
+  CatalogView withPanelFilter(String source, String groupId, String value) {
+    const exclusiveGroups = {
+      'xmorex': {'amateur-sub', 'uncensored-sub'},
+      '123av': {'amateur-sub', 'uncensored-sub'},
+    };
+    final exclusive = exclusiveGroups[source];
+    final isSex8zyZone = source == 'sex8zy' && groupId.startsWith('sub-');
+    if ((exclusive == null || !exclusive.contains(groupId)) &&
+        !isSex8zyZone) {
+      return withRemoteFilter(source, groupId, value);
+    }
+    var next = this;
+    for (final key in remoteFilters.keys.toList()) {
+      if (!key.startsWith('$source:')) continue;
+      final other = key.substring(source.length + 1);
+      if (other == groupId) continue;
+      if (isSex8zyZone
+          ? other.startsWith('sub-')
+          : exclusive!.contains(other)) {
+        next = next.withRemoteFilter(source, other, '');
+      }
+    }
+    return next.withRemoteFilter(source, groupId, value);
+  }
+
   CatalogView copyWith({
     CatalogSort? sort,
     CatalogSort? duoduoSort,
@@ -350,7 +384,9 @@ String catalogSortButtonTooltip(
 /// Local filter groups derived from loaded rows for native sources
 /// whose site offers no usable remote filter (hanxiaoquan's sort/year
 /// is behind a browser-verification wall, ikanbot has none, hongguo
-/// keeps its 1.0.7 native category path). Groups appear only when the
+/// keeps its 1.0.7 native category path, 黃豆/黃果 AI have no
+/// evidenced site filter parameter). Long groups are not truncated:
+/// the panel collapses them to the first 24 plus 展開全部. Groups appear only when the
 /// loaded metadata actually carries the dimension: 年份 from the
 /// online date, 類型 from tags. Selection lives in
 /// CatalogView.remoteFilters keyed 'source:localYear'/'source:localTag'
@@ -381,7 +417,7 @@ List<CatalogFilterGroup> localFilterGroups(Iterable<Drama> input) {
     groups.add(
       CatalogFilterGroup('localTag', '類型', [
         const CatalogFilterOption('', '全部'),
-        for (final entry in frequentTags.take(24))
+        for (final entry in frequentTags)
           CatalogFilterOption(entry.key, entry.key),
       ]),
     );
@@ -391,7 +427,7 @@ List<CatalogFilterGroup> localFilterGroups(Iterable<Drama> input) {
     groups.add(
       CatalogFilterGroup('localYear', '年份', [
         const CatalogFilterOption('', '全部'),
-        for (final year in sorted.take(30))
+        for (final year in sorted)
           CatalogFilterOption('$year', '$year'),
       ]),
     );

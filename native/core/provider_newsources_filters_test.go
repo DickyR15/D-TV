@@ -199,6 +199,126 @@ func TestParseXMOREXCardCoverShapes(t *testing.T) {
 	}
 }
 
+// 123AV 業餘/無碼 subcategories in 排序與篩選 (audit B
+// 2026-12-22): the site-nav dropdown entries in site order,
+// offered under their big category and both under 全部； chips
+// without a group offer none so a pick is never silently
+// ignored. 趨勢/新發布 stay deleted.
+func TestAV123FilterGroups(t *testing.T) {
+	amateur := newSourceFilterGroups(sourceAV123, "amateur")
+	if len(amateur) != 1 || amateur[0].ID != "amateur-sub" {
+		t.Fatalf("123av amateur groups = %+v", amateur)
+	}
+	wantAmateur := []string{"全部", "SIRO", "LUXU", "200GANA", "PRESTIGE", "ORECO", "S-CUTE", "ARA", "390JAC"}
+	if len(amateur[0].Options) != len(wantAmateur) {
+		t.Fatalf("123av amateur options = %+v", amateur[0].Options)
+	}
+	for i, name := range wantAmateur {
+		if amateur[0].Options[i].Name != name {
+			t.Fatalf("123av amateur option[%d] = %+v, want %q", i, amateur[0].Options[i], name)
+		}
+	}
+	uncensored := newSourceFilterGroups(sourceAV123, "uncensored")
+	wantUncensored := []string{"全部", "FC2", "HEYZO", "1pondo", "Caribbeancom", "10musume", "Pacopacomama", "Tokyo Hot", "XXX-AV"}
+	if len(uncensored) != 1 || uncensored[0].ID != "uncensored-sub" ||
+		len(uncensored[0].Options) != len(wantUncensored) {
+		t.Fatalf("123av uncensored groups = %+v", uncensored)
+	}
+	for i, name := range wantUncensored {
+		if uncensored[0].Options[i].Name != name {
+			t.Fatalf("123av uncensored option[%d] = %+v, want %q", i, uncensored[0].Options[i], name)
+		}
+	}
+	if groups := newSourceFilterGroups(sourceAV123, ""); len(groups) != 2 {
+		t.Fatalf("123av 全部 groups = %+v", groups)
+	}
+	for _, category := range []string{"hot", "recent", "censored", "uncensored-leaked"} {
+		if groups := newSourceFilterGroups(sourceAV123, category); len(groups) != 0 {
+			t.Fatalf("123av %s must offer no panel group: %+v", category, groups)
+		}
+	}
+	if !validNewSourceFilters(sourceAV123, map[string]string{"amateur-sub": "siro"}) ||
+		!validNewSourceFilters(sourceAV123, map[string]string{"uncensored-sub": "tokyohot"}) ||
+		validNewSourceFilters(sourceAV123, map[string]string{"amateur-sub": "fc2"}) ||
+		validNewSourceFilters(sourceAV123, map[string]string{"sort": "hot"}) ||
+		validNewSourceFilters(sourceAV123, map[string]string{"amateur-sub": "../etc"}) {
+		t.Fatal("123av filter validation wrong")
+	}
+	// A stale pick from the other big category never hijacks
+	// this catalog; 全部 applies either.
+	if parent, sub := av123SubcategorySelection("amateur",
+		map[string]string{"amateur-sub": "gana", "uncensored-sub": "fc2"}); parent != "amateur" || sub != "gana" {
+		t.Fatalf("123av selection = %q %q", parent, sub)
+	}
+	if _, sub := av123SubcategorySelection("hot",
+		map[string]string{"amateur-sub": "siro"}); sub != "" {
+		t.Fatalf("123av stale selection hijacked 熱門: %q", sub)
+	}
+	if parent, sub := av123SubcategorySelection("",
+		map[string]string{"uncensored-sub": "heyzo"}); parent != "uncensored" || sub != "heyzo" {
+		t.Fatalf("123av 全部 selection = %q %q", parent, sub)
+	}
+}
+
+// 123AV subcategory paths come from the site's own navigation;
+// detail/external links never qualify.
+func TestParseAV123NavSubcategoryPaths(t *testing.T) {
+	body := `<nav><a href="/tw/tags/siro">SIRO</a>` +
+		`<a href="https://123av.com/tw/tags/fc2">FC2</a>` +
+		`<a href="/tw/v/abc-123">HEYZO</a>` +
+		`<a href="https://evil.example/tw/tags/luxu">LUXU</a>` +
+		`<a href="/tw/uncensored">無碼</a></nav>`
+	found := parseAV123NavSubcategoryPaths(body)
+	if found["siro"] != "/tw/tags/siro" || found["fc2"] != "/tw/tags/fc2" {
+		t.Fatalf("123av nav paths = %+v", found)
+	}
+	if found["heyzo"] != "" || found["luxu"] != "" {
+		t.Fatalf("123av nav accepted detail/external path: %+v", found)
+	}
+}
+
+// rou site sort in 排序與篩選 (audit B 2026-12-22): 時間
+// (default) / 觀看 / 點贊 on every chip, strictly validated.
+func TestRouFilterGroups(t *testing.T) {
+	for _, category := range []string{"", "國產AV", "OnlyFans"} {
+		groups := newSourceFilterGroups(sourceRou, category)
+		if len(groups) != 1 || groups[0].ID != "sort" ||
+			len(groups[0].Options) != 3 {
+			t.Fatalf("rou %q groups = %+v", category, groups)
+		}
+		want := []catalogFilterOption{
+			{ID: "", Name: "時間"},
+			{ID: "viewCount", Name: "觀看"},
+			{ID: "likeCount", Name: "點贊"},
+		}
+		for i := range want {
+			if groups[0].Options[i] != want[i] {
+				t.Fatalf("rou option[%d] = %+v, want %+v", i, groups[0].Options[i], want[i])
+			}
+		}
+	}
+	if !validNewSourceFilters(sourceRou, map[string]string{"sort": "viewCount"}) ||
+		!validNewSourceFilters(sourceRou, map[string]string{"sort": "likeCount"}) ||
+		validNewSourceFilters(sourceRou, map[string]string{"sort": "createdAt"}) ||
+		validNewSourceFilters(sourceRou, map[string]string{"amateur-sub": "siro"}) {
+		t.Fatal("rou filter validation wrong")
+	}
+	if got := rouSortSelection(map[string]string{"sort": "likeCount"}); got != "likeCount" {
+		t.Fatalf("rou sort selection = %q", got)
+	}
+	if got := rouSortSelection(map[string]string{"sort": "bogus"}); got != "" {
+		t.Fatalf("rou bogus sort must fall back to 時間: %q", got)
+	}
+	// 7MMTV offers no invented panel group (genre ids not
+	// evidenced); validation therefore rejects any filter.
+	if groups := newSourceFilterGroups(source7MMTV, "chinese"); len(groups) != 0 {
+		t.Fatalf("7mmtv groups = %+v", groups)
+	}
+	if validNewSourceFilters(source7MMTV, map[string]string{"sort": "hot"}) {
+		t.Fatal("7mmtv must reject panel filters it does not offer")
+	}
+}
+
 // Cover Referer for the new restricted / verification sources is
 // the detail page, not the homepage (hotlink policy).
 func TestNewSourceCoverRefererIsDetail(t *testing.T) {

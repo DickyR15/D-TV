@@ -159,7 +159,7 @@ Future<CatalogView?> chooseCatalogView(
         break;
       }
       if (option == null) continue;
-      view = view.withRemoteFilter(filterSource, group.id, option.id);
+      view = view.withPanelFilter(filterSource, group.id, option.id);
       return view;
     }
   }
@@ -263,7 +263,7 @@ Future<CatalogView?> chooseCatalogView(
                                 option.id,
                         onSelected: (_) => Navigator.pop(
                           context,
-                          selected.withRemoteFilter(
+                          selected.withPanelFilter(
                             filterSource,
                             group.id,
                             option.id,

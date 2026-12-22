@@ -125,8 +125,10 @@ func (d *Downloader) fetchHuangjuCategories(ctx context.Context) ([]nativeCatego
 	if !valid || len(rows) > 300 {
 		return nil, errors.New("劇果分類資料格式無效")
 	}
-	categories := []nativeCategory{{ID: huangjuNewestCategory, Name: "最新"}}
-	seen := map[string]bool{huangjuNewestCategory: true}
+	// 最新 is a sort, not a category: it lives in 排序與篩選
+	// (Chen 2026-12-22); 全部 (sort=hot) plus site categories chip.
+	var categories []nativeCategory
+	seen := map[string]bool{}
 	for _, entry := range rows {
 		row, _ := entry.(map[string]any)
 		id, name := mapString(row, "slug"), mapString(row, "name")
@@ -143,6 +145,12 @@ func (d *Downloader) fetchHuangjuCategories(ctx context.Context) ([]nativeCatego
 }
 
 func (d *Downloader) fetchHuangjuCatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
+	return d.fetchHuangjuCatalogPageFiltered(ctx, page, category, query, nil)
+}
+
+// fetchHuangjuCatalogPageFiltered applies the panel 排序 selection
+// (hot default / new) alongside any chip category.
+func (d *Downloader) fetchHuangjuCatalogPageFiltered(ctx context.Context, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
 	if page < 1 || page > 1000000 || len(query) > 1024 || !validNativeCategory(sourceHuangju, category) {
 		return nil, false, errors.New("劇果目錄查詢參數無效")
 	}
@@ -151,11 +159,19 @@ func (d *Downloader) fetchHuangjuCatalogPage(ctx context.Context, page int, cate
 	case query != "":
 		values.Set("q", query)
 	case category == huangjuNewestCategory:
+		// Legacy 最新 chip selection from an older build.
 		values.Set("sort", "new")
 	case category == "":
-		values.Set("sort", "hot")
+		if filters["sort"] == "new" {
+			values.Set("sort", "new")
+		} else {
+			values.Set("sort", "hot")
+		}
 	default:
 		values.Set("category", category)
+		if filters["sort"] == "new" {
+			values.Set("sort", "new")
+		}
 	}
 	response, err := d.huangjuClient().get(ctx, "/dramas", values, 4<<20)
 	if err != nil {

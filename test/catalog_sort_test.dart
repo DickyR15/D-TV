@@ -453,6 +453,33 @@ void main() {
       ),
     );
     expect(byYear.map((drama) => drama.id), ['hongguo:3']);
+    // Long local groups are not truncated at 24/30: the panel
+    // collapses to the first 24 plus 展開全部 (2026-12-22).
+    final manyRows = [
+      for (var i = 0; i < 40; i++)
+        Drama(
+          id: 'huangdou:$i',
+          source: 'huangdou',
+          title: '劇$i',
+          onlineDate: '${1980 + i}-01-01',
+          tags: ['類型${i % 30}'],
+        ),
+      for (var i = 40; i < 70; i++)
+        Drama(
+          id: 'huangdou:$i',
+          source: 'huangdou',
+          title: '劇$i',
+          onlineDate: '2025-01-01',
+          tags: ['類型${i % 30}'],
+        ),
+    ];
+    final manyGroups = localFilterGroups(manyRows);
+    final tagGroup = manyGroups.firstWhere((group) => group.id == 'localTag');
+    final yearGroup = manyGroups.firstWhere(
+      (group) => group.id == 'localYear',
+    );
+    expect(tagGroup.options.length, 31);
+    expect(yearGroup.options.length, greaterThan(31));
     // Bare rows (ikanbot cards) offer no local groups.
     expect(
       localFilterGroups(const [
@@ -460,5 +487,47 @@ void main() {
       ]),
       isEmpty,
     );
+  });
+
+  test('panel subcategory picks clear sibling groups, dimensions combine', () {
+    // XMOREX/123AV 素人・業餘 vs 無碼 and sex8zy zone groups are
+    // single-listing picks: the newest pick must win instead of
+    // the earlier stored one (audit B 2026-12-22).
+    const xmorex = CatalogView(
+      remoteFilters: {'xmorex:uncensored-sub': 'fc2', 'xmorex:sort': 'mv'},
+    );
+    final picked = xmorex.withPanelFilter('xmorex', 'amateur-sub', 'siro');
+    expect(picked.filtersFor('xmorex'), {
+      'sort': 'mv',
+      'amateur-sub': 'siro',
+    });
+    const av123 = CatalogView(
+      remoteFilters: {'123av:amateur-sub': 'siro'},
+    );
+    expect(
+      av123.withPanelFilter('123av', 'uncensored-sub', 'heyzo').filtersFor(
+        '123av',
+      ),
+      {'uncensored-sub': 'heyzo'},
+    );
+    const sex8zy = CatalogView(remoteFilters: {'sex8zy:sub-1': '54'});
+    expect(
+      sex8zy.withPanelFilter('sex8zy', 'sub-90', '97').filtersFor('sex8zy'),
+      {'sub-90': '97'},
+    );
+    // Combinable dimensions （類型/地區/年份/排序） never clear
+    // each other, and rou's single sort group just replaces.
+    const gimyai = CatalogView(
+      remoteFilters: {'gimyai:genre': '13', 'gimyai:area': '韓國'},
+    );
+    expect(
+      gimyai.withPanelFilter('gimyai', 'year', '2026').filtersFor('gimyai'),
+      {'genre': '13', 'area': '韓國', 'year': '2026'},
+    );
+    const rou = CatalogView(remoteFilters: {'rou:sort': 'viewCount'});
+    expect(rou.withPanelFilter('rou', 'sort', 'likeCount').filtersFor('rou'), {
+      'sort': 'likeCount',
+    });
+    expect(rou.withPanelFilter('rou', 'sort', '').filtersFor('rou'), isEmpty);
   });
 }

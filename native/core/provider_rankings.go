@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -318,12 +317,17 @@ func (d *Downloader) fetchCatalogRankingPage(ctx context.Context, board rankingB
 	category := board.path
 	if board.Source == sourceYeguo && category == "recommend" {
 		category = ""
-		categories, err := d.fetchYeguoCategories(ctx)
+		groups, err := d.fetchYeguoFilterGroups(ctx)
 		if err == nil {
-			for _, item := range categories {
-				if strings.HasPrefix(item.ID, "recommend:") {
-					category = item.ID
-					break
+			for _, group := range groups {
+				if group.ID != "recommend" {
+					continue
+				}
+				for _, option := range group.Options {
+					if option.ID != "" {
+						category = "recommend:" + option.ID
+						break
+					}
 				}
 			}
 		}
