@@ -579,6 +579,76 @@ void main() {
     },
   );
 
+  // Chen #2993 (Windows): gimyai劇迷 detail showed a manual
+  // 播放線路 picker. Lines are automatic fallback only: no
+  // picker, every episode visible even when the per-episode
+  // playLine varies by whichever line listed it, and 共N集 is
+  // the loaded list itself.
+  testWidgets('gimyai hides line picker and keeps every episode', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const drama = Drama(
+      id: 'gimyai:12345',
+      source: 'gimyai',
+      sourceId: '12345',
+      title: '範例劇',
+      episodes: 14,
+      category: '電視劇',
+    );
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [
+        for (var episode = 1; episode <= 12; episode++)
+          Episode({
+            'id': 'gimyai:12345:$episode',
+            'title': '第$episode集',
+            'currentEpisode': episode,
+            'playLine': episode <= 10 ? '高清雲' : '清晰雲',
+            'pageUrl': 'https://gimyai.tw/play/12345-1-$episode.html',
+            'playbackVariants': [
+              '清晰雲\thttps://gimyai.tw/play/12345-2-$episode.html',
+            ],
+          }, episode),
+      ],
+    );
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      AppLayout(
+        television: true,
+        formFactor: FormFactor.television,
+        child: MaterialApp(
+          home: DetailScreen(
+            drama: drama,
+            repository: repository,
+            store: store,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('播放線路'), findsNothing);
+    expect(find.text('高清雲'), findsNothing);
+    expect(find.text('清晰雲'), findsNothing);
+    for (var episode = 1; episode <= 12; episode++) {
+      expect(
+        find.byKey(ValueKey('episode-$episode')),
+        findsOneWidget,
+        reason: 'episode $episode must stay visible across lines',
+      );
+    }
+    expect(find.textContaining('共 12 集'), findsWidgets);
+    expect(find.textContaining('共 14 集'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   test('maple merge: placeholder poster and movie label yield', () {
     const placeholder =
         'https://8maple.st/template/mytheme/statics/img/load.jpg';

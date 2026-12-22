@@ -344,15 +344,23 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Description == "" {
 		fresh.Description = previous.Description
 	}
-	// XMOREX: the fresh row's cover is authoritative and the
-	// previous cover/candidates never resurrect (#2985). An
+	// XMOREX/GetAV/5lxtv: the fresh row's cover is
+	// authoritative and the previous cover/candidates never
+	// resurrect (#2985/#2993, mirroring the Dart merge). An
 	// empty fresh cover is poster binding deliberately dropping
 	// unprovable/shared artwork; refilling it from the persisted
 	// catalog cache (pre-fix wrong/shared posters) undid the
 	// bind on every refresh, and appending the old cover as a
 	// candidate let it resurface on primary load failure.
-	xmorexAuthoritative := canonicalProviderSource(fresh.Source) == sourceXMOREX ||
-		canonicalProviderSource(previous.Source) == sourceXMOREX
+	strictCover := func(source string) bool {
+		switch canonicalProviderSource(source) {
+		case sourceXMOREX, sourceGetAV, source5lxtv:
+			return true
+		}
+		return false
+	}
+	xmorexAuthoritative := strictCover(fresh.Source) ||
+		strictCover(previous.Source)
 	if !xmorexAuthoritative {
 		// A placeholder/logo cover (lazy-load src, og:image
 		// artwork) never overwrites a real poster, mirroring
@@ -433,6 +441,25 @@ func nativeGenericCategory(category string) bool {
 	return false
 }
 
+// gimyLastCatalog returns the last complete gimyai listing for
+// display after a failed update (Chen #2993): items exactly as
+// last saved (never spliced with the failed fetch), not fresh,
+// retryable (HasMore), with the failure as its warning. False
+// when no complete listing was ever saved.
+func (engine *nativeEngine) gimyLastCatalog(cacheKey, warning string) (nativeCatalogResult, bool) {
+	cached := engine.nativeCached(cacheKey)
+	if len(cached.Items) == 0 {
+		return nativeCatalogResult{}, false
+	}
+	cached.Warning = joinNativeWarnings(warning, "暫時顯示上次內容，可重試")
+	if cached.saveError != nil {
+		cached.Warning = joinNativeWarnings(cached.Warning, cached.saveError.Error())
+	}
+	cached.Fresh = false
+	cached.HasMore = true
+	return cached, true
+}
+
 func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalogResult) error {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
@@ -450,6 +477,33 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	// refresh reintroduced stale rows carrying pre-fix
 	// wrong/shared posters beside the fresh bound ones (#2985).
 	remoteListing := baseSource == sourceGimyAI || baseSource == sourceXMOREX
+	// gimyai update failure (Chen #2993): a warning result is an
+	// incomplete fetch (partial/empty items beside an error), not
+	// a new catalog. It must neither splice into nor discard the
+	// last complete listing — the previous catalog stays exactly
+	// as it was, the warning rides for display/retry, and only a
+	// complete successful fetch below replaces it wholesale.
+	// An empty page-1 result is likewise never a complete
+	// listing while a previous one exists.
+	if baseSource == sourceGimyAI && len(previous) > 0 &&
+		(result.Warning != "" || (result.Page == 1 && len(result.Items) == 0)) {
+		if result.Warning == "" {
+			result.Warning = "目錄更新失敗，暫時顯示上次內容，可重試"
+		}
+		result.Items = append([]nativeDrama{}, previous...)
+		result.Page = max(1, state.Page)
+		result.HasMore = true
+		result.Fresh = false
+		state.HasMore = true
+		state.Warning = result.Warning
+		engine.catalogStates[source] = state
+		err := engine.writeCatalogDiskLocked(source)
+		result.saveError = err
+		if err != nil {
+			result.Warning = joinNativeWarnings(result.Warning, err.Error())
+		}
+		return err
+	}
 	var items []nativeDrama
 	if result.Page == 1 {
 		items = result.Items

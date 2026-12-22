@@ -4709,10 +4709,12 @@ void main() {
       ]);
       expect(xoGroups.map((g) => g.$1).toList(), ['按主題', '衣著', '身材']);
       expect(xoGroups.first.$2.single.name, '中文字幕');
-      // Chen 2026-12-22: xo chips are 最新上傳 plus the nine
-      // groups only — subcategories never chip, a group chip
-      // resolves as selected, and a picked subcategory maps
-      // back to its group chip.
+      // Chen #2993: the 按主題 category chips directly with
+      // its listing address; the other eight groups keep
+      // their group chip, subcategories stay in the panel,
+      // and a picked subcategory maps back to its group chip.
+      // Before the harvest the seed row is 最新上傳 plus the
+      // nine groups.
       expect(verificationXoCategories().map((c) => c.name).toList(), [
         '最新上傳',
         '按主題',
@@ -4725,8 +4727,31 @@ void main() {
         '地點',
         '雜項',
       ]);
+      final xoChips = verificationXoCategories(xoGroups);
+      expect(xoChips.map((c) => c.name).toList(), [
+        '最新上傳',
+        '中文字幕',
+        '衣著',
+        '身材',
+        '交合',
+        '玩法',
+        '劇情',
+        '角色',
+        '地點',
+        '雜項',
+      ]);
       expect(
-        verificationResolveCategory(verificationXoCategories(), '衣著').name,
+        xoChips[1].url,
+        'https://xojav.tv/categories/chinese-subtitle',
+      );
+      expect(
+        verificationXoPanelGroups(xoGroups, themeAsChips: true)
+            .map((g) => g.$1)
+            .toList(),
+        ['衣著', '身材'],
+      );
+      expect(
+        verificationResolveCategory(xoChips, '衣著').name,
         '衣著',
       );
       expect(

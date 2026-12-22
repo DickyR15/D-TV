@@ -17,13 +17,13 @@ import (
 func TestRestrictedAuditChipMenus(t *testing.T) {
 	engine := &nativeEngine{}
 	want := map[string][]string{
-		sourceMissAV:      {"今日熱門", "本週熱門", "本月熱門", "中文字幕", "最近更新", "新作上市", "無碼流出"},
-		sourcePPP:         {"最新上架"},
-		sourceMadou:       {"全部"},
-		sourceChaoliu:     {"中文字幕", "有碼 AV", "無碼 AV", "無碼破解", "素人 AV", "國產自拍", "H 動畫", "H 有碼動畫", "H 無碼動畫", "H 3D 動畫"},
-		sourceYeguo:       {"全部"},
-		sourceHuangdou:    {"全部"},
-		sourceHuangguoAI:  {"全部", "AI 短剧", "AI 漫剧"},
+		sourceMissAV:     {"今日熱門", "本週熱門", "本月熱門", "中文字幕", "最近更新", "新作上市", "無碼流出"},
+		sourcePPP:        {"最新上架", "熱門排行", "中國AV", "日本片商", "素人自拍", "中國", "台灣", "日本", "東南亞", "韓國", "香港"},
+		sourceMadou:      {"全部", "麻豆傳媒", "麻豆番外篇", "麻豆花絮"},
+		sourceChaoliu:    {"中文字幕", "有碼 AV", "無碼 AV", "無碼破解", "素人 AV", "國產自拍", "H 動漫", "H 有碼動漫", "H 無碼動漫", "H 3D 動漫"},
+		sourceYeguo:      {"全部"},
+		sourceHuangdou:   {"全部"},
+		sourceHuangguoAI: {"全部", "AI 短剧", "AI 漫剧"},
 	}
 	for source, names := range want {
 		categories, err := engine.nativeCategories(context.Background(), source, false)
@@ -57,17 +57,26 @@ func TestRestrictedAuditChipMenus(t *testing.T) {
 
 func TestRestrictedAuditFilterGroupsAndValidation(t *testing.T) {
 	engine := &nativeEngine{}
+	// #2993: ppp 主題與衣著 subcategories in the panel, chip
+	// listings never duplicated there.
 	groups, err := engine.restrictedFilterGroups(context.Background(), sourcePPP)
-	if err != nil || len(groups) != 1 || groups[0].Name != "地區與類型" || len(groups[0].Options) != 13 {
+	if err != nil || len(groups) != 1 || groups[0].Name != "主題與衣著" || len(groups[0].Options) != 4 {
 		t.Fatalf("ppp groups = %#v, %v", groups, err)
 	}
-	if groups[0].Options[1].Name != "中國" || groups[0].Options[12].Name != "日本片商" {
+	if groups[0].Options[1].Name != "角色扮演" || groups[0].Options[3].Name != "第一人稱" {
 		t.Fatalf("ppp option order = %#v", groups[0].Options)
 	}
+	// #2993: madou 原創/企劃 studios in the panel; the three
+	// 麻豆 chips are not offered a second time.
 	groups, err = engine.restrictedFilterGroups(context.Background(), sourceMadou)
-	if err != nil || len(groups) != 1 || groups[0].Name != "廠牌" || len(groups[0].Options) != 32 ||
-		groups[0].Options[1].Name != "麻豆傳媒" {
+	if err != nil || len(groups) != 1 || groups[0].Name != "原創／企劃" || len(groups[0].Options) != 29 ||
+		groups[0].Options[1].Name != "HongKongDoll" {
 		t.Fatalf("madou groups = %#v, %v", groups, err)
+	}
+	for _, option := range groups[0].Options {
+		if option.Name == "麻豆傳媒" || option.Name == "麻豆番外篇" || option.Name == "麻豆花絮" {
+			t.Fatalf("madou chip duplicated in panel: %#v", groups[0].Options)
+		}
 	}
 	groups, err = engine.restrictedFilterGroups(context.Background(), sourceDSD)
 	if err != nil || len(groups) != 1 || groups[0].Name != "排序" || len(groups[0].Options) != 4 {
@@ -82,7 +91,11 @@ func TestRestrictedAuditFilterGroupsAndValidation(t *testing.T) {
 		filters map[string]string
 	}{
 		{sourceMissAV, map[string]string{"genre": "vr"}},
+		{sourcePPP, map[string]string{"category": "c-cosplay"}},
+		// Legacy panel pick that is a chip since #2993.
 		{sourcePPP, map[string]string{"category": "c-japan"}},
+		// Legacy madou panel pick that is a chip since #2993.
+		{sourceMadou, map[string]string{"studio": "麻豆传媒"}},
 		{sourceMadou, map[string]string{"studio": "果冻传媒"}},
 		{sourceDSD, map[string]string{"sort": "hits"}},
 		{sourceYeguo, map[string]string{"theme": "3", "time": "2"}},
@@ -100,6 +113,8 @@ func TestRestrictedAuditFilterGroupsAndValidation(t *testing.T) {
 		{sourceMissAV, map[string]string{"genre": "today-hot"}},
 		{sourceMissAV, map[string]string{"genre": "../bad"}},
 		{sourcePPP, map[string]string{"category": "new"}},
+		{sourcePPP, map[string]string{"category": "popular"}},
+		{sourcePPP, map[string]string{"category": "bogus"}},
 		{sourceMadou, map[string]string{"studio": "0"}},
 		{sourceDSD, map[string]string{"sort": "by"}},
 		{sourceYeguo, map[string]string{"theme": "x"}},
@@ -125,8 +140,9 @@ func TestRestrictedAuditMissAVSectionURLs(t *testing.T) {
 		"new":              "https://missav.live/cn/new",
 		"today-hot":        "https://missav.live/cn/today-hot",
 		"release":          "https://missav.live/cn/release",
-		"chinese-subtitle": "https://missav.live/cn/genres/chinese-subtitle",
-		"uncensored-leak":  "https://missav.live/cn/genres/uncensored-leak",
+		"monthly-hot":      "https://missav.live/cn/monthly-hot",
+		"chinese-subtitle": "https://missav.live/cn/chinese-subtitle",
+		"uncensored-leak":  "https://missav.live/cn/uncensored-leak",
 		"vr":               "https://missav.live/cn/genres/vr",
 	} {
 		if got := adultCategoryURLMust(sourceMissAV, category); got != want {
@@ -172,5 +188,43 @@ func TestRestrictedAuditFilterRouting(t *testing.T) {
 		Source: sourcePPP, Page: 1, Filters: map[string]string{"category": "bogus"},
 	}); err == nil {
 		t.Fatal("invalid panel selection reached the catalog")
+	}
+}
+
+// #2993 chip/panel routing: ppp chips and 主題與衣著 panel picks
+// and madou chips load their own listings (真換目錄）, never the
+// default catalog.
+func TestFix2993ChipAndPanelRouting(t *testing.T) {
+	var paths []string
+	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
+		paths = append(paths, request.URL.Host+request.URL.EscapedPath())
+		switch {
+		case strings.Contains(request.URL.Path, "/popular/"):
+			return sourceFixtureResponse(request, 200, `<div class="item card-video"><a href="https://ppp.porn/v/hot123/"><img data-src="https://cdnlab.live/hot.jpg" alt="PPP 熱門作品"></a></div>`), nil
+		case strings.Contains(request.URL.Path, "/categories/china-av/"):
+			return sourceFixtureResponse(request, 200, `<div class="item card-video"><a href="https://ppp.porn/v/cnav123/"><img data-src="https://cdnlab.live/cnav.jpg" alt="PPP 中國AV作品"></a></div>`), nil
+		case strings.Contains(request.URL.Path, "/categories/cosplay/"):
+			return sourceFixtureResponse(request, 200, `<div class="item card-video"><a href="https://ppp.porn/v/cos123/"><img data-src="https://cdnlab.live/cos.jpg" alt="PPP 角色扮演作品"></a></div>`), nil
+		case strings.Contains(request.URL.Path, "/category/"):
+			return sourceFixtureResponse(request, 200, `<article class="excerpt"><a class="thumbnail" href="https://madou.club/sample-123.html"><img data-src="https://madou.club/poster.jpg"></a><h2>麻豆測試作品</h2></article>`), nil
+		}
+		return nil, errors.New("unexpected request " + request.URL.String())
+	})
+	for _, input := range []nativeInput{
+		{Source: sourcePPP, Category: "popular", Page: 1, Force: true},
+		{Source: sourcePPP, Category: "c-china-av", Page: 1, Force: true},
+		{Source: sourcePPP, Category: "new", Page: 1, Force: true, Filters: map[string]string{"category": "c-cosplay"}},
+		{Source: sourceMadou, Category: "麻豆番外篇", Page: 1, Force: true},
+	} {
+		result, err := engine.nativeCatalog(context.Background(), input)
+		if err != nil || len(result.Items) != 1 {
+			t.Fatalf("%s %q catalog = %#v, %v (paths %v)", input.Source, input.Category, result.Items, err, paths)
+		}
+	}
+	joined := strings.Join(paths, " ")
+	for _, want := range []string{"/popular/", "/categories/china-av/", "/categories/cosplay/", "/category/"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("routing missed %q in %v", want, paths)
+		}
 	}
 }

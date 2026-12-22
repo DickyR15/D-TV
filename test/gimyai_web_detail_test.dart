@@ -145,6 +145,34 @@ void main() {
     }
   });
 
+  // Chen #2993: no 播放線路 picker — the same episode's lines
+  // queue in order for automatic switching, deduplicated, and
+  // foreign/parser addresses never become a line.
+  test('play line urls queue primary then variants for auto-switch', () {
+    expect(
+      verificationGimyaiPlayLineUrls(
+        'https://gimyai.tw/play/12345-1-1.html',
+        [
+          '清晰雲\thttps://gimyai.tw/play/12345-2-1.html',
+          '備用線路\thttps://gimyai.tw/play/12345-3-1.html',
+          '高清雲\thttps://gimyai.tw/play/12345-1-1.html',
+          'https://jx.example/?url=https://gimyai.tw/play/12345-9-1.html',
+          'https://evil.example/play/12345-4-1.html',
+          '',
+        ],
+      ),
+      [
+        'https://gimyai.tw/play/12345-1-1.html',
+        'https://gimyai.tw/play/12345-2-1.html',
+        'https://gimyai.tw/play/12345-3-1.html',
+      ],
+    );
+    expect(
+      verificationGimyaiPlayLineUrls('https://evil.example/x', null),
+      isEmpty,
+    );
+  });
+
   test('challenge, wrong page and shell keep waiting (null)', () {
     expect(
       verificationGimyaiWebDetail(extraction(challenge: true), fallback),

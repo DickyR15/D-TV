@@ -1832,16 +1832,17 @@ class NativeRepository extends AppRepository {
   // the category switched (Chen 2026-12-20). A forced retry still
   // bypasses and replaces the remembered path.
   //
-  // XMOREX/GetAV are the exception (#2986): their poster URL is
-  // the identity binding itself — a corrected/shared-ad poster
-  // (XMOREX) or a new category's poster (GetAV) arrives under a
-  // different URL for the same work id, and the id-only key kept
-  // serving the old image file until a manual force refresh.
-  // Keying those two sources by work id + cover URL means a new
-  // poster is fetched automatically and the old image can never
-  // impersonate the new catalog.
+  // XMOREX/GetAV/5lxtv are the exception (#2986/#2993): their
+  // poster URL is the identity binding itself — a corrected/
+  // shared-ad poster (XMOREX), a new category's poster
+  // (GetAV) or a ranking-rail poster (5lxtv) arrives under a
+  // different URL for the same work id, and the id-only key
+  // kept serving the old image file until a manual force
+  // refresh. Keying those sources by work id + cover URL
+  // means a new poster is fetched automatically and the old
+  // image can never impersonate the new catalog.
   String _coverCacheKey(Drama drama) =>
-      const {'xmorex', 'getav'}.contains(drama.source)
+      const {'xmorex', 'getav', '5lxtv'}.contains(drama.source)
       ? '${drama.stableId}\u0000${drama.cover.trim()}'
       : drama.stableId;
 

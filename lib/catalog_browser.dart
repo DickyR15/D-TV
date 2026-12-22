@@ -12,13 +12,58 @@ import 'ui_localization.dart';
 /// (Chen 2026-12-20). Menu names, cached rows and detail tags can
 /// all still carry 動畫/动画/动漫， so the rename happens here in the
 /// display layer for every name that becomes a chip or a local
-/// filter. Exact names only — 日本動畫/H動畫 keep theirs.
+/// filter. Exact names only — 日本動畫 keeps theirs; chaoliu's
+/// H動畫 family became H動漫 (Chen #2993).
+
+/// Stored category selections from before a chip rename, mapped
+/// onto the current chip name so an old selection keeps loading
+/// its catalog instead of downgrading to the default section.
+const renamedCategorySelections = {
+  'chaoliu': {
+    'H 動畫': 'H 動漫',
+    'H動畫': 'H 動漫',
+    'H 有碼動畫': 'H 有碼動漫',
+    'H有碼動畫': 'H 有碼動漫',
+    'H 無碼動畫': 'H 無碼動漫',
+    'H無碼動畫': 'H 無碼動漫',
+    'H 3D 動畫': 'H 3D 動漫',
+    'H3D動畫': 'H 3D 動漫',
+  },
+  // ppp 中國成人影片 chip renamed 中國AV (Chen #2993), same listing.
+  'ppp': {'中國成人影片': '中國AV'},
+};
+
+/// Sources whose 排序與篩選 selections are remote: the selection
+/// must reach the host catalog request or picking a subcategory
+/// silently reloads the same chip catalog. Mirrors home_screen's
+/// _remoteFilterSource set (manifest presets, general-new,
+/// new-restricted and the older restricted sources).
+const remoteFilterCatalogSources = {
+  'kkys',
+  'fourkvm',
+  'xykk',
+  'gimyai',
+  'maple',
+  'xmorex',
+  'sex8zy',
+  '123av',
+  'rou',
+  'missav',
+  'ppp',
+  'madou',
+  'dsd',
+  'yeguo',
+  'huangju',
+};
 
 String categoryName(String name, {String source = ''}) {
   final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
   // 123AV: 最近添加 was renamed to the site's 最近加入 (Chen
   // 2026-12-20); old menus/caches must show the new name only.
   if (source == '123av' && compact == '最近添加') return '最近加入';
+  final renamed = renamedCategorySelections[source]?[name.trim()] ??
+      renamedCategorySelections[source]?[compact];
+  if (renamed != null) return renamed;
   if (const {
     '動畫',
     '动画',
@@ -175,9 +220,20 @@ bool suppressedCategoryChip(String source, String displayName) {
     // stored selections; 全部 duplicated the default section on
     // chaoliu/ppp/MissAV.
     'chaoliu': {'全部'},
-    'ppp': {
-      '全部', '中國', '日本', '台灣', '韓國', '香港', '東南亞', '素人自拍',
-      '角色扮演', '直播主', '第一人稱', '中國成人影片', '日本片商',
+    // ppp chips since #2993: 最新上架/熱門排行/中國AV/日本片商/
+    // 素人自拍/中國/台灣/日本/東南亞/韓國/香港. Only the 主題與
+    // 衣著 panel subcategories (and the renamed 中國成人影片）
+    // must not resurrect as chips.
+    'ppp': {'全部', '角色扮演', '直播主', '第一人稱', '中國成人影片'},
+    // madou chips since #2993: 全部/麻豆傳媒/麻豆番外篇/麻豆花絮;
+    // the 原創/企劃 panel studios must not chip from old caches.
+    'madou': {
+      'HongKongDoll', 'PsychopornTW', '91製片廠', '果凍傳媒', '蜜桃影像',
+      '天美傳媒', '皇家華人', '兔子先生', '星空無限傳媒', '愛豆',
+      '麻豆導演系列', '大象傳媒', '貓爪影像', '精東影業', '杏吧', '樂播傳媒',
+      '草莓', '抖陰', 'SA國際傳媒', '起點傳媒／性視界傳媒', '大鳥十八',
+      '小鵬奇啪行', '女優培訓營', '淫慾遊戲王', '女神羞羞研究所', '突襲女優家',
+      '情趣 K 歌房', 'KISS 糖果屋',
     },
     'missav': {'全部'},
     'huangju': {'劇果', '剧果', '最新'},
@@ -245,9 +301,12 @@ bool suppressedCategoryChip(String source, String displayName) {
     // javrate (Chen 2026-12-21): only these six chips; nav/tag
     // labels from old caches must not resurrect.
     'javrate': {'最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'},
-    // xo (Chen 2026-12-22): only 最新上傳 plus the nine groups
-    // chip; ~130 subcategories live in 排序與篩選 only.
-    'xo': {'最新上傳', '按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'},
+    // xo (Chen #2993): 最新上傳 plus the eight panel groups
+    // chip statically; the 按主題 categories chip in the
+    // WebView catalog from the site harvest (their names are
+    // not known statically), and 按主題 itself retired — an
+    // old stored selection downgrades instead of resurrecting.
+    'xo': {'最新上傳', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'},
   };
   final generalNewMenu = generalNewMenus[source];
   if (generalNewMenu != null) {
@@ -669,7 +728,16 @@ class CatalogBrowser {
         : '';
     // 123AV old selection 最近添加 follows the rename to 最近加入
     // instead of downgrading to 全部 (Chen 2026-12-20).
-    if (storedName == '最近添加' &&
+    // Renamed chips (chaoliu H動畫→H動漫, ppp 中國成人影片→
+    // 中國AV, Chen #2993): a stored selection follows the rename
+    // instead of downgrading to the default section.
+    final renamedSelection = group.sources
+        .map((source) => renamedCategorySelections[source.id]?[storedName])
+        .whereType<String>()
+        .firstOrNull;
+    if (renamedSelection != null) {
+      category = 'category:$renamedSelection';
+    } else if (storedName == '最近添加' &&
         group.sources.any((source) => source.id == '123av')) {
       category = 'category:最近加入';
     } else if (storedName == '無碼流出' &&
@@ -940,15 +1008,7 @@ class CatalogBrowser {
         final result =
             (source == 'duoduo' && sort.isNotEmpty) ||
                 (filterSignature.isNotEmpty &&
-                    const {
-                      'kkys',
-                      'fourkvm',
-                      'xykk',
-                      'gimyai',
-                      'maple',
-                      'xmorex',
-                      'sex8zy',
-                    }.contains(source))
+                    remoteFilterCatalogSources.contains(source))
             ? await repository.catalogWithSort(
                 source,
                 category: requests[source]!,
@@ -956,16 +1016,7 @@ class CatalogBrowser {
                 page: page,
                 force: force,
                 sort: sort,
-                filters:
-                    const {
-                      'kkys',
-                      'fourkvm',
-                      'xykk',
-                      'gimyai',
-                      'maple',
-                      'xmorex',
-                      'sex8zy',
-                    }.contains(source)
+                filters: remoteFilterCatalogSources.contains(source)
                     ? filters
                     : const {},
               )
@@ -977,6 +1028,23 @@ class CatalogBrowser {
                 force: force,
               );
         if (generation != session.generation) return;
+        // gimyai update failure (Chen #2993): an empty result
+        // beside a warning is a failed update, not a new empty
+        // catalog — keep the last complete listing on screen
+        // (retryable via the warning) instead of discarding it.
+        // Only a complete successful result replaces it below.
+        if (source == 'gimyai' &&
+            !more &&
+            result.items.isEmpty &&
+            result.warning.isNotEmpty &&
+            entry.items.isNotEmpty) {
+          entry.nextPage = page;
+          entry.hasMore = true;
+          entry.fresh = false;
+          entry.checkedAt = DateTime.now();
+          failures[source] = result.warning;
+          return;
+        }
         final items = <String, Drama>{
           if (more)
             for (final item in entry.items) item.id: item,
@@ -1002,6 +1070,34 @@ class CatalogBrowser {
         entry.hasMore = query.isEmpty || SourceSite.byId(source).pagedSearch;
         entry.fresh = false;
         failures[source] = error.toString();
+        // gimyai update failure (Chen #2993): a forced refresh
+        // in a fresh session never seeded the entry from cache,
+        // so keeping entry.items alone showed an empty error
+        // screen while the last complete listing sat in the
+        // native cache. Restore exactly that listing (unfiltered
+        // chip only — a filtered failure must not be answered
+        // with the unfiltered catalog) and keep the failure as
+        // a retryable warning.
+        if (source == 'gimyai' &&
+            entry.items.isEmpty &&
+            query.isEmpty &&
+            filterSignature.isEmpty) {
+          try {
+            final last = await cached(source, category: requests[source]!);
+            if (generation != session.generation) return;
+            if (last.items.isNotEmpty) {
+              entry.items = last.items;
+              entry.page = last.page;
+              entry.nextPage = page;
+              entry.hasMore = true;
+              entry.fresh = false;
+              entry.checkedAt = DateTime.now();
+            }
+          } catch (_) {
+            // No last listing to restore; the formal failure
+            // above stands.
+          }
+        }
       }
     });
     final result = snapshot();

@@ -30,7 +30,13 @@ const (
 // 仍可載入並安全降級為最新，不回分類無效錯誤。
 var extraAdultCategories = map[string][]nativeCategory{
 	sourceSupJav: {{ID:"0",Name:"最新"}},
-	sourcePPP: {{ID:"new",Name:"最新上架"},{ID:"c-china",Name:"中國"},{ID:"c-japan",Name:"日本"},{ID:"c-taiwan",Name:"台灣"},{ID:"c-korea",Name:"韓國"},{ID:"c-hongkong",Name:"香港"},{ID:"c-se-asia",Name:"東南亞"},{ID:"c-amateur",Name:"素人自拍"},{ID:"c-cosplay",Name:"角色扮演"},{ID:"c-streamer",Name:"直播主"},{ID:"c-first-person-pov",Name:"第一人稱"},{ID:"c-china-av",Name:"中國成人影片"},{ID:"c-japan-producer",Name:"日本片商"}},
+	// ppp chips in Chen's #2993 order (2026-12-22): 最新上架/
+	// 熱門排行/中國AV/日本片商/素人自拍/中國/台灣/日本/東南亞/
+	// 韓國/香港. The 主題與衣著 subcategories after them live in
+	// 排序與篩選 only. 中國AV keeps the c-china-av listing ID
+	// (was 中國成人影片); 熱門排行's /popular/ route is
+	// provisional — no site-path evidence yet, device check owed.
+	sourcePPP: {{ID:"new",Name:"最新上架"},{ID:"popular",Name:"熱門排行"},{ID:"c-china-av",Name:"中國AV"},{ID:"c-japan-producer",Name:"日本片商"},{ID:"c-amateur",Name:"素人自拍"},{ID:"c-china",Name:"中國"},{ID:"c-taiwan",Name:"台灣"},{ID:"c-japan",Name:"日本"},{ID:"c-se-asia",Name:"東南亞"},{ID:"c-korea",Name:"韓國"},{ID:"c-hongkong",Name:"香港"},{ID:"c-cosplay",Name:"角色扮演"},{ID:"c-streamer",Name:"直播主"},{ID:"c-first-person-pov",Name:"第一人稱"}},
 	sourceMadou: {{ID:"麻豆传媒",Name:"麻豆傳媒"},{ID:"麻豆番外篇",Name:"麻豆番外篇"},{ID:"麻豆花絮",Name:"麻豆花絮"},{ID:"hongkongdoll",Name:"HongKongDoll"},{ID:"psychoporntw",Name:"PsychopornTW"},{ID:"91制片厂",Name:"91製片廠"},{ID:"果冻传媒",Name:"果凍傳媒"},{ID:"蜜桃影像",Name:"蜜桃影像"},{ID:"天美传媒",Name:"天美傳媒"},{ID:"皇家华人",Name:"皇家華人"},{ID:"兔子先生",Name:"兔子先生"},{ID:"星空无限传媒",Name:"星空無限傳媒"},{ID:"爱豆",Name:"愛豆"},{ID:"麻豆导演系列",Name:"麻豆導演系列"},{ID:"大象传媒",Name:"大象傳媒"},{ID:"猫爪影像",Name:"貓爪影像"},{ID:"精东影业",Name:"精東影業"},{ID:"杏吧",Name:"杏吧"},{ID:"乐播传媒",Name:"樂播傳媒"},{ID:"草莓",Name:"草莓"},{ID:"抖阴",Name:"抖陰"},{ID:"sa国际传媒",Name:"SA國際傳媒"},{ID:"起点传媒-性视界传媒",Name:"起點傳媒／性視界傳媒"},{ID:"大鸟十八",Name:"大鳥十八"},{ID:"小鹏奇啪行",Name:"小鵬奇啪行"},{ID:"女优淫娃培训营",Name:"女優培訓營"},{ID:"淫欲游戏王",Name:"淫慾遊戲王"},{ID:"女神羞羞研究所",Name:"女神羞羞研究所"},{ID:"突袭女优家",Name:"突襲女優家"},{ID:"情趣K歌房",Name:"情趣 K 歌房"},{ID:"kiss糖果屋",Name:"KISS 糖果屋"}},
 }
 
@@ -83,6 +89,11 @@ func extraAdultCategoryPath(source string, page int, category string) (string,er
 		if category=="" || extraAdultLegacySupJavCategories[category] { category="0" }; return fmt.Sprintf("/%s?page=%d",url.PathEscape(category),page),nil
 	case sourcePPP:
 		if category=="" || category=="new" { if page==1{return "/new/",nil};return fmt.Sprintf("/new/%d/",page),nil }
+		// 熱門排行： provisional /popular/ route mirroring /new/
+		// (no site-path evidence yet; Chen #2993 chip, device
+		// check owed — an empty reply fails formally, never a
+		// silent substitute catalog).
+		if category=="popular" { if page==1{return "/popular/",nil};return fmt.Sprintf("/popular/%d/",page),nil }
 		slug:=strings.TrimPrefix(category,"c-");if page==1{return "/categories/"+url.PathEscape(slug)+"/",nil};return fmt.Sprintf("/categories/%s/%d/",url.PathEscape(slug),page),nil
 	case sourceMadou:
 		if category=="" || category=="0" {
@@ -241,7 +252,7 @@ func extraAdultHasNextPage(body, baseURL string, currentPage int, source string)
 		return false
 	}
 	pagePathPatterns := map[string]*regexp.Regexp{
-		sourcePPP: regexp.MustCompile("(?i)/(?:new|categories/[^/]+)/([0-9]+)/?$"),
+		sourcePPP: regexp.MustCompile("(?i)/(?:new|popular|categories/[^/]+)/([0-9]+)/?$"),
 		sourceMadou: regexp.MustCompile("(?i)/(?:page|category/[^/]+/page)/([0-9]+)/?$"),
 	}
 	for _, anchor := range providerHTMLNodes(doc, func(n *htmlnet.Node) bool {

@@ -327,3 +327,49 @@ func TestGetHuangguoChaptersDispatchesAdultProvider(t *testing.T) {
 		t.Fatalf("madou health-check detail = %q, %#v", title, chapters)
 	}
 }
+
+// #2993: 本月熱門/中文字幕/無碼流出 showed no cards. Main
+// sections route bare (/cn/<slug>); an empty shell or error on
+// the primary shape retries /cn/genres/<slug> once.
+func TestAdultMissAVMainSectionRouteFallback(t *testing.T) {
+	for _, category := range []string{"monthly-hot", "chinese-subtitle", "uncensored-leak"} {
+		var paths []string
+		d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+			paths = append(paths, request.URL.Path)
+			if strings.Contains(request.URL.Path, "/genres/") {
+				return sourceFixtureResponse(request, 200, `<div class="thumbnail group"><a href="/cn/sone-543"><img data-src="/covers/sample.webp" alt="SAMPLE-543"></a><div class="my-2">SAMPLE-543</div></div>`), nil
+			}
+			// Primary bare route: empty shell, no cards.
+			return sourceFixtureResponse(request, 200, `<html><body>shell</body></html>`), nil
+		})
+		items, _, err := d.fetchAdultCatalog(context.Background(), sourceMissAV, 1, category, "")
+		if err != nil || len(items) != 1 {
+			t.Fatalf("%s fallback = %#v, %v (paths %v)", category, items, err, paths)
+		}
+		if len(paths) != 2 || paths[0] != "/cn/"+category || paths[1] != "/cn/genres/"+category {
+			t.Fatalf("%s paths = %v, want bare then genres", category, paths)
+		}
+	}
+	// Primary route serving cards must not pay the retry.
+	var paths []string
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		paths = append(paths, request.URL.Path)
+		return sourceFixtureResponse(request, 200, `<div class="thumbnail group"><a href="/cn/sone-543"><img data-src="/covers/sample.webp" alt="SAMPLE-543"></a><div class="my-2">SAMPLE-543</div></div>`), nil
+	})
+	items, _, err := d.fetchAdultCatalog(context.Background(), sourceMissAV, 1, "monthly-hot", "")
+	if err != nil || len(items) != 1 || len(paths) != 1 {
+		t.Fatalf("monthly-hot primary = %#v, %v (paths %v)", items, err, paths)
+	}
+}
+
+// Ranking-style rows carry small wide thumbs that cover scoring
+// rejects; candidate discovery must still find the cards.
+func TestAdultMissAVCardParserKeepsSmallThumbRows(t *testing.T) {
+	body := `<div class="rank-row"><a href="/cn/sone-543"><img src="/covers/small.jpg" width="160" height="90" alt="SAMPLE-543"></a><span>SAMPLE-543</span></div>` +
+		`<a href="/cn/chinese-subtitle"><img src="/images/flag.png" width="24" height="16">中文字幕</a>` +
+		`<a href="/cn/uncensored-leak"><img src="/images/flag.png" width="24" height="16">無碼流出</a>`
+	items := adultParseCards(body, missAVBaseURL, sourceMissAV)
+	if len(items) != 1 || items[0].SourceID != "sone-543" {
+		t.Fatalf("small-thumb rows = %#v, want only sone-543", items)
+	}
+}

@@ -44,21 +44,44 @@ func restrictedCategoryPairs(categories []nativeCategory) [][2]string {
 	return pairs
 }
 
-// pppFilterCategories are the site's /categories/<slug> listings:
-// region listings first, then type listings, in the order the
-// provider registry already carried them as chips. They are one
-// panel group because the site serves one listing at a time;
-// two groups would let the panel hold a region and a type the
-// catalog cannot combine.
+// pppChipCategories are Chen's #2993 chips in his order
+// （最新上架/熱門排行/中國AV/日本片商/素人自拍/中國/台灣/日本/
+// 東南亞/韓國/香港）; the registry carries them first.
+func pppChipCategories() []nativeCategory {
+	return append([]nativeCategory(nil), extraAdultCategoriesFor(sourcePPP)[:11]...)
+}
+
+// pppFilterCategories are the 主題與衣著 subcategories Chen put
+// in 排序與篩選 (#2993): the registry listings that are not
+// chips. Only 角色扮演/直播主/第一人稱 are evidenced listings;
+// further 衣著 items are not invented without site evidence
+// (provisional taxonomy, device check owed). One panel group
+// because the site serves one listing at a time.
 func pppFilterCategories() []nativeCategory {
+	chips := map[string]bool{}
+	for _, category := range pppChipCategories() {
+		chips[category.ID] = true
+	}
 	var categories []nativeCategory
 	for _, category := range extraAdultCategoriesFor(sourcePPP) {
-		if category.ID == "new" {
+		if chips[category.ID] {
 			continue
 		}
 		categories = append(categories, category)
 	}
 	return categories
+}
+
+// madouChipCategories are Chen's #2993 chips: 全部 (the homepage
+// catalog, renamed from 首頁） plus 麻豆傳媒/麻豆番外篇/麻豆花絮.
+// The other 原創/企劃 studio listings live in 排序與篩選.
+func madouChipCategories() []nativeCategory {
+	categories := []nativeCategory{{Name: "全部"}}
+	return append(categories, extraAdultCategoriesFor(sourceMadou)[:3]...)
+}
+
+func madouFilterCategories() []nativeCategory {
+	return append([]nativeCategory(nil), extraAdultCategoriesFor(sourceMadou)[3:]...)
 }
 
 // restrictedFilterGroups returns the panel groups for one source.
@@ -84,11 +107,11 @@ func (engine *nativeEngine) restrictedFilterGroups(ctx context.Context, source s
 		return []catalogFilterGroup{restrictedFilterGroup("genre", "類型", pairs...)}, nil
 	case sourcePPP:
 		return []catalogFilterGroup{
-			restrictedFilterGroup("category", "地區與類型", restrictedCategoryPairs(pppFilterCategories())...),
+			restrictedFilterGroup("category", "主題與衣著", restrictedCategoryPairs(pppFilterCategories())...),
 		}, nil
 	case sourceMadou:
 		return []catalogFilterGroup{
-			restrictedFilterGroup("studio", "廠牌", restrictedCategoryPairs(extraAdultCategoriesFor(sourceMadou))...),
+			restrictedFilterGroup("studio", "原創／企劃", restrictedCategoryPairs(madouFilterCategories())...),
 		}, nil
 	case sourceDSD:
 		return []catalogFilterGroup{{
@@ -163,16 +186,14 @@ func validRestrictedFilters(source string, filters map[string]string) bool {
 				}
 			}
 		case sourcePPP:
-			if key != "category" {
+			if key != "category" || value == "new" || value == "popular" {
 				return false
 			}
-			found := false
-			for _, category := range pppFilterCategories() {
-				if value == category.ID {
-					found = true
-				}
-			}
-			if !found {
+			// Panel picks, plus legacy panel picks that are
+			// chips since #2993 （中國/日本/…): a stored
+			// selection must keep loading its listing, not
+			// dead-end on 篩選選項無效.
+			if !extraAdultValidCategory(sourcePPP, value) {
 				return false
 			}
 		case sourceMadou:

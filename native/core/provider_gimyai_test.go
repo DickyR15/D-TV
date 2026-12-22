@@ -619,6 +619,173 @@ func TestGimyCatalogCacheDoesNotSpliceStale(t *testing.T) {
 	}
 }
 
+// Chen #2993: a failed gimyai catalog update must show the last
+// complete listing — never splice the partial fetch into it and
+// never discard it — and only a complete successful fetch
+// replaces it wholesale.
+func TestGimyCatalogUpdateFailureKeepsLastComplete(t *testing.T) {
+	engine := &nativeEngine{
+		directory:     t.TempDir(),
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	row := func(id string) nativeDrama {
+		return nativeDrama{
+			ID: "gimyai:" + id, Source: sourceGimyAI, SourceID: id,
+			Title: "作品" + id, Cover: "https://imgs.example/" + id + ".jpg",
+			Category: "電視劇",
+		}
+	}
+	complete := nativeCatalogResult{Page: 1, HasMore: true, Items: []nativeDrama{
+		row("301"), row("302"),
+	}}
+	if err := engine.saveCatalogCache("gimyai|tv", &complete); err != nil {
+		t.Fatal(err)
+	}
+	page2 := nativeCatalogResult{Page: 2, HasMore: false, Items: []nativeDrama{
+		row("303"),
+	}}
+	if err := engine.saveCatalogCache("gimyai|tv", &page2); err != nil {
+		t.Fatal(err)
+	}
+	updatedAt := engine.catalogStates["gimyai|tv"].UpdatedAt
+	ids := func(items []nativeDrama) string {
+		var out []string
+		for _, item := range items {
+			out = append(out, item.ID)
+		}
+		return strings.Join(out, ",")
+	}
+	// Partial fetch beside an error: last complete listing kept
+	// exactly, partial row not spliced in, retryable warning.
+	failed := nativeCatalogResult{Page: 1, Warning: "目錄讀取失敗", Items: []nativeDrama{
+		row("999"),
+	}}
+	if err := engine.saveCatalogCache("gimyai|tv", &failed); err != nil {
+		t.Fatal(err)
+	}
+	if ids(failed.Items) != "gimyai:301,gimyai:302,gimyai:303" ||
+		ids(engine.catalogs["gimyai|tv"]) != "gimyai:301,gimyai:302,gimyai:303" {
+		t.Fatalf("failed update spliced/discarded last catalog: %+v", failed.Items)
+	}
+	if failed.Warning == "" || !failed.HasMore || failed.Fresh ||
+		failed.Page != 2 {
+		t.Fatalf("failed update not retryable last-content: %+v", failed)
+	}
+	if !engine.catalogStates["gimyai|tv"].UpdatedAt.Equal(updatedAt) {
+		t.Fatal("failed update refreshed catalog freshness")
+	}
+	// Empty results (with or without a warning) likewise keep it.
+	for _, empty := range []nativeCatalogResult{
+		{Page: 1, Warning: "目錄讀取失敗"},
+		{Page: 1},
+	} {
+		result := empty
+		if err := engine.saveCatalogCache("gimyai|tv", &result); err != nil {
+			t.Fatal(err)
+		}
+		if ids(result.Items) != "gimyai:301,gimyai:302,gimyai:303" ||
+			result.Warning == "" || !result.HasMore || result.Fresh {
+			t.Fatalf("empty update discarded last catalog: %+v", result)
+		}
+	}
+	// A complete successful fetch replaces wholesale: stale rows
+	// gone, warning cleared, fresh again.
+	fresh := nativeCatalogResult{Page: 1, HasMore: false, Items: []nativeDrama{
+		row("401"),
+	}}
+	if err := engine.saveCatalogCache("gimyai|tv", &fresh); err != nil {
+		t.Fatal(err)
+	}
+	if ids(fresh.Items) != "gimyai:401" ||
+		ids(engine.catalogs["gimyai|tv"]) != "gimyai:401" ||
+		fresh.Warning != "" || !fresh.Fresh {
+		t.Fatalf("successful update did not replace wholesale: %+v", fresh)
+	}
+}
+
+// Chen #2993 at the catalog entry point: a forced refresh whose
+// fetch fails returns the last complete listing with a retryable
+// warning; a filtered failure is never answered with the
+// unfiltered listing, and with no last listing the formal error
+// stands.
+func TestGimyCatalogFailureReturnsLastComplete(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	original := gimyAIBaseURL
+	gimyAIBaseURL = server.URL
+	defer func() { gimyAIBaseURL = original }()
+
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.downloader.client = server.Client()
+	engine.downloader.limiter = newRequestLimiter(3, 0)
+	ctx := context.WithValue(context.Background(), providerTextAttemptsKey{}, 1)
+	input := nativeInput{Source: sourceGimyAI, Category: "tv", Page: 1, Force: true}
+	if _, err := engine.nativeCatalog(ctx, input); err == nil {
+		t.Fatal("failure with no last catalog must stay a formal error")
+	}
+	complete := nativeCatalogResult{Page: 1, HasMore: false, Items: []nativeDrama{
+		{ID: "gimyai:301", Source: sourceGimyAI, SourceID: "301",
+			Title: "上次作品", Category: "電視劇"},
+	}}
+	if err := engine.saveCatalogCache("gimyai|tv", &complete); err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.nativeCatalog(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Items) != 1 || result.Items[0].ID != "gimyai:301" ||
+		!strings.Contains(result.Warning, "上次內容") ||
+		!strings.Contains(result.Warning, "可重試") ||
+		result.Fresh || !result.HasMore {
+		t.Fatalf("failed refresh did not return last complete: %+v", result)
+	}
+	filtered := input
+	filtered.Filters = map[string]string{"area": "日本"}
+	if _, err := engine.nativeCatalog(ctx, filtered); err == nil {
+		t.Fatal("filtered failure must not splice the unfiltered catalog")
+	}
+}
+
+// Chen #2993: automatic line switching ends in a formal error
+// only after every line has failed.
+func TestResolveGimyMediaAllLinesFailFormalError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/play/") {
+			line := strings.Split(strings.TrimSuffix(r.URL.Path, ".html"), "-")[1]
+			fmt.Fprintf(w, `<script>var player_aaaa={"url":"http://%s/cdn/line%s/index.m3u8","encrypt":0}</script>`, r.Host, line)
+			return
+		}
+		http.Error(w, "refused", http.StatusForbidden)
+	}))
+	defer server.Close()
+	original := gimyAIBaseURL
+	gimyAIBaseURL = server.URL
+	defer func() { gimyAIBaseURL = original }()
+
+	downloader := &Downloader{client: server.Client(), cfg: defaultConfig(),
+		providerHosts: map[string]string{}, limiter: newRequestLimiter(3, 0)}
+	_, err := downloader.resolveGeneralNewMedia(context.Background(), Task{
+		DramaID: "gimyai:256503",
+		Chapter: Chapter{
+			ID: "gimyai:256503:1", Source: sourceGimyAI, Title: "第01集",
+			PageURL: server.URL + "/play/256503-1-1.html",
+			PlaybackVariants: []string{
+				"備用雲\t" + server.URL + "/play/256503-2-1.html",
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "播放解析失敗") {
+		t.Fatalf("all lines failing must end in a formal error, got %v", err)
+	}
+}
+
 // Chen #2985 shapes: a title whose only line is 線路-named, split
 // episodes, JS-literal player_aaaa, stacked percent encoding, an
 // embed-player line, and a parser line that must stay unused.

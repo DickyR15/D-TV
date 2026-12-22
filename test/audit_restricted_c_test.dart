@@ -176,9 +176,174 @@ void main() {
       expect(verificationXoGroupForOption(groups, byGroup['衣著']!.single), '衣著');
     });
 
-    test('chips are 最新上傳 plus the nine groups only', () {
+    test('seed chips are 最新上傳 plus the nine groups', () {
+      // Pre-harvest (or a harvest with no 按主題 categories):
+      // the seed row stays so the panel remains reachable.
       expect(verificationXoCategories().length, 10);
       expect(verificationXoCategories().map((c) => c.name).toSet().length, 10);
+      final noTheme = verificationXoFilterGroups(config, [
+        {
+          'name': '絲襪',
+          'url': 'https://xojav.tv/categories/stockings',
+          'group': '衣著',
+        },
+      ]);
+      expect(
+        verificationXoCategories(noTheme).map((c) => c.name).toList(),
+        verificationXoCategories().map((c) => c.name).toList(),
+      );
+    });
+
+    // Chen #2993: 按主題 categories chip directly in site
+    // order and load their listings; the other eight groups
+    // keep group chip + panel, subcategories only in panel.
+    test('按主題 categories chip in site order, panel keeps eight groups', () {
+      final groups = verificationXoFilterGroups(config, [
+        {
+          'name': '中文字幕 1114 部影片',
+          'url': 'https://xojav.tv/categories/chinese-subtitle',
+          'group': '按主題',
+        },
+        {
+          'name': '動畫',
+          'url': 'https://xojav.tv/categories/anime',
+          'group': '按主題',
+        },
+        {
+          'name': '日本AV',
+          'url': 'https://xojav.tv/categories/japanese',
+          'group': '按主題',
+        },
+        {
+          'name': '絲襪',
+          'url': 'https://xojav.tv/categories/stockings',
+          'group': '衣著',
+        },
+        {
+          'name': '巨乳',
+          'url': 'https://xojav.tv/categories/big-boobs',
+          'group': '身材',
+        },
+      ]);
+      final chips = verificationXoCategories(groups);
+      expect(chips.map((c) => c.name).toList(), [
+        '最新上傳',
+        '中文字幕',
+        '動漫',
+        '日本AV',
+        '衣著',
+        '身材',
+        '交合',
+        '玩法',
+        '劇情',
+        '角色',
+        '地點',
+        '雜項',
+      ]);
+      // Theme chips carry their real listing address (tap
+      // loads that catalog); group chips carry none (tap
+      // opens the panel).
+      expect(
+        chips[1].url,
+        'https://xojav.tv/categories/chinese-subtitle',
+      );
+      expect(chips[3].url, 'https://xojav.tv/categories/japanese');
+      for (final chip in chips.skip(4)) {
+        expect(chip.url, isEmpty, reason: chip.name);
+      }
+      // Panel: 按主題 leaves once its categories chip; the
+      // eight subcategory groups stay. Seed row keeps all.
+      expect(
+        verificationXoPanelGroups(groups, themeAsChips: true)
+            .map((g) => g.$1)
+            .toList(),
+        ['衣著', '身材'],
+      );
+      expect(
+        verificationXoPanelGroups(groups, themeAsChips: false)
+            .map((g) => g.$1)
+            .toList(),
+        ['按主題', '衣著', '身材'],
+      );
+      // Old selections stay compatible: a 按主題 category
+      // resolves to its own chip (exact match beats the
+      // 中文字幕→字幕 rename alias), the retired 按主題 group
+      // and a panel subcategory land on 最新上傳, never error.
+      expect(verificationResolveCategory(chips, '中文字幕').name, '中文字幕');
+      expect(verificationResolveCategory(chips, '按主題').name, '最新上傳');
+      expect(verificationResolveCategory(chips, '絲襪').name, '最新上傳');
+      expect(verificationResolveCategory(chips, '衣著').name, '衣著');
+    });
+
+    test('theme chip duplicates and collisions never chip twice', () {
+      final chips = verificationXoCategories([
+        (
+          '按主題',
+          [
+            const HumanVerificationCategory(
+              '中文字幕',
+              'https://xojav.tv/categories/chinese-subtitle',
+            ),
+            const HumanVerificationCategory(
+              '中文字幕',
+              'https://xojav.tv/categories/chinese-subtitle-2',
+            ),
+            const HumanVerificationCategory(
+              '最新上傳',
+              'https://xojav.tv/categories/latest',
+            ),
+            const HumanVerificationCategory(
+              '衣著',
+              'https://xojav.tv/categories/clothing',
+            ),
+            const HumanVerificationCategory('無地址', ''),
+          ],
+        ),
+      ]);
+      expect(chips.map((c) => c.name).toList(), [
+        '最新上傳',
+        '中文字幕',
+        '衣著',
+        '身材',
+        '交合',
+        '玩法',
+        '劇情',
+        '角色',
+        '地點',
+        '雜項',
+      ]);
+      expect(
+        chips[1].url,
+        'https://xojav.tv/categories/chinese-subtitle',
+      );
+    });
+
+    test('panel pick listed under 按主題 too maps to its panel group', () {
+      // Same name+address under 按主題 (now a chip) and 衣著:
+      // picking it from the panel selects 衣著, never the
+      // retired 按主題 group chip.
+      final groups = verificationXoFilterGroups(config, [
+        {
+          'name': '制服',
+          'url': 'https://xojav.tv/categories/uniform',
+          'group': '按主題',
+        },
+        {
+          'name': '制服',
+          'url': 'https://xojav.tv/categories/uniform',
+          'group': '衣著',
+        },
+      ]);
+      final panel = verificationXoPanelGroups(groups, themeAsChips: true);
+      expect(
+        verificationXoGroupForOption(panel, panel.single.$2.single),
+        '衣著',
+      );
+      // And the chip row still offers it once as a category.
+      expect(
+        verificationXoCategories(groups).map((c) => c.name).toList(),
+        contains('制服'),
+      );
     });
   });
 

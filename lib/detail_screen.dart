@@ -241,11 +241,12 @@ class _DetailScreenState extends State<DetailScreen> {
         // netdisk-only work): the catalog count is stale and must
         // not render as 共1集 beside the no-source notice.
         merged = merged.withEpisodes(0);
-      } else if (requestedDrama.source == 'maple') {
-        // 楓林網： 共N集 must equal the visible episode list (the
-        // most complete single line), never the catalog remark or
-        // a cross-line union (Chen 2026-12-22: 左欄共14集 vs
-        // 分組12集）.
+      } else if (requestedDrama.source == 'maple' ||
+          requestedDrama.source == 'gimyai') {
+        // 楓林網/gimyai劇迷： 共N集 must equal the visible episode
+        // list, never the catalog remark or a per-line subset
+        // (Chen 2026-12-22: 左欄共14集 vs 分組12集； #2993 gimyai
+        // 詳情顯示選播放線路）.
         merged = merged.withEpisodes(detail.episodes.length);
       }
       final availableLines = _playLineNames(detail.episodes);
@@ -589,13 +590,21 @@ class _DetailScreenState extends State<DetailScreen> {
       );
       // gimyai episodes carry their own play-page address: play
       // the selected episode, not always episode 1. Only the
-      // source host's play shape counts.
+      // source host's play shape counts. The same episode's other
+      // lines ride as automatic fallbacks (Chen #2993: 詳情不顯示
+      // 選播放線路，失敗自動切下一線，全部失敗才正式錯誤） — the
+      // WebView resolve tries them in order, never a picker.
+      var playFallbackUrls = const <String>[];
       if (detail.drama.source == 'gimyai') {
         final pageUrl = '${episodes[index].raw['pageUrl'] ?? ''}';
         if (pageUrl.startsWith('https://gimyai.tw/play/') ||
             pageUrl.startsWith('https://gimyai.tw/detail/')) {
           detailUrl = pageUrl;
         }
+        playFallbackUrls = verificationGimyaiPlayLineUrls(
+          detailUrl,
+          episodes[index].raw['playbackVariants'],
+        ).skip(1).toList();
       }
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -604,6 +613,7 @@ class _DetailScreenState extends State<DetailScreen> {
             store: widget.store,
             sourceId: detail.drama.source,
             initialPlayUrl: detailUrl,
+            initialPlayFallbackUrls: playFallbackUrls,
             initialPlayTitle: detail.drama.title,
             initialPlayCover: detail.drama.cover,
           ),
@@ -1088,16 +1098,24 @@ class _DetailScreenState extends State<DetailScreen> {
   /// visible, and resolve/open/stall recovery switches lines by
   /// itself. 楓林網 joined iKanBot here (Chen 2026-12-22: 不是
   /// 自動換線嗎 — the picker also hid the episodes only a side
-  /// line carried, so 分組 disagreed with 共N集）.
+  /// line carried, so 分組 disagreed with 共N集）, and gimyai劇迷
+  /// joined them (Chen #2993 Windows: 詳情顯示選播放線路 UI —
+  /// its per-episode playLine varies with whichever line first
+  /// listed that episode, so the picker appeared and filtering
+  /// by the selected line hid the other lines' episodes; the
+  /// lines themselves already ride as playbackVariants for
+  /// native resolve and now for the WebView resolve too).
   bool _autoLineSource(String source) =>
-      source == SourceSite.ikanbot.id || source == 'maple';
+      source == SourceSite.ikanbot.id ||
+      source == 'maple' ||
+      source == 'gimyai';
 
   List<Episode> _episodesForLine(
     List<Episode> episodes, {
     String source = '',
     String? requestedLine,
   }) {
-    // iKanBot/楓林網 episode lists already contain the preferred
+    // iKanBot/楓林網/gimyai episode lists already contain the preferred
     // URL and its alternate routes. Keep every episode visible
     // and let playback recovery switch lines automatically
     // rather than filtering by a user-selected line.

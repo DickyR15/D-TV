@@ -232,15 +232,15 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 	case sourceSupJav:
 		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourcePPP:
-		// No 全部 chip: it duplicated 最新上架 (/new/). The
-		// /categories/<slug> region/type listings live in
-		// 排序與篩選 (Chen 2026-12-22 restricted audit).
-		return []nativeCategory{{ID: "new", Name: "最新上架"}}, nil
+		// Chen #2993 chips in his order; no 全部 chip (it
+		// duplicated 最新上架 /new/). 主題與衣著 subcategories
+		// live in 排序與篩選.
+		return pppChipCategories(), nil
 	case sourceMadou:
-		// Studio listings are subcategories: 排序與篩選 廠牌,
-		// never 31 chips (the first also read as the station
-		// name). 全部 is the site homepage catalog.
-		return all, nil
+		// Chen #2993: 全部 （首頁改名）/麻豆傳媒/麻豆番外篇/
+		// 麻豆花絮 chip; the other 原創/企劃 studio listings
+		// live in 排序與篩選, never 31 chips.
+		return madouChipCategories(), nil
 	case sourceChaoliu:
 		// No 全部 chip: it duplicated 中文字幕, the default
 		// section. Chips are the site sections in order.

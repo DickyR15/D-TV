@@ -216,11 +216,23 @@ void main() {
         ),
         isFalse,
       );
+      // #2993: a grid still missing more than a tenth of its
+      // posters keeps waiting (the half-covered floor froze
+      // 有碼 with many coverless cards); near-complete enters.
       expect(
         verificationGetavPosterWait(
           sourceId: 'getav',
           itemCount: 12,
           withCover: 10,
+          waits: 0,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationGetavPosterWait(
+          sourceId: 'getav',
+          itemCount: 12,
+          withCover: 11,
           waits: 0,
         ),
         isFalse,

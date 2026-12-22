@@ -799,12 +799,18 @@ void main() {
     expect(normalizedDramaCategory('fourkvm', '动画'), '動漫');
     expect(normalizedDramaCategory('fourkvm', '未分類'), '');
     expect(normalizedDramaCategory('hongguo', '動畫'), '動畫');
-    // xo (Chen 2026-12-22): nine groups chip, subcategories
-    // from old caches normalize away.
-    expect(normalizedDramaCategory('xo', '按主題'), '按主題');
+    // xo (Chen #2993): 最新上傳 plus the eight panel groups
+    // are the statically known chips; 按主題 retired (its
+    // categories chip from the harvest) and subcategories
+    // from old caches normalize away, never resurrecting.
+    expect(normalizedDramaCategory('xo', '按主題'), '');
     expect(normalizedDramaCategory('xo', '最新上傳'), '最新上傳');
+    expect(normalizedDramaCategory('xo', '衣著'), '衣著');
     expect(normalizedDramaCategory('xo', '絲襪'), '');
     expect(normalizedDramaCategory('xo', '最受歡迎'), '');
+    expect(suppressedCategoryChip('xo', '按主題'), isTrue);
+    expect(suppressedCategoryChip('xo', '衣著'), isFalse);
+    expect(suppressedCategoryChip('xo', '最新上傳'), isFalse);
     final drama = Drama.fromJson({
       'id': 'kkys:1',
       'source': 'kkys',
@@ -1022,8 +1028,8 @@ void main() {
       // Restricted audit 2026-12-22 group A: older advanced
       // sources + restricted short drama.
       'missav': ['MissAV', '全部'],
-      'ppp': ['ppp', '全部', '中國', '日本', '素人自拍', '日本片商'],
-      'madou': ['madou'],
+      'ppp': ['ppp', '全部', '角色扮演', '直播主', '第一人稱', '中國成人影片'],
+      'madou': ['madou', 'HongKongDoll', '果凍傳媒', '杏吧'],
       'chaoliu': ['chaoliu', '全部'],
       'huangju': ['劇果', '最新'],
     };
@@ -1046,7 +1052,36 @@ void main() {
     for (final chip in ['今日熱門', '中文字幕', '最近更新', '無碼流出']) {
       expect(suppressedCategoryChip('missav', chip), isFalse, reason: chip);
     }
-    expect(suppressedCategoryChip('ppp', '最新上架'), isFalse);
+    // Chen #2993 ppp chips in his order; 主題與衣著 panel
+    // subcategories never chip.
+    for (final chip in [
+      '最新上架', '熱門排行', '中國AV', '日本片商', '素人自拍',
+      '中國', '台灣', '日本', '東南亞', '韓國', '香港',
+    ]) {
+      expect(suppressedCategoryChip('ppp', chip), isFalse, reason: chip);
+    }
+    expect(categoryName('中國成人影片', source: 'ppp'), '中國AV');
+    expect(renamedCategorySelections['ppp']?['中國成人影片'], '中國AV');
+    // Chen #2993 madou chips: 全部/麻豆傳媒/麻豆番外篇/麻豆花絮.
+    for (final chip in ['全部', '麻豆傳媒', '麻豆番外篇', '麻豆花絮']) {
+      expect(suppressedCategoryChip('madou', chip), isFalse, reason: chip);
+    }
+    // chaoliu H動畫 family displays H動漫 (Chen #2993), and a
+    // stored H 動畫 selection maps onto the renamed chip.
+    expect(categoryName('H 動畫', source: 'chaoliu'), 'H 動漫');
+    expect(categoryName('H 有碼動畫', source: 'chaoliu'), 'H 有碼動漫');
+    expect(categoryName('H 無碼動畫', source: 'chaoliu'), 'H 無碼動漫');
+    expect(categoryName('H 3D 動畫', source: 'chaoliu'), 'H 3D 動漫');
+    expect(renamedCategorySelections['chaoliu']?['H 動畫'], 'H 動漫');
+    for (final chip in ['H 動漫', 'H 有碼動漫', 'H 無碼動漫', 'H 3D 動漫']) {
+      expect(suppressedCategoryChip('chaoliu', chip), isFalse, reason: chip);
+    }
+    // Remote panel selections must reach the host for the older
+    // restricted sources too, or picking a subcategory silently
+    // reloads the chip catalog.
+    for (final source in ['missav', 'ppp', 'madou', 'dsd', 'yeguo', 'huangju']) {
+      expect(remoteFilterCatalogSources.contains(source), isTrue, reason: source);
+    }
     for (final chip in ['中文字幕', '有碼 AV', '無碼 AV', '國產自拍']) {
       expect(suppressedCategoryChip('chaoliu', chip), isFalse, reason: chip);
     }

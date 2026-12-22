@@ -219,7 +219,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String get _searchHint => searchPlaceholderForSources(_group.sources);
 
   String get _category {
-    final stored = _categorySelections[_group.id] ?? '';
+    var stored = _categorySelections[_group.id] ?? '';
+    // Renamed chips (chaoliu H動畫→H動漫, ppp 中國成人影片→
+    // 中國AV, Chen #2993): a stored selection follows the rename
+    // so it still matches a chip instead of resetting to the
+    // default section.
+    if (stored.startsWith('category:') && _group.sources.length == 1) {
+      final renamed = renamedCategorySelections[_group.sources.single.id]
+          ?[stored.substring('category:'.length)];
+      if (renamed != null) stored = 'category:$renamed';
+    }
     // Sources whose 全部 duplicated their default section have no
     // 全部 chip (XMOREX Chen 2026-12-21; chaoliu/ppp/MissAV
     // restricted audit 2026-12-22): an empty/legacy selection

@@ -84,14 +84,46 @@ func adultCategoryURL(source, category string) (string, error) {
 		return "", errors.New("片源分類無效")
 	}
 	if category == "" || category == "new" { return base + "/cn/new", nil }
-	switch category {
-	case "today-hot", "weekly-hot", "monthly-hot", "release":
-		// Main sections live at /cn/<slug>; only genre slugs
-		// (including the chinese-subtitle/uncensored-leak
-		// sections) live under /cn/genres/.
+	if adultMissAVMainSection(category) {
+		// Main sections live at /cn/<slug> (site nav links are
+		// /dmNNN/cn/<slug>, e.g. monthly-hot and
+		// uncensored-leak); only genre slugs live under
+		// /cn/genres/. Routing chinese-subtitle/uncensored-leak
+		// under genres left those catalogs empty on Chen's
+		// device (#2993, 2026-12-22).
 		return base + "/cn/" + url.PathEscape(category), nil
 	}
 	return base + "/cn/genres/" + url.PathEscape(category), nil
+}
+
+// adultMissAVMainSection reports whether a category ID is one of
+// the site's main sections (chips), as opposed to a genre slug
+// picked in 排序與篩選.
+func adultMissAVMainSection(category string) bool {
+	switch category {
+	case "today-hot", "weekly-hot", "monthly-hot", "chinese-subtitle",
+		"release", "uncensored-leak":
+		return true
+	}
+	return false
+}
+
+// adultCategoryURLs lists the routes to try for one catalog load,
+// primary first. A main section whose bare route answers with an
+// empty shell (or an error) retries its /cn/genres/ shape once, so
+// a site-side route flip cannot leave a chip catalog blank while
+// the other shape serves cards (#2993 monthly-hot). Genre picks
+// and search keep their single evidenced route.
+func adultCategoryURLs(source, category string) ([]string, error) {
+	primary, err := adultCategoryURL(source, category)
+	if err != nil {
+		return nil, err
+	}
+	if !adultMissAVMainSection(category) {
+		return []string{primary}, nil
+	}
+	return []string{primary,
+		adultProviderBaseURL(source) + "/cn/genres/" + url.PathEscape(category)}, nil
 }
 
 func adultAttribute(tag, wanted string) string {
@@ -295,9 +327,14 @@ func adultSourceIDFromHref(raw, base, source string) (string, string) {
 	if !adultSlugPattern.MatchString(slug) {
 		return "", ""
 	}
+	// Main-section slugs are navigation, never works: without this
+	// the chinese-subtitle/uncensored-leak nav anchors (which carry
+	// flag/section images) could parse as bogus cards.
+	if adultMissAVMainSection(strings.ToLower(slug)) {
+		return "", ""
+	}
 	switch strings.ToLower(slug) {
-	case "genres", "search", "new", "videos", "release", "today-hot",
-		"weekly-hot", "monthly-hot":
+	case "genres", "search", "new", "videos", "actresses", "makers":
 		return "", ""
 	}
 	return slug, address
@@ -315,6 +352,40 @@ func adultHTMLCardNodes(document *htmlnet.Node, source string) []*htmlnet.Node {
 		}
 	})
 	return cards
+}
+
+// adultNodeHasImage reports whether a node carries any poster-ish
+// element, regardless of cover scoring. Ranking-style rows
+// (monthly-hot) use small wide thumbs that cover scoring rejects
+// (height < 96); requiring a *scored* image there dropped every
+// card and left the catalog empty (#2993). Scoring still picks
+// the cover; presence only gates candidate discovery.
+func adultNodeHasImage(node *htmlnet.Node) bool {
+	found := false
+	adultHTMLWalk(node, func(candidate *htmlnet.Node) {
+		if found || candidate.Type != htmlnet.ElementNode {
+			return
+		}
+		switch candidate.Data {
+		case "img", "video":
+			found = true
+			return
+		}
+		for _, attr := range []string{
+			"data-original", "data-src", "data-lazy-src", "data-image",
+			"data-background-image", "data-bg",
+		} {
+			if providerHTMLAttr(candidate, attr) != "" {
+				found = true
+				return
+			}
+		}
+		if style := providerHTMLAttr(candidate, "style"); style != "" &&
+			adultCSSImagePattern.MatchString(style) {
+			found = true
+		}
+	})
+	return found
 }
 
 // adultMissAVCardCandidates keeps the known selector first, then discovers
@@ -340,7 +411,7 @@ func adultMissAVCardCandidates(document *htmlnet.Node, base string) []*htmlnet.N
 			}
 			switch parent.Data {
 			case "div", "article", "li":
-				if len(adultNodeImages(parent, base, sourceMissAV)) > 0 {
+				if adultNodeHasImage(parent) {
 					candidate = parent
 					break
 				}
@@ -349,7 +420,7 @@ func adultMissAVCardCandidates(document *htmlnet.Node, base string) []*htmlnet.N
 				break
 			}
 		}
-		if len(adultNodeImages(candidate, base, sourceMissAV)) == 0 || seen[candidate] {
+		if !adultNodeHasImage(candidate) || seen[candidate] {
 			continue
 		}
 		seen[candidate] = true
@@ -618,14 +689,16 @@ func adultParseCards(body, base, source string) []Drama {
 		}
 		covers := adultNodeImages(card, base, source)
 		cover := ""
+		var coverCandidates []string
 		if len(covers) > 0 {
 			cover = covers[0]
+			coverCandidates = append([]string(nil), covers[1:]...)
 		}
 		seen[slug] = true
 		items = append(items, Drama{
 			ID: providerDramaID(source, slug), Source: source, SourceID: slug,
 			Title: truncate(title, 512), Name: truncate(title, 512),
-			Cover: cover, CoverURL: cover, CoverCandidates: append([]string(nil), covers[1:]...),
+			Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates,
 			ChannelName: adultSourceName(source), CategoryName: adultSourceName(source),
 			TotalEpisode: 1, EpisodeCount: 1,
 		})
@@ -751,37 +824,55 @@ func (d *Downloader) fetchAdultCatalogFiltered(ctx context.Context, source strin
 		return nil, false, errors.New("目錄頁碼無效")
 	}
 	base := adultProviderBaseURL(source)
-	var address string
+	var addresses []string
 	if strings.TrimSpace(query) != "" {
 		if len(query) > 256 {
 			return nil, false, errors.New("搜尋關鍵字過長")
 		}
-		address = base + "/cn/search/" + url.PathEscape(strings.TrimSpace(query))
+		addresses = []string{base + "/cn/search/" + url.PathEscape(strings.TrimSpace(query))}
 	} else {
 		var err error
-		address, err = adultCategoryURL(source, category)
+		addresses, err = adultCategoryURLs(source, category)
 		if err != nil {
 			return nil, false, err
 		}
-	}
-	if page > 1 {
-		parsed, err := url.Parse(address)
-		if err != nil {
-			return nil, false, err
-		}
-		q := parsed.Query()
-		q.Set("page", strconv.Itoa(page))
-		parsed.RawQuery = q.Encode()
-		address = parsed.String()
 	}
 	requestContext := context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
 	referer := base + "/cn/"
-	body, err := d.fetchProviderText(requestContext, address, referer)
-	if err != nil {
-		return nil, false, fmt.Errorf("%s 目錄讀取失敗：%w", adultSourceName(source), err)
+	var lastErr error
+	for _, address := range addresses {
+		if page > 1 {
+			parsed, err := url.Parse(address)
+			if err != nil {
+				return nil, false, err
+			}
+			q := parsed.Query()
+			q.Set("page", strconv.Itoa(page))
+			parsed.RawQuery = q.Encode()
+			address = parsed.String()
+		}
+		body, err := d.fetchProviderText(requestContext, address, referer)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			lastErr = fmt.Errorf("%s 目錄讀取失敗：%w", adultSourceName(source), err)
+			continue
+		}
+		items := adultParseCards(body, base, source)
+		if len(items) == 0 && len(addresses) > 1 {
+			// Empty shell on the primary shape: try the
+			// alternate route before declaring the catalog
+			// empty (#2993 monthly-hot/chinese-subtitle/
+			// uncensored-leak showed no cards).
+			continue
+		}
+		return items, adultCatalogHasMorePages(body, page, len(items)), nil
 	}
-	items := adultParseCards(body, base, source)
-	return items, adultCatalogHasMorePages(body, page, len(items)), nil
+	if lastErr != nil {
+		return nil, false, lastErr
+	}
+	return nil, false, nil
 }
 
 func adultEncodeBase(value, base int) string {

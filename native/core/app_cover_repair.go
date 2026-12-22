@@ -130,14 +130,15 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 		}
 	}
 	drama.CoverCandidates = keptCandidates
-	// XMOREX/GetAV strict poster identity (#2986): a persisted
-	// fallback/repair address must never outrank or replace the
+	// XMOREX/GetAV/5lxtv strict poster identity (#2986/#2993):
+	// a persisted fallback/repair address must never outrank
+	// or replace the
 	// fresh catalog poster — the shared ad creative (XMOREX)
 	// and the previous category's poster (GetAV) survived
 	// exactly there, served from cache before the new primary
 	// was even tried, until a manual force refresh. Only the
 	// card's own cover/candidates, then a freshly derived
-	// detail repair (XMOREX og:image / GetAV card candidates),
+	// detail repair (XMOREX/5lxtv og:image / GetAV candidates),
 	// may display; no external title-matched artwork either.
 	strictPoster := nativeStrictPosterSource(drama)
 	if strictPoster {
@@ -636,20 +637,22 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 }
 
 // nativeStrictPosterSource reports sources whose poster must
-// be bound to the current card/detail only (XMOREX, GetAV):
-// persisted fallback/repair artwork and external matches are
-// never served for them (#2986).
+// be bound to the current card/detail only (XMOREX, GetAV,
+// 5lxtv ranking rail #2993): persisted fallback/repair
+// artwork and external matches are never served (#2986).
 func nativeStrictPosterSource(drama nativeDrama) bool {
 	source := canonicalProviderSource(drama.Source)
 	if source == "" {
 		source = sourceFromDramaID(drama.ID)
 	}
-	return source == sourceXMOREX || source == sourceGetAV
+	return source == sourceXMOREX || source == sourceGetAV ||
+		source == source5lxtv
 }
 
 func nativeStrictPosterID(id string) bool {
 	return strings.HasPrefix(id, sourceXMOREX+":") ||
-		strings.HasPrefix(id, sourceGetAV+":")
+		strings.HasPrefix(id, sourceGetAV+":") ||
+		strings.HasPrefix(id, source5lxtv+":")
 }
 
 func (cache *nativeCoverCache) cachedRepair(id string) (string, string) {

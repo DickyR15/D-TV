@@ -353,14 +353,14 @@ void main() {
   // redirect hops off the player line read as hijacks, and
   // the activation hold could stable-break away.
   group('fix-javrate2 player activation chain', () {
-    test('player line navigates first; others keep flow', () {
+    test('player line fetch-first for fresh signedUrl (#2993)', () {
       expect(
         verificationJavrateNavigateFirst(
           sourceId: 'javrate',
           allowedLine: true,
           embed: 'https://player.example/v2-player/abc',
         ),
-        isTrue,
+        isFalse,
       );
       // Unauthorized unknown-host line: fetch-parse as text only.
       expect(

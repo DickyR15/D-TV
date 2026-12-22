@@ -720,13 +720,14 @@ String normalizedDramaCategory(String source, String category) {
     },
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
   };
-  // xo (Chen 2026-12-22): chips are only 最新上傳 plus the nine
-  // groups; subcategory rows from old caches normalize away and
-  // never resurrect as chips (they live in 排序與篩選).
+  // xo (Chen #2993): statically known chips are 最新上傳 plus
+  // the eight panel groups; 按主題 retired as a chip (its
+  // categories chip from the site harvest, names unknown
+  // statically) and subcategory rows from old caches
+  // normalize away, never resurrecting as chips.
   if (source == 'xo') {
     const xoChips = {
       '最新上傳',
-      '按主題',
       '衣著',
       '身材',
       '交合',
@@ -1185,18 +1186,21 @@ class Drama {
       fresh.source.isEmpty ? source : fresh.source,
       fresh.category,
     );
-    // XMOREX/GetAV: fresh cover is authoritative; the previous
-    // cover/candidates never resurrect. An empty fresh cover is
-    // poster binding dropping unprovable/shared artwork —
-    // refilling from the persisted cache undid the bind (#2985),
-    // and for GetAV it served the previous category's poster
-    // until a manual refresh (#2986).
+    // XMOREX/GetAV/5lxtv: fresh cover is authoritative; the
+    // previous cover/candidates never resurrect. An empty
+    // fresh cover is poster binding dropping unprovable/
+    // shared artwork — refilling from the persisted cache
+    // undid the bind (#2985), for GetAV it served the
+    // previous category's poster until a manual refresh
+    // (#2986), and for 5lxtv it resurrected ranking-rail
+    // posters onto the card (Chen #2993, 一卡一圖）.
     final xmorexAuthoritative =
         const {
           'xmorex',
           'getav',
+          '5lxtv',
         }.contains(fresh.source.isEmpty ? source : fresh.source) ||
-        const {'xmorex', 'getav'}.contains(source);
+        const {'xmorex', 'getav', '5lxtv'}.contains(source);
     final mergedCoverCandidates = <String>[];
     final seenCoverCandidates = <String>{};
     for (final candidate in [

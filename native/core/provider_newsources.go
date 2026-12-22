@@ -1829,7 +1829,12 @@ var xmorexRecommendationHeadings = []string{
 	"相關影片", "相關視頻", "推薦影片", "推薦視頻",
 	"今日熱門", "熱門推薦", "熱門影片", "熱門視頻",
 	"最新影片", "最新視頻", "隨機影片", "相關推薦",
+	// Ranking rails (5lxtv, Chen #2993): ranking works are
+	// other categories' titles and their posters must never
+	// enter this catalog/detail repair.
+	"熱門排行", "人氣排行", "觀看排行", "排行榜", "排行",
 	"popular now", "trending now", "most viewed",
+	"ranking", "leaderboard", "top viewed",
 }
 
 func xmorexIsRecommendationHeading(text string) bool {
@@ -1907,10 +1912,13 @@ func xmorexCatalogBody(body string) string {
 	return stripped
 }
 
-// xmorexDetailCoverCandidates returns only artwork bound to
-// the work's own detail page: og:image / twitter:image / video
-// poster, thumbnail-shape filtered when present.
-func xmorexDetailCoverCandidates(body, coverBody, address string) []string {
+// boundDetailCoverCandidates returns only artwork bound to
+// the work's own detail page: og:image / twitter:image /
+// video poster (from the rail-stripped body). The scored
+// whole-page image fallback is never consulted, so ranking/
+// related rail posters cannot become this work's cover or
+// candidates （寧缺勿錯圖，一卡一圖）.
+func boundDetailCoverCandidates(body, coverBody, address string) []string {
 	var candidates []string
 	for _, key := range []string{"og:image", "twitter:image"} {
 		if raw := adultMetaValue(body, key); raw != "" {
@@ -1922,7 +1930,13 @@ func xmorexDetailCoverCandidates(body, coverBody, address string) []string {
 	if addr := adultVideoPoster(coverBody, address); addr != "" {
 		candidates = append(candidates, addr)
 	}
-	return xmorexBoundCovers(nativeUniqueCoverAddresses(candidates...))
+	return nativeUniqueCoverAddresses(candidates...)
+}
+
+// xmorexDetailCoverCandidates is the bound rule plus the
+// XMOREX thumbnail-shape filter when present.
+func xmorexDetailCoverCandidates(body, coverBody, address string) []string {
+	return xmorexBoundCovers(boundDetailCoverCandidates(body, coverBody, address))
 }
 
 func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string) (Drama, []Chapter, error) {
@@ -1946,7 +1960,7 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 	// could pick the same rail poster on every detail page and
 	// refill many cards with one shared image （無碼海報重複）.
 	coverBody := body
-	if source == sourceXMOREX {
+	if source == sourceXMOREX || source == source5lxtv {
 		coverBody = xmorexStripAsideSections(xmorexStripRecommendationSections(body))
 	}
 	cover := ""
@@ -1960,6 +1974,17 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 		// heading for the cut to find) and refill many cards
 		// with one shared image when the primary load failed.
 		detailCandidates = xmorexDetailCoverCandidates(body, coverBody, address)
+	}
+	if source == source5lxtv {
+		// 5lxtv ranking rail (Chen #2993): the whole-page
+		// fallback harvested ranking posters as this work's
+		// cover candidates （多張海報）, and a failed primary
+		// resurfaced another work's poster. Bound artwork
+		// only — og:image / twitter:image / own video poster
+		// from the rail-stripped body; episodes stay the
+		// single bound chapter below, ranking works never
+		// become episodes.
+		detailCandidates = boundDetailCoverCandidates(body, coverBody, address)
 	}
 	for _, candidate := range detailCandidates {
 		if providerCoverLooksLikePlaceholder(candidate) {

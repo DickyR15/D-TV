@@ -317,11 +317,12 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   // Keyed by work id (shared across categories) so switching
   // category keeps the already-resolved poster path instead of
-  // repainting the placeholder. XMOREX/GetAV key by work id +
-  // cover URL instead (#2986): the previous poster's file must
-  // never paint while the corrected/new-category poster loads.
+  // repainting the placeholder. XMOREX/GetAV/5lxtv key by
+  // work id + cover URL instead (#2986/#2993): the previous
+  // poster's file must never paint while the corrected/
+  // new-category poster loads.
   String get _lastCoverKey =>
-      const {'xmorex', 'getav'}.contains(widget.drama.source)
+      const {'xmorex', 'getav', '5lxtv'}.contains(widget.drama.source)
       ? '${widget.drama.stableId}\u0000${widget.drama.cover.trim()}'
       : widget.drama.stableId;
 
