@@ -488,12 +488,26 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     name: 'xo',
     url: 'https://xojav.tv/',
     hosts: ['xojav.tv'],
-    // Chen 2026-12-20: chips follow the site's poster-category
-    // page （按主題/衣著/身材/交合/玩法/劇情/角色/地點/雜項 groups,
-    // ~130 categories), harvested dynamically inside the WebView
-    // (verificationPosterCategoriesFetchScript); only the fixed
-    // 最新上傳 landing listing is seeded.
-    categories: [HumanVerificationCategory('最新上傳', 'https://xojav.tv/')],
+    // Chen 2026-12-22: chips are only the 最新上傳 landing
+    // listing plus the nine poster-category groups
+    // （按主題/衣著/身材/交合/玩法/劇情/角色/地點/雜項）; the ~130
+    // subcategories live only in 排序與篩選, harvested
+    // dynamically inside the WebView
+    // (verificationPosterCategoriesFetchScript). Group chips
+    // carry no listing address of their own — tapping one opens
+    // that group's panel options.
+    categories: [
+      HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
+      HumanVerificationCategory('按主題', ''),
+      HumanVerificationCategory('衣著', ''),
+      HumanVerificationCategory('身材', ''),
+      HumanVerificationCategory('交合', ''),
+      HumanVerificationCategory('玩法', ''),
+      HumanVerificationCategory('劇情', ''),
+      HumanVerificationCategory('角色', ''),
+      HumanVerificationCategory('地點', ''),
+      HumanVerificationCategory('雜項', ''),
+    ],
     searchUrlTemplate: 'https://xojav.tv/search?q={q}',
     detailUrlTemplate: 'https://xojav.tv/video/{id}',
   ),

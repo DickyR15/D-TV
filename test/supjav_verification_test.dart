@@ -3649,7 +3649,9 @@ void main() {
         ],
         'javrate': ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'],
         'huaduys': ['中文字幕', '無字幕', '國產', '動漫', '歐美'],
-        'xo': ['最新上傳'],
+        // Chen 2026-12-22: 最新上傳 plus nine groups only;
+        // subcategories live in 排序與篩選.
+        'xo': ['最新上傳', '按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'],
         'gimyai': ['電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇'],
       };
       seeds.forEach((id, names) {
@@ -4695,6 +4697,30 @@ void main() {
       ]);
       expect(xoGroups.map((g) => g.$1).toList(), ['按主題', '衣著', '身材']);
       expect(xoGroups.first.$2.single.name, '中文字幕');
+      // Chen 2026-12-22: xo chips are 最新上傳 plus the nine
+      // groups only — subcategories never chip, a group chip
+      // resolves as selected, and a picked subcategory maps
+      // back to its group chip.
+      expect(verificationXoCategories().map((c) => c.name).toList(), [
+        '最新上傳',
+        '按主題',
+        '衣著',
+        '身材',
+        '交合',
+        '玩法',
+        '劇情',
+        '角色',
+        '地點',
+        '雜項',
+      ]);
+      expect(
+        verificationResolveCategory(verificationXoCategories(), '衣著').name,
+        '衣著',
+      );
+      expect(
+        verificationXoGroupForOption(xoGroups, xoGroups[1].$2.single),
+        '衣著',
+      );
       // A candidate that named page 2 but landed back on the
       // unmarked page 1 is exhausted, not a duplicate hop —
       // however far the re-served pager links (xo stuck).

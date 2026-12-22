@@ -799,6 +799,12 @@ void main() {
     expect(normalizedDramaCategory('fourkvm', '动画'), '動漫');
     expect(normalizedDramaCategory('fourkvm', '未分類'), '');
     expect(normalizedDramaCategory('hongguo', '動畫'), '動畫');
+    // xo (Chen 2026-12-22): nine groups chip, subcategories
+    // from old caches normalize away.
+    expect(normalizedDramaCategory('xo', '按主題'), '按主題');
+    expect(normalizedDramaCategory('xo', '最新上傳'), '最新上傳');
+    expect(normalizedDramaCategory('xo', '絲襪'), '');
+    expect(normalizedDramaCategory('xo', '最受歡迎'), '');
     final drama = Drama.fromJson({
       'id': 'kkys:1',
       'source': 'kkys',

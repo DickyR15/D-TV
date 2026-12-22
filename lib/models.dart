@@ -705,9 +705,26 @@ String normalizedDramaCategory(String source, String category) {
       '最新',
     },
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
-    // xo group headings / retired seed chips (Chen 2026-12-20).
-    'xo': {'按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項', '最受歡迎', '字幕'},
   };
+  // xo (Chen 2026-12-22): chips are only 最新上傳 plus the nine
+  // groups; subcategory rows from old caches normalize away and
+  // never resurrect as chips (they live in 排序與篩選).
+  if (source == 'xo') {
+    const xoChips = {
+      '最新上傳',
+      '按主題',
+      '衣著',
+      '身材',
+      '交合',
+      '玩法',
+      '劇情',
+      '角色',
+      '地點',
+      '雜項',
+      '',
+    };
+    return xoChips.contains(compact) ? compact : '';
+  }
   if (source == '5lxtv' && compact == '短劇') return '成人短劇';
   if (verificationJunkChips[source]?.contains(compact) ?? false) {
     return '';

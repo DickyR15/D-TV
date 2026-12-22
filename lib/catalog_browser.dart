@@ -160,8 +160,6 @@ bool suppressedCategoryChip(String source, String displayName) {
       '短劇',
     },
     'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
-    // xo group headings / retired seed chips (Chen 2026-12-20).
-    'xo': {'按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項', '最受歡迎', '字幕'},
   };
   if (defaultCatalogChips[source]?.contains(displayName) ?? false) {
     return true;
@@ -221,6 +219,9 @@ bool suppressedCategoryChip(String source, String displayName) {
     // javrate (Chen 2026-12-21): only these six chips; nav/tag
     // labels from old caches must not resurrect.
     'javrate': {'最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'},
+    // xo (Chen 2026-12-22): only 最新上傳 plus the nine groups
+    // chip; ~130 subcategories live in 排序與篩選 only.
+    'xo': {'最新上傳', '按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'},
   };
   final generalNewMenu = generalNewMenus[source];
   if (generalNewMenu != null) {

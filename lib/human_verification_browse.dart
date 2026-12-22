@@ -3776,6 +3776,46 @@ List<(String, List<HumanVerificationCategory>)> verificationHuaduysFilterGroups(
   return groups;
 }
 
+/// xo's nine poster-category groups in site order (Chen
+/// 2026-12-22: these are the only main-category chips beside
+/// the 最新上傳 landing listing; the ~130 subcategories live
+/// only in 排序與篩選).
+const verificationXoGroupNames = [
+  '按主題',
+  '衣著',
+  '身材',
+  '交合',
+  '玩法',
+  '劇情',
+  '角色',
+  '地點',
+  '雜項',
+];
+
+/// xo chip row: 最新上傳 landing plus the nine groups. Group
+/// chips have no listing address — tapping one opens that
+/// group's 排序與篩選 options, and picking a subcategory
+/// loads its listing under the group chip.
+List<HumanVerificationCategory> verificationXoCategories() => [
+  const HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
+  for (final group in verificationXoGroupNames)
+    HumanVerificationCategory(group, ''),
+];
+
+/// Which xo group a picked subcategory belongs to, for keeping
+/// the group chip selected while its listing is on screen.
+String? verificationXoGroupForOption(
+  List<(String, List<HumanVerificationCategory>)> groups,
+  HumanVerificationCategory picked,
+) {
+  for (final (group, options) in groups) {
+    if (options.any((o) => o.name == picked.name && o.url == picked.url)) {
+      return group;
+    }
+  }
+  return null;
+}
+
 /// xo 排序與篩選 groups (Chen 2026-12-20/22): the poster-
 /// category index groups its ~130 subcategories under
 /// 按主題/衣著/身材/交合/玩法/劇情/角色/地點/雜項; those groups
@@ -3789,7 +3829,7 @@ List<(String, List<HumanVerificationCategory>)> verificationXoFilterGroups(
   HumanVerificationConfig config,
   List<dynamic> rows,
 ) {
-  const groupOrder = ['按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'];
+  const groupOrder = verificationXoGroupNames;
   final byGroup = <String, List<HumanVerificationCategory>>{};
   final seen = <String>{};
   for (final row in rows) {
@@ -4096,8 +4136,12 @@ HumanVerificationCategory verificationResolveCategory(
   String selectedName,
 ) {
   for (final category in categories) {
+    // xo's nine groups are real main-category chips since Chen
+    // 2026-12-22, even though the same names are group headings
+    // (never chips) on every other source's harvest.
     if (category.name == selectedName &&
-        !verificationIsNonCategoryLabel(category.name)) {
+        (!verificationIsNonCategoryLabel(category.name) ||
+            verificationXoGroupNames.contains(category.name))) {
       return category;
     }
   }
@@ -9397,21 +9441,15 @@ class _HumanVerificationCatalogViewState
     // Clearing it returns to the selected category listing.
     widget.controller?._search = (query) {
       if (query.trim().isEmpty) {
-        final category = verificationResolveCategory(
-          _categories,
-          _selectedCategory,
+        unawaited(
+          _navigateAndExtract(_selectedListingUrl(), '載入$_selectedCategory…'),
         );
-        unawaited(_navigateAndExtract(category.url, '載入${category.name}…'));
         return;
       }
       unawaited(_navigateAndExtract(widget.config.searchUrl(query), '搜尋中…'));
     };
     widget.controller?._refresh = () {
-      final category = verificationResolveCategory(
-        _categories,
-        _selectedCategory,
-      );
-      unawaited(_navigateAndExtract(category.url, '重新載入目錄…'));
+      unawaited(_navigateAndExtract(_selectedListingUrl(), '重新載入目錄…'));
     };
     if (widget.debugInitialCards != null) {
       _verified = true;
@@ -10696,6 +10734,33 @@ class _HumanVerificationCatalogViewState
     } else if (widget.sourceId == 'xo' && fromIndex) {
       final groups = verificationXoFilterGroups(widget.config, rows);
       if (groups.isNotEmpty) _filterGroups = groups;
+      // Chen 2026-12-22: xo chips are only 最新上傳 plus the
+      // nine groups; the harvested subcategories feed the
+      // 排序與篩選 panel above and never chip. A subcategory
+      // selected by an older build resolves to its group.
+      _categories = verificationXoCategories();
+      if (!verificationXoGroupNames.contains(_selectedCategory) &&
+          _selectedCategory != '最新上傳') {
+        for (final (group, options) in _filterGroups) {
+          if (options.any((o) => o.name == _selectedCategory)) {
+            _selectedCategory = group;
+            break;
+          }
+        }
+      }
+      _selectedCategory = verificationResolveCategory(
+        _categories,
+        _selectedCategory,
+      ).name;
+      final signature = _categories.map((c) => c.name).join('/');
+      if (signature != _categoriesSignature) {
+        _categoriesSignature = signature;
+        DiaryService.add(
+          '[VerifyCatalog] source=${widget.sourceId} '
+          'categories=${_categories.length} selected=$_selectedCategory',
+        );
+      }
+      return;
     }
     final site = verificationSiteCategories(widget.config, rows);
     if (site.isEmpty) return;
@@ -10709,10 +10774,6 @@ class _HumanVerificationCatalogViewState
         ),
         const HumanVerificationCategory('熱門影片', 'https://jable.tv/hot/'),
         ...site,
-      ],
-      'xo' => [
-        const HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
-        ...site.where((c) => c.name != '最新上傳'),
       ],
       _ => site,
     };
@@ -10736,7 +10797,22 @@ class _HumanVerificationCatalogViewState
   /// combined filtered listing and selects the matching main
   /// chip （全部/電影/電視劇 stay the only chips). huaduys keeps
   /// its single-pick subcategory panel.
-  Future<void> _showFilters() async {
+  /// Listing address behind the selected chip. xo group chips
+  /// have no address of their own (Chen 2026-12-22): the
+  /// listing on screen is the picked subcategory's, so
+  /// refresh/retry/search-clear reload that, never an empty
+  /// group address.
+  String _selectedListingUrl() {
+    final category = verificationResolveCategory(
+      _categories,
+      _selectedCategory,
+    );
+    if (category.url.isNotEmpty) return category.url;
+    if (_catalogCurrentUrl.isNotEmpty) return _catalogCurrentUrl;
+    return widget.config.url;
+  }
+
+  Future<void> _showFilters({String? onlyGroup}) async {
     if (widget.sourceId == 'ppnix') {
       await _showPpnixFilters();
       return;
@@ -10745,6 +10821,15 @@ class _HumanVerificationCatalogViewState
       _siteCategoriesFetched = false;
       unawaited(_fetchSiteCategoriesOnce());
     }
+    // xo group chip (Chen 2026-12-22): the panel shows only
+    // that group's subcategories; the 排序與篩選 button shows
+    // all nine groups.
+    final visibleGroups = onlyGroup == null
+        ? _filterGroups
+        : [
+            for (final entry in _filterGroups)
+              if (entry.$1 == onlyGroup) entry,
+          ];
     if (widget.sourceId == 'gimyai') {
       _filterGroups = verificationGimyaiFilterGroups(
         _selectedCategory,
@@ -10764,7 +10849,7 @@ class _HumanVerificationCatalogViewState
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text('排序與篩選', style: Theme.of(context).textTheme.titleMedium),
-                for (final (group, options) in _filterGroups) ...[
+                for (final (group, options) in visibleGroups) ...[
                   const SizedBox(height: 14),
                   Text(group, style: Theme.of(context).textTheme.labelLarge),
                   const SizedBox(height: 8),
@@ -10810,6 +10895,12 @@ class _HumanVerificationCatalogViewState
       ),
     );
     if (picked == null || !mounted) return;
+    if (widget.sourceId == 'xo') {
+      // Keep the picked subcategory's group chip selected while
+      // its listing is on screen (Chen 2026-12-22).
+      final group = verificationXoGroupForOption(_filterGroups, picked);
+      if (group != null) setState(() => _selectedCategory = group);
+    }
     unawaited(_navigateAndExtract(picked.url, '篩選：${picked.name}…'));
   }
 
@@ -15558,6 +15649,15 @@ class _HumanVerificationCatalogViewState
             category: _selectedCategory,
             onCategory: (name) {
               final category = verificationResolveCategory(_categories, name);
+              // xo group chip (Chen 2026-12-22): no listing of
+              // its own — open that group's 排序與篩選 options;
+              // picking a subcategory loads its listing and
+              // selects the group. Cancelling changes nothing.
+              if (widget.sourceId == 'xo' &&
+                  verificationXoGroupNames.contains(category.name)) {
+                unawaited(_showFilters(onlyGroup: category.name));
+                return;
+              }
               setState(() {
                 _selectedCategory = category.name;
                 if (widget.sourceId == 'ppnix') {
@@ -15578,11 +15678,9 @@ class _HumanVerificationCatalogViewState
               );
             },
             onRetry: () {
-              final category = verificationResolveCategory(
-                _categories,
-                _selectedCategory,
+              unawaited(
+                _navigateAndExtract(_selectedListingUrl(), '重新載入目錄…'),
               );
-              unawaited(_navigateAndExtract(category.url, '重新載入目錄…'));
             },
             trailing:
                 widget.sourceId == 'ppnix' ||
