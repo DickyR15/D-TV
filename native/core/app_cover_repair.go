@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -67,8 +68,9 @@ func (cache *nativeCoverCache) cachedPrimaryCoverPath(drama nativeDrama) (string
 		source = sourceFromDramaID(drama.ID)
 	}
 	referer := nativeCoverRefererForDrama(cache.downloader, drama, drama.Cover)
-	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer))
-	return cache.cachedCoverPath(hex.EncodeToString(digest[:]), source, "provider")
+	return cache.cachedCoverPath(
+		nativeCoverCacheDigest(source, drama.Cover, referer),
+		source, "provider")
 }
 
 func (cache *nativeCoverCache) cachedAlternativeCoverPath(
@@ -92,8 +94,9 @@ func (cache *nativeCoverCache) cachedAlternativeCoverPath(
 		}
 		referer = nativeCoverFallbackReferer(cache.downloader, drama, address)
 	}
-	digest := sha256.Sum256([]byte(source + "\x00" + cacheClass + "\x00" + address + "\x00" + referer))
-	return cache.cachedCoverPath(hex.EncodeToString(digest[:]), source, cacheClass)
+	return cache.cachedCoverPath(
+		nativeCoverCacheDigest(source, cacheClass, address, referer),
+		source, cacheClass)
 }
 
 // load keeps a strict source-preference order:
@@ -540,8 +543,22 @@ func (cache *nativeCoverCache) loadCoverRepairs() {
 	if err != nil || len(body) == 0 || len(body) > nativeCoverRepairCacheMaxBytes {
 		return
 	}
-	var saved map[string]nativeCoverRepairRecord
-	if json.Unmarshal(body, &saved) != nil {
+	// Current format wraps records with the cache epoch; the
+	// bare-map format predates it (epoch 0). Repair addresses
+	// are keyed by work id alone with no title/cover binding,
+	// so an address derived by an older parser must not answer
+	// for the current card: audited sources' records drop on
+	// an epoch advance (strict adult sources never restore at
+	// all, below; Jable records are untouched).
+	var disk struct {
+		Epoch   int                                `json:"epoch"`
+		Records map[string]nativeCoverRepairRecord `json:"records"`
+	}
+	saved := map[string]nativeCoverRepairRecord(nil)
+	epoch := 0
+	if json.Unmarshal(body, &disk) == nil && disk.Records != nil {
+		saved, epoch = disk.Records, disk.Epoch
+	} else if json.Unmarshal(body, &saved) != nil {
 		return
 	}
 	now := time.Now()
@@ -554,6 +571,12 @@ func (cache *nativeCoverCache) loadCoverRepairs() {
 			// repair address (#2986 stale ad/old-category
 			// artwork); bound artwork is re-derived.
 			continue
+		}
+		if epoch < nativeCatalogCacheEpoch {
+			if source, _, found := strings.Cut(id, ":"); found &&
+				nativeCacheEpochPurgeSource(source) {
+				continue
+			}
 		}
 		// Addresses stay useful while their cached image can live;
 		// a bare failure cooldown is only worth its retry window.
@@ -626,7 +649,10 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 		_ = os.Remove(path)
 		return
 	}
-	body, err := json.Marshal(records)
+	body, err := json.Marshal(struct {
+		Epoch   int                                `json:"epoch"`
+		Records map[string]nativeCoverRepairRecord `json:"records"`
+	}{Epoch: nativeCatalogCacheEpoch, Records: records})
 	if err != nil || len(body) > nativeCoverRepairCacheMaxBytes {
 		return
 	}
@@ -637,22 +663,39 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 }
 
 // nativeStrictPosterSource reports sources whose poster must
-// be bound to the current card/detail only (XMOREX, GetAV,
-// 5lxtv ranking rail #2993): persisted fallback/repair
-// artwork and external matches are never served (#2986).
+// be bound to the current card/detail only (XMOREX/GetAV/
+// 5lxtv rule generalized 2026-12-22 to every adult restricted
+// source except device-verified Jable): persisted
+// fallback/repair artwork and external matches are never
+// served (#2986).
 func nativeStrictPosterSource(drama nativeDrama) bool {
 	source := canonicalProviderSource(drama.Source)
 	if source == "" {
 		source = sourceFromDramaID(drama.ID)
 	}
-	return source == sourceXMOREX || source == sourceGetAV ||
-		source == source5lxtv
+	return nativeAdultPosterSource(source)
 }
 
 func nativeStrictPosterID(id string) bool {
-	return strings.HasPrefix(id, sourceXMOREX+":") ||
-		strings.HasPrefix(id, sourceGetAV+":") ||
-		strings.HasPrefix(id, source5lxtv+":")
+	source, _, found := strings.Cut(id, ":")
+	return found && nativeAdultPosterSource(source)
+}
+
+// nativeCoverCacheDigest keys a cached cover image file. The
+// audited sources include the cache epoch so an image file
+// downloaded under an older parser/binding (shared rail or
+// ad artwork served at a poster URL, TTL 30 days) is never
+// served again after an epoch bump; every other source —
+// Jable included — keeps its exact previous key.
+func nativeCoverCacheDigest(source string, parts ...string) string {
+	prefix := source
+	if nativeCacheEpochPurgeSource(source) {
+		prefix = source + "\x00epoch" +
+			strconv.Itoa(nativeCatalogCacheEpoch)
+	}
+	digest := sha256.Sum256([]byte(
+		strings.Join(append([]string{prefix}, parts...), "\x00")))
+	return hex.EncodeToString(digest[:])
 }
 
 func (cache *nativeCoverCache) cachedRepair(id string) (string, string) {
@@ -743,8 +786,7 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 	if referer == "" {
 		referer = nativeCoverRefererForDrama(cache.downloader, drama, address)
 	}
-	digest := sha256.Sum256([]byte(source + "\x00" + cacheClass + "\x00" + address + "\x00" + referer))
-	key := hex.EncodeToString(digest[:])
+	key := nativeCoverCacheDigest(source, cacheClass, address, referer)
 	path := filepathJoinCover(cache.directory, key+".img")
 
 	cache.mu.Lock()

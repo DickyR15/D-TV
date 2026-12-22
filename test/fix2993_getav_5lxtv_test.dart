@@ -125,8 +125,8 @@ void main() {
 
     test('getav localImg pairs structurally, ambiguous pairs nothing', () {
       expect(script, contains('structPaired'));
-      expect(script, contains('slugs.size === 1'));
-      expect(script, contains('slugs.size > 1'));
+      expect(script, contains('found.all.size === 1'));
+      expect(script, contains('found.all.size > 1'));
       expect(script, contains('struct: structPaired.size'));
       // Bounded nearest-id fallback remains for nested chunks,
       // never overwriting a structural binding.

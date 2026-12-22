@@ -5,7 +5,7 @@ import 'package:hgtv/supjav_verification.dart';
 // Chen #2993 Windows: (6) supjav stuck at 正在解析播放串流,
 // (9) javrate no valid playback URL.
 // supjav root cause: the supremejav ?l= address is a jump
-// page declaring OLID and building a ?c=<reversed> iframe,
+// page declaring OLID and building a ?c=<OLID> iframe,
 // not a 302 to the provider; navigating it top-level on
 // Windows (no Referer header API, guard subframe scrub)
 // killed every SERVER line. Jump lines now fetch-parse
@@ -44,7 +44,7 @@ void main() {
       );
     });
 
-    test('jump lines fetch-first, provider lines navigate-first', () {
+    test('?l= fetch-first, ?c=/provider navigate-first', () {
       expect(
         verificationSupjavNavigateFirst(
           sourceId: 'supjav',
@@ -52,6 +52,14 @@ void main() {
           embed: 'https://lk1.supremejav.com/supjav.php?l=$token',
         ),
         isFalse,
+      );
+      expect(
+        verificationSupjavNavigateFirst(
+          sourceId: 'supjav',
+          allowedLine: true,
+          embed: 'https://lk1.supremejav.com/supjav.php?c=$token',
+        ),
+        isTrue,
       );
       expect(
         verificationSupjavNavigateFirst(
@@ -68,7 +76,7 @@ void main() {
       );
     });
 
-    test('declared OLID constructs reversed ?c= jump, bound to line', () {
+    test('declared OLID constructs verbatim ?c= jump, bound to line', () {
       const olid = '0123456789abcdef0123456789abcdef';
       expect(
         verificationSupjavOlidJumpUrl(
@@ -76,8 +84,9 @@ void main() {
           olid,
           declared: true,
         ),
-        'https://lk1.supremejav.com/supjav.php?c='
-        'fedcba9876543210fedcba9876543210',
+        // OLID is already the reversed token; ?c= takes it
+        // verbatim (reversing again timed out every SERVER).
+        'https://lk1.supremejav.com/supjav.php?c=$olid',
       );
       // Undeclared / short / foreign constructs nothing.
       expect(

@@ -2,8 +2,6 @@ package core
 
 import (
  "context"
- "crypto/sha256"
- "encoding/hex"
  "net/http"
  "net/http/httptest"
  "os"
@@ -38,8 +36,7 @@ func TestCoverSharedStaleRefreshPreservesFailure(t *testing.T) {
  if _,err=os.ReadFile(seedPath);err!=nil{t.Fatal(err)}
  // Use the normal cache key derivation, not a fake result.
  referer:=nativeCoverRefererForDrama(engine.downloader,drama,drama.Cover)
- digest:=sha256.Sum256([]byte(sourceHuangguoAI+"\x00"+drama.Cover+"\x00"+referer))
- key:=hex.EncodeToString(digest[:])
+ key:=nativeCoverCacheDigest(sourceHuangguoAI,drama.Cover,referer)
  path:=filepathJoinCover(engine.covers.directory,key+".img")
  if err=os.WriteFile(path,plain,0600);err!=nil{t.Fatal(err)}
  old:=time.Now().Add(-nativeCoverTTL-time.Hour)

@@ -7,6 +7,53 @@ import 'app_build.dart';
 /// the current profile; they are never merged into 影視.
 enum SourceContentKind { normal, shortDrama, restrictedShortDrama, restricted }
 
+/// Adult restricted sources whose poster is bound to the
+/// current card only (XMOREX/GetAV/5lxtv rule generalized
+/// 2026-12-22 after Chen asked whether old caches cause wrong
+/// posters): a fresh row's cover is authoritative in merges,
+/// shared primary artwork across distinct works is rejected,
+/// and persisted fallback/repair artwork never resurrects.
+/// Jable is deliberately absent — device-verified normal,
+/// audit only, its paths stay byte-identical. Mirrors
+/// nativeAdultPosterSource in the Go core.
+const adultPosterBoundSources = {
+  'missav',
+  'ppp',
+  'madou',
+  'chaoliu',
+  'supjav',
+  '7mmtv',
+  '123av',
+  'rou',
+  'xmorex',
+  'sex8zy',
+  'getav',
+  '5lxtv',
+  'javrate',
+  'huaduys',
+  'xo',
+};
+
+/// Sources whose in-memory poster path is keyed by work id +
+/// cover URL instead of work id alone: a corrected or
+/// other-category poster URL must fetch its own image instead
+/// of painting the previous poster's file for the whole
+/// process. Same URL keeps the same key, so nothing changes
+/// for a stable poster. Jable excluded (verified normal).
+/// Mirrors nativeCacheEpochPurgeSource in the Go core.
+const coverUrlKeyedSources = {
+  ...adultPosterBoundSources,
+  'huangdou',
+  'huangju',
+  'yeguo',
+  'dsd',
+  'huangguo-video',
+  'huangguoai',
+  'ppnix',
+  'gimyai',
+  'maple',
+};
+
 class SourceSite {
   const SourceSite(
     this.id,
@@ -1142,6 +1189,36 @@ class Drama {
   /// that answered with zero playable episodes must clear a stale
   /// catalog count instead of showing a fake 共1集 (Chen,
   /// 2026-12-20: 網盤-only detail 左側共1集）.
+  /// Same drama with a replacement cover. Detail enrichment
+  /// that answers without a poster must not clear the catalog
+  /// card's bound poster (empty detail cover is missing
+  /// metadata, not a poster-binding drop).
+  Drama withCover(String value) => Drama(
+    id: id,
+    source: source,
+    sourceId: sourceId,
+    seriesGroupId: seriesGroupId,
+    seriesSeasonNumber: seriesSeasonNumber,
+    seriesSeasonUnit: seriesSeasonUnit,
+    title: title,
+    description: description,
+    cover: value,
+    coverCandidates: coverCandidates,
+    episodes: episodes,
+    episodesVerified: episodesVerified,
+    category: category,
+    doubanId: doubanId,
+    imdbId: imdbId,
+    vip: vipStatus,
+    heat: heat,
+    views: views,
+    score: score,
+    onlineDate: onlineDate,
+    tags: tags,
+    releaseStatus: releaseStatus,
+    badge: badge,
+  );
+
   Drama withEpisodes(int value) => Drama(
     id: id,
     source: source,
@@ -1169,7 +1246,14 @@ class Drama {
   );
 
   Drama merge(Drama fresh) {
-    if (stableId != fresh.stableId) return fresh;
+    // An empty identity is not an identity: two identity-less
+    // rows must never merge into one card (cross-work poster/
+    // title splice).
+    if (stableId.isEmpty ||
+        fresh.stableId.isEmpty ||
+        stableId != fresh.stableId) {
+      return fresh;
+    }
     const genericCategories = {
       '短劇',
       '真人劇',
@@ -1186,8 +1270,9 @@ class Drama {
       fresh.source.isEmpty ? source : fresh.source,
       fresh.category,
     );
-    // XMOREX/GetAV/5lxtv: fresh cover is authoritative; the
-    // previous cover/candidates never resurrect. An empty
+    // Adult poster-bound sources (XMOREX/GetAV/5lxtv rule
+    // generalized 2026-12-22): fresh cover is authoritative;
+    // the previous cover/candidates never resurrect. An empty
     // fresh cover is poster binding dropping unprovable/
     // shared artwork — refilling from the persisted cache
     // undid the bind (#2985), for GetAV it served the
@@ -1195,12 +1280,10 @@ class Drama {
     // (#2986), and for 5lxtv it resurrected ranking-rail
     // posters onto the card (Chen #2993, 一卡一圖）.
     final xmorexAuthoritative =
-        const {
-          'xmorex',
-          'getav',
-          '5lxtv',
-        }.contains(fresh.source.isEmpty ? source : fresh.source) ||
-        const {'xmorex', 'getav', '5lxtv'}.contains(source);
+        adultPosterBoundSources.contains(
+          fresh.source.isEmpty ? source : fresh.source,
+        ) ||
+        adultPosterBoundSources.contains(source);
     final mergedCoverCandidates = <String>[];
     final seenCoverCandidates = <String>{};
     for (final candidate in [
@@ -1271,8 +1354,14 @@ class Drama {
       description: fresh.description.isEmpty ? description : fresh.description,
       // A placeholder/logo copy (stale 全部 cache) must never
       // overwrite the real poster fetched under another category.
+      // Authoritative fresh cover, except a placeholder/logo
+      // copy is parser junk, not a binding drop: the same
+      // work's real poster survives it (123AV logo). An empty
+      // fresh cover still clears (binding drop).
       cover: xmorexAuthoritative
-          ? (isPlaceholderCoverUrl(fresh.cover) ? '' : fresh.cover)
+          ? (isPlaceholderCoverUrl(fresh.cover)
+                ? (isPlaceholderCoverUrl(cover) ? '' : cover)
+                : fresh.cover)
           : fresh.cover.isEmpty || isPlaceholderCoverUrl(fresh.cover)
           ? (isPlaceholderCoverUrl(cover) ? '' : cover)
           : fresh.cover,

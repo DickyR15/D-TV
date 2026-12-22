@@ -1285,14 +1285,16 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchLegacyCatalogCategoryPage(ctx, page, category)
 	}
 	if err != nil && len(items) == 0 {
-		// gimyai update failure (Chen #2993): show the last
+		// Remote-listing update failure (Chen #2993, generalized
+		// 2026-12-22): show the last
 		// complete listing with the failure as a retryable
 		// warning instead of an empty error screen. Only the
 		// unfiltered chip listing has a saved complete catalog
 		// under this key; a filtered fetch must not be answered
 		// with the unfiltered listing spliced in its place.
-		if source == sourceGimyAI && query == "" &&
-			len(generalFilters) == 0 && ctx.Err() == nil {
+		if nativeRemoteListingSource(source) && query == "" &&
+			len(generalFilters) == 0 && len(newSourceFilters) == 0 &&
+			len(restrictedFilters) == 0 && ctx.Err() == nil {
 			if cached, ok := engine.gimyLastCatalog(
 				cacheKey, publicError(err).Error()); ok {
 				return cached, nil
@@ -1301,8 +1303,9 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		return result, err
 	}
 	if len(items) == 0 && page == 1 && source != sourceHuangju && source != sourceYeguo && source != sourceDSD && source != sourceDuoduo && source != sourceHanxiaoquan && source != sourceHeitao {
-		if source == sourceGimyAI && query == "" &&
-			len(generalFilters) == 0 && ctx.Err() == nil {
+		if nativeRemoteListingSource(source) && query == "" &&
+			len(generalFilters) == 0 && len(newSourceFilters) == 0 &&
+			len(restrictedFilters) == 0 && ctx.Err() == nil {
 			if cached, ok := engine.gimyLastCatalog(
 				cacheKey, "片源尚未提供劇集，請稍後重新整理"); ok {
 				return cached, nil

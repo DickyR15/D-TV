@@ -1,6 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HttpClient, Platform;
+import 'dart:io'
+    show
+        ContentType,
+        HttpClient,
+        HttpServer,
+        HttpStatus,
+        InternetAddress,
+        Platform;
+import 'dart:math' show Random;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -44,6 +52,26 @@ class HumanVerificationCatalogController {
   void refresh() => _refresh?.call();
 }
 
+/// One episode of a grouped verification card (5lxtv, Chen
+/// 2026-12-22: the same work's 第2-7集 each took a catalog card).
+/// The episode keeps its own detail address so the detail page
+/// can list episodes and play the selected one; grouping never
+/// invents an address the site did not list.
+class VerificationEpisodeRef {
+  const VerificationEpisodeRef({
+    required this.number,
+    required this.title,
+    required this.url,
+    this.cover = '',
+    this.duration = '',
+  });
+  final int number;
+  final String title;
+  final String url;
+  final String cover;
+  final String duration;
+}
+
 class VerificationCard {
   const VerificationCard(
     this.title,
@@ -51,6 +79,7 @@ class VerificationCard {
     this.cover, {
     this.duration = '',
     this.coverCandidates = const [],
+    this.episodes = const [],
   });
   final String title;
   final String url;
@@ -62,6 +91,10 @@ class VerificationCard {
   /// Alternate poster addresses (lazy-load attributes / srcset) tried
   /// by the shared cover loader when [cover] is hotlink-rejected.
   final List<String> coverCandidates;
+
+  /// Episodes folded into this one work card (5lxtv only; empty
+  /// for every single-video card, whose [url] is the work itself).
+  final List<VerificationEpisodeRef> episodes;
 }
 
 /// Cookie header from harvested WebView cookies, for the core
@@ -99,6 +132,7 @@ class HumanVerificationCatalogView extends StatefulWidget {
     this.initialDetailDrama,
     this.popAfterPlay = false,
     this.debugInitialCards,
+    this.debugInitialFilterGroups,
   });
 
   final AppRepository repository;
@@ -136,6 +170,10 @@ class HumanVerificationCatalogView extends StatefulWidget {
 
   /// Test hook: render a verified catalog without a platform WebView.
   final List<VerificationCard>? debugInitialCards;
+
+  /// Test hook: 排序與篩選 groups as if already harvested.
+  final List<(String, List<HumanVerificationCategory>)>?
+  debugInitialFilterGroups;
 
   HumanVerificationConfig get config =>
       humanVerificationConfigs[sourceId] ?? humanVerificationConfigs['supjav']!;
@@ -1779,14 +1817,141 @@ String verificationCardKey(String url) {
   return '$host$path';
 }
 
+/// Episode identity parsed from a 5lxtv card title
+/// (《作品》第N集 / 作品 第N話 / 作品 EP02): the work's base title
+/// plus the episode number, or null when the title carries no
+/// episode marker. The base keeps season markers
+/// (《交換遊戲第二季》 stays distinct from 《交換遊戲》), so
+/// different seasons never fold into one card.
+({String base, int number})? verificationEpisodeTitle(String title) {
+  final text = title.trim();
+  final bracketed = RegExp(
+    r'^[《〈「『](.+?)[》〉」』]\s*[-—_：:\s]*第\s*(\d{1,4})\s*[集話话回期]\s*$',
+  ).firstMatch(text);
+  if (bracketed != null) {
+    final base = bracketed.group(1)!.trim();
+    if (base.length >= 2) {
+      return (base: base, number: int.parse(bracketed.group(2)!));
+    }
+    return null;
+  }
+  final plain = RegExp(r'^(.+?)\s*[-—_：:\s]*第\s*(\d{1,4})\s*[集話话回期]\s*$')
+      .firstMatch(text);
+  if (plain != null) {
+    final base = plain.group(1)!.trim();
+    // A bare 第N集 tail on a one-character or bracket-only base
+    // is not a work identity.
+    if (base.length >= 2 && !RegExp(r'^[《〈「『》〉」』\s]+$').hasMatch(base)) {
+      return (base: base, number: int.parse(plain.group(2)!));
+    }
+    return null;
+  }
+  final ep = RegExp(
+    r'^[《〈「『]?(.+?)[》〉」』]?\s*[-—_：:\s]*EP\s*(\d{1,4})\s*$',
+    caseSensitive: false,
+  ).firstMatch(text);
+  if (ep != null) {
+    final base = ep.group(1)!.trim();
+    if (base.length >= 2) {
+      return (base: base, number: int.parse(ep.group(2)!));
+    }
+  }
+  return null;
+}
+
+/// Fold 5lxtv episode cards into one card per work (Chen
+/// 2026-12-22 screenshot: 《…》第2-7集 each took a catalog card;
+/// one card per work, episodes listed in the detail page).
+/// Cards group only on an identical base title with distinct
+/// episode numbers: a repeated number under one base title is
+/// two works sharing a name (or a re-listing), and folding them
+/// would play the wrong work, so such a group stays ungrouped.
+/// Non-episode cards and lone episode cards pass through
+/// untouched; an already-grouped card re-expands so a later
+/// page's episodes join the same work instead of a second card.
+List<VerificationCard> verificationGroupEpisodeCards(
+  List<VerificationCard> cards,
+) {
+  // Expand grouped cards back to episode rows first, so merging
+  // a fresh page into a grouped catalog regroups as a whole.
+  final rows = <VerificationCard>[];
+  for (final card in cards) {
+    if (card.episodes.length > 1) {
+      for (final episode in card.episodes) {
+        rows.add(
+          VerificationCard(
+            episode.title,
+            episode.url,
+            episode.cover,
+            duration: episode.duration,
+          ),
+        );
+      }
+    } else {
+      rows.add(card);
+    }
+  }
+  final parsed = [
+    for (final card in rows) verificationEpisodeTitle(card.title),
+  ];
+  final groups = <String, List<int>>{};
+  for (var i = 0; i < rows.length; i++) {
+    final episode = parsed[i];
+    if (episode == null) continue;
+    groups.putIfAbsent(episode.base, () => []).add(i);
+  }
+  final groupedAt = <int, VerificationCard>{};
+  final folded = <int>{};
+  groups.forEach((base, indexes) {
+    if (indexes.length < 2) return;
+    final numbers = [for (final i in indexes) parsed[i]!.number];
+    if (numbers.toSet().length != numbers.length) return;
+    final sorted = [...indexes]
+      ..sort((a, b) => parsed[a]!.number.compareTo(parsed[b]!.number));
+    final episodes = [
+      for (final i in sorted)
+        VerificationEpisodeRef(
+          number: parsed[i]!.number,
+          title: rows[i].title,
+          url: rows[i].url,
+          cover: rows[i].cover,
+          duration: rows[i].duration,
+        ),
+    ];
+    final first = rows[sorted.first];
+    final cover = episodes
+        .map((e) => e.cover)
+        .firstWhere((c) => c.isNotEmpty, orElse: () => '');
+    groupedAt[indexes.first] = VerificationCard(
+      base,
+      first.url,
+      cover,
+      // One card, one poster: only the lowest episode's own
+      // candidates ride along, never a sibling episode's.
+      coverCandidates: first.coverCandidates,
+      episodes: episodes,
+    );
+    folded.addAll(indexes);
+  });
+  return [
+    for (var i = 0; i < rows.length; i++)
+      if (groupedAt.containsKey(i))
+        groupedAt[i]!
+      else if (!folded.contains(i))
+        rows[i],
+  ];
+}
+
 /// Merge catalog pages / duplicate anchors for the same work: first
 /// occurrence keeps its position, later rows only fill missing
 /// title/cover/duration and union poster candidates. Jable splits a
 /// work across a poster anchor (duration chip) and a title anchor;
 /// pagination repeats works across pages — both collapse here.
+/// 5lxtv additionally folds episode cards into one work card.
 List<VerificationCard> verificationMergeCards(
-  Iterable<VerificationCard> cards,
-) {
+  Iterable<VerificationCard> cards, {
+  String sourceId = '',
+}) {
   final order = <String>[];
   final byUrl = <String, VerificationCard>{};
   for (final card in cards) {
@@ -1833,10 +1998,93 @@ List<VerificationCard> verificationMergeCards(
           ? existing.duration
           : card.duration,
       coverCandidates: candidates.where((c) => c != cover).toList(),
+      episodes: existing.episodes.isNotEmpty
+          ? existing.episodes
+          : card.episodes,
     );
   }
-  return [for (final key in order) byUrl[key]!];
+  final merged = [for (final key in order) byUrl[key]!];
+  return sourceId == '5lxtv' ? verificationGroupEpisodeCards(merged) : merged;
 }
+
+/// One canonical poster identity per adult verification card
+/// (XMOREX/GetAV/5lxtv rule generalized 2026-12-22): a
+/// primary cover identity claimed by two or more distinct
+/// works is shared ad/rail artwork — rejected for every card,
+/// each promoting its next unclaimed candidate or staying
+/// empty for detail repair. Candidates claimed by another
+/// card are pruned. Identity is scheme+host+path, so signed
+/// query variants of one image still collide. Jable and the
+/// general sources (ppnix/gimyai, whose seasons may share a
+/// poster) never pass through here.
+List<VerificationCard> verificationBindSharedCovers(
+  List<VerificationCard> cards,
+) {
+  String identity(String cover) {
+    final uri = Uri.tryParse(cover.trim());
+    if (uri == null || uri.host.isEmpty) return cover.trim().toLowerCase();
+    return '${uri.scheme.toLowerCase()}://${uri.host.toLowerCase()}'
+        '${uri.path.toLowerCase()}';
+  }
+
+  final lists = <List<String>>[
+    for (final card in cards)
+      [
+        for (final cover in [card.cover, ...card.coverCandidates])
+          if (cover.trim().isNotEmpty && !isPlaceholderCoverUrl(cover.trim()))
+            cover.trim(),
+      ],
+  ];
+  final primaryOwners = <String, Set<String>>{};
+  for (var i = 0; i < cards.length; i++) {
+    if (lists[i].isEmpty) continue;
+    (primaryOwners[identity(lists[i].first)] ??= {}).add(cards[i].url);
+  }
+  for (var i = 0; i < lists.length; i++) {
+    lists[i] = [
+      for (final cover in lists[i])
+        if ((primaryOwners[identity(cover)]?.length ?? 0) <= 1) cover,
+    ];
+  }
+  final claimed = <String, String>{};
+  final primary = List<String>.filled(cards.length, '');
+  for (var i = 0; i < cards.length; i++) {
+    for (final cover in lists[i]) {
+      final owner = claimed[identity(cover)];
+      if (owner != null && owner != cards[i].url) continue;
+      claimed[identity(cover)] = cards[i].url;
+      primary[i] = cover;
+      break;
+    }
+  }
+  return [
+    for (var i = 0; i < cards.length; i++)
+      VerificationCard(
+        cards[i].title,
+        cards[i].url,
+        primary[i],
+        duration: cards[i].duration,
+        coverCandidates: [
+          for (final cover in lists[i])
+            if (cover != primary[i] &&
+                (claimed[identity(cover)] == null ||
+                    claimed[identity(cover)] == cards[i].url))
+              cover,
+        ],
+      ),
+  ];
+}
+
+/// Adult verification sources whose cards get shared-cover
+/// binding. Jable excluded (device-verified normal).
+const verificationPosterBoundSources = {
+  'supjav',
+  'getav',
+  '5lxtv',
+  'javrate',
+  'huaduys',
+  'xo',
+};
 
 /// The shared DTV catalog tile for a verification card: same 2:3
 /// poster, two-line title, duration badge and source subtitle as
@@ -1889,9 +2137,13 @@ Drama verificationCardDrama(
     title: card.title,
     cover: card.cover,
     coverCandidates: card.coverCandidates,
-    episodes: 1,
+    episodes: card.episodes.length > 1 ? card.episodes.length : 1,
     category: config.name,
-    badge: card.duration,
+    // A grouped work card badges its episode count, not one
+    // episode's runtime.
+    badge: card.episodes.length > 1
+        ? '共${card.episodes.length}集'
+        : card.duration,
   );
 }
 
@@ -2433,10 +2685,19 @@ int verificationNewCardCount(
   Iterable<VerificationCard> existing,
   Iterable<VerificationCard> items,
 ) {
-  final seen = {for (final card in existing) verificationCardKey(card.url)};
+  // Grouped 5lxtv works: identity is every episode address, or
+  // a next page carrying only new episodes of a shown work
+  // (its card address already seen) reads as a duplicate page
+  // and pagination stops before those episodes ever merge.
+  Iterable<String> keysOf(VerificationCard card) => card.episodes.length > 1
+      ? card.episodes.map((e) => verificationCardKey(e.url))
+      : [verificationCardKey(card.url)];
+  final seen = {for (final card in existing) ...keysOf(card)};
   var added = 0;
   for (final card in items) {
-    if (seen.add(verificationCardKey(card.url))) added++;
+    for (final key in keysOf(card)) {
+      if (seen.add(key)) added++;
+    }
   }
   return added;
 }
@@ -3889,6 +4150,106 @@ List<(String, List<HumanVerificationCategory>)> verificationXoPanelGroups(
       ]
     : groups;
 
+/// Bounded xo index harvest (Chen: 點分組/排序與篩選卡住）.
+/// The panel must open immediately and fill in when the harvest
+/// lands; nothing on the tap path may wait on the WebView
+/// without a deadline. One harvest (script start + result poll)
+/// gives up after [verificationXoHarvestTimeout]; the JS fetch
+/// itself aborts each candidate address well inside that.
+const verificationXoHarvestTimeout = Duration(seconds: 15);
+const verificationXoHarvestScriptTimeout = Duration(seconds: 3);
+
+/// xo seed panel skeleton: the eight subcategory groups (plus
+/// 按主題 while the seed row is on screen) with no options yet.
+/// Shown the instant a group chip / the 排序與篩選 button is
+/// tapped, before/without a harvest, so the panel is never a
+/// blank sheet or a tap that does nothing. No subcategory name
+/// or address is invented here — options only ever come from
+/// the site's own index harvest (or the last successful one).
+List<(String, List<HumanVerificationCategory>)> verificationXoSeedPanelGroups({
+  String? onlyGroup,
+  bool themeAsChips = true,
+}) {
+  final names = themeAsChips
+      ? verificationXoPanelGroupNames
+      : verificationXoGroupNames;
+  return [
+    for (final group in names)
+      if (onlyGroup == null || group == onlyGroup)
+        (group, const <HumanVerificationCategory>[]),
+  ];
+}
+
+/// True when every one of the eight subcategory groups carries
+/// options; a partial harvest (some groups missing) must keep
+/// retrying instead of leaving those groups permanently empty.
+bool verificationXoPanelGroupsComplete(
+  List<(String, List<HumanVerificationCategory>)> groups,
+) {
+  final present = {
+    for (final (group, options) in groups)
+      if (options.isNotEmpty) group,
+  };
+  return verificationXoPanelGroupNames.every(present.contains);
+}
+
+/// Merge a fresh xo harvest over the previous one (or the last
+/// successful harvest kept as seed fallback): a group the fresh
+/// harvest carries replaces that group, a group it missed keeps
+/// its previous subcategories, so a partial re-harvest can
+/// never blank a group that was already complete.
+List<(String, List<HumanVerificationCategory>)> verificationXoMergeFilterGroups(
+  List<(String, List<HumanVerificationCategory>)> fresh,
+  List<(String, List<HumanVerificationCategory>)> fallback,
+) {
+  final byGroup = <String, List<HumanVerificationCategory>>{
+    for (final (group, options) in fallback)
+      if (options.isNotEmpty) group: options,
+    for (final (group, options) in fresh)
+      if (options.isNotEmpty) group: options,
+  };
+  return [
+    for (final group in verificationXoGroupNames)
+      if (byGroup[group] != null) (group, byGroup[group]!),
+  ];
+}
+
+/// What the xo panel renders right now: harvested groups in
+/// site order, with any not-yet-harvested group present as a
+/// seed heading (empty options) instead of missing entirely.
+/// [onlyGroup] narrows to that one group, seed heading included
+/// when its subcategories have not arrived yet.
+List<(String, List<HumanVerificationCategory>)>
+verificationXoVisiblePanelGroups(
+  List<(String, List<HumanVerificationCategory>)> groups, {
+  String? onlyGroup,
+  required bool themeAsChips,
+}) {
+  final harvested = {
+    for (final entry in verificationXoPanelGroups(
+      groups,
+      themeAsChips: themeAsChips,
+    ))
+      entry.$1: entry.$2,
+  };
+  return [
+    for (final (group, _) in verificationXoSeedPanelGroups(
+      onlyGroup: onlyGroup,
+      themeAsChips: themeAsChips,
+    ))
+      (group, harvested[group] ?? const <HumanVerificationCategory>[]),
+  ];
+}
+
+/// Last successful xo harvest this session, kept as the seed
+/// fallback for a later catalog view / a failed re-harvest so
+/// the panel still offers the site's real subcategories
+/// instead of an empty sheet. Replaced by every fresh harvest.
+List<(String, List<HumanVerificationCategory>)> _xoFilterGroupsCache = const [];
+
+@visibleForTesting
+void debugClearXoFilterGroupsCache() => _xoFilterGroupsCache = const [];
+
 /// Which xo group a picked subcategory belongs to, for keeping
 /// the group chip selected while its listing is on screen.
 String? verificationXoGroupForOption(
@@ -5283,11 +5644,15 @@ String verificationGetavPreferredStream(Object? payload) {
 
 /// GetAV catalog entry must not freeze on the first >=3 cards
 /// while the RSC localImg posters are still streaming in: a
-/// grid with more than a tenth of its posters still missing
-/// waits a bounded number of extra polls (scroll wakes lazy
-/// grids) before entering as-is. The old half-covered floor
-/// entered at once with a third of the grid coverless
-/// (Chen #2993: 有碼多部無海報）.
+/// grid with more than a twentieth of its posters still
+/// missing waits a bounded number of extra polls (scroll
+/// wakes lazy grids) before entering as-is. The old
+/// half-covered floor entered at once with a third of the
+/// grid coverless (Chen #2993: 有碼多部無海報）, and the
+/// nine-tenths floor still entered with several 無碼 posters
+/// outstanding on a full page (Chen 2026-12-22); the wait
+/// bound keeps a genuinely coverless work from delaying
+/// entry beyond a few polls.
 bool verificationGetavPosterWait({
   required String sourceId,
   required int itemCount,
@@ -5296,7 +5661,7 @@ bool verificationGetavPosterWait({
 }) =>
     sourceId == 'getav' &&
     itemCount >= 3 &&
-    withCover * 10 < itemCount * 9 &&
+    withCover * 20 < itemCount * 19 &&
     waits < 6;
 
 /// Identity of one extracted catalog page for stability
@@ -5428,13 +5793,25 @@ Map<String, String> verificationPlaybackHeaders({
   };
 }
 
-/// Header variants probed, in order, when javrate activation
-/// produced no bound capture and only the DOM address that
-/// already answered 403 remains: browser-like first, then
-/// the old full-referer set, then progressively bare sets.
-/// The first variant the stream host answers with a real
-/// playlist wins for the mpv plan, so the fix follows the
-/// CDN's actual policy instead of guessing it.
+/// Header variants probed, in order, for a javrate stream.
+/// Reference structure (Vashiel/repository.adulthideout
+/// javrate.py, GPL — facts only): the player page is fetched
+/// with the detail page as Referer, the stream it names is
+/// then requested with the FULL player-page address as
+/// Referer, Accept: */*, and no Origin. That shape is first
+/// now: the old order probed only the origin-only Referer +
+/// Origin shape inside the ~30s signed window
+/// (probeVariantLimit: 1), and a bound stream whose probe
+/// failed inconclusively opened in mpv with that same
+/// unproven shape — if the CDN policy-checks the full
+/// player Referer or refuses Origin, both probe and mpv
+/// 403'd and no valid playback URL ever resulted. The
+/// browser cross-origin shape (origin-only Referer + Origin,
+/// what hls.js sends) is second, then full+Origin, then
+/// progressively bare sets, and finally the reference shape
+/// without any cookie, so a cookie mismatch is
+/// discriminable. The first variant the stream host answers
+/// with a real playlist+segment wins for the mpv plan.
 List<Map<String, String>> verificationJavrateHeaderVariants({
   required String referer,
   required String userAgent,
@@ -5459,25 +5836,26 @@ List<Map<String, String>> verificationJavrateHeaderVariants({
   Map<String, String> withCookie(Map<String, String> base) => {
     ...base,
     'Accept': '*/*',
+    'Accept-Language': 'en-US,en;q=0.9',
     if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
   };
+  // Reference shape: full player-page Referer, no Origin.
+  final reference = {'Referer': referer, 'User-Agent': userAgent};
   final raw = [
+    withCookie(reference),
     withCookie(browserLike),
     withCookie({
       'Referer': referer,
       'User-Agent': userAgent,
       if (origin.isNotEmpty) 'Origin': origin,
     }),
-    // Full player-page Referer without Origin: the embed
-    // fetch shape when the player page sets a referrer
-    // policy that suppresses Origin, previously unprobed.
-    withCookie({'Referer': referer, 'User-Agent': userAgent}),
     withCookie({
       if (origin.isNotEmpty) 'Referer': '$origin/',
       'User-Agent': userAgent,
     }),
     withCookie({'User-Agent': userAgent}),
-    if (cookieHeader.isNotEmpty) {...browserLike, 'Accept': '*/*'},
+    if (cookieHeader.isNotEmpty)
+      {...reference, 'Accept': '*/*', 'Accept-Language': 'en-US,en;q=0.9'},
   ];
   // Identical variants (empty cookie / empty origin collapse
   // several shapes) would only re-hammer the same host.
@@ -5593,7 +5971,12 @@ String verificationJavrateProbeDisposition({
   required List<String> classes,
 }) {
   if (!bound || classes.isEmpty) return 'fail';
-  const definitive = {'not-found', 'rate-limited', 'no-segment'};
+  const definitive = {
+    'not-found',
+    'rate-limited',
+    'no-segment',
+    'short-preview',
+  };
   if (classes.any(definitive.contains)) return 'fail';
   return 'open-bound-unprobed';
 }
@@ -5679,6 +6062,97 @@ String verificationJavrateStreamReferer({
   }
   return detailUrl;
 }
+
+/// One named signed address from the player page, normalized
+/// to the address the site's own player would request. The
+/// page text carries it HTML-escaped (&amp;), JSON-escaped
+/// (\/ and \u0026 separators — the old scan unescaped only
+/// \/, so a \u0026-joined query reached the CDN as one
+/// broken parameter and answered 403/404), protocol-relative
+/// or path-relative (the old _stringList dropped anything
+/// not starting with http). The signedUrl directory form
+/// gains /playlist.m3u8 in the extraction scripts, where
+/// the field identity is known — an extensionless
+/// initialSignedUrl endpoint is kept exactly as named.
+/// '' when nothing usable remains.
+String verificationJavrateNormalizeSignedUrl(String raw, String baseUrl) {
+  var value = raw
+      .trim()
+      .replaceAll('&amp;', '&')
+      .replaceAll('&#38;', '&')
+      .replaceAll(r'\/', '/')
+      .replaceAll(RegExp(r'\\u0026', caseSensitive: false), '&')
+      .replaceAll(RegExp(r'\\u002f', caseSensitive: false), '/');
+  if (value.isEmpty) return '';
+  if (value.startsWith('//')) value = 'https:$value';
+  Uri? resolved;
+  try {
+    final base = Uri.tryParse(baseUrl);
+    resolved = base == null ? Uri.tryParse(value) : base.resolve(value);
+  } catch (_) {
+    return '';
+  }
+  if (resolved == null ||
+      (resolved.scheme != 'http' && resolved.scheme != 'https') ||
+      resolved.host.isEmpty) {
+    return '';
+  }
+  return resolved.toString();
+}
+
+/// Named signed addresses, normalized, deduplicated, order
+/// preserved (initialSignedUrl first as extracted).
+List<String> verificationJavrateSignedStreams(
+  Iterable<Object?> raw,
+  String baseUrl,
+) {
+  final out = <String>[];
+  for (final value in raw) {
+    final url = verificationJavrateNormalizeSignedUrl('$value', baseUrl);
+    if (url.isNotEmpty && !out.contains(url)) out.add(url);
+  }
+  return out;
+}
+
+/// Generic-scan javrate streams ranked for probing: the
+/// reference parser takes the first *.avking.xyz playlist
+/// the player page names (structure fact only), so that
+/// zone outranks ambient/related playlists elsewhere in the
+/// page text; within each group the shared stream score
+/// (m3u8 over mp4, preview shapes penalized) decides.
+List<String> verificationJavrateRankedStreams(List<String> streams) {
+  bool referenceZone(String url) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    return host == 'avking.xyz' || host.endsWith('.avking.xyz');
+  }
+
+  final ranked = verificationRankedStreams(streams);
+  return [
+    ...ranked.where(referenceZone),
+    ...ranked.where((url) => !referenceZone(url)),
+  ];
+}
+
+/// After a javrate player line's fetch-parsed streams all
+/// fail the probe, the line must still be navigated and its
+/// play icon pressed: activation is what generates a fresh
+/// signed address / bound capture. The old flow set
+/// navigate=false on probe failure, so a stale, unsigned or
+/// mis-extracted address in the player HTML killed the line
+/// without the player ever running — the recurring
+/// 未提供有效播放網址. Only an allowed player line that was
+/// not already navigated qualifies; other sources and
+/// ambient lines keep their exact flow.
+bool verificationJavrateFetchProbeFallback({
+  required String sourceId,
+  required bool allowedLine,
+  required bool navigatedFirst,
+  required String embed,
+}) =>
+    sourceId == 'javrate' &&
+    allowedLine &&
+    !navigatedFirst &&
+    verificationJavrateIsPlayerLine(embed);
 
 /// Activation-hold expiry decision for javrate: with a
 /// collected player line, resolve the line (detail -> iframe
@@ -5789,6 +6263,70 @@ double verificationPlaylistDurationSeconds(String playlistBody) {
     seen = true;
   }
   return seen ? total : -1;
+}
+
+/// A complete (ENDLIST) media playlist totalling under
+/// three minutes is a preview/ad, never the feature work,
+/// however bound its capture provenance looks. A playlist
+/// without ENDLIST may be a live/sliding window and is not
+/// judged by its visible duration; an unknown duration
+/// never blocks playback.
+bool verificationJavrateShortPreviewPlaylist(String playlistBody) {
+  if (!playlistBody.contains('#EXT-X-ENDLIST')) return false;
+  final seconds = verificationPlaylistDurationSeconds(playlistBody);
+  return seconds > 0 && seconds < 180;
+}
+
+/// Segment/variant address with the playlist's own query
+/// propagated when the line itself carries none. A signed
+/// playlist (initialSignedUrl …?signature) whose segment
+/// lines are bare relative names answers playlist 200 /
+/// segment 403 to every header shape — the signature lives
+/// only in the playlist query, and neither the Dart probe
+/// nor ffmpeg propagates it (Chen log 2026-12-22: playlist
+/// 200, segment 403, six header variants all forbidden).
+/// Reference structure preserves the query the same way
+/// (repository.adulthideout HLS proxy, preserve_query).
+String verificationPropagatePlaylistQuery(String url, String playlistUrl) {
+  final uri = Uri.tryParse(url);
+  final playlist = Uri.tryParse(playlistUrl);
+  if (uri == null || playlist == null) return url;
+  if (uri.query.isNotEmpty || playlist.query.isEmpty) return url;
+  return uri.replace(query: playlist.query).toString();
+}
+
+/// HLS playlist rewritten for the local segment proxy:
+/// every variant/segment line and every URI="…" attribute
+/// (key/map/media) resolves against the playlist address,
+/// inherits the playlist query when it carries none, and
+/// is handed to [proxyUrlFor] so the proxy fetches it with
+/// the probed header/cookie set mpv cannot present to the
+/// CDN directly. Ad/preview lines are not special-cased
+/// here — identity/ad rejection happened before probing.
+String verificationJavrateRewritePlaylist(
+  String body,
+  String playlistUrl,
+  String Function(String absoluteUrl) proxyUrlFor,
+) {
+  String rewrite(String value) {
+    final resolved = Uri.parse(playlistUrl).resolve(value).toString();
+    return proxyUrlFor(
+      verificationPropagatePlaylistQuery(resolved, playlistUrl),
+    );
+  }
+
+  return body
+      .split('\n')
+      .map((line) {
+        final value = line.trim();
+        if (value.isEmpty) return line;
+        if (!value.startsWith('#')) return rewrite(value);
+        return line.replaceAllMapped(
+          RegExp(r'URI="([^"]+)"'),
+          (match) => 'URI="${rewrite(match.group(1)!)}"',
+        );
+      })
+      .join('\n');
 }
 
 String verificationFirstSegmentUrl(String playlistBody, String playlistUrl) {
@@ -6337,21 +6875,35 @@ String verificationFetchParseScript(String embedUrl, {int timeoutMs = 0}) {
         /var\\s+OLID\\s*=\\s*'([A-Za-z0-9]{32,512})'/);
       const olid = olidMatch ? olidMatch[1] : '';
       const olidDeclared = /src="\\?c='\\s*\\+\\s*OLID/.test(text);
+      // Quoted JSON keys ("initialSignedUrl": …) and
+      // assignment form (initialSignedUrl = …) are the same
+      // named field; the old bare-key colon-only pattern
+      // missed both, leaving only the generic scan. Values
+      // ride raw (relative / directory forms included) —
+      // Dart normalizes them in one place.
       const signedStreams = [];
+      const cleanSigned = (v) => {
+        const u = v.replace(/&amp;/g, '&')
+          .replace(/\\\\u0026/gi, '&').replace(/\\\\u002f/gi, '/');
+        try { return new URL(u, $encoded).href; }
+        catch (e) { return u; }
+      };
       const initialMatch = flat.match(
-        /initialSignedUrl\\s*:\\s*['"]([^'"]+)['"]/);
-      if (initialMatch) {
-        signedStreams.push(initialMatch[1].replace(/&amp;/g, '&'));
-      }
+        /["']?initialSignedUrl["']?\\s*[:=]\\s*['"]([^'"]+)['"]/);
+      if (initialMatch) signedStreams.push(cleanSigned(initialMatch[1]));
       const signedMatch = flat.match(
-        /[^A-Za-z]signedUrl\\s*:\\s*['"]([^'"]+)['"]/);
+        /(^|[^A-Za-z])["']?signedUrl["']?\\s*[:=]\\s*['"]([^'"]+)['"]/);
       if (signedMatch) {
-        const dir = signedMatch[1].replace(/&amp;/g, '&')
-          .replace(/\\/+\$/, '');
-        if (/^https?:\\/\\//.test(dir) &&
-            !/\\.m3u8(\\?|\$)/.test(dir)) {
-          signedStreams.push(dir + '/playlist.m3u8');
+        // signedUrl names a directory (playlist under it)
+        // or, in newer shapes, the playlist itself — the
+        // old scan dropped the latter from the signed list.
+        let u = cleanSigned(signedMatch[2]);
+        if (!/\\.(m3u8|mp4|mpd)(\\?|\$)/i.test(u)) {
+          const q = u.indexOf('?');
+          const p = (q < 0 ? u : u.slice(0, q)).replace(/\\/+\$/, '');
+          u = p + '/playlist.m3u8' + (q < 0 ? '' : u.slice(q));
         }
+        signedStreams.push(u);
       }
       window.__dtvFetchResult = JSON.stringify({
         ok: true, status: r.status, finalUrl: r.url, credentials,
@@ -6458,11 +7010,27 @@ const verificationSupjavLineBudgetMs = 20000;
 const verificationSupjavResolveBudgetMs = 110000;
 const verificationSupjavDetailBudgetMs = 50000;
 const verificationSupjavChallengeBudgetMs = 90000;
+// Navigate is the stage that can actually succeed on a
+// provider page (land + play-icon + stream capture), so it
+// gets most of the line budget; fetch-parse is a bounded
+// text probe and must not starve it (Chen 2026-12-22: every
+// SERVER line timed out before the provider page ever got a
+// full navigate+play-click window).
 const verificationSupjavStageBudgetCapsMs = {
-  'navigate': 12000,
-  'fetch': 6000,
+  'navigate': 15000,
+  'fetch': 5000,
   'same-origin': 8000,
 };
+
+/// Queue cap for supjav lines. One SERVER chain is up to
+/// three lines (?c= jump, provider page, ?l= fallback) and
+/// five servers share the queue, so the generic 9-line cap
+/// silently rejected the provider line — the only line that
+/// can play — once ?l=/?c= lines filled it (Chen 2026-12-22).
+/// The resolve wall-clock budget still bounds total time and
+/// depth-first ordering (verificationSupjavReorderRemaining)
+/// spends it on the first SERVER's chain before the next.
+const verificationSupjavMaxEmbedLines = 18;
 
 /// Milliseconds one supjav stage may still spend inside its line
 /// budget: the stage cap, but never past the line deadline. Zero
@@ -6496,56 +7064,65 @@ bool verificationSupjavNavigateFirst({
 }) =>
     sourceId == 'supjav' &&
     allowedLine &&
-    // The supremejav jump line is fetch-parsed first, not
-    // navigated: its ?l= page is not a player, it declares
-    // an OLID and builds an iframe to ?c=<reversed OLID>,
-    // which then redirects to the provider (reference
-    // structure, AGPL — facts only). Top-level navigation
-    // on Windows sends no Referer (the plugin has no header
-    // API) and the provider frame inside the jump page is
-    // fought by the guard's subframe scrub, so every SERVER
-    // line died at 正在解析播放串流 (Chen #2993). Fetching
-    // inside the verified session carries the detail
-    // referrer, reads the declared jump as text, and the
-    // ?c= fetch follows the site's own redirect to the
-    // provider page. Provider lines still navigate first.
-    !verificationSupjavIsJumpLine(embed);
+    // Only the ?l= page fetch-parses first: it is not a
+    // player, it declares an OLID and builds an iframe to
+    // ?c=<OLID> (reference structure — facts only), and
+    // top-level navigation of it on Windows sends no
+    // Referer while the guard fights its provider frame
+    // (Chen #2993). The ?c= address itself is a plain 302
+    // to the provider: navigating it needs no iframe and
+    // the redirect hop authorizes the provider host, while
+    // fetch-parsing it can never read the cross-origin
+    // finalUrl (CORS rejects the redirected response), so
+    // every ?c= line burned fetch + same-origin and timed
+    // out without the provider page ever loading
+    // (Chen 2026-12-22). ?c= and provider lines navigate
+    // first; ?l= stays fetch-first as the declared fallback.
+    verificationSupjavJumpKind(embed) != 'l';
 
 /// supjav's supremejav jump address (supjav.php?l=<token>
 /// from a SERVER button, supjav.php?c=<jump> from that
 /// page's declared OLID), on the known supremejav zone.
-bool verificationSupjavIsJumpLine(String url) {
+bool verificationSupjavIsJumpLine(String url) =>
+    verificationSupjavJumpKind(url).isNotEmpty;
+
+/// Which supremejav jump step [url] is: 'l' (the OLID
+/// declaration page), 'c' (the 302 to the provider), or ''
+/// (not a jump line). Diagnosis-safe: never the token.
+String verificationSupjavJumpKind(String url) {
   final uri = Uri.tryParse(url);
-  if (uri == null || uri.scheme != 'https') return false;
+  if (uri == null || uri.scheme != 'https') return '';
   final host = uri.host.toLowerCase();
   if (host != 'supremejav.com' && !host.endsWith('.supremejav.com')) {
-    return false;
+    return '';
   }
-  return uri.path.toLowerCase().endsWith('/supjav.php') &&
-      (uri.queryParameters.containsKey('l') ||
-          uri.queryParameters.containsKey('c'));
+  if (!uri.path.toLowerCase().endsWith('/supjav.php')) return '';
+  if (uri.queryParameters.containsKey('c')) return 'c';
+  if (uri.queryParameters.containsKey('l')) return 'l';
+  return '';
 }
 
 /// The jump line a supremejav ?l= page declares: it sets
-/// OLID and loads an iframe at ?c= with OLID reversed.
+/// OLID (already the reversed SERVER token, per the
+/// reference structure) and loads an iframe at
+/// src="?c=' + OLID — OLID verbatim. Reversing it again
+/// sent the original token to ?c=, which names no provider
+/// and left every SERVER line timing out (Chen 2026-12-22).
 /// Constructing that address from the fetched page text is
-/// the site's own declared flow (the same address its
-/// script loads in the detail page), bound to this play by
-/// the SERVER button token that produced the ?l= line.
-/// Only a declared jump (src="?c=' + OLID in the page) with
-/// a token-shaped OLID on the supremejav zone constructs
-/// anything; the token is never logged.
+/// the site's own declared flow, bound to this play by the
+/// SERVER button token that produced the ?l= line. Only a
+/// declared jump with a token-shaped OLID on the
+/// supremejav zone constructs anything; never logged.
 String verificationSupjavOlidJumpUrl(
   String embed,
   String olid, {
   required bool declared,
 }) {
-  if (!declared || !verificationSupjavIsJumpLine(embed)) return '';
+  if (!declared || verificationSupjavJumpKind(embed) != 'l') return '';
   final token = olid.trim();
   if (!RegExp(r'^[A-Za-z0-9]{32,512}$').hasMatch(token)) return '';
   final uri = Uri.parse(embed);
-  final reversed = token.split('').reversed.join();
-  return uri.replace(queryParameters: {'c': reversed}).toString();
+  return uri.replace(queryParameters: {'c': token}).toString();
 }
 
 /// Rank of a SERVER name for line ordering: the order the buttons
@@ -6591,21 +7168,108 @@ List<String> verificationOrderSupjavLines(
   return [for (final entry in indexed) entry.$2];
 }
 
+/// Chain stage of one supjav line within its SERVER:
+/// provider/nested page (furthest along) first, then the
+/// ?c= jump, then the ?l= declaration fallback.
+int verificationSupjavLineStageRank(String url) =>
+    switch (verificationSupjavJumpKind(url)) {
+      'c' => 1,
+      'l' => 2,
+      _ => 0,
+    };
+
+/// Identity of one supjav line for dedupe: jump lines are
+/// the same line whatever cosmetic parameters (bg=…) the
+/// iframe variant carries — detail collection queues both
+/// the constructed ?l= line and the click iframe's variant
+/// per SERVER, and the pair filled the old 9-line cap
+/// before any ?c= line could queue (Chen 2026-12-22 log:
+/// embeds=9, every olid-jump rejected, nested:9). The key
+/// contains the token and is never logged.
+String verificationSupjavLineKey(String url) {
+  final kind = verificationSupjavJumpKind(url);
+  if (kind.isEmpty) return url;
+  final uri = Uri.parse(url);
+  return '${uri.host}${uri.path}?$kind=${uri.queryParameters[kind]}';
+}
+
+/// Depth-first resolve order for the not-yet-tried tail of
+/// the queue: one SERVER's whole chain (?c= -> provider,
+/// ?l= fallback) runs before the next SERVER starts.
+/// Nested lines used to append behind every other server's
+/// ?l= line, so five fetch/same-origin rounds burned the
+/// resolve budget before any provider page navigated
+/// (Chen 2026-12-22). Lines before [fromIndex] already ran
+/// and keep their places; ambient lines stay last.
+List<String> verificationSupjavReorderRemaining(
+  List<String> frames,
+  Map<String, String> lineServers,
+  List<String> clickedOrder,
+  int fromIndex,
+) {
+  if (fromIndex >= frames.length) return [...frames];
+  final seen = <String>{
+    for (var i = 0; i < fromIndex; i++) verificationSupjavLineKey(frames[i]),
+  };
+  final tail = <(int, String)>[];
+  for (var i = fromIndex; i < frames.length; i++) {
+    if (seen.add(verificationSupjavLineKey(frames[i]))) {
+      tail.add((i, frames[i]));
+    }
+  }
+  tail.sort((a, b) {
+    final rankA = verificationSupjavServerRank(
+      lineServers[a.$2] ?? '',
+      clickedOrder,
+    );
+    final rankB = verificationSupjavServerRank(
+      lineServers[b.$2] ?? '',
+      clickedOrder,
+    );
+    if (rankA != rankB) return rankA.compareTo(rankB);
+    final stageA = verificationSupjavLineStageRank(a.$2);
+    final stageB = verificationSupjavLineStageRank(b.$2);
+    return stageA != stageB ? stageA.compareTo(stageB) : a.$1.compareTo(b.$1);
+  });
+  return [...frames.take(fromIndex), for (final entry in tail) entry.$2];
+}
+
 /// Admission of one newly collected supjav line into the capped
 /// frame list: -1 admits without eviction, -2 rejects, otherwise
-/// the index of the ambient/unattributed line to evict. Ambient
-/// lines collected before the first SERVER click used to fill the
-/// cap so the clicked server's own line never entered the queue.
+/// the index of the line to evict. Ambient lines collected
+/// before the first SERVER click used to fill the cap so the
+/// clicked server's own line never entered the queue; later
+/// other servers' ?l= fallbacks filled it so the provider
+/// line could not queue. Eviction prefers ambient lines,
+/// then a different server's ?l= fallback that still has
+/// another line queued. Lines at or before
+/// [protectedThrough] already ran (or are running) and are
+/// never evicted — removing one would shift the resolve
+/// index and silently skip the next line.
 int verificationSupjavLineEvictionIndex({
   required List<String> lines,
   required Map<String, String> lineServers,
   required String server,
   int cap = maxVerificationEmbedLines,
+  String incomingLine = '',
+  int protectedThrough = -1,
 }) {
   if (lines.length < cap) return -1;
   if (server.trim().isEmpty) return -2;
-  for (var i = lines.length - 1; i >= 0; i--) {
+  for (var i = lines.length - 1; i > protectedThrough; i--) {
     if ((lineServers[lines[i]] ?? '').trim().isEmpty) return i;
+  }
+  if (incomingLine.isNotEmpty &&
+      verificationSupjavLineStageRank(incomingLine) < 2) {
+    for (var i = lines.length - 1; i > protectedThrough; i--) {
+      final owner = (lineServers[lines[i]] ?? '').trim();
+      if (owner.isEmpty || owner == server.trim()) continue;
+      if (verificationSupjavJumpKind(lines[i]) != 'l') continue;
+      final ownerKeepsLine = lines.asMap().entries.any(
+        (e) => e.key != i && (lineServers[e.value] ?? '').trim() == owner,
+      );
+      if (ownerKeepsLine) return i;
+    }
   }
   return -2;
 }
@@ -6645,6 +7309,25 @@ String verificationSupjavServerLineUrl(String server, String dataLink) {
       '${Uri.encodeQueryComponent(token)}';
 }
 
+/// The direct provider jump a SERVER button's hex `data-link`
+/// names: OLID is the token reversed, and ?c=<OLID>
+/// 302-redirects to the provider (reference structure —
+/// facts only, no code copied). Navigating it skips the
+/// ?l= declaration page entirely — no cross-origin fetch,
+/// no same-origin detour — while the ?l= line stays queued
+/// as the declared fallback if this shape ever changes.
+/// Only evidenced servers and a long hex token qualify;
+/// the token is never logged.
+String verificationSupjavServerJumpUrl(String server, String dataLink) {
+  if (!verificationKnownServerNames.contains(server.trim().toUpperCase())) {
+    return '';
+  }
+  final token = dataLink.trim();
+  if (!RegExp(r'^[0-9a-fA-F]{32,512}$').hasMatch(token)) return '';
+  final olid = token.split('').reversed.join();
+  return 'https://lk1.supremejav.com/supjav.php?c=$olid';
+}
+
 /// Whether an off-allowlist navigation is this supjav SERVER
 /// line's own provider redirect, authorizable for this play.
 /// The line address lives on the known supremejav zone and
@@ -6678,7 +7361,9 @@ bool verificationSupjavProviderRedirect({
   // address produced; its provenance does not decay with the
   // navigate stage that ran before the fetch fallback.
   if (viaFetch) return hopsUsed < 2;
-  if (elapsedSinceLineLoadMs < 0 || elapsedSinceLineLoadMs > 9000) {
+  // Window covers a slow 302 inside the 15s navigate
+  // stage; a landed page's later hop still fails below.
+  if (elapsedSinceLineLoadMs < 0 || elapsedSinceLineLoadMs > 12000) {
     return false;
   }
   if (hopsUsed == 0) return !landed;
@@ -7814,50 +8499,92 @@ const _extractCardsJs = r"""
   // the full cover for every work rides the Next.js RSC
   // stream (self.__next_f) as localImg beside the work id
   // (reference implementations). Pair 番號 -> localImg
-  // structurally first: the innermost {...} object chunk
-  // holding the localImg names its work, however long the
-  // title/metadata between id and image runs — the old
-  // nearest-id-within-1200-chars rule left every long-
-  // metadata work coverless (Chen #2993 有碼多部無海報） and
-  // could bind the previous work's id when localImg precedes
-  // its own id in the object. A chunk naming two works is
-  // ambiguous and pairs nothing （寧缺勿錯圖）; only a chunk
-  // naming none (nested cover object) falls back to the
-  // nearest id with no other work id between them.
+  // structurally first: the object chunk holding the
+  // localImg names its work, however long the title/metadata
+  // between id and image runs. A chunk naming two works at
+  // its own field level is ambiguous and pairs nothing
+  // （寧缺勿錯圖）; ids nested inside it (related works,
+  // actress/tag objects) do not veto the work's own direct
+  // id — that over-rejection left many 無碼 works coverless
+  // while their localImg sat beside a direct id. Only a
+  // chunk naming none (nested cover object) expands to its
+  // parent object, then falls back to the nearest id with
+  // no other work id between them.
+  // The RSC stream arrives split across many
+  // self.__next_f.push([1,"…"]) script fragments, and a
+  // fragment boundary can cut a work object (or the
+  // localImg address itself) in half: reading raw innerHTML
+  // paired a truncated address or none at all. Stitching
+  // the fragments' parsed contents back together restores
+  // the stream before pairing; innerHTML is the fallback
+  // when no fragment carries localImg.
   // The id side is anchored on the harvested cards' own
-  // slugs, never on a guessed 番號 shape: 無碼 slugs
-  // (fc2-ppv-1234567, 123456-789, 123456_01, n1234) match
-  // no censored abc-123 pattern, so the old id regex found
-  // no ids on the 無碼 listing and every localImg went
-  // unpaired while 有碼/字幕/4K paired (Chen #2985: 僅剩
-  // 無碼沒有海報）. A quoted token counts as a work id only
+  // slugs, never on a guessed 番號 shape: 無碼 slugs match
+  // no censored pattern, so a guessed id regex found no ids
+  // on the 無碼 listing and every localImg went unpaired
+  // (Chen #2985). A quoted token counts as a work id only
   // when its separator-free form equals a card slug's, or
-  // uniquely suffix-matches one card slug (RSC id variants
-  // like ppv-1234567 for card fc2-ppv-1234567); Dart still
-  // drops placeholders/logos and identity-mismatched covers.
+  // uniquely suffix/prefix-matches one card slug (RSC id
+  // variants with a dropped or added prefix segment); Dart
+  // still drops placeholders/logos and identity-mismatched
+  // covers.
   let posterDiag = null;
   if (/(^|\.)getav\.net$/i.test(location.hostname)) {
     try {
-      const text = document.documentElement.innerHTML
-        .replace(/\\u002[fF]/g, '/')
-        .replace(/\\u0026/g, '&')
-        .replace(/\\"/g, '"').replace(/\\\//g, '/');
-      const normSlug = (s) =>
-        String(s).toLowerCase().replace(/[-_]/g, '');
+      let text = '';
+      try {
+        const pushRe =
+          /__next_f\.push\(\[\d+,\s*("(?:[^"\\]|\\.)*")\]\)/g;
+        for (const script of document.scripts || []) {
+          const src = script.textContent || '';
+          let pm;
+          pushRe.lastIndex = 0;
+          while ((pm = pushRe.exec(src)) !== null) {
+            try { text += JSON.parse(pm[1]); } catch (e) {}
+          }
+        }
+      } catch (e) { text = ''; }
+      const stitched = text.includes('localImg');
+      if (!stitched) {
+        text = document.documentElement.innerHTML
+          .replace(/\\u002[fF]/g, '/')
+          .replace(/\\u0026/g, '&')
+          .replace(/\\"/g, '"').replace(/\\\//g, '/');
+      } else {
+        text = text.replace(/\\u002[fF]/g, '/')
+          .replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+      }
+      const normSlug = (s) => {
+        let value = String(s);
+        try { value = decodeURIComponent(value); } catch (e) {}
+        return value.toLowerCase().replace(/[-_.+\s]/g, '');
+      };
+      const cardSlugOf = (url) => {
+        const sm = String(url)
+          .match(/\/videos\/([^/?#"'\s]+)/i);
+        return sm ? normSlug(sm[1].replace(/\.html?$/i, '')) : '';
+      };
       const cardSlugs = new Set();
       for (const card of cardsOut) {
-        const sm = String(card.url)
-          .match(/\/videos\/([a-z0-9][a-z0-9_-]*)/i);
-        if (sm) cardSlugs.add(normSlug(sm[1]));
+        const slug = cardSlugOf(card.url);
+        if (slug) cardSlugs.add(slug);
       }
       const resolveSlug = (token) => {
-        const norm = normSlug(token);
+        const norm = normSlug(String(token).replace(/\.+$/, ''));
+        if (!norm) return '';
         if (cardSlugs.has(norm)) return norm;
         if (norm.length < 6) return '';
         let hit = '';
         for (const slug of cardSlugs) {
-          if (slug.length >= 6 &&
-              (slug.endsWith(norm) || norm.endsWith(slug))) {
+          if (slug.length < 6) continue;
+          const suffix = slug.endsWith(norm) || norm.endsWith(slug);
+          // Slug plus a letter-led suffix segment (a variant
+          // marker); a digit-led remainder is a longer 番號,
+          // a different work, and never matches.
+          const prefix = slug.length >= 8 &&
+            norm.startsWith(slug) &&
+            /[a-z]/.test(norm.charAt(slug.length));
+          if (suffix || prefix) {
             if (hit && hit !== slug) return '';
             hit = slug;
           }
@@ -7865,75 +8592,173 @@ const _extractCardsJs = r"""
         return hit;
       };
       const ids = [];
-      const idRe = /"([a-zA-Z0-9][a-zA-Z0-9_-]{2,40})"/g;
+      const idRe = /"([a-zA-Z0-9][a-zA-Z0-9_.-]{2,60})"/g;
       let im;
       while ((im = idRe.exec(text)) !== null) {
         const slug = resolveSlug(im[1]);
         if (slug) ids.push({slug: slug, pos: im.index});
       }
+      const hrefIdRe = /\/videos\/([a-zA-Z0-9][a-zA-Z0-9_.-]*)/g;
+      while ((im = hrefIdRe.exec(text)) !== null) {
+        const slug = resolveSlug(im[1].replace(/\.html?$/i, ''));
+        if (slug) ids.push({slug: slug, pos: im.index});
+      }
       const imgs = [];
-      const imgRe =
-        /"localImg"\s*:\s*"((?:https?:)?\/\/[^"]+|\/[^"]+)"/gi;
+      const imgRe = /"localImg"\s*:\s*"([^"]+)"/gi;
       while ((im = imgRe.exec(text)) !== null) {
-        let cover = im[1];
+        let cover = im[1].trim();
+        if (!cover || cover === 'null') continue;
         if (cover.indexOf('//') === 0) cover = 'https:' + cover;
-        if (cover.indexOf('/') === 0) {
-          try { cover = new URL(cover, location.href).href; }
-          catch (e) { continue; }
+        if (!/^https?:\/\//i.test(cover)) {
+          // Site-relative cover path, with or without the
+          // leading slash.
+          try {
+            cover = new URL(
+              cover.indexOf('/') === 0 ? cover : '/' + cover,
+              location.href).href;
+          } catch (e) { continue; }
         }
         imgs.push({cover: cover, pos: im.index});
       }
+      // Matching close brace for an object open, string-aware
+      // and bounded; -1 when the object never closes here.
+      const matchClose = (open) => {
+        let depth = 0;
+        let inString = false;
+        const limit = Math.min(text.length, open + 200000);
+        for (let i = open; i < limit; i++) {
+          const ch = text[i];
+          if (inString) {
+            if (ch === '\\') i++;
+            else if (ch === '"') inString = false;
+            continue;
+          }
+          if (ch === '"') inString = true;
+          else if (ch === '{') depth++;
+          else if (ch === '}') {
+            depth--;
+            if (depth === 0) return i;
+          }
+        }
+        return -1;
+      };
+      // Innermost object span truly enclosing pos: the last
+      // '{' before it may open a nested object that already
+      // closed (actress/tag list ahead of localImg), and the
+      // first '}' after it may close a nested object behind
+      // it — the old lastIndexOf/indexOf chunk then held the
+      // wrong fields and named no work (or two). Walk outward
+      // until an object's matching close passes pos.
+      const enclosingSpan = (pos) => {
+        let searchFrom = pos;
+        for (let tries = 0; tries < 12; tries++) {
+          const open = text.lastIndexOf('{', searchFrom);
+          if (open < 0) return null;
+          const close = matchClose(open);
+          if (close > pos) return {open: open, close: close};
+          if (open === 0) return null;
+          searchFrom = open - 1;
+        }
+        return null;
+      };
+      // Card slugs named inside a span, split by field level:
+      // direct fields of the object (brace depth 1, outside
+      // any array) versus ids nested in related/actress/tag
+      // structures.
+      const slugsInSpan = (span) => {
+        const all = new Set();
+        const direct = new Set();
+        let depth = 0;
+        let brackets = 0;
+        let i = span.open;
+        while (i <= span.close) {
+          const ch = text[i];
+          if (ch === '"') {
+            let j = i + 1;
+            let token = '';
+            while (j <= span.close && text[j] !== '"') {
+              if (text[j] === '\\' && j < span.close) {
+                token += text[j + 1];
+                j += 2;
+              } else {
+                token += text[j];
+                j++;
+              }
+            }
+            const href = token.match(
+              /\/videos\/([a-zA-Z0-9][a-zA-Z0-9_.-]*)/);
+            const slug = resolveSlug(href
+              ? href[1].replace(/\.html?$/i, '') : token);
+            if (slug) {
+              all.add(slug);
+              if (depth === 1 && brackets === 0) direct.add(slug);
+            }
+            i = j + 1;
+            continue;
+          }
+          if (ch === '{') depth++;
+          else if (ch === '}') depth--;
+          else if (ch === '[') brackets++;
+          else if (ch === ']') brackets--;
+          i++;
+        }
+        return {all: all, direct: direct};
+      };
       const bySlug = {};
       const bySlugDist = {};
       const structPaired = new Set();
+      let ambiguous = 0;
+      let fallbackBound = 0;
+      const bindStruct = (slug, cover) => {
+        if (!structPaired.has(slug)) {
+          bySlug[slug] = cover;
+          structPaired.add(slug);
+        }
+      };
       for (const img of imgs) {
-        // Structural pairing: the innermost object chunk
-        // holding this localImg. Exactly one distinct card
-        // slug inside it binds the image to that work at any
-        // metadata length; two or more is ambiguous and
-        // binds nothing; none falls through to the bounded
-        // nearest-id fallback below.
-        const open = text.lastIndexOf('{', img.pos);
-        const close = text.indexOf('}', img.pos);
-        if (open < 0 || close < 0 || close - open > 20000) continue;
-        const chunk = text.slice(open, close + 1);
-        const slugs = new Set();
-        let tm;
-        const tokRe = /"([a-zA-Z0-9][a-zA-Z0-9_-]{2,40})"/g;
-        while ((tm = tokRe.exec(chunk)) !== null) {
-          const slug = resolveSlug(tm[1]);
-          if (slug) slugs.add(slug);
-        }
-        const hrefRe = /\/videos\/([a-z0-9][a-z0-9_-]*)/gi;
-        while ((tm = hrefRe.exec(chunk)) !== null) {
-          const slug = resolveSlug(tm[1]);
-          if (slug) slugs.add(slug);
-        }
-        if (slugs.size === 1) {
-          const slug = [...slugs][0];
-          if (!structPaired.has(slug)) {
-            bySlug[slug] = img.cover;
-            structPaired.add(slug);
+        let span = enclosingSpan(img.pos);
+        for (let level = 0; span && level < 3; level++) {
+          const found = slugsInSpan(span);
+          if (found.all.size === 1) {
+            bindStruct([...found.all][0], img.cover);
+            img.paired = true;
+            break;
           }
-          img.paired = true;
-        } else if (slugs.size > 1) {
-          img.paired = true;
+          if (found.all.size > 1) {
+            if (level === 0 && found.direct.size === 1) {
+              // Nested ids (related/actress/tag) beside the
+              // work's own direct id: the direct id owns the
+              // image.
+              bindStruct([...found.direct][0], img.cover);
+              img.paired = true;
+            } else if (level === 0) {
+              ambiguous++;
+              img.paired = true;
+            }
+            // An expanded parent naming several works proves
+            // nothing; the bounded fallback below decides.
+            break;
+          }
+          // No work named at this level (nested cover
+          // object): expand to the parent object.
+          if (span.open === 0) break;
+          span = enclosingSpan(span.open - 1);
         }
       }
       for (const img of imgs) {
         if (img.paired) continue;
-        // Nearest id on either side within the window, with no
-        // other work id between image and that id. A slug
-        // already bound structurally is never overwritten by
-        // a nearer fallback image.
+        // Nearest id on either side within the window, with
+        // no other work's id between image and that id (a
+        // repeat of the same work's id is not a crossing).
         let best = null;
         for (const id of ids) {
           const dist = Math.abs(id.pos - img.pos);
-          if (dist > 1200) continue;
+          if (dist > 3000) continue;
           const lo = Math.min(id.pos, img.pos);
           const hi = Math.max(id.pos, img.pos);
           const crossed = ids.some(other =>
-            other !== id && other.pos > lo && other.pos < hi);
+            other.slug !== id.slug &&
+            other.pos > lo && other.pos < hi);
           if (crossed) continue;
           if (!best || dist < best.dist) {
             best = {slug: id.slug, dist: dist};
@@ -7942,15 +8767,14 @@ const _extractCardsJs = r"""
         if (best && !structPaired.has(best.slug) &&
             (bySlugDist[best.slug] === undefined ||
              best.dist < bySlugDist[best.slug])) {
+          if (bySlugDist[best.slug] === undefined) fallbackBound++;
           bySlug[best.slug] = img.cover;
           bySlugDist[best.slug] = best.dist;
         }
       }
       let matched = 0;
       for (const card of cardsOut) {
-        const sm = String(card.url)
-          .match(/\/videos\/([a-z0-9][a-z0-9_-]*)/i);
-        const cover = sm && bySlug[normSlug(sm[1])];
+        const cover = bySlug[cardSlugOf(card.url)];
         if (cover) {
           matched++;
           if (!card.covers.includes(cover)) {
@@ -7961,14 +8785,17 @@ const _extractCardsJs = r"""
       // Discriminator ladder for Chen's log: localImgs=0 is
       // an RSC shape/timing miss, ids=0 with localImgs>0 is
       // a slug-shape miss, bySlug=0 with both present is a
-      // pairing-window miss, matched=0 with bySlug>0 is a
-      // card-slug mismatch, and matched>0 with Dart
-      // withCover=0 is a Dart-side cover filter drop.
+      // pairing miss (ambig counts chunks refused as naming
+      // two works), matched=0 with bySlug>0 is a card-slug
+      // mismatch, and matched>0 with Dart withCover=0 is a
+      // Dart-side cover filter drop.
       posterDiag = {
         ids: ids.length, cardSlugs: cardSlugs.size,
         localImgs: imgs.length,
         bySlug: Object.keys(bySlug).length,
         struct: structPaired.size,
+        ambig: ambiguous, fallback: fallbackBound,
+        stitched: stitched ? 1 : 0,
         matched: matched, cards: cardsOut.length,
       };
     } catch (e) {
@@ -8278,11 +9105,16 @@ String verificationPosterCategoriesFetchScript(List<String> urls) {
     let last = {ok: false, error: 'no-url'};
     for (const target of __DTv_URLS__) {
       try {
+        // Bounded per address: a fetch that never answers must
+        // not hold the whole harvest (and the panel) forever.
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 4000);
         const r = await fetch(target, {
           credentials: 'include', redirect: 'follow',
-          referrer: location.href,
+          referrer: location.href, signal: ctl.signal,
         });
         const text = (await r.text()).slice(0, 3000000);
+        clearTimeout(timer);
         const doc = new DOMParser().parseFromString(text, 'text/html');
         const categories = [];
         let group = '';
@@ -8484,17 +9316,26 @@ const _extractStreamJs = r"""
   // fetch-parse script): initialSignedUrl first, then the
   // signedUrl directory form. Dart ranks these ahead of
   // the generic scan for javrate only.
+  // Quoted-key / assignment shapes included (see the
+  // fetch-parse script); values ride raw, Dart normalizes.
   const signedStreams = [];
+  const cleanSigned = (v) => {
+    const u = v.replace(/&amp;/g, '&').replace(/\\u0026/gi, '&');
+    return resolve(u) || u;
+  };
   const initialMatch = flatHtml.match(
-    /initialSignedUrl\s*:\s*['"]([^'"]+)['"]/);
-  if (initialMatch) signedStreams.push(initialMatch[1]);
+    /["']?initialSignedUrl["']?\s*[:=]\s*['"]([^'"]+)['"]/);
+  if (initialMatch) signedStreams.push(cleanSigned(initialMatch[1]));
   const signedMatch = flatHtml.match(
-    /[^A-Za-z]signedUrl\s*:\s*['"]([^'"]+)['"]/);
+    /(^|[^A-Za-z])["']?signedUrl["']?\s*[:=]\s*['"]([^'"]+)['"]/);
   if (signedMatch) {
-    const dir = signedMatch[1].replace(/\/+$/, '');
-    if (/^https?:\/\//.test(dir) && !/\.m3u8(\?|$)/.test(dir)) {
-      signedStreams.push(dir + '/playlist.m3u8');
+    let u = cleanSigned(signedMatch[2]);
+    if (!/\.(m3u8|mp4|mpd)(\?|$)/i.test(u)) {
+      const q = u.indexOf('?');
+      const p = (q < 0 ? u : u.slice(0, q)).replace(/\/+$/, '');
+      u = p + '/playlist.m3u8' + (q < 0 ? '' : u.slice(q));
     }
+    signedStreams.push(u);
   }
   // Playback-line candidates ONLY: server-line controls and
   // data-embed/data-player/data-video attributes, plus
@@ -8894,9 +9735,10 @@ bool verificationEmbedPlayClickDue({
   required int attempts,
   required int ticksSinceLanded,
   required int lastAttemptTick,
+  int maxAttempts = verificationEmbedPlayClickMaxAttempts,
 }) {
   if (!landed || challengeRevealed) return false;
-  if (attempts >= verificationEmbedPlayClickMaxAttempts) return false;
+  if (attempts >= maxAttempts) return false;
   if (attempts == 0) return ticksSinceLanded >= 4;
   return ticksSinceLanded - lastAttemptTick >=
       verificationEmbedPlayClickSpacingTicks;
@@ -9021,10 +9863,7 @@ bool verificationDetailNeedsWebView(String sourceId, Object error) {
 /// playbackVariants entry ("label\\turl" or a plain url) that is
 /// this source's own /play/ or /detail/ shape, deduplicated.
 /// Foreign/parser addresses never become a line.
-List<String> verificationGimyaiPlayLineUrls(
-  String primary,
-  Object? variants,
-) {
+List<String> verificationGimyaiPlayLineUrls(String primary, Object? variants) {
   bool valid(String url) =>
       url.startsWith('https://gimyai.tw/play/') ||
       url.startsWith('https://gimyai.tw/detail/');
@@ -9610,18 +10449,58 @@ String verificationCoreDetailId(String source, String sourceId) {
   return '';
 }
 
+/// Play-page address for a selected verification episode, or
+/// '' when the episode carries none the source owns. 5lxtv
+/// grouped works (Chen 2026-12-22): each episode is its own
+/// `/videos/<id>` page on the source host, and playing the
+/// selected episode must open that page, never episode 1's.
+String verificationEpisodePageUrl(String sourceId, Object? rawPageUrl) {
+  final pageUrl = '${rawPageUrl ?? ''}'.trim();
+  if (sourceId != '5lxtv') return '';
+  final uri = Uri.tryParse(pageUrl);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      !(uri.host.toLowerCase() == '5lxtv.com' ||
+          uri.host.toLowerCase().endsWith('.5lxtv.com')) ||
+      !RegExp(r'^/videos/[^/]+/?$').hasMatch(uri.path)) {
+    return '';
+  }
+  return pageUrl;
+}
+
 class VerificationDetailRepository extends AppRepository {
-  VerificationDetailRepository(this.inner);
+  VerificationDetailRepository(this.inner, {this.episodes = const []});
   final AppRepository inner;
+
+  /// Episodes folded into the tapped card (5lxtv grouped work);
+  /// empty for single-video cards.
+  final List<VerificationEpisodeRef> episodes;
 
   @override
   CatalogUpdates get catalogUpdates => inner.catalogUpdates;
 
   @override
   Future<DramaDetail> detail(Drama drama) async {
-    final local = DramaDetail(drama, [
-      Episode({'id': drama.id, 'title': drama.title, 'currentEpisode': 1}, 1),
-    ]);
+    final local = DramaDetail(
+      drama,
+      episodes.length > 1
+          ? [
+              for (final episode in episodes)
+                Episode({
+                  'id': '${drama.source}:${episode.url}',
+                  'title': '第${episode.number}集',
+                  'currentEpisode': episode.number,
+                  'pageUrl': episode.url,
+                }, episode.number),
+            ]
+          : [
+              Episode({
+                'id': drama.id,
+                'title': drama.title,
+                'currentEpisode': 1,
+              }, 1),
+            ],
+    );
     // ppnix site 主演 lives on the detail page the local
     // card never saw (Chen 2026-12-21 逐站主演檢查）. Ask the core
     // provider with a bounded wait and merge only metadata
@@ -9759,8 +10638,163 @@ class VerificationDetailRepository extends AppRepository {
   ) => inner.lan(command, payload);
 }
 
+/// Loopback HLS segment proxy for a javrate signed playlist
+/// whose segments only answer with the playlist query
+/// propagated (probe-proven; mpv/ffmpeg will not propagate
+/// it, so opening the playlist directly is a guaranteed
+/// segment 403 — Chen log 2026-12-22). Playlists are
+/// rewritten to proxy addresses; every upstream fetch
+/// presents the exact header/cookie set the probe proved,
+/// and playlist Set-Cookie tokens replay to segments.
+/// Loopback only, unguessable path token, public https
+/// upstreams only, closed when the player returns. The
+/// upstream address rides base64url in the proxy query —
+/// device-local, never logged.
+class _JavrateHlsProxy {
+  _JavrateHlsProxy(this._headers);
+
+  final Map<String, String> _headers;
+  HttpServer? _server;
+  String _token = '';
+  String _cookie = '';
+
+  String get _base => 'http://127.0.0.1:${_server!.port}/$_token';
+
+  String _proxyUrlFor(String absoluteUrl) =>
+      '$_base/p?u=${base64Url.encode(utf8.encode(absoluteUrl))}';
+
+  Future<String?> start(String playlistUrl) async {
+    try {
+      _cookie = _headers['Cookie'] ?? '';
+      _token = List.generate(
+        24,
+        (_) =>
+            'abcdefghijklmnopqrstuvwxyz0123456789'[Random.secure().nextInt(36)],
+      ).join();
+      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _server!.listen(_handle, onError: (_) {});
+      return _proxyUrlFor(playlistUrl);
+    } catch (_) {
+      await close();
+      return null;
+    }
+  }
+
+  Future<void> close() async {
+    final server = _server;
+    _server = null;
+    try {
+      await server?.close(force: true);
+    } catch (_) {}
+  }
+
+  Future<void> _handle(dynamic request) async {
+    try {
+      final uri = request.uri as Uri;
+      if (!uri.path.startsWith('/$_token/')) {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+        return;
+      }
+      final upstream = utf8.decode(
+        base64Url.decode(uri.queryParameters['u'] ?? ''),
+      );
+      final upstreamUri = Uri.tryParse(upstream);
+      if (upstreamUri == null ||
+          upstreamUri.scheme != 'https' ||
+          !verificationIsPlausibleEmbedHost(upstreamUri.host)) {
+        request.response.statusCode = HttpStatus.forbidden;
+        await request.response.close();
+        return;
+      }
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 8);
+      try {
+        final upstreamRequest = await client
+            .getUrl(upstreamUri)
+            .timeout(const Duration(seconds: 8));
+        _headers.forEach((name, value) {
+          if (name.toLowerCase() != 'cookie') {
+            upstreamRequest.headers.set(name, value);
+          }
+        });
+        if (_cookie.isNotEmpty) {
+          upstreamRequest.headers.set('Cookie', _cookie);
+        }
+        final range = request.headers.value('range');
+        if (range != null) upstreamRequest.headers.set('Range', range);
+        final upstreamResponse = await upstreamRequest.close().timeout(
+          const Duration(seconds: 15),
+        );
+        _cookie = verificationMergeCookieHeader(
+          _cookie,
+          upstreamResponse.headers['set-cookie'] ?? const [],
+        );
+        final contentType =
+            upstreamResponse.headers.contentType?.mimeType ?? '';
+        final isPlaylist =
+            contentType.contains('mpegurl') ||
+            upstreamUri.path.toLowerCase().endsWith('.m3u8');
+        request.response.statusCode = upstreamResponse.statusCode;
+        if (isPlaylist &&
+            upstreamResponse.statusCode >= 200 &&
+            upstreamResponse.statusCode < 300) {
+          final bytes = <int>[];
+          await for (final chunk in upstreamResponse.timeout(
+            const Duration(seconds: 15),
+          )) {
+            bytes.addAll(chunk);
+            if (bytes.length > 1048576) break;
+          }
+          final body = latin1.decode(bytes, allowInvalid: true);
+          final finalUrl = verificationProbeFinalUrl(
+            upstream,
+            upstreamResponse.redirects.map((r) => r.location.toString()),
+          );
+          final rewritten = body.contains('#EXTM3U')
+              ? verificationJavrateRewritePlaylist(body, finalUrl, _proxyUrlFor)
+              : body;
+          request.response.headers.contentType = ContentType(
+            'application',
+            'vnd.apple.mpegurl',
+          );
+          request.response.write(rewritten);
+          await request.response.close();
+          return;
+        }
+        if (contentType.isNotEmpty) {
+          request.response.headers.set('Content-Type', contentType);
+        }
+        for (final name in const [
+          'content-range',
+          'accept-ranges',
+          'content-length',
+        ]) {
+          final value = upstreamResponse.headers.value(name);
+          if (value != null) request.response.headers.set(name, value);
+        }
+        await request.response.addStream(upstreamResponse);
+        await request.response.close();
+      } finally {
+        client.close(force: true);
+      }
+    } catch (_) {
+      try {
+        request.response.statusCode = HttpStatus.badGateway;
+        await request.response.close();
+      } catch (_) {}
+    }
+  }
+}
+
 class _HumanVerificationCatalogViewState
     extends State<HumanVerificationCatalogView> {
+  // supjav chains need more queue slots than the generic cap
+  // (verificationSupjavMaxEmbedLines); every other source
+  // keeps the exact cap it shipped with.
+  int get _embedLineCap => widget.sourceId == 'supjav'
+      ? verificationSupjavMaxEmbedLines
+      : maxVerificationEmbedLines;
   WebViewController? _controller;
   win_webview.WebviewController? _winController;
   bool _winReady = false;
@@ -9855,6 +10889,14 @@ class _HumanVerificationCatalogViewState
   final Map<String, List<String>> _serverAjaxPairEmbeds = {};
   final Map<String, String> _serverAjaxPairStream = {};
   String _capturedStreamEmbedReferer = '';
+  // javrate stream the guard scanned out of a fetch-parse
+  // response (the player HTML itself): held, never opened
+  // ahead of the fetch result's named signedStreams. The
+  // guard scan races the parse and won with a generic
+  // playlist whose segments 403, while stage=signed-url
+  // never ran (Chen log 2026-12-22). Fallback only when
+  // the fetch itself produced nothing.
+  String? _javrateHeldFetchStream;
   // Embed lines the guard captured instantly from DOM/fetch/XHR
   // text (a SERVER click's AJAX iframe markup may never become a
   // live iframe before the poll). Strictly filtered on arrival;
@@ -10038,6 +11080,22 @@ class _HumanVerificationCatalogViewState
     widget.controller?._refresh = () {
       unawaited(_navigateAndExtract(_selectedListingUrl(), '重新載入目錄…'));
     };
+    if (widget.sourceId == 'xo') {
+      // Seed fallback: the last successful harvest (this
+      // session) fills chips + panel immediately; a fresh
+      // harvest replaces it when it lands. Never invented
+      // names/addresses — only what the site itself served.
+      _filterGroups = widget.debugInitialFilterGroups ?? _xoFilterGroupsCache;
+      if (_filterGroups.isNotEmpty) {
+        _categories = verificationXoCategories(_filterGroups);
+        _selectedCategory = verificationResolveCategory(
+          _categories,
+          _selectedCategory,
+        ).name;
+      }
+    } else if (widget.debugInitialFilterGroups != null) {
+      _filterGroups = widget.debugInitialFilterGroups!;
+    }
     if (widget.debugInitialCards != null) {
       _verified = true;
       _pageLoaded = true;
@@ -10217,6 +11275,7 @@ class _HumanVerificationCatalogViewState
     unawaited(_winUrlSub?.cancel() ?? Future<void>.value());
     unawaited(_winMessageSub?.cancel() ?? Future<void>.value());
     _gridScroll.dispose();
+    _filterRevision.dispose();
     unawaited(_winController?.dispose() ?? Future<void>.value());
     super.dispose();
   }
@@ -10831,7 +11890,7 @@ class _HumanVerificationCatalogViewState
                     authorizedEmbedHosts: _embedAuthorization.hosts,
                   ) &&
                   !_capturedEmbedLines.contains(embed) &&
-                  _capturedEmbedLines.length < maxVerificationEmbedLines) {
+                  _capturedEmbedLines.length < _embedLineCap) {
                 _capturedEmbedLines.add(embed);
               }
             }
@@ -10848,16 +11907,34 @@ class _HumanVerificationCatalogViewState
             _embedAuthorization.isAuthorized('${value['host'] ?? ''}') ||
             (slug.isNotEmpty &&
                 Uri.decodeFull(url).toLowerCase().contains(slug));
+        // javrate fetch-parse race (Chen log 2026-12-22):
+        // the guard scans the player-HTML fetch response and
+        // reports a generic playlist bound=true before the
+        // parse result lands; opening it short-circuited
+        // stage=signed-url entirely and its segments 403'd
+        // under every header shape. Hold fetch-stage scans;
+        // the named signedStreams from the same response
+        // judge first, this is fallback only.
+        final heldFetchScan =
+            widget.sourceId == 'javrate' && _resolveStage == 'fetch';
+        if (heldFetchScan) {
+          if (_javrateHeldFetchStream == null ||
+              verificationStreamScore(url) >
+                  verificationStreamScore(_javrateHeldFetchStream!)) {
+            _javrateHeldFetchStream = url;
+          }
+        }
         // Bound beats unbound however it ranks; within the same
         // strength best-ranked wins, not first: a preview mp4
         // captured early must yield to the real m3u8 later, and
         // an ambient capture must never displace a bound one
         // (GetAV wrong film, Chen 2026-12-21).
-        if (_capturedStream == null ||
-            (bound && !_capturedStreamBound) ||
-            (bound == _capturedStreamBound &&
-                verificationStreamScore(url) >
-                    verificationStreamScore(_capturedStream!))) {
+        if (!heldFetchScan &&
+            (_capturedStream == null ||
+                (bound && !_capturedStreamBound) ||
+                (bound == _capturedStreamBound &&
+                    verificationStreamScore(url) >
+                        verificationStreamScore(_capturedStream!)))) {
           _capturedStream = url;
           _capturedStreamOrigin = origin;
           _capturedStreamAtMs = capturedAtMs;
@@ -10875,7 +11952,11 @@ class _HumanVerificationCatalogViewState
           if (widget.sourceId == 'javrate') {
             _logResolve(
               'javrate-chain stage=binding '
-              'result=${bound ? 'bound' : 'unbound'} '
+              'result=${heldFetchScan
+                  ? 'held-fetch'
+                  : bound
+                  ? 'bound'
+                  : 'unbound'} '
               'origin=$origin host=$host '
               'pageHost=${value['host'] ?? ''} '
               'reqHost=${value['reqHost'] ?? ''}',
@@ -10965,7 +12046,7 @@ class _HumanVerificationCatalogViewState
               detailUrl: _resolveDetailUrl,
             )) {
           if (!_capturedEmbedLines.contains(url) &&
-              _capturedEmbedLines.length < maxVerificationEmbedLines) {
+              _capturedEmbedLines.length < _embedLineCap) {
             _capturedEmbedLines.add(url);
           }
           final host = Uri.tryParse(url)?.host ?? '';
@@ -11124,7 +12205,7 @@ class _HumanVerificationCatalogViewState
         coverCandidates: covers.skip(1).toList(),
       );
     });
-    final cards = verificationMergeCards(rows)
+    var cards = verificationMergeCards(rows, sourceId: widget.sourceId)
         .where(
           (card) =>
               isVerificationCatalogCard(
@@ -11136,6 +12217,9 @@ class _HumanVerificationCatalogViewState
               verificationIsSourceUrl(widget.config, card.url),
         )
         .toList();
+    if (verificationPosterBoundSources.contains(widget.sourceId)) {
+      cards = verificationBindSharedCovers(cards);
+    }
     // Poster-harvest discriminator (GetAV): localImg bySlug
     // hits vs cards, and cover drops by identity, separate
     // "RSC shape missed" from "cover filtered" from "cover
@@ -11157,6 +12241,9 @@ class _HumanVerificationCatalogViewState
           'localImgs=${diag is Map ? diag['localImgs'] : '-'} '
           'bySlug=${diag is Map ? diag['bySlug'] : '-'} '
           'struct=${diag is Map ? diag['struct'] : '-'} '
+          'ambig=${diag is Map ? diag['ambig'] : '-'} '
+          'fallback=${diag is Map ? diag['fallback'] : '-'} '
+          'stitched=${diag is Map ? diag['stitched'] : '-'} '
           'matched=${diag is Map ? diag['matched'] : '-'} '
           'cards=${cards.length} withCover=$withCover '
           'candidates=$coverCandidatesSeen '
@@ -11228,12 +12315,36 @@ class _HumanVerificationCatalogViewState
   }
 
   bool _siteCategoriesFetched = false;
+
+  /// In-flight index harvest, shared by every caller: a panel
+  /// tap while the entry harvest is still running must join it,
+  /// never start a second script that overwrites the first
+  /// one's result slot (xo panel 卡住 / stacked sheets).
+  Future<void>? _siteCategoriesFetch;
   String _categoriesSignature = '';
 
   /// 排序與篩選 groups harvested beside the main categories:
   /// huaduys subcategories (Chen 2026-12-21); empty for others.
   List<(String, List<HumanVerificationCategory>)> _filterGroups = const [];
   String _filterGroupsCategory = '';
+
+  /// Bumped whenever _filterGroups or the xo harvest state
+  /// changes, so an already-open 排序與篩選 sheet rebuilds with
+  /// the subcategories the moment they arrive instead of
+  /// freezing the empty snapshot from tap time.
+  final _filterRevision = ValueNotifier<int>(0);
+
+  /// One filter sheet at a time: repeated taps while a harvest
+  /// is pending must not stack sheets that each resume later
+  /// (cancelling one revealed another — read as 卡住）.
+  bool _filterSheetOpen = false;
+
+  /// xo harvest state for the panel's loading / retry row.
+  bool _xoHarvestLoading = false;
+  bool _xoHarvestFailed = false;
+  DateTime? _xoHarvestFinishedAt;
+
+  void _bumpFilterRevision() => _filterRevision.value++;
 
   /// ppnix 排序與篩選 (Chen 2026-12-21): per-電影/電視劇
   /// 類型/國家/年代/排序 options parsed from the site's own
@@ -11340,7 +12451,19 @@ class _HumanVerificationCatalogViewState
       }
     } else if (widget.sourceId == 'xo' && fromIndex) {
       final groups = verificationXoFilterGroups(widget.config, rows);
-      if (groups.isNotEmpty) _filterGroups = groups;
+      if (groups.isNotEmpty) {
+        // Merge over what is already known (seed cache / prior
+        // harvest): a partial harvest must not blank a group
+        // that was complete, and the merged result becomes the
+        // new seed fallback. An open panel rebuilds at once.
+        _filterGroups = verificationXoMergeFilterGroups(
+          groups,
+          _filterGroups.isNotEmpty ? _filterGroups : _xoFilterGroupsCache,
+        );
+        _xoFilterGroupsCache = _filterGroups;
+        _xoHarvestFailed = !verificationXoPanelGroupsComplete(_filterGroups);
+        _bumpFilterRevision();
+      }
       // Chen #2993: the harvested 按主題 categories chip
       // directly (site order, real listing addresses); the
       // other eight groups keep their group chip and their
@@ -11354,8 +12477,7 @@ class _HumanVerificationCatalogViewState
         // the 按主題 categories; otherwise the resolve below
         // lands on 最新上傳.
         for (final category in _categories) {
-          if (category.url.isNotEmpty &&
-              category.url == _catalogCurrentUrl) {
+          if (category.url.isNotEmpty && category.url == _catalogCurrentUrl) {
             _selectedCategory = category.name;
             break;
           }
@@ -11436,117 +12558,239 @@ class _HumanVerificationCatalogViewState
     return widget.config.url;
   }
 
-  Future<void> _showFilters({String? onlyGroup}) async {
-    if (widget.sourceId == 'ppnix') {
-      await _showPpnixFilters();
+  /// Kick (or join) the xo index harvest without blocking the
+  /// panel: the sheet opens on the seed skeleton / last harvest
+  /// and rebuilds when subcategories land. A complete harvest
+  /// is not re-run; an incomplete one retries on panel open,
+  /// at most once per cooldown so repeated taps cannot hammer
+  /// the site or stack competing harvests.
+  void _kickXoHarvest({bool force = false}) {
+    if (widget.sourceId != 'xo' || _xoHarvestLoading) return;
+    if (verificationXoPanelGroupsComplete(_filterGroups)) return;
+    final finished = _xoHarvestFinishedAt;
+    if (!force &&
+        finished != null &&
+        DateTime.now().difference(finished) < const Duration(seconds: 10)) {
       return;
     }
-    if (widget.sourceId == 'xo' && _filterGroups.isEmpty) {
-      // Await the index harvest (bounded poll inside) instead of
-      // opening an empty sheet that never rebuilds when the
-      // subcategories arrive (audit C routing check).
-      _siteCategoriesFetched = false;
-      await _fetchSiteCategoriesOnce();
-      if (!mounted) return;
-    }
-    // xo group chip: the panel shows only that group's
-    // subcategories; the 排序與篩選 button shows every panel
-    // group — the eight subcategory groups once the 按主題
-    // categories chip directly (Chen #2993), all nine while
-    // the seed row is still on screen.
-    final panelGroups = widget.sourceId == 'xo'
-        ? verificationXoPanelGroups(
-            _filterGroups,
-            themeAsChips: !_categories.any((c) => c.name == '按主題'),
-          )
-        : _filterGroups;
-    final visibleGroups = onlyGroup == null
-        ? panelGroups
-        : [
-            for (final entry in panelGroups)
-              if (entry.$1 == onlyGroup) entry,
-          ];
-    if (widget.sourceId == 'gimyai') {
-      _filterGroups = verificationGimyaiFilterGroups(
-        _selectedCategory,
-        currentYear: DateTime.now().year,
-      );
-    }
-    final expandedGroups = <String>{};
-    final picked = await showModalBottomSheet<HumanVerificationCategory>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('排序與篩選', style: Theme.of(context).textTheme.titleMedium),
-                if (visibleGroups.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 24),
-                    child: Text('正在讀取站方篩選選項…'),
+    _siteCategoriesFetched = false;
+    unawaited(_fetchSiteCategoriesOnce());
+  }
+
+  Future<void> _showFilters({String? onlyGroup}) async {
+    // One sheet at a time (see _filterSheetOpen).
+    if (_filterSheetOpen) return;
+    _filterSheetOpen = true;
+    try {
+      if (widget.sourceId == 'ppnix') {
+        await _showPpnixFilters();
+        return;
+      }
+      if (widget.sourceId == 'gimyai') {
+        _filterGroups = verificationGimyaiFilterGroups(
+          _selectedCategory,
+          currentYear: DateTime.now().year,
+        );
+      }
+      // xo: open NOW on whatever is known (seed skeleton / last
+      // harvest) and let the harvest fill the sheet in place.
+      // The old flow awaited the harvest before showing
+      // anything — an unbounded JS evaluation, then up to
+      // 30 polls of up to 6s each — so tapping a group chip
+      // looked frozen, and repeated taps stacked sheets.
+      if (widget.sourceId == 'xo') _kickXoHarvest();
+      final expandedGroups = <String>{};
+      final picked = await showModalBottomSheet<HumanVerificationCategory>(
+        context: context,
+        showDragHandle: true,
+        // Eight groups must not be squeezed into the default
+        // half-height sheet nor built all at once: cap at 85%
+        // and build groups lazily (ListView.builder below).
+        isScrollControlled: true,
+        builder: (sheetContext) => StatefulBuilder(
+          builder: (sheetContext, update) => ValueListenableBuilder<int>(
+            valueListenable: _filterRevision,
+            builder: (sheetContext, _, _) {
+              // Read current state on every rebuild — never
+              // the tap-time snapshot.
+              final themeAsChips = !_categories.any((c) => c.name == '按主題');
+              final visibleGroups = widget.sourceId == 'xo'
+                  ? verificationXoVisiblePanelGroups(
+                      _filterGroups,
+                      onlyGroup: onlyGroup,
+                      themeAsChips: themeAsChips,
+                    )
+                  : onlyGroup == null
+                  ? _filterGroups
+                  : [
+                      for (final entry in _filterGroups)
+                        if (entry.$1 == onlyGroup) entry,
+                    ];
+              final xoIncomplete =
+                  widget.sourceId == 'xo' &&
+                  visibleGroups.any((entry) => entry.$2.isEmpty);
+              return SafeArea(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.85,
                   ),
-                for (final (group, options) in visibleGroups) ...[
-                  const SizedBox(height: 14),
-                  Text(group, style: Theme.of(context).textTheme.labelLarge),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      for (final option in collapsedFilterOptions(
-                        options,
-                        expanded: expandedGroups.contains(group),
-                      ))
-                        ChoiceChip(
-                          label: Text(option.name),
-                          selected: false,
-                          onSelected: (_) => Navigator.pop(context, option),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                        child: Text(
+                          '排序與篩選',
+                          style: Theme.of(sheetContext).textTheme.titleMedium,
                         ),
-                      if (filterOptionsNeedCollapse(options.length))
-                        ActionChip(
-                          avatar: Icon(
-                            expandedGroups.contains(group)
-                                ? Icons.expand_less_rounded
-                                : Icons.expand_more_rounded,
-                            size: 18,
+                      ),
+                      if (visibleGroups.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 24,
                           ),
-                          label: Text(
-                            expandedGroups.contains(group)
-                                ? '收起'
-                                : '展開全部（共 ${options.length} 項）',
-                          ),
-                          onPressed: () => update(() {
-                            if (!expandedGroups.remove(group)) {
-                              expandedGroups.add(group);
-                            }
-                          }),
+                          child: Text('正在讀取站方篩選選項…'),
                         ),
+                      if (xoIncomplete)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                          child: Row(
+                            children: [
+                              if (_xoHarvestLoading) ...[
+                                const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  _xoHarvestLoading
+                                      ? '正在讀取站方子分類…'
+                                      : _xoHarvestFailed
+                                      ? '子分類尚未讀齊，請重試'
+                                      : '子分類尚未讀齊',
+                                ),
+                              ),
+                              if (!_xoHarvestLoading)
+                                TextButton(
+                                  key: const ValueKey('xo-filter-retry'),
+                                  onPressed: () => _kickXoHarvest(force: true),
+                                  child: const Text('重試'),
+                                ),
+                            ],
+                          ),
+                        ),
+                      Flexible(
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                          itemCount: visibleGroups.length,
+                          itemBuilder: (sheetContext, groupIndex) {
+                            final (group, options) = visibleGroups[groupIndex];
+                            final visible = collapsedFilterOptions(
+                              options,
+                              expanded: expandedGroups.contains(group),
+                            );
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const SizedBox(height: 14),
+                                Text(
+                                  group,
+                                  style: Theme.of(sheetContext)
+                                      .textTheme
+                                      .labelLarge,
+                                ),
+                                const SizedBox(height: 8),
+                                if (options.isEmpty)
+                                  Text(
+                                    _xoHarvestLoading ? '讀取中…' : '尚未讀到子分類',
+                                    style: Theme.of(sheetContext)
+                                        .textTheme
+                                        .bodySmall,
+                                  )
+                                else
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      for (var i = 0; i < visible.length; i++)
+                                        ChoiceChip(
+                                          // TV D-pad lands on the
+                                          // first subcategory.
+                                          autofocus: groupIndex == 0 && i == 0,
+                                          label: Text(visible[i].name),
+                                          selected: false,
+                                          onSelected: (_) => Navigator.pop(
+                                            sheetContext,
+                                            visible[i],
+                                          ),
+                                        ),
+                                      if (filterOptionsNeedCollapse(
+                                        options.length,
+                                      ))
+                                        ActionChip(
+                                          avatar: Icon(
+                                            expandedGroups.contains(group)
+                                                ? Icons.expand_less_rounded
+                                                : Icons.expand_more_rounded,
+                                            size: 18,
+                                          ),
+                                          label: Text(
+                                            expandedGroups.contains(group)
+                                                ? '收起'
+                                                : '展開全部（共 ${options.length} 項）',
+                                          ),
+                                          onPressed: () => update(() {
+                                            if (!expandedGroups.remove(group)) {
+                                              expandedGroups.add(group);
+                                            }
+                                          }),
+                                        ),
+                                    ],
+                                  ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
                     ],
                   ),
-                ],
-              ],
-            ),
+                ),
+              );
+            },
           ),
         ),
-      ),
-    );
-    if (picked == null || !mounted) return;
-    if (widget.sourceId == 'xo') {
-      // Keep the picked subcategory's group chip selected while
-      // its listing is on screen. Map over the panel groups
-      // only: a name the site lists under both 按主題 (now a
-      // chip of its own, Chen #2993) and a panel group must
-      // select the panel group it was picked from, never the
-      // retired 按主題 group chip.
-      final group = verificationXoGroupForOption(panelGroups, picked);
-      if (group != null) setState(() => _selectedCategory = group);
+      );
+      // Cancelling changes nothing: no selection, no reload.
+      if (picked == null || !mounted) return;
+      if (widget.sourceId == 'xo') {
+        // Keep the picked subcategory's group chip selected
+        // while its listing is on screen. Map over the panel
+        // groups as they stand at pick time: a name the site
+        // lists under both 按主題 (now a chip of its own, Chen
+        // #2993) and a panel group must select the panel group
+        // it was picked from, never the retired 按主題 chip.
+        final panelGroups = verificationXoPanelGroups(
+          _filterGroups,
+          themeAsChips: !_categories.any((c) => c.name == '按主題'),
+        );
+        final group =
+            onlyGroup ?? verificationXoGroupForOption(panelGroups, picked);
+        if (group != null && _categories.any((c) => c.name == group)) {
+          setState(() => _selectedCategory = group);
+        }
+      }
+      unawaited(_navigateAndExtract(picked.url, '篩選：${picked.name}…'));
+    } finally {
+      _filterSheetOpen = false;
     }
-    unawaited(_navigateAndExtract(picked.url, '篩選：${picked.name}…'));
   }
 
   Future<void> _showPpnixFilters() async {
@@ -11630,9 +12874,9 @@ class _HumanVerificationCatalogViewState
                             const SizedBox(height: 14),
                             Text(
                               group,
-                              style: Theme.of(
-                                sheetContext,
-                              ).textTheme.labelLarge,
+                              style: Theme.of(sheetContext)
+                                  .textTheme
+                                  .labelLarge,
                             ),
                             const SizedBox(height: 8),
                             Wrap(
@@ -11781,42 +13025,98 @@ class _HumanVerificationCatalogViewState
   /// the index same-origin inside the WebView (no navigation, the
   /// catalog grid stays) and adopt its names/order. One attempt
   /// per catalog session; any failure keeps the seed/nav list.
-  Future<void> _fetchSiteCategoriesOnce() async {
-    if (!const {'jable', 'xo'}.contains(widget.sourceId) ||
-        _siteCategoriesFetched) {
-      return;
+  Future<void> _fetchSiteCategoriesOnce() {
+    if (!const {'jable', 'xo'}.contains(widget.sourceId)) {
+      return Future<void>.value();
     }
+    // Join an in-flight harvest instead of starting a competing
+    // one that overwrites window.__dtvCategoriesResult.
+    final inFlight = _siteCategoriesFetch;
+    if (inFlight != null) return inFlight;
+    if (_siteCategoriesFetched) return Future<void>.value();
     _siteCategoriesFetched = true;
-    try {
-      await _runJs(
-        widget.sourceId == 'jable'
-            ? verificationCategoriesFetchScript('https://jable.tv/categories/')
-            : verificationPosterCategoriesFetchScript(const [
-                'https://xojav.tv/categories/',
-                'https://xojav.tv/category/',
-                'https://xojav.tv/genres/',
-                'https://xojav.tv/tags/',
-              ]),
-      );
-    } catch (_) {
-      return;
+    final fetch = _fetchSiteCategoriesBounded();
+    _siteCategoriesFetch = fetch;
+    return fetch.whenComplete(() {
+      if (identical(_siteCategoriesFetch, fetch)) {
+        _siteCategoriesFetch = null;
+      }
+    });
+  }
+
+  /// One index harvest, hard-bounded end to end (xo panel
+  /// 卡住）: the script-start evaluation times out, each result
+  /// poll times out, and the whole attempt gives up at
+  /// [verificationXoHarvestTimeout] — previously the start
+  /// evaluation had no timeout at all and 30 polls of up to 6s
+  /// could stretch past three minutes with nothing on screen.
+  /// Failure keeps whatever groups are already known (seed
+  /// cache) and marks the panel retryable; it never wedges.
+  Future<void> _fetchSiteCategoriesBounded() async {
+    final isXo = widget.sourceId == 'xo';
+    if (isXo) {
+      _xoHarvestLoading = true;
+      _bumpFilterRevision();
     }
-    for (var attempt = 0; attempt < 30; attempt++) {
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      final data = await _extract(
-        'window.__dtvCategoriesResult ? window.__dtvCategoriesResult : null',
-      );
-      if (data == null) continue;
+    var succeeded = false;
+    try {
+      final deadline = DateTime.now().add(verificationXoHarvestTimeout);
+      try {
+        await _runJs(
+          widget.sourceId == 'jable'
+              ? verificationCategoriesFetchScript(
+                  'https://jable.tv/categories/',
+                )
+              : verificationPosterCategoriesFetchScript(const [
+                  'https://xojav.tv/categories/',
+                  'https://xojav.tv/category/',
+                  'https://xojav.tv/genres/',
+                  'https://xojav.tv/tags/',
+                ]),
+          timeout: verificationXoHarvestScriptTimeout,
+        );
+      } catch (_) {
+        return;
+      }
+      // Attempt cap as a second bound: even if every poll
+      // somehow returns instantly, the loop itself terminates.
+      var attempts = 0;
+      while (attempts++ < 80 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        final remaining = deadline.difference(DateTime.now());
+        if (remaining.isNegative) break;
+        final data = await _extract(
+          'window.__dtvCategoriesResult ? window.__dtvCategoriesResult : null',
+          timeout: remaining < const Duration(seconds: 2)
+              ? remaining
+              : const Duration(seconds: 2),
+        );
+        if (data == null) continue;
+        DiaryService.add(
+          '[VerifyCatalog] source=${widget.sourceId} categories-fetch '
+          'ok=${data['ok'] == true} status=${data['status'] ?? '-'} '
+          'challenge=${data['challenge'] == true} '
+          'rows=${(data['categories'] as List? ?? const []).length}',
+        );
+        if (data['ok'] == true && data['challenge'] != true && mounted) {
+          setState(() => _applySiteCategories(data, fromIndex: true));
+          succeeded = !isXo || verificationXoPanelGroupsComplete(_filterGroups);
+        }
+        return;
+      }
       DiaryService.add(
         '[VerifyCatalog] source=${widget.sourceId} categories-fetch '
-        'ok=${data['ok'] == true} status=${data['status'] ?? '-'} '
-        'challenge=${data['challenge'] == true} '
-        'rows=${(data['categories'] as List? ?? const []).length}',
+        'timeout after ${verificationXoHarvestTimeout.inSeconds}s',
       );
-      if (data['ok'] == true && data['challenge'] != true && mounted) {
-        setState(() => _applySiteCategories(data, fromIndex: true));
+    } finally {
+      if (isXo) {
+        _xoHarvestLoading = false;
+        _xoHarvestFinishedAt = DateTime.now();
+        if (!succeeded && !verificationXoPanelGroupsComplete(_filterGroups)) {
+          _xoHarvestFailed = true;
+        }
+        if (mounted) _bumpFilterRevision();
       }
-      return;
     }
   }
 
@@ -12235,13 +13535,15 @@ class _HumanVerificationCatalogViewState
     setState(() {
       _busy = true;
       _status = label;
-      // GetAV (#2986): the previous listing's posters must not
-      // sit under the new chip while it loads （舊圖冒充新目錄）;
-      // clear the grid now. The previousCards snapshot above
-      // still restores the old listing, with a formal status,
-      // if this load definitively fails. Other sources keep
-      // their verified keep-on-screen behavior.
-      if (widget.sourceId == 'getav') {
+      // The previous listing's posters must not sit under the
+      // new chip while it loads （舊圖冒充新目錄， GetAV #2986,
+      // generalized 2026-12-22); clear the grid now. The
+      // previousCards snapshot above still restores the old
+      // listing whole, with a formal status, if this load
+      // definitively fails — never a splice of old posters
+      // under new titles. Jable keeps its verified
+      // keep-on-screen behavior.
+      if (widget.sourceId != 'jable') {
         _cards = const [];
       }
       // 切分類/搜尋/重新整理： pagination state resets with the
@@ -12848,8 +14150,19 @@ class _HumanVerificationCatalogViewState
           _verified = true;
           _applySiteCategories(data);
           final next = _nextFromExtraction(data, page);
-          final merged = verificationMergeCards([..._cards, ...items]);
-          added = merged.length - _cards.length;
+          var merged = verificationMergeCards([
+            ..._cards,
+            ...items,
+          ], sourceId: widget.sourceId);
+          if (verificationPosterBoundSources.contains(widget.sourceId)) {
+            merged = verificationBindSharedCovers(merged);
+          }
+          // 5lxtv grouping can absorb a page's new episodes
+          // into shown works: the card delta understates (or
+          // goes negative), the episode-aware count does not.
+          added = widget.sourceId == '5lxtv'
+              ? newCount
+              : merged.length - _cards.length;
           _cards = merged;
           _catalogCurrentUrl = pageUrl;
           // A short (truncated) page merges what arrived but
@@ -13069,18 +14382,40 @@ class _HumanVerificationCatalogViewState
       return [hlsUrl];
     }
     // javrate: the player page's named initialSignedUrl is
-    // this title's feature playlist and expires in ~30s; it
-    // ranks ahead of every generic-scan playlist (ambient /
-    // related / unsigned directory forms) so the fresh
-    // address opens first (Chen #2993).
-    final signed = widget.sourceId == 'javrate'
-        ? _stringList(fetched['signedStreams']).where(identityOk).toList()
-        : const <String>[];
-    final streams = [
-      ...signed,
-      ..._stringList(fetched['streams'])
-          .where((u) => identityOk(u) && !signed.contains(u)),
-    ];
+    // this title's feature playlist and expires in ~30s
+    // (Chen #2993). When the page names a signed address,
+    // ONLY it (and the signedUrl form) may play: the
+    // generic scan beside it is ambient/related/unsigned
+    // playlists, and probing each in turn both spent the
+    // signed window and could open another film as a
+    // "bound" stream. A signed probe failure falls to
+    // player activation for a fresh address, never to the
+    // ambient scan. Without a named signed address the
+    // generic scan ranks reference-zone first.
+    if (widget.sourceId == 'javrate') {
+      final base = '${fetched['finalUrl'] ?? fetched['url'] ?? ''}';
+      final signed = verificationJavrateSignedStreams(
+        fetched['signedStreams'] is List
+            ? fetched['signedStreams'] as List
+            : const [],
+        base.startsWith('http') ? base : _resolveEmbedUrl,
+      ).where(identityOk).toList();
+      if (signed.isNotEmpty) return signed;
+      final generic = _stringList(fetched['streams'])
+          .where(identityOk)
+          .toList();
+      for (final snippet in (fetched['packed'] as List? ?? const []).map(
+        (e) => '$e',
+      )) {
+        final unpacked = verificationUnpackPacked(snippet);
+        if (unpacked == null) continue;
+        for (final url in verificationStreamUrlsIn(unpacked)) {
+          if (identityOk(url) && !generic.contains(url)) generic.add(url);
+        }
+      }
+      return verificationJavrateRankedStreams(generic);
+    }
+    final streams = _stringList(fetched['streams']).where(identityOk).toList();
     final seen = streams.toSet();
     for (final snippet in (fetched['packed'] as List? ?? const []).map(
       (e) => '$e',
@@ -13124,9 +14459,11 @@ class _HumanVerificationCatalogViewState
     );
     await _loadUrl(
       '${uri.scheme}://${uri.host}/',
+      // Cap the load-future wait (navigation continues past
+      // it) so the same-origin fetch itself keeps budget.
       timeout: budgetMs == null
           ? null
-          : Duration(milliseconds: budgetMs < 8000 ? budgetMs : 8000),
+          : Duration(milliseconds: budgetMs < 3000 ? budgetMs : 3000),
     );
     var challengeRevealed = false;
     for (var attempt = 0; attempt < 440; attempt++) {
@@ -13250,9 +14587,12 @@ class _HumanVerificationCatalogViewState
     }
     await _loadUrl(
       embed,
+      // The load future timing out does not stop the
+      // navigation; cap the wait so landing + play-icon
+      // keep most of the stage budget.
       timeout: budgetMs == null
           ? null
-          : Duration(milliseconds: budgetMs < 8000 ? budgetMs : 8000),
+          : Duration(milliseconds: budgetMs < 3000 ? budgetMs : 3000),
       // The detail page is the Referer the site's own iframe
       // sends; a bare top-level load may be refused.
       referer: widget.sourceId == 'supjav' || widget.sourceId == 'javrate'
@@ -13268,28 +14608,51 @@ class _HumanVerificationCatalogViewState
     var playClickAttempts = 0;
     var lastPlayClickTick = -1;
     var playClickDone = false;
+    var lastClickResult = 'none';
+    // javrate addresses already probe-failed on this line:
+    // never re-probe the same address every extraction poll,
+    // but do not fail the line on the first DOM address
+    // either — it is visible before the play icon is ever
+    // pressed, and activation is what generates the fresh
+    // signed address / bound capture.
+    final javrateTriedStreams = <String>{};
     // Poll fast (150ms) and check instant capture first; full DOM
     // extraction every ~600ms. ~15s per line normally; once a real
     // challenge is revealed the user gets ~84s to complete it.
     for (var inner = 0; inner < 560; inner++) {
       if (_resolveStale) return 'stale';
-      if (!challengeRevealed && inner >= 100) break;
+      if (!challengeRevealed && inner >= (budgetMs == null ? 100 : 200)) {
+        break;
+      }
       if (deadlineMs != null && elapsedMs() >= deadlineMs) break;
       await Future<void>.delayed(const Duration(milliseconds: 150));
-      if (_capturedStream != null) {
+      if (_capturedStream != null &&
+          !javrateTriedStreams.contains(_capturedStream)) {
+        final captured = _capturedStream!;
         final opened = await _openPlayer(
           card,
-          _capturedStream!,
+          captured,
           _lineProviderUrl.isNotEmpty ? _lineProviderUrl : embed,
           probeHeaders: widget.sourceId == 'javrate',
           boundStream: widget.sourceId == 'javrate',
         );
         if (opened || widget.sourceId != 'javrate') return 'played';
+        javrateTriedStreams.add(captured);
+        final retryActivation =
+            !playClickDone &&
+            playClickAttempts < verificationEmbedPlayClickMaxAttempts;
         _logResolve(
           'javrate-chain stage=player-capture result=probe-failed '
-          'embed=$index host=${Uri.tryParse(embed)?.host ?? ''}',
+          'embed=$index host=${Uri.tryParse(embed)?.host ?? ''} '
+          'attempts=$playClickAttempts '
+          'retry=${retryActivation ? 'activation' : 'none'}',
         );
-        return 'probe-failed';
+        if (!retryActivation) return 'probe-failed';
+        _capturedStream = null;
+        _capturedStreamOrigin = '';
+        _capturedStreamBound = false;
+        _capturedStreamServerAjax = false;
+        _capturedStreamAtMs = 0;
       }
       // Click the play icon once the player page has landed,
       // retrying boundedly while it renders (guard still blocks
@@ -13303,6 +14666,12 @@ class _HumanVerificationCatalogViewState
             attempts: playClickAttempts,
             ticksSinceLanded: landedTick < 0 ? 0 : inner - landedTick,
             lastAttemptTick: lastPlayClickTick,
+            // supjav provider icons can render late; cover
+            // most of the navigate budget. Other sources
+            // keep the shipped attempt count.
+            maxAttempts: widget.sourceId == 'supjav'
+                ? 10
+                : verificationEmbedPlayClickMaxAttempts,
           )) {
         playClickAttempts++;
         lastPlayClickTick = inner - landedTick;
@@ -13320,16 +14689,18 @@ class _HumanVerificationCatalogViewState
           'attempt=$playClickAttempts '
           'result=$clickResult',
         );
+        lastClickResult = clickResult;
         if (clickResult == 'playing') playClickDone = true;
         continue;
       }
       if (inner % 4 != 3) continue;
       final remainingMs = deadlineMs == null ? 6000 : deadlineMs - elapsedMs();
       if (remainingMs <= 0) break;
+      final extractCapMs = budgetMs == null ? 6000 : 2500;
       final data = await _extract(
         _extractStreamJs,
         timeout: Duration(
-          milliseconds: remainingMs < 6000 ? remainingMs : 6000,
+          milliseconds: remainingMs < extractCapMs ? remainingMs : extractCapMs,
         ),
       );
       final pageUrl = '${data?['url'] ?? ''}';
@@ -13397,12 +14768,20 @@ class _HumanVerificationCatalogViewState
           _lineProviderUrl = pageUrl;
         }
       }
-      final streams = landed ? _streamsFromFetched(data) : const <String>[];
+      final streams = landed
+          ? _streamsFromFetched(data)
+                .where((s) => !javrateTriedStreams.contains(s))
+                .toList()
+          : const <String>[];
       if (streams.isNotEmpty) {
         // javrate: try ranked player-page streams in order
         // until one proves playlist+segment (or opens as a
-        // bound stream on inconclusive probe failure); a
-        // definitive probe failure fails this line.
+        // bound stream on inconclusive probe failure). A
+        // definitive failure of the pre-activation DOM
+        // address does not fail the line while play-icon
+        // attempts remain: activation generates the fresh
+        // signed address / bound capture, and tried
+        // addresses are never re-probed.
         for (final stream
             in widget.sourceId == 'javrate'
                 ? streams
@@ -13413,15 +14792,23 @@ class _HumanVerificationCatalogViewState
             _lineProviderUrl.isNotEmpty ? _lineProviderUrl : embed,
             probeHeaders: widget.sourceId == 'javrate',
             boundStream: widget.sourceId == 'javrate',
-            probeVariantLimit: widget.sourceId == 'javrate' ? 1 : null,
+            probeVariantLimit: widget.sourceId == 'javrate' ? 3 : null,
           );
           if (opened || widget.sourceId != 'javrate') return 'played';
+          javrateTriedStreams.add(stream);
         }
+        final retryActivation =
+            widget.sourceId == 'javrate' &&
+            !playClickDone &&
+            playClickAttempts < verificationEmbedPlayClickMaxAttempts;
         _logResolve(
           'javrate-chain stage=player-dom result=probe-failed '
-          'embed=$index streams=${streams.length}',
+          'embed=$index streams=${streams.length} '
+          'attempts=$playClickAttempts '
+          'retry=${retryActivation ? 'activation' : 'none'}',
         );
-        return 'probe-failed';
+        if (!retryActivation) return 'probe-failed';
+        result = 'probe-failed';
       }
       final found = landed ? _stringList(data?['frames']) : const <String>[];
       // Nested player layer on the landed embed page: authorize
@@ -13466,7 +14853,7 @@ class _HumanVerificationCatalogViewState
       }
       if (nested.isNotEmpty && data?['challenge'] != true) {
         for (final line in nested) {
-          if (frames.length >= maxVerificationEmbedLines) break;
+          if (frames.length >= _embedLineCap) break;
           frames.add(line);
         }
         result = 'nested';
@@ -13488,9 +14875,17 @@ class _HumanVerificationCatalogViewState
       }
     }
     if (serverName.isNotEmpty) {
+      // Discriminators only (no URL/token): did the provider
+      // page land, did a play icon ever answer, how many
+      // redirect hops authorized — timeout vs never-landed
+      // vs landed-but-no-icon are different failures.
       _logResolve(
         'navigate-done embed=$index server=$serverName stage=navigate '
+        'kind=${verificationSupjavJumpKind(embed).isEmpty ? 'embed' : 'jump-${verificationSupjavJumpKind(embed)}'} '
         'result=$result class=${verificationSupjavFailureClass(result)} '
+        'landed=${landedTick >= 0} playClicks=$playClickAttempts '
+        'lastClick=$lastClickResult hops=$_lineRedirectHops '
+        'provider=${_lineProviderUrl.isNotEmpty} '
         'elapsedMs=${elapsedMs()}',
       );
     }
@@ -13587,6 +14982,7 @@ class _HumanVerificationCatalogViewState
       _serverAjaxPairEmbeds.clear();
       _serverAjaxPairStream.clear();
       _capturedStreamEmbedReferer = '';
+      _javrateHeldFetchStream = null;
       _getavApiStreams.clear();
       _capturedStream = null;
       _capturedStreamOrigin = '';
@@ -13785,6 +15181,11 @@ class _HumanVerificationCatalogViewState
         }
       }
 
+      // Index of the line currently resolving (-1 during
+      // detail collection): eviction must never remove a
+      // line at or before it, or the loop index shifts and
+      // the next SERVER is silently skipped.
+      var currentResolveIndex = -1;
       bool addFrame(String line, String server) {
         if (frames.contains(line)) {
           attributeLine(line, server);
@@ -13795,8 +15196,22 @@ class _HumanVerificationCatalogViewState
             lines: frames,
             lineServers: lineServers,
             server: server,
+            cap: _embedLineCap,
+            incomingLine: line,
+            protectedThrough: currentResolveIndex,
           );
-          if (evict == -2) return false;
+          if (evict == -2) {
+            if (currentResolveIndex >= 0) {
+              _logResolve(
+                'line-rejected server=${server.isEmpty ? '-' : server} '
+                'stage=queue class=cap kind='
+                '${verificationSupjavJumpKind(line).isEmpty ? 'embed' : 'jump-${verificationSupjavJumpKind(line)}'} '
+                'queue=${frames.length} slug=$resolveSlug '
+                'gen=$_resolveGeneration',
+              );
+            }
+            return false;
+          }
           if (evict >= 0) {
             final evicted = frames.removeAt(evict);
             lineServers.remove(evicted);
@@ -14368,7 +15783,7 @@ class _HumanVerificationCatalogViewState
                 (frames.isNotEmpty || _capturedEmbedLines.isNotEmpty)) {
               // Hold expired with a player line collected:
               // resolve the line; DOM address is last resort.
-              javrateHeldStream = verificationRankedStreams(streams).first;
+              javrateHeldStream = streams.first;
               _logResolve(
                 'javrate-chain stage=hold-expired '
                 'decision=resolve-lines dom-streams '
@@ -14385,6 +15800,8 @@ class _HumanVerificationCatalogViewState
                         _capturedStreamBound &&
                         _capturedStream != null
                     ? _capturedStream!
+                    : widget.sourceId == 'javrate'
+                    ? streams.first
                     : verificationRankedStreams(streams).first,
                 widget.sourceId == 'javrate' && _capturedStreamBound
                     ? verificationJavrateStreamReferer(
@@ -14467,6 +15884,16 @@ class _HumanVerificationCatalogViewState
               if (constructed.isNotEmpty) {
                 addFrame(constructed, button.name);
               }
+              // Direct ?c= jump (hex data-link reversed):
+              // navigate-first 302 to the provider, ahead of
+              // the ?l= declaration fallback in chain order.
+              final jump = verificationSupjavServerJumpUrl(
+                button.name,
+                button.dataLink,
+              );
+              if (jump.isNotEmpty) {
+                addFrame(jump, button.name);
+              }
             }
             for (final url in button.embedUrls) {
               // The button's own data-* names its line: attribute
@@ -14478,7 +15905,7 @@ class _HumanVerificationCatalogViewState
                     authorizedEmbedHosts: _embedAuthorization.hosts,
                   ) &&
                   !_capturedEmbedLines.contains(url) &&
-                  _capturedEmbedLines.length < maxVerificationEmbedLines) {
+                  _capturedEmbedLines.length < _embedLineCap) {
                 _capturedEmbedLines.add(url);
               }
             }
@@ -14943,10 +16370,11 @@ class _HumanVerificationCatalogViewState
         // Resolve in clicked-SERVER order (selected EVS first),
         // ambient/pre-click lines last: a dead ambient line must
         // not burn its budget ahead of the server Chen picked.
-        final ordered = verificationOrderSupjavLines(
-          frames,
+        final ordered = verificationSupjavReorderRemaining(
+          verificationOrderSupjavLines(frames, lineServers, clickedNames),
           lineServers,
           clickedNames,
+          0,
         );
         frames
           ..clear()
@@ -15031,6 +16459,21 @@ class _HumanVerificationCatalogViewState
       final resolveStartedAtMs = DateTime.now().millisecondsSinceEpoch;
       lineLoop:
       for (var index = 0; index < frames.length; index++) {
+        if (widget.sourceId == 'supjav') {
+          // Depth-first per SERVER: a nested ?c=/provider
+          // line queued by the previous line runs next,
+          // before other servers' fallbacks burn budget.
+          final reordered = verificationSupjavReorderRemaining(
+            frames,
+            lineServers,
+            clickedNames,
+            index,
+          );
+          frames
+            ..clear()
+            ..addAll(reordered);
+          currentResolveIndex = index;
+        }
         if (_resolveStale) {
           _logResolve(
             'resolve-stale gen=$_resolveGeneration '
@@ -15122,7 +16565,7 @@ class _HumanVerificationCatalogViewState
         );
         _logResolve(
           'embed-start embed=$index of=${frames.length} '
-          '${widget.sourceId == 'supjav' ? 'server=${serverName.isEmpty ? '-' : serverName} slug=$resolveSlug gen=$_resolveGeneration budgetMs=$verificationSupjavLineBudgetMs ' : ''}'
+          '${widget.sourceId == 'supjav' ? 'server=${serverName.isEmpty ? '-' : serverName} slug=$resolveSlug gen=$_resolveGeneration budgetMs=$verificationSupjavLineBudgetMs kind=${verificationSupjavJumpKind(embed).isEmpty ? 'embed' : 'jump-${verificationSupjavJumpKind(embed)}'} ' : ''}'
           '${verificationUrlShape(embed)} allowed=$allowedLine '
           'authorized=${_embedAuthorization.isAuthorized(_resolveEmbedHost)} '
           'knownEmbed=${verificationIsKnownEmbedHost(widget.config, Uri.tryParse(embed)?.host ?? '')}',
@@ -15229,6 +16672,18 @@ class _HumanVerificationCatalogViewState
           _capturedStreamServerAjax = false;
           _capturedStreamAtMs = 0;
         }
+        if (navigatedFirst &&
+            widget.sourceId == 'supjav' &&
+            verificationSupjavJumpKind(embed) == 'c') {
+          _logResolve(
+            'server-stage server=${serverName.isEmpty ? '-' : serverName} '
+            'stage=fetch embed=$index slug=$resolveSlug '
+            'gen=$_resolveGeneration result=skipped '
+            'class=jump-c-navigated elapsedMs=${lineElapsedMs()}',
+          );
+          finishLine();
+          continue;
+        }
         final fetchBudgetMs = widget.sourceId == 'supjav'
             ? stageBudgetMs('fetch')
             : null;
@@ -15268,6 +16723,33 @@ class _HumanVerificationCatalogViewState
             boundStream: widget.sourceId == 'javrate',
           );
           if (opened || widget.sourceId != 'javrate') return;
+          javrateProbeFailed = true;
+          result = 'probe-failed';
+          finishLine();
+          continue lineLoop;
+        }
+        // Held guard scan fallback: only when the fetch
+        // produced nothing and this line cannot be navigated
+        // for activation — otherwise signedStreams / the
+        // activated player judge first.
+        if (widget.sourceId == 'javrate' &&
+            fetched == null &&
+            !allowedLine &&
+            _javrateHeldFetchStream != null) {
+          _logResolve(
+            'javrate-chain stage=held-fetch result=open '
+            'embed=$index '
+            'streamHost=${Uri.tryParse(_javrateHeldFetchStream!)?.host ?? ''}',
+          );
+          final opened = await _openPlayer(
+            card,
+            _javrateHeldFetchStream!,
+            embed,
+            probeHeaders: true,
+            boundStream: true,
+            probeVariantLimit: 3,
+          );
+          if (opened) return;
           javrateProbeFailed = true;
           result = 'probe-failed';
           finishLine();
@@ -15430,28 +16912,34 @@ class _HumanVerificationCatalogViewState
                 declared: fetched['olidDeclared'] == true,
               ).isNotEmpty) {
             // Declared supremejav jump: queue the ?c= line
-            // under this SERVER; its fetch follows the site's
-            // redirect to the provider page (Chen #2993).
+            // under this SERVER; it navigates the site's
+            // 302 to the provider page next (depth-first).
             final jump = verificationSupjavOlidJumpUrl(
               embed,
               '${fetched['olid'] ?? ''}',
               declared: fetched['olidDeclared'] == true,
             );
-            if (!frames.contains(jump)) addFrame(jump, serverName);
+            final queued = frames.contains(jump) || addFrame(jump, serverName);
             _logResolve(
               'server-stage server=${serverName.isEmpty ? '-' : serverName} '
               'stage=olid-jump embed=$index slug=$resolveSlug '
-              'gen=$_resolveGeneration result=queued '
-              'class=jump-line',
+              'gen=$_resolveGeneration '
+              'result=${queued ? 'queued' : 'rejected'} '
+              'class=jump-line queue=${frames.length}',
             );
             result = 'nested';
             navigate = false;
           } else if (streams.isNotEmpty) {
             if (widget.sourceId == 'javrate') {
+              final namedSigned = fetched['signedStreams'] is List
+                  ? (fetched['signedStreams'] as List).length
+                  : 0;
               _logResolve(
                 'javrate-chain stage=signed-url '
-                'result=${_stringList(fetched['signedStreams']).isNotEmpty ? 'named' : 'scan-only'} '
+                'result=${namedSigned > 0 ? 'named' : 'scan-only'} '
+                'signed=$namedSigned '
                 'embed=$index streams=${streams.length} '
+                'streamHost=${Uri.tryParse(streams.first)?.host ?? ''} '
                 'elapsedMs=${lineElapsedMs()}',
               );
             }
@@ -15466,17 +16954,31 @@ class _HumanVerificationCatalogViewState
                 probeHeaders: widget.sourceId == 'javrate',
                 boundStream: widget.sourceId == 'javrate',
                 // Fresh signed playlist (~30s expiry): probe
-                // only the reference header shape, then open.
-                probeVariantLimit: widget.sourceId == 'javrate' ? 1 : null,
+                // the first three header shapes fast, then
+                // open (see _probeJavrateHeaders).
+                probeVariantLimit: widget.sourceId == 'javrate' ? 3 : null,
               );
               if (opened || widget.sourceId != 'javrate') return;
             }
             javrateProbeFailed = true;
             result = 'probe-failed';
-            navigate = false;
+            // A stale/unsigned/mis-extracted address in the
+            // player HTML must not kill the line: navigate
+            // the player page and press play, which is what
+            // generates a fresh signed address / bound
+            // capture. navigate=false here was the recurring
+            // no-valid-URL dead end.
+            navigate = verificationJavrateFetchProbeFallback(
+              sourceId: widget.sourceId,
+              allowedLine: allowedLine,
+              navigatedFirst: navigatedFirst,
+              embed: embed,
+            );
             _logResolve(
               'javrate-chain stage=player-fetch result=probe-failed '
-              'embed=$index streams=${streams.length}',
+              'embed=$index streams=${streams.length} '
+              'fallback=${navigate ? 'navigate-activation' : 'none'} '
+              'elapsedMs=${lineElapsedMs()}',
             );
           } else {
             final fetchedFrames = _stringList(fetched['frames'])
@@ -15539,12 +17041,13 @@ class _HumanVerificationCatalogViewState
               // the provider page itself to navigate +
               // play-click under this SERVER instead of
               // failing the line as no-stream (Chen #2993).
-              addFrame(finalUrl, serverName);
+              final queued = addFrame(finalUrl, serverName);
               _logResolve(
                 'server-stage server=${serverName.isEmpty ? '-' : serverName} '
                 'stage=provider-redirect embed=$index '
                 'slug=$resolveSlug gen=$_resolveGeneration '
-                'result=queued class=provider-line '
+                'result=${queued ? 'queued' : 'rejected'} '
+                'class=provider-line queue=${frames.length} '
                 'host=${Uri.tryParse(finalUrl)?.host ?? ''}',
               );
               result = 'nested';
@@ -15753,7 +17256,10 @@ class _HumanVerificationCatalogViewState
         MaterialPageRoute(
           builder: (_) => DetailScreen(
             drama: verificationCardDrama(widget.config, card),
-            repository: VerificationDetailRepository(widget.repository),
+            repository: VerificationDetailRepository(
+              widget.repository,
+              episodes: card.episodes,
+            ),
             store: widget.store,
           ),
         ),
@@ -15958,7 +17464,9 @@ class _HumanVerificationCatalogViewState
   /// three master variants tried. A 429 stops probing at
   /// once — a throttled route is switched, not retried
   /// harder. Statuses/stage/class only are logged.
-  Future<({Map<String, String>? headers, List<String> classes})>
+  Future<
+    ({Map<String, String>? headers, List<String> classes, bool proxyRequired})
+  >
   _probeJavrateHeaders(
     String stream,
     String referer,
@@ -15969,25 +17477,35 @@ class _HumanVerificationCatalogViewState
   }) async {
     final uri = Uri.tryParse(stream);
     if (uri == null || !uri.hasScheme) {
-      return (headers: null, classes: const ['network']);
+      return (headers: null, classes: const ['network'], proxyRequired: false);
     }
     final allVariants = verificationJavrateHeaderVariants(
       referer: referer,
       userAgent: userAgent,
       cookieHeader: cookieHeader,
     );
-    // Fresh signed playlist: only the first (reference)
-    // header shape is probed so probing cannot spend the
-    // ~30s signed window (Chen #2993).
+    // Fresh signed playlist (~30s expiry, Chen #2993): the
+    // first three header shapes (reference full-Referer,
+    // browser cross-origin, full+Origin) are probed with a
+    // short per-request deadline so probing discriminates
+    // the CDN's header policy without spending the signed
+    // window; probing only one shape left mpv opening with
+    // that same unproven shape on inconclusive failure.
+    final freshSigned = variantLimit != null;
     final variants = variantLimit == null
         ? allVariants
         : allVariants.take(variantLimit).toList();
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    final requestTimeout = freshSigned
+        ? const Duration(seconds: 3)
+        : const Duration(seconds: 5);
+    final client = HttpClient()..connectionTimeout = requestTimeout;
     // Whole-probe budget across variants; then this line
     // fails (or a bound stream opens unprobed) instead of
     // stalling resolution for a minute.
     final probeWatch = Stopwatch()..start();
-    const probeBudget = Duration(seconds: 15);
+    final probeBudget = freshSigned
+        ? const Duration(seconds: 12)
+        : const Duration(seconds: 15);
     bool probeExpired() => probeWatch.elapsed > probeBudget;
     final classes = <String>[];
 
@@ -16022,11 +17540,9 @@ class _HumanVerificationCatalogViewState
         fetch(String url, {bool segment = false}) async {
           final request = await client
               .getUrl(Uri.parse(url))
-              .timeout(const Duration(seconds: 5));
+              .timeout(requestTimeout);
           currentHeaders().forEach(request.headers.set);
-          final response = await request.close().timeout(
-            const Duration(seconds: 5),
-          );
+          final response = await request.close().timeout(requestTimeout);
           cookie = verificationMergeCookieHeader(
             cookie,
             response.headers['set-cookie'] ?? const [],
@@ -16050,9 +17566,7 @@ class _HumanVerificationCatalogViewState
           // not throw the probe into a masked status=0 the
           // way utf8 decoding binary bytes did.
           final bytes = <int>[];
-          await for (final chunk in response.timeout(
-            const Duration(seconds: 5),
-          )) {
+          await for (final chunk in response.timeout(requestTimeout)) {
             bytes.addAll(chunk);
             if (bytes.length > 65536) break;
           }
@@ -16065,6 +17579,10 @@ class _HumanVerificationCatalogViewState
         }
 
         var accepted = false;
+        var proxyRequired = false;
+        var segmentQuery = 'as-is';
+        var shortPreview = false;
+        var durationSeconds = -1.0;
         try {
           final playlist = await fetch(stream);
           status = playlist.status;
@@ -16093,11 +17611,48 @@ class _HumanVerificationCatalogViewState
               // as mpv selects its own variant rather than
               // dying on the first listed one.
               Future<bool> proveSegment(String body, String url) async {
+                // A complete playlist totalling minutes is a
+                // preview/ad, not the feature: reject before
+                // spending a segment request on it.
+                durationSeconds = verificationPlaylistDurationSeconds(body);
+                if (verificationJavrateShortPreviewPlaylist(body)) {
+                  shortPreview = true;
+                  stage = 'duration';
+                  return false;
+                }
                 final segment = verificationFirstSegmentUrl(body, url);
                 if (segment.isEmpty) return false;
                 stage = 'segment';
-                final seg = await fetch(segment, segment: true);
+                var seg = await fetch(segment, segment: true);
                 segmentStatus = seg.status;
+                var propagated = verificationPropagatePlaylistQuery(
+                  segment,
+                  url,
+                );
+                if (propagated == segment) {
+                  // Master-playlist signature: the variant
+                  // answered bare, its segments still owe
+                  // the master query.
+                  propagated = verificationPropagatePlaylistQuery(
+                    segment,
+                    stream,
+                  );
+                }
+                if ((segmentStatus == 401 || segmentStatus == 403) &&
+                    propagated != segment) {
+                  // Signed-playlist shape: segment lines are
+                  // bare, the signature is the playlist query
+                  // (playlist 200 / segment 403 under every
+                  // header shape). Propagating it proves the
+                  // segment; mpv cannot, so playback then
+                  // goes through the local segment proxy.
+                  seg = await fetch(propagated, segment: true);
+                  segmentStatus = seg.status;
+                  if (segmentStatus >= 200 && segmentStatus < 300) {
+                    proxyRequired = true;
+                    segmentQuery = 'propagated';
+                  }
+                }
                 return verificationJavrateProbeAccepts(
                   status: status,
                   playlist: true,
@@ -16107,23 +17662,34 @@ class _HumanVerificationCatalogViewState
               }
 
               if (variantUrls.isEmpty) {
-                accepted = await proveSegment(
-                  playlist.body,
-                  playlist.finalUrl,
-                );
+                accepted = await proveSegment(playlist.body, playlist.finalUrl);
               } else {
                 for (final variantUrl in variantUrls.take(3)) {
                   stage = 'variant';
-                  final variant = await fetch(variantUrl);
+                  var variant = await fetch(variantUrl);
+                  if ((variant.status == 401 || variant.status == 403) &&
+                      verificationPropagatePlaylistQuery(
+                            variantUrl,
+                            playlist.finalUrl,
+                          ) !=
+                          variantUrl) {
+                    variant = await fetch(
+                      verificationPropagatePlaylistQuery(
+                        variantUrl,
+                        playlist.finalUrl,
+                      ),
+                    );
+                    if (variant.status >= 200 && variant.status < 300) {
+                      proxyRequired = true;
+                      segmentQuery = 'propagated';
+                    }
+                  }
                   segmentStatus = variant.status;
                   if (variant.status < 200 || variant.status >= 300) {
                     continue;
                   }
                   if (!variant.body.contains('#EXTM3U')) continue;
-                  accepted = await proveSegment(
-                    variant.body,
-                    variant.finalUrl,
-                  );
+                  accepted = await proveSegment(variant.body, variant.finalUrl);
                   if (accepted) break;
                 }
               }
@@ -16139,6 +17705,8 @@ class _HumanVerificationCatalogViewState
         }
         final failureClass = accepted
             ? 'ok'
+            : shortPreview && errorKind.isEmpty
+            ? 'short-preview'
             : verificationJavrateProbeClass(
                 stage: stage,
                 status: status,
@@ -16146,11 +17714,24 @@ class _HumanVerificationCatalogViewState
                 kind: kind,
                 errorKind: errorKind,
               );
+        // Header-shape discriminators only (full/origin
+        // Referer, Origin present, cookie present) — never
+        // a header value, address or identifier.
+        final variantReferer = variants[i]['Referer'] ?? '';
         _logResolve(
           'header-probe source=${widget.sourceId} variant=$i '
           'stage=$stage class=$failureClass kind=$kind '
           'status=$status segment=$segmentStatus '
-          'bound=$boundStream '
+          'bound=$boundStream fresh=$freshSigned '
+          'refererShape=${variantReferer.isEmpty
+              ? 'none'
+              : variantReferer == referer
+              ? 'full'
+              : 'origin'} '
+          'origin=${variants[i].containsKey('Origin')} '
+          'cookie=${variants[i].containsKey('Cookie')} '
+          'durationSec=${durationSeconds < 0 ? -1 : durationSeconds.round()} '
+          'segmentQuery=$segmentQuery '
           'streamHost=${uri.host} '
           'refererHost=${Uri.tryParse(referer)?.host ?? ''} '
           'elapsedMs=${probeWatch.elapsedMilliseconds}',
@@ -16160,7 +17741,11 @@ class _HumanVerificationCatalogViewState
             'javrate-chain stage=probe result=accepted variant=$i '
             'streamHost=${uri.host}',
           );
-          return (headers: currentHeaders(), classes: classes);
+          return (
+            headers: currentHeaders(),
+            classes: classes,
+            proxyRequired: proxyRequired,
+          );
         }
         classes.add(failureClass);
         if (failureClass == 'rate-limited') break;
@@ -16168,7 +17753,7 @@ class _HumanVerificationCatalogViewState
     } finally {
       client.close(force: true);
     }
-    return (headers: null, classes: classes);
+    return (headers: null, classes: classes, proxyRequired: false);
   }
 
   /// Opens the DTV player; false when nothing was opened
@@ -16218,9 +17803,16 @@ class _HumanVerificationCatalogViewState
     var uaSource = 'fallback';
     if (widget.sourceId != 'jable') {
       try {
+        // javrate too: a wedged renderer must not spend the
+        // ~30s signed window before the probe even starts
+        // (the timeout was supjav-only, i.e. none here).
         final raw = await _runJs(
           'navigator.userAgent',
-          timeout: _supjavJsTimeout,
+          timeout:
+              _supjavJsTimeout ??
+              (widget.sourceId == 'javrate'
+                  ? const Duration(seconds: 2)
+                  : null),
         );
         final ua = '${raw ?? ''}'.replaceAll('"', '').trim();
         if (ua.startsWith('Mozilla/')) {
@@ -16256,15 +17848,22 @@ class _HumanVerificationCatalogViewState
     // cookie/UA/Referer/Origin or segment CDNs 403.
     var cookieHeader = '';
     if (widget.sourceId != 'jable') {
-      // javrate: stream-host cookies first — same-name
-      // cookies from the player/detail hosts must not shadow
-      // the CDN's own session cookie in the merged header.
+      // javrate: ONLY the stream host's own cookies. The
+      // merged header also carried the player/detail hosts'
+      // cookies (cf_clearance and friends) to the stream
+      // CDN — a cookie the browser player never sends
+      // cross-origin, and exactly the session mismatch a
+      // policy-checking CDN answers 403 to. When the stream
+      // is same-host as the player this still harvests the
+      // session; cross-origin it harvests only what the CDN
+      // itself set. Bounded, like supjav: cookie harvest
+      // must not spend the signed window.
       final cookieFuture = _sessionCookieHeader(
         widget.sourceId == 'javrate'
-            ? [stream, referer, widget.config.url]
+            ? [stream]
             : [referer, widget.config.url, stream],
       );
-      cookieHeader = widget.sourceId == 'supjav'
+      cookieHeader = widget.sourceId == 'supjav' || widget.sourceId == 'javrate'
           ? await cookieFuture.timeout(
               const Duration(seconds: 3),
               onTimeout: () => '',
@@ -16273,7 +17872,18 @@ class _HumanVerificationCatalogViewState
       if (cookieHeader.isNotEmpty) {
         headers = {...headers, 'Cookie': cookieHeader};
       }
+      if (widget.sourceId == 'javrate') {
+        _logResolve(
+          'javrate-chain stage=session '
+          'cookie=${cookieHeader.isEmpty ? 'absent' : 'present'} '
+          'uaSource=$uaSource bound=$boundStream '
+          'streamHost=${Uri.tryParse(stream)?.host ?? ''} '
+          'refererHost=${Uri.tryParse(referer)?.host ?? ''}',
+        );
+      }
     }
+    var playUrl = stream;
+    _JavrateHlsProxy? segmentProxy;
     if (probeHeaders && widget.sourceId == 'javrate') {
       final probed = await _probeJavrateHeaders(
         stream,
@@ -16301,7 +17911,7 @@ class _HumanVerificationCatalogViewState
         // Bound stream, inconclusive Dart-probe failure
         // (forbidden / not-hls / timeout / network / 5xx):
         // the probe's stack is stricter than mpv's, so mpv
-        // judges with the browser-like header set instead
+        // judges with the reference header set instead
         // of the gate guaranteeing failure (Chen #2985).
         _logResolve(
           'javrate-chain stage=probe result=bound-unprobed-open '
@@ -16316,9 +17926,29 @@ class _HumanVerificationCatalogViewState
         ).first;
       } else {
         headers = probed.headers!;
+        if (probed.proxyRequired) {
+          // Segment only answered with the playlist query
+          // propagated: mpv opening the playlist directly
+          // would 403 on the first segment, so playback
+          // goes through the loopback segment proxy with
+          // the probed header/cookie set.
+          segmentProxy = _JavrateHlsProxy(headers);
+          final proxyUrl = await segmentProxy.start(stream);
+          _logResolve(
+            'javrate-chain stage=segment-proxy '
+            'result=${proxyUrl == null ? 'failed' : 'started'} '
+            'streamHost=${Uri.tryParse(stream)?.host ?? ''}',
+          );
+          if (proxyUrl == null) return false;
+          playUrl = proxyUrl;
+          headers = const {};
+        }
       }
     }
-    if (!mounted || _resolveStale) return false;
+    if (!mounted || _resolveStale) {
+      await segmentProxy?.close();
+      return false;
+    }
     final drama = Drama(
       id: '${widget.sourceId}:${Uri.parse(card.url).path}',
       source: widget.sourceId,
@@ -16337,11 +17967,12 @@ class _HumanVerificationCatalogViewState
           initialIndex: 0,
           repository: widget.repository,
           store: widget.store,
-          preparedPlan: PlaybackPlan(url: stream, headers: headers),
+          preparedPlan: PlaybackPlan(url: playUrl, headers: headers),
           allowOnlineFallback: false,
         ),
       ),
     );
+    await segmentProxy?.close();
     if (!mounted) return true;
     if (widget.popAfterPlay) {
       // Detail-page play mode: back means back to the detail page,
@@ -16503,19 +18134,21 @@ class _HumanVerificationCatalogViewState
               );
             },
             onRetry: () {
-              unawaited(
-                _navigateAndExtract(_selectedListingUrl(), '重新載入目錄…'),
-              );
+              unawaited(_navigateAndExtract(_selectedListingUrl(), '重新載入目錄…'));
             },
             trailing:
                 widget.sourceId == 'ppnix' ||
                     widget.sourceId == 'gimyai' ||
+                    // xo: always reachable — the panel opens on
+                    // the seed skeleton / last harvest and fills
+                    // in, instead of the button appearing only
+                    // after a harvest the user cannot trigger.
+                    widget.sourceId == 'xo' ||
                     ((widget.sourceId == 'huaduys' ||
                             widget.sourceId == 'getav' ||
                             widget.sourceId == '5lxtv' ||
                             widget.sourceId == 'javrate' ||
-                            widget.sourceId == 'supjav' ||
-                            widget.sourceId == 'xo') &&
+                            widget.sourceId == 'supjav') &&
                         _filterGroups.isNotEmpty)
                 ? Padding(
                     padding: const EdgeInsets.only(right: 12),

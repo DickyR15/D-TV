@@ -595,6 +595,173 @@ func adultImageAlt(card *htmlnet.Node) string {
 	return alt
 }
 
+// adultLanguageLabels are the language-switcher labels MissAV
+// renders beside flag images. A card whose title nodes are missing
+// or empty used to fall through to the first image alt / anchor
+// text and surface one of these as the work title (Chen device
+// report: 片名出現「簡體中文」). They are never a title, alone or
+// as a badge glued to one. Longest first so 簡體中文 wins over 中文.
+var adultLanguageLabels = []string{
+	"簡體中文", "繁體中文", "简体中文", "繁体中文",
+	"繁體字幕", "簡體字幕", "繁体字幕", "简体字幕", "中文字幕",
+	"tiếng việt", "bahasa indonesia", "bahasa melayu",
+	"português", "español", "français", "deutsch", "italiano",
+	"русский", "ภาษาไทย", "한국어", "日本語", "english",
+	"繁體", "簡體", "繁体", "简体", "中文",
+}
+
+// adultTitleCandidate cleans one title candidate and rejects
+// language labels masquerading as a title: an exact label (with
+// or without badge punctuation) yields "", and a label badge
+// glued to a real title by a separator is stripped. A plain space
+// only separates CJK labels — "English Teacher …" keeps its first
+// word, while "簡體中文 <title>" from concatenated anchor text
+// loses the badge.
+func adultTitleCandidate(value string) string {
+	value = adultClean(value)
+	for value != "" {
+		trimmed := strings.Trim(value, " \t【】[]()（）<>《》|｜:：·•-–—/\\")
+		changed := trimmed != value
+		value = trimmed
+		lower := strings.ToLower(value)
+		matched := false
+		for _, label := range adultLanguageLabels {
+			if lower == label {
+				return ""
+			}
+			if rest, ok := adultStripLanguageBadge(value, lower, label); ok {
+				value = rest
+				matched = true
+				break
+			}
+		}
+		if !matched && !changed {
+			return value
+		}
+	}
+	return ""
+}
+
+// adultStripLanguageBadge removes one leading or trailing
+// language label when a separator proves it is a badge rather
+// than part of the title text.
+func adultStripLanguageBadge(value, lower, label string) (string, bool) {
+	cjk := len([]rune(label)) == len(label)/3 && label != "english"
+	isSeparator := func(r rune) bool {
+		switch r {
+		case '|', '｜', ':', '：', '·', '•', '-', '–', '—', '/', '\\',
+			'【', '】', '[', ']', '(', ')', '（', '）', '<', '>', '《', '》', ',':
+			return true
+		case ' ':
+			return cjk
+		}
+		return false
+	}
+	if strings.HasPrefix(lower, label) {
+		rest := value[len(label):]
+		restRunes := []rune(rest)
+		// A separator, or another glued-on language label,
+		// proves this label is a badge, not title text.
+		glued := false
+		for _, other := range adultLanguageLabels {
+			if strings.HasPrefix(strings.ToLower(rest), other) {
+				glued = true
+				break
+			}
+		}
+		if len(restRunes) > 1 && (isSeparator(restRunes[0]) || glued) {
+			if cleaned := strings.Trim(rest, " \t【】[]()（）<>《》|｜:：·•-–—/\\"); cleaned != "" {
+				return cleaned, true
+			}
+		}
+	}
+	if strings.HasSuffix(lower, label) {
+		head := value[:len(value)-len(label)]
+		headRunes := []rune(head)
+		glued := false
+		for _, other := range adultLanguageLabels {
+			if strings.HasSuffix(strings.ToLower(head), other) {
+				glued = true
+				break
+			}
+		}
+		if len(headRunes) > 1 && (isSeparator(headRunes[len(headRunes)-1]) || glued) {
+			if cleaned := strings.Trim(head, " \t【】[]()（）<>《》|｜:：·•-–—/\\"); cleaned != "" {
+				return cleaned, true
+			}
+		}
+	}
+	return "", false
+}
+
+// adultMissAVCardTitle picks the first real title from the card's
+// candidates in the parser's established priority — my-2 title
+// node, anchor title/aria-label, headings, same-work anchor
+// title/text, image alt/title, anchor text — skipping empty and
+// language-label candidates instead of letting one overwrite or
+// impersonate the title. The slug is the last resort.
+func adultMissAVCardTitle(card, anchor *htmlnet.Node, slug, base string) string {
+	// Candidates are tried as each priority tier is collected, so
+	// the common my-2 hit never walks the rest of the card.
+	pick := func(candidates ...string) string {
+		for _, candidate := range candidates {
+			if title := adultTitleCandidate(candidate); title != "" {
+				return title
+			}
+		}
+		return ""
+	}
+	for _, node := range providerHTMLNodes(card, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && adultHTMLClass(node, "my-2")
+	}) {
+		if title := pick(providerHTMLText(node)); title != "" {
+			return title
+		}
+	}
+	if title := pick(providerHTMLAttr(anchor, "title"),
+		providerHTMLAttr(anchor, "aria-label")); title != "" {
+		return title
+	}
+	for _, headingTag := range []string{"h2", "h3", "h4"} {
+		for _, node := range providerHTMLNodes(card, func(node *htmlnet.Node) bool {
+			return node.Type == htmlnet.ElementNode && node.Data == headingTag
+		}) {
+			if title := pick(providerHTMLText(node)); title != "" {
+				return title
+			}
+		}
+	}
+	// The poster anchor and the title anchor share the work slug;
+	// the title anchor's text is the real title when the poster
+	// anchor only carries a language badge overlay.
+	for _, node := range providerHTMLNodes(card, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "a"
+	}) {
+		if nodeSlug, _ := adultSourceIDFromHref(providerHTMLAttr(node, "href"), base, sourceMissAV); nodeSlug != slug {
+			continue
+		}
+		if title := pick(providerHTMLAttr(node, "title"),
+			providerHTMLAttr(node, "aria-label"),
+			providerHTMLText(node)); title != "" {
+			return title
+		}
+	}
+	var imageTitle string
+	adultHTMLWalk(card, func(node *htmlnet.Node) {
+		if imageTitle == "" && node.Type == htmlnet.ElementNode && node.Data == "img" {
+			imageTitle = pick(providerHTMLAttr(node, "alt"),
+				providerHTMLAttr(node, "title"))
+		}
+	})
+	if imageTitle != "" {
+		return imageTitle
+	}
+	if title := pick(providerHTMLText(anchor)); title != "" {
+		return title
+	}
+	return slug
+}
+
 func adultVideoPoster(body, base string) string {
 	document, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
@@ -649,34 +816,7 @@ func adultParseCards(body, base, source string) []Drama {
 			title = providerHTMLAttr(anchor, "aria-label")
 		}
 		if source == sourceMissAV {
-			titleNode := adultHTMLFirst(card, func(node *htmlnet.Node) bool {
-				return node.Type == htmlnet.ElementNode && adultHTMLClass(node, "my-2")
-			})
-			if titleNode != nil {
-				title = providerHTMLText(titleNode)
-			}
-			if title == "" {
-				for _, headingTag := range []string{"h2", "h3", "h4"} {
-					titleNode := adultHTMLFirst(card, func(node *htmlnet.Node) bool {
-						return node.Type == htmlnet.ElementNode && node.Data == headingTag
-					})
-					if titleNode != nil {
-						title = providerHTMLText(titleNode)
-						if title != "" {
-							break
-						}
-					}
-				}
-			}
-			if title == "" {
-				title = adultImageAlt(card)
-			}
-			if title == "" {
-				title = providerHTMLText(anchor)
-			}
-			if title == "" {
-				title = slug
-			}
+			title = adultMissAVCardTitle(card, anchor, slug, base)
 		} else if title == "" {
 			title = providerHTMLText(anchor)
 			if title == "" {
@@ -1051,10 +1191,10 @@ func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID stri
 	if err != nil {
 		return Drama{}, nil, fmt.Errorf("%s 作品詳情讀取失敗：%w", adultSourceName(source), err)
 	}
-	title := adultClean(adultMetaValue(body, "og:title"))
+	title := adultTitleCandidate(adultMetaValue(body, "og:title"))
 	if title == "" {
 		if match := regexp.MustCompile("(?is)<h1\\b[^>]*>(.*?)</h1>").FindStringSubmatch(body); len(match) > 1 {
-			title = adultClean(match[1])
+			title = adultTitleCandidate(match[1])
 		}
 	}
 	if title == "" {

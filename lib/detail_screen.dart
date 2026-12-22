@@ -233,9 +233,17 @@ class _DetailScreenState extends State<DetailScreen> {
           _profileEpoch != widget.store.profileEpoch) {
         return;
       }
-      var merged = widget.repository.catalogUpdates
-          .current(requestedDrama)
-          .merge(detail.drama);
+      final currentDrama = widget.repository.catalogUpdates.current(
+        requestedDrama,
+      );
+      var merged = currentDrama.merge(
+        // A detail answer without a poster is missing
+        // metadata, not a binding drop: keep the catalog
+        // card's bound poster.
+        detail.drama.cover.isEmpty && currentDrama.cover.isNotEmpty
+            ? detail.drama.withCover(currentDrama.cover)
+            : detail.drama,
+      );
       if (detail.episodes.isEmpty) {
         // The detail answered with no playable episode (e.g. a
         // netdisk-only work): the catalog count is stale and must
@@ -606,6 +614,14 @@ class _DetailScreenState extends State<DetailScreen> {
           episodes[index].raw['playbackVariants'],
         ).skip(1).toList();
       }
+      // 5lxtv grouped work (Chen 2026-12-22): the selected
+      // episode is its own /videos/<id> page; play that page,
+      // not the work card's lowest episode.
+      final episodePageUrl = verificationEpisodePageUrl(
+        detail.drama.source,
+        episodes[index].raw['pageUrl'],
+      );
+      if (episodePageUrl.isNotEmpty) detailUrl = episodePageUrl;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => HumanVerificationBrowseScreen(

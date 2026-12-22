@@ -373,3 +373,62 @@ func TestAdultMissAVCardParserKeepsSmallThumbRows(t *testing.T) {
 		t.Fatalf("small-thumb rows = %#v, want only sone-543", items)
 	}
 }
+
+// Chen device report: a MissAV card surfaced the language-switcher
+// label 「簡體中文」 as its title. Language labels must never win
+// any title slot — my-2 node, anchor title, heading, image alt or
+// anchor text — and the real title behind them must be recovered.
+func TestAdultMissAVTitleRejectsLanguageLabels(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "flag alt before poster alt, no title node",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123"><img src="/images/flag.png" alt="簡體中文" width="24" height="16"><img data-src="/covers/sample.webp" alt="SAMPLE-123 真標題"></a></div>`,
+			want: "SAMPLE-123 真標題",
+		},
+		{
+			name: "empty my-2 keeps anchor title",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123" title="SAMPLE-123 真標題"><img data-src="/covers/sample.webp" alt="簡體中文"></a><div class="my-2"></div></div>`,
+			want: "SAMPLE-123 真標題",
+		},
+		{
+			name: "language my-2 falls to title anchor text",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123"><img data-src="/covers/sample.webp" alt="English"></a><div class="my-2">繁體中文</div><a href="/cn/sample-123">SAMPLE-123 真標題</a></div>`,
+			want: "SAMPLE-123 真標題",
+		},
+		{
+			name: "badge glued to anchor text is stripped",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123"><img data-src="/covers/sample.webp" alt="简体中文">簡體中文 SAMPLE-123 真標題</a></div>`,
+			want: "SAMPLE-123 真標題",
+		},
+		{
+			name: "only language labels fall back to slug",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123" title="English"><img data-src="/covers/sample.webp" alt="日本語"></a><div class="my-2">한국어</div></div>`,
+			want: "sample-123",
+		},
+		{
+			name: "real title starting with English keeps its word",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123"><img data-src="/covers/sample.webp" alt="English Teacher SAMPLE-123"></a></div>`,
+			want: "English Teacher SAMPLE-123",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			items := adultParseCards(test.body, missAVBaseURL, sourceMissAV)
+			if len(items) != 1 {
+				t.Fatalf("cards = %d, want 1: %#v", len(items), items)
+			}
+			if items[0].Title != test.want {
+				t.Fatalf("title = %q, want %q", items[0].Title, test.want)
+			}
+		})
+	}
+	for _, label := range []string{"簡體中文", "繁體中文", "简体中文", "【English】", "中文", "日本語"} {
+		if got := adultTitleCandidate(label); got != "" {
+			t.Fatalf("adultTitleCandidate(%q) = %q, want rejected", label, got)
+		}
+	}
+}

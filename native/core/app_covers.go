@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -824,8 +823,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 			cache.clearCoverFailure(attempt.address, attempt.referer)
 		}
 	}
-	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer))
-	key := hex.EncodeToString(digest[:])
+	key := nativeCoverCacheDigest(source, drama.Cover, referer)
 	path := filepath.Join(cache.directory, key+".img")
 	cache.mu.Lock()
 	fallback := ""

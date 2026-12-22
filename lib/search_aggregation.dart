@@ -52,7 +52,17 @@ return score;
 }
 
 Drama _enrich(Drama best, Drama other) {
-final cover = best.cover.isNotEmpty? best.cover: other.cover;
+// Same normalized title is not same-work identity for adult
+// restricted sources: never borrow another source's poster
+// onto the representative card (2026-12-22 cache audit).
+final borrowCover = best.source == other.source ||
+(!adultPosterBoundSources.contains(best.source) &&
+!adultPosterBoundSources.contains(other.source));
+final cover = best.cover.isNotEmpty
+? best.cover
+: borrowCover
+? other.cover
+: '';
 final episodes = best.episodes > 0? best.episodes: other.episodes;
 if (cover == best.cover && episodes == best.episodes) return best;
 return Drama(
@@ -69,7 +79,9 @@ description: best.description.isNotEmpty
 cover: cover,
 coverCandidates: best.coverCandidates.isNotEmpty
 ? best.coverCandidates
-: other.coverCandidates,
+: borrowCover
+? other.coverCandidates
+: const [],
 episodes: episodes,
 episodesVerified: best.episodesVerified || other.episodesVerified,
 category: best.category,

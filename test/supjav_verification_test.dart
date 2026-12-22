@@ -958,11 +958,11 @@ void main() {
       // Stage caps inside one shared line budget.
       expect(
         verificationSupjavStageBudgetMs(stage: 'navigate', elapsedMs: 0),
-        12000,
+        15000,
       );
       expect(
         verificationSupjavStageBudgetMs(stage: 'fetch', elapsedMs: 12000),
-        6000,
+        5000,
       );
       expect(
         verificationSupjavStageBudgetMs(stage: 'same-origin', elapsedMs: 15000),
@@ -4740,20 +4740,15 @@ void main() {
         '地點',
         '雜項',
       ]);
+      expect(xoChips[1].url, 'https://xojav.tv/categories/chinese-subtitle');
       expect(
-        xoChips[1].url,
-        'https://xojav.tv/categories/chinese-subtitle',
-      );
-      expect(
-        verificationXoPanelGroups(xoGroups, themeAsChips: true)
-            .map((g) => g.$1)
-            .toList(),
+        verificationXoPanelGroups(
+          xoGroups,
+          themeAsChips: true,
+        ).map((g) => g.$1).toList(),
         ['衣著', '身材'],
       );
-      expect(
-        verificationResolveCategory(xoChips, '衣著').name,
-        '衣著',
-      );
+      expect(verificationResolveCategory(xoChips, '衣著').name, '衣著');
       expect(
         verificationXoGroupForOption(xoGroups, xoGroups[1].$2.single),
         '衣著',
@@ -6207,28 +6202,29 @@ void main() {
       );
       expect(xoHeaders['Referer'], 'https://xojav.tv/videos/abc');
       expect(xoHeaders['Origin'], 'https://xojav.tv');
-      // Probe variants: browser-like first, old set second,
-      // then progressively bare.
+      // Probe variants: reference full-Referer/no-Origin
+      // first, browser cross-origin second, then
+      // progressively bare.
       final variants = verificationJavrateHeaderVariants(
         referer: 'https://www.javrate.com/movie/detail/abc.html',
         userAgent: 'UA',
       );
-      // Chen #2985: full-referer-without-Origin added and
-      // Accept: */* on every variant (browser/mpv shape).
       expect(variants.length, 5);
-      expect(variants[0]['Referer'], 'https://www.javrate.com/');
-      expect(variants[0]['Accept'], '*/*');
       expect(
-        variants[1]['Referer'],
+        variants[0]['Referer'],
         'https://www.javrate.com/movie/detail/abc.html',
       );
+      expect(variants[0].containsKey('Origin'), isFalse);
+      expect(variants[0]['Accept'], '*/*');
+      expect(variants[1]['Referer'], 'https://www.javrate.com/');
+      expect(variants[1]['Origin'], 'https://www.javrate.com');
       expect(
         variants[2]['Referer'],
         'https://www.javrate.com/movie/detail/abc.html',
       );
-      expect(variants[2].containsKey('Origin'), isFalse);
+      expect(variants[2]['Origin'], 'https://www.javrate.com');
       expect(variants[3].containsKey('Origin'), isFalse);
-      expect(variants[4].keys, ['User-Agent', 'Accept']);
+      expect(variants[4].keys, ['User-Agent', 'Accept', 'Accept-Language']);
     });
 
     test('superseded resolve is stale and never plays', () {

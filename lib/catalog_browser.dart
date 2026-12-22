@@ -446,7 +446,9 @@ class CatalogBrowser {
     );
     var choicesChanged = false;
     for (final drama in items) {
-      if (drama.source != source) continue;
+      // Identity-less rows share no library slot: keying them
+      // under '' merged unrelated works into one card.
+      if (drama.source != source || drama.id.isEmpty) continue;
       final previous = library[drama.id];
       final merged = previous?.merge(drama) ?? drama;
       final mergedName = categoryName(merged.category, source: source);
@@ -484,13 +486,21 @@ class CatalogBrowser {
   }
 
   void updateDramas(Iterable<Drama> dramas) {
-    final updates = {for (final drama in dramas) drama.id: drama};
+    final updates = {
+      for (final drama in dramas)
+        if (drama.id.isNotEmpty) drama.id: drama,
+    };
     final categoryChangedSources = <String>{};
     for (final drama in updates.values) {
       final library = _library[drama.source];
       final previous = library?[drama.id];
       if (library == null || previous == null) continue;
-      final merged = previous.merge(drama);
+      // Detail updates without a poster must not clear the
+      // bound catalog poster (missing metadata, not a drop).
+      final incoming = drama.cover.isEmpty && previous.cover.isNotEmpty
+          ? drama.withCover(previous.cover)
+          : drama;
+      final merged = previous.merge(incoming);
       if (categoryName(previous.category, source: drama.source) !=
           categoryName(merged.category, source: drama.source)) {
         categoryChangedSources.add(drama.source);
@@ -507,7 +517,14 @@ class CatalogBrowser {
       for (final entry in session.entries.values) {
         entry.items = [
           for (final item in entry.items)
-            updates[item.id] == null ? item : item.merge(updates[item.id]!),
+            if (updates[item.id] == null)
+              item
+            else
+              item.merge(
+                updates[item.id]!.cover.isEmpty && item.cover.isNotEmpty
+                    ? updates[item.id]!.withCover(item.cover)
+                    : updates[item.id]!,
+              ),
         ];
       }
     }
@@ -819,13 +836,20 @@ class CatalogBrowser {
         // Under an active remote filter the library merge would leak
         // unfiltered titles back into the filtered result.
         for (final source in group.sources) {
-          // gimyai chips are remote site listings: splicing library
-          // rows remembered from other chips/pages back in produced
-          // duplicate titles with mismatched posters/categories, and
-          // kept stale copies after a failed refresh (Chen
-          // 2026-12-22). Its catalog is exactly the fetched/cached
-          // listing for the selected chip.
-          if (source.id == 'gimyai' && !choice.category.local) continue;
+          // Remote-listing chips (gimyai rule generalized
+          // 2026-12-22 to every restricted source except
+          // device-verified Jable, plus ppnix/gimyai/maple):
+          // splicing library rows remembered from other
+          // chips/pages back in produced duplicate titles with
+          // mismatched posters/categories, and kept stale
+          // copies after a failed refresh (Chen 2026-12-22).
+          // The catalog is exactly the fetched/cached listing
+          // for the selected chip; local-category chips still
+          // filter the library by design.
+          if (coverUrlKeyedSources.contains(source.id) &&
+              !choice.category.local) {
+            continue;
+          }
           for (final item in _library[source.id]?.values ?? const <Drama>[]) {
             if (choice.category.local ||
                 categoryName(item.category, source: item.source) ==

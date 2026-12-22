@@ -65,11 +65,20 @@ func TestChaoliuEmptyCatalogueParseDoesNotReplaceCachedItems(t *testing.T) {
 	}
 	engine.saveCatalogCache(key, &nativeCatalogResult{Items: []nativeDrama{previous}, Page: 1})
 
-	_, err := engine.nativeCatalog(context.Background(), nativeInput{
+	// Remote-listing failure rule (2026-12-22, gimyai #2993
+	// generalized): the last complete listing stays on screen
+	// exactly as saved, with the failure as a retryable
+	// warning — never spliced, never discarded.
+	result, err := engine.nativeCatalog(context.Background(), nativeInput{
 		Source: sourceChaoliu, Category: "uncensored", Page: 1, Force: true,
 	})
-	if err == nil || !strings.Contains(err.Error(), "未解析到作品卡片") {
-		t.Fatalf("empty chaoliu parse should fail with a cache-preservation error, got %v", err)
+	if err != nil {
+		t.Fatalf("empty chaoliu parse should keep last listing, got %v", err)
+	}
+	if len(result.Items) != 1 || result.Items[0].ID != previous.ID ||
+		!strings.Contains(result.Warning, "未解析到作品卡片") ||
+		result.Fresh || !result.HasMore {
+		t.Fatalf("empty chaoliu parse did not return last listing: %+v", result)
 	}
 	cached := engine.nativeCached(key)
 	if len(cached.Items) != 1 || cached.Items[0].ID != previous.ID {

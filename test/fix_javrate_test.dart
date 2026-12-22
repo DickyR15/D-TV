@@ -306,17 +306,18 @@ void main() {
         userAgent: 'UA',
         cookieHeader: 'session=1',
       );
-      // Browser-like first: origin-only Referer + Origin of
-      // the PLAYER page (the page that obtained the stream),
-      // session cookie presented.
-      expect(variants.first['Referer'], 'https://player.example/');
-      expect(variants.first['Origin'], 'https://player.example');
+      // Reference shape first: full player-page Referer, no
+      // Origin (repository.adulthideout javrate.py structure).
+      expect(variants.first['Referer'], 'https://player.example/v2-player/abc');
+      expect(variants.first.containsKey('Origin'), isFalse);
       expect(variants.first['Cookie'], 'session=1');
       // Accept matches the browser fetch and mpv/ffmpeg;
       // the probe previously sent none.
       expect(variants.first['Accept'], '*/*');
-      // Full player-page referer variant second.
-      expect(variants[1]['Referer'], 'https://player.example/v2-player/abc');
+      // Browser cross-origin shape second: origin-only
+      // Referer + Origin of the player page.
+      expect(variants[1]['Referer'], 'https://player.example/');
+      expect(variants[1]['Origin'], 'https://player.example');
       // Full referer without Origin is probed too, and no
       // variant repeats another.
       expect(

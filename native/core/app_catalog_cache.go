@@ -13,6 +13,77 @@ import (
 
 const nativeCatalogTTL = 15 * time.Minute
 
+// nativeCatalogCacheEpoch stamps every persisted catalog/cover
+// cache generation. Chen 2026-12-22 asked whether restricted /
+// browser-imported sources read an old cache and show wrong
+// posters: catalogs.json carried only a format version (2/3,
+// plus a legacy bare map), so rows bound by an older parser
+// (wrong poster under a title, cross-category copies, shared
+// rail artwork) survived every upgrade and mergeNativeDrama
+// refilled fresh rows from them. Bumping this epoch drops the
+// persisted catalogs, category menus, cover-repair addresses
+// and cover image files of the audited sources exactly once;
+// favorites/history (user data, separate store) are untouched,
+// and Jable — device-verified normal — is excluded from every
+// purge/key change so its path is byte-identical.
+const nativeCatalogCacheEpoch = 1
+
+// nativeAdultPosterSource reports restricted adult sources
+// whose poster must be bound to the current card only (the
+// XMOREX/GetAV/5lxtv strict rule, generalized 2026-12-22):
+// a persisted fallback/repair/candidate address from an older
+// build or another category must never answer for the fresh
+// row. Jable is deliberately absent (verified normal, audit
+// only).
+func nativeAdultPosterSource(source string) bool {
+	switch canonicalProviderSource(source) {
+	case sourceMissAV, sourcePPP, sourceMadou, sourceChaoliu,
+		sourceSupJav, source7MMTV, sourceAV123, sourceRou,
+		sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv,
+		sourceJavrate, sourceHuaduys, sourceXO:
+		return true
+	}
+	return false
+}
+
+// nativeCacheEpochPurgeSource reports sources whose persisted
+// catalog/cover caches are dropped when the epoch advances:
+// every restricted source except Jable, plus the
+// browser-imported / new general sources (ppnix, gimyai,
+// maple) whose parsers changed repeatedly in 1.0.12.
+func nativeCacheEpochPurgeSource(source string) bool {
+	if nativeAdultPosterSource(source) {
+		return true
+	}
+	switch canonicalProviderSource(source) {
+	case sourceHuangdou, sourceHuangju, sourceYeguo, sourceDSD,
+		sourceHuangguoVideo, sourceHuangguoAI,
+		sourcePPNix, sourceGimyAI, sourceMaple:
+		return true
+	}
+	return false
+}
+
+// nativeRemoteListingSource reports sources whose chips are
+// remote site listings (the gimyai/XMOREX rule, generalized):
+// a page-1 refresh is the complete current listing, so stale
+// rows from earlier loads or other chips must not be spliced
+// back in, categorized rows must not merge into the base
+// aggregate, and a failed/partial update keeps the last
+// complete listing exactly as saved. The restricted
+// short-drama sources keep their accumulating library
+// semantics; Jable is excluded (verified normal).
+func nativeRemoteListingSource(source string) bool {
+	switch canonicalProviderSource(source) {
+	case sourceGimyAI, sourceXMOREX, sourceMissAV, sourcePPP,
+		sourceMadou, sourceChaoliu, sourceSupJav, source7MMTV,
+		sourceAV123, sourceRou, sourceSex8zy, sourcePPNix,
+		sourceMaple:
+		return true
+	}
+	return false
+}
+
 // Expired category snapshots are eviction candidates only when disk pressure requires it.
 // Active catalogs, failed/partial snapshots, base aggregates and deep pagination are retained.
 const nativeCatalogRetention = 30 * 24 * time.Hour
@@ -26,11 +97,37 @@ type nativeCatalogState struct {
 
 type nativeCatalogDisk struct {
 	Version         int                                  `json:"version"`
+	Epoch           int                                  `json:"epoch,omitempty"`
 	Catalogs        map[string][]nativeDrama             `json:"catalogs"`
 	States          map[string]nativeCatalogState        `json:"states"`
 	Categories      map[string][]nativeCategory          `json:"categories,omitempty"`
 	HongguoApp      *hongguoCatalogState                 `json:"hongguoApp,omitempty"`
 	Recommendations map[string]nativeRecommendationState `json:"recommendations,omitempty"`
+}
+
+// purgeStaleEpochCatalogs drops persisted catalogs, states and
+// category menus of audited sources written before the current
+// cache epoch. Keys are `source` or `source|category`; the
+// base source decides. Other sources (hongguo, general,
+// Jable) keep their caches untouched.
+func (engine *nativeEngine) purgeStaleEpochCatalogs() {
+	for key := range engine.catalogs {
+		base, _, _ := strings.Cut(key, "|")
+		if nativeCacheEpochPurgeSource(base) {
+			delete(engine.catalogs, key)
+		}
+	}
+	for key := range engine.catalogStates {
+		base, _, _ := strings.Cut(key, "|")
+		if nativeCacheEpochPurgeSource(base) {
+			delete(engine.catalogStates, key)
+		}
+	}
+	for key := range engine.categoryOptions {
+		if nativeCacheEpochPurgeSource(key) {
+			delete(engine.categoryOptions, key)
+		}
+	}
 }
 
 func (engine *nativeEngine) loadCatalogCache() {
@@ -57,6 +154,9 @@ func (engine *nativeEngine) loadCatalogCache() {
 			engine.catalogStates = disk.States
 		}
 		engine.categoryOptions = disk.Categories
+		if disk.Epoch < nativeCatalogCacheEpoch {
+			engine.purgeStaleEpochCatalogs()
+		}
 		engine.recommendations = make(map[string]nativeRecommendationState)
 		for genre, state := range disk.Recommendations {
 			if genre == state.Query.Genre && state.Query.validate() == nil && state.Page > 0 {
@@ -80,6 +180,8 @@ func (engine *nativeEngine) loadCatalogCache() {
 				items[index] = migrateNativeDrama(items[index])
 			}
 		}
+		// The legacy bare-map format predates every epoch.
+		engine.purgeStaleEpochCatalogs()
 	}
 }
 
@@ -193,24 +295,26 @@ func mergeNativeCatalog(first, second []nativeDrama) []nativeDrama {
 			items = append(items, item)
 		}
 	}
-	// XMOREX poster binding was per listing page only: a poster
+	// Poster binding was per listing page only: a poster
 	// identity claimed on page 1 could reappear as another
 	// card's primary/candidate on page 2 (or in the base
 	// aggregate splice) and display duplicated after load-more
 	// (#2985). Re-bind across the merged catalog.
-	xmorexBindNativeCovers(items)
+	bindNativeCovers(items)
 	return items
 }
 
-// xmorexBindNativeCovers enforces one canonical poster identity
-// per XMOREX card across a merged catalog (pages / aggregate):
+// bindNativeCovers enforces one canonical poster identity
+// per adult restricted card across a merged catalog (pages /
+// aggregate; XMOREX rule generalized 2026-12-22, Jable
+// excluded):
 // the first card claiming an identity keeps it, a later card
 // promotes its next unclaimed candidate or stays empty for
 // detail repair, and candidates claimed by another card are
 // pruned. Non-XMOREX rows are untouched.
-func xmorexBindNativeCovers(items []nativeDrama) {
+func bindNativeCovers(items []nativeDrama) {
 	// Batch rejection (#2986): an identity that is the primary
-	// of two or more distinct XMOREX cards is shared ad/sidebar
+	// of two or more distinct cards is shared ad/sidebar
 	// artwork — reject it for every card, first included, so a
 	// merged catalog / load-more page can never re-display the
 	// whole row of one creative. Each card promotes its next
@@ -219,7 +323,7 @@ func xmorexBindNativeCovers(items []nativeDrama) {
 	lists := make([][]string, len(items))
 	for index := range items {
 		item := &items[index]
-		if canonicalProviderSource(item.Source) != sourceXMOREX {
+		if !nativeAdultPosterSource(item.Source) {
 			continue
 		}
 		for _, cover := range append([]string{item.Cover}, item.CoverCandidates...) {
@@ -239,7 +343,7 @@ func xmorexBindNativeCovers(items []nativeDrama) {
 		}
 	}
 	for index := range items {
-		if canonicalProviderSource(items[index].Source) != sourceXMOREX {
+		if !nativeAdultPosterSource(items[index].Source) {
 			continue
 		}
 		kept := lists[index][:0]
@@ -264,7 +368,7 @@ func xmorexBindNativeCovers(items []nativeDrama) {
 	primary := make([]string, len(items))
 	for index := range items {
 		item := &items[index]
-		if canonicalProviderSource(item.Source) != sourceXMOREX {
+		if !nativeAdultPosterSource(item.Source) {
 			continue
 		}
 		for _, cover := range append([]string{item.Cover}, item.CoverCandidates...) {
@@ -282,7 +386,7 @@ func xmorexBindNativeCovers(items []nativeDrama) {
 	}
 	for index := range items {
 		item := &items[index]
-		if canonicalProviderSource(item.Source) != sourceXMOREX {
+		if !nativeAdultPosterSource(item.Source) {
 			continue
 		}
 		if primary[index] == "" {
@@ -352,15 +456,17 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	// catalog cache (pre-fix wrong/shared posters) undid the
 	// bind on every refresh, and appending the old cover as a
 	// candidate let it resurface on primary load failure.
-	strictCover := func(source string) bool {
-		switch canonicalProviderSource(source) {
-		case sourceXMOREX, sourceGetAV, source5lxtv:
-			return true
-		}
-		return false
-	}
+	strictCover := nativeAdultPosterSource
 	xmorexAuthoritative := strictCover(fresh.Source) ||
 		strictCover(previous.Source)
+	if xmorexAuthoritative &&
+		providerCoverLooksLikePlaceholder(fresh.Cover) &&
+		!providerCoverLooksLikePlaceholder(previous.Cover) {
+		// A placeholder/logo copy is parser junk, not a
+		// binding drop: the same work's real poster survives
+		// it (123AV logo). An empty fresh cover still clears.
+		fresh.Cover = previous.Cover
+	}
 	if !xmorexAuthoritative {
 		// A placeholder/logo cover (lazy-load src, og:image
 		// artwork) never overwrites a real poster, mirroring
@@ -441,7 +547,7 @@ func nativeGenericCategory(category string) bool {
 	return false
 }
 
-// gimyLastCatalog returns the last complete gimyai listing for
+// gimyLastCatalog returns the last complete remote listing for
 // display after a failed update (Chen #2993): items exactly as
 // last saved (never spliced with the failed fetch), not fresh,
 // retryable (HasMore), with the failure as its warning. False
@@ -465,19 +571,19 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	defer engine.mu.Unlock()
 	previous := engine.catalogs[source]
 	state := engine.catalogStates[source]
-	// gimyai chips are remote site listings: a page-1 refresh is the
-	// complete current listing, so stale rows from earlier loads
-	// (or other chips, via the base aggregate below) must not be
-	// spliced back in — that produced duplicate titles with
-	// mismatched posters/categories (Chen 2026-12-22). Same-id rows
-	// still merge metadata; pagination restarts from the fresh page.
+	// Remote-listing chips (gimyai/XMOREX rule generalized
+	// 2026-12-22 to the adult restricted + ppnix/maple
+	// listings): a page-1 refresh is the complete current
+	// listing, so stale rows from earlier loads (or other
+	// chips, via the base aggregate below) must not be spliced
+	// back in — that produced duplicate titles with mismatched
+	// posters/categories (Chen 2026-12-22) and reintroduced
+	// pre-fix wrong/shared posters beside the fresh bound ones
+	// (#2985). Same-id rows still merge metadata; pagination
+	// restarts from the fresh page.
 	baseSource, _, _ := strings.Cut(source, "|")
-	// XMOREX chips （最近更新/無碼/素人） are likewise remote site
-	// listings: splicing previous rows back into a page-1
-	// refresh reintroduced stale rows carrying pre-fix
-	// wrong/shared posters beside the fresh bound ones (#2985).
-	remoteListing := baseSource == sourceGimyAI || baseSource == sourceXMOREX
-	// gimyai update failure (Chen #2993): a warning result is an
+	remoteListing := nativeRemoteListingSource(baseSource)
+	// Update failure (Chen #2993): a warning result is an
 	// incomplete fetch (partial/empty items beside an error), not
 	// a new catalog. It must neither splice into nor discard the
 	// last complete listing — the previous catalog stays exactly
@@ -485,7 +591,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	// complete successful fetch below replaces it wholesale.
 	// An empty page-1 result is likewise never a complete
 	// listing while a previous one exists.
-	if baseSource == sourceGimyAI && len(previous) > 0 &&
+	if remoteListing && len(previous) > 0 &&
 		(result.Warning != "" || (result.Page == 1 && len(result.Items) == 0)) {
 		if result.Warning == "" {
 			result.Warning = "目錄更新失敗，暫時顯示上次內容，可重試"
@@ -538,7 +644,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 			result.Page, result.HasMore = state.Page, state.HasMore
 		}
 	}
-	xmorexBindNativeCovers(items)
+	bindNativeCovers(items)
 	engine.catalogs[source] = items
 	if result.hongguo != nil {
 		engine.hongguoCatalog = cloneHongguoCatalogState(result.hongguo)
@@ -586,7 +692,8 @@ func (engine *nativeEngine) writeCatalogDiskLocked(protectedSources ...string) e
 		states[source] = state
 	}
 	disk := nativeCatalogDisk{
-		Version: 3, Catalogs: catalogs, States: states,
+		Version: 3, Epoch: nativeCatalogCacheEpoch,
+		Catalogs: catalogs, States: states,
 		Categories: engine.categoryOptions, HongguoApp: engine.hongguoCatalog,
 		Recommendations: engine.recommendations,
 	}
@@ -677,6 +784,13 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 				continue
 			}
 			merged := mergeNativeDrama(items[index], drama)
+			if drama.Cover == "" && merged.Cover == "" {
+				// A detail answer without a poster is missing
+				// metadata, not a binding drop: keep the
+				// catalog card's bound poster in every copy.
+				merged.Cover = items[index].Cover
+				merged.CoverCandidates = items[index].CoverCandidates
+			}
 			// Detail lookups happen on every poster open. Do not synchronously
 			// rewrite (and fsync) the whole catalogs.json when nothing changed.
 			if reflect.DeepEqual(items[index], merged) {

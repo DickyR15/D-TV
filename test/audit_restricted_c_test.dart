@@ -1,15 +1,24 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/catalog_browser.dart';
 import 'package:hgtv/filter_collapse.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
 import 'package:hgtv/supjav_verification.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'fixtures.dart';
 
 // Audit C (sex8zy/GetAV/5lxtv/javrate/huaduys/xo): main chips
 // match the site, subcategories/sort live in 排序與篩選, no
 // station-name/duplicate/external options, 動漫 never 動畫,
 // panel picks route to that exact listing, long lists collapse
 // to the first 24 + 展開全部.
+class _XoFixtureRepository extends FixtureRepository {
+  @override
+  Future<String> cover(Drama drama, {bool force = false}) async => '';
+}
+
 void main() {
   group('audit C 5lxtv sort panel', () {
     final config = humanVerificationConfigs['5lxtv']!;
@@ -389,6 +398,236 @@ void main() {
         ),
         isEmpty,
       );
+    });
+  });
+
+  group('xo panel never wedges (Chen: 點分組/排序與篩選卡住)', () {
+    setUp(debugClearXoFilterGroupsCache);
+
+    test('seed skeleton: eight groups, no invented options', () {
+      final seed = verificationXoSeedPanelGroups();
+      expect(seed.map((g) => g.$1).toList(), verificationXoPanelGroupNames);
+      expect(seed.every((g) => g.$2.isEmpty), isTrue);
+      expect(
+        verificationXoSeedPanelGroups(onlyGroup: '衣著').single.$1,
+        '衣著',
+      );
+      // Seed row still on screen: 按主題 heading included.
+      expect(
+        verificationXoSeedPanelGroups(themeAsChips: false).length,
+        9,
+      );
+    });
+
+    test('visible groups fill missing groups, keep harvested ones', () {
+      final visible = verificationXoVisiblePanelGroups(
+        [
+          (
+            '衣著',
+            [
+              const HumanVerificationCategory(
+                '絲襪',
+                'https://xojav.tv/categories/stockings',
+              ),
+            ],
+          ),
+        ],
+        themeAsChips: true,
+      );
+      expect(visible.map((g) => g.$1).toList(),
+          verificationXoPanelGroupNames);
+      expect(visible.first.$2.single.name, '絲襪');
+      expect(visible.skip(1).every((g) => g.$2.isEmpty), isTrue);
+      // One group only, seed heading when not yet harvested.
+      final only = verificationXoVisiblePanelGroups(
+        const [],
+        onlyGroup: '雜項',
+        themeAsChips: true,
+      );
+      expect(only.single.$1, '雜項');
+      expect(only.single.$2, isEmpty);
+    });
+
+    test('partial harvest merges over fallback, completeness judged', () {
+      List<(String, List<HumanVerificationCategory>)> group(
+        String name,
+        String option,
+      ) => [
+        (
+          name,
+          [
+            HumanVerificationCategory(
+              option,
+              'https://xojav.tv/categories/$option',
+            ),
+          ],
+        ),
+      ];
+      final fallback = [
+        for (final name in verificationXoPanelGroupNames)
+          ...group(name, 'old-$name'),
+      ];
+      expect(verificationXoPanelGroupsComplete(fallback), isTrue);
+      expect(
+        verificationXoPanelGroupsComplete(group('衣著', 'x')),
+        isFalse,
+      );
+      final merged = verificationXoMergeFilterGroups(
+        group('衣著', 'new'),
+        fallback,
+      );
+      expect(verificationXoPanelGroupsComplete(merged), isTrue);
+      // Fresh group wins; missed groups keep their subcategories.
+      expect(merged.first.$2.single.name, 'new');
+      expect(merged[1].$2.single.name, 'old-身材');
+    });
+
+    test('harvest is hard-bounded in Dart and in the JS fetch', () {
+      expect(
+        verificationXoHarvestTimeout,
+        lessThanOrEqualTo(const Duration(seconds: 20)),
+      );
+      expect(
+        verificationXoHarvestScriptTimeout,
+        lessThan(verificationXoHarvestTimeout),
+      );
+      final script = verificationPosterCategoriesFetchScript(const [
+        'https://xojav.tv/categories/',
+      ]);
+      expect(script, contains('AbortController'));
+      expect(script, contains('ctl.abort()'));
+    });
+
+    Future<void> pumpXo(
+      WidgetTester tester, {
+      List<(String, List<HumanVerificationCategory>)>? groups,
+    }) async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HumanVerificationCatalogView(
+              repository: _XoFixtureRepository(),
+              store: testStore(preferences),
+              sourceId: 'xo',
+              debugInitialCards: const [
+                VerificationCard(
+                  'ABC-123 測試作品',
+                  'https://xojav.tv/video/abc-123',
+                  '',
+                ),
+              ],
+              debugInitialFilterGroups: groups,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    final fullGroups = <(String, List<HumanVerificationCategory>)>[
+      (
+        '按主題',
+        [
+          const HumanVerificationCategory(
+            '中文字幕',
+            'https://xojav.tv/categories/chinese-subtitle',
+          ),
+        ],
+      ),
+      for (final name in verificationXoPanelGroupNames)
+        (
+          name,
+          [
+            HumanVerificationCategory(
+              name == '衣著' ? '絲襪' : '$name子分類',
+              'https://xojav.tv/categories/$name',
+            ),
+          ],
+        ),
+    ];
+
+    testWidgets('group chip opens panel at once, pick loads its listing',
+        (tester) async {
+      await pumpXo(tester, groups: fullGroups);
+      // 按主題 category chips directly; eight group chips follow.
+      expect(find.text('中文字幕'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('category-衣著')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      // Panel is open immediately with that group's subcategories.
+      expect(find.text('排序與篩選'), findsWidgets);
+      expect(find.text('絲襪'), findsOneWidget);
+      await tester.tap(find.text('絲襪'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      // Sheet closed, group chip selected, its listing loading.
+      expect(find.text('絲襪'), findsNothing);
+      expect(find.textContaining('篩選：絲襪'), findsOneWidget);
+      final chip = tester.widget<ChoiceChip>(
+        find.byKey(const ValueKey('category-衣著')),
+      );
+      expect(chip.selected, isTrue);
+      // Drain the (WebView-less) listing load timeout.
+      await tester.pump(const Duration(seconds: 20));
+    });
+
+    testWidgets('sort button opens panel, cancel changes nothing',
+        (tester) async {
+      await pumpXo(tester, groups: fullGroups);
+      await tester.tap(find.byKey(const ValueKey('xo-sort-filter')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('絲襪'), findsOneWidget);
+      await tester.tapAt(const Offset(400, 40));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('絲襪'), findsNothing);
+      expect(find.text('ABC-123 測試作品'), findsWidgets);
+      final chip = tester.widget<ChoiceChip>(
+        find.byKey(const ValueKey('category-最新上傳')),
+      );
+      expect(chip.selected, isTrue);
+      // Reopening works after a cancel (no stuck sheet state).
+      await tester.tap(find.byKey(const ValueKey('xo-sort-filter')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('絲襪'), findsOneWidget);
+      await tester.tapAt(const Offset(400, 40));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('no harvest yet: seed panel opens at once, cancel ok',
+        (tester) async {
+      await pumpXo(tester, groups: const []);
+      // 排序與篩選 is reachable before any harvest.
+      expect(find.byKey(const ValueKey('xo-sort-filter')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('category-衣著')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      // Seed skeleton + loading state, not a frozen tap.
+      expect(find.text('正在讀取站方子分類…'), findsOneWidget);
+      expect(find.text('讀取中…'), findsOneWidget);
+      await tester.tapAt(const Offset(400, 40));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      final chip = tester.widget<ChoiceChip>(
+        find.byKey(const ValueKey('category-最新上傳')),
+      );
+      expect(chip.selected, isTrue);
+      // The harvest attempt itself is bounded: it gives up
+      // instead of polling forever.
+      await tester.pump(const Duration(seconds: 21));
+      await tester.tap(find.byKey(const ValueKey('category-衣著')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('子分類尚未讀齊，請重試'), findsOneWidget);
+      expect(find.byKey(const ValueKey('xo-filter-retry')), findsOneWidget);
+      await tester.tapAt(const Offset(400, 40));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
     });
   });
 }

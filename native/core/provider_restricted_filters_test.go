@@ -199,7 +199,7 @@ func TestFix2993ChipAndPanelRouting(t *testing.T) {
 	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
 		paths = append(paths, request.URL.Host+request.URL.EscapedPath())
 		switch {
-		case strings.Contains(request.URL.Path, "/popular/"):
+		case strings.Contains(request.URL.Path, "/pp1/hot/"):
 			return sourceFixtureResponse(request, 200, `<div class="item card-video"><a href="https://ppp.porn/v/hot123/"><img data-src="https://cdnlab.live/hot.jpg" alt="PPP 熱門作品"></a></div>`), nil
 		case strings.Contains(request.URL.Path, "/categories/china-av/"):
 			return sourceFixtureResponse(request, 200, `<div class="item card-video"><a href="https://ppp.porn/v/cnav123/"><img data-src="https://cdnlab.live/cnav.jpg" alt="PPP 中國AV作品"></a></div>`), nil
@@ -222,7 +222,7 @@ func TestFix2993ChipAndPanelRouting(t *testing.T) {
 		}
 	}
 	joined := strings.Join(paths, " ")
-	for _, want := range []string{"/popular/", "/categories/china-av/", "/categories/cosplay/", "/category/"} {
+	for _, want := range []string{"/pp1/hot/", "/categories/china-av/", "/categories/cosplay/", "/category/"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("routing missed %q in %v", want, paths)
 		}
