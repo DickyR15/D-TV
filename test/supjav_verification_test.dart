@@ -937,14 +937,15 @@ void main() {
         'unknown',
         'ambient',
       ]);
-      // No clicks recorded: evidenced EVS/VAS/ST/VOE/LUC priority.
+      // No clicks recorded: reference EVS/FST/VAS/LUC/VOE/TV/ST
+      // priority (ST get_video last).
       expect(
         verificationOrderSupjavLines(
           ['luc', 'evs', 'st'],
           {'luc': 'LUC', 'evs': 'EVS', 'st': 'ST'},
           const [],
         ),
-        ['evs', 'st', 'luc'],
+        ['evs', 'luc', 'st'],
       );
       // Duplicates collapse, first occurrence wins.
       expect(
@@ -2223,6 +2224,156 @@ void main() {
         ),
         isEmpty,
       );
+    });
+
+    test('provider redirect chain authorizes cross-zone hop', () {
+      // Chen #2985: the supremejav line address 302s cross-zone
+      // to the provider; same-zone-only prevented that hop and
+      // every SERVER line timed out on the redirector page.
+      bool decide({
+        String sourceId = 'supjav',
+        String stage = 'navigate',
+        bool parent = true,
+        String host = 'voe.example',
+        int hops = 0,
+        int elapsed = 800,
+        bool landed = false,
+        bool viaFetch = false,
+      }) => verificationSupjavProviderRedirect(
+        sourceId: sourceId,
+        stage: stage,
+        parentKnownOrAuthorized: parent,
+        candidateHost: host,
+        hopsUsed: hops,
+        elapsedSinceLineLoadMs: elapsed,
+        landed: landed,
+        viaFetch: viaFetch,
+      );
+      expect(decide(), isTrue);
+      // VOE's second JS hop from the authorized provider page.
+      expect(decide(hops: 1, landed: true, elapsed: 3000), isTrue);
+      // A landed page's first off-zone navigation is an ad
+      // script, not the line's redirect chain.
+      expect(decide(landed: true), isFalse);
+      // Bounded hops and load window.
+      expect(decide(hops: 2, landed: true), isFalse);
+      expect(decide(elapsed: 20000), isFalse);
+      expect(decide(elapsed: -1), isFalse);
+      // Parent must be the known/authorized line host; ad hosts
+      // and other sources never qualify.
+      expect(decide(parent: false), isFalse);
+      expect(decide(host: 'go.mayzaent.com'), isFalse);
+      expect(decide(sourceId: 'jable'), isFalse);
+      expect(decide(stage: 'detail'), isFalse);
+      // Fetch finalUrl is the same HTTP chain read as text; its
+      // provenance survives the navigate stage before it.
+      expect(decide(viaFetch: true, elapsed: 60000, landed: true), isTrue);
+      expect(decide(viaFetch: true, hops: 2), isFalse);
+
+      // Authorization binding: slug+generation+parent, cross-zone
+      // only through server-redirect.
+      final auth = bound();
+      expect(
+        auth.authorizeUrls(
+          config,
+          ['https://voe.example/e/abc123'],
+          via: 'server-redirect',
+          generation: 7,
+          detailUrl: detail,
+          parentHost: 'lk1.supremejav.com',
+        ),
+        ['voe.example'],
+      );
+      expect(auth.isAuthorized('voe.example', generation: 7), isTrue);
+      expect(auth.isAuthorized('voe.example', generation: 8), isFalse);
+      final wrongSlug = bound();
+      expect(
+        wrongSlug.authorizeUrls(
+          config,
+          ['https://voe.example/e/abc123'],
+          via: 'server-redirect',
+          generation: 7,
+          detailUrl: 'https://supjav.com/zh/video/other-999',
+          parentHost: 'lk1.supremejav.com',
+        ),
+        isEmpty,
+      );
+      final unboundParent = bound();
+      expect(
+        unboundParent.authorizeUrls(
+          config,
+          ['https://voe.example/e/abc123'],
+          via: 'server-redirect',
+          generation: 7,
+          detailUrl: detail,
+          parentHost: 'random.example',
+        ),
+        isEmpty,
+      );
+    });
+
+    test('data-link constructs the bound SERVER line', () {
+      expect(
+        verificationSupjavServerLineUrl('EVS', 'a1b2c3d4e5f6'),
+        'https://lk1.supremejav.com/supjav.php?l=a1b2c3d4e5f6',
+      );
+      expect(
+        verificationSupjavServerLineUrl('FST', 'a1b2c3d4e5f6'),
+        isNotEmpty,
+      );
+      // Unknown server, URL-shaped or short token: nothing.
+      expect(verificationSupjavServerLineUrl('XYZ', 'a1b2c3d4e5f6'), '');
+      expect(
+        verificationSupjavServerLineUrl('EVS', 'https://evil.example/x'),
+        '',
+      );
+      expect(verificationSupjavServerLineUrl('EVS', 'short'), '');
+      // Buttons carry data-link through extraction rows.
+      final buttons = verificationServerButtons([
+        {
+          'text': 'FST',
+          'index': 0,
+          'inServer': true,
+          'selected': false,
+          'attrs': {'data-link': 'a1b2c3d4e5f6', 'class': 'btn-server'},
+        },
+        {
+          'text': 'TV',
+          'index': 1,
+          'inServer': true,
+          'selected': false,
+          'attrs': {'data-link': 'f6e5d4c3b2a1'},
+        },
+      ]);
+      expect(buttons.map((b) => b.name), ['FST', 'TV']);
+      expect(buttons.first.dataLink, 'a1b2c3d4e5f6');
+      // Reference priority EVS,FST,VAS,LUC,VOE,TV,ST for lines
+      // with no click order yet; ST (get_video) last.
+      final ordered = verificationOrderSupjavLines(
+        ['st', 'voe', 'fst', 'evs', 'tv', 'luc', 'vas'],
+        {
+          'st': 'ST',
+          'voe': 'VOE',
+          'fst': 'FST',
+          'evs': 'EVS',
+          'tv': 'TV',
+          'luc': 'LUC',
+          'vas': 'VAS',
+        },
+        const [],
+      );
+      expect(ordered, ['evs', 'fst', 'vas', 'luc', 'voe', 'tv', 'st']);
+    });
+
+    test('guard keeps provider scripts and play click for supjav', () {
+      final script = verificationGuardScript(config);
+      expect(script, contains('script-kept'));
+      expect(script, contains('click-play-pass'));
+      // Jable guard: supjav branches are flag-gated off.
+      final jable = verificationGuardScript(
+        humanVerificationConfigs['jable']!,
+      );
+      expect(jable, contains('const dtvDetailFrames = false;'));
     });
 
     test('nested layer authorizes only from an authorized parent', () {
@@ -4383,7 +4534,7 @@ void main() {
       );
       expect(
         huaduys.detailUrl('42'),
-        'https://www.huaduys.org/voddetail42.html',
+        'https://rb.huaduys.org/voddetail42.html',
       );
       // xo subcategories group into 排序與篩選 in site order;
       // group headings and detail links never become options.
@@ -5872,14 +6023,22 @@ void main() {
         referer: 'https://www.javrate.com/movie/detail/abc.html',
         userAgent: 'UA',
       );
-      expect(variants.length, 4);
+      // Chen #2985: full-referer-without-Origin added and
+      // Accept: */* on every variant (browser/mpv shape).
+      expect(variants.length, 5);
       expect(variants[0]['Referer'], 'https://www.javrate.com/');
+      expect(variants[0]['Accept'], '*/*');
       expect(
         variants[1]['Referer'],
         'https://www.javrate.com/movie/detail/abc.html',
       );
+      expect(
+        variants[2]['Referer'],
+        'https://www.javrate.com/movie/detail/abc.html',
+      );
       expect(variants[2].containsKey('Origin'), isFalse);
-      expect(variants[3].keys, ['User-Agent']);
+      expect(variants[3].containsKey('Origin'), isFalse);
+      expect(variants[4].keys, ['User-Agent', 'Accept']);
     });
 
     test('superseded resolve is stale and never plays', () {

@@ -232,3 +232,156 @@ func TestXMOREXCatalogCacheKeysDistinct(t *testing.T) {
 		t.Fatal("retired 無碼流出 must share the 無碼 cache entry only")
 	}
 }
+
+// #2985: variant spellings beyond tmbN/default.jpg are one
+// identity — thumb dir, tmb-less media path, filename-carried
+// id, host shard, resize segment, size suffix, extension.
+func TestXMOREXCoverIdentityVariants2985(t *testing.T) {
+	for _, cover := range []string{
+		"https://img2.xmorex.com/w_330/media/videos/tmb6/211020/default.jpg",
+		"https://img.xmorex.com/thumb/211020/1.webp",
+		"https://cdn3.xmorex.com/media/videos/211020/default.jpg?v=1",
+		"https://img.xmorex.com/posters/thumb_211020.jpg",
+		"https://img.xmorex.com/previews/211020/cover.png",
+	} {
+		if identity := xmorexCoverIdentity(cover); identity != "tmb:211020" {
+			t.Fatalf("identity(%q) = %q, want tmb:211020", cover, identity)
+		}
+	}
+	a := xmorexCoverIdentity("https://img1.xmorex.com/w_330/uploads/abc_330x200.jpg")
+	b := xmorexCoverIdentity("http://img2.xmorex.com/660x400/uploads/abc.webp?x=1")
+	if a != b {
+		t.Fatalf("non-thumb variants differ: %q vs %q", a, b)
+	}
+}
+
+// #2985 root cause: img outside (before) the anchor — the chunk
+// fallback stole the next card's poster, shifting every card by
+// one with unique identities binding could not see. Strict
+// provenance leaves such cards empty for detail repair.
+func TestXMOREXImgOutsideAnchorNeverStealsNext(t *testing.T) {
+	body := `<div><img src="https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg">` +
+		`<a href="/video/00000000000000000001">甲標題</a></div>` +
+		`<div><img src="https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg">` +
+		`<a href="/video/00000000000000000002">乙標題</a></div>`
+	items := parseNewSourceCards(sourceXMOREX, body)
+	if len(items) != 2 {
+		t.Fatalf("items = %+v", items)
+	}
+	for i, want := range []string{"甲標題", "乙標題"} {
+		if items[i].Title != want {
+			t.Fatalf("card %d title = %q, want %q", i, items[i].Title, want)
+		}
+		if cover, _ := items[i].Cover.(string); cover != "" {
+			t.Fatalf("card %d cover = %q, want empty (unprovable), never neighbour's", i, cover)
+		}
+		if len(items[i].CoverCandidates) != 0 {
+			t.Fatalf("card %d candidates = %v, want none", i, items[i].CoverCandidates)
+		}
+	}
+}
+
+// Title-anchor text binds to its own work; the next card's
+// heading (before its anchor) is never stolen as title.
+func TestXMOREXTitleNeverStolenFromNextCard(t *testing.T) {
+	body := `<a href="/video/00000000000000000001">` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg"></a>` +
+		`<h3>乙標題</h3>` +
+		`<a href="/video/00000000000000000002">乙標題</a>`
+	items := parseNewSourceCards(sourceXMOREX, body)
+	if len(items) != 2 || items[0].Title == "乙標題" {
+		t.Fatalf("title stolen: %+v", items)
+	}
+	if items[1].Title != "乙標題" {
+		t.Fatalf("card 乙 title = %q", items[1].Title)
+	}
+}
+
+// Sidebar rail without a heading: aside cards are not catalog.
+func TestXMOREXAsideRailExcluded(t *testing.T) {
+	var grid strings.Builder
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(&grid,
+			`<div><a href="/video/%020x" title="作品%d">`+
+				`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/%d/default.jpg">`+
+				`</a></div>`, i+1, i, 100+i)
+	}
+	body := grid.String() + `<aside><a href="/video/00000000000000000064" title="側欄">` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg"></a></aside>`
+	items := parseNewSourceCards(sourceXMOREX, body)
+	if len(items) != 12 {
+		t.Fatalf("items = %d %+v", len(items), items)
+	}
+	xmorexAssertDistinctPosters(t, items)
+}
+
+// Non-thumbnail images inside the anchor (ad/avatar) never
+// become primary/candidate when the real thumb is present.
+func TestXMOREXBoundCoversDropsNonThumb(t *testing.T) {
+	body := `<a href="/video/00000000000000000001" title="甲">` +
+		`<img src="https://img.xmorex.com/ads/banner.jpg">` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg"></a>`
+	items := parseNewSourceCards(sourceXMOREX, body)
+	if len(items) != 1 || !strings.Contains(items[0].Cover.(string), "/100/") ||
+		len(items[0].CoverCandidates) != 0 {
+		t.Fatalf("items = %+v", items)
+	}
+}
+
+// Detail repair: og:image only, never rail/sidebar posters.
+func TestXMOREXDetailCandidatesOgOnly(t *testing.T) {
+	body := `<html><head><meta property="og:image" ` +
+		`content="https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg"></head>` +
+		`<body><aside><img src="https://img.xmorex.com/w_330/media/videos/tmb1/200/default.jpg"></aside>` +
+		`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/201/default.jpg"></body></html>`
+	candidates := xmorexDetailCoverCandidates(body,
+		xmorexStripAsideSections(body), "https://tw.xmorex.com/video/00000000000000000001")
+	if len(candidates) != 1 || !strings.Contains(candidates[0], "/100/") {
+		t.Fatalf("candidates = %v, want og /100/ only", candidates)
+	}
+}
+
+// Persisted-cache resurrection: fresh empty/authoritative cover
+// never refills the previous wrong/shared poster or candidates.
+func TestXMOREXMergeNeverResurrectsOldCover(t *testing.T) {
+	previous := nativeDrama{ID: "xmorex:00000000000000000001", Source: sourceXMOREX,
+		SourceID: "00000000000000000001", Title: "甲",
+		Cover:           "https://img.xmorex.com/w_330/media/videos/tmb1/999/default.jpg",
+		CoverCandidates: []string{"https://img.xmorex.com/w_330/media/videos/tmb1/998/default.jpg"}}
+	fresh := nativeDrama{ID: previous.ID, Source: sourceXMOREX,
+		SourceID: previous.SourceID, Title: "甲"}
+	merged := mergeNativeDrama(previous, fresh)
+	if merged.Cover != "" || len(merged.CoverCandidates) != 0 {
+		t.Fatalf("old cover resurrected: %+v", merged)
+	}
+	fresh.Cover = "https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg"
+	merged = mergeNativeDrama(previous, fresh)
+	if !strings.Contains(merged.Cover, "/100/") || len(merged.CoverCandidates) != 0 {
+		t.Fatalf("fresh cover not authoritative: %+v", merged)
+	}
+}
+
+// Cross-page: page 2 reusing page 1's poster identity (variant
+// spelling) is bound across the merged catalog.
+func TestXMOREXCrossPageBind(t *testing.T) {
+	page1 := []nativeDrama{{ID: "xmorex:00000000000000000001", Source: sourceXMOREX,
+		SourceID: "00000000000000000001",
+		Cover:    "https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg"}}
+	page2 := []nativeDrama{
+		{ID: "xmorex:00000000000000000002", Source: sourceXMOREX,
+			SourceID: "00000000000000000002",
+			Cover:    "https://img2.xmorex.com/thumb/100/1.webp",
+			CoverCandidates: []string{
+				"https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg"}},
+		{ID: "xmorex:00000000000000000003", Source: sourceXMOREX,
+			SourceID: "00000000000000000003",
+			Cover:    "https://img.xmorex.com/media/videos/100/default.jpg"},
+	}
+	items := mergeNativeCatalog(page1, page2)
+	if !strings.Contains(items[1].Cover, "/101/") {
+		t.Fatalf("page2 card kept page1 poster: %+v", items[1])
+	}
+	if items[2].Cover != "" {
+		t.Fatalf("page2 duplicate not emptied: %+v", items[2])
+	}
+}

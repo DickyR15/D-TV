@@ -138,9 +138,12 @@ func TestGetAVPosterRetryAfterChallengePage(t *testing.T) {
 	}
 }
 
-// XMOREX cards: trailing-slash/query detail links parse, script-
-// embedded posters are harvested, and extra poster addresses ride
-// along as candidates instead of being discarded.
+// XMOREX cards: trailing-slash/query detail links parse and
+// extra inside-anchor poster addresses ride along as candidates.
+// A script-embedded poster OUTSIDE the anchor is no longer
+// harvested (#2985 strict provenance: chunk harvest stole the
+// next card's artwork; unprovable artwork stays empty for
+// detail repair, 寧缺勿錯圖）.
 func TestParseXMOREXCardCoverCandidates(t *testing.T) {
 	body := []byte(`<html><body>
 <div><a href="/video/0123456789abcdef0123/"><img data-src="https://img.example/lazy.jpg" src="https://img.example/thumb.jpg"></a><a href="/video/0123456789abcdef0123/">Title One</a></div>
@@ -162,8 +165,11 @@ func TestParseXMOREXCardCoverCandidates(t *testing.T) {
 	if !foundThumb {
 		t.Fatalf("card[0] candidates = %v, want thumb.jpg kept", items[0].CoverCandidates)
 	}
-	if items[1].Cover != "https://img.example/script.jpg" {
-		t.Fatalf("card[1] cover = %q, want script-embedded poster", items[1].Cover)
+	if cover, _ := items[1].Cover.(string); cover != "" {
+		t.Fatalf("card[1] cover = %q, want empty (script outside anchor is unprovable)", cover)
+	}
+	if items[1].Title != "Title Two" {
+		t.Fatalf("card[1] title = %q, want Title Two", items[1].Title)
 	}
 }
 

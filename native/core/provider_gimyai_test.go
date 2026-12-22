@@ -184,8 +184,12 @@ func TestGimyCatalogURLs(t *testing.T) {
 	for _, tc := range cases {
 		urls := generalNewCatalogURLs(sourceGimyAI, tc.page, tc.category,
 			tc.query, tc.filters)
-		if len(urls) != 1 || urls[0] != tc.want {
-			t.Fatalf("gimy urls page=%d category=%q query=%q filters=%v = %v, want %q",
+		// The evidenced shape is always first; search carries
+		// MacCMS-conventional fallback shapes after it (a shape
+		// whose cards do not match the query is rejected).
+		if len(urls) == 0 || urls[0] != tc.want ||
+			(tc.query == "" && len(urls) != 1) {
+			t.Fatalf("gimy urls page=%d category=%q query=%q filters=%v = %v, want first %q",
 				tc.page, tc.category, tc.query, tc.filters, urls, tc.want)
 		}
 	}
@@ -291,17 +295,23 @@ func TestParseGimyDetailLinesAndCast(t *testing.T) {
 	if !foundCast {
 		t.Fatalf("gimy site cast tag missing: %v", drama.Tags)
 	}
-	// Parser line （備用線路） excluded even though it lists more
-	// episodes; 清晰雲 is a variant route, not extra episodes.
+	// Suspect line （備用線路） is variant-only even though it
+	// lists more episodes: it never extends the list (no 第4集）
+	// and never becomes canonical, but backs up listed episodes
+	// in case it is a direct route under a 線路 name (Chen
+	// #2985: some titles play, some do not). 清晰雲 likewise is
+	// a variant route, not extra episodes.
 	if len(chapters) != 3 {
 		t.Fatalf("gimy chapters = %+v", chapters)
 	}
 	if chapters[0].PlayLine != "優質雲" ||
-		len(chapters[0].PlaybackVariants) != 1 ||
-		!strings.Contains(chapters[0].PlaybackVariants[0], "/play/256503-2-1.html") {
+		len(chapters[0].PlaybackVariants) != 2 ||
+		!strings.Contains(chapters[0].PlaybackVariants[0], "/play/256503-2-1.html") ||
+		!strings.Contains(chapters[0].PlaybackVariants[1], "/play/256503-3-1.html") {
 		t.Fatalf("gimy chapter line/variants = %+v", chapters[0])
 	}
-	if len(chapters[2].PlaybackVariants) != 0 {
+	if len(chapters[2].PlaybackVariants) != 1 ||
+		!strings.Contains(chapters[2].PlaybackVariants[0], "/play/256503-3-3.html") {
 		t.Fatalf("gimy chapter 3 variants = %+v", chapters[2])
 	}
 }
@@ -606,5 +616,174 @@ func TestGimyCatalogCacheDoesNotSpliceStale(t *testing.T) {
 	}
 	if fresh.HasMore {
 		t.Fatal("fresh page-1 HasMore must not inherit stale pagination")
+	}
+}
+
+// Chen #2985 shapes: a title whose only line is 線路-named, split
+// episodes, JS-literal player_aaaa, stacked percent encoding, an
+// embed-player line, and a parser line that must stay unused.
+func TestGimySuspectOnlyLineAndSplitEpisodes(t *testing.T) {
+	body := `<h1 class="detail__title">範例綜藝二</h1>
+<nav class="crumb"><a href="/genre/29.html">綜藝</a></nav>
+<h3 class="route-title">高速線路</h3>
+<div class="episodes-route">
+<a class="ep" href="/play/300-1-1.html">第01集上</a>
+<a class="ep" href="/play/300-1-2.html">第01集下</a>
+<a class="ep" href="/play/300-1-3.html">第02集</a>
+</div>`
+	_, chapters, err := parseGeneralNewDetail(sourceGimyAI, "300",
+		body, "https://gimyai.tw/detail/300.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 3 || chapters[0].Title != "第01集上" ||
+		chapters[1].Title != "第01集下" || chapters[2].Title != "第02集" {
+		t.Fatalf("suspect-only chapters = %+v", chapters)
+	}
+}
+
+func TestGimyPlayerConfigShapes(t *testing.T) {
+	page := "https://gimyai.tw/play/300-1-1.html"
+	// Stub mention before the real assignment; JS literal object.
+	body := `<script>if (window.player_aaaa) {}</script>
+<script>var player_aaaa={url:'https://cdn.example/ep1/index.m3u8',encrypt:0,url_next:'https://cdn.example/ep2/index.m3u8'};</script>`
+	if got := gimyPlayerStreamURL(body, page); got != "https://cdn.example/ep1/index.m3u8" {
+		t.Fatalf("js-literal stream = %q", got)
+	}
+	if shape := gimyPlayerShape(body, page); shape != "direct" {
+		t.Fatalf("shape = %q", shape)
+	}
+	// Double percent-encoded encrypt=1.
+	body = `<script>var player_aaaa={"url":"https%253A%252F%252Fcdn.example%252Fep1%252Findex.m3u8","encrypt":1}</script>`
+	if got := gimyPlayerStreamURL(body, page); got != "https://cdn.example/ep1/index.m3u8" {
+		t.Fatalf("double-encoded stream = %q", got)
+	}
+	// Embed player page: no direct stream, embed address bound.
+	body = `<script>var player_aaaa={"url":"https://player.example/embed/abc123","encrypt":0}</script>`
+	if got := gimyPlayerStreamURL(body, page); got != "" {
+		t.Fatalf("embed accepted as stream: %q", got)
+	}
+	if got := gimyPlayerEmbedURL(body, page); got != "https://player.example/embed/abc123" {
+		t.Fatalf("embed url = %q", got)
+	}
+	if shape := gimyPlayerShape(body, page); shape != "embed" {
+		t.Fatalf("shape = %q", shape)
+	}
+	// Parser address: never followed.
+	body = `<script>var player_aaaa={"url":"https://jx.example/?url=abc123","encrypt":0}</script>`
+	if got := gimyPlayerEmbedURL(body, page); got != "" {
+		t.Fatalf("parser embed followed: %q", got)
+	}
+	if shape := gimyPlayerShape(body, page); shape != "parser" {
+		t.Fatalf("shape = %q", shape)
+	}
+	if shape := gimyPlayerShape(`<p>沒有播放器</p>`, page); shape != "no_config" {
+		t.Fatalf("shape = %q", shape)
+	}
+}
+
+// An embed-player line resolves through its own embed page; an
+// unrelated iframe on a parser line must not pose as the stream.
+func TestResolveGimyMediaEmbedLine(t *testing.T) {
+	playlist := "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:5,\nseg1.ts\n#EXT-X-ENDLIST\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/play/300-1-1.html":
+			fmt.Fprintf(w, `<script>var player_aaaa={"url":"http://%s/embed/abc","encrypt":0}</script><iframe src="http://%s/ad.html"></iframe>`, r.Host, r.Host)
+		case r.URL.Path == "/embed/abc":
+			fmt.Fprintf(w, `<script>var v="http://%s/cdn/ep1/index.m3u8"</script>`, r.Host)
+		case r.URL.Path == "/ad.html":
+			fmt.Fprintf(w, `<script>var v="http://%s/cdn/ad/index.m3u8"</script>`, r.Host)
+		case strings.HasPrefix(r.URL.Path, "/cdn/"):
+			fmt.Fprint(w, playlist)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	original := gimyAIBaseURL
+	gimyAIBaseURL = server.URL
+	defer func() { gimyAIBaseURL = original }()
+
+	downloader := &Downloader{client: server.Client(), cfg: defaultConfig(),
+		providerHosts: map[string]string{}, limiter: newRequestLimiter(3, 0)}
+	task := Task{
+		DramaID: "gimyai:300",
+		Chapter: Chapter{
+			ID: "gimyai:300:1", Source: sourceGimyAI, Title: "第01集",
+			PlayLine: "高速線路",
+			PageURL:  server.URL + "/play/300-1-1.html",
+		},
+	}
+	media, err := downloader.resolveGeneralNewMedia(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(media.URL, "/cdn/ep1/index.m3u8") {
+		t.Fatalf("media = %q, want embed-bound stream", media.URL)
+	}
+}
+
+// Season chips from the detail page's own rails plus bare
+// trailing season numbers, without depending on search.
+func TestGimySeasonsFromDetailCandidates(t *testing.T) {
+	body := `<h1 class="detail__title">拜託了冰箱2</h1>
+<div class="rail__track">
+<a class="poster" href="/detail/401.html"><img src="https://imgs.example/a.jpg">
+<span class="poster__status">更新至第10期</span>
+<span class="poster__title">拜託了冰箱</span><span>綜藝 · 2024</span></a>
+<a class="poster" href="/detail/402.html"><img src="https://imgs.example/b.jpg">
+<span class="poster__status">更新至第3期</span>
+<span class="poster__title">拜託了冰箱2</span><span>綜藝 · 2026</span></a>
+<a class="poster" href="/detail/403.html"><img src="https://imgs.example/c.jpg">
+<span class="poster__title">拜託了冰箱番外篇</span></a>
+<a class="poster" href="/detail/404.html"><img src="https://imgs.example/d.jpg">
+<span class="poster__title">其他綜藝2</span></a>
+</div>`
+	seeds := parseGimyDetailSeriesCandidates(body)
+	if len(seeds) != 4 {
+		t.Fatalf("detail candidates = %+v", seeds)
+	}
+	current := nativeDrama{
+		ID: "gimyai:402", Source: sourceGimyAI, SourceID: "402",
+		Title: "拜託了冰箱2", Category: "綜藝",
+	}
+	search := func(ctx context.Context, page int, query string) ([]Drama, bool, error) {
+		return nil, false, fmt.Errorf("search unavailable")
+	}
+	count := func(ctx context.Context, item Drama) (int, error) { return 0, nil }
+	seasons, err := fetchGenericSeriesSeasonsMode(
+		context.Background(), current, search, count, true, nil, seeds...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seasons) != 2 || seasons[0].Number != 1 ||
+		seasons[0].Drama.ID != "gimyai:401" || seasons[1].Number != 2 ||
+		seasons[1].Drama.ID != "gimyai:402" {
+		t.Fatalf("gimy seasons = %+v", seasons)
+	}
+	// 第N季 form still works from seeds, most complete single
+	// record wins a duplicate season.
+	body = `<div class="rail__track">
+<a class="poster" href="/detail/501.html"><span class="poster__status">全26集</span>
+<span class="poster__title">誅仙第三季</span></a>
+<a class="poster" href="/detail/502.html"><span class="poster__status">更新第53集</span>
+<span class="poster__title">誅仙第四季</span></a>
+<a class="poster" href="/detail/503.html"><span class="poster__status">更新第10集</span>
+<span class="poster__title">誅仙第四季</span></a>
+</div>`
+	current = nativeDrama{
+		ID: "gimyai:502", Source: sourceGimyAI, SourceID: "502",
+		Title: "誅仙第四季", Category: "動漫",
+	}
+	seasons, err = fetchGenericSeriesSeasonsMode(
+		context.Background(), current, search, count, true, nil,
+		parseGimyDetailSeriesCandidates(body)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seasons) != 2 || seasons[0].Number != 3 ||
+		seasons[1].Number != 4 || seasons[1].Drama.ID != "gimyai:502" {
+		t.Fatalf("gimy numbered seasons = %+v", seasons)
 	}
 }

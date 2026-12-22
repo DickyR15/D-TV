@@ -69,7 +69,25 @@ var (
 	getavBaseURL   = "https://getav.net"
 	lxtvBaseURL    = "https://5lxtv.com"
 	javrateBaseURL = "https://www.javrate.com"
-	huaduysBaseURL = "https://skbf.huaduys.vip"
+	// huaduys .org mirrors sit on different CDN edges (DoH
+	// 2026-12-22: www/rb1 192.238.178.169, rb/long/rb3
+	// 23.145.136.178, ww/rb2 23.145.136.179; bare huaduys.org
+	// has no A record). Chen #2985: www answered
+	// ERR_SSL_PROTOCOL_ERROR on device, so rb seeds first
+	// (cluntop/tvbox + zzq1234567890/tvbox1 MIT host lists)
+	// and native probes rotate on transport/TLS failure.
+	// Certificate errors are never ignored, TLS never
+	// downgraded: a bad mirror is skipped, not trusted.
+	huaduysBaseURLs = []string{
+		"https://rb.huaduys.org",
+		"https://www.huaduys.org",
+		"https://long.huaduys.org",
+		"https://ww.huaduys.org",
+		"https://rb1.huaduys.org",
+		"https://rb2.huaduys.org",
+		"https://rb3.huaduys.org",
+	}
+	huaduysBaseURL = huaduysBaseURLs[0]
 	xoBaseURL      = "https://xojav.tv"
 )
 
@@ -855,10 +873,43 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 			hostList = append(hostList, host)
 		}
 		sort.Strings(hostList)
+		message := fmt.Sprintf("items=%d withCover=%d hosts=%s",
+			len(items), withCover, strings.Join(hostList, ","))
+		if source == sourceXMOREX {
+			// Duplicate-identity discriminator (#2985): after
+			// binding, primaries sharing one canonical identity
+			// must be zero; dupIdentities>0 means a variant
+			// spelling escaped canonicalisation, emptyCover>0
+			// with dupIdentities=0 means strict provenance
+			// dropped unprovable artwork for detail repair.
+			identities := map[string]int{}
+			for _, item := range items {
+				if cover, ok := item.Cover.(string); ok && cover != "" {
+					identities[xmorexCoverIdentity(cover)]++
+				}
+				for _, candidate := range item.CoverCandidates {
+					identities["cand:"+xmorexCoverIdentity(candidate)]++
+				}
+			}
+			dupPrimaries, maxShared := 0, 0
+			for identity, count := range identities {
+				if strings.HasPrefix(identity, "cand:") {
+					continue
+				}
+				if count > 1 {
+					dupPrimaries++
+				}
+				if count > maxShared {
+					maxShared = count
+				}
+			}
+			message += fmt.Sprintf(
+				" category=%s page=%d emptyCover=%d dupIdentities=%d maxShared=%d",
+				category, page, len(items)-withCover, dupPrimaries, maxShared)
+		}
 		d.recordDiagnostic(diagnosticEvent{
 			Level: "info", Event: "catalog.covers", Source: source,
-			Message: fmt.Sprintf("items=%d withCover=%d hosts=%s",
-				len(items), withCover, strings.Join(hostList, ",")),
+			Message: message,
 		})
 	}
 	more := len(items) >= 20
@@ -1410,14 +1461,26 @@ func parseNewSourceCards(source, body string) []Drama {
 			if end := strings.Index(strings.ToLower(chunk), "</a>"); end >= 0 {
 				inner = chunk[:end+len("</a>")]
 			}
+			// Strict per-card provenance （寧缺勿錯圖， Chen
+			// #2985 still mismatched/duplicated): only artwork
+			// inside this work's own anchor element may become
+			// its poster. The old chunk fallback harvested from
+			// the anchor to the next card's anchor, so a template
+			// whose img sits outside (before) the anchor stole
+			// the NEXT card's pre-anchor img — every such card
+			// shifted one poster, identities stayed unique, and
+			// identity binding could not see it. A card with no
+			// inside-anchor artwork stays empty for detail-page
+			// repair (og:image bound to the work) / placeholder,
+			// never a neighbour's poster. Title likewise comes
+			// from the anchor element only: the chunk title scan
+			// could pick the next card's heading when it precedes
+			// its anchor, mismatching title against poster.
 			var covers []string
 			if !covered[id] {
-				covers = newSourceCardCovers(anchorTag, inner, xmorexBaseURL+"/")
+				covers = xmorexBoundCovers(
+					newSourceCardCovers(anchorTag, inner, xmorexBaseURL+"/"))
 				if len(covers) > 0 {
-					// Inside-anchor artwork is bound to this
-					// work; a chunk-fallback harvest is not,
-					// so it must not block the repeat anchor
-					// that actually wraps the poster.
 					covered[id] = true
 					bound := xmorexBound[id]
 					if bound == nil {
@@ -1427,13 +1490,17 @@ func parseNewSourceCards(source, body string) []Drama {
 					for _, cover := range covers {
 						bound[xmorexCoverIdentity(cover)] = true
 					}
-				} else {
-					covers = newSourceCardCovers(anchorTag, chunk, xmorexBaseURL+"/")
 				}
 			}
 			title := newSourceCardTitle(anchorTag, inner)
 			if title == "" {
-				title = newSourceCardTitle(anchorTag, chunk)
+				// Title-anchor text itself (no title attribute /
+				// alt / heading): the anchor's own text is bound
+				// to this work; duration/badge text is not a title.
+				if text := adultClean(inner); text != "" &&
+					!xmorexDurationTextPattern.MatchString(text) {
+					title = text
+				}
 			}
 			addWithCovers(id, title, covers, "")
 		}
@@ -1478,37 +1545,95 @@ func xmorexHasMore(body string, page, itemCount int) bool {
 	return itemCount >= 12
 }
 
-var xmorexThumbPattern = regexp.MustCompile(`(?i)/media/videos/tmb[0-9]*/[0-9]+/default\.(?:jpg|jpeg|png|webp)(?:\?|$)`)
+var xmorexThumbPattern = regexp.MustCompile(`(?i)/media/videos/tmb[0-9]*/[0-9]+/[^/?#]+\.(?:jpg|jpeg|png|webp|avif)(?:[?#]|$)`)
 
-var xmorexThumbIDPattern = regexp.MustCompile(`(?i)/media/videos/tmb[0-9]*/([0-9]+)/[^/?#]+\.(?:jpg|jpeg|png|webp)(?:[?#]|$)`)
+var (
+	// Thumbnail-directory shapes: tmbN/<id>/, thumb(s)/<id>/,
+	// preview(s)/<id>/, poster(s)/<id>/ and the tmb-less
+	// media/videos/<id>/ variant are one artwork per numeric id,
+	// whatever host shard, resize prefix, filename or extension
+	// spells it.
+	xmorexThumbIDPattern      = regexp.MustCompile(`(?i)/(?:tmb[0-9]*|thumbs?|previews?|posters?)/([0-9]+)/[^/?#]+\.(?:jpg|jpeg|png|webp|avif)(?:[?#]|$)`)
+	xmorexMediaVideoIDPattern = regexp.MustCompile(`(?i)/media/videos/([0-9]+)/[^/?#]+\.(?:jpg|jpeg|png|webp|avif)(?:[?#]|$)`)
+	// Filename-carried thumb id: thumb_211020.jpg, poster-211020.webp.
+	xmorexThumbFilePattern     = regexp.MustCompile(`(?i)/(?:tmb|thumb|poster|preview)[-_]?([0-9]+)\.(?:jpg|jpeg|png|webp|avif)(?:[?#]|$)`)
+	xmorexResizeSegmentPattern = regexp.MustCompile(`(?i)^(?:[wh]_[0-9]+(?:[wh]_[0-9]+)?|[wh][0-9]+|[0-9]+x[0-9]+|thumb(?:nail)?[_-]?[0-9]+|resize[_-]?[0-9]+)$`)
+	xmorexSizeSuffixPattern    = regexp.MustCompile(`(?i)[-_]\d+x\d+$|[-_][wh]\d+$`)
+	xmorexDurationTextPattern  = regexp.MustCompile(`^[0-9]{1,3}:[0-9]{2}(:[0-9]{2})?$`)
+)
 
-var xmorexResizeSegmentPattern = regexp.MustCompile(`(?i)^[wh]_[0-9]+(?:[wh]_[0-9]+)?$`)
+// xmorexBoundCovers keeps only provably-bound artwork from an
+// inside-anchor harvest: when the site's own thumbnail shape is
+// present, every non-thumbnail image in the anchor (ad, avatar,
+// badge, lazy-load placeholder) is dropped so it can never become
+// the primary or a fallthrough candidate. Without a thumbnail
+// shape the inside-anchor images keep their provenance as-is.
+func xmorexBoundCovers(covers []string) []string {
+	hasThumb := false
+	for _, cover := range covers {
+		if strings.HasPrefix(xmorexCoverIdentity(cover), "tmb:") {
+			hasThumb = true
+			break
+		}
+	}
+	if !hasThumb {
+		return covers
+	}
+	kept := covers[:0]
+	for _, cover := range covers {
+		if strings.HasPrefix(xmorexCoverIdentity(cover), "tmb:") {
+			kept = append(kept, cover)
+		}
+	}
+	return kept
+}
 
 // xmorexCoverIdentity is the canonical poster identity two
 // addresses share when they are the same artwork: the site's
-// tmb thumbnail number (bucket tmbN, resize prefix w_330,
-// scheme/host and query variants of one thumb are one poster),
-// otherwise the address with scheme, query and resize segment
-// stripped. Exact-string comparison let variant spellings of
-// one poster survive as two cards' primaries （無碼海報重複
-// still on Chen's device in #2979 after the exact-string bind).
+// thumbnail number (bucket tmbN, resize prefix, host shard,
+// filename, extension and query variants of one thumb are one
+// poster), otherwise the address with scheme, query, resize
+// segment, size suffix, extension and host-shard digits stripped.
+// Exact-string comparison let variant spellings of one poster
+// survive as two cards' primaries （無碼海報重複 still on Chen's
+// device in #2979/#2985 after the exact-string bind).
 func xmorexCoverIdentity(cover string) string {
 	cover = strings.TrimSpace(cover)
-	if m := xmorexThumbIDPattern.FindStringSubmatch(cover); len(m) > 1 {
-		return "tmb:" + m[1]
+	for _, pattern := range []*regexp.Regexp{
+		xmorexThumbIDPattern, xmorexMediaVideoIDPattern, xmorexThumbFilePattern,
+	} {
+		if m := pattern.FindStringSubmatch(cover); len(m) > 1 {
+			return "tmb:" + m[1]
+		}
 	}
 	parsed, err := url.Parse(cover)
 	if err != nil || parsed.Host == "" {
 		return strings.ToLower(cover)
 	}
+	path := parsed.Path
+	if unescaped, err := url.PathUnescape(path); err == nil {
+		path = unescaped
+	}
 	segments := []string{}
-	for _, segment := range strings.Split(parsed.Path, "/") {
+	for _, segment := range strings.Split(path, "/") {
 		if segment == "" || xmorexResizeSegmentPattern.MatchString(segment) {
 			continue
 		}
 		segments = append(segments, segment)
 	}
-	return strings.ToLower(parsed.Host) + "/" + strings.Join(segments, "/")
+	if len(segments) > 0 {
+		last := segments[len(segments)-1]
+		if dot := strings.LastIndex(last, "."); dot > 0 {
+			last = last[:dot]
+		}
+		segments[len(segments)-1] = xmorexSizeSuffixPattern.ReplaceAllString(last, "")
+	}
+	// Host shards (img1/img2/cdn3) serve the same artwork.
+	host := strings.ToLower(parsed.Hostname())
+	if dot := strings.Index(host, "."); dot > 0 {
+		host = strings.TrimRight(host[:dot], "0123456789") + host[dot:]
+	}
+	return host + "/" + strings.ToLower(strings.Join(segments, "/"))
 }
 
 // xmorexBindCovers enforces per-card poster identity on one
@@ -1614,7 +1739,9 @@ var xmorexRecommendationHeadings = []string{
 	"recommended for you", "popular videos",
 	"你可能也喜歡", "您可能也喜歡", "猜你喜歡", "為你推薦",
 	"相關影片", "相關視頻", "推薦影片", "推薦視頻",
-	"今日熱門", "熱門推薦",
+	"今日熱門", "熱門推薦", "熱門影片", "熱門視頻",
+	"最新影片", "最新視頻", "隨機影片", "相關推薦",
+	"popular now", "trending now", "most viewed",
 }
 
 func xmorexIsRecommendationHeading(text string) bool {
@@ -1667,8 +1794,20 @@ func xmorexStripRecommendationSections(body string) string {
 // (12 grid cards vs a smaller rail); when in doubt the
 // complete catalog wins and poster identity binding still
 // prevents duplicate artwork.
+var xmorexAsidePattern = regexp.MustCompile(`(?is)<(aside|footer)\b[^>]*>.*?</(aside|footer)\s*>`)
+
+// xmorexStripAsideSections removes sidebar/footer regions by
+// HTML structure (aside is a sidebar by definition, not a
+// guessed class name): rail cards there carry no heading for
+// the heading cut to find, and their posters polluted the grid
+// / detail repair. The catalog guard in xmorexCatalogBody still
+// abandons the cut if it would swallow the grid.
+func xmorexStripAsideSections(body string) string {
+	return xmorexAsidePattern.ReplaceAllString(body, "")
+}
+
 func xmorexCatalogBody(body string) string {
-	stripped := xmorexStripRecommendationSections(body)
+	stripped := xmorexStripAsideSections(xmorexStripRecommendationSections(body))
 	if stripped == body {
 		return body
 	}
@@ -1678,6 +1817,24 @@ func xmorexCatalogBody(body string) string {
 		return body
 	}
 	return stripped
+}
+
+// xmorexDetailCoverCandidates returns only artwork bound to
+// the work's own detail page: og:image / twitter:image / video
+// poster, thumbnail-shape filtered when present.
+func xmorexDetailCoverCandidates(body, coverBody, address string) []string {
+	var candidates []string
+	for _, key := range []string{"og:image", "twitter:image"} {
+		if raw := adultMetaValue(body, key); raw != "" {
+			if addr := adultSafeImageURL(address, raw); addr != "" {
+				candidates = append(candidates, addr)
+			}
+		}
+	}
+	if addr := adultVideoPoster(coverBody, address); addr != "" {
+		candidates = append(candidates, addr)
+	}
+	return xmorexBoundCovers(nativeUniqueCoverAddresses(candidates...))
 }
 
 func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string) (Drama, []Chapter, error) {
@@ -1702,11 +1859,21 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 	// refill many cards with one shared image （無碼海報重複）.
 	coverBody := body
 	if source == sourceXMOREX {
-		coverBody = xmorexStripRecommendationSections(body)
+		coverBody = xmorexStripAsideSections(xmorexStripRecommendationSections(body))
 	}
 	cover := ""
 	var coverCandidates []string
-	for _, candidate := range extraAdultDetailCoverCandidates(coverBody, address, source) {
+	detailCandidates := extraAdultDetailCoverCandidates(coverBody, address, source)
+	if source == sourceXMOREX {
+		// Strict provenance （寧缺勿錯圖， #2985): only artwork
+		// bound to this work's detail page — og:image /
+		// twitter:image / video poster. The scored whole-page
+		// image fallback harvested rail/sidebar posters (no
+		// heading for the cut to find) and refill many cards
+		// with one shared image when the primary load failed.
+		detailCandidates = xmorexDetailCoverCandidates(body, coverBody, address)
+	}
+	for _, candidate := range detailCandidates {
 		if providerCoverLooksLikePlaceholder(candidate) {
 			continue
 		}

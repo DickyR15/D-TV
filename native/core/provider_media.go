@@ -209,7 +209,9 @@ func providerSourceForURL(raw string) string {
 		return source5lxtv
 	case host == "javrate.com" || host == "www.javrate.com":
 		return sourceJavrate
-	case host == "huaduys.vip" || strings.HasSuffix(host, ".huaduys.vip"):
+	case host == "huaduys.org" || strings.HasSuffix(host, ".huaduys.org") ||
+		host == "huaduys.vip" || strings.HasSuffix(host, ".huaduys.vip") ||
+		host == "huaduys.com" || strings.HasSuffix(host, ".huaduys.com"):
 		return sourceHuaduys
 	case host == "xojav.tv" || host == "www.xojav.tv":
 		return sourceXO

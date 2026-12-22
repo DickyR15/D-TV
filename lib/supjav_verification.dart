@@ -35,6 +35,7 @@ class HumanVerificationConfig {
     this.searchUrlTemplate = '',
     this.detailUrlTemplate = '',
     this.catalogInWebView = true,
+    this.mirrorUrls = const [],
   });
 
   final String sourceId;
@@ -63,6 +64,20 @@ class HumanVerificationConfig {
   /// selecting the source verifies in place and the catalog
   /// auto-loads in 瀏覽.
   final bool catalogInWebView;
+
+  /// Alternate seed addresses on mirror hosts of the same site
+  /// (huaduys .org subdomains sit on different CDN edges; Chen
+  /// #2985: www answered ERR_SSL_PROTOCOL_ERROR on his device
+  /// while sibling mirrors serve the same catalog). Entry tries
+  /// [url] first, then each mirror in order on a main-frame
+  /// load/TLS failure or a bounded ad-hijack reload loop; the
+  /// rotation is finite and then fails formally. Certificate
+  /// errors are never ignored and TLS is never downgraded —
+  /// a mirror that cannot do valid HTTPS is simply skipped.
+  final List<String> mirrorUrls;
+
+  /// Every seed address in try order: primary, then mirrors.
+  List<String> get seedUrls => [url, ...mirrorUrls];
 
   bool hostAllowed(String host) {
     final value = host.trim().toLowerCase();
@@ -404,14 +419,27 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     sourceId: 'huaduys',
     name: 'huaduys',
     // feifeicms/stui site whose live domain family is .org
-    // (reference spiders + 2026-12-22 probe: www/rb/hd
-    // .huaduys.org answer 200 with the stui catalog; the .vip
-    // mirror Chen landed on answers 403 from the build network
-    // and its MacCMS index.php shapes never existed here, so
-    // categories vanished and playback had no line). The .vip/
-    // .com mirrors stay allowlisted for saved cards; the seed
-    // and templates use the verified .org shapes.
-    url: 'https://www.huaduys.org/',
+    // (2026-12-22 probe: www/rb/hd .huaduys.org answer 200 with
+    // the stui catalog; the .vip mirror answers 403 from the
+    // build network). The .org subdomains resolve through a CDN
+    // onto different edges (2026-12-22 DoH: www/rb1 ->
+    // 192.238.178.169, rb/long/rb3 -> 23.145.136.178,
+    // ww/rb2 -> 23.145.136.179; bare huaduys.org has no A
+    // record), and Chen #2985 hit ERR_SSL_PROTOCOL_ERROR on
+    // www from his device, so the seed is rb (first in the
+    // cluntop/tvbox + zzq1234567890/tvbox1 MIT host lists,
+    // a different edge than www) and entry rotates through the
+    // sibling mirrors on failure. The .vip/.com mirrors stay
+    // allowlisted for saved cards.
+    url: 'https://rb.huaduys.org/',
+    mirrorUrls: [
+      'https://www.huaduys.org/',
+      'https://long.huaduys.org/',
+      'https://ww.huaduys.org/',
+      'https://rb1.huaduys.org/',
+      'https://rb2.huaduys.org/',
+      'https://rb3.huaduys.org/',
+    ],
     hosts: ['huaduys.org', 'huaduys.vip', 'huaduys.com'],
     // Chen 2026-12-20 screenshot: only 中文字幕/無字幕/國產/動漫/
     // 歐美， in site order. Category listings verified live
@@ -420,36 +448,37 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // load the aggregated /vodshow/<slug>-----------.html
     // catalog (40/page; 動漫 62 pages over its three
     // subcategories); subcategories are the same vodshow
-    // shape under their own slugs.
+    // shape under their own slugs. Paths are identical on
+    // every mirror; only the host rotates.
     categories: [
       HumanVerificationCategory(
         '中文字幕',
-        'https://www.huaduys.org/vodshow/zhongwenzimu-----------.html',
+        'https://rb.huaduys.org/vodshow/zhongwenzimu-----------.html',
       ),
       HumanVerificationCategory(
         '無字幕',
-        'https://www.huaduys.org/vodshow/wuzimu-----------.html',
+        'https://rb.huaduys.org/vodshow/wuzimu-----------.html',
       ),
       HumanVerificationCategory(
         '國產',
-        'https://www.huaduys.org/vodshow/guochan-----------.html',
+        'https://rb.huaduys.org/vodshow/guochan-----------.html',
       ),
       HumanVerificationCategory(
         '動漫',
-        'https://www.huaduys.org/vodshow/dongman-----------.html',
+        'https://rb.huaduys.org/vodshow/dongman-----------.html',
       ),
       HumanVerificationCategory(
         '歐美',
-        'https://www.huaduys.org/vodshow/oumei-----------.html',
+        'https://rb.huaduys.org/vodshow/oumei-----------.html',
       ),
     ],
     searchUrlTemplate:
-        'https://www.huaduys.org/vodsearch/-------------.html?wd={q}',
+        'https://rb.huaduys.org/vodsearch/-------------.html?wd={q}',
     // Verified detail shape /voddetail<id>.html (no slash);
     // the old index.php/vod/detail/id/{id}.html guess never
     // existed on this site, so saved huaduys works reopened
     // onto a generic page and could not play.
-    detailUrlTemplate: 'https://www.huaduys.org/voddetail{id}.html',
+    detailUrlTemplate: 'https://rb.huaduys.org/voddetail{id}.html',
   ),
   'xo': HumanVerificationConfig(
     sourceId: 'xo',

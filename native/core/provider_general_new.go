@@ -1449,12 +1449,40 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 	pageCandidates := func(page playPage) ([]foundMedia, error) {
 		body, err := d.fetchGeneralNewText(pageCtx, source, page.url, base+"/")
 		if err != nil {
+			if source == sourceGimyAI {
+				status := 0
+				if match := genericHTTPStatusPattern.FindStringSubmatch(err.Error()); match != nil {
+					status, _ = strconv.Atoi(match[1])
+				}
+				d.recordDiagnostic(diagnosticEvent{
+					Level: "warn", Event: "gimyai.playback", Source: source,
+					HTTPStatus: status,
+					Message: fmt.Sprintf(
+						"stage=line label=%s shape=fetch_error status=%d",
+						page.label, status),
+				})
+			}
 			return nil, err
 		}
 		var found []foundMedia
-		if (source == sourceGimyAI || source == sourceMaple) && gimyHasPlayerConfig(body) {
+		playerBound := (source == sourceGimyAI || source == sourceMaple) &&
+			gimyHasPlayerConfig(body)
+		embedOnly := ""
+		if playerBound {
 			if stream := gimyPlayerStreamURL(body, page.url); stream != "" {
 				found = append(found, foundMedia{stream, page.url, page.label})
+			} else {
+				// The site's own embed player page is the only
+				// second hop allowed; a parser address yields
+				// "" here and the line fails formally.
+				embedOnly = gimyPlayerEmbedURL(body, page.url)
+			}
+			if source == sourceGimyAI {
+				d.recordDiagnostic(diagnosticEvent{
+					Level: "info", Event: "gimyai.playback", Source: source,
+					Message: fmt.Sprintf("stage=line label=%s shape=%s",
+						page.label, gimyPlayerShape(body, page.url)),
+				})
 			}
 		} else {
 			for _, address := range generalNewMediaCandidates(body, page.url) {
@@ -1462,8 +1490,19 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 			}
 		}
 		if len(found) == 0 {
-			// One iframe/embed layer of the play page.
-			for _, embed := range generalEmbedURLs(body, page.url) {
+			// One iframe/embed layer of the play page. When
+			// player_aaaa bound this episode, only its own
+			// embed address may be followed — an unrelated
+			// iframe (ad/recommendation) must not pose as
+			// this episode's stream.
+			embeds := generalEmbedURLs(body, page.url)
+			if source == sourceGimyAI && playerBound {
+				embeds = nil
+				if embedOnly != "" {
+					embeds = []string{embedOnly}
+				}
+			}
+			for _, embed := range embeds {
 				embedBody, embedErr := d.fetchGeneralNewText(pageCtx, source, embed, page.url)
 				if embedErr != nil {
 					err = embedErr

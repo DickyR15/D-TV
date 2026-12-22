@@ -22,11 +22,11 @@ void main() {
         '歐美',
       ]);
       expect(huaduys.categories.map((c) => c.url).toList(), [
-        'https://www.huaduys.org/vodshow/zhongwenzimu-----------.html',
-        'https://www.huaduys.org/vodshow/wuzimu-----------.html',
-        'https://www.huaduys.org/vodshow/guochan-----------.html',
-        'https://www.huaduys.org/vodshow/dongman-----------.html',
-        'https://www.huaduys.org/vodshow/oumei-----------.html',
+        'https://rb.huaduys.org/vodshow/zhongwenzimu-----------.html',
+        'https://rb.huaduys.org/vodshow/wuzimu-----------.html',
+        'https://rb.huaduys.org/vodshow/guochan-----------.html',
+        'https://rb.huaduys.org/vodshow/dongman-----------.html',
+        'https://rb.huaduys.org/vodshow/oumei-----------.html',
       ]);
     });
 

@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HttpClient, HttpClientResponse, Platform;
+import 'dart:io' show HttpClient, Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -373,7 +373,7 @@ bool isVerificationCatalogCard(
       return false;
     }
     return RegExp(
-          r'^/zh-TW/videos/[a-z0-9][a-z0-9-]*/?$',
+          r'^/zh-TW/videos/[a-z0-9][a-z0-9_-]*/?$',
           caseSensitive: false,
         ).hasMatch(uri.path) &&
         title.trim().length >= 4;
@@ -663,6 +663,56 @@ VerificationCatalogEntry verificationCatalogEntryDecision({
     return VerificationCatalogEntry.failed;
   }
   return VerificationCatalogEntry.wait;
+}
+
+/// Mirror-seed rotation for sources with [HumanVerificationConfig]
+/// mirror hosts (huaduys). Chen #2985: www.huaduys.org answered
+/// ERR_SSL_PROTOCOL_ERROR on device; the WebView error page is
+/// not a source URL, so the ad-hijack branch reloaded the same
+/// broken seed every poll forever and the catalog never opened.
+/// Rotation is bounded: a deterministic main-frame load/TLS
+/// error advances to the next mirror at once, an ad-hijack /
+/// error-page sighting reloads the current seed once (a real
+/// ad redirect must not abandon a working mirror) and advances
+/// on the second consecutive sighting, and exhausting every
+/// seed fails formally instead of looping.
+enum VerificationMirrorAction { reloadSame, advance, exhausted }
+
+({VerificationMirrorAction action, int index}) verificationMirrorNext({
+  required int seedCount,
+  required int currentIndex,
+  required int consecutiveFailures,
+  required bool deterministicLoadError,
+}) {
+  if (seedCount <= 1) {
+    return (action: VerificationMirrorAction.exhausted, index: currentIndex);
+  }
+  if (!deterministicLoadError && consecutiveFailures <= 1) {
+    return (action: VerificationMirrorAction.reloadSame, index: currentIndex);
+  }
+  if (currentIndex + 1 >= seedCount) {
+    return (action: VerificationMirrorAction.exhausted, index: currentIndex);
+  }
+  return (action: VerificationMirrorAction.advance, index: currentIndex + 1);
+}
+
+/// Rewrites a source-family address onto the active mirror host,
+/// keeping path/query/fragment identical (huaduys category,
+/// search, detail and saved-card addresses seed on one mirror
+/// but must load on whichever mirror actually answered).
+/// Foreign hosts and sources without mirrors pass through.
+String verificationMirrorRewriteUrl(
+  HumanVerificationConfig config,
+  String activeSeedUrl,
+  String url,
+) {
+  if (config.mirrorUrls.isEmpty) return url;
+  final uri = Uri.tryParse(url);
+  final seed = Uri.tryParse(activeSeedUrl);
+  if (uri == null || seed == null || seed.host.isEmpty) return url;
+  if (!verificationIsSourceUrl(config, url)) return url;
+  if (uri.host.toLowerCase() == seed.host.toLowerCase()) return url;
+  return uri.replace(scheme: 'https', host: seed.host, port: null).toString();
 }
 
 /// Strict navigation allowlist (Chen 2026-12-20: stream resolution was
@@ -1067,13 +1117,16 @@ class VerificationEmbedAuthorization {
       'detail-frame',
       'embed-nested',
       'embed-redirect',
+      'server-redirect',
     };
     if (!vias.contains(via)) return false;
     // Nested/redirect authorization is only as good as its
     // parent line: the parent host must already be authorized
     // for this play or be a known embed-zone host. An ambient
     // page naming a frame authorizes nothing this way.
-    if (via == 'embed-nested' || via == 'embed-redirect') {
+    if (via == 'embed-nested' ||
+        via == 'embed-redirect' ||
+        via == 'server-redirect') {
       final parent = parentHost.trim().toLowerCase();
       if (parent.isEmpty ||
           (!_hosts.containsKey(parent) &&
@@ -1215,7 +1268,11 @@ class VerificationEmbedAuthorization {
       if (!_authorizable(config, host)) continue;
       // A redirect may only move within the parent line's embed
       // zone; landing on an unrelated domain is a hijack, and
-      // that line fails over to the next server instead.
+      // that line fails over to the next server instead. The
+      // one exception is `server-redirect`: this SERVER line's
+      // own supremejav address 302-redirects cross-zone to its
+      // provider, judged by chain provenance in
+      // [verificationSupjavProviderRedirect] before this call.
       if (via == 'embed-redirect' &&
           !verificationSameEmbedZone(host, parentHost)) {
         continue;
@@ -4004,6 +4061,7 @@ class VerificationServerButton {
     this.selected = false,
     this.embedUrls = const [],
     this.embedHosts = const [],
+    this.dataLink = '',
   });
 
   /// Short display/diagnostic label (EVS, VAS, …), sanitized to
@@ -4024,11 +4082,18 @@ class VerificationServerButton {
   /// (data-host style), same authorization source.
   final List<String> embedHosts;
 
+  /// Opaque per-server token from `data-link` (supjav's
+  /// `a.btn-server[data-link]` row): the site's own script loads
+  /// `lk1.supremejav.com/supjav.php?l=<token>`, which redirects
+  /// to that server's provider embed. Never logged.
+  final String dataLink;
+
   VerificationServerButton copyWith({
     int? elementIndex,
     bool? selected,
     List<String>? embedUrls,
     List<String>? embedHosts,
+    String? dataLink,
   }) => VerificationServerButton(
     name: name,
     key: key,
@@ -4036,13 +4101,22 @@ class VerificationServerButton {
     selected: selected ?? this.selected,
     embedUrls: embedUrls ?? this.embedUrls,
     embedHosts: embedHosts ?? this.embedHosts,
+    dataLink: dataLink ?? this.dataLink,
   );
 }
 
 /// Server labels evidenced on supjav's SERVER row. A button whose
 /// text is exactly one of these is a server button wherever it sits;
 /// other labels need a data-server attribute or a server container.
-const verificationKnownServerNames = {'EVS', 'VAS', 'ST', 'VOE', 'LUC'};
+const verificationKnownServerNames = {
+  'EVS',
+  'FST',
+  'VAS',
+  'LUC',
+  'VOE',
+  'TV',
+  'ST',
+};
 
 String _verificationServerLabel(String raw) {
   // URL/cookie-shaped input is dropped whole, never mangled into a
@@ -4144,6 +4218,7 @@ List<VerificationServerButton> verificationServerButtons(List<dynamic> rows) {
         selected: row['selected'] == true,
         embedUrls: embedUrls,
         embedHosts: embedHosts,
+        dataLink: attrs['data-link']?.trim() ?? '',
       ),
     );
     if (out.length >= maxVerificationEmbedLines) break;
@@ -4807,23 +4882,44 @@ List<Map<String, String>> verificationJavrateHeaderVariants({
   // never logged) is part of the identity the site player
   // presented; segment 403s with a readable playlist are
   // exactly a session/header mismatch (Chen 2026-12-21).
+  // Accept: */* is what both the browser player's fetch and
+  // mpv/ffmpeg send; the Dart probe sent no Accept at all,
+  // which made the probe stricter than either (Chen #2985:
+  // 站方串流驗證未通過 before mpv ever saw the stream). The
+  // accepted variant becomes the mpv plan, so the probe and
+  // mpv present the identical header set.
   Map<String, String> withCookie(Map<String, String> base) => {
     ...base,
+    'Accept': '*/*',
     if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
   };
-  return [
+  final raw = [
     withCookie(browserLike),
     withCookie({
       'Referer': referer,
       'User-Agent': userAgent,
       if (origin.isNotEmpty) 'Origin': origin,
     }),
+    // Full player-page Referer without Origin: the embed
+    // fetch shape when the player page sets a referrer
+    // policy that suppresses Origin, previously unprobed.
+    withCookie({'Referer': referer, 'User-Agent': userAgent}),
     withCookie({
       if (origin.isNotEmpty) 'Referer': '$origin/',
       'User-Agent': userAgent,
     }),
     withCookie({'User-Agent': userAgent}),
-    if (cookieHeader.isNotEmpty) browserLike,
+    if (cookieHeader.isNotEmpty) {...browserLike, 'Accept': '*/*'},
+  ];
+  // Identical variants (empty cookie / empty origin collapse
+  // several shapes) would only re-hammer the same host.
+  final seen = <String>{};
+  return [
+    for (final variant in raw)
+      if (seen.add(
+        variant.entries.map((e) => '${e.key}=${e.value}').join('\n'),
+      ))
+        variant,
   ];
 }
 
@@ -4869,6 +4965,143 @@ bool verificationJavrateProbeAccepts({
   if (status < 200 || status >= 300 || !playlist) return false;
   if (!isHls) return true;
   return segmentStatus >= 200 && segmentStatus < 300;
+}
+
+/// Failure class of one javrate probe variant, for the log
+/// and for the bound-stream disposition below. Definitive
+/// answers (the address is gone, the host is rate-limiting,
+/// the playlist names no segment) are kept apart from
+/// inconclusive ones (forbidden to the Dart probe's TLS
+/// fingerprint, challenge HTML instead of a playlist,
+/// timeout, network, 5xx): the file header records that a
+/// cookie reused across a different TLS fingerprint earns
+/// 403 "Just a moment", so a Dart-probe 403 does not prove
+/// mpv — a different stack again, and the one that opened
+/// javrate's playlist before the probe gate existed — will
+/// be refused with the browser-like header set.
+String verificationJavrateProbeClass({
+  required String stage,
+  required int status,
+  required int segmentStatus,
+  required String kind,
+  String errorKind = '',
+}) {
+  if (errorKind.isNotEmpty) return errorKind;
+  final stageStatus = stage == 'playlist' ? status : segmentStatus;
+  if (stageStatus == 429) return 'rate-limited';
+  if (stageStatus == 401 || stageStatus == 403) return 'forbidden';
+  if (stageStatus == 404 || stageStatus == 410) return 'not-found';
+  if (stageStatus >= 500) return 'server-error';
+  if (stageStatus < 200 || stageStatus >= 300) {
+    return stageStatus == 0 && kind == 'hls'
+        ? 'no-segment'
+        : 'http-$stageStatus';
+  }
+  // 2xx that still proved nothing playable.
+  if (kind != 'hls') return 'not-hls';
+  return segmentStatus == 0 ? 'no-segment' : 'not-hls';
+}
+
+/// What to do when every javrate header variant failed the
+/// Dart probe. A stream bound to this title by the v2-player
+/// line / activation capture (provenance already proven,
+/// ad/preview already rejected) whose probe failures are all
+/// inconclusive opens in mpv with the browser-like header
+/// set: the probe is stricter than mpv there, and gating on
+/// it guaranteed 0% playback (Chen #2985). Definitive
+/// failure (gone / rate-limited / no segment) still fails
+/// the line formally, and an unbound held DOM address never
+/// opens unprobed — provenance is not relaxed.
+String verificationJavrateProbeDisposition({
+  required bool bound,
+  required List<String> classes,
+}) {
+  if (!bound || classes.isEmpty) return 'fail';
+  const definitive = {'not-found', 'rate-limited', 'no-segment'};
+  if (classes.any(definitive.contains)) return 'fail';
+  return 'open-bound-unprobed';
+}
+
+/// Final address after a redirect chain. Relative variant /
+/// segment lines resolve against the address the playlist
+/// actually landed on (signed CDN redirect), as mpv and the
+/// browser resolve them — resolving against the pre-redirect
+/// address sent the probe to the wrong host/path.
+String verificationProbeFinalUrl(
+  String original,
+  Iterable<String> redirectLocations,
+) {
+  var url = original;
+  for (final location in redirectLocations) {
+    if (location.isEmpty) continue;
+    url = Uri.parse(url).resolve(location).toString();
+  }
+  return url;
+}
+
+/// Cookie header after a response's Set-Cookie headers are
+/// applied over [base] (same-name response cookie wins, an
+/// empty value deletes). Dart's HttpClient keeps no cookie
+/// jar, so the probe dropped the CDN token cookie the
+/// playlist response set and its segment request 403'd,
+/// where the browser and ffmpeg both replay it.
+String verificationMergeCookieHeader(
+  String base,
+  Iterable<String> setCookieHeaders,
+) {
+  final cookies = <String, String>{};
+  void apply(String pair) {
+    final eq = pair.indexOf('=');
+    if (eq <= 0) return;
+    final name = pair.substring(0, eq).trim();
+    final value = pair.substring(eq + 1).trim();
+    if (name.isEmpty) return;
+    if (value.isEmpty) {
+      cookies.remove(name);
+    } else {
+      cookies[name] = value;
+    }
+  }
+
+  for (final pair in base.split(';')) {
+    apply(pair);
+  }
+  for (final header in setCookieHeaders) {
+    apply(header.split(';').first);
+  }
+  return cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+}
+
+/// What a probed stream body actually is, sniffed from the
+/// body rather than the address shape: an HLS playlist
+/// served from a non-.m3u8 signed address is still HLS (and
+/// still owes a segment proof), and a direct media file
+/// whose query happens to contain ".m3u8" is not a playlist
+/// to reject. Challenge/error HTML is 'unknown'.
+String verificationStreamBodyKind(String body, String contentType, String url) {
+  if (body.contains('#EXTM3U')) return 'hls';
+  final type = contentType.toLowerCase();
+  if (type.startsWith('video/')) return 'direct';
+  final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+  if (RegExp(r'\.(mp4|mkv|webm|mov|m4v)$').hasMatch(path) &&
+      !type.contains('text/html')) {
+    return 'direct';
+  }
+  return 'unknown';
+}
+
+/// Referer identity for a javrate bound capture: the
+/// v2-player page that obtained the stream when a player
+/// line was collected, never the detail page by default —
+/// the detail Referer is the shape that earned mpv 403.
+String verificationJavrateStreamReferer({
+  required String detailUrl,
+  Iterable<String> lines = const [],
+}) {
+  for (final line in lines) {
+    if (verificationJavrateIsPlayerLine(line)) return line;
+  }
+  return detailUrl;
 }
 
 /// Activation-hold expiry decision for javrate: with a
@@ -4939,14 +5172,27 @@ String verificationFirstSegmentUrl(String playlistBody, String playlistUrl) {
 /// segments answer 403 otherwise chose the failing header set
 /// on playlist evidence alone. GetAV variants may be .txt.
 String verificationFirstVariantUrl(String playlistBody, String playlistUrl) {
-  if (!playlistBody.contains('#EXTM3U')) return '';
-  if (!playlistBody.contains('#EXT-X-STREAM-INF')) return '';
+  final variants = verificationVariantUrls(playlistBody, playlistUrl);
+  return variants.isEmpty ? '' : variants.first;
+}
+
+/// Every variant playlist address in a master playlist, in
+/// listed order, resolved against the master address.
+/// Probing only the first variant made the gate stricter
+/// than mpv, which selects its own variant: a refused or
+/// audio-only first variant failed a stream whose other
+/// variants answer under the same header set.
+List<String> verificationVariantUrls(String playlistBody, String playlistUrl) {
+  if (!playlistBody.contains('#EXTM3U')) return const [];
+  if (!playlistBody.contains('#EXT-X-STREAM-INF')) return const [];
+  final variants = <String>[];
   for (final line in playlistBody.split('\n')) {
     final value = line.trim();
     if (value.isEmpty || value.startsWith('#')) continue;
-    return Uri.parse(playlistUrl).resolve(value).toString();
+    final resolved = Uri.parse(playlistUrl).resolve(value).toString();
+    if (!variants.contains(resolved)) variants.add(resolved);
   }
-  return '';
+  return variants;
 }
 
 /// A resolve whose generation is no longer the global current
@@ -5517,7 +5763,7 @@ int verificationSupjavServerRank(String server, List<String> clickedOrder) {
   if (name.isEmpty) return 300;
   final clicked = clickedOrder.indexOf(name);
   if (clicked >= 0) return clicked;
-  const priority = ['EVS', 'VAS', 'ST', 'VOE', 'LUC'];
+  const priority = ['EVS', 'FST', 'VAS', 'LUC', 'VOE', 'TV', 'ST'];
   final known = priority.indexOf(name);
   return known >= 0 ? 100 + known : 200;
 }
@@ -5585,6 +5831,65 @@ String verificationSupjavFailureClass(String result) => switch (result) {
   'played' => 'played',
   _ => 'no-stream',
 };
+
+/// The embed line a supjav SERVER button names through its
+/// opaque `data-link` token: the site's own script loads this
+/// supremejav address, which 302-redirects to the provider
+/// embed (turbovid/fc2stream/streamtape/voe/…). Constructing it
+/// from the button on THIS title's detail page binds the line
+/// to slug+generation exactly like the click-produced iframe,
+/// and survives a click handler the guard or a DOM replacement
+/// ate. Only evidenced server names and a token-shaped value
+/// qualify; anything else constructs nothing.
+String verificationSupjavServerLineUrl(String server, String dataLink) {
+  if (!verificationKnownServerNames.contains(server.trim().toUpperCase())) {
+    return '';
+  }
+  final token = dataLink.trim();
+  if (!RegExp(r'^[A-Za-z0-9+/=_-]{8,512}$').hasMatch(token)) return '';
+  return 'https://lk1.supremejav.com/supjav.php?l='
+      '${Uri.encodeQueryComponent(token)}';
+}
+
+/// Whether an off-allowlist navigation is this supjav SERVER
+/// line's own provider redirect, authorizable for this play.
+/// The line address lives on the known supremejav zone and
+/// 302-redirects cross-zone to the provider (VOE then JS-
+/// redirects once more to its /e/<code> page); the old
+/// same-zone-only rule prevented that first hop, so every
+/// SERVER line timed out on the redirector page (Chen #2985).
+/// Provenance is the chain, not the zone: the parent must be
+/// the known/authorized line host, the hop must land inside
+/// the line-load window, at most two hops per line, the first
+/// before any page for this line has landed (a server redirect
+/// chain, not a landed page's ad script), and known ad hosts
+/// never qualify. A fetch-parse finalUrl is the same HTTP
+/// redirect chain read as text, so it qualifies as hop one.
+bool verificationSupjavProviderRedirect({
+  required String sourceId,
+  required String stage,
+  required bool parentKnownOrAuthorized,
+  required String candidateHost,
+  required int hopsUsed,
+  required int elapsedSinceLineLoadMs,
+  required bool landed,
+  bool viaFetch = false,
+}) {
+  if (sourceId != 'supjav' || !parentKnownOrAuthorized) return false;
+  if (!viaFetch && stage != 'navigate' && stage != 'same-origin') {
+    return false;
+  }
+  if (!verificationIsPlausibleEmbedHost(candidateHost)) return false;
+  // A fetch finalUrl is an HTTP redirect chain the line's own
+  // address produced; its provenance does not decay with the
+  // navigate stage that ran before the fetch fallback.
+  if (viaFetch) return hopsUsed < 2;
+  if (elapsedSinceLineLoadMs < 0 || elapsedSinceLineLoadMs > 9000) {
+    return false;
+  }
+  if (hopsUsed == 0) return !landed;
+  return hopsUsed == 1;
+}
 
 /// Injected before page scripts where the platform supports it
 /// (Windows: addScriptToExecuteOnDocumentCreated; elsewhere on page
@@ -6036,6 +6341,20 @@ String verificationGuardScript(HumanVerificationConfig config) {
           Date.now() - window.__dtvServerClickAt < 5000) return;
     }
     if (!ok(a.href)) {
+      // Provider page: the play icon may sit inside an
+      // ad anchor; stopping propagation in capture phase killed
+      // the player's own handler before it ran. Prevent only
+      // the navigation and let the click reach the player.
+      if (dtvDetailFrames && e.target.closest &&
+          e.target.closest(
+            '.vjs-big-play-button, .jw-icon-display, ' +
+            '.plyr__control--overlaid, [class*=big-play], ' +
+            '[class*=play-button], [class*=play_btn], ' +
+            '[class*=play-icon], video')) {
+        e.preventDefault();
+        post('blocked', {what: 'click-play-pass', host: hostOf(a.href)});
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       post('blocked', {what: 'click', host: hostOf(a.href)});
@@ -6127,6 +6446,17 @@ String verificationGuardScript(HumanVerificationConfig config) {
     if (onEmbedHost && document.readyState !== 'loading') {
       document.querySelectorAll('script[src]').forEach(sc => {
         if (sc.src && !ok(sc.src) && !sc.__dtvKept) {
+          // Provider players load their core/hls.js from
+          // CDN hosts off the allowlist; removing those scripts
+          // left a player page that never initializes and never
+          // names a stream. Keep them under the cover (popups
+          // and off-allowlist navigation stay blocked, the
+          // stream still binds to this authorized page).
+          if (dtvDetailFrames) {
+            sc.__dtvKept = true;
+            reportBlocked('script-kept', sc.src);
+            return;
+          }
           reportBlocked('script', sc.src);
           sc.remove();
         }
@@ -6196,7 +6526,7 @@ const _extractCardsJs = r"""
     // poster sibling, and every poster was invisible.
     const host = location.hostname.toLowerCase();
     if (host === 'getav.net' || host.endsWith('.getav.net')) {
-      return /^\/zh-TW\/videos\/[a-z0-9][a-z0-9-]*\/?$/i.test(path);
+      return /^\/zh-TW\/videos\/[a-z0-9][a-z0-9_-]*\/?$/i.test(path);
     }
     if (host === '5lxtv.com' || host.endsWith('.5lxtv.com')) {
       return /^\/videos\/[^/]+\/?$/.test(path);
@@ -6547,10 +6877,17 @@ const _extractCardsJs = r"""
   // position in the page text: an image binds only to the
   // nearest id with no other work id between them, so a
   // neighbour's cover can never cross-pair onto this card.
-  // Multi-shape tolerant (id/slug/code fields, relative or
-  // protocol-relative localImg, \u002F escapes, RSC chunk
-  // boundaries inside the window); Dart still drops
-  // placeholders/logos and identity-mismatched covers.
+  // The id side is anchored on the harvested cards' own
+  // slugs, never on a guessed 番號 shape: 無碼 slugs
+  // (fc2-ppv-1234567, 123456-789, 123456_01, n1234) match
+  // no censored abc-123 pattern, so the old id regex found
+  // no ids on the 無碼 listing and every localImg went
+  // unpaired while 有碼/字幕/4K paired (Chen #2985: 僅剩
+  // 無碼沒有海報）. A quoted token counts as a work id only
+  // when its separator-free form equals a card slug's, or
+  // uniquely suffix-matches one card slug (RSC id variants
+  // like ppv-1234567 for card fc2-ppv-1234567); Dart still
+  // drops placeholders/logos and identity-mismatched covers.
   let posterDiag = null;
   if (/(^|\.)getav\.net$/i.test(location.hostname)) {
     try {
@@ -6558,13 +6895,34 @@ const _extractCardsJs = r"""
         .replace(/\\u002[fF]/g, '/')
         .replace(/\\u0026/g, '&')
         .replace(/\\"/g, '"').replace(/\\\//g, '/');
+      const normSlug = (s) =>
+        String(s).toLowerCase().replace(/[-_]/g, '');
+      const cardSlugs = new Set();
+      for (const card of out) {
+        const sm = String(card.url)
+          .match(/\/videos\/([a-z0-9][a-z0-9_-]*)/i);
+        if (sm) cardSlugs.add(normSlug(sm[1]));
+      }
+      const resolveSlug = (token) => {
+        const norm = normSlug(token);
+        if (cardSlugs.has(norm)) return norm;
+        if (norm.length < 6) return '';
+        let hit = '';
+        for (const slug of cardSlugs) {
+          if (slug.length >= 6 &&
+              (slug.endsWith(norm) || norm.endsWith(slug))) {
+            if (hit && hit !== slug) return '';
+            hit = slug;
+          }
+        }
+        return hit;
+      };
       const ids = [];
-      const idRe =
-        /"(?:id|slug|code|movieId|videoId)"\s*:\s*"([a-z]{2,10}-?\d{2,5})"/gi;
+      const idRe = /"([a-zA-Z0-9][a-zA-Z0-9_-]{2,40})"/g;
       let im;
       while ((im = idRe.exec(text)) !== null) {
-        ids.push({slug: im[1].toLowerCase().replace('-', ''),
-          pos: im.index});
+        const slug = resolveSlug(im[1]);
+        if (slug) ids.push({slug: slug, pos: im.index});
       }
       const imgs = [];
       const imgRe =
@@ -6606,9 +6964,8 @@ const _extractCardsJs = r"""
       let matched = 0;
       for (const card of out) {
         const sm = String(card.url)
-          .match(/\/videos\/([a-z0-9][a-z0-9-]*)/i);
-        const cover = sm &&
-          bySlug[sm[1].toLowerCase().replace('-', '')];
+          .match(/\/videos\/([a-z0-9][a-z0-9_-]*)/i);
+        const cover = sm && bySlug[normSlug(sm[1])];
         if (cover) {
           matched++;
           if (!card.covers.includes(cover)) {
@@ -6616,8 +6973,15 @@ const _extractCardsJs = r"""
           }
         }
       }
+      // Discriminator ladder for Chen's log: localImgs=0 is
+      // an RSC shape/timing miss, ids=0 with localImgs>0 is
+      // a slug-shape miss, bySlug=0 with both present is a
+      // pairing-window miss, matched=0 with bySlug>0 is a
+      // card-slug mismatch, and matched>0 with Dart
+      // withCover=0 is a Dart-side cover filter drop.
       posterDiag = {
-        ids: ids.length, localImgs: imgs.length,
+        ids: ids.length, cardSlugs: cardSlugs.size,
+        localImgs: imgs.length,
         bySlug: Object.keys(bySlug).length,
         matched: matched, cards: out.length,
       };
@@ -6644,6 +7008,10 @@ const _extractCardsJs = r"""
   });
 })()
 """;
+
+/// Catalog extraction script, exposed for regression tests
+/// pinning the GetAV RSC poster pairing shapes.
+const String verificationExtractCardsScript = _extractCardsJs;
 
 /// Drive a listing's own in-page pagination: scroll to the
 /// bottom (infinite-scroll sites fetch the next page on
@@ -7055,7 +7423,12 @@ const _extractStreamJs = r"""
         el.getAttribute && el.getAttribute('data-src')]) {
       if (!v) continue;
       const u = resolve(String(v).replace(/\\\//g, '/'));
-      if (/^https?:/.test(u) && /\.(m3u8|mpd|mp4)(\?|$)/i.test(u)) {
+      // Streamtape's live <video> src is a get_video address
+      // with no media extension; only the element's computed
+      // src counts (the page text carries a decoy robotlink).
+      if (/^https?:/.test(u) &&
+          (/\.(m3u8|mpd|mp4)(\?|$)/i.test(u) ||
+           /\/get_video\?/i.test(u))) {
         streams.push(u);
       }
     }
@@ -7194,7 +7567,7 @@ const _extractStreamJs = r"""
   // Dart (verificationServerButtons) makes the final call, so
   // pagination/category controls harvested here are rejected there
   // and never clicked.
-  const knownServers = new Set(['EVS','VAS','ST','VOE','LUC']);
+  const knownServers = new Set(['EVS','FST','VAS','LUC','VOE','TV','ST']);
   const clean = (t) => (t || '').trim().replace(/\s+/g, ' ');
   const servers = [];
   const seenServerEl = new Set();
@@ -7797,10 +8170,26 @@ class _HumanVerificationCatalogViewState
   // Reset by a challenge (user still verifying) or by entering.
   int _catalogEmptyPolls = 0;
   bool _catalogEntryFailed = false;
+  // Mirror-seed rotation (huaduys): index into config.seedUrls,
+  // consecutive entry failures on the current seed, and whether
+  // entry already exhausted every seed. Reset only by an
+  // explicit user retry, never by the poll loop.
+  int _mirrorIndex = 0;
+  int _mirrorConsecutiveFailures = 0;
   // Resolution diagnostics (Chen 2026-12-20): which stage each embed
   // line died in, host only — never cookies/session/full URLs.
   String _resolveStage = 'idle';
   int _embedIndex = -1;
+  // supjav SERVER line being resolved and its provider
+  // redirect-chain state (see verificationSupjavProviderRedirect):
+  // hops spent, when this line's load started, whether a page
+  // for this line has landed, and the provider page address
+  // (the Referer/Origin the stream CDN policy-checks).
+  String _resolveServerName = '';
+  int _lineRedirectHops = 0;
+  int _lineLoadStartedAtMs = 0;
+  bool _lineLanded = false;
+  String _lineProviderUrl = '';
   // Per-play identity: the generation comes from the GLOBAL
   // monotonic counter (verificationNextResolveGeneration), never a
   // per-widget field — a fresh resolve widget per play restarted
@@ -7920,9 +8309,72 @@ class _HumanVerificationCatalogViewState
   String get _initialLoadUrl {
     final play = widget.initialPlayUrl;
     if (play != null && verificationIsSourceUrl(widget.config, play)) {
-      return play;
+      return verificationMirrorRewriteUrl(widget.config, _activeSeedUrl, play);
     }
-    return widget.config.url;
+    return _activeSeedUrl;
+  }
+
+  /// Seed address entry currently tries (primary, then mirrors).
+  String get _activeSeedUrl {
+    final seeds = widget.config.seedUrls;
+    return seeds[_mirrorIndex.clamp(0, seeds.length - 1)];
+  }
+
+  bool get _hasMirrors => widget.config.mirrorUrls.isNotEmpty;
+
+  /// Bounded mirror rotation on an entry failure. Returns true
+  /// when the failure was handled here (reload/advance/formal
+  /// failure); false for sources without mirrors, whose entry
+  /// flow stays exactly as before (Jable/supjav untouched).
+  Future<bool> _handleMirrorEntryFailure({
+    required String reason,
+    required bool deterministicLoadError,
+  }) async {
+    if (!_hasMirrors || _verified || _catalogEntryFailed) return false;
+    _mirrorConsecutiveFailures++;
+    final next = verificationMirrorNext(
+      seedCount: widget.config.seedUrls.length,
+      currentIndex: _mirrorIndex,
+      consecutiveFailures: _mirrorConsecutiveFailures,
+      deterministicLoadError: deterministicLoadError,
+    );
+    DiaryService.add(
+      '[VerifyMirror] source=${widget.sourceId} reason=$reason '
+      'seed=${Uri.tryParse(_activeSeedUrl)?.host ?? ''} '
+      'failures=$_mirrorConsecutiveFailures action=${next.action.name}',
+    );
+    switch (next.action) {
+      case VerificationMirrorAction.reloadSame:
+        setState(() => _status = '已攔截廣告跳轉，正在重新載入驗證頁…');
+        await _stopLoading();
+        await _loadUrl(_activeSeedUrl);
+      case VerificationMirrorAction.advance:
+        _mirrorIndex = next.index;
+        _mirrorConsecutiveFailures = 0;
+        _catalogEmptyPolls = 0;
+        setState(
+          () => _status =
+              '目前站台連線失敗，正在切換鏡像站台重新載入…'
+              '（${Uri.tryParse(_activeSeedUrl)?.host ?? ''}）',
+        );
+        await _stopLoading();
+        await _loadUrl(_activeSeedUrl);
+      case VerificationMirrorAction.exhausted:
+        _catalogEntryFailed = true;
+        setState(
+          () => _status =
+              '所有鏡像站台都連線失敗（可能站方 TLS/網路異常），'
+              '請檢查網路後按重試',
+        );
+    }
+    return true;
+  }
+
+  /// Explicit user retry restarts mirror rotation from the
+  /// primary seed; the poll loop itself never resets it.
+  void _resetMirrorRotation() {
+    _mirrorIndex = 0;
+    _mirrorConsecutiveFailures = 0;
   }
 
   @override
@@ -8021,11 +8473,33 @@ class _HumanVerificationCatalogViewState
               // and resolution continues; count + log the attempt.
               _hijackCount++;
               _logResolve(
-                'hijack-blocked stage=$_resolveStage embed=$_embedIndex '
+                'guard-block hijack-blocked stage=$_resolveStage '
+                'embed=$_embedIndex '
+                'server=${_resolveServerName.isEmpty ? '-' : _resolveServerName} '
                 'host=${Uri.tryParse(request.url)?.host ?? ''} '
-                'reason=not-allowlisted',
+                'class=blocked-redirect reason=not-allowlisted',
               );
               return NavigationDecision.prevent;
+            },
+            onWebResourceError: (error) {
+              // Main-frame load/TLS failure on a mirror source
+              // (huaduys www ERR_SSL_PROTOCOL_ERROR, Chen
+              // #2985): deterministic for this seed, rotate to
+              // the next mirror instead of reloading it forever.
+              // Certificate errors are never ignored; the seed
+              // is skipped. Subresource errors never rotate.
+              if (error.isForMainFrame != true || _verified) return;
+              DiaryService.add(
+                '[VerifyMirror] source=${widget.sourceId} '
+                'web-error code=${error.errorCode} '
+                'host=${Uri.tryParse(error.url ?? '')?.host ?? ''}',
+              );
+              unawaited(
+                _handleMirrorEntryFailure(
+                  reason: 'web-resource-error-${error.errorCode}',
+                  deterministicLoadError: true,
+                ),
+              );
             },
             onPageStarted: (_) => unawaited(_injectGuard()),
             onPageFinished: (_) {
@@ -8080,9 +8554,10 @@ class _HumanVerificationCatalogViewState
         }
         _hijackCount++;
         _logResolve(
-          'hijack-url stage=$_resolveStage embed=$_embedIndex '
+          'guard-block hijack-url stage=$_resolveStage embed=$_embedIndex '
+          'server=${_resolveServerName.isEmpty ? '-' : _resolveServerName} '
           'host=${Uri.tryParse(url)?.host ?? ''} '
-          'reason=not-allowlisted',
+          'class=blocked-redirect reason=not-allowlisted',
         );
         unawaited(_stopLoading());
       });
@@ -8205,12 +8680,23 @@ class _HumanVerificationCatalogViewState
     return KeyEventResult.handled;
   }
 
-  Future<void> _loadUrl(String url, {Duration? timeout}) async {
+  Future<void> _loadUrl(
+    String url, {
+    Duration? timeout,
+    String referer = '',
+  }) async {
     final load = () async {
       if (Platform.isWindows) {
         await _winController?.loadUrl(url);
       } else {
-        await _controller?.loadRequest(Uri.parse(url));
+        // The site's player iframe sends the detail page as
+        // Referer; a programmatic top-level load sends none and
+        // the embed zone may refuse it. Windows' plugin exposes
+        // no header API, so it keeps the plain load.
+        await _controller?.loadRequest(
+          Uri.parse(url),
+          headers: referer.isEmpty ? const {} : {'Referer': referer},
+        );
       }
     }();
     if (timeout == null) {
@@ -8438,7 +8924,11 @@ class _HumanVerificationCatalogViewState
   /// keeps resolving; a redirect off-zone stays a hijack and
   /// that line fails over to the next server. Returns true when
   /// [url] may proceed. supjav only — Jable has no embed zone.
-  bool _authorizeEmbedRedirect(String url, {String parentHost = ''}) {
+  bool _authorizeEmbedRedirect(
+    String url, {
+    String parentHost = '',
+    bool viaFetch = false,
+  }) {
     if (widget.sourceId != 'supjav') return false;
     final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
     if (host.isEmpty || verificationIsAdHost(host)) return false;
@@ -8449,17 +8939,57 @@ class _HumanVerificationCatalogViewState
     final parent = parentHost.isNotEmpty
         ? parentHost.toLowerCase()
         : _resolveEmbedHost.toLowerCase();
-    if (parent.isEmpty || !verificationSameEmbedZone(host, parent)) {
+    if (parent.isEmpty) return false;
+    if (verificationSameEmbedZone(host, parent)) {
+      _authorizeEmbedHosts(
+        urls: [url],
+        via: 'embed-redirect',
+        generation: _resolveGeneration,
+        detailUrl: _resolveDetailUrl,
+        parentHost: parent,
+      );
+      return _embedAuthorization.isAuthorized(host);
+    }
+    // Cross-zone provider hop: this SERVER line's supremejav
+    // address redirects to the provider embed. Chain provenance
+    // (parent is the known/authorized line host, hop inside the
+    // line-load window, bounded hops) is the evidence; a landed
+    // page's later off-zone navigation stays a hijack.
+    final parentKnownOrAuthorized =
+        _embedAuthorization.isAuthorized(parent) ||
+        verificationIsKnownEmbedHost(widget.config, parent);
+    if (!verificationSupjavProviderRedirect(
+      sourceId: widget.sourceId,
+      stage: _resolveStage,
+      parentKnownOrAuthorized: parentKnownOrAuthorized,
+      candidateHost: host,
+      hopsUsed: _lineRedirectHops,
+      elapsedSinceLineLoadMs: _lineLoadStartedAtMs == 0
+          ? -1
+          : DateTime.now().millisecondsSinceEpoch - _lineLoadStartedAtMs,
+      landed: _lineLanded,
+      viaFetch: viaFetch,
+    )) {
       return false;
     }
     _authorizeEmbedHosts(
       urls: [url],
-      via: 'embed-redirect',
+      via: 'server-redirect',
       generation: _resolveGeneration,
       detailUrl: _resolveDetailUrl,
       parentHost: parent,
     );
-    return _embedAuthorization.isAuthorized(host);
+    if (!_embedAuthorization.isAuthorized(host)) return false;
+    _lineRedirectHops++;
+    _lineProviderUrl = url;
+    _logResolve(
+      'embed-redirect-authorized server='
+      '${_resolveServerName.isEmpty ? '-' : _resolveServerName} '
+      'stage=$_resolveStage embed=$_embedIndex hop=$_lineRedirectHops '
+      'host=$host slug=${verificationDetailSlug(_resolveDetailUrl)} '
+      'gen=$_resolveGeneration',
+    );
+    return true;
   }
 
   /// Guard-script reports: a stream captured the instant it appeared
@@ -8779,8 +9309,10 @@ class _HumanVerificationCatalogViewState
       final key = '${value['what']}:${value['host']}';
       if (_loggedBlocked.add(key)) {
         _logResolve(
-          'blocked stage=$_resolveStage embed=$_embedIndex '
-          'what=${value['what']} host=${value['host']}',
+          'guard-block blocked stage=$_resolveStage embed=$_embedIndex '
+          'server=${_resolveServerName.isEmpty ? '-' : _resolveServerName} '
+          'what=${value['what']} host=${value['host']} '
+          'class=blocked-redirect',
         );
       }
     }
@@ -8926,8 +9458,16 @@ class _HumanVerificationCatalogViewState
     if (widget.sourceId == 'getav') {
       final diag = data?['posterDiag'];
       final withCover = cards.where((c) => c.cover.isNotEmpty).length;
+      // Route rides the signature so a 無碼-only failure is
+      // attributable per category, and the ladder separates
+      // localImgs=0 (RSC shape/timing) from ids=0 (slug
+      // shape) from bySlug=0 (pairing window) from matched=0
+      // (card-slug mismatch) from withCover=0 (Dart filter).
+      final route = Uri.tryParse(base)?.path ?? '';
       final signature =
+          'route=$route '
           'ids=${diag is Map ? diag['ids'] : '-'} '
+          'cardSlugs=${diag is Map ? diag['cardSlugs'] : '-'} '
           'localImgs=${diag is Map ? diag['localImgs'] : '-'} '
           'bySlug=${diag is Map ? diag['bySlug'] : '-'} '
           'matched=${diag is Map ? diag['matched'] : '-'} '
@@ -9511,12 +10051,12 @@ class _HumanVerificationCatalogViewState
       final pairs = <(String, String)>[];
       if (Platform.isWindows) {
         final cookies =
-            await _winController?.getCookies(widget.config.url) ??
+            await _winController?.getCookies(_activeSeedUrl) ??
             const <win_webview.WebviewCookie>[];
         pairs.addAll([for (final c in cookies) (c.name, c.value)]);
       } else {
         final cookies = await WebViewCookieManager().getCookies(
-          domain: Uri.parse(widget.config.url),
+          domain: Uri.parse(_activeSeedUrl),
         );
         pairs.addAll([for (final c in cookies) (c.name, c.value)]);
       }
@@ -9576,8 +10116,18 @@ class _HumanVerificationCatalogViewState
         !verificationIsSourceUrl(widget.config, pageUrl) &&
         pageUrl != 'about:blank') {
       // Ad hijack during verification/catalog load: abort and return to
-      // the source page instead of leaving the ad on screen.
+      // the source page instead of leaving the ad on screen. A
+      // WebView TLS error page also lands here (its URL is not a
+      // source URL); mirror sources rotate seeds boundedly
+      // instead of reloading the broken seed every poll
+      // (huaduys www ERR_SSL_PROTOCOL_ERROR loop, Chen #2985).
       _hijackCount++;
+      if (await _handleMirrorEntryFailure(
+        reason: 'hijack-or-error-page',
+        deterministicLoadError: false,
+      )) {
+        return;
+      }
       await _stopLoading();
       setState(() => _status = '已攔截廣告跳轉，正在重新載入驗證頁…');
       await _loadUrl(widget.config.url);
@@ -9633,6 +10183,16 @@ class _HumanVerificationCatalogViewState
         setState(() => _status = '驗證頁已載入但讀不到作品，正在等待頁面完成…');
         return;
       case VerificationCatalogEntry.failed:
+        // A seed that loads but never yields works (blank/error
+        // page on a dead mirror) rotates to the next mirror;
+        // only exhausting every seed fails formally.
+        if (_hasMirrors &&
+            await _handleMirrorEntryFailure(
+              reason: 'entry-empty-polls',
+              deterministicLoadError: true,
+            )) {
+          return;
+        }
         // Bounded wait exhausted: formal error, no infinite
         // polling. Raw vs filtered counts in the log tell a
         // selector miss apart from an empty page.
@@ -9653,8 +10213,8 @@ class _HumanVerificationCatalogViewState
       _verified = true;
       _applySiteCategories(data);
       _cards = items;
-      _catalogBaseUrl = widget.config.url;
-      _catalogCurrentUrl = pageUrl.isNotEmpty ? pageUrl : widget.config.url;
+      _catalogBaseUrl = _activeSeedUrl;
+      _catalogCurrentUrl = pageUrl.isNotEmpty ? pageUrl : _activeSeedUrl;
       _catalogNextUrl = _nextFromExtraction(data, 1);
       _catalogPage = 1;
       _hasMore = _hasMoreFromExtraction(data, items.length, _catalogNextUrl, 1);
@@ -9688,6 +10248,9 @@ class _HumanVerificationCatalogViewState
     if (widget.sourceId == 'huaduys') {
       url = verificationHuaduysListingUrl(url);
     }
+    // Category/search/filter addresses seed on the primary
+    // mirror; load them on whichever mirror actually answered.
+    url = verificationMirrorRewriteUrl(widget.config, _activeSeedUrl, url);
     final generation = ++_catalogNavGeneration;
     // Previous listing snapshot: a zero-result / timed-out
     // category load keeps the catalog on screen instead of
@@ -10611,11 +11174,21 @@ class _HumanVerificationCatalogViewState
     _capturedStreamServerAjax = false;
 
     _capturedStreamAtMs = 0;
+    // Provider redirect-chain state for this line load: the
+    // supremejav address 302s cross-zone to the provider, and
+    // only hops inside this window may authorize that host.
+    if (widget.sourceId == 'supjav') {
+      _lineRedirectHops = 0;
+      _lineLanded = false;
+      _lineProviderUrl = '';
+      _lineLoadStartedAtMs = DateTime.now().millisecondsSinceEpoch;
+    }
     await _loadUrl(
       embed,
       timeout: budgetMs == null
           ? null
           : Duration(milliseconds: budgetMs < 8000 ? budgetMs : 8000),
+      referer: widget.sourceId == 'supjav' ? _resolveDetailUrl : '',
     );
     var challengeRevealed = false;
     var result = 'timeout';
@@ -10638,8 +11211,9 @@ class _HumanVerificationCatalogViewState
         final opened = await _openPlayer(
           card,
           _capturedStream!,
-          embed,
+          _lineProviderUrl.isNotEmpty ? _lineProviderUrl : embed,
           probeHeaders: widget.sourceId == 'javrate',
+          boundStream: widget.sourceId == 'javrate',
         );
         if (opened || widget.sourceId != 'javrate') return 'played';
         _logResolve(
@@ -10708,9 +11282,10 @@ class _HumanVerificationCatalogViewState
           setState(() => _showWebView = false);
         }
         _logResolve(
-          'hijack-navigate embed=$index '
-          'host=${Uri.tryParse(pageUrl)?.host ?? ''} '
-          'reason=not-allowlisted',
+          'guard-block hijack-navigate embed=$index '
+          'server=${serverName.isEmpty ? '-' : serverName} '
+          'stage=navigate host=${Uri.tryParse(pageUrl)?.host ?? ''} '
+          'class=blocked-redirect reason=not-allowlisted',
         );
         _logEmbedBlocked(pageUrl);
         result = 'hijack';
@@ -10727,17 +11302,28 @@ class _HumanVerificationCatalogViewState
               _embedAuthorization.isAuthorized(landedHost) ||
               verificationIsKnownEmbedHost(widget.config, landedHost));
       if (landed && landedTick < 0) landedTick = inner;
+      if (landed && widget.sourceId == 'supjav') {
+        _lineLanded = true;
+        // The provider page actually landed is the Referer/
+        // Origin its stream CDN policy-checks, not the
+        // supremejav redirector address that named the line.
+        if (landedHost != _resolveEmbedHost.toLowerCase()) {
+          _lineProviderUrl = pageUrl;
+        }
+      }
       final streams = landed ? _streamsFromFetched(data) : const <String>[];
       if (streams.isNotEmpty) {
         // javrate: try ranked player-page streams in order
-        // until one proves playlist+segment; a stream that
-        // fails probing fails this line, never opens mpv.
+        // until one proves playlist+segment (or opens as a
+        // bound stream on inconclusive probe failure); a
+        // definitive probe failure fails this line.
         for (final stream in verificationRankedStreams(streams)) {
           final opened = await _openPlayer(
             card,
             stream,
-            embed,
+            _lineProviderUrl.isNotEmpty ? _lineProviderUrl : embed,
             probeHeaders: widget.sourceId == 'javrate',
+            boundStream: widget.sourceId == 'javrate',
           );
           if (opened || widget.sourceId != 'javrate') return 'played';
         }
@@ -10961,13 +11547,13 @@ class _HumanVerificationCatalogViewState
     // platform load that never answers must fail the stage and
     // move on, not stick at 正在解析播放串流 (Chen 2026-12-22).
     Future<void> loadResolveUrl(String url) => _loadUrl(
-      url,
+      verificationMirrorRewriteUrl(widget.config, _activeSeedUrl, url),
       timeout: widget.sourceId == 'supjav' ? const Duration(seconds: 8) : null,
     );
     final resolveSlug =
-        Uri.tryParse(
-          card.url,
-        )?.pathSegments.where((e) => e.isNotEmpty).lastOrNull ??
+        Uri.tryParse(card.url)?.pathSegments
+            .where((e) => e.isNotEmpty)
+            .lastOrNull ??
         '';
     try {
       if (!alreadyLoaded) {
@@ -11527,13 +12113,19 @@ class _HumanVerificationCatalogViewState
                 final opened = await _openPlayer(
                   card,
                   _capturedStream!,
-                  referer,
+                  widget.sourceId == 'javrate'
+                      ? verificationJavrateStreamReferer(
+                          detailUrl: referer,
+                          lines: [...frames, ..._capturedEmbedLines],
+                        )
+                      : referer,
                   probeHeaders: widget.sourceId == 'javrate',
+                  boundStream: _capturedStreamBound,
                 );
                 if (opened || widget.sourceId != 'javrate') return;
-                // Bound capture proved unplayable under every
-                // header variant: try the collected player
-                // lines next, never hand mpv the invalid URL.
+                // Definitive probe failure (gone / throttled /
+                // no segment): try the collected player lines
+                // next instead of handing mpv a dead address.
                 javrateProbeFailed = true;
                 _logResolve(
                   'javrate-chain stage=bound-capture '
@@ -11703,8 +12295,17 @@ class _HumanVerificationCatalogViewState
                         _capturedStream != null
                     ? _capturedStream!
                     : verificationRankedStreams(streams).first,
-                detailUrl,
+                widget.sourceId == 'javrate' && _capturedStreamBound
+                    ? verificationJavrateStreamReferer(
+                        detailUrl: detailUrl,
+                        lines: [...frames, ..._capturedEmbedLines],
+                      )
+                    : detailUrl,
                 probeHeaders: widget.sourceId == 'javrate',
+                boundStream:
+                    widget.sourceId == 'javrate' &&
+                    _capturedStreamBound &&
+                    _capturedStream != null,
               );
               if (opened || widget.sourceId != 'javrate') return;
               javrateProbeFailed = true;
@@ -11762,6 +12363,20 @@ class _HumanVerificationCatalogViewState
               generation: _resolveGeneration,
               detailUrl: detailUrl,
             );
+            if (widget.sourceId == 'supjav') {
+              // The button's data-link token names its line
+              // deterministically (supremejav redirector), even
+              // when the click handler never produced an iframe
+              // the poll could collect. Bound to this detail
+              // page's slug+generation like the click's frame.
+              final constructed = verificationSupjavServerLineUrl(
+                button.name,
+                button.dataLink,
+              );
+              if (constructed.isNotEmpty) {
+                addFrame(constructed, button.name);
+              }
+            }
             for (final url in button.embedUrls) {
               // The button's own data-* names its line: attribute
               // it to this SERVER before it can join the queue.
@@ -11783,6 +12398,7 @@ class _HumanVerificationCatalogViewState
                 selected: button.selected,
                 embedUrls: button.embedUrls,
                 embedHosts: button.embedHosts,
+                dataLink: button.dataLink,
               );
             } else if (servers.length < maxVerificationEmbedLines) {
               servers.add(button);
@@ -12040,11 +12656,18 @@ class _HumanVerificationCatalogViewState
               '${serverDiag()}',
             );
           }
+          final hasConstructedLine =
+              widget.sourceId == 'supjav' &&
+              frames.any((f) => lineServers[f] == awaiting.name);
           if (verificationServerWaitDone(
-            waitPolls: awaitingWaitPolls,
-            newLines: newLines,
-            settlePolls: awaitingSettlePolls,
-          )) {
+                waitPolls: awaitingWaitPolls,
+                newLines: newLines,
+                settlePolls: awaitingSettlePolls,
+              ) ||
+              // The data-link line is already queued for this
+              // SERVER; a brief wait for the click's own frame
+              // is enough, the full wait only burns detail budget.
+              (hasConstructedLine && awaitingWaitPolls >= 3)) {
             _logResolve(
               'detail-server-done clicked=${awaiting.name} '
               'result=${newLines > 0 ? 'line' : 'timeout'} '
@@ -12266,6 +12889,13 @@ class _HumanVerificationCatalogViewState
         }
         final embed = frames[index];
         final serverName = lineServers[embed] ?? '';
+        _resolveServerName = serverName;
+        if (widget.sourceId == 'supjav') {
+          _lineRedirectHops = 0;
+          _lineLanded = false;
+          _lineProviderUrl = '';
+          _lineLoadStartedAtMs = DateTime.now().millisecondsSinceEpoch;
+        }
         final lineStartedAtMs = DateTime.now().millisecondsSinceEpoch;
         int lineElapsedMs() =>
             DateTime.now().millisecondsSinceEpoch - lineStartedAtMs;
@@ -12419,6 +13049,7 @@ class _HumanVerificationCatalogViewState
             _capturedStream!,
             embed,
             probeHeaders: widget.sourceId == 'javrate',
+            boundStream: widget.sourceId == 'javrate',
           );
           if (opened || widget.sourceId != 'javrate') return;
           javrateProbeFailed = true;
@@ -12454,6 +13085,7 @@ class _HumanVerificationCatalogViewState
               _capturedStream!,
               embed,
               probeHeaders: widget.sourceId == 'javrate',
+              boundStream: widget.sourceId == 'javrate',
             );
             if (opened || widget.sourceId != 'javrate') return;
             javrateProbeFailed = true;
@@ -12502,6 +13134,7 @@ class _HumanVerificationCatalogViewState
               _capturedStream!,
               embed,
               probeHeaders: widget.sourceId == 'javrate',
+              boundStream: widget.sourceId == 'javrate',
             );
             if (opened || widget.sourceId != 'javrate') return;
             javrateProbeFailed = true;
@@ -12540,15 +13173,17 @@ class _HumanVerificationCatalogViewState
               !_authorizeEmbedRedirect(
                 finalUrl,
                 parentHost: Uri.tryParse(embed)?.host ?? '',
+                viaFetch: true,
               )) {
             // Embed server itself redirects off-zone (ad host):
             // navigating would be hijacked too — this line fails
             // and the next server line is tried.
             _hijackCount++;
             _logResolve(
-              'hijack-fetch-redirect embed=$index '
-              'host=${Uri.tryParse(finalUrl)?.host ?? ''} '
-              'reason=not-allowlisted',
+              'guard-block hijack-fetch-redirect embed=$index '
+              'server=${serverName.isEmpty ? '-' : serverName} '
+              'stage=fetch host=${Uri.tryParse(finalUrl)?.host ?? ''} '
+              'class=blocked-redirect reason=not-allowlisted',
             );
             _logEmbedBlocked(finalUrl, count: false);
             result = 'redirect';
@@ -12558,8 +13193,9 @@ class _HumanVerificationCatalogViewState
               final opened = await _openPlayer(
                 card,
                 stream,
-                embed,
+                _lineProviderUrl.isNotEmpty ? _lineProviderUrl : embed,
                 probeHeaders: widget.sourceId == 'javrate',
+                boundStream: widget.sourceId == 'javrate',
               );
               if (opened || widget.sourceId != 'javrate') return;
             }
@@ -12673,7 +13309,10 @@ class _HumanVerificationCatalogViewState
         // address gets one probed chance (the session may
         // have warmed by visiting the player page), with the
         // player line as Referer when one was collected.
-        final heldReferer = frames.isNotEmpty ? frames.first : detailUrl;
+        final heldReferer = verificationJavrateStreamReferer(
+          detailUrl: detailUrl,
+          lines: verificationJavrateLineOrder(frames),
+        );
         _logResolve(
           'javrate-chain stage=held-fallback '
           'refererHost=${Uri.tryParse(heldReferer)?.host ?? ''} '
@@ -12746,9 +13385,8 @@ class _HumanVerificationCatalogViewState
       // is revoked, in Dart and in the page-side guard mirror.
       _embedAuthorization.revoke();
       unawaited(
-        _runJs(
-          verificationAuthorizedEmbedHostsScript(const {}),
-        ).catchError((_) => null),
+        _runJs(verificationAuthorizedEmbedHostsScript(const {}))
+            .catchError((_) => null),
       );
       if (mounted) {
         setState(() {
@@ -12828,16 +13466,6 @@ class _HumanVerificationCatalogViewState
     }
   }
 
-  /// Probe javrate's held DOM playlist address with each
-  /// header variant (verificationJavrateHeaderVariants) and
-  /// return the first set the stream host answers with a
-  /// real playlist. Only used when activation produced no
-  /// bound capture — that address already answered mpv 403
-  /// with the old headers (Chen 2026-12-21), so probing it
-  /// risks nothing and follows the CDN's actual policy.
-  /// Statuses only are logged, never the address. Null when
-  /// every variant fails; the caller still opens with the
-  /// browser-like set.
   /// WebView session cookie header for [urls]' hosts,
   /// device-local only: handed to the DTV player's stream
   /// plan so mpv presents the identity the browser player
@@ -13018,39 +13646,46 @@ class _HumanVerificationCatalogViewState
     return (ok: reason == 'ok', reason: reason);
   }
 
-  Future<Map<String, String>?> _probeJavrateHeaders(
+  /// Probe [stream] with each header variant and return the
+  /// first set that proves playlist+segment (or a direct
+  /// media body), plus every variant's failure class for
+  /// the bound-stream disposition. The probe mirrors what
+  /// the embed player and mpv actually do, because each
+  /// divergence made it stricter than both (Chen #2985):
+  /// Accept: */* on every variant, relative variant/segment
+  /// lines resolved against the post-redirect address,
+  /// Set-Cookie from the playlist replayed to variant and
+  /// segment, a plain segment GET (a Range: bytes=0-0 probe
+  /// earns 416/403 from CDNs that serve mpv's GET), HLS
+  /// sniffed from the body not the address shape, and up to
+  /// three master variants tried. A 429 stops probing at
+  /// once — a throttled route is switched, not retried
+  /// harder. Statuses/stage/class only are logged.
+  Future<({Map<String, String>? headers, List<String> classes})>
+  _probeJavrateHeaders(
     String stream,
     String referer,
     String userAgent, {
     String cookieHeader = '',
+    bool boundStream = false,
   }) async {
     final uri = Uri.tryParse(stream);
-    if (uri == null || !uri.hasScheme) return null;
+    if (uri == null || !uri.hasScheme) {
+      return (headers: null, classes: const ['network']);
+    }
     final variants = verificationJavrateHeaderVariants(
       referer: referer,
       userAgent: userAgent,
       cookieHeader: cookieHeader,
     );
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
-    // Whole-probe budget: five variants x playlist/variant/
-    // segment at 4s each could stall a line for ~a minute.
-    // 12s total, then this line fails and the next is tried.
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    // Whole-probe budget across variants; then this line
+    // fails (or a bound stream opens unprobed) instead of
+    // stalling resolution for a minute.
     final probeWatch = Stopwatch()..start();
-    const probeBudget = Duration(seconds: 12);
+    const probeBudget = Duration(seconds: 15);
     bool probeExpired() => probeWatch.elapsed > probeBudget;
-    // Bounded read: a playlist is small; never pull a whole
-    // media file through the probe.
-    Future<String> readBounded(HttpClientResponse response) async {
-      final buffer = StringBuffer();
-      await for (final chunk
-          in response
-              .transform(utf8.decoder)
-              .timeout(const Duration(seconds: 3))) {
-        buffer.write(chunk);
-        if (buffer.length > 65536) break;
-      }
-      return buffer.toString();
-    }
+    final classes = <String>[];
 
     try {
       for (var i = 0; i < variants.length; i++) {
@@ -13061,97 +13696,174 @@ class _HumanVerificationCatalogViewState
           );
           break;
         }
+        var stage = 'playlist';
         var status = 0;
         var segmentStatus = 0;
-        var playlist = false;
-        try {
+        var kind = 'unknown';
+        var errorKind = '';
+        // Cookie state for this variant: the harvested
+        // session cookie, then whatever the playlist/variant
+        // responses set, replayed exactly as the browser
+        // and ffmpeg replay it.
+        var cookie = variants[i]['Cookie'] ?? '';
+        Map<String, String> currentHeaders() => {
+          ...variants[i],
+          if (cookie.isNotEmpty) 'Cookie': cookie,
+        };
+        // One GET; returns status, bounded body ('' for a
+        // segment, whose body is never pulled), the final
+        // post-redirect address and the content type.
+        Future<({int status, String body, String finalUrl, String contentType})>
+        fetch(String url, {bool segment = false}) async {
           final request = await client
-              .getUrl(uri)
-              .timeout(const Duration(seconds: 3));
-          variants[i].forEach(request.headers.set);
+              .getUrl(Uri.parse(url))
+              .timeout(const Duration(seconds: 5));
+          currentHeaders().forEach(request.headers.set);
           final response = await request.close().timeout(
-            const Duration(seconds: 3),
+            const Duration(seconds: 5),
           );
-          status = response.statusCode;
-          if (!stream.toLowerCase().contains('.m3u8')) {
-            playlist = true;
+          cookie = verificationMergeCookieHeader(
+            cookie,
+            response.headers['set-cookie'] ?? const [],
+          );
+          final finalUrl = verificationProbeFinalUrl(
+            url,
+            response.redirects.map((r) => r.location.toString()),
+          );
+          final contentType = response.headers.contentType?.mimeType ?? '';
+          if (segment) {
             await response.listen((_) {}).cancel();
-          } else {
-            final body = await readBounded(response);
-            playlist = body.contains('#EXTM3U');
-            // Prove a segment answers too: javrate's playlist
-            // opened while segments 403'd (session/header
-            // mismatch), so playlist-only probing chose the
-            // failing variant. A master playlist carries no
-            // segment itself — follow its first variant one
-            // hop (same header set) before judging, or the
-            // segment proof silently never ran.
-            var segment = verificationFirstSegmentUrl(body, stream);
-            if (playlist && segment.isEmpty) {
-              final variant = verificationFirstVariantUrl(body, stream);
-              if (variant.isNotEmpty) {
-                final varRequest = await client
-                    .getUrl(Uri.parse(variant))
-                    .timeout(const Duration(seconds: 3));
-                variants[i].forEach(varRequest.headers.set);
-                final varResponse = await varRequest.close().timeout(
-                  const Duration(seconds: 3),
+            return (
+              status: response.statusCode,
+              body: '',
+              finalUrl: finalUrl,
+              contentType: contentType,
+            );
+          }
+          // Bounded byte read, latin1-decoded: a playlist is
+          // ASCII, and a direct-media or challenge body must
+          // not throw the probe into a masked status=0 the
+          // way utf8 decoding binary bytes did.
+          final bytes = <int>[];
+          await for (final chunk in response.timeout(
+            const Duration(seconds: 5),
+          )) {
+            bytes.addAll(chunk);
+            if (bytes.length > 65536) break;
+          }
+          return (
+            status: response.statusCode,
+            body: latin1.decode(bytes, allowInvalid: true),
+            finalUrl: finalUrl,
+            contentType: contentType,
+          );
+        }
+
+        var accepted = false;
+        try {
+          final playlist = await fetch(stream);
+          status = playlist.status;
+          if (status >= 200 && status < 300) {
+            kind = verificationStreamBodyKind(
+              playlist.body,
+              playlist.contentType,
+              playlist.finalUrl,
+            );
+            if (kind == 'direct') {
+              accepted = verificationJavrateProbeAccepts(
+                status: status,
+                playlist: true,
+                segmentStatus: 0,
+                isHls: false,
+              );
+            } else if (kind == 'hls') {
+              // Media playlist: its own first segment. Master:
+              // up to three variants, each owing a segment.
+              final variantUrls = verificationVariantUrls(
+                playlist.body,
+                playlist.finalUrl,
+              );
+              // Prove one media playlist's first segment;
+              // false keeps trying the next master variant,
+              // as mpv selects its own variant rather than
+              // dying on the first listed one.
+              Future<bool> proveSegment(String body, String url) async {
+                final segment = verificationFirstSegmentUrl(body, url);
+                if (segment.isEmpty) return false;
+                stage = 'segment';
+                final seg = await fetch(segment, segment: true);
+                segmentStatus = seg.status;
+                return verificationJavrateProbeAccepts(
+                  status: status,
+                  playlist: true,
+                  segmentStatus: segmentStatus,
+                  isHls: true,
                 );
-                if (varResponse.statusCode < 200 ||
-                    varResponse.statusCode >= 300) {
-                  segmentStatus = varResponse.statusCode;
-                  await varResponse.listen((_) {}).cancel();
-                } else {
-                  final variantBody = await readBounded(varResponse);
-                  segment = verificationFirstSegmentUrl(variantBody, variant);
-                  if (!variantBody.contains('#EXTM3U') || segment.isEmpty) {
-                    // Variant answer is not a media playlist:
-                    // this header set proved nothing playable.
-                    playlist = false;
+              }
+
+              if (variantUrls.isEmpty) {
+                accepted = await proveSegment(
+                  playlist.body,
+                  playlist.finalUrl,
+                );
+              } else {
+                for (final variantUrl in variantUrls.take(3)) {
+                  stage = 'variant';
+                  final variant = await fetch(variantUrl);
+                  segmentStatus = variant.status;
+                  if (variant.status < 200 || variant.status >= 300) {
+                    continue;
                   }
+                  if (!variant.body.contains('#EXTM3U')) continue;
+                  accepted = await proveSegment(
+                    variant.body,
+                    variant.finalUrl,
+                  );
+                  if (accepted) break;
                 }
               }
             }
-            if (playlist && segment.isNotEmpty) {
-              final segRequest = await client
-                  .getUrl(Uri.parse(segment))
-                  .timeout(const Duration(seconds: 3));
-              variants[i].forEach(segRequest.headers.set);
-              segRequest.headers.set('Range', 'bytes=0-0');
-              final segResponse = await segRequest.close().timeout(
-                const Duration(seconds: 3),
-              );
-              segmentStatus = segResponse.statusCode;
-              await segResponse.listen((_) {}).cancel();
-            }
           }
+        } on TimeoutException {
+          // Preserve the statuses already proven; the old
+          // catch reset status to 0 and masked which stage
+          // actually timed out.
+          errorKind = 'timeout';
         } catch (_) {
-          status = 0;
+          errorKind = 'network';
         }
+        final failureClass = accepted
+            ? 'ok'
+            : verificationJavrateProbeClass(
+                stage: stage,
+                status: status,
+                segmentStatus: segmentStatus,
+                kind: kind,
+                errorKind: errorKind,
+              );
         _logResolve(
           'header-probe source=${widget.sourceId} variant=$i '
-          'status=$status segment=$segmentStatus playlist=$playlist '
+          'stage=$stage class=$failureClass kind=$kind '
+          'status=$status segment=$segmentStatus '
+          'bound=$boundStream '
           'streamHost=${uri.host} '
           'refererHost=${Uri.tryParse(referer)?.host ?? ''} '
           'elapsedMs=${probeWatch.elapsedMilliseconds}',
         );
-        if (verificationJavrateProbeAccepts(
-          status: status,
-          playlist: playlist,
-          segmentStatus: segmentStatus,
-          isHls: stream.toLowerCase().contains('.m3u8'),
-        )) {
+        if (accepted) {
           _logResolve(
             'javrate-chain stage=probe result=accepted variant=$i '
             'streamHost=${uri.host}',
           );
-          return variants[i];
+          return (headers: currentHeaders(), classes: classes);
         }
+        classes.add(failureClass);
+        if (failureClass == 'rate-limited') break;
       }
     } finally {
       client.close(force: true);
     }
-    return null;
+    return (headers: null, classes: classes);
   }
 
   /// Opens the DTV player; false when nothing was opened
@@ -13164,6 +13876,10 @@ class _HumanVerificationCatalogViewState
     String stream,
     String referer, {
     bool probeHeaders = false,
+    // Provenance-bound to this title (v2-player line /
+    // activation capture): only such a stream may open
+    // when the Dart probe's failure is inconclusive.
+    bool boundStream = false,
   }) async {
     if (!mounted) return false;
     // A superseded resolve never opens the player: its capture
@@ -13193,6 +13909,7 @@ class _HumanVerificationCatalogViewState
     // UA, not the registry's Chrome string — WebView2's UA
     // differs), with browser-like cross-origin headers.
     var userAgent = supjavVerificationUserAgent;
+    var uaSource = 'fallback';
     if (widget.sourceId != 'jable') {
       try {
         final raw = await _runJs(
@@ -13200,7 +13917,10 @@ class _HumanVerificationCatalogViewState
           timeout: _supjavJsTimeout,
         );
         final ua = '${raw ?? ''}'.replaceAll('"', '').trim();
-        if (ua.startsWith('Mozilla/')) userAgent = ua;
+        if (ua.startsWith('Mozilla/')) {
+          userAgent = ua;
+          uaSource = 'webview';
+        }
       } catch (_) {}
     }
     var headers = verificationPlaybackHeaders(
@@ -13230,11 +13950,14 @@ class _HumanVerificationCatalogViewState
     // cookie/UA/Referer/Origin or segment CDNs 403.
     var cookieHeader = '';
     if (widget.sourceId != 'jable') {
-      final cookieFuture = _sessionCookieHeader([
-        referer,
-        widget.config.url,
-        stream,
-      ]);
+      // javrate: stream-host cookies first — same-name
+      // cookies from the player/detail hosts must not shadow
+      // the CDN's own session cookie in the merged header.
+      final cookieFuture = _sessionCookieHeader(
+        widget.sourceId == 'javrate'
+            ? [stream, referer, widget.config.url]
+            : [referer, widget.config.url, stream],
+      );
       cookieHeader = widget.sourceId == 'supjav'
           ? await cookieFuture.timeout(
               const Duration(seconds: 3),
@@ -13251,16 +13974,42 @@ class _HumanVerificationCatalogViewState
         referer,
         userAgent,
         cookieHeader: cookieHeader,
+        boundStream: boundStream,
       );
-      if (probed == null) {
+      if (probed.headers == null) {
+        final disposition = verificationJavrateProbeDisposition(
+          bound: boundStream,
+          classes: probed.classes,
+        );
+        if (disposition != 'open-bound-unprobed') {
+          _logResolve(
+            'javrate-chain stage=probe result=failed '
+            'bound=$boundStream classes=${probed.classes.join(',')} '
+            'uaSource=$uaSource '
+            'streamHost=${Uri.tryParse(stream)?.host ?? ''} '
+            'refererHost=${Uri.tryParse(referer)?.host ?? ''}',
+          );
+          return false;
+        }
+        // Bound stream, inconclusive Dart-probe failure
+        // (forbidden / not-hls / timeout / network / 5xx):
+        // the probe's stack is stricter than mpv's, so mpv
+        // judges with the browser-like header set instead
+        // of the gate guaranteeing failure (Chen #2985).
         _logResolve(
-          'javrate-chain stage=probe result=failed '
+          'javrate-chain stage=probe result=bound-unprobed-open '
+          'classes=${probed.classes.join(',')} uaSource=$uaSource '
           'streamHost=${Uri.tryParse(stream)?.host ?? ''} '
           'refererHost=${Uri.tryParse(referer)?.host ?? ''}',
         );
-        return false;
+        headers = verificationJavrateHeaderVariants(
+          referer: referer,
+          userAgent: userAgent,
+          cookieHeader: cookieHeader,
+        ).first;
+      } else {
+        headers = probed.headers!;
       }
-      headers = probed;
     }
     if (!mounted || _resolveStale) return false;
     final drama = Drama(
@@ -13374,7 +14123,7 @@ class _HumanVerificationCatalogViewState
                         _catalogEmptyPolls = 0;
                         _status = '重新載入目錄…';
                       });
-                      unawaited(_loadUrl(widget.config.url));
+                      unawaited(_loadUrl(_activeSeedUrl));
                     },
                     child: const Text('重新載入'),
                   ),
@@ -13385,9 +14134,10 @@ class _HumanVerificationCatalogViewState
                       setState(() {
                         _catalogEntryFailed = false;
                         _catalogEmptyPolls = 0;
+                        _resetMirrorRotation();
                         _status = '重新載入目錄…';
                       });
-                      unawaited(_loadUrl(widget.config.url));
+                      unawaited(_loadUrl(_activeSeedUrl));
                     },
                     child: const Text('重試'),
                   ),
@@ -13487,9 +14237,10 @@ class _HumanVerificationCatalogViewState
                                     onPressed: () {
                                       setState(() {
                                         _loadTimedOut = false;
+                                        _resetMirrorRotation();
                                         _status = '正在重新載入驗證頁…';
                                       });
-                                      unawaited(_loadUrl(widget.config.url));
+                                      unawaited(_loadUrl(_activeSeedUrl));
                                     },
                                     icon: const Icon(Icons.refresh_rounded),
                                     label: const Text('重新載入'),

@@ -209,7 +209,11 @@ func canonicalProviderSource(source string) string {
 		return source5lxtv
 	case "javrate", "javrate.com", "www.javrate.com":
 		return sourceJavrate
-	case "huaduys", "huaduys.vip", "www.huaduys.vip", "skbf.huaduys.vip":
+	case "huaduys", "huaduys.org", "www.huaduys.org", "rb.huaduys.org",
+		"long.huaduys.org", "ww.huaduys.org", "rb1.huaduys.org",
+		"rb2.huaduys.org", "rb3.huaduys.org", "huaduys.vip",
+		"www.huaduys.vip", "skbf.huaduys.vip", "huaduys.com",
+		"www.huaduys.com":
 		return sourceHuaduys
 	case "xo", "xojav.tv", "www.xojav.tv":
 		return sourceXO

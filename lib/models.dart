@@ -446,6 +446,9 @@ bool isPlaceholderCoverUrl(String value) {
     'noimage',
     'default-cover',
     'default_cover',
+    'no-cover',
+    'no_cover',
+    'nocover',
     'loading',
     'spacer',
     'transparent',
@@ -1151,13 +1154,23 @@ class Drama {
       fresh.source.isEmpty ? source : fresh.source,
       fresh.category,
     );
+    // XMOREX: fresh cover is authoritative; the previous
+    // cover/candidates never resurrect. An empty fresh cover is
+    // poster binding dropping unprovable/shared artwork —
+    // refilling from the persisted cache undid the bind (#2985).
+    final xmorexAuthoritative =
+        (fresh.source.isEmpty ? source : fresh.source) == 'xmorex' ||
+        source == 'xmorex';
     final mergedCoverCandidates = <String>[];
     final seenCoverCandidates = <String>{};
     for (final candidate in [
       ...fresh.coverCandidates,
-      if (fresh.cover.isNotEmpty && cover.isNotEmpty && cover != fresh.cover)
+      if (!xmorexAuthoritative &&
+          fresh.cover.isNotEmpty &&
+          cover.isNotEmpty &&
+          cover != fresh.cover)
         cover,
-      ...coverCandidates,
+      if (!xmorexAuthoritative) ...coverCandidates,
     ]) {
       final normalized = candidate.trim();
       if (normalized.isNotEmpty &&
@@ -1218,7 +1231,9 @@ class Drama {
       description: fresh.description.isEmpty ? description : fresh.description,
       // A placeholder/logo copy (stale 全部 cache) must never
       // overwrite the real poster fetched under another category.
-      cover: fresh.cover.isEmpty || isPlaceholderCoverUrl(fresh.cover)
+      cover: xmorexAuthoritative
+          ? (isPlaceholderCoverUrl(fresh.cover) ? '' : fresh.cover)
+          : fresh.cover.isEmpty || isPlaceholderCoverUrl(fresh.cover)
           ? (isPlaceholderCoverUrl(cover) ? '' : cover)
           : fresh.cover,
       coverCandidates: mergedCoverCandidates,

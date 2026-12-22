@@ -100,9 +100,33 @@ func (d *Downloader) fetchGenericSeriesSeasons(
 			})
 		}
 	}
+	// gimyai: the detail page's own poster rails carry sibling
+	// season links; seed candidates from there so season chips
+	// do not depend solely on the unproven search shape (Chen
+	// #2985: 系列季沒出現）. A detail fetch failure only loses
+	// the seed, search still runs.
+	var detailCandidates []Drama
+	if source == sourceGimyAI {
+		if _, sourceID, valid := splitProviderDramaID(current.ID); valid {
+			detailCtx, cancelDetail := context.WithTimeout(ctx, 20*time.Second)
+			body, detailErr := d.fetchGeneralNewText(detailCtx, source,
+				generalNewDetailURL(source, sourceID),
+				generalNewBaseURL(source)+"/")
+			cancelDetail()
+			if detailErr == nil {
+				detailCandidates = parseGimyDetailSeriesCandidates(body)
+			}
+			d.recordDiagnostic(diagnosticEvent{
+				Level: "info", Event: "series.seasons", Source: source,
+				Message: fmt.Sprintf(
+					"stage=detail_candidates count=%d err=%v",
+					len(detailCandidates), detailErr != nil),
+			})
+		}
+	}
 	seasons, err := fetchGenericSeriesSeasonsMode(
 		ctx, current, d.seriesSeasonSearch(source), d.seriesSeasonDetailCount(source),
-		degrade, onSearchError,
+		degrade, onSearchError, detailCandidates...,
 	)
 	if degrade {
 		// Season chips silently missing is undiagnosable from the
@@ -143,10 +167,20 @@ func fetchGenericSeriesSeasonsMode(
 	detailCount seriesSeasonDetailCountFunc,
 	degradeSearchError bool,
 	onSearchError func(error),
+	seedCandidates ...Drama,
 ) ([]nativeDramaSeason, error) {
+	// gimyai titles also carry bare trailing season numbers
+	// （拜託了冰箱2）; other sources keep the strict 第N季 reading.
+	// A film/short/comic sequel number is not a season chip.
+	seriesTitle := duoduoSeriesTitle
+	if current.Source == sourceGimyAI &&
+		current.Category != "電影" && current.Category != "短劇" &&
+		current.Category != "漫劇" {
+		seriesTitle = gimySeriesTitle
+	}
 	base := strings.TrimSpace(current.Title)
 	currentNumber, unit := 0, ""
-	if parsedBase, number, parsedUnit, found := duoduoSeriesTitle(current.Title); found {
+	if parsedBase, number, parsedUnit, found := seriesTitle(current.Title); found {
 		base, currentNumber, unit = parsedBase, number, parsedUnit
 	}
 	if base == "" {
@@ -157,10 +191,40 @@ func fetchGenericSeriesSeasonsMode(
 		return nil, nil
 	}
 
-	searchCtx, cancelSearch := context.WithTimeout(ctx, 30*time.Second)
-	defer cancelSearch()
 	candidates := map[int][]Drama{}
 	seenIDs := map[string]bool{}
+	classify := func(item Drama) {
+		if item.ID == "" || item.Source != current.Source || seenIDs[item.ID] {
+			return
+		}
+		seenIDs[item.ID] = true
+		title := item.DisplayTitle()
+		itemBase, number, itemUnit, hasSeason := seriesTitle(title)
+		if hasSeason {
+			if hongguoSearchText(itemBase) != baseKey {
+				return
+			}
+			if unit == "" {
+				unit = itemUnit
+			} else if itemUnit != unit {
+				return
+			}
+			candidates[number] = append(candidates[number], item)
+			return
+		}
+		// Exact unnumbered base title is season 1 only when numbered
+		// siblings exist; decided after the search completes.
+		if hongguoSearchText(title) == baseKey {
+			candidates[0] = append(candidates[0], item)
+		}
+	}
+	// Detail-page seed candidates (gimyai 同系列/推薦 rails) are
+	// classified by the same exact-base rule as search results.
+	for _, item := range seedCandidates {
+		classify(item)
+	}
+	searchCtx, cancelSearch := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelSearch()
 	for page := 1; page <= 2; page++ {
 		items, more, err := search(searchCtx, page, base)
 		if err != nil {
@@ -176,29 +240,7 @@ func fetchGenericSeriesSeasonsMode(
 			break
 		}
 		for _, item := range items {
-			if item.ID == "" || item.Source != current.Source || seenIDs[item.ID] {
-				continue
-			}
-			seenIDs[item.ID] = true
-			title := item.DisplayTitle()
-			itemBase, number, itemUnit, hasSeason := duoduoSeriesTitle(title)
-			if hasSeason {
-				if hongguoSearchText(itemBase) != baseKey {
-					continue
-				}
-				if unit == "" {
-					unit = itemUnit
-				} else if itemUnit != unit {
-					continue
-				}
-				candidates[number] = append(candidates[number], item)
-				continue
-			}
-			// Exact unnumbered base title is season 1 only when numbered
-			// siblings exist; decided after the search completes.
-			if hongguoSearchText(title) == baseKey {
-				candidates[0] = append(candidates[0], item)
-			}
+			classify(item)
 		}
 		if !more || len(items) == 0 {
 			break

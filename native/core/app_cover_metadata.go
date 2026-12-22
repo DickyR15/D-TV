@@ -21,7 +21,8 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 	value := strings.ToLower(parsed.Path)
 	for _, marker := range []string{
 		"placeholder", "loading", "no-image", "no_image", "noimage",
-		"default-cover", "default_cover", "transparent", "spacer",
+		"default-cover", "default_cover", "no-cover", "no_cover",
+		"nocover", "transparent", "spacer",
 	} {
 		if strings.Contains(value, marker) {
 			return true
@@ -62,7 +63,8 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 	}
 	switch base {
 	case "default.jpg", "default.jpeg", "default.png", "default.webp", "default.gif",
-		"blank.gif", "pixel.gif", "1x1.gif", "1x1.png", "no.jpg", "no.png":
+		"blank.gif", "blank.jpg", "blank.png", "blank.webp",
+		"pixel.gif", "1x1.gif", "1x1.png", "no.jpg", "no.png":
 		return true
 	default:
 		return false

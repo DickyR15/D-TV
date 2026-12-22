@@ -193,7 +193,65 @@ func mergeNativeCatalog(first, second []nativeDrama) []nativeDrama {
 			items = append(items, item)
 		}
 	}
+	// XMOREX poster binding was per listing page only: a poster
+	// identity claimed on page 1 could reappear as another
+	// card's primary/candidate on page 2 (or in the base
+	// aggregate splice) and display duplicated after load-more
+	// (#2985). Re-bind across the merged catalog.
+	xmorexBindNativeCovers(items)
 	return items
+}
+
+// xmorexBindNativeCovers enforces one canonical poster identity
+// per XMOREX card across a merged catalog (pages / aggregate):
+// the first card claiming an identity keeps it, a later card
+// promotes its next unclaimed candidate or stays empty for
+// detail repair, and candidates claimed by another card are
+// pruned. Non-XMOREX rows are untouched.
+func xmorexBindNativeCovers(items []nativeDrama) {
+	claimed := map[string]string{}
+	primary := make([]string, len(items))
+	for index := range items {
+		item := &items[index]
+		if canonicalProviderSource(item.Source) != sourceXMOREX {
+			continue
+		}
+		for _, cover := range append([]string{item.Cover}, item.CoverCandidates...) {
+			if cover == "" || providerCoverLooksLikePlaceholder(cover) {
+				continue
+			}
+			identity := xmorexCoverIdentity(cover)
+			if owner, taken := claimed[identity]; taken && owner != item.ID {
+				continue
+			}
+			claimed[identity] = item.ID
+			primary[index] = cover
+			break
+		}
+	}
+	for index := range items {
+		item := &items[index]
+		if canonicalProviderSource(item.Source) != sourceXMOREX {
+			continue
+		}
+		if primary[index] == "" {
+			item.Cover, item.CoverCandidates = "", nil
+			continue
+		}
+		var candidates []string
+		for _, cover := range item.CoverCandidates {
+			if cover == "" || cover == primary[index] {
+				continue
+			}
+			if owner, taken := claimed[xmorexCoverIdentity(cover)]; taken &&
+				owner != item.ID {
+				continue
+			}
+			candidates = append(candidates, cover)
+		}
+		item.Cover = primary[index]
+		item.CoverCandidates = candidates
+	}
 }
 
 func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
@@ -235,21 +293,35 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Description == "" {
 		fresh.Description = previous.Description
 	}
-	// A placeholder/logo cover (lazy-load src, og:image artwork)
-	// never overwrites a real poster, mirroring the Dart merge.
-	if providerCoverLooksLikePlaceholder(fresh.Cover) &&
-		!providerCoverLooksLikePlaceholder(previous.Cover) {
-		fresh.Cover = previous.Cover
-	}
-	if fresh.Cover == "" {
-		fresh.Cover = previous.Cover
+	// XMOREX: the fresh row's cover is authoritative and the
+	// previous cover/candidates never resurrect (#2985). An
+	// empty fresh cover is poster binding deliberately dropping
+	// unprovable/shared artwork; refilling it from the persisted
+	// catalog cache (pre-fix wrong/shared posters) undid the
+	// bind on every refresh, and appending the old cover as a
+	// candidate let it resurface on primary load failure.
+	xmorexAuthoritative := canonicalProviderSource(fresh.Source) == sourceXMOREX ||
+		canonicalProviderSource(previous.Source) == sourceXMOREX
+	if !xmorexAuthoritative {
+		// A placeholder/logo cover (lazy-load src, og:image
+		// artwork) never overwrites a real poster, mirroring
+		// the Dart merge.
+		if providerCoverLooksLikePlaceholder(fresh.Cover) &&
+			!providerCoverLooksLikePlaceholder(previous.Cover) {
+			fresh.Cover = previous.Cover
+		}
+		if fresh.Cover == "" {
+			fresh.Cover = previous.Cover
+		}
 	}
 	candidateAddresses := append([]string{}, fresh.CoverCandidates...)
-	if previous.Cover != "" && previous.Cover != fresh.Cover &&
-		!providerCoverLooksLikePlaceholder(previous.Cover) {
-		candidateAddresses = append(candidateAddresses, previous.Cover)
+	if !xmorexAuthoritative {
+		if previous.Cover != "" && previous.Cover != fresh.Cover &&
+			!providerCoverLooksLikePlaceholder(previous.Cover) {
+			candidateAddresses = append(candidateAddresses, previous.Cover)
+		}
+		candidateAddresses = append(candidateAddresses, previous.CoverCandidates...)
 	}
-	candidateAddresses = append(candidateAddresses, previous.CoverCandidates...)
 	fresh.CoverCandidates = nil
 	for _, address := range nativeUniqueCoverAddresses(candidateAddresses...) {
 		if address != fresh.Cover && !providerCoverLooksLikePlaceholder(address) {
@@ -315,7 +387,11 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	// mismatched posters/categories (Chen 2026-12-22). Same-id rows
 	// still merge metadata; pagination restarts from the fresh page.
 	baseSource, _, _ := strings.Cut(source, "|")
-	remoteListing := baseSource == sourceGimyAI
+	// XMOREX chips （最近更新/無碼/素人） are likewise remote site
+	// listings: splicing previous rows back into a page-1
+	// refresh reintroduced stale rows carrying pre-fix
+	// wrong/shared posters beside the fresh bound ones (#2985).
+	remoteListing := baseSource == sourceGimyAI || baseSource == sourceXMOREX
 	var items []nativeDrama
 	if result.Page == 1 {
 		items = result.Items
@@ -350,6 +426,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 			result.Page, result.HasMore = state.Page, state.HasMore
 		}
 	}
+	xmorexBindNativeCovers(items)
 	engine.catalogs[source] = items
 	if result.hongguo != nil {
 		engine.hongguoCatalog = cloneHongguoCatalogState(result.hongguo)
@@ -368,7 +445,12 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	// Remote-listing sources keep 全部 as the site home aggregate
 	// only; merging chip rows into it spliced category copies
 	// (same title, other poster/category) into the aggregate.
-	if base, _, categorized := strings.Cut(source, "|"); categorized && !remoteListing {
+	// XMOREX base aggregate still merges chip rows (no 全部 chip,
+	// but aggregate/search read the base catalog); the merged
+	// catalog is identity-bound in mergeNativeCatalog, and
+	// same-id rows take the fresh authoritative cover.
+	if base, _, categorized := strings.Cut(source, "|"); categorized &&
+		(!remoteListing || baseSource == sourceXMOREX) {
 		engine.catalogs[base] = mergeNativeCatalog(engine.catalogs[base], items)
 	}
 	err := engine.writeCatalogDiskLocked(source)

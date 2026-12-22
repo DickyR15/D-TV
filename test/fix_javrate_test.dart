@@ -144,6 +144,162 @@ void main() {
       expect(jableGuard, contains("const dtvSourceId = 'jable';"));
     });
 
+    // Chen #2985: 站方串流驗證未通過 (playlist/segment) —
+    // the Dart probe was stricter than the embed player and
+    // mpv, and its failure masked stage/status.
+    test('probe failure classes discriminate stage/status', () {
+      String cls({
+        String stage = 'playlist',
+        int status = 0,
+        int segmentStatus = 0,
+        String kind = 'unknown',
+        String errorKind = '',
+      }) => verificationJavrateProbeClass(
+        stage: stage,
+        status: status,
+        segmentStatus: segmentStatus,
+        kind: kind,
+        errorKind: errorKind,
+      );
+      expect(cls(status: 403), 'forbidden');
+      expect(cls(stage: 'segment', status: 200, segmentStatus: 403, kind: 'hls'),
+          'forbidden');
+      expect(cls(status: 404), 'not-found');
+      expect(cls(stage: 'variant', status: 200, segmentStatus: 410),
+          'not-found');
+      expect(cls(status: 429), 'rate-limited');
+      expect(cls(status: 503), 'server-error');
+      expect(cls(status: 200, kind: 'unknown'), 'not-hls');
+      expect(cls(status: 200, kind: 'hls'), 'no-segment');
+      expect(cls(errorKind: 'timeout'), 'timeout');
+      expect(cls(errorKind: 'network'), 'network');
+    });
+
+    test('bound inconclusive probe opens, definitive/unbound fail', () {
+      // Dart-fingerprint-shaped failures of a provenance-
+      // bound stream: mpv judges with browser-like headers.
+      for (final classes in [
+        ['forbidden'],
+        ['forbidden', 'not-hls', 'timeout'],
+        ['network', 'server-error'],
+      ]) {
+        expect(
+          verificationJavrateProbeDisposition(bound: true, classes: classes),
+          'open-bound-unprobed',
+          reason: '$classes',
+        );
+      }
+      // Gone / throttled / segmentless still fail formally.
+      for (final classes in [
+        ['not-found'],
+        ['forbidden', 'rate-limited'],
+        ['no-segment'],
+        <String>[],
+      ]) {
+        expect(
+          verificationJavrateProbeDisposition(bound: true, classes: classes),
+          'fail',
+          reason: '$classes',
+        );
+      }
+      // Unbound held DOM address never opens unprobed.
+      expect(
+        verificationJavrateProbeDisposition(
+          bound: false,
+          classes: const ['forbidden'],
+        ),
+        'fail',
+      );
+    });
+
+    test('redirect-final resolution, set-cookie replay, body sniff', () {
+      // Relative segment resolves against the signed CDN
+      // address the playlist redirected to, not the origin.
+      final finalUrl = verificationProbeFinalUrl(
+        'https://www.javrate.com/hls/abc.m3u8',
+        const ['https://cdn.example/signed/abc/master.m3u8?tok=1'],
+      );
+      expect(finalUrl, 'https://cdn.example/signed/abc/master.m3u8?tok=1');
+      expect(
+        verificationFirstSegmentUrl(
+          '#EXTM3U\n#EXTINF:6,\nseg1.ts\n',
+          finalUrl,
+        ),
+        'https://cdn.example/signed/abc/seg1.ts',
+      );
+      // Master variants all listed, resolved, deduplicated.
+      expect(
+        verificationVariantUrls(
+          '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=2\nhigh.m3u8\nlow.m3u8\n',
+          finalUrl,
+        ),
+        [
+          'https://cdn.example/signed/abc/low.m3u8',
+          'https://cdn.example/signed/abc/high.m3u8',
+        ],
+      );
+      // Playlist Set-Cookie token replays to the segment;
+      // same-name wins, empty deletes, attributes stripped.
+      expect(
+        verificationMergeCookieHeader('session=1; tok=old', const [
+          'tok=new; Path=/; HttpOnly',
+          'cdn=2; Secure',
+        ]),
+        'session=1; tok=new; cdn=2',
+      );
+      expect(
+        verificationMergeCookieHeader('session=1; tok=old', const [
+          'tok=; Path=/',
+        ]),
+        'session=1',
+      );
+      // HLS sniffed from body, not the .m3u8 address shape.
+      expect(
+        verificationStreamBodyKind(
+          '#EXTM3U\n#EXTINF:6,\nseg.ts\n',
+          'application/octet-stream',
+          'https://cdn.example/signed/abc?tok=1',
+        ),
+        'hls',
+      );
+      expect(
+        verificationStreamBodyKind(
+          'binary',
+          'video/mp4',
+          'https://cdn.example/v.mp4?next=.m3u8',
+        ),
+        'direct',
+      );
+      expect(
+        verificationStreamBodyKind(
+          '<html>Just a moment</html>',
+          'text/html',
+          'https://cdn.example/abc.m3u8',
+        ),
+        'unknown',
+      );
+    });
+
+    test('bound capture referer is the v2-player line', () {
+      expect(
+        verificationJavrateStreamReferer(
+          detailUrl: 'https://www.javrate.com/movie/detail/abc.html',
+          lines: const [
+            'https://ads.example/embed/x',
+            'https://player.example/v2-player/abc',
+          ],
+        ),
+        'https://player.example/v2-player/abc',
+      );
+      expect(
+        verificationJavrateStreamReferer(
+          detailUrl: 'https://www.javrate.com/movie/detail/abc.html',
+        ),
+        'https://www.javrate.com/movie/detail/abc.html',
+      );
+    });
+
     test('header variants bind session/referer/origin', () {
       final variants = verificationJavrateHeaderVariants(
         referer: 'https://player.example/v2-player/abc',
@@ -156,8 +312,35 @@ void main() {
       expect(variants.first['Referer'], 'https://player.example/');
       expect(variants.first['Origin'], 'https://player.example');
       expect(variants.first['Cookie'], 'session=1');
+      // Accept matches the browser fetch and mpv/ffmpeg;
+      // the probe previously sent none.
+      expect(variants.first['Accept'], '*/*');
       // Full player-page referer variant second.
       expect(variants[1]['Referer'], 'https://player.example/v2-player/abc');
+      // Full referer without Origin is probed too, and no
+      // variant repeats another.
+      expect(
+        variants.any(
+          (v) =>
+              v['Referer'] == 'https://player.example/v2-player/abc' &&
+              !v.containsKey('Origin'),
+        ),
+        isTrue,
+      );
+      final shapes = variants
+          .map((v) => v.entries.map((e) => '${e.key}=${e.value}').join('\n'))
+          .toList();
+      expect(shapes.toSet().length, shapes.length);
+      // Empty cookie collapses duplicates instead of
+      // re-probing identical header sets.
+      final bare = verificationJavrateHeaderVariants(
+        referer: 'https://player.example/v2-player/abc',
+        userAgent: 'UA',
+      );
+      final bareShapes = bare
+          .map((v) => v.entries.map((e) => '${e.key}=${e.value}').join('\n'))
+          .toList();
+      expect(bareShapes.toSet().length, bareShapes.length);
     });
   });
 

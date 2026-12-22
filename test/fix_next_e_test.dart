@@ -7,17 +7,17 @@ void main() {
     final huaduys = humanVerificationConfigs['huaduys']!;
 
     test('seed is the verified .org family with real category shapes', () {
-      expect(huaduys.url, 'https://www.huaduys.org/');
+      expect(huaduys.url, 'https://rb.huaduys.org/');
       expect(huaduys.categories.map((c) => c.url).toList(), [
-        'https://www.huaduys.org/vodshow/zhongwenzimu-----------.html',
-        'https://www.huaduys.org/vodshow/wuzimu-----------.html',
-        'https://www.huaduys.org/vodshow/guochan-----------.html',
-        'https://www.huaduys.org/vodshow/dongman-----------.html',
-        'https://www.huaduys.org/vodshow/oumei-----------.html',
+        'https://rb.huaduys.org/vodshow/zhongwenzimu-----------.html',
+        'https://rb.huaduys.org/vodshow/wuzimu-----------.html',
+        'https://rb.huaduys.org/vodshow/guochan-----------.html',
+        'https://rb.huaduys.org/vodshow/dongman-----------.html',
+        'https://rb.huaduys.org/vodshow/oumei-----------.html',
       ]);
       expect(
         huaduys.detailUrl('1820'),
-        'https://www.huaduys.org/voddetail1820.html',
+        'https://rb.huaduys.org/voddetail1820.html',
       );
       // Mirrors stay source URLs for saved cards.
       expect(

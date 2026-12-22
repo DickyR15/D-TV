@@ -1101,36 +1101,47 @@ func nativeMergeCoverRepairMetadata(drama, cached nativeDrama) nativeDrama {
 }
 
 func (engine *nativeEngine) loadCover(ctx context.Context, drama nativeDrama, force bool) (map[string]any, error) {
+	// XMOREX: never refill cover/candidates from the persisted
+	// catalog/detail cache (#2985) — a deliberately emptied
+	// (unprovable/shared) poster would resurrect the pre-fix
+	// wrong artwork, and stale candidates resurface on primary
+	// failure. Detail repair re-derives bound artwork instead.
+	xmorexStrict := canonicalProviderSource(drama.Source) == sourceXMOREX ||
+		sourceFromDramaID(drama.ID) == sourceXMOREX
 	engine.mu.Lock()
 	for _, cached := range engine.catalogs[drama.Source] {
 		if cached.ID != drama.ID {
 			continue
 		}
 		drama = nativeMergeCoverRepairMetadata(drama, cached)
-		if drama.Cover == "" {
-			drama.Cover = cached.Cover
+		if !xmorexStrict {
+			if drama.Cover == "" {
+				drama.Cover = cached.Cover
+			}
+			if drama.ProviderFallbackCover == "" {
+				drama.ProviderFallbackCover = cached.ProviderFallbackCover
+			}
+			if drama.FallbackCover == "" {
+				drama.FallbackCover = cached.FallbackCover
+			}
+			drama.CoverCandidates = nativeUniqueCoverAddresses(append(drama.CoverCandidates, cached.CoverCandidates...)...)
 		}
-		if drama.ProviderFallbackCover == "" {
-			drama.ProviderFallbackCover = cached.ProviderFallbackCover
-		}
-		if drama.FallbackCover == "" {
-			drama.FallbackCover = cached.FallbackCover
-		}
-		drama.CoverCandidates = nativeUniqueCoverAddresses(append(drama.CoverCandidates, cached.CoverCandidates...)...)
 		break
 	}
 	if cached, ok := engine.detailCache[drama.ID]; ok {
 		drama = nativeMergeCoverRepairMetadata(drama, cached.Drama)
-		if drama.Cover == "" {
-			drama.Cover = cached.Drama.Cover
+		if !xmorexStrict {
+			if drama.Cover == "" {
+				drama.Cover = cached.Drama.Cover
+			}
+			if drama.ProviderFallbackCover == "" {
+				drama.ProviderFallbackCover = cached.Drama.ProviderFallbackCover
+			}
+			if drama.FallbackCover == "" {
+				drama.FallbackCover = cached.Drama.FallbackCover
+			}
+			drama.CoverCandidates = nativeUniqueCoverAddresses(append(drama.CoverCandidates, cached.Drama.CoverCandidates...)...)
 		}
-		if drama.ProviderFallbackCover == "" {
-			drama.ProviderFallbackCover = cached.Drama.ProviderFallbackCover
-		}
-		if drama.FallbackCover == "" {
-			drama.FallbackCover = cached.Drama.FallbackCover
-		}
-		drama.CoverCandidates = nativeUniqueCoverAddresses(append(drama.CoverCandidates, cached.Drama.CoverCandidates...)...)
 	}
 	engine.mu.Unlock()
 

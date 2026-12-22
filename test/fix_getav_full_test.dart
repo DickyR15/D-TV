@@ -233,6 +233,88 @@ void main() {
     });
   });
 
+  group('getav uncensored posters (#2985)', () {
+    // Chen #2985: only 無碼 had no posters. Its slugs
+    // (fc2-ppv-1234567, 123456-789, 123456_01, n1234) match
+    // no censored abc-123 pattern, so the harvest id regex
+    // found no ids and every RSC localImg went unpaired.
+    // Pairing now anchors on the cards' own slugs.
+    test('harvest pairs localImg by card slug, not 番號 shape', () {
+      final script = verificationExtractCardsScript;
+      expect(script, contains('cardSlugs'));
+      expect(script, contains('resolveSlug'));
+      expect(script, contains('normSlug'));
+      // The censored-only id shape must not return.
+      expect(script, isNot(contains('[a-z]{2,10}-?')));
+      // Discriminator ladder fields ride posterDiag.
+      for (final field in [
+        'ids:',
+        'cardSlugs:',
+        'localImgs:',
+        'bySlug:',
+        'matched:',
+      ]) {
+        expect(script, contains(field), reason: field);
+      }
+    });
+
+    test('uncensored slug shapes are catalog cards', () {
+      for (final slug in [
+        'fc2-ppv-1234567',
+        '123456-789',
+        '123456_01',
+        'n1234',
+        'heyzo-1234',
+        'snos-525',
+      ]) {
+        expect(
+          isVerificationCatalogCard(
+            'Some work title',
+            'https://getav.net/zh-TW/videos/$slug',
+          ),
+          isTrue,
+          reason: slug,
+        );
+      }
+      // Category/index links still never card.
+      expect(
+        isVerificationCatalogCard(
+          'Some work title',
+          'https://getav.net/zh-TW/uncensored',
+        ),
+        isFalse,
+      );
+    });
+
+    test('uncensored covers pass identity, playback gate intact', () {
+      expect(
+        verificationLineIdentityOk(
+          sourceId: 'getav',
+          url: 'https://cdn.example/cover/fc2-ppv-1234567.jpg',
+          detailUrl: 'https://getav.net/zh-TW/videos/fc2-ppv-1234567',
+        ),
+        isTrue,
+      );
+      // .txt handler gate unchanged by the poster fix.
+      expect(
+        verificationHandlerStreamAccepted(
+          sourceId: 'getav',
+          origin: 'getav-api',
+          url: 'https://cdn.example/hls/raw1080.txt',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationHandlerStreamAccepted(
+          sourceId: 'getav',
+          origin: 'dom',
+          url: 'https://cdn.example/hls/raw1080.txt',
+        ),
+        isFalse,
+      );
+    });
+  });
+
   group('getav categories', () {
     test('five categories in site order, AI去碼 source=uc', () {
       final getav = humanVerificationConfigs['getav']!;

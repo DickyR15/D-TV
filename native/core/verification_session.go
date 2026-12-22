@@ -45,6 +45,10 @@ type verificationSite struct {
 	source   string
 	name     string
 	probeURL string
+	// probeURLs, when set, are mirror probe addresses tried in
+	// order on a transport/TLS failure (huaduys); the first
+	// HTTP response of any status ends the rotation.
+	probeURLs []string
 	// domains are matched as exact host or any subdomain.
 	domains []string
 }
@@ -87,7 +91,14 @@ var verificationSites = []verificationSite{
 		source:   sourceHuaduys,
 		name:     "huaduys",
 		probeURL: huaduysBaseURL + "/",
-		domains:  []string{"huaduys.vip", "huaduys.com"},
+		probeURLs: func() []string {
+			urls := make([]string, len(huaduysBaseURLs))
+			for i, base := range huaduysBaseURLs {
+				urls[i] = base + "/"
+			}
+			return urls
+		}(),
+		domains: []string{"huaduys.org", "huaduys.vip", "huaduys.com"},
 	},
 	// General sources whose Dart registry entry already routes
 	// catalog/playback through the WebView (ppnix) or
@@ -293,16 +304,30 @@ func (e *nativeEngine) verificationProbe(ctx context.Context, source string) (ma
 	if !ok {
 		return nil, errors.New("尚未完成人工驗證，沒有可用的 session")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.probeURL, nil)
-	if err != nil {
-		return nil, err
+	probeURLs := site.probeURLs
+	if len(probeURLs) == 0 {
+		probeURLs = []string{site.probeURL}
 	}
-	req.Header.Set("User-Agent", session.UserAgent)
-	req.Header.Set("Cookie", session.CookieHeader)
-	req.Header.Set("Accept-Language", "zh-TW,zh;q=0.9")
-	resp, err := e.downloader.doCatalogRequestWithTimeout(req, 20*time.Second)
-	if err != nil {
-		return nil, fmt.Errorf("驗證 session 測試連線失敗：%w", err)
+	var resp *http.Response
+	var lastErr error
+	for _, probeURL := range probeURLs {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", session.UserAgent)
+		req.Header.Set("Cookie", session.CookieHeader)
+		req.Header.Set("Accept-Language", "zh-TW,zh;q=0.9")
+		resp, lastErr = e.downloader.doCatalogRequestWithTimeout(req, 20*time.Second)
+		if lastErr == nil {
+			break
+		}
+		// Transport/TLS failure on this mirror (huaduys www
+		// ERR_SSL_PROTOCOL_ERROR, Chen #2985): try the next
+		// mirror. Any HTTP response ends rotation above.
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("驗證 session 測試連線失敗：%w", lastErr)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

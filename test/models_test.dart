@@ -273,6 +273,38 @@ void main() {
     expect(Drama.fromJson(numericLegacyCache.toJson()).displayViews, isEmpty);
   });
 
+  test('XMOREX merge never resurrects the previous poster', () {
+    const previous = Drama(
+      id: 'xmorex:00000000000000000001',
+      source: 'xmorex',
+      sourceId: '00000000000000000001',
+      title: '甲',
+      cover: 'https://img.xmorex.com/w_330/media/videos/tmb1/999/default.jpg',
+      coverCandidates: [
+        'https://img.xmorex.com/w_330/media/videos/tmb1/998/default.jpg',
+      ],
+    );
+    const emptied = Drama(
+      id: 'xmorex:00000000000000000001',
+      source: 'xmorex',
+      sourceId: '00000000000000000001',
+      title: '甲',
+    );
+    final mergedEmpty = previous.merge(emptied);
+    expect(mergedEmpty.cover, isEmpty);
+    expect(mergedEmpty.coverCandidates, isEmpty);
+    const fresh = Drama(
+      id: 'xmorex:00000000000000000001',
+      source: 'xmorex',
+      sourceId: '00000000000000000001',
+      title: '甲',
+      cover: 'https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg',
+    );
+    final mergedFresh = previous.merge(fresh);
+    expect(mergedFresh.cover, contains('/100/'));
+    expect(mergedFresh.coverCandidates, isEmpty);
+  });
+
   test('positive and non-numeric provider playback labels remain visible', () {
     for (final value in ['1', '15,200', '1.2萬', '少量播放']) {
       final drama = Drama(

@@ -11,8 +11,15 @@ package core
 //     search: /find/-{keyword}---------{page}---.html (14 segments;
 //     indexed shape, e.g. /find/-eb---------1---.html)
 //   - detail lines are .route-title + .episodes-route blocks; the
-//     direct lines （…雲） embed player_aaaa whose url is the m3u8,
-//     while 「…線路」 lines hold parser codes/pages and are never used.
+//     direct lines （…雲） embed player_aaaa whose url is the m3u8.
+//     「…線路」 lines were assumed parser codes/pages and dropped,
+//     but Chen 2026-12-22 (#2985) still saw some titles play and
+//     some not, so a dropped line may be a title's only direct
+//     route: 線路-named lines now ride as variant-only routes
+//     (never canonical, never extend the episode list) and the
+//     resolver still accepts only a direct player_aaaa stream
+//     from them, so a true parser line fails formally per line
+//     instead of posing as playback.
 //
 // Evidence level: the build VM's egress is Cloudflare-blocked by the
 // site (403 on every path, 2026-12-21), so catalog/detail/playback
@@ -191,7 +198,22 @@ func gimyCatalogURLs(page int, category, query string, filters map[string]string
 		segments := make([]string, 14)
 		segments[1] = url.PathEscape(query)
 		segments[10] = strconv.Itoa(page)
-		return []string{base + "/find/" + strings.Join(segments, "-") + ".html"}
+		// Evidenced /find/ shape first; the MacCMS-conventional
+		// shapes are fallbacks only. fetchGeneralNewCatalog
+		// rejects a shape whose cards do not match the query,
+		// so a wrong shape cannot pass a listing off as search
+		// results (season discovery depends on this search).
+		vodSegments := make([]string, 12)
+		vodSegments[0] = url.PathEscape(query)
+		if page > 1 {
+			vodSegments[8] = strconv.Itoa(page)
+		}
+		return []string{
+			base + "/find/" + strings.Join(segments, "-") + ".html",
+			base + "/vodsearch/" + strings.Join(vodSegments, "-") + ".html",
+			base + "/find.html?wd=" + url.QueryEscape(query) +
+				"&page=" + strconv.Itoa(page),
+		}
 	}
 	area := strings.TrimSpace(filters["area"])
 	if area != "" && !containsString(gimyAreasFor(category), area) {
@@ -459,6 +481,11 @@ func parseGimyCards(body, category string) []Drama {
 type gimyLine struct {
 	label    string
 	episodes []gimyEpisode
+	// suspect marks a 「…線路」-named line: possibly a parser
+	// route, possibly a direct route under a 線路 name. It may
+	// only ride as a same-episode variant (or canonical when
+	// it is the only line); see gimyChapters.
+	suspect bool
 }
 
 type gimyEpisode struct {
@@ -485,7 +512,17 @@ func gimyEpisodeKey(label string) string {
 	}
 	if number := generalNewEpisodeNumber(compact); number > 0 &&
 		len([]rune(compact)) <= 12 {
-		return strconv.Itoa(number)
+		key := strconv.Itoa(number)
+		// 上/下/中 splits and 特輯/花絮 extras are distinct
+		// episodes, not variants of the numbered episode:
+		// keying them alike merged 第01集上/下 into one chapter
+		// and hid the other half (綜藝/動漫 shapes).
+		for _, suffix := range []string{"上", "下", "中", "特輯", "特辑", "花絮", "花絮版", "純享", "纯享", "加更"} {
+			if strings.Contains(compact, suffix) {
+				return key + suffix
+			}
+		}
+		return key
 	}
 	return compact
 }
@@ -507,9 +544,10 @@ func gimyIsDateKey(key string) bool {
 		regexp.MustCompile(`^[0-9]{8}$`).MatchString(key)
 }
 
-// parseGimyLines reads .route-title + .episodes-route blocks,
-// skipping 「…線路」 parser lines (their entries are codes or
-// other platforms' pages, never direct streams).
+// parseGimyLines reads .route-title + .episodes-route blocks.
+// 「…線路」 lines are kept but flagged suspect (variant-only in
+// gimyChapters): dropping them outright left titles whose only
+// direct route carries a 線路 name with no playable line.
 func parseGimyLines(document *htmlnet.Node, id, pageURL string) []gimyLine {
 	var lines []gimyLine
 	boxes := providerHTMLNodes(document, func(node *htmlnet.Node) bool {
@@ -527,9 +565,8 @@ func parseGimyLines(document *htmlnet.Node, id, pageURL string) []gimyLine {
 			}
 			break
 		}
-		if strings.Contains(label, "線路") || strings.Contains(label, "线路") {
-			continue
-		}
+		suspect := strings.Contains(label, "線路") ||
+			strings.Contains(label, "线路")
 		var episodes []gimyEpisode
 		seen := map[string]bool{}
 		for _, anchor := range providerHTMLNodes(box, func(node *htmlnet.Node) bool {
@@ -559,7 +596,9 @@ func parseGimyLines(document *htmlnet.Node, id, pageURL string) []gimyLine {
 			if label == "" {
 				label = "播放"
 			}
-			lines = append(lines, gimyLine{label: label, episodes: episodes})
+			lines = append(lines, gimyLine{
+				label: label, episodes: episodes, suspect: suspect,
+			})
 		}
 	}
 	return lines
@@ -585,6 +624,12 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonical
 	}
 	ordered := append([]gimyLine(nil), lines...)
 	sort.SliceStable(ordered, func(i, j int) bool {
+		// Suspect （…線路） lines sort after every direct line:
+		// they are fallback routes, never the canonical list
+		// while a direct line exists.
+		if ordered[i].suspect != ordered[j].suspect {
+			return ordered[j].suspect
+		}
 		iClear := strings.Contains(ordered[i].label, "清晰")
 		jClear := strings.Contains(ordered[j].label, "清晰")
 		if iClear != jClear {
@@ -643,6 +688,19 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonical
 		}
 		for lineIndex, line := range ordered {
 			for _, episode := range line.episodes {
+				if line.suspect && !primary.suspect {
+					// Variant-only: a suspect line never extends
+					// the episode list (its extra entries may be
+					// parser codes), it only backs up an episode
+					// a direct line already lists.
+					if target, known := byKey[episode.key]; known &&
+						episode.url != target.url &&
+						!generalNewVariantKnown(target.variants, episode.url) {
+						target.variants = append(target.variants,
+							generalNewVariant(line.label, episode.url))
+					}
+					continue
+				}
 				if canonicalOnly && lineIndex > 0 {
 					if _, known := byKey[episode.key]; !known {
 						// Side-line-only episode: not part of the
@@ -920,33 +978,80 @@ func (*gimyDetailShellError) Error() string {
 	return "詳情頁沒有可辨識的作品資訊"
 }
 
-// gimyPlayerStreamURL reads the MacCMS player_aaaa config of a
-// gimyai play page and returns its direct stream address, or ""
-// when the page carries no player_aaaa or its url is not a direct
-// stream (a parser code/page for a 「…線路」 route, which is never
-// used). Only player_aaaa.url counts: url_next is the NEXT
-// episode's stream and any other m3u8 on the page (ads,
-// recommendations) is not this episode — harvesting those let a
-// wrong-but-fetchable playlist "succeed" prepare and blocked the
-// other lines' fallback (Chen 2026-12-21: gimyai播放失敗）.
-// encrypt follows the MacCMS convention: 1 = percent-encoded,
-// 2 = base64 (then percent-encoded); decoding a value the site
-// itself publishes is not reversing encryption.
-func gimyPlayerStreamURL(body, pageURL string) string {
-	index := strings.Index(body, "player_aaaa")
-	if index < 0 {
-		return ""
+// gimyPlayerConfig extracts player_aaaa.url/encrypt from a play
+// page. Every occurrence is tried: a template may mention
+// player_aaaa (a guard, a comment, an empty stub) before the real
+// assignment, and reading only the first occurrence made those
+// titles unplayable while others worked. The object may be JSON
+// or a JS literal (single quotes, unquoted keys) depending on the
+// line's player template, so a field-level fallback reads
+// url/encrypt out of the same object text.
+func gimyPlayerConfig(body string) (rawURL string, encrypt int, found bool) {
+	for offset := 0; offset < len(body); {
+		index := strings.Index(body[offset:], "player_aaaa")
+		if index < 0 {
+			return "", 0, found
+		}
+		text := body[offset+index:]
+		offset += index + len("player_aaaa")
+		open := strings.Index(text, "{")
+		if open < 0 || open > 200 {
+			continue
+		}
+		object := gimyBalancedObject(text[open:])
+		if object == "" {
+			continue
+		}
+		var config struct {
+			URL     string `json:"url"`
+			Encrypt any    `json:"encrypt"`
+		}
+		if err := json.Unmarshal([]byte(object), &config); err == nil &&
+			strings.TrimSpace(config.URL) != "" {
+			encrypt = 0
+			switch value := config.Encrypt.(type) {
+			case float64:
+				encrypt = int(value)
+			case string:
+				encrypt, _ = strconv.Atoi(strings.TrimSpace(value))
+			}
+			return strings.TrimSpace(config.URL), encrypt, true
+		}
+		if m := gimyPlayerURLFieldPattern.FindStringSubmatch(object); len(m) > 2 {
+			raw := firstNonEmpty(m[1], m[2])
+			raw = strings.ReplaceAll(raw, `\/`, "/")
+			encrypt = 0
+			if e := gimyPlayerEncryptFieldPattern.FindStringSubmatch(object); len(e) > 1 {
+				encrypt, _ = strconv.Atoi(e[1])
+			}
+			if strings.TrimSpace(raw) != "" {
+				return strings.TrimSpace(raw), encrypt, true
+			}
+		}
+		found = true
 	}
-	text := body[index:]
-	open := strings.Index(text, "{")
-	if open < 0 {
-		return ""
-	}
-	depth, inString, escaped, end := 0, false, false, -1
-scan:
-	for i := open; i < len(text); i++ {
+	return "", 0, found
+}
+
+var (
+	// "url":"..." / 'url':'...' / url:"..." inside the
+	// player_aaaa object only (never url_next: the field name
+	// must end at the quote/colon, so url_next cannot match).
+	gimyPlayerURLFieldPattern = regexp.MustCompile(
+		`(?i)["']?url["']?\s*:\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')`)
+	gimyPlayerEncryptFieldPattern = regexp.MustCompile(
+		`(?i)["']?encrypt["']?\s*:\s*["']?([0-9]+)`)
+)
+
+// gimyBalancedObject returns the balanced {...} prefix of text,
+// honouring single- and double-quoted strings.
+func gimyBalancedObject(text string) string {
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(text); i++ {
 		value := text[i]
-		if inString {
+		if quote != 0 {
 			if escaped {
 				escaped = false
 				continue
@@ -955,49 +1060,49 @@ scan:
 				escaped = true
 				continue
 			}
-			if value == '"' {
-				inString = false
+			if value == quote {
+				quote = 0
 			}
 			continue
 		}
 		switch value {
-		case '"':
-			inString = true
+		case '"', '\'':
+			quote = value
 		case '{':
 			depth++
 		case '}':
 			depth--
 			if depth == 0 {
-				end = i
-				break scan
+				return text[:i+1]
 			}
 		}
 	}
-	if end < 0 {
-		return ""
-	}
-	var config struct {
-		URL     string `json:"url"`
-		Encrypt any    `json:"encrypt"`
-	}
-	if err := json.Unmarshal([]byte(text[open:end+1]), &config); err != nil {
-		return ""
-	}
-	raw := strings.TrimSpace(config.URL)
-	encrypt := 0
-	switch value := config.Encrypt.(type) {
-	case float64:
-		encrypt = int(value)
-	case string:
-		encrypt, _ = strconv.Atoi(strings.TrimSpace(value))
+	return ""
+}
+
+// gimyDecodedPlayerURL applies the MacCMS encrypt convention:
+// 1 = percent-encoded, 2 = base64 (then percent-encoded);
+// decoding a value the site itself publishes is not reversing
+// encryption. Percent layers may stack (a percent-encoded
+// base64 payload, or a double-encoded address), so unescape is
+// repeated while it still changes an encoded-looking value.
+func gimyDecodedPlayerURL(raw string, encrypt int) string {
+	unescape := func(value string) string {
+		for i := 0; i < 3 && strings.Contains(value, "%"); i++ {
+			decoded, err := url.QueryUnescape(value)
+			if err != nil || decoded == value {
+				break
+			}
+			value = decoded
+		}
+		return value
 	}
 	switch encrypt {
 	case 1:
-		if decoded, err := url.QueryUnescape(raw); err == nil {
-			raw = decoded
-		}
+		return unescape(raw)
 	case 2:
-		compact := strings.NewReplacer("-", "+", "_", "/").Replace(raw)
+		compact := strings.NewReplacer("-", "+", "_", "/").
+			Replace(unescape(raw))
 		decoded, err := base64.StdEncoding.DecodeString(compact)
 		if err != nil {
 			decoded, err = base64.RawStdEncoding.DecodeString(compact)
@@ -1005,22 +1110,97 @@ scan:
 		if err != nil {
 			return ""
 		}
-		raw = string(decoded)
-		if unescaped, err := url.QueryUnescape(raw); err == nil {
-			raw = unescaped
-		}
+		return unescape(string(decoded))
 	}
-	resolved := generalResolveMediaURL(pageURL, raw)
+	return raw
+}
+
+func gimyIsDirectStream(resolved string) bool {
 	if resolved == "" || !isProviderHTTPMediaURL(resolved) {
-		return ""
+		return false
 	}
 	lower := strings.ToLower(resolved)
-	if !strings.Contains(lower, ".m3u8") && !strings.Contains(lower, ".mp4") &&
-		!strings.Contains(lower, "/m3u8/") {
-		// Parser page/code, not a direct stream.
+	return strings.Contains(lower, ".m3u8") ||
+		strings.Contains(lower, ".mp4") ||
+		strings.Contains(lower, ".m4v") ||
+		strings.Contains(lower, "/m3u8/")
+}
+
+// gimyPlayerStreamURL reads the MacCMS player_aaaa config of a
+// gimyai play page and returns its direct stream address, or ""
+// when the page carries no player_aaaa or its url is not a direct
+// stream (a parser code/page). Only player_aaaa.url counts:
+// url_next is the NEXT episode's stream and any other m3u8 on the
+// page (ads, recommendations) is not this episode — harvesting
+// those let a wrong-but-fetchable playlist "succeed" prepare and
+// blocked the other lines' fallback (Chen 2026-12-21).
+func gimyPlayerStreamURL(body, pageURL string) string {
+	raw, encrypt, _ := gimyPlayerConfig(body)
+	if raw == "" {
+		return ""
+	}
+	resolved := generalResolveMediaURL(pageURL,
+		gimyDecodedPlayerURL(raw, encrypt))
+	if !gimyIsDirectStream(resolved) {
 		return ""
 	}
 	return resolved
+}
+
+// gimyPlayerEmbedURL returns the site's own player embed address
+// when player_aaaa.url is an embed player page rather than a
+// direct stream (some lines/categories hand playback to an embed
+// host). A parser address — one carrying the work as a url/v
+// query code, or a parse/jx path — is never followed: that is
+// the 「…線路」 parser route, not this episode's player.
+func gimyPlayerEmbedURL(body, pageURL string) string {
+	raw, encrypt, _ := gimyPlayerConfig(body)
+	if raw == "" {
+		return ""
+	}
+	resolved := generalResolveMediaURL(pageURL,
+		gimyDecodedPlayerURL(raw, encrypt))
+	if resolved == "" || gimyIsDirectStream(resolved) ||
+		!isProviderHTTPMediaURL(resolved) {
+		return ""
+	}
+	parsed, err := url.Parse(resolved)
+	if err != nil {
+		return ""
+	}
+	query := parsed.Query()
+	if query.Get("url") != "" || query.Get("v") != "" ||
+		query.Get("vid") != "" {
+		return ""
+	}
+	lowerPath := strings.ToLower(parsed.Path)
+	if strings.Contains(lowerPath, "parse") ||
+		strings.Contains(lowerPath, "/jx") ||
+		strings.Contains(lowerPath, "jiexi") {
+		return ""
+	}
+	return resolved
+}
+
+// gimyPlayerShape classifies a play page for device diagnostics
+// (counts/shapes only, no URL or title): direct stream, embed
+// player, parser address, config without url, or no config.
+// This is the discriminator for Chen's next device log: it says
+// which shape each failing line actually served.
+func gimyPlayerShape(body, pageURL string) string {
+	raw, _, found := gimyPlayerConfig(body)
+	switch {
+	case !found:
+		return "no_config"
+	case raw == "":
+		return "config_no_url"
+	case gimyPlayerStreamURL(body, pageURL) != "":
+		return "direct"
+	case gimyPlayerEmbedURL(body, pageURL) != "":
+		return "embed"
+	default:
+		return "parser"
+	}
 }
 
 // gimyHasPlayerConfig reports whether the play page carries a
@@ -1029,4 +1209,46 @@ scan:
 // an unrelated m3u8.
 func gimyHasPlayerConfig(body string) bool {
 	return strings.Contains(body, "player_aaaa")
+}
+
+// gimySeriesTitle is duoduoSeriesTitle plus the bare trailing
+// season number gimyai variety/TV titles use （拜託了冰箱2,
+// 戀愛兄妹2, 喜人奇妙夜3 — indexed detail pages 2026-12-22),
+// which the 第N季 pattern misses, so those seasons never
+// appeared. A trailing year-like or multi-digit number is not a
+// season, and the base must be a real title.
+func gimySeriesTitle(title string) (base string, number int, unit string, ok bool) {
+	if base, number, unit, ok = duoduoSeriesTitle(title); ok {
+		return base, number, unit, true
+	}
+	trimmed := strings.TrimSpace(title)
+	runes := []rune(trimmed)
+	if len(runes) < 3 {
+		return "", 0, "", false
+	}
+	last := runes[len(runes)-1]
+	if last < '2' || last > '9' {
+		return "", 0, "", false
+	}
+	prev := runes[len(runes)-2]
+	if prev >= '0' && prev <= '9' {
+		return "", 0, "", false
+	}
+	base = strings.TrimSpace(string(runes[:len(runes)-1]))
+	if len([]rune(base)) < 2 {
+		return "", 0, "", false
+	}
+	return base, int(last - '0'), "季", true
+}
+
+// parseGimyDetailSeriesCandidates reads the detail page's own
+// poster cards (recommendation/同系列 rails) as season
+// candidates. Season discovery previously depended only on the
+// unproven search shape, so a search failure silently meant no
+// season chips; the detail page the user already opened carries
+// the sibling links. Classification (exact base title + season
+// marker) still happens in fetchGenericSeriesSeasonsMode, so a
+// recommendation rail cannot invent a season.
+func parseGimyDetailSeriesCandidates(body string) []Drama {
+	return parseGimyCards(body, "")
 }
