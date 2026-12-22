@@ -53,17 +53,16 @@ class HumanVerificationConfig {
   /// source id (used when a saved/favorite record opens playback).
   final String detailUrlTemplate;
 
-  /// False when the native catalog already works and only
-  /// detail/playback can be verification-walled (gimyai:
-  /// catalog loads natively; the play page answered HTTP 403
-  /// on 2026-12-21 and the detail page itself did on #2986).
-  /// The 瀏覽 catalog then stays native with its real
-  /// categories/filters, Play routes into the WebView resolve,
-  /// and a walled native detail falls back to the WebView
-  /// detail resolve in the same session; 全部站源 does not
-  /// prompt for it. True (default) keeps the ppnix shape:
-  /// selecting the source verifies in place and the catalog
-  /// auto-loads in 瀏覽.
+  /// False would keep a native 瀏覽 catalog and route only
+  /// detail/playback into the WebView; no source uses that
+  /// shape any more. gimyai was the last one (native catalog,
+  /// walled play/detail), until its catalog itself answered
+  /// HTTP 403 「片源要求瀏覽器驗證，請在 56 秒後重試」 on Chen's
+  /// device (2026-12-23 screenshot) — a dead end with no way
+  /// to verify. True (default, every source now): selecting
+  /// the source verifies in place in the app WebView and the
+  /// catalog auto-loads in 瀏覽 right after, 全部站源 prompts
+  /// for it while unverified, and no settings entry exists.
   final bool catalogInWebView;
 
   /// Alternate seed addresses on mirror hosts of the same site
@@ -170,25 +169,31 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     searchUrlTemplate: 'https://www.ppnix.com/tw/search?q={q}',
     detailUrlTemplate: 'https://www.ppnix.com/tw/{id}.html',
   ),
-  // gimyai劇迷 (Chen 2026-12-21 log, #2986): native catalog
-  // loads, but playback — and intermittently the detail page
-  // itself — gets HTTP 403 「片源要求瀏覽器驗證」, and reusing a
-  // WebView cookie in the native client cannot pass (TLS
-  // fingerprint binding), so Play resolves inside the WebView
-  // session at the episode's own /play/{id}-{line}-{episode}.html
-  // address and a walled detail parses there too
-  // (verificationGimyaiWebDetail). Categories mirror the site
-  // navigation
+  // gimyai劇迷 (Chen 2026-12-21 log, #2986, 2026-12-23
+  // screenshot): playback and intermittently the detail page
+  // got HTTP 403 「片源要求瀏覽器驗證」 first; now the catalog
+  // itself does too, and reusing a WebView cookie in the
+  // native client cannot pass (TLS fingerprint binding). So
+  // the catalog joins detail/playback inside the app WebView
+  // session like ppnix: selecting gimyai劇迷 verifies in
+  // place on 瀏覽 and the catalog auto-loads right after
+  // (never a 請在 N 秒後重試 dead end), 全部站源 prompts while
+  // unverified, Play still resolves at the episode's own
+  // /play/{id}-{line}-{episode}.html address and a walled
+  // detail still parses there (verificationGimyaiWebDetail).
+  // Chips are 全部 (the landing listing the verification page
+  // opens on) plus the site navigation
   // 電視劇/短劇/電影/動漫/綜藝/漫劇 (explore type ids
-  // 2/34/1/4/29/38); 類型/地區/年份/排序 stay in the native
-  // 排序與篩選 panel. No settings entry.
+  // 2/34/1/4/29/38); 類型/地區/年份/排序 live in the WebView
+  // catalog's 排序與篩選 panel (verificationGimyaiFilterGroups).
+  // No settings entry.
   'gimyai': HumanVerificationConfig(
     sourceId: 'gimyai',
     name: 'gimyai劇迷',
     url: 'https://gimyai.tw/',
     hosts: ['gimyai.tw'],
-    catalogInWebView: false,
     categories: [
+      HumanVerificationCategory('全部', 'https://gimyai.tw/'),
       HumanVerificationCategory(
         '電視劇',
         'https://gimyai.tw/explore/2-----------.html',
@@ -495,8 +500,9 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // #2993: once harvested, the 按主題 categories replace
     // their group chip in site order and load their listings
     // directly; the other eight groups keep a group chip
-    // (no listing address — tapping opens that group's
-    // 排序與篩選 options) with subcategories in the panel.
+    // (no listing address of their own — tapping loads the
+    // group's first subcategory listing, Chen 2026-12-22)
+    // with the remaining subcategories in 排序與篩選.
     categories: [
       HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
       HumanVerificationCategory('按主題', ''),
@@ -512,17 +518,13 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     searchUrlTemplate: 'https://xojav.tv/search?q={q}',
     detailUrlTemplate: 'https://xojav.tv/video/{id}',
   ),
-  // gimyai stays catalogInWebView:false above: its native
-  // catalog/categories/filters are the verified path; only a
-  // walled detail/playback enters the WebView session.
 };
 
 bool sourceNeedsHumanVerification(String sourceId) =>
     humanVerificationConfigs.containsKey(sourceId);
 
 /// True when selecting the source shows the WebView catalog on
-/// 瀏覽 (verification in place, then auto-load). Playback-only
-/// sources (gimyai) keep their native catalog.
+/// 瀏覽 (verification in place, then auto-load).
 bool sourceCatalogInWebView(String sourceId) =>
     humanVerificationConfigs[sourceId]?.catalogInWebView ?? false;
 
@@ -530,8 +532,7 @@ bool sourceCatalogInWebView(String sourceId) =>
 /// passed verification inside the WebView within the last ~30 minutes
 /// (Cloudflare Challenge Passage lifetime).
 Future<bool> humanVerificationPending(String sourceId) async {
-  // Playback-only sources never prompt from 全部站源: their
-  // catalog loads natively and verification happens at Play.
+  // Only WebView-catalog sources prompt from 全部站源.
   if (!sourceCatalogInWebView(sourceId)) return false;
   final verifiedAt = await SupjavVerificationStore.readVerifiedAt(sourceId);
   if (verifiedAt != null &&

@@ -100,13 +100,13 @@ var verificationSites = []verificationSite{
 		}(),
 		domains: []string{"huaduys.org", "huaduys.vip", "huaduys.com"},
 	},
-	// General sources whose Dart registry entry already routes
-	// catalog/playback through the WebView (ppnix) or
-	// playback only (gimyai: native catalog/detail work, the
-	// play page answers native requests with HTTP 403 demanding
-	// browser verification, Chen log 2026-12-21). Without a
-	// native site entry saveVerificationSession rejected their
-	// sessions and cover downloads never carried them.
+	// General sources whose Dart registry entry routes
+	// catalog/detail/playback through the WebView (ppnix;
+	// gimyai since its catalog itself answered native
+	// requests with HTTP 403 demanding browser verification,
+	// Chen screenshot 2026-12-23). Without a native site
+	// entry saveVerificationSession rejected their sessions
+	// and cover downloads never carried them.
 	{
 		source:   sourcePPNix,
 		name:     "ppnix",

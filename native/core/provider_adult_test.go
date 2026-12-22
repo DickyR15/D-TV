@@ -432,3 +432,52 @@ func TestAdultMissAVTitleRejectsLanguageLabels(t *testing.T) {
 		}
 	}
 }
+
+// Chen 2026-12-23: MissAV header 升級 VIP promo link parsed as
+// a fake work card and opened a detail page over the site
+// promo text. The promo slug/label must never card, never
+// build a detail URL, and a cached row must drop on load,
+// while real works (including titles merely containing VIP)
+// stay.
+func TestAdultMissAVUpgradeVIPPromoNeverCards(t *testing.T) {
+	body := `<div class="thumbnail group"><a href="/cn/vip"><img data-src="/covers/vip.webp" alt="升級 VIP"></a><div class="my-2">升級 VIP</div></div>
+	<div class="thumbnail group"><a href="/cn/upgrade-vip"><img data-src="/covers/vip2.webp" alt="升级VIP"></a><div class="my-2">升级VIP</div></div>
+	<div class="thumbnail group"><a href="/cn/member-page"><img data-src="/covers/vip3.webp" alt="升級 VIP"></a><div class="my-2">升級 VIP</div></div>
+	<div class="thumbnail group"><a href="/cn/sone-543"><img data-src="/covers/sample.webp" alt="SAMPLE-543"></a><div class="my-2">SAMPLE-543 VIP 特別版</div></div>`
+	items := adultParseCards(body, missAVBaseURL, sourceMissAV)
+	if len(items) != 1 || items[0].SourceID != "sone-543" {
+		t.Fatalf("MissAV cards = %#v, want only the real work", items)
+	}
+	for _, slug := range []string{"vip", "upgrade", "upgrade-vip", "premium", "membership"} {
+		if got, _ := adultSourceIDFromHref("/cn/"+slug, missAVBaseURL, sourceMissAV); got != "" {
+			t.Fatalf("promo slug %q parsed as work %q", slug, got)
+		}
+		if adultDetailURL(sourceMissAV, slug) != "" {
+			t.Fatalf("promo slug %q built a detail URL", slug)
+		}
+	}
+	for _, title := range []string{"升級 VIP", "升级VIP", "Upgrade VIP", "VIP 升級"} {
+		if !adultMissAVNonWorkTitle(title) {
+			t.Fatalf("promo title %q not rejected", title)
+		}
+	}
+	if adultMissAVNonWorkTitle("SAMPLE-543 VIP 特別版") {
+		t.Fatal("real title containing VIP rejected")
+	}
+	engine := &nativeEngine{catalogs: map[string][]nativeDrama{
+		"missav": {
+			{Source: sourceMissAV, SourceID: "vip", Title: "升級 VIP"},
+			{Source: sourceMissAV, SourceID: "member-page", Title: "升級 VIP"},
+			{Source: sourceMissAV, SourceID: "sone-543", Title: "SAMPLE-543"},
+		},
+		"missav|new": {
+			{Source: sourceMissAV, SourceID: "upgrade-vip", Title: "升级VIP"},
+		},
+	}}
+	engine.dropMissAVNonWorkRows()
+	if len(engine.catalogs["missav"]) != 1 ||
+		engine.catalogs["missav"][0].SourceID != "sone-543" ||
+		len(engine.catalogs["missav|new"]) != 0 {
+		t.Fatalf("cached promo rows survived: %#v", engine.catalogs)
+	}
+}

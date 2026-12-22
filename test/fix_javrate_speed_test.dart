@@ -34,7 +34,7 @@ void main() {
     });
 
     test('hold pending mirrors early resolve, defaults unchanged', () {
-      bool pending({int polls = 6, bool hasPlayerLine = false}) =>
+      bool pending({int polls = 3, bool hasPlayerLine = false}) =>
           verificationJavrateHoldPending(
             sourceId: 'javrate',
             activationWaitPolls: polls,
@@ -47,8 +47,8 @@ void main() {
       expect(pending(polls: 20), isFalse);
       // With a player line the hold stops owing polls at
       // the grace, so collection cannot stable-wait past it.
-      expect(pending(polls: 5, hasPlayerLine: true), isTrue);
-      expect(pending(polls: 6, hasPlayerLine: true), isFalse);
+      expect(pending(polls: 2, hasPlayerLine: true), isTrue);
+      expect(pending(polls: 3, hasPlayerLine: true), isFalse);
       expect(pending(polls: 19, hasPlayerLine: true), isFalse);
     });
 
@@ -60,8 +60,8 @@ void main() {
       // inside the grace; extraction time saved is on top.
       final skippedPolls =
           verificationJavrateHoldPolls - verificationJavrateHoldGracePolls;
-      expect(skippedPolls, 14);
-      expect(skippedPolls * verificationDetailPollMs, 4900);
+      expect(skippedPolls, 17);
+      expect(skippedPolls * verificationDetailPollMs, 5950);
     });
 
     test('fetch-parse poll halved for javrate, window unchanged', () {

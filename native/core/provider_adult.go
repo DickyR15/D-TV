@@ -141,7 +141,8 @@ func adultDetailURL(source, sourceID string) string {
 		!adultSlugPattern.MatchString(sourceID) {
 		return ""
 	}
-	if adultMissAVMainSection(sourceID) || sourceID == "new" { return "" }
+	if adultMissAVMainSection(sourceID) || sourceID == "new" ||
+		adultMissAVNonWorkSlug(sourceID) { return "" }
 	return base + "/cn/" + url.PathEscape(sourceID)
 }
 
@@ -176,6 +177,40 @@ func adultMissAVMainSection(category string) bool {
 		return true
 	}
 	return missAVSubcategorySlug(category)
+}
+
+// MissAV account/promo routes share the /cn/<slug> work shape:
+// the header's 升級 VIP link parsed as a posterless 共1集 card
+// and opened a detail page titled 升級 VIP over the site promo
+// text (Chen 2026-12-23 screenshot). A membership-upgrade slug
+// or label is never a work, in the catalog, in a cached catalog,
+// or on the detail page. Exact matches only, so a real title
+// merely containing VIP survives.
+func adultMissAVNonWorkSlug(slug string) bool {
+	switch strings.ToLower(strings.TrimSpace(slug)) {
+	case "vip", "upgrade", "upgrade-vip", "vip-upgrade",
+		"premium", "membership", "member-upgrade",
+		"upgrade-membership", "subscribe", "subscription":
+		return true
+	}
+	return false
+}
+
+func adultMissAVNonWorkTitle(title string) bool {
+	normalized := strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '-', '_', '·', '・', '|', '｜', ':', '：':
+			return -1
+		}
+		return r
+	}, strings.ToLower(adultClean(title)))
+	switch normalized {
+	case "升級vip", "升级vip", "upgradevip", "vip升級", "vip升级",
+		"升級會員", "升级会员", "會員升級", "会员升级",
+		"升級premium", "升级premium":
+		return true
+	}
+	return false
 }
 
 // adultCategoryURLs lists the routes to try for one catalog load,
@@ -406,7 +441,8 @@ func adultSourceIDFromHref(raw, base, source string) (string, string) {
 	// Main-section slugs are navigation, never works: without this
 	// the chinese-subtitle/uncensored-leak nav anchors (which carry
 	// flag/section images) could parse as bogus cards.
-	if adultMissAVMainSection(strings.ToLower(slug)) {
+	if adultMissAVMainSection(strings.ToLower(slug)) ||
+		adultMissAVNonWorkSlug(slug) {
 		return "", ""
 	}
 	switch strings.ToLower(slug) {
@@ -903,6 +939,11 @@ func adultParseCards(body, base, source string) []Drama {
 		if title == "" {
 			continue
 		}
+		// The 升級 VIP promo link can ride an unlisted slug
+		// shape; its exact label still proves it is not a work.
+		if source == sourceMissAV && adultMissAVNonWorkTitle(title) {
+			continue
+		}
 		covers := adultNodeImages(card, base, source)
 		cover := ""
 		var coverCandidates []string
@@ -1276,6 +1317,11 @@ func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID stri
 	if title == "" {
 		return Drama{}, nil, fmt.Errorf("%s 詳情頁缺少作品標題", adultSourceName(source))
 	}
+	// A saved/favorite 升級 VIP row must not reopen as a work
+	// detail however its slug was shaped (Chen 2026-12-23).
+	if adultMissAVNonWorkTitle(title) {
+		return Drama{}, nil, errors.New("作品識別碼無效")
+	}
 	covers := adultImageCandidates(body, base, source)
 	// Prefer an actual video poster when available, but keep metadata images as
 	// fallbacks: some pages expose generic language flags or site artwork in og:image.
@@ -1331,7 +1377,7 @@ func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID stri
 func (d *Downloader) resolveAdultMedia(ctx context.Context, task Task) (providerMedia, error) {
 	source, sourceID, valid := splitProviderDramaID(task.DramaID)
 	if valid && source != sourceMissAV { return d.resolveExtraAdultMedia(ctx, task) }
-	if !valid || source != sourceMissAV {
+	if !valid || source != sourceMissAV || adultMissAVNonWorkSlug(sourceID) {
 		return providerMedia{}, errors.New("進階片源作品資訊無效，請重新整理")
 	}
 	prefix := providerChapterID(source, sourceID, "")

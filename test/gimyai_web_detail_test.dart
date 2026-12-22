@@ -277,10 +277,15 @@ void main() {
     expect(seasons.first.drama.sourceId, '11111');
   });
 
-  test('catalog stays native with the six site categories', () {
+  test('catalog verifies in WebView with 全部 plus six categories', () {
+    // Chen 2026-12-23: native catalog HTTP 403 dead end, so
+    // the catalog loads in the same WebView session as the
+    // detail; 全部 is the landing listing, then the six
+    // site-nav categories.
     final config = humanVerificationConfigs['gimyai']!;
-    expect(sourceCatalogInWebView('gimyai'), isFalse);
+    expect(sourceCatalogInWebView('gimyai'), isTrue);
     expect(config.categories.map((c) => c.name).toList(), [
+      '全部',
       '電視劇',
       '短劇',
       '電影',

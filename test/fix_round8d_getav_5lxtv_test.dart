@@ -194,6 +194,46 @@ void main() {
       );
     });
 
+    test('real meta-episode shape folds (identical heading)', () {
+      // Verified live 2026-12-22: search/home/anime cards carry
+      // the identical heading per episode （沉淪之血 ×10) with the
+      // episode only in the meta line 更新中第 N 集 · date (or
+      // 第 N 集 · date, heading ending in a dangling 【). The
+      // harvest appends that meta episode to the title; these
+      // are the titles Dart then folds.
+      final script = verificationExtractCardsScript;
+      expect(script, contains(r'第\s*(\d{1,4})\s*集\s*[·・]'));
+      expect(script, contains('lxHost'));
+      final merged = verificationMergeCards([
+        for (var i = 1; i <= 10; i++) ep('沉淪之血 第$i集', 'ai-clzx-$i'),
+        ep('孤獨人妻 第1集', 'g1'),
+        ep('孤獨人妻 第2集', 'g2'),
+      ], sourceId: '5lxtv');
+      expect(merged.length, 2);
+      expect(merged.first.title, '沉淪之血');
+      expect(merged.first.episodes.length, 10);
+      final drama = verificationCardDrama(
+        humanVerificationConfigs['5lxtv']!,
+        merged.first,
+      );
+      expect(drama.episodes, 10);
+      expect(drama.badge, '共10集');
+      expect(merged.last.episodes.map((e) => e.number), [1, 2]);
+      // A series card badges its site total （沉淪之血 10 集 ▶
+      // views, no runtime) as 共N集, never an episode number.
+      final series = verificationCardDrama(
+        humanVerificationConfigs['5lxtv']!,
+        const VerificationCard(
+          '沉淪之血',
+          'https://5lxtv.com/videos/ai-clzx-01',
+          '',
+          duration: '共10集',
+        ),
+      );
+      expect(series.badge, '共10集');
+      expect(verificationEpisodeTitle('沉淪之血'), isNull);
+    });
+
     test('seasons never fold together across shape variants', () {
       final merged = verificationMergeCards([
         ep('《作品甲》第1集', 'a1'),

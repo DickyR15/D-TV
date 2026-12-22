@@ -144,6 +144,30 @@ func (engine *nativeEngine) purgeStaleEpochCatalogs() {
 	}
 }
 
+// dropMissAVNonWorkRows removes the 升級 VIP promo card an
+// older parser persisted (Chen 2026-12-23): the parse/detail
+// guards stop new rows, but a cached catalog must not keep
+// showing the fake work until its next refresh. MissAV rows
+// only; favorites/history are user data and untouched (the
+// detail guard refuses to reopen the promo as a work).
+func (engine *nativeEngine) dropMissAVNonWorkRows() {
+	for key, items := range engine.catalogs {
+		base, _, _ := strings.Cut(key, "|")
+		if canonicalProviderSource(base) != sourceMissAV {
+			continue
+		}
+		kept := items[:0]
+		for _, item := range items {
+			if adultMissAVNonWorkSlug(item.SourceID) ||
+				adultMissAVNonWorkTitle(item.Title) {
+				continue
+			}
+			kept = append(kept, item)
+		}
+		engine.catalogs[key] = kept
+	}
+}
+
 func (engine *nativeEngine) loadCatalogCache() {
 	file, err := os.Open(filepath.Join(engine.directory, "catalogs.json"))
 	if err != nil {
@@ -163,6 +187,7 @@ func (engine *nativeEngine) loadCatalogCache() {
 					items[index] = migrateNativeDrama(items[index])
 				}
 			}
+			engine.dropMissAVNonWorkRows()
 		}
 		if disk.States != nil {
 			engine.catalogStates = disk.States
@@ -194,6 +219,7 @@ func (engine *nativeEngine) loadCatalogCache() {
 				items[index] = migrateNativeDrama(items[index])
 			}
 		}
+		engine.dropMissAVNonWorkRows()
 		// The legacy bare-map format predates every epoch.
 		engine.purgeStaleEpochCatalogs()
 	}

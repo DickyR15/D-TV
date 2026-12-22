@@ -603,6 +603,36 @@ void main() {
       expect(script, contains('groupNames'));
     });
 
+    test('every group chip resolves a works listing', () {
+      // Seed only: each of the eight groups loads its first
+      // seed subcategory (known slug or name search).
+      for (final group in verificationXoPanelGroupNames) {
+        final listing = verificationXoGroupListing(const [], group);
+        expect(listing, isNotNull, reason: group);
+        expect(listing!.name, verificationXoSeedSubcategories[group]!.first);
+        expect(listing.url, startsWith('https://xojav.tv/'));
+      }
+      expect(
+        verificationXoGroupListing(const [], '衣著')!.url,
+        'https://xojav.tv/categories/wedding-dress',
+      );
+      // Harvested slug replaces the seed address.
+      final harvested = verificationXoGroupListing([
+        (
+          '身材',
+          [
+            const HumanVerificationCategory(
+              '長身',
+              'https://xojav.tv/categories/tall',
+            ),
+          ],
+        ),
+      ], '身材');
+      expect(harvested!.url, 'https://xojav.tv/categories/tall');
+      // 按主題 has no seed listing pre-harvest (landing fallback).
+      expect(verificationXoGroupListing(const [], '按主題'), isNull);
+    });
+
     Future<void> pumpXo(
       WidgetTester tester, {
       List<(String, List<HumanVerificationCategory>)>? groups,
@@ -658,24 +688,39 @@ void main() {
         ),
     ];
 
-    testWidgets('group chip opens panel at once, pick loads its listing',
+    testWidgets('group chip loads works, panel pick loads its listing',
         (tester) async {
       await pumpXo(tester, groups: fullGroups);
       // 按主題 category chips directly; eight group chips follow.
       expect(find.text('中文字幕'), findsOneWidget);
+      // 點大類要有作品 (Chen 2026-12-22): tapping 衣著 loads its
+      // first subcategory listing under the group chip at once —
+      // no panel-only tap, no 未讀齊/讀不到 banner.
       await tester.tap(find.byKey(const ValueKey('category-衣著')));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      // Panel is open immediately with that group's subcategories.
+      expect(find.textContaining('篩選：婚紗'), findsOneWidget);
+      expect(find.textContaining('未讀齊'), findsNothing);
+      expect(find.textContaining('讀不到'), findsNothing);
+      var chip = tester.widget<ChoiceChip>(
+        find.byKey(const ValueKey('category-衣著')),
+      );
+      expect(chip.selected, isTrue);
+      // Drain the (WebView-less) group listing load first: a
+      // panel pick during a load queues behind it by design.
+      await tester.pump(const Duration(seconds: 20));
+      // Subcategories live in 排序與篩選 and really load.
+      await tester.tap(find.byKey(const ValueKey('xo-sort-filter')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('排序與篩選'), findsWidgets);
       expect(find.text('絲襪'), findsOneWidget);
       await tester.tap(find.text('絲襪'));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      // Sheet closed, group chip selected, its listing loading.
       expect(find.text('絲襪'), findsNothing);
       expect(find.textContaining('篩選：絲襪'), findsOneWidget);
-      final chip = tester.widget<ChoiceChip>(
+      chip = tester.widget<ChoiceChip>(
         find.byKey(const ValueKey('category-衣著')),
       );
       expect(chip.selected, isTrue);
@@ -709,20 +754,34 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     });
 
-    testWidgets('no harvest yet: seed panel opens at once, pick loads',
+    testWidgets('no harvest yet: group loads seed works, panel pick loads',
         (tester) async {
       await pumpXo(tester, groups: const []);
-      // 排序與篩選 is reachable before any harvest, and the
-      // panel opens immediately on the screenshot seed —
-      // pickable subcategories, not an empty sheet.
+      // 排序與篩選 is reachable before any harvest.
       expect(find.byKey(const ValueKey('xo-sort-filter')), findsOneWidget);
+      // 點大類要有作品 even pre-harvest: 衣著 loads its first
+      // seed subcategory （婚紗, known slug) under the group chip.
       await tester.tap(find.byKey(const ValueKey('category-衣著')));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('正在讀取站方分類連結…'), findsOneWidget);
+      expect(find.textContaining('篩選：婚紗'), findsOneWidget);
+      expect(find.textContaining('未讀齊'), findsNothing);
+      expect(find.textContaining('讀不到'), findsNothing);
+      var chip = tester.widget<ChoiceChip>(
+        find.byKey(const ValueKey('category-衣著')),
+      );
+      expect(chip.selected, isTrue);
+      await tester.pump(const Duration(seconds: 20));
+      // The panel opens on the screenshot seed — pickable
+      // subcategories, no loading/未讀齊 banner.
+      await tester.tap(find.byKey(const ValueKey('xo-sort-filter')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('婚紗'), findsOneWidget);
       expect(find.text('水着'), findsOneWidget);
-      expect(find.text('尚未讀到子分類'), findsNothing);
+      expect(find.textContaining('未讀齊'), findsNothing);
+      expect(find.textContaining('讀不到'), findsNothing);
+      expect(find.byKey(const ValueKey('xo-filter-retry')), findsNothing);
       // Picking a provisional subcategory really changes the
       // catalog (site name search) under its group chip.
       await tester.tap(find.text('水着'));
@@ -730,19 +789,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('水着'), findsNothing);
       expect(find.textContaining('篩選：水着'), findsOneWidget);
-      final chip = tester.widget<ChoiceChip>(
+      chip = tester.widget<ChoiceChip>(
         find.byKey(const ValueKey('category-衣著')),
       );
       expect(chip.selected, isTrue);
       // The harvest attempt itself is bounded: it gives up
-      // instead of polling forever, and the seed panel still
-      // opens with a retry for the real category slugs.
+      // instead of polling forever, and reopening the panel
+      // still shows the seed with no 未讀齊/讀不到 text.
       await tester.pump(const Duration(seconds: 21));
-      await tester.tap(find.byKey(const ValueKey('category-衣著')));
+      await tester.tap(find.byKey(const ValueKey('xo-sort-filter')));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('站方分類連結尚未讀齊，請重試'), findsOneWidget);
-      expect(find.byKey(const ValueKey('xo-filter-retry')), findsOneWidget);
+      expect(find.textContaining('未讀齊'), findsNothing);
+      expect(find.textContaining('讀不到'), findsNothing);
       expect(find.text('婚紗'), findsOneWidget);
       await tester.tapAt(const Offset(400, 40));
       await tester.pump(const Duration(milliseconds: 300));

@@ -3664,7 +3664,9 @@ void main() {
         // Chen 2026-12-22: 最新上傳 plus nine groups only;
         // subcategories live in 排序與篩選.
         'xo': ['最新上傳', '按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'],
-        'gimyai': ['電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇'],
+        // Chen 2026-12-23: catalog itself walled, so chips are
+        // 全部 (landing) plus the six site-nav categories.
+        'gimyai': ['全部', '電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇'],
       };
       seeds.forEach((id, names) {
         expect(sourceNeedsHumanVerification(id), isTrue, reason: id);
@@ -6392,13 +6394,21 @@ void main() {
       expect(groups.single.$2.map((c) => c.name).toList(), ['全部', '最新', '熱門']);
     });
 
-    test('gimyai playback verification keeps native catalog', () {
+    test('gimyai catalog verifies in WebView like ppnix', () {
+      // Chen 2026-12-23 screenshot: the native catalog itself
+      // answered HTTP 403 「請在 56 秒後重試」 with no way to
+      // verify. Direct selection must verify in place and
+      // auto-load the catalog; 全部站源 prompts while
+      // unverified (humanVerificationPending follows
+      // sourceCatalogInWebView). Jable untouched.
       final config = humanVerificationConfigs['gimyai']!;
       expect(sourceNeedsHumanVerification('gimyai'), isTrue);
-      expect(sourceCatalogInWebView('gimyai'), isFalse);
+      expect(sourceCatalogInWebView('gimyai'), isTrue);
       expect(sourceCatalogInWebView('123kubo'), isFalse);
       expect(sourceCatalogInWebView('ppnix'), isTrue);
+      expect(sourceCatalogInWebView('jable'), isTrue);
       expect(config.categories.map((c) => c.name).toList(), [
+        '全部',
         '電視劇',
         '短劇',
         '電影',
@@ -6406,7 +6416,26 @@ void main() {
         '綜藝',
         '漫劇',
       ]);
+      // 全部 is the landing listing verification opens on, so
+      // the first chip matches the first catalog shown.
+      expect(config.categories.first.url, config.url);
       expect(config.detailUrl('12345'), 'https://gimyai.tw/detail/12345.html');
+      // WebView card identity is the native provider's bare
+      // numeric id, so detail/favorites/history agree.
+      expect(
+        verificationCardSourceId(config, 'https://gimyai.tw/detail/12345.html'),
+        '12345',
+      );
+      final drama = verificationCardDrama(
+        config,
+        const VerificationCard(
+          '範例劇',
+          'https://gimyai.tw/detail/12345.html',
+          'https://img.example/a.jpg',
+        ),
+      );
+      expect(drama.id, 'gimyai:12345');
+      expect(drama.sourceId, '12345');
       expect(
         isVerificationCatalogCard('範例劇', 'https://gimyai.tw/detail/12345.html'),
         isTrue,
@@ -6720,6 +6749,7 @@ void main() {
       final gimyai = humanVerificationConfigs['gimyai']!;
       expect(sourceNeedsHumanVerification('gimyai'), isTrue);
       expect(gimyai.categories.map((c) => c.name).toList(), [
+        '全部',
         '電視劇',
         '短劇',
         '電影',
