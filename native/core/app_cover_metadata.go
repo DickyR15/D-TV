@@ -219,7 +219,7 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, _, err = d.fetchJableDetail(ctx, id)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		fresh, _, err = d.fetchNewSourceDetail(ctx, source, id)
-	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceSupJav, sourcePPP, sourceMadou:
 		fresh, _, err = d.fetchExtraAdultDetail(ctx, source, id)
 	case sourceHeitao:
 		// Use the same exact-title stale-ID recovery as the detail/player path.
@@ -456,7 +456,7 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		fresh, _, err := d.fetchNewSourceDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
-	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceSupJav, sourcePPP, sourceMadou:
 		fresh, _, err := d.fetchExtraAdultDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:

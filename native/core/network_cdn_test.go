@@ -548,7 +548,7 @@ func TestHostDoHTransportDoesNotHandleOtherHostsOrProxyTraffic(t *testing.T) {
 }
 
 func TestRPZLandingCertificateTriggersVerifiedDNSFallback(t *testing.T) {
-	const host = "91porna.com"
+	const host = "ppp.porn"
 	const fallbackIP = "93.184.216.34"
 	var directAttempts, dohLookups, recoveredRequests atomic.Int32
 
@@ -557,7 +557,7 @@ func TestRPZLandingCertificateTriggersVerifiedDNSFallback(t *testing.T) {
 			t.Errorf("RPZ recovery changed TLS identity: host=%q tls=%+v", request.Host, request.TLS)
 		}
 		recoveredRequests.Add(1)
-		_, _ = io.WriteString(writer, "verified 91porna page")
+		_, _ = io.WriteString(writer, "verified ppp page")
 	}))
 	defer goodServer.Close()
 	_, port, err := net.SplitHostPort(goodServer.Listener.Addr().String())
@@ -597,14 +597,14 @@ func TestRPZLandingCertificateTriggersVerifiedDNSFallback(t *testing.T) {
 	defer transport.CloseIdleConnections()
 	request, err := http.NewRequestWithContext(
 		context.WithValue(context.Background(), nativeRPZFallbackKey{}, true),
-		http.MethodGet, "https://"+host+":"+port+"/comic/index/video", nil,
+		http.MethodGet, "https://"+host+":"+port+"/new/", nil,
 	)
 	if err != nil { t.Fatal(err) }
 	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil { t.Fatalf("RPZ landing certificate did not recover through verified DoH: %v", err) }
 	body, readErr := io.ReadAll(response.Body)
 	response.Body.Close()
-	if readErr != nil || response.StatusCode != http.StatusOK || string(body) != "verified 91porna page" {
+	if readErr != nil || response.StatusCode != http.StatusOK || string(body) != "verified ppp page" {
 		t.Fatalf("unexpected RPZ recovery response: status=%d body=%q err=%v", response.StatusCode, body, readErr)
 	}
 	if directAttempts.Load() != 1 || dohLookups.Load() != 1 || recoveredRequests.Load() != 1 {
@@ -616,7 +616,7 @@ func TestRPZLandingCertificateTriggersVerifiedDNSFallback(t *testing.T) {
 }
 
 func TestRPZLandingCertificateErrorIsExplainedWithoutLeakingSignedURLs(t *testing.T) {
-	raw := "Get \"https://91porna.com/comic/index/video?token=secret\": tls: failed to verify certificate: x509: \"rpz10-landing\" certificate is not standards compliant"
+	raw := "Get \"https://ppp.porn/new/?token=secret\": tls: failed to verify certificate: x509: \"rpz10-landing\" certificate is not standards compliant"
 	if !isRPZLandingCertificateMessage(raw) || !isRPZLandingCertificateError(errors.New(raw)) {
 		t.Fatal("RPZ landing certificate signature was not recognized")
 	}

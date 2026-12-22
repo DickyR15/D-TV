@@ -44,17 +44,19 @@ var nativeAICategories = []nativeCategory{
 // not touched), deleted outright for slowness （劇場TV
 // 2026-12-21, Chen), or deleted outright as a whole site
 // (123Kubo 2026-12-22, Chen; provider and verification entry
-// gone, no mirror fallback).
+// gone, no mirror fallback), or deleted outright with no
+// entry point left (91porna 2026-12-22, Chen; provider code
+// gone, only identity remains).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123, sourceHSck, sourceDDMF, sourceHaopian, sourceSA, sourceJuchangTV, sourceKubo:
+	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123, sourceHSck, sourceDDMF, sourceHaopian, sourceSA, sourceJuchangTV, sourceKubo, source91Porna:
 		return true
 	}
 	return false
 }
 
 func retiredSourceError(source string) error {
-	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視", sourceJuchangTV: "劇場TV", sourceKubo: "123Kubo"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視", sourceJuchangTV: "劇場TV", sourceKubo: "123Kubo", source91Porna: "91porna"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -171,7 +173,7 @@ func validNativeCategory(source, category string) bool {
 		return validJableCategory(category)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		return validNewSourceCategory(source, category)
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
 		return validAdultProviderCategory(source, category)
 	case sourceChaoliu:
 		return validChaoliuCategory(category)
@@ -227,7 +229,7 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 			}
 		}
 		return all, nil
-	case sourceSupJav, source91Porna:
+	case sourceSupJav:
 		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourcePPP:
 		// No 全部 chip: it duplicated 最新上架 (/new/). The

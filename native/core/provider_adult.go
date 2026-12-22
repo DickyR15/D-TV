@@ -141,8 +141,6 @@ func adultSafeURL(base, raw, source string) string {
 		if host != "ppp.porn" && !strings.HasSuffix(host, ".ppp.porn") && host != "cdnlab.live" && !strings.HasSuffix(host, ".cdnlab.live") { return "" }
 	case sourceMadou:
 		if host != "madou.club" && !strings.HasSuffix(host, ".madou.club") { return "" }
-	case source91Porna:
-		if host != "91porna.com" && !strings.HasSuffix(host, ".91porna.com") { return "" }
 	default:
 		return ""
 	}

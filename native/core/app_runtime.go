@@ -1134,7 +1134,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceMissAV || source == sourceSupJav || source == sourcePPP || source == sourceMadou || source == source91Porna || isNewRestrictedSource(source)) {
+	if query != "" && (source == sourceMissAV || source == sourceSupJav || source == sourcePPP || source == sourceMadou || isNewRestrictedSource(source)) {
 		var items []Drama
 		var more bool
 		var err error
@@ -1260,7 +1260,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		items, result.HasMore, err = d.fetchNewSourceCatalogFiltered(ctx, source, page, category, "", newSourceFilters)
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
 		items, result.HasMore, err = d.fetchAdultCatalogFiltered(ctx, source, page, category, "", restrictedFilters)
 	case sourceIkanBot:
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
@@ -1381,7 +1381,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
 		raw, chapters, err = engine.downloader.fetchNewSourceDetail(ctx, source, sourceID)
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:
 		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)

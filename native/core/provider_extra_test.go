@@ -2,13 +2,8 @@ package core
 
 import (
 	"net/http"
-	"io"
 	"fmt"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"encoding/base64"
-	"encoding/hex"
 	"net/url"
 	"strings"
 	"testing"
@@ -32,11 +27,6 @@ func TestExtraAdultImportedModuleCards(t *testing.T) {
 			name: "Madou", source: sourceMadou, base: madouBaseURL,
 			html: `<article class="excerpt"><a class="thumbnail" href="https://madou.club/sample-123.html"><img data-src="https://madou.club/poster.jpg"><img data-original="https://madou.club/poster-backup.jpg"></a><h2>麻豆測試作品</h2></article>`,
 			wantID: "sample-123.html", wantTitle: "麻豆測試作品",
-		},
-		{
-			name: "91Porna", source: source91Porna, base: ninetyOneBaseURL,
-			html: `<div class="video-item"><a href="/comic/index/avdetail?video_key=key_123"><img data-src="https://91porna.com/poster.jpg" alt="91 測試作品"><img data-original="https://91porna.com/poster-backup.jpg"></a><span>12:34</span></div>`,
-			wantID: "key_123", wantTitle: "91 測試作品",
 		},
 	}
 	for _, test := range tests {
@@ -106,8 +96,6 @@ func TestExtraAdultAdvancedCatalogPaginationDetectsProviderNextPages(t *testing.
 			`<a href="/new/2/">下一頁</a>`},
 		{"Madou category page", sourceMadou, madouBaseURL,
 			`<a class="page-numbers" href="/category/麻豆传媒/page/2">2</a>`},
-		{"91Porna query page", source91Porna, ninetyOneBaseURL,
-			`<a rel="next" href="/comic/index/video?category=play&amp;page=2">下一頁</a>`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -135,7 +123,6 @@ func TestExtraAdultAdvancedSearchPathsIncludePageNumber(t *testing.T) {
 		{sourceSupJav, "/search?keyword=sample&page=2"},
 		{sourcePPP, "/search/?q=sample&page=2"},
 		{sourceMadou, "/page/2/?s=sample"},
-		{source91Porna, "/comic/index/search?keyword=sample&page=2"},
 	}
 	for _, test := range tests {
 		got, paged, err := extraAdultSearchPath(test.source, 2, "sample")
@@ -143,33 +130,6 @@ func TestExtraAdultAdvancedSearchPathsIncludePageNumber(t *testing.T) {
 			t.Fatalf("search path for %s = %q, paged=%v, err=%v; want %q",
 				test.source, got, paged, err, test.want)
 		}
-	}
-}
-
-func TestExtraAdult91PornaUsesCurrentPublicRoutes(t *testing.T) {
-	if !extraAdultValidCategory(source91Porna, "play") ||
-		!extraAdultValidCategory(source91Porna, "month_hot") {
-		t.Fatal("91Porna current playing or previous-month category is not registered")
-	}
-	got, err := extraAdultCategoryPath(source91Porna, 1, "")
-	if err != nil || got != "/comic/index/video?category=play" {
-		t.Fatalf("91Porna default category path = %q, err=%v", got, err)
-	}
-	got, err = extraAdultCategoryPath(source91Porna, 2, "")
-	if err != nil || got != "/comic/index/video?category=play&page=2" {
-		t.Fatalf("91Porna second-page category path = %q, err=%v", got, err)
-	}
-	if got := extraAdultDetailURL(source91Porna, "key_123"); got != "https://91porna.com/comic/index/detail?video_key=key_123" {
-		t.Fatalf("91Porna detail URL = %q", got)
-	}
-	html := `<div class="video-item"><a href="/comic/index/detail?video_key=key_123"><img data-src="/poster.jpg" alt="91 current detail route"></a><span>12:34</span></div>`
-	segments := extraAdultSegments(html, source91Porna)
-	if len(segments) != 1 {
-		t.Fatalf("91Porna current card segments = %d, want 1", len(segments))
-	}
-	item, ok := extraAdultParseCard(source91Porna, segments[0], ninetyOneBaseURL)
-	if !ok || item.SourceID != "key_123" || item.Cover != "https://91porna.com/poster.jpg" {
-		t.Fatalf("91Porna current card parse = %#v, ok=%v", item, ok)
 	}
 }
 
@@ -248,19 +208,6 @@ func TestExtraAdultMadouParsesUnicodeDetailCard(t *testing.T) {
 	}
 }
 
-func TestExtraAdult91PornaDetectsMobileQROnlyDetailPages(t *testing.T) {
-	body := `<section>
-		<div>手機看</div>
-		<p>使用 手機瀏覽器 掃碼觀看</p>
-	</section>`
-	if !extraAdultMobileScanRequired(body) {
-		t.Fatal("91Porna mobile QR-only page was not detected")
-	}
-	if extraAdultMobileScanRequired(`<p>使用手機瀏覽器瀏覽分類</p>`) {
-		t.Fatal("ordinary mobile-browser text was incorrectly classified as QR-only")
-	}
-}
-
 func TestAdultPackerUnpacksDAndRDecoderForms(t *testing.T) {
 	for _, decoder := range []string{"d", "r"} {
 		t.Run(decoder, func(t *testing.T) {
@@ -290,183 +237,6 @@ func TestExtraAdultMadouAcceptsUnquotedIframeSource(t *testing.T) {
 	}
 }
 
-func TestExtraAdult91PornaExtractsCurrentEmbedPlaybackParameters(t *testing.T) {
-	body := `<script>
-		var player = "embed_play.js?img=poster%2Fabc123";
-		var src = encodeURIComponent("https://91porna.com/comic/index/embed?id=169397");
-	</script>`
-	img, encodedURL := extraAdult91PornaPlayParams(body)
-	if img != "poster/abc123" {
-		t.Fatalf("91Porna embed image parameter = %q", img)
-	}
-	if encodedURL != "https://91porna.com/comic/index/embed?id=169397" {
-		t.Fatalf("91Porna encoded URL parameter = %q", encodedURL)
-	}
-}
-
-func TestExtraAdult91PornaExtractsEscapedEmbedPlayArguments(t *testing.T) {
-	body := `<script>
-  var player = "embed_play.js?img=poster%2Ffolder%3D1";
-  var src = encodeURIComponent(\"https:\/\/91porna.com\/comic\/index\/embed?id=169397\");
-</script>`
-	img, encodedURL := extraAdult91PornaPlayParams(body)
-	if img != "poster/folder=1" {
-		t.Fatalf("91Porna img query value changed: %q", img)
-	}
-	if encodedURL != "https://91porna.com/comic/index/embed?id=169397" {
-		t.Fatalf("91Porna escaped embed URL = %q", encodedURL)
-	}
-}
-func TestExtraAdult91PornaExtractsEmbedScriptSrcQueryParameters(t *testing.T) {
-	body := `<script src="/index/embed_play.js?img=poster%2Ffolder%3D1&amp;u=https%3A%2F%2F91porna.com%2Fcomic%2Findex%2Fembed%3Fid%3D169397&amp;t=123"></script>`
-	img, encodedURL := extraAdult91PornaPlayParams(body)
-	if img != "poster/folder=1" {
-		t.Fatalf("91Porna script src img parameter = %q", img)
-	}
-	if encodedURL != "https://91porna.com/comic/index/embed?id=169397" {
-		t.Fatalf("91Porna script src u parameter = %q", encodedURL)
-	}
-}
-
-func TestExtraAdult91PornaExtractsDirectUVariable(t *testing.T) {
-	body := `<script>var img='cover%2F123'; var u='https://91porna.com/comic/index/embed?id=169397';</script>`
-	img, encodedURL := extraAdult91PornaPlayParams(body)
-	if img != "cover%2F123" || encodedURL != "https://91porna.com/comic/index/embed?id=169397" {
-		t.Fatalf("91Porna direct parameters = %q, %q", img, encodedURL)
-	}
-}
-
-
-func TestExtraAdult91PornaPreservesFullEmbedPlayScriptURL(t *testing.T) {
-	const page = "https://91porna.com/comic/index/embed?id=169397"
-	body := `<html><script src="/comic/index/embed_play.js?img=poster%2Ffolder%3D1&amp;u=https%3A%2F%2F91porna.com%2Fcomic%2Findex%2Fembed%3Fid%3D169397&amp;t=1723456&amp;key=signed-token&amp;v=2"></script></html>`
-	got, err := extraAdult91PornaPlayScriptURL(body, page)
-	if err != nil {
-		t.Fatalf("script URL extraction failed: %v", err)
-	}
-	parsed, err := url.Parse(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if parsed.Path != "/comic/index/embed_play.js" {
-		t.Fatalf("script path = %q; expected the exact embed page script path", parsed.Path)
-	}
-	query := parsed.Query()
-	if query.Get("img") != "poster/folder=1" {
-		t.Fatalf("img argument = %q", query.Get("img"))
-	}
-	if query.Get("u") != page {
-		t.Fatalf("u argument = %q; want %q", query.Get("u"), page)
-	}
-	if query.Get("t") != "1723456" || query.Get("key") != "signed-token" || query.Get("v") != "2" {
-		t.Fatalf("original embed_play.js arguments were not preserved: %s", parsed.RawQuery)
-	}
-}
-
-func TestExtraAdult91PornaBuildsScriptURLFromLegacyVariables(t *testing.T) {
-	body := `<script>var player = "embed_play.js?img=poster%2F123"; var u = "https://91porna.com/comic/index/embed?id=169397";</script>`
-	got, err := extraAdult91PornaPlayScriptURL(body, "https://91porna.com/comic/index/embed?id=169397")
-	if err != nil {
-		t.Fatalf("legacy script URL fallback failed: %v", err)
-	}
-	parsed, err := url.Parse(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if parsed.Path != "/comic/index/embed_play.js" || parsed.Query().Get("img") != "poster/123" ||
-		parsed.Query().Get("u") != "https://91porna.com/comic/index/embed?id=169397" ||
-		parsed.Query().Get("t") == "" {
-		t.Fatalf("legacy script URL arguments are incomplete: %s", got)
-	}
-}
-
-func TestExtraAdult91PornaPrefersCurrentVideoKeyEmbedRoute(t *testing.T) {
-	const page = "https://91porna.com/comic/index/detail?video_key=key_123"
-	candidates := extraAdult91PornaEmbedCandidates("key_123", page, "")
-	if len(candidates) < 2 {
-		t.Fatalf("91Porna embed candidates = %#v", candidates)
-	}
-	if candidates[0] != "https://91porna.com/comic/index/embed?video_key=key_123" ||
-		candidates[1] != "https://91porna.com/comic/index/embed?id=key_123" {
-		t.Fatalf("current video_key and legacy id fallbacks are not ordered correctly: %#v", candidates)
-	}
-}
-
-func TestExtraAdult91PornaImageFallbackUsesPosterAndOpenGraph(t *testing.T) {
-	const page = "https://91porna.com/comic/index/embed?video_key=key_123"
-	poster := `<video poster="/uploads/player-cover.jpg"></video>`
-	if got := extraAdult91PornaImageFallback(poster, page); got != "uploads/player-cover.jpg" {
-		t.Fatalf("poster image fallback = %q", got)
-	}
-	og := `<meta property="og:image" content="https://91porna.com/uploads/og-cover.jpg">`
-	if got := extraAdult91PornaImageFallback(og, page); got != "uploads/og-cover.jpg" {
-		t.Fatalf("Open Graph image fallback = %q", got)
-	}
-}
-
-func TestExtraAdult91PornaAcceptsSrcVariableAndFillsMissingEmbedU(t *testing.T) {
-	const page = "https://91porna.com/comic/index/embed?id=169397"
-	body := `<script>var player = "embed_play.js?img=poster%2Fabc123"; var src = "https%3A%2F%2F91porna.com%2Fcomic%2Findex%2Fembed%3Fid%3D169397";</script>`
-	img, encodedURL := extraAdult91PornaPlayParams(body)
-	base, err := url.Parse(page)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if img != "poster/abc123" || normalize91PornaEmbedURL(encodedURL, base) != page {
-		t.Fatalf("91Porna src variable parameters = %q, %q", img, encodedURL)
-	}
-	body = `<script src="/comic/index/embed_play.js?img=poster%2Fabc123"></script>`
-	got, err := extraAdult91PornaPlayScriptURL(body, page)
-	if err != nil {
-		t.Fatalf("script URL should use the current embed page as u fallback: %v", err)
-	}
-	parsed, err := url.Parse(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if parsed.Query().Get("img") != "poster/abc123" || parsed.Query().Get("u") != page {
-		t.Fatalf("completed 91Porna embed arguments = %s", parsed.RawQuery)
-	}
-}
-
-func TestExtraAdult91PornaExtractsHLSAndMP4FromEmbedPlayerScript(t *testing.T) {
-	hls := `document.write('<video src="https://media.example.test/playlist.m3u8?auth=one%2Ftwo"></video>');`
-	if got := extraAdult91PornaMediaURL(hls, ninetyOneBaseURL+"/comic/index/embed?id=169397"); got != "https://media.example.test/playlist.m3u8?auth=one%2Ftwo" {
-		t.Fatalf("91Porna HLS URL = %q", got)
-	}
-	mp4 := `document.write('<video src="https://media.example.test/movie.mp4?token=abc"></video>');`
-	if got := extraAdult91PornaMediaURL(mp4, ninetyOneBaseURL+"/comic/index/embed?id=169397"); got != "https://media.example.test/movie.mp4?token=abc" {
-		t.Fatalf("91Porna MP4 URL = %q", got)
-	}
-}
-
-func TestExtraAdult91PornaDecryptsEncodedMediaURL(t *testing.T) {
-	const media = "https://media.example.test/playlist.m3u8?auth=encrypted"
-	plain := []byte(media)
-	padding := aes.BlockSize - len(plain)%aes.BlockSize
-	for i := 0; i < padding; i++ {
-		plain = append(plain, byte(padding))
-	}
-	block, err := aes.NewCipher([]byte("f5d965df75336270"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ciphertext := make([]byte, len(plain))
-	cipher.NewCBCEncrypter(block, []byte("97b60394abc2fbe1")).CryptBlocks(ciphertext, plain)
-
-	for name, encoded := range map[string]string{
-		"base64": base64.StdEncoding.EncodeToString(ciphertext),
-		"hex":    hex.EncodeToString(ciphertext),
-	} {
-		t.Run(name, func(t *testing.T) {
-			body := "<script>var payload = '" + encoded + "';</script>"
-			got := extraAdult91PornaMediaURL(body, ninetyOneBaseURL+"/comic/index/embed?id=169397")
-			if got != media {
-				t.Fatalf("decrypted 91Porna media URL = %q, want %q", got, media)
-			}
-		})
-	}
-}
 
 func TestExtraAdultSourceNamesUseRequestedLabels(t *testing.T) {
 	if got := extraAdultSourceName(sourcePPP); got != "ppp" {
@@ -474,12 +244,6 @@ func TestExtraAdultSourceNamesUseRequestedLabels(t *testing.T) {
 	}
 	if got := extraAdultSourceName(sourceMadou); got != "madou" {
 		t.Fatalf("Madou source display name = %q", got)
-	}
-}
-
-func TestExtraAdult91PornaUsesOfficialDisplayName(t *testing.T) {
-	if got := extraAdultSourceName(source91Porna); got != "91porna" {
-		t.Fatalf("91Porna display name = %q", got)
 	}
 }
 
@@ -557,97 +321,6 @@ func TestExtraAdultPPPDetectsPreviewMarkersWithoutRejectingNormalMedia(t *testin
 	}
 }
 
-func TestExtraAdult91PornaParsesCurrentAbsoluteDetailLinks(t *testing.T) {
-	tests := []struct {
-		name string
-		href string
-		want string
-	}{
-		{
-			name: "absolute current detail link",
-			href: "https://91porna.com/comic/index/detail?video_key=455755",
-			want: "455755",
-		},
-		{
-			name: "absolute legacy avdetail link",
-			href: "https://91porna.com/comic/index/avdetail?video_key=key_123",
-			want: "key_123",
-		},
-		{
-			name: "protocol relative current detail link",
-			href: "//91porna.com/comic/index/detail?video_key=455755",
-			want: "455755",
-		},
-		{
-			name: "www current detail link",
-			href: "https://www.91porna.com/comic/index/detail?video_key=455755",
-			want: "455755",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			html := `<div class="video-item"><a href="` + test.href + `"><img data-src="/poster.jpg" alt="91 test"></a><span>12:34</span></div>`
-			blocks := extraAdultSegments(html, source91Porna)
-			if len(blocks) != 1 {
-				t.Fatalf("card block count = %d, want 1", len(blocks))
-			}
-			item, ok := extraAdultParseCard(source91Porna, blocks[0], ninetyOneBaseURL)
-			if !ok || item.SourceID != test.want {
-				t.Fatalf("absolute detail link parsed as %#v, ok=%t; want ID %q", item, ok, test.want)
-			}
-		})
-	}
-}
-
-func TestExtraAdult91PornaRejectsForeignAndNonDetailLinks(t *testing.T) {
-	for _, href := range []string{
-		"https://evil.example/comic/index/detail?video_key=455755",
-		"https://91porna.com/comic/index/video?category=play",
-		"http://91porna.com/comic/index/detail?video_key=455755",
-		"https://91porna.com/comic/index/detail?video_key=bad%2Fid",
-	} {
-		if _, ok := extraAdult91PornaDetailLink(href, ninetyOneBaseURL); ok {
-			t.Fatalf("untrusted or invalid 91Porna link was accepted: %s", href)
-		}
-	}
-}
-
-func TestExtraAdult91PornaValidatesActualDetailResponse(t *testing.T) {
-	const detailURL = "https://91porna.com/comic/index/detail?video_key=455755"
-	valid := `<!doctype html><html><head><title>91 video detail</title><meta property="og:title" content="Example"></head><body><h1>Example</h1><div data-video="19330"></div></body></html>`
-	if err := extraAdult91PornaDetailPageError("455755", valid, detailURL); err != nil {
-		t.Fatalf("valid current 91Porna detail page rejected: %v", err)
-	}
-	tests := []struct {
-		name string
-		body string
-		page string
-	}{
-		{
-			name: "cloudflare challenge",
-			body: `<!doctype html><html><head><title>Just a moment</title></head><body>Checking your browser</body></html>`,
-			page: detailURL,
-		},
-		{
-			name: "wrong video key after redirect",
-			body: valid,
-			page: "https://91porna.com/comic/index/detail?video_key=other",
-		},
-		{
-			name: "redirected to catalogue",
-			body: valid,
-			page: "https://91porna.com/comic/index/video?category=play",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if err := extraAdult91PornaDetailPageError("455755", test.body, test.page); err == nil {
-				t.Fatal("invalid detail response was accepted")
-			}
-		})
-	}
-}
-
 func TestExtraAdultPPPFullStreamWinsOverPreviewURLs(t *testing.T) {
 	body := `<script>
 		var preview = "https://preview.example.test/clip/preview.m3u8?token=p";
@@ -669,67 +342,8 @@ func TestExtraAdultPPPIgnoresPreviewOnlyMedia(t *testing.T) {
 	}
 }
 
-func TestExtraAdult91PornaExtractsOfficialMediaIDAndStreamPriority(t *testing.T) {
-	if got := extraAdult91PornaMediaID(`<div data-video="123456789"></div>`); got != "123456789" {
-		t.Fatalf("91Porna media ID = %q", got)
-	}
-	if got := extraAdult91PornaMediaID(`<div data-video="not-numeric"></div>`); got != "" {
-		t.Fatalf("invalid 91Porna media ID accepted: %q", got)
-	}
-	payload := map[string]any{
-		"data": map[string]any{"streams": map[string]any{
-			"main": "https://media.example.test/full.m3u8?auth=a%2Fb",
-			"hevc": "https://media.example.test/hevc.m3u8",
-			"preview": "https://media.example.test/preview.m3u8",
-		}},
-	}
-	got := extraAdult91PornaPlaybackURLs(payload, ninetyOneBaseURL+"/comic/index/avdetail?video_key=key_123")
-	want := []string{
-		"https://media.example.test/full.m3u8?auth=a%2Fb",
-		"https://media.example.test/hevc.m3u8",
-		"https://media.example.test/preview.m3u8",
-	}
-	if len(got) != len(want) {
-		t.Fatalf("91Porna playback variants = %v", got)
-	}
-	for index := range want {
-		if got[index] != want[index] {
-			t.Fatalf("91Porna stream order = %v, want %v", got, want)
-		}
-	}
-}
-
-func TestExtraAdult91PornaPlaybackAPIUsesOfficialEndpointAndHeaders(t *testing.T) {
-	const page = "https://91porna.com/comic/index/detail?video_key=key_123"
-	responseBody := `{"data":{"streams":{"main":"https://media.example.test/full.m3u8?auth=ok","hevc":"https://media.example.test/hevc.m3u8","preview":"https://media.example.test/preview.m3u8"}}}`
-	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
-		if request.Method != http.MethodPost || request.URL.String() != "https://91porna.com/api/videos/987654/playback" {
-			return nil, fmt.Errorf("unexpected 91Porna API request: %s %s", request.Method, request.URL)
-		}
-		if request.Header.Get("Referer") != page || request.Header.Get("User-Agent") != ninetyOneMobileUserAgent ||
-			request.Header.Get("Content-Type") != "application/json" ||
-			request.Header.Get("Accept") != "application/json, text/plain, */*" {
-			return nil, fmt.Errorf("91Porna API headers mismatch: %+v", request.Header)
-		}
-		body, err := io.ReadAll(request.Body)
-		if err != nil || string(body) != "{}" {
-			return nil, fmt.Errorf("91Porna API body = %q, err=%v", body, err)
-		}
-		return sourceFixtureResponse(request, http.StatusOK, responseBody), nil
-	})
-	media, err := d.fetchExtraAdult91PornaPlayback(context.Background(), "987654", page)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if media.URL != "https://media.example.test/full.m3u8?auth=ok" || len(media.Variants) != 2 ||
-		media.Variants[0].URL != "https://media.example.test/hevc.m3u8" ||
-		media.Variants[1].URL != "https://media.example.test/preview.m3u8" {
-		t.Fatalf("91Porna resolved media = %+v", media)
-	}
-}
-
 // SupJav 分類只保留最新（全部由 nativeCategories 前置，Chen
-// 2026-12-20）；舊存分類仍有效並降級為最新，ppp/madou/91porna
+// 2026-12-20）；舊存分類仍有效並降級為最新，ppp/madou
 // 分類不受影響。
 func TestExtraAdultSupJavCategoriesOnlyLatest(t *testing.T) {
 	categories := extraAdultCategoriesFor(sourceSupJav)
@@ -749,9 +363,8 @@ func TestExtraAdultSupJavCategoriesOnlyLatest(t *testing.T) {
 		t.Fatal("unknown SupJav category accepted")
 	}
 	if len(extraAdultCategoriesFor(sourcePPP)) < 2 ||
-		len(extraAdultCategoriesFor(sourceMadou)) < 2 ||
-		len(extraAdultCategoriesFor(source91Porna)) < 2 {
-		t.Fatal("ppp/madou/91porna categories must be untouched")
+		len(extraAdultCategoriesFor(sourceMadou)) < 2 {
+		t.Fatal("ppp/madou categories must be untouched")
 	}
 }
 

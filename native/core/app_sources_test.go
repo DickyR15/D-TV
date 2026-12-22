@@ -375,74 +375,6 @@ func TestWaitForPlaybackIdlePausesCatalogDuringPlayback(t *testing.T) {
 	}
 }
 
-func TestResolveExtraAdultMediaUsesOfficial91PornaPlaybackAPI(t *testing.T) {
-	const (
-		id = "key_123"
-		detailURL = "https://91porna.com/comic/index/detail?video_key=key_123"
-		mediaURL = "https://media.example.test/master.m3u8?token=abc"
-		mediaID = "987654"
-	)
-	seenDetail, seenPlaybackAPI, seenPlaylist := 0, 0, 0
-	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
-		switch {
-		case request.URL.Host == "91porna.com" &&
-			request.Method == http.MethodGet && request.URL.Path == "/comic/index/detail":
-			seenDetail++
-			if got := request.Header.Get("User-Agent"); got != ninetyOneMobileUserAgent {
-				return nil, fmt.Errorf("91Porna detail request UA = %q, want mobile UA", got)
-			}
-			return sourceFixtureResponse(request, http.StatusOK,
-				"<html><head><title>91Porna API 測試作品</title></head><body><div data-video=\""+mediaID+"\"></div></body></html>"), nil
-		case request.URL.Host == "91porna.com" &&
-			request.Method == http.MethodPost && request.URL.Path == "/api/videos/"+mediaID+"/playback":
-			seenPlaybackAPI++
-			if got := request.Header.Get("User-Agent"); got != ninetyOneMobileUserAgent {
-				return nil, fmt.Errorf("91Porna playback API UA = %q", got)
-			}
-			if got := request.Header.Get("Referer"); got != detailURL {
-				return nil, fmt.Errorf("91Porna playback API Referer = %q", got)
-			}
-			if got := request.Header.Get("Content-Type"); got != "application/json" {
-				return nil, fmt.Errorf("91Porna playback API Content-Type = %q", got)
-			}
-			body, err := io.ReadAll(request.Body)
-			if err != nil || string(body) != "{}" {
-				return nil, fmt.Errorf("91Porna playback API body = %q, err=%v", body, err)
-			}
-			return sourceFixtureResponse(request, http.StatusOK,
-				`{"data":{"streams":{"main":"`+mediaURL+`"}}}`), nil
-		case request.URL.Host == "media.example.test" && request.Method == http.MethodGet &&
-			request.URL.Path == "/master.m3u8":
-			seenPlaylist++
-			if got := request.Header.Get("Referer"); got != detailURL {
-				return nil, fmt.Errorf("91Porna media Referer = %q", got)
-			}
-			return sourceFixtureResponse(request, http.StatusOK,
-				"#EXTM3U\n#EXTINF:6,\nsegment.ts?token=abc\n#EXT-X-ENDLIST\n"), nil
-		default:
-			return nil, fmt.Errorf("unexpected 91Porna playback request: %s %s", request.Method, request.URL)
-		}
-	})
-	chapter := Chapter{
-		ID: providerChapterID(source91Porna, id, detailURL),
-		Source: source91Porna, PageURL: detailURL, Referer: detailURL,
-		VideoURL: "adult-page://" + detailURL,
-	}
-	media, err := d.resolveExtraAdultMedia(context.Background(), Task{
-		DramaID: providerDramaID(source91Porna, id), Chapter: chapter, Index: 1,
-	})
-	if err != nil {
-		t.Fatalf("resolveExtraAdultMedia(91Porna) failed: %v", err)
-	}
-	if seenDetail != 1 || seenPlaybackAPI != 1 || seenPlaylist != 1 {
-		t.Fatalf("91Porna request counts detail/API/playlist = %d/%d/%d, want 1/1/1",
-			seenDetail, seenPlaybackAPI, seenPlaylist)
-	}
-	if media.URL != mediaURL || !strings.HasPrefix(media.Playlist, "#EXTM3U") {
-		t.Fatalf("official 91Porna API media was not prepared: %#v", media)
-	}
-}
-
 func TestMadouHealthCheckWarnsOnCatalog404ButVerifiesPlaybackFromCachedDrama(t *testing.T) {
 	const detailPath = "/sample-123.html"
 	const sharePath = "/share/fixture"
@@ -546,14 +478,14 @@ func TestResolveExtraAdultPPPUsesEmbeddedPlayerAndSignedHLS(t *testing.T) {
 	}
 }
 
-func TestExtraAdultRPZFallbackIsEnabledOnlyFor91PornaAndPPP(t *testing.T) {
+func TestExtraAdultRPZFallbackIsEnabledOnlyForPPP(t *testing.T) {
 	for _, test := range []struct {
 		source string
 		want bool
 	}{
-		{source91Porna, true},
 		{sourcePPP, true},
 		{sourceMadou, false},
+		{sourceSupJav, false},
 	} {
 		t.Run(test.source, func(t *testing.T) {
 			d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {

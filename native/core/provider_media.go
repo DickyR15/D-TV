@@ -88,7 +88,7 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = huaduysBaseURL
 	case sourceXO:
 		fallback = xoBaseURL
-	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceSupJav, sourcePPP, sourceMadou:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
 		d.providerMu.Lock()
@@ -269,7 +269,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo ||
 		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
-		source == sourceMadou || source == source91Porna || source == sourceJable || isGeneralNewSource(source) ||
+		source == sourceMadou || source == sourceJable || isGeneralNewSource(source) ||
 		isNewRestrictedSource(source) {
 		return []string{raw}
 	}
@@ -355,7 +355,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if isNewRestrictedSource(chapter.Source) {
 		return d.resolveNewSourceMedia(ctx, task)
 	}
-	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou || chapter.Source == source91Porna {
+	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou {
 		return d.resolveAdultMedia(ctx, task)
 	}
 	if chapter.Source == sourceHongguo || strings.HasPrefix(chapter.VideoURL, "hongguo-cenc://") {
