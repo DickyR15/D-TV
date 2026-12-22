@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	htmlnet "golang.org/x/net/html"
 )
@@ -40,6 +41,15 @@ const (
 	sourcePPNix  = "ppnix"
 	sourceGimyAI = "gimyai"
 	sourceMaple  = "maple"
+	// 楓林網 resolve speed bounds (2026-12-22); see the early-exit
+	// collection in resolveGeneralNewMedia. Quantified against
+	// the old behaviour: per-page fetch budget 12s -> 6s, and a
+	// hanging extra line no longer gates playback past 1.2s
+	// (>=3 lines in) or 3.5s (>=1 line in).
+	maplePageFetchTimeout = 6 * time.Second
+	mapleResolveGrace     = 1200 * time.Millisecond
+	mapleResolveHardCap   = 3500 * time.Millisecond
+	mapleResolveMinLines  = 3
 	// Retired identities only (deleted outright; see
 	// retiredCatalogSource): no provider, catalog or search.
 	sourceKubo      = "123kubo"
@@ -1400,6 +1410,11 @@ func generalNewVariantKnown(variants []string, address string) bool {
 	return false
 }
 
+// maplePlayPageKey marks 楓林網 line play-page fetches so the
+// request limiter gives each line its own gate instead of
+// serializing every line behind one per-source gate.
+type maplePlayPageKey struct{}
+
 func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (providerMedia, error) {
 	source, id, ok := splitProviderDramaID(task.DramaID)
 	if !ok || !isGeneralNewSource(source) {
@@ -1564,6 +1579,14 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 		}
 		return candidates
 	}
+	if source == sourceMaple {
+		// Tighter per-page budget + per-line limiter gate for
+		// every maple play page, single-line titles included.
+		pageCtx = context.WithValue(
+			context.WithValue(pageCtx,
+				providerTextTimeoutKey{}, maplePageFetchTimeout),
+			maplePlayPageKey{}, true)
+	}
 	var lastErr error
 	if (source == sourceGimyAI || source == sourceMaple) && len(pages) > 1 {
 		// Resolve every direct line up front (in parallel, page
@@ -1585,16 +1608,87 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 			err   error
 		}
 		results := make([]pageResult, len(pages))
-		var wait sync.WaitGroup
-		for index, page := range pages {
-			wait.Add(1)
-			go func(index int, page playPage) {
-				defer wait.Done()
-				found, err := pageCandidates(page)
-				results[index] = pageResult{found, err}
-			}(index, page)
+		if source == sourceMaple {
+			// 楓林網 speed (2026-12-22): do not let the slowest
+			// line's play page gate playback. Before, every page
+			// was awaited at the default 12s fetch budget, so one
+			// hanging line delayed an otherwise-ready episode by
+			// up to 12s. Now each page gets a 6s budget and the
+			// resolve returns early once enough lines are in
+			// (>=3 lines after a 1.2s grace, or >=1 line at a
+			// 3.5s hard cap); collected lines keep page order and
+			// ride as labelled variants exactly as before. With
+			// no line resolved yet it still waits for every page
+			// (bounded by the 6s budget) and fails formally.
+			// Lines dropped by the early exit are not lost for
+			// good: a later refresh re-resolves every line.
+			mapleCtx, cancelMaple := context.WithCancel(pageCtx)
+			pageCtx = mapleCtx
+			defer cancelMaple()
+			type indexedResult struct {
+				index  int
+				result pageResult
+			}
+			collected := make(chan indexedResult, len(pages))
+			for index, page := range pages {
+				go func(index int, page playPage) {
+					found, err := pageCandidates(page)
+					collected <- indexedResult{
+						index, pageResult{found, err}}
+				}(index, page)
+			}
+			grace := time.NewTimer(mapleResolveGrace)
+			defer grace.Stop()
+			hardCap := time.NewTimer(mapleResolveHardCap)
+			defer hardCap.Stop()
+			graceElapsed := false
+			capElapsed := false
+			resolvedLines := 0
+			completed := 0
+		collectMaple:
+			for completed < len(pages) {
+				select {
+				case item := <-collected:
+					completed++
+					results[item.index] = item.result
+					if item.result.err == nil &&
+						len(item.result.found) > 0 {
+						resolvedLines++
+					}
+					if graceElapsed &&
+						resolvedLines >= mapleResolveMinLines {
+						break collectMaple
+					}
+					if capElapsed && resolvedLines >= 1 {
+						break collectMaple
+					}
+				case <-grace.C:
+					graceElapsed = true
+					if resolvedLines >= mapleResolveMinLines {
+						break collectMaple
+					}
+				case <-hardCap.C:
+					capElapsed = true
+					if resolvedLines >= 1 {
+						break collectMaple
+					}
+				case <-ctx.Done():
+					break collectMaple
+				}
+			}
+			cancelMaple()
+		} else {
+			var wait sync.WaitGroup
+			for index, page := range pages {
+				wait.Add(1)
+				go func(index int, page playPage) {
+					defer wait.Done()
+					found, err := pageCandidates(page)
+					results[index] = pageResult{found, err}
+				}(index, page)
+			}
+			wait.Wait()
 		}
-		wait.Wait()
 		if ctx.Err() != nil {
 			return providerMedia{}, ctx.Err()
 		}
@@ -1602,6 +1696,9 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 		for _, result := range results {
 			if result.err != nil {
 				lastErr = result.err
+				continue
+			}
+			if len(result.found) == 0 {
 				continue
 			}
 			// One stream per line: extra candidates from the

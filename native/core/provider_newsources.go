@@ -1478,7 +1478,7 @@ func parseNewSourceCards(source, body string) []Drama {
 			// its anchor, mismatching title against poster.
 			var covers []string
 			if !covered[id] {
-				covers = xmorexBoundCovers(
+				covers = xmorexCatalogCovers(
 					newSourceCardCovers(anchorTag, inner, xmorexBaseURL+"/"))
 				if len(covers) > 0 {
 					covered[id] = true
@@ -1553,13 +1553,24 @@ var (
 	// media/videos/<id>/ variant are one artwork per numeric id,
 	// whatever host shard, resize prefix, filename or extension
 	// spells it.
-	xmorexThumbIDPattern      = regexp.MustCompile(`(?i)/(?:tmb[0-9]*|thumbs?|previews?|posters?)/([0-9]+)/[^/?#]+\.(?:jpg|jpeg|png|webp|avif)(?:[?#]|$)`)
+	xmorexThumbIDPattern      = regexp.MustCompile(`(?i)/(?:tmb[0-9]*|thumbs?|thumbnails?|previews?|posters?|covers?)/([0-9]+)/[^/?#]+\.(?:jpg|jpeg|png|webp|avif)(?:[?#]|$)`)
 	xmorexMediaVideoIDPattern = regexp.MustCompile(`(?i)/media/videos/([0-9]+)/[^/?#]+\.(?:jpg|jpeg|png|webp|avif)(?:[?#]|$)`)
 	// Filename-carried thumb id: thumb_211020.jpg, poster-211020.webp.
-	xmorexThumbFilePattern     = regexp.MustCompile(`(?i)/(?:tmb|thumb|poster|preview)[-_]?([0-9]+)\.(?:jpg|jpeg|png|webp|avif)(?:[?#]|$)`)
-	xmorexResizeSegmentPattern = regexp.MustCompile(`(?i)^(?:[wh]_[0-9]+(?:[wh]_[0-9]+)?|[wh][0-9]+|[0-9]+x[0-9]+|thumb(?:nail)?[_-]?[0-9]+|resize[_-]?[0-9]+)$`)
-	xmorexSizeSuffixPattern    = regexp.MustCompile(`(?i)[-_]\d+x\d+$|[-_][wh]\d+$`)
-	xmorexDurationTextPattern  = regexp.MustCompile(`^[0-9]{1,3}:[0-9]{2}(:[0-9]{2})?$`)
+	xmorexThumbFilePattern = regexp.MustCompile(`(?i)/(?:tmb|thumb|thumbnail|poster|preview|cover)[-_]?([0-9]+)\.(?:jpg|jpeg|png|webp|avif)(?:[?#]|$)`)
+	// Resize/transform path segments in every spelling the image
+	// CDN uses: w_330, w330h440, 330x440, fit-in, crop_330x440,
+	// q_80, f_webp, thumb_330 (#2986: a variant segment the
+	// canonicaliser missed let one ad creative survive as a
+	// whole row of primaries under different addresses).
+	xmorexResizeSegmentPattern = regexp.MustCompile(`(?i)^(?:[wh]_[0-9]+(?:,?[wh]_[0-9]+)?|[wh][0-9]+(?:[wh][0-9]+)?|[0-9]+x[0-9]+|thumb(?:nail)?[_-]?[0-9]+|resize[_-]?[0-9]+|fit-in|crop(?:[_-][0-9]+(?:x[0-9]+)?)?|q[_-]?[0-9]+|f[_-](?:jpg|jpeg|png|webp|avif)|quality[_-]?[0-9]+)$`)
+	// Filename suffixes that only spell a variant of one artwork:
+	// size, named size, quality/version stamps and hash stamps.
+	xmorexSizeSuffixPattern = regexp.MustCompile(`(?i)(?:[-_](?:\d+x\d+|[wh]\d+|small|medium|large|thumb(?:nail)?|poster|preview|orig(?:inal)?|hd|sd|q\d+|v\d+|[0-9a-f]{8,}))+$`)
+	// A path segment that is only a rotating token (uuid / long
+	// hex): ad CDNs spell the same creative under a fresh token
+	// per card, so the token cannot be part of the identity.
+	xmorexTokenSegmentPattern = regexp.MustCompile(`(?i)^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{20,})$`)
+	xmorexDurationTextPattern = regexp.MustCompile(`^[0-9]{1,3}:[0-9]{2}(:[0-9]{2})?$`)
 )
 
 // xmorexBoundCovers keeps only provably-bound artwork from an
@@ -1580,6 +1591,25 @@ func xmorexBoundCovers(covers []string) []string {
 		return covers
 	}
 	kept := covers[:0]
+	for _, cover := range covers {
+		if strings.HasPrefix(xmorexCoverIdentity(cover), "tmb:") {
+			kept = append(kept, cover)
+		}
+	}
+	return kept
+}
+
+// xmorexCatalogCovers is the catalog-anchor rule, stricter than
+// the detail rule above: only the site's own thumbnail shape
+// (tmb identity) may become a card poster. #2986: a whole 無碼
+// row showed one ad creative under different FC2 titles — the
+// ad/sidebar image sat inside each card anchor while the real
+// thumb did not, and xmorexBoundCovers kept the non-thumb image
+// whenever no thumb was present in that anchor. A card with no
+// thumbnail-shape artwork stays empty for detail og:image
+// repair （寧缺勿錯圖）, never an ad/avatar/badge image.
+func xmorexCatalogCovers(covers []string) []string {
+	var kept []string
 	for _, cover := range covers {
 		if strings.HasPrefix(xmorexCoverIdentity(cover), "tmb:") {
 			kept = append(kept, cover)
@@ -1619,6 +1649,9 @@ func xmorexCoverIdentity(cover string) string {
 		if segment == "" || xmorexResizeSegmentPattern.MatchString(segment) {
 			continue
 		}
+		if xmorexTokenSegmentPattern.MatchString(segment) {
+			continue
+		}
 		segments = append(segments, segment)
 	}
 	if len(segments) > 0 {
@@ -1628,12 +1661,13 @@ func xmorexCoverIdentity(cover string) string {
 		}
 		segments[len(segments)-1] = xmorexSizeSuffixPattern.ReplaceAllString(last, "")
 	}
-	// Host shards (img1/img2/cdn3) serve the same artwork.
-	host := strings.ToLower(parsed.Hostname())
-	if dot := strings.Index(host, "."); dot > 0 {
-		host = strings.TrimRight(host[:dot], "0123456789") + host[dot:]
-	}
-	return host + "/" + strings.ToLower(strings.Join(segments, "/"))
+	// Host is not part of the identity at all: shards
+	// (img1/img2/cdn3) and rotating ad-CDN hosts serve the same
+	// artwork under one path, and host-scoped identity let the
+	// same creative claim several cards (#2986). Two genuinely
+	// different posters sharing one path on different hosts are
+	// rejected together instead （寧缺勿錯圖）.
+	return "/" + strings.ToLower(strings.Join(segments, "/"))
 }
 
 // xmorexBindCovers enforces per-card poster identity on one
@@ -1669,6 +1703,37 @@ func xmorexBindCovers(items []Drama, bound map[string]map[string]bool) []Drama {
 			seen[identity] = true
 			lists[index] = append(lists[index], cover)
 		}
+	}
+	// Batch rejection (#2986 整排同一張廣告圖）: an identity that
+	// is the primary of two or more distinct cards is shared
+	// artwork (ad/sidebar/placeholder bound to many cards), not
+	// one card's poster — reject it for every card, including
+	// the first, and let each card promote its next cover or
+	// stay empty for detail og:image repair. Candidate-only
+	// sharing is not batch-rejected: a stolen candidate is
+	// pruned in pass 2 while its true owner keeps the poster.
+	primaryOwners := map[string]map[string]bool{}
+	for index := range items {
+		if len(lists[index]) == 0 {
+			continue
+		}
+		identity := xmorexCoverIdentity(lists[index][0])
+		owners := primaryOwners[identity]
+		if owners == nil {
+			owners = map[string]bool{}
+			primaryOwners[identity] = owners
+		}
+		owners[items[index].SourceID] = true
+	}
+	for index := range items {
+		kept := lists[index][:0]
+		for _, cover := range lists[index] {
+			if len(primaryOwners[xmorexCoverIdentity(cover)]) > 1 {
+				continue
+			}
+			kept = append(kept, cover)
+		}
+		lists[index] = kept
 	}
 	// Pass 1: primaries claim identity. A cover harvested
 	// inside its own work's anchor (bound) claims before any

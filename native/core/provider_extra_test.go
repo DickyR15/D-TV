@@ -754,3 +754,103 @@ func TestExtraAdultSupJavCategoriesOnlyLatest(t *testing.T) {
 		t.Fatal("ppp/madou/91porna categories must be untouched")
 	}
 }
+
+func TestSupjavCanonicalIDShapes(t *testing.T) {
+	for input, want := range map[string]string{
+		"video/sample-123":           "video/sample-123",
+		"video/sample-123/":          "video/sample-123",
+		"zh/video/sample-123":        "video/sample-123",
+		"en/video/sample-123/":       "video/sample-123",
+		"ja/video/sample-123":        "video/sample-123",
+		"/zh/video/sample-123":       "video/sample-123",
+		"479962.html":                "479962.html",
+		"zh/479962.html":             "479962.html",
+		"en/479962.html/":            "479962.html",
+		"video.php?slug=sample-123":  "video.php?slug=sample-123",
+		"popular":                    "",
+		"popular/day":                "",
+		"zh/popular":                 "",
+		"category/chinese-subtitles": "",
+		"video/":                     "",
+		"":                           "",
+	} {
+		if got := supjavCanonicalID(input); got != want {
+			t.Fatalf("supjavCanonicalID(%q) = %q, want %q", input, got, want)
+		}
+		if valid := extraAdultValidID(sourceSupJav, input); valid != (want != "") {
+			t.Fatalf("extraAdultValidID(supjav, %q) = %v, want %v", input, valid, want != "")
+		}
+	}
+	for raw, want := range map[string]string{
+		"https://supjav.com/zh/video/sample-123":        "video/sample-123",
+		"https://supjav.com/en/479962.html":             "479962.html",
+		"https://supjav.blog/video.php?slug=sample-123": "video.php?slug=sample-123",
+	} {
+		if got := extraAdultNormalizeID(sourceSupJav, raw); got != want {
+			t.Fatalf("extraAdultNormalizeID(supjav, %q) = %q, want %q", raw, got, want)
+		}
+	}
+	if got := extraAdultDetailURL(sourceSupJav, "zh/479962.html"); got != "https://supjav.com/zh/479962.html" {
+		t.Fatalf("supjav .html detail URL = %q", got)
+	}
+	if got := extraAdultDetailURL(sourceSupJav, "en/video/sample-123/"); got != "https://supjav.blog/video/sample-123" {
+		t.Fatalf("supjav video detail URL = %q", got)
+	}
+}
+
+func TestSupjavDetailAndResolveRecoverStaleEpisodeIdentity(t *testing.T) {
+	const mediaURL = "https://cdn.example.test/supjav/479962.m3u8"
+	detailRequests := 0
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch {
+		case request.URL.Host == "supjav.com" && request.URL.Path == "/zh/479962.html":
+			detailRequests++
+			return sourceFixtureResponse(request, http.StatusOK,
+				`<html><head><meta property="og:title" content="SupJav 測試作品"></head>`+
+					`<body><script>var url = "`+mediaURL+`";</script></body></html>`), nil
+		case request.URL.String() == mediaURL:
+			return sourceFixtureResponse(request, http.StatusOK,
+				"#EXTM3U\n#EXTINF:6,\nsegment.ts\n#EXT-X-ENDLIST\n"), nil
+		default:
+			return nil, fmt.Errorf("unexpected SupJav request: %s", request.URL)
+		}
+	})
+	drama, chapters, err := d.fetchExtraAdultDetail(context.Background(), sourceSupJav, "zh/479962.html")
+	if err != nil {
+		t.Fatalf("fetchExtraAdultDetail legacy identity failed: %v", err)
+	}
+	if drama.SourceID != "479962.html" || len(chapters) != 1 ||
+		!supjavChaptersBound("zh/479962.html", chapters) {
+		t.Fatalf("detail identity not canonical/bound: %#v %#v", drama, chapters)
+	}
+	stale := Chapter{
+		ID:       providerChapterID(sourceSupJav, "zh/old-shape", "https://supjav.com/zh/old.html"),
+		Source:   sourceSupJav,
+		Title:    "正片",
+		PageURL:  "https://supjav.com/zh/old.html",
+		Referer:  "https://supjav.com/zh/old.html",
+		VideoURL: "adult-page://https://supjav.com/zh/old.html",
+	}
+	before := detailRequests
+	media, err := d.resolveExtraAdultMedia(context.Background(), Task{
+		DramaID: providerDramaID(sourceSupJav, "zh/479962.html"),
+		Chapter: stale,
+		Index:   1,
+	})
+	if err != nil {
+		t.Fatalf("resolveExtraAdultMedia stale chapter failed: %v", err)
+	}
+	if media.URL != mediaURL {
+		t.Fatalf("recovered media = %q, want %q", media.URL, mediaURL)
+	}
+	if detailRequests-before > 2 {
+		t.Fatalf("stale recovery re-parsed detail %d times, want bounded", detailRequests-before)
+	}
+	if _, err := d.resolveExtraAdultMedia(context.Background(), Task{
+		DramaID: providerDramaID(sourceSupJav, "popular/day"),
+		Chapter: stale,
+		Index:   1,
+	}); err == nil || !strings.Contains(err.Error(), "分集資訊無效") {
+		t.Fatalf("junk supjav identity error = %v", err)
+	}
+}

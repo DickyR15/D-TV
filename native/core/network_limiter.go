@@ -135,6 +135,17 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 	if rankingPage {
 		gateKey = source + "|" + request.URL.Path + "|" + request.URL.Query().Get("page")
 	}
+	// 楓林網 speed (2026-12-22): the same-episode line play pages
+	// are independent documents, but the per-source gate
+	// serialized them one at a time with the 250ms start interval,
+	// so the "parallel" line resolve was really sequential and one
+	// hanging line blocked every line behind it for its full
+	// fetch budget. Each play page gets its own gate (like the
+	// ranking pages above); the global concurrency cap and host
+	// backoff still apply.
+	if maplePlay, _ := ctx.Value(maplePlayPageKey{}).(bool); maplePlay {
+		gateKey = source + "|" + request.URL.Path
+	}
 	gate := limiter.gates[gateKey]
 	if gate == nil {
 		gate = &requestGate{}

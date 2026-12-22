@@ -142,20 +142,71 @@ func extraAdultNormalizeID(source,raw string)string{
 			raw=parsed.Path
 		}else if parsed.IsAbs(){
 			raw=parsed.EscapedPath()
-			if source==source91Porna&&parsed.RawQuery!=""{raw+="?"+parsed.RawQuery}
+			if (source==source91Porna||source==sourceSupJav)&&parsed.RawQuery!=""{raw+="?"+parsed.RawQuery}
 		}
 	}
 	raw=strings.TrimLeft(raw,"/")
 	switch source{
-	case sourceSupJav:if strings.HasPrefix(raw,"video.php?slug="){return raw};return strings.TrimRight(raw,"/")
+	case sourceSupJav:if canonical:=supjavCanonicalID(raw);canonical!=""{return canonical};return strings.TrimRight(raw,"/")
 	case sourcePPP:return strings.Trim(strings.TrimPrefix(raw,"v/"),"/")
 	case sourceMadou:return strings.TrimRight(raw,"/")
 	case source91Porna:if parsed,err:=url.Parse(raw);err==nil&&strings.Contains(raw,"video_key="){return parsed.Query().Get("video_key")};return raw
 	};return ""
 }
+// supjavCanonicalID maps every evidenced SupJav work identity to one
+// canonical shape. The WebView catalog harvests /<lang>/video/<slug>
+// and the legacy /<lang>/<id>.html (Chen log dramaId supjav:479962.html),
+// older rows keep zh/video/<slug> or a trailing slash, and the Go
+// catalog keeps video/<slug> / video.php?slug=<slug>. Detail and
+// playback previously accepted only the last two, so a catalog card
+// opened a detail whose episode identity was rejected as invalid
+// （進階片源分集資訊無效） with no way to recover but manual refresh.
+// Canonicalizing at every entry re-parses the same work instead.
+func supjavCanonicalID(id string) string {
+	id = strings.Trim(strings.TrimSpace(id), "/")
+	for _, lang := range []string{"zh/", "en/", "ja/"} {
+		if strings.HasPrefix(strings.ToLower(id), lang) {
+			id = id[len(lang):]
+			break
+		}
+	}
+	id = strings.TrimRight(id, "/")
+	if regexp.MustCompile(`^(video/[A-Za-z0-9._-]{1,180}|video\.php\?slug=[A-Za-z0-9._-]{1,180}|[A-Za-z0-9][A-Za-z0-9._-]{0,179}\.html)$`).MatchString(id) {
+		return id
+	}
+	return ""
+}
+
+// supjavChaptersBound reports whether cached chapters still bind to
+// this work identity (original or canonical prefix). A stale detail
+// cache entry from an older identity shape must be evicted and
+// re-parsed, never served into a playback identity rejection.
+func supjavChaptersBound(sourceID string, chapters []Chapter) bool {
+	if len(chapters) == 0 {
+		return false
+	}
+	prefixes := []string{providerChapterID(sourceSupJav, sourceID, "")}
+	if canonical := supjavCanonicalID(sourceID); canonical != "" && canonical != sourceID {
+		prefixes = append(prefixes, providerChapterID(sourceSupJav, canonical, ""))
+	}
+	for _, chapter := range chapters {
+		bound := false
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(chapter.ID, prefix) {
+				bound = true
+				break
+			}
+		}
+		if !bound {
+			return false
+		}
+	}
+	return true
+}
+
 func extraAdultValidID(source,id string)bool{
 	switch canonicalProviderSource(source){
-	case sourceSupJav:return regexp.MustCompile("^(video/[A-Za-z0-9._-]{1,180}|video\\.php\\?slug=[A-Za-z0-9._-]{1,180})$").MatchString(id)
+	case sourceSupJav:return supjavCanonicalID(id)!=""
 	case sourcePPP:return regexp.MustCompile("^[a-z0-9]{1,100}$").MatchString(id)
 	case sourceMadou:return regexp.MustCompile("^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{0,180}(\\.html)?$").MatchString(id)
 	case source91Porna:return regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$").MatchString(id)
@@ -164,7 +215,7 @@ func extraAdultValidID(source,id string)bool{
 func extraAdultDetailURL(source,id string)string{
 	if !extraAdultValidID(source,id){return ""};base:=extraAdultBaseURL(source)
 	switch canonicalProviderSource(source){
-	case sourceSupJav:if strings.HasPrefix(id,"video.php?")||strings.HasPrefix(id,"video/"){return base+"/"+id};return base+"/video/"+id
+	case sourceSupJav:id=supjavCanonicalID(id);if strings.HasSuffix(id,".html"){return "https://supjav.com/zh/"+id};return base+"/"+id
 	case sourcePPP:return base+"/v/"+url.PathEscape(id)+"/"
 	case sourceMadou:return base+"/"+url.PathEscape(id)
 	case source91Porna:return base+"/comic/index/detail?video_key="+url.QueryEscape(id)
@@ -472,11 +523,13 @@ func extraAdultTitle(body,fallback string)string{
 	t:=adultClean(adultMetaValue(body,"og:title"));if t==""{t=adultClean(adultMetaValue(body,"twitter:title"))};if t==""{if m:=regexp.MustCompile("(?is)<h1\\b[^>]*>(.*?)</h1>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{if m:=regexp.MustCompile("(?is)<title\\b[^>]*>(.*?)</title>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{t=fallback};t=regexp.MustCompile("(?i)\\s*[-|]\\s*(?:SupJav|PPP\\.Porn|麻豆.*|91porna|91視頻).*$").ReplaceAllString(t,"");return strings.TrimSpace(t)
 }
 func (d *Downloader) fetchExtraAdultDetail(ctx context.Context,source,id string)(Drama,[]Chapter,error){
-	source=canonicalProviderSource(source);if !extraAdultValidID(source,id){return Drama{},nil,errors.New("作品識別碼無效")};base:=extraAdultBaseURL(source)
+	source=canonicalProviderSource(source);if source==sourceSupJav{if canonical:=supjavCanonicalID(id);canonical!=""{id=canonical}};if !extraAdultValidID(source,id){return Drama{},nil,errors.New("作品識別碼無效")};base:=extraAdultBaseURL(source)
 	var body,final string
 	var e error
 	for _,address:=range extraAdultDetailURLs(source,id) {
-		body,final,e=extraAdultFetch(ctx,d,source,address,base+"/")
+		referer:=base+"/"
+		if parsed,parseErr:=url.Parse(address);parseErr==nil&&parsed.Host!=""{referer=parsed.Scheme+"://"+parsed.Host+"/"}
+		body,final,e=extraAdultFetch(ctx,d,source,address,referer)
 		if e == nil && source == source91Porna {
 			if validationErr := extraAdult91PornaDetailPageError(id, body, final); validationErr != nil {
 				e = validationErr
@@ -1465,7 +1518,25 @@ func (d *Downloader) resolveMadouMedia(ctx context.Context, frame, referer strin
 	return providerMedia{}, lastErr
 }
 func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(providerMedia,error){
-	source,id,ok:=splitProviderDramaID(task.DramaID);prefix:=providerChapterID(source,id,"");if !ok||!extraAdultValidID(source,id)||!strings.HasPrefix(task.Chapter.ID,prefix){return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
+	source,id,ok:=splitProviderDramaID(task.DramaID);prefix:=providerChapterID(source,id,"")
+	if ok && source==sourceSupJav {
+		// Stale episode identity (older catalog/cache shape) must not
+		// dead-end on a manual-refresh message: canonicalize the work
+		// identity, accept a chapter bound to either shape, and when
+		// neither binds, re-parse the detail once (bounded) and play
+		// from the fresh chapter bound to the same work.
+		canonical:=supjavCanonicalID(id)
+		if canonical==""{return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
+		canonicalPrefix:=providerChapterID(source,canonical,"")
+		if !strings.HasPrefix(task.Chapter.ID,prefix) && !strings.HasPrefix(task.Chapter.ID,canonicalPrefix) {
+			_,freshChapters,detailErr:=d.fetchExtraAdultDetail(ctx,source,canonical)
+			if detailErr!=nil{return providerMedia{},detailErr}
+			if len(freshChapters)==0||!supjavChaptersBound(canonical,freshChapters){return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
+			task.Chapter=freshChapters[0]
+		}
+		if task.Chapter.PageURL=="" && strings.HasPrefix(task.Chapter.ID,prefix) && !strings.HasPrefix(task.Chapter.ID,canonicalPrefix) { task.Chapter.PageURL=strings.TrimPrefix(task.Chapter.ID,prefix) }
+		id=canonical;prefix=canonicalPrefix
+	} else if !ok||!extraAdultValidID(source,id)||!strings.HasPrefix(task.Chapter.ID,prefix){return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
 	userAgent:=extraAdultUserAgent(source)
 	base:=extraAdultBaseURL(source);page:=firstNonEmpty(task.Chapter.PageURL,strings.TrimPrefix(task.Chapter.ID,prefix));if page==""{page=extraAdultDetailURL(source,id)};body,final,e:=extraAdultFetchWithUserAgent(ctx,d,source,page,base+"/",userAgent);if e!=nil{return providerMedia{},fmt.Errorf("%s 播放頁讀取失敗：%w",extraAdultSourceName(source),e)}
 	switch source{

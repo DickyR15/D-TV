@@ -146,24 +146,24 @@ func TestGetAVPosterRetryAfterChallengePage(t *testing.T) {
 // detail repair, 寧缺勿錯圖）.
 func TestParseXMOREXCardCoverCandidates(t *testing.T) {
 	body := []byte(`<html><body>
-<div><a href="/video/0123456789abcdef0123/"><img data-src="https://img.example/lazy.jpg" src="https://img.example/thumb.jpg"></a><a href="/video/0123456789abcdef0123/">Title One</a></div>
+<div><a href="/video/0123456789abcdef0123/"><img data-src="https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg" src="https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg"></a><a href="/video/0123456789abcdef0123/">Title One</a></div>
 <div><a href="/video/abcdef0123456789abcd?from=home"><img src="/static/loading.gif"></a><a href="/video/abcdef0123456789abcd">Title Two</a><script>var c={"cover":"https:\/\/img.example\/script.jpg"};</script></div>
 </body></html>`)
 	items := parseNewSourceCards(sourceXMOREX, string(body))
 	if len(items) != 2 {
 		t.Fatalf("items = %d, want 2: %+v", len(items), items)
 	}
-	if items[0].Cover != "https://img.example/lazy.jpg" {
+	if items[0].Cover != "https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg" {
 		t.Fatalf("card[0] cover = %q", items[0].Cover)
 	}
 	foundThumb := false
 	for _, candidate := range items[0].CoverCandidates {
-		if candidate == "https://img.example/thumb.jpg" {
+		if candidate == "https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg" {
 			foundThumb = true
 		}
 	}
 	if !foundThumb {
-		t.Fatalf("card[0] candidates = %v, want thumb.jpg kept", items[0].CoverCandidates)
+		t.Fatalf("card[0] candidates = %v, want /101/ kept", items[0].CoverCandidates)
 	}
 	if cover, _ := items[1].Cover.(string); cover != "" {
 		t.Fatalf("card[1] cover = %q, want empty (script outside anchor is unprovable)", cover)

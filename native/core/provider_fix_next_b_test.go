@@ -23,9 +23,11 @@ func TestXMOREXHasMoreUsesPagination(t *testing.T) {
 	}
 }
 
-// XMOREX 無碼 posters repeated (Chen 2026-12-21): one cover
-// address claimed by two distinct works is dropped from the
-// later card; the site tmb thumbnail outranks other images.
+// XMOREX 無碼 posters repeated (Chen 2026-12-21, #2986): one
+// cover identity primary on two distinct works is batch-
+// rejected for every card (shared ad/sidebar artwork), each
+// card promotes its next cover or stays empty for detail
+// repair; the site tmb thumbnail outranks other images.
 func TestXMOREXBindCoversRejectsSharedPoster(t *testing.T) {
 	var body strings.Builder
 	for i := 0; i < 3; i++ {
@@ -46,10 +48,13 @@ func TestXMOREXBindCoversRejectsSharedPoster(t *testing.T) {
 	seen := map[string]bool{}
 	for _, item := range items {
 		cover, _ := item.Cover.(string)
-		if cover == "" || seen[cover] {
-			t.Fatalf("shared/empty poster survived: %+v", items)
+		if cover != "" && seen[cover] {
+			t.Fatalf("shared poster survived: %+v", items)
 		}
 		seen[cover] = true
+	}
+	if cover, _ := items[0].Cover.(string); cover != "" {
+		t.Fatalf("batch-shared poster kept by first card: %q", cover)
 	}
 	if !strings.Contains(items[1].Cover.(string), "/101/") {
 		t.Fatalf("card1 poster = %v, want its own /101/", items[1].Cover)

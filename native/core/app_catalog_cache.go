@@ -209,6 +209,57 @@ func mergeNativeCatalog(first, second []nativeDrama) []nativeDrama {
 // detail repair, and candidates claimed by another card are
 // pruned. Non-XMOREX rows are untouched.
 func xmorexBindNativeCovers(items []nativeDrama) {
+	// Batch rejection (#2986): an identity that is the primary
+	// of two or more distinct XMOREX cards is shared ad/sidebar
+	// artwork — reject it for every card, first included, so a
+	// merged catalog / load-more page can never re-display the
+	// whole row of one creative. Each card promotes its next
+	// unshared candidate or stays empty for detail repair.
+	primaryOwners := map[string]map[string]bool{}
+	lists := make([][]string, len(items))
+	for index := range items {
+		item := &items[index]
+		if canonicalProviderSource(item.Source) != sourceXMOREX {
+			continue
+		}
+		for _, cover := range append([]string{item.Cover}, item.CoverCandidates...) {
+			if cover == "" || providerCoverLooksLikePlaceholder(cover) {
+				continue
+			}
+			lists[index] = append(lists[index], cover)
+		}
+		if len(lists[index]) > 0 {
+			identity := xmorexCoverIdentity(lists[index][0])
+			owners := primaryOwners[identity]
+			if owners == nil {
+				owners = map[string]bool{}
+				primaryOwners[identity] = owners
+			}
+			owners[item.ID] = true
+		}
+	}
+	for index := range items {
+		if canonicalProviderSource(items[index].Source) != sourceXMOREX {
+			continue
+		}
+		kept := lists[index][:0]
+		for _, cover := range lists[index] {
+			if len(primaryOwners[xmorexCoverIdentity(cover)]) > 1 {
+				continue
+			}
+			kept = append(kept, cover)
+		}
+		lists[index] = kept
+		if len(kept) == 0 {
+			items[index].Cover, items[index].CoverCandidates = "", nil
+		} else {
+			items[index].Cover = kept[0]
+			items[index].CoverCandidates = nil
+			if len(kept) > 1 {
+				items[index].CoverCandidates = kept[1:]
+			}
+		}
+	}
 	claimed := map[string]string{}
 	primary := make([]string, len(items))
 	for index := range items {
@@ -328,12 +379,19 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 			fresh.CoverCandidates = append(fresh.CoverCandidates, address)
 		}
 	}
-	if fresh.FallbackCover == "" {
-		fresh.FallbackCover = previous.FallbackCover
+	if !xmorexAuthoritative {
+		if fresh.FallbackCover == "" {
+			fresh.FallbackCover = previous.FallbackCover
+		}
+		if fresh.ProviderFallbackCover == "" {
+			fresh.ProviderFallbackCover = previous.ProviderFallbackCover
+		}
 	}
-	if fresh.ProviderFallbackCover == "" {
-		fresh.ProviderFallbackCover = previous.ProviderFallbackCover
-	}
+	// XMOREX (#2986): persisted fallback/provider-fallback
+	// artwork is exactly where the shared ad creative survived
+	// the catalog bind — load() served the cached fallback file
+	// before the fresh primary. Previous fallbacks never carry
+	// over; detail og:image repair re-derives bound artwork.
 	if fresh.Category == "" || nativeGenericCategory(fresh.Category) && previous.Category != "" && !nativeGenericCategory(previous.Category) {
 		fresh.Category = previous.Category
 	}

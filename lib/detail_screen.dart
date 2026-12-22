@@ -44,6 +44,11 @@ class _DetailScreenState extends State<DetailScreen> {
   late Drama _activeDrama;
   late final PlaybackPreloader _detailPreloader;
   List<DramaSeason> _seriesSeasons = const [];
+  // Season candidates harvested from the WebView detail page
+  // when the native detail was verification-walled (gimyai
+  // #2986); used only if the native season lookup is also
+  // walled/empty, so 系列季 chips survive the 403.
+  List<Drama> _webSeasonCandidates = const [];
   String? _seriesSeasonsError;
   bool _seriesSeasonsLoading = false;
   String? _error;
@@ -191,8 +196,38 @@ class _DetailScreenState extends State<DetailScreen> {
     if (!_seasonsAfterDetail(requestedDrama.source)) {
       unawaited(_loadSeriesSeasons(requestedDrama, generation));
     }
+    _webSeasonCandidates = const [];
     try {
-      final detail = await widget.repository.detail(requestedDrama);
+      DramaDetail detail;
+      try {
+        detail = await widget.repository.detail(requestedDrama);
+      } catch (error) {
+        // gimyai #2986: the native detail request itself can
+        // answer HTTP 403 demanding browser verification. That
+        // must not end at the 31-second retry message: load
+        // the detail inside the in-app WebView session (user
+        // verifies personally, detail auto-loads, playback
+        // resolves in the same session). Backing out of the
+        // WebView keeps the original formal error.
+        if (!verificationDetailNeedsWebView(requestedDrama.source, error) ||
+            !mounted ||
+            generation != _generation) {
+          rethrow;
+        }
+        final web = await Navigator.of(context).push<VerificationWebDetail>(
+          MaterialPageRoute(
+            builder: (_) => HumanVerificationBrowseScreen(
+              repository: widget.repository,
+              store: widget.store,
+              sourceId: requestedDrama.source,
+              initialDetailDrama: requestedDrama,
+            ),
+          ),
+        );
+        if (web == null) rethrow;
+        _webSeasonCandidates = web.seasonCandidates;
+        detail = web.detail;
+      }
       if (!mounted ||
           generation != _generation ||
           _profileEpoch != widget.store.profileEpoch) {
@@ -365,6 +400,11 @@ class _DetailScreenState extends State<DetailScreen> {
         index < 0 ||
         index >= episodes.length ||
         episodes[index].vip ||
+        // Verification-walled playback resolves in the WebView
+        // and never consumes a native preload; warming one only
+        // re-earns the native HTTP 403 / host cooldown (gimyai
+        // #2986) for nothing.
+        sourceNeedsHumanVerification(drama.source) ||
         !widget.store.allowsSource(drama.source)) {
       return;
     }
@@ -413,9 +453,12 @@ class _DetailScreenState extends State<DetailScreen> {
           _activeDrama.id != drama.id) {
         return;
       }
-      _syncSeasonFocusNodes(seasons);
+      final effectiveSeasons = seasons.isNotEmpty
+          ? seasons
+          : verificationGimyaiWebSeasons(drama, _webSeasonCandidates);
+      _syncSeasonFocusNodes(effectiveSeasons);
       setState(() {
-        _seriesSeasons = seasons;
+        _seriesSeasons = effectiveSeasons;
         _seriesSeasonsLoading = false;
         _seriesSeasonsError = null;
       });
@@ -446,6 +489,22 @@ class _DetailScreenState extends State<DetailScreen> {
           generation != _generation ||
           _profileEpoch != widget.store.profileEpoch ||
           _activeDrama.id != drama.id) {
+        return;
+      }
+      // Native season lookup walled by the same verification
+      // 403: fall back to the WebView detail page's own cards
+      // instead of showing a season error with no chips.
+      final webSeasons = verificationGimyaiWebSeasons(
+        drama,
+        _webSeasonCandidates,
+      );
+      if (webSeasons.isNotEmpty) {
+        _syncSeasonFocusNodes(webSeasons);
+        setState(() {
+          _seriesSeasons = webSeasons;
+          _seriesSeasonsLoading = false;
+          _seriesSeasonsError = null;
+        });
         return;
       }
       setState(() {

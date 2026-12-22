@@ -174,22 +174,22 @@ func TestParseXMOREXCardCoverShapes(t *testing.T) {
 	mk := func(id, inner string) string {
 		return `<div class="video"><a href="/video/` + id + `" title="作品` + id[:4] + `">` + inner + `</a></div>`
 	}
-	body := mk("aaaaaaaaaaaaaaaaaaaa", `<img srcset="https://img.xmorex.com/a-320.jpg 320w, https://img.xmorex.com/a-640.jpg 640w" alt="甲">`) +
-		mk("bbbbbbbbbbbbbbbbbbbb", `<picture><source srcset="https://img.xmorex.com/b.jpg"><img alt="乙"></picture>`) +
-		mk("cccccccccccccccccccc", `<video poster="https://img.xmorex.com/c.jpg"></video>`) +
-		mk("dddddddddddddddddddd", `<div class="thumb" data-poster="https://img.xmorex.com/d.jpg"></div>`) +
-		mk("eeeeeeeeeeeeeeeeeeee", `<div class="thumb" style="background-image:url('https://img.xmorex.com/e.jpg')"></div>`) +
+	body := mk("aaaaaaaaaaaaaaaaaaaa", `<img srcset="https://img.xmorex.com/w_165/media/videos/tmb1/100/default.jpg 320w, https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg 640w" alt="甲">`) +
+		mk("bbbbbbbbbbbbbbbbbbbb", `<picture><source srcset="https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg"><img alt="乙"></picture>`) +
+		mk("cccccccccccccccccccc", `<video poster="https://img.xmorex.com/w_330/media/videos/tmb1/102/default.jpg"></video>`) +
+		mk("dddddddddddddddddddd", `<div class="thumb" data-poster="https://img.xmorex.com/w_330/media/videos/tmb1/103/default.jpg"></div>`) +
+		mk("eeeeeeeeeeeeeeeeeeee", `<div class="thumb" style="background-image:url('https://img.xmorex.com/w_330/media/videos/tmb1/104/default.jpg')"></div>`) +
 		mk("ffffffffffffffffffff", `<span>無海報</span>`)
 	items := parseNewSourceCards(sourceXMOREX, body)
 	if len(items) != 6 {
 		t.Fatalf("xmorex cards = %+v", items)
 	}
 	want := []string{
-		"https://img.xmorex.com/a-320.jpg",
-		"https://img.xmorex.com/b.jpg",
-		"https://img.xmorex.com/c.jpg",
-		"https://img.xmorex.com/d.jpg",
-		"https://img.xmorex.com/e.jpg",
+		"https://img.xmorex.com/w_165/media/videos/tmb1/100/default.jpg",
+		"https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg",
+		"https://img.xmorex.com/w_330/media/videos/tmb1/102/default.jpg",
+		"https://img.xmorex.com/w_330/media/videos/tmb1/103/default.jpg",
+		"https://img.xmorex.com/w_330/media/videos/tmb1/104/default.jpg",
 		"",
 	}
 	for i := range want {

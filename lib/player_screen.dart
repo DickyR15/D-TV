@@ -1036,7 +1036,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           _recover(
             reason: startup
                 ? 'startup_stalled_${startupSeconds}s'
-                : 'position_stalled_32s',
+                : 'position_stalled_${PlaybackHealth.stallTimeoutForSource(widget.detail.drama.source).inSeconds}s',
           ),
         );
       }

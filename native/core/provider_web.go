@@ -149,7 +149,14 @@ func webProviderPreparePolicy(sourceID string) (source string, timeout time.Dura
 		return sourceChaoliu, 6 * time.Second, 1
 	case sourceKKYS, sourceXYKK:
 		return sourceID, 7 * time.Second, 1
-	case sourceGimyAI, sourceMaple:
+	case sourceMaple:
+		// 楓林網 speed (2026-12-22): playlist probes run in
+		// parallel (see prepareMapleMediaParallel), so each one
+		// gets a tighter 4s budget (was 8s sequential per line);
+		// a playlist that cannot answer in 4s is not the fast
+		// line anyway, and it stays reachable as a variant.
+		return sourceID, 4 * time.Second, 1
+	case sourceGimyAI:
 		// One bounded playlist probe per line/referer route; a
 		// refusing line falls to the next variant instead of
 		// burning the default 20s x 2 per candidate.
@@ -233,8 +240,26 @@ func (d *Downloader) prepareWebProviderMediaWithFallback(ctx context.Context, me
 			candidates = reordered
 		}
 	}
-	seen := map[string]bool{}
 	var lastErr error
+	if sourceID == sourceMaple && len(candidates) > 1 {
+		// 楓林網 speed (2026-12-22): probe the distinct lines'
+		// playlists in parallel instead of serially. Before, each
+		// hanging line burned its full 8s playlist budget before
+		// the next line was even tried (8 lines = up to 64s);
+		// now the first 8 candidates probe concurrently at 4s
+		// each, so the same sweep is bounded by ~4s + grace.
+		prepared, remaining, err := d.prepareMapleMediaParallel(
+			ctx, candidates, sourceName)
+		if err == nil {
+			return prepared, nil
+		}
+		if ctx.Err() != nil {
+			return providerMedia{}, ctx.Err()
+		}
+		lastErr = err
+		candidates = remaining
+	}
+	seen := map[string]bool{}
 	for index, candidate := range candidates {
 		if !isProviderHTTPMediaURL(candidate.URL) {
 			continue
@@ -279,4 +304,118 @@ func (d *Downloader) prepareWebProviderMediaWithFallback(ctx context.Context, me
 		lastErr = fmt.Errorf("%s沒有可用的播放線路", sourceName)
 	}
 	return providerMedia{}, lastErr
+}
+
+// 楓林網 parallel playlist probe bounds (2026-12-22): the site
+// lists up to eight same-episode lines, so eight concurrent
+// probes cover every distinct line; root-referer duplicates ride
+// behind them as variants. The grace window after the first
+// success lets a higher-preference line that answers almost as
+// fast still win, keeping the choice deterministic instead of a
+// pure completion race.
+const (
+	maplePrepareParallelLimit = 8
+	maplePrepareGrace         = 300 * time.Millisecond
+)
+
+// prepareMapleMediaParallel probes the first maplePrepareParallelLimit
+// distinct candidates concurrently and returns the lowest-index
+// success seen within the grace window, with every other distinct
+// candidate (probed or not) preserved in order as variants. When
+// none of the probed candidates succeeds it returns the untried
+// remainder so the caller can sweep it sequentially and still
+// fail formally with the last error.
+func (d *Downloader) prepareMapleMediaParallel(
+	ctx context.Context, candidates []providerMedia, sourceName string,
+) (providerMedia, []providerMedia, error) {
+	seen := map[string]bool{}
+	var unique []providerMedia
+	for _, candidate := range candidates {
+		if !isProviderHTTPMediaURL(candidate.URL) {
+			continue
+		}
+		identity := nativePlaybackMediaIdentity(candidate)
+		if seen[identity] {
+			continue
+		}
+		seen[identity] = true
+		candidate.Variants = nil
+		unique = append(unique, candidate)
+	}
+	if len(unique) == 0 {
+		return providerMedia{}, nil,
+			fmt.Errorf("%s沒有可用的播放線路", sourceName)
+	}
+	probeCount := min(len(unique), maplePrepareParallelLimit)
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type probeResult struct {
+		index    int
+		prepared providerMedia
+		err      error
+	}
+	results := make(chan probeResult, probeCount)
+	for index := 0; index < probeCount; index++ {
+		go func(index int, candidate providerMedia) {
+			parsed, err := url.Parse(candidate.URL)
+			if err != nil {
+				results <- probeResult{index, providerMedia{}, err}
+				return
+			}
+			if !strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
+				results <- probeResult{index, candidate, nil}
+				return
+			}
+			prepared, err := d.prepareWebProviderMedia(
+				probeCtx, candidate, sourceMaple, sourceName)
+			results <- probeResult{index, prepared, err}
+		}(index, unique[index])
+	}
+	var best *probeResult
+	provenFailed := map[int]bool{}
+	var lastErr error
+	var grace <-chan time.Time
+	completed := 0
+	for completed < probeCount {
+		select {
+		case result := <-results:
+			completed++
+			if result.err != nil {
+				provenFailed[result.index] = true
+				lastErr = result.err
+				continue
+			}
+			if best == nil || result.index < best.index {
+				winner := result
+				best = &winner
+			}
+			if best.index == 0 {
+				completed = probeCount
+			} else if grace == nil {
+				grace = time.After(maplePrepareGrace)
+			}
+		case <-grace:
+			completed = probeCount
+		case <-ctx.Done():
+			return providerMedia{}, nil, ctx.Err()
+		}
+	}
+	if best == nil {
+		if lastErr == nil {
+			lastErr = fmt.Errorf("%s沒有可用的播放線路", sourceName)
+		}
+		return providerMedia{}, unique[probeCount:], lastErr
+	}
+	prepared := best.prepared
+	prepared.Variants = nil
+	for index, candidate := range unique {
+		// Proven-failed lines do not ride as routes (the old
+		// sequential sweep excluded tried failures too); lines
+		// proven in parallel and lines never probed stay as
+		// labelled fallbacks in their original order.
+		if index != best.index && !provenFailed[index] {
+			prepared.Variants = append(prepared.Variants, candidate)
+		}
+	}
+	return prepared, nil, nil
 }

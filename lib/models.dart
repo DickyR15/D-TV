@@ -1154,13 +1154,18 @@ class Drama {
       fresh.source.isEmpty ? source : fresh.source,
       fresh.category,
     );
-    // XMOREX: fresh cover is authoritative; the previous
+    // XMOREX/GetAV: fresh cover is authoritative; the previous
     // cover/candidates never resurrect. An empty fresh cover is
     // poster binding dropping unprovable/shared artwork —
-    // refilling from the persisted cache undid the bind (#2985).
+    // refilling from the persisted cache undid the bind (#2985),
+    // and for GetAV it served the previous category's poster
+    // until a manual refresh (#2986).
     final xmorexAuthoritative =
-        (fresh.source.isEmpty ? source : fresh.source) == 'xmorex' ||
-        source == 'xmorex';
+        const {
+          'xmorex',
+          'getav',
+        }.contains(fresh.source.isEmpty ? source : fresh.source) ||
+        const {'xmorex', 'getav'}.contains(source);
     final mergedCoverCandidates = <String>[];
     final seenCoverCandidates = <String>{};
     for (final candidate in [

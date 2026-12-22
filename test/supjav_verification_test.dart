@@ -2824,6 +2824,63 @@ void main() {
       expect(verificationResolveCategory(config.categories, '最新').name, '最新更新');
       expect(verificationResolveCategory(config.categories, '無碼').name, '無碼');
     });
+
+    test('熱門 Day/Week/Month are sort options, never chips', () {
+      // Chen 2026-12-21: the 熱門 windows are 排序與篩選
+      // options. Both tab shapes (/zh/popular/day and
+      // ?period=week) must stay out of the chip row and land
+      // in the panel instead.
+      final rows = [
+        {'name': '熱門', 'url': 'https://supjav.com/zh/popular'},
+        {'name': 'Day', 'url': 'https://supjav.com/zh/popular/day'},
+        {'name': 'Week', 'url': 'https://supjav.com/zh/popular?period=week'},
+        {'name': 'Month', 'url': 'https://supjav.com/zh/popular/month'},
+        {'name': '有碼', 'url': 'https://supjav.com/zh/category/censored-jav'},
+        {'name': '無碼', 'url': 'https://supjav.com/zh/category/uncensored-jav'},
+      ];
+      expect(
+        verificationSiteCategories(config, rows).map((c) => c.name).toList(),
+        ['熱門', '有碼', '無碼'],
+      );
+      final groups = verificationSupjavFilterGroups(
+        config,
+        rows,
+        selectedCategoryUrl: 'https://supjav.com/zh/popular',
+      );
+      expect(groups.single.$1, '排序');
+      expect(groups.single.$2.map((c) => c.name).toList(), [
+        '全部',
+        'Day',
+        'Week',
+        'Month',
+      ]);
+      // No window tabs harvested: no panel is invented.
+      expect(verificationSupjavFilterGroups(config, const []), isEmpty);
+    });
+
+    test('partial menu harvest supplements the seed, no duplicate chip', () {
+      final merged = verificationSupjavCategories(
+        const [
+          HumanVerificationCategory('最新更新', 'https://supjav.com/zh/'),
+          HumanVerificationCategory('熱門', 'https://supjav.com/zh/popular/'),
+          HumanVerificationCategory(
+            '有碼',
+            'https://supjav.com/zh/category/censored-jav/',
+          ),
+        ],
+        config.categories,
+      );
+      expect(merged.map((c) => c.name).toList(), [
+        '最新更新',
+        '熱門',
+        '有碼',
+        '無碼',
+        '素人',
+        '中文字幕',
+        '英文字幕',
+        '破壞版',
+      ]);
+    });
   });
 
   group('embedded catalog on the browse page', () {
@@ -3712,7 +3769,29 @@ void main() {
         {'name': 'AI Drama 成人短劇', 'url': 'https://5lxtv.com/ai-drama'},
         {'name': 'Decensored 無碼破解', 'url': 'https://5lxtv.com/decensored'},
       ]);
-      expect(lxSite.map((c) => c.name).toList(), ['無碼a片', '成人短劇', '無碼破解']);
+      // A partial harvest supplements the verified /channels
+      // seed listings instead of shrinking Chen's exact
+      // 18-category row (slugs verified live 2026-12-21).
+      expect(lxSite.map((c) => c.name).toList(), [
+        '無碼a片',
+        '歐美AV',
+        '有碼A片',
+        '偷拍盜攝',
+        '中文字幕',
+        '素人影片',
+        '國產AV',
+        'H動漫畫',
+        'onlyfans訂閱影音',
+        '網紅UP主',
+        '黑料吃瓜',
+        'FC2外流',
+        '綠帽NTR',
+        '二次元寫真',
+        '美女脫衣',
+        '成人短劇',
+        '無碼中文',
+        '無碼破解',
+      ]);
       // Old stored 最新/短劇 selections resolve, never error.
       expect(verificationResolveCategory(lx.categories, '短劇').name, '成人短劇');
       expect(verificationResolveCategory(lx.categories, '最新').name, '無碼a片');
@@ -3744,6 +3823,26 @@ void main() {
         '日本A片',
         '無碼破解',
       ]);
+      // javrate's 最新更新 listing is the landing page, which
+      // the harvest never surfaces as a category row; a partial
+      // harvest supplements exactly that chip from the seed
+      // (the other five stay harvest-only evidence).
+      final jrNoLatest = verificationSiteCategories(javrate, [
+        {'name': '無碼A片', 'url': 'https://www.javrate.com/uncensored'},
+        {'name': '日本A片', 'url': 'https://www.javrate.com/japanese'},
+        {'name': '國產AV', 'url': 'https://www.javrate.com/chinese'},
+        {'name': '中文字幕', 'url': 'https://www.javrate.com/subtitle'},
+        {'name': '無碼破解', 'url': 'https://www.javrate.com/decensored'},
+      ]);
+      expect(jrNoLatest.map((c) => c.name).toList(), [
+        '最新更新',
+        '無碼A片',
+        '日本A片',
+        '國產AV',
+        '中文字幕',
+        '無碼破解',
+      ]);
+      expect(jrNoLatest.first.url, 'https://www.javrate.com/');
       // huaduys (Chen 2026-12-20): only five categories, site
       // simplified labels display traditional, 動漫 never 動畫.
       final huaduys = humanVerificationConfigs['huaduys']!;
@@ -3775,6 +3874,34 @@ void main() {
         },
       ]);
       expect(hdSite.map((c) => c.name).toList(), [
+        '中文字幕',
+        '無字幕',
+        '國產',
+        '動漫',
+        '歐美',
+      ]);
+      // A partial huaduys harvest supplements the missing
+      // category from its verified vodshow seed aggregate
+      // instead of shrinking Chen's exact five-chip row.
+      final hdPartial = verificationSiteCategories(huaduys, [
+        {
+          'name': '中文字幕',
+          'url': 'https://rb.huaduys.org/vodshow/zhongwenzimu-----------.html',
+        },
+        {
+          'name': '无字幕',
+          'url': 'https://rb.huaduys.org/vodshow/wuzimu-----------.html',
+        },
+        {
+          'name': '国产',
+          'url': 'https://rb.huaduys.org/vodshow/guochan-----------.html',
+        },
+        {
+          'name': '动漫',
+          'url': 'https://rb.huaduys.org/vodshow/dongman-----------.html',
+        },
+      ]);
+      expect(hdPartial.map((c) => c.name).toList(), [
         '中文字幕',
         '無字幕',
         '國產',

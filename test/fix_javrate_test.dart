@@ -344,6 +344,275 @@ void main() {
     });
   });
 
+  // Chen #2986: still no valid playback URL. The v2-player
+  // line was fetch-parsed before activation (unsigned DOM
+  // playlist, definitive probe failure killed the line), its
+  // host was authorized only after collection ended (guard
+  // fought the frame, stream reports rejected wrong-slug),
+  // the guard scrub removed the player page's CDN scripts,
+  // redirect hops off the player line read as hijacks, and
+  // the activation hold could stable-break away.
+  group('fix-javrate2 player activation chain', () {
+    test('player line navigates first; others keep flow', () {
+      expect(
+        verificationJavrateNavigateFirst(
+          sourceId: 'javrate',
+          allowedLine: true,
+          embed: 'https://player.example/v2-player/abc',
+        ),
+        isTrue,
+      );
+      // Unauthorized unknown-host line: fetch-parse as text only.
+      expect(
+        verificationJavrateNavigateFirst(
+          sourceId: 'javrate',
+          allowedLine: false,
+          embed: 'https://player.example/v2-player/abc',
+        ),
+        isFalse,
+      );
+      // Non-player javrate line and other sources unchanged.
+      expect(
+        verificationJavrateNavigateFirst(
+          sourceId: 'javrate',
+          allowedLine: true,
+          embed: 'https://other.example/embed/abc',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationJavrateNavigateFirst(
+          sourceId: 'jable',
+          allowedLine: true,
+          embed: 'https://player.example/v2-player/abc',
+        ),
+        isFalse,
+      );
+      expect(
+        verificationJavrateNavigateFirst(
+          sourceId: 'getav',
+          allowedLine: true,
+          embed: 'https://player.example/v2-player/abc',
+        ),
+        isFalse,
+      );
+    });
+
+    test('activation hold pending gates collection breaks', () {
+      expect(
+        verificationJavrateHoldPending(
+          sourceId: 'javrate',
+          activationWaitPolls: 0,
+          bound: false,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationJavrateHoldPending(
+          sourceId: 'javrate',
+          activationWaitPolls: 19,
+          bound: false,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationJavrateHoldPending(
+          sourceId: 'javrate',
+          activationWaitPolls: 20,
+          bound: false,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationJavrateHoldPending(
+          sourceId: 'javrate',
+          activationWaitPolls: 3,
+          bound: true,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationJavrateHoldPending(
+          sourceId: 'javrate',
+          activationWaitPolls: -1,
+          bound: false,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationJavrateHoldPending(
+          sourceId: 'supjav',
+          activationWaitPolls: 3,
+          bound: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('player redirect chain provenance, ad hosts never', () {
+      bool ok({
+        String stage = 'navigate',
+        bool parentAuthorized = true,
+        String host = 'cdn-player.example',
+        int hops = 0,
+        bool viaFetch = false,
+        String sourceId = 'javrate',
+      }) => verificationJavrateRedirectOk(
+        sourceId: sourceId,
+        stage: stage,
+        parentAuthorized: parentAuthorized,
+        candidateHost: host,
+        hopsUsed: hops,
+        viaFetch: viaFetch,
+      );
+      expect(ok(), isTrue);
+      expect(ok(stage: 'same-origin'), isTrue);
+      expect(ok(stage: 'fetch', viaFetch: true), isTrue);
+      expect(ok(stage: 'detail'), isFalse);
+      expect(ok(parentAuthorized: false), isFalse);
+      expect(ok(hops: 2), isFalse);
+      expect(ok(host: 'go.mayzaent.example'), isFalse);
+      expect(ok(host: '192.168.1.1'), isFalse);
+      expect(ok(sourceId: 'jable'), isFalse);
+    });
+
+    test('authorization: player host detail-frame, redirect chain', () {
+      final javrate = humanVerificationConfigs['javrate']!;
+      const detail = 'https://www.javrate.com/movie/detail/uuid-1.html';
+      final auth = VerificationEmbedAuthorization()
+        ..reset(generation: 7, detailUrl: detail);
+      // Collected on this title's detail page: authorizes.
+      expect(
+        auth.authorizeUrls(
+          javrate,
+          ['https://player.example/v2-player/abc'],
+          via: 'detail-frame',
+          generation: 7,
+          detailUrl: detail,
+          requestHost: 'www.javrate.com',
+        ),
+        ['player.example'],
+      );
+      // Cross-zone hop from the authorized player parent.
+      expect(
+        auth.authorizeUrls(
+          javrate,
+          ['https://cdn-player.example/watch/abc'],
+          via: 'server-redirect',
+          generation: 7,
+          detailUrl: detail,
+          parentHost: 'player.example',
+        ),
+        ['cdn-player.example'],
+      );
+      // Wrong generation / wrong title authorizes nothing.
+      final stale = VerificationEmbedAuthorization()
+        ..reset(generation: 8, detailUrl: detail);
+      expect(
+        stale.authorizeUrls(
+          javrate,
+          ['https://player.example/v2-player/abc'],
+          via: 'detail-frame',
+          generation: 7,
+          detailUrl: detail,
+          requestHost: 'www.javrate.com',
+        ),
+        isEmpty,
+      );
+      expect(
+        auth.authorizeUrls(
+          javrate,
+          ['https://other.example/v2-player/xyz'],
+          via: 'detail-frame',
+          generation: 7,
+          detailUrl: 'https://www.javrate.com/movie/detail/uuid-2.html',
+          requestHost: 'www.javrate.com',
+        ),
+        isEmpty,
+      );
+      // Ad host never authorizes, however named.
+      expect(
+        auth.authorizeUrls(
+          javrate,
+          ['https://go.mayzaent.example/v2-player/abc'],
+          via: 'detail-frame',
+          generation: 7,
+          detailUrl: detail,
+          requestHost: 'www.javrate.com',
+        ),
+        isEmpty,
+      );
+    });
+
+    test('guard: player-page scripts kept for javrate, Jable exact', () {
+      final javrateGuard = verificationGuardScript(
+        humanVerificationConfigs['javrate']!,
+      );
+      expect(javrateGuard, contains('const dtvDetailFrames = true;'));
+      expect(javrateGuard, contains("const dtvSourceId = 'javrate';"));
+      final jableGuard = verificationGuardScript(
+        humanVerificationConfigs['jable']!,
+      );
+      expect(jableGuard, contains('const dtvDetailFrames = false;'));
+    });
+
+    test('guard rejection: authorized player frame binds stream', () {
+      const detail = 'https://www.javrate.com/movie/detail/uuid-1.html';
+      String? reject({required Set<String> embedHosts}) =>
+          verificationGuardRejection(
+            kind: 'stream',
+            origin: 'fetch',
+            sourceId: 'javrate',
+            pageHost: 'player.example',
+            pagePath: '/v2-player/abc',
+            stage: 'detail',
+            detailUrl: detail,
+            embedHost: '',
+            messageGeneration: 7,
+            resolveGeneration: 7,
+            streamUrl: 'https://cdn.example/hls/abc/master.m3u8',
+            requestHost: 'cdn.example',
+            capturedAtMs: 3000,
+            playStartedAtMs: 1000,
+            detailNavCompletedAtMs: 2000,
+            embedHosts: embedHosts,
+            sourceHost: 'www.javrate.com',
+          );
+      // Authorized player frame reporting during detail
+      // collection: bound by the line, not wrong-slug.
+      expect(reject(embedHosts: {'player.example'}), isNull);
+      // Unauthorized foreign page: still rejected.
+      expect(reject(embedHosts: const {}), 'wrong-slug');
+    });
+
+    test('fetch-parse script resolves relative playlists', () {
+      final script = verificationFetchParseScript(
+        'https://player.example/v2-player/abc',
+      );
+      expect(script, contains('new URL(m[1],'));
+      expect(script, contains('streams.includes(u)'));
+    });
+
+    test('ad/preview still rejected on the activation path', () {
+      expect(
+        verificationJavrateStreamRejected(
+          'https://cdn.example/preview/abc.m3u8',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationIsAdUrl('https://go.mayzaent.example/v2-player/x'),
+        isTrue,
+      );
+      expect(
+        verificationJavrateIsPlayerLine(
+          'https://player.example/v2-player/abc',
+        ),
+        isTrue,
+      );
+    });
+  });
+
   group('fix-javrate six categories audit', () {
     final javrate = humanVerificationConfigs['javrate']!;
     // Harvested nav shapes: /movie/new + /menu/<slug> listings

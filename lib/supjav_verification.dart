@@ -53,14 +53,15 @@ class HumanVerificationConfig {
   /// source id (used when a saved/favorite record opens playback).
   final String detailUrlTemplate;
 
-  /// False when only playback is verification-walled and the
-  /// native catalog/detail/episodes already work (gimyai:
-  /// catalog/detail load natively, the play page answers the
-  /// native client with HTTP 403 demanding browser verification,
-  /// Chen log 2026-12-21). The 瀏覽 catalog then stays native
-  /// with its real categories/filters/episodes, and only Play
-  /// routes into the WebView resolve; 全部站源 does not prompt
-  /// for it. True (default) keeps the ppnix shape:
+  /// False when the native catalog already works and only
+  /// detail/playback can be verification-walled (gimyai:
+  /// catalog loads natively; the play page answered HTTP 403
+  /// on 2026-12-21 and the detail page itself did on #2986).
+  /// The 瀏覽 catalog then stays native with its real
+  /// categories/filters, Play routes into the WebView resolve,
+  /// and a walled native detail falls back to the WebView
+  /// detail resolve in the same session; 全部站源 does not
+  /// prompt for it. True (default) keeps the ppnix shape:
   /// selecting the source verifies in place and the catalog
   /// auto-loads in 瀏覽.
   final bool catalogInWebView;
@@ -117,7 +118,7 @@ class HumanVerificationConfig {
       slug = slug.replaceFirst(RegExp(r'^videos/'), '');
       slug = slug.replaceFirst(RegExp(r'/+$'), '');
     } else if (sourceId == 'supjav') {
-      slug = slug.replaceFirst(RegExp(r'^zh/'), '');
+      slug = slug.replaceFirst(RegExp(r'^(zh|en|ja)/'), '');
       // Catalog cards link to /zh/<id>.html (Chen log dramaId
       // supjav:479962.html); prefixing video/ built a wrong
       // address that landed on a generic page, so every poster
@@ -169,13 +170,15 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     searchUrlTemplate: 'https://www.ppnix.com/tw/search?q={q}',
     detailUrlTemplate: 'https://www.ppnix.com/tw/{id}.html',
   ),
-  // gimyai劇迷 (Chen 2026-12-21 log): native catalog/detail/
-  // episodes load, but playback resolution gets HTTP 403
-  // 「片源要求瀏覽器驗證」 from the play page, and reusing a
+  // gimyai劇迷 (Chen 2026-12-21 log, #2986): native catalog
+  // loads, but playback — and intermittently the detail page
+  // itself — gets HTTP 403 「片源要求瀏覽器驗證」, and reusing a
   // WebView cookie in the native client cannot pass (TLS
   // fingerprint binding), so Play resolves inside the WebView
   // session at the episode's own /play/{id}-{line}-{episode}.html
-  // address. Categories mirror the site navigation
+  // address and a walled detail parses there too
+  // (verificationGimyaiWebDetail). Categories mirror the site
+  // navigation
   // 電視劇/短劇/電影/動漫/綜藝/漫劇 (explore type ids
   // 2/34/1/4/29/38); 類型/地區/年份/排序 stay in the native
   // 排序與篩選 panel. No settings entry.
@@ -494,17 +497,9 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     searchUrlTemplate: 'https://xojav.tv/search?q={q}',
     detailUrlTemplate: 'https://xojav.tv/video/{id}',
   ),
-  // gimyai劇迷 (Chen 2026-12-21): native resolve answered HTTP
-  // 403 demanding browser verification on device, so it joins
-  // the WebView-internal path like ppnix — selecting it
-  // verifies directly, 全部站源 prompts, catalog returns to
-  // 瀏覽 in DTV poster format, detail playback resolves inside
-  // the verified WebView. Categories mirror the site navigation
-  // （電視劇/短劇/電影/動漫/綜藝/漫劇）; seed URLs are the site's
-  // explore listings by type id (native provider evidence:
-  // /explore/{typeId}-…-…------{page}---{year}.html), replaced
-  // by extracted nav links when the harvest sees them. 類型/
-  // 地區/年份/排序 live in 排序與篩選
+  // gimyai stays catalogInWebView:false above: its native
+  // catalog/categories/filters are the verified path; only a
+  // walled detail/playback enters the WebView session.
 };
 
 bool sourceNeedsHumanVerification(String sourceId) =>

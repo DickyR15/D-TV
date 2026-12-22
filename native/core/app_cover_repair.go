@@ -130,6 +130,20 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 		}
 	}
 	drama.CoverCandidates = keptCandidates
+	// XMOREX/GetAV strict poster identity (#2986): a persisted
+	// fallback/repair address must never outrank or replace the
+	// fresh catalog poster — the shared ad creative (XMOREX)
+	// and the previous category's poster (GetAV) survived
+	// exactly there, served from cache before the new primary
+	// was even tried, until a manual force refresh. Only the
+	// card's own cover/candidates, then a freshly derived
+	// detail repair (XMOREX og:image / GetAV card candidates),
+	// may display; no external title-matched artwork either.
+	strictPoster := nativeStrictPosterSource(drama)
+	if strictPoster {
+		drama.FallbackCover = ""
+		drama.ProviderFallbackCover = ""
+	}
 	primaryAddress := strings.TrimSpace(drama.Cover)
 
 	// Some provider URLs return a valid image container with an anti-hotlink
@@ -359,7 +373,12 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 
 	// Refresh provider metadata only when no previously validated local poster
 	// can be reused. This still refreshes expired or unavailable fallback URLs.
-	providerAddress, repairedExternal, repairErr := cache.repair(ctx, drama, force, true)
+	// Strict sources re-derive repair every time: the repair
+	// cache is keyed by work id alone, so a previous
+	// category's derived address must not answer for the new
+	// catalog row. The derived image file itself still hits
+	// the address-keyed cover cache.
+	providerAddress, repairedExternal, repairErr := cache.repair(ctx, drama, force || strictPoster, !strictPoster)
 	if providerAddress != "" && providerAddress != primaryAddress {
 		path, err := cache.loadAlternativeAddress(
 			ctx, drama, providerAddress,
@@ -388,7 +407,7 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 	}
 
 	if force && repairErr == nil {
-		providerAddress, repairedExternal, repairErr = cache.repair(ctx, drama, true, true)
+		providerAddress, repairedExternal, repairErr = cache.repair(ctx, drama, true, !strictPoster)
 		if providerAddress != "" && providerAddress != primaryAddress {
 			path, err := cache.loadAlternativeAddress(
 				ctx, drama, providerAddress,
@@ -529,6 +548,12 @@ func (cache *nativeCoverCache) loadCoverRepairs() {
 		if id == "" || len(id) > 256 || len(cache.repairs) >= nativeCoverRepairCacheEntries {
 			continue
 		}
+		if nativeStrictPosterID(id) {
+			// Strict poster sources never restore a saved
+			// repair address (#2986 stale ad/old-category
+			// artwork); bound artwork is re-derived.
+			continue
+		}
 		// Addresses stay useful while their cached image can live;
 		// a bare failure cooldown is only worth its retry window.
 		if record.RetryAt.Before(now.Add(-nativeCoverTTL)) ||
@@ -578,6 +603,9 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 		if repair == nil || repair.retryAt.IsZero() || id == "" || len(id) > 256 {
 			continue
 		}
+		if nativeStrictPosterID(id) {
+			continue
+		}
 		if repair.retryAt.Before(now.Add(-nativeCoverTTL)) {
 			continue
 		}
@@ -607,7 +635,31 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 	_ = nativeDownloadWrite(path, body)
 }
 
+// nativeStrictPosterSource reports sources whose poster must
+// be bound to the current card/detail only (XMOREX, GetAV):
+// persisted fallback/repair artwork and external matches are
+// never served for them (#2986).
+func nativeStrictPosterSource(drama nativeDrama) bool {
+	source := canonicalProviderSource(drama.Source)
+	if source == "" {
+		source = sourceFromDramaID(drama.ID)
+	}
+	return source == sourceXMOREX || source == sourceGetAV
+}
+
+func nativeStrictPosterID(id string) bool {
+	return strings.HasPrefix(id, sourceXMOREX+":") ||
+		strings.HasPrefix(id, sourceGetAV+":")
+}
+
 func (cache *nativeCoverCache) cachedRepair(id string) (string, string) {
+	if nativeStrictPosterID(id) {
+		// A repair address saved by an earlier build/process
+		// may be the shared ad creative or the previous
+		// category's poster; it is never reused. repair()
+		// re-derives bound artwork in-process when needed.
+		return "", ""
+	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	repair := cache.repairs[id]
@@ -1106,8 +1158,7 @@ func (engine *nativeEngine) loadCover(ctx context.Context, drama nativeDrama, fo
 	// (unprovable/shared) poster would resurrect the pre-fix
 	// wrong artwork, and stale candidates resurface on primary
 	// failure. Detail repair re-derives bound artwork instead.
-	xmorexStrict := canonicalProviderSource(drama.Source) == sourceXMOREX ||
-		sourceFromDramaID(drama.ID) == sourceXMOREX
+	xmorexStrict := nativeStrictPosterSource(drama)
 	engine.mu.Lock()
 	for _, cached := range engine.catalogs[drama.Source] {
 		if cached.ID != drama.ID {

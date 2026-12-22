@@ -1,0 +1,223 @@
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:hgtv/human_verification_browse.dart';
+import 'package:hgtv/models.dart';
+import 'package:hgtv/supjav_verification.dart';
+
+// gimyai #2986: native detail answered HTTP 403 demanding
+// browser verification with a 31-second retry message. The
+// detail must instead parse inside the in-app WebView session
+// (user verifies personally, auto-loads), with episodes bound
+// to the work and lines merged like the native parser.
+void main() {
+  const fallback = Drama(
+    id: 'gimyai:12345',
+    source: 'gimyai',
+    sourceId: '12345',
+    title: '律師菲斯克第二季',
+    cover: 'https://img.example/card.jpg',
+    episodes: 8,
+    category: '電視劇',
+  );
+
+  Map<String, dynamic> extraction({
+    bool challenge = false,
+    String url = 'https://gimyai.tw/detail/12345.html',
+    List<dynamic>? lines,
+  }) => {
+    'url': url,
+    'challenge': challenge,
+    'title': '律師菲斯克第二季',
+    'covers': [
+      'https://gimyai.tw/static/placeholder.jpg',
+      'https://img.example/detail-poster.jpg',
+    ],
+    'description': '第二季簡介',
+    'meta': [
+      {
+        'key': '主演',
+        'value': '主演 甲 乙',
+        'names': ['甲', '乙'],
+      },
+      {
+        'key': '類別',
+        'value': '類別 美劇 2025',
+        'names': ['美劇'],
+      },
+      {'key': '狀態', 'value': '狀態 連載中', 'names': <String>[]},
+    ],
+    'genreIds': ['2', '16'],
+    'lines':
+        lines ??
+        [
+          {
+            'label': '高清雲',
+            'episodes': [
+              for (var i = 1; i <= 3; i++)
+                {
+                  'label': '第0$i集',
+                  'url': 'https://gimyai.tw/play/12345-1-$i.html',
+                },
+              // Another work's anchor must never bind here.
+              {'label': '第04集', 'url': 'https://gimyai.tw/play/99999-1-4.html'},
+            ],
+          },
+          {
+            'label': '清晰雲',
+            'episodes': [
+              for (var i = 1; i <= 3; i++)
+                {
+                  'label': '第0$i集',
+                  'url': 'https://gimyai.tw/play/12345-2-$i.html',
+                },
+            ],
+          },
+          {
+            'label': '備用線路',
+            'episodes': [
+              {'label': '第01集', 'url': 'https://gimyai.tw/play/12345-3-1.html'},
+              // Suspect line extras never extend the episode list.
+              {'label': '第09集', 'url': 'https://gimyai.tw/play/12345-3-9.html'},
+            ],
+          },
+        ],
+    'cards': [
+      {
+        'title': '律師菲斯克第一季',
+        'status': '全8集',
+        'url': 'https://gimyai.tw/detail/11111.html',
+        'covers': ['https://img.example/s1.jpg'],
+      },
+      {
+        'title': '律師菲斯克第二季',
+        'status': '更新至第3集',
+        'url': 'https://gimyai.tw/detail/12345.html',
+        'covers': ['https://img.example/s2.jpg'],
+      },
+      {
+        'title': '別的劇第二季',
+        'status': '全10集',
+        'url': 'https://gimyai.tw/detail/22222.html',
+        'covers': <String>[],
+      },
+    ],
+  };
+
+  test('native 403 verification detail routes to WebView, others do not', () {
+    expect(
+      verificationDetailNeedsWebView(
+        'gimyai',
+        'gimyai劇迷 作品詳情讀取失敗：gimyai.tw HTTP 403：'
+            '片源要求瀏覽器驗證，目前的要求無法通過，請在 31 秒後重試',
+      ),
+      isTrue,
+    );
+    expect(
+      verificationDetailNeedsWebView('gimyai', 'gimyai.tw HTTP 403'),
+      isTrue,
+    );
+    expect(verificationDetailNeedsWebView('gimyai', '連線逾時，請稍後重試'), isFalse);
+    expect(verificationDetailNeedsWebView('maple', 'HTTP 403 瀏覽器驗證'), isFalse);
+    expect(verificationDetailNeedsWebView('jable', 'HTTP 403 瀏覽器驗證'), isFalse);
+  });
+
+  test('web detail binds episodes to the work and merges lines', () {
+    final parsed = verificationGimyaiWebDetail(extraction(), fallback)!;
+    // 3 canonical episodes, not 3 lines x 3, no suspect extra,
+    // no foreign-work anchor.
+    expect(parsed.detail.episodes.length, 3);
+    expect(parsed.detail.drama.episodes, 3);
+    expect(parsed.detail.drama.title, '律師菲斯克第二季');
+    expect(parsed.detail.drama.category, '電視劇');
+    // Detail poster only; the placeholder never becomes cover.
+    expect(parsed.detail.drama.cover, 'https://img.example/detail-poster.jpg');
+    expect(parsed.detail.drama.tags, contains('主演：甲/乙'));
+    expect(parsed.detail.drama.onlineDate, '2025');
+    expect(parsed.detail.drama.releaseStatus, 'ongoing');
+    final first = parsed.detail.episodes.first;
+    expect(first.raw['pageUrl'], 'https://gimyai.tw/play/12345-1-1.html');
+    expect(first.playLine, '高清雲');
+    final variants = (first.raw['playbackVariants'] as List).cast<String>();
+    expect(variants, contains('清晰雲\thttps://gimyai.tw/play/12345-2-1.html'));
+    expect(variants, contains('備用線路\thttps://gimyai.tw/play/12345-3-1.html'));
+    for (final episode in parsed.detail.episodes) {
+      expect('${episode.raw['pageUrl']}', contains('/play/12345-'));
+    }
+  });
+
+  test('challenge, wrong page and shell keep waiting (null)', () {
+    expect(
+      verificationGimyaiWebDetail(extraction(challenge: true), fallback),
+      isNull,
+    );
+    expect(
+      verificationGimyaiWebDetail(
+        extraction(url: 'https://gimyai.tw/detail/99999.html'),
+        fallback,
+      ),
+      isNull,
+    );
+    expect(
+      verificationGimyaiWebDetail(extraction(lines: const []), fallback),
+      isNull,
+    );
+  });
+
+  test('single-entry lines are one 正片 with variants', () {
+    final parsed = verificationGimyaiWebDetail(
+      extraction(
+        lines: [
+          {
+            'label': '高清雲',
+            'episodes': [
+              {'label': 'HD', 'url': 'https://gimyai.tw/play/12345-1-1.html'},
+            ],
+          },
+          {
+            'label': '清晰雲',
+            'episodes': [
+              {'label': 'HD', 'url': 'https://gimyai.tw/play/12345-2-1.html'},
+            ],
+          },
+        ],
+      ),
+      fallback,
+    )!;
+    expect(parsed.detail.episodes.length, 1);
+    expect(parsed.detail.episodes.single.title, '正片');
+  });
+
+  test('season candidates classify exact-base seasons only', () {
+    final parsed = verificationGimyaiWebDetail(extraction(), fallback)!;
+    final seasons = verificationGimyaiWebSeasons(
+      parsed.detail.drama,
+      parsed.seasonCandidates,
+    );
+    expect(seasons.map((s) => s.number).toList(), [1, 2]);
+    expect(seasons.first.drama.sourceId, '11111');
+    expect(seasons.first.drama.episodes, 8);
+    expect(seasons.last.drama.id, 'gimyai:12345');
+    // No sibling -> no selector; unrelated rail cards invent none.
+    expect(verificationGimyaiWebSeasons(fallback, const []), isEmpty);
+  });
+
+  test('catalog stays native with the six site categories', () {
+    final config = humanVerificationConfigs['gimyai']!;
+    expect(sourceCatalogInWebView('gimyai'), isFalse);
+    expect(config.categories.map((c) => c.name).toList(), [
+      '電視劇',
+      '短劇',
+      '電影',
+      '動漫',
+      '綜藝',
+      '漫劇',
+    ]);
+    expect(config.detailUrl('12345'), 'https://gimyai.tw/detail/12345.html');
+    // Extraction mirrors the native detail selectors and reports
+    // a challenge instead of trying to pass it.
+    expect(verificationGimyaiDetailExtractScript, contains('episodes-route'));
+    expect(verificationGimyaiDetailExtractScript, contains('route-title'));
+    expect(verificationGimyaiDetailExtractScript, contains('detail__title'));
+    expect(verificationGimyaiDetailExtractScript, contains('challenge'));
+  });
+}

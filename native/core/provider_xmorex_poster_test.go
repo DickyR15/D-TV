@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // XMOREX 無碼 posters still repeated on Chen's device in #2979
@@ -52,9 +53,10 @@ func TestXMOREXCoverIdentityVariants(t *testing.T) {
 	}
 }
 
-// Two cards whose harvested primaries are variant spellings of
-// one thumb: the later card falls through to its own next
-// candidate, never displays the shared poster.
+// Cards whose harvested primaries are variant spellings of
+// one thumb: the shared identity is batch-rejected for every
+// card (#2986 整批拒絕）, a card with its own next candidate
+// promotes it, the rest stay empty for detail repair.
 func TestXMOREXBindCoversVariantSpellings(t *testing.T) {
 	body := `<a href="/video/00000000000000000001" title="甲">` +
 		`<img src="https://img.xmorex.com/w_330/media/videos/tmb6/100/default.jpg"></a>` +
@@ -68,6 +70,9 @@ func TestXMOREXBindCoversVariantSpellings(t *testing.T) {
 		t.Fatalf("items = %+v", items)
 	}
 	xmorexAssertDistinctPosters(t, items)
+	if cover, _ := items[0].Cover.(string); cover != "" {
+		t.Fatalf("card 甲 kept batch-shared poster %q, want empty", cover)
+	}
 	if !strings.Contains(items[1].Cover.(string), "/101/") {
 		t.Fatalf("card 乙 poster = %v, want its own /101/", items[1].Cover)
 	}
@@ -378,10 +383,103 @@ func TestXMOREXCrossPageBind(t *testing.T) {
 			Cover:    "https://img.xmorex.com/media/videos/100/default.jpg"},
 	}
 	items := mergeNativeCatalog(page1, page2)
+	if items[0].Cover != "" {
+		t.Fatalf("batch-shared poster kept by page1 card: %+v", items[0])
+	}
 	if !strings.Contains(items[1].Cover, "/101/") {
 		t.Fatalf("page2 card kept page1 poster: %+v", items[1])
 	}
 	if items[2].Cover != "" {
 		t.Fatalf("page2 duplicate not emptied: %+v", items[2])
+	}
+}
+
+// #2986: a whole 無碼 row showed one ad creative (with ad
+// wording) under different FC2 titles while other rows were
+// fine. The ad image sat inside each card anchor with a
+// per-card variant address; the real thumb was not in the
+// anchor. Non-thumbnail artwork must never become a catalog
+// poster: those cards stay empty for detail og:image repair.
+func TestXMOREXAdRowNeverBecomesPoster(t *testing.T) {
+	var body strings.Builder
+	for i := 0; i < 4; i++ {
+		fmt.Fprintf(&body,
+			`<div><a href="/video/%020x" title="FC2-PPV-%d">`+
+				`<img src="https://ads%d.example.net/banner/creative-%d.jpg?click=%d">`+
+				`</a></div>`, i+1, 1000+i, i, i, i)
+	}
+	// A normal row with the site thumbnail shape.
+	for i := 0; i < 2; i++ {
+		fmt.Fprintf(&body,
+			`<div><a href="/video/%020x" title="作品%d">`+
+				`<img src="https://img.xmorex.com/w_330/media/videos/tmb1/%d/default.jpg">`+
+				`</a></div>`, 10+i, i, 200+i)
+	}
+	items := parseNewSourceCards(sourceXMOREX, body.String())
+	if len(items) != 6 {
+		t.Fatalf("items = %+v", items)
+	}
+	for i := 0; i < 4; i++ {
+		if cover, _ := items[i].Cover.(string); cover != "" {
+			t.Fatalf("ad-row card %d cover = %q, want empty for og:image repair", i, cover)
+		}
+		if len(items[i].CoverCandidates) != 0 {
+			t.Fatalf("ad-row card %d candidates = %v, want none", i, items[i].CoverCandidates)
+		}
+	}
+	xmorexAssertDistinctPosters(t, items)
+}
+
+// #2986 canonical variants: rotating ad-CDN host, token path
+// segment, transform segment spellings and filename variant
+// suffixes are one identity, so batch rejection can see the
+// shared creative however it is spelled.
+func TestXMOREXCoverIdentityAdVariants2986(t *testing.T) {
+	same := []string{
+		"https://ads1.example.net/banner/creative.jpg",
+		"https://cdn9.other.example/banner/creative.webp?click=7",
+		"https://ads2.example.net/w330h440/banner/creative-large.jpg",
+		"https://ads3.example.net/fit-in/330x440/banner/creative_q80.png",
+		"https://ads4.example.net/0123456789abcdef0123456789abcdef/banner/creative.jpg",
+		"https://ads5.example.net/banner/creative-0123abcd.jpg",
+	}
+	want := xmorexCoverIdentity(same[0])
+	for _, cover := range same {
+		if identity := xmorexCoverIdentity(cover); identity != want {
+			t.Fatalf("identity(%q) = %q, want %q", cover, identity, want)
+		}
+	}
+	if xmorexCoverIdentity("https://img.xmorex.com/thumbnails/211020/1.jpg") != "tmb:211020" {
+		t.Fatal("thumbnails/<id> shape not a thumb identity")
+	}
+}
+
+// #2986 stale fallback: persisted FallbackCover /
+// ProviderFallbackCover (where the shared ad creative
+// survived) never carry into a fresh XMOREX row, and a saved
+// repair address is never reused for XMOREX/GetAV.
+func TestXMOREXStaleFallbackNeverResurrects2986(t *testing.T) {
+	previous := nativeDrama{ID: "xmorex:00000000000000000001", Source: sourceXMOREX,
+		SourceID: "00000000000000000001", Title: "甲",
+		Cover:                 "https://ads.example/banner/creative.jpg",
+		FallbackCover:         "https://ads.example/banner/creative.jpg",
+		ProviderFallbackCover: "https://ads.example/banner/creative.jpg"}
+	fresh := nativeDrama{ID: previous.ID, Source: sourceXMOREX,
+		SourceID: previous.SourceID, Title: "甲",
+		Cover: "https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg"}
+	merged := mergeNativeDrama(previous, fresh)
+	if merged.FallbackCover != "" || merged.ProviderFallbackCover != "" {
+		t.Fatalf("stale fallback resurrected: %+v", merged)
+	}
+	cache := &nativeCoverCache{repairs: map[string]*nativeCoverRepair{}}
+	for _, id := range []string{"xmorex:00000000000000000001", "getav:zh-TW/videos/fc2-ppv-1"} {
+		cache.repairs[id] = &nativeCoverRepair{
+			done: make(chan struct{}), retryAt: time.Now().Add(time.Hour),
+			providerAddress: "https://ads.example/banner/creative.jpg",
+			address:         "https://ads.example/banner/creative.jpg",
+		}
+		if provider, external := cache.cachedRepair(id); provider != "" || external != "" {
+			t.Fatalf("cachedRepair(%q) = %q/%q, want empty", id, provider, external)
+		}
 	}
 }

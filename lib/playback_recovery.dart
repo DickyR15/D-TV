@@ -179,14 +179,30 @@ class PlaybackHealth {
   // multi-line source's first route) that yields nothing in 8 seconds is
   // replaced instead of holding the loading overlay for 12-14 seconds.
   static const alternativeStartupStallTimeout = Duration(seconds: 8);
+  // 楓林網 speed (2026-12-22): maple routes are pre-probed in
+  // parallel (playlist + first segment) before the player opens,
+  // so five seconds with zero position/duration/buffer progress
+  // means this line is dead, not merely slow; switch to the next
+  // pre-parsed line instead of holding the overlay for 8s.
+  static const mapleStartupStallTimeout = Duration(seconds: 5);
+  // Mid-playback, a maple line whose position has not moved for
+  // 15s (was the generic 32s) hands over to the next site line at
+  // the same position instead of spinning for half a minute.
+  static const mapleStallTimeout = Duration(seconds: 15);
 
   static Duration startupTimeoutForRoute(int routeIndex) =>
       routeIndex <= 0 ? startupStallTimeout : alternativeStartupStallTimeout;
 
+  static Duration stallTimeoutForSource(String source) =>
+      source.trim().toLowerCase() == 'maple'
+      ? mapleStallTimeout
+      : stallTimeout;
+
   static Duration startupTimeoutForSource(String source, int routeIndex) {
     final normalized = source.trim().toLowerCase();
+    if (normalized == 'maple') return mapleStartupStallTimeout;
     if (routeIndex <= 0 &&
-        const {'duoduo', 'maple', 'gimyai'}.contains(normalized)) {
+        const {'duoduo', 'gimyai'}.contains(normalized)) {
       // These providers can return a syntactically valid first URL that
       // never yields playable bytes (楓林網/gimyai carry many same-episode
       // site lines as routes). Keep only a short grace window, then let
@@ -249,13 +265,14 @@ class PlaybackHealth {
 
     _lastProgress ??= now;
     _lastPositionProgress ??= now;
+    final sourceStallTimeout = stallTimeoutForSource(source);
     final noPositionProgress =
-        now.difference(_lastPositionProgress!) >= stallTimeout;
+        now.difference(_lastPositionProgress!) >= sourceStallTimeout;
     final waitingForInitialMedia =
         position == Duration.zero && duration == Duration.zero;
     final timeout = waitingForInitialMedia
         ? startupTimeoutForSource(source, routeIndex)
-        : stallTimeout;
+        : sourceStallTimeout;
     return noPositionProgress || now.difference(_lastProgress!) >= timeout;
   }
 }

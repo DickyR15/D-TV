@@ -1,5 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/core_bridge.dart';
 import 'package:hgtv/human_verification_browse.dart';
+import 'package:hgtv/models.dart';
 import 'package:hgtv/supjav_verification.dart';
 
 // GetAV full repair (Chen 2026-12-22): the bound detail-API .txt
@@ -312,6 +316,94 @@ void main() {
         ),
         isFalse,
       );
+    });
+  });
+
+  group('getav stale posters (#2986)', () {
+    // Chen #2986: GetAV first loaded old posters and needed a
+    // manual refresh. Entry extracted the /zh-TW landing cards
+    // under the 有碼 chip; the selected category must load
+    // automatically, and a changed poster URL for the same work
+    // must not be served the old image file from the id-only
+    // cover path cache.
+    test('landing entry auto-loads the selected category', () {
+      expect(
+        verificationGetavEntryNeedsCategoryLoad(
+          sourceId: 'getav',
+          pageUrl: 'https://getav.net/zh-TW',
+          categoryUrl: 'https://getav.net/zh-TW/censored',
+        ),
+        isTrue,
+      );
+      expect(
+        verificationGetavEntryNeedsCategoryLoad(
+          sourceId: 'getav',
+          pageUrl: 'https://getav.net/zh-TW/censored?sort=latest&page=1',
+          categoryUrl: 'https://getav.net/zh-TW/censored',
+        ),
+        isFalse,
+      );
+      // AI去碼 shares the 有碼 path; source=uc is the identity.
+      expect(
+        verificationGetavEntryNeedsCategoryLoad(
+          sourceId: 'getav',
+          pageUrl: 'https://getav.net/zh-TW/censored?sort=latest&page=1',
+          categoryUrl:
+              'https://getav.net/zh-TW/censored?source=uc&sort=latest&page=1',
+        ),
+        isTrue,
+      );
+      // Jable/supjav entry is device-verified and untouched.
+      expect(
+        verificationGetavEntryNeedsCategoryLoad(
+          sourceId: 'jable',
+          pageUrl: 'https://jable.tv/',
+          categoryUrl: 'https://jable.tv/categories/chinese-subtitle/',
+        ),
+        isFalse,
+      );
+    });
+
+    test('changed poster URL refetches instead of serving old file',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('dtv-cover-key');
+      addTearDown(() => dir.delete(recursive: true));
+      final oldFile = File('${dir.path}/old.img')..writeAsStringSync('old');
+      final newFile = File('${dir.path}/new.img')..writeAsStringSync('new');
+      var calls = 0;
+      final repo = NativeRepository(
+        testCallOverride: (input) async {
+          calls++;
+          final drama = input['drama'] as Map;
+          final cover = '${drama['cover'] ?? ''}';
+          return {'path': cover.contains('new') ? newFile.path : oldFile.path};
+        },
+      );
+      const base = Drama(
+        id: 'getav:zh-TW/videos/fc2-ppv-2986',
+        source: 'getav',
+        sourceId: 'zh-TW/videos/fc2-ppv-2986',
+        title: 'FC2-PPV-2986',
+        cover: 'https://img.example/old.jpg',
+        episodes: 1,
+      );
+      expect(await repo.cover(base), oldFile.path);
+      // Same work, new category poster URL: automatic refresh,
+      // never the old image impersonating the new catalog.
+      const updated = Drama(
+        id: 'getav:zh-TW/videos/fc2-ppv-2986',
+        source: 'getav',
+        sourceId: 'zh-TW/videos/fc2-ppv-2986',
+        title: 'FC2-PPV-2986',
+        cover: 'https://img.example/new.jpg',
+        episodes: 1,
+      );
+      expect(repo.coverCached(updated), isFalse);
+      expect(await repo.cover(updated), newFile.path);
+      expect(calls, 2);
+      // Same URL again is served from the remembered path.
+      expect(await repo.cover(updated), newFile.path);
+      expect(calls, 2);
     });
   });
 

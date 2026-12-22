@@ -283,17 +283,17 @@ func TestNewSourceBatch20261220IdentityAndCategories(t *testing.T) {
 }
 
 func TestParseXMOREXCardsAndStream(t *testing.T) {
-	body := `<div class="video"><a href="/video/0123456789abcdef0123" title="XMOREX 測試作品"><img src="https://img.xmorex.com/cover/abc.jpg" alt="XMOREX 測試作品"></a></div>` +
-		`<div class="video"><a href="https://tw.xmorex.com/video/aaaaaaaaaaaaaaaaaaaa"><img data-src="https://img.xmorex.com/cover/def.jpg" alt="第二部"></a><h3>第二部標題</h3></div>`
+	body := `<div class="video"><a href="/video/0123456789abcdef0123" title="XMOREX 測試作品"><img src="https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg" alt="XMOREX 測試作品"></a></div>` +
+		`<div class="video"><a href="https://tw.xmorex.com/video/aaaaaaaaaaaaaaaaaaaa"><img data-src="https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg" alt="第二部"></a><h3>第二部標題</h3></div>`
 	items := parseNewSourceCards(sourceXMOREX, body)
 	if len(items) != 2 {
 		t.Fatalf("xmorex cards = %+v", items)
 	}
 	if items[0].SourceID != "0123456789abcdef0123" || items[0].Title != "XMOREX 測試作品" ||
-		items[0].Cover != "https://img.xmorex.com/cover/abc.jpg" {
+		items[0].Cover != "https://img.xmorex.com/w_330/media/videos/tmb1/100/default.jpg" {
 		t.Fatalf("xmorex card0 = %+v", items[0])
 	}
-	if items[1].Cover != "https://img.xmorex.com/cover/def.jpg" {
+	if items[1].Cover != "https://img.xmorex.com/w_330/media/videos/tmb1/101/default.jpg" {
 		t.Fatalf("xmorex card1 cover = %q", items[1].Cover)
 	}
 	want := "https://tw.xmorex.com/media/videos/v_0123456789abcdef0123.m3u8"

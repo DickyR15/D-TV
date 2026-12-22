@@ -1302,6 +1302,13 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		delete(engine.detailCache, drama.ID)
 		hasCached = false
 	}
+	if hasCached && source == sourceSupJav && !supjavChaptersBound(sourceID, cached.Chapters) {
+		// Episode identity from an older catalog/cache shape no longer
+		// binds to this work: drop the stale entry and re-parse the
+		// detail below instead of serving chapters playback rejects.
+		delete(engine.detailCache, drama.ID)
+		hasCached = false
+	}
 	if hasCached && now.Before(cached.ExpiresAt) {
 		cachedDrama := mergeNativeDrama(cached.Drama, drama)
 		chapters := append([]Chapter(nil), cached.Chapters...)
