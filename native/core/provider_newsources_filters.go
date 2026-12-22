@@ -139,6 +139,8 @@ func av123SubcategoryPairs(subs []av123Subcategory) [][2]string {
 // take the same order parameter).
 func newSourceFilterGroups(source, category string) []catalogFilterGroup {
 	switch canonicalProviderSource(source) {
+	case sourceShise:
+		return shiseFilterGroups()
 	case sourceAV123:
 		amateur := newSourceFilterGroup("amateur-sub", "業餘子分類",
 			av123SubcategoryPairs(av123AmateurSubcategories)...)
@@ -215,6 +217,17 @@ func validNewSourceFilters(source string, filters map[string]string) bool {
 		return false
 	}
 	if len(filters) == 0 {
+		return true
+	}
+	if canonicalProviderSource(source) == sourceShise {
+		// Subcategory options are harvested from the site at
+		// runtime; a stored pick is accepted by segment shape
+		// so it survives a restart before the next harvest.
+		for key, value := range filters {
+			if key != "sub" || (value != "" && !validShiseSegment(value)) {
+				return false
+			}
+		}
 		return true
 	}
 	allowed := map[string]map[string]bool{}

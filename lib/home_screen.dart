@@ -228,6 +228,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final renamed = renamedCategorySelections[_group.sources.single.id]
           ?[stored.substring('category:'.length)];
       if (renamed != null) stored = 'category:$renamed';
+      // Retired MissAV chips （今日/本週/本月熱門/無碼流出， Chen
+      // 2026-12-22) land on 最近更新 so the chip highlight and
+      // the loaded catalog agree.
+      if (_group.sources.single.id == 'missav') {
+        final legacy =
+            missAVLegacyChipSelections[stored.substring('category:'.length)];
+        if (legacy != null) stored = 'category:$legacy';
+      }
     }
     // Sources whose 全部 duplicated their default section have no
     // 全部 chip (XMOREX Chen 2026-12-21; chaoliu/ppp/MissAV
@@ -294,6 +302,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               'huangju',
               '123av',
               'rou',
+              'shise',
             }.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';

@@ -524,6 +524,16 @@ void main() {
       gimyai.withPanelFilter('gimyai', 'year', '2026').filtersFor('gimyai'),
       {'genre': '13', 'area': '韓國', 'year': '2026'},
     );
+    // MissAV 無碼影片/亞洲AV/素人/類型 are single-listing picks.
+    const missav = CatalogView(
+      remoteFilters: {'missav:genre': 'vr', 'missav:amateur-sub': 'siro'},
+    );
+    expect(
+      missav.withPanelFilter('missav', 'uncensored-sub', 'fc2').filtersFor(
+        'missav',
+      ),
+      {'uncensored-sub': 'fc2'},
+    );
     const rou = CatalogView(remoteFilters: {'rou:sort': 'viewCount'});
     expect(rou.withPanelFilter('rou', 'sort', 'likeCount').filtersFor('rou'), {
       'sort': 'likeCount',

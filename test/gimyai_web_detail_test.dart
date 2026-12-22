@@ -229,6 +229,54 @@ void main() {
     expect(verificationGimyaiWebSeasons(fallback, const []), isEmpty);
   });
 
+  test('title identity mismatch never shows the wrong work', () {
+    // Chen: 《快樂老家第二季》 poster opened 《東張西望》粵語.
+    expect(
+      verificationGimyaiTitleMatches('快樂老家第二季', '東張西望粵語'),
+      isFalse,
+    );
+    expect(
+      verificationGimyaiTitleMatches('快樂老家第二季', '快樂老家第2季粵語'),
+      isTrue,
+    );
+    expect(verificationGimyaiTitleMatches('東張西望', '東張西望粵語'), isTrue);
+    final wrong = extraction()..['title'] = '東張西望粵語';
+    expect(verificationGimyaiWebDetail(wrong, fallback), isNull);
+  });
+
+  test('plain-text cast row and suffix seasons integrate', () {
+    final data = extraction()
+      ..['meta'] = [
+        {
+          'key': '演員',
+          'value': '演員 甲演員、乙演員',
+          'names': <String>[],
+        },
+      ]
+      ..['cards'] = [
+        {
+          'title': '律師菲斯克粵語',
+          'status': '全8集',
+          'url': 'https://gimyai.tw/detail/11111.html',
+          'covers': ['https://img.example/s1.jpg'],
+        },
+        {
+          'title': '律師菲斯克第二季粵語',
+          'status': '更新至第3集',
+          'url': 'https://gimyai.tw/detail/12345.html',
+          'covers': ['https://img.example/s2.jpg'],
+        },
+      ];
+    final parsed = verificationGimyaiWebDetail(data, fallback)!;
+    expect(parsed.detail.drama.tags, contains('主演：甲演員/乙演員'));
+    final seasons = verificationGimyaiWebSeasons(
+      parsed.detail.drama,
+      parsed.seasonCandidates,
+    );
+    expect(seasons.map((s) => s.number).toList(), [1, 2]);
+    expect(seasons.first.drama.sourceId, '11111');
+  });
+
   test('catalog stays native with the six site categories', () {
     final config = humanVerificationConfigs['gimyai']!;
     expect(sourceCatalogInWebView('gimyai'), isFalse);

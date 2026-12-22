@@ -91,20 +91,32 @@ func madouFilterCategories() []nativeCategory {
 func (engine *nativeEngine) restrictedFilterGroups(ctx context.Context, source string) ([]catalogFilterGroup, error) {
 	switch canonicalProviderSource(source) {
 	case sourceMissAV:
-		genres, err := engine.missAVGenres(ctx)
-		if err != nil {
-			return nil, err
+		// Chen 2026-12-22: 無碼影片/亞洲AV/素人 subcategories
+		// live in the panel (static, harvested from the site
+		// nav); picking one loads its /cn/<slug> listing.
+		groups := make([]catalogFilterGroup, 0, len(missAVSubcategoryGroups)+1)
+		for _, group := range missAVSubcategoryGroups {
+			groups = append(groups, restrictedFilterGroup(group.key, group.name,
+				restrictedCategoryPairs(group.options)...))
 		}
-		// 中文字幕/無碼流出 already chip as main sections; the
-		// panel must not offer the same catalog a second time.
-		var pairs [][2]string
-		for _, genre := range genres {
-			if genre.ID == "chinese-subtitle" || genre.ID == "uncensored-leak" {
-				continue
+		// The dynamic 類型 genre list stays as its own group,
+		// but a genre-fetch failure must not hold the static
+		// subcategory groups hostage.
+		if genres, err := engine.missAVGenres(ctx); err == nil {
+			// Chips and panel subcategories must not be offered
+			// a second time as genres.
+			var pairs [][2]string
+			for _, genre := range genres {
+				if adultMissAVMainSection(genre.ID) || genre.ID == "new" {
+					continue
+				}
+				pairs = append(pairs, [2]string{genre.ID, genre.Name})
 			}
-			pairs = append(pairs, [2]string{genre.ID, genre.Name})
+			if len(pairs) > 0 {
+				groups = append(groups, restrictedFilterGroup("genre", "類型", pairs...))
+			}
 		}
-		return []catalogFilterGroup{restrictedFilterGroup("genre", "類型", pairs...)}, nil
+		return groups, nil
 	case sourcePPP:
 		return []catalogFilterGroup{
 			restrictedFilterGroup("category", "主題與衣著", restrictedCategoryPairs(pppFilterCategories())...),
@@ -150,6 +162,9 @@ func (engine *nativeEngine) missAVGenres(ctx context.Context) ([]nativeCategory,
 	if len(cached) > 0 {
 		return cached, nil
 	}
+	if engine.downloader == nil {
+		return nil, errors.New("MissAV 分類讀取失敗")
+	}
 	genres, err := engine.downloader.fetchAdultCategories(ctx, sourceMissAV)
 	if err != nil {
 		return nil, err
@@ -176,15 +191,30 @@ func validRestrictedFilters(source string, filters map[string]string) bool {
 		}
 		switch canonicalProviderSource(source) {
 		case sourceMissAV:
-			if key != "genre" || !adultSlugPattern.MatchString(value) ||
-				value == "chinese-subtitle" || value == "uncensored-leak" {
-				return false
-			}
-			for _, main := range adultProviderCategories(sourceMissAV) {
-				if value == main.ID {
+			if group, ok := missAVSubcategoryGroupFor(key); ok {
+				// Panel subcategory pick: only the options the
+				// group itself offers.
+				found := false
+				for _, option := range group.options {
+					if option.ID == value {
+						found = true
+						break
+					}
+				}
+				if !found {
 					return false
 				}
+				continue
 			}
+			if key != "genre" || !adultSlugPattern.MatchString(value) ||
+				value == "chinese-subtitle" || value == "new" ||
+				value == "today-hot" || value == "weekly-hot" ||
+				value == "monthly-hot" || value == "release" {
+				return false
+			}
+			// A legacy genre pick naming a panel subcategory
+			// slug stays valid: it routes to the same
+			// /cn/<slug> listing the panel now offers.
 		case sourcePPP:
 			if key != "category" || value == "new" || value == "popular" {
 				return false
@@ -226,6 +256,14 @@ func validRestrictedFilters(source string, filters map[string]string) bool {
 func restrictedFilterSelection(source, category string, filters map[string]string) string {
 	switch canonicalProviderSource(source) {
 	case sourceMissAV:
+		// Subcategory groups and 類型 are mutually exclusive
+		// listings (the UI clears siblings on pick); a stored
+		// multi-pick resolves deterministically in panel order.
+		for _, group := range missAVSubcategoryGroups {
+			if selected := strings.TrimSpace(filters[group.key]); selected != "" {
+				return selected
+			}
+		}
 		if genre := strings.TrimSpace(filters["genre"]); genre != "" {
 			return genre
 		}

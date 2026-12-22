@@ -106,7 +106,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceGimyAI, sourceKubo, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceHSck, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO, sourceMaple:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceGimyAI, sourceKubo, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceHSck, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO, sourceMaple, sourceShise:
 		return true
 	default:
 		return false
@@ -217,6 +217,8 @@ func canonicalProviderSource(source string) string {
 		return sourceHuaduys
 	case "xo", "xojav.tv", "www.xojav.tv":
 		return sourceXO
+	case "shise", "shise.me", "www.shise.me", "tw.shise.me":
+		return sourceShise
 	default:
 		return strings.TrimSpace(source)
 	}
@@ -341,7 +343,7 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceChaoliu:
 		drama, chapters, err := d.fetchChaoliuDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		drama, chapters, err := d.fetchNewSourceDetail(ctx, canonicalProviderSource(source), sourceID)
 		return drama.DisplayTitle(), chapters, err
 	case sourceMissAV, sourcePPP, sourceMadou:

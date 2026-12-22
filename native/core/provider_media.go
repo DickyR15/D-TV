@@ -88,6 +88,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = huaduysBaseURL
 	case sourceXO:
 		fallback = xoBaseURL
+	case sourceShise:
+		fallback = shiseBaseURL
 	case sourceSupJav, sourcePPP, sourceMadou:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
@@ -215,6 +217,8 @@ func providerSourceForURL(raw string) string {
 		return sourceHuaduys
 	case host == "xojav.tv" || host == "www.xojav.tv":
 		return sourceXO
+	case host == "shise.me" || strings.HasSuffix(host, ".shise.me"):
+		return sourceShise
 	default:
 		return ""
 	}

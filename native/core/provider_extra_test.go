@@ -468,70 +468,82 @@ func TestSupjavDetailAndResolveRecoverStaleEpisodeIdentity(t *testing.T) {
 	}
 }
 
-// Chen device report: ppp 熱門排行 failed to load because the
-// provisional /popular/ route does not exist on the site; the hot
-// listing is /pp1/hot/. Pagination shape is provisional, so the
-// other evidenced shape retries on an empty shell or error.
-func TestExtraAdultPPPPopularRouteAndEmptyShellRetry(t *testing.T) {
-	if got, err := extraAdultCategoryPath(sourcePPP, 1, "popular"); err != nil || got != "/pp1/hot/" {
-		t.Fatalf("ppp popular page 1 = %q, %v, want /pp1/hot/", got, err)
+// Chen device reports: ppp 熱門排行 first failed to load (the
+// provisional /popular/ route does not exist; the listing is
+// /pp1/hot/), then 載入更多 showed no new videos. Harvested
+// 2026-12-22: the listing's paginator links are the path shape
+// /pp1/hot/<page>/ and ?page=2 answers with page 1's exact
+// items, so the old ?page=N primary re-fetched page 1 and
+// dedup dropped every row. Path shape only, no query retry.
+func TestExtraAdultPPPPopularPathPagination(t *testing.T) {
+	for page, want := range map[int]string{
+		1: "/pp1/hot/", 2: "/pp1/hot/2/", 1338: "/pp1/hot/1338/",
+	} {
+		if got, err := extraAdultCategoryPath(sourcePPP, page, "popular"); err != nil || got != want {
+			t.Fatalf("ppp popular page %d = %q, %v, want %q", page, got, err, want)
+		}
+		paths, err := extraAdultCategoryPaths(sourcePPP, page, "popular")
+		if err != nil || len(paths) != 1 || paths[0] != want {
+			t.Fatalf("ppp popular page %d paths = %v, %v, want single %q", page, paths, err, want)
+		}
 	}
-	if got, err := extraAdultCategoryPath(sourcePPP, 2, "popular"); err != nil || got != "/pp1/hot/?page=2" {
-		t.Fatalf("ppp popular page 2 = %q, %v", got, err)
-	}
-	paths, err := extraAdultCategoryPaths(sourcePPP, 2, "popular")
-	if err != nil || len(paths) != 2 || paths[0] != "/pp1/hot/?page=2" || paths[1] != "/pp1/hot/2/" {
-		t.Fatalf("ppp popular retry paths = %v, %v", paths, err)
-	}
-	if paths, err := extraAdultCategoryPaths(sourcePPP, 1, "c-taiwan"); err != nil || len(paths) != 1 {
-		t.Fatalf("ppp category must keep its single route: %v, %v", paths, err)
-	}
-	if !extraAdultHasNextPage(`<a href="/pp1/hot/2/">2</a>`, pppBaseURL, 1, sourcePPP) {
+	if !extraAdultHasNextPage(`<a href="/pp1/hot/2/">2</a><a href="/pp1/hot/1338/">1338</a>`, pppBaseURL, 1, sourcePPP) {
 		t.Fatal("ppp hot path-page next link not detected")
 	}
-	if !extraAdultHasNextPage(`<a href="/pp1/hot/?page=2">2</a>`, pppBaseURL, 1, sourcePPP) {
-		t.Fatal("ppp hot query-page next link not detected")
+	// Last page links only to earlier pages: 到底 even though
+	// the page is full.
+	if more, evidenced := extraAdultNextPageEvidence(
+		`<a href="/pp1/hot/">1</a><a href="/pp1/hot/1337/">1337</a>`,
+		pppBaseURL, 1338, sourcePPP); more || !evidenced {
+		t.Fatalf("ppp hot last page = more %v evidenced %v", more, evidenced)
 	}
 
-	card := `<div class="item card-video"><a href="https://ppp.porn/v/sample123/"><img data-src="https://cdnlab.live/sample.jpg" alt="PPP 熱門作品"></a></div>`
-	// Primary shape answers an empty shell: retry serves cards.
+	card := func(id string) string {
+		return `<div class="item card-video"><a href="https://ppp.porn/v/` + id + `/"><img data-src="https://cdnlab.live/` + id + `.jpg" alt="PPP ` + id + `"></a></div>`
+	}
+	// Page 2 loads page 2's own rows (never ?page=2 = page 1),
+	// and its paginator keeps load-more alive.
 	var requested []string
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		requested = append(requested, request.URL.RequestURI())
-		if request.URL.Path == "/pp1/hot/" && request.URL.Query().Get("page") == "" {
-			return sourceFixtureResponse(request, 200, `<html><body>shell</body></html>`), nil
+		switch request.URL.Path {
+		case "/pp1/hot/":
+			return sourceFixtureResponse(request, 200, card("page1aaa")+`<a href="/pp1/hot/2/">2</a>`), nil
+		case "/pp1/hot/2/":
+			return sourceFixtureResponse(request, 200, card("page2bbb")+`<a href="/pp1/hot/3/">3</a>`), nil
 		}
-		return sourceFixtureResponse(request, 200, card), nil
+		return sourceFixtureResponse(request, 404, `not found`), nil
 	})
-	items, _, err := d.fetchExtraAdultCatalog(context.Background(), sourcePPP, 1, "popular", "")
-	if err != nil || len(items) != 1 || items[0].Title != "PPP 熱門作品" {
-		t.Fatalf("ppp popular empty-shell retry = %#v, %v (requested %v)", items, err, requested)
+	first, more, err := d.fetchExtraAdultCatalog(context.Background(), sourcePPP, 1, "popular", "")
+	if err != nil || len(first) != 1 || !more {
+		t.Fatalf("ppp popular page 1 = %#v, more=%v, %v", first, more, err)
 	}
-	if len(requested) != 2 || requested[0] != "/pp1/hot/" || requested[1] != "/pp1/hot/?page=1" {
-		t.Fatalf("ppp popular requested = %v, want /pp1/hot/ then ?page=1, never /popular/", requested)
+	second, more, err := d.fetchExtraAdultCatalog(context.Background(), sourcePPP, 2, "popular", "")
+	if err != nil || len(second) != 1 || !more || second[0].ID == first[0].ID {
+		t.Fatalf("ppp popular page 2 = %#v, more=%v, %v (requested %v)", second, more, err, requested)
 	}
-	// Primary shape errors: retry still serves the listing.
-	requested = nil
+	if len(requested) != 2 || requested[0] != "/pp1/hot/" || requested[1] != "/pp1/hot/2/" {
+		t.Fatalf("ppp popular requested = %v, want path pages only", requested)
+	}
+	// A full last page (12 cards, paginator without a later
+	// page) is 到底： no extra load-more round.
+	full := ""
+	for index := 0; index < 12; index++ {
+		full += card("last" + string(rune('a'+index)) + "00")
+	}
 	d = sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
-		requested = append(requested, request.URL.RequestURI())
-		if request.URL.Query().Get("page") == "2" {
-			return sourceFixtureResponse(request, 404, `not found`), nil
-		}
-		return sourceFixtureResponse(request, 200, card), nil
+		return sourceFixtureResponse(request, 200, full+`<a href="/pp1/hot/1337/">1337</a>`), nil
 	})
-	items, _, err = d.fetchExtraAdultCatalog(context.Background(), sourcePPP, 2, "popular", "")
-	if err != nil || len(items) != 1 {
-		t.Fatalf("ppp popular error retry = %#v, %v (requested %v)", items, err, requested)
+	items, more, err := d.fetchExtraAdultCatalog(context.Background(), sourcePPP, 1338, "popular", "")
+	if err != nil || len(items) != 12 || more {
+		t.Fatalf("ppp popular last page = %d items, more=%v, %v", len(items), more, err)
 	}
-	if len(requested) != 2 || requested[0] != "/pp1/hot/?page=2" || requested[1] != "/pp1/hot/2/" {
-		t.Fatalf("ppp popular page-2 requested = %v", requested)
-	}
-	// Both shapes empty: formal empty catalog, not a read failure.
+	// An empty page ends the listing formally, not a failure.
 	d = sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		return sourceFixtureResponse(request, 200, `<html><body>shell</body></html>`), nil
 	})
-	items, more, err := d.fetchExtraAdultCatalog(context.Background(), sourcePPP, 1, "popular", "")
+	items, more, err = d.fetchExtraAdultCatalog(context.Background(), sourcePPP, 1, "popular", "")
 	if err != nil || len(items) != 0 || more {
-		t.Fatalf("ppp popular all-empty = %#v, more=%v, %v", items, more, err)
+		t.Fatalf("ppp popular empty = %#v, more=%v, %v", items, more, err)
 	}
 }

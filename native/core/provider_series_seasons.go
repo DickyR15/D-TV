@@ -179,6 +179,9 @@ func fetchGenericSeriesSeasonsMode(
 		seriesTitle = gimySeriesTitle
 	}
 	base := strings.TrimSpace(current.Title)
+	if current.Source == sourceGimyAI {
+		base = gimyStripTitleSuffix(base)
+	}
 	currentNumber, unit := 0, ""
 	if parsedBase, number, parsedUnit, found := seriesTitle(current.Title); found {
 		base, currentNumber, unit = parsedBase, number, parsedUnit
@@ -214,6 +217,11 @@ func fetchGenericSeriesSeasonsMode(
 		}
 		// Exact unnumbered base title is season 1 only when numbered
 		// siblings exist; decided after the search completes.
+		// gimyai's unnumbered season may carry the language tail
+		// （快樂老家粵語 beside 快樂老家第二季粵語）.
+		if current.Source == sourceGimyAI {
+			title = gimyStripTitleSuffix(title)
+		}
 		if hongguoSearchText(title) == baseKey {
 			candidates[0] = append(candidates[0], item)
 		}

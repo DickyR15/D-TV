@@ -64,7 +64,7 @@ class CatalogView {
 
   /// Applies one panel pick. Subcategory groups of one source
   /// are mutually exclusive listings, not combinable dimensions:
-  /// XMOREX 素人/無碼， 123AV 業餘/無碼 and the sex8zy zone
+  /// XMOREX 素人/無碼， 123AV 業餘/無碼， MissAV 無碼影片/亞洲AV/素人/類型 and the sex8zy zone
   /// groups each load a single subcategory catalog, so picking
   /// in one group clears the sibling groups — otherwise the
   /// earlier stored pick kept winning host-side precedence and
@@ -75,6 +75,9 @@ class CatalogView {
     const exclusiveGroups = {
       'xmorex': {'amateur-sub', 'uncensored-sub'},
       '123av': {'amateur-sub', 'uncensored-sub'},
+      // MissAV 無碼影片/亞洲AV/素人 subcategories and 類型 each
+      // load one listing (Chen 2026-12-22).
+      'missav': {'uncensored-sub', 'asian-sub', 'amateur-sub', 'genre'},
     };
     final exclusive = exclusiveGroups[source];
     final isSex8zyZone = source == 'sex8zy' && groupId.startsWith('sub-');

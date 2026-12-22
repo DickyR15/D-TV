@@ -91,13 +91,19 @@ func extraAdultCategoryPath(source string, page int, category string) (string,er
 		if category=="" || category=="new" { if page==1{return "/new/",nil};return fmt.Sprintf("/new/%d/",page),nil }
 		// 熱門排行： the site's hot listing is /pp1/hot/, not
 		// /popular/ — the provisional /popular/ route failed on
-		// Chen's device (目錄讀取失敗）. Multiple public GitHub
-		// parsers for this host agree on /pp1/hot/ for 熱門排行
-		// (factual route only, no code copied). Its pagination
-		// shape is provisional: ?page=N mirrors the evidenced
-		// /new/?page=N form, and extraAdultCategoryPaths adds
-		// the path-page shape as an empty-shell retry.
-		if category=="popular" { if page==1{return "/pp1/hot/",nil};return fmt.Sprintf("/pp1/hot/?page=%d",page),nil }
+		// Chen's device (目錄讀取失敗）. Pagination is the path
+		// shape /pp1/hot/<page>/, same as /new/<page>/ and the
+		// category listings: harvested 2026-12-22, the listing's
+		// own paginator links are /pp1/hot/2/ … /pp1/hot/1338/,
+		// and ?page=2 answers with page 1's exact items (the
+		// query is ignored), so the old ?page=N primary made
+		// 載入更多 re-fetch page 1 and dedup dropped every row.
+		if category == "popular" {
+			if page == 1 {
+				return "/pp1/hot/", nil
+			}
+			return fmt.Sprintf("/pp1/hot/%d/", page), nil
+		}
 		slug:=strings.TrimPrefix(category,"c-");if page==1{return "/categories/"+url.PathEscape(slug)+"/",nil};return fmt.Sprintf("/categories/%s/%d/",url.PathEscape(slug),page),nil
 	case sourceMadou:
 		if category=="" || category=="0" {
@@ -112,24 +118,16 @@ func extraAdultCategoryPath(source string, page int, category string) (string,er
 }
 
 // extraAdultCategoryPaths lists the routes to try for one catalog
-// load, primary first. Only ppp 熱門排行 carries a retry: its
-// /pp1/hot/ route is evidenced, but the pagination shape is
-// provisional, so an empty shell or error on the primary shape
-// retries the other evidenced shape of the same listing
-// (?page=N ↔ path page) once — never a substitute catalog.
-// Every other listing keeps its single evidenced route.
+// load, primary first. Every listing keeps its single evidenced
+// route: ppp 熱門排行 formerly retried the ?page=N shape, but
+// that shape ignores the query and serves page 1 again, so a
+// retry could only splice duplicate rows into a later page.
 func extraAdultCategoryPaths(source string, page int, category string) ([]string, error) {
 	primary, err := extraAdultCategoryPath(source, page, category)
 	if err != nil {
 		return nil, err
 	}
-	if canonicalProviderSource(source) != sourcePPP || category != "popular" {
-		return []string{primary}, nil
-	}
-	if page == 1 {
-		return []string{primary, "/pp1/hot/?page=1"}, nil
-	}
-	return []string{primary, fmt.Sprintf("/pp1/hot/%d/", page)}, nil
+	return []string{primary}, nil
 }
 func extraAdultSearchPath(source string,page int,query string)(string,bool,error){
 	query=strings.TrimSpace(query);if query==""||len([]rune(query))>256||page<1||page>100000{return "",false,errors.New("搜尋條件無效")};q:=url.QueryEscape(query)
@@ -268,16 +266,27 @@ func extraAdultSegments(body,source string)[]string{
 	for i,x:=range starts{end:=len(body);if i+1<len(starts){end=starts[i+1][0]}else if end>x[0]+6000{end=x[0]+6000};out=append(out,body[x[0]:end])};return out
 }
 func extraAdultHasNextPage(body, baseURL string, currentPage int, source string) bool {
+	more, _ := extraAdultNextPageEvidence(body, baseURL, currentPage, source)
+	return more
+}
+
+// extraAdultNextPageEvidence also reports whether the page carried
+// paginator evidence for this listing at all (a numbered page link
+// or a next link). When it did, the paginator decides 到底： a
+// full last page must not force one more load-more round just
+// because it filled the page size.
+func extraAdultNextPageEvidence(body, baseURL string, currentPage int, source string) (bool, bool) {
 	base, err := url.Parse(baseURL)
 	if err != nil || base.Hostname() == "" || currentPage < 1 {
-		return false
+		return false, false
 	}
 	doc, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
-		return false
+		return false, false
 	}
+	evidenced := false
 	pagePathPatterns := map[string]*regexp.Regexp{
-		sourcePPP: regexp.MustCompile("(?i)/(?:new|pp1/hot|categories/[^/]+)/([0-9]+)/?$"),
+		sourcePPP:   regexp.MustCompile("(?i)/(?:new|pp1/hot|categories/[^/]+)/([0-9]+)/?$"),
 		sourceMadou: regexp.MustCompile("(?i)/(?:page|category/[^/]+/page)/([0-9]+)/?$"),
 	}
 	for _, anchor := range providerHTMLNodes(doc, func(n *htmlnet.Node) bool {
@@ -308,8 +317,9 @@ func extraAdultHasNextPage(body, baseURL string, currentPage int, source string)
 			}
 		}
 		if nextPage > 0 {
+			evidenced = true
 			if nextPage > currentPage {
-				return true
+				return true, true
 			}
 			continue
 		}
@@ -327,12 +337,11 @@ func extraAdultHasNextPage(body, baseURL string, currentPage int, source string)
 			strings.Contains(label, "下页") ||
 			strings.Contains(label, "下頁") ||
 			label == "»" || label == "›" || label == "→" {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, evidenced
 }
-
 
 func extraAdultCardCoverCandidates(source, chunk, base, primary string) []string {
 	candidates := adultImageCandidates(chunk, base, source)
@@ -412,12 +421,9 @@ func (d *Downloader) fetchExtraAdultCatalog(ctx context.Context, source string, 
 		paths, err = extraAdultCategoryPaths(source, page, category)
 		if err != nil { return nil, false, err }
 	}
-	// A listing with a retry shape (ppp 熱門排行） tries the next
-	// shape when the primary answers an empty shell or an error,
-	// so a route-shape flip cannot leave the chip catalog blank
-	// or failed while the other shape serves cards. A successful
-	// empty reply outranks a retry error: the last page of a
-	// listing is legitimately empty, not a read failure.
+	// A successful empty reply outranks a retry error: the last
+	// page of a listing is legitimately empty, not a read
+	// failure.
 	var lastErr error
 	sawEmpty := false
 	for index, path := range paths {
@@ -443,8 +449,20 @@ func (d *Downloader) fetchExtraAdultCatalog(ctx context.Context, source string, 
 			continue
 		}
 		limit := 20
-		if source == sourcePPP || source == sourceMadou { limit = 12 }
-		more := extraAdultHasNextPage(body, base, page, source) || len(items) >= limit
+		if source == sourcePPP || source == sourceMadou {
+			limit = 12
+		}
+		more, evidenced := extraAdultNextPageEvidence(body, base, page, source)
+		if source == sourcePPP && evidenced {
+			// The site's own paginator decides: a full last
+			// page （熱門排行 /pp1/hot/<last>/ links only to
+			// earlier pages) is 到底， not another load-more.
+		} else if len(items) >= limit {
+			more = true
+		}
+		if len(items) == 0 {
+			more = false
+		}
 		return items, more, nil
 	}
 	if sawEmpty {

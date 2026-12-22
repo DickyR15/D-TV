@@ -32,7 +32,16 @@ const adultPosterBoundSources = {
   'javrate',
   'huaduys',
   'xo',
+  'shise',
 };
+
+/// Poster-bound sources: the adult set plus gimyai, whose
+/// poster/title spliced across works in cache merges (Chen:
+/// 《快樂老家第二季》 poster opened 《東張西望》粵語). A fresh
+/// gimyai row's cover is authoritative; the previous row's
+/// poster/candidates never refill under a new title. Mirrors
+/// nativePosterBoundSource in the Go core.
+const posterBoundSources = {...adultPosterBoundSources, 'gimyai'};
 
 /// Sources whose in-memory poster path is keyed by work id +
 /// cover URL instead of work id alone: a corrected or
@@ -99,7 +108,8 @@ class SourceSite {
       id == '5lxtv' ||
       id == 'javrate' ||
       id == 'huaduys' ||
-      id == 'xo';
+      id == 'xo' ||
+      id == 'shise';
   bool get searchSuggestions => id == 'hongguo';
   // These providers must remain independent in
   // source switching and ranking filters.
@@ -327,6 +337,17 @@ class SourceSite {
       'xo',
       'xo',
       '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    // 2026-12-22 (Chen): native provider; category chips are
+    // read from the site navigation at runtime in site order,
+    // subcategories live in 排序與篩選. Restricted, admin-
+    // authorized, default off like the rest of this list.
+    SourceSite(
+      'shise',
+      'shise',
+      '分類 · 搜尋 · 播放',
       adult: true,
       contentKind: SourceContentKind.restricted,
     ),
@@ -1280,10 +1301,10 @@ class Drama {
     // (#2986), and for 5lxtv it resurrected ranking-rail
     // posters onto the card (Chen #2993, 一卡一圖）.
     final xmorexAuthoritative =
-        adultPosterBoundSources.contains(
+        posterBoundSources.contains(
           fresh.source.isEmpty ? source : fresh.source,
         ) ||
-        adultPosterBoundSources.contains(source);
+        posterBoundSources.contains(source);
     final mergedCoverCandidates = <String>[];
     final seenCoverCandidates = <String>{};
     for (final candidate in [

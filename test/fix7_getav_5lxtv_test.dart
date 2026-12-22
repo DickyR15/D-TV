@@ -65,20 +65,23 @@ void main() {
         ep('《作品甲第二季》第2集', 'a4'),
       ], sourceId: '5lxtv');
       expect(merged.length, 2);
-      expect(merged.map((c) => c.title), ['作品甲', '作品甲第二季']);
+      expect(merged.map((c) => c.title), ['作品甲', '作品甲第2季']);
       expect(merged.every((c) => c.episodes.length == 2), isTrue);
     });
 
-    test('repeated episode number under one title stays ungrouped', () {
-      // Two works sharing a name (or a re-listing): folding
-      // would play the wrong work.
+    test('repeated episode number folds first, absorbs re-listing', () {
+      // Round8-d: refusing the whole group over one duplicate
+      // left every episode ungrouped on Chen's device. The
+      // first listing of each number folds into the work; an
+      // identical re-listing is absorbed.
       final merged = verificationMergeCards([
         ep('《作品甲》第1集', 'a1'),
         ep('《作品甲》第1集', 'x1'),
         ep('《作品甲》第2集', 'a2'),
       ], sourceId: '5lxtv');
-      expect(merged.length, 3);
-      expect(merged.every((c) => c.episodes.isEmpty), isTrue);
+      expect(merged.length, 1);
+      expect(merged.single.episodes.map((e) => e.number), [1, 2]);
+      expect(merged.single.episodes.first.url, 'https://5lxtv.com/videos/a1');
     });
 
     test('non-episode cards and other sources are untouched', () {

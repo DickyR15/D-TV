@@ -93,7 +93,7 @@ var (
 
 func isNewRestrictedSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		return true
 	}
 	return false
@@ -111,6 +111,8 @@ func newSourceName(source string) string {
 		return "XMOREX"
 	case sourceSex8zy:
 		return "sex8zy"
+	case sourceShise:
+		return "shise"
 	}
 	return "進階片源"
 }
@@ -312,6 +314,12 @@ func validNewSourceCategory(source, category string) bool {
 	if category == "" {
 		return true
 	}
+	if canonicalProviderSource(source) == sourceShise {
+		// shise categories are read from the site navigation at
+		// runtime (provider_shise.go); validity is the segment
+		// shape, never a hardcoded list.
+		return validShiseSegment(category)
+	}
 	if canonicalProviderSource(source) == sourceAV123 {
 		// Legacy ids stay valid only as input to normalization;
 		// they are not menu categories and fetch maps them to 全部.
@@ -365,6 +373,8 @@ func validNewSourceID(source, id string) bool {
 		return xmorexIDPattern.MatchString(id)
 	case sourceSex8zy:
 		return macCMSIDPattern.MatchString(id)
+	case sourceShise:
+		return shiseIDPattern.MatchString(id)
 	}
 	return false
 }
@@ -384,6 +394,8 @@ func newSourceDetailURL(source, id string) string {
 		return xmorexBaseURL + "/video/" + id
 	case sourceSex8zy:
 		return sex8zyBaseURLs[0] + "/index.php/voddetail/" + id + ".html"
+	case sourceShise:
+		return shiseBaseURL + "/video/id-" + id + ".html"
 	}
 	return ""
 }
@@ -849,6 +861,20 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 			}
 		}
 		referer = sex8zyBaseURLs[0] + "/"
+	case sourceShise:
+		// Dynamic nav categories (provider_shise.go): 全部 is
+		// the /videos root listing, a chip is its segment
+		// listing, a 排序與篩選 subcategory pick loads its own
+		// segment listing, and search is the site's keyword
+		// listing.
+		segment := category
+		if query == "" {
+			if sub := shiseSubcategorySelection(filters); sub != "" {
+				segment = sub
+			}
+		}
+		address = shiseCatalogURL(segment, page, query)
+		referer = shiseBaseURL + "/"
 	default:
 		return nil, false, errors.New("不支援的進階片源")
 	}
@@ -856,6 +882,9 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 	var items []Drama
 	if err == nil {
 		items = parseNewSourceCards(source, body)
+		if source == sourceShise {
+			harvestShiseSubcategories(body)
+		}
 	}
 	if altAddress != "" && (err != nil || len(items) == 0) && ctx.Err() == nil {
 		if altBody, _, altErr := d.fetchNewSourceText(ctx, source, altAddress, referer); altErr == nil {
@@ -943,6 +972,8 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 		more = len(items) >= 12
 	case source == sourceSex8zy:
 		more = len(items) >= 40
+	case source == sourceShise:
+		more = shiseHasMore(body, len(items))
 	case source == sourceXMOREX:
 		// Listing pages carry 12 cards (verified 2026-12-21:
 		// /videos/japanese, /uncensored, /amateur all 12/page,
@@ -1527,6 +1558,10 @@ func parseNewSourceCards(source, body string) []Drama {
 			}
 			addWithCovers(id, title, covers, "")
 		}
+	case sourceShise:
+		for _, card := range parseShiseCards(body) {
+			addWithCovers(card.id, card.title, card.covers, card.remark)
+		}
 	case sourceSex8zy:
 		// MacCMS list cards; a card without a list poster keeps an
 		// empty cover and the shared cover-repair path fills it
@@ -1950,7 +1985,7 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 		return Drama{}, nil, fmt.Errorf("%s 作品詳情讀取失敗：%w", newSourceName(source), err)
 	}
 	title := extraAdultTitle(body, id)
-	title = regexp.MustCompile(`(?i)\s*[-|—]\s*(?:123AV|7mmtv.*|黄色仓库.*|肉視頻.*|XMOREX.*|sex8zy.*)$`).ReplaceAllString(title, "")
+	title = regexp.MustCompile(`(?i)\s*[-|—]\s*(?:123AV|7mmtv.*|黄色仓库.*|肉視頻.*|XMOREX.*|sex8zy.*|shise.*|視色.*|视色.*)$`).ReplaceAllString(title, "")
 	desc := adultClean(adultMetaValue(body, "description"))
 	// Detail og:image is the site logo on 123AV (placeholder artwork
 	// elsewhere): it must never outrank or replace the catalog
@@ -1960,7 +1995,7 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 	// could pick the same rail poster on every detail page and
 	// refill many cards with one shared image （無碼海報重複）.
 	coverBody := body
-	if source == sourceXMOREX || source == source5lxtv {
+	if source == sourceXMOREX || source == source5lxtv || source == sourceShise {
 		coverBody = xmorexStripAsideSections(xmorexStripRecommendationSections(body))
 	}
 	cover := ""
@@ -1975,7 +2010,10 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 		// with one shared image when the primary load failed.
 		detailCandidates = xmorexDetailCoverCandidates(body, coverBody, address)
 	}
-	if source == source5lxtv {
+	if source == source5lxtv || source == sourceShise {
+		// shise likewise: bound artwork only (og:image /
+		// twitter:image / own video poster), never a related
+		// rail poster as this work's cover.
 		// 5lxtv ranking rail (Chen #2993): the whole-page
 		// fallback harvested ranking posters as this work's
 		// cover candidates （多張海報）, and a failed primary
@@ -2083,6 +2121,9 @@ func (d *Downloader) resolveNewSourceMedia(ctx context.Context, task Task) (prov
 				segments, media.Duration.Seconds()),
 		})
 		return media, nil
+	}
+	if source == sourceShise {
+		return d.resolveShiseMedia(ctx, id)
 	}
 	address := newSourceDetailURL(source, id)
 	body, final, err := d.fetchNewSourceText(ctx, source, address, address)

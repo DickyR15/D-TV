@@ -26,7 +26,21 @@ const nativeCatalogTTL = 15 * time.Minute
 // favorites/history (user data, separate store) are untouched,
 // and Jable — device-verified normal — is excluded from every
 // purge/key change so its path is byte-identical.
-const nativeCatalogCacheEpoch = 1
+// Epoch 2 (Chen gimyai poster->wrong-work report): rows bound
+// before the card/detail identity check could carry one work's
+// title/poster under another work's id even after epoch 1;
+// purge the audited sources once more.
+const nativeCatalogCacheEpoch = 2
+
+// nativePosterBoundSource: adult restricted sources plus
+// gimyai, whose poster spliced across works in cache merges
+// (Chen: 《快樂老家第二季》 poster opened another work) — its
+// fresh cover is authoritative and shared artwork is rejected
+// exactly like the adult rule. Jable stays excluded.
+func nativePosterBoundSource(source string) bool {
+	return nativeAdultPosterSource(source) ||
+		canonicalProviderSource(source) == sourceGimyAI
+}
 
 // nativeAdultPosterSource reports restricted adult sources
 // whose poster must be bound to the current card only (the
@@ -40,7 +54,7 @@ func nativeAdultPosterSource(source string) bool {
 	case sourceMissAV, sourcePPP, sourceMadou, sourceChaoliu,
 		sourceSupJav, source7MMTV, sourceAV123, sourceRou,
 		sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv,
-		sourceJavrate, sourceHuaduys, sourceXO:
+		sourceJavrate, sourceHuaduys, sourceXO, sourceShise:
 		return true
 	}
 	return false
@@ -78,7 +92,7 @@ func nativeRemoteListingSource(source string) bool {
 	case sourceGimyAI, sourceXMOREX, sourceMissAV, sourcePPP,
 		sourceMadou, sourceChaoliu, sourceSupJav, source7MMTV,
 		sourceAV123, sourceRou, sourceSex8zy, sourcePPNix,
-		sourceMaple:
+		sourceMaple, sourceShise:
 		return true
 	}
 	return false
@@ -323,7 +337,7 @@ func bindNativeCovers(items []nativeDrama) {
 	lists := make([][]string, len(items))
 	for index := range items {
 		item := &items[index]
-		if !nativeAdultPosterSource(item.Source) {
+		if !nativePosterBoundSource(item.Source) {
 			continue
 		}
 		for _, cover := range append([]string{item.Cover}, item.CoverCandidates...) {
@@ -343,7 +357,7 @@ func bindNativeCovers(items []nativeDrama) {
 		}
 	}
 	for index := range items {
-		if !nativeAdultPosterSource(items[index].Source) {
+		if !nativePosterBoundSource(items[index].Source) {
 			continue
 		}
 		kept := lists[index][:0]
@@ -368,7 +382,7 @@ func bindNativeCovers(items []nativeDrama) {
 	primary := make([]string, len(items))
 	for index := range items {
 		item := &items[index]
-		if !nativeAdultPosterSource(item.Source) {
+		if !nativePosterBoundSource(item.Source) {
 			continue
 		}
 		for _, cover := range append([]string{item.Cover}, item.CoverCandidates...) {
@@ -386,7 +400,7 @@ func bindNativeCovers(items []nativeDrama) {
 	}
 	for index := range items {
 		item := &items[index]
-		if !nativeAdultPosterSource(item.Source) {
+		if !nativePosterBoundSource(item.Source) {
 			continue
 		}
 		if primary[index] == "" {
@@ -456,7 +470,7 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	// catalog cache (pre-fix wrong/shared posters) undid the
 	// bind on every refresh, and appending the old cover as a
 	// candidate let it resurface on primary load failure.
-	strictCover := nativeAdultPosterSource
+	strictCover := nativePosterBoundSource
 	xmorexAuthoritative := strictCover(fresh.Source) ||
 		strictCover(previous.Source)
 	if xmorexAuthoritative &&

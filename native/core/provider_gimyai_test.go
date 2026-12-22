@@ -954,3 +954,124 @@ func TestGimySeasonsFromDetailCandidates(t *testing.T) {
 		t.Fatalf("gimy numbered seasons = %+v", seasons)
 	}
 }
+
+// Chen: 《快樂老家第二季》 poster opened 《東張西望》粵語 — card
+// identity spliced in cache and the detail was never verified
+// against the card. Title identity now binds card to detail;
+// language tails and 第N季 numerals are the same work, another
+// title never is.
+func TestGimyTitlesMatchIdentity(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"快樂老家第二季", "快樂老家第2季"},
+		{"快樂老家第二季", "快樂老家第二季粵語"},
+		{"東張西望", "東張西望粵語"},
+		{"快樂老家", "快乐老家"},
+		{"原名/譯名", "譯名"},
+		{"", "東張西望"},
+	} {
+		if !gimyTitlesMatch(pair[0], pair[1]) {
+			t.Fatalf("same work rejected: %q vs %q", pair[0], pair[1])
+		}
+	}
+	for _, pair := range [][2]string{
+		{"快樂老家第二季", "東張西望粵語"},
+		{"快樂老家第二季", "快樂老家第一季"},
+		{"快樂老家", "快樂老家第二季"},
+	} {
+		if gimyTitlesMatch(pair[0], pair[1]) {
+			t.Fatalf("different works matched: %q vs %q", pair[0], pair[1])
+		}
+	}
+}
+
+// Plain-text 主演 rows (no actor anchors) and nested meta rows
+// still yield the site cast; 演員 key counts too.
+func TestParseGimyDetailPlainTextCast(t *testing.T) {
+	body := `<h1 class="detail__title">快樂老家第二季</h1>
+<nav><a href="/genre/2.html">電視劇</a></nav>
+<div class="detail__meta"><dl>
+<div><span class="k">演員</span>甲演員、乙演員 / 丙演員</div>
+<div><span class="k">狀態</span>更新至第5集</div>
+</dl></div>
+<h3 class="route-title">優質雲</h3>
+<div class="episodes-route"><a href="/play/700-1-1.html">第01集</a></div>`
+	drama, _, err := parseGeneralNewDetail(sourceGimyAI, "700",
+		body, "https://gimyai.tw/detail/700.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tag := range drama.Tags {
+		if tag == "主演：甲演員/乙演員/丙演員" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("plain-text site cast missing: %v", drama.Tags)
+	}
+}
+
+// Season integration: language tails after 第N季 and on the
+// unnumbered first season classify as one series, and detail
+// rail candidates are collected even beside a non-rail grid.
+func TestGimySeasonsLanguageSuffixAndRails(t *testing.T) {
+	body := `<main><a class="poster" href="/detail/900.html">
+<span class="poster__title">無關作品</span></a></main>
+<div class="rail__track">
+<a class="poster" href="/detail/801.html"><span class="poster__status">全20集</span>
+<span class="poster__title">快樂老家粵語</span><span>港劇 · 2024</span></a>
+<a class="poster" href="/detail/802.html"><span class="poster__status">更新至第5集</span>
+<span class="poster__title">快樂老家第二季粵語</span><span>港劇 · 2026</span></a>
+<a class="poster" href="/detail/803.html"><span class="poster__title">東張西望粵語</span></a>
+</div>`
+	seeds := parseGimyDetailSeriesCandidates(body)
+	if len(seeds) != 4 {
+		t.Fatalf("detail candidates must include rails: %+v", seeds)
+	}
+	current := nativeDrama{
+		ID: "gimyai:802", Source: sourceGimyAI, SourceID: "802",
+		Title: "快樂老家第二季粵語", Category: "電視劇",
+	}
+	search := func(ctx context.Context, page int, query string) ([]Drama, bool, error) {
+		return nil, false, fmt.Errorf("search unavailable")
+	}
+	count := func(ctx context.Context, item Drama) (int, error) { return 0, nil }
+	seasons, err := fetchGenericSeriesSeasonsMode(
+		context.Background(), current, search, count, true, nil, seeds...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seasons) != 2 || seasons[0].Number != 1 ||
+		seasons[0].Drama.ID != "gimyai:801" || seasons[1].Number != 2 ||
+		seasons[1].Drama.ID != "gimyai:802" {
+		t.Fatalf("gimy suffix seasons = %+v", seasons)
+	}
+}
+
+// gimyai joins the poster-bound rule: a fresh row's empty cover
+// never refills the previous work's poster, and shared artwork
+// across distinct cards is rejected for every card.
+func TestGimyPosterBoundMergeAndSharedArtwork(t *testing.T) {
+	previous := nativeDrama{
+		ID: "gimyai:802", Source: sourceGimyAI, Title: "快樂老家第二季",
+		Cover: "https://imgs.example/old.jpg",
+	}
+	fresh := nativeDrama{
+		ID: "gimyai:802", Source: sourceGimyAI, Title: "快樂老家第二季",
+	}
+	if merged := mergeNativeDrama(previous, fresh); merged.Cover != "" ||
+		len(merged.CoverCandidates) != 0 {
+		t.Fatalf("stale gimyai poster resurrected: %+v", merged)
+	}
+	items := []nativeDrama{
+		{ID: "gimyai:1", Source: sourceGimyAI, Title: "甲",
+			Cover:           "https://imgs.example/shared.jpg",
+			CoverCandidates: []string{"https://imgs.example/a.jpg"}},
+		{ID: "gimyai:2", Source: sourceGimyAI, Title: "乙",
+			Cover: "https://imgs.example/shared.jpg"},
+	}
+	bindNativeCovers(items)
+	if items[0].Cover != "https://imgs.example/a.jpg" || items[1].Cover != "" {
+		t.Fatalf("shared gimyai artwork not rejected: %+v", items)
+	}
+}

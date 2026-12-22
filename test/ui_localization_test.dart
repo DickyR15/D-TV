@@ -180,6 +180,7 @@ void main() {
       'javrate',
       'huaduys',
       'xo',
+      'shise',
       '黃果舊版',
       '黑桃',
       '鬼片',

@@ -404,30 +404,87 @@ void main() {
   group('xo panel never wedges (Chen: 點分組/排序與篩選卡住)', () {
     setUp(debugClearXoFilterGroupsCache);
 
-    test('seed skeleton: eight groups, no invented options', () {
+    test('seed panel: screenshot subcategories, panel only', () {
+      // Chen 2026-12-22 screenshot,逐組名稱與順序為準.
       final seed = verificationXoSeedPanelGroups();
       expect(seed.map((g) => g.$1).toList(), verificationXoPanelGroupNames);
-      expect(seed.every((g) => g.$2.isEmpty), isTrue);
       expect(
-        verificationXoSeedPanelGroups(onlyGroup: '衣著').single.$1,
-        '衣著',
+        {for (final g in seed) g.$1: g.$2.length},
+        {
+          '衣著': 17,
+          '身材': 13,
+          '交合': 11,
+          '玩法': 19,
+          '劇情': 16,
+          '角色': 16,
+          '地點': 13,
+          '雜項': 6,
+        },
       );
-      // Seed row still on screen: 按主題 heading included.
+      final byGroup = {for (final g in seed) g.$1: g.$2};
+      expect(byGroup['衣著']!.first.name, '婚紗');
+      expect(byGroup['衣著']!.last.name, 'Cosplay');
+      expect(byGroup['玩法']!.map((o) => o.name), contains('瞬間插入'));
+      expect(byGroup['雜項']!.last.name, '處女作/引退作');
+      // Known harvested slugs load the real category listing;
+      // the rest are provisional site name searches (never a
+      // guessed category slug), replaced by name on harvest.
       expect(
-        verificationXoSeedPanelGroups(themeAsChips: false).length,
-        9,
+        byGroup['衣著']!.first.url,
+        'https://xojav.tv/categories/wedding-dress',
       );
+      expect(
+        byGroup['衣著']!
+            .firstWhere((o) => o.name == '絲襪')
+            .url,
+        'https://xojav.tv/categories/stockings',
+      );
+      expect(
+        byGroup['身材']!.firstWhere((o) => o.name == '巨乳').url,
+        'https://xojav.tv/categories/big-boobs',
+      );
+      final provisional = byGroup['衣著']!
+          .firstWhere((o) => o.name == '水着');
+      expect(verificationXoIsProvisionalOption(provisional), isTrue);
+      expect(
+        provisional.url,
+        'https://xojav.tv/search?q=${Uri.encodeQueryComponent('水着')}',
+      );
+      expect(
+        seed.expand((g) => g.$2).where(verificationXoIsProvisionalOption).length,
+        111 - 3,
+      );
+      // Subcategories never chip; 按主題 seed chip row unchanged.
+      final chipNames = verificationXoCategories().map((c) => c.name).toSet();
+      expect(
+        seed.expand((g) => g.$2).any((o) => chipNames.contains(o.name)),
+        isFalse,
+      );
+      expect(
+        verificationXoSeedPanelGroups(onlyGroup: '衣著').single.$2.length,
+        17,
+      );
+      // Seed row still on screen: 按主題 heading included,
+      // its options still harvest-only.
+      final withTheme = verificationXoSeedPanelGroups(themeAsChips: false);
+      expect(withTheme.length, 9);
+      expect(withTheme.first.$1, '按主題');
+      expect(withTheme.first.$2, isEmpty);
     });
 
-    test('visible groups fill missing groups, keep harvested ones', () {
+    test('visible groups seed-fill, harvested slug wins by name', () {
       final visible = verificationXoVisiblePanelGroups(
         [
           (
             '衣著',
             [
               const HumanVerificationCategory(
-                '絲襪',
-                'https://xojav.tv/categories/stockings',
+                '水着',
+                'https://xojav.tv/categories/swimsuit',
+              ),
+              const HumanVerificationCategory(
+                '制服',
+                'https://xojav.tv/categories/uniform',
               ),
             ],
           ),
@@ -436,50 +493,93 @@ void main() {
       );
       expect(visible.map((g) => g.$1).toList(),
           verificationXoPanelGroupNames);
-      expect(visible.first.$2.single.name, '絲襪');
-      expect(visible.skip(1).every((g) => g.$2.isEmpty), isTrue);
-      // One group only, seed heading when not yet harvested.
+      // Screenshot order kept, harvested 水着 slug replaces the
+      // provisional search, harvested extra 制服 appended, and
+      // unharvested groups still offer their seed subcategories.
+      final clothing = visible.first.$2;
+      expect(clothing.length, 18);
+      expect(clothing[1].name, '水着');
+      expect(clothing[1].url, 'https://xojav.tv/categories/swimsuit');
+      expect(clothing.last.name, '制服');
+      expect(visible[1].$2.length, 13);
+      // One group only, seed options before any harvest.
       final only = verificationXoVisiblePanelGroups(
         const [],
         onlyGroup: '雜項',
         themeAsChips: true,
       );
       expect(only.single.$1, '雜項');
-      expect(only.single.$2, isEmpty);
+      expect(only.single.$2.length, 6);
     });
 
-    test('partial harvest merges over fallback, completeness judged', () {
-      List<(String, List<HumanVerificationCategory>)> group(
-        String name,
-        String option,
-      ) => [
-        (
-          name,
-          [
-            HumanVerificationCategory(
-              option,
-              'https://xojav.tv/categories/$option',
-            ),
-          ],
-        ),
-      ];
-      final fallback = [
-        for (final name in verificationXoPanelGroupNames)
-          ...group(name, 'old-$name'),
-      ];
-      expect(verificationXoPanelGroupsComplete(fallback), isTrue);
+    test('partial harvest merges over seed, completeness judged', () {
+      // Seed alone is pickable but not complete: provisional
+      // search addresses remain until the harvest lands.
+      final seed = verificationXoSeedPanelGroups();
+      expect(verificationXoPanelGroupsComplete(seed), isFalse);
+      expect(verificationXoPanelGroupsComplete(const []), isFalse);
+
+      // A partial harvest upgrades the names it carries and
+      // keeps every other screenshot subcategory.
+      final merged = verificationXoMergeFilterGroups(
+        [
+          (
+            '衣著',
+            [
+              const HumanVerificationCategory(
+                '水着',
+                'https://xojav.tv/categories/swimsuit',
+              ),
+            ],
+          ),
+          (
+            '按主題',
+            [
+              const HumanVerificationCategory(
+                '中文字幕',
+                'https://xojav.tv/categories/chinese-subtitle',
+              ),
+            ],
+          ),
+        ],
+        seed,
+      );
+      final byGroup = {for (final g in merged) g.$1: g.$2};
+      expect(byGroup['按主題']!.single.name, '中文字幕');
+      expect(byGroup['衣著']!.length, 17);
       expect(
-        verificationXoPanelGroupsComplete(group('衣著', 'x')),
+        byGroup['衣著']!.firstWhere((o) => o.name == '水着').url,
+        'https://xojav.tv/categories/swimsuit',
+      );
+      expect(byGroup['雜項']!.length, 6);
+      expect(verificationXoPanelGroupsComplete(merged), isFalse);
+
+      // Harvesting every seed name completes the panel; the
+      // 按主題 categories then chip, subcategories stay panel.
+      final full = verificationXoMergeFilterGroups(
+        [
+          for (final entry in verificationXoSeedSubcategories.entries)
+            (
+              entry.key,
+              [
+                for (var i = 0; i < entry.value.length; i++)
+                  HumanVerificationCategory(
+                    entry.value[i],
+                    'https://xojav.tv/categories/${entry.key}-$i',
+                  ),
+              ],
+            ),
+        ],
+        merged,
+      );
+      expect(verificationXoPanelGroupsComplete(full), isTrue);
+      expect(
+        full
+            .where((g) => g.$1 != '按主題')
+            .expand((g) => g.$2)
+            .any(verificationXoIsProvisionalOption),
         isFalse,
       );
-      final merged = verificationXoMergeFilterGroups(
-        group('衣著', 'new'),
-        fallback,
-      );
-      expect(verificationXoPanelGroupsComplete(merged), isTrue);
-      // Fresh group wins; missed groups keep their subcategories.
-      expect(merged.first.$2.single.name, 'new');
-      expect(merged[1].$2.single.name, 'old-身材');
     });
 
     test('harvest is hard-bounded in Dart and in the JS fetch', () {
@@ -496,6 +596,11 @@ void main() {
       ]);
       expect(script, contains('AbortController'));
       expect(script, contains('ctl.abort()'));
+      // Screenshot cards are poster + short label only (no
+      // 部影片 count / heading element): the harvest accepts
+      // them under a known group heading.
+      expect(script, contains('posterCard'));
+      expect(script, contains('groupNames'));
     });
 
     Future<void> pumpXo(
@@ -536,14 +641,19 @@ void main() {
           ),
         ],
       ),
-      for (final name in verificationXoPanelGroupNames)
+      // Every seed subcategory harvested: panel complete, so
+      // opening it starts no background harvest in the test.
+      for (final entry in verificationXoSeedSubcategories.entries)
         (
-          name,
+          entry.key,
           [
-            HumanVerificationCategory(
-              name == '衣著' ? '絲襪' : '$name子分類',
-              'https://xojav.tv/categories/$name',
-            ),
+            for (var i = 0; i < entry.value.length; i++)
+              HumanVerificationCategory(
+                entry.value[i],
+                entry.value[i] == '絲襪'
+                    ? 'https://xojav.tv/categories/stockings'
+                    : 'https://xojav.tv/categories/${entry.key}-$i',
+              ),
           ],
         ),
     ];
@@ -599,32 +709,41 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     });
 
-    testWidgets('no harvest yet: seed panel opens at once, cancel ok',
+    testWidgets('no harvest yet: seed panel opens at once, pick loads',
         (tester) async {
       await pumpXo(tester, groups: const []);
-      // 排序與篩選 is reachable before any harvest.
+      // 排序與篩選 is reachable before any harvest, and the
+      // panel opens immediately on the screenshot seed —
+      // pickable subcategories, not an empty sheet.
       expect(find.byKey(const ValueKey('xo-sort-filter')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('category-衣著')));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      // Seed skeleton + loading state, not a frozen tap.
-      expect(find.text('正在讀取站方子分類…'), findsOneWidget);
-      expect(find.text('讀取中…'), findsOneWidget);
-      await tester.tapAt(const Offset(400, 40));
+      expect(find.text('正在讀取站方分類連結…'), findsOneWidget);
+      expect(find.text('婚紗'), findsOneWidget);
+      expect(find.text('水着'), findsOneWidget);
+      expect(find.text('尚未讀到子分類'), findsNothing);
+      // Picking a provisional subcategory really changes the
+      // catalog (site name search) under its group chip.
+      await tester.tap(find.text('水着'));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('水着'), findsNothing);
+      expect(find.textContaining('篩選：水着'), findsOneWidget);
       final chip = tester.widget<ChoiceChip>(
-        find.byKey(const ValueKey('category-最新上傳')),
+        find.byKey(const ValueKey('category-衣著')),
       );
       expect(chip.selected, isTrue);
       // The harvest attempt itself is bounded: it gives up
-      // instead of polling forever.
+      // instead of polling forever, and the seed panel still
+      // opens with a retry for the real category slugs.
       await tester.pump(const Duration(seconds: 21));
       await tester.tap(find.byKey(const ValueKey('category-衣著')));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('子分類尚未讀齊，請重試'), findsOneWidget);
+      expect(find.text('站方分類連結尚未讀齊，請重試'), findsOneWidget);
       expect(find.byKey(const ValueKey('xo-filter-retry')), findsOneWidget);
+      expect(find.text('婚紗'), findsOneWidget);
       await tester.tapAt(const Offset(400, 40));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));

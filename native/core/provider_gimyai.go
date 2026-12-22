@@ -381,6 +381,10 @@ func gimyFirstDescendant(node *htmlnet.Node, match func(*htmlnet.Node) bool) *ht
 // are its content. category is the requested chip id ("" for
 // 全部/search).
 func parseGimyCards(body, category string) []Drama {
+	return parseGimyCardsMode(body, category, false)
+}
+
+func parseGimyCardsMode(body, category string, includeRails bool) []Drama {
 	requested := generalNewCategoryName(sourceGimyAI, category)
 	document, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
@@ -469,6 +473,9 @@ func parseGimyCards(body, category string) []Drama {
 			}
 		}
 		return items
+	}
+	if includeRails {
+		return collect(true)
 	}
 	if items := collect(false); len(items) > 0 {
 		return items
@@ -887,10 +894,19 @@ func parseGimyDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 			providerHTMLClass(node, "detail__meta")
 	})
 	if meta != nil {
+		// Rows are the .k key's parent element, not only direct
+		// children of .detail__meta: a template nesting rows in
+		// a <dl>/wrapper div hid every meta row (cast included).
 		var rows []*htmlnet.Node
-		for child := meta.FirstChild; child != nil; child = child.NextSibling {
-			if child.Type == htmlnet.ElementNode {
-				rows = append(rows, child)
+		seenRows := map[*htmlnet.Node]bool{}
+		for _, keyNode := range providerHTMLNodes(meta, func(node *htmlnet.Node) bool {
+			return node.Type == htmlnet.ElementNode &&
+				providerHTMLClass(node, "k")
+		}) {
+			if keyNode.Parent != nil && keyNode.Parent != meta &&
+				!seenRows[keyNode.Parent] {
+				seenRows[keyNode.Parent] = true
+				rows = append(rows, keyNode.Parent)
 			}
 		}
 		for _, row := range rows {
@@ -914,12 +930,20 @@ func parseGimyDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 			value := adultClean(strings.TrimPrefix(
 				adultClean(providerHTMLText(row)), key))
 			switch {
-			case strings.HasPrefix(key, "主演"):
-				if len(names) > 0 {
-					if len(names) > 12 {
-						names = names[:12]
-					}
-					tags = append(tags, "主演："+strings.Join(cleanCastNames(names), "/"))
+			case strings.HasPrefix(key, "主演"), strings.HasPrefix(key, "演員"),
+				strings.HasPrefix(key, "演员"):
+				// Anchored names first; a plain-text 主演 row
+				// （主演：甲、乙 with no actor links) is still the
+				// site cast — reading only anchors left those
+				// details with no 主演陣容 at all (Chen).
+				castNames := names
+				if len(castNames) == 0 {
+					castNames = splitSiteCastNames(
+						strings.TrimLeft(value, "：: "))
+				}
+				if tag := siteCastTag(castNames); tag != "" &&
+					!containsString(tags, tag) {
+					tags = append(tags, tag)
 				}
 			case strings.HasPrefix(key, "類別"), strings.HasPrefix(key, "类别"):
 				if category == "" {
@@ -946,6 +970,19 @@ func parseGimyDetail(id, body, pageURL string) (Drama, []Chapter, error) {
 					releaseStatus = "ongoing"
 				}
 			}
+		}
+	}
+	// No meta cast row parsed (template drift): the shared
+	// plain 主演 row extraction still applies, like ppnix.
+	hasCast := false
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, "主演") {
+			hasCast = true
+		}
+	}
+	if !hasCast {
+		if tag := generalNewSiteCastTag(sourceGimyAI, body); tag != "" {
+			tags = append(tags, tag)
 		}
 	}
 	chapters := gimyChapters(sourceGimyAI, id, parseGimyLines(document, id, pageURL), pageURL, false)
@@ -1218,6 +1255,10 @@ func gimyHasPlayerConfig(body string) bool {
 // appeared. A trailing year-like or multi-digit number is not a
 // season, and the base must be a real title.
 func gimySeriesTitle(title string) (base string, number int, unit string, ok bool) {
+	// Language/version suffixes ride after the season marker on
+	// this site （快樂老家第二季粵語）; the anchored 第N季 pattern
+	// missed those seasons entirely.
+	title = gimyStripTitleSuffix(title)
 	if base, number, unit, ok = duoduoSeriesTitle(title); ok {
 		return base, number, unit, true
 	}
@@ -1250,5 +1291,93 @@ func gimySeriesTitle(title string) (base string, number int, unit string, ok boo
 // marker) still happens in fetchGenericSeriesSeasonsMode, so a
 // recommendation rail cannot invent a season.
 func parseGimyDetailSeriesCandidates(body string) []Drama {
-	return parseGimyCards(body, "")
+	return parseGimyCardsMode(body, "", true)
+}
+
+// gimyTitleSuffixes are language/version tails the site appends
+// to a work title （東張西望粵語, 快樂老家第二季粵語, …國語版）.
+// They name the same work/season, so identity and season
+// classification strip them; anything else stays part of the
+// title and a mismatch stays a mismatch.
+var gimyTitleSuffixes = []string{
+	"粵語版", "粤语版", "國語版", "国语版", "普通話版", "普通话版",
+	"粵語", "粤语", "國語", "国语", "普通話", "普通话",
+	"中字版", "字幕版", "完整版", "完結版", "完结版", "高清版",
+	"中字", "字幕", "線上看", "在线看",
+}
+
+func gimyStripTitleSuffix(title string) string {
+	title = strings.TrimSpace(title)
+	for {
+		trimmed := regexp.MustCompile(`[（(](?:19|20)[0-9]{2}[）)]$`).
+			ReplaceAllString(title, "")
+		trimmed = strings.TrimSpace(strings.Trim(trimmed, "（）()【】[]"))
+		changed := trimmed != title
+		title = trimmed
+		for _, suffix := range gimyTitleSuffixes {
+			if strings.HasSuffix(title, suffix) &&
+				len([]rune(title)) > len([]rune(suffix))+1 {
+				title = strings.TrimSpace(strings.TrimSuffix(title, suffix))
+				title = strings.TrimSpace(strings.Trim(title, "（）()【】[]-—_·:："))
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return title
+		}
+	}
+}
+
+var gimySeasonNumeralPattern = regexp.MustCompile(
+	`第\s*([0-9]{1,3}|[零〇一二三四五六七八九十百]+)\s*(季|部)`)
+
+// gimyTitleIdentityKey canonicalizes a title for card↔detail
+// identity comparison: simplified/traditional and punctuation
+// folded (hongguoSearchText), language/version suffix stripped,
+// 第N季 numerals canonicalized （第二季 == 第2季）.
+func gimyTitleIdentityKey(title string) string {
+	title = gimyStripTitleSuffix(adultClean(title))
+	title = gimySeasonNumeralPattern.ReplaceAllStringFunc(title,
+		func(match string) string {
+			parts := gimySeasonNumeralPattern.FindStringSubmatch(match)
+			number := duoduoChineseSeasonNumber(parts[1])
+			if number <= 0 {
+				return match
+			}
+			return "第" + strconv.Itoa(number) + parts[2]
+		})
+	return hongguoSearchText(title)
+}
+
+// gimyTitlesMatch reports whether a catalog card title and the
+// detail page title name the same work. Chen: a 《快樂老家第二季》
+// poster opened 《東張西望》粵語 — the card identity (id/title/
+// poster) had spliced in cache, and nothing verified the detail
+// against the card, so the wrong work displayed as if correct.
+// An empty/garbage side cannot prove a mismatch and passes;
+// two real, different titles never match. Slash aliases
+// （原名/譯名） match on any segment.
+func gimyTitlesMatch(cardTitle, detailTitle string) bool {
+	card := gimyTitleIdentityKey(cardTitle)
+	detail := gimyTitleIdentityKey(detailTitle)
+	if card == "" || detail == "" {
+		return true
+	}
+	if card == detail {
+		return true
+	}
+	for _, segment := range strings.FieldsFunc(cardTitle,
+		func(r rune) bool { return r == '/' || r == '／' }) {
+		if key := gimyTitleIdentityKey(segment); key != "" && key == detail {
+			return true
+		}
+	}
+	for _, segment := range strings.FieldsFunc(detailTitle,
+		func(r rune) bool { return r == '/' || r == '／' }) {
+		if key := gimyTitleIdentityKey(segment); key != "" && key == card {
+			return true
+		}
+	}
+	return false
 }

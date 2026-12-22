@@ -33,6 +33,20 @@ const renamedCategorySelections = {
   'ppp': {'中國成人影片': '中國AV'},
 };
 
+/// MissAV retired chips (Chen 2026-12-22): only 中文字幕/最近更新/
+/// 新作上市 chip now; 今日/本週/本月熱門 are gone and 無碼流出
+/// moved into the 無碼影片 panel group. A stored selection naming
+/// one lands on 最近更新 instead of an unlabelled catalog. Kept
+/// out of renamedCategorySelections on purpose: that map also
+/// renames menu rows in categoryName, which would splice the old
+/// hot menu row into the 最近更新 chip's request.
+const missAVLegacyChipSelections = {
+  '今日熱門': '最近更新',
+  '本週熱門': '最近更新',
+  '本月熱門': '最近更新',
+  '無碼流出': '最近更新',
+};
+
 /// Sources whose 排序與篩選 selections are remote: the selection
 /// must reach the host catalog request or picking a subcategory
 /// silently reloads the same chip catalog. Mirrors home_screen's
@@ -48,6 +62,7 @@ const remoteFilterCatalogSources = {
   'sex8zy',
   '123av',
   'rou',
+  'shise',
   'missav',
   'ppp',
   'madou',
@@ -235,7 +250,41 @@ bool suppressedCategoryChip(String source, String displayName) {
       '小鵬奇啪行', '女優培訓營', '淫慾遊戲王', '女神羞羞研究所', '突襲女優家',
       '情趣 K 歌房', 'KISS 糖果屋',
     },
-    'missav': {'全部'},
+    // MissAV chips are only 中文字幕/最近更新/新作上市 (Chen
+    // 2026-12-22); the retired hot chips and the 無碼影片/亞洲AV/
+    // 素人 panel subcategories must not resurrect as chips from
+    // an old cached menu or rows.
+    'missav': {
+      '全部',
+      '今日熱門',
+      '本週熱門',
+      '本月熱門',
+      '無碼流出',
+      'FC2',
+      'HEYZO',
+      '東京熱',
+      '一本道',
+      'Caribbeancom',
+      'Caribbeancompr',
+      '10musume',
+      'pacopacomama',
+      'Gachinco',
+      'XXX-AV',
+      '人妻斬',
+      '頑皮 4610',
+      '頑皮 0930',
+      '麻豆傳媒',
+      'TWAV',
+      'Furuke',
+      '韓國直播',
+      '中國直播',
+      'SIRO',
+      'LUXU',
+      'GANA',
+      'PRESTIGE PREMIUM',
+      'S-CUTE',
+      'ARA',
+    },
     'huangju': {'劇果', '剧果', '最新'},
     'yeguo': {'野果', '短劇', '短剧'},
     'huangdou': {'黃豆', '黄豆'},
@@ -281,6 +330,7 @@ bool suppressedCategoryChip(String source, String displayName) {
         'javrate',
         'huaduys',
         'xo',
+        'shise',
       }.contains(source) &&
       displayName.toLowerCase() == source) {
     return true;
@@ -645,6 +695,9 @@ class CatalogBrowser {
       'rou',
       'xmorex',
       'sex8zy',
+      // shise chips come from the site navigation menu; row
+      // categories must never add chips beside it.
+      'shise',
       // Fixed native menus: local row categories must never add
       // chips beside the menu.
       'ppnix',
@@ -757,6 +810,11 @@ class CatalogBrowser {
     } else if (storedName == '最近添加' &&
         group.sources.any((source) => source.id == '123av')) {
       category = 'category:最近加入';
+    } else if (missAVLegacyChipSelections.containsKey(storedName) &&
+        group.sources.any((source) => source.id == 'missav')) {
+      // Retired MissAV chip (Chen 2026-12-22) lands on 最近更新;
+      // 無碼流出 itself is in the 無碼影片 panel group now.
+      category = 'category:${missAVLegacyChipSelections[storedName]}';
     } else if (storedName == '無碼流出' &&
         group.sources.any((source) => source.id == 'xmorex')) {
       // Deleted XMOREX top chip (Chen 2026-12-21) lands on its

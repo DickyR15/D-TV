@@ -45,17 +45,87 @@ func adultProviderBaseURL(source string) string {
 	return extraAdultBaseURL(source)
 }
 
+// MissAV chips are only 中文字幕/最近更新/新作上市 (Chen
+// 2026-12-22). 今日/本週/本月熱門 and 無碼流出 no longer chip;
+// 無碼流出 moved into the 無碼影片 panel group below, and a
+// stored hot/leak chip selection maps onto 最近更新 in the UI
+// (the routes stay loadable here for compatibility).
 func adultProviderCategories(source string) []nativeCategory {
-	if canonicalProviderSource(source) != sourceMissAV { return extraAdultCategoriesFor(source) }
+	if canonicalProviderSource(source) != sourceMissAV {
+		return extraAdultCategoriesFor(source)
+	}
 	return []nativeCategory{
-		{ID: "today-hot", Name: "今日熱門"},
-		{ID: "weekly-hot", Name: "本週熱門"},
-		{ID: "monthly-hot", Name: "本月熱門"},
 		{ID: "chinese-subtitle", Name: "中文字幕"},
 		{ID: "new", Name: "最近更新"},
 		{ID: "release", Name: "新作上市"},
-		{ID: "uncensored-leak", Name: "無碼流出"},
 	}
+}
+
+// MissAV 無碼影片/亞洲AV/素人 subcategories for 排序與篩選
+// (Chen 2026-12-22): names/order/slugs harvested from the site
+// navigation (zh labels; /cn/<slug> routes, e.g. /cn/fc2,
+// /cn/klive 韓國直播, /cn/clive 中國直播), cross-checked
+// against a public parser's provider rows. The build network
+// is verification-walled, so the listing contents themselves
+// are device-pending, but no name or slug is invented.
+type missAVSubcategoryGroup struct {
+	key     string
+	name    string
+	options []nativeCategory
+}
+
+var missAVSubcategoryGroups = []missAVSubcategoryGroup{
+	{"uncensored-sub", "無碼影片", []nativeCategory{
+		{ID: "uncensored-leak", Name: "無碼流出"},
+		{ID: "fc2", Name: "FC2"},
+		{ID: "heyzo", Name: "HEYZO"},
+		{ID: "tokyohot", Name: "東京熱"},
+		{ID: "1pondo", Name: "一本道"},
+		{ID: "caribbeancom", Name: "Caribbeancom"},
+		{ID: "caribbeancompr", Name: "Caribbeancompr"},
+		{ID: "10musume", Name: "10musume"},
+		{ID: "pacopacomama", Name: "pacopacomama"},
+		{ID: "gachinco", Name: "Gachinco"},
+		{ID: "xxxav", Name: "XXX-AV"},
+		{ID: "marriedslash", Name: "人妻斬"},
+		{ID: "naughty4610", Name: "頑皮 4610"},
+		{ID: "naughty0930", Name: "頑皮 0930"},
+	}},
+	{"asian-sub", "亞洲AV", []nativeCategory{
+		{ID: "madou", Name: "麻豆傳媒"},
+		{ID: "twav", Name: "TWAV"},
+		{ID: "furuke", Name: "Furuke"},
+		{ID: "klive", Name: "韓國直播"},
+		{ID: "clive", Name: "中國直播"},
+	}},
+	{"amateur-sub", "素人", []nativeCategory{
+		{ID: "siro", Name: "SIRO"},
+		{ID: "luxu", Name: "LUXU"},
+		{ID: "gana", Name: "GANA"},
+		{ID: "maan", Name: "PRESTIGE PREMIUM"},
+		{ID: "scute", Name: "S-CUTE"},
+		{ID: "ara", Name: "ARA"},
+	}},
+}
+
+func missAVSubcategoryGroupFor(key string) (missAVSubcategoryGroup, bool) {
+	for _, group := range missAVSubcategoryGroups {
+		if group.key == key {
+			return group, true
+		}
+	}
+	return missAVSubcategoryGroup{}, false
+}
+
+func missAVSubcategorySlug(slug string) bool {
+	for _, group := range missAVSubcategoryGroups {
+		for _, option := range group.options {
+			if option.ID == slug {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validAdultProviderCategory(source, category string) bool {
@@ -71,9 +141,7 @@ func adultDetailURL(source, sourceID string) string {
 		!adultSlugPattern.MatchString(sourceID) {
 		return ""
 	}
-	for _, category := range adultProviderCategories(sourceMissAV) {
-		if sourceID == category.ID { return "" }
-	}
+	if adultMissAVMainSection(sourceID) || sourceID == "new" { return "" }
 	return base + "/cn/" + url.PathEscape(sourceID)
 }
 
@@ -96,16 +164,18 @@ func adultCategoryURL(source, category string) (string, error) {
 	return base + "/cn/genres/" + url.PathEscape(category), nil
 }
 
-// adultMissAVMainSection reports whether a category ID is one of
-// the site's main sections (chips), as opposed to a genre slug
-// picked in 排序與篩選.
+// adultMissAVMainSection reports whether a category ID routes
+// at /cn/<slug>: the three chips, the retired hot sections
+// (legacy selections stay loadable), and the 無碼影片/亞洲AV/
+// 素人 panel subcategories. Only genre slugs live under
+// /cn/genres/. These slugs are also navigation, never works.
 func adultMissAVMainSection(category string) bool {
 	switch category {
 	case "today-hot", "weekly-hot", "monthly-hot", "chinese-subtitle",
-		"release", "uncensored-leak":
+		"release":
 		return true
 	}
-	return false
+	return missAVSubcategorySlug(category)
 }
 
 // adultCategoryURLs lists the routes to try for one catalog load,
@@ -119,7 +189,13 @@ func adultCategoryURLs(source, category string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !adultMissAVMainSection(category) {
+	switch category {
+	case "today-hot", "weekly-hot", "monthly-hot", "chinese-subtitle",
+		"release", "uncensored-leak":
+	default:
+		// Genre picks and panel subcategories keep their single
+		// evidenced route; a /cn/genres/ retry could serve a
+		// different catalog under the same slug.
 		return []string{primary}, nil
 	}
 	return []string{primary,

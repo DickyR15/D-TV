@@ -56,8 +56,8 @@ Drama _enrich(Drama best, Drama other) {
 // restricted sources: never borrow another source's poster
 // onto the representative card (2026-12-22 cache audit).
 final borrowCover = best.source == other.source ||
-(!adultPosterBoundSources.contains(best.source) &&
-!adultPosterBoundSources.contains(other.source));
+(!posterBoundSources.contains(best.source) &&
+!posterBoundSources.contains(other.source));
 final cover = best.cover.isNotEmpty
 ? best.cover
 : borrowCover

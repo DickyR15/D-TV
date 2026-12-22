@@ -816,7 +816,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 			return map[string]any{"items": duoduoFilterGroups()}, nil
 		}
 		if source == sourceXMOREX || source == sourceSex8zy ||
-			source == sourceAV123 || source == sourceRou {
+			source == sourceAV123 || source == sourceRou ||
+			source == sourceShise {
 			// XMOREX 素人/無碼 and sex8zy zone subcategories for
 			// the 排序與篩選 panel (Chen 2026-12-21), plus
 			// 123AV 業餘/無碼 subcategories and rou site sort
@@ -950,7 +951,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	newSourceFilters := map[string]string{}
 	if (source == sourceXMOREX || source == sourceSex8zy ||
-		source == sourceAV123 || source == sourceRou) && query == "" {
+		source == sourceAV123 || source == sourceRou ||
+		source == sourceShise) && query == "" {
 		for key, value := range input.Filters {
 			if strings.TrimSpace(value) != "" {
 				newSourceFilters[key] = strings.TrimSpace(value)
@@ -1258,7 +1260,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
 	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		items, result.HasMore, err = d.fetchNewSourceCatalogFiltered(ctx, source, page, category, "", newSourceFilters)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
 		items, result.HasMore, err = d.fetchAdultCatalogFiltered(ctx, source, page, category, "", restrictedFilters)
@@ -1351,6 +1353,16 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		delete(engine.detailCache, drama.ID)
 		hasCached = false
 	}
+	if hasCached && source == sourceGimyAI &&
+		!gimyTitlesMatch(drama.Title, cached.Drama.Title) {
+		// A cached detail naming another work than the card
+		// that opened it (spliced card identity, Chen:
+		// 《快樂老家第二季》 poster -> 《東張西望》粵語） must
+		// never serve; drop it and re-parse below, where the
+		// fresh detail is identity-checked the same way.
+		delete(engine.detailCache, drama.ID)
+		hasCached = false
+	}
 	if hasCached && source == sourceSupJav && !supjavChaptersBound(sourceID, cached.Chapters) {
 		// Episode identity from an older catalog/cache shape no longer
 		// binds to this work: drop the stale entry and re-parse the
@@ -1402,7 +1414,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		)
 	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		raw, chapters, err = engine.downloader.fetchNewSourceDetail(ctx, source, sourceID)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
@@ -1456,6 +1468,14 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	}
 	if len(chapters) == 0 {
 		return nil, errors.New("该剧暂时没有可播放的分集")
+	}
+	if source == sourceGimyAI && !gimyTitlesMatch(drama.Title, raw.Title) {
+		// Card identity spliced upstream (cache/catalog): the
+		// detail page is a different work than the poster that
+		// was tapped. Fail formally for a catalog refresh
+		// instead of displaying (and persisting) the wrong
+		// work under this card.
+		return nil, errors.New("作品身分不一致，請重新整理目錄後重試")
 	}
 	if title != "" && title != "短剧" {
 		drama.Title = title

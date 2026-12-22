@@ -1027,7 +1027,7 @@ void main() {
       'jable': ['Jable'],
       // Restricted audit 2026-12-22 group A: older advanced
       // sources + restricted short drama.
-      'missav': ['MissAV', '全部'],
+      'missav': ['MissAV', '全部', '今日熱門', '本週熱門', '本月熱門', '無碼流出', 'FC2', '東京熱', '麻豆傳媒', '韓國直播', 'SIRO', 'ARA'],
       'ppp': ['ppp', '全部', '角色扮演', '直播主', '第一人稱', '中國成人影片'],
       'madou': ['madou', 'HongKongDoll', '果凍傳媒', '杏吧'],
       'chaoliu': ['chaoliu', '全部'],
@@ -1048,9 +1048,13 @@ void main() {
         reason: '${entry.key} stored category must normalize away',
       );
     }
-    // Group A legit main-section chips stay (2026-12-22).
-    for (final chip in ['今日熱門', '中文字幕', '最近更新', '無碼流出']) {
+    // MissAV chips are only 中文字幕/最近更新/新作上市 (Chen
+    // 2026-12-22); retired hot/leak chips map onto 最近更新.
+    for (final chip in ['中文字幕', '最近更新', '新作上市']) {
       expect(suppressedCategoryChip('missav', chip), isFalse, reason: chip);
+    }
+    for (final legacy in ['今日熱門', '本週熱門', '本月熱門', '無碼流出']) {
+      expect(missAVLegacyChipSelections[legacy], '最近更新', reason: legacy);
     }
     // Chen #2993 ppp chips in his order; 主題與衣著 panel
     // subcategories never chip.

@@ -665,20 +665,20 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 // nativeStrictPosterSource reports sources whose poster must
 // be bound to the current card/detail only (XMOREX/GetAV/
 // 5lxtv rule generalized 2026-12-22 to every adult restricted
-// source except device-verified Jable): persisted
-// fallback/repair artwork and external matches are never
-// served (#2986).
+// source except device-verified Jable, plus gimyai after its
+// poster->wrong-work splice): persisted fallback/repair
+// artwork and external matches are never served (#2986).
 func nativeStrictPosterSource(drama nativeDrama) bool {
 	source := canonicalProviderSource(drama.Source)
 	if source == "" {
 		source = sourceFromDramaID(drama.ID)
 	}
-	return nativeAdultPosterSource(source)
+	return nativePosterBoundSource(source)
 }
 
 func nativeStrictPosterID(id string) bool {
 	source, _, found := strings.Cut(id, ":")
-	return found && nativeAdultPosterSource(source)
+	return found && nativePosterBoundSource(source)
 }
 
 // nativeCoverCacheDigest keys a cached cover image file. The

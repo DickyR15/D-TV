@@ -233,6 +233,18 @@ class _DetailScreenState extends State<DetailScreen> {
           _profileEpoch != widget.store.profileEpoch) {
         return;
       }
+      // gimyai identity: a spliced card (one work's title/poster
+      // under another work's id) must fail formally for a
+      // catalog refresh, never display/persist the wrong work
+      // (Chen 《快樂老家第二季》 -> 《東張西望》粵語). The native
+      // core checks too; this guards cached/older answers.
+      if (requestedDrama.source == 'gimyai' &&
+          !verificationGimyaiTitleMatches(
+            requestedDrama.title,
+            detail.drama.title,
+          )) {
+        throw StateError('作品身分不一致，請重新整理目錄後重試');
+      }
       final currentDrama = widget.repository.catalogUpdates.current(
         requestedDrama,
       );
@@ -298,7 +310,10 @@ class _DetailScreenState extends State<DetailScreen> {
       });
       widget.repository.catalogUpdates.publish(merged, retryCover: true);
       if (_seasonsAfterDetail(requestedDrama.source)) {
-        unawaited(_loadSeriesSeasons(requestedDrama, generation));
+        // Seasons classify from the verified detail title, not
+        // the catalog card's (a stale/spliced card title made
+        // 系列季 chips vanish or classify the wrong series).
+        unawaited(_loadSeriesSeasons(merged, generation));
       }
       _prepareDetailPlayback(merged, visibleEpisodes, resumeIndex);
       unawaited(_supplement(merged, generation));

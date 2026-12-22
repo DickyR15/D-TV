@@ -171,7 +171,7 @@ func validNativeCategory(source, category string) bool {
 		return validGeneralNewCategory(source, category)
 	case sourceJable:
 		return validJableCategory(category)
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		return validNewSourceCategory(source, category)
 	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
 		return validAdultProviderCategory(source, category)
@@ -311,13 +311,26 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		}
 	case sourceHanxiaoquan:
 		all = append(all, d.fetchHanxiaoquanCategories()...)
+	case sourceShise:
+		// Chips are the site navigation's own video categories
+		// in site order (provider_shise.go); 全部 (prepended
+		// above) is the /videos root listing.
+		var categories []nativeCategory
+		categories, err = d.fetchShiseCategories(ctx)
+		if err == nil {
+			all = append(all, categories...)
+		}
 	default:
 		return nil, errors.New("請選擇有效的片源")
 	}
 	if err != nil {
 		return nil, err
 	}
-	if len(all) == 1 {
+	if len(all) == 1 && source != sourceShise {
+		// shise with only the /videos root in its nav is a
+		// legitimate single-catalog source （全部 only); a nav
+		// with no video entry at all already failed formally
+		// in fetchShiseCategories.
 		return nil, errors.New("站源暂未返回内容分类，请稍后重试")
 	}
 	engine.mu.Lock()

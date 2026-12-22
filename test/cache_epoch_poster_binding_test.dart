@@ -33,8 +33,20 @@ void main() {
     }
   });
 
+  test('gimyai fresh cover is authoritative like adult sources', () {
+    // Chen: 《快樂老家第二季》 poster opened another work — the
+    // previous row's poster must never refill under a fresh row.
+    expect(posterBoundSources, contains('gimyai'));
+    final merged = row(
+      'gimyai',
+      'https://imgs.example/old.jpg',
+    ).merge(row('gimyai', ''));
+    expect(merged.cover, isEmpty);
+    expect(merged.coverCandidates, isEmpty);
+  });
+
   test('jable and general sources keep poster refill', () {
-    for (final source in ['jable', 'gimyai', 'ppnix', 'maple', 'hongguo']) {
+    for (final source in ['jable', 'ppnix', 'maple', 'hongguo']) {
       final merged = row(
         source,
         'https://imgs.example/old.jpg',

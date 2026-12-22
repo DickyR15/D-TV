@@ -66,6 +66,7 @@ class DiaryService {
     _dataDeletionShutdown = true;
     _journal?.clear();
     _entries.clear();
+    _resetRepeatCollapse();
     _restoredEntries = <String>[];
     _nativeText = '';
     revision.value++;
@@ -78,9 +79,46 @@ class DiaryService {
   static String _nativeText = '';
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
+  // Repeat collapse: a wedged player can emit the same error
+  // hundreds of times in one second (Chen 2026-12-22 log:
+  // 122x the same MPV/Recovery lines), which evicted every
+  // [VerifyResolve] stage line from the 500-entry diary and
+  // made the supjav timeout undiagnosable. Consecutive
+  // identical messages keep the first few, then count as
+  // suppressed until a different message arrives.
+  static String _lastMessage = '';
+  static int _repeatRun = 0;
+  static int _suppressedRepeats = 0;
+  static const int maxRepeatRun = 3;
+
+  static void _resetRepeatCollapse() {
+    _lastMessage = '';
+    _repeatRun = 0;
+    _suppressedRepeats = 0;
+  }
+
   /// 記錄一條紀錄
   static void add(String message, {bool durable = false}) {
     if (_dataDeletionShutdown) return;
+    if (message == _lastMessage) {
+      _repeatRun++;
+      if (_repeatRun > maxRepeatRun) {
+        _suppressedRepeats++;
+        return;
+      }
+    } else {
+      if (_suppressedRepeats > 0) {
+        final suppressed = _suppressedRepeats;
+        _suppressedRepeats = 0;
+        _append('[Diary] suppressed_repeats=$suppressed', durable: durable);
+      }
+      _lastMessage = message;
+      _repeatRun = 1;
+    }
+    _append(message, durable: durable);
+  }
+
+  static void _append(String message, {bool durable = false}) {
     final now = DateTime.now();
     final timeStr =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}.${(now.millisecond ~/ 100)}';
@@ -104,6 +142,7 @@ class DiaryService {
   /// 清空紀錄
   static Future<void> clear() async {
     _entries.clear();
+    _resetRepeatCollapse();
     _restoredEntries = <String>[];
     _journal?.clear();
     _nativeText = '';
