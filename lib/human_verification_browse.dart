@@ -4,6 +4,7 @@ import 'dart:io'
     show
         ContentType,
         HttpClient,
+        HttpDate,
         HttpServer,
         HttpStatus,
         InternetAddress,
@@ -11,6 +12,7 @@ import 'dart:io'
 import 'dart:math' show Random;
 
 import 'package:flutter/material.dart';
+import 'package:crypto/crypto.dart' as crypto_lib;
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_windows/webview_flutter_windows.dart'
@@ -4896,9 +4898,13 @@ class VerificationServerButton {
   );
 }
 
-/// Server labels evidenced on supjav's SERVER row. A button whose
-/// text is exactly one of these is a server button wherever it sits;
-/// other labels need a data-server attribute or a server container.
+/// Server labels evidenced on supjav's SERVER row. On supjav the
+/// label alone is not enough (an ad overlay can wear the same
+/// three letters): the button also needs server corroboration —
+/// a server container, the site's btn-server/btnst control class,
+/// a data-server name, or a token-shaped data-link (the shape
+/// other WebView players key on: `.btn-server[data-link]`
+/// controls populating the player iframe; facts only).
 const verificationKnownServerNames = {
   'EVS',
   'FST',
@@ -4920,6 +4926,58 @@ String _verificationServerLabel(String raw) {
   return value.length > 16 ? value.substring(0, 16) : value;
 }
 
+/// Token shape of a supjav SERVER button's `data-link`: the
+/// opaque value the site's own script feeds its jump chain.
+/// A URL, an ad address, or free text in data-link is not a
+/// server token, however server-like the button text looks.
+bool verificationSupjavDataLinkToken(String value) =>
+    RegExp(r'^[A-Za-z0-9+/=_-]{8,512}$').hasMatch(value.trim());
+
+/// Ad-shaped SERVER-button candidate: ad/popup/sponsor container
+/// ancestry, ad wording, an ad-host href, a sponsored rel, or a
+/// new-window anchor to an absolute address (the popunder shape —
+/// a real SERVER control is a javascript:/# handler or a plain
+/// button, never a target=_blank navigation). Such a candidate
+/// is never clicked and its data-* never authorizes a host, so
+/// an ad fake wearing a server label cannot enter the click
+/// cycle, shadow the real button's identity, or interrupt the
+/// SERVER chain.
+bool verificationServerButtonAdShaped({
+  required String text,
+  String classId = '',
+  String containerHints = '',
+  bool adContainer = false,
+  String href = '',
+  String target = '',
+  String rel = '',
+}) {
+  if (adContainer) return true;
+  final hints = '${classId.toLowerCase()} ${containerHints.toLowerCase()}';
+  if (RegExp(
+    r'(^|[\s_-])(ad|ads|advert|banner|popup|popunder|promo|sponsor|sponsored)([\s_-]|$)',
+  ).hasMatch(hints)) {
+    return true;
+  }
+  if (RegExp(
+    r'advert|sponsor|promo|廣告|贊助|推廣',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    return true;
+  }
+  if (rel.toLowerCase().split(RegExp(r'\s+')).contains('sponsored')) {
+    return true;
+  }
+  final uri = Uri.tryParse(href.trim());
+  if (uri != null && verificationIsAdHost(uri.host)) return true;
+  final windowTarget = target.trim().toLowerCase();
+  if ((windowTarget == '_blank' || windowTarget == '_new') &&
+      uri != null &&
+      (uri.scheme == 'https' || uri.scheme == 'http')) {
+    return true;
+  }
+  return false;
+}
+
 /// SERVER buttons from extraction rows (`_extractStreamJs`): each row
 /// carries the element's text, data-* attributes, selected state and
 /// whether it sits in a server container. Accepted when the text is
@@ -4928,8 +4986,18 @@ String _verificationServerLabel(String raw) {
 /// data-embed/data-id line identity. Pagination, category and other
 /// short controls outside a server container are rejected, so the
 /// click cycle can never wander onto unrelated controls again.
+/// Ad-shaped candidates are always rejected. On supjav
+/// ([sourceId] == 'supjav') a known label additionally needs
+/// server corroboration (container / btn-server class /
+/// data-server / token-shaped data-link), a malformed data-link
+/// rejects the button outright, and an unknown label is accepted
+/// only as a corroborated token-carrying control (a future
+/// server), never as a bare short tab in a server container.
 /// DOM order is preserved; duplicates collapse by identity.
-List<VerificationServerButton> verificationServerButtons(List<dynamic> rows) {
+List<VerificationServerButton> verificationServerButtons(
+  List<dynamic> rows, {
+  String sourceId = '',
+}) {
   final seen = <String>{};
   final out = <VerificationServerButton>[];
   for (final row in rows) {
@@ -4958,7 +5026,44 @@ List<VerificationServerButton> verificationServerButtons(List<dynamic> rows) {
         (attrs['data-id']?.trim().isNotEmpty ?? false) ||
         (attrs['data-video']?.trim().isNotEmpty ?? false) ||
         (attrs['data-player']?.trim().isNotEmpty ?? false);
-    if (!known &&
+    final className = '${row['className'] ?? attrs['class'] ?? ''}';
+    final elementId = '${row['elementId'] ?? attrs['id'] ?? ''}';
+    if (verificationServerButtonAdShaped(
+      text: text,
+      classId: '$className $elementId',
+      containerHints: '${row['containerHints'] ?? ''}',
+      adContainer: row['adContainer'] == true,
+      href: attrs['href'] ?? '',
+      target: '${row['target'] ?? attrs['target'] ?? ''}',
+      rel: attrs['rel'] ?? '',
+    )) {
+      continue;
+    }
+    if (sourceId == 'supjav') {
+      final dataLink = attrs['data-link']?.trim() ?? '';
+      // A data-link that is not token-shaped (URL, ad address,
+      // free text) is not this site's SERVER machinery.
+      if (dataLink.isNotEmpty && !verificationSupjavDataLinkToken(dataLink)) {
+        continue;
+      }
+      final btnServer = RegExp(
+        r'(^|\s)(btn-server|btnst)(\s|$)',
+      ).hasMatch(className);
+      final corroborated =
+          inServer ||
+          btnServer ||
+          dataLabel.isNotEmpty ||
+          verificationSupjavDataLinkToken(dataLink);
+      final accepted =
+          (known && corroborated) ||
+          (dataLabel.isNotEmpty && corroborated) ||
+          // A future server: unknown short label, but the
+          // btn-server/data-link shape is the site's own.
+          (shortLabel &&
+              verificationSupjavDataLinkToken(dataLink) &&
+              (btnServer || inServer));
+      if (!accepted) continue;
+    } else if (!known &&
         dataLabel.isEmpty &&
         !(inServer && shortLabel) &&
         !(hasLineIdentity && shortLabel)) {
@@ -6329,6 +6434,406 @@ String verificationJavrateRewritePlaylist(
       .join('\n');
 }
 
+
+/// Player-page authorization config for javrate's short-lived
+/// CDN token (structure facts only, fekilooo/javbrowser
+/// README + site player protocol; no code copied): the
+/// player config names a secret, its issue time, and the
+/// session/movie/guid identifiers the site's own player
+/// posts back to refresh the token before it expires.
+/// Values live only in memory for this play — never logged,
+/// never persisted, never in code.
+class VerificationJavrateAuthConfig {
+  const VerificationJavrateAuthConfig({
+    required this.playerUrl,
+    required this.secret,
+    required this.secretIssuedAt,
+    required this.movieId,
+    required this.sessionId,
+    required this.guidId,
+    required this.timeDiffMs,
+  });
+
+  final String playerUrl;
+  final String secret;
+
+  /// Raw issue-time value exactly as the player config named
+  /// it (number or string); the refresh request must carry
+  /// it back unchanged or the site refuses renewal.
+  final Object secretIssuedAt;
+  final String movieId;
+  final String sessionId;
+  final String guidId;
+
+  /// Player clock offset (config timeDiff), applied only
+  /// when large, exactly as the site player judges it.
+  final int timeDiffMs;
+
+  static VerificationJavrateAuthConfig? fromExtracted(
+    Object? raw,
+    String playerUrl,
+  ) {
+    if (raw is! Map) return null;
+    String field(String name) => '${raw[name] ?? ''}'.trim();
+    final secret = field('apiSecret');
+    final movieId = field('movieId');
+    final sessionId = field('sessionId');
+    final issuedAt = raw['apiSecretIssuedAt'];
+    final player = Uri.tryParse(playerUrl);
+    if (secret.isEmpty ||
+        movieId.isEmpty ||
+        sessionId.isEmpty ||
+        issuedAt == null ||
+        '$issuedAt'.trim().isEmpty ||
+        player == null ||
+        player.scheme != 'https' ||
+        player.host.isEmpty) {
+      return null;
+    }
+    return VerificationJavrateAuthConfig(
+      playerUrl: playerUrl,
+      secret: secret,
+      secretIssuedAt: issuedAt is num ? issuedAt : '$issuedAt'.trim(),
+      movieId: movieId,
+      sessionId: sessionId,
+      guidId: field('guidId'),
+      timeDiffMs: (num.tryParse(field('timeDiff')) ?? 0).round(),
+    );
+  }
+}
+
+/// Signed-token expiry (epoch seconds) a stream address
+/// carries, 0 when it carries none.
+int verificationJavrateSignedExpiresSec(String url) =>
+    int.tryParse(Uri.tryParse(url)?.queryParameters['expires'] ?? '') ?? 0;
+
+/// Whether the signed token must be renewed now: under
+/// [thresholdMs] of life left on the player's clock. The
+/// site player renews inside that window; waiting for the
+/// segment 403 strands playback mid-title.
+bool verificationJavrateNeedsRenewal({
+  required int expiresSec,
+  required int nowMs,
+  int timeDiffMs = 0,
+  int thresholdMs = 12000,
+}) {
+  if (expiresSec <= 0) return false;
+  final serverNowMs = nowMs - (timeDiffMs.abs() > 20000 ? timeDiffMs : 0);
+  return expiresSec * 1000 - serverNowMs < thresholdMs;
+}
+
+/// Bounded 429 wait: the server's Retry-After (seconds or
+/// HTTP date) when it asks for longer, else exponential
+/// 1s/2s/4s by attempt, always capped — a throttled CDN is
+/// waited out briefly, never hammered and never waited on
+/// forever (reference: single connection, longer waits
+/// after 429 honoring Retry-After).
+Duration verificationRateLimitDelay({
+  String? retryAfter,
+  required int attempt,
+  DateTime? now,
+  Duration cap = const Duration(seconds: 15),
+}) {
+  var delay = Duration(seconds: 1 << attempt.clamp(0, 4));
+  final raw = retryAfter?.trim() ?? '';
+  final seconds = int.tryParse(raw);
+  if (seconds != null) {
+    final asked = Duration(seconds: seconds);
+    if (asked > delay) delay = asked;
+  } else if (raw.isNotEmpty) {
+    try {
+      final asked = HttpDate.parse(raw).difference(now ?? DateTime.now());
+      if (asked > delay) delay = asked;
+    } catch (_) {}
+  }
+  if (delay.isNegative) delay = Duration.zero;
+  return delay > cap ? cap : delay;
+}
+
+/// One refresh round-trip; injectable for tests. Returns
+/// status, body, Retry-After and Set-Cookie headers only.
+typedef VerificationJavrateRenewTransport =
+    Future<
+      ({
+        int status,
+        String body,
+        String? retryAfter,
+        List<String> setCookies,
+      })
+    >
+    Function(Uri url, Map<String, String> headers, String body);
+
+/// Isolated javrate authorization session: its own per-host
+/// cookie jar and header snapshot, apart from the catalog
+/// WebView session — catalog/detail cookies never ride to
+/// the stream CDN, CDN cookies never ride to the player
+/// host, and renewal posts only the player host's own
+/// cookies (reference structure: a separate authorization
+/// session renews short-lived CDN credentials without
+/// restarting playback). Renewal is single-flight with
+/// bounded failure backoff; a 400/403 from the refresh
+/// endpoint stops it for this play instead of looping.
+class VerificationJavrateAuthSession {
+  VerificationJavrateAuthSession({
+    required this.config,
+    required Map<String, String> headers,
+    required String signedUrl,
+    Map<String, String> cookiesByHost = const {},
+    VerificationJavrateRenewTransport? transport,
+    int Function()? nowMs,
+  }) : _headers = Map.of(headers),
+       _cookiesByHost = {
+         for (final e in cookiesByHost.entries)
+           if (e.value.isNotEmpty) e.key.toLowerCase(): e.value,
+       },
+       _transport = transport,
+       _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch) {
+    final uri = Uri.tryParse(signedUrl);
+    _sourceHost = uri?.host.toLowerCase() ?? '';
+    _token = uri?.queryParameters['token'] ?? '';
+    _expiresSec = verificationJavrateSignedExpiresSec(signedUrl);
+    _tokenPath = uri?.queryParameters['token_path'] ?? '';
+  }
+
+  final VerificationJavrateAuthConfig config;
+  final Map<String, String> _headers;
+  final Map<String, String> _cookiesByHost;
+  final VerificationJavrateRenewTransport? _transport;
+  final int Function() _nowMs;
+
+  String _sourceHost = '';
+  String _token = '';
+  int _expiresSec = 0;
+  String _tokenPath = '';
+  int _failures = 0;
+  int _nextAttemptMs = 0;
+  bool _stopped = false;
+  Future<bool>? _pending;
+
+  bool get renewable => _token.isNotEmpty && _expiresSec > 0;
+  int get expiresSec => _expiresSec;
+
+  /// Remaining token life in seconds on the player clock
+  /// (diagnosis bucket only, never a credential value).
+  int get remainingSec {
+    if (_expiresSec <= 0) return -1;
+    final diff = config.timeDiffMs;
+    final serverNowMs = _nowMs() - (diff.abs() > 20000 ? diff : 0);
+    return ((_expiresSec * 1000 - serverNowMs) / 1000).round();
+  }
+
+  /// This session's cookie header for exactly [host] — the
+  /// isolation boundary: no other host's cookies, ever.
+  String cookieFor(String host) => _cookiesByHost[host.toLowerCase()] ?? '';
+
+  void absorbSetCookie(String host, Iterable<String> setCookies) {
+    if (host.isEmpty || setCookies.isEmpty) return;
+    final merged = verificationMergeCookieHeader(
+      cookieFor(host),
+      setCookies,
+    );
+    if (merged.isEmpty) {
+      _cookiesByHost.remove(host.toLowerCase());
+    } else {
+      _cookiesByHost[host.toLowerCase()] = merged;
+    }
+  }
+
+  /// Headers for an upstream fetch to [host]: the probed
+  /// snapshot with that host's own cookie only.
+  Map<String, String> headersFor(String host) {
+    final cookie = cookieFor(host);
+    return {
+      for (final e in _headers.entries)
+        if (e.key.toLowerCase() != 'cookie') e.key: e.value,
+      if (cookie.isNotEmpty) 'Cookie': cookie,
+    };
+  }
+
+  bool _belongsToAsset(Uri target) {
+    var scope = _tokenPath;
+    if (scope.startsWith('%2f') || scope.startsWith('%2F')) {
+      try {
+        scope = Uri.decodeComponent(scope);
+      } catch (_) {}
+    }
+    if (scope.isEmpty || !scope.startsWith('/')) {
+      return (target.queryParameters['token'] ?? '').isNotEmpty;
+    }
+    if (target.path.startsWith(scope)) return true;
+    // Date-prefixed asset root: /YYYYMMDD + scope.
+    final date = RegExp(r'^/[0-9]{8}(?=/)').firstMatch(target.path);
+    return date != null &&
+        target.path.startsWith('${date.group(0)}$scope');
+  }
+
+  /// [target] re-authorized with the current token when it
+  /// belongs to this asset; anything else rides unchanged
+  /// (a foreign/ambient address never gains this title's
+  /// credential).
+  String authorize(String target) {
+    if (!renewable) return target;
+    final uri = Uri.tryParse(target);
+    if (uri == null || uri.host.isEmpty) return target;
+    final host = uri.host.toLowerCase();
+    final sameZone =
+        host == _sourceHost ||
+        host == 'avking.xyz' ||
+        host.endsWith('.avking.xyz');
+    if (!sameZone || !_belongsToAsset(uri)) return target;
+    final query = Map<String, String>.of(uri.queryParameters);
+    query['token'] = _token;
+    query['expires'] = '$_expiresSec';
+    if (_tokenPath.isNotEmpty) query['token_path'] = _tokenPath;
+    return uri.replace(queryParameters: query).toString();
+  }
+
+  /// Renew when the token is inside its last seconds (or
+  /// [force] after a segment 401/403 proved it dead).
+  /// Single-flight: concurrent segment fetches share one
+  /// refresh. True when a fresh token is in hand.
+  Future<bool> ensureFresh({bool force = false}) {
+    if (!renewable || _stopped) return Future.value(false);
+    if (!force &&
+        !verificationJavrateNeedsRenewal(
+          expiresSec: _expiresSec,
+          nowMs: _nowMs(),
+          timeDiffMs: config.timeDiffMs,
+        )) {
+      return Future.value(true);
+    }
+    if (_nowMs() < _nextAttemptMs) return Future.value(false);
+    return _pending ??= _renew().whenComplete(() => _pending = null);
+  }
+
+  Future<bool> _renew() async {
+    try {
+      final diff = config.timeDiffMs;
+      final serverNowMs = _nowMs() - (diff.abs() > 20000 ? diff : 0);
+      final timestamp = serverNowMs ~/ 1000;
+      final signature = base64Encode(
+        crypto_lib.Hmac(
+          crypto_lib.sha256,
+          utf8.encode(config.secret),
+        ).convert(
+          utf8.encode('${config.movieId}|$timestamp|${config.sessionId}'),
+        ).bytes,
+      );
+      final player = Uri.parse(config.playerUrl);
+      final endpoint = player.replace(
+        path: '/api/token/generate',
+        query: '',
+        fragment: '',
+      );
+      final body = jsonEncode({
+        'sessionId': config.sessionId,
+        'movieId': config.movieId,
+        'guidId': config.guidId,
+        'apiSecretIssuedAt': config.secretIssuedAt,
+        'timestamp': timestamp,
+        'url': config.playerUrl,
+        'signature': signature,
+      });
+      final headers = {
+        ...headersFor(player.host),
+        'Content-Type': 'application/json',
+        'Referer': config.playerUrl,
+      };
+      final result = await (_transport ?? _defaultTransport)(
+        endpoint,
+        headers,
+        body,
+      );
+      absorbSetCookie(player.host, result.setCookies);
+      if (result.status == 400 || result.status == 403) {
+        // The site refused this session's renewal outright;
+        // retrying only hammers it. Playback continues on
+        // the current token until it dies, then fails
+        // formally instead of looping.
+        _stopped = true;
+        return false;
+      }
+      if (result.status == 429) {
+        _failures++;
+        _nextAttemptMs =
+            _nowMs() +
+            verificationRateLimitDelay(
+              retryAfter: result.retryAfter,
+              attempt: _failures - 1,
+              cap: const Duration(seconds: 30),
+            ).inMilliseconds;
+        return false;
+      }
+      if (result.status < 200 || result.status >= 300) {
+        throw StateError('renew-http-${result.status}');
+      }
+      final decoded = jsonDecode(result.body);
+      final data = decoded is Map ? decoded['data'] : null;
+      if (data is! Map) throw StateError('renew-shape');
+      final token = '${data['token'] ?? ''}';
+      final expires = (data['expires'] as num?)?.toInt() ??
+          int.tryParse('${data['expires'] ?? ''}') ??
+          0;
+      var tokenPath = '${data['tokenPath'] ?? ''}';
+      if (tokenPath.startsWith('%2f') || tokenPath.startsWith('%2F')) {
+        // The refresh answer already percent-encodes the
+        // path; carrying it encoded double-encodes it in
+        // the query and the CDN refuses the segment.
+        try {
+          tokenPath = Uri.decodeComponent(tokenPath);
+        } catch (_) {}
+      }
+      if (token.isEmpty || expires <= 0 || tokenPath.isEmpty) {
+        throw StateError('renew-shape');
+      }
+      _token = token;
+      _expiresSec = expires;
+      _tokenPath = tokenPath;
+      _failures = 0;
+      _nextAttemptMs = 0;
+      return true;
+    } catch (_) {
+      _failures++;
+      final backoffMs = _failures * 3000 > 30000 ? 30000 : _failures * 3000;
+      _nextAttemptMs = _nowMs() + backoffMs;
+      return false;
+    }
+  }
+
+  Future<
+    ({int status, String body, String? retryAfter, List<String> setCookies})
+  >
+  _defaultTransport(Uri url, Map<String, String> headers, String body) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final request = await client.postUrl(url).timeout(
+        const Duration(seconds: 8),
+      );
+      headers.forEach(request.headers.set);
+      request.write(body);
+      final response = await request.close().timeout(
+        const Duration(seconds: 8),
+      );
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(
+        const Duration(seconds: 8),
+      )) {
+        bytes.addAll(chunk);
+        if (bytes.length > 65536) break;
+      }
+      return (
+        status: response.statusCode,
+        body: utf8.decode(bytes, allowMalformed: true),
+        retryAfter: response.headers.value('retry-after'),
+        setCookies: response.headers['set-cookie'] ?? const [],
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
 String verificationFirstSegmentUrl(String playlistBody, String playlistUrl) {
   if (!playlistBody.contains('#EXTM3U')) return '';
   // Master playlist (variant list, .m3u8 or GetAV .txt shaped):
@@ -6905,6 +7410,25 @@ String verificationFetchParseScript(String embedUrl, {int timeoutMs = 0}) {
         }
         signedStreams.push(u);
       }
+      // Player authorization config (javrate): secret + its
+      // issue time + session/movie/guid ids ride to Dart for
+      // the isolated renewal session; never logged there.
+      const authField = (name) => {
+        const m = flat.match(new RegExp(
+          '["\']?' + name + '["\']?\\\\s*[:=]\\\\s*' +
+          '(?:["\']([^"\']*)["\']|(-?\\\\d+(?:\\\\.\\\\d+)?))'));
+        if (!m) return '';
+        return m[1] !== undefined ? m[1] : Number(m[2]);
+      };
+      const javrateAuth = {
+        apiSecret: authField('apiSecret'),
+        apiSecretIssuedAt: authField('apiSecretIssuedAt'),
+        movieId: authField('movieId'),
+        sessionId: authField('sessionId'),
+        guidId: authField('guidId'),
+        timeDiff: authField('timeDiff'),
+        cloudType: authField('cloudType'),
+      };
       window.__dtvFetchResult = JSON.stringify({
         ok: true, status: r.status, finalUrl: r.url, credentials,
         rid: window.__dtvResolveId || 0,
@@ -6914,7 +7438,7 @@ String verificationFetchParseScript(String embedUrl, {int timeoutMs = 0}) {
         challenge: text.includes('Just a moment') ||
           text.includes('challenge-form') || text.includes('cf-turnstile'),
         streams, frames, embeds, packed, playerStreams,
-        olid, olidDeclared, signedStreams,
+        olid, olidDeclared, signedStreams, javrateAuth,
       });
     } catch (e) {
       window.__dtvFetchResult = JSON.stringify({
@@ -7803,7 +8327,32 @@ String verificationGuardScript(HumanVerificationConfig config) {
       return origOpen.apply(this, arguments);
     };
   } catch (e) {}
-  window.open = () => null;
+  // Popup isolation: a new window must never hijack the main
+  // parse (other WebView players refuse window creation
+  // outright; Windows denies popups natively and Android routes
+  // a popup URL back through the navigation allowlist, where an
+  // allowed host would load over the detail/provider page).
+  // window.open is locked non-writable so page script cannot
+  // restore the native opener after the guard runs; blocked
+  // popup hosts post once for diagnosis and the SERVER chain
+  // keeps resolving. Jable keeps its exact old behaviour.
+  const popupReported = new Set();
+  const reportPopup = (url) => {
+    const host = hostOf(url);
+    if (host && !popupReported.has(host)) {
+      popupReported.add(host);
+      post('blocked', {what: 'popup', host: host});
+    }
+  };
+  if (dtvClickPass) {
+    const blockedOpen = (url) => { reportPopup(url); return null; };
+    try {
+      Object.defineProperty(window, 'open', {
+        value: blockedOpen, writable: false, configurable: false});
+    } catch (e) { window.open = blockedOpen; }
+  } else {
+    window.open = () => null;
+  }
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest && e.target.closest('a[href]');
     if (!a) return;
@@ -7825,6 +8374,26 @@ String verificationGuardScript(HumanVerificationConfig config) {
           window.__dtvServerClickGen ===
             (window.__dtvResolveId || 0) &&
           Date.now() - window.__dtvServerClickAt < 5000) return;
+      // New-window anchor: even an allowlisted host must not
+      // open over the detail/provider page and hijack the main
+      // parse (Android loads a popup URL into this same view).
+      // Prevent only the navigation when the click is the
+      // player's own play icon inside such an anchor, so its
+      // handler still runs; otherwise stop the click whole.
+      const target = (a.getAttribute('target') || '').toLowerCase();
+      if (target === '_blank' || target === '_new') {
+        e.preventDefault();
+        if (!(dtvDetailFrames && e.target.closest &&
+            e.target.closest(
+              '.vjs-big-play-button, .jw-icon-display, ' +
+              '.plyr__control--overlaid, [class*=big-play], ' +
+              '[class*=play-button], [class*=play_btn], ' +
+              '[class*=play-icon], video'))) {
+          e.stopPropagation();
+        }
+        reportPopup(a.href);
+        return;
+      }
     }
     if (!ok(a.href)) {
       // Provider page: the play icon may sit inside an
@@ -7848,7 +8417,17 @@ String verificationGuardScript(HumanVerificationConfig config) {
   }, true);
   document.addEventListener('submit', (e) => {
     const f = e.target;
-    if (f && f.action && !ok(f.action)) {
+    if (!f || !f.action) return;
+    // A new-window form submit is a popup however allowlisted
+    // its action host is; the main parse stays where it is.
+    const target = dtvClickPass
+      ? (f.getAttribute('target') || '').toLowerCase() : '';
+    if (target === '_blank' || target === '_new') {
+      e.preventDefault();
+      reportPopup(f.action);
+      return;
+    }
+    if (!ok(f.action)) {
       e.preventDefault();
       post('blocked', {what: 'form', host: hostOf(f.action)});
     }
@@ -9440,21 +10019,30 @@ const _extractStreamJs = r"""
   const seenServerEl = new Set();
   const serverCandEls = document.querySelectorAll(
     '[data-server], [data-embed], [data-id], [data-video], ' +
-    '[data-player], button, a, li, ' +
+    '[data-player], [data-link], .btn-server, .btnst, button, a, li, ' +
     '[class*=server] *, [id*=server] *');
   for (const el of serverCandEls) {
     if (servers.length >= 24) break;
     if (seenServerEl.has(el)) continue;
     seenServerEl.add(el);
     // Prefer the deepest control: a wrapper li/div around an a/button
-    // would double-report the same button.
-    if (!/^(A|BUTTON)$/.test(el.tagName) &&
-        el.querySelector && el.querySelector('a, button')) continue;
+    // (or around the site's own .btn-server/[data-link] control,
+    // which may be a span/div) would double-report the same
+    // button and shadow it in Dart's identity dedupe, leaving
+    // the click on the wrapper instead of the handler element.
+    const ownControl = /^(A|BUTTON)$/.test(el.tagName) ||
+      (el.classList && (el.classList.contains('btn-server') ||
+        el.classList.contains('btnst'))) ||
+      (el.getAttribute && el.getAttribute('data-link'));
+    if (!ownControl && el.querySelector &&
+        el.querySelector('a, button, .btn-server, .btnst, [data-link]')) {
+      continue;
+    }
     const text = clean(el.textContent).slice(0, 40);
     const attrs = {};
     for (const attr of ['data-server','data-embed','data-id',
         'data-video','data-player','data-url','data-src','data-name',
-        'href','title','aria-label']) {
+        'href','title','aria-label','class','id','target','rel']) {
       const v = el.getAttribute && el.getAttribute(attr);
       if (v) attrs[attr] = v.slice(0, 1000);
     }
@@ -9472,11 +10060,33 @@ const _extractStreamJs = r"""
     const container = el.closest &&
       el.closest('[class*=server i], [id*=server i]');
     const inServer = !!container || /server/i.test(classId);
+    // Ad-shaped ancestry/target (Dart re-checks and rejects):
+    // skipped here too so ad fakes cannot fill the 24-row cap
+    // ahead of the real SERVER row.
+    let containerHints = '';
+    let hintNode = el;
+    for (let depth = 0; depth < 4 && hintNode; depth++) {
+      containerHints += ' ' + (hintNode.className || '') + ' ' +
+        (hintNode.id || '');
+      hintNode = hintNode.parentElement;
+    }
+    const adContainer =
+      /(^|[\s_-])(ad|ads|advert|banner|popup|popunder|promo|sponsor|sponsored)([\s_-]|$)/i
+        .test(containerHints);
+    const target = (attrs['target'] || '').toLowerCase();
+    const popupAnchor = (target === '_blank' || target === '_new') &&
+      /^https?:\/\//i.test(attrs['href'] || '');
+    if (adContainer || popupAnchor) continue;
     const label = text.toUpperCase();
     const shortLabel = text.length >= 1 && text.length <= 16 &&
       /^[A-Za-z0-9][A-Za-z0-9 _-]*$/.test(text);
+    const btnServer = /(^|\s)(btn-server|btnst)(\s|$)/
+      .test(el.className || '');
+    const dataLinkToken = /^[A-Za-z0-9+/=_-]{8,512}$/
+      .test((attrs['data-link'] || '').trim());
     const plausible = knownServers.has(label) || !!attrs['data-server'] ||
       (inServer && shortLabel) ||
+      (shortLabel && (btnServer || dataLinkToken)) ||
       (shortLabel && (attrs['data-embed'] || attrs['data-id'] ||
         attrs['data-video'] || attrs['data-player']));
     if (!plausible) continue;
@@ -9493,9 +10103,29 @@ const _extractStreamJs = r"""
     el.dataset.dtvServer = String(servers.length);
     servers.push({
       text, attrs, inServer, selected,
+      className: String(el.className || ''),
+      elementId: String(el.id || ''),
+      target: attrs['target'] || '',
+      adContainer, containerHints,
       index: servers.length,
     });
   }
+  const authField = (name) => {
+    const m = flatHtml.match(new RegExp(
+      '["\']?' + name + '["\']?\\s*[:=]\\s*' +
+      '(?:["\']([^"\']*)["\']|(-?\\d+(?:\\.\\d+)?))'));
+    if (!m) return '';
+    return m[1] !== undefined ? m[1] : Number(m[2]);
+  };
+  const javrateAuth = {
+    apiSecret: authField('apiSecret'),
+    apiSecretIssuedAt: authField('apiSecretIssuedAt'),
+    movieId: authField('movieId'),
+    sessionId: authField('sessionId'),
+    guidId: authField('guidId'),
+    timeDiff: authField('timeDiff'),
+    cloudType: authField('cloudType'),
+  };
   return JSON.stringify({
     challenge: document.title.includes('Just a moment') ||
       !!document.querySelector('#challenge-form, .cf-turnstile'),
@@ -9512,12 +10142,16 @@ const _extractStreamJs = r"""
     playerStreams,
     hlsUrl,
     signedStreams,
+    javrateAuth,
     packed,
     candidates: [...new Set(candidates)].slice(0, 40),
     attrCandidates: [...new Set(attrCandidates)].slice(0, 40),
   });
 })()
 """;
+
+/// Test-visible alias of the detail extraction script.
+const verificationExtractStreamScript = _extractStreamJs;
 
 /// Click exactly one SERVER button: the element the extraction
 /// script tagged `data-dtv-server="<elementIndex>"` and Dart
@@ -10642,21 +11276,34 @@ class VerificationDetailRepository extends AppRepository {
 /// whose segments only answer with the playlist query
 /// propagated (probe-proven; mpv/ffmpeg will not propagate
 /// it, so opening the playlist directly is a guaranteed
-/// segment 403 — Chen log 2026-12-22). Playlists are
-/// rewritten to proxy addresses; every upstream fetch
-/// presents the exact header/cookie set the probe proved,
-/// and playlist Set-Cookie tokens replay to segments.
-/// Loopback only, unguessable path token, public https
-/// upstreams only, closed when the player returns. The
-/// upstream address rides base64url in the proxy query —
-/// device-local, never logged.
+/// segment 403 — Chen log 2026-12-22), and for every signed
+/// playlist with a renewal session: the token dies in
+/// about a minute, so direct mpv playback strands
+/// mid-title, while the proxy renews it in place and mpv's
+/// proxy addresses never change. Playlists are rewritten
+/// to proxy addresses; every upstream fetch presents the
+/// exact header set the probe proved, cookies come from
+/// the authorization session's per-host jar (never another
+/// host's), a 429 is waited out bounded honoring
+/// Retry-After, and a segment 401/403 forces one renewal
+/// and retry. Loopback only, unguessable path token,
+/// public https upstreams only, closed when the player
+/// returns. The upstream address rides base64url in the
+/// proxy query — device-local, never logged.
 class _JavrateHlsProxy {
-  _JavrateHlsProxy(this._headers);
+  _JavrateHlsProxy(this._headers, {VerificationJavrateAuthSession? session})
+    : _session = session;
 
   final Map<String, String> _headers;
+  final VerificationJavrateAuthSession? _session;
   HttpServer? _server;
   String _token = '';
-  String _cookie = '';
+
+  /// Fallback jar when no renewal session exists: still
+  /// per-host, seeded only for the playlist host — the old
+  /// single merged cookie replayed CDN cookies to any
+  /// upstream host the playlist named.
+  final Map<String, String> _cookiesByHost = {};
 
   String get _base => 'http://127.0.0.1:${_server!.port}/$_token';
 
@@ -10665,7 +11312,11 @@ class _JavrateHlsProxy {
 
   Future<String?> start(String playlistUrl) async {
     try {
-      _cookie = _headers['Cookie'] ?? '';
+      final cookie = _headers['Cookie'] ?? '';
+      final host = Uri.tryParse(playlistUrl)?.host.toLowerCase() ?? '';
+      if (cookie.isNotEmpty && host.isNotEmpty) {
+        _cookiesByHost[host] = cookie;
+      }
       _token = List.generate(
         24,
         (_) =>
@@ -10688,6 +11339,38 @@ class _JavrateHlsProxy {
     } catch (_) {}
   }
 
+  Map<String, String> _headersFor(String host) {
+    // Header shape is the one the probe proved; only the
+    // cookie comes from the session's per-host jar.
+    final cookie =
+        _session?.cookieFor(host) ??
+        _cookiesByHost[host.toLowerCase()] ??
+        '';
+    return {
+      for (final e in _headers.entries)
+        if (e.key.toLowerCase() != 'cookie') e.key: e.value,
+      if (cookie.isNotEmpty) 'Cookie': cookie,
+    };
+  }
+
+  void _absorbSetCookie(String host, Iterable<String> setCookies) {
+    final session = _session;
+    if (session != null) {
+      session.absorbSetCookie(host, setCookies);
+      return;
+    }
+    if (host.isEmpty || setCookies.isEmpty) return;
+    final merged = verificationMergeCookieHeader(
+      _cookiesByHost[host.toLowerCase()] ?? '',
+      setCookies,
+    );
+    if (merged.isEmpty) {
+      _cookiesByHost.remove(host.toLowerCase());
+    } else {
+      _cookiesByHost[host.toLowerCase()] = merged;
+    }
+  }
+
   Future<void> _handle(dynamic request) async {
     try {
       final uri = request.uri as Uri;
@@ -10707,76 +11390,106 @@ class _JavrateHlsProxy {
         await request.response.close();
         return;
       }
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 8);
-      try {
-        final upstreamRequest = await client
-            .getUrl(upstreamUri)
-            .timeout(const Duration(seconds: 8));
-        _headers.forEach((name, value) {
-          if (name.toLowerCase() != 'cookie') {
-            upstreamRequest.headers.set(name, value);
-          }
-        });
-        if (_cookie.isNotEmpty) {
-          upstreamRequest.headers.set('Cookie', _cookie);
+      final range = request.headers.value('range');
+      // Bounded upstream attempts: 429 waits (Retry-After,
+      // capped) and one forced renewal after a 401/403;
+      // anything else answers mpv exactly as upstream did.
+      var renewedAfterForbidden = false;
+      for (var attempt = 0; ; attempt++) {
+        final session = _session;
+        var target = upstream;
+        if (session != null) {
+          await session.ensureFresh();
+          target = session.authorize(upstream);
         }
-        final range = request.headers.value('range');
-        if (range != null) upstreamRequest.headers.set('Range', range);
-        final upstreamResponse = await upstreamRequest.close().timeout(
-          const Duration(seconds: 15),
-        );
-        _cookie = verificationMergeCookieHeader(
-          _cookie,
-          upstreamResponse.headers['set-cookie'] ?? const [],
-        );
-        final contentType =
-            upstreamResponse.headers.contentType?.mimeType ?? '';
-        final isPlaylist =
-            contentType.contains('mpegurl') ||
-            upstreamUri.path.toLowerCase().endsWith('.m3u8');
-        request.response.statusCode = upstreamResponse.statusCode;
-        if (isPlaylist &&
-            upstreamResponse.statusCode >= 200 &&
-            upstreamResponse.statusCode < 300) {
-          final bytes = <int>[];
-          await for (final chunk in upstreamResponse.timeout(
+        final targetUri = Uri.parse(target);
+        final client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 8);
+        try {
+          final upstreamRequest = await client
+              .getUrl(targetUri)
+              .timeout(const Duration(seconds: 8));
+          _headersFor(targetUri.host).forEach(upstreamRequest.headers.set);
+          if (range != null) upstreamRequest.headers.set('Range', range);
+          final upstreamResponse = await upstreamRequest.close().timeout(
             const Duration(seconds: 15),
-          )) {
-            bytes.addAll(chunk);
-            if (bytes.length > 1048576) break;
+          );
+          _absorbSetCookie(
+            targetUri.host,
+            upstreamResponse.headers['set-cookie'] ?? const [],
+          );
+          final status = upstreamResponse.statusCode;
+          if (status == 429 && attempt < 2) {
+            final wait = verificationRateLimitDelay(
+              retryAfter: upstreamResponse.headers.value('retry-after'),
+              attempt: attempt,
+            );
+            await upstreamResponse.listen((_) {}).cancel();
+            await Future<void>.delayed(wait);
+            continue;
           }
-          final body = latin1.decode(bytes, allowInvalid: true);
-          final finalUrl = verificationProbeFinalUrl(
-            upstream,
-            upstreamResponse.redirects.map((r) => r.location.toString()),
-          );
-          final rewritten = body.contains('#EXTM3U')
-              ? verificationJavrateRewritePlaylist(body, finalUrl, _proxyUrlFor)
-              : body;
-          request.response.headers.contentType = ContentType(
-            'application',
-            'vnd.apple.mpegurl',
-          );
-          request.response.write(rewritten);
+          if ((status == 401 || status == 403) &&
+              session != null &&
+              !renewedAfterForbidden) {
+            renewedAfterForbidden = true;
+            await upstreamResponse.listen((_) {}).cancel();
+            if (await session.ensureFresh(force: true)) continue;
+            // Renewal refused/failed: fall through and
+            // answer mpv with a fresh fetch's real status
+            // rather than the drained one.
+            continue;
+          }
+          final contentType =
+              upstreamResponse.headers.contentType?.mimeType ?? '';
+          final isPlaylist =
+              contentType.contains('mpegurl') ||
+              targetUri.path.toLowerCase().endsWith('.m3u8');
+          request.response.statusCode = status;
+          if (isPlaylist && status >= 200 && status < 300) {
+            final bytes = <int>[];
+            await for (final chunk in upstreamResponse.timeout(
+              const Duration(seconds: 15),
+            )) {
+              bytes.addAll(chunk);
+              if (bytes.length > 1048576) break;
+            }
+            final body = latin1.decode(bytes, allowInvalid: true);
+            final finalUrl = verificationProbeFinalUrl(
+              target,
+              upstreamResponse.redirects.map((r) => r.location.toString()),
+            );
+            final rewritten = body.contains('#EXTM3U')
+                ? verificationJavrateRewritePlaylist(
+                    body,
+                    finalUrl,
+                    _proxyUrlFor,
+                  )
+                : body;
+            request.response.headers.contentType = ContentType(
+              'application',
+              'vnd.apple.mpegurl',
+            );
+            request.response.write(rewritten);
+            await request.response.close();
+            return;
+          }
+          if (contentType.isNotEmpty) {
+            request.response.headers.set('Content-Type', contentType);
+          }
+          for (final name in const [
+            'content-range',
+            'accept-ranges',
+            'content-length',
+          ]) {
+            final value = upstreamResponse.headers.value(name);
+            if (value != null) request.response.headers.set(name, value);
+          }
+          await request.response.addStream(upstreamResponse);
           await request.response.close();
           return;
+        } finally {
+          client.close(force: true);
         }
-        if (contentType.isNotEmpty) {
-          request.response.headers.set('Content-Type', contentType);
-        }
-        for (final name in const [
-          'content-range',
-          'accept-ranges',
-          'content-length',
-        ]) {
-          final value = upstreamResponse.headers.value(name);
-          if (value != null) request.response.headers.set(name, value);
-        }
-        await request.response.addStream(upstreamResponse);
-        await request.response.close();
-      } finally {
-        client.close(force: true);
       }
     } catch (_) {
       try {
@@ -10897,6 +11610,11 @@ class _HumanVerificationCatalogViewState
   // never ran (Chen log 2026-12-22). Fallback only when
   // the fetch itself produced nothing.
   String? _javrateHeldFetchStream;
+  // Player authorization config captured from this play's
+  // player page (secret + issue time + ids): builds the
+  // isolated renewal session in _openPlayer. Memory only,
+  // cleared every play, never logged.
+  VerificationJavrateAuthConfig? _javrateAuthConfig;
   // Embed lines the guard captured instantly from DOM/fetch/XHR
   // text (a SERVER click's AJAX iframe markup may never become a
   // live iframe before the poll). Strictly filtered on arrival;
@@ -14394,6 +15112,17 @@ class _HumanVerificationCatalogViewState
     // generic scan ranks reference-zone first.
     if (widget.sourceId == 'javrate') {
       final base = '${fetched['finalUrl'] ?? fetched['url'] ?? ''}';
+      // Authorization config from this player page, for the
+      // isolated renewal session; a later line's config
+      // replaces an earlier line's, matching the stream
+      // that line produces. Presence only is ever logged.
+      final authConfig = VerificationJavrateAuthConfig.fromExtracted(
+        fetched['javrateAuth'],
+        base.startsWith('http') ? base : _resolveEmbedUrl,
+      );
+      if (authConfig != null && authConfig.playerUrl.contains('/player/')) {
+        _javrateAuthConfig = authConfig;
+      }
       final signed = verificationJavrateSignedStreams(
         fetched['signedStreams'] is List
             ? fetched['signedStreams'] as List
@@ -14983,6 +15712,7 @@ class _HumanVerificationCatalogViewState
       _serverAjaxPairStream.clear();
       _capturedStreamEmbedReferer = '';
       _javrateHeldFetchStream = null;
+      _javrateAuthConfig = null;
       _getavApiStreams.clear();
       _capturedStream = null;
       _capturedStreamOrigin = '';
@@ -15863,6 +16593,7 @@ class _HumanVerificationCatalogViewState
         if (onDetailPage && data?['servers'] is List) {
           for (final button in verificationServerButtons(
             data!['servers'] as List,
+            sourceId: widget.sourceId,
           )) {
             _authorizeEmbedHosts(
               urls: button.embedUrls,
@@ -17461,11 +18192,21 @@ class _HumanVerificationCatalogViewState
   /// segment, a plain segment GET (a Range: bytes=0-0 probe
   /// earns 416/403 from CDNs that serve mpv's GET), HLS
   /// sniffed from the body not the address shape, and up to
-  /// three master variants tried. A 429 stops probing at
-  /// once — a throttled route is switched, not retried
-  /// harder. Statuses/stage/class only are logged.
+  /// three master variants tried. A 429 is waited out
+  /// bounded (Retry-After honored, capped by the probe
+  /// budget) and retried, never hammered variant after
+  /// variant. With a renewal session, a token inside its
+  /// last seconds is refreshed before probing instead of
+  /// spending the probe on a dying credential, and the
+  /// returned stream carries the fresh token.
+  /// Statuses/stage/class only are logged.
   Future<
-    ({Map<String, String>? headers, List<String> classes, bool proxyRequired})
+    ({
+      Map<String, String>? headers,
+      List<String> classes,
+      bool proxyRequired,
+      String stream,
+    })
   >
   _probeJavrateHeaders(
     String stream,
@@ -17474,10 +18215,19 @@ class _HumanVerificationCatalogViewState
     String cookieHeader = '',
     bool boundStream = false,
     int? variantLimit,
+    VerificationJavrateAuthSession? session,
   }) async {
+    if (session != null && await session.ensureFresh()) {
+      stream = session.authorize(stream);
+    }
     final uri = Uri.tryParse(stream);
     if (uri == null || !uri.hasScheme) {
-      return (headers: null, classes: const ['network'], proxyRequired: false);
+      return (
+        headers: null,
+        classes: const ['network'],
+        proxyRequired: false,
+        stream: stream,
+      );
     }
     final allVariants = verificationJavrateHeaderVariants(
       referer: referer,
@@ -17529,53 +18279,103 @@ class _HumanVerificationCatalogViewState
         // responses set, replayed exactly as the browser
         // and ffmpeg replay it.
         var cookie = variants[i]['Cookie'] ?? '';
-        Map<String, String> currentHeaders() => {
-          ...variants[i],
-          if (cookie.isNotEmpty) 'Cookie': cookie,
-        };
+        final variantHasCookie = variants[i].containsKey('Cookie');
+        // Per-host cookie: this variant's jar entry for the
+        // exact host being fetched. The no-cookie variant
+        // stays bare (cookie-mismatch discriminator), and
+        // one host's Set-Cookie never rides to another.
+        Map<String, String> currentHeaders([String? url]) {
+          final host = Uri.tryParse(url ?? '')?.host ?? '';
+          final hostCookie = !variantHasCookie
+              ? ''
+              : session != null && host.isNotEmpty
+              ? session.cookieFor(host)
+              : host.isEmpty || host == uri.host
+              ? cookie
+              : '';
+          return {
+            for (final e in variants[i].entries)
+              if (e.key != 'Cookie') e.key: e.value,
+            if (hostCookie.isNotEmpty) 'Cookie': hostCookie,
+          };
+        }
         // One GET; returns status, bounded body ('' for a
         // segment, whose body is never pulled), the final
-        // post-redirect address and the content type.
+        // post-redirect address and the content type. A 429
+        // waits bounded (Retry-After honored, never past
+        // the probe budget) and retries the same address
+        // up to twice instead of failing the line at once.
         Future<({int status, String body, String finalUrl, String contentType})>
         fetch(String url, {bool segment = false}) async {
-          final request = await client
-              .getUrl(Uri.parse(url))
-              .timeout(requestTimeout);
-          currentHeaders().forEach(request.headers.set);
-          final response = await request.close().timeout(requestTimeout);
-          cookie = verificationMergeCookieHeader(
-            cookie,
-            response.headers['set-cookie'] ?? const [],
-          );
-          final finalUrl = verificationProbeFinalUrl(
-            url,
-            response.redirects.map((r) => r.location.toString()),
-          );
-          final contentType = response.headers.contentType?.mimeType ?? '';
-          if (segment) {
-            await response.listen((_) {}).cancel();
+          for (var attempt = 0; ; attempt++) {
+            final request = await client
+                .getUrl(Uri.parse(url))
+                .timeout(requestTimeout);
+            currentHeaders(url).forEach(request.headers.set);
+            final response = await request.close().timeout(requestTimeout);
+            final host = Uri.tryParse(url)?.host ?? '';
+            session?.absorbSetCookie(
+              host,
+              response.headers['set-cookie'] ?? const [],
+            );
+            if (host == uri.host) {
+              cookie = verificationMergeCookieHeader(
+                cookie,
+                response.headers['set-cookie'] ?? const [],
+              );
+            }
+            if (response.statusCode == 429 && attempt < 2) {
+              final wait = verificationRateLimitDelay(
+                retryAfter: response.headers.value('retry-after'),
+                attempt: attempt,
+              );
+              await response.listen((_) {}).cancel();
+              if (probeWatch.elapsed + wait > probeBudget) {
+                return (
+                  status: 429,
+                  body: '',
+                  finalUrl: url,
+                  contentType: '',
+                );
+              }
+              _logResolve(
+                'javrate-chain stage=probe result=rate-limit-wait '
+                'attempt=$attempt waitMs=${wait.inMilliseconds} '
+                'streamHost=${uri.host}',
+              );
+              await Future<void>.delayed(wait);
+              continue;
+            }
+            final finalUrl = verificationProbeFinalUrl(
+              url,
+              response.redirects.map((r) => r.location.toString()),
+            );
+            final contentType = response.headers.contentType?.mimeType ?? '';
+            if (segment) {
+              await response.listen((_) {}).cancel();
+              return (
+                status: response.statusCode,
+                body: '',
+                finalUrl: finalUrl,
+                contentType: contentType,
+              );
+            }
+            // Bounded byte read, latin1-decoded: a playlist is
+            // ASCII, and a direct-media or challenge body must
+            // not throw the probe into a masked status=0 the
+            // way utf8 decoding binary bytes did.
+            final bytes = <int>[];
+            await for (final chunk in response.timeout(requestTimeout)) {
+              bytes.addAll(chunk);
+              if (bytes.length > 65536) break;
+            }
             return (
               status: response.statusCode,
-              body: '',
+              body: latin1.decode(bytes, allowInvalid: true),
               finalUrl: finalUrl,
               contentType: contentType,
             );
           }
-          // Bounded byte read, latin1-decoded: a playlist is
-          // ASCII, and a direct-media or challenge body must
-          // not throw the probe into a masked status=0 the
-          // way utf8 decoding binary bytes did.
-          final bytes = <int>[];
-          await for (final chunk in response.timeout(requestTimeout)) {
-            bytes.addAll(chunk);
-            if (bytes.length > 65536) break;
-          }
-          return (
-            status: response.statusCode,
-            body: latin1.decode(bytes, allowInvalid: true),
-            finalUrl: finalUrl,
-            contentType: contentType,
-          );
         }
 
         var accepted = false;
@@ -17742,9 +18542,10 @@ class _HumanVerificationCatalogViewState
             'streamHost=${uri.host}',
           );
           return (
-            headers: currentHeaders(),
+            headers: currentHeaders(stream),
             classes: classes,
             proxyRequired: proxyRequired,
+            stream: stream,
           );
         }
         classes.add(failureClass);
@@ -17753,7 +18554,12 @@ class _HumanVerificationCatalogViewState
     } finally {
       client.close(force: true);
     }
-    return (headers: null, classes: classes, proxyRequired: false);
+    return (
+      headers: null,
+      classes: classes,
+      proxyRequired: false,
+      stream: stream,
+    );
   }
 
   /// Opens the DTV player; false when nothing was opened
@@ -17884,6 +18690,39 @@ class _HumanVerificationCatalogViewState
     }
     var playUrl = stream;
     _JavrateHlsProxy? segmentProxy;
+    // Isolated authorization session for a signed javrate
+    // stream whose player config was captured: its own
+    // per-host cookie jar (stream host + player host,
+    // harvested separately, never merged with the catalog
+    // session) and token renewal for the proxy/probe.
+    VerificationJavrateAuthSession? authSession;
+    if (probeHeaders &&
+        widget.sourceId == 'javrate' &&
+        _javrateAuthConfig != null &&
+        verificationJavrateSignedExpiresSec(stream) > 0) {
+      final config = _javrateAuthConfig!;
+      final playerCookie = await _sessionCookieHeader([config.playerUrl])
+          .timeout(const Duration(seconds: 3), onTimeout: () => '');
+      authSession = VerificationJavrateAuthSession(
+        config: config,
+        headers: verificationJavrateHeaderVariants(
+          referer: referer,
+          userAgent: userAgent,
+          cookieHeader: cookieHeader,
+        ).first,
+        signedUrl: stream,
+        cookiesByHost: {
+          Uri.tryParse(stream)?.host ?? '': cookieHeader,
+          Uri.tryParse(config.playerUrl)?.host ?? '': playerCookie,
+        },
+      );
+      _logResolve(
+        'javrate-chain stage=auth-session result=created '
+        'renewable=${authSession.renewable} '
+        'remainingSec=${authSession.remainingSec} '
+        'streamHost=${Uri.tryParse(stream)?.host ?? ''}',
+      );
+    }
     if (probeHeaders && widget.sourceId == 'javrate') {
       final probed = await _probeJavrateHeaders(
         stream,
@@ -17892,7 +18731,11 @@ class _HumanVerificationCatalogViewState
         cookieHeader: cookieHeader,
         boundStream: boundStream,
         variantLimit: probeVariantLimit,
+        session: authSession,
       );
+      // A pre-probe renewal replaced the dying token.
+      stream = probed.stream;
+      playUrl = stream;
       if (probed.headers == null) {
         final disposition = verificationJavrateProbeDisposition(
           bound: boundStream,
@@ -17926,13 +18769,16 @@ class _HumanVerificationCatalogViewState
         ).first;
       } else {
         headers = probed.headers!;
-        if (probed.proxyRequired) {
+        if (probed.proxyRequired ||
+            (authSession != null && authSession.renewable)) {
           // Segment only answered with the playlist query
-          // propagated: mpv opening the playlist directly
-          // would 403 on the first segment, so playback
-          // goes through the loopback segment proxy with
-          // the probed header/cookie set.
-          segmentProxy = _JavrateHlsProxy(headers);
+          // propagated, or the signed token dies in about
+          // a minute: either way mpv opening the playlist
+          // directly strands mid-title, so playback goes
+          // through the loopback segment proxy with the
+          // probed header set and the renewal session
+          // refreshing the token in place.
+          segmentProxy = _JavrateHlsProxy(headers, session: authSession);
           final proxyUrl = await segmentProxy.start(stream);
           _logResolve(
             'javrate-chain stage=segment-proxy '

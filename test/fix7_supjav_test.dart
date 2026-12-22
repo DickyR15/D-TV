@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
+import 'package:hgtv/supjav_verification.dart';
 
 // Chen 2026-12-22: supjav 播放解析失敗（線路逾時）even after
 // the OLID jump was queued. Root causes fixed here:
@@ -260,6 +261,216 @@ void main() {
           maxAttempts: 10,
         ),
         isFalse,
+      );
+    });
+  });
+
+  // Reference structure (fekilooo/javbrowser, no license — facts
+  // only): the real supjav SERVER control is .btn-server[data-link]
+  // populating the player iframe, window creation is refused, and
+  // advertisements cannot replace the main page. Gaps closed here:
+  // a known label alone (ad overlay wearing "EVS") was accepted and
+  // shadowed the real button, [data-link]/.btn-server non-anchor
+  // controls were never harvested, and target=_blank anchors/forms
+  // (even to allowlisted hosts) could open over the main parse.
+  group('fix7 supjav SERVER detection vs ad fakes', () {
+    Map<String, Object?> row(
+      String text, {
+      Map<String, String> attrs = const {},
+      bool inServer = false,
+      String className = '',
+      bool adContainer = false,
+      String containerHints = '',
+      int index = 0,
+    }) => {
+      'text': text,
+      'attrs': attrs,
+      'inServer': inServer,
+      'selected': false,
+      'className': className,
+      'adContainer': adContainer,
+      'containerHints': containerHints,
+      'index': index,
+    };
+
+    test('real btn-server[data-link] row accepted, fake EVS rejected', () {
+      final buttons = verificationServerButtons([
+        // Ad overlay wearing the selected server's label,
+        // ahead of the real row: must not shadow its identity.
+        row(
+          'EVS',
+          attrs: {'href': 'https://ads.example/click', 'target': '_blank'},
+          index: 0,
+        ),
+        row(
+          'EVS',
+          attrs: {'data-link': token},
+          inServer: true,
+          className: 'btn-server active',
+          index: 1,
+        ),
+        row(
+          'VAS',
+          attrs: {'data-link': token},
+          className: 'btn-server',
+          index: 2,
+        ),
+      ], sourceId: 'supjav');
+      expect(buttons.map((b) => b.name), ['EVS', 'VAS']);
+      expect(buttons.map((b) => b.elementIndex), [1, 2]);
+      expect(buttons.first.dataLink, token);
+    });
+
+    test('known label needs corroboration on supjav', () {
+      // Bare label, no container/class/data: not a server.
+      expect(
+        verificationServerButtons([row('VOE')], sourceId: 'supjav'),
+        isEmpty,
+      );
+      // Container, btnst class, or token each corroborate.
+      for (final r in [
+        row('VOE', inServer: true),
+        row('VOE', className: 'btnst'),
+        row('VOE', attrs: {'data-link': token}),
+      ]) {
+        expect(
+          verificationServerButtons([r], sourceId: 'supjav').single.name,
+          'VOE',
+        );
+      }
+      // Generic sources keep the old label acceptance.
+      expect(verificationServerButtons([row('VOE')]).single.name, 'VOE');
+    });
+
+    test('malformed data-link and ad shapes reject outright', () {
+      final fakes = [
+        // data-link as URL / ad address / free text.
+        row(
+          'ST',
+          attrs: {'data-link': 'https://go.mayzaent.example/embed/1'},
+          inServer: true,
+          className: 'btn-server',
+        ),
+        row(
+          'ST',
+          attrs: {'data-link': 'click here now'},
+          inServer: true,
+          className: 'btn-server',
+        ),
+        // Ad container ancestry, sponsored rel, ad-host href.
+        row(
+          'ST',
+          attrs: {'data-link': token},
+          inServer: true,
+          className: 'btn-server',
+          adContainer: true,
+        ),
+        row(
+          'ST',
+          attrs: {'data-link': token, 'rel': 'sponsored noopener'},
+          inServer: true,
+          className: 'btn-server',
+        ),
+        row(
+          'ST',
+          attrs: {'data-link': token, 'href': 'https://upload18.example/login'},
+          inServer: true,
+          className: 'btn-server',
+        ),
+        row(
+          '廣告 ST',
+          attrs: {'data-link': token},
+          inServer: true,
+          className: 'btn-server',
+        ),
+      ];
+      for (final fake in fakes) {
+        expect(
+          verificationServerButtons([fake], sourceId: 'supjav'),
+          isEmpty,
+          reason: '$fake',
+        );
+      }
+      expect(verificationSupjavDataLinkToken(token), isTrue);
+      expect(verificationSupjavDataLinkToken('https://x.example/'), isFalse);
+      expect(verificationSupjavDataLinkToken('short'), isFalse);
+    });
+
+    test('unknown label only as corroborated token control', () {
+      // Future server shape: btn-server + token.
+      expect(
+        verificationServerButtons([
+          row('XYZ', attrs: {'data-link': token}, className: 'btn-server'),
+        ], sourceId: 'supjav').single.name,
+        'XYZ',
+      );
+      // Bare short tab in a server container: not a server.
+      expect(
+        verificationServerButtons([
+          row('HD', inServer: true),
+        ], sourceId: 'supjav'),
+        isEmpty,
+      );
+      // Token without container/class: not corroborated.
+      expect(
+        verificationServerButtons([
+          row('XYZ', attrs: {'data-link': token}),
+        ], sourceId: 'supjav'),
+        isEmpty,
+      );
+    });
+
+    test('extraction harvests data-link controls, skips ad rows', () {
+      final script = verificationExtractStreamScript;
+      expect(script, contains('[data-link], .btn-server, .btnst'));
+      expect(script, contains('adContainer'));
+      expect(script, contains('popupAnchor'));
+      expect(script, contains('containerHints'));
+    });
+  });
+
+  group('fix7 supjav popup isolation', () {
+    test('guard locks window.open and blocks new-window nav', () {
+      final script = verificationGuardScript(
+        humanVerificationConfigs['supjav']!,
+      );
+      expect(script, contains('Object.defineProperty(window, \'open\''));
+      expect(script, contains('writable: false, configurable: false'));
+      expect(script, contains("what: 'popup'"));
+      expect(script, contains("target === '_blank'"));
+      // Play icon inside a new-window ad anchor: navigation
+      // prevented, handler not stopped (click-play-pass shape).
+      expect(script, contains('click-play-pass'));
+      // SERVER/javascript controls still pass capture phase.
+      expect(script, contains('data-dtv-server'));
+    });
+
+    test('jable guard keeps exact old popup behaviour', () {
+      final script = verificationGuardScript(
+        humanVerificationConfigs['jable']!,
+      );
+      expect(script, contains('const dtvClickPass = false;'));
+      expect(script, contains('window.open = () => null;'));
+    });
+
+    test('ad host rejection does not authorize or become a line', () {
+      final config = humanVerificationConfigs['supjav']!;
+      for (final url in [
+        'https://go.mayzaent.example/embed/1',
+        'https://upload18.example/login',
+      ]) {
+        expect(verificationNavigationAllowed(config, url), isFalse);
+        expect(verificationIsEmbedLine(config, url), isFalse);
+        expect(verificationDetailNavigationAllowed(config, url), isFalse);
+      }
+      // The detail page itself stays navigable: rejecting the
+      // ad popup leaves the SERVER chain on the detail page.
+      expect(
+        verificationDetailNavigationAllowed(
+          config,
+          'https://supjav.com/zh/123456.html',
+        ),
+        isTrue,
       );
     });
   });
