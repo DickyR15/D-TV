@@ -270,7 +270,23 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		}
 		cached = kept
 	}
-	if len(cached) > 1 && !force {
+	if source == sourceShise && len(cached) > 0 && !force {
+		// A menu persisted by the build that chipped every nav
+		// entry (AI視頻 and subcategories included) must not
+		// resurrect those chips (Chen iOS 2026-12-23): reduce
+		// it to 全部 plus the six mains in order, keeping the
+		// recorded site segments. A menu with no main at all
+		// falls through to a fresh navigation read; an exact
+		// 全部-only menu is the legitimate root-only catalog.
+		if len(cached) == 1 {
+			return cached, nil
+		}
+		if sanitized := sanitizeShiseCategories(cached); len(sanitized) > 1 {
+			rememberShiseMainSegments(sanitized)
+			return sanitized, nil
+		}
+	}
+	if len(cached) > 1 && !force && source != sourceShise {
 		return cached, nil
 	}
 	d := engine.downloader
@@ -312,9 +328,9 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 	case sourceHanxiaoquan:
 		all = append(all, d.fetchHanxiaoquanCategories()...)
 	case sourceShise:
-		// Chips are the site navigation's own video categories
-		// in site order (provider_shise.go); 全部 (prepended
-		// above) is the /videos root listing.
+		// Chips are the six main categories in Chen's order
+		// with site-read segments (provider_shise.go); 全部
+		// (prepended above) is the /videos root listing.
 		var categories []nativeCategory
 		categories, err = d.fetchShiseCategories(ctx)
 		if err == nil {

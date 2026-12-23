@@ -1843,10 +1843,54 @@ class NativeRepository extends AppRepository {
   // fetched automatically and the old image can never
   // impersonate the new catalog. Jable keeps the id-only key
   // (device-verified normal).
-  String _coverCacheKey(Drama drama) =>
-      coverUrlKeyedSources.contains(drama.source)
-      ? '${drama.stableId}\u0000${drama.cover.trim()}'
-      : drama.stableId;
+  String _coverCacheKey(Drama drama) {
+    final base = coverUrlKeyedSources.contains(drama.source)
+        ? '${drama.stableId}\u0000${drama.cover.trim()}'
+        : drama.stableId;
+    // A WebView-captured poster is a different image source
+    // than the cover address: key it separately so neither
+    // paints the other's file.
+    return drama.coverData.isEmpty
+        ? base
+        : '$base\u0000data:${drama.coverDataKey}';
+  }
+
+  /// Poster bytes captured inside the verified WebView
+  /// (GetAV site-hosted covers): write them to a session
+  /// file and serve that, instead of re-downloading the
+  /// same address natively outside the WebView
+  /// session/fingerprint, where the site challenges it and
+  /// every 無碼 card stayed blank on iOS (Chen 2026-12-23).
+  /// Strict shape only (bounded base64 JPEG); anything else
+  /// falls through to the normal cover download.
+  Future<String?> _coverDataPath(Drama drama, String key) async {
+    final data = drama.coverData.trim();
+    if (data.isEmpty || data.length > 240000) return null;
+    List<int> bytes;
+    try {
+      bytes = base64Decode(data);
+    } catch (_) {
+      return null;
+    }
+    if (bytes.length < 1024 ||
+        bytes.length > 180000 ||
+        bytes[0] != 0xFF ||
+        bytes[1] != 0xD8) {
+      return null;
+    }
+    final digest = Object.hash(drama.stableId, drama.coverDataKey);
+    final dir = Directory(
+      path.join(Directory.systemTemp.path, 'dtv-cover-data'),
+    );
+    await dir.create(recursive: true);
+    final file = File(
+      path.join(dir.path, '${digest.toUnsigned(32).toRadixString(16)}.jpg'),
+    );
+    if (!await file.exists() || await file.length() != bytes.length) {
+      await file.writeAsBytes(bytes, flush: true);
+    }
+    return _rememberCover(key, file.path);
+  }
 
   @override
   bool coverCached(Drama drama) =>
@@ -1875,6 +1919,11 @@ class NativeRepository extends AppRepository {
       _authorize(drama.source);
       if (await File(known).exists()) return known;
       _coverPaths.remove(key);
+    }
+    if (drama.coverData.isNotEmpty) {
+      _authorize(drama.source);
+      final captured = await _coverDataPath(drama, key);
+      if (captured != null) return captured;
     }
     final epoch = access?.profileEpoch;
     final result = await _call({

@@ -27,13 +27,15 @@ package core
 //     (quality in the /<height>.m3u8 filename).
 //
 // Categories are read from the site's own navigation at
-// runtime (names and order exactly as the site shows them),
-// never guessed: the /videos root is the 全部 catalog and
-// every other /videos/<segment> nav entry becomes a chip.
-// Photo/novel/comic sections are not video listings and are
-// never offered. Subcategory links harvested from listing
-// pages (tag-/series-/category-/type- segments that are not
-// main categories) live in 排序與篩選， never as chips.
+// runtime, never guessed: the /videos root is the 全部
+// catalog and exactly six main categories chip, in Chen's
+// iOS order (2026-12-23): 中文AV/日本AV/模特私拍/業餘拍攝/
+// 情色電影/其他影片. AI視頻 is not offered at all — neither
+// its chip nor the subcategories under it. Every other
+// /videos/<segment> entry under a main category is that
+// category's subcategory, in site order, and lives in
+// 排序與篩選， never as a chip. Photo/novel/comic sections
+// are not video listings and are never offered.
 
 import (
 	"context"
@@ -119,44 +121,123 @@ var shiseNavJunkNames = map[string]bool{
 	"搜索": true, "我的": true, "收藏": true, "歷史": true,
 	"历史": true, "下載": true, "下载": true, "廣告": true,
 	"广告": true, "全部": true, "全部影片": true, "全部视频": true,
+	"分類": true, "分类": true, "影片分類": true, "视频分类": true,
 }
 
-// parseShiseNavCategories extracts the video categories from
-// site navigation HTML in document order: anchors to
-// /videos/<segment> listings on the site's own host. The
-// /videos root is reported separately (it is the 全部 catalog,
-// never a duplicate chip). Nav/header regions are preferred
-// when they yield categories, so listing-page section headings
-// and footer links cannot invent chips.
-func parseShiseNavCategories(body string) (categories []nativeCategory, foundRoot bool) {
-	regions := shiseNavRegionPattern.FindAllString(body, -1)
-	if len(regions) > 0 {
-		for _, region := range regions {
-			cats, root := parseShiseNavAnchors(region)
-			categories = append(categories, cats...)
-			foundRoot = foundRoot || root
-		}
-		// Deduplicate across regions, first occurrence wins.
-		seen := map[string]bool{}
-		kept := categories[:0]
-		for _, cat := range categories {
-			if seen[cat.ID] {
-				continue
-			}
-			seen[cat.ID] = true
-			kept = append(kept, cat)
-		}
-		categories = kept
-		if len(categories) > 0 || foundRoot {
-			return categories, foundRoot
+// The six main categories Chen specified on iOS (2026-12-23),
+// in chip order. Segments are read from the site's own links
+// at runtime; only the names/order are fixed here.
+var shiseMainCategories = []string{
+	"中文AV", "日本AV", "模特私拍", "業餘拍攝", "情色電影", "其他影片",
+}
+
+// Site label spellings for the six mains (simplified forms the
+// site may serve), mapped to the main index. Display always
+// uses Chen's names above.
+var shiseMainAliases = map[string]int{
+	"中文AV": 0, "中國AV": 0, "中国AV": 0,
+	"日本AV": 1,
+	"模特私拍": 2, "模特兒私拍": 2,
+	"業餘拍攝": 3, "业余拍摄": 3,
+	"情色電影": 4, "情色电影": 4,
+	"其他影片": 5, "其他視頻": 5, "其他视频": 5,
+}
+
+// AI sections are not offered (Chen: AI視頻不加入）: the section
+// header and every subcategory under it stay out of the chips
+// and the panel alike.
+var shiseExcludedSections = map[string]bool{
+	"AI視頻": true, "AI视频": true, "AI影片": true,
+	"AI短劇": true, "AI短剧": true,
+}
+
+var shiseNavCountPattern = regexp.MustCompile(`\s*[（(]\s*\d+\s*[)）]\s*$`)
+
+// cleanShiseNavName strips markup noise and a trailing
+// "(1234)" work count from a navigation label.
+func cleanShiseNavName(raw string) string {
+	name := adultClean(av123TagStripPattern.ReplaceAllString(raw, " "))
+	return strings.TrimSpace(shiseNavCountPattern.ReplaceAllString(name, ""))
+}
+
+func compactShiseNavName(name string) string {
+	return strings.ReplaceAll(name, " ", "")
+}
+
+type shiseNavAnchor struct {
+	segment string
+	name    string
+}
+
+// shiseMenu is one parsed site menu: the six mains (segment
+// per main index, "" when the site did not list it), each
+// main's subcategories in site order, unassigned options, and
+// the excluded AI section's segments.
+type shiseMenu struct {
+	mainSegments [6]string
+	subs         [6][]catalogFilterOption
+	generic      []catalogFilterOption
+	excluded     map[string]bool
+	foundRoot    bool
+}
+
+func (menu shiseMenu) mains() []nativeCategory {
+	var categories []nativeCategory
+	for index, segment := range menu.mainSegments {
+		if segment != "" {
+			categories = append(categories, nativeCategory{
+				ID: segment, Name: shiseMainCategories[index],
+			})
 		}
 	}
-	return parseShiseNavAnchors(body)
+	return categories
 }
 
-func parseShiseNavAnchors(body string) ([]nativeCategory, bool) {
-	var categories []nativeCategory
-	seen := map[string]bool{}
+func (menu shiseMenu) mainIndex(segment string) int {
+	for index, main := range menu.mainSegments {
+		if main != "" && main == segment {
+			return index
+		}
+	}
+	return -1
+}
+
+// parseShiseMenu extracts the menu from site navigation HTML.
+// Nav/header regions are preferred when they contain a main
+// category, so listing-page section headings and footer links
+// cannot invent categories; a sidebar menu outside nav/header
+// (with only a root link in the header) falls back to the
+// whole document. Anchors are read in document order: a main
+// category header owns the subcategory entries that follow it
+// until the next main (or excluded AI) header.
+func parseShiseMenu(body string) shiseMenu {
+	if regions := shiseNavRegionPattern.FindAllString(body, -1); len(regions) > 0 {
+		var anchors []shiseNavAnchor
+		foundRoot := false
+		for _, region := range regions {
+			regionAnchors, root := parseShiseNavAnchors(region)
+			anchors = append(anchors, regionAnchors...)
+			foundRoot = foundRoot || root
+		}
+		menu := buildShiseMenu(anchors, foundRoot)
+		if len(menu.mains()) > 0 {
+			return menu
+		}
+	}
+	anchors, foundRoot := parseShiseNavAnchors(body)
+	return buildShiseMenu(anchors, foundRoot)
+}
+
+// parseShiseNavCategories keeps the chip view of the menu:
+// the six mains in Chen's order, plus whether the /videos
+// root （全部 catalog) was present.
+func parseShiseNavCategories(body string) ([]nativeCategory, bool) {
+	menu := parseShiseMenu(body)
+	return menu.mains(), menu.foundRoot
+}
+
+func parseShiseNavAnchors(body string) ([]shiseNavAnchor, bool) {
+	var anchors []shiseNavAnchor
 	foundRoot := false
 	for _, m := range av123AnchorPattern.FindAllStringSubmatch(body, -1) {
 		href := strings.TrimSpace(adultAttribute("<a "+m[1]+">", "href"))
@@ -174,76 +255,183 @@ func parseShiseNavAnchors(body string) ([]nativeCategory, bool) {
 		if pathMatch == nil {
 			continue
 		}
-		name := adultClean(av123TagStripPattern.ReplaceAllString(m[2], " "))
-		if name == "" || len([]rune(name)) > 16 || shiseNavJunkNames[name] {
+		segment := pathMatch[1]
+		if segment == "" {
+			// The /videos root is the 全部 catalog, whatever
+			// label （全部影片/成人影片/…) the site gives it.
+			foundRoot = true
+			continue
+		}
+		if !validShiseSegment(segment) {
+			continue
+		}
+		name := cleanShiseNavName(m[2])
+		if name == "" || len([]rune(name)) > 24 {
 			continue
 		}
 		if _, err := strconv.Atoi(name); err == nil {
 			continue
 		}
-		segment := pathMatch[1]
-		if segment == "" {
-			foundRoot = true
-			continue
-		}
-		if !validShiseSegment(segment) || seen[segment] {
-			continue
-		}
-		seen[segment] = true
-		categories = append(categories, nativeCategory{ID: segment, Name: name})
-		if len(categories) >= 24 {
+		anchors = append(anchors, shiseNavAnchor{segment: segment, name: name})
+		if len(anchors) >= 400 {
 			break
 		}
 	}
-	return categories, foundRoot
+	return anchors, foundRoot
 }
 
-// Subcategory options harvested from listing pages: segment ->
-// site label. The panel reads this cache; a selection is also
-// accepted by shape alone so a stored pick survives a restart
-// before the next harvest.
-var (
-	shiseSubMu    sync.Mutex
-	shiseSubCache []catalogFilterOption
-	shiseMainSegs = map[string]bool{}
-)
-
-var shiseSubPrefixes = []string{"tag-", "series-", "category-", "type-", "genre-"}
-
-// harvestShiseSubcategories records subcategory links from a
-// listing/home page: /videos/<segment> anchors with a known
-// subcategory prefix that are not main categories. Main
-// category segments learned from the nav are excluded so a
-// chip can never reappear as a filter option.
-func harvestShiseSubcategories(body string) {
-	shiseSubMu.Lock()
-	main := shiseMainSegs
-	shiseSubMu.Unlock()
+func buildShiseMenu(anchors []shiseNavAnchor, foundRoot bool) shiseMenu {
+	menu := shiseMenu{excluded: map[string]bool{}, foundRoot: foundRoot}
 	seen := map[string]bool{}
-	var options []catalogFilterOption
-	for _, m := range av123AnchorPattern.FindAllStringSubmatch(body, -1) {
-		href := strings.TrimSpace(adultAttribute("<a "+m[1]+">", "href"))
-		parsed, err := url.Parse(href)
-		if err != nil || parsed.User != nil {
+	// current: -2 before any section header, -1 inside the
+	// excluded AI section, otherwise the owning main index.
+	current := -2
+	for _, anchor := range anchors {
+		compact := compactShiseNavName(anchor.name)
+		if index, isMain := shiseMainAliases[compact]; isMain {
+			current = index
+			if menu.mainSegments[index] == "" && !seen[anchor.segment] {
+				menu.mainSegments[index] = anchor.segment
+				seen[anchor.segment] = true
+			}
 			continue
 		}
-		if parsed.Host != "" {
-			host := strings.ToLower(parsed.Hostname())
-			if host != "shise.me" && !strings.HasSuffix(host, ".shise.me") {
-				continue
+		if shiseExcludedSections[compact] {
+			current = -1
+			menu.excluded[anchor.segment] = true
+			seen[anchor.segment] = true
+			continue
+		}
+		if shiseNavJunkNames[compact] || seen[anchor.segment] {
+			continue
+		}
+		seen[anchor.segment] = true
+		option := catalogFilterOption{ID: anchor.segment, Name: anchor.name}
+		switch {
+		case current >= 0:
+			if len(menu.subs[current]) < 60 {
+				menu.subs[current] = append(menu.subs[current], option)
+			}
+		case current == -1:
+			menu.excluded[anchor.segment] = true
+		default:
+			// Before any section header only prefixed
+			// subcategory shapes are kept; anything else is
+			// site chrome or a content rail, not a menu entry.
+			for _, prefix := range shiseSubPrefixes {
+				if strings.HasPrefix(anchor.segment, prefix) &&
+					len(menu.generic) < 60 {
+					menu.generic = append(menu.generic, option)
+					break
+				}
 			}
 		}
-		pathMatch := shiseListingPathPat.FindStringSubmatch(parsed.Path)
-		if pathMatch == nil {
-			continue
+	}
+	return menu
+}
+
+// The harvested menu, shared by the category chips and the
+// 排序與篩選 panel. A stored subcategory pick is also accepted
+// by shape alone so it survives a restart before the next
+// harvest, unless the harvest knows it is a main or an
+// excluded AI segment.
+var (
+	shiseSubMu       sync.Mutex
+	shiseMenuCache   shiseMenu
+	shiseMenuCached  bool
+	shiseSubPrefixes = []string{"tag-", "series-", "category-", "type-", "genre-"}
+)
+
+// mergeShiseMenu folds a fresh parse into the cache: main
+// segments and excluded segments always refresh; a main's
+// subcategory list is replaced only by a parse at least as
+// complete, so a truncated mobile menu cannot shrink the
+// panel a fuller page already harvested.
+func mergeShiseMenu(parsed shiseMenu) {
+	shiseSubMu.Lock()
+	defer shiseSubMu.Unlock()
+	if !shiseMenuCached {
+		shiseMenuCache = shiseMenu{excluded: map[string]bool{}}
+		shiseMenuCached = true
+	}
+	for index, segment := range parsed.mainSegments {
+		if segment != "" {
+			shiseMenuCache.mainSegments[index] = segment
 		}
-		segment := pathMatch[1]
-		if !validShiseSegment(segment) || main[segment] || seen[segment] {
+	}
+	for index := range parsed.subs {
+		if len(parsed.subs[index]) >= len(shiseMenuCache.subs[index]) &&
+			len(parsed.subs[index]) > 0 {
+			shiseMenuCache.subs[index] = parsed.subs[index]
+		}
+	}
+	if len(parsed.generic) >= len(shiseMenuCache.generic) &&
+		len(parsed.generic) > 0 {
+		shiseMenuCache.generic = parsed.generic
+	}
+	for segment := range parsed.excluded {
+		shiseMenuCache.excluded[segment] = true
+	}
+	shiseMenuCache.foundRoot = shiseMenuCache.foundRoot || parsed.foundRoot
+}
+
+func cachedShiseMenu() shiseMenu {
+	shiseSubMu.Lock()
+	defer shiseSubMu.Unlock()
+	return shiseMenuCache
+}
+
+// harvestShiseSubcategories records the menu from a home or
+// listing page (the navigation is on every page, so this also
+// restores the panel after a restart with cached chips). When
+// the navigation carries no subcategories for the category
+// being browsed, prefixed subcategory links elsewhere on the
+// page (tag-/series-/category-/type- segments that are not
+// mains, excluded, or another main's known subcategory) fill
+// that main's group in document order — the pre-2026-12-23
+// harvest, kept as fallback only so content tag links never
+// append out of order behind a complete navigation list.
+func harvestShiseSubcategories(body, currentSegment string) {
+	parsed := parseShiseMenu(body)
+	mergeShiseMenu(parsed)
+	menu := cachedShiseMenu()
+	currentMain := menu.mainIndex(currentSegment)
+	// Fallback target: the browsed main when its group is still
+	// empty, or the generic group when no main was parsed at
+	// all (the old whole-page harvest).
+	targetMain := -1
+	switch {
+	case currentMain >= 0 && len(menu.subs[currentMain]) == 0:
+		targetMain = currentMain
+	case currentSegment == "" && len(menu.mains()) == 0 &&
+		len(menu.generic) == 0:
+		targetMain = -2
+	default:
+		return
+	}
+	known := map[string]bool{}
+	for _, segment := range menu.mainSegments {
+		known[segment] = true
+	}
+	for segment := range menu.excluded {
+		known[segment] = true
+	}
+	for index := range menu.subs {
+		for _, option := range menu.subs[index] {
+			known[option.ID] = true
+		}
+	}
+	for _, option := range menu.generic {
+		known[option.ID] = true
+	}
+	var options []catalogFilterOption
+	for _, anchor := range mustShiseAnchors(body) {
+		if known[anchor.segment] || shiseNavJunkNames[compactShiseNavName(anchor.name)] {
 			continue
 		}
 		prefixed := false
 		for _, prefix := range shiseSubPrefixes {
-			if strings.HasPrefix(segment, prefix) {
+			if strings.HasPrefix(anchor.segment, prefix) {
 				prefixed = true
 				break
 			}
@@ -251,12 +439,10 @@ func harvestShiseSubcategories(body string) {
 		if !prefixed {
 			continue
 		}
-		name := adultClean(av123TagStripPattern.ReplaceAllString(m[2], " "))
-		if name == "" || len([]rune(name)) > 24 || shiseNavJunkNames[name] {
-			continue
-		}
-		seen[segment] = true
-		options = append(options, catalogFilterOption{ID: segment, Name: name})
+		known[anchor.segment] = true
+		options = append(options, catalogFilterOption{
+			ID: anchor.segment, Name: anchor.name,
+		})
 		if len(options) >= 60 {
 			break
 		}
@@ -265,33 +451,136 @@ func harvestShiseSubcategories(body string) {
 		return
 	}
 	shiseSubMu.Lock()
-	shiseSubCache = options
-	shiseSubMu.Unlock()
+	defer shiseSubMu.Unlock()
+	if targetMain >= 0 {
+		if len(shiseMenuCache.subs[targetMain]) == 0 {
+			shiseMenuCache.subs[targetMain] = options
+		}
+	} else if len(shiseMenuCache.generic) == 0 {
+		shiseMenuCache.generic = options
+	}
 }
 
-// shiseFilterGroups offers the harvested subcategories in
-// 排序與篩選 (never chips). No site sort parameter is
-// evidenced for this template, so no sort group is invented;
-// the generic local sort still applies.
-func shiseFilterGroups() []catalogFilterGroup {
-	shiseSubMu.Lock()
-	options := append([]catalogFilterOption{}, shiseSubCache...)
-	shiseSubMu.Unlock()
-	if len(options) == 0 {
+func mustShiseAnchors(body string) []shiseNavAnchor {
+	anchors, _ := parseShiseNavAnchors(body)
+	return anchors
+}
+
+// shiseFilterGroups offers the subcategories in 排序與篩選
+// (never chips), grouped under their main category in Chen's
+// order with options in site order: a main chip offers only
+// its own group, 全部 offers every group (sex8zy pattern), and
+// a stored subcategory category offers its parent group. No
+// site sort parameter is evidenced for this template, so no
+// sort group is invented; the generic local sort still applies.
+func shiseFilterGroups(category string) []catalogFilterGroup {
+	menu := cachedShiseMenu()
+	groupFor := func(index int) (catalogFilterGroup, bool) {
+		if len(menu.subs[index]) == 0 {
+			return catalogFilterGroup{}, false
+		}
+		group := catalogFilterGroup{
+			ID:   "sub-" + strconv.Itoa(index),
+			Name: shiseMainCategories[index] + "子分類",
+			Options: []catalogFilterOption{
+				{ID: "", Name: "全部"},
+			},
+		}
+		group.Options = append(group.Options, menu.subs[index]...)
+		return group, true
+	}
+	if index := menu.mainIndex(category); index >= 0 {
+		if group, ok := groupFor(index); ok {
+			return []catalogFilterGroup{group}
+		}
 		return nil
 	}
-	group := catalogFilterGroup{ID: "sub", Name: "子分類",
-		Options: []catalogFilterOption{{ID: "", Name: "全部"}}}
-	group.Options = append(group.Options, options...)
-	return []catalogFilterGroup{group}
+	if category != "" {
+		for index := range menu.subs {
+			for _, option := range menu.subs[index] {
+				if option.ID == category {
+					if group, ok := groupFor(index); ok {
+						return []catalogFilterGroup{group}
+					}
+					return nil
+				}
+			}
+		}
+	}
+	var groups []catalogFilterGroup
+	for index := range shiseMainCategories {
+		if group, ok := groupFor(index); ok {
+			groups = append(groups, group)
+		}
+	}
+	if len(menu.generic) > 0 {
+		group := catalogFilterGroup{ID: "sub", Name: "子分類",
+			Options: []catalogFilterOption{{ID: "", Name: "全部"}}}
+		group.Options = append(group.Options, menu.generic...)
+		groups = append(groups, group)
+	}
+	return groups
+}
+
+// shiseKnownNonSubcategory reports segments the harvest knows
+// must never load as a subcategory pick: a main category (its
+// chip already loads it) or an excluded AI segment.
+func shiseKnownNonSubcategory(segment string) bool {
+	menu := cachedShiseMenu()
+	return menu.mainIndex(segment) >= 0 || menu.excluded[segment]
 }
 
 func shiseSubcategorySelection(filters map[string]string) string {
+	for index := range shiseMainCategories {
+		segment := strings.TrimSpace(filters["sub-"+strconv.Itoa(index)])
+		if validShiseSegment(segment) && !shiseKnownNonSubcategory(segment) {
+			return segment
+		}
+	}
 	segment := strings.TrimSpace(filters["sub"])
-	if validShiseSegment(segment) {
+	if validShiseSegment(segment) && !shiseKnownNonSubcategory(segment) {
 		return segment
 	}
 	return ""
+}
+
+// sanitizeShiseCategories reduces a persisted category menu
+// (written by a build that chipped every nav entry, AI視頻
+// included) to 全部 plus the six mains in Chen's order with
+// canonical names, keeping the site segments the old menu
+// recorded. Subcategories and AI entries drop out; they live
+// in 排序與篩選 or nowhere.
+func sanitizeShiseCategories(cached []nativeCategory) []nativeCategory {
+	result := []nativeCategory{{Name: "全部"}}
+	for index, name := range shiseMainCategories {
+		for _, category := range cached {
+			if category.ID == "" || !validShiseSegment(category.ID) {
+				continue
+			}
+			if alias, ok := shiseMainAliases[compactShiseNavName(
+				cleanShiseNavName(category.Name))]; ok && alias == index {
+				result = append(result, nativeCategory{
+					ID: category.ID, Name: name,
+				})
+				break
+			}
+		}
+	}
+	return result
+}
+
+// rememberShiseMainSegments registers main segments learned
+// from a sanitized cached menu so the panel can map a chip to
+// its group before the next navigation harvest.
+func rememberShiseMainSegments(categories []nativeCategory) {
+	parsed := shiseMenu{excluded: map[string]bool{}}
+	for _, category := range categories {
+		if index, ok := shiseMainAliases[compactShiseNavName(
+			category.Name)]; ok && validShiseSegment(category.ID) {
+			parsed.mainSegments[index] = category.ID
+		}
+	}
+	mergeShiseMenu(parsed)
 }
 
 // fetchShiseCategories reads the homepage navigation. A page
@@ -307,13 +596,9 @@ func (d *Downloader) fetchShiseCategories(ctx context.Context) ([]nativeCategory
 	if len(categories) == 0 && !foundRoot {
 		return nil, newSourceEmptyCatalogError(sourceShise, body)
 	}
-	shiseSubMu.Lock()
-	shiseMainSegs = map[string]bool{}
-	for _, cat := range categories {
-		shiseMainSegs[cat.ID] = true
-	}
-	shiseSubMu.Unlock()
-	harvestShiseSubcategories(body)
+	// Chips are the six mains in Chen's order; the same parse
+	// fills the panel's subcategory groups (AI section dropped).
+	harvestShiseSubcategories(body, "")
 	return categories, nil
 }
 

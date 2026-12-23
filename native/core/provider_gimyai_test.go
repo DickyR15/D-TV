@@ -176,10 +176,16 @@ func TestGimyCatalogURLs(t *testing.T) {
 		// A stored 地區 from another chip is likewise ignored.
 		{1, "variety", "", map[string]string{"area": "法國"},
 			"https://gimyai.tw/explore/29-----------.html"},
-		// Search shape from indexed site URLs.
+		// Search shape from the site's own links: page 1 is
+		// the empty page field, page 2+ fills it (Chen iOS
+		// 2026-12-23: explicit-1 canonicalized away and the
+		// WebView search target check never matched).
 		{1, "", "範例", nil,
-			"https://gimyai.tw/find/-%E7%AF%84%E4%BE%8B---------1---.html"},
+			"https://gimyai.tw/find/-%E7%AF%84%E4%BE%8B------------.html"},
 		{2, "", "eb", nil, "https://gimyai.tw/find/-eb---------2---.html"},
+		// A hyphen in the keyword stays one dash field.
+		{1, "", "a-b", nil,
+			"https://gimyai.tw/find/-a%2Db------------.html"},
 	}
 	for _, tc := range cases {
 		urls := generalNewCatalogURLs(sourceGimyAI, tc.page, tc.category,
@@ -1073,5 +1079,55 @@ func TestGimyPosterBoundMergeAndSharedArtwork(t *testing.T) {
 	bindNativeCovers(items)
 	if items[0].Cover != "https://imgs.example/a.jpg" || items[1].Cover != "" {
 		t.Fatalf("shared gimyai artwork not rejected: %+v", items)
+	}
+}
+
+// Card status remarks carry the catalog episode count (Chen
+// iOS 2026-12-23: every catalog card showed 共1集 while the
+// detail page was correct). Shapes are the site's own,
+// indexed 2026-12-23; no-count and date remarks stay 0.
+func TestGimyRemarkEpisodeCounts(t *testing.T) {
+	for remark, want := range map[string]int{
+		"更新至第24集":       24,
+		"更新第24集":        24,
+		"更新至25集":        25,
+		"全12集":          12,
+		"全2期":           2,
+		"35集全":          35,
+		"第10集完結":        10,
+		"更新至25":         25,
+		"1集":            1,
+		"更新至泄漏版06集":     6,
+		"更新至第10期":       10,
+		"已完結":           0,
+		"HD":            0,
+		"番外集全":          0,
+		"全集完結":          0,
+		"更新HD":          0,
+		"正片":            0,
+		"更新至20261127":   0,
+		"更新至20261115期":  0,
+		"更新至第20261108期": 0,
+		"":              0,
+	} {
+		if got := gimyRemarkEpisodes(remark); got != want {
+			t.Fatalf("gimyRemarkEpisodes(%q) = %d, want %d", remark, got, want)
+		}
+	}
+	// The status is the card badge and the parsed count rides
+	// the episode fields, including a no-count 已完結 card.
+	body := `<main>
+<a class="poster" href="/detail/301.html"><img src="https://imgs.example/a.jpg">
+<span class="poster__status">更新至25集</span>
+<span class="poster__title">範例劇</span><span>陸劇 · 2026</span></a>
+<a class="poster" href="/detail/302.html"><img src="https://imgs.example/b.jpg">
+<span class="poster__status">已完結</span>
+<span class="poster__title">完結劇</span><span>陸劇 · 2026</span></a>
+</main>`
+	items := parseGeneralNewCards(sourceGimyAI, body, "tv")
+	if len(items) != 2 || items[0].EpisodeCount != 25 ||
+		items[0].Badge != "更新至25集" ||
+		items[1].EpisodeCount != 0 || items[1].Badge != "已完結" {
+		t.Fatalf("gimy remark cards = %+v", items)
 	}
 }

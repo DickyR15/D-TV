@@ -862,12 +862,17 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 		}
 		referer = sex8zyBaseURLs[0] + "/"
 	case sourceShise:
-		// Dynamic nav categories (provider_shise.go): 全部 is
+		// Six main categories (provider_shise.go): 全部 is
 		// the /videos root listing, a chip is its segment
 		// listing, a 排序與篩選 subcategory pick loads its own
 		// segment listing, and search is the site's keyword
 		// listing.
 		segment := category
+		if cachedShiseMenu().excluded[segment] {
+			// A stored AI視頻 selection from an older build
+			// downgrades to 全部; the section is not offered.
+			segment = ""
+		}
 		if query == "" {
 			if sub := shiseSubcategorySelection(filters); sub != "" {
 				segment = sub
@@ -882,8 +887,12 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 	var items []Drama
 	if err == nil {
 		items = parseNewSourceCards(source, body)
-		if source == sourceShise {
-			harvestShiseSubcategories(body)
+		if source == sourceShise && query == "" {
+			// The navigation rides on every listing page, so
+			// the panel groups restore even when the chips
+			// came from the persisted menu. Search pages are
+			// skipped: their tag links are not menu order.
+			harvestShiseSubcategories(body, category)
 		}
 	}
 	if altAddress != "" && (err != nil || len(items) == 0) && ctx.Err() == nil {
@@ -1725,7 +1734,48 @@ func xmorexCoverIdentity(cover string) string {
 	// same creative claim several cards (#2986). Two genuinely
 	// different posters sharing one path on different hosts are
 	// rejected together instead （寧缺勿錯圖）.
-	return "/" + strings.ToLower(strings.Join(segments, "/"))
+	identity := "/" + strings.ToLower(strings.Join(segments, "/"))
+	// Query-named images (optimizer/proxy/site-hosted local
+	// covers: one extensionless endpoint path, the image
+	// named in the query) are distinct posters per naming
+	// value; ignoring the query read a whole GetAV 無碼 grid
+	// as one shared creative and rejected every poster. A
+	// file-path cover names itself in the path — its query
+	// is signing/sizing/tracking only. Signing/sizing/
+	// cache-busting parameters are never identity, so
+	// variants of one file still collide. Mirrors
+	// verificationBindSharedCovers.
+	if regexp.MustCompile(`(?i)\.(jpe?g|png|webp|avif|gif)$`).MatchString(path) {
+		return identity
+	}
+	nonNaming := map[string]bool{
+		"token": true, "sign": true, "signature": true,
+		"expires": true, "expire": true, "exp": true, "auth": true,
+		"w": true, "h": true, "width": true, "height": true,
+		"q": true, "quality": true, "format": true, "fm": true,
+		"fit": true, "crop": true, "auto": true, "dpr": true,
+		"resize": true, "t": true, "ts": true, "time": true,
+		"timestamp": true, "cb": true, "cache": true,
+		"rand": true, "random": true, "v": true, "ver": true,
+		"version": true,
+	}
+	var naming []string
+	for name, values := range parsed.Query() {
+		lower := strings.ToLower(name)
+		if nonNaming[lower] {
+			continue
+		}
+		for _, value := range values {
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				naming = append(naming, lower+"="+strings.ToLower(trimmed))
+			}
+		}
+	}
+	if len(naming) > 0 {
+		sort.Strings(naming)
+		identity += "?" + strings.Join(naming, "&")
+	}
+	return identity
 }
 
 // xmorexBindCovers enforces per-card poster identity on one

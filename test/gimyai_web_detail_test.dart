@@ -301,4 +301,100 @@ void main() {
     expect(verificationGimyaiDetailExtractScript, contains('detail__title'));
     expect(verificationGimyaiDetailExtractScript, contains('challenge'));
   });
+
+  // Chen iOS 2026-12-23: catalog cards all showed 共1集
+  // (detail correct) and search found nothing. The WebView
+  // extraction never harvested .poster__status, so every card
+  // fell back to episodes=1 with an empty badge; and the
+  // search address spelled page 1 explicitly while the site
+  // canonicalizes it to the empty page field, so the strict
+  // extraction target check never matched the results page.
+  test('catalog card status counts episodes, never a fake 共1集', () {
+    final config = humanVerificationConfigs['gimyai']!;
+    Drama card(String status) => verificationCardDrama(
+      config,
+      VerificationCard(
+        '範例劇',
+        'https://gimyai.tw/detail/301.html',
+        'https://img.example/a.jpg',
+        duration: status,
+      ),
+    );
+    expect(card('更新至25集').episodes, 25);
+    expect(card('更新至25集').badge, '更新至25集');
+    expect(card('35集全').episodes, 35);
+    expect(card('全2期').episodes, 2);
+    expect(card('更新至25').episodes, 25);
+    expect(card('1集').episodes, 1);
+    // No count in the remark: badge the remark itself with
+    // episodes unknown, never a fabricated 共1集.
+    expect(card('已完結').episodes, 0);
+    expect(card('已完結').badge, '已完結');
+    expect(card('HD').episodes, 0);
+    expect(card('').episodes, 0);
+    expect(card('').badge, '');
+    // Date remarks are not counts.
+    expect(verificationRemarkEpisodeCount('更新至20261127期'), 0);
+    expect(verificationRemarkEpisodeCount('更新至20261127'), 0);
+    expect(verificationRemarkEpisodeCount('番外集全'), 0);
+    // Extraction harvests the status element into duration.
+    expect(verificationExtractCardsScript, contains('poster__status'));
+    expect(verificationExtractCardsScript, contains('gimyai'));
+  });
+
+  test('search uses canonical find address and matches it', () {
+    final config = humanVerificationConfigs['gimyai']!;
+    // Page 1 is the empty page field in the site's own links.
+    expect(
+      config.searchUrl('馬國明'),
+      'https://gimyai.tw/find/-%E9%A6%AC%E5%9C%8B%E6%98%8E------------.html',
+    );
+    // A space in a path keyword is %20, never a literal '+';
+    // a hyphen stays one dash field.
+    expect(config.searchUrl('a b'), contains('/find/-a%20b-'));
+    expect(config.searchUrl('a-b'), contains('/find/-a%2Db-'));
+    // The canonicalized results page (empty page field, or
+    // re-encoded keyword) satisfies the target check; a
+    // different keyword or a stale category page does not.
+    final target = config.searchUrl('馬國明');
+    expect(
+      verificationExtractionMatchesTarget(config, {'url': target}, target, 1),
+      isTrue,
+    );
+    expect(
+      verificationExtractionMatchesTarget(
+        config,
+        {
+          'url':
+              'https://gimyai.tw/find/-%E9%A6%AC%E5%9C%8B%E6%98%8E---------1---.html',
+        },
+        target,
+        1,
+      ),
+      isTrue,
+    );
+    expect(
+      verificationExtractionMatchesTarget(
+        config,
+        {'url': config.searchUrl('其他人')},
+        target,
+        1,
+      ),
+      isFalse,
+    );
+    expect(
+      verificationExtractionMatchesTarget(
+        config,
+        {'url': 'https://gimyai.tw/explore/2-----------.html'},
+        target,
+        1,
+      ),
+      isFalse,
+    );
+    // Page 2 of the same search still requires page 2.
+    expect(
+      verificationExtractionMatchesTarget(config, {'url': target}, target, 2),
+      isFalse,
+    );
+  });
 }

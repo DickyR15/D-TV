@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/app_build.dart';
 import 'package:hgtv/catalog_browser.dart';
 import 'package:hgtv/detail_screen.dart';
 import 'package:hgtv/human_verification_browse.dart';
@@ -2370,9 +2371,7 @@ void main() {
       expect(script, contains('script-kept'));
       expect(script, contains('click-play-pass'));
       // Jable guard: supjav branches are flag-gated off.
-      final jable = verificationGuardScript(
-        humanVerificationConfigs['jable']!,
-      );
+      final jable = verificationGuardScript(humanVerificationConfigs['jable']!);
       expect(jable, contains('const dtvDetailFrames = false;'));
     });
 
@@ -2871,17 +2870,14 @@ void main() {
     });
 
     test('partial menu harvest supplements the seed, no duplicate chip', () {
-      final merged = verificationSupjavCategories(
-        const [
-          HumanVerificationCategory('最新更新', 'https://supjav.com/zh/'),
-          HumanVerificationCategory('熱門', 'https://supjav.com/zh/popular/'),
-          HumanVerificationCategory(
-            '有碼',
-            'https://supjav.com/zh/category/censored-jav/',
-          ),
-        ],
-        config.categories,
-      );
+      final merged = verificationSupjavCategories(const [
+        HumanVerificationCategory('最新更新', 'https://supjav.com/zh/'),
+        HumanVerificationCategory('熱門', 'https://supjav.com/zh/popular/'),
+        HumanVerificationCategory(
+          '有碼',
+          'https://supjav.com/zh/category/censored-jav/',
+        ),
+      ], config.categories);
       expect(merged.map((c) => c.name).toList(), [
         '最新更新',
         '熱門',
@@ -2976,7 +2972,10 @@ void main() {
       expect(find.byType(DetailScreen), findsNothing);
       expect(find.byType(DramaTile), findsOneWidget);
       expect(find.text('最新更新'), findsOneWidget);
-    });
+      // supjav exists only in the ALL_SOURCES edition; in
+      // the standard edition its detail page must refuse to
+      // open, so the tap-through only runs there.
+    }, skip: !allSourcesEnabled);
 
     testWidgets('jable chips start from the site-category seed', (
       tester,
@@ -4703,11 +4702,7 @@ void main() {
           'url': 'https://xojav.tv/categories/theme',
           'group': '按主題',
         },
-        {
-          'name': '作品',
-          'url': 'https://xojav.tv/video/ABC-123',
-          'group': '雜項',
-        },
+        {'name': '作品', 'url': 'https://xojav.tv/video/ABC-123', 'group': '雜項'},
       ]);
       expect(xoGroups.map((g) => g.$1).toList(), ['按主題', '衣著', '身材']);
       expect(xoGroups.first.$2.single.name, '中文字幕');

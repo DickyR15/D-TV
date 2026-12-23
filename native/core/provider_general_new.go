@@ -310,7 +310,13 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 			continue
 		}
 		items := parseGeneralNewCards(source, body, category)
-		if query != "" {
+		if query != "" && !(source == sourceGimyAI &&
+			strings.Contains(address, "/find/-")) {
+			// gimyai's evidenced /find/ shape is the site's own
+			// search: it also matches cast/director names, so
+			// title-filtering its results dropped every work
+			// found by actor (Chen 2026-12-23: 搜尋找不到作品）.
+			// Only the unproven fallback shapes stay filtered.
 			matched := generalNewFilterSearchItems(items, query)
 			if len(matched) == 0 {
 				// A shape that answers with unrelated cards is

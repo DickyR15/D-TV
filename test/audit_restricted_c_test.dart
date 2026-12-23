@@ -731,7 +731,15 @@ void main() {
     testWidgets('sort button opens panel, cancel changes nothing',
         (tester) async {
       await pumpXo(tester, groups: fullGroups);
-      await tester.tap(find.byKey(const ValueKey('xo-sort-filter')));
+      // Chen iOS 2026-12-23: the entry is the same small sort
+      // icon as other sources, not a wide labelled button;
+      // tapping it expands the panel.
+      final entry = find.byKey(const ValueKey('xo-sort-filter'));
+      expect(tester.widget(entry), isA<IconButton>());
+      expect(find.text('排序與篩選'), findsNothing);
+      expect(find.byIcon(Icons.sort_rounded), findsOneWidget);
+      expect(tester.getSize(entry).width, lessThanOrEqualTo(48));
+      await tester.tap(entry);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('絲襪'), findsOneWidget);

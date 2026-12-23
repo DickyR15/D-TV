@@ -64,8 +64,9 @@ class CatalogView {
 
   /// Applies one panel pick. Subcategory groups of one source
   /// are mutually exclusive listings, not combinable dimensions:
-  /// XMOREX 素人/無碼， 123AV 業餘/無碼， MissAV 無碼影片/亞洲AV/素人/類型 and the sex8zy zone
-  /// groups each load a single subcategory catalog, so picking
+  /// XMOREX 素人/無碼， 123AV 業餘/無碼， MissAV 無碼影片/亞洲AV/素人/類型， the sex8zy zone
+  /// groups and the shise main-category groups each load a
+  /// single subcategory catalog, so picking
   /// in one group clears the sibling groups — otherwise the
   /// earlier stored pick kept winning host-side precedence and
   /// the new pick silently changed nothing (audit B
@@ -80,9 +81,15 @@ class CatalogView {
       'missav': {'uncensored-sub', 'asian-sub', 'amateur-sub', 'genre'},
     };
     final exclusive = exclusiveGroups[source];
-    final isSex8zyZone = source == 'sex8zy' && groupId.startsWith('sub-');
+    // sex8zy zones and shise main categories (Chen iOS
+    // 2026-12-23) each own a sub-<n> group; shise also keeps a
+    // generic 'sub' group for unassigned harvested options.
+    final isSubcategoryGroup =
+        (source == 'sex8zy' && groupId.startsWith('sub-')) ||
+        (source == 'shise' &&
+            (groupId == 'sub' || groupId.startsWith('sub-')));
     if ((exclusive == null || !exclusive.contains(groupId)) &&
-        !isSex8zyZone) {
+        !isSubcategoryGroup) {
       return withRemoteFilter(source, groupId, value);
     }
     var next = this;
@@ -90,8 +97,8 @@ class CatalogView {
       if (!key.startsWith('$source:')) continue;
       final other = key.substring(source.length + 1);
       if (other == groupId) continue;
-      if (isSex8zyZone
-          ? other.startsWith('sub-')
+      if (isSubcategoryGroup
+          ? other == 'sub' || other.startsWith('sub-')
           : exclusive!.contains(other)) {
         next = next.withRemoteFilter(source, other, '');
       }

@@ -8,8 +8,10 @@ package core
 //     and /explore/21--time_add------1---2018.html)
 //   - genre:  /genre/{typeId}.html, detail: /detail/{vodId}.html,
 //     play:   /play/{vodId}-{line}-{episode}.html,
-//     search: /find/-{keyword}---------{page}---.html (14 segments;
-//     indexed shape, e.g. /find/-eb---------1---.html)
+//     search: /find/-{keyword}------------.html (14 segments,
+//     page field empty on page 1, e.g. the site's own actor
+//     links /find/-馬國明------------.html; page 2+ fills the
+//     field: /find/-{keyword}---------2---.html)
 //   - detail lines are .route-title + .episodes-route blocks; the
 //     direct lines （…雲） embed player_aaaa whose url is the m3u8.
 //     「…線路」 lines were assumed parser codes/pages and dropped,
@@ -196,8 +198,15 @@ func gimyCatalogURLs(page int, category, query string, filters map[string]string
 	query = strings.TrimSpace(query)
 	if query != "" {
 		segments := make([]string, 14)
-		segments[1] = url.PathEscape(query)
-		segments[10] = strconv.Itoa(page)
+		// A hyphen inside the keyword would shift every dash
+		// field after it; percent-encode it so the keyword
+		// stays one field.
+		segments[1] = strings.ReplaceAll(url.PathEscape(query), "-", "%2D")
+		// Page 1 is the empty field in the site's own search
+		// links; an explicit 1 canonicalizes back to it.
+		if page > 1 {
+			segments[10] = strconv.Itoa(page)
+		}
 		// Evidenced /find/ shape first; the MacCMS-conventional
 		// shapes are fallbacks only. fetchGeneralNewCatalog
 		// rejects a shape whose cards do not match the query,
@@ -290,20 +299,30 @@ func gimyHasNextPage(body string, page int) bool {
 var (
 	gimyDetailHrefPattern = regexp.MustCompile(`^/detail/([0-9]{1,12})\.html$`)
 	gimyPlayHrefPattern   = regexp.MustCompile(`^/play/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$`)
-	// Card status remarks: 更新至第24集 / 更新第24集 / 全12集 /
-	// 35集全 / 更新至20261115期 (date-named variety is not a count).
-	gimyRemarkCountPattern = regexp.MustCompile(
-		`(?:更新至|更新到|更新|全|共)\s*第?\s*([0-9]{1,4})\s*[集話话回]|([0-9]{1,4})\s*集全`)
+	// Card status remarks (site shapes, indexed pages
+	// 2026-12-23): 更新至第24集 / 更新第24集 / 更新至25集 /
+	// 全12集 / 全2期 / 35集全 / 第10集完結 / 更新至25 (bare) /
+	// 1集 (bare) / 更新至泄漏版06集. 已完結 / HD / 番外集全 /
+	// 全集完結 carry no count, and a date remark
+	// (更新至20261115期, 更新至20261127) is not a count either:
+	// every pattern either anchors the whole remark or demands
+	// a unit right after at most 4 digits, so an 8-digit date
+	// can never match its last digits.
+	gimyRemarkCountPatterns = []*regexp.Regexp{
+		regexp.MustCompile(
+			`(?:更新至|更新到|更新|全|共)\s*(?:泄漏版|抢先版|搶先版)?\s*第?\s*([0-9]{1,4})\s*[集話话回期]`),
+		regexp.MustCompile(`([0-9]{1,4})\s*[集期]全`),
+		regexp.MustCompile(`第\s*([0-9]{1,4})\s*[集期]完結`),
+		regexp.MustCompile(`^(?:更新至|更新到)\s*第?\s*([0-9]{1,4})$`),
+		regexp.MustCompile(`^([0-9]{1,4})[集期]$`),
+	}
 )
 
 func gimyRemarkEpisodes(remark string) int {
-	m := gimyRemarkCountPattern.FindStringSubmatch(remark)
-	if len(m) < 3 {
-		return 0
-	}
-	for _, group := range m[1:] {
-		if group != "" {
-			count, _ := strconv.Atoi(group)
+	remark = strings.TrimSpace(remark)
+	for _, pattern := range gimyRemarkCountPatterns {
+		if m := pattern.FindStringSubmatch(remark); len(m) > 1 {
+			count, _ := strconv.Atoi(m[1])
 			return count
 		}
 	}
@@ -465,7 +484,14 @@ func parseGimyCardsMode(body, category string, includeRails bool) []Drama {
 				CoverCandidates: nativeCoverBackupAddresses(covers),
 				ChannelName:     generalNewName(sourceGimyAI),
 				CategoryName:    cardCategory, TypeName: cardCategory,
-				Remark:       truncate(remark, 64),
+				Remark: truncate(remark, 64),
+				// The card's own status is the poster badge
+				// （更新至25集 / 35集全 / 已完結 / HD), exactly
+				// as the site shows it; without it a remark
+				// carrying no count （已完結） showed nothing
+				// and the WebView catalog showed a fake 共1集
+				// for every work (Chen iOS 2026-12-23).
+				Badge:        truncate(remark, 64),
 				TotalEpisode: episodes, EpisodeCount: episodes,
 			})
 			if len(items) >= 200 {

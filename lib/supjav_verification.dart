@@ -86,8 +86,20 @@ class HumanVerificationConfig {
   }
 
   String searchUrl(String query) {
-    final encoded = Uri.encodeQueryComponent(query.trim());
     if (searchUrlTemplate.isNotEmpty) {
+      // A keyword riding in the path (gimyai /find/-{q}-…)
+      // must be component-encoded: query encoding turns a
+      // space into '+', which a path segment reads literally,
+      // and a hyphen in the keyword would shift gimyai's dash
+      // fields, so it rides percent-encoded too. Query-string
+      // templates keep query encoding exactly as verified.
+      final inPath = !searchUrlTemplate.contains('?');
+      var encoded = inPath
+          ? Uri.encodeComponent(query.trim())
+          : Uri.encodeQueryComponent(query.trim());
+      if (searchUrlTemplate.contains('/find/-')) {
+        encoded = encoded.replaceAll('-', '%2D');
+      }
       return searchUrlTemplate.replaceAll('{q}', encoded);
     }
     return Uri.parse(url)
@@ -219,7 +231,13 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
         'https://gimyai.tw/explore/38-----------.html',
       ),
     ],
-    searchUrlTemplate: 'https://gimyai.tw/find/-{q}---------1---.html',
+    // Canonical page-1 shape from the site's own search links
+    // (/find/-馬國明------------.html): the page field stays
+    // empty on page 1. The explicit-1 spelling canonicalizes
+    // back to this address, and the strict extraction target
+    // check then never matched, so search found nothing
+    // (Chen iOS 2026-12-23).
+    searchUrlTemplate: 'https://gimyai.tw/find/-{q}------------.html',
     detailUrlTemplate: 'https://gimyai.tw/detail/{id}.html',
   ),
   'supjav': HumanVerificationConfig(
@@ -546,6 +564,39 @@ Future<bool> humanVerificationPending(String sourceId) async {
 const supjavVerificationUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+/// Sources Chen reported stuck at the security verification on
+/// iOS (2026-12-23: supjav/javrate/xo 安全驗證跳不過去， Windows
+/// flow normal). Only these three change on iOS; Jable and every
+/// other source keep their exact previous WebView identity.
+const verificationIosChallengeSources = {'supjav', 'javrate', 'xo'};
+
+/// User-Agent for the verification WebView; null means the
+/// platform default (WKWebView's own iPhone Safari identity).
+///
+/// On Windows (WebView2/Chromium) and Android (Chromium
+/// WebView) the desktop-Chrome string above is coherent with
+/// the engine, and that flow is device-verified. On iOS the
+/// same string claims Windows Chrome while every other signal
+/// (WebKit build, navigator.platform, touch, TLS fingerprint)
+/// says iPhone — Cloudflare cross-checks the UA against those
+/// signals and its guidance for embedded WebViews is a
+/// consistent UA, ideally the default WebView one; the
+/// mismatch is exactly what makes an interactive challenge
+/// loop instead of completing. So the three reported sources
+/// present WKWebView's native identity on iOS, consistently
+/// for the whole session (catalog, detail and playback
+/// resolve share the one controller, and the stream/session
+/// identity is harvested from navigator.userAgent).
+String? verificationWebViewUserAgent({
+  required String sourceId,
+  required bool isIOS,
+}) {
+  if (isIOS && verificationIosChallengeSources.contains(sourceId)) {
+    return null;
+  }
+  return supjavVerificationUserAgent;
+}
 
 bool supjavVerificationHostAllowed(String host) =>
     humanVerificationConfigs['supjav']!.hostAllowed(host);

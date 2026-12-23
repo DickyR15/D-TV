@@ -340,8 +340,9 @@ class SourceSite {
       adult: true,
       contentKind: SourceContentKind.restricted,
     ),
-    // 2026-12-22 (Chen): native provider; category chips are
-    // read from the site navigation at runtime in site order,
+    // 2026-12-22 (Chen): native provider; the six main
+    // categories （中文AV/日本AV/模特私拍/業餘拍攝/情色電影/
+    // 其他影片， AI視頻 excluded) chip with site-read segments,
     // subcategories live in 排序與篩選. Restricted, admin-
     // authorized, default off like the rest of this list.
     SourceSite(
@@ -1003,6 +1004,7 @@ class Drama {
     this.description = '',
     this.cover = '',
     this.coverCandidates = const [],
+    this.coverData = '',
     this.episodes = 0,
     this.episodesVerified = false,
     this.category = '',
@@ -1036,6 +1038,20 @@ class Drama {
   final String description;
   final String cover;
   final List<String> coverCandidates;
+
+  /// Poster bytes captured inside the verified WebView
+  /// (base64 JPEG, GetAV site-hosted covers): the image the
+  /// site itself rendered for this card, carried because a
+  /// native re-download of the same address is challenged
+  /// outside the WebView session/fingerprint (Chen iOS
+  /// 2026-12-23 無碼海報依舊看不到）. Session-scoped only —
+  /// never serialized to favorites/history/catalog cache.
+  final String coverData;
+
+  /// Cheap in-memory identity for [coverData] so a corrected
+  /// capture never paints the previous capture's file.
+  String get coverDataKey =>
+      coverData.isEmpty ? '' : '${coverData.length}:${coverData.hashCode}';
   final int episodes;
   final bool episodesVerified;
   bool get canShowEpisodeCount =>
@@ -1160,6 +1176,7 @@ class Drama {
     description: description,
     cover: cover,
     coverCandidates: coverCandidates,
+    coverData: coverData,
     episodes: episodes,
     episodesVerified: episodesVerified,
     category: category,
@@ -1191,6 +1208,7 @@ class Drama {
     description: description,
     cover: cover,
     coverCandidates: coverCandidates,
+    coverData: coverData,
     episodes: episodes,
     episodesVerified: episodesVerified,
     category: category,
@@ -1225,6 +1243,7 @@ class Drama {
     description: description,
     cover: value,
     coverCandidates: coverCandidates,
+    coverData: coverData,
     episodes: episodes,
     episodesVerified: episodesVerified,
     category: category,
@@ -1251,6 +1270,7 @@ class Drama {
     description: description,
     cover: cover,
     coverCandidates: coverCandidates,
+    coverData: coverData,
     episodes: value,
     episodesVerified: episodesVerified,
     category: category,
@@ -1387,6 +1407,18 @@ class Drama {
           ? (isPlaceholderCoverUrl(cover) ? '' : cover)
           : fresh.cover,
       coverCandidates: mergedCoverCandidates,
+      // WebView-captured poster bytes follow the same
+      // authority rule as the cover address: a fresh bound
+      // row's capture wins for poster-bound sources, never a
+      // previous category's capture. A detail answer naming
+      // the same bound cover but carrying no capture is
+      // missing metadata, not a binding drop — the catalog
+      // capture of that same poster survives it.
+      coverData: fresh.coverData.isNotEmpty
+          ? fresh.coverData
+          : xmorexAuthoritative && fresh.cover.trim() != cover.trim()
+          ? ''
+          : coverData,
       // Older cached Ikanbot movie records may contain the number of
       // selectable tracks as an episode count. Clear that stale TV metadata.
       episodes: freshIsIkanbotMovie

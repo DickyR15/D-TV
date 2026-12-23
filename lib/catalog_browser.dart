@@ -357,6 +357,11 @@ bool suppressedCategoryChip(String source, String displayName) {
     // not known statically), and 按主題 itself retired — an
     // old stored selection downgrades instead of resurrecting.
     'xo': {'最新上傳', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'},
+    // shise (Chen iOS 2026-12-23): exactly these six main
+    // categories chip, in this order host-side; AI視頻 is not
+    // offered and every subcategory lives in 排序與篩選, so an
+    // old cached menu must not resurrect either as chips.
+    'shise': {'中文AV', '日本AV', '模特私拍', '業餘拍攝', '情色電影', '其他影片'},
   };
   final generalNewMenu = generalNewMenus[source];
   if (generalNewMenu != null) {

@@ -323,9 +323,14 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   // previous poster's file must never paint while the
   // corrected/new-category poster loads. Jable keeps the
   // id-only key (device-verified normal).
-  String get _lastCoverKey => coverUrlKeyedSources.contains(widget.drama.source)
-      ? '${widget.drama.stableId}\u0000${widget.drama.cover.trim()}'
-      : widget.drama.stableId;
+  String get _lastCoverKey {
+    final base = coverUrlKeyedSources.contains(widget.drama.source)
+        ? '${widget.drama.stableId}\u0000${widget.drama.cover.trim()}'
+        : widget.drama.stableId;
+    return widget.drama.coverData.isEmpty
+        ? base
+        : '$base\u0000data:${widget.drama.coverDataKey}';
+  }
 
   Future<String>? _file;
   Timer? _delay;
@@ -390,6 +395,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     if (oldWidget.repository != widget.repository ||
         oldWidget.drama.stableId != widget.drama.stableId ||
         oldWidget.drama.cover != widget.drama.cover ||
+        oldWidget.drama.coverDataKey != widget.drama.coverDataKey ||
         oldWidget.drama.source != widget.drama.source) {
       _coverFailed = _retryOnFailure = false;
       _failedPath = null;

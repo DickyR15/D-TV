@@ -36,41 +36,178 @@ func TestShiseIdentityRegistration(t *testing.T) {
 	}
 }
 
-func TestShiseNavCategoriesSiteOrder(t *testing.T) {
+func resetShiseMenuCache(t *testing.T) {
+	t.Helper()
+	shiseSubMu.Lock()
+	shiseMenuCache = shiseMenu{}
+	shiseMenuCached = false
+	shiseSubMu.Unlock()
+	t.Cleanup(func() {
+		shiseSubMu.Lock()
+		shiseMenuCache = shiseMenu{}
+		shiseMenuCached = false
+		shiseSubMu.Unlock()
+	})
+}
+
+// Chen iOS 2026-12-23: exactly 中文AV/日本AV/模特私拍/業餘拍攝/
+// 情色電影/其他影片 chip in that order, AI視頻 is not offered
+// (chip or subcategories), and each main's subcategories go to
+// 排序與篩選 in site order.
+func TestShiseNavCategoriesChenOrder(t *testing.T) {
+	resetShiseMenuCache(t)
+	// Site order deliberately scrambled, simplified labels and
+	// work counts included; AI section first with its own
+	// subcategories, which must vanish entirely.
 	body := `<header><nav>
 		<a href="/">首頁</a>
-		<a href="/videos.html">成人影片</a>
-		<a href="/videos/series-69f3977abc9f7.html">AI短劇</a>
+		<a href="/videos.html">全部影片</a>
+		<a href="/videos/ai-main.html">AI视频 (36)</a>
+		<a href="/videos/ai-sub1.html">AI子分類甲</a>
+		<a href="/videos/jp-main.html">日本AV (1182)</a>
+		<a href="/videos/jp-sub1.html">有碼</a>
+		<a href="/videos/jp-sub2.html">無碼 (55)</a>
+		<a href="/videos/cn-main.html">中文AV</a>
+		<a href="/videos/cn-sub1.html">麻豆傳媒</a>
+		<a href="/videos/cn-sub2.html">國產自拍</a>
+		<a href="/videos/model-main.html">模特私拍</a>
+		<a href="/videos/model-sub1.html">私拍甲</a>
+		<a href="/videos/amateur-main.html">业余拍摄</a>
+		<a href="/videos/amateur-sub1.html">偷拍</a>
+		<a href="/videos/movie-main.html">情色电影</a>
+		<a href="/videos/other-main.html">其他视频</a>
+		<a href="/videos/other-sub1.html">其他甲</a>
 		<a href="/photos.html">情色套圖</a>
-		<a href="/fictions.html">成人小說</a>
-		<a href="/videos/tag-abc.html">標籤甲</a>
 		<a href="https://example.com/videos/evil.html">外部</a>
 		<a href="/videos/keyword-test.html">搜尋</a>
 		<a href="/videos/2.html">2</a>
-		<a href="/videos/series-69f3977abc9f7.html">重複</a>
+		<a href="/videos/jp-main.html">日本AV</a>
 	</nav></header>
 	<div class="videos"><a href="/videos/footer-only.html">頁尾分類</a></div>`
 	categories, foundRoot := parseShiseNavCategories(body)
 	if !foundRoot {
 		t.Fatal("videos root not detected")
 	}
-	if len(categories) != 2 ||
-		categories[0].ID != "series-69f3977abc9f7" ||
-		categories[0].Name != "AI短劇" ||
-		categories[1].ID != "tag-abc" || categories[1].Name != "標籤甲" {
+	want := []nativeCategory{
+		{ID: "cn-main", Name: "中文AV"},
+		{ID: "jp-main", Name: "日本AV"},
+		{ID: "model-main", Name: "模特私拍"},
+		{ID: "amateur-main", Name: "業餘拍攝"},
+		{ID: "movie-main", Name: "情色電影"},
+		{ID: "other-main", Name: "其他影片"},
+	}
+	if len(categories) != len(want) {
 		t.Fatalf("categories = %+v", categories)
 	}
-	// No nav region: whole-document fallback, same rules.
-	categories, foundRoot = parseShiseNavCategories(
-		`<a href="/videos.html">影片</a><a href="/videos/series-aa11.html">系列</a>`)
-	if !foundRoot || len(categories) != 1 || categories[0].ID != "series-aa11" {
-		t.Fatalf("fallback categories = %+v root=%v", categories, foundRoot)
+	for index := range want {
+		if categories[index] != want[index] {
+			t.Fatalf("category %d = %+v, want %+v", index, categories[index], want[index])
+		}
 	}
-	// Verification-wall body yields nothing (formal failure path).
+	harvestShiseSubcategories(body, "")
+	// 全部 offers every main's group in Chen's order, options in
+	// site order; 情色電影 has no subcategories, so no group.
+	groups := newSourceFilterGroups(sourceShise, "")
+	wantGroups := []struct {
+		id, name string
+		options  []string
+	}{
+		{"sub-0", "中文AV子分類", []string{"全部", "麻豆傳媒", "國產自拍"}},
+		{"sub-1", "日本AV子分類", []string{"全部", "有碼", "無碼"}},
+		{"sub-2", "模特私拍子分類", []string{"全部", "私拍甲"}},
+		{"sub-3", "業餘拍攝子分類", []string{"全部", "偷拍"}},
+		{"sub-5", "其他影片子分類", []string{"全部", "其他甲"}},
+	}
+	if len(groups) != len(wantGroups) {
+		t.Fatalf("groups = %+v", groups)
+	}
+	for index, wantGroup := range wantGroups {
+		group := groups[index]
+		if group.ID != wantGroup.id || group.Name != wantGroup.name ||
+			len(group.Options) != len(wantGroup.options) {
+			t.Fatalf("group %d = %+v", index, group)
+		}
+		for optionIndex, name := range wantGroup.options {
+			if group.Options[optionIndex].Name != name {
+				t.Fatalf("group %d option %d = %+v", index, optionIndex, group.Options[optionIndex])
+			}
+		}
+	}
+	// A main chip offers only its own group; a subcategory
+	// category offers its parent group.
+	if groups := newSourceFilterGroups(sourceShise, "jp-main"); len(groups) != 1 ||
+		groups[0].ID != "sub-1" {
+		t.Fatalf("jp groups = %+v", groups)
+	}
+	if groups := newSourceFilterGroups(sourceShise, "cn-sub2"); len(groups) != 1 ||
+		groups[0].ID != "sub-0" {
+		t.Fatalf("cn-sub groups = %+v", groups)
+	}
+	// AI picks never validate or load, even stored from an old
+	// build; a real subcategory pick does.
+	if validNewSourceFilters(sourceShise, map[string]string{"sub-1": "ai-main"}) ||
+		validNewSourceFilters(sourceShise, map[string]string{"sub": "ai-sub1"}) ||
+		validNewSourceFilters(sourceShise, map[string]string{"sub-6": "jp-sub1"}) ||
+		!validNewSourceFilters(sourceShise, map[string]string{"sub-1": "jp-sub1"}) {
+		t.Fatal("shise filter validation wrong after harvest")
+	}
+	if got := shiseSubcategorySelection(map[string]string{"sub-1": "jp-sub2"}); got != "jp-sub2" {
+		t.Fatalf("selection = %q", got)
+	}
+	if got := shiseSubcategorySelection(map[string]string{"sub": "ai-sub1"}); got != "" {
+		t.Fatalf("AI selection = %q", got)
+	}
+	// Sidebar menu outside nav/header (header carries only the
+	// root link) still parses via the whole-document fallback.
+	categories, foundRoot = parseShiseNavCategories(
+		`<header><a href="/videos.html">影片</a></header>` +
+			`<aside><a href="/videos/cn-main.html">中文AV</a>` +
+			`<a href="/videos/cn-sub1.html">麻豆傳媒</a></aside>`)
+	if !foundRoot || len(categories) != 1 || categories[0].ID != "cn-main" {
+		t.Fatalf("sidebar categories = %+v root=%v", categories, foundRoot)
+	}
+	// Root-only nav is the legitimate 全部-only catalog; a
+	// verification-wall body yields nothing (formal failure).
+	categories, foundRoot = parseShiseNavCategories(
+		`<nav><a href="/videos.html">全部影片</a></nav>`)
+	if !foundRoot || len(categories) != 0 {
+		t.Fatalf("root-only categories = %+v root=%v", categories, foundRoot)
+	}
 	categories, foundRoot = parseShiseNavCategories(
 		`<html><title>Just a moment...</title></html>`)
 	if len(categories) != 0 || foundRoot {
 		t.Fatalf("wall body parsed categories %+v", categories)
+	}
+}
+
+func TestShiseSanitizeCachedMenu(t *testing.T) {
+	// A persisted menu from the chip-everything build: AI and
+	// subcategory chips drop, mains reorder to Chen's order
+	// with canonical names, segments preserved.
+	cached := []nativeCategory{
+		{Name: "全部"},
+		{ID: "ai-main", Name: "AI視頻"},
+		{ID: "jp-sub1", Name: "有碼"},
+		{ID: "jp-main", Name: "日本AV"},
+		{ID: "cn-main", Name: "中文AV"},
+		{ID: "other-main", Name: "其他视频"},
+		{ID: "amateur-main", Name: "业余拍摄"},
+	}
+	sanitized := sanitizeShiseCategories(cached)
+	want := []nativeCategory{
+		{Name: "全部"},
+		{ID: "cn-main", Name: "中文AV"},
+		{ID: "jp-main", Name: "日本AV"},
+		{ID: "amateur-main", Name: "業餘拍攝"},
+		{ID: "other-main", Name: "其他影片"},
+	}
+	if len(sanitized) != len(want) {
+		t.Fatalf("sanitized = %+v", sanitized)
+	}
+	for index := range want {
+		if sanitized[index] != want[index] {
+			t.Fatalf("sanitized %d = %+v, want %+v", index, sanitized[index], want[index])
+		}
 	}
 }
 
@@ -101,7 +238,11 @@ func TestShiseCatalogURLsAndValidation(t *testing.T) {
 		validNativeCategory(sourceShise, "../x") {
 		t.Fatal("shise category validation wrong")
 	}
+	resetShiseMenuCache(t)
 	if !validNewSourceFilters(sourceShise, map[string]string{"sub": "tag-abc"}) ||
+		!validNewSourceFilters(sourceShise, map[string]string{"sub-0": "tag-abc"}) ||
+		!validNewSourceFilters(sourceShise, map[string]string{"sub-5": "tag-abc"}) ||
+		validNewSourceFilters(sourceShise, map[string]string{"sub-6": "tag-abc"}) ||
 		validNewSourceFilters(sourceShise, map[string]string{"sub": "../x"}) ||
 		validNewSourceFilters(sourceShise, map[string]string{"sort": "hot"}) {
 		t.Fatal("shise filter validation wrong")
@@ -144,15 +285,13 @@ func TestShiseCardsPosterBinding(t *testing.T) {
 }
 
 func TestShiseSubcategoryHarvest(t *testing.T) {
-	shiseSubMu.Lock()
-	shiseMainSegs = map[string]bool{"series-main1": true}
-	shiseSubCache = nil
-	shiseSubMu.Unlock()
+	resetShiseMenuCache(t)
+	// No main parsed at all: the legacy prefixed harvest fills
+	// the generic group (keyword search never becomes an option).
 	harvestShiseSubcategories(
-		`<a href="/videos/series-main1.html">主分類</a>` +
-			`<a href="/videos/tag-xyz.html">子分類甲</a>` +
-			`<a href="/videos/keyword-abc.html">搜尋</a>`)
-	groups := shiseFilterGroups()
+		`<a href="/videos/tag-xyz.html">子分類甲</a>`+
+			`<a href="/videos/keyword-abc.html">搜尋</a>`, "")
+	groups := shiseFilterGroups("")
 	if len(groups) != 1 || groups[0].ID != "sub" ||
 		len(groups[0].Options) != 2 ||
 		groups[0].Options[1].ID != "tag-xyz" ||
@@ -161,6 +300,31 @@ func TestShiseSubcategoryHarvest(t *testing.T) {
 	}
 	if got := newSourceFilterGroups(sourceShise, ""); len(got) != 1 {
 		t.Fatalf("filter groups = %+v", got)
+	}
+	// Navigation without subcategories: prefixed links on the
+	// browsed main's own page fill that main's group in order,
+	// and a later fuller navigation replaces them.
+	resetShiseMenuCache(t)
+	harvestShiseSubcategories(
+		`<nav><a href="/videos/cn-main.html">中文AV</a></nav>`+
+			`<a href="/videos/tag-aaa.html">子分類乙</a>`+
+			`<a href="/videos/series-bbb.html">子分類丙</a>`, "cn-main")
+	groups = shiseFilterGroups("cn-main")
+	if len(groups) != 1 || groups[0].ID != "sub-0" ||
+		len(groups[0].Options) != 3 ||
+		groups[0].Options[1].ID != "tag-aaa" ||
+		groups[0].Options[2].ID != "series-bbb" {
+		t.Fatalf("fallback groups = %+v", groups)
+	}
+	harvestShiseSubcategories(
+		`<nav><a href="/videos/cn-main.html">中文AV</a>`+
+			`<a href="/videos/cn-sub1.html">麻豆傳媒</a>`+
+			`<a href="/videos/cn-sub2.html">國產自拍</a>`+
+			`<a href="/videos/cn-sub3.html">自拍流出</a></nav>`, "")
+	groups = shiseFilterGroups("cn-main")
+	if len(groups) != 1 || len(groups[0].Options) != 4 ||
+		groups[0].Options[1].ID != "cn-sub1" {
+		t.Fatalf("navigation groups = %+v", groups)
 	}
 }
 

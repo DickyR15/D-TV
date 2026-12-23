@@ -46,51 +46,51 @@ type Config struct {
 }
 
 type Downloader struct {
-	rankings                      rankingCache
-	cfg                           Config
-	client                        *http.Client
-	streamClient                  *http.Client
-	streamHostMu                  sync.Mutex
-	streamHostFailures            map[string]nativeStreamHostFailureState
-	huangdouDetails               map[string]huangdouDetailEntry
-	huangdouDetailPending         map[string]*huangdouDetailCall
-	providerMu                    sync.Mutex
-	providerHosts                 map[string]string
-	duoduoSignMu                  sync.Mutex
-	duoduoSign                    string
-	duoduoSignRefreshMu           sync.Mutex
-	duoduoSignRefreshAt           time.Time
-	providerHealthMu              sync.Mutex
-	providerHealth                map[string]providerEndpointHealth
-	huangguoEdgeMu                sync.Mutex
-	huangguoEdgeSession           *huangguoEdgeSession
-	limiter                       *requestLimiter
-	proxyRouter                   *proxyRouter
-	hongguoOnce                   sync.Once
-	hongguo                       *hongguoAppClient
-	hongguoSDKOnce                sync.Once
-	hongguoSDKSession             hongguoSDKClientSession
-	huangjuOnce                   sync.Once
-	huangju                       *huangjuAPIClient
-	yeguoOnce                     sync.Once
-	yeguo                         *yeguoAPIClient
-	dsdCatalog                    dsdCatalogState
-	diagnostics                   *diagnosticLog
-	apiMu                         sync.Mutex
-	apiBase                       string
-	apiFailures                   map[string]time.Time
-	legacyOnce                    sync.Once
-	legacy                        *legacyAPIClient
-	previewMu                     sync.Mutex
-	previewSessions               map[string]*huangguoPreviewSession
-	compatibilityMu               sync.RWMutex
-	compatibilityRefreshMu        sync.Mutex
-	compatibilityRefreshOnce      sync.Once
-	compatibilityManifest         *providerCompatibilityManifest
-	compatibilityLastFetch        time.Time
-	compatibilityLastError        string
-	compatibilityOrigin           string
-	compatibilityStartupVerified  atomic.Bool
+	rankings                     rankingCache
+	cfg                          Config
+	client                       *http.Client
+	streamClient                 *http.Client
+	streamHostMu                 sync.Mutex
+	streamHostFailures           map[string]nativeStreamHostFailureState
+	huangdouDetails              map[string]huangdouDetailEntry
+	huangdouDetailPending        map[string]*huangdouDetailCall
+	providerMu                   sync.Mutex
+	providerHosts                map[string]string
+	duoduoSignMu                 sync.Mutex
+	duoduoSign                   string
+	duoduoSignRefreshMu          sync.Mutex
+	duoduoSignRefreshAt          time.Time
+	providerHealthMu             sync.Mutex
+	providerHealth               map[string]providerEndpointHealth
+	huangguoEdgeMu               sync.Mutex
+	huangguoEdgeSession          *huangguoEdgeSession
+	limiter                      *requestLimiter
+	proxyRouter                  *proxyRouter
+	hongguoOnce                  sync.Once
+	hongguo                      *hongguoAppClient
+	hongguoSDKOnce               sync.Once
+	hongguoSDKSession            hongguoSDKClientSession
+	huangjuOnce                  sync.Once
+	huangju                      *huangjuAPIClient
+	yeguoOnce                    sync.Once
+	yeguo                        *yeguoAPIClient
+	dsdCatalog                   dsdCatalogState
+	diagnostics                  *diagnosticLog
+	apiMu                        sync.Mutex
+	apiBase                      string
+	apiFailures                  map[string]time.Time
+	legacyOnce                   sync.Once
+	legacy                       *legacyAPIClient
+	previewMu                    sync.Mutex
+	previewSessions              map[string]*huangguoPreviewSession
+	compatibilityMu              sync.RWMutex
+	compatibilityRefreshMu       sync.Mutex
+	compatibilityRefreshOnce     sync.Once
+	compatibilityManifest        *providerCompatibilityManifest
+	compatibilityLastFetch       time.Time
+	compatibilityLastError       string
+	compatibilityOrigin          string
+	compatibilityStartupVerified atomic.Bool
 	// stripAdsDisabled is set from the playback preference on every
 	// resolve/preload/handoff/cast request; the zero value keeps the
 	// default (stripping enabled) before the first request arrives.
@@ -826,8 +826,18 @@ func nativeDispatch(input nativeInput) (any, error) {
 			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
 				return nil, errors.New("內容分類無效")
 			}
-			return map[string]any{"items": newSourceFilterGroups(
-				source, strings.TrimSpace(input.Category))}, nil
+			category := strings.TrimSpace(input.Category)
+			groups := newSourceFilterGroups(source, category)
+			if source == sourceShise && len(groups) == 0 &&
+				engine.downloader != nil {
+				// Chips may have come from the persisted menu
+				// before any navigation harvest this run; read
+				// the navigation once so the panel is not empty.
+				// A failed read keeps the local sort sheet usable.
+				_, _ = engine.downloader.fetchShiseCategories(ctx)
+				groups = newSourceFilterGroups(source, category)
+			}
+			return map[string]any{"items": groups}, nil
 		}
 		if isRestrictedFilterSource(source) {
 			// Older restricted sources (MissAV/ppp/madou/帝果）
@@ -998,7 +1008,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	bypassUnsortedDuoduoCache :=
 		source == sourceDuoduo && query == "" && (duoduoSort != "hits" || len(duoduoFilters) > 0) ||
 			len(manifestFilters) > 0 || len(generalFilters) > 0 ||
-		len(newSourceFilters) > 0 || len(restrictedFilters) > 0
+			len(newSourceFilters) > 0 || len(restrictedFilters) > 0
 	if query == "" && !bypassUnsortedDuoduoCache {
 		if retried, err := engine.retryCatalogSave(); retried {
 			cached := engine.nativeCached(cacheKey)

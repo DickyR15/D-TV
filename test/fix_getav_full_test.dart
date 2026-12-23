@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/app_build.dart';
 import 'package:hgtv/core_bridge.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
@@ -387,8 +388,11 @@ void main() {
       );
     });
 
-    test('changed poster URL refetches instead of serving old file',
-        () async {
+    // GetAV exists only in the ALL_SOURCES edition; in the
+    // standard edition cover() must refuse the source, so
+    // this repository-level test only runs there (CI runs
+    // the full suite with ALL_SOURCES=true).
+    test('changed poster URL refetches instead of serving old file', () async {
       final dir = await Directory.systemTemp.createTemp('dtv-cover-key');
       addTearDown(() => dir.delete(recursive: true));
       final oldFile = File('${dir.path}/old.img')..writeAsStringSync('old');
@@ -427,7 +431,7 @@ void main() {
       // Same URL again is served from the remembered path.
       expect(await repo.cover(updated), newFile.path);
       expect(calls, 2);
-    });
+    }, skip: !allSourcesEnabled);
   });
 
   group('getav categories', () {

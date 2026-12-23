@@ -83,10 +83,20 @@ class VerificationCard {
     this.duration = '',
     this.coverCandidates = const [],
     this.episodes = const [],
+    this.coverData = '',
   });
   final String title;
   final String url;
   final String cover;
+
+  /// Poster bytes captured from this card's own rendered
+  /// <img> inside the verified WebView (base64 JPEG, GetAV
+  /// only): the site-hosted cover address is challenged
+  /// when re-downloaded natively outside that session, so
+  /// the rendered image itself rides the card. Shared-cover
+  /// binding still applies — identical captures claimed by
+  /// distinct works are dropped （寧缺勿錯圖）.
+  final String coverData;
 
   /// Runtime label shown as the poster badge (never as the title).
   final String duration;
@@ -98,6 +108,17 @@ class VerificationCard {
   /// Episodes folded into this one work card (5lxtv only; empty
   /// for every single-video card, whose [url] is the work itself).
   final List<VerificationEpisodeRef> episodes;
+}
+
+/// Whether a WebView-captured poster payload is a bounded
+/// base64 JPEG (the extraction script's canvas thumbnail).
+/// Anything else is dropped, never rendered.
+bool verificationValidCoverData(String data) {
+  final value = data.trim();
+  if (value.length < 1400 || value.length > 160000) return false;
+  if (!RegExp(r'^[A-Za-z0-9+/]+={0,2}$').hasMatch(value)) return false;
+  // JPEG SOI + APPn marker in base64 starts /9j/.
+  return value.startsWith('/9j/');
 }
 
 /// Cookie header from harvested WebView cookies, for the core
@@ -796,8 +817,26 @@ bool verificationNavigationAllowed(
   HumanVerificationConfig config,
   String url, {
   Set<String> authorizedEmbedHosts = const {},
+  bool allowChallengeSubframeDocuments = false,
 }) {
   if (url == 'about:blank') return true;
+  // Cloudflare Turnstile's embedded implementation requires the
+  // host WebView to allow subframe connections to about:blank
+  // and about:srcdoc (its widget documents); cancelling them
+  // leaves the verification page rendered but unable to
+  // complete. Windows never hit this — webview_flutter_windows
+  // has no navigation delegate, so nothing cancelled the
+  // subframes — while WKWebView consults the delegate for
+  // subframes too, and the https/http-only check below
+  // cancelled every about:srcdoc (Chen 2026-12-23: supjav/
+  // javrate/xo 安全驗證跳不過去 on iOS, Windows normal). The
+  // caller sets this only for a non-main-frame request from
+  // the reported iOS sources; a main-frame about:srcdoc and
+  // every other non-http(s) scheme stay blocked, and Jable's
+  // delegate answers exactly as before.
+  if (allowChallengeSubframeDocuments && url == 'about:srcdoc') {
+    return true;
+  }
   final uri = Uri.tryParse(url);
   if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
     return false;
@@ -1207,10 +1246,7 @@ class VerificationEmbedAuthorization {
               // never dynamically authorized.
               !(config.sourceId == 'javrate' &&
                   via == 'server-redirect' &&
-                  _hostIsOrUnder(
-                    parent,
-                    verificationSourceHost(config),
-                  )))) {
+                  _hostIsOrUnder(parent, verificationSourceHost(config))))) {
         return false;
       }
     }
@@ -2016,14 +2052,16 @@ String verificationCardKey(String url) {
   if (match != null) {
     return finish(match.group(1)!, int.parse(match.group(2)!));
   }
-  match = RegExp(r'^(.+?)[\s\-—_【\[(（][Ee]\s*(\d{1,4})\s*[】\])）]?' + suffix)
-      .firstMatch(text);
+  match = RegExp(
+    r'^(.+?)[\s\-—_【\[(（][Ee]\s*(\d{1,4})\s*[】\])）]?' + suffix,
+  ).firstMatch(text);
   if (match != null) {
     return finish(match.group(1)!, int.parse(match.group(2)!));
   }
   // 上集/中集/下集 (and 上篇/下篇) as episodes 1/2/3.
-  match = RegExp('^(.+?)$sep[【\\[(（]?\\s*([上中下])\\s*[集篇]\\s*[】\\])）]?$suffix')
-      .firstMatch(text);
+  match = RegExp(
+    '^(.+?)$sep[【\\[(（]?\\s*([上中下])\\s*[集篇]\\s*[】\\])）]?$suffix',
+  ).firstMatch(text);
   if (match != null) {
     return finish(
       match.group(1)!,
@@ -2052,16 +2090,26 @@ String verificationCardKey(String url) {
 /// Fold 5lxtv episode cards into one card per work (Chen
 /// 2026-12-22: ten episodes of one work took ten catalog cards;
 /// one card per work, episodes listed in the detail page).
-/// Cards group on an identical normalized base title. A repeated
-/// episode number under one base is a re-listing of that episode
-/// （中字/無字 variants, the same work in two categories): the
-/// first listing folds into the work, an identical re-listing is
-/// absorbed, and a differently-titled duplicate stays its own
-/// card — refusing the whole group over one duplicate left
-/// every episode ungrouped. Non-episode cards and lone episode
-/// cards pass through untouched; an already-grouped card
-/// re-expands so a later page's episodes join the same work
-/// instead of a second card.
+/// Two independent identity evidences fold, unioned:
+/// (1) an identical normalized base title with an episode
+/// marker in the title, and (2) an identical title (marker
+/// or not) on addresses sharing one series slug stem with
+/// distinct trailing episode numbers — the site's own
+/// episode addressing, which still folds when the meta
+/// episode line is absent or shaped differently on a
+/// category listing (Chen iOS 2026-12-23 合卡依舊分卡）.
+/// Slug evidence alone never folds: titles must also match,
+/// so 番號-shaped neighbours stay distinct works. A repeated
+/// episode number under one work is a re-listing of that
+/// episode （中字/無字 variants, the same work in two
+/// categories): the first listing folds into the work, an
+/// identical re-listing is absorbed, and a differently-titled
+/// duplicate stays its own card — refusing the whole group
+/// over one duplicate left every episode ungrouped.
+/// Non-episode cards and lone episode cards pass through
+/// untouched; an already-grouped card re-expands so a later
+/// page's episodes join the same work instead of a second
+/// card.
 List<VerificationCard> verificationGroupEpisodeCards(
   List<VerificationCard> cards,
 ) {
@@ -2084,32 +2132,95 @@ List<VerificationCard> verificationGroupEpisodeCards(
       rows.add(card);
     }
   }
+  String normalizedTitle(String value) =>
+      value.replaceAll(RegExp(r'[\s《〈「『》〉」』【】\[\]"]'), '').toLowerCase();
+  // Series slug stem + trailing episode number from the
+  // card's own address (…/videos/<stem>-<NN>[-<variant>]).
+  // The stem must itself carry a separator, so a bare
+  // 番號-shaped slug never reads as a series address.
+  ({String stem, int number})? slugEpisode(String url) {
+    final path = Uri.tryParse(url)?.path ?? '';
+    final slug = path.split('/').where((e) => e.isNotEmpty).lastOrNull ?? '';
+    final match = RegExp(
+      r'^(.+[-_][a-z0-9]+?)-(\d{1,3})(?:-([a-z]))?$',
+      caseSensitive: false,
+    ).firstMatch(slug);
+    if (match == null) return null;
+    final number = int.parse(match.group(2)!);
+    if (number < 1 || number > 200) return null;
+    final variant = match.group(3)?.toLowerCase() ?? '';
+    return (stem: '${match.group(1)!.toLowerCase()}|$variant', number: number);
+  }
+
   final parsed = [
     for (final card in rows) verificationEpisodeTitle(card.title),
   ];
-  final groups = <String, List<int>>{};
+  final slugEpisodes = [for (final card in rows) slugEpisode(card.url)];
+  int? episodeNumber(int i) => parsed[i]?.number ?? slugEpisodes[i]?.number;
+  String baseTitle(int i) => parsed[i]?.base ?? normalizedTitle(rows[i].title);
+
+  // Union rows sharing a title-base key or a slug+title key.
+  final parent = [for (var i = 0; i < rows.length; i++) i];
+  int find(int i) => parent[i] == i ? i : parent[i] = find(parent[i]);
+  void union(int a, int b) {
+    final ra = find(a);
+    final rb = find(b);
+    if (ra != rb) parent[rb] = ra;
+  }
+
+  final keyOwner = <String, int>{};
   for (var i = 0; i < rows.length; i++) {
-    final episode = parsed[i];
-    if (episode == null) continue;
-    groups.putIfAbsent(episode.base, () => []).add(i);
+    if (episodeNumber(i) == null) continue;
+    final keys = <String>[
+      if (parsed[i] != null) 'title:${parsed[i]!.base}',
+      if (slugEpisodes[i] != null && baseTitle(i).length >= 2)
+        'slug:${slugEpisodes[i]!.stem}:${baseTitle(i)}',
+    ];
+    for (final key in keys) {
+      final owner = keyOwner[key];
+      if (owner == null) {
+        keyOwner[key] = i;
+      } else {
+        union(owner, i);
+      }
+    }
+  }
+  final components = <int, List<int>>{};
+  for (var i = 0; i < rows.length; i++) {
+    if (episodeNumber(i) == null) continue;
+    components.putIfAbsent(find(i), () => []).add(i);
   }
   final groupedAt = <int, VerificationCard>{};
   final folded = <int>{};
-  String normalizedTitle(String value) =>
-      value.replaceAll(RegExp(r'\s+'), '').toLowerCase();
-  groups.forEach((base, indexes) {
+  for (final indexes in components.values) {
     final byNumber = <int, int>{};
     for (final i in indexes) {
-      byNumber.putIfAbsent(parsed[i]!.number, () => i);
+      byNumber.putIfAbsent(episodeNumber(i)!, () => i);
     }
-    if (byNumber.length < 2) return;
+    if (byNumber.length < 2) continue;
     final sorted = byNumber.values.toList()
-      ..sort((a, b) => parsed[a]!.number.compareTo(parsed[b]!.number));
+      ..sort((a, b) => episodeNumber(a)!.compareTo(episodeNumber(b)!));
+    // Display base: a parsed title base when any row carries
+    // the marker, else the identical heading itself.
+    var base = '';
+    for (final i in sorted) {
+      if (parsed[i] != null) {
+        base = parsed[i]!.base;
+        break;
+      }
+    }
+    if (base.isEmpty) {
+      base = rows[sorted.first].title
+          .replaceAll(RegExp(r'[《〈「『》〉」』"]'), '')
+          .trim();
+    }
     final episodes = [
       for (final i in sorted)
         VerificationEpisodeRef(
-          number: parsed[i]!.number,
-          title: rows[i].title,
+          number: episodeNumber(i)!,
+          title: parsed[i] != null
+              ? rows[i].title
+              : '$base 第${episodeNumber(i)}集',
           url: rows[i].url,
           cover: rows[i].cover,
           duration: rows[i].duration,
@@ -2127,6 +2238,7 @@ List<VerificationCard> verificationGroupEpisodeCards(
       // candidates ride along, never a sibling episode's.
       coverCandidates: first.coverCandidates,
       episodes: episodes,
+      coverData: first.coverData,
     );
     folded.addAll(sorted);
     // Identical re-listings of a folded episode are absorbed;
@@ -2141,7 +2253,7 @@ List<VerificationCard> verificationGroupEpisodeCards(
         folded.add(i);
       }
     }
-  });
+  }
   return [
     for (var i = 0; i < rows.length; i++)
       if (groupedAt.containsKey(i))
@@ -2194,9 +2306,20 @@ List<VerificationCard> verificationMergeCards(
     // poster anchor harvested first kept its badge text as
     // the title. A substantially longer real title from the
     // duplicate anchor is the work's name.
+    // 5lxtv duplicate anchors: one anchor's box carries the
+    // meta episode （第N集 appended by extraction), the other's
+    // does not, and the episode suffix is far shorter than
+    // the +12 longer-title rule — first-wins kept the
+    // markerless title and grouping never saw an episode
+    // number (Chen iOS 2026-12-23 合卡依舊分卡）. An
+    // episode-marked title always beats the same work's
+    // markerless one, in either harvest order.
+    final existingEpisode = verificationEpisodeTitle(existing.title);
+    final laterEpisode = verificationEpisodeTitle(card.title);
     final preferLaterTitle =
         realTitle(card.title) &&
         (!realTitle(existing.title) ||
+            (laterEpisode != null && existingEpisode == null) ||
             (card.title.length >= existing.title.length + 12 &&
                 existing.title.length < 40));
     byUrl[key] = VerificationCard(
@@ -2210,6 +2333,9 @@ List<VerificationCard> verificationMergeCards(
       episodes: existing.episodes.isNotEmpty
           ? existing.episodes
           : card.episodes,
+      coverData: existing.coverData.isNotEmpty
+          ? existing.coverData
+          : card.coverData,
     );
   }
   final merged = [for (final key in order) byUrl[key]!];
@@ -2239,30 +2365,60 @@ List<VerificationCard> verificationBindSharedCovers(
     // (/_next/image?url=<cover>, ?src=<cover>): every card
     // shares that one path, so path-only identity read the
     // whole grid as one shared ad creative and rejected every
-    // poster (GetAV 無碼， Chen 2026-12-22). The named inner
-    // address is the identity there. Site-hosted local covers
-    // (GetAV FC2-class, Chen 2026-12-23) ride the same shape
-    // under other parameter names (?path=/?img=/?id=/?code=…):
-    // any query parameter that names the image is identity,
-    // while signing/sizing parameters (token/expires/w/h/q)
-    // are not, so signed variants of one image file
-    // (ad.jpg?token=…) still collide on path alone.
-    const namingParams = [
-      'url',
-      'src',
-      'path',
-      'img',
-      'image',
-      'cover',
-      'file',
-      'id',
-      'code',
-    ];
+    // poster (GetAV 無碼， Chen 2026-12-22). Site-hosted local
+    // covers ride the same shape under arbitrary parameter
+    // names, and enumerating names kept missing the next one
+    // (Chen iOS 2026-12-23: 無碼海報依舊看不到）. Identity is
+    // therefore path + every query parameter except the
+    // known non-naming ones — signing, sizing and
+    // cache-busting — so signed/sized variants of one image
+    // file (ad.jpg?token=…&w=…) still collide, while any
+    // parameter that names a different image separates it.
+    // A file-path cover (.jpg/.webp/…) names itself in the
+    // path; its query is signing/sizing/tracking only and
+    // never separates variants of the same file.
+    if (RegExp(r'\.(jpe?g|png|webp|avif|gif)$').hasMatch(uri.path)) {
+      return base;
+    }
+    const nonNamingParams = {
+      'token',
+      'sign',
+      'signature',
+      'expires',
+      'expire',
+      'exp',
+      'auth',
+      'w',
+      'h',
+      'width',
+      'height',
+      'q',
+      'quality',
+      'format',
+      'fm',
+      'fit',
+      'crop',
+      'auto',
+      'dpr',
+      'resize',
+      't',
+      'ts',
+      'time',
+      'timestamp',
+      'cb',
+      'cache',
+      'rand',
+      'random',
+      'v',
+      'ver',
+      'version',
+    };
     final naming = [
-      for (final name in namingParams)
-        if ((uri.queryParameters[name] ?? '').trim().isNotEmpty)
-          '$name=${uri.queryParameters[name]!.trim().toLowerCase()}',
-    ];
+      for (final entry in uri.queryParameters.entries)
+        if (!nonNamingParams.contains(entry.key.toLowerCase()) &&
+            entry.value.trim().isNotEmpty)
+          '${entry.key.toLowerCase()}=${entry.value.trim().toLowerCase()}',
+    ]..sort();
     if (naming.isNotEmpty) {
       return '$base?${naming.join('&')}';
     }
@@ -2299,6 +2455,31 @@ List<VerificationCard> verificationBindSharedCovers(
       break;
     }
   }
+  // WebView-captured poster bytes depict the card's original
+  // primary image: keep them only when that primary survived
+  // binding (or there was no address to bind) and no other
+  // distinct work captured identical bytes — an identical
+  // capture across works is the shared creative itself
+  // （寧缺勿錯圖）.
+  final dataOwners = <String, Set<String>>{};
+  for (final card in cards) {
+    if (card.coverData.isNotEmpty) {
+      (dataOwners[card.coverData] ??= {}).add(card.url);
+    }
+  }
+  String boundCoverData(int i) {
+    final card = cards[i];
+    if (card.coverData.isEmpty) return '';
+    if ((dataOwners[card.coverData]?.length ?? 0) > 1) return '';
+    final original = card.cover.trim();
+    if (original.isNotEmpty &&
+        !isPlaceholderCoverUrl(original) &&
+        primary[i] != original) {
+      return '';
+    }
+    return card.coverData;
+  }
+
   return [
     for (var i = 0; i < cards.length; i++)
       VerificationCard(
@@ -2306,6 +2487,7 @@ List<VerificationCard> verificationBindSharedCovers(
         cards[i].url,
         primary[i],
         duration: cards[i].duration,
+        coverData: boundCoverData(i),
         coverCandidates: [
           for (final cover in lists[i])
             if (cover != primary[i] &&
@@ -2385,11 +2567,52 @@ String verificationCardSourceId(
   return path;
 }
 
+/// Episode count a card status remark names, mirroring the
+/// native gimyai parser (provider_gimyai.go): 更新至第24集 /
+/// 更新至25集 / 全2期 / 35集全 / 第10集完結 / 更新至25 / 1集 /
+/// 更新至泄漏版06集. 已完結 / HD / 番外集全 and date remarks
+/// （更新至20261127期） carry no count and return 0 — every
+/// pattern anchors the whole remark or demands a unit right
+/// after at most 4 digits, so a date never matches its tail.
+int verificationRemarkEpisodeCount(String remark) {
+  final text = remark.trim();
+  for (final pattern in [
+    RegExp(
+      r'(?:更新至|更新到|更新|全|共)\s*(?:泄漏版|抢先版|搶先版)?\s*第?\s*([0-9]{1,4})\s*[集話话回期]',
+    ),
+    RegExp(r'([0-9]{1,4})\s*[集期]全'),
+    RegExp(r'第\s*([0-9]{1,4})\s*[集期]完結'),
+    RegExp(r'^(?:更新至|更新到)\s*第?\s*([0-9]{1,4})$'),
+    RegExp(r'^([0-9]{1,4})[集期]$'),
+  ]) {
+    final match = pattern.firstMatch(text);
+    if (match != null) return int.tryParse(match.group(1)!) ?? 0;
+  }
+  return 0;
+}
+
 Drama verificationCardDrama(
   HumanVerificationConfig config,
   VerificationCard card,
 ) {
   final sourceId = verificationCardSourceId(config, card.url);
+  // A grouped work (5lxtv) counts its folded episodes; a
+  // status remark （更新至25集） counts its own number. gimyai
+  // cards previously carried neither — the extraction never
+  // harvested .poster__status — so every work fell back to a
+  // fake 共1集 while its detail page showed the real count
+  // (Chen iOS 2026-12-23). A gimyai remark with no count
+  // （已完結 / HD) badges that text with episodes unknown (0),
+  // never a fabricated 1. Other sources keep the single-work
+  // default their cards are built on.
+  final remarkCount = verificationRemarkEpisodeCount(card.duration);
+  final episodes = card.episodes.length > 1
+      ? card.episodes.length
+      : remarkCount > 0
+      ? remarkCount
+      : config.sourceId == 'gimyai'
+      ? 0
+      : 1;
   return Drama(
     id: '${config.sourceId}:$sourceId',
     source: config.sourceId,
@@ -2397,7 +2620,8 @@ Drama verificationCardDrama(
     title: card.title,
     cover: card.cover,
     coverCandidates: card.coverCandidates,
-    episodes: card.episodes.length > 1 ? card.episodes.length : 1,
+    coverData: card.coverData,
+    episodes: episodes,
     category: config.name,
     // A grouped work card badges its episode count, not one
     // episode's runtime.
@@ -2760,6 +2984,18 @@ String verificationListingKey(String url) {
     final fields = gimyai.group(2)!.split('-');
     final pageField = gimyai.group(1) == 'explore' ? 8 : 10;
     if (fields.length > pageField) fields[pageField] = '';
+    // Keyword/area fields compare decoded: the site may
+    // canonicalize percent-encoding (case, raw UTF-8) between
+    // the address we asked for and the one it serves, and an
+    // encoding-only difference must not read as another
+    // listing (search target check, Chen iOS 2026-12-23).
+    for (var i = 0; i < fields.length; i++) {
+      try {
+        fields[i] = Uri.decodeComponent(fields[i]);
+      } catch (_) {
+        // Keep the raw field; it still compares consistently.
+      }
+    }
     return '$host/${gimyai.group(1)}/${fields.join('-')}';
   }
   // feifeicms vodshow: page rides in dash field 9; every other
@@ -3772,9 +4008,12 @@ List<HumanVerificationCategory> verificationSiteCategories(
       }
     }
     if (out.isNotEmpty &&
-        const {'getav', 'gimyai', '5lxtv', 'huaduys'}.contains(
-          config.sourceId,
-        )) {
+        const {
+          'getav',
+          'gimyai',
+          '5lxtv',
+          'huaduys',
+        }.contains(config.sourceId)) {
       final have = out.map((c) => c.name).toSet();
       final urls = out.map((c) => c.url).toSet();
       String norm(String value) =>
@@ -5002,16 +5241,7 @@ List<(String, List<HumanVerificationCategory>)> verificationSupjavFilterGroups(
   List<dynamic> rows, {
   String selectedCategoryUrl = '',
 }) {
-  const windowLabels = [
-    'Day',
-    'Week',
-    'Month',
-    '本日',
-    '今日',
-    '今天',
-    '本週',
-    '本月',
-  ];
+  const windowLabels = ['Day', 'Week', 'Month', '本日', '今日', '今天', '本週', '本月'];
   final found = <String, HumanVerificationCategory>{};
   for (final row in rows) {
     if (row is! Map) continue;
@@ -5310,9 +5540,10 @@ List<String> verificationEmbedLines(
   // huaduys keeps DOM order: its lines are same-work play anchors on
   // mirror hosts, and host-based promotion reorders the site's own
   // line sequence (www before rb) for no identity gain.
-  for (final raw in config.sourceId == 'huaduys'
-      ? const <String>[]
-      : [...frames, ...candidates]) {
+  for (final raw
+      in config.sourceId == 'huaduys'
+          ? const <String>[]
+          : [...frames, ...candidates]) {
     final host = Uri.tryParse(raw.trim())?.host.toLowerCase() ?? '';
     if (verificationIsKnownEmbedHost(config, host) ||
         authorizedEmbedHosts.contains(host)) {
@@ -6161,7 +6392,8 @@ List<String> verificationHuaduysBoundStreams({
     final url = '${row['url'] ?? ''}'.trim();
     if (!url.startsWith('http')) continue;
     final configId = '${row['id'] ?? ''}'.trim();
-    final bound = workId.isNotEmpty && configId == workId ||
+    final bound =
+        workId.isNotEmpty && configId == workId ||
         (configId.isEmpty && pageBound);
     if (bound && !out.contains(url)) out.add(url);
   }
@@ -6360,8 +6592,7 @@ bool verificationGetavEntryNeedsCategoryLoad({
   final page = Uri.tryParse(pageUrl);
   final category = Uri.tryParse(categoryUrl);
   if (page == null || category == null) return false;
-  String normPath(String path) =>
-      path.length > 1 && path.endsWith('/')
+  String normPath(String path) => path.length > 1 && path.endsWith('/')
       ? path.substring(0, path.length - 1)
       : path;
   if (normPath(page.path) != normPath(category.path)) return true;
@@ -7048,7 +7279,6 @@ String verificationJavrateRewritePlaylist(
       .join('\n');
 }
 
-
 /// Player-page authorization config for javrate's short-lived
 /// CDN token (structure facts only, fekilooo/javbrowser
 /// README + site player protocol; no code copied): the
@@ -7168,12 +7398,7 @@ Duration verificationRateLimitDelay({
 /// status, body, Retry-After and Set-Cookie headers only.
 typedef VerificationJavrateRenewTransport =
     Future<
-      ({
-        int status,
-        String body,
-        String? retryAfter,
-        List<String> setCookies,
-      })
+      ({int status, String body, String? retryAfter, List<String> setCookies})
     >
     Function(Uri url, Map<String, String> headers, String body);
 
@@ -7242,10 +7467,7 @@ class VerificationJavrateAuthSession {
 
   void absorbSetCookie(String host, Iterable<String> setCookies) {
     if (host.isEmpty || setCookies.isEmpty) return;
-    final merged = verificationMergeCookieHeader(
-      cookieFor(host),
-      setCookies,
-    );
+    final merged = verificationMergeCookieHeader(cookieFor(host), setCookies);
     if (merged.isEmpty) {
       _cookiesByHost.remove(host.toLowerCase());
     } else {
@@ -7277,8 +7499,7 @@ class VerificationJavrateAuthSession {
     if (target.path.startsWith(scope)) return true;
     // Date-prefixed asset root: /YYYYMMDD + scope.
     final date = RegExp(r'^/[0-9]{8}(?=/)').firstMatch(target.path);
-    return date != null &&
-        target.path.startsWith('${date.group(0)}$scope');
+    return date != null && target.path.startsWith('${date.group(0)}$scope');
   }
 
   /// [target] re-authorized with the current token when it
@@ -7326,12 +7547,11 @@ class VerificationJavrateAuthSession {
       final serverNowMs = _nowMs() - (diff.abs() > 20000 ? diff : 0);
       final timestamp = serverNowMs ~/ 1000;
       final signature = base64Encode(
-        crypto_lib.Hmac(
-          crypto_lib.sha256,
-          utf8.encode(config.secret),
-        ).convert(
-          utf8.encode('${config.movieId}|$timestamp|${config.sessionId}'),
-        ).bytes,
+        crypto_lib.Hmac(crypto_lib.sha256, utf8.encode(config.secret))
+            .convert(
+              utf8.encode('${config.movieId}|$timestamp|${config.sessionId}'),
+            )
+            .bytes,
       );
       final player = Uri.parse(config.playerUrl);
       final endpoint = player.replace(
@@ -7385,7 +7605,8 @@ class VerificationJavrateAuthSession {
       final data = decoded is Map ? decoded['data'] : null;
       if (data is! Map) throw StateError('renew-shape');
       final token = '${data['token'] ?? ''}';
-      final expires = (data['expires'] as num?)?.toInt() ??
+      final expires =
+          (data['expires'] as num?)?.toInt() ??
           int.tryParse('${data['expires'] ?? ''}') ??
           0;
       var tokenPath = '${data['tokenPath'] ?? ''}';
@@ -7418,21 +7639,18 @@ class VerificationJavrateAuthSession {
     ({int status, String body, String? retryAfter, List<String> setCookies})
   >
   _defaultTransport(Uri url, Map<String, String> headers, String body) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
-      final request = await client.postUrl(url).timeout(
-        const Duration(seconds: 8),
-      );
+      final request = await client
+          .postUrl(url)
+          .timeout(const Duration(seconds: 8));
       headers.forEach(request.headers.set);
       request.write(body);
       final response = await request.close().timeout(
         const Duration(seconds: 8),
       );
       final bytes = <int>[];
-      await for (final chunk in response.timeout(
-        const Duration(seconds: 8),
-      )) {
+      await for (final chunk in response.timeout(const Duration(seconds: 8))) {
         bytes.addAll(chunk);
         if (bytes.length > 65536) break;
       }
@@ -9109,6 +9327,14 @@ String verificationGuardScript(HumanVerificationConfig config) {
     });
     document.querySelectorAll('iframe[src]').forEach(f => {
       if (!f.src || f.src === 'about:blank' || ok(f.src)) return;
+      // A srcdoc frame's document is the inline content the
+      // page itself supplied (Cloudflare Turnstile's widget
+      // documents ride about:srcdoc on iOS); blanking its src
+      // would destroy that document and strand the human
+      // verification. It loads nothing from the network, so
+      // keeping it widens no allowlist. Jable's guard keeps
+      // its exact old behaviour (dtvClickPass false).
+      if (dtvClickPass && f.hasAttribute('srcdoc')) return;
       // Never blank a playback embed: blanking destroyed the only
       // copy of a rotated embed host's address before Dart could
       // collect it (Chen 2026-12-20: detail embeds=0 while ad
@@ -9507,6 +9733,18 @@ const _extractCardsJs = r"""
         clean(detail && detail.textContent) ||
         clean(a.title) || clean(img && img.alt) || clean(a.textContent);
     let duration = durationOf(box.textContent);
+    // gimyai cards badge their status (.poster__status:
+    // 更新至25集 / 35集全 / 已完結 / HD), never a runtime.
+    // Harvesting only a runtime left duration empty, so Dart
+    // badged every work 共1集 while the detail page showed
+    // the real count (Chen iOS 2026-12-23). The status rides
+    // the duration field; Dart parses its episode count.
+    if (/(^|\.)gimyai\.tw$/i.test(location.hostname)) {
+      const status = a.querySelector('.poster__status') ||
+        box.querySelector('.poster__status');
+      const statusText = clean(status && status.textContent);
+      if (statusText) duration = statusText;
+    }
     title = clean(title.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' '));
     // 5lxtv episode identity lives in the card meta line, never
     // the heading (verified live 2026-12-22): every episode of
@@ -9522,9 +9760,17 @@ const _extractCardsJs = r"""
     if (lxHost && title) {
       const boxText = clean(box.textContent);
       if (!/第\s*\d+\s*[集話话]/.test(title)) {
+        // Meta shapes: 更新中第 N 集 · date (verified live),
+        // plus separator/date variants and a bare 更新中第N集
+        // tail. 更新至/共/全第N集 is a total/latest marker,
+        // never this card's episode, and must not append.
         const meta = boxText.match(
-          /第\s*(\d{1,4})\s*集\s*[·・]\s*\d{4}-\d{2}-\d{2}/);
-        if (meta) {
+          /第\s*(\d{1,4})\s*集\s*[·・]\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}/) ||
+          boxText.match(
+            /第\s*(\d{1,4})\s*[集話话]\s*[·・|｜]\s*(?:\d{1,2}[-/]\d{1,2}|\d+\s*(?:小時|小时|天|分鐘|分钟)前)/) ||
+          boxText.match(/更新中\s*第\s*(\d{1,4})\s*[集話话](?!\s*集)/);
+        if (meta && !/(?:更新至|更新到|共|全)\s*$/.test(
+            boxText.slice(0, meta.index))) {
           title = clean(title.replace(/[【\[(（]+$/, '') +
             ' 第' + meta[1] + '集');
         }
@@ -9755,11 +10001,20 @@ const _extractCardsJs = r"""
         merged.push(card);
         continue;
       }
+      // An episode-marked duplicate title （第N集 from the
+      // meta line) beats the same work's markerless heading
+      // however short the suffix is; first-wins here dropped
+      // the only episode number before Dart grouping.
+      const episodeMarked = (t) => /第\s*\d+\s*[集話话]/.test(t || '');
       if (card.title &&
           (!prev.title ||
+           (episodeMarked(card.title) && !episodeMarked(prev.title)) ||
            (card.title.length >= prev.title.length + 12 &&
             prev.title.length < 40))) {
         prev.title = card.title;
+      }
+      if (!prev.coverData && card.coverData) {
+        prev.coverData = card.coverData;
       }
       for (const cover of card.covers) {
         if (!prev.covers.includes(cover)) prev.covers.push(cover);
@@ -9930,11 +10185,13 @@ const _extractCardsJs = r"""
         const lower = raw.toLowerCase();
         if (!raw || raw === 'null' ||
             lower.includes('preview') || lower.includes('sample') ||
-            lower.includes('trailer')) continue;
-        if (!/\.(jpe?g|png|webp|avif|gif)(\?|#|$)/i.test(raw) &&
-            !/\/(image|images|cover|covers|thumb|thumbs|poster|posters)\//i
-              .test(raw) &&
-            !raw.includes('/_next/image')) continue;
+            lower.includes('trailer') || lower.includes('avatar')) continue;
+        // No extension/path-shape gate: site-hosted local
+        // covers ride extensionless endpoint addresses, and
+        // the strict span pairing below (direct field of an
+        // object directly naming exactly one work) is the
+        // identity proof — the shape gate only dropped those
+        // rows' covers before pairing could judge them.
         const cover = resolveCover(raw);
         if (cover) altImgs.push({cover: cover, pos: im.index});
       }
@@ -10183,6 +10440,61 @@ const _extractCardsJs = r"""
           }
         }
       }
+      // Rendered-poster capture (Chen iOS 2026-12-23: 無碼
+      // 海報依舊看不到）: pairing can succeed and the address
+      // still never display, because the site-hosted cover
+      // is challenged when re-downloaded natively outside
+      // this WebView's session/fingerprint. The image the
+      // site itself rendered for this card is already here:
+      // capture this card's own loaded <img> (same-work
+      // anchor only, never a neighbour's) as a bounded JPEG
+      // thumbnail and ride it on the card; Dart drops
+      // identical captures claimed by distinct works
+      // （寧缺勿錯圖）. A tainted canvas (cross-origin without
+      // CORS), an unloaded lazy image, or a placeholder
+      // simply captures nothing and the address path stands.
+      let captured = 0;
+      try {
+        const ownImgByUrl = new Map();
+        document.querySelectorAll('a[href]').forEach(a => {
+          if (!workPath(a.href)) return;
+          const img = a.querySelector('img');
+          if (!img) return;
+          const key = a.href.split('#')[0].replace(/\/$/, '');
+          const prev = ownImgByUrl.get(key);
+          if (!prev ||
+              (img.naturalWidth || 0) > (prev.naturalWidth || 0)) {
+            ownImgByUrl.set(key, img);
+          }
+        });
+        const canvas = document.createElement('canvas');
+        const ctx2d = canvas.getContext('2d');
+        for (const card of cardsOut) {
+          const img = ownImgByUrl.get(
+            card.url.split('#')[0].replace(/\/$/, ''));
+          if (!img || !ctx2d) continue;
+          const nw = img.naturalWidth || 0;
+          const nh = img.naturalHeight || 0;
+          if (nw < 80 || nh < 45) continue;
+          const src = (img.currentSrc || img.src || '').toLowerCase();
+          if (!src || src.startsWith('data:') || src.startsWith('blob:') ||
+              /placeholder|blank|loading|logo|spacer|transparent|1x1|\.svg(\?|#|$)/
+                .test(src)) continue;
+          try {
+            const scale = Math.min(1, 360 / nw);
+            canvas.width = Math.max(1, Math.round(nw * scale));
+            canvas.height = Math.max(1, Math.round(nh * scale));
+            ctx2d.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+            const comma = dataUrl.indexOf(',');
+            if (comma < 0) continue;
+            const data = dataUrl.slice(comma + 1);
+            if (data.length < 1400 || data.length > 160000) continue;
+            card.coverData = data;
+            captured++;
+          } catch (e) { /* tainted canvas: address path stands */ }
+        }
+      } catch (e) { captured = 0; }
       // Discriminator ladder for Chen's log: localImgs=0 is
       // an RSC shape/timing miss, ids=0 with localImgs>0 is
       // a slug-shape miss, bySlug=0 with both present is a
@@ -10198,7 +10510,7 @@ const _extractCardsJs = r"""
         struct: structPaired.size,
         ambig: ambiguous, fallback: fallbackBound,
         stitched: stitched ? 1 : 0,
-        matched: matched, cards: cardsOut.length,
+        matched: matched, captured: captured, cards: cardsOut.length,
       };
     } catch (e) {
       posterDiag = {error: String((e && e.name) || 'error')};
@@ -11291,8 +11603,16 @@ bool verificationExtractionMatchesTarget(
   // ppnix may canonicalize the filter address (---0-.html vs
   // ----.html); same listing at the same page is the target,
   // however the empty fields are spelled. A stale previous page
-  // still fails the page check above.
-  if (config.sourceId == 'ppnix' &&
+  // still fails the page check above. gimyai explore/find
+  // addresses canonicalize the same way (explicit page 1
+  // /find/-{kw}---------1---.html vs the site's own empty
+  // page field /find/-{kw}------------.html): the exact-path
+  // check below never matched the canonicalized search page,
+  // so search polled to timeout and found nothing (Chen iOS
+  // 2026-12-23). The listing key keeps every other dash field
+  // (type/area/sort/year/keyword), so a different category or
+  // keyword still fails.
+  if ((config.sourceId == 'ppnix' || config.sourceId == 'gimyai') &&
       verificationSameListing(pageUrl, targetUrl)) {
     return true;
   }
@@ -11524,7 +11844,15 @@ String _gimyEpisodeKey(String label) {
     if (number != null) {
       final key = '${int.parse(number.group(1)!)}';
       for (final suffix in const [
-        '上', '下', '中', '特輯', '特辑', '花絮', '純享', '纯享', '加更',
+        '上',
+        '下',
+        '中',
+        '特輯',
+        '特辑',
+        '花絮',
+        '純享',
+        '纯享',
+        '加更',
       ]) {
         if (compact.contains(suffix)) return '$key$suffix';
       }
@@ -11534,8 +11862,7 @@ String _gimyEpisodeKey(String label) {
   return compact;
 }
 
-bool _gimyIsDateKey(String key) =>
-    RegExp(r'^20[0-9]{6}$').hasMatch(key);
+bool _gimyIsDateKey(String key) => RegExp(r'^20[0-9]{6}$').hasMatch(key);
 
 /// Site type id -> chip category, mirroring gimyTypeParent.
 String _gimyTypeParent(String typeId) => switch (typeId) {
@@ -11561,10 +11888,28 @@ bool _gimyCoverUsable(String url) {
 }
 
 const _gimyTitleSuffixes = [
-  '粵語版', '粤语版', '國語版', '国语版', '普通話版', '普通话版',
-  '粵語', '粤语', '國語', '国语', '普通話', '普通话',
-  '中字版', '字幕版', '完整版', '完結版', '完结版', '高清版',
-  '中字', '字幕', '線上看', '在线看',
+  '粵語版',
+  '粤语版',
+  '國語版',
+  '国语版',
+  '普通話版',
+  '普通话版',
+  '粵語',
+  '粤语',
+  '國語',
+  '国语',
+  '普通話',
+  '普通话',
+  '中字版',
+  '字幕版',
+  '完整版',
+  '完結版',
+  '完结版',
+  '高清版',
+  '中字',
+  '字幕',
+  '線上看',
+  '在线看',
 ];
 
 /// Strip language/version tails （東張西望粵語, 快樂老家第二季粵語）
@@ -11593,8 +11938,16 @@ String _gimyStripTitleSuffix(String title) {
 
 String _gimyTitleIdentityKey(String title) {
   const numerals = {
-    '一': 1, '二': 2, '三': 3, '四': 4, '五': 5,
-    '六': 6, '七': 7, '八': 8, '九': 9, '十': 10,
+    '一': 1,
+    '二': 2,
+    '三': 3,
+    '四': 4,
+    '五': 5,
+    '六': 6,
+    '七': 7,
+    '八': 8,
+    '九': 9,
+    '十': 10,
   };
   var value = _gimyStripTitleSuffix(_gimyClean(title));
   value = value.replaceAllMapped(
@@ -11616,9 +11969,9 @@ String _gimyTitleIdentityKey(String title) {
           : '第$number${match.group(2)}';
     },
   );
-  return uiTraditional(value)
-      .toLowerCase()
-      .replaceAll(RegExp(r'[\s\p{P}\p{S}]+', unicode: true), '');
+  return uiTraditional(
+    value,
+  ).toLowerCase().replaceAll(RegExp(r'[\s\p{P}\p{S}]+', unicode: true), '');
 }
 
 /// Whether a gimyai catalog card title and a detail title name
@@ -11668,8 +12021,17 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       pageUri.path != '/detail/$id.html') {
     return null;
   }
-  final playPattern = RegExp(r'^/play/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$');
-  final lines = <({String label, bool suspect, List<({String label, String url, String key})> episodes})>[];
+  final playPattern = RegExp(
+    r'^/play/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$',
+  );
+  final lines =
+      <
+        ({
+          String label,
+          bool suspect,
+          List<({String label, String url, String key})> episodes,
+        })
+      >[];
   for (final rawLine in (data['lines'] as List? ?? const [])) {
     if (rawLine is! Map) continue;
     final label = _gimyClean(rawLine['label']);
@@ -11709,8 +12071,7 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       final aClear = a.$2.label.contains('清晰');
       final bClear = b.$2.label.contains('清晰');
       if (aClear != bClear) return aClear ? 1 : -1;
-      final byCount =
-          b.$2.episodes.length.compareTo(a.$2.episodes.length);
+      final byCount = b.$2.episodes.length.compareTo(a.$2.episodes.length);
       return byCount != 0 ? byCount : a.$1.compareTo(b.$1);
     });
   final ordered = [for (final entry in indexed) entry.$2];
@@ -11739,7 +12100,10 @@ VerificationWebDetail? verificationGimyaiWebDetail(
     final byDate = dated * 2 > primary.episodes.length;
     final keys = <String>[];
     final byKey =
-        <String, ({String label, String lineName, String url, List<String> variants})>{};
+        <
+          String,
+          ({String label, String lineName, String url, List<String> variants})
+        >{};
     for (final line in ordered) {
       for (final episode in line.episodes) {
         final existing = byKey[episode.key];
@@ -11799,8 +12163,10 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   ];
   var title = _gimyClean(data['title'])
       .replaceAll(
-        RegExp(r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*)$',
-            caseSensitive: false),
+        RegExp(
+          r'\s*(?:線上看|在线看)?\s*[-|—_]\s*(?:Gimy.*|gimyai.*|劇迷.*)$',
+          caseSensitive: false,
+        ),
         '',
       )
       .trim();
@@ -11841,9 +12207,7 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       for (final raw in (rawRow['names'] as List? ?? const []))
         if (_gimyClean(raw).isNotEmpty) _gimyClean(raw),
     ];
-    if (key.startsWith('主演') ||
-        key.startsWith('演員') ||
-        key.startsWith('演员')) {
+    if (key.startsWith('主演') || key.startsWith('演員') || key.startsWith('演员')) {
       // Anchored names first; a plain-text 主演 row （主演：甲、乙
       // with no actor links) is still the site cast — reading
       // only anchors left those details with no 主演陣容.
@@ -11927,8 +12291,9 @@ VerificationWebDetail? verificationGimyaiWebDetail(
         if (_gimyCoverUsable('${raw ?? ''}'.trim())) '${raw ?? ''}'.trim(),
     ];
     final remark = _gimyClean(rawCard['status']);
-    final count = RegExp(r'(?:更新至|更新到|更新|全|共)\s*第?\s*([0-9]{1,4})\s*[集話话回]|([0-9]{1,4})\s*集全')
-        .firstMatch(remark);
+    final count = RegExp(
+      r'(?:更新至|更新到|更新|全|共)\s*第?\s*([0-9]{1,4})\s*[集話话回]|([0-9]{1,4})\s*集全',
+    ).firstMatch(remark);
     candidates.add(
       Drama(
         id: 'gimyai:${match.group(1)}',
@@ -11962,8 +12327,16 @@ List<DramaSeason> verificationGimyaiWebSeasons(
   List<Drama> candidates,
 ) {
   const numerals = {
-    '一': 1, '二': 2, '三': 3, '四': 4, '五': 5,
-    '六': 6, '七': 7, '八': 8, '九': 9, '十': 10,
+    '一': 1,
+    '二': 2,
+    '三': 3,
+    '四': 4,
+    '五': 5,
+    '六': 6,
+    '七': 7,
+    '八': 8,
+    '九': 9,
+    '十': 10,
   };
   (String, int, String)? parseSeason(String title) {
     // Language/version tails ride after the season marker
@@ -12018,7 +12391,9 @@ List<DramaSeason> verificationGimyaiWebSeasons(
       unnumbered.add(item);
     }
   }
-  if (!byNumber.containsKey(1) && unnumbered.isNotEmpty && byNumber.isNotEmpty) {
+  if (!byNumber.containsKey(1) &&
+      unnumbered.isNotEmpty &&
+      byNumber.isNotEmpty) {
     byNumber[1] = unnumbered.first;
   }
   final currentNumber = currentParsed?.$2 ?? 0;
@@ -12328,9 +12703,7 @@ class _JavrateHlsProxy {
     // Header shape is the one the probe proved; only the
     // cookie comes from the session's per-host jar.
     final cookie =
-        _session?.cookieFor(host) ??
-        _cookiesByHost[host.toLowerCase()] ??
-        '';
+        _session?.cookieFor(host) ?? _cookiesByHost[host.toLowerCase()] ?? '';
     return {
       for (final e in _headers.entries)
         if (e.key.toLowerCase() != 'cookie') e.key: e.value,
@@ -12839,7 +13212,17 @@ class _HumanVerificationCatalogViewState
     } else {
       _controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
-        ..setUserAgent(supjavVerificationUserAgent)
+        // iOS supjav/javrate/xo: WKWebView's native identity
+        // (null), never the Windows-Chrome string the Chromium
+        // engines present coherently — see
+        // verificationWebViewUserAgent. Jable and all other
+        // sources/platforms keep the exact previous UA.
+        ..setUserAgent(
+          verificationWebViewUserAgent(
+            sourceId: widget.sourceId,
+            isIOS: Platform.isIOS,
+          ),
+        )
         ..setNavigationDelegate(
           NavigationDelegate(
             onNavigationRequest: (request) {
@@ -12852,6 +13235,19 @@ class _HumanVerificationCatalogViewState
                     widget.config,
                     request.url,
                     authorizedEmbedHosts: _embedAuthorization.hosts,
+                    // WKWebView consults this delegate for
+                    // subframes; Turnstile's about:srcdoc widget
+                    // document must load or the human
+                    // verification can never complete on iOS
+                    // (supjav/javrate/xo, Chen 2026-12-23).
+                    // Subframe only, reported sources only —
+                    // Jable's answers are unchanged.
+                    allowChallengeSubframeDocuments:
+                        Platform.isIOS &&
+                        !request.isMainFrame &&
+                        verificationIosChallengeSources.contains(
+                          widget.sourceId,
+                        ),
                   ) ||
                   // Same-zone redirect of the line being resolved:
                   // authorize the landing host, keep resolving.
@@ -13914,12 +14310,14 @@ class _HumanVerificationCatalogViewState
       final duration = '${row['duration'] ?? ''}'.isNotEmpty
           ? '${row['duration']}'
           : verificationDurationIn(rawTitle);
+      final coverData = '${row['coverData'] ?? ''}'.trim();
       return VerificationCard(
         verificationCleanCardTitle(rawTitle),
         '${row['url'] ?? ''}',
         covers.isEmpty ? '' : covers.first,
         duration: duration,
         coverCandidates: covers.skip(1).toList(),
+        coverData: verificationValidCoverData(coverData) ? coverData : '',
       );
     });
     var cards = verificationMergeCards(rows, sourceId: widget.sourceId)
@@ -13944,7 +14342,9 @@ class _HumanVerificationCatalogViewState
     // once per distinct signature, not per poll.
     if (widget.sourceId == 'getav') {
       final diag = data?['posterDiag'];
-      final withCover = cards.where((c) => c.cover.isNotEmpty).length;
+      final withCover = cards
+          .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
+          .length;
       // Route rides the signature so a 無碼-only failure is
       // attributable per category, and the ladder separates
       // localImgs=0 (RSC shape/timing) from ids=0 (slug
@@ -13965,6 +14365,7 @@ class _HumanVerificationCatalogViewState
           'fallback=${diag is Map ? diag['fallback'] : '-'} '
           'stitched=${diag is Map ? diag['stitched'] : '-'} '
           'matched=${diag is Map ? diag['matched'] : '-'} '
+          'captured=${diag is Map ? diag['captured'] : '-'} '
           'cards=${cards.length} withCover=$withCover '
           'candidates=$coverCandidatesSeen '
           'droppedIdentity=$coverDroppedIdentity '
@@ -14230,8 +14631,7 @@ class _HumanVerificationCatalogViewState
     final site = verificationSiteCategories(widget.config, rows);
     if (site.isEmpty) return;
     _categories = switch (widget.sourceId) {
-      'supjav' =>
-        verificationSupjavCategories(site, widget.config.categories),
+      'supjav' => verificationSupjavCategories(site, widget.config.categories),
       'jable' => [
         const HumanVerificationCategory(
           '最新影片',
@@ -14386,9 +14786,9 @@ class _HumanVerificationCatalogViewState
                                 const SizedBox(height: 14),
                                 Text(
                                   group,
-                                  style: Theme.of(sheetContext)
-                                      .textTheme
-                                      .labelLarge,
+                                  style: Theme.of(
+                                    sheetContext,
+                                  ).textTheme.labelLarge,
                                 ),
                                 const SizedBox(height: 8),
                                 if (options.isNotEmpty)
@@ -14550,9 +14950,9 @@ class _HumanVerificationCatalogViewState
                             const SizedBox(height: 14),
                             Text(
                               group,
-                              style: Theme.of(sheetContext)
-                                  .textTheme
-                                  .labelLarge,
+                              style: Theme.of(
+                                sheetContext,
+                              ).textTheme.labelLarge,
                             ),
                             const SizedBox(height: 8),
                             Wrap(
@@ -14844,10 +15244,32 @@ class _HumanVerificationCatalogViewState
       }
       final header = verificationCookieHeader(pairs);
       if (header.isEmpty) return;
+      // The session identity is the UA the WebView actually
+      // presented when the user passed verification: the
+      // configured string on Chromium engines (navigator
+      // reports it back verbatim), WKWebView's native identity
+      // for iOS javrate/xo. Handing the core the Windows-Chrome
+      // string beside a clearance cookie issued to the iPhone
+      // identity would mismatch the pair Cloudflare bound
+      // together. Fallback is the configured UA, as before.
+      var sessionUserAgent =
+          verificationWebViewUserAgent(
+            sourceId: widget.sourceId,
+            isIOS: Platform.isIOS,
+          ) ??
+          supjavVerificationUserAgent;
+      try {
+        final raw = await _runJs(
+          'navigator.userAgent',
+          timeout: const Duration(seconds: 2),
+        );
+        final ua = '${raw ?? ''}'.replaceAll('"', '').trim();
+        if (ua.startsWith('Mozilla/')) sessionUserAgent = ua;
+      } catch (_) {}
       await widget.repository.setVerificationSession(
         source: widget.sourceId,
         cookieHeader: header,
-        userAgent: supjavVerificationUserAgent,
+        userAgent: sessionUserAgent,
       );
     } catch (_) {
       // Session harvest is best-effort cover support; catalog
@@ -15102,7 +15524,9 @@ class _HumanVerificationCatalogViewState
         verificationGetavPosterWait(
           sourceId: widget.sourceId,
           itemCount: items.length,
-          withCover: items.where((c) => c.cover.isNotEmpty).length,
+          withCover: items
+              .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
+              .length,
           waits: _getavPosterWaits,
         )) {
       _getavPosterWaits++;
@@ -15173,9 +15597,7 @@ class _HumanVerificationCatalogViewState
           _cards = const [];
           _status = '載入${category.name}…';
         });
-        unawaited(
-          _navigateAndExtract(category.url, '載入${category.name}…'),
-        );
+        unawaited(_navigateAndExtract(category.url, '載入${category.name}…'));
         return;
       }
     }
@@ -15414,7 +15836,9 @@ class _HumanVerificationCatalogViewState
             verificationGetavPosterWait(
               sourceId: widget.sourceId,
               itemCount: items.length,
-              withCover: items.where((c) => c.cover.isNotEmpty).length,
+              withCover: items
+                  .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
+                  .length,
               waits: attempt,
             )) {
           unawaited(_scrollCatalogForLazy());
@@ -16112,9 +16536,9 @@ class _HumanVerificationCatalogViewState
         base.startsWith('http') ? base : _resolveEmbedUrl,
       ).where(identityOk).toList();
       if (signed.isNotEmpty) return signed;
-      final generic = _stringList(fetched['streams'])
-          .where(identityOk)
-          .toList();
+      final generic = _stringList(
+        fetched['streams'],
+      ).where(identityOk).toList();
       for (final snippet in (fetched['packed'] as List? ?? const []).map(
         (e) => '$e',
       )) {
@@ -16491,9 +16915,9 @@ class _HumanVerificationCatalogViewState
         }
       }
       final streams = landed
-          ? _streamsFromFetched(data)
-                .where((s) => !javrateTriedStreams.contains(s))
-                .toList()
+          ? _streamsFromFetched(
+              data,
+            ).where((s) => !javrateTriedStreams.contains(s)).toList()
           : const <String>[];
       if (streams.isNotEmpty) {
         // javrate: try ranked player-page streams in order
@@ -16769,9 +17193,9 @@ class _HumanVerificationCatalogViewState
       timeout: widget.sourceId == 'supjav' ? const Duration(seconds: 8) : null,
     );
     final resolveSlug =
-        Uri.tryParse(card.url)?.pathSegments
-            .where((e) => e.isNotEmpty)
-            .lastOrNull ??
+        Uri.tryParse(
+          card.url,
+        )?.pathSegments.where((e) => e.isNotEmpty).lastOrNull ??
         '';
     try {
       if (!alreadyLoaded) {
@@ -18541,7 +18965,11 @@ class _HumanVerificationCatalogViewState
         if (widget.sourceId == 'javrate') {
           _logResolve(
             'javrate-chain stage=player-fetch '
-            'result=${fetched == null ? 'none' : fetched['ok'] == true ? 'ok' : 'failed'} '
+            'result=${fetched == null
+                ? 'none'
+                : fetched['ok'] == true
+                ? 'ok'
+                : 'failed'} '
             'embed=$index fetchMs=${fetched?['elapsedMs'] ?? '-'} '
             'lineMs=${lineElapsedMs()} elapsedMs=$_resolveElapsedMs',
           );
@@ -18814,9 +19242,9 @@ class _HumanVerificationCatalogViewState
               'elapsedMs=${lineElapsedMs()}',
             );
           } else {
-            final fetchedFrames = _stringList(fetched['frames'])
-                .map((f) => Uri.parse(embed).resolve(f).toString())
-                .toList();
+            final fetchedFrames = _stringList(
+              fetched['frames'],
+            ).map((f) => Uri.parse(embed).resolve(f).toString()).toList();
             // Authorization after parse: this authorized/known
             // embed page's own nested player layer names the
             // next host. Authorize before judging nested lines
@@ -19018,8 +19446,9 @@ class _HumanVerificationCatalogViewState
       // is revoked, in Dart and in the page-side guard mirror.
       _embedAuthorization.revoke();
       unawaited(
-        _runJs(verificationAuthorizedEmbedHostsScript(const {}))
-            .catchError((_) => null),
+        _runJs(
+          verificationAuthorizedEmbedHostsScript(const {}),
+        ).catchError((_) => null),
       );
       if (mounted) {
         setState(() {
@@ -19412,6 +19841,7 @@ class _HumanVerificationCatalogViewState
             if (hostCookie.isNotEmpty) 'Cookie': hostCookie,
           };
         }
+
         // One GET; returns status, bounded body ('' for a
         // segment, whose body is never pulled), the final
         // post-redirect address and the content type. A 429
@@ -19444,12 +19874,7 @@ class _HumanVerificationCatalogViewState
               );
               await response.listen((_) {}).cancel();
               if (probeWatch.elapsed + wait > probeBudget) {
-                return (
-                  status: 429,
-                  body: '',
-                  finalUrl: url,
-                  contentType: '',
-                );
+                return (status: 429, body: '', finalUrl: url, contentType: '');
               }
               _logResolve(
                 'javrate-chain stage=probe result=rate-limit-wait '
@@ -20209,14 +20634,15 @@ class _HumanVerificationCatalogViewState
                             widget.sourceId == 'javrate' ||
                             widget.sourceId == 'supjav') &&
                         _filterGroups.isNotEmpty)
-                ? Padding(
-                    padding: const EdgeInsets.only(right: 12),
-                    child: OutlinedButton.icon(
-                      key: ValueKey('${widget.sourceId}-sort-filter'),
-                      onPressed: _showFilters,
-                      icon: const Icon(Icons.tune_rounded, size: 18),
-                      label: const Text('排序與篩選'),
-                    ),
+                // Same entry as every other source (Chen iOS
+                // 2026-12-23): a small sort icon at the end of
+                // the chip row; tapping it expands the
+                // 排序與篩選 panel. No wide labelled button.
+                ? IconButton(
+                    key: ValueKey('${widget.sourceId}-sort-filter'),
+                    tooltip: '排序與篩選',
+                    onPressed: _showFilters,
+                    icon: const Icon(Icons.sort_rounded),
                   )
                 : null,
           ),
@@ -20290,11 +20716,7 @@ class _HumanVerificationCatalogViewState
                                   const CircularProgressIndicator(),
                                   const SizedBox(height: 16),
                                 ],
-                                Text(
-                                  _catalogEntryFailed
-                                      ? _status
-                                      : '正在載入詳情…',
-                                ),
+                                Text(_catalogEntryFailed ? _status : '正在載入詳情…'),
                               ],
                             ),
                           ),

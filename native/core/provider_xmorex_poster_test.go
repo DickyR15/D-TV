@@ -483,3 +483,26 @@ func TestXMOREXStaleFallbackNeverResurrects2986(t *testing.T) {
 		}
 	}
 }
+
+// Query-named site-hosted covers (GetAV 無碼， Chen iOS
+// 2026-12-23): one extensionless endpoint path, the image
+// named in the query under an arbitrary parameter name.
+// Distinct naming values are distinct posters; signing/
+// sizing variants of one named image still collide, and a
+// file-path cover's query never separates variants.
+func TestCoverIdentityQueryNamedEndpoint(t *testing.T) {
+	a := xmorexCoverIdentity("https://getav.net/cover?f=alpha")
+	b := xmorexCoverIdentity("https://getav.net/cover?f=beta")
+	if a == b {
+		t.Fatalf("query-named covers collide: %q", a)
+	}
+	c := xmorexCoverIdentity("https://getav.net/cover?f=alpha&w=320&token=one")
+	if a != c {
+		t.Fatalf("sized/signed variant differs: %q vs %q", a, c)
+	}
+	d := xmorexCoverIdentity("https://img.example/ad.jpg?click=7")
+	e := xmorexCoverIdentity("https://img.example/ad.jpg?click=8")
+	if d != e {
+		t.Fatalf("file-path query variants differ: %q vs %q", d, e)
+	}
+}

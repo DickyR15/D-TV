@@ -39,6 +39,7 @@ package core
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -140,7 +141,10 @@ func av123SubcategoryPairs(subs []av123Subcategory) [][2]string {
 func newSourceFilterGroups(source, category string) []catalogFilterGroup {
 	switch canonicalProviderSource(source) {
 	case sourceShise:
-		return shiseFilterGroups()
+		// Six mains' subcategory groups in Chen's order; a
+		// main chip offers only its own group, 全部 every
+		// group (provider_shise.go).
+		return shiseFilterGroups(category)
 	case sourceAV123:
 		amateur := newSourceFilterGroup("amateur-sub", "業餘子分類",
 			av123SubcategoryPairs(av123AmateurSubcategories)...)
@@ -222,9 +226,18 @@ func validNewSourceFilters(source string, filters map[string]string) bool {
 	if canonicalProviderSource(source) == sourceShise {
 		// Subcategory options are harvested from the site at
 		// runtime; a stored pick is accepted by segment shape
-		// so it survives a restart before the next harvest.
+		// so it survives a restart before the next harvest,
+		// unless it is a known main or excluded AI segment.
 		for key, value := range filters {
-			if key != "sub" || (value != "" && !validShiseSegment(value)) {
+			validKey := key == "sub"
+			for index := range shiseMainCategories {
+				if key == "sub-"+strconv.Itoa(index) {
+					validKey = true
+				}
+			}
+			if !validKey || (value != "" &&
+				(!validShiseSegment(value) ||
+					shiseKnownNonSubcategory(value))) {
 				return false
 			}
 		}
