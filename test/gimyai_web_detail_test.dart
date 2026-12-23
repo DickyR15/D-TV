@@ -397,4 +397,53 @@ void main() {
       isFalse,
     );
   });
+
+  // Chen 2026-12-23 (after the canonical-address fix): search
+  // showed 此分類讀不到作品，已保留目前目錄. The category
+  // sparse guard judged by the global poll count and against
+  // the fuller catalog on screen, so a search page that
+  // matched late was rejected on its first still-empty
+  // extraction, and a genuine 1–2-work result was rejected
+  // as a sparse category. Search acceptance is judged by
+  // matched polls of the search page itself.
+  test('search results accept 1-2 works, zero settles empty', () {
+    final config = humanVerificationConfigs['gimyai']!;
+    expect(verificationIsGimyaiSearchUrl(config.searchUrl('範例')), isTrue);
+    expect(
+      verificationIsGimyaiSearchUrl(
+        'https://gimyai.tw/explore/2-----------.html',
+      ),
+      isFalse,
+    );
+    expect(
+      verificationIsGimyaiSearchUrl('https://gimyai.tw/detail/301.html'),
+      isFalse,
+    );
+    VerificationGimyaiSearchDecision decide(
+      int items,
+      int matched,
+      int stable,
+    ) => verificationGimyaiSearchDecision(
+      itemCount: items,
+      matchedPolls: matched,
+      stablePolls: stable,
+    );
+    // A full result page accepts at once.
+    expect(decide(24, 1, 1), VerificationGimyaiSearchDecision.accept);
+    // 1–2 works: first read waits for a confirming read, the
+    // same set twice accepts — never rejected for being
+    // sparser than the category catalog behind it.
+    expect(decide(1, 1, 1), VerificationGimyaiSearchDecision.wait);
+    expect(decide(1, 2, 2), VerificationGimyaiSearchDecision.accept);
+    expect(decide(2, 2, 2), VerificationGimyaiSearchDecision.accept);
+    // A set that keeps changing still settles, bounded.
+    expect(decide(2, 6, 1), VerificationGimyaiSearchDecision.accept);
+    // Zero works: late rendering gets its matched-poll
+    // budget (a first matched-but-empty read after a slow
+    // canonical redirect is not a rejection), then the
+    // search settles empty instead of restoring the category.
+    expect(decide(0, 1, 1), VerificationGimyaiSearchDecision.wait);
+    expect(decide(0, 11, 11), VerificationGimyaiSearchDecision.wait);
+    expect(decide(0, 12, 12), VerificationGimyaiSearchDecision.empty);
+  });
 }

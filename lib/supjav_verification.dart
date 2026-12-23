@@ -388,14 +388,18 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     name: '5lxtv',
     url: 'https://5lxtv.com/',
     hosts: ['5lxtv.com'],
-    // Chen 2026-12-21: exactly the 18 /channels categories in
-    // site order （無碼a片 first, 無碼破解 last); 最新/短劇 chips
-    // deleted （短劇's /ai-drama listing is 成人短劇）. Slugs
+    // Chen 2026-12-21: exactly the 18 /channels categories;
+    // 最新/短劇 chips deleted （短劇's /ai-drama listing is
+    // 成人短劇）. Order per Chen 2026-12-23: 無碼中文/無碼破解
+    // right after 無碼a片 (before 有碼A片), 歐美AV last, the
+    // rest unchanged. Names/URLs are unchanged, so a stored
+    // selection still resolves to the same listing. Slugs
     // verified live from /channels links 2026-12-21. 女優/標籤/
     // 排行/加入桌面/收藏/首頁 are nav, never chips.
     categories: [
       HumanVerificationCategory('無碼a片', 'https://5lxtv.com/uncensored'),
-      HumanVerificationCategory('歐美AV', 'https://5lxtv.com/western'),
+      HumanVerificationCategory('無碼中文', 'https://5lxtv.com/uncensored-chinese'),
+      HumanVerificationCategory('無碼破解', 'https://5lxtv.com/decensored'),
       HumanVerificationCategory('有碼A片', 'https://5lxtv.com/censored'),
       HumanVerificationCategory('偷拍盜攝', 'https://5lxtv.com/selfie'),
       HumanVerificationCategory('中文字幕', 'https://5lxtv.com/chinese'),
@@ -410,8 +414,7 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
       HumanVerificationCategory('二次元寫真', 'https://5lxtv.com/cos'),
       HumanVerificationCategory('美女脫衣', 'https://5lxtv.com/ai'),
       HumanVerificationCategory('成人短劇', 'https://5lxtv.com/ai-drama'),
-      HumanVerificationCategory('無碼中文', 'https://5lxtv.com/uncensored-chinese'),
-      HumanVerificationCategory('無碼破解', 'https://5lxtv.com/decensored'),
+      HumanVerificationCategory('歐美AV', 'https://5lxtv.com/western'),
     ],
     searchUrlTemplate: 'https://5lxtv.com/search?q={q}',
     detailUrlTemplate: 'https://5lxtv.com/videos/{id}',

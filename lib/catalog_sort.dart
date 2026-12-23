@@ -82,8 +82,8 @@ class CatalogView {
     };
     final exclusive = exclusiveGroups[source];
     // sex8zy zones and shise main categories (Chen iOS
-    // 2026-12-23) each own a sub-<n> group; shise also keeps a
-    // generic 'sub' group for unassigned harvested options.
+    // 2026-12-23) each own a sub-<n> group; shise's legacy
+    // generic 'sub' pick is still cleared alongside them.
     final isSubcategoryGroup =
         (source == 'sex8zy' && groupId.startsWith('sub-')) ||
         (source == 'shise' &&

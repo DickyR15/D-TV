@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'core_bridge.dart';
 import 'app_layout.dart';
 import 'follow_state.dart';
+import 'human_verification_browse.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'player_screen.dart';
@@ -109,6 +110,51 @@ class _PlaybackLaunchScreenState extends State<PlaybackLaunchScreen> {
     });
     _scheduleLoadingIndicator(generation);
     try {
+      // supjav (Chen 2026-12-23): the native detail/resolve
+      // answers HTTP 403 demanding browser verification and
+      // dead-ended at「暫時無法播放…請在 46 秒後重試」. Continue-
+      // playing opens the detail page in the in-app WebView
+      // instead — the user verifies personally and playback
+      // auto-continues at the saved position, exactly like
+      // detail-page play. Other sources keep the native path.
+      final verificationPlayUrl = verificationSupjavDirectPlayUrl(
+        widget.drama,
+      );
+      if (verificationPlayUrl.isNotEmpty) {
+        final watched = widget.store.watched(widget.drama.id);
+        _loadingTimer?.cancel();
+        _transferringToPlayer = true;
+        try {
+          await Navigator.of(context).push<bool>(
+            MaterialPageRoute<bool>(
+              builder: (_) => HumanVerificationBrowseScreen(
+                repository: widget.repository,
+                store: widget.store,
+                sourceId: widget.drama.source,
+                initialPlayUrl: verificationPlayUrl,
+                initialPlayTitle: widget.drama.title,
+                initialPlayCover: widget.drama.cover,
+                initialPlayPosition:
+                    watched != null && !watched.finished
+                    ? watched.position
+                    : 0,
+              ),
+            ),
+          );
+        } finally {
+          if (!widget.completion.isCompleted) {
+            widget.completion.complete();
+          }
+        }
+        // Played or backed out of verification: this launch
+        // route has nothing left to show either way.
+        if (mounted &&
+            generation == _generation &&
+            _profileEpoch == widget.store.profileEpoch) {
+          Navigator.of(context).maybePop();
+        }
+        return;
+      }
       final detail = await widget.repository.detail(widget.drama);
       if (!mounted ||
           generation != _generation ||

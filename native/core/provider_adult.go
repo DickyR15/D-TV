@@ -182,15 +182,25 @@ func adultMissAVMainSection(category string) bool {
 // MissAV account/promo routes share the /cn/<slug> work shape:
 // the header's 升級 VIP link parsed as a posterless 共1集 card
 // and opened a detail page titled 升級 VIP over the site promo
-// text (Chen 2026-12-23 screenshot). A membership-upgrade slug
-// or label is never a work, in the catalog, in a cached catalog,
-// or on the detail page. Exact matches only, so a real title
-// merely containing VIP survives.
+// text (Chen 2026-12-23 screenshot), and the account menu's
+// 我的影片收藏 link carded the same way (Chen 2026-12-23). A
+// membership-upgrade or my-collection slug or label is never a
+// work, in the catalog, in a cached catalog, or on the detail
+// page. Exact matches only, so a real title merely containing
+// VIP or 我的影片收藏 survives.
 func adultMissAVNonWorkSlug(slug string) bool {
-	switch strings.ToLower(strings.TrimSpace(slug)) {
+	slug = strings.ReplaceAll(
+		strings.ToLower(strings.TrimSpace(slug)), "_", "-")
+	switch slug {
 	case "vip", "upgrade", "upgrade-vip", "vip-upgrade",
 		"premium", "membership", "member-upgrade",
-		"upgrade-membership", "subscribe", "subscription":
+		"upgrade-membership", "subscribe", "subscription",
+		"favorite", "favorites", "favourite", "favourites",
+		"my-favorite", "my-favorites", "my-favourite",
+		"my-favourites", "favorite-videos", "favourite-videos",
+		"collection", "collections", "my-collection",
+		"video-collection", "bookmark", "bookmarks",
+		"my-bookmarks", "saved-videos":
 		return true
 	}
 	return false
@@ -199,7 +209,9 @@ func adultMissAVNonWorkSlug(slug string) bool {
 func adultMissAVNonWorkTitle(title string) bool {
 	normalized := strings.Map(func(r rune) rune {
 		switch r {
-		case ' ', '\t', '-', '_', '·', '・', '|', '｜', ':', '：':
+		case ' ', '\t', '-', '_', '·', '・', '|', '｜', ':', '：',
+			'【', '】', '[', ']', '(', ')', '（', '）', '《', '》',
+			'<', '>':
 			return -1
 		}
 		return r
@@ -207,7 +219,10 @@ func adultMissAVNonWorkTitle(title string) bool {
 	switch normalized {
 	case "升級vip", "升级vip", "upgradevip", "vip升級", "vip升级",
 		"升級會員", "升级会员", "會員升級", "会员升级",
-		"升級premium", "升级premium":
+		"升級premium", "升级premium",
+		"我的影片收藏", "我的视频收藏", "影片收藏", "视频收藏",
+		"我的收藏", "myfavorites", "myfavourites",
+		"myvideocollection", "mycollection", "videocollection":
 		return true
 	}
 	return false
@@ -939,8 +954,9 @@ func adultParseCards(body, base, source string) []Drama {
 		if title == "" {
 			continue
 		}
-		// The 升級 VIP promo link can ride an unlisted slug
-		// shape; its exact label still proves it is not a work.
+		// The 升級 VIP / 我的影片收藏 account links can ride an
+		// unlisted slug shape; the exact label still proves the
+		// card is not a work.
 		if source == sourceMissAV && adultMissAVNonWorkTitle(title) {
 			continue
 		}
@@ -1317,8 +1333,9 @@ func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID stri
 	if title == "" {
 		return Drama{}, nil, fmt.Errorf("%s 詳情頁缺少作品標題", adultSourceName(source))
 	}
-	// A saved/favorite 升級 VIP row must not reopen as a work
-	// detail however its slug was shaped (Chen 2026-12-23).
+	// A saved/favorite 升級 VIP / 我的影片收藏 row must not
+	// reopen as a work detail however its slug was shaped
+	// (Chen 2026-12-23).
 	if adultMissAVNonWorkTitle(title) {
 		return Drama{}, nil, errors.New("作品識別碼無效")
 	}

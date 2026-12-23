@@ -25,8 +25,15 @@ void main() {
 
     test('chips are exactly the 18 site categories', () {
       expect(config.categories.length, 18);
-      expect(config.categories.first.name, '無碼a片');
-      expect(config.categories.last.name, '無碼破解');
+      // Chen 2026-12-23 order: 無碼中文/無碼破解 right after
+      // 無碼a片 (before 有碼A片), 歐美AV last, rest unchanged.
+      expect(config.categories.map((c) => c.name).take(4).toList(), [
+        '無碼a片',
+        '無碼中文',
+        '無碼破解',
+        '有碼A片',
+      ]);
+      expect(config.categories.last.name, '歐美AV');
       expect(config.categories.map((c) => c.name).toSet().length, 18);
     });
 
@@ -633,6 +640,122 @@ void main() {
       expect(verificationXoGroupListing(const [], '按主題'), isNull);
     });
 
+    test('group listing target accepts xo canonical forms only', () {
+      final xo = humanVerificationConfigs['xo']!;
+      // Seed first-subcategory search canonicalized by the
+      // site to the path form is the same listing (Chen
+      // 2026-12-23: eight groups read 此分類讀不到作品）.
+      final search = verificationXoProvisionalUrl('長身');
+      expect(
+        verificationExtractionMatchesTarget(
+          xo,
+          {'url': 'https://xojav.tv/search/${Uri.encodeComponent('長身')}/'},
+          search,
+          1,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationSameListing(
+          search,
+          'https://xojav.tv/search/${Uri.encodeComponent('長身')}/2/',
+        ),
+        isTrue,
+      );
+      // A different term / category is still a stale listing.
+      expect(
+        verificationExtractionMatchesTarget(
+          xo,
+          {'url': 'https://xojav.tv/search/${Uri.encodeComponent('巨乳')}/'},
+          search,
+          1,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationExtractionMatchesTarget(
+          xo,
+          {'url': 'https://xojav.tv/categories/stockings/'},
+          'https://xojav.tv/categories/wedding-dress',
+          1,
+        ),
+        isFalse,
+      );
+      // Category trailing-slash / explicit page-1 forms match;
+      // a stale page 1 never satisfies page 2.
+      expect(
+        verificationExtractionMatchesTarget(
+          xo,
+          {'url': 'https://xojav.tv/categories/wedding-dress/1/'},
+          'https://xojav.tv/categories/wedding-dress',
+          1,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationExtractionMatchesTarget(
+          xo,
+          {'url': 'https://xojav.tv/categories/wedding-dress/'},
+          'https://xojav.tv/categories/wedding-dress/2/',
+          2,
+        ),
+        isFalse,
+      );
+    });
+
+    test('xo empty listing waits the full sparse budget', () {
+      // Empty xo extraction with a fuller catalog on screen
+      // keeps polling past attempt 8 (late async grid), then
+      // the restore owns the end state at 16.
+      expect(
+        verificationSparseCatalogWait(
+          sourceId: 'xo',
+          itemCount: 0,
+          previousCount: 24,
+          attempt: 8,
+        ),
+        isTrue,
+      );
+      expect(
+        verificationSparseCatalogWait(
+          sourceId: 'xo',
+          itemCount: 0,
+          previousCount: 24,
+          attempt: 16,
+        ),
+        isFalse,
+      );
+      // Other sources keep their exact previous timing, and a
+      // genuinely tiny first xo catalog still settles at 8.
+      expect(
+        verificationSparseCatalogWait(
+          sourceId: 'huaduys',
+          itemCount: 0,
+          previousCount: 24,
+          attempt: 8,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationSparseCatalogWait(
+          sourceId: 'xo',
+          itemCount: 0,
+          previousCount: 0,
+          attempt: 8,
+        ),
+        isFalse,
+      );
+      expect(
+        verificationSparseCatalogWait(
+          sourceId: 'jable',
+          itemCount: 0,
+          previousCount: 24,
+          attempt: 0,
+        ),
+        isFalse,
+      );
+    });
+
     Future<void> pumpXo(
       WidgetTester tester, {
       List<(String, List<HumanVerificationCategory>)>? groups,
@@ -767,18 +890,26 @@ void main() {
       await pumpXo(tester, groups: const []);
       // 排序與篩選 is reachable before any harvest.
       expect(find.byKey(const ValueKey('xo-sort-filter')), findsOneWidget);
-      // 點大類要有作品 even pre-harvest: 衣著 loads its first
-      // seed subcategory （婚紗, known slug) under the group chip.
+      // 點大類要有作品 even pre-harvest: the tap first waits
+      // for the bounded index harvest (kick+navigate in one
+      // tap aborted it, so the group forever loaded its seed
+      // address — Chen 2026-12-23), naming the group while
+      // waiting, then loads its first subcategory （婚紗）
+      // under the group chip.
       await tester.tap(find.byKey(const ValueKey('category-衣著')));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.textContaining('篩選：婚紗'), findsOneWidget);
+      expect(find.textContaining('載入衣著'), findsOneWidget);
       expect(find.textContaining('未讀齊'), findsNothing);
       expect(find.textContaining('讀不到'), findsNothing);
       var chip = tester.widget<ChoiceChip>(
         find.byKey(const ValueKey('category-衣著')),
       );
       expect(chip.selected, isTrue);
+      // Harvest gives up bounded (no WebView in the test),
+      // then the first-subcategory listing load starts.
+      await tester.pump(const Duration(seconds: 20));
+      expect(find.textContaining('篩選：婚紗'), findsOneWidget);
       await tester.pump(const Duration(seconds: 20));
       // The panel opens on the screenshot seed — pickable
       // subcategories, no loading/未讀齊 banner.
@@ -804,7 +935,7 @@ void main() {
       // The harvest attempt itself is bounded: it gives up
       // instead of polling forever, and reopening the panel
       // still shows the seed with no 未讀齊/讀不到 text.
-      await tester.pump(const Duration(seconds: 21));
+      await tester.pump(const Duration(seconds: 35));
       await tester.tap(find.byKey(const ValueKey('xo-sort-filter')));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
@@ -814,6 +945,8 @@ void main() {
       await tester.tapAt(const Offset(400, 40));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
+      // Drain the bounded harvest the panel reopen kicked.
+      await tester.pump(const Duration(seconds: 20));
     });
   });
 }

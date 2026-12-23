@@ -481,3 +481,66 @@ func TestAdultMissAVUpgradeVIPPromoNeverCards(t *testing.T) {
 		t.Fatalf("cached promo rows survived: %#v", engine.catalogs)
 	}
 }
+
+// Chen 2026-12-23: MissAV account menu 我的影片收藏 link
+// carded as a fake work, same shape as 升級 VIP. The account
+// slug/label must never card, never build a detail URL, and a
+// cached row must drop on load, while real works (including a
+// title merely containing 我的影片收藏） and other sources'
+// rows stay.
+func TestAdultMissAVMyCollectionNeverCards(t *testing.T) {
+	body := `<div class="thumbnail group"><a href="/cn/favorites"><img data-src="/covers/fav.webp" alt="我的影片收藏"></a><div class="my-2">我的影片收藏</div></div>
+	<div class="thumbnail group"><a href="/cn/my-collection"><img data-src="/covers/fav2.webp" alt="我的视频收藏"></a><div class="my-2">我的视频收藏</div></div>
+	<div class="thumbnail group"><a href="/cn/member-page"><img data-src="/covers/fav3.webp" alt="我的影片收藏"></a><div class="my-2">我的影片收藏</div></div>
+	<div class="thumbnail group"><a href="/cn/sone-543"><img data-src="/covers/sample.webp" alt="SAMPLE-543"></a><div class="my-2">SAMPLE-543 我的影片收藏特別版</div></div>`
+	items := adultParseCards(body, missAVBaseURL, sourceMissAV)
+	if len(items) != 1 || items[0].SourceID != "sone-543" {
+		t.Fatalf("MissAV cards = %#v, want only the real work", items)
+	}
+	for _, slug := range []string{
+		"favorites", "my-favorites", "my_collection",
+		"collection", "bookmarks", "saved-videos",
+	} {
+		if got, _ := adultSourceIDFromHref("/cn/"+slug, missAVBaseURL, sourceMissAV); got != "" {
+			t.Fatalf("account slug %q parsed as work %q", slug, got)
+		}
+		if adultDetailURL(sourceMissAV, slug) != "" {
+			t.Fatalf("account slug %q built a detail URL", slug)
+		}
+	}
+	for _, title := range []string{
+		"我的影片收藏", "我的视频收藏", "影片收藏",
+		"【我的影片收藏】", "My Favorites", "My Video Collection",
+	} {
+		if !adultMissAVNonWorkTitle(title) {
+			t.Fatalf("account title %q not rejected", title)
+		}
+	}
+	for _, title := range []string{
+		"SAMPLE-543 我的影片收藏特別版", "我的影片收藏室的秘密",
+	} {
+		if adultMissAVNonWorkTitle(title) {
+			t.Fatalf("real title %q rejected", title)
+		}
+	}
+	engine := &nativeEngine{catalogs: map[string][]nativeDrama{
+		"missav": {
+			{Source: sourceMissAV, SourceID: "favorites", Title: "我的影片收藏"},
+			{Source: sourceMissAV, SourceID: "member-page", Title: "我的影片收藏"},
+			{Source: sourceMissAV, SourceID: "sone-543", Title: "SAMPLE-543 我的影片收藏特別版"},
+		},
+		"missav|release": {
+			{Source: sourceMissAV, SourceID: "my-collection", Title: "我的视频收藏"},
+		},
+		"ppp": {
+			{Source: "ppp", SourceID: "abc-123", Title: "我的影片收藏"},
+		},
+	}}
+	engine.dropMissAVNonWorkRows()
+	if len(engine.catalogs["missav"]) != 1 ||
+		engine.catalogs["missav"][0].SourceID != "sone-543" ||
+		len(engine.catalogs["missav|release"]) != 0 ||
+		len(engine.catalogs["ppp"]) != 1 {
+		t.Fatalf("cached account rows survived: %#v", engine.catalogs)
+	}
+}

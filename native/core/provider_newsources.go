@@ -874,7 +874,14 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 			segment = ""
 		}
 		if query == "" {
-			if sub := shiseSubcategorySelection(filters); sub != "" {
+			// A seed subcategory pick loads its harvested
+			// same-name listing; an unharvested path fails
+			// formally instead of loading the parent catalog.
+			sub, err := d.resolveShiseSubcategory(ctx, segment, filters)
+			if err != nil {
+				return nil, false, err
+			}
+			if sub != "" {
 				segment = sub
 			}
 		}

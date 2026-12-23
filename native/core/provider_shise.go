@@ -31,11 +31,18 @@ package core
 // catalog and exactly six main categories chip, in Chen's
 // iOS order (2026-12-23): 中文AV/日本AV/模特私拍/業餘拍攝/
 // 情色電影/其他影片. AI視頻 is not offered at all — neither
-// its chip nor the subcategories under it. Every other
-// /videos/<segment> entry under a main category is that
-// category's subcategory, in site order, and lives in
-// 排序與篩選， never as a chip. Photo/novel/comic sections
-// are not video listings and are never offered.
+// its chip nor the subcategories under it. Subcategories
+// live in 排序與篩選， never as chips: the panel offers
+// exactly Chen's complete subcategory list (2026-12-23) in
+// his order for the first five mains — 其他影片 has none —
+// as a provisional seed, because the build network still
+// cannot read the site navigation to verify each path. A
+// seed pick carries no invented segment; the harvested
+// navigation's same-name entry supplies the real
+// /videos/<segment> path at load time, and a pick whose
+// path cannot be harvested fails formally instead of
+// silently loading the parent catalog. Photo/novel/comic
+// sections are not video listings and are never offered.
 
 import (
 	"context"
@@ -131,6 +138,62 @@ var shiseMainCategories = []string{
 	"中文AV", "日本AV", "模特私拍", "業餘拍攝", "情色電影", "其他影片",
 }
 
+// Chen's complete subcategory list (2026-12-23), in his order
+// per main category; 其他影片 (index 5) deliberately has no
+// subcategories and AI視頻 is not included at all. This is a
+// provisional seed: names/order are Chen's, but no listing
+// path is guessed here — the site navigation harvest supplies
+// each same-name entry's real segment (see
+// resolveShiseSeedSegment), so a seed option id is just
+// "seed:<name>" until that harvest lands.
+var shiseSeedSubcategories = [6][]string{
+	{ // 中文AV (33)
+		"麻豆傳媒", "獨立創作者", "糖心 Vlog", "蜜桃傳媒", "星空傳媒",
+		"天美傳媒", "香蕉視頻", "果凍傳媒", "杏吧原版", "精東影業",
+		"其他中文 AV", "愛豆傳媒", "IBiZa Media", "性視界", "ED Mosaic",
+		"大象傳媒", "扣扣傳媒", "蘿莉社", "SA 國際傳媒", "抖陰",
+		"葫蘆影業", "烏托邦", "愛神傳媒", "樂播傳媒", "91茄子",
+		"JVID", "草莓視頻", "YOYO", "51吃瓜", "哔哩傳媒",
+		"映秀傳媒", "西瓜影視", "思春社",
+	},
+	{ // 日本AV
+		"有碼 AV", "無碼 AV", "AV 解說",
+	},
+	{ // 模特私拍
+		"PANS 視頻", "其他模特私拍", "熱舞", "相約中國", "果哥作品",
+		"SweatGirl", "風吟鳥唱作品", "色藝無間", "黃甫", "日月俱樂部",
+	},
+	{ // 業餘拍攝
+		"探花現場", "主播現場",
+	},
+	{ // 情色電影
+		"華語電影", "日韓電影", "歐美電影",
+	},
+	nil, // 其他影片： no subcategories (Chen 2026-12-23)
+}
+
+const shiseSeedPrefix = "seed:"
+
+func shiseSeedOptionID(name string) string {
+	return shiseSeedPrefix + name
+}
+
+// shiseSeedName reports whether value is a seed pick of the
+// given main category, returning Chen's display name.
+func shiseSeedName(mainIndex int, value string) (string, bool) {
+	if mainIndex < 0 || mainIndex >= len(shiseSeedSubcategories) ||
+		!strings.HasPrefix(value, shiseSeedPrefix) {
+		return "", false
+	}
+	name := strings.TrimPrefix(value, shiseSeedPrefix)
+	for _, seed := range shiseSeedSubcategories[mainIndex] {
+		if seed == name {
+			return seed, true
+		}
+	}
+	return "", false
+}
+
 // Site label spellings for the six mains (simplified forms the
 // site may serve), mapped to the main index. Display always
 // uses Chen's names above.
@@ -162,6 +225,45 @@ func cleanShiseNavName(raw string) string {
 
 func compactShiseNavName(name string) string {
 	return strings.ReplaceAll(name, " ", "")
+}
+
+// shiseNameKey canonicalizes a subcategory name for matching
+// Chen's seed list against the site's own navigation labels:
+// case/space/punctuation-insensitive and traditional folded
+// to simplified (the site may serve either script), reusing
+// the OpenCC character map. Display names are untouched.
+func shiseNameKey(name string) string {
+	var builder strings.Builder
+	for _, value := range strings.ToLower(cleanShiseNavName(name)) {
+		switch value {
+		case ' ', '\t', '-', '_', '·', '・', '/', '\\', '(', ')', '（', '）':
+			continue
+		}
+		builder.WriteRune(hongguoSimplifiedRune(value))
+	}
+	return builder.String()
+}
+
+// shiseNameAltKey is the looser match key: studio suffixes and
+// the AV token the site may or may not carry （麻豆 vs 麻豆傳媒，
+// 有碼 vs 有碼 AV, AV解說 vs 解說） are stripped from both
+// sides. It is only accepted when it matches exactly one
+// harvested segment, so it can never pick between rivals.
+func shiseNameAltKey(name string) string {
+	key := shiseNameKey(name)
+	key = strings.TrimPrefix(key, "av")
+	key = strings.TrimSuffix(key, "av")
+	for _, suffix := range []string{
+		"国际传媒", "传媒", "视频", "影视", "影业", "电影", "作品",
+		"现场", "原版", "vlog", "media",
+	} {
+		if trimmed := strings.TrimSuffix(key, suffix); trimmed != key &&
+			trimmed != "" {
+			key = trimmed
+			break
+		}
+	}
+	return key
 }
 
 type shiseNavAnchor struct {
@@ -342,11 +444,37 @@ var (
 	shiseSubPrefixes = []string{"tag-", "series-", "category-", "type-", "genre-"}
 )
 
+// mergeShiseOptions unions harvested options into the cached
+// list: an option whose segment or canonical name is already
+// known is skipped, so the first (navigation) harvest of a
+// name keeps its path and later tag links or a truncated
+// mobile menu can neither shrink nor repoint it, while names
+// only a fuller page carries still land.
+func mergeShiseOptions(existing, fresh []catalogFilterOption) []catalogFilterOption {
+	seenSegment := map[string]bool{}
+	seenName := map[string]bool{}
+	for _, option := range existing {
+		seenSegment[option.ID] = true
+		seenName[shiseNameKey(option.Name)] = true
+	}
+	for _, option := range fresh {
+		if seenSegment[option.ID] || seenName[shiseNameKey(option.Name)] {
+			continue
+		}
+		seenSegment[option.ID] = true
+		seenName[shiseNameKey(option.Name)] = true
+		existing = append(existing, option)
+		if len(existing) >= 160 {
+			break
+		}
+	}
+	return existing
+}
+
 // mergeShiseMenu folds a fresh parse into the cache: main
-// segments and excluded segments always refresh; a main's
-// subcategory list is replaced only by a parse at least as
-// complete, so a truncated mobile menu cannot shrink the
-// panel a fuller page already harvested.
+// segments and excluded segments always refresh; subcategory
+// lists union (see mergeShiseOptions) so seed-name resolution
+// only ever gains paths during a run.
 func mergeShiseMenu(parsed shiseMenu) {
 	shiseSubMu.Lock()
 	defer shiseSubMu.Unlock()
@@ -360,15 +488,11 @@ func mergeShiseMenu(parsed shiseMenu) {
 		}
 	}
 	for index := range parsed.subs {
-		if len(parsed.subs[index]) >= len(shiseMenuCache.subs[index]) &&
-			len(parsed.subs[index]) > 0 {
-			shiseMenuCache.subs[index] = parsed.subs[index]
-		}
+		shiseMenuCache.subs[index] = mergeShiseOptions(
+			shiseMenuCache.subs[index], parsed.subs[index])
 	}
-	if len(parsed.generic) >= len(shiseMenuCache.generic) &&
-		len(parsed.generic) > 0 {
-		shiseMenuCache.generic = parsed.generic
-	}
+	shiseMenuCache.generic = mergeShiseOptions(
+		shiseMenuCache.generic, parsed.generic)
 	for segment := range parsed.excluded {
 		shiseMenuCache.excluded[segment] = true
 	}
@@ -383,32 +507,22 @@ func cachedShiseMenu() shiseMenu {
 
 // harvestShiseSubcategories records the menu from a home or
 // listing page (the navigation is on every page, so this also
-// restores the panel after a restart with cached chips). When
-// the navigation carries no subcategories for the category
-// being browsed, prefixed subcategory links elsewhere on the
-// page (tag-/series-/category-/type- segments that are not
-// mains, excluded, or another main's known subcategory) fill
-// that main's group in document order — the pre-2026-12-23
-// harvest, kept as fallback only so content tag links never
-// append out of order behind a complete navigation list.
+// restores seed-path resolution after a restart with cached
+// chips). While any seed name still has no harvested path,
+// prefixed subcategory links elsewhere on the page
+// (tag-/series-/category-/type- segments that are not mains
+// or excluded AI entries) are unioned in as fallback path
+// evidence — the panel itself always shows Chen's seed list,
+// so content tag links can only supply a same-name path,
+// never an extra option or a repointed one.
 func harvestShiseSubcategories(body, currentSegment string) {
 	parsed := parseShiseMenu(body)
 	mergeShiseMenu(parsed)
-	menu := cachedShiseMenu()
-	currentMain := menu.mainIndex(currentSegment)
-	// Fallback target: the browsed main when its group is still
-	// empty, or the generic group when no main was parsed at
-	// all (the old whole-page harvest).
-	targetMain := -1
-	switch {
-	case currentMain >= 0 && len(menu.subs[currentMain]) == 0:
-		targetMain = currentMain
-	case currentSegment == "" && len(menu.mains()) == 0 &&
-		len(menu.generic) == 0:
-		targetMain = -2
-	default:
+	if shiseAllSeedsResolved() {
 		return
 	}
+	menu := cachedShiseMenu()
+	currentMain := menu.mainIndex(currentSegment)
 	known := map[string]bool{}
 	for _, segment := range menu.mainSegments {
 		known[segment] = true
@@ -443,7 +557,7 @@ func harvestShiseSubcategories(body, currentSegment string) {
 		options = append(options, catalogFilterOption{
 			ID: anchor.segment, Name: anchor.name,
 		})
-		if len(options) >= 60 {
+		if len(options) >= 160 {
 			break
 		}
 	}
@@ -452,12 +566,12 @@ func harvestShiseSubcategories(body, currentSegment string) {
 	}
 	shiseSubMu.Lock()
 	defer shiseSubMu.Unlock()
-	if targetMain >= 0 {
-		if len(shiseMenuCache.subs[targetMain]) == 0 {
-			shiseMenuCache.subs[targetMain] = options
-		}
-	} else if len(shiseMenuCache.generic) == 0 {
-		shiseMenuCache.generic = options
+	if currentMain >= 0 {
+		shiseMenuCache.subs[currentMain] = mergeShiseOptions(
+			shiseMenuCache.subs[currentMain], options)
+	} else {
+		shiseMenuCache.generic = mergeShiseOptions(
+			shiseMenuCache.generic, options)
 	}
 }
 
@@ -466,17 +580,109 @@ func mustShiseAnchors(body string) []shiseNavAnchor {
 	return anchors
 }
 
-// shiseFilterGroups offers the subcategories in 排序與篩選
-// (never chips), grouped under their main category in Chen's
-// order with options in site order: a main chip offers only
-// its own group, 全部 offers every group (sex8zy pattern), and
-// a stored subcategory category offers its parent group. No
-// site sort parameter is evidenced for this template, so no
-// sort group is invented; the generic local sort still applies.
+// resolveShiseSeedSegment finds the harvested site segment
+// for one seed name: exact canonical-name match in its own
+// main group first, then any other harvested group (the
+// navigation assignment may differ from Chen's grouping),
+// then the looser alt key only when it names exactly one
+// segment. Excluded AI and main segments never resolve.
+// "" means the path is not harvested yet — provisional, not
+// a guessed segment.
+func resolveShiseSeedSegment(mainIndex int, name string) string {
+	menu := cachedShiseMenu()
+	usable := func(option catalogFilterOption) bool {
+		return validShiseSegment(option.ID) &&
+			menu.mainIndex(option.ID) < 0 && !menu.excluded[option.ID]
+	}
+	key := shiseNameKey(name)
+	search := func(options []catalogFilterOption) string {
+		for _, option := range options {
+			if usable(option) && shiseNameKey(option.Name) == key {
+				return option.ID
+			}
+		}
+		return ""
+	}
+	if mainIndex >= 0 && mainIndex < len(menu.subs) {
+		if segment := search(menu.subs[mainIndex]); segment != "" {
+			return segment
+		}
+	}
+	for index := range menu.subs {
+		if index == mainIndex {
+			continue
+		}
+		if segment := search(menu.subs[index]); segment != "" {
+			return segment
+		}
+	}
+	if segment := search(menu.generic); segment != "" {
+		return segment
+	}
+	alt := shiseNameAltKey(name)
+	found := ""
+	for index := range menu.subs {
+		for _, option := range menu.subs[index] {
+			if usable(option) && shiseNameAltKey(option.Name) == alt {
+				if found != "" && found != option.ID {
+					return ""
+				}
+				found = option.ID
+			}
+		}
+	}
+	for _, option := range menu.generic {
+		if usable(option) && shiseNameAltKey(option.Name) == alt {
+			if found != "" && found != option.ID {
+				return ""
+			}
+			found = option.ID
+		}
+	}
+	return found
+}
+
+func shiseAllSeedsResolved() bool {
+	for index, seeds := range shiseSeedSubcategories {
+		for _, name := range seeds {
+			if resolveShiseSeedSegment(index, name) == "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// shiseSubcategoriesHarvested reports whether any subcategory
+// path evidence has landed this run; the panel triggers one
+// navigation read while it has not.
+func shiseSubcategoriesHarvested() bool {
+	menu := cachedShiseMenu()
+	if len(menu.generic) > 0 {
+		return true
+	}
+	for index := range menu.subs {
+		if len(menu.subs[index]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// shiseFilterGroups offers Chen's seed subcategories in
+// 排序與篩選 (never chips), grouped under their main
+// category in his order: a main chip offers only its own
+// group, 其他影片 offers none, 全部 offers every group
+// (sex8zy pattern), and a harvested subcategory category
+// offers its seed parent group. Option ids stay seed ids
+// whether or not the path is harvested yet, so a stored
+// pick keeps matching its option. No site sort parameter is
+// evidenced for this template, so no sort group is invented;
+// the generic local sort still applies.
 func shiseFilterGroups(category string) []catalogFilterGroup {
 	menu := cachedShiseMenu()
 	groupFor := func(index int) (catalogFilterGroup, bool) {
-		if len(menu.subs[index]) == 0 {
+		if len(shiseSeedSubcategories[index]) == 0 {
 			return catalogFilterGroup{}, false
 		}
 		group := catalogFilterGroup{
@@ -486,7 +692,11 @@ func shiseFilterGroups(category string) []catalogFilterGroup {
 				{ID: "", Name: "全部"},
 			},
 		}
-		group.Options = append(group.Options, menu.subs[index]...)
+		for _, name := range shiseSeedSubcategories[index] {
+			group.Options = append(group.Options, catalogFilterOption{
+				ID: shiseSeedOptionID(name), Name: name,
+			})
+		}
 		return group, true
 	}
 	if index := menu.mainIndex(category); index >= 0 {
@@ -496,9 +706,11 @@ func shiseFilterGroups(category string) []catalogFilterGroup {
 		return nil
 	}
 	if category != "" {
-		for index := range menu.subs {
-			for _, option := range menu.subs[index] {
-				if option.ID == category {
+		// A stored subcategory segment offers the seed group
+		// whose name its harvested path resolves.
+		for index, seeds := range shiseSeedSubcategories {
+			for _, name := range seeds {
+				if resolveShiseSeedSegment(index, name) == category {
 					if group, ok := groupFor(index); ok {
 						return []catalogFilterGroup{group}
 					}
@@ -513,12 +725,6 @@ func shiseFilterGroups(category string) []catalogFilterGroup {
 			groups = append(groups, group)
 		}
 	}
-	if len(menu.generic) > 0 {
-		group := catalogFilterGroup{ID: "sub", Name: "子分類",
-			Options: []catalogFilterOption{{ID: "", Name: "全部"}}}
-		group.Options = append(group.Options, menu.generic...)
-		groups = append(groups, group)
-	}
 	return groups
 }
 
@@ -530,18 +736,82 @@ func shiseKnownNonSubcategory(segment string) bool {
 	return menu.mainIndex(segment) >= 0 || menu.excluded[segment]
 }
 
-func shiseSubcategorySelection(filters map[string]string) string {
-	for index := range shiseMainCategories {
-		segment := strings.TrimSpace(filters["sub-"+strconv.Itoa(index)])
-		if validShiseSegment(segment) && !shiseKnownNonSubcategory(segment) {
-			return segment
+// shiseSubcategoryPick reads the panel pick: a seed pick
+// resolves through the harvest to its real segment, or
+// reports its name/main as unresolved; a segment-shaped pick
+// stored by an older build still loads its own listing.
+// Legacy generic/sub-5 picks (其他影片 has no subcategories
+// in Chen's list) are ignored so they cannot filter
+// invisibly.
+func shiseSubcategoryPick(filters map[string]string) (segment, unresolved string, mainIndex int) {
+	return shiseSubcategoryPickFor("", filters)
+}
+
+// shiseSubcategoryPickFor is category-aware like sex8zy: under
+// a known main chip only that main's group applies （其他影片
+// has none, so a stale seed pick never hijacks its catalog);
+// under 全部 or an unknown/subcategory category any group may
+// apply.
+func shiseSubcategoryPickFor(category string, filters map[string]string) (segment, unresolved string, mainIndex int) {
+	onlyMain := cachedShiseMenu().mainIndex(category)
+	for index := range shiseSeedSubcategories {
+		if onlyMain >= 0 && index != onlyMain {
+			continue
+		}
+		if len(shiseSeedSubcategories[index]) == 0 {
+			continue
+		}
+		value := strings.TrimSpace(filters["sub-"+strconv.Itoa(index)])
+		if value == "" {
+			continue
+		}
+		if name, ok := shiseSeedName(index, value); ok {
+			if resolved := resolveShiseSeedSegment(index, name); resolved != "" {
+				return resolved, "", index
+			}
+			return "", name, index
+		}
+		if validShiseSegment(value) && !shiseKnownNonSubcategory(value) {
+			return value, "", index
 		}
 	}
-	segment := strings.TrimSpace(filters["sub"])
-	if validShiseSegment(segment) && !shiseKnownNonSubcategory(segment) {
-		return segment
+	return "", "", -1
+}
+
+func shiseSubcategorySelection(filters map[string]string) string {
+	segment, _, _ := shiseSubcategoryPick(filters)
+	return segment
+}
+
+// resolveShiseSubcategory is the catalog-load pick: an
+// unresolved seed first re-reads the site navigation (home,
+// then its parent main listing) for the same-name path, and
+// only then fails formally naming the subcategory — never a
+// guessed segment and never a silent parent catalog.
+func (d *Downloader) resolveShiseSubcategory(ctx context.Context, category string, filters map[string]string) (string, error) {
+	segment, unresolved, mainIndex := shiseSubcategoryPickFor(category, filters)
+	if unresolved == "" {
+		return segment, nil
 	}
-	return ""
+	_, _ = d.fetchShiseCategories(ctx)
+	segment, unresolved, mainIndex = shiseSubcategoryPickFor(category, filters)
+	if unresolved == "" {
+		return segment, nil
+	}
+	if main := cachedShiseMenu().mainSegments[mainIndex]; main != "" {
+		address := shiseCatalogURL(main, 1, "")
+		if body, _, err := d.fetchNewSourceText(ctx, sourceShise,
+			address, shiseBaseURL+"/"); err == nil {
+			harvestShiseSubcategories(body, main)
+		}
+		segment, unresolved, _ = shiseSubcategoryPickFor(category, filters)
+		if unresolved == "" {
+			return segment, nil
+		}
+	}
+	return "", fmt.Errorf(
+		"shise 子分類「%s」尚未取得站方路徑，請重新開啟 shise 後再選一次",
+		unresolved)
 }
 
 // sanitizeShiseCategories reduces a persisted category menu

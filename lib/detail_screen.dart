@@ -202,13 +202,13 @@ class _DetailScreenState extends State<DetailScreen> {
       try {
         detail = await widget.repository.detail(requestedDrama);
       } catch (error) {
-        // gimyai #2986: the native detail request itself can
-        // answer HTTP 403 demanding browser verification. That
-        // must not end at the 31-second retry message: load
-        // the detail inside the in-app WebView session (user
-        // verifies personally, detail auto-loads, playback
-        // resolves in the same session). Backing out of the
-        // WebView keeps the original formal error.
+        // gimyai #2986 / supjav 2026-12-23: the native detail
+        // request itself can answer HTTP 403 demanding browser
+        // verification. That must not end at the retry-seconds
+        // message: load the detail inside the in-app WebView
+        // session (user verifies personally, detail auto-loads,
+        // playback resolves in the same session). Backing out
+        // of the WebView keeps the original formal error.
         if (!verificationDetailNeedsWebView(requestedDrama.source, error) ||
             !mounted ||
             generation != _generation) {

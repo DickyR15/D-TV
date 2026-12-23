@@ -828,12 +828,15 @@ func nativeDispatch(input nativeInput) (any, error) {
 			}
 			category := strings.TrimSpace(input.Category)
 			groups := newSourceFilterGroups(source, category)
-			if source == sourceShise && len(groups) == 0 &&
+			if source == sourceShise &&
+				!shiseSubcategoriesHarvested() &&
 				engine.downloader != nil {
-				// Chips may have come from the persisted menu
-				// before any navigation harvest this run; read
-				// the navigation once so the panel is not empty.
-				// A failed read keeps the local sort sheet usable.
+				// The panel shows Chen's seed list either way;
+				// read the navigation once so seed picks have
+				// their real same-name paths harvested before
+				// one is chosen. A failed read keeps the seed
+				// panel and local sort sheet usable, and the
+				// catalog load retries the harvest formally.
 				_, _ = engine.downloader.fetchShiseCategories(ctx)
 				groups = newSourceFilterGroups(source, category)
 			}

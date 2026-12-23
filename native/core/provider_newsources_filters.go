@@ -224,20 +224,40 @@ func validNewSourceFilters(source string, filters map[string]string) bool {
 		return true
 	}
 	if canonicalProviderSource(source) == sourceShise {
-		// Subcategory options are harvested from the site at
-		// runtime; a stored pick is accepted by segment shape
-		// so it survives a restart before the next harvest,
-		// unless it is a known main or excluded AI segment.
+		// Panel options are Chen's seed list (provider_shise.go):
+		// a seed pick must belong to its own main group. A
+		// segment-shaped pick stored by an older build is still
+		// accepted in a seed group so it loads its own listing,
+		// unless it is a known main or excluded AI segment;
+		// legacy generic/sub-5 picks are accepted but ignored
+		// (其他影片 has no subcategories) instead of erroring
+		// with no panel group left to clear them from.
 		for key, value := range filters {
-			validKey := key == "sub"
-			for index := range shiseMainCategories {
-				if key == "sub-"+strconv.Itoa(index) {
-					validKey = true
+			value = strings.TrimSpace(value)
+			if key == "sub" || key == "sub-5" {
+				if value != "" && !validShiseSegment(value) {
+					return false
+				}
+				continue
+			}
+			mainIndex := -1
+			for index := range shiseSeedSubcategories {
+				if key == "sub-"+strconv.Itoa(index) &&
+					len(shiseSeedSubcategories[index]) > 0 {
+					mainIndex = index
 				}
 			}
-			if !validKey || (value != "" &&
-				(!validShiseSegment(value) ||
-					shiseKnownNonSubcategory(value))) {
+			if mainIndex < 0 {
+				return false
+			}
+			if value == "" {
+				continue
+			}
+			if _, ok := shiseSeedName(mainIndex, value); ok {
+				continue
+			}
+			if !validShiseSegment(value) ||
+				shiseKnownNonSubcategory(value) {
 				return false
 			}
 		}

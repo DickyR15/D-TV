@@ -3638,9 +3638,12 @@ void main() {
         // Chen 2026-12-21: only 有碼/無碼/AI去碼/字幕/4K.
         'getav': ['有碼', '無碼', 'AI去碼', '字幕', '4K'],
         // Chen 2026-12-21: exactly the 18 /channels categories.
+        // Chen 2026-12-23 order: 無碼中文/無碼破解 after
+        // 無碼a片, 歐美AV last, rest unchanged.
         '5lxtv': [
           '無碼a片',
-          '歐美AV',
+          '無碼中文',
+          '無碼破解',
           '有碼A片',
           '偷拍盜攝',
           '中文字幕',
@@ -3655,8 +3658,7 @@ void main() {
           '二次元寫真',
           '美女脫衣',
           '成人短劇',
-          '無碼中文',
-          '無碼破解',
+          '歐美AV',
         ],
         'javrate': ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'],
         'huaduys': ['中文字幕', '無字幕', '國產', '動漫', '歐美'],
@@ -3789,7 +3791,8 @@ void main() {
       // 18-category row (slugs verified live 2026-12-21).
       expect(lxSite.map((c) => c.name).toList(), [
         '無碼a片',
-        '歐美AV',
+        '無碼中文',
+        '無碼破解',
         '有碼A片',
         '偷拍盜攝',
         '中文字幕',
@@ -3804,11 +3807,29 @@ void main() {
         '二次元寫真',
         '美女脫衣',
         '成人短劇',
-        '無碼中文',
-        '無碼破解',
+        '歐美AV',
       ]);
       // Old stored 最新/短劇 selections resolve, never error.
       expect(verificationResolveCategory(lx.categories, '短劇').name, '成人短劇');
+      // A selection stored before the 2026-12-23 reorder still
+      // resolves by name to the same listing (names/URLs did
+      // not change, only chip order).
+      expect(
+        verificationResolveCategory(lx.categories, '歐美AV').url,
+        'https://5lxtv.com/western',
+      );
+      expect(
+        verificationResolveCategory(lx.categories, '無碼中文').url,
+        'https://5lxtv.com/uncensored-chinese',
+      );
+      expect(
+        verificationResolveCategory(lx.categories, '無碼破解').url,
+        'https://5lxtv.com/decensored',
+      );
+      expect(
+        verificationResolveCategory(lx.categories, '有碼A片').url,
+        'https://5lxtv.com/censored',
+      );
       expect(verificationResolveCategory(lx.categories, '最新').name, '無碼a片');
       expect(verificationResolveCategory(getav.categories, '熱門').name, '有碼');
       expect(verificationResolveCategory(getav.categories, '中文字幕').name, '字幕');

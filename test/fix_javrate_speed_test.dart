@@ -120,6 +120,79 @@ void main() {
       );
     });
 
+    test('load-wait caps bound javrate only, stages named', () {
+      expect(verificationResolveLoadCapMs('javrate', 'detail'), 8000);
+      expect(verificationResolveLoadCapMs('javrate', 'catalog'), 8000);
+      expect(verificationResolveLoadCapMs('javrate', 'same-origin'), 3000);
+      expect(verificationResolveLoadCapMs('javrate', 'navigate'), 3000);
+      expect(verificationResolveLoadCapMs('javrate', 'fetch'), isNull);
+      // Every other source keeps its exact previous flow.
+      for (final source in ['supjav', 'jable', 'getav', 'xo']) {
+        expect(verificationResolveLoadCapMs(source, 'detail'), isNull);
+        expect(verificationResolveLoadCapMs(source, 'navigate'), isNull);
+      }
+    });
+
+    test('detail collect ends early only settled+stable+player line', () {
+      bool done({
+        String sourceId = 'javrate',
+        int effective = 3,
+        int stable = 2,
+        int settled = 1,
+        bool player = true,
+        bool hold = false,
+      }) => verificationJavrateDetailCollectDone(
+        sourceId: sourceId,
+        effectivePolls: effective,
+        stablePolls: stable,
+        settledPolls: settled,
+        hasPlayerLine: player,
+        holdPending: hold,
+      );
+      expect(done(), isTrue);
+      expect(done(effective: 2), isFalse);
+      expect(done(stable: 1), isFalse);
+      expect(done(settled: 0), isFalse);
+      // No player line / hold still owed: full collection.
+      expect(done(player: false), isFalse);
+      expect(done(hold: true), isFalse);
+      expect(done(sourceId: 'jable'), isFalse);
+      expect(done(sourceId: 'supjav'), isFalse);
+      // Saving vs the generic stable break (6 polls):
+      // up to 3 polls at 350ms, extractions on top.
+      expect((6 - 3) * verificationDetailPollMs, 1050);
+    });
+
+    test('stage extract grid halved for javrate, others exact', () {
+      expect(
+        [for (var t = 0; t < 8; t++) verificationStageExtractDue('javrate', t)],
+        [false, true, false, true, false, true, false, true],
+      );
+      for (final source in ['supjav', 'jable', 'getav']) {
+        expect(
+          [for (var t = 0; t < 8; t++) verificationStageExtractDue(source, t)],
+          [false, false, false, true, false, false, false, true],
+        );
+      }
+    });
+
+    test('fetch-parse first stash check immediate for javrate', () {
+      expect(verificationFetchParsePollDelayMs('javrate', 0), 0);
+      expect(verificationFetchParsePollDelayMs('javrate', 1), 100);
+      expect(verificationFetchParsePollDelayMs('supjav', 0), 200);
+      expect(verificationFetchParsePollDelayMs('jable', 0), 200);
+    });
+
+    test('return-to-catalog poll sooner, same total window', () {
+      final javrate = verificationReturnToSourcePoll('javrate');
+      final other = verificationReturnToSourcePoll('getav');
+      expect(javrate.delayMs, 150);
+      expect(other, (delayMs: 500, attempts: 16));
+      // Same ~8s window; only detection granularity moves.
+      expect(javrate.delayMs * javrate.attempts, greaterThanOrEqualTo(8000));
+      expect(other.delayMs * other.attempts, 8000);
+    });
+
     test('signed priority and ad rejection unchanged', () {
       // The speed round must not reopen ambient/ad streams:
       // named signed addresses still win alone, and ad

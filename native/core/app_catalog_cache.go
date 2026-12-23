@@ -144,12 +144,13 @@ func (engine *nativeEngine) purgeStaleEpochCatalogs() {
 	}
 }
 
-// dropMissAVNonWorkRows removes the 升級 VIP promo card an
-// older parser persisted (Chen 2026-12-23): the parse/detail
-// guards stop new rows, but a cached catalog must not keep
-// showing the fake work until its next refresh. MissAV rows
-// only; favorites/history are user data and untouched (the
-// detail guard refuses to reopen the promo as a work).
+// dropMissAVNonWorkRows removes the 升級 VIP / 我的影片收藏
+// account-link cards an older parser persisted (Chen
+// 2026-12-23): the parse/detail guards stop new rows, but a
+// cached catalog must not keep showing the fake work until its
+// next refresh. MissAV rows only; favorites/history are user
+// data and untouched (the detail guard refuses to reopen the
+// account page as a work).
 func (engine *nativeEngine) dropMissAVNonWorkRows() {
 	for key, items := range engine.catalogs {
 		base, _, _ := strings.Cut(key, "|")
