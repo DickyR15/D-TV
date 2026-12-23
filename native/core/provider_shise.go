@@ -207,7 +207,7 @@ var shiseSeedSubcategories = [2][]string{
 		"愛豆傳媒", "性視界", "ED Mosaic", "PANS", "大象傳媒",
 		"扣扣傳媒", "蘿莉社", "SA 國際傳媒", "熱舞", "直播",
 		"探花", "faphouse", "抖陰", "葫蘆影業", "烏托邦",
-		"門事件", "愛神傳媒", "素人泄密", "樂播傳媒", "91茄子",
+		"門事件", "愛神傳媒", "素人洩露", "樂播傳媒", "91茄子",
 	},
 }
 
@@ -225,6 +225,11 @@ func shiseSeedName(mainIndex int, value string) (string, bool) {
 		return "", false
 	}
 	name := strings.TrimPrefix(value, shiseSeedPrefix)
+	// Renamed seed (Chen 2026-12-23): a stored 素人泄密 pick
+	// follows the rename instead of erroring.
+	if name == "素人泄密" || name == "素人洩密" {
+		name = "素人洩露"
+	}
 	for _, seed := range shiseSeedSubcategories[mainIndex] {
 		if seed == name {
 			return seed, true
@@ -789,7 +794,19 @@ func mustShiseAnchors(body string) []shiseNavAnchor {
 // segment. Excluded AI and main segments never resolve.
 // "" means the path is not harvested yet — provisional, not
 // a guessed segment.
+// shiseSeedFixedSegments are real site paths Chen supplied
+// for seed subcategories whose harvested name/path did not
+// resolve (2026-12-23: 素人洩露 could not open its catalog;
+// the site path is xs-208). Only Chen-supplied paths belong
+// here; never guess a slug.
+var shiseSeedFixedSegments = map[string]string{
+	"素人洩露": "xs-208",
+}
+
 func resolveShiseSeedSegment(mainIndex int, name string) string {
+	if segment, ok := shiseSeedFixedSegments[name]; ok {
+		return segment
+	}
 	menu := cachedShiseMenu()
 	usable := func(option catalogFilterOption) bool {
 		return validShiseSegment(option.ID) &&

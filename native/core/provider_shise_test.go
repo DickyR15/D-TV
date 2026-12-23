@@ -564,3 +564,17 @@ func TestShisePartialNavHarvestAndCache(t *testing.T) {
 		}
 	}
 }
+
+// Chen 2026-12-23: 素人洩露 could not open its catalog under
+// the harvested name; the real site path xs-208 is fixed and
+// a stored old-name pick follows the rename.
+func TestShiseSurenXieluFixedSegment(t *testing.T) {
+	resetShiseMenuCache(t)
+	if got := resolveShiseSeedSegment(1, "素人洩露"); got != "xs-208" {
+		t.Fatalf("素人洩露 segment = %q, want xs-208", got)
+	}
+	if name, ok := shiseSeedName(1, shiseSeedOptionID("素人泄密")); !ok ||
+		name != "素人洩露" {
+		t.Fatalf("old-name pick = %q ok=%v", name, ok)
+	}
+}

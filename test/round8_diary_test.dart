@@ -24,6 +24,32 @@ void main() {
       expect(entries.any((e) => e.contains('suppressed_repeats=597')), isTrue);
     });
 
+    test('interleaved flood cannot evict resolve stages', () {
+      // Chen 2026-12-23 log: four alternating MPV/Recovery
+      // lines x121 evaded consecutive-only collapse.
+      DiaryService.add('[VerifyCatalog] source=getav covers=1/2');
+      const flood = [
+        '[MPV] level=error prefix=stream text=Failed to open',
+        '[MPV] level=error prefix=curl text=Could not connect',
+        '[Recovery] demuxer_open_failure',
+        '[Recovery] player_error accepted=true',
+      ];
+      for (var i = 0; i < 121; i++) {
+        for (final line in flood) {
+          DiaryService.add(line);
+        }
+      }
+      DiaryService.add('[VerifyResolve] javrate-chain stage=bound');
+      final entries = DiaryService.entries;
+      expect(entries.length, lessThan(30));
+      expect(entries.any((e) => e.contains('source=getav')), isTrue);
+      expect(entries.any((e) => e.contains('javrate-chain')), isTrue);
+      expect(
+        entries.any((e) => e.contains('suppressed_repeats=')),
+        isTrue,
+      );
+    });
+
     test('distinct messages are never collapsed', () {
       for (var i = 0; i < 10; i++) {
         DiaryService.add('[VerifyResolve] stage=$i');
