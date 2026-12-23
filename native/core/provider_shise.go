@@ -26,36 +26,16 @@ package core
 //     entries inside a VideoPlayer script on the detail page
 //     (quality in the /<height>.m3u8 filename).
 //
-// The /videos root is the 全部 catalog and exactly six main
-// categories chip, in Chen's iOS order (2026-12-23):
-// 中文AV/日本AV/模特私拍/業餘拍攝/情色電影/其他影片. Five
-// mains carry the real listing paths Chen supplied from the
-// site itself (2026-12-23, shiseMainSegments) and are never
-// provisional; 日本AV keeps its harvested segment (the one
-// main Chen's device already read), chipping as a
-// provisional seed id only until that harvest lands
-// (display guaranteed, path never invented: loading it
-// re-harvests and fails formally naming the category).
-// Subcategory paths are still read from the site's own
-// navigation at runtime, never guessed. Chen's device
-// showed only 全部+日本AV: a partial navigation harvest
-// (header menu carrying one main, the rest in a sidebar
-// the nav-region parse never reached) was persisted and
-// then served from cache forever. The harvest now merges
-// nav/header regions with the whole document and re-reads
-// the root and a known main listing while 日本AV or
-// subcategory paths are missing.
-// AI視頻 is not offered at all — neither
-// its chip nor the subcategories under it. Subcategories
-// live in 排序與篩選， never as chips: the panel offers
-// exactly Chen's complete subcategory list (2026-12-23) in
-// his order for the first five mains — 其他影片 has none —
-// as a provisional seed, because the build network still
-// cannot read the site navigation to verify each path. A
-// seed pick carries no invented segment; the harvested
-// navigation's same-name entry supplies the real
-// /videos/<segment> path at load time, and a pick whose
-// path cannot be harvested fails formally instead of
+// Categories (Chen 2026-12-23, replacing the six-main spec):
+// only 全部 (/videos.html), 日本AV (/videos/cat-jav.html,
+// subcategories 無碼/有碼 in 排序與篩選) and 國產
+// (/videos/cat-cn.html, 30 subcategories in his screenshot
+// order in 排序與篩選) chip. 模特私拍/業餘拍攝/情色電影/
+// 其他影片 mains are removed (模特私拍 is a 國產 subcategory
+// now); AI視頻 is not offered. Subcategory paths are read
+// from the site's own navigation at runtime, never guessed:
+// the seed list carries names/order only, a pick whose path
+// cannot be harvested fails formally naming it instead of
 // silently loading the parent catalog. Photo/novel/comic
 // sections are not video listings and are never offered.
 
@@ -119,7 +99,7 @@ func validShiseCategory(category string) bool {
 // Provisional main-category id for 日本AV before its site
 // segment is harvested (the other five mains have Chen's
 // real paths, shiseMainSegments): the chip displays
-// (Chen's six always show), but no listing path is
+// (both mains always show), but no listing path is
 // invented — loading it re-reads the navigation and fails
 // formally naming the category when the segment still
 // cannot be read, exactly like a seed subcategory pick.
@@ -153,7 +133,12 @@ func shiseCatalogURL(segment string, page int, query string) string {
 		return address + ".html"
 	}
 	if segment == "" {
-		return shiseBaseURL + "/videos/" + strconv.Itoa(page) + ".html"
+		// 全部 is /videos.html (Chen 2026-12-23); deeper pages
+		// keep the /videos/<page>.html shape.
+		if page > 1 {
+			return shiseBaseURL + "/videos/" + strconv.Itoa(page) + ".html"
+		}
+		return shiseBaseURL + "/videos.html"
 	}
 	if page > 1 {
 		return shiseBaseURL + "/videos/" + segment + "/" +
@@ -173,34 +158,25 @@ var shiseNavJunkNames = map[string]bool{
 	"分類": true, "分类": true, "影片分類": true, "视频分类": true,
 }
 
-// The six main categories Chen specified on iOS (2026-12-23),
+// The two main categories Chen specified (2026-12-23),
 // in chip order. Segments are read from the site's own links
 // at runtime; only the names/order are fixed here.
 var shiseMainCategories = []string{
-	"中文AV", "日本AV", "模特私拍", "業餘拍攝", "情色電影", "其他影片",
+	"日本AV", "國產",
 }
 
 // Real main-category listing segments Chen supplied from
 // the site itself (2026-12-23):
 //
-//	中文AV   /videos/cat-cn.html
-//	模特私拍 /videos/series-6030196781d85.html
-//	業餘拍攝 /videos/series-617d3e7acdcc8.html
-//	情色電影 /videos/series-61c4d9b653b6d.html
-//	其他影片 /videos/series-60192e83c9e05.html
+//	日本AV /videos/cat-jav.html
+//	國產   /videos/cat-cn.html
 //
-// These five are authoritative — a harvested or cached
-// segment never repoints them — so their chips are never
-// provisional and tapping one reads exactly that path.
-// 日本AV (index 1) already had a working harvested path on
-// Chen's device and keeps it; no segment is guessed here.
-var shiseMainSegments = [6]string{
+// These are authoritative — a harvested or cached segment
+// never repoints them — so the chips are never provisional
+// and tapping one reads exactly that path.
+var shiseMainSegments = [2]string{
+	"cat-jav",
 	"cat-cn",
-	"",
-	"series-6030196781d85",
-	"series-617d3e7acdcc8",
-	"series-61c4d9b653b6d",
-	"series-60192e83c9e05",
 }
 
 // shiseMainSegment is the listing segment for one main:
@@ -214,37 +190,25 @@ func (menu shiseMenu) mainSegment(index int) string {
 }
 
 // Chen's complete subcategory list (2026-12-23), in his order
-// per main category; 其他影片 (index 5) deliberately has no
+// per main category;
 // subcategories and AI視頻 is not included at all. This is a
 // provisional seed: names/order are Chen's, but no listing
 // path is guessed here — the site navigation harvest supplies
 // each same-name entry's real segment (see
 // resolveShiseSeedSegment), so a seed option id is just
 // "seed:<name>" until that harvest lands.
-var shiseSeedSubcategories = [6][]string{
-	{ // 中文AV (33)
-		"麻豆傳媒", "獨立創作者", "糖心 Vlog", "蜜桃傳媒", "星空傳媒",
-		"天美傳媒", "香蕉視頻", "果凍傳媒", "杏吧原版", "精東影業",
-		"其他中文 AV", "愛豆傳媒", "IBiZa Media", "性視界", "ED Mosaic",
-		"大象傳媒", "扣扣傳媒", "蘿莉社", "SA 國際傳媒", "抖陰",
-		"葫蘆影業", "烏托邦", "愛神傳媒", "樂播傳媒", "91茄子",
-		"JVID", "草莓視頻", "YOYO", "51吃瓜", "哔哩傳媒",
-		"映秀傳媒", "西瓜影視", "思春社",
+var shiseSeedSubcategories = [2][]string{
+	{ // 日本AV (Chen 2026-12-23)
+		"無碼", "有碼",
 	},
-	{ // 日本AV
-		"有碼 AV", "無碼 AV", "AV 解說",
+	{ // 國產 (Chen 2026-12-23 screenshot order; counts not shown)
+		"麻豆傳媒", "糖心 Vlog", "蜜桃傳媒", "星空傳媒", "香蕉視頻",
+		"天美傳媒", "果凍傳媒", "杏吧", "精東影業", "模特私拍",
+		"愛豆傳媒", "性視界", "ED Mosaic", "PANS", "大象傳媒",
+		"扣扣傳媒", "蘿莉社", "SA 國際傳媒", "熱舞", "直播",
+		"探花", "faphouse", "抖陰", "葫蘆影業", "烏托邦",
+		"門事件", "愛神傳媒", "素人泄密", "樂播傳媒", "91茄子",
 	},
-	{ // 模特私拍
-		"PANS 視頻", "其他模特私拍", "熱舞", "相約中國", "果哥作品",
-		"SweatGirl", "風吟鳥唱作品", "色藝無間", "黃甫", "日月俱樂部",
-	},
-	{ // 業餘拍攝
-		"探花現場", "主播現場",
-	},
-	{ // 情色電影
-		"華語電影", "日韓電影", "歐美電影",
-	},
-	nil, // 其他影片： no subcategories (Chen 2026-12-23)
 }
 
 const shiseSeedPrefix = "seed:"
@@ -284,16 +248,13 @@ func shiseSeedMainForName(name string) int {
 	return -1
 }
 
-// Site label spellings for the six mains (simplified forms the
+// Site label spellings for the mains (simplified forms the
 // site may serve), mapped to the main index. Display always
 // uses Chen's names above.
 var shiseMainAliases = map[string]int{
-	"中文AV": 0, "中國AV": 0, "中国AV": 0,
-	"日本AV": 1,
-	"模特私拍": 2, "模特兒私拍": 2, "模特儿私拍": 2,
-	"業餘拍攝": 3, "业余拍摄": 3,
-	"情色電影": 4, "情色电影": 4,
-	"其他影片": 5, "其他視頻": 5, "其他视频": 5,
+	"日本AV": 0,
+	"國產":   1, "国产": 1, "中文AV": 1, "中國AV": 1, "中国AV": 1,
+	"國產AV": 1, "国产AV": 1,
 }
 
 // AI sections are not offered (Chen: AI視頻不加入）: the section
@@ -302,6 +263,12 @@ var shiseMainAliases = map[string]int{
 var shiseExcludedSections = map[string]bool{
 	"AI視頻": true, "AI视频": true, "AI影片": true,
 	"AI短劇": true, "AI短剧": true,
+	// Removed mains (Chen 2026-12-23): only 全部/日本AV/國產
+	// chip now; these sections and their subcategories stay
+	// out. 模特私拍 is a 國產 subcategory now, not excluded.
+	"業餘拍攝": true, "业余拍摄": true,
+	"情色電影": true, "情色电影": true,
+	"其他影片": true, "其他視頻": true, "其他视频": true,
 }
 
 var shiseNavCountPattern = regexp.MustCompile(`\s*[（(]\s*\d+\s*[)）]\s*$`)
@@ -315,7 +282,7 @@ func cleanShiseNavName(raw string) string {
 
 func compactShiseNavName(name string) string {
 	// Fold full-width latin/digits （中文ＡＶ) and drop spaces,
-	// so label spelling variants still match the six mains.
+	// so label spelling variants still match the mains.
 	var builder strings.Builder
 	for _, value := range name {
 		switch {
@@ -377,13 +344,13 @@ type shiseNavAnchor struct {
 	name    string
 }
 
-// shiseMenu is one parsed site menu: the six mains (segment
+// shiseMenu is one parsed site menu: the mains (segment
 // per main index, "" when the site did not list it), each
 // main's subcategories in site order, unassigned options, and
 // the excluded AI section's segments.
 type shiseMenu struct {
-	mainSegments [6]string
-	subs         [6][]catalogFilterOption
+	mainSegments [2]string
+	subs         [2][]catalogFilterOption
 	generic      []catalogFilterOption
 	excluded     map[string]bool
 	foundRoot    bool
@@ -422,7 +389,7 @@ func (menu shiseMenu) mainIndex(segment string) int {
 	return -1
 }
 
-// chipCategories is the six mains in Chen's order, always:
+// chipCategories is the mains in Chen's order, always:
 // Chen's real segment (shiseMainSegments) or 日本AV's
 // harvested segment, the provisional seed id only while
 // 日本AV is still unharvested (never an invented path).
@@ -463,7 +430,7 @@ func (menu shiseMenu) mainsComplete() bool {
 
 // parseShiseMenu extracts the menu from site navigation HTML.
 // Nav/header regions alone win only when they already carry
-// all six mains; a partial header (e.g. only 日本AV, rest in a
+// all mains; a partial header (e.g. only 日本AV, rest in a
 // sidebar/dropdown) merges with the whole document, nav
 // segments winning — a partial harvest must never persist as
 // the whole menu (round11-C). Anchors are read in document
@@ -527,7 +494,7 @@ func mergeShiseMenus(first, second shiseMenu) shiseMenu {
 }
 
 // parseShiseNavCategories keeps the chip view of the menu:
-// the six mains in Chen's order, plus whether the /videos
+// the mains in Chen's order, plus whether the /videos
 // root （全部 catalog) was present.
 func parseShiseNavCategories(body string) ([]nativeCategory, bool) {
 	menu := parseShiseMenu(body)
@@ -906,7 +873,7 @@ func shiseSubcategoriesHarvested() bool {
 // shiseFilterGroups offers Chen's seed subcategories in
 // 排序與篩選 (never chips), grouped under their main
 // category in his order: a main chip offers only its own
-// group, 其他影片 offers none, 全部 offers every group
+// group, 全部 offers every group
 // (sex8zy pattern), and a harvested subcategory category
 // offers its seed parent group. Option ids stay seed ids
 // whether or not the path is harvested yet, so a stored
@@ -974,7 +941,7 @@ func shiseKnownNonSubcategory(segment string) bool {
 // resolves through the harvest to its real segment, or
 // reports its name/main as unresolved; a segment-shaped pick
 // stored by an older build still loads its own listing.
-// Legacy generic/sub-5 picks (其他影片 has no subcategories
+// Legacy generic/sub-<n> picks from removed mains
 // in Chen's list) are ignored so they cannot filter
 // invisibly.
 func shiseSubcategoryPick(filters map[string]string) (segment, unresolved string, mainIndex int) {
@@ -982,7 +949,7 @@ func shiseSubcategoryPick(filters map[string]string) (segment, unresolved string
 }
 
 // shiseSubcategoryPickFor is category-aware like sex8zy: under
-// a known main chip only that main's group applies （其他影片
+// a known main chip only that main's group applies (a removed
 // has none, so a stale seed pick never hijacks its catalog);
 // under 全部 or an unknown/subcategory category any group may
 // apply.
@@ -1051,7 +1018,7 @@ func (d *Downloader) resolveShiseSubcategory(ctx context.Context, category strin
 // sanitizeShiseCategories reduces a persisted category menu
 // (written by a build that chipped every nav entry, AI視頻
 // included, or by a partial harvest that recorded only
-// 日本AV) to 全部 plus the six mains in Chen's order with
+// 日本AV) to 全部 plus the mains in Chen's order with
 // canonical names. The five mains Chen supplied real paths
 // for always carry those segments (a stale cached segment
 // never repoints them); 日本AV keeps the segment the old
@@ -1114,7 +1081,7 @@ func rememberShiseMainSegments(categories []nativeCategory) {
 }
 
 // fetchShiseCategories reads the site navigation and returns
-// the six mains in Chen's order (Chen's real segments, seed
+// the mains in Chen's order (Chen's real segments, seed
 // id only for an unharvested 日本AV). While 日本AV is
 // missing it also reads the /videos root listing and one
 // known main listing — the full menu may live in a sidebar
@@ -1173,7 +1140,7 @@ func (d *Downloader) fetchShiseCategories(ctx context.Context) ([]nativeCategory
 	if len(merged.mains()) == 0 && !merged.foundRoot {
 		return nil, newSourceEmptyCatalogError(sourceShise, body)
 	}
-	// Chips are the six mains in Chen's order; the same parse
+	// Chips are the mains in Chen's order; the same parse
 	// fills the panel's subcategory groups (AI section dropped).
 	return merged.chipCategories(), nil
 }

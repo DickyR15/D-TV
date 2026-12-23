@@ -330,10 +330,9 @@ class SourceSite {
       adult: true,
       contentKind: SourceContentKind.restricted,
     ),
-    // 2026-12-22 (Chen): native provider; the six main
-    // categories （中文AV/日本AV/模特私拍/業餘拍攝/情色電影/
-    // 其他影片， AI視頻 excluded) chip with site-read segments,
-    // subcategories live in 排序與篩選. Restricted, admin-
+    // 2026-12-22 (Chen): native provider; only 全部/日本AV/
+    // 國產 chip (2026-12-23), subcategories live in
+    // 排序與篩選. Restricted, admin-
     // authorized, default off like the rest of this list.
     SourceSite(
       'shise',

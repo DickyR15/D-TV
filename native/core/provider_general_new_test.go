@@ -305,6 +305,47 @@ func TestGeneralNewChaptersMacCMSLines(t *testing.T) {
 	}
 }
 
+// ppnix detail pages carry episodes only in the inline player
+// data (infoid + m3u8 param list, verified live 2026-12-23);
+// anchor harvesting collapsed every series to one chapter
+// (Chen: ppnix 電視劇都只有1集）.
+func TestPPNixInlineEpisodes(t *testing.T) {
+	body := `<meta property="og:title" content="範例劇">` +
+		`<script>classid=2;classurl='/tv/';infoid=8948;sub='|tw|';` +
+		`m3u8=['1','2','3','12']</script>`
+	drama, chapters, err := parseGeneralNewDetail(sourcePPNix, "tv/8948",
+		body, "https://www.ppnix.com/tw/tv/8948.html")
+	if err != nil || len(chapters) != 4 {
+		t.Fatalf("chapters = %+v err=%v", chapters, err)
+	}
+	if drama.TotalEpisode != 4 || !drama.EpisodesVerified {
+		t.Fatalf("drama episodes = %+v", drama)
+	}
+	if chapters[0].Title != "第1集" || chapters[3].Title != "第12集" ||
+		chapters[1].VideoURL != "https://www.ppnix.com/info/m3u8/8948/2.m3u8" ||
+		chapters[1].PageURL != chapters[1].VideoURL {
+		t.Fatalf("chapter shape = %+v", chapters)
+	}
+	// Movie: single quality param stays one 正片 chapter.
+	movie := `<meta property="og:title" content="範例電影">` +
+		`<script>classid=1;classurl='/movie/';infoid=8984;sub='';m3u8=['1080P']</script>`
+	_, chapters, err = parseGeneralNewDetail(sourcePPNix, "movie/8984",
+		movie, "https://www.ppnix.com/tw/movie/8984.html")
+	if err != nil || len(chapters) != 1 || chapters[0].Title != "正片" ||
+		chapters[0].VideoURL != "https://www.ppnix.com/info/m3u8/8984/1080P.m3u8" {
+		t.Fatalf("movie chapters = %+v err=%v", chapters, err)
+	}
+	// Identity binding: a spliced page (infoid of another work)
+	// must not lend its episodes.
+	spliced := `<meta property="og:title" content="範例劇">` +
+		`<script>infoid=9999;m3u8=['1','2','3']</script>`
+	_, chapters, err = parseGeneralNewDetail(sourcePPNix, "tv/8948",
+		spliced, "https://www.ppnix.com/tw/tv/8948.html")
+	if err != nil || len(chapters) != 1 {
+		t.Fatalf("spliced chapters = %+v err=%v", chapters, err)
+	}
+}
+
 func TestGeneralNewDetailSingleChapterFallback(t *testing.T) {
 	body := `<meta property="og:title" content="範例電影"><p>電影</p>`
 	_, chapters, err := parseGeneralNewDetail(sourcePPNix, "movie/abc123", body,

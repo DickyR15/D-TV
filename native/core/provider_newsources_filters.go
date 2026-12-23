@@ -141,7 +141,7 @@ func av123SubcategoryPairs(subs []av123Subcategory) [][2]string {
 func newSourceFilterGroups(source, category string) []catalogFilterGroup {
 	switch canonicalProviderSource(source) {
 	case sourceShise:
-		// Six mains' subcategory groups in Chen's order; a
+		// Mains' subcategory groups in Chen's order; a
 		// main chip offers only its own group, 全部 every
 		// group (provider_shise.go).
 		return shiseFilterGroups(category)
@@ -229,12 +229,14 @@ func validNewSourceFilters(source string, filters map[string]string) bool {
 		// segment-shaped pick stored by an older build is still
 		// accepted in a seed group so it loads its own listing,
 		// unless it is a known main or excluded AI segment;
-		// legacy generic/sub-5 picks are accepted but ignored
-		// (其他影片 has no subcategories) instead of erroring
-		// with no panel group left to clear them from.
+		// legacy generic and removed-main group picks
+		// (sub-2..sub-5 from the six-main build) are accepted
+		// but ignored instead of erroring with no panel group
+		// left to clear them from.
 		for key, value := range filters {
 			value = strings.TrimSpace(value)
-			if key == "sub" || key == "sub-5" {
+			if key == "sub" || key == "sub-2" || key == "sub-3" ||
+				key == "sub-4" || key == "sub-5" {
 				if value != "" && !validShiseSegment(value) {
 					return false
 				}

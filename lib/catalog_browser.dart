@@ -354,11 +354,12 @@ bool suppressedCategoryChip(String source, String displayName) {
     // live in 排序與篩選 — old cached rows/selections naming
     // them must never resurrect as chips.
     'xo': {'最新上傳'},
-    // shise (Chen iOS 2026-12-23): exactly these six main
-    // categories chip, in this order host-side; AI視頻 is not
-    // offered and every subcategory lives in 排序與篩選, so an
-    // old cached menu must not resurrect either as chips.
-    'shise': {'中文AV', '日本AV', '模特私拍', '業餘拍攝', '情色電影', '其他影片'},
+    // shise (Chen 2026-12-23): only 日本AV/國產 chip besides
+    // 全部， in this order host-side; AI視頻 and the removed
+    // mains are not offered and every subcategory lives in
+    // 排序與篩選, so an old cached menu must not resurrect
+    // either as chips.
+    'shise': {'日本AV', '國產'},
   };
   final generalNewMenu = generalNewMenus[source];
   if (generalNewMenu != null) {

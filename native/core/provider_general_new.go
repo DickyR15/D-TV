@@ -1110,7 +1110,81 @@ var (
 // become playback variants of the same episode),
 // generic play/episode anchors otherwise, and a single 正片 chapter
 // resolving from the detail page when no play list is in the markup.
+// ppnixInlineEpisodePattern reads the detail page's inline player
+// data (verified live 2026-12-23): infoid=<numeric id> and
+// m3u8=['1','2',…] listing every episode param for 電視劇， or a
+// single quality param (['1080P']) for 電影. The site player
+// builds each stream as /info/m3u8/{infoid}/{param}.m3u8. There
+// are no episode anchors in the markup, so anchor harvesting
+// alone collapsed every series to one 正片 chapter (Chen
+// 2026-12-23: ppnix 電視劇都只有1集）.
+var ppnixInlineEpisodePattern = regexp.MustCompile(
+	`infoid\s*=\s*([0-9]{1,12})\s*;[^<]{0,200}?m3u8\s*=\s*\[([^\]]*)\]`)
+
+var ppnixEpisodeParamPattern = regexp.MustCompile(
+	`['"]([A-Za-z0-9][A-Za-z0-9._-]{0,31})['"]`)
+
+// parsePPNixChapters builds chapters from the inline episode
+// params. The infoid must match the work id's numeric suffix
+// (identity binding: a spliced page must not lend its episodes
+// to another work). Returns nil when the inline data is absent
+// or mismatched so the generic path still applies.
+func parsePPNixChapters(id, body, pageURL string) []Chapter {
+	match := ppnixInlineEpisodePattern.FindStringSubmatch(body)
+	if len(match) < 3 {
+		return nil
+	}
+	suffix := id
+	if index := strings.LastIndex(id, "/"); index >= 0 {
+		suffix = id[index+1:]
+	}
+	if match[1] != suffix {
+		return nil
+	}
+	var params []string
+	seen := map[string]bool{}
+	for _, param := range ppnixEpisodeParamPattern.
+		FindAllStringSubmatch(match[2], -1) {
+		if len(param) > 1 && !seen[param[1]] {
+			seen[param[1]] = true
+			params = append(params, param[1])
+		}
+		if len(params) >= 2000 {
+			break
+		}
+	}
+	if len(params) == 0 {
+		return nil
+	}
+	base := generalNewBaseURL(sourcePPNix)
+	chapters := make([]Chapter, 0, len(params))
+	for index, param := range params {
+		order := index + 1
+		title := "正片"
+		if len(params) > 1 {
+			if number, err := strconv.Atoi(param); err == nil {
+				title = fmt.Sprintf("第%d集", number)
+			} else {
+				title = param
+			}
+		}
+		stream := base + "/info/m3u8/" + match[1] + "/" + param + ".m3u8"
+		chapters = append(chapters, Chapter{
+			ID:     providerChapterID(sourcePPNix, id, strconv.Itoa(order)),
+			Source: sourcePPNix, Title: title,
+			PageURL: stream, Referer: pageURL,
+			VideoURL: stream, CurrentEpisode: rawEpisode(order),
+		})
+	}
+	return chapters
+}
+
 func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
+	if source == sourcePPNix {
+		if chapters := parsePPNixChapters(id, body, pageURL); len(chapters) > 0 {
+			return chapters
+		}
+	}
 	base := generalNewBaseURL(source)
 	var links []generalNewEpisodeLink
 	seenURL := map[string]bool{}
@@ -1480,6 +1554,21 @@ func (d *Downloader) resolveGeneralNewMedia(ctx context.Context, task Task) (pro
 	// unrelated page m3u8 must not pose as this episode's stream
 	// and block the other lines.
 	pageCandidates := func(page playPage) ([]foundMedia, error) {
+		// A chapter whose page address is already the stream
+		// (ppnix inline episode params resolve straight to
+		// /info/m3u8/{id}/{param}.m3u8) needs no page fetch:
+		// fetching the playlist and scanning it as markup
+		// would find no stream and fail the episode.
+		if parsed, err := url.Parse(page.url); err == nil &&
+			isProviderHTTPMediaURL(page.url) &&
+			(strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") ||
+				strings.HasSuffix(strings.ToLower(parsed.Path), ".mp4")) {
+			referer := task.Chapter.Referer
+			if referer == "" {
+				referer = base + "/"
+			}
+			return []foundMedia{{page.url, referer, page.label}}, nil
+		}
 		body, err := d.fetchGeneralNewText(pageCtx, source, page.url, base+"/")
 		if err != nil {
 			if source == sourceGimyAI {

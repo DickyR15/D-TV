@@ -59,9 +59,9 @@ func resetShiseMenuCache(t *testing.T) {
 // 排序與篩選 in site order.
 func TestShiseNavCategoriesChenOrder(t *testing.T) {
 	resetShiseMenuCache(t)
-	// Site order deliberately scrambled, simplified labels and
-	// work counts included; AI section first with its own
-	// subcategories, which must vanish entirely.
+	// Chen 2026-12-23: only 全部/日本AV/國產 chip. Removed
+	// mains （業餘拍攝/情色電影/其他影片） and AI視頻 vanish with
+	// their subcategories; 模特私拍 is a 國產 subcategory now.
 	body := `<header><nav>
 		<a href="/">首頁</a>
 		<a href="/videos.html">全部影片</a>
@@ -75,35 +75,25 @@ func TestShiseNavCategoriesChenOrder(t *testing.T) {
 		<a href="/videos/cn-sub2.html">國產自拍</a>
 		<a href="/videos/cn-sub3.html">糖心vlog</a>
 		<a href="/videos/model-main.html">模特私拍</a>
-		<a href="/videos/model-sub1.html">私拍甲</a>
 		<a href="/videos/model-sub2.html">PANS视频</a>
 		<a href="/videos/amateur-main.html">业余拍摄</a>
-		<a href="/videos/amateur-sub1.html">偷拍</a>
 		<a href="/videos/amateur-sub2.html">探花现场</a>
 		<a href="/videos/movie-main.html">情色电影</a>
 		<a href="/videos/movie-sub1.html">华语电影</a>
-		<a href="/videos/movie-sub2.html">日韩电影</a>
-		<a href="/videos/movie-sub3.html">欧美电影</a>
 		<a href="/videos/other-main.html">其他视频</a>
 		<a href="/videos/other-sub1.html">其他甲</a>
 		<a href="/photos.html">情色套圖</a>
 		<a href="https://example.com/videos/evil.html">外部</a>
 		<a href="/videos/keyword-test.html">搜尋</a>
 		<a href="/videos/2.html">2</a>
-		<a href="/videos/jp-main.html">日本AV</a>
-	</nav></header>
-	<div class="videos"><a href="/videos/footer-only.html">頁尾分類</a></div>`
+	</nav></header>`
 	categories, foundRoot := parseShiseNavCategories(body)
 	if !foundRoot {
 		t.Fatal("videos root not detected")
 	}
 	want := []nativeCategory{
-		{ID: "cn-main", Name: "中文AV"},
 		{ID: "jp-main", Name: "日本AV"},
-		{ID: "model-main", Name: "模特私拍"},
-		{ID: "amateur-main", Name: "業餘拍攝"},
-		{ID: "movie-main", Name: "情色電影"},
-		{ID: "other-main", Name: "其他影片"},
+		{ID: "cn-main", Name: "國產"},
 	}
 	if len(categories) != len(want) {
 		t.Fatalf("categories = %+v", categories)
@@ -114,12 +104,8 @@ func TestShiseNavCategoriesChenOrder(t *testing.T) {
 		}
 	}
 	harvestShiseSubcategories(body, "")
-	// 全部 offers Chen's five seed groups in his order (其他影片
-	// has none), options exactly his list — harvested extras
-	// （國產自拍/私拍甲/偷拍/其他甲） and the AI section never
-	// become options.
 	groups := newSourceFilterGroups(sourceShise, "")
-	wantCounts := []int{33, 3, 10, 2, 3}
+	wantCounts := []int{2, 30}
 	if len(groups) != len(wantCounts) {
 		t.Fatalf("groups = %+v", groups)
 	}
@@ -138,84 +124,61 @@ func TestShiseNavCategoriesChenOrder(t *testing.T) {
 			}
 		}
 	}
-	// A main chip offers only its own group; 其他影片 offers
-	// none; a harvested subcategory category offers its seed
-	// parent group.
 	if groups := newSourceFilterGroups(sourceShise, "jp-main"); len(groups) != 1 ||
-		groups[0].ID != "sub-1" {
+		groups[0].ID != "sub-0" {
 		t.Fatalf("jp groups = %+v", groups)
 	}
-	if groups := newSourceFilterGroups(sourceShise, "other-main"); len(groups) != 0 {
-		t.Fatalf("other groups = %+v", groups)
-	}
 	if groups := newSourceFilterGroups(sourceShise, "cn-sub1"); len(groups) != 1 ||
-		groups[0].ID != "sub-0" {
+		groups[0].ID != "sub-1" {
 		t.Fatalf("cn-sub groups = %+v", groups)
 	}
-	// Seed picks validate only in their own group; AI segment
-	// picks never validate; a legacy generic pick is accepted
-	// but ignored so it cannot filter invisibly.
 	if !validNewSourceFilters(sourceShise,
-		map[string]string{"sub-0": shiseSeedOptionID("麻豆傳媒")}) ||
+		map[string]string{"sub-1": shiseSeedOptionID("麻豆傳媒")}) ||
 		validNewSourceFilters(sourceShise,
-			map[string]string{"sub-1": shiseSeedOptionID("麻豆傳媒")}) ||
-		validNewSourceFilters(sourceShise, map[string]string{"sub-1": "ai-main"}) ||
+			map[string]string{"sub-0": shiseSeedOptionID("麻豆傳媒")}) ||
+		validNewSourceFilters(sourceShise, map[string]string{"sub-0": "ai-main"}) ||
 		validNewSourceFilters(sourceShise, map[string]string{"sub-6": "jp-sub1"}) ||
 		!validNewSourceFilters(sourceShise, map[string]string{"sub": "ai-sub1"}) {
 		t.Fatal("shise filter validation wrong after harvest")
 	}
-	// Seed picks resolve to the harvested same-name segment:
-	// exact （麻豆傳媒）, case/space-folded （糖心 Vlog), simplified
-	// site labels (PANS视频/探花现场/华语电影） and the site's
-	// shorter Japanese labels （有碼/無碼 for 有碼 AV/無碼 AV).
 	for _, tc := range []struct{ group, name, want string }{
-		{"sub-0", "麻豆傳媒", "cn-sub1"},
-		{"sub-0", "糖心 Vlog", "cn-sub3"},
-		{"sub-1", "有碼 AV", "jp-sub1"},
-		{"sub-1", "無碼 AV", "jp-sub2"},
-		{"sub-2", "PANS 視頻", "model-sub2"},
-		{"sub-3", "探花現場", "amateur-sub2"},
-		{"sub-4", "華語電影", "movie-sub1"},
-		{"sub-4", "歐美電影", "movie-sub3"},
+		{"sub-1", "麻豆傳媒", "cn-sub1"},
+		{"sub-1", "糖心 Vlog", "cn-sub3"},
+		{"sub-0", "有碼", "jp-sub1"},
+		{"sub-0", "無碼", "jp-sub2"},
+		{"sub-1", "PANS", "model-sub2"},
+		{"sub-1", "模特私拍", "model-main"},
 	} {
 		filters := map[string]string{tc.group: shiseSeedOptionID(tc.name)}
 		if got := shiseSubcategorySelection(filters); got != tc.want {
 			t.Fatalf("selection %v = %q, want %q", filters, got, tc.want)
 		}
 	}
-	// An unharvested seed stays unresolved (provisional), never
-	// a guessed segment or the parent catalog.
+	// Removed-section entries never resolve a seed （探花 only
+	// appears under excluded 業餘拍攝 here).
 	if segment, unresolved, mainIndex := shiseSubcategoryPick(
-		map[string]string{"sub-0": shiseSeedOptionID("思春社")}); segment != "" ||
-		unresolved != "思春社" || mainIndex != 0 {
+		map[string]string{"sub-1": shiseSeedOptionID("探花")}); segment != "" ||
+		unresolved != "探花" || mainIndex != 1 {
 		t.Fatalf("unresolved pick = %q %q %d", segment, unresolved, mainIndex)
 	}
 	if got := shiseSubcategorySelection(map[string]string{"sub": "ai-sub1"}); got != "" {
 		t.Fatalf("legacy generic selection = %q", got)
 	}
-	// Category-aware: a 中文AV seed pick applies under 全部 and
-	// 中文AV, never hijacks 日本AV or 其他影片 catalogs.
-	cnPick := map[string]string{"sub-0": shiseSeedOptionID("麻豆傳媒")}
+	cnPick := map[string]string{"sub-1": shiseSeedOptionID("麻豆傳媒")}
 	if segment, _, _ := shiseSubcategoryPickFor("cn-main", cnPick); segment != "cn-sub1" {
 		t.Fatalf("cn-main pick = %q", segment)
 	}
-	for _, category := range []string{"jp-main", "other-main"} {
-		if segment, unresolved, _ := shiseSubcategoryPickFor(category, cnPick); segment != "" ||
-			unresolved != "" {
-			t.Fatalf("%s hijacked by cn pick: %q %q", category, segment, unresolved)
-		}
+	if segment, unresolved, _ := shiseSubcategoryPickFor("jp-main", cnPick); segment != "" ||
+		unresolved != "" {
+		t.Fatalf("jp-main hijacked by cn pick: %q %q", segment, unresolved)
 	}
-	// Sidebar menu outside nav/header (header carries only the
-	// root link) still parses via the whole-document fallback.
 	categories, foundRoot = parseShiseNavCategories(
 		`<header><a href="/videos.html">影片</a></header>` +
 			`<aside><a href="/videos/cn-main.html">中文AV</a>` +
 			`<a href="/videos/cn-sub1.html">麻豆傳媒</a></aside>`)
-	if !foundRoot || len(categories) != 1 || categories[0].ID != "cn-main" {
+	if !foundRoot || len(categories) != 1 || categories[0].Name != "國產" {
 		t.Fatalf("sidebar categories = %+v root=%v", categories, foundRoot)
 	}
-	// Root-only nav is the legitimate 全部-only catalog; a
-	// verification-wall body yields nothing (formal failure).
 	categories, foundRoot = parseShiseNavCategories(
 		`<nav><a href="/videos.html">全部影片</a></nav>`)
 	if !foundRoot || len(categories) != 0 {
@@ -229,9 +192,6 @@ func TestShiseNavCategoriesChenOrder(t *testing.T) {
 }
 
 func TestShiseSanitizeCachedMenu(t *testing.T) {
-	// A persisted menu from the chip-everything build: AI and
-	// subcategory chips drop, mains reorder to Chen's order
-	// with canonical names, segments preserved.
 	cached := []nativeCategory{
 		{Name: "全部"},
 		{ID: "ai-main", Name: "AI視頻"},
@@ -240,53 +200,18 @@ func TestShiseSanitizeCachedMenu(t *testing.T) {
 		{ID: "cn-main", Name: "中文AV"},
 		{ID: "other-main", Name: "其他视频"},
 		{ID: "amateur-main", Name: "业余拍摄"},
+		{ID: "model-main", Name: "模特私拍"},
 	}
 	sanitized := sanitizeShiseCategories(cached)
-	// Chen's five real paths (2026-12-23) are authoritative:
-	// stale cached segments never repoint them and mains the
-	// persisted menu never recorded （模特私拍/情色電影） carry
-	// them too, never a provisional seed id. 日本AV keeps
-	// its recorded harvested segment.
+	// Chen's real paths (2026-12-23) are authoritative: stale
+	// cached segments never repoint them, removed mains drop.
 	want := []nativeCategory{
 		{Name: "全部"},
-		{ID: "cat-cn", Name: "中文AV"},
-		{ID: "jp-main", Name: "日本AV"},
-		{ID: "series-6030196781d85", Name: "模特私拍"},
-		{ID: "series-617d3e7acdcc8", Name: "業餘拍攝"},
-		{ID: "series-61c4d9b653b6d", Name: "情色電影"},
-		{ID: "series-60192e83c9e05", Name: "其他影片"},
+		{ID: "cat-jav", Name: "日本AV"},
+		{ID: "cat-cn", Name: "國產"},
 	}
 	if !shiseCategoriesComplete(sanitized) {
-		t.Fatal("menu with Chen's paths + harvested 日本AV must be complete")
-	}
-	// The frozen partial menu from Chen's device （全部+日本AV
-	// only) sanitizes to the same six real-path chips.
-	partial := sanitizeShiseCategories([]nativeCategory{
-		{Name: "全部"}, {ID: "jp-main", Name: "日本AV"},
-	})
-	if len(partial) != 7 || partial[1].ID != "cat-cn" ||
-		partial[2].ID != "jp-main" ||
-		partial[6].ID != "series-60192e83c9e05" {
-		t.Fatalf("partial sanitized = %+v", partial)
-	}
-	// Without a recorded 日本AV segment only 日本AV stays
-	// provisional; the five fixed mains are already real.
-	noJP := sanitizeShiseCategories([]nativeCategory{{Name: "全部"}})
-	if noJP[1].ID != "cat-cn" || noJP[2].ID != shiseSeedMainID(1) ||
-		shiseCategoriesComplete(noJP) {
-		t.Fatalf("no-JP sanitized = %+v", noJP)
-	}
-	// Tapping a fixed main reads exactly Chen's path.
-	for index, path := range map[int]string{
-		0: "https://tw.shise.me/videos/cat-cn.html",
-		2: "https://tw.shise.me/videos/series-6030196781d85.html",
-		3: "https://tw.shise.me/videos/series-617d3e7acdcc8.html",
-		4: "https://tw.shise.me/videos/series-61c4d9b653b6d.html",
-		5: "https://tw.shise.me/videos/series-60192e83c9e05.html",
-	} {
-		if got := shiseCatalogURL(shiseMainSegments[index], 1, ""); got != path {
-			t.Fatalf("main %d url = %q, want %q", index, got, path)
-		}
+		t.Fatal("menu with Chen's paths must be complete")
 	}
 	if len(sanitized) != len(want) {
 		t.Fatalf("sanitized = %+v", sanitized)
@@ -296,11 +221,22 @@ func TestShiseSanitizeCachedMenu(t *testing.T) {
 			t.Fatalf("sanitized %d = %+v, want %+v", index, sanitized[index], want[index])
 		}
 	}
+	for index, path := range map[int]string{
+		0: "https://tw.shise.me/videos/cat-jav.html",
+		1: "https://tw.shise.me/videos/cat-cn.html",
+	} {
+		if got := shiseCatalogURL(shiseMainSegments[index], 1, ""); got != path {
+			t.Fatalf("main %d url = %q, want %q", index, got, path)
+		}
+	}
+	if got := shiseCatalogURL("", 1, ""); got != "https://tw.shise.me/videos.html" {
+		t.Fatalf("全部 url = %q", got)
+	}
 }
 
 func TestShiseCatalogURLsAndValidation(t *testing.T) {
 	cases := map[string]string{
-		shiseCatalogURL("", 1, ""):                          "https://tw.shise.me/videos/1.html",
+		shiseCatalogURL("", 1, ""):                          "https://tw.shise.me/videos.html",
 		shiseCatalogURL("", 3, ""):                          "https://tw.shise.me/videos/3.html",
 		shiseCatalogURL("series-aa11", 1, ""):               "https://tw.shise.me/videos/series-aa11.html",
 		shiseCatalogURL("series-aa11", 2, ""):               "https://tw.shise.me/videos/series-aa11/2.html",
@@ -327,20 +263,18 @@ func TestShiseCatalogURLsAndValidation(t *testing.T) {
 	}
 	resetShiseMenuCache(t)
 	if !validNewSourceFilters(sourceShise,
-		map[string]string{"sub-0": shiseSeedOptionID("麻豆傳媒")}) ||
-		!validNewSourceFilters(sourceShise, map[string]string{"sub-0": "tag-abc"}) ||
+		map[string]string{"sub-1": shiseSeedOptionID("麻豆傳媒")}) ||
+		!validNewSourceFilters(sourceShise, map[string]string{"sub-1": "tag-abc"}) ||
 		!validNewSourceFilters(sourceShise, map[string]string{"sub": "tag-abc"}) ||
-		!validNewSourceFilters(sourceShise, map[string]string{"sub-5": "tag-abc"}) ||
 		validNewSourceFilters(sourceShise,
-			map[string]string{"sub-5": shiseSeedOptionID("麻豆傳媒")}) ||
+			map[string]string{"sub-0": shiseSeedOptionID("麻豆傳媒")}) ||
 		validNewSourceFilters(sourceShise, map[string]string{"sub-6": "tag-abc"}) ||
 		validNewSourceFilters(sourceShise, map[string]string{"sub": "../x"}) ||
 		validNewSourceFilters(sourceShise, map[string]string{"sort": "hot"}) {
 		t.Fatal("shise filter validation wrong")
 	}
-	// Seed panel exists before any harvest (provisional paths),
-	// and 其他影片 never gets a group.
-	if groups := shiseFilterGroups(""); len(groups) != 5 {
+	// Seed panel exists before any harvest (provisional paths).
+	if groups := shiseFilterGroups(""); len(groups) != 2 {
 		t.Fatalf("seed groups before harvest = %+v", groups)
 	}
 
@@ -384,7 +318,7 @@ func TestShiseCardsPosterBinding(t *testing.T) {
 func TestShiseSubcategoryHarvest(t *testing.T) {
 	resetShiseMenuCache(t)
 	// Chen's seed list is complete and ordered; AI視頻 nowhere.
-	wantCounts := []int{33, 3, 10, 2, 3, 0}
+	wantCounts := []int{2, 30}
 	for index, seeds := range shiseSeedSubcategories {
 		if len(seeds) != wantCounts[index] {
 			t.Fatalf("seed group %d = %d options", index, len(seeds))
@@ -395,9 +329,9 @@ func TestShiseSubcategoryHarvest(t *testing.T) {
 			}
 		}
 	}
-	if shiseSeedSubcategories[0][0] != "麻豆傳媒" ||
-		shiseSeedSubcategories[0][32] != "思春社" ||
-		shiseSeedSubcategories[4][2] != "歐美電影" {
+	if shiseSeedSubcategories[0][0] != "無碼" ||
+		shiseSeedSubcategories[1][0] != "麻豆傳媒" ||
+		shiseSeedSubcategories[1][29] != "91茄子" {
 		t.Fatal("seed order changed")
 	}
 	// No navigation yet: a prefixed tag link with a seed name
@@ -405,13 +339,13 @@ func TestShiseSubcategoryHarvest(t *testing.T) {
 	// while keyword search never becomes path evidence.
 	harvestShiseSubcategories(
 		`<a href="/videos/tag-aaa.html">麻豆傳媒</a>`+
-			`<a href="/videos/keyword-abc.html">思春社</a>`, "")
+			`<a href="/videos/keyword-abc.html">91茄子</a>`, "")
 	if got := shiseSubcategorySelection(
-		map[string]string{"sub-0": shiseSeedOptionID("麻豆傳媒")}); got != "tag-aaa" {
+		map[string]string{"sub-1": shiseSeedOptionID("麻豆傳媒")}); got != "tag-aaa" {
 		t.Fatalf("tag-harvested selection = %q", got)
 	}
 	if _, unresolved, _ := shiseSubcategoryPick(
-		map[string]string{"sub-0": shiseSeedOptionID("思春社")}); unresolved != "思春社" {
+		map[string]string{"sub-1": shiseSeedOptionID("91茄子")}); unresolved != "91茄子" {
 		t.Fatal("keyword link must not resolve a seed")
 	}
 	// The navigation's same-name entry wins over the earlier
@@ -420,7 +354,7 @@ func TestShiseSubcategoryHarvest(t *testing.T) {
 		`<nav><a href="/videos/cn-main.html">中文AV</a>`+
 			`<a href="/videos/cn-sub1.html">麻豆傳媒</a></nav>`, "")
 	if got := shiseSubcategorySelection(
-		map[string]string{"sub-0": shiseSeedOptionID("麻豆傳媒")}); got != "cn-sub1" {
+		map[string]string{"sub-1": shiseSeedOptionID("麻豆傳媒")}); got != "cn-sub1" {
 		t.Fatalf("nav selection = %q", got)
 	}
 	// A same-name entry inside the excluded AI section never
@@ -431,7 +365,7 @@ func TestShiseSubcategoryHarvest(t *testing.T) {
 			`<a href="/videos/ai-sub1.html">麻豆傳媒</a>`+
 			`<a href="/videos/cn-main.html">中文AV</a></nav>`, "")
 	if _, unresolved, _ := shiseSubcategoryPick(
-		map[string]string{"sub-0": shiseSeedOptionID("麻豆傳媒")}); unresolved != "麻豆傳媒" {
+		map[string]string{"sub-1": shiseSeedOptionID("麻豆傳媒")}); unresolved != "麻豆傳媒" {
 		t.Fatal("AI-section entry must not resolve a seed")
 	}
 	// Looser alt matching （愛神 for 愛神傳媒） is accepted only
@@ -442,7 +376,7 @@ func TestShiseSubcategoryHarvest(t *testing.T) {
 			`<a href="/videos/cn-a.html">愛神</a>`+
 			`<a href="/videos/cn-b.html">愛神視頻</a></nav>`, "")
 	if _, unresolved, _ := shiseSubcategoryPick(
-		map[string]string{"sub-0": shiseSeedOptionID("愛神傳媒")}); unresolved != "愛神傳媒" {
+		map[string]string{"sub-1": shiseSeedOptionID("愛神傳媒")}); unresolved != "愛神傳媒" {
 		t.Fatal("ambiguous alt match must stay unresolved")
 	}
 	resetShiseMenuCache(t)
@@ -450,7 +384,7 @@ func TestShiseSubcategoryHarvest(t *testing.T) {
 		`<nav><a href="/videos/cn-main.html">中文AV</a>`+
 			`<a href="/videos/cn-a.html">愛神</a></nav>`, "")
 	if got := shiseSubcategorySelection(
-		map[string]string{"sub-0": shiseSeedOptionID("愛神傳媒")}); got != "cn-a" {
+		map[string]string{"sub-1": shiseSeedOptionID("愛神傳媒")}); got != "cn-a" {
 		t.Fatalf("unique alt selection = %q", got)
 	}
 }
@@ -492,7 +426,7 @@ func TestShiseSeedPickLoadsSubcategoryCatalog(t *testing.T) {
 		limiter: newRequestLimiter(3, 0)}
 	items, _, err := downloader.fetchNewSourceCatalogFiltered(
 		context.Background(), sourceShise, 1, "", "",
-		map[string]string{"sub-0": shiseSeedOptionID("麻豆傳媒")})
+		map[string]string{"sub-1": shiseSeedOptionID("麻豆傳媒")})
 	if err != nil || len(items) != 1 || items[0].Title != "麻豆作品" {
 		t.Fatalf("seed catalog items=%+v err=%v paths=%v", items, err, paths)
 	}
@@ -509,8 +443,8 @@ func TestShiseSeedPickLoadsSubcategoryCatalog(t *testing.T) {
 	paths = nil
 	_, _, err = downloader.fetchNewSourceCatalogFiltered(
 		context.Background(), sourceShise, 1, "cn-main", "",
-		map[string]string{"sub-0": shiseSeedOptionID("思春社")})
-	if err == nil || !strings.Contains(err.Error(), "思春社") {
+		map[string]string{"sub-1": shiseSeedOptionID("91茄子")})
+	if err == nil || !strings.Contains(err.Error(), "91茄子") {
 		t.Fatalf("unresolved seed err = %v paths=%v", err, paths)
 	}
 	// Harvest reads (home/root/parent listing) are expected;
@@ -547,65 +481,33 @@ func TestShiseStreamsHighestQualityNoPreview(t *testing.T) {
 	}
 }
 
-// Chen's device showed only 全部+日本AV: the header menu
-// carried one main and the rest lived outside nav/header,
-// and the partial menu was then served from cache forever.
-// The parse merges nav with the whole document, the fetch
-// re-reads root/main listings while mains are missing, six
-// chips always display (seed id while a segment is
-// unharvested), and a cached partial menu never freezes.
+// Chen's device showed only 全部+日本AV under the old spec;
+// chips now always display 日本AV/國產 with Chen's real paths,
+// and a cached partial/old menu never freezes or resurrects
+// removed mains.
 func TestShisePartialNavHarvestAndCache(t *testing.T) {
 	resetShiseMenuCache(t)
 	headerOnly := `<header><nav><a href="/videos.html">全部影片</a>` +
 		`<a href="/videos/jp-main.html">日本AV</a></nav></header>`
-	sidebar := `<aside>` +
-		`<a href="/videos/cn-main.html">中文AV</a>` +
-		`<a href="/videos/cn-sub1.html">麻豆傳媒</a>` +
-		`<a href="/videos/model-main.html">模特私拍</a>` +
-		`<a href="/videos/amateur-main.html">業餘拍攝</a>` +
-		`<a href="/videos/movie-main.html">情色電影</a>` +
-		`<a href="/videos/other-main.html">其他影片</a></aside>`
-	// Sidebar on the same page: nav+document merge finds all six.
-	categories, _ := parseShiseNavCategories(headerOnly + sidebar)
-	if len(categories) != 6 || categories[0].ID != "cn-main" ||
-		categories[1].ID != "jp-main" || categories[5].ID != "other-main" {
-		t.Fatalf("merged categories = %+v", categories)
-	}
-	// Header-only page alone: one harvested main （日本AV）,
-	// chip row displays all six — Chen's five real paths
-	// plus the harvested 日本AV, no seed id anywhere.
 	menu := parseShiseMenu(headerOnly)
 	chips := menu.chipCategories()
-	if len(chips) != 6 || chips[1].ID != "jp-main" ||
-		chips[0].ID != "cat-cn" ||
-		chips[5].ID != "series-60192e83c9e05" {
+	if len(chips) != 2 || chips[0].ID != "cat-jav" ||
+		chips[1].ID != "cat-cn" {
 		t.Fatalf("real-path chips = %+v", chips)
 	}
-	// A fixed main segment offers only its own panel group;
-	// 其他影片 offers none.
 	if groups := shiseFilterGroups("cat-cn"); len(groups) != 1 ||
-		groups[0].ID != "sub-0" || len(groups[0].Options) != 34 {
+		groups[0].ID != "sub-1" || len(groups[0].Options) != 31 {
 		t.Fatalf("cat-cn groups = %+v", groups)
 	}
-	if groups := shiseFilterGroups("series-60192e83c9e05"); len(groups) != 0 {
-		t.Fatalf("other-main groups = %+v", groups)
+	if groups := shiseFilterGroups("cat-jav"); len(groups) != 1 ||
+		groups[0].ID != "sub-0" || len(groups[0].Options) != 3 {
+		t.Fatalf("cat-jav groups = %+v", groups)
 	}
 	if !validNativeCategory(sourceShise, shiseSeedMainID(0)) ||
 		validNativeCategory(sourceShise, "seed-main:9") ||
 		validNativeCategory(sourceShise, "seed-main:x") {
 		t.Fatal("seed main category validation wrong")
 	}
-	// Seed main offers only its own panel group; 其他影片 none.
-	if groups := shiseFilterGroups(shiseSeedMainID(0)); len(groups) != 1 ||
-		groups[0].ID != "sub-0" || len(groups[0].Options) != 34 {
-		t.Fatalf("seed main groups = %+v", groups)
-	}
-	if groups := shiseFilterGroups(shiseSeedMainID(5)); len(groups) != 0 {
-		t.Fatalf("seed other groups = %+v", groups)
-	}
-
-	// Fetch: homepage header-only already completes the six
-	// (Chen's five real paths + harvested 日本AV).
 	resetShiseMenuCache(t)
 	var paths []string
 	upstream := httptest.NewServer(http.HandlerFunc(
@@ -614,8 +516,6 @@ func TestShisePartialNavHarvestAndCache(t *testing.T) {
 			switch r.URL.Path {
 			case "/":
 				_, _ = w.Write([]byte(headerOnly))
-			case "/videos/1.html":
-				_, _ = w.Write([]byte(headerOnly + sidebar))
 			default:
 				_, _ = w.Write([]byte(`<html><body>empty</body></html>`))
 			}
@@ -630,55 +530,37 @@ func TestShisePartialNavHarvestAndCache(t *testing.T) {
 		providerHosts: map[string]string{}, proxyRouter: &proxyRouter{},
 		limiter: newRequestLimiter(3, 0)}
 	fetched, err := downloader.fetchShiseCategories(context.Background())
-	if err != nil || len(fetched) != 6 || fetched[0].ID != "cat-cn" ||
-		fetched[1].ID != "jp-main" || !shiseCategoriesComplete(fetched) {
+	if err != nil || len(fetched) != 2 || fetched[0].ID != "cat-jav" ||
+		fetched[1].ID != "cat-cn" || !shiseCategoriesComplete(fetched) {
 		t.Fatalf("fetched = %+v err=%v paths=%v", fetched, err, paths)
 	}
-
-	// Cached partial menu （全部+日本AV） sanitizes to all six
-	// real-path chips instead of freezing at two.
+	// Cached old menu sanitizes to 全部+日本AV+國產.
 	resetShiseMenuCache(t)
 	engine := &nativeEngine{
 		directory:  t.TempDir(),
 		downloader: downloader,
 		categoryOptions: map[string][]nativeCategory{
-			sourceShise: {{Name: "全部"}, {ID: "jp-main", Name: "日本AV"}},
+			sourceShise: {{Name: "全部"}, {ID: "jp-main", Name: "日本AV"},
+				{ID: "series-60192e83c9e05", Name: "其他影片"}},
 		},
 	}
 	all, err := engine.nativeCategories(context.Background(), sourceShise, false)
-	if err != nil || len(all) != 7 || all[0].Name != "全部" ||
-		all[1].ID != "cat-cn" || all[2].ID != "jp-main" ||
-		all[6].ID != "series-60192e83c9e05" {
-		t.Fatalf("categories after partial cache = %+v err=%v", all, err)
+	if err != nil || len(all) != 3 || all[0].Name != "全部" ||
+		all[1].ID != "cat-jav" || all[2].ID != "cat-cn" {
+		t.Fatalf("categories after old cache = %+v err=%v", all, err)
 	}
-	// Complete menu is then served from cache with no fetch.
 	paths = nil
 	all, err = engine.nativeCategories(context.Background(), sourceShise, false)
-	if err != nil || len(all) != 7 || len(paths) != 0 {
+	if err != nil || len(all) != 3 || len(paths) != 0 {
 		t.Fatalf("cached complete categories = %+v err=%v paths=%v", all, err, paths)
 	}
-
-	// A fixed main's seed id resolves to Chen's real path
-	// with no harvest at all; 日本AV's seed id resolves
-	// through the harvest, and an unharvestable 日本AV fails
-	// formally naming it.
+	// Seed main ids resolve to Chen's real paths, no harvest.
 	resetShiseMenuCache(t)
-	segment, err := downloader.resolveShiseMainCategory(
-		context.Background(), shiseSeedMainID(2))
-	if err != nil || segment != "series-6030196781d85" {
-		t.Fatalf("fixed main resolve = %q err=%v", segment, err)
-	}
-	resetShiseMenuCache(t)
-	segment, err = downloader.resolveShiseMainCategory(
-		context.Background(), shiseSeedMainID(1))
-	if err != nil || segment != "jp-main" {
-		t.Fatalf("seed 日本AV resolve = %q err=%v", segment, err)
-	}
-	resetShiseMenuCache(t)
-	shiseBaseURL = "http://127.0.0.1:1"
-	if _, err := downloader.resolveShiseMainCategory(
-		context.Background(), shiseSeedMainID(1)); err == nil ||
-		!strings.Contains(err.Error(), "日本AV") {
-		t.Fatalf("unharvestable seed 日本AV err = %v", err)
+	for index, want := range map[int]string{0: "cat-jav", 1: "cat-cn"} {
+		segment, err := downloader.resolveShiseMainCategory(
+			context.Background(), shiseSeedMainID(index))
+		if err != nil || segment != want {
+			t.Fatalf("seed main %d resolve = %q err=%v", index, segment, err)
+		}
 	}
 }

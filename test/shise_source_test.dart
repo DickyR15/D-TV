@@ -27,14 +27,14 @@ void main() {
     expect(adultPosterBoundSources, isNot(contains('jable')));
   });
 
-  test('shise chips are exactly the six mains, AI視頻 excluded', () {
+  test('shise chips are only 日本AV/國產 besides 全部', () {
     // Chen iOS 2026-12-23, in order host-side.
-    for (final chip in const ['中文AV', '日本AV', '模特私拍', '業餘拍攝', '情色電影', '其他影片']) {
+    for (final chip in const ['日本AV', '國產']) {
       expect(suppressedCategoryChip('shise', chip), isFalse, reason: chip);
     }
     // AI視頻 and subcategory names from an old cached menu must
     // never chip again; subcategories live in 排序與篩選.
-    for (final chip in const ['AI視頻', 'AI视频', '有碼', '麻豆傳媒', '全部影片']) {
+    for (final chip in const ['AI視頻', 'AI视频', '中文AV', '模特私拍', '業餘拍攝', '情色電影', '其他影片', '無碼', '有碼', '麻豆傳媒', '全部影片']) {
       expect(suppressedCategoryChip('shise', chip), isTrue, reason: chip);
     }
   });
