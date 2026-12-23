@@ -141,11 +141,13 @@ void main() {
         reason: id,
       );
     }
-    // supjav returned as a restricted source behind human verification.
-    expect(SourceSite.byId('supjav').name, 'supjav');
-    expect(SourceSite.byId('supjav').adult, isTrue);
-    expect(SourceSite.isRestricted('supjav'), isTrue);
-    expect(SourceSite.isLegacyRecordOnly('supjav'), isFalse);
+    // A fully removed source keeps no identity at all: unknown
+    // ids are neither known, restricted, nor legacy-record-only,
+    // so old records of it are dropped instead of reopened.
+    expect(SourceSite.isKnown('removed-source'), isFalse);
+    expect(SourceSite.isAvailable('removed-source'), isFalse);
+    expect(SourceSite.isRestricted('removed-source'), isFalse);
+    expect(SourceSite.isLegacyRecordOnly('removed-source'), isFalse);
   });
 
   test(

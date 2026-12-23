@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
 // Chen #2979: javrate still produced no valid playback URL.
 // Root causes pinned here: the activation hold expired into
@@ -442,7 +442,7 @@ void main() {
       );
       expect(
         verificationJavrateHoldPending(
-          sourceId: 'supjav',
+          sourceId: 'jable',
           activationWaitPolls: 3,
           bound: false,
         ),

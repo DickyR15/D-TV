@@ -169,7 +169,6 @@ void main() {
       'madou',
       'chaoliu',
       'Jable',
-      'supjav',
       '7MMTV',
       '123AV',
       'rou',

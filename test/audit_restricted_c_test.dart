@@ -4,7 +4,7 @@ import 'package:hgtv/catalog_browser.dart';
 import 'package:hgtv/filter_collapse.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fixtures.dart';
@@ -182,9 +182,11 @@ void main() {
       ]);
       final byGroup = {for (final g in groups) g.$1: g.$2};
       expect(byGroup['衣著']!.length, 1);
+      // Panel subcategory: slug from the harvested href,
+      // route is the tag listing (Chen 2026-12-23).
       expect(
         byGroup['衣著']!.single.url,
-        'https://xojav.tv/categories/stockings',
+        'https://xojav.tv/tags/stockings',
       );
       expect(byGroup['按主題']!.single.name, '動漫');
       expect(byGroup.containsKey('雜項'), isFalse);
@@ -409,22 +411,28 @@ void main() {
       expect(byGroup['衣著']!.last.name, 'Cosplay');
       expect(byGroup['玩法']!.map((o) => o.name), contains('瞬間插入'));
       expect(byGroup['雜項']!.last.name, '處女作/引退作');
-      // Known harvested slugs load the real category listing;
-      // the rest are provisional site name searches (never a
-      // guessed category slug), replaced by name on harvest.
+      // Known tag slugs load the tag listing directly
+      // （婚紗/紋身 are Chen's own tag addresses); the rest
+      // are provisional markers (never a guessed slug, and
+      // never loaded as name search), replaced by name when
+      // the panel-link harvest lands.
       expect(
         byGroup['衣著']!.first.url,
-        'https://xojav.tv/categories/wedding-dress',
+        'https://xojav.tv/tags/wedding-dress',
       );
       expect(
         byGroup['衣著']!
             .firstWhere((o) => o.name == '絲襪')
             .url,
-        'https://xojav.tv/categories/stockings',
+        'https://xojav.tv/tags/stockings',
+      );
+      expect(
+        byGroup['身材']!.firstWhere((o) => o.name == '紋身').url,
+        'https://xojav.tv/tags/tattoo',
       );
       expect(
         byGroup['身材']!.firstWhere((o) => o.name == '巨乳').url,
-        'https://xojav.tv/categories/big-boobs',
+        'https://xojav.tv/tags/big-boobs',
       );
       final provisional = byGroup['衣著']!
           .firstWhere((o) => o.name == '水着');
@@ -435,7 +443,7 @@ void main() {
       );
       expect(
         seed.expand((g) => g.$2).where(verificationXoIsProvisionalOption).length,
-        111 - 3,
+        111 - 4,
       );
       // Subcategories and group headings never chip; the
       // seed chip row is 最新上傳 alone and the panel is
@@ -479,7 +487,7 @@ void main() {
       final clothing = visible.first.$2;
       expect(clothing.length, 18);
       expect(clothing[1].name, '水着');
-      expect(clothing[1].url, 'https://xojav.tv/categories/swimsuit');
+      expect(clothing[1].url, 'https://xojav.tv/tags/swimsuit');
       expect(clothing.last.name, '制服');
       expect(visible[1].$2.length, 13);
       // One group only, seed options before any harvest.
@@ -528,7 +536,7 @@ void main() {
       expect(byGroup['衣著']!.length, 17);
       expect(
         byGroup['衣著']!.firstWhere((o) => o.name == '水着').url,
-        'https://xojav.tv/categories/swimsuit',
+        'https://xojav.tv/tags/swimsuit',
       );
       expect(byGroup['雜項']!.length, 6);
       expect(verificationXoPanelGroupsComplete(merged), isFalse);
@@ -544,7 +552,7 @@ void main() {
                 for (var i = 0; i < entry.value.length; i++)
                   HumanVerificationCategory(
                     entry.value[i],
-                    'https://xojav.tv/categories/${entry.key}-$i',
+                    'https://xojav.tv/tags/tag-$i',
                   ),
               ],
             ),
@@ -580,14 +588,22 @@ void main() {
       // them under a known group heading.
       expect(script, contains('posterCard'));
       expect(script, contains('groupNames'));
+      // Plain tag links are the 111 subcategories: accepted
+      // without poster/count, seed-labelled tag links get
+      // their seed group, and the harvest does not stop at
+      // the first page with a few 按主題 cards.
+      expect(script, contains('plainTag'));
+      expect(script, contains('seedGroup'));
+      expect(script, contains('panelCount() >= 100'));
+      expect(script, contains('婚紗'));
     });
 
     test('every panel subcategory resolves a works listing + paging', () {
       // Chen 2026-12-23: groups never chip; every one of the
-      // 111 panel subcategories carries a real listing
-      // address (known slug or provisional name search,
-      // upgraded by harvest), and 載入更多 derives page
-      // candidates from that listing like any chip catalog.
+      // 111 panel subcategories carries an address (known
+      // tag slug or provisional marker upgraded by harvest),
+      // and 載入更多 derives page candidates from that
+      // listing like any chip catalog.
       final xo = humanVerificationConfigs['xo']!;
       final panel = verificationXoVisiblePanelGroups(const []);
       expect(panel.map((g) => g.$1).toList(), verificationXoPanelGroupNames);
@@ -622,7 +638,7 @@ void main() {
       ]);
       expect(
         harvested[1].$2.firstWhere((o) => o.name == '長身').url,
-        'https://xojav.tv/categories/tall',
+        'https://xojav.tv/tags/tall',
       );
     });
 
@@ -687,6 +703,80 @@ void main() {
         ),
         isFalse,
       );
+    });
+
+    test('panel pick routes to tag listing, paging stays on it', () {
+      final xo = humanVerificationConfigs['xo']!;
+      // Harvested tag hrefs survive Dart validation (the
+      // generic blocked-segment rule used to refuse every
+      // /tags/ row) and panel options load /tags/<slug>
+      // directly, independent of the 最新上傳 chip listing.
+      final groups = verificationXoFilterGroups(xo, [
+        {
+          'name': '婚紗',
+          'url': 'https://xojav.tv/tags/wedding-dress',
+          'group': '衣著',
+        },
+        {
+          'name': '紋身',
+          'url': 'https://xojav.tv/tags/tattoo/',
+          'group': '身材',
+        },
+        {
+          'name': '中文字幕',
+          'url': 'https://xojav.tv/categories/chinese-subtitle',
+          'group': '按主題',
+        },
+      ]);
+      final byGroup = {for (final g in groups) g.$1: g.$2};
+      expect(byGroup['衣著']!.single.url,
+          'https://xojav.tv/tags/wedding-dress');
+      expect(byGroup['身材']!.single.url, 'https://xojav.tv/tags/tattoo');
+      // 按主題 keeps its category listing and chips.
+      expect(byGroup['按主題']!.single.url,
+          'https://xojav.tv/categories/chinese-subtitle');
+      expect(verificationIsCategoryUrl(xo, 'https://xojav.tv/tags/tattoo'),
+          isTrue);
+      expect(
+          verificationIsCategoryUrl(xo, 'https://xojav.tv/tags/123'), isFalse);
+      expect(verificationIsCategoryUrl(xo, 'https://xojav.tv/video/abc'),
+          isFalse);
+      // 載入更多 stays inside the same tag listing; a
+      // different tag is a different listing.
+      expect(
+        verificationNextPageUrl(xo, 'https://xojav.tv/tags/wedding-dress', 2),
+        'https://xojav.tv/tags/wedding-dress/2/',
+      );
+      expect(
+        verificationSameListing('https://xojav.tv/tags/wedding-dress',
+            'https://xojav.tv/tags/wedding-dress/2/'),
+        isTrue,
+      );
+      expect(
+        verificationSameListing('https://xojav.tv/tags/wedding-dress',
+            'https://xojav.tv/tags/tattoo'),
+        isFalse,
+      );
+      expect(
+        verificationExtractionMatchesTarget(
+          xo,
+          {'url': 'https://xojav.tv/tags/wedding-dress/'},
+          'https://xojav.tv/tags/wedding-dress',
+          1,
+        ),
+        isTrue,
+      );
+      // Known-slug coverage is exactly the four evidenced
+      // slugs; every other seed subcategory is provisional
+      // until the harvest supplies its href slug.
+      final seed = verificationXoSeedPanelGroups();
+      final tagOptions = seed
+          .expand((g) => g.$2)
+          .where(verificationXoIsTagOption)
+          .map((o) => o.name)
+          .toSet();
+      expect(tagOptions, {'婚紗', '紋身', '絲襪', '巨乳'});
+      expect(verificationXoKnownTagSlugs.length, 4);
     });
 
     test('xo empty listing waits the full sparse budget', () {
@@ -871,7 +961,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     });
 
-    testWidgets('no harvest yet: panel seed pick loads, no group chip',
+    testWidgets('no harvest yet: provisional pick fails formally, no group chip',
         (tester) async {
       await pumpXo(tester, groups: const []);
       // 排序與篩選 is reachable before any harvest, and no
@@ -889,8 +979,11 @@ void main() {
       expect(find.textContaining('未讀齊'), findsNothing);
       expect(find.textContaining('讀不到'), findsNothing);
       expect(find.byKey(const ValueKey('xo-filter-retry')), findsNothing);
-      // Picking a provisional subcategory really changes the
-      // catalog (site name search); the chip stays 最新上傳.
+      // Picking a provisional subcategory waits for the
+      // bounded harvest; with no tag slug read it fails
+      // formally naming the subcategory and keeps the
+      // current catalog — never name-search works (Chen
+      // 2026-12-23). The chip stays 最新上傳.
       await tester.tap(find.text('水着'));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
@@ -901,9 +994,11 @@ void main() {
       );
       expect(chip.selected, isTrue);
       // The harvest attempt itself is bounded: it gives up
-      // instead of polling forever, and reopening the panel
-      // still shows the seed with no 未讀齊/讀不到 text.
+      // instead of polling forever, the provisional pick
+      // reports formally, and reopening the panel still
+      // shows the seed with no 未讀齊/讀不到 text.
       await tester.pump(const Duration(seconds: 35));
+      expect(find.textContaining('尚未取得站方標籤路徑'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('xo-sort-filter')));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));

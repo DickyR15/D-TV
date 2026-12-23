@@ -71,7 +71,7 @@ func knownCompatibilityProvider(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceHongguo, sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou,
 		sourceHuangju, sourceYeguo, sourceDSD, sourceGuipian, sourceMissAV,
-		sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, sourceDuoduo,
+		sourceIkanBot, sourcePPP, sourceMadou, sourceDuoduo,
 		sourceHanxiaoquan, sourceHeitao, sourceChaoliu:
 		return true
 	default:
@@ -87,7 +87,7 @@ func compatibilityPathNames(source string) map[string]bool {
 		return map[string]bool{"catalog": true, "catalogPage": true, "search": true, "detail": true, "getRes": true}
 	case sourcePPP:
 		return map[string]bool{"catalog": true, "search": true, "detail": true, "embed": true}
-	case sourceMadou, sourceSupJav, sourceMissAV:
+	case sourceMadou, sourceMissAV:
 		return map[string]bool{"catalog": true, "search": true, "detail": true, "play": true}
 	case sourceHuangju:
 		return map[string]bool{"catalog": true, "detail": true, "guest": true, "play": true}
@@ -128,8 +128,6 @@ func compatibilityParserProfiles(source string) map[string]bool {
 		return map[string]bool{"ikanbot_dom_v1": true}
 	case sourceMadou:
 		return map[string]bool{"madou_html_v1": true}
-	case sourceSupJav:
-		return map[string]bool{"supjav_html_v1": true}
 	case sourceMissAV:
 		return map[string]bool{"missav_html_v1": true}
 	default:

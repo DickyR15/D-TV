@@ -72,9 +72,15 @@ void main() {
       final script = verificationExtractCardsScript;
       // Field-name variants and array/object values.
       expect(script, contains('localImg|local_img|localImage'));
-      // Object values with url/src/path not the first key
-      // (round11-B): bounded sibling fields before the key.
-      expect(script, contains(r'"(?:url|src|path)"\s*:\s*)?"([^"]+)"'));
+      // Object values with the address key not the first
+      // (round11-B, keys widened round12-B): bounded sibling
+      // fields before the key.
+      expect(
+        script,
+        contains(
+          r'"(?:url|src|path|original|large|medium|full|webp|image|img|cover|poster|thumbnail|thumb|file)"\s*:\s*)?"([^"]+)"',
+        ),
+      );
       // Sibling-field variants incl. snake_case and plurals.
       expect(script, contains('cover_url'));
       expect(script, contains('images|covers|posters|thumbnails'));

@@ -26,20 +26,25 @@ package core
 //     entries inside a VideoPlayer script on the detail page
 //     (quality in the /<height>.m3u8 filename).
 //
-// Categories are read from the site's own navigation at
-// runtime, never guessed: the /videos root is the 全部
-// catalog and exactly six main categories chip, in Chen's
-// iOS order (2026-12-23): 中文AV/日本AV/模特私拍/業餘拍攝/
-// 情色電影/其他影片. Chen's device showed only 全部+日本AV:
-// a partial navigation harvest (header menu carrying one
-// main, the rest in a sidebar the nav-region parse never
-// reached) was persisted and then served from cache
-// forever. The harvest now merges nav/header regions with
-// the whole document, re-reads the root and a known main
-// listing while mains are missing, and a main whose segment
-// still cannot be harvested chips as a provisional seed id
+// The /videos root is the 全部 catalog and exactly six main
+// categories chip, in Chen's iOS order (2026-12-23):
+// 中文AV/日本AV/模特私拍/業餘拍攝/情色電影/其他影片. Five
+// mains carry the real listing paths Chen supplied from the
+// site itself (2026-12-23, shiseMainSegments) and are never
+// provisional; 日本AV keeps its harvested segment (the one
+// main Chen's device already read), chipping as a
+// provisional seed id only until that harvest lands
 // (display guaranteed, path never invented: loading it
 // re-harvests and fails formally naming the category).
+// Subcategory paths are still read from the site's own
+// navigation at runtime, never guessed. Chen's device
+// showed only 全部+日本AV: a partial navigation harvest
+// (header menu carrying one main, the rest in a sidebar
+// the nav-region parse never reached) was persisted and
+// then served from cache forever. The harvest now merges
+// nav/header regions with the whole document and re-reads
+// the root and a known main listing while 日本AV or
+// subcategory paths are missing.
 // AI視頻 is not offered at all — neither
 // its chip nor the subcategories under it. Subcategories
 // live in 排序與篩選， never as chips: the panel offers
@@ -111,13 +116,15 @@ func validShiseCategory(category string) bool {
 		shiseSeedMainIndex(category) >= 0
 }
 
-// Provisional main-category id for a main whose site segment
-// has not been harvested yet: the chip displays (Chen's six
-// always show), but no listing path is invented — loading it
-// re-reads the navigation and fails formally naming the
-// category when the segment still cannot be read, exactly
-// like a seed subcategory pick. The colon shape can never
-// collide with a real /videos/<segment>.
+// Provisional main-category id for 日本AV before its site
+// segment is harvested (the other five mains have Chen's
+// real paths, shiseMainSegments): the chip displays
+// (Chen's six always show), but no listing path is
+// invented — loading it re-reads the navigation and fails
+// formally naming the category when the segment still
+// cannot be read, exactly like a seed subcategory pick.
+// The colon shape can never collide with a real
+// /videos/<segment>.
 const shiseSeedMainPrefix = "seed-main:"
 
 func shiseSeedMainID(index int) string {
@@ -171,6 +178,39 @@ var shiseNavJunkNames = map[string]bool{
 // at runtime; only the names/order are fixed here.
 var shiseMainCategories = []string{
 	"中文AV", "日本AV", "模特私拍", "業餘拍攝", "情色電影", "其他影片",
+}
+
+// Real main-category listing segments Chen supplied from
+// the site itself (2026-12-23):
+//
+//	中文AV   /videos/cat-cn.html
+//	模特私拍 /videos/series-6030196781d85.html
+//	業餘拍攝 /videos/series-617d3e7acdcc8.html
+//	情色電影 /videos/series-61c4d9b653b6d.html
+//	其他影片 /videos/series-60192e83c9e05.html
+//
+// These five are authoritative — a harvested or cached
+// segment never repoints them — so their chips are never
+// provisional and tapping one reads exactly that path.
+// 日本AV (index 1) already had a working harvested path on
+// Chen's device and keeps it; no segment is guessed here.
+var shiseMainSegments = [6]string{
+	"cat-cn",
+	"",
+	"series-6030196781d85",
+	"series-617d3e7acdcc8",
+	"series-61c4d9b653b6d",
+	"series-60192e83c9e05",
+}
+
+// shiseMainSegment is the listing segment for one main:
+// Chen's real path where he supplied one, else the
+// harvested segment (日本AV), else "" (provisional).
+func (menu shiseMenu) mainSegment(index int) string {
+	if fixed := shiseMainSegments[index]; fixed != "" {
+		return fixed
+	}
+	return menu.mainSegments[index]
 }
 
 // Chen's complete subcategory list (2026-12-23), in his order
@@ -365,6 +405,15 @@ func (menu shiseMenu) mainIndex(segment string) int {
 	if index := shiseSeedMainIndex(segment); index >= 0 {
 		return index
 	}
+	for index, fixed := range shiseMainSegments {
+		if fixed != "" && fixed == segment {
+			return index
+		}
+	}
+	// A segment an older build harvested/cached for a main
+	// still maps to that main (panel grouping, non-
+	// subcategory guard), even though the chip itself now
+	// carries Chen's real path.
 	for index, main := range menu.mainSegments {
 		if main != "" && main == segment {
 			return index
@@ -374,12 +423,13 @@ func (menu shiseMenu) mainIndex(segment string) int {
 }
 
 // chipCategories is the six mains in Chen's order, always:
-// a harvested segment when the navigation named one, the
-// provisional seed id otherwise (never an invented path).
+// Chen's real segment (shiseMainSegments) or 日本AV's
+// harvested segment, the provisional seed id only while
+// 日本AV is still unharvested (never an invented path).
 func (menu shiseMenu) chipCategories() []nativeCategory {
 	categories := make([]nativeCategory, 0, len(shiseMainCategories))
 	for index, name := range shiseMainCategories {
-		id := menu.mainSegments[index]
+		id := menu.mainSegment(index)
 		if id == "" {
 			id = shiseSeedMainID(index)
 		}
@@ -388,9 +438,23 @@ func (menu shiseMenu) chipCategories() []nativeCategory {
 	return categories
 }
 
-func (menu shiseMenu) mainsComplete() bool {
+// harvestedMainsComplete reports whether the navigation
+// itself named every main. Chen's fixed paths must not
+// count here: a header carrying only 日本AV still has to
+// merge with the document sidebar that carries the
+// subcategory links, or the panel seed paths never land.
+func (menu shiseMenu) harvestedMainsComplete() bool {
 	for _, segment := range menu.mainSegments {
 		if segment == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (menu shiseMenu) mainsComplete() bool {
+	for index := range shiseMainCategories {
+		if menu.mainSegment(index) == "" {
 			return false
 		}
 	}
@@ -421,7 +485,7 @@ func parseShiseMenu(body string) shiseMenu {
 		navRoot = navRoot || root
 	}
 	nav := buildShiseMenu(navAnchors, navRoot)
-	if nav.mainsComplete() {
+	if nav.harvestedMainsComplete() {
 		return nav
 	}
 	// A header menu carrying only some mains （日本AV alone on
@@ -968,7 +1032,7 @@ func (d *Downloader) resolveShiseSubcategory(ctx context.Context, category strin
 	if unresolved == "" {
 		return segment, nil
 	}
-	if main := cachedShiseMenu().mainSegments[mainIndex]; main != "" {
+	if main := cachedShiseMenu().mainSegment(mainIndex); main != "" {
 		address := shiseCatalogURL(main, 1, "")
 		if body, _, err := d.fetchNewSourceText(ctx, sourceShise,
 			address, shiseBaseURL+"/"); err == nil {
@@ -988,17 +1052,23 @@ func (d *Downloader) resolveShiseSubcategory(ctx context.Context, category strin
 // (written by a build that chipped every nav entry, AI視頻
 // included, or by a partial harvest that recorded only
 // 日本AV) to 全部 plus the six mains in Chen's order with
-// canonical names, keeping the site segments the old menu
-// recorded and filling a main it never recorded with its
-// provisional seed id. Subcategories and AI entries drop
-// out; they live in 排序與篩選 or nowhere. The six chips
-// therefore always display; a seed id upgrades to the real
-// segment on the next navigation harvest.
+// canonical names. The five mains Chen supplied real paths
+// for always carry those segments (a stale cached segment
+// never repoints them); 日本AV keeps the segment the old
+// menu recorded, or its provisional seed id when it never
+// recorded one. Subcategories and AI entries drop out;
+// they live in 排序與篩選 or nowhere.
 func sanitizeShiseCategories(cached []nativeCategory) []nativeCategory {
 	result := []nativeCategory{{Name: "全部"}}
 	for index, name := range shiseMainCategories {
-		id := shiseSeedMainID(index)
+		id := shiseMainSegments[index]
+		if id == "" {
+			id = shiseSeedMainID(index)
+		}
 		for _, category := range cached {
+			if shiseMainSegments[index] != "" {
+				break
+			}
 			if category.ID == "" || !validShiseSegment(category.ID) {
 				continue
 			}
@@ -1013,10 +1083,12 @@ func sanitizeShiseCategories(cached []nativeCategory) []nativeCategory {
 	return result
 }
 
-// shiseCategoriesComplete reports whether a menu carries a
-// harvested segment for every main; a menu with any seed id
-// is displayable but must keep re-harvesting instead of
-// being served from cache forever (the 全部+日本AV freeze).
+// shiseCategoriesComplete reports whether every main
+// carries a real segment (Chen's five supplied paths plus
+// 日本AV's harvested one); a menu whose 日本AV is still a
+// seed id is displayable but must keep re-harvesting
+// instead of being served from cache forever (the
+// 全部+日本AV freeze).
 func shiseCategoriesComplete(categories []nativeCategory) bool {
 	real := 0
 	for _, category := range categories {
@@ -1042,8 +1114,8 @@ func rememberShiseMainSegments(categories []nativeCategory) {
 }
 
 // fetchShiseCategories reads the site navigation and returns
-// the six mains in Chen's order (seed id for any main whose
-// segment the navigation did not name). While mains are
+// the six mains in Chen's order (Chen's real segments, seed
+// id only for an unharvested 日本AV). While 日本AV is
 // missing it also reads the /videos root listing and one
 // known main listing — the full menu may live in a sidebar
 // only those pages carry — merging every parse. A site with
@@ -1064,17 +1136,27 @@ func (d *Downloader) fetchShiseCategories(ctx context.Context) ([]nativeCategory
 	}
 	menu := parseShiseMenu(body)
 	harvestShiseSubcategories(body, "")
-	if !cachedShiseMenu().mainsComplete() {
+	// Extra reads while 日本AV is unharvested or any panel
+	// seed subcategory still has no harvested path: the
+	// full menu may live in a sidebar only those pages
+	// carry. Chen's fixed main paths alone must not stop
+	// the subcategory harvest.
+	needsMore := func() bool {
+		return !cachedShiseMenu().mainsComplete() ||
+			!shiseAllSeedsResolved()
+	}
+	if needsMore() {
 		if rootBody, _, rootErr := d.fetchNewSourceText(ctx, sourceShise,
 			shiseCatalogURL("", 1, ""), shiseBaseURL+"/"); rootErr == nil {
 			harvestShiseSubcategories(rootBody, "")
 			menu = mergeShiseMenus(menu, parseShiseMenu(rootBody))
 		}
 	}
-	if !cachedShiseMenu().mainsComplete() {
+	if needsMore() {
 		// One known main listing: its sidebar is the last
 		// bounded place the full menu may live.
-		for _, segment := range cachedShiseMenu().mainSegments {
+		for index := range shiseMainCategories {
+			segment := cachedShiseMenu().mainSegment(index)
 			if segment == "" {
 				continue
 			}
@@ -1097,21 +1179,23 @@ func (d *Downloader) fetchShiseCategories(ctx context.Context) ([]nativeCategory
 }
 
 // resolveShiseMainCategory maps a provisional seed main id
-// to its harvested segment, re-reading the navigation once;
-// a main whose segment still cannot be read fails formally
-// naming it — never a guessed path and never the 全部
-// catalog under the category's name. Real segments and ""
-// pass through unchanged.
+// to its real segment — Chen's supplied path for the five
+// fixed mains, 日本AV's harvested segment (re-reading the
+// navigation once) — and a 日本AV segment that still cannot
+// be read fails formally naming it, never a guessed path
+// and never the 全部 catalog under the category's name.
+// Real segments and "" pass through unchanged, so tapping
+// a fixed main reads exactly Chen's path.
 func (d *Downloader) resolveShiseMainCategory(ctx context.Context, category string) (string, error) {
 	index := shiseSeedMainIndex(category)
 	if index < 0 {
 		return category, nil
 	}
-	if segment := cachedShiseMenu().mainSegments[index]; segment != "" {
+	if segment := cachedShiseMenu().mainSegment(index); segment != "" {
 		return segment, nil
 	}
 	_, _ = d.fetchShiseCategories(ctx)
-	if segment := cachedShiseMenu().mainSegments[index]; segment != "" {
+	if segment := cachedShiseMenu().mainSegment(index); segment != "" {
 		return segment, nil
 	}
 	return "", fmt.Errorf(

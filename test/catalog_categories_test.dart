@@ -1026,7 +1026,6 @@ void main() {
       'javrate': ['javrate'],
       'huaduys': ['huaduys'],
       'xo': ['xo'],
-      'supjav': ['SupJav'],
       'jable': ['Jable'],
       // Restricted audit 2026-12-22 group A: older advanced
       // sources + restricted short drama.
@@ -1093,7 +1092,7 @@ void main() {
       expect(suppressedCategoryChip('chaoliu', chip), isFalse, reason: chip);
     }
     // Legit chips on other sources are untouched.
-    expect(suppressedCategoryChip('supjav', '最新'), isFalse);
+    expect(suppressedCategoryChip('jable', '最新'), isFalse);
     expect(suppressedCategoryChip('hongguo', '123AV'), isFalse);
     expect(normalizedDramaCategory('123av', '有碼'), '有碼');
     // Chen 2026-12-20/21: chips are 熱門/最近加入/業餘/有碼/無碼/

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
 // Chen: javrate still 未提供有效播放網址 after the
 // /player/v2 recognition + fetch-first signed fix.

@@ -28,8 +28,8 @@ var nativeAICategories = []nativeCategory{
 // Retired providers stay recognizable for saved records (identity and
 // provider code are retained, mirroring the cloudfront legacy pattern in
 // the UI), but no new catalog/category/detail requests are served: the
-// upstream content is paywalled (heitao), behind browser verification
-// (supjav) — neither of which may be bypassed — or the site no longer
+// upstream content is paywalled (heitao) — which may not be
+// bypassed — or the site no longer
 // answers at all (guipian shell pages; jisuzhuiju completes TLS then
 // returns an empty reply on multiple networks, so playback cannot be
 // verified and the source is deleted rather than shipped broken), or
@@ -56,7 +56,7 @@ func retiredCatalogSource(source string) bool {
 }
 
 func retiredSourceError(source string) error {
-	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視", sourceJuchangTV: "劇場TV", sourceKubo: "123Kubo", source91Porna: "91porna"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視", sourceJuchangTV: "劇場TV", sourceKubo: "123Kubo", source91Porna: "91porna"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -173,7 +173,7 @@ func validNativeCategory(source, category string) bool {
 		return validJableCategory(category)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		return validNewSourceCategory(source, category)
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
+	case sourceMissAV, sourcePPP, sourceMadou:
 		return validAdultProviderCategory(source, category)
 	case sourceChaoliu:
 		return validChaoliuCategory(category)
@@ -229,8 +229,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 			}
 		}
 		return all, nil
-	case sourceSupJav:
-		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourcePPP:
 		// Chen #2993 chips in his order; no 全部 chip (it
 		// duplicated 最新上架 /new/). 主題與衣著 subcategories
@@ -271,13 +269,14 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		cached = kept
 	}
 	// shise cached menu: sanitize to 全部 plus the six mains
-	// (seed id for a main the persisted menu never recorded —
-	// a partial harvest persisted only 全部+日本AV on Chen's
-	// device and the old code served it forever). Only a
-	// menu with every main's harvested segment is served
-	// from cache; an incomplete one falls through to a fresh
-	// navigation harvest, and the sanitized six remain the
-	// display fallback if that harvest fails.
+	// (Chen's five real paths always; 日本AV's recorded
+	// segment, seed id only while unrecorded — a partial
+	// harvest persisted only 全部+日本AV on Chen's device
+	// and the old code served it forever). Only a menu with
+	// every main's real segment is served from cache; an
+	// incomplete one falls through to a fresh navigation
+	// harvest, and the sanitized six remain the display
+	// fallback if that harvest fails.
 	var shiseCachedFallback []nativeCategory
 	if source == sourceShise && len(cached) > 0 {
 		shiseCachedFallback = sanitizeShiseCategories(cached)

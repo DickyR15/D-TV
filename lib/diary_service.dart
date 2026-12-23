@@ -83,7 +83,7 @@ class DiaryService {
   // hundreds of times in one second (Chen 2026-12-22 log:
   // 122x the same MPV/Recovery lines), which evicted every
   // [VerifyResolve] stage line from the 500-entry diary and
-  // made the supjav timeout undiagnosable. Consecutive
+  // made a verification timeout undiagnosable. Consecutive
   // identical messages keep the first few, then count as
   // suppressed until a different message arrives.
   static String _lastMessage = '';

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
 // Chen #2986: huaduys played the same stream for title after
 // title （串片）. Identity was host-shaped, not work-shaped: the

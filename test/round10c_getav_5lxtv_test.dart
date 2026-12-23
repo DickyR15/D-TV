@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
 // Chen iOS 2026-12-23: GetAV 無碼海報依舊看不到；5lxtv
 // 合卡依舊分卡. Generic shapes only, no work identifiers.

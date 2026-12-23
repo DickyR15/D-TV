@@ -15,7 +15,7 @@ import (
 )
 
 // Poster hotlink-policy retries cover the new restricted /
-// verification sources and never the verified Jable/supjav paths.
+// verification sources and never the verified Jable path.
 func TestNativeCoverRetrySourceScope(t *testing.T) {
 	for _, source := range []string{
 		sourceXMOREX, sourceAV123, source7MMTV, sourceRou, sourceSex8zy,
@@ -25,7 +25,7 @@ func TestNativeCoverRetrySourceScope(t *testing.T) {
 			t.Fatalf("nativeCoverRetrySource(%q) = false, want true", source)
 		}
 	}
-	for _, source := range []string{sourceJable, sourceSupJav, "hongguo", ""} {
+	for _, source := range []string{sourceJable, "hongguo", ""} {
 		if nativeCoverRetrySource(source) {
 			t.Fatalf("nativeCoverRetrySource(%q) = true, want false", source)
 		}

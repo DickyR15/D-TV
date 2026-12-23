@@ -11,17 +11,17 @@ import (
 func TestVerificationSessionSaveLoadAndStale(t *testing.T) {
 	dir := t.TempDir()
 	engine := &nativeEngine{directory: dir}
-	if err := engine.saveVerificationSession(sourceSupJav, "cf_clearance=abc123; other=1", "UA-Test"); err != nil {
+	if err := engine.saveVerificationSession(sourceJavrate, "cf_clearance=abc123; other=1", "UA-Test"); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(filepath.Join(dir, "verification", "supjav.json"))
+	info, err := os.Stat(filepath.Join(dir, "verification", "javrate.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("session file perm = %o, want 600", info.Mode().Perm())
 	}
-	session, ok := engine.loadVerificationSession(sourceSupJav)
+	session, ok := engine.loadVerificationSession(sourceJavrate)
 	if !ok || session.UserAgent != "UA-Test" || session.stale() {
 		t.Fatalf("loaded session = %+v ok=%v", session, ok)
 	}
@@ -39,17 +39,17 @@ func TestVerificationSessionRejectsInvalid(t *testing.T) {
 	if err := engine.saveVerificationSession(sourceHuaduys, "other=1", "UA"); err != nil {
 		t.Fatalf("site session cookie must be accepted: %v", err)
 	}
-	if err := engine.saveVerificationSession(sourceSupJav, "not-a-cookie", "UA"); err == nil {
+	if err := engine.saveVerificationSession(sourceJavrate, "not-a-cookie", "UA"); err == nil {
 		t.Fatal("malformed cookie header must be rejected")
 	}
-	if err := engine.saveVerificationSession(sourceSupJav, "a=1\r\nInjected: x", "UA"); err == nil {
+	if err := engine.saveVerificationSession(sourceJavrate, "a=1\r\nInjected: x", "UA"); err == nil {
 		t.Fatal("CRLF cookie header must be rejected")
 	}
 	if err := engine.saveVerificationSession("kkys", "cf_clearance=abc", "UA"); err == nil {
 		t.Fatal("unsupported source must be rejected")
 	}
-	if _, ok := engine.loadVerificationSession(sourceSupJav); ok {
-		t.Fatal("no supjav session should load after rejected saves")
+	if _, ok := engine.loadVerificationSession(sourceJavrate); ok {
+		t.Fatal("no javrate session should load after rejected saves")
 	}
 }
 
@@ -77,9 +77,9 @@ func TestVerificationSessionJableSaveStatusClear(t *testing.T) {
 	if _, leaked := status["cookieHeader"]; leaked {
 		t.Fatal("status must never carry the cookie")
 	}
-	// Sites are isolated: a jable session is not a supjav session.
-	if _, ok := engine.loadVerificationSession(sourceSupJav); ok {
-		t.Fatal("jable session leaked into supjav")
+	// Sites are isolated: a jable session is not a javrate session.
+	if _, ok := engine.loadVerificationSession(sourceJavrate); ok {
+		t.Fatal("jable session leaked into javrate")
 	}
 	if err := engine.clearVerificationSession(sourceJable); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestApplyVerificationSessionAllowlist(t *testing.T) {
 		{"https://jable.tv.evil.example/", false},
 		{"https://notjable.tv/", false},
 		{"https://cdn.example.net/hls/master.m3u8", false},
-		{"https://supjav.com/zh/", false},
+		{"https://javrate.com/", false},
 	} {
 		req, err := http.NewRequest(http.MethodGet, tc.address, nil)
 		if err != nil {
@@ -123,10 +123,10 @@ func TestApplyVerificationSessionAllowlist(t *testing.T) {
 			t.Fatalf("apply to %s UA = %q, want session UA", tc.address, req.Header.Get("User-Agent"))
 		}
 	}
-	// A supjav request never receives the jable cookie.
-	req, _ := http.NewRequest(http.MethodGet, "https://supjav.com/zh/", nil)
-	applyVerificationSession(req, dir, sourceSupJav)
+	// A javrate request never receives the jable cookie.
+	req, _ := http.NewRequest(http.MethodGet, "https://javrate.com/", nil)
+	applyVerificationSession(req, dir, sourceJavrate)
 	if req.Header.Get("Cookie") != "" {
-		t.Fatal("jable cookie applied to supjav request")
+		t.Fatal("jable cookie applied to javrate request")
 	}
 }

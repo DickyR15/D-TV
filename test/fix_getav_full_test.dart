@@ -5,7 +5,7 @@ import 'package:hgtv/app_build.dart';
 import 'package:hgtv/core_bridge.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
 // GetAV full repair (Chen 2026-12-22): the bound detail-API .txt
 // feature playlist was silently dropped by the guard-message
@@ -377,7 +377,7 @@ void main() {
         ),
         isTrue,
       );
-      // Jable/supjav entry is device-verified and untouched.
+      // Jable entry is device-verified and untouched.
       expect(
         verificationGetavEntryNeedsCategoryLoad(
           sourceId: 'jable',

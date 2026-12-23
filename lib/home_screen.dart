@@ -31,7 +31,7 @@ import 'settings_screen.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
 import 'source_switcher_sheet.dart';
-import 'supjav_verification.dart';
+import 'human_verification.dart';
 import 'human_verification_browse.dart';
 import 'search_input.dart';
 import 'drama_actions.dart';

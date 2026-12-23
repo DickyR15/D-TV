@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
 // gimyai #2986: native detail answered HTTP 403 demanding
 // browser verification with a 31-second retry message. The

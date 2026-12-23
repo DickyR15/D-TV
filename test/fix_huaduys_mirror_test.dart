@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
 // Chen #2985: www.huaduys.org ERR_SSL_PROTOCOL_ERROR on device,
 // ad-block reload loop, catalog never opened. The .org mirrors

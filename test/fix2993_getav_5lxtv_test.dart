@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
 // Chen #2993 Windows: (7) GetAV 有碼數量不完整、多部無海報；
 // (8) 5lxtv 疑排行影片誤入變集數多張海報. Generic shapes only.

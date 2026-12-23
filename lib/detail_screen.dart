@@ -21,7 +21,7 @@ import 'playback_preloader.dart';
 import 'tmdb_cast.dart';
 import 'cast_cache.dart';
 import 'human_verification_browse.dart';
-import 'supjav_verification.dart';
+import 'human_verification.dart';
 
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
@@ -202,7 +202,7 @@ class _DetailScreenState extends State<DetailScreen> {
       try {
         detail = await widget.repository.detail(requestedDrama);
       } catch (error) {
-        // gimyai #2986 / supjav 2026-12-23: the native detail
+        // gimyai #2986: the native detail
         // request itself can answer HTTP 403 demanding browser
         // verification. That must not end at the retry-seconds
         // message: load the detail inside the in-app WebView

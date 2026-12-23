@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
 // javrate plays on Chen's device; this round only shortens
 // the resolve. Semantics pinned here: signed-first, bound
@@ -31,7 +31,7 @@ void main() {
       // Bound capture already won; other sources untouched.
       expect(early(bound: true), isFalse);
       expect(early(sourceId: 'getav'), isFalse);
-      expect(early(sourceId: 'supjav'), isFalse);
+      expect(early(sourceId: 'xo'), isFalse);
     });
 
     test('hold pending mirrors early resolve, defaults unchanged', () {
@@ -74,7 +74,7 @@ void main() {
 
     test('fetch-parse poll halved for javrate, window unchanged', () {
       expect(verificationFetchParsePollMs('javrate'), 100);
-      expect(verificationFetchParsePollMs('supjav'), 200);
+      expect(verificationFetchParsePollMs('xo'), 200);
       expect(verificationFetchParsePollMs('getav'), 200);
       // Attempt cap scales inversely: same total wait window.
       int windowMs(String sourceId) =>
@@ -82,7 +82,7 @@ void main() {
           200 ~/
           verificationFetchParsePollMs(sourceId) *
           verificationFetchParsePollMs(sourceId);
-      expect(windowMs('javrate'), windowMs('supjav'));
+      expect(windowMs('javrate'), windowMs('xo'));
     });
 
     test('probe candidates: propagated first only under renewal', () {
@@ -135,7 +135,7 @@ void main() {
       expect(verificationResolveLoadCapMs('javrate', 'navigate'), 3000);
       expect(verificationResolveLoadCapMs('javrate', 'fetch'), isNull);
       // Every other source keeps its exact previous flow.
-      for (final source in ['supjav', 'jable', 'getav', 'xo']) {
+      for (final source in ['jable', 'getav', 'xo']) {
         expect(verificationResolveLoadCapMs(source, 'detail'), isNull);
         expect(verificationResolveLoadCapMs(source, 'navigate'), isNull);
       }
@@ -165,7 +165,7 @@ void main() {
       expect(done(player: false), isFalse);
       expect(done(hold: true), isFalse);
       expect(done(sourceId: 'jable'), isFalse);
-      expect(done(sourceId: 'supjav'), isFalse);
+      expect(done(sourceId: 'xo'), isFalse);
       // Saving vs the generic stable break (6 polls):
       // up to 4 polls at 350ms, extractions on top.
       expect((6 - 2) * verificationDetailPollMs, 1400);
@@ -176,7 +176,7 @@ void main() {
         [for (var t = 0; t < 8; t++) verificationStageExtractDue('javrate', t)],
         [false, true, false, true, false, true, false, true],
       );
-      for (final source in ['supjav', 'jable', 'getav']) {
+      for (final source in ['xo', 'jable', 'getav']) {
         expect(
           [for (var t = 0; t < 8; t++) verificationStageExtractDue(source, t)],
           [false, false, false, true, false, false, false, true],
@@ -187,7 +187,7 @@ void main() {
     test('fetch-parse first stash check immediate for javrate', () {
       expect(verificationFetchParsePollDelayMs('javrate', 0), 0);
       expect(verificationFetchParsePollDelayMs('javrate', 1), 100);
-      expect(verificationFetchParsePollDelayMs('supjav', 0), 200);
+      expect(verificationFetchParsePollDelayMs('xo', 0), 200);
       expect(verificationFetchParsePollDelayMs('jable', 0), 200);
     });
 

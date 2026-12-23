@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
-import 'package:hgtv/supjav_verification.dart';
+import 'package:hgtv/human_verification.dart';
 
-// Chen 2026-12-23 (iOS, run 51188686346): supjav/javrate/xo
+// Chen 2026-12-23 (iOS, run 51188686346): javrate/xo
 // 安全驗證跳不過去 on iOS while the Windows flow is normal.
 // Two iOS-only differences stranded the human verification:
 // WKWebView consults the navigation delegate for subframes and
@@ -13,7 +13,7 @@ import 'package:hgtv/supjav_verification.dart';
 void main() {
   group('iOS verification WebView identity', () {
     test('reported sources use the native WKWebView identity on iOS', () {
-      for (final sourceId in ['supjav', 'javrate', 'xo']) {
+      for (final sourceId in ['javrate', 'xo']) {
         expect(
           verificationWebViewUserAgent(sourceId: sourceId, isIOS: true),
           isNull,
@@ -26,17 +26,17 @@ void main() {
       for (final sourceId in ['jable', 'getav', 'ppnix', 'gimyai', '5lxtv']) {
         expect(
           verificationWebViewUserAgent(sourceId: sourceId, isIOS: true),
-          supjavVerificationUserAgent,
+          humanVerificationUserAgent,
           reason: sourceId,
         );
       }
     });
 
     test('non-iOS keeps the verified Chromium identity for all', () {
-      for (final sourceId in ['supjav', 'javrate', 'xo', 'jable']) {
+      for (final sourceId in ['javrate', 'xo', 'jable']) {
         expect(
           verificationWebViewUserAgent(sourceId: sourceId, isIOS: false),
-          supjavVerificationUserAgent,
+          humanVerificationUserAgent,
           reason: sourceId,
         );
       }
@@ -44,7 +44,7 @@ void main() {
   });
 
   group('Turnstile subframe documents', () {
-    for (final sourceId in ['supjav', 'javrate', 'xo']) {
+    for (final sourceId in ['javrate', 'xo']) {
       final config = humanVerificationConfigs[sourceId]!;
 
       test('$sourceId: about:srcdoc loads only as a challenge subframe', () {
@@ -92,7 +92,7 @@ void main() {
     }
 
     test('guard never blanks a srcdoc widget frame (Jable unchanged)', () {
-      for (final sourceId in ['supjav', 'javrate', 'xo']) {
+      for (final sourceId in ['javrate', 'xo']) {
         final script = verificationGuardScript(
           humanVerificationConfigs[sourceId]!,
         );

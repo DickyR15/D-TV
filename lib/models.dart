@@ -21,7 +21,6 @@ const adultPosterBoundSources = {
   'ppp',
   'madou',
   'chaoliu',
-  'supjav',
   '7mmtv',
   '123av',
   'rou',
@@ -98,7 +97,6 @@ class SourceSite {
       id == 'maple' ||
       id == 'jable' ||
       id == 'chaoliu' ||
-      id == 'supjav' ||
       id == '123av' ||
       id == '7mmtv' ||
       id == 'rou' ||
@@ -174,13 +172,6 @@ class SourceSite {
   static const jable = SourceSite(
     'jable',
     'Jable',
-    '分類 · 搜尋 · 播放（需人工驗證）',
-    adult: true,
-    contentKind: SourceContentKind.restricted,
-  );
-  static const supjav = SourceSite(
-    'supjav',
-    'supjav',
     '分類 · 搜尋 · 播放（需人工驗證）',
     adult: true,
     contentKind: SourceContentKind.restricted,
@@ -266,7 +257,6 @@ class SourceSite {
     ),
     chaoliu,
     jable,
-    supjav,
     SourceSite(
       '7mmtv',
       '7MMTV',
@@ -542,13 +532,11 @@ bool isPlaceholderCoverUrl(String value) {
 }
 
 /// A cached row that is a sort-window option or navigation
-/// link, not a work (Chen 2026-12-21: supjav's 熱門
-/// Day/Week/Month tabs were harvested as cards and could
-/// persist in favorites/history; Chen #2972: javrate's
-/// AV女優選片 nav link and actress profiles likewise). Old
-/// caches normalize away on load; a real work keeps its
-/// verified identity shape (supjav `video/<slug>` or legacy
-/// `<id>.html`, javrate `movie/detail/<uuid>.html`).
+/// link, not a work (Chen #2972: javrate's AV女優選片 nav
+/// link and actress profiles were harvested as cards and
+/// could persist in favorites/history). Old caches normalize
+/// away on load; a real work keeps its verified identity
+/// shape (javrate `movie/detail/<uuid>.html`).
 bool isSortOptionJunkDrama(String source, String title, String sourceId) {
   final id = sourceId.trim().toLowerCase().replaceAll(RegExp(r'^/+|/+$'), '');
   if (source == 'javrate') {
@@ -584,26 +572,7 @@ bool isSortOptionJunkDrama(String source, String title, String sourceId) {
     if (groupTitles.contains(title.trim())) return true;
     return id == 'categories' || id.startsWith('categories/');
   }
-  if (source != 'supjav') return false;
-  const sortWindowTitles = {
-    'day',
-    'week',
-    'month',
-    'today',
-    '本日',
-    '今日',
-    '本週',
-    '本月',
-  };
-  if (sortWindowTitles.contains(title.trim().toLowerCase())) return true;
-  // Identities arrive as video/<slug>, <id>.html, or the player
-  // path /zh/video/<slug>; normalize the language prefix away.
-  final supjavId = id.replaceFirst(RegExp(r'^(zh|en|ja)/'), '');
-  if (supjavId == 'popular' || supjavId.startsWith('popular/')) return true;
-  // Stored identity must be a work shape; listing identities
-  // (category/…, search…) are junk rows from the same harvest.
-  return !RegExp(r'^(video/[^/]+|[^/]+\.html)$').hasMatch(supjavId) &&
-      supjavId.isNotEmpty;
+  return false;
 }
 
 String normalizedDramaCategory(String source, String category) {
