@@ -6960,6 +6960,21 @@ int verificationFetchParsePollDelayMs(String sourceId, int attempt) =>
     ? 0
     : verificationFetchParsePollMs(sourceId);
 
+/// Fetch-parse stash poll cap. Other sources keep the shipped
+/// 8s window (40 × 200ms). javrate's player-page fetch hung
+/// the full window twice in Chen's 2026-12-23 log
+/// (fetch-timeout 9163/8834ms, result=none; the stream then
+/// arrived from the page's own XHR during the navigate stage
+/// ~0.3s later, play-start at 9884/9563ms): waiting the whole
+/// window for a fetch that names nothing only delays the
+/// navigate/capture stage that actually plays. Halve javrate
+/// to ~4s; a fetch landing inside 4s still wins exactly as
+/// before, and the navigate fallback (with its capture and
+/// play-click schedule) starts ~4s sooner.
+int verificationFetchParseAttempts(String sourceId) => sourceId == 'javrate'
+    ? 40
+    : 40 * 200 ~/ verificationFetchParsePollMs(sourceId);
+
 /// Whether a same-origin / navigate stage tick runs the
 /// full DOM extraction. Ticks are 150ms; extraction every
 /// 4th tick meant landing / player-DOM streams were only
@@ -10093,6 +10108,72 @@ const _extractCardsJs = r"""
           }
         }
       }
+      // Poster-bytes fetch fallback (Chen 2026-12-23 log:
+      // 無碼 withCover=40/40 all site-hosted addresses, but
+      // captured=0 — capNoImg+capTainted covered every card,
+      // so no bytes ever rode the card and display depended
+      // on a native re-download the site challenges). The
+      // bound cover address is fetched inside this verified
+      // session instead; a blob bitmap is origin-clean, so
+      // the JPEG re-encode cannot taint like the rendered
+      // cross-origin <img> did. Extraction is synchronous, so
+      // fetches stash on window and the next extraction poll
+      // picks the bytes up; identity rides coverDataSrc =
+      // the bound address itself, and Dart's shared-bytes
+      // drop still applies. Bounded: one fetch per distinct
+      // address per page, failures marked and never retried
+      // in-page (the address path stands).
+      let capFetchApplied = 0;
+      let capFetchStarted = 0;
+      let capFetchFailed = 0;
+      try {
+        const stash = window.__dtvPosterBytes ||
+          (window.__dtvPosterBytes = {});
+        for (const card of cardsOut) {
+          if (card.coverData) continue;
+          const cover = (card.covers || [])[0] || '';
+          if (!cover || placeholderCover(cover)) continue;
+          let host = '';
+          try { host = new URL(cover, location.href).hostname; }
+          catch (e) { continue; }
+          if (!/(^|\.)getav\.net$/i.test(host)) continue;
+          const hit = stash[cover];
+          if (hit && hit.data) {
+            card.coverData = hit.data;
+            card.coverDataSrc = cover;
+            capturedPosters++;
+            capFetchApplied++;
+            continue;
+          }
+          if (hit) { capFetchFailed++; continue; }
+          stash[cover] = {pending: true};
+          capFetchStarted++;
+          (async () => {
+            try {
+              const r = await fetch(cover, {credentials: 'include'});
+              if (!r.ok) throw new Error('http');
+              const blob = await r.blob();
+              if (!blob || blob.size < 2000 || blob.size > 600000) {
+                throw new Error('size');
+              }
+              const bmp = await createImageBitmap(blob);
+              const scale = Math.min(1, 360 / bmp.width);
+              const cv = document.createElement('canvas');
+              cv.width = Math.max(1, Math.round(bmp.width * scale));
+              cv.height = Math.max(1, Math.round(bmp.height * scale));
+              cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+              const dataUrl = cv.toDataURL('image/jpeg', 0.8);
+              const data = dataUrl.slice(dataUrl.indexOf(',') + 1);
+              if (data.length < 1400 || data.length > 160000) {
+                throw new Error('encode');
+              }
+              stash[cover] = {data: data};
+            } catch (e) {
+              stash[cover] = {failed: true};
+            }
+          })();
+        }
+      } catch (e) { /* address path stands */ }
       // Discriminator ladder for Chen's log: localImgs=0 is
       // an RSC shape/timing miss, ids=0 with localImgs>0 is
       // a slug-shape miss, bySlug=0 with both present is a
@@ -10113,6 +10194,9 @@ const _extractCardsJs = r"""
         capSmall: captureDiag.small,
         capPlaceholder: captureDiag.placeholder,
         capTainted: captureDiag.tainted, capSize: captureDiag.size,
+        capFetchApplied: capFetchApplied,
+        capFetchStarted: capFetchStarted,
+        capFetchFailed: capFetchFailed,
       };
     } catch (e) {
       posterDiag = {error: String((e && e.name) || 'error')};
@@ -12153,6 +12237,35 @@ String verificationCoreDetailId(String source, String sourceId) {
   return '';
 }
 
+/// Whether [episode] is a ppnix core episode whose stream
+/// address is bound to this work: the inline player params
+/// resolve straight to /info/m3u8/{infoid}/{param}.m3u8 on the
+/// source host, and infoid must equal the card id's numeric
+/// suffix (Chen 2026-12-23: 電視劇還是只有一集 — the core parsed
+/// every episode, but the detail repository discarded them and
+/// kept the local single episode, and Play always opened the
+/// detail page, which autoplays episode 1). A bound stream
+/// plays through the native resolver, which addresses the
+/// selected episode directly; anything else keeps the WebView
+/// detail-page resolve exactly as before.
+bool verificationPpnixBoundStream(Drama drama, Episode episode) {
+  if (drama.source != 'ppnix') return false;
+  final coreId = verificationCoreDetailId(drama.source, drama.sourceId);
+  final numeric = coreId.split('/').last;
+  if (numeric.isEmpty || int.tryParse(numeric) == null) return false;
+  for (final raw in [episode.raw['pageUrl'], episode.raw['videoUrl']]) {
+    final uri = Uri.tryParse('${raw ?? ''}'.trim());
+    if (uri == null || uri.scheme != 'https') continue;
+    final host = uri.host.toLowerCase();
+    if (host != 'ppnix.com' && !host.endsWith('.ppnix.com')) continue;
+    final match = RegExp(
+      r'^/info/m3u8/([0-9]{1,12})/[A-Za-z0-9][A-Za-z0-9._-]{0,31}\.m3u8$',
+    ).firstMatch(uri.path);
+    if (match != null && match.group(1) == numeric) return true;
+  }
+  return false;
+}
+
 /// Play-page address for a selected verification episode, or
 /// '' when the episode carries none the source owns. 5lxtv
 /// grouped works (Chen 2026-12-22): each episode is its own
@@ -12205,17 +12318,26 @@ class VerificationDetailRepository extends AppRepository {
               }, 1),
             ],
     );
-    // ppnix site 主演 lives on the detail page the local
-    // card never saw (Chen 2026-12-21 逐站主演檢查）. Ask the core
-    // provider with a bounded wait and merge only metadata
-    // (tags incl. 主演， description, year) when it answers for
-    // the same work; a verification wall / timeout keeps the
-    // local detail and its play button exactly as before.
-    // Episodes stay local: playback identity is the card path,
-    // and ppnix play routing cannot address core episodes yet.
+    // ppnix site 主演 and the episode list live on the detail
+    // page the local card never saw (Chen 2026-12-21 逐站主演
+    // 檢查； 2026-12-23 電視劇還是只有一集）. Ask the core
+    // provider with a bounded wait and merge metadata (tags
+    // incl. 主演， description, year) plus its episodes when
+    // every episode's stream is bound to this work
+    // (verificationPpnixBoundStream); DetailScreen then plays
+    // the selected episode through the native resolver. A
+    // verification wall / timeout / unbound answer keeps the
+    // local single-episode detail and its WebView play button
+    // exactly as before. Counts only in the diary: which layer
+    // still loses the episodes is attributable from Chen's log.
     if (drama.source != 'ppnix') return local;
     final coreId = verificationCoreDetailId(drama.source, drama.sourceId);
-    if (coreId.isEmpty) return local;
+    if (coreId.isEmpty) {
+      DiaryService.add(
+        '[VerifyDetail] source=ppnix stage=core-id-invalid episodes=1',
+      );
+      return local;
+    }
     try {
       final core = await inner
           .detail(
@@ -12229,11 +12351,25 @@ class VerificationDetailRepository extends AppRepository {
           )
           .timeout(const Duration(seconds: 6));
       final coreDrama = core.drama;
+      final boundEpisodes = core.episodes
+          .where((episode) => verificationPpnixBoundStream(drama, episode))
+          .toList();
+      final adoptEpisodes =
+          core.episodes.isNotEmpty &&
+          boundEpisodes.length == core.episodes.length;
+      DiaryService.add(
+        '[VerifyDetail] source=ppnix stage=core '
+        'coreEpisodes=${core.episodes.length} '
+        'bound=${boundEpisodes.length} adopted=$adoptEpisodes',
+      );
       if (coreDrama.source != drama.source ||
-          coreDrama.tags.isEmpty && coreDrama.description.isEmpty) {
+          (!adoptEpisodes &&
+              coreDrama.tags.isEmpty &&
+              coreDrama.description.isEmpty)) {
         return local;
       }
-      // Identity binding: never merge another work's cast.
+      // Identity binding: never merge another work's cast or
+      // episodes.
       final cardTitle = drama.title.trim();
       final coreTitle = coreDrama.title.trim();
       if (cardTitle.isNotEmpty &&
@@ -12247,6 +12383,7 @@ class VerificationDetailRepository extends AppRepository {
         for (final tag in coreDrama.tags)
           if (!drama.tags.contains(tag)) tag,
       ];
+      final episodes = adoptEpisodes ? boundEpisodes : local.episodes;
       return DramaDetail(
         Drama(
           id: drama.id,
@@ -12258,7 +12395,8 @@ class VerificationDetailRepository extends AppRepository {
               : coreDrama.description,
           cover: drama.cover.isNotEmpty ? drama.cover : coreDrama.cover,
           coverCandidates: drama.coverCandidates,
-          episodes: drama.episodes,
+          episodes: episodes.length,
+          episodesVerified: episodes.length > 1,
           category: drama.category,
           onlineDate: drama.onlineDate.isNotEmpty
               ? drama.onlineDate
@@ -12266,9 +12404,13 @@ class VerificationDetailRepository extends AppRepository {
           tags: tags,
           badge: drama.badge,
         ),
-        local.episodes,
+        episodes,
       );
-    } catch (_) {
+    } catch (error) {
+      DiaryService.add(
+        '[VerifyDetail] source=ppnix stage=core-failed '
+        'error=${error.runtimeType} episodes=1',
+      );
       return local;
     }
   }
@@ -13876,8 +14018,11 @@ class _HumanVerificationCatalogViewState
     // Poll-count bound as before. javrate polls the stash twice
     // as often (signed window), with the cap scaled so the
     // total window is unchanged.
-    final pollMs = verificationFetchParsePollMs(widget.sourceId);
-    for (var attempt = 0; attempt < 40 * 200 ~/ pollMs; attempt++) {
+    for (
+      var attempt = 0;
+      attempt < verificationFetchParseAttempts(widget.sourceId);
+      attempt++
+    ) {
       if (_resolveStale) return null;
       await Future<void>.delayed(
         Duration(
@@ -14044,6 +14189,9 @@ class _HumanVerificationCatalogViewState
           'capPlaceholder=${diag is Map ? diag['capPlaceholder'] : '-'} '
           'capTainted=${diag is Map ? diag['capTainted'] : '-'} '
           'capSize=${diag is Map ? diag['capSize'] : '-'} '
+          'capFetchApplied=${diag is Map ? diag['capFetchApplied'] : '-'} '
+          'capFetchStarted=${diag is Map ? diag['capFetchStarted'] : '-'} '
+          'capFetchFailed=${diag is Map ? diag['capFetchFailed'] : '-'} '
           'cards=${cards.length} withCover=$withCover '
           'withData=$withData siteHosted=$siteHosted '
           'candidates=$coverCandidatesSeen '

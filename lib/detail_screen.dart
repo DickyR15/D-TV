@@ -606,8 +606,14 @@ class _DetailScreenState extends State<DetailScreen> {
     // Verification-walled source: the embed zone demands browser
     // verification the native client cannot pass (Chen 2026-12-20
     // HTTP 403). Resolve playback inside the in-app WebView instead,
-    // where the user passes that verification personally.
-    if (sourceNeedsHumanVerification(detail.drama.source)) {
+    // where the user passes that verification personally. One
+    // exception: a ppnix core episode whose stream is bound to
+    // this work (/info/m3u8/{infoid}/{param}.m3u8) resolves
+    // natively, addressing the selected episode directly — the
+    // WebView detail page only ever autoplays episode 1 (Chen
+    // 2026-12-23 電視劇還是只有一集）.
+    if (sourceNeedsHumanVerification(detail.drama.source) &&
+        !verificationPpnixBoundStream(detail.drama, episodes[index])) {
       var detailUrl = humanVerificationConfigs[detail.drama.source]!.detailUrl(
         detail.drama.sourceId,
       );
