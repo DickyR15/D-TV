@@ -432,7 +432,7 @@ func nativeNormalize(drama Drama) nativeDrama {
 		SeriesSeasonNumber: drama.SeriesSeasonNumber,
 		SeriesSeasonUnit:   strings.TrimSpace(drama.SeriesSeasonUnit),
 		DoubanID:           strings.TrimSpace(drama.DoubanID), IMDbID: duoduoNormalizeIMDbID(drama.IMDbID), Title: drama.DisplayTitle(),
-		Description: firstNonEmpty(drama.Desc, drama.Intro), Cover: cover, CoverCandidates: candidates, Episodes: episodes,
+		Description: cleanNewSourceDescription(firstNonEmpty(drama.Desc, drama.Intro)), Cover: cover, CoverCandidates: candidates, Episodes: episodes,
 		EpisodesVerified: drama.EpisodesVerified || episodes > 0,
 		Category:         nativeDramaCategory(drama), VIP: drama.VIP,
 		Heat: drama.Heat, Views: drama.Views, Score: strings.TrimSpace(drama.Score), OnlineDate: onlineDate,
@@ -1420,7 +1420,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		)
 	case sourceFourKVM, sourceKKYS, sourceXYKK:
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
-	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise, source5lxtv:
 		raw, chapters, err = engine.downloader.fetchNewSourceDetail(ctx, source, sourceID)
 	case sourceMissAV, sourcePPP, sourceMadou:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)

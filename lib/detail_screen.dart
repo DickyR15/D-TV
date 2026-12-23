@@ -1408,9 +1408,9 @@ class _DetailScreenState extends State<DetailScreen> {
     // here as well as in the provider (Chen, 2026-12-20:
     // 他鄉的童年 warning 重複出現在標籤與簡介).
     const noOnlineWarning = '目前沒有線上播放來源';
-    final visibleTags = drama.tags
-        .where((tag) => !tag.contains(noOnlineWarning))
-        .toList();
+    final visibleTags = detailVisibleTags(
+      drama.tags.where((tag) => !tag.contains(noOnlineWarning)).toList(),
+    );
     final visibleDescription = drama.description
         .split('\n')
         .map(

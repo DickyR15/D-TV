@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
+import 'package:hgtv/tmdb_cast.dart';
 
 import 'fixtures.dart';
 
@@ -199,6 +200,83 @@ void main() {
       );
       const xDetail = Drama(id: 'xmorex:abc', source: 'xmorex', title: '測試');
       expect(xCard.merge(xDetail).cover, isEmpty);
+    });
+  });
+
+  group('5lxtv detail episodes + duration shapes', () {
+    test('core id from card path', () {
+      expect(verificationCoreDetailId('5lxtv', 'videos/abc-123'), 'abc-123');
+      expect(verificationCoreDetailId('5lxtv', 'abc-123'), 'abc-123');
+      expect(verificationCoreDetailId('5lxtv', 'videos/a/b'), isEmpty);
+    });
+
+    test('detail unions core episode selector with folded refs', () async {
+      Episode ep(int n, String slug) => Episode({
+        'id': '5lxtv:$slug',
+        'title': '第$n集',
+        'currentEpisode': n,
+        'pageUrl': 'https://5lxtv.com/videos/$slug',
+      }, n);
+      final inner = _CoreDetailRepository(
+        DramaDetail(
+          const Drama(
+            id: '5lxtv:work-2',
+            source: '5lxtv',
+            sourceId: 'work-2',
+            title: '範例動漫',
+            episodes: 2,
+          ),
+          [ep(2, 'work-2'), ep(3, 'work-3')],
+        ),
+      );
+      const card = Drama(
+        id: '5lxtv:videos/work-2',
+        source: '5lxtv',
+        sourceId: 'videos/work-2',
+        title: '範例動漫',
+        episodes: 3,
+        badge: '共3集',
+      );
+      final detail = await VerificationDetailRepository(
+        inner,
+        episodes: const [
+          VerificationEpisodeRef(
+            number: 1,
+            title: '範例動漫 第1集',
+            url: 'https://5lxtv.com/videos/work-1',
+          ),
+        ],
+      ).detail(card);
+      // Folded refs length 1 -> local single, core segment
+      // 2-3 adopted; union keeps every bound episode page.
+      expect(detail.episodes.map((e) => e.number), [2, 3]);
+      expect(detail.drama.episodes, 2);
+    });
+
+    test('precise duration extraction for getav/huaduys', () {
+      final script = verificationExtractCardsScript;
+      expect(script, contains('preciseDurationOf'));
+      expect(script, contains('getav'));
+      expect(script, contains('huaduys'));
+      // Date-glued times are stripped before matching.
+      expect(script, contains(r'\d{4}[-/]'));
+    });
+
+    test('windows javrate fetch wait is wall-clock capped, iOS untouched', () {
+      expect(verificationFetchParseDeadlineMs('javrate', true), 2500);
+      expect(verificationFetchParseDeadlineMs('javrate', false), 0);
+      expect(verificationFetchParseDeadlineMs('getav', true), 0);
+    });
+
+    test('duplicate cast tag drops, 主演 tag stays', () {
+      final tags = detailVisibleTags([
+        '導演甲/演員乙,演員丙,演員丁,演員戊',
+        '主演：演員乙/演員丙/演員丁/演員戊',
+        '劇情',
+      ]);
+      expect(tags, ['主演：演員乙/演員丙/演員丁/演員戊', '劇情']);
+      // No 主演 tag: nothing is a duplicate.
+      expect(detailVisibleTags(['演員乙,演員丙']), ['演員乙,演員丙']);
     });
   });
 }

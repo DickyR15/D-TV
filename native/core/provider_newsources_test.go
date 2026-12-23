@@ -364,6 +364,26 @@ func TestSex8zyDetailCoverAndDescription(t *testing.T) {
 	if got := mergeNativeDrama(previous, fresh); got.Cover != previous.Cover {
 		t.Fatalf("sex8zy merge cover = %q", got.Cover)
 	}
+	// 123AV promo boilerplate (Chen 2026-12-23) drops whole;
+	// a real intro sentence beside it survives.
+	if got := cleanNewSourceDescription("在 123AV 高畫質線上觀看 JAV 與日本 AV，數千部影片每日更新，無需註冊即可免費觀看。立即開始線上播放。"); got != "" {
+		t.Fatalf("123av promo desc = %q", got)
+	}
+	if got := cleanNewSourceDescription("麻豆社-真正的作品簡介。"); got != "真正的作品簡介。" {
+		t.Fatalf("madou prefix desc = %q", got)
+	}
+	if got := cleanNewSourceDescription("ABC-123 有碼 120分鐘。《視色》免費線上觀看。"); got != "ABC-123 有碼 120分鐘。" {
+		t.Fatalf("shise promo tail = %q", got)
+	}
+	if got := cleanNewSourceDescription("無限免費高畫質影片線上播放。"); got != "" {
+		t.Fatalf("rou promo desc = %q", got)
+	}
+	if got := cleanNewSourceDescription("精心挑選亞洲素人AV，每日更新，免費看到飽。"); got != "" {
+		t.Fatalf("ppp promo desc = %q", got)
+	}
+	if got := cleanNewSourceDescription("真正的作品簡介，介紹劇情。無需註冊即可免費觀看，每日更新。"); got != "真正的作品簡介，介紹劇情。" {
+		t.Fatalf("mixed desc = %q", got)
+	}
 	previous = nativeDrama{ID: "xmorex:abc", Source: sourceXMOREX, Cover: "https://img.example/own.jpg"}
 	fresh = nativeDrama{ID: "xmorex:abc", Source: sourceXMOREX}
 	if got := mergeNativeDrama(previous, fresh); got.Cover != "" {
@@ -758,5 +778,28 @@ func TestXMOREXOfficialCategories(t *testing.T) {
 	}
 	if !validNewSourceCategory(sourceXMOREX, "amateur") {
 		t.Fatal("xmorex 素人 category rejected")
+	}
+}
+
+// Chen 2026-12-23 5lxtv H動漫共3集 detail only 1 episode:
+// the detail page's own episode selector (#aio-chips / EPS)
+// binds chapters when one is this work's slug.
+func TestParse5lxtvEpisodeChapters(t *testing.T) {
+	body := `<div id="aio-chips"><a href="/videos/work-2" data-i="0" title="第2集">02</a>` +
+		`<a href="/videos/work-3" data-i="1" title="第3集">03</a></div>` +
+		`<a href="/videos/other-1" title="第1集">rail</a>` +
+		`<script>var EPS=[{"n":2,"s":"work-2","h":"/videos/work-2"},{"n":3,"s":"work-3","h":"/videos/work-3"}], CUR=0</script>`
+	chapters := parse5lxtvEpisodeChapters(body, "https://5lxtv.com/videos/work-2", "work-2")
+	if len(chapters) != 2 || chapters[0].Title != "第2集" ||
+		chapters[1].PageURL != "https://5lxtv.com/videos/work-3" {
+		t.Fatalf("5lxtv chapters = %+v", chapters)
+	}
+	// Another work's selector never binds.
+	if got := parse5lxtvEpisodeChapters(body, "https://5lxtv.com/videos/nope-9", "nope-9"); got != nil {
+		t.Fatalf("unbound 5lxtv chapters = %+v", got)
+	}
+	if !validNewSourceID(source5lxtv, "work-2") ||
+		newSourceDetailURL(source5lxtv, "work-2") != "https://5lxtv.com/videos/work-2" {
+		t.Fatal("5lxtv detail identity")
 	}
 }

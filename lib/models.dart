@@ -1363,7 +1363,10 @@ class Drama {
       cover: xmorexAuthoritative
           ? (isPlaceholderCoverUrl(fresh.cover) ||
                     (fresh.cover.isEmpty &&
-                        (fresh.source == 'sex8zy' || source == 'sex8zy'))
+                        (fresh.source == 'sex8zy' ||
+                            source == 'sex8zy' ||
+                            fresh.source == 'madou' ||
+                            source == 'madou'))
                 ? (isPlaceholderCoverUrl(cover) ? '' : cover)
                 : fresh.cover)
           : fresh.cover.isEmpty || isPlaceholderCoverUrl(fresh.cover)

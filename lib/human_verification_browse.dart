@@ -6975,6 +6975,21 @@ int verificationFetchParseAttempts(String sourceId) => sourceId == 'javrate'
     ? 40
     : 40 * 200 ~/ verificationFetchParsePollMs(sourceId);
 
+/// Wall-clock cap for the javrate fetch-parse wait on Windows
+/// (Chen 2026-12-23: iOS ~6s to picture, Windows slower).
+/// Windows log stage split: activate/iframe ~30-50ms,
+/// hold-expired ~400ms, then fetch-timeout 8834-9163ms owned
+/// almost the whole detail->play time, stream arriving via
+/// page XHR ~0.3s after the timeout, probe ~800ms. Each
+/// stash poll is a WebView2 JS round-trip, so a poll-count
+/// window stretches well past its nominal length on Windows
+/// while iOS polls return fast. Cap Windows javrate by wall
+/// clock (2.5s) so the navigate/capture stage that actually
+/// plays starts sooner; iOS keeps the shipped poll window
+/// exactly (its ~6s is the floor reference, do not disturb).
+int verificationFetchParseDeadlineMs(String sourceId, bool isWindows) =>
+    sourceId == 'javrate' && isWindows ? 2500 : 0;
+
 /// Whether a same-origin / navigate stage tick runs the
 /// full DOM extraction. Ticks are 150ms; extraction every
 /// 4th tick meant landing / player-DOM streams were only
@@ -8980,6 +8995,61 @@ const _extractCardsJs = r"""
     const m = (t || '').match(/\b\d{1,2}:\d{2}(?::\d{2})?\b/);
     return m ? m[0] : '';
   };
+  // GetAV/huaduys precise runtime (Chen 2026-12-23: GetAV
+  // poster time wrong, some works none; huaduys 動漫 some
+  // show, some do not). The first colon-time in the whole
+  // card text can be an upload date's time-of-day or another
+  // meta number, and minute-shaped runtimes (120分鐘 /
+  // 1小時30分 / 120:30) never matched at all. Prefer a leaf
+  // element whose whole text is the runtime (the site's own
+  // duration chip), then a 3-part h:mm:ss, never a time
+  // glued to a date; normalize minute shapes to h:mm:ss.
+  // No site-given runtime -> '' (never a fabricated time).
+  const preciseDurationOf = (box) => {
+    const shape = /^\d{1,3}:\d{2}(?::\d{2})?$/;
+    const minutes = /^(\d{1,4})\s*(?:分鐘|分钟|min)$/i;
+    const hours = /^(\d{1,2})\s*(?:小時|小时|h)\s*(\d{1,2})?\s*(?:分鐘|分钟|分|m)?$/i;
+    const normalize = (t) => {
+      if (shape.test(t)) {
+        const parts = t.split(':').map(Number);
+        if (parts.some(x => x > 599)) return '';
+        if (parts.length === 3 && (parts[1] > 59 || parts[2] > 59)) return '';
+        if (parts.length === 2 && parts[1] > 59) return '';
+        return t;
+      }
+      let m = t.match(minutes);
+      if (m) {
+        const total = parseInt(m[1]);
+        if (total < 1 || total > 999) return '';
+        return Math.floor(total / 60) + ':' +
+          String(total % 60).padStart(2, '0') + ':00';
+      }
+      m = t.match(hours);
+      if (m) {
+        const total = parseInt(m[1]) * 60 + parseInt(m[2] || '0');
+        if (total < 1 || total > 999) return '';
+        return Math.floor(total / 60) + ':' +
+          String(total % 60).padStart(2, '0') + ':00';
+      }
+      return '';
+    };
+    const leaves = [...box.querySelectorAll('span,div,time,em,i,b,small,p')]
+      .filter(el => el.children.length === 0);
+    for (const el of leaves) {
+      const value = normalize(clean(el.textContent));
+      if (value) return value;
+    }
+    const text = clean(box.textContent)
+      .replace(/\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?/g, ' ')
+      .replace(/\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?/g, ' ');
+    const three = text.match(/\b\d{1,2}:\d{2}:\d{2}\b/);
+    if (three && normalize(three[0])) return three[0];
+    const two = text.match(/\b\d{1,3}:\d{2}\b/);
+    if (two && normalize(two[0])) return two[0];
+    const mins = text.match(/\b\d{1,4}\s*(?:分鐘|分钟)\b/);
+    if (mins) return normalize(clean(mins[0]));
+    return '';
+  };
   const workPath = (href) => {
     let path = '';
     try { path = new URL(href).pathname; } catch (e) { return false; }
@@ -9295,7 +9365,10 @@ const _extractCardsJs = r"""
       : clean(heading && heading.textContent) ||
         clean(detail && detail.textContent) ||
         clean(a.title) || clean(img && img.alt) || clean(a.textContent);
-    let duration = durationOf(box.textContent);
+    let duration = /(^|\.)(getav\.net|huaduys\.(org|vip|com))$/i
+          .test(location.hostname)
+        ? preciseDurationOf(box)
+        : durationOf(box.textContent);
     // gimyai cards badge their status (.poster__status:
     // 更新至25集 / 35集全 / 已完結 / HD), never a runtime.
     // Harvesting only a runtime left duration empty, so Dart
@@ -12234,6 +12307,14 @@ String verificationCoreDetailId(String source, String sourceId) {
     if (RegExp(r'^(?:movie|tv)/\d+$').hasMatch(path)) return path;
     return '';
   }
+  if (source == '5lxtv') {
+    // Cards save videos/<slug>; the core detail wants the slug.
+    final match = RegExp(
+      r'^(?:videos/)?([a-z0-9][a-z0-9_-]{0,80})$',
+    ).firstMatch(path);
+    if (match != null) return match.group(1)!;
+    return '';
+  }
   return '';
 }
 
@@ -12330,6 +12411,80 @@ class VerificationDetailRepository extends AppRepository {
     // local single-episode detail and its WebView play button
     // exactly as before. Counts only in the diary: which layer
     // still loses the episodes is attributable from Chen's log.
+    if (drama.source == '5lxtv') {
+      // H動漫共3集 card opened a 1-episode detail (Chen
+      // 2026-12-23): folded refs may not reach here (series
+      // card / aggregate entry), so ask the core for the
+      // detail page's own episode selector and union it with
+      // any folded episodes by number. Bound only when one
+      // core episode is this card's own slug; playback stays
+      // the WebView resolve per episode page.
+      final coreId = verificationCoreDetailId(drama.source, drama.sourceId);
+      if (coreId.isEmpty) return local;
+      try {
+        final core = await inner
+            .detail(
+              Drama(
+                id: '${drama.source}:$coreId',
+                source: drama.source,
+                sourceId: coreId,
+                title: drama.title,
+                cover: drama.cover,
+              ),
+            )
+            .timeout(const Duration(seconds: 6));
+        final bound = core.episodes
+            .where(
+              (episode) => verificationEpisodePageUrl(
+                '5lxtv',
+                episode.raw['pageUrl'],
+              ).isNotEmpty,
+            )
+            .toList();
+        final selfBound = bound.any(
+          (episode) => '${episode.raw['pageUrl']}'.contains('/videos/$coreId'),
+        );
+        DiaryService.add(
+          '[VerifyDetail] source=5lxtv stage=core '
+          'coreEpisodes=${core.episodes.length} bound=${bound.length} '
+          'selfBound=$selfBound local=${local.episodes.length}',
+        );
+        if (!selfBound || bound.length < 2) return local;
+        final byNumber = <int, Episode>{
+          for (final episode in bound) episode.number: episode,
+          if (episodes.length > 1)
+            for (final episode in local.episodes) episode.number: episode,
+        };
+        final merged = byNumber.values.toList()
+          ..sort((a, b) => a.number.compareTo(b.number));
+        if (merged.length < 2) return local;
+        return DramaDetail(
+          Drama(
+            id: drama.id,
+            source: drama.source,
+            sourceId: drama.sourceId,
+            title: drama.title,
+            description: drama.description.isNotEmpty
+                ? drama.description
+                : core.drama.description,
+            cover: drama.cover,
+            coverCandidates: drama.coverCandidates,
+            coverData: drama.coverData,
+            episodes: merged.length,
+            episodesVerified: true,
+            category: drama.category,
+            badge: '共${merged.length}集',
+          ),
+          merged,
+        );
+      } catch (error) {
+        DiaryService.add(
+          '[VerifyDetail] source=5lxtv stage=core-failed '
+          'error=${error.runtimeType} episodes=${local.episodes.length}',
+        );
+        return local;
+      }
+    }
     if (drama.source != 'ppnix') return local;
     final coreId = verificationCoreDetailId(drama.source, drama.sourceId);
     if (coreId.isEmpty) {
@@ -14018,12 +14173,17 @@ class _HumanVerificationCatalogViewState
     // Poll-count bound as before. javrate polls the stash twice
     // as often (signed window), with the cap scaled so the
     // total window is unchanged.
+    final deadlineMs = verificationFetchParseDeadlineMs(
+      widget.sourceId,
+      Platform.isWindows,
+    );
     for (
       var attempt = 0;
       attempt < verificationFetchParseAttempts(widget.sourceId);
       attempt++
     ) {
       if (_resolveStale) return null;
+      if (deadlineMs > 0 && elapsedMs() >= deadlineMs) break;
       await Future<void>.delayed(
         Duration(
           milliseconds: verificationFetchParsePollDelayMs(

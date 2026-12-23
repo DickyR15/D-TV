@@ -28,7 +28,7 @@ void main() {
         source,
         'https://imgs.example/old.jpg',
       ).merge(row(source, ''));
-      if (source == 'sex8zy') {
+      if (source == 'sex8zy' || source == 'madou') {
         // sex8zy catalog poster binds by work id in the thumb
         // anchor; a posterless detail answer keeps it (Chen
         // 2026-12-23 detail poster vanished). Candidates still

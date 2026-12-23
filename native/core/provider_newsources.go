@@ -360,6 +360,9 @@ var (
 	xmorexIDPattern = regexp.MustCompile(`^[0-9a-f]{20}$`)
 	// MacCMS numeric vod ids (sex8zy).
 	macCMSIDPattern = regexp.MustCompile(`^[0-9]{1,12}$`)
+	// 5lxtv work slug in /videos/<slug> (detail episodes only;
+	// catalog/playback stay in the verified WebView).
+	lxtvIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,80}$`)
 )
 
 func validNewSourceID(source, id string) bool {
@@ -376,6 +379,8 @@ func validNewSourceID(source, id string) bool {
 		return macCMSIDPattern.MatchString(id)
 	case sourceShise:
 		return shiseIDPattern.MatchString(id)
+	case source5lxtv:
+		return lxtvIDPattern.MatchString(id)
 	}
 	return false
 }
@@ -397,6 +402,8 @@ func newSourceDetailURL(source, id string) string {
 		return sex8zyBaseURLs[0] + "/index.php/voddetail/" + id + ".html"
 	case sourceShise:
 		return shiseBaseURL + "/video/id-" + id + ".html"
+	case source5lxtv:
+		return lxtvBaseURL + "/videos/" + id
 	}
 	return ""
 }
@@ -2094,12 +2101,122 @@ var newSourcePromoTailPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)[\s_\-—|/]+(?:https?://)?(?:www\.)?[a-z0-9-]+\.(?:com|net|org|tv|cc|me|io|xyz|top|vip)(?:/[^\s]*)?\s*$`),
 }
 
+// Site-promo sentences (Chen 2026-12-23 123AV detail: 「在
+// 123AV 高畫質線上觀看 JAV 與日本 AV，數千部影片每日更新，
+// 無需註冊即可免費觀看。立即開始線上播放。」) are the site's
+// meta-description boilerplate, not the work's intro. A
+// sentence carrying two or more promo phrases is dropped;
+// a real intro sentence survives untouched.
+var newSourcePromoPhrases = []string{
+	"線上觀看", "在线观看", "每日更新", "無需註冊", "无需注册",
+	"免費觀看", "免费观看", "立即開始", "立即开始", "線上播放",
+	"在线播放", "高畫質線上", "高清在线", "數千部影片", "数千部影片",
+	"永久域名", "最新域名", "資源站", "资源站", "精心挑選",
+	"精心挑选", "看到飽", "看到饱", "免費看", "免费看", "免費看到",
+	"無限免費", "无限免费", "高畫質影片", "高清视频", "免費影片", "免费视频",
+	"免費線上", "免费在线",
+}
+
+var newSourcePromoPrefixPattern = regexp.MustCompile(
+	`^[^\s，。！？!?]{1,12}(?:社|站|網|网|影視|影视|傳媒|传媒)\s*[-—|]\s*`)
+
 func cleanNewSourceDescription(desc string) string {
 	cleaned := strings.TrimSpace(desc)
+	// Site-name prefix (Chen 2026-12-23 madou: 簡介「麻豆社-」
+	// 前綴）: a leading <site>社/站/網- segment is branding,
+	// not the work's intro.
+	cleaned = newSourcePromoPrefixPattern.ReplaceAllString(cleaned, "")
 	for _, pattern := range newSourcePromoTailPatterns {
 		cleaned = strings.TrimSpace(pattern.ReplaceAllString(cleaned, ""))
 	}
+	if cleaned != "" {
+		var kept []string
+		for _, sentence := range regexp.MustCompile(`[^。！？!?]+[。！？!?]?`).FindAllString(cleaned, -1) {
+			hits := 0
+			for _, phrase := range newSourcePromoPhrases {
+				if strings.Contains(sentence, phrase) {
+					hits++
+				}
+			}
+			if hits < 2 {
+				kept = append(kept, sentence)
+			}
+		}
+		cleaned = strings.TrimSpace(strings.Join(kept, ""))
+	}
 	return strings.Trim(cleaned, " \t\r\n_-—|/")
+}
+
+// parse5lxtvEpisodeChapters reads the detail page's own
+// episode selector (verified live 2026-12-23: #aio-chips
+// anchors title=第N集 href=/videos/<slug>, plus the EPS array
+// {n,h} for the same segment). Chen 2026-12-23: H動漫共3集
+// card opened a 1-episode detail — the folded episode refs
+// never reached the detail repository, and the local detail
+// kept a single episode. Chapters bind only when one of them
+// is this work's own slug; ranking/related cards (no 第N集
+// title in the chips) never become episodes.
+func parse5lxtvEpisodeChapters(body, address, id string) []Chapter {
+	byNumber := map[int]string{}
+	// The EPS array is the selector's own data (exact segment);
+	// chips are the fallback, scoped to their container so
+	// related cards elsewhere never become episodes.
+	epsPattern := regexp.MustCompile(
+		`(?s)var EPS=\[(.*?)\],\s*CUR=`)
+	if match := epsPattern.FindStringSubmatch(body); len(match) > 1 {
+		entryPattern := regexp.MustCompile(
+			`\{\s*"n"\s*:\s*(\d{1,4})\s*,\s*"s"\s*:\s*"[a-z0-9][a-z0-9_-]*"\s*,\s*"h"\s*:\s*"(/videos/[a-z0-9][a-z0-9_-]*)"`)
+		for _, entry := range entryPattern.FindAllStringSubmatch(match[1], -1) {
+			number, err := strconv.Atoi(entry[1])
+			if err == nil && number >= 1 && number <= 2000 {
+				byNumber[number] = entry[2]
+			}
+		}
+	}
+	if len(byNumber) == 0 {
+		chipsBody := ""
+		if start := strings.Index(body, `id="aio-chips"`); start >= 0 {
+			chipsBody = body[start:]
+			if end := strings.Index(chipsBody, `id="aio-epsheet"`); end >= 0 {
+				chipsBody = chipsBody[:end]
+			}
+		}
+		chipPattern := regexp.MustCompile(
+			`(?is)<a\b[^>]*href="(/videos/[a-z0-9][a-z0-9_-]*)"[^>]*title="第\s*(\d{1,4})\s*集"`)
+		for _, match := range chipPattern.FindAllStringSubmatch(chipsBody, -1) {
+			number, err := strconv.Atoi(match[2])
+			if err == nil && number >= 1 && number <= 2000 {
+				byNumber[number] = match[1]
+			}
+		}
+	}
+	bound := false
+	for _, path := range byNumber {
+		if path == "/videos/"+id {
+			bound = true
+			break
+		}
+	}
+	if !bound || len(byNumber) < 2 {
+		return nil
+	}
+	numbers := make([]int, 0, len(byNumber))
+	for number := range byNumber {
+		numbers = append(numbers, number)
+	}
+	sort.Ints(numbers)
+	chapters := make([]Chapter, 0, len(numbers))
+	for _, number := range numbers {
+		pageURL := lxtvBaseURL + byNumber[number]
+		chapters = append(chapters, Chapter{
+			ID:     providerChapterID(source5lxtv, id, pageURL),
+			Source: source5lxtv, Title: fmt.Sprintf("第%d集", number),
+			PageURL: pageURL, Referer: pageURL,
+			VideoURL:       "adult-page://" + pageURL,
+			CurrentEpisode: json.RawMessage(strconv.Itoa(number)),
+		})
+	}
+	return chapters
 }
 
 func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string) (Drama, []Chapter, error) {
@@ -2196,6 +2313,13 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 		ID: providerChapterID(source, id, final), Source: source, Title: "正片",
 		PageURL: final, Referer: final, VideoURL: "adult-page://" + final,
 		CurrentEpisode: json.RawMessage("1"),
+	}
+	if source == source5lxtv {
+		if chapters := parse5lxtvEpisodeChapters(body, address, id); len(chapters) > 1 {
+			drama.TotalEpisode = len(chapters)
+			drama.EpisodeCount = len(chapters)
+			return drama, chapters, nil
+		}
 	}
 	return drama, []Chapter{chapter}, nil
 }

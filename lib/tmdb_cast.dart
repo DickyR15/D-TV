@@ -238,6 +238,39 @@ class _CastAvatar extends StatelessWidget {
   }
 }
 
+/// Left-column detail tags with a cast list that duplicates
+/// the 主演 tag removed (Chen 2026-12-23 愛看機器人： the
+/// actor list chip repeated the 主演： chip below it).
+/// Cross-source: any non-主演 tag whose separator-split names
+/// mostly overlap the 主演 names is the same list again; the
+/// 主演 tag itself (and the cast row) stays untouched.
+List<String> detailVisibleTags(List<String> tags) {
+  bool isCastTag(String tag) {
+    final trimmed = tag.trim();
+    return trimmed.startsWith('主演') ||
+        trimmed.startsWith('演员') ||
+        trimmed.startsWith('演員');
+  }
+
+  final castNames = siteActorsFromTags(tags).map((m) => m.name).toSet();
+  if (castNames.length < 2) return tags;
+  return [
+    for (final tag in tags)
+      if (isCastTag(tag) || !_tagDuplicatesCast(tag, castNames)) tag,
+  ];
+}
+
+bool _tagDuplicatesCast(String tag, Set<String> castNames) {
+  final parts = tag
+      .split(RegExp(r'[/／,，、;；|]'))
+      .map(cleanCastName)
+      .where((part) => part.isNotEmpty)
+      .toList();
+  if (parts.length < 2) return false;
+  final overlap = parts.where(castNames.contains).length;
+  return overlap >= 2 && overlap * 2 >= parts.length;
+}
+
 /// Immediate site-supplied 主演 names parsed from drama tags, shown
 /// with initial avatars while TMDB/Douban lookup is still running.
 List<TmdbCastMember> siteActorsFromTags(List<String> tags) {

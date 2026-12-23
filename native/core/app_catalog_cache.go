@@ -539,7 +539,9 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Cover == "" && previous.Cover != "" &&
 		!providerCoverLooksLikePlaceholder(previous.Cover) &&
 		(canonicalProviderSource(fresh.Source) == sourceSex8zy ||
-			canonicalProviderSource(previous.Source) == sourceSex8zy) {
+			canonicalProviderSource(previous.Source) == sourceSex8zy ||
+			canonicalProviderSource(fresh.Source) == sourceMadou ||
+			canonicalProviderSource(previous.Source) == sourceMadou) {
 		// sex8zy catalog posters bind by the work id in the
 		// thumb anchor itself, so a detail answer with no
 		// bound poster is missing metadata, not a binding

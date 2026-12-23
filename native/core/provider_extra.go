@@ -409,6 +409,16 @@ func (d *Downloader) fetchExtraAdultDetail(ctx context.Context,source,id string)
 	if e!=nil{return Drama{},nil,fmt.Errorf("%s 作品詳情讀取失敗：%w",extraAdultSourceName(source),e)}
 	title:=extraAdultTitle(body,id);desc:=adultClean(adultMetaValue(body,"description"))
 	coverCandidates:=extraAdultDetailCoverCandidates(body,base,source)
+	// madou/ppp detail poster identity (Chen 2026-12-23 madou:
+	// catalog poster normal, detail poster became another
+	// work's): bound artwork only — og:image / twitter:image /
+	// own video poster from the rail-stripped body; the scored
+	// whole-page fallback harvested related-rail posters and,
+	// as a strict poster-bound source, replaced the catalog
+	// poster with the wrong work's.
+	if source==sourceMadou||source==sourcePPP {
+		coverCandidates=boundDetailCoverCandidates(body,xmorexStripAsideSections(xmorexStripRecommendationSections(body)),base)
+	}
 	cover:=""
 	if len(coverCandidates)>0{cover=coverCandidates[0]}
 	drama:=Drama{ID:providerDramaID(source,id),Source:source,SourceID:id,Title:truncate(title,512),Name:truncate(title,512),Desc:truncate(desc,12000),Intro:truncate(desc,12000),Cover:cover,CoverURL:cover,CoverCandidates:nativeCoverBackupAddresses(coverCandidates),ChannelName:extraAdultSourceName(source),CategoryName:extraAdultSourceName(source),TotalEpisode:1,EpisodeCount:1}
