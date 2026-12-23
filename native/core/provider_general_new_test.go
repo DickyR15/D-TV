@@ -108,9 +108,18 @@ func TestParsePPNixCards(t *testing.T) {
 	if !strings.Contains(urls[0], "/tw/movie/") || !strings.Contains(urls[0], "2") {
 		t.Fatalf("ppnix catalog urls = %v", urls)
 	}
+	// Site search route first: /tw/search/{keyword}--.html,
+	// page empty on page 1 then 0-based; a hyphen in the
+	// keyword stays one dash field.
 	search := generalNewCatalogURLs(sourcePPNix, 1, "", "範例", nil)
-	if len(search) < 3 || !strings.Contains(search[0], "/tw/search?q=") {
+	if len(search) < 1 ||
+		search[0] != "https://www.ppnix.com/tw/search/%E7%AF%84%E4%BE%8B--.html" {
 		t.Fatalf("ppnix search urls = %v", search)
+	}
+	search2 := generalNewCatalogURLs(sourcePPNix, 2, "", "a-b", nil)
+	if len(search2) < 1 ||
+		search2[0] != "https://www.ppnix.com/tw/search/a%2Db-1-.html" {
+		t.Fatalf("ppnix search page2 urls = %v", search2)
 	}
 }
 

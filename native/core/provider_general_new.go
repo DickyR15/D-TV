@@ -218,14 +218,22 @@ func generalNewCatalogURLs(source string, page int, category, query string, filt
 	switch source {
 	case sourcePPNix:
 		if query != "" {
-			// Search shape unproven: in-site search conventions.
-			kw := url.QueryEscape(query)
-			add(base + "/tw/search?q=" + kw + "&page=" + pageText)
-			add(base + "/tw/search?wd=" + kw + "&page=" + pageText)
-			add(base + "/tw/search/" + url.PathEscape(query) + "/" + pageText + ".html")
-			add(base + "/tw/search.html?wd=" + kw + "&page=" + pageText)
-			add(base + "/search?q=" + kw + "&page=" + pageText)
-			add(base + "/search?wd=" + kw + "&page=" + pageText)
+			// Site search route /tw/search/{keyword}--.html
+			// ({keyword}-{page}-{sort} dash fields, page empty
+			// on page 1 then 0-based; public parser references
+			// agree on the /cn/ spelling). The guessed ?q=
+			// shapes never searched (Chen 2026-12-23). A hyphen
+			// in the keyword rides percent-encoded so it stays
+			// one field. Guessed shapes remain fallbacks only.
+			kw := strings.ReplaceAll(url.PathEscape(query), "-", "%2D")
+			pageField := ""
+			if page > 1 {
+				pageField = strconv.Itoa(page - 1)
+			}
+			add(base + "/tw/search/" + kw + "-" + pageField + "-.html")
+			q := url.QueryEscape(query)
+			add(base + "/tw/search?q=" + q + "&page=" + pageText)
+			add(base + "/tw/search?wd=" + q + "&page=" + pageText)
 		} else if category == "" {
 			add(base + "/tw/")
 			add(base + "/")
@@ -310,13 +318,17 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 			continue
 		}
 		items := parseGeneralNewCards(source, body, category)
-		if query != "" && !(source == sourceGimyAI &&
-			strings.Contains(address, "/find/-")) {
-			// gimyai's evidenced /find/ shape is the site's own
-			// search: it also matches cast/director names, so
-			// title-filtering its results dropped every work
-			// found by actor (Chen 2026-12-23: 搜尋找不到作品）.
-			// Only the unproven fallback shapes stay filtered.
+		if query != "" && !((source == sourceGimyAI &&
+			strings.Contains(address, "/find/")) ||
+			(source == sourcePPNix &&
+				strings.Contains(address, "/tw/search/"))) {
+			// The evidenced search shapes (gimyai /find/,
+			// ppnix /tw/search/{keyword}--.html) are the sites'
+			// own search: they also match cast/director names,
+			// so title-filtering their results dropped every
+			// work found by actor (Chen 2026-12-23:
+			// 搜尋找不到作品）. Only the unproven fallback
+			// shapes stay filtered.
 			matched := generalNewFilterSearchItems(items, query)
 			if len(matched) == 0 {
 				// A shape that answers with unrelated cards is

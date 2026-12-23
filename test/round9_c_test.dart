@@ -142,8 +142,10 @@ void main() {
       );
     });
 
-    test('hold grace is 3 polls, full hold unchanged without line', () {
-      expect(verificationJavrateHoldGracePolls, 3);
+    test('hold grace is 1 poll, full hold unchanged without line', () {
+      // Round11-C: grace 3 -> 1 (fetch-first signed line is
+      // already authorized; bound landing in poll 1 still wins).
+      expect(verificationJavrateHoldGracePolls, 1);
       expect(verificationJavrateHoldPolls, 20);
       bool early(int polls, {bool hasPlayerLine = true}) =>
           verificationJavrateHoldEarlyResolve(
@@ -152,9 +154,9 @@ void main() {
             bound: false,
             hasPlayerLine: hasPlayerLine,
           );
-      expect(early(2), isFalse);
-      expect(early(3), isTrue);
-      expect(early(3, hasPlayerLine: false), isFalse);
+      expect(early(0), isFalse);
+      expect(early(1), isTrue);
+      expect(early(1, hasPlayerLine: false), isFalse);
     });
   });
 }

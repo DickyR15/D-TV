@@ -351,12 +351,13 @@ bool suppressedCategoryChip(String source, String displayName) {
     // javrate (Chen 2026-12-21): only these six chips; nav/tag
     // labels from old caches must not resurrect.
     'javrate': {'最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'},
-    // xo (Chen #2993): 最新上傳 plus the eight panel groups
-    // chip statically; the 按主題 categories chip in the
-    // WebView catalog from the site harvest (their names are
-    // not known statically), and 按主題 itself retired — an
-    // old stored selection downgrades instead of resurrecting.
-    'xo': {'最新上傳', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'},
+    // xo (Chen 2026-12-23): only 最新上傳 chips statically;
+    // the 按主題 categories chip in the WebView catalog from
+    // the site harvest (names not known statically), and the
+    // eight text-heading groups plus their subcategories
+    // live in 排序與篩選 — old cached rows/selections naming
+    // them must never resurrect as chips.
+    'xo': {'最新上傳'},
     // shise (Chen iOS 2026-12-23): exactly these six main
     // categories chip, in this order host-side; AI視頻 is not
     // offered and every subcategory lives in 排序與篩選, so an

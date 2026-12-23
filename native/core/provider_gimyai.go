@@ -8,10 +8,11 @@ package core
 //     and /explore/21--time_add------1---2018.html)
 //   - genre:  /genre/{typeId}.html, detail: /detail/{vodId}.html,
 //     play:   /play/{vodId}-{line}-{episode}.html,
-//     search: /find/-{keyword}------------.html (14 segments,
-//     page field empty on page 1, e.g. the site's own actor
-//     links /find/-馬國明------------.html; page 2+ fills the
-//     field: /find/-{keyword}---------2---.html)
+//     search: the site form submits
+//     /find/-------------.html?wd={keyword}; its actor links
+//     use /find/-{keyword}------------.html (14 segments,
+//     page field empty on page 1; page 2+ fills the field:
+//     /find/-{keyword}---------2---.html)
 //   - detail lines are .route-title + .episodes-route blocks; the
 //     direct lines （…雲） embed player_aaaa whose url is the m3u8.
 //     「…線路」 lines were assumed parser codes/pages and dropped,
@@ -207,22 +208,35 @@ func gimyCatalogURLs(page int, category, query string, filters map[string]string
 		if page > 1 {
 			segments[10] = strconv.Itoa(page)
 		}
-		// Evidenced /find/ shape first; the MacCMS-conventional
-		// shapes are fallbacks only. fetchGeneralNewCatalog
-		// rejects a shape whose cards do not match the query,
-		// so a wrong shape cannot pass a listing off as search
-		// results (season discovery depends on this search).
+		// The site's own search form submits
+		// /find/-------------.html?wd={keyword} (14 empty
+		// fields; public parser references agree), while its
+		// actor links use the field spelling above. Page 1
+		// tries the form shape first, then the field shape;
+		// page 2+ pages in the field shape (the form shape
+		// carries no proven page field). MacCMS-conventional
+		// shapes are fallbacks only, and fetchGeneralNewCatalog
+		// title-filters those, so a wrong shape cannot pass a
+		// listing off as search results (season discovery
+		// depends on this search).
 		vodSegments := make([]string, 12)
 		vodSegments[0] = url.PathEscape(query)
 		if page > 1 {
 			vodSegments[8] = strconv.Itoa(page)
 		}
-		return []string{
-			base + "/find/" + strings.Join(segments, "-") + ".html",
-			base + "/vodsearch/" + strings.Join(vodSegments, "-") + ".html",
-			base + "/find.html?wd=" + url.QueryEscape(query) +
-				"&page=" + strconv.Itoa(page),
+		fieldShape := base + "/find/" + strings.Join(segments, "-") + ".html"
+		formShape := base + "/find/" +
+			strings.Join(make([]string, 14), "-") + ".html?wd=" +
+			url.QueryEscape(query)
+		urls := []string{fieldShape, formShape}
+		if page == 1 {
+			urls = []string{formShape, fieldShape}
 		}
+		return append(urls,
+			base+"/vodsearch/"+strings.Join(vodSegments, "-")+".html",
+			base+"/find.html?wd="+url.QueryEscape(query)+
+				"&page="+strconv.Itoa(page),
+		)
 	}
 	area := strings.TrimSpace(filters["area"])
 	if area != "" && !containsString(gimyAreasFor(category), area) {

@@ -3662,9 +3662,10 @@ void main() {
         ],
         'javrate': ['最新更新', '無碼A片', '日本A片', '國產AV', '中文字幕', '無碼破解'],
         'huaduys': ['中文字幕', '無字幕', '國產', '動漫', '歐美'],
-        // Chen 2026-12-22: 最新上傳 plus nine groups only;
-        // subcategories live in 排序與篩選.
-        'xo': ['最新上傳', '按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'],
+        // Chen 2026-12-23: seed is 最新上傳 alone; 按主題
+        // categories chip after harvest, the eight groups and
+        // their subcategories live only in 排序與篩選.
+        'xo': ['最新上傳'],
         // Chen 2026-12-23: catalog itself walled, so chips are
         // 全部 (landing) plus the six site-nav categories.
         'gimyai': ['全部', '電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇'],
@@ -4733,40 +4734,20 @@ void main() {
       // and a picked subcategory maps back to its group chip.
       // Before the harvest the seed row is 最新上傳 plus the
       // nine groups.
+      // Chen 2026-12-23: chips are 最新上傳 plus 按主題
+      // categories only; the eight text-heading groups
+      // never chip, before or after the harvest.
       expect(verificationXoCategories().map((c) => c.name).toList(), [
         '最新上傳',
-        '按主題',
-        '衣著',
-        '身材',
-        '交合',
-        '玩法',
-        '劇情',
-        '角色',
-        '地點',
-        '雜項',
       ]);
       final xoChips = verificationXoCategories(xoGroups);
-      expect(xoChips.map((c) => c.name).toList(), [
-        '最新上傳',
-        '中文字幕',
-        '衣著',
-        '身材',
-        '交合',
-        '玩法',
-        '劇情',
-        '角色',
-        '地點',
-        '雜項',
-      ]);
+      expect(xoChips.map((c) => c.name).toList(), ['最新上傳', '中文字幕']);
       expect(xoChips[1].url, 'https://xojav.tv/categories/chinese-subtitle');
       expect(
-        verificationXoPanelGroups(
-          xoGroups,
-          themeAsChips: true,
-        ).map((g) => g.$1).toList(),
+        verificationXoPanelGroups(xoGroups).map((g) => g.$1).toList(),
         ['衣著', '身材'],
       );
-      expect(verificationResolveCategory(xoChips, '衣著').name, '衣著');
+      expect(verificationResolveCategory(xoChips, '衣著').name, '最新上傳');
       expect(
         verificationXoGroupForOption(xoGroups, xoGroups[1].$2.single),
         '衣著',

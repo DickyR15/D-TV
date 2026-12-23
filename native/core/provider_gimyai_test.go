@@ -176,16 +176,14 @@ func TestGimyCatalogURLs(t *testing.T) {
 		// A stored 地區 from another chip is likewise ignored.
 		{1, "variety", "", map[string]string{"area": "法國"},
 			"https://gimyai.tw/explore/29-----------.html"},
-		// Search shape from the site's own links: page 1 is
-		// the empty page field, page 2+ fills it (Chen iOS
-		// 2026-12-23: explicit-1 canonicalized away and the
-		// WebView search target check never matched).
+		// Search page 1 submits the site form shape (?wd=,
+		// 14 empty fields); page 2+ pages in the actor-link
+		// field shape (page field filled).
 		{1, "", "範例", nil,
-			"https://gimyai.tw/find/-%E7%AF%84%E4%BE%8B------------.html"},
+			"https://gimyai.tw/find/-------------.html?wd=%E7%AF%84%E4%BE%8B"},
 		{2, "", "eb", nil, "https://gimyai.tw/find/-eb---------2---.html"},
-		// A hyphen in the keyword stays one dash field.
 		{1, "", "a-b", nil,
-			"https://gimyai.tw/find/-a%2Db------------.html"},
+			"https://gimyai.tw/find/-------------.html?wd=a-b"},
 	}
 	for _, tc := range cases {
 		urls := generalNewCatalogURLs(sourceGimyAI, tc.page, tc.category,

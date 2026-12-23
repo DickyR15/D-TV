@@ -1797,19 +1797,54 @@ String verificationCleanCardTitle(String raw) => raw
     .replaceFirst(RegExp(r'^(19|20)\d{2}\s*\d{1,4}\s*/\s*\d{1,4}\s*(?=\D)'), '')
     .trim();
 
-bool _verificationPlaceholderCover(String value) {
+bool _verificationPlaceholderCover(String value, {bool tokenScoped = false}) {
   final lower = value.toLowerCase();
-  return lower.startsWith('data:') ||
-      lower.startsWith('blob:') ||
-      lower.contains('placeholder') ||
-      lower.contains('blank') ||
-      lower.contains('loading') ||
-      lower.contains('logo') ||
-      lower.contains('flag') ||
-      lower.contains('spacer') ||
-      lower.contains('transparent') ||
-      lower.contains('1x1') ||
-      lower.endsWith('.svg');
+  if (!tokenScoped) {
+    // Shipped substring rule, exact for every source that
+    // did not report the fused-token poster loss (Jable
+    // device-verified, untouched).
+    return lower.startsWith('data:') ||
+        lower.startsWith('blob:') ||
+        lower.contains('placeholder') ||
+        lower.contains('blank') ||
+        lower.contains('loading') ||
+        lower.contains('logo') ||
+        lower.contains('flag') ||
+        lower.contains('spacer') ||
+        lower.contains('transparent') ||
+        lower.contains('1x1') ||
+        lower.endsWith('.svg');
+  }
+  if (lower.startsWith('data:') || lower.startsWith('blob:')) return true;
+  // Token-scoped markers (round11-B): substring matching
+  // dropped real posters whose hash/file path merely
+  // contained logo/flag/blank inside a longer token
+  // (catalogo.jpg class — the same rule models.dart
+  // isPlaceholderCoverUrl already applies), leaving those
+  // supjav/GetAV cards posterless however well extraction
+  // paired them. A marker counts as its own path token;
+  // the fused no-image spellings stay substring checks.
+  final path = Uri.tryParse(lower)?.path ?? lower;
+  if (path.contains('no-image') ||
+      path.contains('no_image') ||
+      path.contains('noimage') ||
+      path.endsWith('.svg')) {
+    return true;
+  }
+  const markers = {
+    'placeholder',
+    'blank',
+    'loading',
+    'logo',
+    'favicon',
+    'flag',
+    'spacer',
+    'transparent',
+    '1x1',
+  };
+  return path
+      .split(RegExp(r'[/\-_.]'))
+      .any((segment) => markers.contains(segment));
 }
 
 /// Poster candidates from raw img attribute values in priority order
@@ -1821,14 +1856,20 @@ bool _verificationPlaceholderCover(String value) {
 /// `data-src`. Resolved against [baseUrl], deduplicated.
 List<String> verificationCoverCandidates(
   List<String> rawValues,
-  String baseUrl,
-) {
+  String baseUrl, {
+  bool tokenScopedPlaceholder = false,
+}) {
   final base = Uri.tryParse(baseUrl);
   final seen = <String>{};
   final out = <String>[];
   for (final raw in rawValues) {
     var value = raw.replaceAll('&amp;', '&').trim();
-    if (value.isEmpty || _verificationPlaceholderCover(value)) continue;
+    if (value.isEmpty ||
+        _verificationPlaceholderCover(
+          value,
+          tokenScoped: tokenScopedPlaceholder,
+        ))
+      continue;
     // srcset entries arrive as "url 480w, url2 800w". A single
     // address with no whitespace is one URL even when its path
     // or query carries commas (image-CDN transform parameters
@@ -1847,7 +1888,12 @@ List<String> verificationCoverCandidates(
               .map((entry) => entry.trim().split(RegExp(r'\s+')).first);
     for (final entry in entries) {
       value = entry.trim();
-      if (value.isEmpty || _verificationPlaceholderCover(value)) continue;
+      if (value.isEmpty ||
+          _verificationPlaceholderCover(
+            value,
+            tokenScoped: tokenScopedPlaceholder,
+          ))
+        continue;
       if (value.startsWith('//')) value = 'https:$value';
       var resolved = base?.resolve(value).toString() ?? value;
       // Next.js image optimizer (GetAV): the card <img> points at
@@ -1868,7 +1914,11 @@ List<String> verificationCoverCandidates(
       final resolvedUri = Uri.tryParse(resolved);
       if (resolvedUri != null && resolvedUri.path.endsWith('/_next/image')) {
         final inner = (resolvedUri.queryParameters['url'] ?? '').trim();
-        if (inner.isNotEmpty && !_verificationPlaceholderCover(inner)) {
+        if (inner.isNotEmpty &&
+            !_verificationPlaceholderCover(
+              inner,
+              tokenScoped: tokenScopedPlaceholder,
+            )) {
           final unwrapped = inner.startsWith('//')
               ? '${resolvedUri.scheme}:$inner'
               : resolvedUri.resolve(inner).toString();
@@ -1883,7 +1933,11 @@ List<String> verificationCoverCandidates(
         }
       }
       if (!resolved.startsWith('http')) continue;
-      if (_verificationPlaceholderCover(resolved)) continue;
+      if (_verificationPlaceholderCover(
+        resolved,
+        tokenScoped: tokenScopedPlaceholder,
+      ))
+        continue;
       if (seen.add(resolved)) out.add(resolved);
     }
   }
@@ -2756,6 +2810,26 @@ String verificationNextPageUrl(
       fields.add('');
     }
     fields[pageField] = nextPage > 1 ? '$nextPage' : '';
+    // Search submitted via the site form (?wd=) pages in the
+    // field spelling: move the keyword into its dash field
+    // and drop the query, or ?wd= would re-serve page 1.
+    if (gimyai.group(1) == 'find') {
+      while (fields.length < 14) {
+        fields.add('');
+      }
+      final wd = (uri.queryParameters['wd'] ?? '').trim();
+      if (fields[1].isEmpty && wd.isNotEmpty) {
+        fields[1] = Uri.encodeComponent(wd).replaceAll('-', '%2D');
+      }
+      // Uri.replace cannot drop a query outright (an empty
+      // one leaves a trailing '?'), so strip it textually.
+      final paged = uri
+          .replace(path: '/find/${fields.join('-')}.html', query: '')
+          .toString();
+      return paged.endsWith('?')
+          ? paged.substring(0, paged.length - 1)
+          : paged;
+    }
     return uri
         .replace(path: '/${gimyai.group(1)}/${fields.join('-')}.html')
         .toString();
@@ -2810,6 +2884,22 @@ String verificationNextPageUrl(
   final ppnixListing = RegExp(
     r'^(/tw/(?:movie|tv)/[^-]*-[^-]*-[^-]*-)[^-]*(-[^-]*\.html)$',
   ).firstMatch(Uri.decodeFull(uri.path));
+  // ppnix search pages in its own dash fields too
+  // (/tw/search/{keyword}-{page}-{sort}.html, page empty on
+  // page 1, then 0-based like the filter listings).
+  final ppnixSearch = RegExp(
+    r'^(/tw/search/[^-]*-)[^-]*(-[^-]*\.html)$',
+  ).firstMatch(uri.path);
+  if (ppnixSearch != null &&
+      uri.host.toLowerCase().endsWith('ppnix.com')) {
+    return uri
+        .replace(
+          path:
+              '${ppnixSearch.group(1)}${nextPage - 1}'
+              '${ppnixSearch.group(2)}',
+        )
+        .toString();
+  }
   if (ppnixListing != null) {
     return uri
         .replace(
@@ -2890,6 +2980,17 @@ Match? _ppnixListingMatch(Uri uri) {
   return _ppnixListingPath.firstMatch(Uri.decodeFull(uri.path));
 }
 
+/// ppnix search listing: /tw/search/{keyword}-{page}-{sort}.html
+/// (page empty on page 1, then 0-based like the filter
+/// listings). Matched on the raw encoded path: decoding first
+/// would turn a keyword's %2D back into a field separator.
+final _ppnixSearchPath = RegExp(r'^(/tw/search/[^-]*-)(\d*)(-[^-]*\.html)$');
+
+Match? _ppnixSearchMatch(Uri uri) {
+  if (!uri.host.toLowerCase().endsWith('ppnix.com')) return null;
+  return _ppnixSearchPath.firstMatch(uri.path);
+}
+
 /// Page number a listing address names, in whichever shape the site
 /// uses (?page=N, ?from=N, or a trailing /N/ path segment). Null
 /// when the address is a first page with no marker.
@@ -2904,6 +3005,11 @@ int? verificationListingPageNumber(String url) {
   final ppnix = _ppnixListingMatch(uri);
   if (ppnix != null) {
     final field = ppnix.group(2) ?? '';
+    return field.isEmpty ? null : int.parse(field) + 1;
+  }
+  final ppnixSearch = _ppnixSearchMatch(uri);
+  if (ppnixSearch != null) {
+    final field = ppnixSearch.group(2) ?? '';
     return field.isEmpty ? null : int.parse(field) + 1;
   }
   // gimyai explore/find page field (see verificationNextPageUrl).
@@ -3009,6 +3115,18 @@ String verificationListingKey(String url) {
   if (ppnix != null) {
     return '$host${ppnix.group(1)}${ppnix.group(3)}';
   }
+  // ppnix search: keyword + sort are listing identity, the
+  // page field is not. The keyword compares decoded — the
+  // site may canonicalize percent-encoding between the
+  // address asked for and the one served.
+  final ppnixSearch = _ppnixSearchMatch(uri);
+  if (ppnixSearch != null) {
+    var prefix = ppnixSearch.group(1)!;
+    try {
+      prefix = Uri.decodeComponent(prefix);
+    } catch (_) {}
+    return '$host$prefix${ppnixSearch.group(3)}';
+  }
   // gimyai explore/find: the page field rides inside the dash
   // fields; every other field (type/area/sort/year/keyword) is
   // listing identity.
@@ -3030,6 +3148,19 @@ String verificationListingKey(String url) {
       } catch (_) {
         // Keep the raw field; it still compares consistently.
       }
+    }
+    // Search has two spellings of one listing: the site form
+    // /find/-------------.html?wd={keyword} and the actor-link
+    // /find/-{keyword}------------.html. Whichever the site
+    // canonicalizes to, the keyword field carries identity;
+    // keying them apart made the target check reject the
+    // served search page (Chen 2026-12-23).
+    if (gimyai.group(1) == 'find') {
+      while (fields.length < 14) {
+        fields.add('');
+      }
+      final wd = (uri.queryParameters['wd'] ?? '').trim();
+      if (fields[1].isEmpty && wd.isNotEmpty) fields[1] = wd;
     }
     return '$host/${gimyai.group(1)}/${fields.join('-')}';
   }
@@ -4638,9 +4769,10 @@ List<(String, List<HumanVerificationCategory>)> verificationHuaduysFilterGroups(
 }
 
 /// xo's nine poster-category groups in site order. Chen
-/// #2993: the categories under 按主題 are main categories and
-/// chip directly; the other eight groups keep a group chip
-/// plus their subcategories in 排序與篩選.
+/// 2026-12-23: the eight groups （衣著…雜項） are plain text
+/// headings on the site, not links — they never chip; their
+/// subcategories live only in 排序與篩選. Chips are only
+/// 最新上傳 plus the harvested 按主題 categories.
 const verificationXoGroupNames = [
   '按主題',
   '衣著',
@@ -4653,9 +4785,8 @@ const verificationXoGroupNames = [
   '雜項',
 ];
 
-/// The eight xo groups that stay group chip + panel (Chen
-/// #2993); 按主題 itself no longer chips once its categories
-/// have been harvested.
+/// The eight xo groups that live only in 排序與篩選 (Chen
+/// 2026-12-23): text headings on the site, never chips.
 const verificationXoPanelGroupNames = [
   '衣著',
   '身材',
@@ -4667,56 +4798,39 @@ const verificationXoPanelGroupNames = [
   '雜項',
 ];
 
-/// xo chip row (Chen #2993): 最新上傳 landing, then the
+/// xo chip row (Chen 2026-12-23): 最新上傳 landing plus the
 /// harvested 按主題 categories in site order — real listing
-/// addresses, tapping one loads that catalog — then the eight
-/// panel groups. Group chips have no listing address of
-/// their own — tapping one loads its first subcategory's
-/// listing under the group chip (Chen 2026-12-22:
-/// 點大類要有作品； verificationXoGroupListing), and the
-/// rest of its subcategories live in 排序與篩選. Before the index harvest (or when it yields no
-/// 按主題 categories) [groups] carries none, and the seed row
-/// （最新上傳 plus the nine groups) stays so the panel remains
-/// reachable exactly as before.
+/// addresses, tapping one loads that catalog. The eight
+/// text-heading groups never chip, before or after the
+/// harvest; their 111 subcategories are pickable only in
+/// 排序與篩選 (the sort entry is always on the chip row).
+/// Before the index harvest the row is 最新上傳 alone and
+/// the 按主題 chips join when the harvest lands. A theme
+/// entry named like a group heading or 最新上傳， or without
+/// a listing address, never chips.
 List<HumanVerificationCategory> verificationXoCategories([
   List<(String, List<HumanVerificationCategory>)> groups = const [],
 ]) {
-  final theme = [
-    for (final (group, options) in groups)
-      if (group == '按主題') ...options,
-  ];
-  if (theme.isEmpty) {
-    return [
-      const HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
-      for (final group in verificationXoGroupNames)
-        HumanVerificationCategory(group, ''),
-    ];
-  }
   final seen = <String>{'最新上傳', ...verificationXoGroupNames};
   return [
     const HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
-    for (final category in theme)
-      if (category.url.isNotEmpty && seen.add(category.name)) category,
-    for (final group in verificationXoPanelGroupNames)
-      HumanVerificationCategory(group, ''),
+    for (final (group, options) in groups)
+      if (group == '按主題')
+        for (final category in options)
+          if (category.url.isNotEmpty && seen.add(category.name)) category,
   ];
 }
 
-/// xo 排序與篩選 panel groups (Chen #2993): once the 按主題
-/// categories chip directly they leave the panel — only
-/// subcategories live there, i.e. the other eight groups.
-/// While the seed row is still on screen (no 按主題 harvest
-/// yet) the panel keeps every harvested group, 按主題
-/// included, so nothing becomes unreachable.
+/// xo 排序與篩選 panel groups (Chen 2026-12-23): exactly
+/// the eight text-heading groups and their subcategories.
+/// 按主題 categories chip, so they never enter the panel,
+/// harvested or not.
 List<(String, List<HumanVerificationCategory>)> verificationXoPanelGroups(
-  List<(String, List<HumanVerificationCategory>)> groups, {
-  required bool themeAsChips,
-}) => themeAsChips
-    ? [
-        for (final entry in groups)
-          if (entry.$1 != '按主題') entry,
-      ]
-    : groups;
+  List<(String, List<HumanVerificationCategory>)> groups,
+) => [
+  for (final entry in groups)
+    if (verificationXoPanelGroupNames.contains(entry.$1)) entry,
+];
 
 /// Bounded xo index harvest (Chen: 點分組/排序與篩選卡住）.
 /// The panel must open immediately and fill in when the harvest
@@ -4900,31 +5014,19 @@ List<HumanVerificationCategory> _verificationXoPanelOptionsWithSeed(
 }
 
 /// xo seed panel: the eight subcategory groups from Chen's
-/// screenshot (plus the 按主題 heading while the seed chip row
-/// is on screen, its options still harvest-only). Shown the
-/// instant a group chip / the 排序與篩選 button is tapped,
+/// list (111 subcategories, xo.txt). Shown the instant the
+/// 排序與篩選 entry is tapped,
 /// before/without a harvest, so the panel opens immediately
 /// with real, pickable subcategories instead of an empty
 /// sheet; the bounded harvest then upgrades provisional
 /// search addresses to the site's category slugs in place.
 List<(String, List<HumanVerificationCategory>)> verificationXoSeedPanelGroups({
   String? onlyGroup,
-  bool themeAsChips = true,
-}) {
-  final names = themeAsChips
-      ? verificationXoPanelGroupNames
-      : verificationXoGroupNames;
-  return [
-    for (final group in names)
-      if (onlyGroup == null || group == onlyGroup)
-        (
-          group,
-          group == '按主題'
-              ? const <HumanVerificationCategory>[]
-              : _verificationXoPanelOptionsWithSeed(group, const []),
-        ),
-  ];
-}
+}) => [
+  for (final group in verificationXoPanelGroupNames)
+    if (onlyGroup == null || group == onlyGroup)
+      (group, _verificationXoPanelOptionsWithSeed(group, const [])),
+];
 
 /// True when every one of the eight subcategory groups carries
 /// harvested (non-provisional) options for all its seed
@@ -4989,28 +5091,20 @@ List<(String, List<HumanVerificationCategory>)>
 verificationXoVisiblePanelGroups(
   List<(String, List<HumanVerificationCategory>)> groups, {
   String? onlyGroup,
-  required bool themeAsChips,
 }) {
   final harvested = {
-    for (final entry in verificationXoPanelGroups(
-      groups,
-      themeAsChips: themeAsChips,
-    ))
-      entry.$1: entry.$2,
+    for (final entry in verificationXoPanelGroups(groups)) entry.$1: entry.$2,
   };
   return [
-    for (final (group, seed) in verificationXoSeedPanelGroups(
+    for (final (group, _) in verificationXoSeedPanelGroups(
       onlyGroup: onlyGroup,
-      themeAsChips: themeAsChips,
     ))
       (
         group,
-        group == '按主題'
-            ? (harvested[group] ?? seed)
-            : _verificationXoPanelOptionsWithSeed(
-                group,
-                harvested[group] ?? const [],
-              ),
+        _verificationXoPanelOptionsWithSeed(
+          group,
+          harvested[group] ?? const [],
+        ),
       ),
   ];
 }
@@ -5024,8 +5118,8 @@ List<(String, List<HumanVerificationCategory>)> _xoFilterGroupsCache = const [];
 @visibleForTesting
 void debugClearXoFilterGroupsCache() => _xoFilterGroupsCache = const [];
 
-/// Which xo group a picked subcategory belongs to, for keeping
-/// the group chip selected while its listing is on screen.
+/// Which xo panel group a picked subcategory belongs to
+/// (provisional-pick re-resolution after the harvest).
 String? verificationXoGroupForOption(
   List<(String, List<HumanVerificationCategory>)> groups,
   HumanVerificationCategory picked,
@@ -5034,29 +5128,6 @@ String? verificationXoGroupForOption(
     if (options.any((o) => o.name == picked.name && o.url == picked.url)) {
       return group;
     }
-  }
-  return null;
-}
-
-/// Listing a tapped xo group chip loads (Chen 2026-12-22:
-/// 點大類要有作品）. The eight groups have no listing address
-/// of their own on the site — only their subcategories do —
-/// so the chip loads the group's first subcategory listing
-/// (harvested slug when known, seed search otherwise) under
-/// the selected group chip; every other subcategory stays
-/// pickable in 排序與篩選. Null only for 按主題 before its
-/// harvest, whose caller falls back to the landing listing.
-HumanVerificationCategory? verificationXoGroupListing(
-  List<(String, List<HumanVerificationCategory>)> groups,
-  String group,
-) {
-  final visible = verificationXoVisiblePanelGroups(
-    groups,
-    onlyGroup: group,
-    themeAsChips: group != '按主題',
-  );
-  for (final (name, options) in visible) {
-    if (name == group && options.isNotEmpty) return options.first;
   }
   return null;
 }
@@ -5513,13 +5584,11 @@ HumanVerificationCategory verificationResolveCategory(
   String selectedName,
 ) {
   for (final category in categories) {
-    // xo's group chips （衣著…雜項， plus the seed 按主題 before
-    // its categories harvest, Chen #2993) are real chips even
-    // though the same names are group headings (never chips)
-    // on every other source's harvest.
+    // xo's eight group headings never chip (Chen
+    // 2026-12-23), so a stored group selection falls through
+    // to the latest listing below like any stale heading.
     if (category.name == selectedName &&
-        (!verificationIsNonCategoryLabel(category.name) ||
-            verificationXoGroupNames.contains(category.name))) {
+        !verificationIsNonCategoryLabel(category.name)) {
       return category;
     }
   }
@@ -6617,6 +6686,26 @@ bool verificationGetavPosterWait({
     withCover * 20 < itemCount * 19 &&
     waits < 6;
 
+/// supjav catalog poster wait (round11-B: 部分海報無法
+/// 顯示）: supjav had no equivalent of the GetAV wait, so
+/// the first extraction that read cards froze the grid
+/// while lazy posters below the fold had neither loaded
+/// (capture misses them) nor resolved their data-src in
+/// the unscrolled hidden WebView. A grid with more than a
+/// tenth of its posters missing waits a bounded number of
+/// extra polls, scrolling to wake lazy loading, then
+/// enters as-is. Jable acceptance stays untouched.
+bool verificationSupjavPosterWait({
+  required String sourceId,
+  required int itemCount,
+  required int withCover,
+  required int waits,
+}) =>
+    sourceId == 'supjav' &&
+    itemCount >= 3 &&
+    withCover * 10 < itemCount * 9 &&
+    waits < 6;
+
 /// Identity of one extracted catalog page for stability
 /// judging: every work address plus how many carry a poster,
 /// so a grid still streaming cards or RSC posters in reads
@@ -7137,12 +7226,17 @@ const verificationJavrateHoldPolls = 20;
 /// with the held DOM address kept as last resort and
 /// navigate+activation still the fetch fallback. Without
 /// a player line the full hold is unchanged.
-// 3 polls (~1s + extractions): a bound capture landing
-// right after activation still wins, but the verified
-// fetch-first signed chain no longer waits ~2s+ of polls
-// for a capture that usually never replaces the DOM
-// address (Chen 2026-12-23: still ~20s to play).
-const verificationJavrateHoldGracePolls = 3;
+// 1 poll (Chen 2026-12-23, still ~16s to play): the
+// player line is already collected from this title's
+// detail page and authorized for this play, and its
+// fetch-first signed playlist is bound to that line —
+// waiting further polls for a bound capture that usually
+// never replaces the DOM address only delays the same
+// resolve. A bound capture landing inside the first poll
+// still wins exactly as before; without a player line the
+// full 20-poll hold is unchanged, and navigate+activation
+// remains the fallback when fetch-parse names no stream.
+const verificationJavrateHoldGracePolls = 1;
 
 bool verificationJavrateHoldEarlyResolve({
   required String sourceId,
@@ -7202,8 +7296,12 @@ bool verificationJavrateDetailCollectDone({
     sourceId == 'javrate' &&
     hasPlayerLine &&
     !holdPending &&
-    effectivePolls >= 3 &&
-    stablePolls >= 2 &&
+    // One stable poll on a settled detail page: the player
+    // line (the verified chain) is already collected, and
+    // further polls only hunt fallback lines a settled page
+    // is no longer producing (Chen 2026-12-23, ~16s parse).
+    effectivePolls >= 2 &&
+    stablePolls >= 1 &&
     settledPolls > 0;
 
 /// Cap on waiting for a resolve navigation's load future
@@ -7227,9 +7325,8 @@ int? verificationResolveLoadCapMs(String sourceId, String stage) {
 /// WebView address every 150ms instead of 500ms, with the
 /// attempt cap scaled so the total window (~8s) is the
 /// same; landing is only detected sooner.
-({int delayMs, int attempts}) verificationReturnToSourcePoll(
-  String sourceId,
-) => sourceId == 'javrate'
+({int delayMs, int attempts}) verificationReturnToSourcePoll(String sourceId) =>
+    sourceId == 'javrate'
     ? (delayMs: 150, attempts: 54)
     : (delayMs: 500, attempts: 16);
 
@@ -7247,10 +7344,45 @@ List<String> verificationJavrateProbeCandidates({
   required bool renewable,
   required String url,
   required String propagated,
+  // A previous play on this stream/referer host pair proved
+  // only the propagated form answers: probe it first even
+  // without renewal, skipping the known-403 bare request.
+  // The bare form stays the 401/403 fallback, so the
+  // acceptance set is unchanged.
+  bool propagatedFirst = false,
 }) {
   if (propagated == url) return [url];
-  return renewable ? [propagated, url] : [url, propagated];
+  return renewable || propagatedFirst ? [propagated, url] : [url, propagated];
 }
+
+/// Probe header-shape order: the shape that proved playable
+/// for this stream/referer host pair on an earlier play goes
+/// first, the rest keep their shipped order. Same shapes,
+/// same acceptance set — only the wasted failed variants
+/// ahead of the winner are skipped on later plays (Chen
+/// 2026-12-23, ~16s parse; each failed variant costs a
+/// playlist+segment round-trip). An out-of-range cached
+/// index (shape list changed) is ignored.
+List<int> verificationJavrateProbeVariantOrder(int count, int? cached) => [
+  if (cached != null && cached >= 0 && cached < count) cached,
+  for (var i = 0; i < count; i++)
+    if (i != cached) i,
+];
+
+/// Winning javrate probe shape per stream/referer host pair
+/// this session (header-variant index + whether only the
+/// query-propagated segment form answered). Hosts only —
+/// never an address, token or header value. Memory only;
+/// a wrong entry costs at most the old probe order, since
+/// every shape still probes as fallback.
+final _javrateProbeShapeCache = <String, ({int variant, bool propagated})>{};
+
+@visibleForTesting
+void debugClearJavrateProbeShapeCache() => _javrateProbeShapeCache.clear();
+
+String _javrateProbeShapeKey(String stream, String referer) =>
+    '${Uri.tryParse(stream)?.host.toLowerCase() ?? ''}|'
+    '${Uri.tryParse(referer)?.host.toLowerCase() ?? ''}';
 
 /// javrate player line resolves navigate-first, like supjav's
 /// SERVER line: the playable (session-bound) stream is only
@@ -8505,6 +8637,80 @@ const verificationSupjavLineBudgetMs = 20000;
 const verificationSupjavResolveBudgetMs = 110000;
 const verificationSupjavDetailBudgetMs = 50000;
 const verificationSupjavChallengeBudgetMs = 90000;
+
+/// Whole-play wall clock for one supjav resolve, detail
+/// collection included (round11-B, Chen: 播放反覆迴圈
+/// 「正在解析播放串流」). Code audit: no stage loops
+/// forever — every stage is individually bounded — but the
+/// bounds stacked: detail 50s, then up to 18 queued lines
+/// (every SERVER in ?c=/provider/?l= shapes plus ambient
+/// lines) inside a 110s resolve budget that was only
+/// checked between lines, each line re-running
+/// navigate/fetch/same-origin, and every line that revealed
+/// a challenge extending itself another 90s. The status
+/// never changed, so minutes of bounded retries read as an
+/// endless loop. Now one total deadline governs the play:
+/// a line's budget is whatever total time remains, the
+/// human-verification extension is granted once per play
+/// across detail and provider stages, a SERVER whose
+/// provider page landed and produced no stream is not
+/// retried through its equivalent jump shapes, and the
+/// status names the SERVER being tried. Exhausting the
+/// total fails formally; it never spins past it.
+const verificationSupjavTotalBudgetMs = 120000;
+
+/// Lines tried per SERVER before its remaining shapes are
+/// skipped: ?c= jump, provider page, ?l= declaration is the
+/// whole chain; a fourth line for one server is an
+/// equivalent retry, not a new route.
+const verificationSupjavMaxLinesPerServer = 3;
+
+/// Milliseconds of the whole-play budget still available:
+/// the total cap, plus the one human-verification
+/// extension when it was granted, minus elapsed. Zero or
+/// less means the play is done and must fail formally.
+int verificationSupjavTotalRemainingMs({
+  required int elapsedMs,
+  required bool challengeExtensionGranted,
+  int totalBudgetMs = verificationSupjavTotalBudgetMs,
+  int challengeBudgetMs = verificationSupjavChallengeBudgetMs,
+}) =>
+    totalBudgetMs +
+    (challengeExtensionGranted ? challengeBudgetMs : 0) -
+    elapsedMs;
+
+/// Whether one queued supjav line is skipped without
+/// spending budget: its SERVER already tried the whole
+/// chain, or its provider page already landed and produced
+/// no stream (the remaining jump shapes name that same
+/// provider page, so retrying them is the loop Chen saw).
+/// A nested result is the chain advancing, never a skip
+/// reason; a challenge keeps the line eligible because the
+/// user completing verification can still unlock it.
+/// Ambient lines (no SERVER) are never skipped here — the
+/// total deadline bounds them.
+bool verificationSupjavLineSkipped({
+  required String server,
+  required int linesTriedForServer,
+  required bool providerLandedNoStream,
+}) {
+  if (server.trim().isEmpty) return false;
+  if (providerLandedNoStream) return true;
+  return linesTriedForServer >= verificationSupjavMaxLinesPerServer;
+}
+
+/// Whether a finished line proves its SERVER's provider
+/// page landed and produced no stream: landed, and the
+/// result is a plain no-stream/timeout — not nested (chain
+/// advancing), not challenge (user can still unlock), not
+/// hijack/redirect (the provider never really landed).
+bool verificationSupjavProviderLandedNoStream({
+  required bool providerLanded,
+  required String result,
+}) =>
+    providerLanded &&
+    const {'timeout', 'line-timeout', 'no-stream'}.contains(result);
+
 // Navigate is the stage that can actually succeed on a
 // provider page (land + play-icon + stream capture), so it
 // gets most of the line budget; fetch-parse is a bounded
@@ -9678,10 +9884,19 @@ const _extractCardsJs = r"""
   };
   const coverRaws = (root) => {
     const raws = [];
+    // Jable extraction is device-verified and untouched:
+    // the round11-B shapes below never run on its host.
+    const jableHost = /(^|\.)jable\.tv$/i.test(location.hostname);
     const lazyAttrs = ['data-src','data-lazy-src','data-original',
       'data-lazyload','data-lazy','data-echo','data-bg','data-background',
       'data-poster','data-cover','data-thumb','data-image','poster',
-      'data-background-image','data-srcset'];
+      'data-background-image','data-srcset',
+      // Remaining lazy shapes (round11-B supjav/GetAV
+      // posterless cards): srcset/original variants and
+      // full-size names other themes use for the same slot.
+      ...(jableHost ? [] : ['data-lazy-srcset','data-original-src',
+        'data-img','data-full','data-full-src','data-large','data-hd',
+        'data-thumbnail'])];
     const imgEls = root.matches && root.matches('img, source, video')
       ? [root, ...root.querySelectorAll('img, source, video')]
       : [...root.querySelectorAll('img, source, video')];
@@ -9689,7 +9904,8 @@ const _extractCardsJs = r"""
       for (const attr of [...lazyAttrs, 'srcset', 'src']) {
         const v = img.getAttribute(attr);
         if (!v) continue;
-        if (attr === 'srcset' || attr === 'data-srcset') {
+        if (attr === 'srcset' || attr === 'data-srcset' ||
+            attr === 'data-lazy-srcset') {
           // Largest candidate first: Dart takes the first
           // usable cover, and the smallest srcset entry is a
           // blurry thumb (GetAV covers only partly readable).
@@ -9744,6 +9960,34 @@ const _extractCardsJs = r"""
       const style = el.getAttribute('style') || '';
       const bg = style.match(/url\(\s*['"]?([^'")]+)['"]?\s*\)/i);
       if (bg) raws.push(bg[1]);
+    }
+    // <noscript> poster (round11-B): with JS on, the
+    // noscript <img> is inert text, never a DOM image, so
+    // themes that park the real poster there read coverless.
+    // Parse its markup text for the same lazy/src shapes.
+    if (!jableHost && root.querySelectorAll) {
+      for (const ns of root.querySelectorAll('noscript')) {
+        const html = ns.textContent || '';
+        const re = /(?:data-src|data-original|data-lazy-src|src)\s*=\s*["']([^"']+)["']/gi;
+        let m;
+        while ((m = re.exec(html)) !== null) raws.push(m[1]);
+      }
+    }
+    // CSS-class background poster: no inline style and no
+    // <img>, the cover rides a stylesheet background on the
+    // card box. Computed style is the only read; bounded to
+    // the first few box elements and only when nothing else
+    // named a cover, so the common path pays nothing.
+    if (!jableHost && raws.length === 0 && root.querySelectorAll) {
+      const els = [root,
+        ...root.querySelectorAll('a, div, span')].slice(0, 8);
+      for (const el of els) {
+        try {
+          const bg = getComputedStyle(el).backgroundImage || '';
+          const m = bg.match(/url\(\s*['"]?([^'")]+)['"]?\s*\)/i);
+          if (m) raws.push(m[1]);
+        } catch (e) {}
+      }
     }
     return raws.slice(0, 16);
   };
@@ -10196,6 +10440,78 @@ const _extractCardsJs = r"""
   // variants with a dropped or added prefix segment); Dart
   // still drops placeholders/logos and identity-mismatched
   // covers.
+  // Rendered-poster capture (Chen iOS 2026-12-23 GetAV
+  // 無碼海報依舊看不到； round11-B supjav 部分海報無法
+  // 顯示）: pairing/extraction can succeed and the address
+  // still never display, because the cover is challenged
+  // when re-downloaded natively outside this WebView's
+  // session/fingerprint (hotlink protection). The image
+  // the site itself rendered for this card is already
+  // here: capture this card's own loaded <img> as a
+  // bounded JPEG thumbnail and ride it on the card; Dart
+  // drops identical captures claimed by distinct works
+  // （寧缺勿錯圖）. The poster <img> is not always inside
+  // the work anchor — split poster/title cards and
+  // overlay-anchor themes park it as a container sibling —
+  // so an image inside this card's container (which by
+  // construction holds no other work link) whose own
+  // anchor is absent or this same work also counts, the
+  // largest eligible image winning. A tainted canvas
+  // (cross-origin without CORS), an unloaded lazy image,
+  // or a placeholder simply captures nothing and the
+  // address path stands.
+  let capturedPosters = 0;
+  if (/(^|\.)(getav\.net|supjav\.(com|blog))$/i.test(location.hostname)) {
+    try {
+      const ownImgByUrl = new Map();
+      document.querySelectorAll('a[href]').forEach(a => {
+        if (!workPath(a.href)) return;
+        const box = containerOf(a);
+        const candidates = [...box.querySelectorAll('img')].filter(im => {
+          const link = im.closest('a[href]');
+          return !link || link.href === a.href;
+        });
+        if (candidates.length === 0) return;
+        candidates.sort((x, y) =>
+          ((y.naturalWidth || 0) * (y.naturalHeight || 0)) -
+          ((x.naturalWidth || 0) * (x.naturalHeight || 0)));
+        const img = candidates[0];
+        const key = a.href.split('#')[0].replace(/\/$/, '');
+        const prev = ownImgByUrl.get(key);
+        if (!prev ||
+            (img.naturalWidth || 0) > (prev.naturalWidth || 0)) {
+          ownImgByUrl.set(key, img);
+        }
+      });
+      const canvas = document.createElement('canvas');
+      const ctx2d = canvas.getContext('2d');
+      for (const card of cardsOut) {
+        const img = ownImgByUrl.get(
+          card.url.split('#')[0].replace(/\/$/, ''));
+        if (!img || !ctx2d) continue;
+        const nw = img.naturalWidth || 0;
+        const nh = img.naturalHeight || 0;
+        if (nw < 80 || nh < 45) continue;
+        const src = (img.currentSrc || img.src || '').toLowerCase();
+        if (!src || src.startsWith('data:') || src.startsWith('blob:') ||
+            /(^|[\/_.-])(placeholder|blank|loading|logo|spacer|transparent|1x1)([\/_.-]|$)|\.svg(\?|#|$)/
+              .test(src)) continue;
+        try {
+          const scale = Math.min(1, 360 / nw);
+          canvas.width = Math.max(1, Math.round(nw * scale));
+          canvas.height = Math.max(1, Math.round(nh * scale));
+          ctx2d.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+          const comma = dataUrl.indexOf(',');
+          if (comma < 0) continue;
+          const data = dataUrl.slice(comma + 1);
+          if (data.length < 1400 || data.length > 160000) continue;
+          card.coverData = data;
+          capturedPosters++;
+        } catch (e) { /* tainted canvas: address path stands */ }
+      }
+    } catch (e) { capturedPosters = 0; }
+  }
   let posterDiag = null;
   if (/(^|\.)getav\.net$/i.test(location.hostname)) {
     try {
@@ -10300,7 +10616,13 @@ const _extractCardsJs = r"""
       // rows: the bare "localImg":"…" shape paired the
       // censored grid while those rows collected no image at
       // all (Chen 2026-12-23 FC2PPV-class posterless works).
-      const imgRe = /"(?:localImg|local_img|localImage)"\s*:\s*(?:\[\s*)?(?:\{\s*"(?:url|src|path)"\s*:\s*)?"([^"]+)"/gi;
+      // Object values whose url/src/path is not the first
+      // key ({"width":…,"url":…} / {"image":{"url":…}})
+      // missed the old first-key shape and stayed
+      // posterless (round11-B 無碼剩餘形狀）: allow bounded
+      // sibling fields before the address key, never
+      // crossing the object's own close brace.
+      const imgRe = /"(?:localImg|local_img|localImage|localCover|localPoster|localThumb|localImageUrl|local_img_url)"\s*:\s*(?:\[\s*)?(?:(?:\{(?:[^{}]|\{[^{}]*\}){0,160}?|\{[^{}]{0,80}?\{(?:[^{}]|\{[^{}]*\}){0,160}?)"(?:url|src|path)"\s*:\s*)?"([^"]+)"/gi;
       while ((im = imgRe.exec(text)) !== null) {
         const cover = resolveCover(im[1]);
         if (cover) imgs.push({cover: cover, pos: im.index});
@@ -10318,7 +10640,7 @@ const _extractCardsJs = r"""
       // plural arrays) and array/object values ride the same
       // site-hosted rows; collect them under the same strict
       // pairing rule below.
-      const altRe = /"(?:img|image|cover|poster|thumbnail|thumb|coverImg|coverImage|imageUrl|posterUrl|thumbUrl|imgUrl|cover_url|image_url|poster_url|thumb_url|mainImage|mainImg|images|covers|posters|thumbnails)"\s*:\s*(?:\[\s*)?(?:\{\s*"(?:url|src|path)"\s*:\s*)?"([^"]+)"/gi;
+      const altRe = /"(?:img|image|cover|poster|thumbnail|thumb|coverImg|coverImage|imageUrl|posterUrl|thumbUrl|imgUrl|cover_url|image_url|poster_url|thumb_url|mainImage|mainImg|images|covers|posters|thumbnails|posterImage|cover_image|thumbnailUrl|thumbImage|imagePath|coverPath|posterPath|imgPath|picture|backdrop|verticalCover|horizontalCover)"\s*:\s*(?:\[\s*)?(?:(?:\{(?:[^{}]|\{[^{}]*\}){0,160}?|\{[^{}]{0,80}?\{(?:[^{}]|\{[^{}]*\}){0,160}?)"(?:url|src|path)"\s*:\s*)?"([^"]+)"/gi;
       while ((im = altRe.exec(text)) !== null) {
         const raw = im[1].trim();
         const lower = raw.toLowerCase();
@@ -10458,7 +10780,7 @@ const _extractCardsJs = r"""
       // localImg behind first-wins, and Dart then dropped
       // the placeholder, leaving the card posterless.
       const placeholderCover = (cover) =>
-        /placeholder|blank|loading|logo|spacer|transparent|1x1|\.svg(\?|#|$)/i
+        /(^|[\/_.\-])(placeholder|blank|loading|logo|spacer|transparent|1x1)([\/_.\-]|$)|\.svg(\?|#|$)/i
           .test(cover);
       const bindStruct = (slug, cover) => {
         if (placeholderCover(cover)) return false;
@@ -10579,61 +10901,6 @@ const _extractCardsJs = r"""
           }
         }
       }
-      // Rendered-poster capture (Chen iOS 2026-12-23: 無碼
-      // 海報依舊看不到）: pairing can succeed and the address
-      // still never display, because the site-hosted cover
-      // is challenged when re-downloaded natively outside
-      // this WebView's session/fingerprint. The image the
-      // site itself rendered for this card is already here:
-      // capture this card's own loaded <img> (same-work
-      // anchor only, never a neighbour's) as a bounded JPEG
-      // thumbnail and ride it on the card; Dart drops
-      // identical captures claimed by distinct works
-      // （寧缺勿錯圖）. A tainted canvas (cross-origin without
-      // CORS), an unloaded lazy image, or a placeholder
-      // simply captures nothing and the address path stands.
-      let captured = 0;
-      try {
-        const ownImgByUrl = new Map();
-        document.querySelectorAll('a[href]').forEach(a => {
-          if (!workPath(a.href)) return;
-          const img = a.querySelector('img');
-          if (!img) return;
-          const key = a.href.split('#')[0].replace(/\/$/, '');
-          const prev = ownImgByUrl.get(key);
-          if (!prev ||
-              (img.naturalWidth || 0) > (prev.naturalWidth || 0)) {
-            ownImgByUrl.set(key, img);
-          }
-        });
-        const canvas = document.createElement('canvas');
-        const ctx2d = canvas.getContext('2d');
-        for (const card of cardsOut) {
-          const img = ownImgByUrl.get(
-            card.url.split('#')[0].replace(/\/$/, ''));
-          if (!img || !ctx2d) continue;
-          const nw = img.naturalWidth || 0;
-          const nh = img.naturalHeight || 0;
-          if (nw < 80 || nh < 45) continue;
-          const src = (img.currentSrc || img.src || '').toLowerCase();
-          if (!src || src.startsWith('data:') || src.startsWith('blob:') ||
-              /placeholder|blank|loading|logo|spacer|transparent|1x1|\.svg(\?|#|$)/
-                .test(src)) continue;
-          try {
-            const scale = Math.min(1, 360 / nw);
-            canvas.width = Math.max(1, Math.round(nw * scale));
-            canvas.height = Math.max(1, Math.round(nh * scale));
-            ctx2d.drawImage(img, 0, 0, canvas.width, canvas.height);
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-            const comma = dataUrl.indexOf(',');
-            if (comma < 0) continue;
-            const data = dataUrl.slice(comma + 1);
-            if (data.length < 1400 || data.length > 160000) continue;
-            card.coverData = data;
-            captured++;
-          } catch (e) { /* tainted canvas: address path stands */ }
-        }
-      } catch (e) { captured = 0; }
       // Discriminator ladder for Chen's log: localImgs=0 is
       // an RSC shape/timing miss, ids=0 with localImgs>0 is
       // a slug-shape miss, bySlug=0 with both present is a
@@ -10649,11 +10916,13 @@ const _extractCardsJs = r"""
         struct: structPaired.size,
         ambig: ambiguous, fallback: fallbackBound,
         stitched: stitched ? 1 : 0,
-        matched: matched, captured: captured, cards: cardsOut.length,
+        matched: matched, captured: capturedPosters, cards: cardsOut.length,
       };
     } catch (e) {
       posterDiag = {error: String((e && e.name) || 'error')};
     }
+  } else if (/(^|\.)supjav\.(com|blog)$/i.test(location.hostname)) {
+    posterDiag = {captured: capturedPosters, cards: cardsOut.length};
   }
   return JSON.stringify({
     // A rendered catalog with readable works is not a challenge
@@ -11816,20 +12085,44 @@ bool verificationExtractionMatchesTarget(
   return true;
 }
 
-/// True for a gimyai search listing (/find/-{keyword}…), as
-/// opposed to a category listing (/explore/…). Search results
-/// obey different acceptance rules below: a keyword may
+/// True for a gimyai search listing (either spelling:
+/// /find/-{keyword}… or the site form
+/// /find/-------------.html?wd={keyword}), as opposed to a
+/// category listing (/explore/…). Search results obey
+/// different acceptance rules below: a keyword may
 /// legitimately match one or two works, or none.
 bool verificationIsGimyaiSearchUrl(String url) {
   final uri = Uri.tryParse(url.trim());
   return uri != null &&
       uri.host.toLowerCase().endsWith('gimyai.tw') &&
-      uri.path.startsWith('/find/-');
+      uri.path.startsWith('/find/') &&
+      (uri.path.startsWith('/find/-') ||
+          (uri.queryParameters['wd'] ?? '').trim().isNotEmpty);
 }
 
-enum VerificationGimyaiSearchDecision { wait, accept, empty }
+/// True for a ppnix search listing
+/// (/tw/search/{keyword}--.html), as opposed to the
+/// 電影/電視劇 filter listings.
+bool verificationIsPpnixSearchUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  return uri != null && _ppnixSearchMatch(uri) != null;
+}
 
-/// Whether a matched gimyai search extraction may settle.
+/// Whether [url] is a search listing of [config]'s source
+/// whose sparse/zero results are a real search outcome, not
+/// a sparse category to reject (gimyai/ppnix).
+bool verificationIsSearchListingUrl(
+  HumanVerificationConfig config,
+  String url,
+) => switch (config.sourceId) {
+  'gimyai' => verificationIsGimyaiSearchUrl(url),
+  'ppnix' => verificationIsPpnixSearchUrl(url),
+  _ => false,
+};
+
+enum VerificationSearchDecision { wait, accept, empty }
+
+/// Whether a matched search extraction (gimyai/ppnix) may settle.
 /// [matchedPolls] counts only extractions of the search page
 /// itself (target matched), never the polls spent waiting for
 /// navigation/canonicalization to land — the category sparse
@@ -11842,20 +12135,20 @@ enum VerificationGimyaiSearchDecision { wait, accept, empty }
 /// a bounded settle); zero works wait a bounded matched-poll
 /// budget for late rendering, then settle as an empty search
 /// — never as the previous category restored.
-VerificationGimyaiSearchDecision verificationGimyaiSearchDecision({
+VerificationSearchDecision verificationSearchDecision({
   required int itemCount,
   required int matchedPolls,
   required int stablePolls,
 }) {
-  if (itemCount >= 3) return VerificationGimyaiSearchDecision.accept;
+  if (itemCount >= 3) return VerificationSearchDecision.accept;
   if (itemCount > 0) {
     return stablePolls >= 2 || matchedPolls >= 6
-        ? VerificationGimyaiSearchDecision.accept
-        : VerificationGimyaiSearchDecision.wait;
+        ? VerificationSearchDecision.accept
+        : VerificationSearchDecision.wait;
   }
   return matchedPolls >= 12
-      ? VerificationGimyaiSearchDecision.empty
-      : VerificationGimyaiSearchDecision.wait;
+      ? VerificationSearchDecision.empty
+      : VerificationSearchDecision.wait;
 }
 
 /// True when a native detail failure is the site's browser
@@ -12641,10 +12934,9 @@ VerificationWebDetail? verificationSupjavWebDetail(
   final serverCount = data['serverCount'] is num
       ? (data['serverCount'] as num).toInt()
       : 0;
-  String cleanTitle(Object? raw) =>
-      _gimyClean(raw)
-          .replaceAll(RegExp(r'\s*[-|]\s*(?:SupJav|supjav\.com).*$'), '')
-          .trim();
+  String cleanTitle(Object? raw) => _gimyClean(
+    raw,
+  ).replaceAll(RegExp(r'\s*[-|]\s*(?:SupJav|supjav\.com).*$'), '').trim();
   var title = cleanTitle(data['ogTitle']);
   if (title.isEmpty) title = cleanTitle(data['h1Title']);
   if (title.isEmpty && serverCount > 0) {
@@ -13289,6 +13581,14 @@ class _HumanVerificationCatalogViewState
   int _lineLoadStartedAtMs = 0;
   bool _lineLanded = false;
   String _lineProviderUrl = '';
+  // supjav whole-play bound (round11-B): the human-
+  // verification extension is granted once per play across
+  // detail and provider stages, and whether the current
+  // line's provider page actually landed (a landed page
+  // with no stream exhausts its SERVER's equivalent jump
+  // shapes instead of retrying them).
+  bool _supjavChallengeExtensionGranted = false;
+  bool _lineProviderLanded = false;
   // Per-play identity: the generation comes from the GLOBAL
   // monotonic counter (verificationNextResolveGeneration), never a
   // per-widget field — a fresh resolve widget per play restarted
@@ -13372,6 +13672,7 @@ class _HumanVerificationCatalogViewState
       }
     }();
   }
+
   // Embed lines the guard captured instantly from DOM/fetch/XHR
   // text (a SERVER click's AJAX iframe markup may never become a
   // live iframe before the poll). Strictly filtered on arrival;
@@ -13414,6 +13715,11 @@ class _HumanVerificationCatalogViewState
   // them (Chen 2026-12-20). supjav keeps its fixed 全部/最新.
   late List<HumanVerificationCategory> _categories = widget.config.categories;
   late String _selectedCategory = _categories.first.name;
+  // xo panel pick on screen (Chen 2026-12-23): the eight
+  // groups never chip, so a picked subcategory's listing is
+  // tracked apart from the selected chip; refresh/retry/
+  // search-clear reload it, and any chip tap clears it.
+  HumanVerificationCategory? _xoPanelPick;
   // Latest catalog navigation requested while busy (header search /
   // chip tap during a load): queued, never silently dropped.
   ({String url, String label})? _pendingCatalogNav;
@@ -13565,7 +13871,7 @@ class _HumanVerificationCatalogViewState
           widget.debugInitialFilterGroups ??
           (_xoFilterGroupsCache.isNotEmpty
               ? _xoFilterGroupsCache
-              : verificationXoSeedPanelGroups(themeAsChips: false));
+              : verificationXoSeedPanelGroups());
       if (_filterGroups.isNotEmpty) {
         _categories = verificationXoCategories(_filterGroups);
         _selectedCategory = verificationResolveCategory(
@@ -14698,10 +15004,19 @@ class _HumanVerificationCatalogViewState
       // names a different 番號 than the card is a neighbour's
       // poster chunk-stealing, never this card's — drop it so
       // the card's own candidate (or repair) fills the slot.
-      final rawCovers = verificationCoverCandidates([
-        ...(row['covers'] as List? ?? const []).map((e) => '$e'),
-        '${row['cover'] ?? ''}',
-      ], base);
+      final rawCovers = verificationCoverCandidates(
+        [
+          ...(row['covers'] as List? ?? const []).map((e) => '$e'),
+          '${row['cover'] ?? ''}',
+        ],
+        base,
+        // Fused-token posters (catalogo.jpg class) survive
+        // only where that loss was reported (round11-B).
+        tokenScopedPlaceholder: const {
+          'supjav',
+          'getav',
+        }.contains(widget.sourceId),
+      );
       coverCandidatesSeen += rawCovers.length;
       final covers = rawCovers.where((cover) {
         final ok = verificationLineIdentityOk(
@@ -14779,6 +15094,26 @@ class _HumanVerificationCatalogViewState
       if (signature != _lastPosterDiag) {
         _lastPosterDiag = signature;
         DiaryService.add('[VerifyCatalog] source=getav poster $signature');
+      }
+    }
+    // supjav poster discriminator (round11-B): cards vs
+    // withCover vs captured separates extraction-missed
+    // (candidates=0) from Dart-filtered/shared-bound
+    // (candidates>0, withCover low) from download-rejected
+    // (withCover full, captured low) in Chen's log.
+    if (widget.sourceId == 'supjav') {
+      final diag = data?['posterDiag'];
+      final withCover = cards
+          .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
+          .length;
+      final route = Uri.tryParse(base)?.path ?? '';
+      final signature =
+          'route=$route cards=${cards.length} withCover=$withCover '
+          'captured=${diag is Map ? diag['captured'] : '-'} '
+          'candidates=$coverCandidatesSeen';
+      if (signature != _lastPosterDiag) {
+        _lastPosterDiag = signature;
+        DiaryService.add('[VerifyCatalog] source=supjav poster $signature');
       }
     }
     return cards;
@@ -14995,33 +15330,40 @@ class _HumanVerificationCatalogViewState
         _xoFilterGroupsCache = _filterGroups;
         _bumpFilterRevision();
       }
-      // Chen #2993: the harvested 按主題 categories chip
-      // directly (site order, real listing addresses); the
-      // other eight groups keep their group chip and their
-      // subcategories stay in 排序與篩選. No 按主題 harvest
-      // keeps the seed row, panel included.
+      // Chen 2026-12-23: chips are 最新上傳 plus the
+      // harvested 按主題 categories (site order, real
+      // listing addresses); the eight text-heading groups
+      // and their subcategories stay in 排序與篩選 only.
       _categories = verificationXoCategories(_filterGroups);
       final chipNames = {for (final c in _categories) c.name};
-      if (_selectedCategory == '按主題' && !chipNames.contains('按主題')) {
-        // Older build's 按主題 group selection: follow the
-        // listing on screen to its new chip when it is one of
-        // the 按主題 categories; otherwise the resolve below
-        // lands on 最新上傳.
+      if (!chipNames.contains(_selectedCategory)) {
+        // Older build's group/subcategory selection (or a
+        // cached 按主題 heading): follow the listing on
+        // screen to its chip when it is one of the 按主題
+        // categories; a subcategory listing stays on screen
+        // as the panel pick; otherwise the resolve below
+        // lands on 最新上傳. Never an error, never a
+        // resurrected group chip.
+        var followed = false;
         for (final category in _categories) {
           if (category.url.isNotEmpty && category.url == _catalogCurrentUrl) {
             _selectedCategory = category.name;
+            followed = true;
             break;
           }
         }
-      } else if (!chipNames.contains(_selectedCategory)) {
-        // A subcategory selected by an older build resolves to
-        // its group chip; a 按主題 category is already a chip
-        // above and keeps its own selection.
-        for (final (group, options) in _filterGroups) {
-          if (group != '按主題' &&
-              options.any((o) => o.name == _selectedCategory)) {
-            _selectedCategory = group;
-            break;
+        if (!followed && _xoPanelPick == null) {
+          for (final (_, options) in verificationXoPanelGroups(
+            _filterGroups,
+          )) {
+            for (final option in options) {
+              if (option.name == _selectedCategory &&
+                  option.url == _catalogCurrentUrl) {
+                _xoPanelPick = option;
+                break;
+              }
+            }
+            if (_xoPanelPick != null) break;
           }
         }
       }
@@ -15073,12 +15415,14 @@ class _HumanVerificationCatalogViewState
   /// combined filtered listing and selects the matching main
   /// chip （全部/電影/電視劇 stay the only chips). huaduys keeps
   /// its single-pick subcategory panel.
-  /// Listing address behind the selected chip. xo group chips
-  /// have no address of their own (Chen 2026-12-22): the
-  /// listing on screen is the picked subcategory's, so
-  /// refresh/retry/search-clear reload that, never an empty
-  /// group address.
+  /// Listing address behind the current selection. An xo
+  /// panel pick (Chen 2026-12-23) is the listing on screen,
+  /// so refresh/retry/search-clear reload that subcategory,
+  /// not the chip that was selected before it.
   String _selectedListingUrl() {
+    if (widget.sourceId == 'xo' && _xoPanelPick != null) {
+      return _xoPanelPick!.url;
+    }
     final category = verificationResolveCategory(
       _categories,
       _selectedCategory,
@@ -15127,8 +15471,9 @@ class _HumanVerificationCatalogViewState
     if (widget.sourceId != 'xo') return;
     if (verificationXoPanelGroupsComplete(_filterGroups)) return;
     try {
-      await _kickXoHarvest(force: true)
-          .timeout(verificationXoHarvestTimeout + const Duration(seconds: 2));
+      await _kickXoHarvest(
+        force: true,
+      ).timeout(verificationXoHarvestTimeout + const Duration(seconds: 2));
     } catch (_) {
       // Bounded harvest already gave up / timed out: seed
       // listing below is the fallback.
@@ -15171,12 +15516,10 @@ class _HumanVerificationCatalogViewState
             builder: (sheetContext, _, _) {
               // Read current state on every rebuild — never
               // the tap-time snapshot.
-              final themeAsChips = !_categories.any((c) => c.name == '按主題');
               final visibleGroups = widget.sourceId == 'xo'
                   ? verificationXoVisiblePanelGroups(
                       _filterGroups,
                       onlyGroup: onlyGroup,
-                      themeAsChips: themeAsChips,
                     )
                   : onlyGroup == null
                   ? _filterGroups
@@ -15287,21 +15630,15 @@ class _HumanVerificationCatalogViewState
       if (picked == null || !mounted) return;
       var effective = picked;
       if (widget.sourceId == 'xo') {
-        // Keep the picked subcategory's group chip selected
-        // while its listing is on screen. Map over the panel
-        // groups as they stand at pick time: a name the site
-        // lists under both 按主題 (now a chip of its own, Chen
-        // #2993) and a panel group must select the panel group
-        // it was picked from, never the retired 按主題 chip.
-        final panelGroups = verificationXoPanelGroups(
-          _filterGroups,
-          themeAsChips: !_categories.any((c) => c.name == '按主題'),
-        );
+        // The eight groups never chip (Chen 2026-12-23): the
+        // picked subcategory is tracked as the panel pick,
+        // the selected chip stays as it was, and the group
+        // is only needed to re-resolve a provisional pick in
+        // the group it was picked from (a name also listed
+        // under 按主題 chips separately).
+        final panelGroups = verificationXoPanelGroups(_filterGroups);
         final group =
             onlyGroup ?? verificationXoGroupForOption(panelGroups, picked);
-        if (group != null && _categories.any((c) => c.name == group)) {
-          setState(() => _selectedCategory = group);
-        }
         // A provisional (seed search) pick taken before the
         // harvest landed must load the subcategory's real
         // listing, exactly as a group tap does: wait for the
@@ -15315,7 +15652,6 @@ class _HumanVerificationCatalogViewState
           final visible = verificationXoVisiblePanelGroups(
             _filterGroups,
             onlyGroup: group,
-            themeAsChips: !_categories.any((c) => c.name == '按主題'),
           );
           for (final (_, options) in visible) {
             for (final option in options) {
@@ -15329,6 +15665,7 @@ class _HumanVerificationCatalogViewState
           _xoTapGeneration++;
         }
       }
+      if (widget.sourceId == 'xo') _xoPanelPick = effective;
       unawaited(_navigateAndExtract(effective.url, '篩選：${effective.name}…'));
     } finally {
       _filterSheetOpen = false;
@@ -15999,14 +16336,22 @@ class _HumanVerificationCatalogViewState
         );
     if (data['challenge'] != true &&
         !getavWillLoadCategory &&
-        verificationGetavPosterWait(
-          sourceId: widget.sourceId,
-          itemCount: items.length,
-          withCover: items
-              .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
-              .length,
-          waits: _getavPosterWaits,
-        )) {
+        (verificationGetavPosterWait(
+              sourceId: widget.sourceId,
+              itemCount: items.length,
+              withCover: items
+                  .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
+                  .length,
+              waits: _getavPosterWaits,
+            ) ||
+            verificationSupjavPosterWait(
+              sourceId: widget.sourceId,
+              itemCount: items.length,
+              withCover: items
+                  .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
+                  .length,
+              waits: _getavPosterWaits,
+            ))) {
       _getavPosterWaits++;
       unawaited(_scrollCatalogForLazy());
       setState(() => _status = '作品已載入，正在等待海報…');
@@ -16083,7 +16428,14 @@ class _HumanVerificationCatalogViewState
       _verified = true;
       _applySiteCategories(data);
       _cards = items;
-      _catalogBaseUrl = _activeSeedUrl;
+      // A search page that challenged mid-search and was
+      // solved in place enters as that search listing, not
+      // as the seed catalog: pagination identity and 載入更多
+      // must stay on the search (gimyai/ppnix).
+      final enteredSearch =
+          pageUrl.isNotEmpty &&
+          verificationIsSearchListingUrl(widget.config, pageUrl);
+      _catalogBaseUrl = enteredSearch ? pageUrl : _activeSeedUrl;
       _catalogCurrentUrl = pageUrl.isNotEmpty ? pageUrl : _activeSeedUrl;
       _catalogNextUrl = _nextFromExtraction(data, 1);
       _catalogPage = 1;
@@ -16166,14 +16518,16 @@ class _HumanVerificationCatalogViewState
     var huaduysPartial = false;
     var getavSignature = '';
     var getavStablePolls = 0;
-    // gimyai search acceptance (see
-    // verificationGimyaiSearchDecision): settling is judged
+    // Search acceptance (gimyai/ppnix, see
+    // verificationSearchDecision): settling is judged
     // by polls of the matched search page itself, and a
     // 1–2-work / zero-work result is a real search outcome,
     // not a sparse category to reject against the catalog
     // already on screen.
-    final isGimyaiSearch =
-        widget.sourceId == 'gimyai' && verificationIsGimyaiSearchUrl(url);
+    final isSearchListing = verificationIsSearchListingUrl(
+      widget.config,
+      url,
+    );
     var searchMatchedPolls = 0;
     var searchSignature = '';
     var searchStablePolls = 0;
@@ -16188,7 +16542,7 @@ class _HumanVerificationCatalogViewState
       for (
         var attempt = 0;
         attempt < 24 ||
-            (isGimyaiSearch &&
+            (isSearchListing &&
                 searchMatchedPolls > 0 &&
                 searchMatchedPolls < 12 &&
                 attempt < 40);
@@ -16222,7 +16576,7 @@ class _HumanVerificationCatalogViewState
         lastRawCount = (data?['items'] as List? ?? const []).length;
         lastItemCount = items.length;
         lastPagePath = Uri.tryParse('${data?['url'] ?? ''}')?.path ?? '';
-        if (isGimyaiSearch) {
+        if (isSearchListing) {
           searchMatchedPolls++;
           final signature =
               '${items.length}|${items.map((c) => c.url).join('|')}';
@@ -16230,12 +16584,12 @@ class _HumanVerificationCatalogViewState
               ? searchStablePolls + 1
               : 1;
           searchSignature = signature;
-          final decision = verificationGimyaiSearchDecision(
+          final decision = verificationSearchDecision(
             itemCount: items.length,
             matchedPolls: searchMatchedPolls,
             stablePolls: searchStablePolls,
           );
-          if (decision == VerificationGimyaiSearchDecision.wait) {
+          if (decision == VerificationSearchDecision.wait) {
             if (searchMatchedPolls >= 2) {
               unawaited(_scrollCatalogForLazy());
             }
@@ -16245,13 +16599,13 @@ class _HumanVerificationCatalogViewState
           // separates "site returned nothing" from "cards
           // harvested but filtered" in Chen's next log.
           DiaryService.add(
-            '[VerifyCatalog] source=gimyai search '
+            '[VerifyCatalog] source=${widget.sourceId} search '
             'decision=${decision.name} attempt=$attempt '
             'matchedPolls=$searchMatchedPolls '
             'raw=${(data?['items'] as List? ?? const []).length} '
             'items=${items.length}',
           );
-          if (decision == VerificationGimyaiSearchDecision.empty) {
+          if (decision == VerificationSearchDecision.empty) {
             if (mounted) {
               setState(() {
                 _verified = true;
@@ -16286,9 +16640,9 @@ class _HumanVerificationCatalogViewState
         // (nothing fuller to keep) still enters. xo's empty
         // extraction waits the full sparse budget — its grid
         // swaps in late (verificationSparseCatalogWait). A
-        // gimyai search result is exempt: 1-2/zero works is a
-        // real search outcome (see isGimyaiSearch above).
-        if (!isGimyaiSearch &&
+        // A search result is exempt: 1-2/zero works is a
+        // real search outcome (see isSearchListing above).
+        if (!isSearchListing &&
             verificationSparseCatalogWait(
               sourceId: widget.sourceId,
               itemCount: items.length,
@@ -16298,7 +16652,7 @@ class _HumanVerificationCatalogViewState
           if (attempt >= 2) unawaited(_scrollCatalogForLazy());
           continue;
         }
-        if (!isGimyaiSearch &&
+        if (!isSearchListing &&
             (items.isEmpty ||
                 (items.length < 3 && previousCards.length >= 3))) {
           // Target page reached but still empty/sparse after
@@ -16399,14 +16753,26 @@ class _HumanVerificationCatalogViewState
         // polls a bounded few more rounds instead of freezing
         // coverless; attempt bound guarantees entry regardless.
         if (attempt < 8 &&
-            verificationGetavPosterWait(
-              sourceId: widget.sourceId,
-              itemCount: items.length,
-              withCover: items
-                  .where((c) => c.cover.isNotEmpty || c.coverData.isNotEmpty)
-                  .length,
-              waits: attempt,
-            )) {
+            (verificationGetavPosterWait(
+                  sourceId: widget.sourceId,
+                  itemCount: items.length,
+                  withCover: items
+                      .where(
+                        (c) => c.cover.isNotEmpty || c.coverData.isNotEmpty,
+                      )
+                      .length,
+                  waits: attempt,
+                ) ||
+                verificationSupjavPosterWait(
+                  sourceId: widget.sourceId,
+                  itemCount: items.length,
+                  withCover: items
+                      .where(
+                        (c) => c.cover.isNotEmpty || c.coverData.isNotEmpty,
+                      )
+                      .length,
+                  waits: attempt,
+                ))) {
           unawaited(_scrollCatalogForLazy());
           continue;
         }
@@ -16463,6 +16829,16 @@ class _HumanVerificationCatalogViewState
             'target=${Uri.tryParse(url)?.path ?? ''} '
             'served=$lastPagePath raw=$lastRawCount '
             'items=$lastItemCount',
+          );
+        }
+        if (isSearchListing) {
+          // Counts only (never the keyword): matchedPolls=0
+          // separates "target never matched" (canonical shape
+          // still wrong) from "matched but no cards".
+          DiaryService.add(
+            '[VerifyCatalog] source=${widget.sourceId} '
+            'search-timeout matchedPolls=$searchMatchedPolls '
+            'raw=$lastRawCount items=$lastItemCount',
           );
         }
         setState(() {
@@ -17225,7 +17601,10 @@ class _HumanVerificationCatalogViewState
           authorizedEmbedHosts: _embedAuthorization.hosts,
         )) {
           _challengeSeen = true;
-          if (!challengeRevealed && deadlineMs != null) {
+          if (!challengeRevealed &&
+              deadlineMs != null &&
+              !_supjavChallengeExtensionGranted) {
+            _supjavChallengeExtensionGranted = true;
             deadlineMs = elapsedMs() + verificationSupjavChallengeBudgetMs;
           }
           challengeRevealed = true;
@@ -17298,6 +17677,7 @@ class _HumanVerificationCatalogViewState
       _lineRedirectHops = 0;
       _lineLanded = false;
       _lineProviderUrl = '';
+      _lineProviderLanded = false;
       _lineLoadStartedAtMs = DateTime.now().millisecondsSinceEpoch;
     }
     await _loadUrl(
@@ -17306,10 +17686,7 @@ class _HumanVerificationCatalogViewState
       // navigation; cap the wait so landing + play-icon
       // keep most of the stage budget.
       timeout: budgetMs == null
-          ? switch (verificationResolveLoadCapMs(
-              widget.sourceId,
-              'navigate',
-            )) {
+          ? switch (verificationResolveLoadCapMs(widget.sourceId, 'navigate')) {
               final cap? => Duration(milliseconds: cap),
               null => null,
             }
@@ -17490,6 +17867,7 @@ class _HumanVerificationCatalogViewState
                 landedHost: landedHost,
               ));
       if (providerLanded && landedTick < 0) landedTick = inner;
+      if (providerLanded) _lineProviderLanded = true;
       if (landed &&
           (widget.sourceId == 'supjav' || widget.sourceId == 'javrate')) {
         _lineLanded = widget.sourceId == 'supjav' ? providerLanded : true;
@@ -17598,7 +17976,13 @@ class _HumanVerificationCatalogViewState
         authorizedEmbedHosts: _embedAuthorization.hosts,
       )) {
         _challengeSeen = true;
-        if (!challengeRevealed && deadlineMs != null) {
+        // One human-verification extension per play
+        // (round11-B): every provider line revealing a
+        // challenge used to extend itself another 90s.
+        if (!challengeRevealed &&
+            deadlineMs != null &&
+            !_supjavChallengeExtensionGranted) {
+          _supjavChallengeExtensionGranted = true;
           deadlineMs = elapsedMs() + verificationSupjavChallengeBudgetMs;
         }
         challengeRevealed = true;
@@ -17634,9 +18018,7 @@ class _HumanVerificationCatalogViewState
         'location.href',
         timeout:
             _supjavJsTimeout ??
-            (widget.sourceId == 'javrate'
-                ? const Duration(seconds: 3)
-                : null),
+            (widget.sourceId == 'javrate' ? const Duration(seconds: 3) : null),
       );
       return '${raw ?? ''}'.replaceAll('"', '');
     } catch (_) {
@@ -17712,6 +18094,8 @@ class _HumanVerificationCatalogViewState
       _hijackCount = 0;
       _blockedEmbedUrls.clear();
       _challengeSeen = false;
+      _supjavChallengeExtensionGranted = false;
+      _lineProviderLanded = false;
       _resolveStage = 'detail';
       _embedIndex = -1;
       // Global monotonic generation across widgets/sources/plays:
@@ -18900,6 +19284,14 @@ class _HumanVerificationCatalogViewState
         if (challengeNow && !challengeActive) {
           challengeActive = true;
           challengeSinceMs = DateTime.now().millisecondsSinceEpoch;
+          // The detail challenge spends the play's one
+          // human-verification extension (round11-B): a
+          // provider challenge later in the same play does
+          // not extend again, so challenge time cannot stack
+          // per stage/line into minutes of 解析中.
+          if (widget.sourceId == 'supjav') {
+            _supjavChallengeExtensionGranted = true;
+          }
         } else if (!challengeNow && challengeActive) {
           // Challenge cleared by the user: restart the collection
           // budget so buttons get their full click cycle.
@@ -19303,7 +19695,7 @@ class _HumanVerificationCatalogViewState
       }
       _logResolve(
         'detail-done embeds=${frames.length} controls=$controlCount '
-        '${widget.sourceId == 'javrate' ? 'elapsedMs=$_resolveElapsedMs ' : ''}'
+        '${widget.sourceId == 'javrate' ? 'polls=$detailPollsSeen elapsedMs=$_resolveElapsedMs ' : ''}'
         '${serverDiag()} '
         '${widget.sourceId == 'supjav' ? 'slug=$resolveSlug gen=$_resolveGeneration lineServers=${frames.map((f) => (lineServers[f] ?? '').isEmpty ? '-' : lineServers[f]).join(',')} ' : ''}'
         'blocked=$_blockedFrameCount '
@@ -19325,6 +19717,13 @@ class _HumanVerificationCatalogViewState
       // once and 403 spends one same-origin retry. Every supjav
       // stage shares the line's wall-clock budget.
       final resolveStartedAtMs = DateTime.now().millisecondsSinceEpoch;
+      // supjav per-SERVER attempt/exhaustion tracking
+      // (round11-B): a SERVER whose provider page landed
+      // with no stream, or that already tried its whole
+      // ?c=/provider/?l= chain, is skipped instead of
+      // re-running equivalent shapes — the visible loop.
+      final supjavLinesTriedByServer = <String, int>{};
+      final supjavExhaustedServers = <String>{};
       lineLoop:
       for (var index = 0; index < frames.length; index++) {
         if (widget.sourceId == 'supjav') {
@@ -19350,37 +19749,96 @@ class _HumanVerificationCatalogViewState
           );
           return;
         }
-        // supjav overall resolve deadline: dead lines each fail
-        // inside their own budget, and the whole queue still ends
-        // formally instead of walking junk lines for minutes. A
-        // challenge the user is completing is exempt.
-        if (widget.sourceId == 'supjav' &&
-            DateTime.now().millisecondsSinceEpoch - resolveStartedAtMs >=
-                verificationSupjavResolveBudgetMs +
-                    (_challengeSeen
-                        ? verificationSupjavChallengeBudgetMs
-                        : 0)) {
-          _logResolve(
-            'resolve-deadline slug=$resolveSlug gen=$_resolveGeneration '
-            'class=line-timeout embed=$index ${serverDiag()}',
+        // supjav whole-play deadline (round11-B): detail
+        // collection and every SERVER line share one total
+        // budget from play start, plus the single granted
+        // human-verification extension. The old resolve-only
+        // budget (110s, checked between lines, +90s whenever
+        // any challenge had been seen) stacked on top of the
+        // detail budget and per-line challenge extensions,
+        // so a dead title spun at 正在解析播放串流 for
+        // minutes before failing formally.
+        var supjavTotalRemainingMs = verificationSupjavLineBudgetMs;
+        if (widget.sourceId == 'supjav') {
+          supjavTotalRemainingMs = verificationSupjavTotalRemainingMs(
+            elapsedMs: DateTime.now().millisecondsSinceEpoch - _playStartedAtMs,
+            challengeExtensionGranted: _supjavChallengeExtensionGranted,
           );
-          break;
+          // The resolve-phase cap still applies when detail
+          // collection was fast.
+          final resolveRemainingMs =
+              verificationSupjavResolveBudgetMs +
+              (_supjavChallengeExtensionGranted
+                  ? verificationSupjavChallengeBudgetMs
+                  : 0) -
+              (DateTime.now().millisecondsSinceEpoch - resolveStartedAtMs);
+          if (resolveRemainingMs < supjavTotalRemainingMs) {
+            supjavTotalRemainingMs = resolveRemainingMs;
+          }
+          if (supjavTotalRemainingMs <= 0) {
+            _logResolve(
+              'resolve-deadline slug=$resolveSlug gen=$_resolveGeneration '
+              'class=line-timeout embed=$index '
+              'elapsedMs=${DateTime.now().millisecondsSinceEpoch - _playStartedAtMs} '
+              '${serverDiag()}',
+            );
+            break;
+          }
         }
         final embed = frames[index];
         final serverName = lineServers[embed] ?? '';
         _resolveServerName = serverName;
+        if (widget.sourceId == 'supjav' &&
+            verificationSupjavLineSkipped(
+              server: serverName,
+              linesTriedForServer: supjavLinesTriedByServer[serverName] ?? 0,
+              providerLandedNoStream: supjavExhaustedServers.contains(
+                serverName,
+              ),
+            )) {
+          _logResolve(
+            'line-skipped server=$serverName embed=$index '
+            'slug=$resolveSlug gen=$_resolveGeneration '
+            'class=server-exhausted '
+            'tried=${supjavLinesTriedByServer[serverName] ?? 0} '
+            '${serverDiag()}',
+          );
+          continue;
+        }
+        if (widget.sourceId == 'supjav' && serverName.isNotEmpty) {
+          supjavLinesTriedByServer[serverName] =
+              (supjavLinesTriedByServer[serverName] ?? 0) + 1;
+        }
+        if (widget.sourceId == 'supjav' && mounted) {
+          // Progress, not a frozen spinner: name the SERVER
+          // being tried so switching lines reads as progress.
+          setState(
+            () => _status = serverName.isEmpty
+                ? '正在解析播放串流（線路 ${index + 1}/${frames.length}）…'
+                : '正在解析播放串流（$serverName 線路 ${index + 1}/${frames.length}）…',
+          );
+        }
         if (widget.sourceId == 'supjav' || widget.sourceId == 'javrate') {
           _lineRedirectHops = 0;
           _lineLanded = false;
           _lineProviderUrl = '';
+          _lineProviderLanded = false;
           _lineLoadStartedAtMs = DateTime.now().millisecondsSinceEpoch;
         }
         final lineStartedAtMs = DateTime.now().millisecondsSinceEpoch;
         int lineElapsedMs() =>
             DateTime.now().millisecondsSinceEpoch - lineStartedAtMs;
+        // A line may not spend past the whole-play deadline:
+        // its stage budgets share whatever total time is left.
+        final effectiveLineBudgetMs =
+            widget.sourceId == 'supjav' &&
+                supjavTotalRemainingMs < verificationSupjavLineBudgetMs
+            ? supjavTotalRemainingMs
+            : verificationSupjavLineBudgetMs;
         int stageBudgetMs(String stage) => verificationSupjavStageBudgetMs(
           stage: stage,
           elapsedMs: lineElapsedMs(),
+          lineBudgetMs: effectiveLineBudgetMs,
         );
         _embedIndex = index;
         _resolveEmbedHost = Uri.tryParse(embed)?.host ?? '';
@@ -19393,10 +19851,25 @@ class _HumanVerificationCatalogViewState
         _capturedStreamAtMs = 0;
         _loggedBlocked.clear();
         var result = 'timeout';
+        // A landed provider page with no stream exhausts its
+        // SERVER (round11-B): its remaining jump shapes name
+        // that same page and are skipped at the loop top.
+        void recordLineOutcome() {
+          if (widget.sourceId == 'supjav' &&
+              serverName.isNotEmpty &&
+              verificationSupjavProviderLandedNoStream(
+                providerLanded: _lineProviderLanded,
+                result: result,
+              )) {
+            supjavExhaustedServers.add(serverName);
+          }
+        }
+
         // Join guard-captured nested lines, record + log this
         // line's outcome. Used by the normal end of the loop
         // and by javrate probe-failure line switches.
         void finishLine() {
+          recordLineOutcome();
           // Guard-captured nested embeds from this line's fetch/
           // navigation join the queue and are tried in turn;
           // supjav lines keep their SERVER attribution (addFrame
@@ -19433,7 +19906,7 @@ class _HumanVerificationCatalogViewState
         );
         _logResolve(
           'embed-start embed=$index of=${frames.length} '
-          '${widget.sourceId == 'supjav' ? 'server=${serverName.isEmpty ? '-' : serverName} slug=$resolveSlug gen=$_resolveGeneration budgetMs=$verificationSupjavLineBudgetMs kind=${verificationSupjavJumpKind(embed).isEmpty ? 'embed' : 'jump-${verificationSupjavJumpKind(embed)}'} ' : ''}'
+          '${widget.sourceId == 'supjav' ? 'server=${serverName.isEmpty ? '-' : serverName} slug=$resolveSlug gen=$_resolveGeneration budgetMs=$effectiveLineBudgetMs kind=${verificationSupjavJumpKind(embed).isEmpty ? 'embed' : 'jump-${verificationSupjavJumpKind(embed)}'} ' : ''}'
           '${verificationUrlShape(embed)} allowed=$allowedLine '
           'authorized=${_embedAuthorization.isAuthorized(_resolveEmbedHost)} '
           'knownEmbed=${verificationIsKnownEmbedHost(widget.config, Uri.tryParse(embed)?.host ?? '')}'
@@ -19558,6 +20031,7 @@ class _HumanVerificationCatalogViewState
             : null;
         if (fetchBudgetMs != null && fetchBudgetMs <= 0) {
           result = 'line-timeout';
+          recordLineOutcome();
           embedResults.add(result);
           _logResolve(
             'embed-done embed=$index of=${frames.length} '
@@ -20405,9 +20879,23 @@ class _HumanVerificationCatalogViewState
     // window; probing only one shape left mpv opening with
     // that same unproven shape on inconclusive failure.
     final freshSigned = variantLimit != null;
-    final variants = variantLimit == null
-        ? allVariants
-        : allVariants.take(variantLimit).toList();
+    // Winning shape from an earlier play on this host pair
+    // probes first; the fresh-signed limit still covers the
+    // shipped first shapes plus the cached winner when it
+    // sits outside them, so no shape is ever dropped.
+    final shapeKey = _javrateProbeShapeKey(stream, referer);
+    final cachedShape = _javrateProbeShapeCache[shapeKey];
+    final order = verificationJavrateProbeVariantOrder(
+      allVariants.length,
+      cachedShape?.variant,
+    );
+    final indexes = variantLimit == null
+        ? order
+        : [
+            for (final index in order)
+              if (index < variantLimit || index == cachedShape?.variant) index,
+          ];
+    final variants = [for (final index in indexes) allVariants[index]];
     final requestTimeout = freshSigned
         ? const Duration(seconds: 3)
         : const Duration(seconds: 5);
@@ -20427,7 +20915,7 @@ class _HumanVerificationCatalogViewState
         if (probeExpired()) {
           _logResolve(
             'javrate-chain stage=probe result=budget-exceeded '
-            'variant=$i streamHost=${uri.host}',
+            'variant=${indexes[i]} streamHost=${uri.host}',
           );
           if (classes.isEmpty) classes.add('timeout');
           break;
@@ -20610,6 +21098,7 @@ class _HumanVerificationCatalogViewState
                   renewable: session?.renewable ?? false,
                   url: segment,
                   propagated: propagated,
+                  propagatedFirst: cachedShape?.propagated ?? false,
                 );
                 var seg = await fetch(candidates.first, segment: true);
                 segmentStatus = seg.status;
@@ -20651,6 +21140,7 @@ class _HumanVerificationCatalogViewState
                       variantUrl,
                       playlist.finalUrl,
                     ),
+                    propagatedFirst: cachedShape?.propagated ?? false,
                   );
                   var variant = await fetch(candidates.first);
                   var acceptedCandidate = candidates.first;
@@ -20700,7 +21190,7 @@ class _HumanVerificationCatalogViewState
         // a header value, address or identifier.
         final variantReferer = variants[i]['Referer'] ?? '';
         _logResolve(
-          'header-probe source=${widget.sourceId} variant=$i '
+          'header-probe source=${widget.sourceId} variant=${indexes[i]} '
           'stage=$stage class=$failureClass kind=$kind '
           'status=$status segment=$segmentStatus '
           'bound=$boundStream fresh=$freshSigned '
@@ -20718,8 +21208,15 @@ class _HumanVerificationCatalogViewState
           'elapsedMs=${probeWatch.elapsedMilliseconds}',
         );
         if (accepted) {
+          // Remember the winning shape for the next title on
+          // this host pair (hosts only, memory only).
+          _javrateProbeShapeCache[shapeKey] = (
+            variant: indexes[i],
+            propagated: proxyRequired,
+          );
           _logResolve(
-            'javrate-chain stage=probe result=accepted variant=$i '
+            'javrate-chain stage=probe result=accepted '
+            'variant=${indexes[i]} cached=${cachedShape != null} '
             'probeMs=${probeWatch.elapsedMilliseconds} '
             'elapsedMs=$_resolveElapsedMs streamHost=${uri.host}',
           );
@@ -21184,54 +21681,11 @@ class _HumanVerificationCatalogViewState
             category: _selectedCategory,
             onCategory: (name) {
               final category = verificationResolveCategory(_categories, name);
-              // xo group chip (Chen 2026-12-22: 點大類要有作品）:
-              // the group has no listing address of its own, so
-              // load its first subcategory's listing under the
-              // selected group chip — works on screen at once,
-              // never a panel-only tap. The remaining
-              // subcategories stay in 排序與篩選. 按主題
-              // categories are real chips with listing
-              // addresses (Chen #2993) and load directly below;
-              // only the seed 按主題 group chip reaches here,
-              // falling back to the landing listing pre-harvest.
-              if (widget.sourceId == 'xo' &&
-                  verificationXoGroupNames.contains(category.name)) {
-                // Resolve the first subcategory AFTER the
-                // bounded index harvest, never kick+navigate
-                // in one tap: the navigation aborted the
-                // harvest fetch, so the group forever loaded
-                // its seed address and read 此分類讀不到作品
-                // (Chen 2026-12-23, all eight groups), while
-                // panel picks loaded the harvested slug. A
-                // complete harvest resolves at once; the
-                // status names the group while waiting, and
-                // a newer chip/panel intent supersedes.
-                final generation = ++_xoTapGeneration;
-                setState(() {
-                  _selectedCategory = category.name;
-                  _status = '載入${category.name}…';
-                });
-                unawaited(() async {
-                  await _xoAwaitHarvest();
-                  if (!mounted || generation != _xoTapGeneration) {
-                    return;
-                  }
-                  final listing = verificationXoGroupListing(
-                    _filterGroups,
-                    category.name,
-                  );
-                  await _navigateAndExtract(
-                    listing?.url ?? widget.config.url,
-                    listing == null
-                        ? '載入${category.name}…'
-                        : '篩選：${listing.name}…',
-                  );
-                }());
-                return;
-              }
-              // Any other chip is a newer intent than a group
-              // tap still waiting on the xo harvest.
+              // A chip tap is a newer intent than a panel pick
+              // still waiting on the xo harvest, and clears
+              // the panel pick: the chip listing is on screen.
               _xoTapGeneration++;
+              _xoPanelPick = null;
               setState(() {
                 _selectedCategory = category.name;
                 if (widget.sourceId == 'ppnix') {

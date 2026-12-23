@@ -97,7 +97,11 @@ class HumanVerificationConfig {
       var encoded = inPath
           ? Uri.encodeComponent(query.trim())
           : Uri.encodeQueryComponent(query.trim());
-      if (searchUrlTemplate.contains('/find/-')) {
+      if (searchUrlTemplate.contains('/find/-{q}') ||
+          searchUrlTemplate.contains('/search/{q}--')) {
+        // Dash-field search listings (gimyai /find/-{q}-…,
+        // ppnix /tw/search/{q}--.html): a hyphen inside the
+        // keyword would shift the page/sort fields after it.
         encoded = encoded.replaceAll('-', '%2D');
       }
       return searchUrlTemplate.replaceAll('{q}', encoded);
@@ -178,7 +182,12 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
         'https://www.ppnix.com/tw/tv/---0-.html',
       ),
     ],
-    searchUrlTemplate: 'https://www.ppnix.com/tw/search?q={q}',
+    // Site search route /tw/search/{keyword}--.html
+    // ({keyword}-{page}-{sort} dash fields, page empty on
+    // page 1; public parser references agree on the /cn/
+    // spelling of the same shape). The guessed ?q= shape
+    // never searched (Chen 2026-12-23: 搜尋不到作品).
+    searchUrlTemplate: 'https://www.ppnix.com/tw/search/{q}--.html',
     detailUrlTemplate: 'https://www.ppnix.com/tw/{id}.html',
   ),
   // gimyai劇迷 (Chen 2026-12-21 log, #2986, 2026-12-23
@@ -231,13 +240,16 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
         'https://gimyai.tw/explore/38-----------.html',
       ),
     ],
-    // Canonical page-1 shape from the site's own search links
-    // (/find/-馬國明------------.html): the page field stays
-    // empty on page 1. The explicit-1 spelling canonicalizes
-    // back to this address, and the strict extraction target
-    // check then never matched, so search found nothing
-    // (Chen iOS 2026-12-23).
-    searchUrlTemplate: 'https://gimyai.tw/find/-{q}------------.html',
+    // The site's own search form submits
+    // /find/-------------.html?wd={keyword} (14 empty dash
+    // fields; public parser references agree). The actor-link
+    // spelling /find/-{keyword}------------.html also serves
+    // results, but submitting the form shape is what the
+    // site's search box does, and verificationListingKey
+    // unifies both spellings so a canonical redirect either
+    // way still matches the target (Chen 2026-12-23:
+    // 搜尋不到作品 with the field spelling alone).
+    searchUrlTemplate: 'https://gimyai.tw/find/-------------.html?wd={q}',
     detailUrlTemplate: 'https://gimyai.tw/detail/{id}.html',
   ),
   'supjav': HumanVerificationConfig(
@@ -516,25 +528,13 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     hosts: ['xojav.tv'],
     // Seed row before the poster-category index harvest
     // (verificationPosterCategoriesFetchScript, inside the
-    // WebView): 最新上傳 landing plus the nine groups
-    // （按主題/衣著/身材/交合/玩法/劇情/角色/地點/雜項）. Chen
-    // #2993: once harvested, the 按主題 categories replace
-    // their group chip in site order and load their listings
-    // directly; the other eight groups keep a group chip
-    // (no listing address of their own — tapping loads the
-    // group's first subcategory listing, Chen 2026-12-22)
-    // with the remaining subcategories in 排序與篩選.
+    // WebView): 最新上傳 only. Chen 2026-12-23: chips are
+    // 最新上傳 plus the harvested 按主題 categories; the
+    // eight groups （衣著…雜項） are text headings on the
+    // site, never chips — their 111 subcategories live in
+    // 排序與篩選 (seed panel + harvest slugs).
     categories: [
       HumanVerificationCategory('最新上傳', 'https://xojav.tv/'),
-      HumanVerificationCategory('按主題', ''),
-      HumanVerificationCategory('衣著', ''),
-      HumanVerificationCategory('身材', ''),
-      HumanVerificationCategory('交合', ''),
-      HumanVerificationCategory('玩法', ''),
-      HumanVerificationCategory('劇情', ''),
-      HumanVerificationCategory('角色', ''),
-      HumanVerificationCategory('地點', ''),
-      HumanVerificationCategory('雜項', ''),
     ],
     searchUrlTemplate: 'https://xojav.tv/search?q={q}',
     detailUrlTemplate: 'https://xojav.tv/video/{id}',

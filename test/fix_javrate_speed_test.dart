@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification_browse.dart';
+import 'package:hgtv/supjav_verification.dart';
 
 // javrate plays on Chen's device; this round only shortens
 // the resolve. Semantics pinned here: signed-first, bound
@@ -22,7 +23,7 @@ void main() {
       );
       // Grace not yet spent: bound capture may still arrive.
       expect(early(polls: 0), isFalse);
-      expect(early(polls: verificationJavrateHoldGracePolls - 1), isFalse);
+      expect(verificationJavrateHoldGracePolls, 1);
       expect(early(), isTrue);
       expect(early(polls: verificationJavrateHoldPolls - 1), isTrue);
       // No player line: the full hold still runs.
@@ -47,8 +48,9 @@ void main() {
       expect(pending(polls: 20), isFalse);
       // With a player line the hold stops owing polls at
       // the grace, so collection cannot stable-wait past it.
-      expect(pending(polls: 2, hasPlayerLine: true), isTrue);
-      expect(pending(polls: 3, hasPlayerLine: true), isFalse);
+      expect(pending(polls: 0, hasPlayerLine: true), isTrue);
+      expect(pending(polls: 1, hasPlayerLine: true), isFalse);
+      expect(pending(polls: 2, hasPlayerLine: true), isFalse);
       expect(pending(polls: 19, hasPlayerLine: true), isFalse);
     });
 
@@ -60,8 +62,14 @@ void main() {
       // inside the grace; extraction time saved is on top.
       final skippedPolls =
           verificationJavrateHoldPolls - verificationJavrateHoldGracePolls;
-      expect(skippedPolls, 17);
-      expect(skippedPolls * verificationDetailPollMs, 5950);
+      expect(skippedPolls, 19);
+      expect(skippedPolls * verificationDetailPollMs, 6650);
+      // Vs the previous 3-poll grace this round saves two
+      // more polls (700ms of delay plus two extractions).
+      expect(
+        (3 - verificationJavrateHoldGracePolls) * verificationDetailPollMs,
+        700,
+      );
     });
 
     test('fetch-parse poll halved for javrate, window unchanged', () {
@@ -136,8 +144,8 @@ void main() {
     test('detail collect ends early only settled+stable+player line', () {
       bool done({
         String sourceId = 'javrate',
-        int effective = 3,
-        int stable = 2,
+        int effective = 2,
+        int stable = 1,
         int settled = 1,
         bool player = true,
         bool hold = false,
@@ -150,8 +158,8 @@ void main() {
         holdPending: hold,
       );
       expect(done(), isTrue);
-      expect(done(effective: 2), isFalse);
-      expect(done(stable: 1), isFalse);
+      expect(done(effective: 1), isFalse);
+      expect(done(stable: 0), isFalse);
       expect(done(settled: 0), isFalse);
       // No player line / hold still owed: full collection.
       expect(done(player: false), isFalse);
@@ -159,8 +167,8 @@ void main() {
       expect(done(sourceId: 'jable'), isFalse);
       expect(done(sourceId: 'supjav'), isFalse);
       // Saving vs the generic stable break (6 polls):
-      // up to 3 polls at 350ms, extractions on top.
-      expect((6 - 3) * verificationDetailPollMs, 1050);
+      // up to 4 polls at 350ms, extractions on top.
+      expect((6 - 2) * verificationDetailPollMs, 1400);
     });
 
     test('stage extract grid halved for javrate, others exact', () {
@@ -191,6 +199,69 @@ void main() {
       // Same ~8s window; only detection granularity moves.
       expect(javrate.delayMs * javrate.attempts, greaterThanOrEqualTo(8000));
       expect(other.delayMs * other.attempts, 8000);
+    });
+
+    test('probe winner cache order + propagated-first', () {
+      // Cached winner probes first, rest keep shipped order;
+      // no cache / stale index keeps the exact old order.
+      expect(verificationJavrateProbeVariantOrder(6, 2), [2, 0, 1, 3, 4, 5]);
+      expect(verificationJavrateProbeVariantOrder(6, null), [0, 1, 2, 3, 4, 5]);
+      expect(verificationJavrateProbeVariantOrder(6, 9), [0, 1, 2, 3, 4, 5]);
+      expect(verificationJavrateProbeVariantOrder(3, 0), [0, 1, 2]);
+      // Proven propagated-only host: propagated first even
+      // without renewal, bare stays the fallback.
+      const bare = 'https://cdn.example/seg1.ts';
+      const propagated = 'https://cdn.example/seg1.ts?token=t&expires=1';
+      expect(
+        verificationJavrateProbeCandidates(
+          renewable: false,
+          url: bare,
+          propagated: propagated,
+          propagatedFirst: true,
+        ),
+        [propagated, bare],
+      );
+      expect(
+        verificationJavrateProbeCandidates(
+          renewable: false,
+          url: bare,
+          propagated: bare,
+          propagatedFirst: true,
+        ),
+        [bare],
+      );
+    });
+
+    test('javrate categories stay exactly the six nav chips', () {
+      // Chen 2026-12-23: 最新更新/無碼A片/日本A片/國產AV/
+      // 中文字幕/無碼破解 only; harvested junk never chips.
+      final config = humanVerificationConfigs['javrate']!;
+      expect(config.categories.map((c) => c.name).toList(), [
+        '最新更新',
+        '無碼A片',
+        '日本A片',
+        '國產AV',
+        '中文字幕',
+        '無碼破解',
+      ]);
+      final site = verificationSiteCategories(config, [
+        {'name': '無碼破解', 'url': 'https://www.javrate.com/movie/demosaic'},
+        {'name': 'AV女優', 'url': 'https://www.javrate.com/actor/list'},
+        {'name': '最新更新', 'url': 'https://www.javrate.com/movie/latest'},
+        {'name': '日本A片', 'url': 'https://www.javrate.com/movie/japan'},
+        {'name': '標籤找A片', 'url': 'https://www.javrate.com/tags'},
+        {'name': '國產AV', 'url': 'https://www.javrate.com/movie/chinese'},
+        {'name': '中文字幕', 'url': 'https://www.javrate.com/movie/subtitle'},
+        {'name': '無碼A片', 'url': 'https://www.javrate.com/movie/uncensored'},
+      ]);
+      expect(site.map((c) => c.name).toList(), [
+        '最新更新',
+        '無碼A片',
+        '日本A片',
+        '國產AV',
+        '中文字幕',
+        '無碼破解',
+      ]);
     });
 
     test('signed priority and ad rejection unchanged', () {

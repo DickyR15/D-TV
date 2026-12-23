@@ -805,11 +805,14 @@ void main() {
     // from old caches normalize away, never resurrecting.
     expect(normalizedDramaCategory('xo', '按主題'), '');
     expect(normalizedDramaCategory('xo', '最新上傳'), '最新上傳');
-    expect(normalizedDramaCategory('xo', '衣著'), '衣著');
+    // Eight text-heading groups never chip (Chen 2026-12-23):
+    // old cached rows normalize away, chips suppressed.
+    expect(normalizedDramaCategory('xo', '衣著'), '');
     expect(normalizedDramaCategory('xo', '絲襪'), '');
     expect(normalizedDramaCategory('xo', '最受歡迎'), '');
     expect(suppressedCategoryChip('xo', '按主題'), isTrue);
-    expect(suppressedCategoryChip('xo', '衣著'), isFalse);
+    expect(suppressedCategoryChip('xo', '衣著'), isTrue);
+    expect(suppressedCategoryChip('xo', '雜項'), isTrue);
     expect(suppressedCategoryChip('xo', '最新上傳'), isFalse);
     final drama = Drama.fromJson({
       'id': 'kkys:1',

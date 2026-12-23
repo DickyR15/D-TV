@@ -270,20 +270,20 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		}
 		cached = kept
 	}
-	if source == sourceShise && len(cached) > 0 && !force {
-		// A menu persisted by the build that chipped every nav
-		// entry (AI視頻 and subcategories included) must not
-		// resurrect those chips (Chen iOS 2026-12-23): reduce
-		// it to 全部 plus the six mains in order, keeping the
-		// recorded site segments. A menu with no main at all
-		// falls through to a fresh navigation read; an exact
-		// 全部-only menu is the legitimate root-only catalog.
-		if len(cached) == 1 {
-			return cached, nil
-		}
-		if sanitized := sanitizeShiseCategories(cached); len(sanitized) > 1 {
-			rememberShiseMainSegments(sanitized)
-			return sanitized, nil
+	// shise cached menu: sanitize to 全部 plus the six mains
+	// (seed id for a main the persisted menu never recorded —
+	// a partial harvest persisted only 全部+日本AV on Chen's
+	// device and the old code served it forever). Only a
+	// menu with every main's harvested segment is served
+	// from cache; an incomplete one falls through to a fresh
+	// navigation harvest, and the sanitized six remain the
+	// display fallback if that harvest fails.
+	var shiseCachedFallback []nativeCategory
+	if source == sourceShise && len(cached) > 0 {
+		shiseCachedFallback = sanitizeShiseCategories(cached)
+		rememberShiseMainSegments(shiseCachedFallback)
+		if !force && shiseCategoriesComplete(shiseCachedFallback) {
+			return shiseCachedFallback, nil
 		}
 	}
 	if len(cached) > 1 && !force && source != sourceShise {
@@ -329,7 +329,8 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		all = append(all, d.fetchHanxiaoquanCategories()...)
 	case sourceShise:
 		// Chips are the six main categories in Chen's order
-		// with site-read segments (provider_shise.go); 全部
+		// with site-read segments, seed id while a segment is
+		// still unharvested (provider_shise.go); 全部
 		// (prepended above) is the /videos root listing.
 		var categories []nativeCategory
 		categories, err = d.fetchShiseCategories(ctx)
@@ -340,13 +341,18 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return nil, errors.New("請選擇有效的片源")
 	}
 	if err != nil {
+		// shise: the six chips still display from the
+		// sanitized cache (seed ids resolve on load); only a
+		// first-ever harvest failure is a formal error.
+		if source == sourceShise && len(shiseCachedFallback) > 0 {
+			return shiseCachedFallback, nil
+		}
 		return nil, err
 	}
 	if len(all) == 1 && source != sourceShise {
-		// shise with only the /videos root in its nav is a
-		// legitimate single-catalog source （全部 only); a nav
-		// with no video entry at all already failed formally
-		// in fetchShiseCategories.
+		// shise always returns its six mains (seed-filled); a
+		// nav with no video entry at all already failed
+		// formally in fetchShiseCategories.
 		return nil, errors.New("站源暂未返回内容分类，请稍后重试")
 	}
 	engine.mu.Lock()

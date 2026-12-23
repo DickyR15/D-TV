@@ -344,19 +344,49 @@ void main() {
 
   test('search uses canonical find address and matches it', () {
     final config = humanVerificationConfigs['gimyai']!;
-    // Page 1 is the empty page field in the site's own links.
+    // The site's own search form shape (?wd=, 14 empty dash
+    // fields), query-encoded.
     expect(
       config.searchUrl('馬國明'),
-      'https://gimyai.tw/find/-%E9%A6%AC%E5%9C%8B%E6%98%8E------------.html',
+      'https://gimyai.tw/find/-------------.html'
+      '?wd=%E9%A6%AC%E5%9C%8B%E6%98%8E',
     );
-    // A space in a path keyword is %20, never a literal '+';
-    // a hyphen stays one dash field.
-    expect(config.searchUrl('a b'), contains('/find/-a%20b-'));
-    expect(config.searchUrl('a-b'), contains('/find/-a%2Db-'));
-    // The canonicalized results page (empty page field, or
-    // re-encoded keyword) satisfies the target check; a
-    // different keyword or a stale category page does not.
+    expect(config.searchUrl('a b'), contains('?wd=a+b'));
+    expect(config.searchUrl('a-b'), contains('?wd=a-b'));
+    // Both spellings of the same search satisfy the target
+    // check (form shape served as-is, or canonicalized to
+    // the actor-link field shape); a different keyword or a
+    // stale category page does not.
     final target = config.searchUrl('馬國明');
+    expect(
+      verificationExtractionMatchesTarget(
+        config,
+        {
+          'url':
+              'https://gimyai.tw/find/-%E9%A6%AC%E5%9C%8B%E6%98%8E------------.html',
+        },
+        target,
+        1,
+      ),
+      isTrue,
+    );
+    expect(
+      verificationSameListing(
+        target,
+        'https://gimyai.tw/find/-%E9%A6%AC%E5%9C%8B%E6%98%8E---------2---.html',
+      ),
+      isTrue,
+    );
+    expect(
+      verificationSameListing(target, config.searchUrl('其他人')),
+      isFalse,
+    );
+    // 載入更多 from the form shape pages in the field shape,
+    // keyword moved into its dash field, query dropped.
+    expect(
+      verificationNextPageUrl(config, target, 2),
+      'https://gimyai.tw/find/-%E9%A6%AC%E5%9C%8B%E6%98%8E---------2---.html',
+    );
     expect(
       verificationExtractionMatchesTarget(config, {'url': target}, target, 1),
       isTrue,
@@ -419,31 +449,31 @@ void main() {
       verificationIsGimyaiSearchUrl('https://gimyai.tw/detail/301.html'),
       isFalse,
     );
-    VerificationGimyaiSearchDecision decide(
+    VerificationSearchDecision decide(
       int items,
       int matched,
       int stable,
-    ) => verificationGimyaiSearchDecision(
+    ) => verificationSearchDecision(
       itemCount: items,
       matchedPolls: matched,
       stablePolls: stable,
     );
     // A full result page accepts at once.
-    expect(decide(24, 1, 1), VerificationGimyaiSearchDecision.accept);
+    expect(decide(24, 1, 1), VerificationSearchDecision.accept);
     // 1–2 works: first read waits for a confirming read, the
     // same set twice accepts — never rejected for being
     // sparser than the category catalog behind it.
-    expect(decide(1, 1, 1), VerificationGimyaiSearchDecision.wait);
-    expect(decide(1, 2, 2), VerificationGimyaiSearchDecision.accept);
-    expect(decide(2, 2, 2), VerificationGimyaiSearchDecision.accept);
+    expect(decide(1, 1, 1), VerificationSearchDecision.wait);
+    expect(decide(1, 2, 2), VerificationSearchDecision.accept);
+    expect(decide(2, 2, 2), VerificationSearchDecision.accept);
     // A set that keeps changing still settles, bounded.
-    expect(decide(2, 6, 1), VerificationGimyaiSearchDecision.accept);
+    expect(decide(2, 6, 1), VerificationSearchDecision.accept);
     // Zero works: late rendering gets its matched-poll
     // budget (a first matched-but-empty read after a slow
     // canonical redirect is not a rejection), then the
     // search settles empty instead of restoring the category.
-    expect(decide(0, 1, 1), VerificationGimyaiSearchDecision.wait);
-    expect(decide(0, 11, 11), VerificationGimyaiSearchDecision.wait);
-    expect(decide(0, 12, 12), VerificationGimyaiSearchDecision.empty);
+    expect(decide(0, 1, 1), VerificationSearchDecision.wait);
+    expect(decide(0, 11, 11), VerificationSearchDecision.wait);
+    expect(decide(0, 12, 12), VerificationSearchDecision.empty);
   });
 }

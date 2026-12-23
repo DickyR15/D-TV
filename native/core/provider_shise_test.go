@@ -242,12 +242,29 @@ func TestShiseSanitizeCachedMenu(t *testing.T) {
 		{ID: "amateur-main", Name: "业余拍摄"},
 	}
 	sanitized := sanitizeShiseCategories(cached)
+	// Mains the persisted menu never recorded （模特私拍/情色電影）
+	// fill with provisional seed ids so all six chips display;
+	// recorded segments are preserved.
 	want := []nativeCategory{
 		{Name: "全部"},
 		{ID: "cn-main", Name: "中文AV"},
 		{ID: "jp-main", Name: "日本AV"},
+		{ID: shiseSeedMainID(2), Name: "模特私拍"},
 		{ID: "amateur-main", Name: "業餘拍攝"},
+		{ID: shiseSeedMainID(4), Name: "情色電影"},
 		{ID: "other-main", Name: "其他影片"},
+	}
+	if shiseCategoriesComplete(sanitized) {
+		t.Fatal("seed-filled menu must not read as complete")
+	}
+	// The frozen partial menu from Chen's device （全部+日本AV
+	// only) sanitizes to the same six displayable chips.
+	partial := sanitizeShiseCategories([]nativeCategory{
+		{Name: "全部"}, {ID: "jp-main", Name: "日本AV"},
+	})
+	if len(partial) != 7 || partial[1].ID != shiseSeedMainID(0) ||
+		partial[2].ID != "jp-main" || partial[6].Name != "其他影片" {
+		t.Fatalf("partial sanitized = %+v", partial)
 	}
 	if len(sanitized) != len(want) {
 		t.Fatalf("sanitized = %+v", sanitized)
@@ -474,13 +491,9 @@ func TestShiseSeedPickLoadsSubcategoryCatalog(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "思春社") {
 		t.Fatalf("unresolved seed err = %v paths=%v", err, paths)
 	}
-	for _, path := range paths {
-		if path == "/videos/cn-main.html" && len(paths) > 2 {
-			// Parent listing may be read once for harvest, but
-			// never served as the catalog result above.
-			t.Fatalf("parent catalog served for unresolved seed: %v", paths)
-		}
-	}
+	// Harvest reads (home/root/parent listing) are expected;
+	// the formal error above proves none was served as the
+	// catalog result for the unresolved seed.
 }
 
 func TestShiseStreamsHighestQualityNoPreview(t *testing.T) {
@@ -509,5 +522,121 @@ func TestShiseStreamsHighestQualityNoPreview(t *testing.T) {
 	if !strings.Contains(newSourceEmptyCatalogError(sourceShise,
 		"<html>Just a moment</html>").Error(), "驗證") {
 		t.Fatal("verification wall must fail formally with cause")
+	}
+}
+
+// Chen's device showed only 全部+日本AV: the header menu
+// carried one main and the rest lived outside nav/header,
+// and the partial menu was then served from cache forever.
+// The parse merges nav with the whole document, the fetch
+// re-reads root/main listings while mains are missing, six
+// chips always display (seed id while a segment is
+// unharvested), and a cached partial menu never freezes.
+func TestShisePartialNavHarvestAndCache(t *testing.T) {
+	resetShiseMenuCache(t)
+	headerOnly := `<header><nav><a href="/videos.html">全部影片</a>` +
+		`<a href="/videos/jp-main.html">日本AV</a></nav></header>`
+	sidebar := `<aside>` +
+		`<a href="/videos/cn-main.html">中文AV</a>` +
+		`<a href="/videos/cn-sub1.html">麻豆傳媒</a>` +
+		`<a href="/videos/model-main.html">模特私拍</a>` +
+		`<a href="/videos/amateur-main.html">業餘拍攝</a>` +
+		`<a href="/videos/movie-main.html">情色電影</a>` +
+		`<a href="/videos/other-main.html">其他影片</a></aside>`
+	// Sidebar on the same page: nav+document merge finds all six.
+	categories, _ := parseShiseNavCategories(headerOnly + sidebar)
+	if len(categories) != 6 || categories[0].ID != "cn-main" ||
+		categories[1].ID != "jp-main" || categories[5].ID != "other-main" {
+		t.Fatalf("merged categories = %+v", categories)
+	}
+	// Header-only page alone: one harvested main, chip row
+	// still displays all six with seed ids for the rest.
+	menu := parseShiseMenu(headerOnly)
+	chips := menu.chipCategories()
+	if len(chips) != 6 || chips[1].ID != "jp-main" ||
+		chips[0].ID != shiseSeedMainID(0) || chips[5].ID != shiseSeedMainID(5) {
+		t.Fatalf("seed-filled chips = %+v", chips)
+	}
+	if !validNativeCategory(sourceShise, shiseSeedMainID(0)) ||
+		validNativeCategory(sourceShise, "seed-main:9") ||
+		validNativeCategory(sourceShise, "seed-main:x") {
+		t.Fatal("seed main category validation wrong")
+	}
+	// Seed main offers only its own panel group; 其他影片 none.
+	if groups := shiseFilterGroups(shiseSeedMainID(0)); len(groups) != 1 ||
+		groups[0].ID != "sub-0" || len(groups[0].Options) != 34 {
+		t.Fatalf("seed main groups = %+v", groups)
+	}
+	if groups := shiseFilterGroups(shiseSeedMainID(5)); len(groups) != 0 {
+		t.Fatalf("seed other groups = %+v", groups)
+	}
+
+	// Fetch: homepage header-only, root listing carries the
+	// sidebar menu -> all six real segments.
+	resetShiseMenuCache(t)
+	var paths []string
+	upstream := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			switch r.URL.Path {
+			case "/":
+				_, _ = w.Write([]byte(headerOnly))
+			case "/videos/1.html":
+				_, _ = w.Write([]byte(headerOnly + sidebar))
+			default:
+				_, _ = w.Write([]byte(`<html><body>empty</body></html>`))
+			}
+		}))
+	defer upstream.Close()
+	originalBase := shiseBaseURL
+	shiseBaseURL = upstream.URL
+	t.Cleanup(func() { shiseBaseURL = originalBase })
+	cfg := defaultConfig()
+	cfg.Retries = 1
+	downloader := &Downloader{client: upstream.Client(), cfg: cfg,
+		providerHosts: map[string]string{}, proxyRouter: &proxyRouter{},
+		limiter: newRequestLimiter(3, 0)}
+	fetched, err := downloader.fetchShiseCategories(context.Background())
+	if err != nil || len(fetched) != 6 || fetched[0].ID != "cn-main" ||
+		!shiseCategoriesComplete(fetched) {
+		t.Fatalf("fetched = %+v err=%v paths=%v", fetched, err, paths)
+	}
+
+	// Cached partial menu （全部+日本AV） must not freeze:
+	// nativeCategories re-harvests and returns all six.
+	resetShiseMenuCache(t)
+	engine := &nativeEngine{
+		directory:  t.TempDir(),
+		downloader: downloader,
+		categoryOptions: map[string][]nativeCategory{
+			sourceShise: {{Name: "全部"}, {ID: "jp-main", Name: "日本AV"}},
+		},
+	}
+	all, err := engine.nativeCategories(context.Background(), sourceShise, false)
+	if err != nil || len(all) != 7 || all[0].Name != "全部" ||
+		all[1].ID != "cn-main" || all[6].ID != "other-main" {
+		t.Fatalf("categories after partial cache = %+v err=%v", all, err)
+	}
+	// Complete menu is then served from cache with no fetch.
+	paths = nil
+	all, err = engine.nativeCategories(context.Background(), sourceShise, false)
+	if err != nil || len(all) != 7 || len(paths) != 0 {
+		t.Fatalf("cached complete categories = %+v err=%v paths=%v", all, err, paths)
+	}
+
+	// Seed main load resolves through the harvest to the real
+	// listing; an unharvestable main fails formally naming it.
+	resetShiseMenuCache(t)
+	segment, err := downloader.resolveShiseMainCategory(
+		context.Background(), shiseSeedMainID(2))
+	if err != nil || segment != "model-main" {
+		t.Fatalf("seed main resolve = %q err=%v", segment, err)
+	}
+	resetShiseMenuCache(t)
+	shiseBaseURL = "http://127.0.0.1:1"
+	if _, err := downloader.resolveShiseMainCategory(
+		context.Background(), shiseSeedMainID(2)); err == nil ||
+		!strings.Contains(err.Error(), "模特私拍") {
+		t.Fatalf("unharvestable seed main err = %v", err)
 	}
 }

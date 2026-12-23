@@ -317,8 +317,9 @@ func validNewSourceCategory(source, category string) bool {
 	if canonicalProviderSource(source) == sourceShise {
 		// shise categories are read from the site navigation at
 		// runtime (provider_shise.go); validity is the segment
-		// shape, never a hardcoded list.
-		return validShiseSegment(category)
+		// shape or a provisional seed main id, never a
+		// hardcoded segment list.
+		return validShiseCategory(category)
 	}
 	if canonicalProviderSource(source) == sourceAV123 {
 		// Legacy ids stay valid only as input to normalization;
@@ -883,6 +884,15 @@ func (d *Downloader) fetchNewSourceCatalogFiltered(ctx context.Context, source s
 			}
 			if sub != "" {
 				segment = sub
+			} else {
+				// A provisional seed main chip resolves to its
+				// harvested segment or fails formally naming
+				// the category; real segments pass through.
+				resolved, err := d.resolveShiseMainCategory(ctx, segment)
+				if err != nil {
+					return nil, false, err
+				}
+				segment = resolved
 			}
 		}
 		address = shiseCatalogURL(segment, page, query)

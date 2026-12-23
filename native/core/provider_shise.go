@@ -30,7 +30,17 @@ package core
 // runtime, never guessed: the /videos root is the 全部
 // catalog and exactly six main categories chip, in Chen's
 // iOS order (2026-12-23): 中文AV/日本AV/模特私拍/業餘拍攝/
-// 情色電影/其他影片. AI視頻 is not offered at all — neither
+// 情色電影/其他影片. Chen's device showed only 全部+日本AV:
+// a partial navigation harvest (header menu carrying one
+// main, the rest in a sidebar the nav-region parse never
+// reached) was persisted and then served from cache
+// forever. The harvest now merges nav/header regions with
+// the whole document, re-reads the root and a known main
+// listing while mains are missing, and a main whose segment
+// still cannot be harvested chips as a provisional seed id
+// (display guaranteed, path never invented: loading it
+// re-harvests and fails formally naming the category).
+// AI視頻 is not offered at all — neither
 // its chip nor the subcategories under it. Subcategories
 // live in 排序與篩選， never as chips: the panel offers
 // exactly Chen's complete subcategory list (2026-12-23) in
@@ -66,12 +76,12 @@ var (
 	// A category/subcategory segment under /videos/: series-<hex>,
 	// tag-<slug> and friends. Keyword search and detail ids are
 	// never categories; pure numbers are pagination.
-	shiseSegmentPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,80}$`)
+	shiseSegmentPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$`)
 	shiseCardPattern    = regexp.MustCompile(
 		`(?is)<a\b[^>]*href=["'](?:https?:)?//(?:[a-z0-9-]+\.)?shise\.me/video/id-([0-9a-f]{8,64})\.html(?:[?#][^"']*)?["'][^>]*>` +
 			`|<a\b[^>]*href=["']/video/id-([0-9a-f]{8,64})\.html(?:[?#][^"']*)?["'][^>]*>`)
 	shiseNavRegionPattern = regexp.MustCompile(`(?is)<(?:nav|header)\b[^>]*>.*?</(?:nav|header)\s*>`)
-	shiseListingPathPat   = regexp.MustCompile(`^/videos(?:/([a-z0-9][a-z0-9_-]*))?(?:\.html)?/?$`)
+	shiseListingPathPat   = regexp.MustCompile(`^/videos(?:/([A-Za-z0-9][A-Za-z0-9_-]*))?(?:\.html)?/?$`)
 	shiseNextLinkPattern  = regexp.MustCompile(`(?is)<a\b[^>]*class=["'][^"']*\bnext\b[^"']*["'][^>]*>`)
 	shiseDurationPattern  = regexp.MustCompile(`\b\d{1,3}:\d{2}(?::\d{2})?\b`)
 	shiseScriptPattern    = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script\s*>`)
@@ -97,7 +107,32 @@ func validShiseSegment(segment string) bool {
 }
 
 func validShiseCategory(category string) bool {
-	return category == "" || validShiseSegment(category)
+	return category == "" || validShiseSegment(category) ||
+		shiseSeedMainIndex(category) >= 0
+}
+
+// Provisional main-category id for a main whose site segment
+// has not been harvested yet: the chip displays (Chen's six
+// always show), but no listing path is invented — loading it
+// re-reads the navigation and fails formally naming the
+// category when the segment still cannot be read, exactly
+// like a seed subcategory pick. The colon shape can never
+// collide with a real /videos/<segment>.
+const shiseSeedMainPrefix = "seed-main:"
+
+func shiseSeedMainID(index int) string {
+	return shiseSeedMainPrefix + strconv.Itoa(index)
+}
+
+func shiseSeedMainIndex(category string) int {
+	if !strings.HasPrefix(category, shiseSeedMainPrefix) {
+		return -1
+	}
+	index, err := strconv.Atoi(strings.TrimPrefix(category, shiseSeedMainPrefix))
+	if err != nil || index < 0 || index >= len(shiseMainCategories) {
+		return -1
+	}
+	return index
 }
 
 // shiseCatalogURL builds a listing/search address in the site's
@@ -194,13 +229,28 @@ func shiseSeedName(mainIndex int, value string) (string, bool) {
 	return "", false
 }
 
+// shiseSeedMainForName maps a navigation label to the main
+// group Chen's seed list puts it in, by canonical name key;
+// -1 when the label is not a seed subcategory.
+func shiseSeedMainForName(name string) int {
+	key := shiseNameKey(name)
+	for index, seeds := range shiseSeedSubcategories {
+		for _, seed := range seeds {
+			if shiseNameKey(seed) == key {
+				return index
+			}
+		}
+	}
+	return -1
+}
+
 // Site label spellings for the six mains (simplified forms the
 // site may serve), mapped to the main index. Display always
 // uses Chen's names above.
 var shiseMainAliases = map[string]int{
 	"中文AV": 0, "中國AV": 0, "中国AV": 0,
 	"日本AV": 1,
-	"模特私拍": 2, "模特兒私拍": 2,
+	"模特私拍": 2, "模特兒私拍": 2, "模特儿私拍": 2,
 	"業餘拍攝": 3, "业余拍摄": 3,
 	"情色電影": 4, "情色电影": 4,
 	"其他影片": 5, "其他視頻": 5, "其他视频": 5,
@@ -224,7 +274,23 @@ func cleanShiseNavName(raw string) string {
 }
 
 func compactShiseNavName(name string) string {
-	return strings.ReplaceAll(name, " ", "")
+	// Fold full-width latin/digits （中文ＡＶ) and drop spaces,
+	// so label spelling variants still match the six mains.
+	var builder strings.Builder
+	for _, value := range name {
+		switch {
+		case value == ' ' || value == '\t' || value == '　':
+			continue
+		case value >= 'Ａ' && value <= 'Ｚ':
+			value = value - 'Ａ' + 'A'
+		case value >= 'ａ' && value <= 'ｚ':
+			value = value - 'ａ' + 'a'
+		case value >= '０' && value <= '９':
+			value = value - '０' + '0'
+		}
+		builder.WriteRune(value)
+	}
+	return builder.String()
 }
 
 // shiseNameKey canonicalizes a subcategory name for matching
@@ -296,6 +362,9 @@ func (menu shiseMenu) mains() []nativeCategory {
 }
 
 func (menu shiseMenu) mainIndex(segment string) int {
+	if index := shiseSeedMainIndex(segment); index >= 0 {
+		return index
+	}
 	for index, main := range menu.mainSegments {
 		if main != "" && main == segment {
 			return index
@@ -304,30 +373,93 @@ func (menu shiseMenu) mainIndex(segment string) int {
 	return -1
 }
 
+// chipCategories is the six mains in Chen's order, always:
+// a harvested segment when the navigation named one, the
+// provisional seed id otherwise (never an invented path).
+func (menu shiseMenu) chipCategories() []nativeCategory {
+	categories := make([]nativeCategory, 0, len(shiseMainCategories))
+	for index, name := range shiseMainCategories {
+		id := menu.mainSegments[index]
+		if id == "" {
+			id = shiseSeedMainID(index)
+		}
+		categories = append(categories, nativeCategory{ID: id, Name: name})
+	}
+	return categories
+}
+
+func (menu shiseMenu) mainsComplete() bool {
+	for _, segment := range menu.mainSegments {
+		if segment == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // parseShiseMenu extracts the menu from site navigation HTML.
-// Nav/header regions are preferred when they contain a main
-// category, so listing-page section headings and footer links
-// cannot invent categories; a sidebar menu outside nav/header
-// (with only a root link in the header) falls back to the
-// whole document. Anchors are read in document order: a main
+// Nav/header regions alone win only when they already carry
+// all six mains; a partial header (e.g. only 日本AV, rest in a
+// sidebar/dropdown) merges with the whole document, nav
+// segments winning — a partial harvest must never persist as
+// the whole menu (round11-C). Anchors are read in document
+// order: a main
 // category header owns the subcategory entries that follow it
 // until the next main (or excluded AI) header.
 func parseShiseMenu(body string) shiseMenu {
-	if regions := shiseNavRegionPattern.FindAllString(body, -1); len(regions) > 0 {
-		var anchors []shiseNavAnchor
-		foundRoot := false
-		for _, region := range regions {
-			regionAnchors, root := parseShiseNavAnchors(region)
-			anchors = append(anchors, regionAnchors...)
-			foundRoot = foundRoot || root
-		}
-		menu := buildShiseMenu(anchors, foundRoot)
-		if len(menu.mains()) > 0 {
-			return menu
-		}
-	}
 	anchors, foundRoot := parseShiseNavAnchors(body)
-	return buildShiseMenu(anchors, foundRoot)
+	document := buildShiseMenu(anchors, foundRoot)
+	regions := shiseNavRegionPattern.FindAllString(body, -1)
+	if len(regions) == 0 {
+		return document
+	}
+	var navAnchors []shiseNavAnchor
+	navRoot := false
+	for _, region := range regions {
+		regionAnchors, root := parseShiseNavAnchors(region)
+		navAnchors = append(navAnchors, regionAnchors...)
+		navRoot = navRoot || root
+	}
+	nav := buildShiseMenu(navAnchors, navRoot)
+	if nav.mainsComplete() {
+		return nav
+	}
+	// A header menu carrying only some mains （日本AV alone on
+	// Chen's device) must not hide the rest of the menu in a
+	// sidebar/dropdown outside nav/header: merge both parses,
+	// nav segments winning, subcategory lists unioned. The
+	// panel only ever offers Chen's seed names, so extra
+	// document links can only supply same-name paths.
+	return mergeShiseMenus(nav, document)
+}
+
+// mergeShiseMenus unions two parses of (possibly) different
+// pages: the first parse's main segments win, subcategory
+// and generic lists union by segment/name, excluded AI
+// segments accumulate.
+func mergeShiseMenus(first, second shiseMenu) shiseMenu {
+	merged := shiseMenu{
+		excluded:  map[string]bool{},
+		foundRoot: first.foundRoot || second.foundRoot,
+	}
+	for index := range merged.mainSegments {
+		merged.mainSegments[index] = first.mainSegments[index]
+		if merged.mainSegments[index] == "" {
+			merged.mainSegments[index] = second.mainSegments[index]
+		}
+		merged.subs[index] = mergeShiseOptions(
+			append([]catalogFilterOption{}, first.subs[index]...),
+			second.subs[index])
+	}
+	merged.generic = mergeShiseOptions(
+		append([]catalogFilterOption{}, first.generic...), second.generic)
+	for segment := range first.excluded {
+		merged.excluded[segment] = true
+	}
+	for segment := range second.excluded {
+		merged.excluded[segment] = true
+	}
+	return merged
 }
 
 // parseShiseNavCategories keeps the chip view of the menu:
@@ -417,9 +549,20 @@ func buildShiseMenu(anchors []shiseNavAnchor, foundRoot bool) shiseMenu {
 		case current == -1:
 			menu.excluded[anchor.segment] = true
 		default:
-			// Before any section header only prefixed
-			// subcategory shapes are kept; anything else is
-			// site chrome or a content rail, not a menu entry.
+			// Before any section header (main headings may be
+			// plain text with only subcategory links under
+			// them): an anchor naming one of Chen's seed
+			// subcategories belongs to that seed's main group
+			// whatever its segment shape; other prefixed
+			// subcategory shapes are kept generically;
+			// anything else is site chrome or a content rail,
+			// not a menu entry.
+			if index := shiseSeedMainForName(anchor.name); index >= 0 {
+				if len(menu.subs[index]) < 60 {
+					menu.subs[index] = append(menu.subs[index], option)
+				}
+				continue
+			}
 			for _, prefix := range shiseSubPrefixes {
 				if strings.HasPrefix(anchor.segment, prefix) &&
 					len(menu.generic) < 60 {
@@ -451,6 +594,17 @@ var (
 // mobile menu can neither shrink nor repoint it, while names
 // only a fuller page carries still land.
 func mergeShiseOptions(existing, fresh []catalogFilterOption) []catalogFilterOption {
+	return mergeShiseOptionsMode(existing, fresh, false)
+}
+
+// mergeShiseOptionsMode unions fresh options into existing.
+// With replaceSameName, a fresh option replaces the existing
+// same-name entry: a navigation parse that carries the main
+// category itself is stronger evidence than an earlier
+// tag-link fallback for the same seed name. Without it the
+// first entry wins, so a truncated menu or content tag link
+// can never repoint a harvested path.
+func mergeShiseOptionsMode(existing, fresh []catalogFilterOption, replaceSameName bool) []catalogFilterOption {
 	seenSegment := map[string]bool{}
 	seenName := map[string]bool{}
 	for _, option := range existing {
@@ -458,11 +612,23 @@ func mergeShiseOptions(existing, fresh []catalogFilterOption) []catalogFilterOpt
 		seenName[shiseNameKey(option.Name)] = true
 	}
 	for _, option := range fresh {
-		if seenSegment[option.ID] || seenName[shiseNameKey(option.Name)] {
+		key := shiseNameKey(option.Name)
+		if seenName[key] && replaceSameName {
+			for index, current := range existing {
+				if shiseNameKey(current.Name) == key {
+					delete(seenSegment, current.ID)
+					existing[index] = option
+					seenSegment[option.ID] = true
+					break
+				}
+			}
+			continue
+		}
+		if seenSegment[option.ID] || seenName[key] {
 			continue
 		}
 		seenSegment[option.ID] = true
-		seenName[shiseNameKey(option.Name)] = true
+		seenName[key] = true
 		existing = append(existing, option)
 		if len(existing) >= 160 {
 			break
@@ -488,8 +654,12 @@ func mergeShiseMenu(parsed shiseMenu) {
 		}
 	}
 	for index := range parsed.subs {
-		shiseMenuCache.subs[index] = mergeShiseOptions(
-			shiseMenuCache.subs[index], parsed.subs[index])
+		// A parse carrying this main category is navigation
+		// evidence: its same-name subcategory replaces an
+		// earlier tag-link fallback.
+		shiseMenuCache.subs[index] = mergeShiseOptionsMode(
+			shiseMenuCache.subs[index], parsed.subs[index],
+			parsed.mainSegments[index] != "")
 	}
 	shiseMenuCache.generic = mergeShiseOptions(
 		shiseMenuCache.generic, parsed.generic)
@@ -816,27 +986,45 @@ func (d *Downloader) resolveShiseSubcategory(ctx context.Context, category strin
 
 // sanitizeShiseCategories reduces a persisted category menu
 // (written by a build that chipped every nav entry, AI視頻
-// included) to 全部 plus the six mains in Chen's order with
+// included, or by a partial harvest that recorded only
+// 日本AV) to 全部 plus the six mains in Chen's order with
 // canonical names, keeping the site segments the old menu
-// recorded. Subcategories and AI entries drop out; they live
-// in 排序與篩選 or nowhere.
+// recorded and filling a main it never recorded with its
+// provisional seed id. Subcategories and AI entries drop
+// out; they live in 排序與篩選 or nowhere. The six chips
+// therefore always display; a seed id upgrades to the real
+// segment on the next navigation harvest.
 func sanitizeShiseCategories(cached []nativeCategory) []nativeCategory {
 	result := []nativeCategory{{Name: "全部"}}
 	for index, name := range shiseMainCategories {
+		id := shiseSeedMainID(index)
 		for _, category := range cached {
 			if category.ID == "" || !validShiseSegment(category.ID) {
 				continue
 			}
 			if alias, ok := shiseMainAliases[compactShiseNavName(
 				cleanShiseNavName(category.Name))]; ok && alias == index {
-				result = append(result, nativeCategory{
-					ID: category.ID, Name: name,
-				})
+				id = category.ID
 				break
 			}
 		}
+		result = append(result, nativeCategory{ID: id, Name: name})
 	}
 	return result
+}
+
+// shiseCategoriesComplete reports whether a menu carries a
+// harvested segment for every main; a menu with any seed id
+// is displayable but must keep re-harvesting instead of
+// being served from cache forever (the 全部+日本AV freeze).
+func shiseCategoriesComplete(categories []nativeCategory) bool {
+	real := 0
+	for _, category := range categories {
+		if validShiseSegment(category.ID) {
+			real++
+		}
+	}
+	return real >= len(shiseMainCategories)
 }
 
 // rememberShiseMainSegments registers main segments learned
@@ -853,23 +1041,82 @@ func rememberShiseMainSegments(categories []nativeCategory) {
 	mergeShiseMenu(parsed)
 }
 
-// fetchShiseCategories reads the homepage navigation. A page
-// with no video nav at all (verification wall, template
-// change) is a formal error, never an invented menu.
+// fetchShiseCategories reads the site navigation and returns
+// the six mains in Chen's order (seed id for any main whose
+// segment the navigation did not name). While mains are
+// missing it also reads the /videos root listing and one
+// known main listing — the full menu may live in a sidebar
+// only those pages carry — merging every parse. A site with
+// no video nav at all (verification wall, template change)
+// is a formal error, never an invented menu.
 func (d *Downloader) fetchShiseCategories(ctx context.Context) ([]nativeCategory, error) {
 	body, _, err := d.fetchNewSourceText(ctx, sourceShise,
 		shiseBaseURL+"/", shiseBaseURL+"/")
 	if err != nil {
-		return nil, fmt.Errorf("shise 分類讀取失敗：%w", err)
+		// The homepage may refuse while listings answer; the
+		// root listing carries the same navigation.
+		rootBody, _, rootErr := d.fetchNewSourceText(ctx, sourceShise,
+			shiseCatalogURL("", 1, ""), shiseBaseURL+"/")
+		if rootErr != nil {
+			return nil, fmt.Errorf("shise 分類讀取失敗：%w", err)
+		}
+		body = rootBody
 	}
-	categories, foundRoot := parseShiseNavCategories(body)
-	if len(categories) == 0 && !foundRoot {
+	menu := parseShiseMenu(body)
+	harvestShiseSubcategories(body, "")
+	if !cachedShiseMenu().mainsComplete() {
+		if rootBody, _, rootErr := d.fetchNewSourceText(ctx, sourceShise,
+			shiseCatalogURL("", 1, ""), shiseBaseURL+"/"); rootErr == nil {
+			harvestShiseSubcategories(rootBody, "")
+			menu = mergeShiseMenus(menu, parseShiseMenu(rootBody))
+		}
+	}
+	if !cachedShiseMenu().mainsComplete() {
+		// One known main listing: its sidebar is the last
+		// bounded place the full menu may live.
+		for _, segment := range cachedShiseMenu().mainSegments {
+			if segment == "" {
+				continue
+			}
+			address := shiseCatalogURL(segment, 1, "")
+			if mainBody, _, mainErr := d.fetchNewSourceText(ctx, sourceShise,
+				address, shiseBaseURL+"/"); mainErr == nil {
+				harvestShiseSubcategories(mainBody, segment)
+				menu = mergeShiseMenus(menu, parseShiseMenu(mainBody))
+			}
+			break
+		}
+	}
+	merged := mergeShiseMenus(cachedShiseMenu(), menu)
+	if len(merged.mains()) == 0 && !merged.foundRoot {
 		return nil, newSourceEmptyCatalogError(sourceShise, body)
 	}
 	// Chips are the six mains in Chen's order; the same parse
 	// fills the panel's subcategory groups (AI section dropped).
-	harvestShiseSubcategories(body, "")
-	return categories, nil
+	return merged.chipCategories(), nil
+}
+
+// resolveShiseMainCategory maps a provisional seed main id
+// to its harvested segment, re-reading the navigation once;
+// a main whose segment still cannot be read fails formally
+// naming it — never a guessed path and never the 全部
+// catalog under the category's name. Real segments and ""
+// pass through unchanged.
+func (d *Downloader) resolveShiseMainCategory(ctx context.Context, category string) (string, error) {
+	index := shiseSeedMainIndex(category)
+	if index < 0 {
+		return category, nil
+	}
+	if segment := cachedShiseMenu().mainSegments[index]; segment != "" {
+		return segment, nil
+	}
+	_, _ = d.fetchShiseCategories(ctx)
+	if segment := cachedShiseMenu().mainSegments[index]; segment != "" {
+		return segment, nil
+	}
+	return "", fmt.Errorf(
+		"shise 分類「%s」尚未取得站方路徑，請重新開啟 shise 後再選一次",
+		shiseMainCategories[index])
 }
 
 // shiseCatalogBody cuts recommendation/aside rails before card
