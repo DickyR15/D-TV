@@ -536,6 +536,18 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 		// it (123AV logo). An empty fresh cover still clears.
 		fresh.Cover = previous.Cover
 	}
+	if fresh.Cover == "" && previous.Cover != "" &&
+		!providerCoverLooksLikePlaceholder(previous.Cover) &&
+		(canonicalProviderSource(fresh.Source) == sourceSex8zy ||
+			canonicalProviderSource(previous.Source) == sourceSex8zy) {
+		// sex8zy catalog posters bind by the work id in the
+		// thumb anchor itself, so a detail answer with no
+		// bound poster is missing metadata, not a binding
+		// drop: the catalog poster for this same id survives
+		// (Chen 2026-12-23: 目錄海報正常，進詳情頁海報消失）.
+		// Other strict sources keep the clearing rule.
+		fresh.Cover = previous.Cover
+	}
 	if !xmorexAuthoritative {
 		// A placeholder/logo cover (lazy-load src, og:image
 		// artwork) never overwrites a real poster, mirroring

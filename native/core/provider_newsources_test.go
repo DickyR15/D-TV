@@ -332,6 +332,45 @@ func TestParseMacCMSCardsAndStream(t *testing.T) {
 	}
 }
 
+// Chen 2026-12-23 sex8zy: catalog poster normal, detail poster
+// gone; description carried a site-promo/domain tail. Detail
+// cover binds only by this work's id thumb (or og/video
+// poster), never a related rail thumb; promo tails strip
+// without harming a real intro.
+func TestSex8zyDetailCoverAndDescription(t *testing.T) {
+	body := `<a class="stui-vodlist__thumb" href="/index.php/vodplay/12345-1-1.html" data-original="https://img.example/own.jpg"></a>` +
+		`<a class="stui-vodlist__thumb" href="/index.php/voddetail/999.html" data-original="https://img.example/rail.jpg"></a>` +
+		`<a href="/index.php/voddetail/12345.html"><img data-original="https://img.example/own2.jpg" src="/static/lazy.png"></a>`
+	covers := sex8zyDetailCoverCandidates(body, "https://sex8zy1.com/index.php/voddetail/12345.html", "12345")
+	if len(covers) != 2 || covers[0] != "https://img.example/own.jpg" ||
+		covers[1] != "https://img.example/own2.jpg" {
+		t.Fatalf("sex8zy detail covers = %v", covers)
+	}
+	for _, tc := range []struct{ in, want string }{
+		{"日韓無碼 測試標題_杏吧資源站-永久域名:www.sex8zy.com", "日韓無碼 測試標題"},
+		{"真正的作品簡介，內容完整。-最新域名：example.com", "真正的作品簡介，內容完整。"},
+		{"真正的作品簡介提到官網限定內容，繼續介紹劇情。", "真正的作品簡介提到官網限定內容，繼續介紹劇情。"},
+		{"作品簡介 www.example.com", "作品簡介"},
+		{"純簡介沒有宣傳", "純簡介沒有宣傳"},
+	} {
+		if got := cleanNewSourceDescription(tc.in); got != tc.want {
+			t.Fatalf("cleanNewSourceDescription(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	// Posterless detail answer keeps the same-id catalog poster
+	// for sex8zy; other strict sources keep clearing.
+	previous := nativeDrama{ID: "sex8zy:12345", Source: sourceSex8zy, Cover: "https://img.example/own.jpg"}
+	fresh := nativeDrama{ID: "sex8zy:12345", Source: sourceSex8zy}
+	if got := mergeNativeDrama(previous, fresh); got.Cover != previous.Cover {
+		t.Fatalf("sex8zy merge cover = %q", got.Cover)
+	}
+	previous = nativeDrama{ID: "xmorex:abc", Source: sourceXMOREX, Cover: "https://img.example/own.jpg"}
+	fresh = nativeDrama{ID: "xmorex:abc", Source: sourceXMOREX}
+	if got := mergeNativeDrama(previous, fresh); got.Cover != "" {
+		t.Fatalf("xmorex merge cover = %q, want cleared", got.Cover)
+	}
+}
+
 // SP play pages list quality sources lowest-first with the site
 // player defaulting to 720; the resolver must pick 720, not the
 // first .m3u8 on the page (Chen 2026-12-20: 480P vs website 720P).

@@ -1354,9 +1354,16 @@ class Drama {
       // Authoritative fresh cover, except a placeholder/logo
       // copy is parser junk, not a binding drop: the same
       // work's real poster survives it (123AV logo). An empty
-      // fresh cover still clears (binding drop).
+      // fresh cover still clears (binding drop) — except
+      // sex8zy, whose catalog poster binds by the work id in
+      // the thumb anchor, so a posterless detail answer is
+      // missing metadata and the catalog poster survives
+      // (Chen 2026-12-23: 目錄海報正常，進詳情頁海報消失；
+      // mirrors mergeNativeDrama in the Go core).
       cover: xmorexAuthoritative
-          ? (isPlaceholderCoverUrl(fresh.cover)
+          ? (isPlaceholderCoverUrl(fresh.cover) ||
+                    (fresh.cover.isEmpty &&
+                        (fresh.source == 'sex8zy' || source == 'sex8zy'))
                 ? (isPlaceholderCoverUrl(cover) ? '' : cover)
                 : fresh.cover)
           : fresh.cover.isEmpty || isPlaceholderCoverUrl(fresh.cover)

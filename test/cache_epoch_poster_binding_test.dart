@@ -28,7 +28,15 @@ void main() {
         source,
         'https://imgs.example/old.jpg',
       ).merge(row(source, ''));
-      expect(merged.cover, isEmpty, reason: '$source stale poster refill');
+      if (source == 'sex8zy') {
+        // sex8zy catalog poster binds by work id in the thumb
+        // anchor; a posterless detail answer keeps it (Chen
+        // 2026-12-23 detail poster vanished). Candidates still
+        // never resurrect.
+        expect(merged.cover, 'https://imgs.example/old.jpg', reason: source);
+      } else {
+        expect(merged.cover, isEmpty, reason: '$source stale poster refill');
+      }
       expect(merged.coverCandidates, isEmpty, reason: source);
     }
   });

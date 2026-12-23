@@ -2041,6 +2041,67 @@ func xmorexDetailCoverCandidates(body, coverBody, address string) []string {
 	return xmorexBoundCovers(boundDetailCoverCandidates(body, coverBody, address))
 }
 
+// sex8zyDetailCoverCandidates is the bound rule plus the
+// MacCMS detail poster's own thumb anchor: an anchor naming
+// this work's voddetail/vodplay id carrying data-original (the
+// same shape the catalog card binds by id), or an <img> inside
+// such an anchor. The scored whole-page fallback harvested
+// rail artwork / an unloadable address, and as a strict
+// poster-bound source the fresh detail cover then replaced the
+// catalog poster with a placeholder (Chen 2026-12-23: 目錄海報
+// 正常，進詳情頁海報消失）. A related-work thumb names a
+// different id and never binds （寧缺勿錯圖）.
+func sex8zyDetailCoverCandidates(body, address, id string) []string {
+	candidates := boundDetailCoverCandidates(body, body, address)
+	anchorPattern := regexp.MustCompile(
+		`(?is)<a\b([^>]*)>(.*?)</a>`)
+	for _, match := range anchorPattern.FindAllStringSubmatch(body, -1) {
+		href := adultAttribute("<a "+match[1]+">", "href")
+		if !strings.Contains(href, "voddetail/"+id+".html") &&
+			!strings.Contains(href, "vodplay/"+id+"-") {
+			continue
+		}
+		for _, attr := range []string{"data-original", "data-src", "data-lazy-src"} {
+			if raw := adultAttribute("<a "+match[1]+">", attr); raw != "" {
+				if addr := adultSafeImageURL(address, raw); addr != "" {
+					candidates = append(candidates, addr)
+				}
+			}
+		}
+		if img := regexp.MustCompile(`(?is)<img\b[^>]*>`).FindString(match[2]); img != "" {
+			for _, attr := range []string{"data-original", "data-src", "data-lazy-src", "src"} {
+				if raw := adultAttribute(img, attr); raw != "" {
+					if addr := adultSafeImageURL(address, raw); addr != "" {
+						candidates = append(candidates, addr)
+					}
+					break
+				}
+			}
+		}
+	}
+	return nativeUniqueCoverAddresses(candidates...)
+}
+
+// cleanNewSourceDescription strips site-promo tails from a
+// detail description (Chen 2026-12-23 sex8zy: 簡介含「杏吧資源
+// 站-永久域名:www.sex8zy.com」): a trailing segment naming a
+// resource station / permanent-or-latest domain / official site
+// address is advertising, not the work's intro. Only the tail
+// segment after a separator is cut, so a real intro mentioning
+// such words mid-text survives.
+var newSourcePromoTailPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)[\s_\-—|/]+(?:[^\s_\-—|/]{0,16}(?:資源站|资源站|永久域名|最新域名|備用域名|备用域名|官方域名|官方網站|官方网站|官網|官网)[^\n]*)$`),
+	regexp.MustCompile(`(?i)[\s_\-—|/]+(?:https?://)?(?:www\.)?[a-z0-9-]+\.(?:com|net|org|tv|cc|me|io|xyz|top|vip)(?:/[^\s]*)?\s*$`),
+}
+
+func cleanNewSourceDescription(desc string) string {
+	cleaned := strings.TrimSpace(desc)
+	for _, pattern := range newSourcePromoTailPatterns {
+		cleaned = strings.TrimSpace(pattern.ReplaceAllString(cleaned, ""))
+	}
+	return strings.Trim(cleaned, " \t\r\n_-—|/")
+}
+
 func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string) (Drama, []Chapter, error) {
 	source = canonicalProviderSource(source)
 	if !validNewSourceID(source, id) {
@@ -2053,7 +2114,7 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 	}
 	title := extraAdultTitle(body, id)
 	title = regexp.MustCompile(`(?i)\s*[-|—]\s*(?:123AV|7mmtv.*|黄色仓库.*|肉視頻.*|XMOREX.*|sex8zy.*|shise.*|視色.*|视色.*)$`).ReplaceAllString(title, "")
-	desc := adultClean(adultMetaValue(body, "description"))
+	desc := cleanNewSourceDescription(adultClean(adultMetaValue(body, "description")))
 	// Detail og:image is the site logo on 123AV (placeholder artwork
 	// elsewhere): it must never outrank or replace the catalog
 	// poster, so placeholder candidates are dropped here.
@@ -2076,6 +2137,11 @@ func (d *Downloader) fetchNewSourceDetail(ctx context.Context, source, id string
 		// heading for the cut to find) and refill many cards
 		// with one shared image when the primary load failed.
 		detailCandidates = xmorexDetailCoverCandidates(body, coverBody, address)
+	}
+	if source == sourceSex8zy {
+		// Bound artwork only, including the id-bound MacCMS
+		// thumb poster (see sex8zyDetailCoverCandidates).
+		detailCandidates = sex8zyDetailCoverCandidates(body, address, id)
 	}
 	if source == source5lxtv || source == sourceShise {
 		// shise likewise: bound artwork only (og:image /

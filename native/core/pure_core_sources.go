@@ -971,6 +971,7 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		return raw, runErr
 	}
 	raw, err := run(true)
+	sessionDropped := false
 	if err != nil && trusted && pureCoreSessionFailure(err) &&
 		loadGuestDeviceSession(dir, id) != "" && pureCoreRetryWithoutSession(method) {
 		// Guest-session refresh on failure (THLRedGuo refresh path): drop
@@ -978,9 +979,27 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		// device is persisted through __native_save_device. Exactly one
 		// retry, including play: a stale session otherwise fails every
 		// title until reinstall, and resolve/preload retrying on top of
-		// a cleared session is harmless.
+		// a cleared session is harmless. EMPTY_RESPONSE joins this
+		// path (Chen 2026-12-23 Windows 紅果 detail): the detail
+		// endpoint answers a stale session with an empty body and
+		// the module has no in-module retry for it.
 		clearGuestDeviceSession(dir, id)
+		sessionDropped = true
 		raw, err = run(false)
+	}
+	if err != nil && pureCoreTransientFailure(err) &&
+		pureCoreRetryWithoutSession(method) && ctx.Err() == nil {
+		// Bounded automatic recovery for every JS preset
+		// （紅果/可可/4K/小鴨）: one more invoke after a short
+		// pause for empty/timeout/5xx/connection-class
+		// failures, instead of surfacing the error for a
+		// manual retry. Session state follows whatever the
+		// session-refresh step left behind.
+		select {
+		case <-ctx.Done():
+		case <-time.After(500 * time.Millisecond):
+			raw, err = run(!sessionDropped)
+		}
 	}
 	if err != nil {
 		if method == "accountParse" || method == "accountRequest" {
@@ -1166,6 +1185,32 @@ func pureCoreSessionFailure(err error) bool {
 	for _, marker := range []string{
 		"GUEST_REGISTRATION_FAILED", "LOCAL_PROFILE", "ACCOUNT_",
 		"HTTP_401", "HTTP_403", "SESSION",
+		// An empty App-API body (Chen 2026-12-23 Windows 紅果
+		// detail, EMPTY_RESPONSE) is how a stale guest
+		// session/signing state surfaces on the detail
+		// endpoint, which — unlike search/play — has no
+		// in-module transient retry. Dropping the cached
+		// session and re-registering is the recovery.
+		"EMPTY_RESPONSE", "RESPONSE_NOT_UTF8",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// pureCoreTransientFailure reports failures a bounded automatic
+// retry can plausibly clear for any JS preset （紅果/可可/4K/小鴨）:
+// empty/timeout/5xx/connection-class answers. Deterministic
+// failures (invalid board, header approval, JSON limits,
+// security blocks, business rejection) never retry.
+func pureCoreTransientFailure(err error) bool {
+	msg := err.Error()
+	for _, marker := range []string{
+		"EMPTY_RESPONSE", "RESPONSE_NOT_UTF8", "ETIMEDOUT",
+		"HTTP_0", "HTTP_408", "HTTP_429", "HTTP_500", "HTTP_502",
+		"HTTP_503", "HTTP_504", "CONNECTION", "DNS",
 	} {
 		if strings.Contains(msg, marker) {
 			return true
@@ -1176,7 +1221,8 @@ func pureCoreSessionFailure(err error) bool {
 
 func pureCoreRetryWithoutSession(method string) bool {
 	switch method {
-	case "home", "homeVod", "category", "search", "detail", "play",
+	case "home", "homeVod", "category", "catalogPage", "search",
+		"detail", "play", "resolveMedia",
 		"suggestions", "rankingBoards", "rankings", "recommendations",
 		"seriesSeasons", "feed":
 		return true

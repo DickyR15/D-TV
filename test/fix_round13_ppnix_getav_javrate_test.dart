@@ -174,4 +174,31 @@ void main() {
       expect(script, contains('card.coverDataSrc = cover'));
     });
   });
+
+  group('sex8zy detail poster', () {
+    test('posterless detail keeps same-id catalog poster', () {
+      const card = Drama(
+        id: 'sex8zy:12345',
+        source: 'sex8zy',
+        title: '測試',
+        cover: 'https://img.example/own.jpg',
+      );
+      const detail = Drama(
+        id: 'sex8zy:12345',
+        source: 'sex8zy',
+        title: '測試',
+        description: '簡介',
+      );
+      expect(card.merge(detail).cover, 'https://img.example/own.jpg');
+      // Other strict sources keep the clearing rule.
+      const xCard = Drama(
+        id: 'xmorex:abc',
+        source: 'xmorex',
+        title: '測試',
+        cover: 'https://img.example/own.jpg',
+      );
+      const xDetail = Drama(id: 'xmorex:abc', source: 'xmorex', title: '測試');
+      expect(xCard.merge(xDetail).cover, isEmpty);
+    });
+  });
 }

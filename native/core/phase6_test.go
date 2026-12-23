@@ -14,6 +14,9 @@ func TestPureCoreSessionFailureGating(t *testing.T) {
 	}{
 		{errors.New("片源 JS 非同步工作遭拒或執行失敗（GUEST_REGISTRATION_FAILED）"), true},
 		{errors.New("片源 JS 非同步工作遭拒或執行失敗（HTTP_403）"), true},
+		// Chen 2026-12-23 Windows 紅果 detail EMPTY_RESPONSE:
+		// empty App-API body drops the stale guest session.
+		{errors.New("片源 JS 非同步工作遭拒或執行失敗（EMPTY_RESPONSE）"), true},
 		{errors.New("片源 JS 非同步工作遭拒或執行失敗（INVALID_BOARD）"), false},
 		{errors.New("片源 JS 非同步工作遭拒或執行失敗（DTV_FETCH_HEADER_NOT_APPROVED）"), false},
 		{errors.New("片源 JS 非同步工作遭拒或執行失敗（JSON_INPUT_LIMIT）"), false},
@@ -22,6 +25,37 @@ func TestPureCoreSessionFailureGating(t *testing.T) {
 		if got := pureCoreSessionFailure(tc.err); got != tc.want {
 			t.Fatalf("%v: got %v want %v", tc.err, got, tc.want)
 		}
+	}
+}
+
+// Automatic recovery for every JS preset: transient classes
+// retry once at the host invoke layer; deterministic failures
+// never do.
+func TestPureCoreTransientFailureGating(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{errors.New("片源 JS 非同步工作遭拒或執行失敗（EMPTY_RESPONSE）"), true},
+		{errors.New("片源 JS 非同步工作遭拒或執行失敗（ETIMEDOUT）"), true},
+		{errors.New("片源 JS 非同步工作遭拒或執行失敗（HTTP_503）"), true},
+		{errors.New("片源 JS 非同步工作遭拒或執行失敗（HTTP_408）"), true},
+		{errors.New("片源 JS 非同步工作遭拒或執行失敗（SECURITY_BLOCKED）"), false},
+		{errors.New("片源 JS 非同步工作遭拒或執行失敗（BUSINESS_REJECTED）"), false},
+		{errors.New("片源 JS 非同步工作遭拒或執行失敗（INVALID_BOARD）"), false},
+		{errors.New("片源 JS 非同步工作遭拒或執行失敗"), false},
+	} {
+		if got := pureCoreTransientFailure(tc.err); got != tc.want {
+			t.Fatalf("%v: got %v want %v", tc.err, got, tc.want)
+		}
+	}
+	for _, method := range []string{"detail", "catalogPage", "resolveMedia", "search", "play"} {
+		if !pureCoreRetryWithoutSession(method) {
+			t.Fatalf("method %s must be retryable", method)
+		}
+	}
+	if pureCoreRetryWithoutSession("accountRequest") {
+		t.Fatal("accountRequest must not auto-retry")
 	}
 }
 
