@@ -23,9 +23,13 @@ import (
 
 // Generic preset JS source modules (CatPawOpen/CatVodOpen spider shape),
 // modelled on THLRedGuo's preset flow: a bundled script is imported into
-// <dataDir>/pure_core/sources on first launch, a strictly newer local
-// version is kept, a same-version digest conflict keeps the existing file,
-// and the module is enabled by default unless the user disabled it.
+// <dataDir>/pure_core/sources on first launch and a strictly newer local
+// version is kept while its digest still matches the recorded state. A
+// damaged install (missing/empty file, digest mismatch, corrupt state or
+// guest session) is auto-repaired by re-importing the exact bundled
+// preset, so a corrupted local copy never bricks the source until the
+// user reinstalls the app; only the hash-verified bundled bytes (with
+// host signing injected) are ever written or executed.
 //
 // The bundled Hongguo script is the original module with only its signing
 // configuration replaced by placeholders (the script itself treats an id
@@ -175,6 +179,11 @@ type pureCoreModuleState struct {
 	SigningConfigured bool   `json:"signingConfigured"`
 	SigningSource     string `json:"signingSource,omitempty"`
 	Conflict          bool   `json:"conflict,omitempty"`
+	// RepairCount/LastRepairReason record auto-repairs of a damaged
+	// install (reason is a stable stage label, never file content or
+	// credentials) so a repaired source is diagnosable from status/logs.
+	RepairCount      int    `json:"repairCount,omitempty"`
+	LastRepairReason string `json:"lastRepairReason,omitempty"`
 }
 
 type pureCoreState struct {
@@ -256,6 +265,22 @@ func readPureCoreState(dir string) pureCoreState {
 		}
 	}
 	return state
+}
+
+// pureCoreStateFileCorrupt reports whether state.json exists but cannot
+// be parsed (truncated write, storage damage). The import then treats
+// every module as unrecorded and re-imports the bundled presets instead
+// of trusting or bricking on the damaged state.
+func pureCoreStateFileCorrupt(dir string) bool {
+	body, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		return false
+	}
+	if len(body) == 0 || len(body) > 64<<10 {
+		return true
+	}
+	var state pureCoreState
+	return json.Unmarshal(body, &state) != nil
 }
 
 func writePureCoreFile(path string, body []byte, perm os.FileMode) error {
@@ -426,8 +451,9 @@ func importPureCorePresets(root string) map[string]any {
 		return status
 	}
 	state := readPureCoreState(dir)
+	stateCorrupt := pureCoreStateFileCorrupt(dir)
 	modules := []any{}
-	dirty := false
+	dirty := stateCorrupt
 	for _, preset := range pureCorePresets() {
 		entry := map[string]any{
 			"id": preset.ID, "name": preset.Name, "version": preset.Version,
@@ -455,12 +481,15 @@ func importPureCorePresets(root string) map[string]any {
 		configured := signingSource != ""
 		expectedSum := sha256.Sum256([]byte(expectedScript))
 		expectedSHA := hex.EncodeToString(expectedSum[:])
-		// Auto-repair for installs damaged by the Windows CRLF checkout bug:
-		// a local copy whose CRLF-normalized bytes hash to the expected,
-		// placeholder, or previously recorded install is provably our own
-		// import with mangled line endings, so it is re-imported below and
-		// the default-enabled state is restored. Anything else that does
-		// not match stays a conflict and is never overwritten or executed.
+		// Auto-repair: a damaged install is re-imported from the exact
+		// bundled preset below instead of bricking the source until the
+		// user reinstalls the app (observed on GT-King Pro: Hongguo
+		// worked, then every title failed with a JS error, and only a
+		// reinstall recovered). The unverified local bytes are never
+		// executed or kept; only hash-verified bundled bytes (signing
+		// injected by the host) replace them, so fail-closed integrity
+		// is preserved. Favorites/history/settings live outside
+		// pure_core/sources and are untouched.
 		normalizedSHA := ""
 		if exists {
 			normalizedSHA = sha256Hex([]byte(normalizeScriptLineEndings(string(actualBody))))
@@ -469,23 +498,62 @@ func importPureCorePresets(root string) map[string]any {
 			current != nil && current.InstalledSHA256 != "" && actualSHA == current.InstalledSHA256 ||
 			normalizedSHA == expectedSHA || normalizedSHA == preset.SHA256 ||
 			current != nil && current.InstalledSHA256 != "" && normalizedSHA == current.InstalledSHA256)
-		repair := ownCopy && current != nil && current.Version == preset.Version &&
-			(actualSHA != expectedSHA || current.Conflict)
-		switch {
-		case current != nil && exists && compareModuleVersions(current.Version, preset.Version) > 0:
-			// A strictly newer local module wins, as in THLRedGuo presets, but
-			// only when the actual file still matches the recorded digest.
+		_, statErr := os.Stat(scriptPath)
+		filePresent := statErr == nil
+		newerVerified := false
+		if current != nil && exists && compareModuleVersions(current.Version, preset.Version) > 0 {
 			recorded := current.InstalledSHA256
 			if recorded == "" {
 				recorded = current.SHA256
 			}
-			verified := recorded != "" && actualSHA == recorded
-			if current.Conflict == verified {
-				current.Conflict = !verified
+			newerVerified = recorded != "" && actualSHA == recorded
+		}
+		repairReason := ""
+		switch {
+		case stateCorrupt && filePresent:
+			repairReason = "state-corrupt"
+		case current != nil && !filePresent:
+			repairReason = "missing-file"
+		case filePresent && !exists:
+			// Present but empty, oversize, or unreadable.
+			repairReason = "damaged-file"
+		case current != nil && exists &&
+			compareModuleVersions(current.Version, preset.Version) > 0 && !newerVerified:
+			// Recorded newer install no longer matches the file.
+			repairReason = "digest-mismatch"
+		case exists && !ownCopy:
+			// Bytes match neither the expected install, the placeholder,
+			// nor the recorded install (corruption or tampering). A
+			// strictly newer local module whose digest still matches its
+			// recorded state is ownCopy and kept below; a newer module
+			// with a mismatched digest is damaged and repaired.
+			repairReason = "digest-mismatch"
+		case ownCopy && current != nil && current.Version == preset.Version &&
+			(actualSHA != expectedSHA || current.Conflict):
+			// CRLF-mangled copy or a legacy conflict flag on our own
+			// import. A signing-config change also lands here only when
+			// the recorded install no longer matches the expected bytes;
+			// that re-import is a refresh, not damage, unless flagged.
+			if current.Conflict || actualSHA != expectedSHA &&
+				strings.Contains(string(actualBody), "\r\n") {
+				repairReason = "damaged-install"
+			}
+		}
+		repair := repairReason != ""
+		priorRepairs := 0
+		if current != nil {
+			priorRepairs = current.RepairCount
+		}
+		entry["repairCount"] = priorRepairs
+		switch {
+		case newerVerified:
+			// A strictly newer local module wins, as in THLRedGuo presets,
+			// only while the actual file still matches the recorded digest.
+			if current.Conflict {
+				current.Conflict = false
 				dirty = true
 			}
 			if !current.Enabled {
-				// Hongguo cannot be disabled; migrate legacy state back.
 				current.Enabled = true
 				dirty = true
 			}
@@ -498,37 +566,6 @@ func importPureCorePresets(root string) map[string]any {
 				entry["signingSource"] = current.SigningSource
 			}
 			entry["origin"] = "local-newer"
-			if !verified {
-				entry["conflict"] = true
-				entry["error"] = "local module digest does not match recorded state"
-			}
-		case current != nil && exists && current.Version == preset.Version && !ownCopy &&
-			actualSHA != expectedSHA && actualSHA != preset.SHA256 &&
-			actualSHA != current.InstalledSHA256:
-			// Same version but the actual file matches neither the expected
-			// install nor our previously recorded install: keep it, flag a
-			// conflict, and refuse execution. Comparing the actual file (not
-			// just state) catches tampering with either one. A file matching
-			// the placeholder or the recorded install is our own previous
-			// import, so a signing-config change re-imports cleanly below.
-			if !current.Conflict {
-				current.Conflict = true
-				dirty = true
-			}
-			if !current.Enabled {
-				current.Enabled = true
-				dirty = true
-			}
-			entry["enabled"] = true
-			entry["signingConfigured"] = current.SigningConfigured &&
-				!pureCoreScriptHasPlaceholder(preset, string(actualBody))
-			entry["signingSource"] = ""
-			if entry["signingConfigured"] == true {
-				entry["signingSource"] = current.SigningSource
-			}
-			entry["conflict"] = true
-			entry["origin"] = "local-conflict-kept"
-			entry["error"] = "local module digest conflict"
 		default:
 			// Hongguo is the source itself and always enabled; a legacy
 			// Enabled:false state migrates back to true.
@@ -558,8 +595,14 @@ func importPureCorePresets(root string) map[string]any {
 			entry["enabled"] = enabled
 			entry["signingConfigured"] = configured
 			entry["signingSource"] = signingSource
+			if repair {
+				entry["repairReason"] = repairReason
+			}
 			if err := writePureCoreFile(scriptPath, []byte(expectedScript), perm); err != nil {
 				entry["error"] = "cannot import bundled module"
+				if repair {
+					entry["repaired"] = false
+				}
 				modules = append(modules, entry)
 				continue
 			}
@@ -567,32 +610,42 @@ func importPureCorePresets(root string) map[string]any {
 			writtenSHA, _, written := pureCoreFileSHA256(scriptPath)
 			if !written || writtenSHA != expectedSHA {
 				entry["error"] = "imported module integrity check failed"
+				if repair {
+					entry["repaired"] = false
+				}
 				modules = append(modules, entry)
 				continue
 			}
 			descriptor, _ := json.MarshalIndent(preset, "", "  ")
 			_ = writePureCoreFile(filepath.Join(dir, preset.ID+".json"), descriptor, 0644)
+			repairCount := priorRepairs
+			lastRepairReason := ""
+			if current != nil {
+				lastRepairReason = current.LastRepairReason
+			}
+			if repair {
+				repairCount++
+				lastRepairReason = repairReason
+			}
 			state.Modules[preset.ID] = &pureCoreModuleState{
 				Version: preset.Version, SHA256: preset.SHA256,
 				InstalledSHA256: expectedSHA,
 				Enabled:         enabled, SigningConfigured: configured,
 				SigningSource: signingSource,
+				RepairCount:   repairCount, LastRepairReason: lastRepairReason,
 			}
 			dirty = true
 			entry["enabled"] = enabled
 			entry["signingConfigured"] = configured
 			entry["signingSource"] = signingSource
 			entry["origin"] = "bundled-preset"
+			entry["repairCount"] = repairCount
 			if repair {
 				entry["origin"] = "bundled-preset-repaired"
+				entry["repaired"] = true
 			}
 		}
 		modules = append(modules, entry)
-	}
-	if dirty {
-		if body, err := json.MarshalIndent(state, "", "  "); err == nil {
-			_ = writePureCoreFile(filepath.Join(dir, "state.json"), body, 0600)
-		}
 	}
 	// Host-bridge status (no session or signing values, only presence):
 	// trusted means the installed bytes are exactly the bundled preset
@@ -620,8 +673,29 @@ func importPureCorePresets(root string) map[string]any {
 				strings.Contains(string(body), "accountParse")
 		}
 		entry["trusted"] = trusted
+		// A guest-session file that exists but no longer validates
+		// (truncated/corrupt write) is removed so the module
+		// re-registers on the next invoke instead of failing forever.
+		if repairCorruptGuestDeviceSession(dir, id) {
+			entry["sessionRepaired"] = true
+			entry["repaired"] = true
+			if entry["repairReason"] == nil {
+				entry["repairReason"] = "guest-session-corrupt"
+			}
+			if moduleState := state.Modules[id]; moduleState != nil {
+				moduleState.RepairCount++
+				moduleState.LastRepairReason = "guest-session-corrupt"
+				entry["repairCount"] = moduleState.RepairCount
+				dirty = true
+			}
+		}
 		entry["guestSessionPresent"] = loadGuestDeviceSession(dir, id) != ""
 		entry["accountSupported"] = trusted && accountSupported
+	}
+	if dirty {
+		if body, err := json.MarshalIndent(state, "", "  "); err == nil {
+			_ = writePureCoreFile(filepath.Join(dir, "state.json"), body, 0600)
+		}
 	}
 	status["modules"] = modules
 	return status
@@ -901,8 +975,10 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		loadGuestDeviceSession(dir, id) != "" && pureCoreRetryWithoutSession(method) {
 		// Guest-session refresh on failure (THLRedGuo refresh path): drop
 		// the cached device once and let the module re-register; the new
-		// device is persisted through __native_save_device. Play is never
-		// retried here because resolve/preload already own retry policy.
+		// device is persisted through __native_save_device. Exactly one
+		// retry, including play: a stale session otherwise fails every
+		// title until reinstall, and resolve/preload retrying on top of
+		// a cleared session is harmless.
 		clearGuestDeviceSession(dir, id)
 		raw, err = run(false)
 	}
@@ -1067,6 +1143,20 @@ func clearGuestDeviceSession(dir, id string) {
 	_ = os.Remove(guestDeviceSessionPath(dir, id))
 }
 
+// repairCorruptGuestDeviceSession removes a session file that exists but
+// fails validation, returning true when it repaired one. A valid session
+// and a missing file are left alone.
+func repairCorruptGuestDeviceSession(dir, id string) bool {
+	path := guestDeviceSessionPath(dir, id)
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	if loadGuestDeviceSession(dir, id) != "" {
+		return false
+	}
+	return os.Remove(path) == nil
+}
+
 // pureCoreSessionFailure reports whether a failure plausibly comes from a
 // stale guest device session. Only then is the cached session dropped and
 // the invoke retried once; unrelated failures (invalid board, header or
@@ -1086,9 +1176,9 @@ func pureCoreSessionFailure(err error) bool {
 
 func pureCoreRetryWithoutSession(method string) bool {
 	switch method {
-	case "home", "homeVod", "category", "search", "detail", "suggestions",
-		"rankingBoards", "rankings", "recommendations", "seriesSeasons",
-		"feed":
+	case "home", "homeVod", "category", "search", "detail", "play",
+		"suggestions", "rankingBoards", "rankings", "recommendations",
+		"seriesSeasons", "feed":
 		return true
 	}
 	return false

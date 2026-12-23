@@ -28,7 +28,7 @@ func writeSyntheticSigning(t *testing.T, root string) string {
 	return dir
 }
 
-func TestPureCoreSigningInjectedTamperRefused(t *testing.T) {
+func TestPureCoreSigningInjectedTamperRepaired(t *testing.T) {
 	root := t.TempDir()
 	dir := writeSyntheticSigning(t, root)
 	status := importPureCorePresets(root)
@@ -36,8 +36,9 @@ func TestPureCoreSigningInjectedTamperRefused(t *testing.T) {
 	if entry["signingConfigured"] != true || entry["signingSource"] != "local" {
 		t.Fatalf("entry = %v", entry)
 	}
-	// Tampering with the signing-injected install must be detected by
-	// recomputing the expected bytes; injected installs are never skipped.
+	// Tampering with the signing-injected install is detected by
+	// recomputing the expected bytes; the tampered bytes never execute,
+	// the exact bundled preset is re-imported instead.
 	scriptPath := filepath.Join(dir, "hongguo.js")
 	body, err := os.ReadFile(scriptPath)
 	if err != nil {
@@ -46,17 +47,21 @@ func TestPureCoreSigningInjectedTamperRefused(t *testing.T) {
 	if err := os.WriteFile(scriptPath, append(body, []byte("\n// tampered\n")...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err == nil {
-		t.Fatal("tampered signing-injected module must not execute")
+	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err != nil {
+		t.Fatalf("auto-repaired module must execute: %v", err)
+	}
+	restored, err := os.ReadFile(scriptPath)
+	if err != nil || string(restored) != string(body) {
+		t.Fatalf("tampered install must be restored to bundled bytes: %v", err)
 	}
 	status = importPureCorePresets(root)
 	entry, _ = status["modules"].([]any)[0].(map[string]any)
-	if entry["conflict"] != true {
-		t.Fatalf("tampered injected install must flag conflict: %v", entry)
+	if entry["repairCount"] != 1 || entry["trusted"] != true {
+		t.Fatalf("repair must be recorded: %v", entry)
 	}
 }
 
-func TestPureCoreLocalNewerDigestMismatchRefused(t *testing.T) {
+func TestPureCoreLocalNewerDigestMismatchRepaired(t *testing.T) {
 	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	importPureCorePresets(root)
@@ -70,11 +75,12 @@ func TestPureCoreLocalNewerDigestMismatchRefused(t *testing.T) {
 	}
 	status := importPureCorePresets(root)
 	entry, _ := status["modules"].([]any)[0].(map[string]any)
-	if entry["origin"] != "local-newer" || entry["conflict"] != true {
+	if entry["origin"] != "bundled-preset-repaired" || entry["repaired"] != true ||
+		entry["repairReason"] != "digest-mismatch" {
 		t.Fatalf("entry = %v", entry)
 	}
-	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err == nil {
-		t.Fatal("local-newer module with mismatched digest must not execute")
+	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err != nil {
+		t.Fatalf("auto-repaired module must execute: %v", err)
 	}
 }
 
