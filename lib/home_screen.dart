@@ -89,6 +89,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _searchEmpty = true;
   late SourceSite _source;
   bool _allSources = false;
+
+  /// Verification sources already named by the 全部站源 reminder
+  /// this app session: one dialog per entry into 全部站源，
+  /// rotating through pending sources, never re-prompting the
+  /// same source twice in a session (Chen 2026-12-23).
+  final _verificationPrompted = <String>{};
   List<Drama> _items = [];
   bool _loading = true;
   bool _loadingMore = false;
@@ -584,42 +590,77 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // its catalog on this 瀏覽 page (embedded WebView view; human
     // verification appears in place only when the site demands it,
     // then the catalog loads automatically). Selecting 全部站源
-    // prompts for enabled sources that still need verification.
+    // prompts for enabled sources that still need verification —
+    // including re-selecting 全部站源 while already on it (the app
+    // restores into 全部站源， so a changed-only gate meant the
+    // reminder never fired for never-opened sources, Chen
+    // 2026-12-23). The per-session prompted set keeps it to one
+    // dialog per entry, rotating through pending sources.
     // No settings entry, no separate verification page.
-    if (group.id == 'all' && changed) {
+    if (group.id == 'all') {
       unawaited(_promptPendingVerification());
     }
   }
 
   Future<void> _promptPendingVerification() async {
+    // Only enabled sources may prompt (Chen 2026-12-23
+    // clarification): a verification/advanced source the user
+    // has not switched on never prompts from 全部站源 and never
+    // appears in the reminder. store.sources is already the
+    // enabled list; the explicit sourceEnabled filter keeps
+    // that guarantee independent of list construction.
+    final enabledIds = {
+      for (final source in widget.store.sources)
+        if (widget.store.sourceEnabled(source.id)) source.id,
+    };
+    final pendingAll = <SourceSite>[];
     for (final source in widget.store.sources) {
-      if (!await humanVerificationPending(source.id)) continue;
-      if (!mounted || !_allSources) return;
-      final name = humanVerificationConfigs[source.id]?.name ?? source.name;
-      final go = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('需要人工驗證'),
-          content: Text('請瀏覽 $name，進行人工驗證'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('稍後'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('前往驗證'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted) return;
-      if (go == true) {
-        // Switch to that source: the 瀏覽 page shows its embedded
-        // catalog view and verification starts there in place.
-        _changeSource(source);
-      }
-      return;
+      if (await humanVerificationPending(source.id)) pendingAll.add(source);
+    }
+    final eligibleIds = verificationPromptEligible(
+      [for (final source in pendingAll) source.id],
+      enabledIds,
+    ).toSet();
+    final pending = [
+      for (final source in pendingAll)
+        if (eligibleIds.contains(source.id)) source,
+    ];
+    if (!mounted || !_allSources) return;
+    final candidateId = verificationPromptCandidate(
+      [for (final source in pending) source.id],
+      _verificationPrompted,
+    );
+    DiaryService.add(
+      '[VerifyPrompt] pending=${pending.length} '
+      'prompted=${_verificationPrompted.length} '
+      'candidate=${candidateId ?? '-'}',
+    );
+    if (candidateId == null) return;
+    final source = pending.firstWhere((site) => site.id == candidateId);
+    _verificationPrompted.add(candidateId);
+    final name = humanVerificationConfigs[source.id]?.name ?? source.name;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('需要人工驗證'),
+        content: Text('請瀏覽 $name，進行人工驗證'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('稍後'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('前往驗證'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (go == true) {
+      // Switch to that source: the 瀏覽 page shows its embedded
+      // catalog view and verification starts there in place.
+      _changeSource(source);
     }
   }
 

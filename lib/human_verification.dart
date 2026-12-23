@@ -481,18 +481,60 @@ bool sourceCatalogInWebView(String sourceId) =>
 
 /// True when the source is verification-walled and the user has not
 /// passed verification inside the WebView within the last ~30 minutes
-/// (Cloudflare Challenge Passage lifetime).
+/// (Cloudflare Challenge Passage lifetime). A source never opened
+/// has no stored record and is pending; a storage read failure is
+/// also pending, never a silent no-prompt for an enabled source
+/// (the prompt loop previously died on the first unreadable
+/// record). Whether a pending source may prompt at all is the
+/// enabled filter's call (verificationPromptEligible).
 Future<bool> humanVerificationPending(String sourceId) async {
   // Only WebView-catalog sources prompt from 全部站源.
   if (!sourceCatalogInWebView(sourceId)) return false;
-  final verifiedAt = await HumanVerificationStore.readVerifiedAt(sourceId);
-  if (verifiedAt != null &&
-      DateTime.now().difference(verifiedAt) <= const Duration(minutes: 30)) {
-    return false;
+  try {
+    final verifiedAt = await HumanVerificationStore.readVerifiedAt(sourceId);
+    if (verifiedAt != null &&
+        DateTime.now().difference(verifiedAt) <=
+            const Duration(minutes: 30)) {
+      return false;
+    }
+    final session = await HumanVerificationStore.read(sourceId);
+    return session == null || session.stale;
+  } catch (_) {
+    return true;
   }
-  final session = await HumanVerificationStore.read(sourceId);
-  return session == null || session.stale;
 }
+
+/// Which pending source the 全部站源 reminder names next: the
+/// first pending source not yet reminded this app session, or
+/// null when every pending source was already reminded (or none
+/// is pending). One dialog per entry into 全部站源， rotating
+/// through the pending sources across entries, so a never-opened
+/// source is eventually named instead of the loop always stopping
+/// at the first pending one, and re-entering 全部站源 never
+/// re-prompts a source already reminded this session.
+String? verificationPromptCandidate(
+  List<String> pendingSourceIds,
+  Set<String> promptedSourceIds,
+) {
+  for (final sourceId in pendingSourceIds) {
+    if (!promptedSourceIds.contains(sourceId)) return sourceId;
+  }
+  return null;
+}
+
+/// Pending sources eligible for the 全部站源 reminder: only
+/// sources the user has enabled. A verification source that is
+/// not enabled (advanced source never switched on) never
+/// prompts and never appears in the reminder (Chen 2026-12-23
+/// clarification); enabled-but-unverified sources prompt,
+/// verified ones are not pending in the first place.
+List<String> verificationPromptEligible(
+  List<String> pendingSourceIds,
+  Set<String> enabledSourceIds,
+) => [
+  for (final sourceId in pendingSourceIds)
+    if (enabledSourceIds.contains(sourceId)) sourceId,
+];
 
 const humanVerificationUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '

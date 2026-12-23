@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/human_verification.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
 
@@ -120,6 +121,43 @@ void main() {
         verificationFetchParseAttempts('getav') *
             verificationFetchParsePollMs('getav'),
         8000,
+      );
+    });
+  });
+
+  group('all-sources verification reminder', () {
+    test('rotates through pending, once per source per session', () {
+      // Chen 2026-12-23: selecting 全部站源 never prompted for
+      // never-opened verification sources. One dialog per entry,
+      // rotating; already-reminded sources do not re-prompt.
+      expect(verificationPromptCandidate(['ppnix', 'gimyai'], {}), 'ppnix');
+      expect(
+        verificationPromptCandidate(['ppnix', 'gimyai'], {'ppnix'}),
+        'gimyai',
+      );
+      expect(
+        verificationPromptCandidate(['ppnix', 'gimyai'], {'ppnix', 'gimyai'}),
+        isNull,
+      );
+      expect(verificationPromptCandidate([], {}), isNull);
+      // Verified sources are not pending, so they never prompt;
+      // supjav is deleted and not in the registry at all.
+      expect(sourceNeedsHumanVerification('supjav'), isFalse);
+      expect(humanVerificationConfigs.containsKey('supjav'), isFalse);
+      // Chen clarification: only enabled sources prompt. A
+      // not-enabled verification source never appears, even
+      // though it is pending (never opened/verified).
+      expect(
+        verificationPromptEligible(['ppnix', 'getav', 'javrate'], {'ppnix'}),
+        ['ppnix'],
+      );
+      expect(verificationPromptEligible(['getav'], <String>{}), isEmpty);
+      expect(
+        verificationPromptCandidate(
+          verificationPromptEligible(['getav', 'ppnix'], {'ppnix'}),
+          {},
+        ),
+        'ppnix',
       );
     });
   });
