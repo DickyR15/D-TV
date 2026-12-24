@@ -308,8 +308,9 @@ class _DetailScreenState extends State<DetailScreen> {
         // not render as 共1集 beside the no-source notice.
         merged = merged.withEpisodes(0);
       } else if (requestedDrama.source == 'maple' ||
-          requestedDrama.source == 'gimyai') {
-        // 楓林網/gimyai劇迷： 共N集 must equal the visible episode
+          requestedDrama.source == 'gimyai' ||
+          requestedDrama.source == 'huangguo-video') {
+        // 楓林網/gimyai劇迷/黃果影片： 共N集 must equal the visible episode
         // list, never the catalog remark or a per-line subset
         // (Chen 2026-12-22: 左欄共14集 vs 分組12集； #2993 gimyai
         // 詳情顯示選播放線路）.

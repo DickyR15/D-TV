@@ -42,6 +42,29 @@ func huangdouVIPFlag(item map[string]any) *bool {
 			return &result
 		}
 	}
+	// Catalog rows carry no episode list, so two catalog-only
+	// shapes leaked past hideVip (live sample 2026-12-24,
+	// 120 rows: 91 paid-flagged, 13 free, 16 unknown):
+	// a corner badge naming paid access （會員/金币/积分） on a
+	// row whose pay_type says free (its detail episodes were
+	// paid beyond episode 1), and pay_type absent on a
+	// multi-episode row (8/8 sampled, detail paid beyond
+	// episode 1 in 6/6 checked, last episode preview-only).
+	// Both are paid content for the VIP marker/hideVip; a
+	// single-episode row with no pay_type stays unknown.
+	corner := mapString(item, "corner")
+	for _, marker := range []string{"会员", "會員", "金币", "金幣", "积分", "積分", "VIP", "付费", "付費"} {
+		if strings.Contains(corner, marker) {
+			result := true
+			return &result
+		}
+	}
+	if strings.TrimSpace(mapString(item, "pay_type")) == "" && known == nil {
+		if count, err := strconv.Atoi(mapString(item, "episode_count")); err == nil && count > 1 {
+			result := true
+			return &result
+		}
+	}
 	return known
 }
 

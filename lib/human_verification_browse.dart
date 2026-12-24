@@ -13259,6 +13259,23 @@ bool verificationDetailNeedsWebView(String sourceId, Object error) {
       message.contains('Just a moment');
 }
 
+/// Catalog cards of these sources open DetailScreen through
+/// the real repository, exactly like a native catalog card:
+/// native detail first (the harvested verification session
+/// may carry it), and a verification-walled answer falls
+/// back to the WebView detail parse (detail_screen). The
+/// local single-episode VerificationDetailRepository is for
+/// sources whose card IS the work; for 黃果影片 it stranded
+/// every series on a fabricated one-episode detail whose
+/// play opened the /series/ page — no episode page, no
+/// data-hls stream — so playback always ended 解析失敗
+/// (Chen 2026-12-24 device report), and the WebView detail
+/// parse above was unreachable from the catalog. gimyai
+/// already worked this way; supjav/Jable keep the local
+/// detail their verified paths are built on.
+bool verificationDetailUsesRealRepository(String sourceId) =>
+    sourceId == 'gimyai' || sourceId == 'huangguo-video';
+
 /// Ordered same-episode gimyai play-page lines for automatic
 /// switching (Chen #2993: 詳情不顯示選播放線路，失敗自動切下一
 /// 線，全部失敗才正式錯誤）: the primary page first, then each
@@ -13410,12 +13427,20 @@ String _gimyEpisodeKey(String label) {
     return '20${short.group(1)}${short.group(2)}${short.group(3)}';
   }
   if (compact.runes.length <= 12) {
+    // Mirrors generalNewEpisodeNumber: only an explicit
+    // 第N集 / EPn / bare number is an episode number. The old
+    // unanchored pattern read quality labels as numbers
+    // (1080P -> 1080, 4K -> 4), so a film whose lines label it
+    // by quality failed the single-feature check and showed
+    // one fake episode per line (Chen 2026-12-24: 《沙丘3》).
     final number = RegExp(
-      r'^(?:第|EP|E)?0*([0-9]{1,4})(?:集|話|话|回|期)?',
+      r'第\s*([0-9]+)\s*[集話话期回]|EP?\s*([0-9]+)\b|^\s*([0-9]+)\s*$',
       caseSensitive: false,
     ).firstMatch(compact);
     if (number != null) {
-      final key = '${int.parse(number.group(1)!)}';
+      final digits =
+          number.group(1) ?? number.group(2) ?? number.group(3)!;
+      final key = '${int.parse(digits)}';
       for (final suffix in const [
         '上',
         '下',
@@ -13436,6 +13461,50 @@ String _gimyEpisodeKey(String label) {
 }
 
 bool _gimyIsDateKey(String key) => RegExp(r'^20[0-9]{6}$').hasMatch(key);
+
+/// Whether a label names a quality/language/version (1080P /
+/// 4K / HD / TC中字 / 國語版 / 正片 / 全集) rather than an
+/// episode, mirroring gimyVersionOnlyLabel. Such a label
+/// carries no episode identity: lines labelling the one film
+/// differently are routes of one episode, never extra
+/// episodes.
+bool _gimyVersionOnlyLabel(String label) {
+  final compact = label.replaceAll(' ', '');
+  if (compact.isEmpty) return true;
+  if (_gimyIsDateKey(_gimyEpisodeKey(compact))) return false;
+  var trimmed = compact
+      .toLowerCase()
+      .replaceAll(
+        RegExp(
+          r'(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd',
+        ),
+        '',
+      );
+  for (final word in const [
+    'tc', 'sc', '中字', '字幕', '國語', '国语', '粵語', '粤语',
+    '英語', '英语', '英文', '日語', '日语', '韓語', '韩语',
+    '台語', '台语', '雙語', '双语', '原聲', '原声', '配音',
+    '正片', '全集', '高清', '超清', '藍光', '蓝光', '標清', '标清',
+    '完整版', '完結版', '完结版', '版',
+  ]) {
+    trimmed = trimmed.replaceAll(word, '');
+  }
+  return trimmed.replaceAll(RegExp(r'[-_·:：()（）【\[\]]'), '').isEmpty;
+}
+
+/// Explicit episode number in a label, or 0 (quality/version
+/// labels and dates carry none). Mirrors
+/// generalNewEpisodeNumber.
+int _gimyEpisodeNumber(String label) {
+  if (_gimyVersionOnlyLabel(label)) return 0;
+  final match = RegExp(
+    r'第\s*([0-9]+)\s*[集話话期回]|EP?\s*([0-9]+)\b|^\s*([0-9]+)\s*$',
+    caseSensitive: false,
+  ).firstMatch(label.replaceAll(' ', ''));
+  if (match == null) return 0;
+  return int.tryParse(match.group(1) ?? match.group(2) ?? match.group(3)!) ??
+      0;
+}
 
 /// Site type id -> chip category, mirroring gimyTypeParent.
 String _gimyTypeParent(String typeId) => switch (typeId) {
@@ -13597,18 +13666,27 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   final playPattern = RegExp(
     r'^/play/([0-9]{1,12})-([0-9]{1,3})-([0-9]{1,5})\.html$',
   );
-  final lines =
+  // sid/nid ride in the play address itself
+  // (/play/{id}-{sid}-{nid}.html): sid is the playback line,
+  // nid the episode position within it. Grouping by sid —
+  // not by the DOM boxes the extraction happened to find —
+  // is what keeps five nid=1 film routes from reading as
+  // five episodes (Chen 2026-12-24: 《沙丘3》), mirroring
+  // gimyRegroupLinesBySID in the native parser.
+  final rawLines =
       <
         ({
           String label,
           bool suspect,
-          List<({String label, String url, String key})> episodes,
+          List<({String label, String url, String key, int sid, int nid})>
+          episodes,
         })
       >[];
   for (final rawLine in (data['lines'] as List? ?? const [])) {
     if (rawLine is! Map) continue;
     final label = _gimyClean(rawLine['label']);
-    final episodes = <({String label, String url, String key})>[];
+    final episodes =
+        <({String label, String url, String key, int sid, int nid})>[];
     final seen = <String>{};
     for (final rawEpisode in (rawLine['episodes'] as List? ?? const [])) {
       if (rawEpisode is! Map) continue;
@@ -13625,17 +13703,69 @@ VerificationWebDetail? verificationGimyaiWebDetail(
         label: episodeLabel,
         url: url,
         key: _gimyEpisodeKey(episodeLabel),
+        sid: int.parse(match.group(2)!),
+        nid: int.parse(match.group(3)!),
       ));
     }
     if (episodes.isNotEmpty) {
-      lines.add((
+      rawLines.add((
         label: label.isEmpty ? '播放' : label,
         suspect: label.contains('線路') || label.contains('线路'),
         episodes: episodes,
       ));
     }
   }
-  if (lines.isEmpty) return null;
+  if (rawLines.isEmpty) return null;
+  final lines =
+      <
+        ({
+          String label,
+          bool suspect,
+          List<({String label, String url, String key, int sid, int nid})>
+          episodes,
+        })
+      >[];
+  {
+    final bySid = <int, int>{};
+    final suspectAll = <int, bool>{};
+    for (final rawLine in rawLines) {
+      for (final episode in rawLine.episodes) {
+        final index = bySid.putIfAbsent(episode.sid, () {
+          lines.add((
+            label: rawLine.label,
+            suspect: false,
+            episodes: <({String label, String url, String key, int sid, int nid})>[],
+          ));
+          suspectAll[episode.sid] = true;
+          return lines.length - 1;
+        });
+        if (!rawLine.suspect) suspectAll[episode.sid] = false;
+        final group = lines[index];
+        if (!group.episodes.any((e) => e.url == episode.url)) {
+          group.episodes.add(episode);
+        }
+        if ((group.label.isEmpty || group.label == '播放') &&
+            rawLine.label.isNotEmpty) {
+          lines[index] = (
+            label: rawLine.label,
+            suspect: group.suspect,
+            episodes: group.episodes,
+          );
+        }
+      }
+    }
+    for (var i = 0; i < lines.length; i++) {
+      final group = lines[i];
+      final sid = group.episodes.first.sid;
+      lines[i] = (
+        label: group.label,
+        suspect:
+            (suspectAll[sid] ?? false) &&
+            (group.label.contains('線路') || group.label.contains('线路')),
+        episodes: group.episodes,
+      );
+    }
+  }
   // Dart's sort is not stable; keep the site's own line order
   // as the final tiebreak, like the native parser's stable sort.
   final indexed = [for (var i = 0; i < lines.length; i++) (i, lines[i])]
@@ -13649,12 +13779,15 @@ VerificationWebDetail? verificationGimyaiWebDetail(
     });
   final ordered = [for (final entry in indexed) entry.$2];
   final primary = ordered.first;
-  final single = ordered.every(
-    (line) =>
-        line.episodes.length == 1 &&
-        !_gimyIsDateKey(line.episodes.single.key) &&
-        (int.tryParse(line.episodes.single.key) ?? 0) <= 1,
-  );
+  // A film: every line holds a single entry at the same nid,
+  // however the anchors are labelled (HD / 1080P / TC中字 /
+  // 第1集). Differing nids are different episodes.
+  final single =
+      ordered.every((line) => line.episodes.length == 1) &&
+      ordered.every(
+        (line) => line.episodes.single.nid == primary.episodes.single.nid,
+      ) &&
+      !_gimyIsDateKey(primary.episodes.single.key);
   final entries =
       <({String label, String lineName, String url, List<String> variants})>[];
   if (single) {
@@ -13671,21 +13804,75 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   } else {
     final dated = primary.episodes.where((e) => _gimyIsDateKey(e.key)).length;
     final byDate = dated * 2 > primary.episodes.length;
-    final keys = <String>[];
-    final byKey =
+    // Entry identity mirrors the native parser: date, explicit
+    // number (with 上/下/特輯 suffix), name, or — for a
+    // quality/version label, which names no episode — the
+    // nid/position within its line.
+    final entryList =
         <
-          String,
-          ({String label, String lineName, String url, List<String> variants})
-        >{};
-    for (final line in ordered) {
-      for (final episode in line.episodes) {
-        final existing = byKey[episode.key];
-        if (line.suspect && !primary.suspect) {
-          if (existing != null &&
-              episode.url != existing.url &&
-              !existing.variants.any((v) => v.endsWith('\t${episode.url}'))) {
-            existing.variants.add('${line.label}\t${episode.url}');
+          ({
+            String label,
+            String lineName,
+            String url,
+            List<String> variants,
+            String key,
+            int number,
+            int nid,
+          })
+        >[];
+    final byKey = <String, int>{};
+    (String, int) entryKey(
+      ({String label, String url, String key, int sid, int nid}) episode,
+      int position,
+    ) {
+      if (_gimyIsDateKey(episode.key)) return (episode.key, 0);
+      if (_gimyVersionOnlyLabel(episode.label)) {
+        final number = episode.nid > 0 ? episode.nid : position + 1;
+        return ('pos:$number', number);
+      }
+      final number = _gimyEpisodeNumber(episode.label);
+      if (number > 0) return (episode.key, number);
+      return (episode.key, 0);
+    }
+
+    int? findEntry(
+      ({String label, String url, String key, int sid, int nid}) episode,
+      int position,
+    ) {
+      final (key, number) = entryKey(episode, position);
+      final exact = byKey[key];
+      if (exact != null) return exact;
+      if (_gimyVersionOnlyLabel(episode.label)) {
+        for (var i = 0; i < entryList.length; i++) {
+          final existing = entryList[i];
+          if (episode.nid > 0 && existing.nid == episode.nid) return i;
+          if (number > 0 &&
+              existing.number == number &&
+              !_gimyIsDateKey(existing.key)) {
+            return i;
           }
+        }
+        if (position < entryList.length && !byDate) return position;
+        return null;
+      }
+      if (number > 0) return byKey['pos:$number'];
+      return null;
+    }
+
+    void addVariant(int index, String lineLabel, String url) {
+      final target = entryList[index];
+      if (url != target.url &&
+          !target.variants.any((v) => v.endsWith('\t$url'))) {
+        target.variants.add('$lineLabel\t$url');
+      }
+    }
+
+    for (final line in ordered) {
+      for (var position = 0; position < line.episodes.length; position++) {
+        final episode = line.episodes[position];
+        if (line.suspect && !primary.suspect) {
+          final target = findEntry(episode, position);
+          if (target != null) addVariant(target, line.label, episode.url);
           continue;
         }
         if (byDate &&
@@ -13693,31 +13880,55 @@ VerificationWebDetail? verificationGimyaiWebDetail(
             line.label != primary.label) {
           continue;
         }
-        if (existing == null) {
-          keys.add(episode.key);
-          byKey[episode.key] = (
-            label: episode.label,
-            lineName: line.label,
-            url: episode.url,
-            variants: <String>[],
-          );
-        } else if (episode.url != existing.url &&
-            !existing.variants.any((v) => v.endsWith('\t${episode.url}'))) {
-          existing.variants.add('${line.label}\t${episode.url}');
+        final target = findEntry(episode, position);
+        if (target != null) {
+          addVariant(target, line.label, episode.url);
+          continue;
         }
+        final (key, number) = entryKey(episode, position);
+        byKey[key] = entryList.length;
+        entryList.add((
+          label: episode.label,
+          lineName: line.label,
+          url: episode.url,
+          variants: <String>[],
+          key: key,
+          number: number,
+          nid: episode.nid,
+        ));
       }
     }
     if (byDate) {
-      keys.sort((a, b) {
-        final aDate = _gimyIsDateKey(a);
-        final bDate = _gimyIsDateKey(b);
+      entryList.sort((a, b) {
+        final aDate = _gimyIsDateKey(a.key);
+        final bDate = _gimyIsDateKey(b.key);
         if (aDate != bDate) return aDate ? -1 : 1;
-        return a.compareTo(b);
+        return a.key.compareTo(b.key);
       });
-    } else if (keys.every((k) => int.tryParse(k) != null)) {
-      keys.sort((a, b) => int.parse(a).compareTo(int.parse(b)));
+    } else if (entryList.isNotEmpty &&
+        entryList.every((e) => e.number > 0)) {
+      // Union extras belong at their episode number, not
+      // appended after the finale; Dart sort is not stable,
+      // so tie-break on the original order.
+      final decorated = [
+        for (var i = 0; i < entryList.length; i++) (i, entryList[i]),
+      ]..sort((a, b) {
+        final byNumber = a.$2.number.compareTo(b.$2.number);
+        return byNumber != 0 ? byNumber : a.$1.compareTo(b.$1);
+      });
+      entryList
+        ..clear()
+        ..addAll([for (final item in decorated) item.$2]);
     }
-    entries.addAll([for (final key in keys) byKey[key]!]);
+    entries.addAll([
+      for (final entry in entryList)
+        (
+          label: entry.label,
+          lineName: entry.lineName,
+          url: entry.url,
+          variants: entry.variants,
+        ),
+    ]);
   }
   if (entries.isEmpty) return null;
   final pageUrl = 'https://gimyai.tw/detail/$id.html';
@@ -22581,7 +22792,8 @@ class _HumanVerificationCatalogViewState
     }
 
     appNavigationObserver.changes.addListener(onNavigation);
-    final detailRepository = widget.sourceId == 'gimyai'
+    final detailRepository =
+        verificationDetailUsesRealRepository(widget.sourceId)
         ? null
         : VerificationDetailRepository(
             widget.repository,
@@ -22592,15 +22804,16 @@ class _HumanVerificationCatalogViewState
         MaterialPageRoute(
           builder: (_) => DetailScreen(
             drama: verificationCardDrama(widget.config, card),
-            // gimyai has a real detail page behind the card
-            // (episodes/lines/cast/seasons): open it through
-            // the real repository exactly like a native
-            // catalog card — native detail first, and a
-            // verification-walled answer falls back to the
+            // gimyai/黃果影片 have a real detail page behind
+            // the card (episodes/lines/cast/seasons): open it
+            // through the real repository exactly like a
+            // native catalog card — native detail first, and
+            // a verification-walled answer falls back to the
             // WebView detail parse in the same session
             // (detail_screen, #2986). The local single-episode
             // VerificationDetailRepository would strand a
-            // series on episode 1 with no episode list.
+            // series on episode 1 with no episode list (and
+            // 黃果 playback on the streamless /series/ page).
             repository: detailRepository ?? widget.repository,
             store: widget.store,
           ),

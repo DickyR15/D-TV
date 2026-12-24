@@ -215,6 +215,106 @@ void main() {
     expect(parsed.detail.episodes.single.title, '正片');
   });
 
+  // Chen 2026-12-24: 《沙丘3》電影顯示 5 集，實際 5 條線路。
+  // Quality/version labels (1080P/4K/TC中字/國語版) are not
+  // episode numbers, and the sid/nid in the play address —
+  // not the DOM boxes — separates lines from episodes.
+  test('quality-labelled film lines are one 正片, not five episodes', () {
+    final parsed = verificationGimyaiWebDetail(
+      extraction(
+        lines: [
+          for (final (index, label) in [
+            (1, 'HD'),
+            (2, '1080P'),
+            (3, 'TC中字'),
+            (4, '4K'),
+            (5, '國語版'),
+          ])
+            {
+              'label': '線路$index',
+              'episodes': [
+                {
+                  'label': label,
+                  'url': 'https://gimyai.tw/play/12345-$index-1.html',
+                },
+              ],
+            },
+        ],
+      ),
+      fallback,
+    )!;
+    expect(parsed.detail.episodes.length, 1);
+    expect(parsed.detail.drama.episodes, 1);
+    expect(parsed.detail.episodes.single.title, '正片');
+    final variants =
+        (parsed.detail.episodes.single.raw['playbackVariants'] as List)
+            .cast<String>();
+    expect(variants.length, 4);
+  });
+
+  test('flattened line anchors regroup by sid into one 正片', () {
+    final parsed = verificationGimyaiWebDetail(
+      extraction(
+        lines: [
+          {
+            'label': '播放',
+            'episodes': [
+              for (var sid = 1; sid <= 5; sid++)
+                {
+                  'label': 'HD',
+                  'url': 'https://gimyai.tw/play/12345-$sid-1.html',
+                },
+            ],
+          },
+        ],
+      ),
+      fallback,
+    )!;
+    expect(parsed.detail.episodes.length, 1);
+    final variants =
+        (parsed.detail.episodes.single.raw['playbackVariants'] as List)
+            .cast<String>();
+    expect(variants.length, 4);
+  });
+
+  test('series HD-labelled line matches numbered line by nid', () {
+    final parsed = verificationGimyaiWebDetail(
+      extraction(
+        lines: [
+          {
+            'label': '優質雲',
+            'episodes': [
+              for (var i = 1; i <= 3; i++)
+                {
+                  'label': '第0$i集',
+                  'url': 'https://gimyai.tw/play/12345-1-$i.html',
+                },
+            ],
+          },
+          {
+            'label': '高速雲',
+            'episodes': [
+              for (var i = 1; i <= 3; i++)
+                {
+                  'label': 'HD',
+                  'url': 'https://gimyai.tw/play/12345-2-$i.html',
+                },
+            ],
+          },
+        ],
+      ),
+      fallback,
+    )!;
+    expect(parsed.detail.episodes.length, 3);
+    for (var i = 0; i < 3; i++) {
+      final variants =
+          (parsed.detail.episodes[i].raw['playbackVariants'] as List)
+              .cast<String>();
+      expect(variants.length, 1);
+      expect(variants.single, contains('/play/12345-2-${i + 1}.html'));
+    }
+  });
+
   test('season candidates classify exact-base seasons only', () {
     final parsed = verificationGimyaiWebDetail(extraction(), fallback)!;
     final seasons = verificationGimyaiWebSeasons(

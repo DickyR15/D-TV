@@ -155,17 +155,56 @@ func webProviderPreparePolicy(sourceID string) (source string, timeout time.Dura
 		// gets a tighter 4s budget (was 8s sequential per line);
 		// a playlist that cannot answer in 4s is not the fast
 		// line anyway, and it stays reachable as a variant.
-		return sourceID, 4 * time.Second, 1
+		// Two attempts: a transient disconnect retries once
+		// (live 2026-12-24 《心機》幕雲線 playlist disconnected
+		// 2 of 3 probes and answered the third, while the other
+		// lines were definitively 403/404/dead — one attempt
+		// failed the episode although a working line existed).
+		// Definitive HTTP refusals never retry, and the parallel
+		// grace window keeps a retrying line from gating a line
+		// that already answered.
+		return sourceID, 4 * time.Second, 2
 	case sourceGimyAI:
-		// One bounded playlist probe per line/referer route; a
+		// Bounded playlist probe per line/referer route; a
 		// refusing line falls to the next variant instead of
-		// burning the default 20s x 2 per candidate.
-		return sourceID, 8 * time.Second, 1
+		// burning the default 20s x 2 per candidate. The second
+		// attempt is only for a transient disconnect, never a
+		// definitive refusal.
+		return sourceID, 8 * time.Second, 2
 	case "":
 		return "", 20 * time.Second, 2
 	default:
 		return sourceID, 20 * time.Second, 2
 	}
+}
+
+// providerTransientPlaylistError reports whether a playlist
+// fetch failed in a way a single retry can plausibly fix: the
+// CDN edge dropped/reset/refused the connection (live
+// 2026-12-24: 楓林網《心機》the only answering line
+// disconnected most probes). A definitive HTTP status
+// (403/404/410 …) is a dead line: retrying it only delays the
+// automatic switch to the next line.
+func providerTransientPlaylistError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr *playlistHTTPStatusError
+	if errors.As(err, &statusErr) {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	for _, fragment := range []string{
+		"eof", "connection reset", "connection refused",
+		"broken pipe", "server closed", "connection closed",
+		"reset by peer", "unexpected end", "no route to host",
+		"network is unreachable", "temporary failure",
+	} {
+		if strings.Contains(message, fragment) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media providerMedia, sourceID, sourceName string) (providerMedia, error) {
@@ -191,7 +230,9 @@ func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media provider
 			if err == nil || ctx.Err() != nil {
 				break
 			}
-			if !errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "timeout") {
+			if !errors.Is(err, context.DeadlineExceeded) &&
+				!strings.Contains(err.Error(), "timeout") &&
+				!providerTransientPlaylistError(err) {
 				break
 			}
 			media.URL = originalURL

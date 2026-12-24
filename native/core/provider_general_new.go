@@ -1151,8 +1151,14 @@ var (
 	// -{line}-{episode} tail stays unambiguous.
 	generalNewMacCMSPlayPattern = regexp.MustCompile(`(?i)(?:^|/)(?:tw/)?(?:index\.php/)?vodplay/([A-Za-z0-9]{1,64})-([0-9]{1,3})-([0-9]{1,5})(?:\.html)?(?:[/?#"'<>\s]|$)`)
 	generalNewMacCMSPlayV10     = regexp.MustCompile(`(?i)(?:^|/)(?:tw/)?(?:index\.php/)?vod/play/id/([A-Za-z0-9]{1,64})/sid/([0-9]{1,3})/nid/([0-9]{1,5})`)
-	generalNewLineNamePattern   = regexp.MustCompile(`([^\s<>|]{1,24}(?:线路|線路))`)
-	generalNewEpisodeTitlePat   = regexp.MustCompile(`第\s*([0-9]+)\s*[集話话期回]|(?i)\bEP?\s*([0-9]+)\b|^\s*([0-9]+)\s*$`)
+	// gimyai/楓林網 play routes: /play/{id}-{sid}-{nid}.html, on
+	// the site host or a play subdomain. The sid/nid tail is the
+	// line/episode structure; reading these as generic anchors
+	// flattened every line into one line's episodes (Chen
+	// 2026-12-24: gimyai《沙丘3》5 線路顯示 5 集）.
+	generalNewPlayPattern     = regexp.MustCompile(`(?i)(?:^|/)play/([A-Za-z0-9]{1,64})-([0-9]{1,3})-([0-9]{1,5})(?:\.html)?(?:[/?#"'<>\s]|$)`)
+	generalNewLineNamePattern = regexp.MustCompile(`([^\s<>|]{1,24}(?:线路|線路))`)
+	generalNewEpisodeTitlePat = regexp.MustCompile(`第\s*([0-9]+)\s*[集話话期回]|(?i)\bEP?\s*([0-9]+)\b|^\s*([0-9]+)\s*$`)
 )
 
 // parseGeneralNewChapters builds the episode list: MacCMS play
@@ -1207,6 +1213,34 @@ func parsePPNixChapters(id, body, pageURL string) []Chapter {
 		return nil
 	}
 	base := generalNewBaseURL(sourcePPNix)
+	// Quality/version params only (['720P','1080P']): those are
+	// routes of the one film, not episodes. One 正片 chapter,
+	// the other qualities ride as automatic-switch variants.
+	qualityOnly := len(params) > 1
+	for _, param := range params {
+		if !gimyVersionOnlyLabel(param) {
+			qualityOnly = false
+			break
+		}
+	}
+	if qualityOnly {
+		stream := func(param string) string {
+			return base + "/info/m3u8/" + match[1] + "/" + param + ".m3u8"
+		}
+		var variants []string
+		for _, param := range params[1:] {
+			variants = append(variants,
+				generalNewVariant(param, stream(param)))
+		}
+		return []Chapter{{
+			ID:     providerChapterID(sourcePPNix, id, "1"),
+			Source: sourcePPNix,
+			Title:  "正片", PageURL: stream(params[0]),
+			Referer: pageURL, VideoURL: stream(params[0]),
+			CurrentEpisode:   rawEpisode(1),
+			PlaybackVariants: variants,
+		}}
+	}
 	chapters := make([]Chapter, 0, len(params))
 	for index, param := range params {
 		order := index + 1
@@ -1238,10 +1272,22 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 	base := generalNewBaseURL(source)
 	var links []generalNewEpisodeLink
 	seenURL := map[string]bool{}
-	addLink := func(line, episode int, title, rawURL, lineName string) {
+	// One route per structured (line, episode): the same
+	// MacCMS route harvested as an anchor and again as a bare
+	// playlist node (possibly on a sibling play host) is one
+	// route, not two.
+	seenRoute := map[[2]int]bool{}
+	addLink := func(line, episode int, title, rawURL, lineName string, structured ...bool) {
 		resolved := generalResolveMediaURL(pageURL, html.UnescapeString(strings.TrimSpace(rawURL)))
 		if resolved == "" || seenURL[resolved] {
 			return
+		}
+		if len(structured) > 0 && structured[0] && episode > 0 {
+			route := [2]int{line, episode}
+			if seenRoute[route] {
+				return
+			}
+			seenRoute[route] = true
 		}
 		seenURL[resolved] = true
 		if line < 1 {
@@ -1264,22 +1310,26 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 		if label == "" {
 			label = adultClean(adultAttribute(newSourceAnchorTag(body, m[0]), "title"))
 		}
-		if pm := generalNewMacCMSPlayPattern.FindStringSubmatch(href); len(pm) > 3 {
-			if pm[1] != id {
+		structured := false
+		for _, pattern := range []*regexp.Regexp{
+			generalNewMacCMSPlayPattern, generalNewMacCMSPlayV10,
+			generalNewPlayPattern,
+		} {
+			pm := pattern.FindStringSubmatch(href)
+			if len(pm) <= 3 {
 				continue
+			}
+			structured = true
+			if pm[1] != id {
+				break
 			}
 			line, _ := strconv.Atoi(pm[2])
 			episode, _ := strconv.Atoi(pm[3])
-			addLink(line, episode, label, href, generalNewLineNameBefore(body, m[0]))
-			continue
+			addLink(line, episode, label, href,
+				generalNewLineNameBefore(body, m[0]), true)
+			break
 		}
-		if pm := generalNewMacCMSPlayV10.FindStringSubmatch(href); len(pm) > 3 {
-			if pm[1] != id {
-				continue
-			}
-			line, _ := strconv.Atoi(pm[2])
-			episode, _ := strconv.Atoi(pm[3])
-			addLink(line, episode, label, href, generalNewLineNameBefore(body, m[0]))
+		if structured {
 			continue
 		}
 		// Generic play/episode anchors: the href must look like a
@@ -1301,7 +1351,7 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 	// Playlist nodes （江南云线路） sometimes expose vodplay routes
 	// outside anchors (data-url/onclick/JS lists); harvest those
 	// too so the episode list survives a non-anchor template.
-	macPatterns := []*regexp.Regexp{generalNewMacCMSPlayPattern, generalNewMacCMSPlayV10}
+	macPatterns := []*regexp.Regexp{generalNewMacCMSPlayPattern, generalNewMacCMSPlayV10, generalNewPlayPattern}
 	for _, pattern := range macPatterns {
 		for _, m := range pattern.FindAllStringSubmatchIndex(body, -1) {
 			if body[m[2]:m[3]] != id {
@@ -1318,7 +1368,7 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 			if end := strings.Index(strings.ToLower(chunk), "</a>"); end >= 0 {
 				label = adultClean(chunk[:end])
 			}
-			addLink(line, episode, label, raw, generalNewLineNameBefore(body, m[0]))
+			addLink(line, episode, label, raw, generalNewLineNameBefore(body, m[0]), true)
 		}
 	}
 	if len(links) == 0 {
@@ -1415,13 +1465,45 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 		// 楓林網 keeps exactly the most complete single line
 		// (see gimyChapters canonicalOnly); side-line-only
 		// episodes must not re-enter through this fallback.
+		chapterByEpisode := map[int]int{}
+		for position, link := range lines[primary] {
+			if link.episode > 0 {
+				if _, ok := chapterByEpisode[link.episode]; !ok {
+					chapterByEpisode[link.episode] = position
+				}
+			}
+		}
 		for _, line := range lineOrder {
 			if line == primary {
 				continue
 			}
 			for _, link := range lines[line] {
-				if !known[link.url] {
-					appendChapter(link, nil)
+				if known[link.url] {
+					continue
+				}
+				// A side route for an episode the primary
+				// line already lists is a fallback variant,
+				// never another episode — however it was
+				// labelled (Chen 2026-12-24: 線路誤作集數）.
+				if link.episode > 0 {
+					if index, ok := chapterByEpisode[link.episode]; ok {
+						lineName := link.lineName
+						if lineName == "" {
+							lineName = fmt.Sprintf("線路%d", line)
+						}
+						if !generalNewVariantKnown(
+							chapters[index].PlaybackVariants, link.url) {
+							chapters[index].PlaybackVariants = append(
+								chapters[index].PlaybackVariants,
+								generalNewVariant(lineName, link.url))
+						}
+						known[link.url] = true
+						continue
+					}
+				}
+				appendChapter(link, nil)
+				if link.episode > 0 {
+					chapterByEpisode[link.episode] = len(chapters) - 1
 				}
 			}
 		}

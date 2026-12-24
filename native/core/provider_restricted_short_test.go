@@ -401,3 +401,30 @@ func TestHuangdouPlayLinesVariants(t *testing.T) {
 		t.Fatalf("play lines = %v", lines)
 	}
 }
+
+func TestHuangdouCatalogVIPLeaks(t *testing.T) {
+	// Live sample 2026-12-24: catalog rows have no episode
+	// list. A paid corner badge on a pay_type=free row and a
+	// multi-episode row with no pay_type both hid paid
+	// episodes beyond episode 1 and leaked past hideVip.
+	for _, item := range []map[string]any{
+		{"pay_type": "free", "corner": "金币", "episode_count": "14"},
+		{"pay_type": "free", "corner": "会员", "episode_count": "3"},
+		{"episode_count": "15"},
+		{"pay_type": "", "episode_count": "5", "corner": "新剧"},
+	} {
+		if flag := huangdouVIPFlag(item); flag == nil || !*flag {
+			t.Fatalf("paid catalog row not flagged: %v", item)
+		}
+	}
+	// Confirmed-free and genuinely unknown rows stay so.
+	if flag := huangdouVIPFlag(map[string]any{"pay_type": "free", "corner": "新剧", "episode_count": "7"}); flag == nil || *flag {
+		t.Fatal("free row must stay free")
+	}
+	if flag := huangdouVIPFlag(map[string]any{"episode_count": "1"}); flag != nil {
+		t.Fatal("single-episode no-pay_type row stays unknown")
+	}
+	if flag := huangdouVIPFlag(map[string]any{"pay_type": "vip", "episode_count": "19"}); flag == nil || !*flag {
+		t.Fatal("vip row must stay paid")
+	}
+}

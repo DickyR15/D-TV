@@ -1023,6 +1023,57 @@ orderedLines := append([]duoduoPlayLine(nil), lines...)
 sort.SliceStable(orderedLines, func(i, j int) bool {
 	return len(orderedLines[i].Episodes) > len(orderedLines[j].Episodes)
 })
+// Every line carries one entry for the same feature: one
+// chapter, the other lines ride as automatic-switch variants
+// instead of being dropped as naming variants.
+{
+var titles []string
+single := len(orderedLines) > 1
+for _, line := range orderedLines {
+direct := 0
+for _, episode := range line.Episodes {
+if duoduoDirectMediaURL(episode.URL) {
+direct++
+titles = append(titles, episode.Title)
+}
+}
+if direct != 1 {
+single = false
+break
+}
+}
+if single && providerSingleEntryLineTitles(titles) {
+var primary duoduoPlayEpisode
+for _, episode := range orderedLines[0].Episodes {
+if duoduoDirectMediaURL(episode.URL) {
+primary = episode
+break
+}
+}
+var variants []string
+seen := map[string]bool{primary.URL: true}
+for _, line := range orderedLines[1:] {
+for _, episode := range line.Episodes {
+if duoduoDirectMediaURL(episode.URL) && !seen[episode.URL] {
+seen[episode.URL] = true
+variants = append(variants, episode.URL)
+}
+}
+}
+title := strings.TrimSpace(primary.Title)
+if title == "" || gimyVersionOnlyLabel(title) {
+title = "正片"
+}
+return []Chapter{{
+ID: providerChapterID(sourceDuoduo, sourceID, "1"),
+Source: sourceDuoduo, Title: truncate(title, 128),
+CurrentEpisode: rawEpisode(1),
+VideoURL: primary.URL,
+Referer: base + "/",
+PlaybackVariants: duoduoUniqueStrings(variants),
+}}, 1
+}
+}
 var choices []*episodeChoice
 byIdentity := make(map[string]*episodeChoice)
 for lineIndex, line := range orderedLines {

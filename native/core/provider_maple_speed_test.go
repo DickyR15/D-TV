@@ -25,9 +25,14 @@ func TestMapleSpeedBounds(t *testing.T) {
 	if nativePlaybackRouteProbeEnabled(sourceGimyAI) {
 		t.Fatal("gimyai probe behaviour must stay unchanged")
 	}
+	// Two attempts since 2026-12-24: the second is only for a
+	// transient disconnect (the one answering 《心機》line
+	// disconnected most probes); definitive refusals never
+	// retry, and the parallel grace window keeps the speed
+	// bound for a line that already answered.
 	if source, timeout, attempts := webProviderPreparePolicy(sourceMaple); source != sourceMaple ||
-		timeout != 4*time.Second || attempts != 1 {
-		t.Fatalf("maple prepare policy = %q %v %d, want maple 4s 1",
+		timeout != 4*time.Second || attempts != 2 {
+		t.Fatalf("maple prepare policy = %q %v %d, want maple 4s 2",
 			source, timeout, attempts)
 	}
 	if _, timeout, _ := webProviderPreparePolicy(sourceGimyAI); timeout != 8*time.Second {

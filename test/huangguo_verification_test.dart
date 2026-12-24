@@ -320,6 +320,33 @@ void main() {
     );
   });
 
+  test('catalog card opens the real detail, not a local single episode', () {
+    // Chen 2026-12-24 device: 黃果影片 解析失敗 無法播放. The
+    // catalog card opened DetailScreen through the local
+    // single-episode repository, so the WebView detail parse
+    // was unreachable from the catalog and play opened the
+    // streamless /series/ page. Like gimyai, the card must
+    // go through the real repository: native detail first,
+    // a 403 wall into the WebView detail parse.
+    expect(verificationDetailUsesRealRepository('huangguo-video'), isTrue);
+    expect(verificationDetailUsesRealRepository('gimyai'), isTrue);
+    // Verified local-detail paths stay untouched.
+    expect(verificationDetailUsesRealRepository('jable'), isFalse);
+    expect(verificationDetailUsesRealRepository('supjav'), isFalse);
+    expect(verificationDetailUsesRealRepository('ppnix'), isFalse);
+    expect(
+      verificationDetailNeedsWebView(
+        'huangguo-video',
+        'huangguo.video HTTP 403：片源要求瀏覽器驗證，請在 50 秒後重試',
+      ),
+      isTrue,
+    );
+    expect(
+      verificationDetailNeedsWebView('huangguo-video', '連線逾時'),
+      isFalse,
+    );
+  });
+
   test('search listing and pagination keep listing identity', () {
     expect(
       verificationIsSearchListingUrl(

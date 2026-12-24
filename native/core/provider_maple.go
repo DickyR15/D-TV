@@ -448,9 +448,12 @@ func parseMapleLines(document *htmlnet.Node, id, pageURL string) []gimyLine {
 			}
 			seen[resolved] = true
 			episodeLabel := adultClean(providerHTMLText(anchor))
+			lineIndex, _ := strconv.Atoi(m[2])
+			episodeIndex, _ := strconv.Atoi(m[3])
 			episodes = append(episodes, gimyEpisode{
 				label: episodeLabel, url: resolved,
 				key: gimyEpisodeKey(episodeLabel),
+				sid: lineIndex, nid: episodeIndex,
 			})
 		}
 		if len(episodes) > 0 {

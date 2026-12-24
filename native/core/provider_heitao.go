@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -414,17 +415,42 @@ func heitaoChapters(document *html.Node, site, sourceID string) []Chapter {
 			best, bestSid = items, sid
 		}
 	}
+	// The most complete line is canonical; every other line's
+	// same-nid route rides as an automatic-switch variant, so
+	// a dead canonical line falls to the next line instead of
+	// failing the episode (Chen 2026-12-24: 失效線路自動跳過
+	// 換線、全失效正式失敗）. Lines never become extra episodes
+	// and there is no manual line picker.
+	otherSids := make([]int, 0, len(groups))
+	for sid := range groups {
+		if sid != bestSid {
+			otherSids = append(otherSids, sid)
+		}
+	}
+	sort.Ints(otherSids)
 	chapters := make([]Chapter, 0, len(best))
 	for _, item := range best {
 		key := fmt.Sprintf("%d:%d", item.sid, item.nid)
+		var variants []string
+		for _, sid := range otherSids {
+			for _, other := range groups[sid] {
+				if other.nid == item.nid {
+					variants = append(variants, fmt.Sprintf(
+						"%s/index.php/vod/player/id/%s/nid/%d/sid/%d.html",
+						site, sourceID, other.nid, other.sid))
+					break
+				}
+			}
+		}
 		chapters = append(chapters, Chapter{
-			ID:             providerChapterID(sourceHeitao, sourceID, key),
-			Source:         sourceHeitao,
-			Title:          truncate(item.title, 128),
-			CurrentEpisode: rawEpisode(item.nid),
-			VideoURL:       "heitao-player://" + key,
-			PageURL:        fmt.Sprintf("%s/index.php/vod/player/id/%s/nid/%d/sid/%d.html", site, sourceID, item.nid, item.sid),
-			Referer:        site + "/",
+			ID:               providerChapterID(sourceHeitao, sourceID, key),
+			Source:           sourceHeitao,
+			Title:            truncate(item.title, 128),
+			CurrentEpisode:   rawEpisode(item.nid),
+			VideoURL:         "heitao-player://" + key,
+			PageURL:          fmt.Sprintf("%s/index.php/vod/player/id/%s/nid/%d/sid/%d.html", site, sourceID, item.nid, item.sid),
+			Referer:          site + "/",
+			PlaybackVariants: variants,
 		})
 	}
 	sortProviderChapters(chapters)
@@ -731,36 +757,80 @@ func (d *Downloader) resolveHeitaoMedia(ctx context.Context, task Task) (provide
 	if !ok {
 		return providerMedia{}, errors.New("黑桃播放集數資訊無效，請重新整理詳情")
 	}
-	playerURL := fmt.Sprintf("%s/index.php/vod/player/id/%s/nid/%d/sid/%d.html", site, actualSourceID, nid, sid)
-	playURL := fmt.Sprintf("%s/index.php/vod/play/id/%s/sid/%d/nid/%d.html", site, actualSourceID, sid, nid)
-	pageContext := context.WithValue(ctx, providerTextUserAgentKey{}, heitaoUserAgent)
-	pageContext = context.WithValue(pageContext, providerTextCookieKey{}, heitaoAgeCookie)
-	body, err := d.fetchProviderText(pageContext, playerURL, playURL)
-	if err != nil {
-		return providerMedia{}, err
-	}
-	entry, err := heitaoReadPlayerConfig(body)
-	if err != nil {
-		return providerMedia{}, err
-	}
-	encrypt := 0
-	switch value := entry.Encrypt.(type) {
-	case float64:
-		encrypt = int(value)
-	case string:
-		encrypt, _ = strconv.Atoi(strings.TrimSpace(value))
-	case bool:
-		if value {
-			encrypt = 1
+	// Same-episode lines in order: the canonical line first,
+	// then each variant line the detail carried. A line whose
+	// player page/config/stream is dead is skipped; only when
+	// every line fails does the episode fail formally.
+	type heitaoLine struct{ sid, nid int }
+	lines := []heitaoLine{{sid, nid}}
+	seenLine := map[heitaoLine]bool{{sid, nid}: true}
+	for _, variant := range task.Chapter.PlaybackVariants {
+		_, address := generalNewVariantParts(variant)
+		variantID, variantSID, variantNID, found :=
+			heitaoPlayerRouteParts(address, site)
+		if !found || variantID != actualSourceID ||
+			variantNID != nid {
+			continue
+		}
+		line := heitaoLine{variantSID, variantNID}
+		if !seenLine[line] {
+			seenLine[line] = true
+			lines = append(lines, line)
 		}
 	}
-	address, err := heitaoDecryptMediaURL(entry.URL, encrypt)
-	if err != nil {
-		return providerMedia{}, err
+	pageContext := context.WithValue(ctx, providerTextUserAgentKey{}, heitaoUserAgent)
+	pageContext = context.WithValue(pageContext, providerTextCookieKey{}, heitaoAgeCookie)
+	var candidates []providerMedia
+	var lastErr error
+	for _, line := range lines {
+		playerURL := fmt.Sprintf("%s/index.php/vod/player/id/%s/nid/%d/sid/%d.html", site, actualSourceID, line.nid, line.sid)
+		playURL := fmt.Sprintf("%s/index.php/vod/play/id/%s/sid/%d/nid/%d.html", site, actualSourceID, line.sid, line.nid)
+		body, err := d.fetchProviderText(pageContext, playerURL, playURL)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return providerMedia{}, ctx.Err()
+			}
+			continue
+		}
+		entry, err := heitaoReadPlayerConfig(body)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		encrypt := 0
+		switch value := entry.Encrypt.(type) {
+		case float64:
+			encrypt = int(value)
+		case string:
+			encrypt, _ = strconv.Atoi(strings.TrimSpace(value))
+		case bool:
+			if value {
+				encrypt = 1
+			}
+		}
+		address, err := heitaoDecryptMediaURL(entry.URL, encrypt)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		address = resolveProviderURL(playerURL, address)
+		if !isProviderHTTPMediaURL(address) {
+			lastErr = errors.New("黑桃播放網址無效")
+			continue
+		}
+		candidates = append(candidates, providerMedia{
+			URL: address, Referer: site + "/",
+			Label: fmt.Sprintf("線路%d", line.sid),
+		})
 	}
-	address = resolveProviderURL(playerURL, address)
-	if !isProviderHTTPMediaURL(address) {
-		return providerMedia{}, errors.New("黑桃播放網址無效")
+	if len(candidates) == 0 {
+		if lastErr == nil {
+			lastErr = errors.New("黑桃沒有可用的播放線路")
+		}
+		return providerMedia{}, lastErr
 	}
-	return d.prepareWebProviderMedia(ctx, providerMedia{URL: address, Referer: site + "/"}, sourceHeitao, "黑桃")
+	media := candidates[0]
+	media.Variants = candidates[1:]
+	return d.prepareWebProviderMediaWithFallback(ctx, media, sourceHeitao, "黑桃")
 }

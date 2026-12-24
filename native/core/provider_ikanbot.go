@@ -438,6 +438,31 @@ func providerEpisodeIdentity(name string, index int) string {
 	}
 	return "name:" + value
 }
+
+// providerSingleEntryLineTitles reports whether every line's
+// sole entry names the same single feature: a quality/language
+// version label （HD / 1080P / TC中字 / 國語版 / 正片）, an empty
+// label, or an explicit first episode. Distinct numbered or
+// named entries （第1集 on one line, 第2集/下集 on another) are
+// different episodes and never collapse. Without this, a film
+// whose lines label it differently either showed one fake
+// episode per line or silently dropped every backup line, so a
+// dead primary had no automatic switch (Chen 2026-12-24).
+func providerSingleEntryLineTitles(titles []string) bool {
+	if len(titles) < 2 {
+		return false
+	}
+	for _, title := range titles {
+		if gimyVersionOnlyLabel(title) {
+			continue
+		}
+		if providerEpisodeIdentity(title, 0) == "ep:1" {
+			continue
+		}
+		return false
+	}
+	return true
+}
 type ikanbotResEntry struct {
 	Flag string `json:"flag"`
 	URL  string `json:"url"`
@@ -1006,6 +1031,63 @@ func ikanbotBuildChapters(sourceID, pageURL string, lines []ikanbotLine, movie .
 		}
 		return ikanbotQuality(orderedLines[i].Flag) > ikanbotQuality(orderedLines[j].Flag)
 	})
+	// Every line carries one entry for the same feature (the
+	// site mtype did not call it a movie): one chapter, the
+	// other lines ride as automatic-switch variants.
+	{
+		var titles []string
+		single := true
+		for _, line := range orderedLines {
+			direct := 0
+			for _, episode := range line.Episodes {
+				if isProviderHTTPMediaURL(episode.URL) {
+					direct++
+					titles = append(titles, episode.Name)
+				}
+			}
+			if direct != 1 {
+				single = false
+				break
+			}
+		}
+		if single && providerSingleEntryLineTitles(titles) {
+			var primary ikanbotEpisode
+			for _, episode := range orderedLines[0].Episodes {
+				if isProviderHTTPMediaURL(episode.URL) {
+					primary = episode
+					break
+				}
+			}
+			var variants []string
+			seen := map[string]bool{primary.URL: true}
+			for _, line := range orderedLines[1:] {
+				for _, episode := range line.Episodes {
+					if isProviderHTTPMediaURL(episode.URL) &&
+						!seen[episode.URL] {
+						seen[episode.URL] = true
+						variants = append(variants, fmt.Sprintf(
+							"%d:%s", ikanbotQuality(line.Flag), episode.URL))
+					}
+				}
+			}
+			name := strings.TrimSpace(primary.Name)
+			if name == "" || ikanbotQualityOnlyLabel(name) {
+				// Keep the established normalization: a
+				// quality label in the episode-name slot
+				// renders as episode 1, never as 720/1080.
+				name = "1"
+			}
+			return []Chapter{{
+				ID:       providerChapterID(sourceIkanBot, sourceID, "1"),
+				Source:   sourceIkanBot,
+				Title:    truncate(name, 128),
+				VideoURL: primary.URL, PlaybackVariants: variants,
+				PlayLine: orderedLines[0].Flag,
+				PageURL:  pageURL, Referer: pageURL,
+				CurrentEpisode: json.RawMessage("1"),
+			}}
+		}
+	}
 	var selected []*selectedEpisode
 	byIdentity := make(map[string]*selectedEpisode)
 	for lineIndex, line := range orderedLines {

@@ -539,6 +539,16 @@ type gimyEpisode struct {
 	label string
 	url   string
 	key   string
+	// sid/nid are the MacCMS line/episode indexes carried by the
+	// play address itself (/play/{id}-{sid}-{nid}.html): sid is
+	// the playback line, nid the episode's position within that
+	// line. They are the structural evidence that separates
+	// lines from episodes when the DOM grouping or the anchor
+	// labels lie (Chen 2026-12-24: gimyai《沙丘3》電影顯示 5 集，
+	// 實際是 5 條線路各 1 個正片）. Zero when the address shape
+	// carries no indexes.
+	sid int
+	nid int
 }
 
 var (
@@ -572,18 +582,6 @@ func gimyEpisodeKey(label string) string {
 		return key
 	}
 	return compact
-}
-
-func gimyNumericKeys(keys []string) bool {
-	if len(keys) == 0 {
-		return false
-	}
-	for _, key := range keys {
-		if _, err := strconv.Atoi(key); err != nil {
-			return false
-		}
-	}
-	return true
 }
 
 func gimyIsDateKey(key string) bool {
@@ -634,9 +632,12 @@ func parseGimyLines(document *htmlnet.Node, id, pageURL string) []gimyLine {
 			}
 			seen[resolved] = true
 			episodeLabel := adultClean(providerHTMLText(anchor))
+			sid, _ := strconv.Atoi(m[2])
+			nid, _ := strconv.Atoi(m[3])
 			episodes = append(episodes, gimyEpisode{
 				label: episodeLabel, url: resolved,
 				key: gimyEpisodeKey(episodeLabel),
+				sid: sid, nid: nid,
 			})
 		}
 		if len(episodes) > 0 {
@@ -651,12 +652,127 @@ func parseGimyLines(document *htmlnet.Node, id, pageURL string) []gimyLine {
 	return lines
 }
 
+// gimyVersionOnlyLabel reports whether an anchor label names a
+// quality/language/version （1080P / 4K / HD / TC中字 / 國語版 /
+// 正片 / 全集） rather than an episode. Such a label carries no
+// episode identity: five lines each labelling the one film
+// differently are one episode with five routes, never five
+// episodes (Chen 2026-12-24: gimyai《沙丘3》5 線路顯示 5 集）,
+// and a series line labelling every episode HD must match the
+// other lines by position, not collapse into one entry.
+func gimyVersionOnlyLabel(label string) bool {
+	compact := strings.ReplaceAll(strings.TrimSpace(label), " ", "")
+	if compact == "" {
+		return true
+	}
+	if gimyIsDateKey(gimyEpisodeKey(compact)) {
+		return false
+	}
+	if ikanbotQualityOnlyLabel(compact) {
+		return true
+	}
+	lower := strings.ToLower(compact)
+	// Quality tails glued to a version word: TC1080P, HD中字,
+	// 1080P中字, 4K國語…
+	trimmed := regexp.MustCompile(
+		`(?i)(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd`).
+		ReplaceAllString(lower, "")
+	for _, word := range []string{
+		"tc", "sc", "中字", "字幕", "國語", "国语", "粵語", "粤语",
+		"英語", "英语", "英文", "日語", "日语", "韓語", "韩语",
+		"台語", "台语", "雙語", "双语", "原聲", "原声", "配音",
+		"正片", "全集", "高清", "超清", "藍光", "蓝光", "標清", "标清",
+		"完整版", "完結版", "完结版", "版",
+	} {
+		trimmed = strings.ReplaceAll(trimmed, word, "")
+	}
+	return strings.Trim(trimmed, "-_·:：()（）【】[]") == ""
+}
+
+// gimyRegroupLinesBySID rebuilds the line grouping from the
+// sid index in each play address. The DOM grouping is only a
+// hint: a template that flattens every line's anchors into one
+// .episodes-route box (or the no-box fallback harvest) made
+// five nid=1 film routes read as five episodes of one line,
+// and a box per episode would do the reverse. Episodes whose
+// address carries no sid keep their DOM box as their line.
+func gimyRegroupLinesBySID(lines []gimyLine) []gimyLine {
+	hasSID := false
+	for _, line := range lines {
+		for _, episode := range line.episodes {
+			if episode.sid > 0 {
+				hasSID = true
+			}
+		}
+	}
+	if !hasSID {
+		return lines
+	}
+	type group struct {
+		line    gimyLine
+		seenURL map[string]bool
+		// suspectAll tracks whether every box contributing to
+		// this sid was a suspect （…線路） box.
+		suspectAll bool
+	}
+	var order []int
+	groups := map[int]*group{}
+	for boxIndex, line := range lines {
+		for _, episode := range line.episodes {
+			key := episode.sid
+			if key <= 0 {
+				// No structural index: the DOM box is the line.
+				key = -(boxIndex + 1)
+			}
+			current, ok := groups[key]
+			if !ok {
+				current = &group{
+					line:       gimyLine{label: line.label},
+					seenURL:    map[string]bool{},
+					suspectAll: true,
+				}
+				groups[key] = current
+				order = append(order, key)
+			}
+			if !line.suspect {
+				current.suspectAll = false
+			}
+			if current.line.label == "" || current.line.label == "播放" {
+				if line.label != "" {
+					current.line.label = line.label
+				}
+			}
+			if current.seenURL[episode.url] {
+				continue
+			}
+			current.seenURL[episode.url] = true
+			current.line.episodes = append(current.line.episodes, episode)
+		}
+	}
+	regrouped := make([]gimyLine, 0, len(order))
+	for _, key := range order {
+		current := groups[key]
+		current.line.suspect = current.suspectAll && key > 0 &&
+			(strings.Contains(current.line.label, "線路") ||
+				strings.Contains(current.line.label, "线路"))
+		if len(current.line.episodes) > 0 {
+			regrouped = append(regrouped, current.line)
+		}
+	}
+	return regrouped
+}
+
 // gimyChapters builds the episode list from direct lines: the
 // most complete line is canonical (清晰雲 counts its own way and
 // often refuses, so it only decides when it is the only line),
-// other lines become playback variants of the same episode key,
-// and date-named shows union every line's dates oldest-first.
-// Lines are fallback routes, never extra episodes.
+// other lines become playback variants of the same episode, and
+// date-named shows union every line's dates oldest-first.
+// Lines are fallback routes, never extra episodes: the grouping
+// comes from the sid index in the play addresses
+// (gimyRegroupLinesBySID), episode identity from the label
+// (date / explicit number / name), and quality/version labels
+// match across lines by nid/position instead of posing as
+// distinct episodes.
 //
 // canonicalOnly （楓林網, Chen 2026-12-22 《來自遠方》共14集 vs
 // 分組12集）: the episode list is exactly the most complete
@@ -666,6 +782,7 @@ func parseGimyLines(document *htmlnet.Node, id, pageURL string) []gimyLine {
 // picker instead of automatic fallback. Side lines still ride
 // as same-episode variants for resolve/open/stall switching.
 func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonicalOnly bool) []Chapter {
+	lines = gimyRegroupLinesBySID(lines)
 	if len(lines) == 0 {
 		return nil
 	}
@@ -685,12 +802,33 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonical
 		return len(ordered[i].episodes) > len(ordered[j].episodes)
 	})
 	primary := ordered[0]
-	// A film: every line holds a single unnumbered entry.
+	// A film: every line holds a single entry for the same
+	// episode. The nid index decides when present (five lines
+	// at nid=1 are one 正片 however their anchors are labelled
+	// — HD / 1080P / TC中字 / 第1集）; differing nids are
+	// different episodes that happen to sit on different
+	// lines, never one film. Without nid evidence the label
+	// rule applies as before.
 	single := true
+	singleNID := 0
 	for _, line := range ordered {
-		if len(line.episodes) != 1 ||
-			gimyIsDateKey(line.episodes[0].key) ||
-			generalNewEpisodeNumber(line.episodes[0].label) > 1 {
+		if len(line.episodes) != 1 {
+			single = false
+			break
+		}
+		episode := line.episodes[0]
+		if episode.nid > 0 {
+			if singleNID == 0 {
+				singleNID = episode.nid
+			} else if episode.nid != singleNID {
+				single = false
+				break
+			}
+			continue
+		}
+		if gimyIsDateKey(episode.key) ||
+			(!gimyVersionOnlyLabel(episode.label) &&
+				generalNewEpisodeNumber(episode.label) > 1) {
 			single = false
 			break
 		}
@@ -700,8 +838,14 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonical
 		lineName string
 		url      string
 		variants []string
+		key      string
+		// number is the explicit episode number, or the
+		// nid/position for version-labelled entries; 0 for
+		// date/named entries.
+		number int
+		nid    int
 	}
-	var entries []entry
+	var entries []*entry
 	if single {
 		var variants []string
 		for _, line := range ordered[1:] {
@@ -710,7 +854,7 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonical
 					generalNewVariant(line.label, line.episodes[0].url))
 			}
 		}
-		entries = append(entries, entry{
+		entries = append(entries, &entry{
 			label: "正片", lineName: primary.label,
 			url: primary.episodes[0].url, variants: variants,
 		})
@@ -722,55 +866,104 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonical
 			}
 		}
 		byDate := dated*2 > len(primary.episodes)
-		keys := []string{}
 		byKey := map[string]*entry{}
-		addKey := func(key string) *entry {
+		// entryKey is the identity one anchor claims: its date,
+		// its explicit number (with 上/下/特輯 suffix), its name,
+		// or — for a quality/version label, which names no
+		// episode — its nid/position within its line.
+		entryKey := func(episode gimyEpisode, position int) (string, int) {
+			if gimyIsDateKey(episode.key) {
+				return episode.key, 0
+			}
+			if gimyVersionOnlyLabel(episode.label) {
+				number := episode.nid
+				if number <= 0 {
+					number = position + 1
+				}
+				return "pos:" + strconv.Itoa(number), number
+			}
+			if number := generalNewEpisodeNumber(episode.label); number > 0 &&
+				episode.key != "" {
+				// episode.key is the number, or number+suffix
+				// for 上/下/特輯 parts.
+				return episode.key, number
+			}
+			return episode.key, 0
+		}
+		findEntry := func(episode gimyEpisode, position int) *entry {
+			key, number := entryKey(episode, position)
 			if existing, ok := byKey[key]; ok {
 				return existing
 			}
-			created := &entry{}
-			byKey[key] = created
-			keys = append(keys, key)
-			return created
+			if gimyVersionOnlyLabel(episode.label) {
+				// A version-labelled anchor matches the entry
+				// at its nid/position, whatever that entry's
+				// own label calls it （第03集 on the primary
+				// line, HD on this one).
+				for _, existing := range entries {
+					if episode.nid > 0 && existing.nid == episode.nid {
+						return existing
+					}
+					if number > 0 && existing.number == number &&
+						!gimyIsDateKey(existing.key) {
+						return existing
+					}
+				}
+				if position < len(entries) && !byDate {
+					return entries[position]
+				}
+				return nil
+			}
+			if number > 0 {
+				// An explicitly numbered anchor matches a
+				// version-labelled primary entry at that
+				// position (primary labels every episode HD,
+				// this line numbers them).
+				if existing, ok := byKey["pos:"+strconv.Itoa(number)]; ok {
+					return existing
+				}
+			}
+			return nil
+		}
+		addVariant := func(target *entry, lineLabel, address string) {
+			if address != target.url &&
+				!generalNewVariantKnown(target.variants, address) {
+				target.variants = append(target.variants,
+					generalNewVariant(lineLabel, address))
+			}
 		}
 		for lineIndex, line := range ordered {
-			for _, episode := range line.episodes {
+			for position, episode := range line.episodes {
 				if line.suspect && !primary.suspect {
 					// Variant-only: a suspect line never extends
 					// the episode list (its extra entries may be
 					// parser codes), it only backs up an episode
 					// a direct line already lists.
-					if target, known := byKey[episode.key]; known &&
-						episode.url != target.url &&
-						!generalNewVariantKnown(target.variants, episode.url) {
-						target.variants = append(target.variants,
-							generalNewVariant(line.label, episode.url))
+					if target := findEntry(episode, position); target != nil {
+						addVariant(target, line.label, episode.url)
 					}
 					continue
 				}
 				if canonicalOnly && lineIndex > 0 {
-					if _, known := byKey[episode.key]; !known {
-						// Side-line-only episode: not part of the
-						// canonical single-line list. An unnumbered
-						// single entry （高清/HD, the whole work on
-						// one line) is not an episode either, but it
-						// is a same-work fallback route: attach it
-						// to the first canonical episode so automatic
-						// switching can still reach it (live
-						// 2026-12-22: that HD line was the only one
-						// whose segment fetched).
-						if len(line.episodes) == 1 &&
-							generalNewEpisodeNumber(episode.label) == 0 &&
-							!gimyIsDateKey(episode.key) && len(keys) > 0 {
-							target := byKey[keys[0]]
-							if episode.url != target.url &&
-								!generalNewVariantKnown(target.variants, episode.url) {
-								target.variants = append(target.variants,
-									generalNewVariant(line.label, episode.url))
-							}
-						}
+					if target := findEntry(episode, position); target != nil {
+						addVariant(target, line.label, episode.url)
 						continue
 					}
+					// Side-line-only episode: not part of the
+					// canonical single-line list. An unnumbered
+					// single entry （高清/HD, the whole work on
+					// one line) is not an episode either, but it
+					// is a same-work fallback route: attach it
+					// to the first canonical episode so automatic
+					// switching can still reach it (live
+					// 2026-12-22: that HD line was the only one
+					// whose segment fetched).
+					if len(line.episodes) == 1 &&
+						gimyVersionOnlyLabel(episode.label) &&
+						len(entries) > 0 {
+						addVariant(entries[0], line.label, episode.url)
+					}
+					continue
 				}
 				if byDate && !gimyIsDateKey(episode.key) &&
 					line.label != primary.label {
@@ -778,39 +971,48 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonical
 					// episodes of a date-named show.
 					continue
 				}
-				target := addKey(episode.key)
-				if target.url == "" {
-					target.label = episode.label
-					target.lineName = line.label
-					target.url = episode.url
-				} else if episode.url != target.url &&
-					!generalNewVariantKnown(target.variants, episode.url) {
-					target.variants = append(target.variants,
-						generalNewVariant(line.label, episode.url))
+				if target := findEntry(episode, position); target != nil {
+					addVariant(target, line.label, episode.url)
+					continue
+				}
+				key, number := entryKey(episode, position)
+				created := &entry{
+					label: episode.label, lineName: line.label,
+					url: episode.url, key: key,
+					number: number, nid: episode.nid,
+				}
+				entries = append(entries, created)
+				if _, ok := byKey[key]; !ok {
+					byKey[key] = created
 				}
 			}
 		}
 		if byDate {
-			sort.SliceStable(keys, func(i, j int) bool {
-				iDate, jDate := gimyIsDateKey(keys[i]), gimyIsDateKey(keys[j])
+			sort.SliceStable(entries, func(i, j int) bool {
+				iDate, jDate := gimyIsDateKey(entries[i].key), gimyIsDateKey(entries[j].key)
 				if iDate != jDate {
 					return jDate
 				}
-				return keys[i] < keys[j]
+				return entries[i].key < entries[j].key
 			})
-		} else if gimyNumericKeys(keys) {
+		} else {
 			// A side line can carry an episode the primary line
 			// lacks (楓林網 lines hold 38/36/12/9 episodes of one
 			// show); union extras belong at their episode number,
-			// not appended after the finale.
-			sort.SliceStable(keys, func(i, j int) bool {
-				left, _ := strconv.Atoi(keys[i])
-				right, _ := strconv.Atoi(keys[j])
-				return left < right
-			})
-		}
-		for _, key := range keys {
-			entries = append(entries, *byKey[key])
+			// not appended after the finale. Named/date extras
+			// keep display order instead.
+			numbered := len(entries) > 0
+			for _, item := range entries {
+				if item.number <= 0 {
+					numbered = false
+					break
+				}
+			}
+			if numbered {
+				sort.SliceStable(entries, func(i, j int) bool {
+					return entries[i].number < entries[j].number
+				})
+			}
 		}
 	}
 	chapters := make([]Chapter, 0, len(entries))
