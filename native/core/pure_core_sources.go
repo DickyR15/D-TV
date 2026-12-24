@@ -57,6 +57,27 @@ var xykkPresetScript string
 //go:embed source_modules/nunuyy_preset.js
 var nunuyyPresetScript string
 
+const hongguoPresetVersion = "1.1.0-dev.23"
+
+// Only a build-time generated Go file from the verified private archive
+// sets this override. Public builds keep the existing embedded preset.
+// An incomplete/corrupt override is intentionally not silently ignored:
+// verifiedBundledScript rejects it.
+type hongguoPrivatePresetData struct {
+	Version string
+	SHA256  string
+	Script  string
+}
+
+var hongguoPrivatePreset hongguoPrivatePresetData
+
+func effectiveHongguoPreset() hongguoPrivatePresetData {
+	if hongguoPrivatePreset != (hongguoPrivatePresetData{}) {
+		return hongguoPrivatePreset
+	}
+	return hongguoPrivatePresetData{Version: hongguoPresetVersion, SHA256: hongguoPresetSHA256, Script: hongguoPresetScript}
+}
+
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
 const kkysPresetSHA256 = "2ea0122db4bef79b29c5bd9e7d56e641176f019c16f1d587e3bf7883e8b055a7"
 const fourkvmPresetSHA256 = "b20ff2540f3f62530798d1e5d8656ae1c2b288f889132ff7fe3840cd65039a70"
@@ -90,11 +111,12 @@ type pureCorePreset struct {
 }
 
 func pureCorePresets() []pureCorePreset {
+	hg := effectiveHongguoPreset()
 	return []pureCorePreset{{
 		ID:      sourceHongguo,
 		Name:    "紅果",
-		Version: "1.1.0-dev.23",
-		SHA256:  hongguoPresetSHA256,
+		Version: hg.Version,
+		SHA256:  hg.SHA256,
 		Features: []string{"search", "suggestions", "rankingBoards", "rankings",
 			"recommendations", "categories", "seriesSeasons", "feed"},
 		ApprovedDomains: []string{
@@ -108,7 +130,7 @@ func pureCorePresets() []pureCorePreset {
 			"qznovelvod.com", "fqnovelvod.com", "douyinvod.com",
 		},
 		DefaultEnabled: true,
-		script:         hongguoPresetScript,
+		script:         hg.Script,
 	}, {
 		ID:       sourceKKYS,
 		Name:     "可可影視",
@@ -693,7 +715,11 @@ func importPureCorePresets(root string) map[string]any {
 				expected, _ := injectSigning(bundled, dir, preset.ID)
 				trusted = sha256Hex(body) == sha256Hex([]byte(expected))
 			}
-			accountSupported = strings.Contains(string(body), "accountRequest") &&
+			// D-TV uses Hongguo's guest flow only. A newer bundled JS
+			// may export account functions, but this is not permission to
+			// activate a login flow in D-TV.
+			accountSupported = id != sourceHongguo &&
+				strings.Contains(string(body), "accountRequest") &&
 				strings.Contains(string(body), "accountParse")
 		}
 		entry["trusted"] = trusted
@@ -898,6 +924,9 @@ func invokePureCoreModuleWithDiagnostics(ctx context.Context, root, id, method s
 		}
 	}
 	if method == "accountRequest" || method == "accountParse" {
+		if id == sourceHongguo {
+			return nil, errors.New("目前模組版本不支援帳號介面")
+		}
 		if !trusted {
 			return nil, errors.New("目前模組非內建可信版本，不支援安全帳號接入")
 		}
@@ -1017,7 +1046,10 @@ func invokePureCoreModuleWithDiagnostics(ctx context.Context, root, id, method s
 	}
 	initialSession := loadSession()
 	raw, err := runWithSession(initialSession)
-	if trusted && id == sourceHongguo && method == "detail" && hongguoDetailIsEmptyResponse(err) {
+	if trusted && id == sourceHongguo && method == "detail" && hongguoDetailAccessFailure(err) {
+		// A provider authorization, business, or rate-limit rejection
+		// is final. Do not turn it into guest registration or a retry.
+	} else if trusted && id == sourceHongguo && method == "detail" && hongguoDetailIsEmptyResponse(err) {
 		// A guest session that was just registered, or refreshed by another
 		// request, is not stale merely because the detail body was empty.
 		// Preserve it and never start a second guest registration on the

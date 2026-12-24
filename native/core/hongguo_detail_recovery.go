@@ -16,6 +16,18 @@ func hongguoDetailIsEmptyResponse(err error) bool {
 	return err != nil && strings.HasSuffix(err.Error(), "（EMPTY_RESPONSE）")
 }
 
+func hongguoDetailAccessFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	for _, code := range []string{"HTTP_401", "HTTP_403", "HTTP_429", "DETAIL_REJECTED", "BUSINESS_REJECTED", "SECURITY_BLOCKED"} {
+		if strings.HasSuffix(err.Error(), "（"+code+"）") {
+			return true
+		}
+	}
+	return false
+}
+
 func hongguoDetailRetryable(err error) bool {
 	if err == nil {
 		return false

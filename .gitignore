@@ -52,3 +52,8 @@ desktop.ini
 # TMDB API credential belongs only in the private checkout
 # (hongguo/tmdb-api-key.json); never commit it to this public repo.
 **/tmdb-api-key.json
+
+# Private build-only Hongguo preset; never commit or cache these files.
+/.private-hongguo-checkout/
+/native/core/hongguo_private_preset_staged.go
+/native/core/source_modules/hongguo_private_preset_staged.js

@@ -198,7 +198,7 @@ func TestPureCoreInvokeMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta["id"] != "hongguo" || meta["version"] != "1.1.0-dev.23" {
+	if meta["id"] != "hongguo" || meta["version"] != effectiveHongguoPreset().Version {
 		t.Fatalf("meta = %v", meta)
 	}
 	if meta["signingConfigured"] != true || meta["signingSource"] != "builtin" {
@@ -319,8 +319,8 @@ func TestPureCoreAccountGateAndFeedNetwork(t *testing.T) {
 	useFakeBuiltinSigning(t)
 	root := t.TempDir()
 	importPureCorePresets(root)
-	// The bundled 1.1.0-dev.23 preset exports no account interface: the
-	// bridge must fail formally instead of fabricating an account flow.
+	// The Hongguo bridge must stay guest-only even if a private staged
+	// preset exports account methods.
 	if _, err := invokePureCoreModule(context.Background(), root, sourceHongguo,
 		"accountParse", []any{"profile", "{}"}); err == nil ||
 		!strings.Contains(err.Error(), "不支援帳號介面") {
