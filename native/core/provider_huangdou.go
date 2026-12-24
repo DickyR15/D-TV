@@ -163,6 +163,14 @@ func (d *Downloader) resolveHuangdouPlayback(ctx context.Context, client *huangd
 		return providerMedia{}, errors.New("黃豆播放網址不是 HTTP/HTTPS URL")
 	}
 	result := providerMedia{URL: media, Referer: client.host + "/home"}
+	// Backup play lines, when the response carries them,
+	// become playback variants so the player auto-switches
+	// on failure (no manual line picker, Chen's rule).
+	for _, line := range huangdouPlayLines(data, client.host) {
+		if line != media {
+			result.Variants = append(result.Variants, providerMedia{URL: line, Referer: client.host + "/home"})
+		}
+	}
 	if rawKey := mapString(data, "hls_key"); rawKey != "" {
 		key, err := hex.DecodeString(rawKey)
 		if err != nil || len(key) != aes.BlockSize {
@@ -174,6 +182,48 @@ func (d *Downloader) resolveHuangdouPlayback(ctx context.Context, client *huangd
 		result.Duration = time.Duration(duration * float64(time.Second))
 	}
 	return result, nil
+}
+
+// huangdouPlayLines extracts backup stream addresses from a
+// play response's line list (strings, or objects carrying
+// url/m3u8/play_url). The live shape was not confirmable from
+// the build network (audit 2026-12-24); only HTTP media
+// addresses survive, preview addresses never become a line.
+func huangdouPlayLines(data map[string]any, host string) []string {
+	var lines []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		address := resolveProviderURL(host+"/", raw)
+		lower := strings.ToLower(address)
+		if address == "" || !isProviderHTTPMediaURL(address) || seen[address] ||
+			!strings.Contains(lower, ".m3u8") && !strings.Contains(lower, ".mp4") ||
+			huangdouPreviewOnly(map[string]any{}, address, host) {
+			return
+		}
+		seen[address] = true
+		if len(lines) < 8 {
+			lines = append(lines, address)
+		}
+	}
+	for _, key := range []string{"lines", "play_lines", "playLines", "urls", "sources"} {
+		switch value := data[key].(type) {
+		case []any:
+			for _, entry := range value {
+				switch entry := entry.(type) {
+				case string:
+					add(entry)
+				case map[string]any:
+					add(firstNonEmpty(mapString(entry, "m3u8"), mapString(entry, "url"),
+						mapString(entry, "play_url"), mapString(entry, "playUrl")))
+				}
+			}
+		case []string:
+			for _, entry := range value {
+				add(entry)
+			}
+		}
+	}
+	return lines
 }
 
 func (c *huangdouAPIClient) call(ctx context.Context, path string, data map[string]any, out *any) error {

@@ -228,9 +228,16 @@ func (d *Downloader) fetchHuangguoAIPlayURL(ctx context.Context, sourceID string
 	}
 	data, _ := play["data"].(map[string]any)
 	streams, _ := data["streams"].(map[string]any)
+	// A preview-only answer must never play as the full
+	// episode (audit 2026-12-24): prefer main, then the full
+	// hevc stream, and fail formally when only the preview
+	// stream is offered — same honesty rule as 黃豆試看.
 	address := normalizeProviderMediaURL(d.providerBaseURL(sourceHuangguoAI)+"/",
-		firstNonEmpty(mapString(streams, "main"), mapString(streams, "preview"), mapString(streams, "hevc")))
+		firstNonEmpty(mapString(streams, "main"), mapString(streams, "hevc")))
 	if address == "" {
+		if mapString(streams, "preview") != "" {
+			return "", errors.New("黃果 AI 僅提供試看，未取得該集完整影片；不會將試看內容當成完整集數")
+		}
 		return "", errors.New("黃果 AI 新版播放接口未提供有效的串流位址")
 	}
 	return address, nil

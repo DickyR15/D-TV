@@ -355,7 +355,7 @@ func nativeCoverPolicyError(err error) bool {
 // detail-page Referer + default mobile UA, so any poster host
 // whose hotlink policy wants the homepage Referer, no Referer, an
 // https address, or the desktop UA the catalog was fetched with
-// blanked every card. Jable keeps its verified paths.
+// blanked every card. Jable/supjav keep their verified paths.
 func nativeCoverRetrySource(source string) bool {
 	if isNewRestrictedSource(source) || isGeneralNewSource(source) {
 		// General batch too (ppnix/gimyai/楓林網): their
@@ -1109,7 +1109,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	// challenged and all posters stayed blank (Chen 2026-12-21).
 	// applyVerificationSession only injects for that source's
 	// allowlisted hosts and only while the session is fresh;
-	// Jable poster paths are untouched.
+	// Jable/supjav poster paths are untouched.
 	switch canonicalProviderSource(source) {
 	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO,
 		sourcePPNix, sourceGimyAI:

@@ -247,8 +247,9 @@ func TestHuangguoAIRetiredInterfaceFailsFast(t *testing.T) {
 }
 
 func TestHuangguoAIRetiredCategoriesAreNotRequested(t *testing.T) {
-	if len(nativeAICategories) != 2 || nativeAICategories[0].ID != "ai-duanju" || nativeAICategories[1].ID != "ai-manju" {
-		t.Fatalf("AI categories = %#v, want only ai-duanju/ai-manju", nativeAICategories)
+	if len(nativeAICategories) != 3 || nativeAICategories[0].ID != "ai-duanju" || nativeAICategories[1].ID != "ai-manju" ||
+		nativeAICategories[2].ID != huangguoAIOriginalCategory {
+		t.Fatalf("AI categories = %#v, want ai-duanju/ai-manju/original", nativeAICategories)
 	}
 	for _, slug := range huangguoAISlugs {
 		if slug == "ai-huanlian" || slug == "ai-mogai" {

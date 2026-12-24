@@ -201,6 +201,8 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, _, err = d.fetchHuangjuDetail(ctx, id)
 	case sourceYeguo:
 		fresh, _, err = d.fetchYeguoDetail(ctx, id)
+	case sourceJinguo:
+		fresh, _, err = d.fetchJinguoDetail(ctx, id)
 	case sourceDSD:
 		fresh, _, err = d.fetchDSDDetail(ctx, id)
 	case sourceHanxiaoquan:
@@ -219,7 +221,7 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, _, err = d.fetchJableDetail(ctx, id)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		fresh, _, err = d.fetchNewSourceDetail(ctx, source, id)
-	case sourcePPP, sourceMadou:
+	case sourceSupJav, sourcePPP, sourceMadou:
 		fresh, _, err = d.fetchExtraAdultDetail(ctx, source, id)
 	case sourceHeitao:
 		// Use the same exact-title stale-ID recovery as the detail/player path.
@@ -246,7 +248,11 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 			fresh = raw
 		}
 	case sourceHuangguoAI, sourceHuangguoVideo:
-		route := "/detail/" + url.PathEscape(id) + "/"
+		// 黃果 AI detail lives at /video/<id>/ (verified
+		// 2026-12-24); the old /detail/<id>/ repair route only
+		// worked through a redirect whose JSON-LD identity
+		// then mismatched the requested path.
+		route := "/video/" + url.PathEscape(id) + "/"
 		if source == sourceHuangguoAI && !rankingSourceID.MatchString(id) {
 			return nil, drama.DoubanID, errors.New("無效的黃果劇集 ID")
 		}
@@ -411,6 +417,9 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceYeguo:
 		fresh, _, err := d.fetchYeguoDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceJinguo:
+		fresh, _, err := d.fetchJinguoDetail(ctx, id)
+		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceDSD:
 		fresh, _, err := d.fetchDSDDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
@@ -456,7 +465,7 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		fresh, _, err := d.fetchNewSourceDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
-	case sourcePPP, sourceMadou:
+	case sourceSupJav, sourcePPP, sourceMadou:
 		fresh, _, err := d.fetchExtraAdultDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
@@ -500,7 +509,11 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 		}
 		return addresses, nil
 	case sourceHuangguoAI, sourceHuangguoVideo:
-		route := "/detail/" + url.PathEscape(id) + "/"
+		// 黃果 AI detail lives at /video/<id>/ (verified
+		// 2026-12-24); the old /detail/<id>/ repair route only
+		// worked through a redirect whose JSON-LD identity
+		// then mismatched the requested path.
+		route := "/video/" + url.PathEscape(id) + "/"
 		if source == sourceHuangguoAI && !rankingSourceID.MatchString(id) {
 			return nil, errors.New("無效的黃果劇集 ID")
 		}
@@ -544,7 +557,7 @@ func providerCoverAddresses(value any, pageURL string) []string {
 		case map[string]any:
 			for _, key := range []string{
 				"url", "contentUrl", "thumbnailUrl", "thumbnail_url", "src",
-				"series_cover", "img_y", "img_x", "img", "cover", "coverUrl", "cover_url",
+				"series_cover", "img_y", "img_x", "img", "cover", "coverUrl", "cover_url", "coverHUrl", "cover_h_url",
 				"coverImage", "cover_image", "image", "imageUrl", "image_url",
 				"pic", "picture", "poster", "posterUrl", "poster_url", "thumb",
 				"thumbnail", "large", "medium", "small", "original", "origin", "common", "grid",

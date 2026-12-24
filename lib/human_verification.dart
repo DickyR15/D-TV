@@ -13,6 +13,15 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 /// catalog loads automatically right after (Chen's design: selecting
 /// the source starts verification directly, selecting 全部站源 prompts
 /// for unverified sources, no settings entry, no extra button).
+///
+/// supjav re-added 2026-12-24 at Chen's explicit direction
+/// (superseding the 2026-12-23 deletion): the module-store
+/// evidence (SupJAV 限制級模組 1.0.259, supjav-cookie) confirms
+/// the same cookie-verification-then-parse shape — the user
+/// completes browser verification first, then catalog/detail/
+/// SERVER playback parse inside that verified session. The
+/// cookie never leaves the WebView; nothing bypasses the wall.
+const supjavVerificationUrl = 'https://supjav.com/zh/';
 class HumanVerificationCategory {
   const HumanVerificationCategory(this.name, this.url);
   final String name;
@@ -130,12 +139,24 @@ class HumanVerificationConfig {
     if (sourceId == 'jable') {
       slug = slug.replaceFirst(RegExp(r'^videos/'), '');
       slug = slug.replaceFirst(RegExp(r'/+$'), '');
+    } else if (sourceId == 'supjav') {
+      slug = slug.replaceFirst(RegExp(r'^(zh|en|ja)/'), '');
+      // Catalog cards link to /zh/<id>.html (Chen log dramaId
+      // supjav:479962.html); prefixing video/ built a wrong
+      // address that landed on a generic page, so every poster
+      // resolved the same featured film. Only bare slugs take
+      // the video/ segment.
+      if (!slug.startsWith('video/') &&
+          !slug.startsWith('video.php') &&
+          !slug.endsWith('.html')) {
+        slug = 'video/$slug';
+      }
     }
     // Generic verification sources save the card's full site path
     // as the id; rebuilding it verbatim on the source host is the
     // only shape known to be right, so the template below serves
     // bare slugs only.
-    if (sourceId != 'jable' && slug.contains('/')) {
+    if (sourceId != 'jable' && sourceId != 'supjav' && slug.contains('/')) {
       return Uri.parse(url).resolve('/$slug').toString();
     }
     if (detailUrlTemplate.isNotEmpty) {
@@ -237,6 +258,61 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     // 搜尋不到作品 with the field spelling alone).
     searchUrlTemplate: 'https://gimyai.tw/find/-------------.html?wd={q}',
     detailUrlTemplate: 'https://gimyai.tw/detail/{id}.html',
+  ),
+  'supjav': HumanVerificationConfig(
+    sourceId: 'supjav',
+    name: 'supjav',
+    url: supjavVerificationUrl,
+    // Known embed-zone hosts (Chen 2026-12-20: playrandom.click
+    // embed returned HTTP 403). Navigation outside this list is
+    // treated as an ad hijack and blocked, except an embed host
+    // dynamically authorized for one play from that title's
+    // SERVER AJAX answer or SERVER button data-* (the embed
+    // zone rotates) — see VerificationEmbedAuthorization in
+    // human_verification_browse.dart. The former supjav.blog
+    // mirror is deliberately NOT allowlisted: its detail page
+    // is mostly external blogroll links, which flooded
+    // resolution with junk candidates (Chen 2026-12-20 log),
+    // and catalog/detail live on supjav.com itself.
+    hosts: ['supjav.com', 'supremejav.com', 'playrandom.click'],
+    // Chips mirror the website's own menu, in the site's names
+    // and order — 最新更新 (the /zh/ landing listing) then
+    // 熱門/有碼/無碼/素人/中文字幕/英文字幕/破壞版 under
+    // /zh/category/<slug> （熱門 is /zh/popular; its Day/Week/
+    // Month windows are 排序與篩選 sort options, never chips).
+    // The extracted site list replaces this seed once the
+    // catalog loads; language-switch and external blogroll
+    // links are never categories, and a stored 全部/最新
+    // selection downgrades to 最新更新 instead of erroring.
+    categories: [
+      HumanVerificationCategory('最新更新', supjavVerificationUrl),
+      HumanVerificationCategory('熱門', 'https://supjav.com/zh/popular'),
+      HumanVerificationCategory(
+        '有碼',
+        'https://supjav.com/zh/category/censored-jav',
+      ),
+      HumanVerificationCategory(
+        '無碼',
+        'https://supjav.com/zh/category/uncensored-jav',
+      ),
+      HumanVerificationCategory('素人', 'https://supjav.com/zh/category/amateur'),
+      HumanVerificationCategory(
+        '中文字幕',
+        'https://supjav.com/zh/category/chinese-subtitles',
+      ),
+      HumanVerificationCategory(
+        '英文字幕',
+        'https://supjav.com/zh/category/english-subtitles',
+      ),
+      HumanVerificationCategory(
+        '破壞版',
+        'https://supjav.com/zh/category/reducing-mosaic',
+      ),
+    ],
+    // Search path shape from the Go provider (extraAdultSearchPath:
+    // /search?keyword=…&page=N), under the catalog's /zh/ prefix.
+    searchUrlTemplate: 'https://supjav.com/zh/search?keyword={q}',
+    detailUrlTemplate: 'https://supjav.com/zh/{id}',
   ),
   'jable': HumanVerificationConfig(
     sourceId: 'jable',
@@ -580,10 +656,13 @@ const humanVerificationUserAgent =
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 /// Sources Chen reported stuck at the security verification on
-/// iOS (2026-12-23: javrate/xo 安全驗證跳不過去， Windows
-/// flow normal). Only these change on iOS; Jable and every
-/// other source keep their exact previous WebView identity.
-const verificationIosChallengeSources = {'javrate', 'xo'};
+/// iOS (2026-12-23: supjav/javrate/xo 安全驗證跳不過去，
+/// Windows flow normal). Only these change on iOS; Jable and
+/// every other source keep their exact previous WebView
+/// identity. supjav re-added 2026-12-24 keeps the native
+/// WKWebView identity on iOS — the desktop-Chrome UA mismatch
+/// was its iOS verification-loop failure mode.
+const verificationIosChallengeSources = {'supjav', 'javrate', 'xo'};
 
 /// User-Agent for the verification WebView; null means the
 /// platform default (WKWebView's own iPhone Safari identity).
@@ -597,7 +676,7 @@ const verificationIosChallengeSources = {'javrate', 'xo'};
 /// signals and its guidance for embedded WebViews is a
 /// consistent UA, ideally the default WebView one; the
 /// mismatch is exactly what makes an interactive challenge
-/// loop instead of completing. So the reported sources
+/// loop instead of completing. So the three reported sources
 /// present WKWebView's native identity on iOS, consistently
 /// for the whole session (catalog, detail and playback
 /// resolve share the one controller, and the stream/session

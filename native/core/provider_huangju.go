@@ -107,41 +107,67 @@ func huangjuDramaFromMap(row map[string]any, site, sourceID string) (Drama, erro
 	description, _ := row["description"].(string)
 	coverCandidates := providerCoverAddresses(row, site+"/")
 	cover := firstNonEmpty(coverCandidates...)
-	return Drama{
+	drama := Drama{
 		ID: providerDramaID(sourceHuangju, sourceID), Source: sourceHuangju, SourceID: sourceID,
 		Title: truncate(title, 256), Name: truncate(title, 256), Desc: truncate(description, 12000), Intro: truncate(description, 12000),
 		Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates),
 		TotalEpisode: episodes, EpisodeCount: episodes,
 		Category: category, ChannelName: "剧果", Tags: tags, ReleaseStatus: status, Score: score,
-	}, nil
+		OnlineDate: providerReleaseDate(mapString(row, "publishedAt")),
+	}
+	if duration, valid := huangjuInteger(row["durationSec"], 604800); valid && duration > 0 {
+		drama.Duration = duration
+	}
+	return drama, nil
 }
 
-func (d *Downloader) fetchHuangjuCategories(ctx context.Context) ([]nativeCategory, error) {
-	response, err := d.huangjuClient().get(ctx, "/categories", nil, 256<<10)
+// fetchHuangjuCategoryOptions returns the site's /categories
+// as 排序與篩選 類型 options (audit 2026-12-24: 442 rows live,
+// over the old 300 chip cap, so the whole menu failed). Chips
+// stay 全部 only — the site's 劇場推薦/最新/熱門 are sorts and
+// already live in the panel. Rows with dramaCount=0 (242 of
+// 442 live), invalid shape, or a duplicate name/slug are
+// skipped, never whole-batch fatal; the rest sort by
+// dramaCount descending and the panel collapses the long list.
+func (d *Downloader) fetchHuangjuCategoryOptions(ctx context.Context) ([]catalogFilterOption, error) {
+	response, err := d.huangjuClient().get(ctx, "/categories", nil, 4<<20)
 	if err != nil {
 		return nil, err
 	}
 	rows, valid := huangjuPayload(response.value).([]any)
-	if !valid || len(rows) > 300 {
+	if !valid || len(rows) > 1000 {
 		return nil, errors.New("劇果分類資料格式無效")
 	}
-	// 最新 is a sort, not a category: it lives in 排序與篩選
-	// (Chen 2026-12-22); 全部 (sort=hot) plus site categories chip.
-	var categories []nativeCategory
-	seen := map[string]bool{}
-	for _, entry := range rows {
-		row, _ := entry.(map[string]any)
+	return huangjuCategoryOptions(rows), nil
+}
+
+func huangjuCategoryOptions(rows []any) []catalogFilterOption {
+	type entry struct {
+		option catalogFilterOption
+		count  int
+	}
+	var entries []entry
+	seenIDs, seenNames := map[string]bool{}, map[string]bool{}
+	for _, value := range rows {
+		row, _ := value.(map[string]any)
 		id, name := mapString(row, "slug"), mapString(row, "name")
-		if id == "hot" {
+		count, countValid := huangjuInteger(row["dramaCount"], 100000000)
+		if id == "hot" || id == "new" || !countValid || count == 0 ||
+			!validNativeCategory(sourceHuangju, id) || id == "" ||
+			strings.ContainsAny(id, " \t") ||
+			name == "" || len([]rune(name)) > 48 ||
+			seenIDs[id] || seenNames[name] {
 			continue
 		}
-		if !validNativeCategory(sourceHuangju, id) || id == "" || name == "" || len([]rune(name)) > 48 || seen[id] {
-			return nil, errors.New("劇果分類資料包含無效或重複項目")
+		seenIDs[id], seenNames[name] = true, true
+		entries = append(entries, entry{catalogFilterOption{ID: id, Name: name}, count})
 		}
-		seen[id] = true
-		categories = append(categories, nativeCategory{ID: id, Name: name})
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].count > entries[j].count })
+	options := make([]catalogFilterOption, 0, len(entries))
+	for _, entry := range entries {
+		options = append(options, entry.option)
 	}
-	return categories, nil
+	return options
 }
 
 func (d *Downloader) fetchHuangjuCatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
@@ -155,22 +181,27 @@ func (d *Downloader) fetchHuangjuCatalogPageFiltered(ctx context.Context, page i
 		return nil, false, errors.New("劇果目錄查詢參數無效")
 	}
 	values := url.Values{"page": {strconv.Itoa(page)}}
-	switch {
-	case query != "":
+	if query != "" {
 		values.Set("q", query)
-	case category == huangjuNewestCategory:
-		// Legacy 最新 chip selection from an older build.
-		values.Set("sort", "new")
-	case category == "":
-		if filters["sort"] == "new" {
+		} else {
+		// Panel 類型 selection wins; a legacy chip category
+		// (older build's slug chip) still applies when the
+		// panel has none. Category and sort combine on the
+		// site API (category+sort route).
+		selected := strings.TrimSpace(filters["category"])
+		if selected == "" && category != "" && category != huangjuNewestCategory {
+			selected = category
+		}
+		if selected != "" {
+			if !validHuangjuID(selected) || strings.HasPrefix(selected, "@") {
+				return nil, false, errors.New("劇果目錄查詢參數無效")
+		}
+			values.Set("category", selected)
+		}
+		if filters["sort"] == "new" || category == huangjuNewestCategory {
 			values.Set("sort", "new")
 		} else {
 			values.Set("sort", "hot")
-		}
-	default:
-		values.Set("category", category)
-		if filters["sort"] == "new" {
-			values.Set("sort", "new")
 		}
 	}
 	response, err := d.huangjuClient().get(ctx, "/dramas", values, 4<<20)

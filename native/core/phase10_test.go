@@ -13,8 +13,8 @@ func TestHeitaoPaywallGateError(t *testing.T) {
 }
 
 func TestExtraAdultFramesReturnsAllIframes(t *testing.T) {
-	body := `<iframe src="https://ppp.porn/ads/x"></iframe><iframe src="https://cdnlab.live/embed/1"></iframe>`
-	frames := extraAdultFrames("https://ppp.porn/v/1", body, sourcePPP)
+	body := `<iframe src="https://supjav.blog/ads/x"></iframe><iframe src="https://playrandom.click/embed/1"></iframe>`
+	frames := extraAdultFrames("https://supjav.blog/v/1", body, sourceSupJav)
 	if len(frames) < 2 {
 		t.Fatalf("expected multiple frames, got %v", frames)
 	}

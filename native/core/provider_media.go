@@ -44,6 +44,8 @@ func (d *Downloader) providerBaseURL(source string) string {
 		configured, fallback = d.cfg.HuangjuURL, huangjuBaseURL
 	case sourceYeguo:
 		configured, fallback = d.cfg.YeguoURL, yeguoBaseURL
+	case sourceJinguo:
+		fallback = jinguoBaseURL
 	case sourceDSD:
 		configured, fallback = d.cfg.DSDURL, dsdBaseURL
 	case sourceGuipian:
@@ -90,7 +92,7 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = xoBaseURL
 	case sourceShise:
 		fallback = shiseBaseURL
-	case sourcePPP, sourceMadou:
+	case sourceSupJav, sourcePPP, sourceMadou:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
 		d.providerMu.Lock()
@@ -136,6 +138,9 @@ func providerSourceForURL(raw string) string {
 		return sourceYeguo
 	case host == "dsd.com.se" || host == "www.dsd.com.se":
 		return sourceDSD
+	case host == "jinguoduanju.app" || host == "www.jinguoduanju.app" ||
+		host == "play.jinguoduanju.app" || host == "jgdj.app" || host == "www.jgdj.app":
+		return sourceJinguo
 	case host == "jennyhow.com" || host == "www.jennyhow.com":
 		return sourceHanxiaoquan
 	case host == "heitaodj.com" || host == "www.heitaodj.com":
@@ -152,6 +157,10 @@ func providerSourceForURL(raw string) string {
 		return sourceXYKK
 	case host == "www1.ikanbot.com" || host == "www.ikanbot.com" || host == "ikanbot.com" || strings.HasSuffix(host, ".ikanbot.com") || host == "admin-api.aikanbot.com":
 		return sourceIkanBot
+	case host == "supjav.blog" || strings.HasSuffix(host, ".supjav.blog") ||
+		host == "supjav.com" || strings.HasSuffix(host, ".supjav.com") ||
+		host == "lk1.supremejav.com":
+		return sourceSupJav
 	case host == "ppp.porn" || strings.HasSuffix(host, ".ppp.porn") || host == "cdnlab.live" || strings.HasSuffix(host, ".cdnlab.live"):
 		return sourcePPP
 	case host == "madou.club" || strings.HasSuffix(host, ".madou.club"):
@@ -267,8 +276,8 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 		}
 		return d.orderProviderEndpoints(sourceHuangguoAI, "site", candidates)
 	}
-	if source == "" || source == sourceHuangju || source == sourceYeguo ||
-		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourcePPP ||
+	if source == "" || source == sourceHuangju || source == sourceYeguo || source == sourceJinguo ||
+		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
 		source == sourceMadou || source == sourceJable || isGeneralNewSource(source) ||
 		isNewRestrictedSource(source) {
 		return []string{raw}
@@ -322,6 +331,9 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceYeguo {
 		return d.resolveYeguoMedia(ctx, task)
 	}
+	if chapter.Source == sourceJinguo {
+		return d.resolveJinguoMedia(ctx, task)
+	}
 	if chapter.Source == sourceDSD {
 		return d.resolveDSDMedia(ctx, task)
 	}
@@ -355,7 +367,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if isNewRestrictedSource(chapter.Source) {
 		return d.resolveNewSourceMedia(ctx, task)
 	}
-	if chapter.Source == sourcePPP || chapter.Source == sourceMadou {
+	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou {
 		return d.resolveAdultMedia(ctx, task)
 	}
 	if chapter.Source == sourceHongguo || strings.HasPrefix(chapter.VideoURL, "hongguo-cenc://") {

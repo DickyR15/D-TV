@@ -35,6 +35,7 @@ const (
 	sourceGuipian         = "guipian"
 	sourceMissAV          = "missav"
 	sourceIkanBot         = "ikanbot"
+	sourceSupJav          = "supjav"
 	sourcePPP             = "ppp"
 	sourceMadou           = "madou"
 	source91Porna         = "91porna"
@@ -81,6 +82,58 @@ type providerEpisode struct {
 	URL   string
 	Index int
 	HLS   string
+	VIP   bool
+}
+
+// huangguoPaidMarker reports an explicit paid/VIP marker in a
+// card or episode block. Only unambiguous markers count; a
+// title merely containing 付費 as story text still marks —
+// the marker classes/text the site renders are the same
+// strings, and a false VIP label is safer than hiding paywall.
+var huangguoPaidMarker = regexp.MustCompile(`(?i)\bVIP\b|付費|付费|會員專享|会员专享|會員限定|会员限定`)
+
+var huangguoPaidClass = regexp.MustCompile(`(?i)class=["'][^"']*\b(?:vip|paid)\b[^"']*["']`)
+
+var huangguoEpisodeTotal = regexp.MustCompile(`(?:更新至|共|全)\s*0*(\d+)\s*(?:集|话|話|期)`)
+
+func huangguoCardEpisodeTotal(text string) int {
+	match := huangguoEpisodeTotal.FindStringSubmatch(text)
+	if len(match) < 2 {
+		return 0
+	}
+	count, err := strconv.Atoi(match[1])
+	if err != nil || count < 1 || count > 100000 {
+		return 0
+	}
+	return count
+}
+
+// huangguoCardTags reads tag chips/links a card itself carries
+// (hg-tag classes or /tag/ anchors); nothing is inferred.
+func huangguoCardTags(block string) []string {
+	tags := extractTags(block)
+	seen := map[string]bool{}
+	for _, tag := range tags {
+		seen[tag] = true
+	}
+	for _, match := range categoryAnchorPattern.FindAllStringSubmatch(block, -1) {
+		href := html.UnescapeString(extractAttr("<a "+match[1]+">", "href"))
+		address, err := url.Parse(href)
+		if err != nil || !strings.Contains(address.Path, "/tag/") {
+			continue
+		}
+		name := cleanText(match[2])
+		if name != "" && len([]rune(name)) <= 24 && !seen[name] && len(tags) < 16 {
+			seen[name] = true
+			tags = append(tags, name)
+		}
+	}
+	return tags
+}
+
+func huangguoBlockVIP(block string) bool {
+	return huangguoPaidMarker.MatchString(cleanText(block)) ||
+		huangguoPaidClass.MatchString(block)
 }
 
 func providerDramaID(source, sourceID string) string {
@@ -105,7 +158,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceGimyAI, sourceKubo, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceHSck, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO, sourceMaple, sourceShise:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceGimyAI, sourceKubo, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceHSck, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO, sourceMaple, sourceShise, sourceJinguo:
 		return true
 	default:
 		return false
@@ -154,6 +207,8 @@ func canonicalProviderSource(source string) string {
 		return sourceXYKK
 	case "ikanbot", "ikanbot.com", "www.ikanbot.com", "www1.ikanbot.com", "admin-api.aikanbot.com":
 		return sourceIkanBot
+	case "supjav", "supjav.blog", "www.supjav.blog", "supjav.com", "www.supjav.com", "lk1.supremejav.com":
+		return sourceSupJav
 	case "ppp", "ppp.porn", "www.ppp.porn", "cdnlab.live":
 		return sourcePPP
 	case "madou", "madou.club", "www.madou.club", "dash.madou.club":
@@ -216,6 +271,8 @@ func canonicalProviderSource(source string) string {
 		return sourceXO
 	case "shise", "shise.me", "www.shise.me", "tw.shise.me":
 		return sourceShise
+	case "jinguo", "jinguoduanju", "jinguoduanju.app", "www.jinguoduanju.app", "play.jinguoduanju.app", "jgdj.app", "www.jgdj.app":
+		return sourceJinguo
 	default:
 		return strings.TrimSpace(source)
 	}
@@ -325,6 +382,9 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	case sourceYeguo:
 		drama, chapters, err := d.fetchYeguoDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
+	case sourceJinguo:
+		drama, chapters, err := d.fetchJinguoDetail(ctx, sourceID)
+		return drama.DisplayTitle(), chapters, err
 	case sourceDSD:
 		drama, chapters, err := d.fetchDSDDetail(ctx, sourceID)
 		return drama.DisplayTitle(), chapters, err
@@ -416,7 +476,7 @@ func (d *Downloader) fetchHuangguoVideoDetail(ctx context.Context, sourceID stri
 		if key == "" {
 			key = strconv.Itoa(idx)
 		}
-		chapters = append(chapters, Chapter{ID: providerChapterID(sourceHuangguoVideo, sourceID, key), Source: sourceHuangguoVideo, Title: chapterTitle, VideoURL: hlsURL, PageURL: ep.URL, CurrentEpisode: rawEpisode(idx)})
+		chapters = append(chapters, Chapter{VIP: ep.VIP, ID: providerChapterID(sourceHuangguoVideo, sourceID, key), Source: sourceHuangguoVideo, Title: chapterTitle, VideoURL: hlsURL, PageURL: ep.URL, CurrentEpisode: rawEpisode(idx)})
 	}
 	sortProviderChapters(chapters)
 	return drama, uniqueChapters(chapters), nil
@@ -486,7 +546,7 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			if cookie, ok := ctx.Value(providerTextCookieKey{}).(string); ok && cookie != "" {
 				req.Header.Set("Cookie", cookie)
 			}
-			// Human-verification session: inject the
+			// Human-verification session (supjav/jable): inject the
 			// user-passed Cloudflare cookie with the exact WebView user
 			// agent, only for that source's allowlisted hosts and only
 			// while the session is fresh. Covers catalog/search/detail
@@ -924,9 +984,23 @@ func dramaFromAIMap(m map[string]any, pageURL, category string) (Drama, bool) {
 		score += "分"
 	}
 	views := normalizeViews(firstNonEmpty(mapString(m, "views"), mapString(m, "view_count"), mapString(m, "viewCount"), mapString(m, "view_num"), mapString(m, "viewNum"), mapString(m, "views_text"), mapString(m, "view_count_text"), mapString(m, "play_count"), mapString(m, "playCount"), mapString(m, "play_num"), mapString(m, "playNum"), mapString(m, "play_count_text"), mapString(m, "hits"), mapString(m, "hit_count"), mapString(m, "plays"), mapString(m, "play")))
-	online := providerReleaseDate(firstNonEmpty(mapString(m, "onlineDate"), mapString(m, "online_date"), mapString(m, "online_time"), mapString(m, "onlineTime"), mapString(m, "publish_date"), mapString(m, "publishDate"), mapString(m, "publish_time"), mapString(m, "publishTime"), mapString(m, "release_date"), mapString(m, "releaseDate")))
+	online := providerReleaseDate(firstNonEmpty(mapString(m, "onlineDate"), mapString(m, "online_date"), mapString(m, "online_time"), mapString(m, "onlineTime"), mapString(m, "publish_date"), mapString(m, "publishDate"), mapString(m, "publish_time"), mapString(m, "publishTime"), mapString(m, "release_date"), mapString(m, "releaseDate"), mapString(m, "created_at")))
 	tags := mapStringSlice(m, "tags", "tag", "categories", "category")
-	return Drama{ID: providerDramaID(sourceHuangguoAI, sourceID), Source: sourceHuangguoAI, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates), TotalEpisode: eps, EpisodeCount: eps, CategoryName: category, ChannelName: "huangguoai.com", Remark: remark, Score: score, Views: views, OnlineDate: online, Tags: tags, ReleaseStatus: status}, true
+	// is_original=1 is the site's 黃果原創 marker (breadcrumb
+	// /original/, verified 2026-12-24); surface it as a tag so
+	// detail shows it without displacing the episode badge.
+	if mapString(m, "is_original") == "1" || strings.EqualFold(mapString(m, "is_original"), "true") {
+		found := false
+		for _, tag := range tags {
+			if tag == "黃果原創" || tag == "黄果原创" {
+				found = true
+			}
+		}
+		if !found {
+			tags = append([]string{"黃果原創"}, tags...)
+		}
+	}
+	return Drama{ID: providerDramaID(sourceHuangguoAI, sourceID), Source: sourceHuangguoAI, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates), TotalEpisode: eps, EpisodeCount: eps, CategoryName: category, ChannelName: "huangguoai.com", Remark: remark, Score: score, Views: views, Heat: mapString(m, "hot"), OnlineDate: online, Tags: tags, ReleaseStatus: status}, true
 }
 
 func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
@@ -958,7 +1032,21 @@ func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
 			category = "series"
 		}
 		desc := firstNonEmpty(extractClosestAttr(block, 0, len(block), "data-description", "description"), extractDescription(block))
-		out = append(out, Drama{ID: providerDramaID(sourceHuangguoVideo, sourceID), Source: sourceHuangguoVideo, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates), CategoryName: category, ChannelName: "huangguo.video", Remark: firstNonEmpty(extractByClassText(block, "bg-black/55"), extractByClassText(block, "text-gold-dim"))})
+		drama := Drama{ID: providerDramaID(sourceHuangguoVideo, sourceID), Source: sourceHuangguoVideo, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates), CategoryName: category, ChannelName: "huangguo.video", Remark: firstNonEmpty(extractByClassText(block, "bg-black/55"), extractByClassText(block, "text-gold-dim")), Tags: huangguoCardTags(block)}
+		// Episode count only when the card itself states a
+		// total （共N集/全N集/更新至N集）; a bare 第N集 is an
+		// episode label, never a total.
+		if count := huangguoCardEpisodeTotal(cleanText(block)); count > 0 {
+			drama.TotalEpisode, drama.EpisodeCount = count, count
+			if drama.Remark == "" {
+				drama.Remark = fmt.Sprintf("共%d集", count)
+			}
+		}
+		if huangguoBlockVIP(block) {
+			vip := true
+			drama.VIP = &vip
+		}
+		out = append(out, drama)
 	}
 	return out
 }
@@ -1021,7 +1109,7 @@ func parseHuangguoVideoEpisodes(rawHTML, pageURL string) []providerEpisode {
 		title := firstNonEmpty(extractAttr(block, "title"), extractAttr(block, "alt"), cleanText(block))
 		index := episodeIndex(cleanText(block), episodeIndex(title, 0))
 		numbered = numbered || index > 0
-		episode := providerEpisode{Key: key, Title: title, URL: fullURL, Index: index, HLS: parseDataHLS(block, pageURL)}
+		episode := providerEpisode{Key: key, Title: title, URL: fullURL, Index: index, HLS: parseDataHLS(block, pageURL), VIP: huangguoBlockVIP(block)}
 		if position, found := positions[fullURL]; found {
 			if episodes[position].Index <= 0 && index > 0 {
 				episodes[position] = episode

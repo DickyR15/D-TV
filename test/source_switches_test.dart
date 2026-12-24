@@ -148,6 +148,12 @@ void main() {
     expect(SourceSite.isAvailable('removed-source'), isFalse);
     expect(SourceSite.isRestricted('removed-source'), isFalse);
     expect(SourceSite.isLegacyRecordOnly('removed-source'), isFalse);
+    // supjav re-added 2026-12-24 as a restricted source behind
+    // human verification (Chen direction).
+    expect(SourceSite.byId('supjav').name, 'supjav');
+    expect(SourceSite.byId('supjav').adult, isTrue);
+    expect(SourceSite.isRestricted('supjav'), isTrue);
+    expect(SourceSite.isLegacyRecordOnly('supjav'), isFalse);
   });
 
   test(

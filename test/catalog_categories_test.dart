@@ -1026,6 +1026,7 @@ void main() {
       'javrate': ['javrate'],
       'huaduys': ['huaduys'],
       'xo': ['xo'],
+      'supjav': ['SupJav'],
       'jable': ['Jable'],
       // Restricted audit 2026-12-22 group A: older advanced
       // sources + restricted short drama.
@@ -1093,6 +1094,7 @@ void main() {
     }
     // Legit chips on other sources are untouched.
     expect(suppressedCategoryChip('jable', '最新'), isFalse);
+    expect(suppressedCategoryChip('supjav', '最新'), isFalse);
     expect(suppressedCategoryChip('hongguo', '123AV'), isFalse);
     expect(normalizedDramaCategory('123av', '有碼'), '有碼');
     // Chen 2026-12-20/21: chips are 熱門/最近加入/業餘/有碼/無碼/
@@ -1181,5 +1183,35 @@ void main() {
     expect(real.merge(stale).cover, poster);
     expect(stale.merge(real).cover, poster);
     expect(real.merge(stale).coverCandidates, isNot(contains(logo)));
+  });
+
+  test('restricted short drama audit: chip suppression and search', () {
+    // Single-全部 menus （黃豆/劇果/野果）: row categories never
+    // become local chips, stored local selections downgrade.
+    for (final source in ['huangdou', 'huangju', 'yeguo']) {
+      expect(suppressedCategoryChip(source, '短剧'), isTrue, reason: source);
+      expect(suppressedCategoryChip(source, '短劇'), isTrue, reason: source);
+      expect(suppressedCategoryChip(source, '都市'), isTrue, reason: source);
+    }
+    // 黃果 AI search pages through the site API.
+    expect(SourceSite.byId('huangguoai').pagedSearch, isTrue);
+    expect(SourceSite.byId('huangguoai').onlineSearch, isTrue);
+    // durationSec survives JSON and merges （劇果）.
+    final drama = Drama.fromJson({
+      'id': 'huangju:yanyu-1259',
+      'source': 'huangju',
+      'sourceId': 'yanyu-1259',
+      'title': '合成劇果',
+      'durationSec': 3720,
+    });
+    expect(drama.durationSec, 3720);
+    expect(drama.toJson()['durationSec'], 3720);
+    final fresh = Drama(
+      id: 'huangju:yanyu-1259',
+      source: 'huangju',
+      sourceId: 'yanyu-1259',
+      title: '合成劇果',
+    );
+    expect(drama.merge(fresh).durationSec, 3720);
   });
 }

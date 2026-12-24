@@ -485,6 +485,7 @@ func TestExtraAdultRPZFallbackIsEnabledOnlyForPPP(t *testing.T) {
 	}{
 		{sourcePPP, true},
 		{sourceMadou, false},
+		{sourceSupJav, false},
 	} {
 		t.Run(test.source, func(t *testing.T) {
 			d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {

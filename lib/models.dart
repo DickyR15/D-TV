@@ -21,6 +21,7 @@ const adultPosterBoundSources = {
   'ppp',
   'madou',
   'chaoliu',
+  'supjav',
   '7mmtv',
   '123av',
   'rou',
@@ -54,6 +55,7 @@ const coverUrlKeyedSources = {
   'huangdou',
   'huangju',
   'yeguo',
+  'jinguo',
   'dsd',
   'huangguo-video',
   'huangguoai',
@@ -84,7 +86,9 @@ class SourceSite {
       id == 'kkys' ||
       id == 'xykk' ||
       id == 'huangju' ||
+      id == 'huangguoai' ||
       id == 'yeguo' ||
+      id == 'jinguo' ||
       id == 'dsd' ||
       id == 'duoduo' ||
       id == 'hanxiaoquan' ||
@@ -97,6 +101,7 @@ class SourceSite {
       id == 'maple' ||
       id == 'jable' ||
       id == 'chaoliu' ||
+      id == 'supjav' ||
       id == '123av' ||
       id == '7mmtv' ||
       id == 'rou' ||
@@ -176,6 +181,13 @@ class SourceSite {
     adult: true,
     contentKind: SourceContentKind.restricted,
   );
+  static const supjav = SourceSite(
+    'supjav',
+    'supjav',
+    '分類 · 搜尋 · 播放（需人工驗證）',
+    adult: true,
+    contentKind: SourceContentKind.restricted,
+  );
   static const chaoliu = SourceSite(
     'chaoliu',
     'chaoliu',
@@ -227,6 +239,15 @@ class SourceSite {
       '短劇分類 · 線上搜尋',
       contentKind: SourceContentKind.restrictedShortDrama,
     ),
+    // 2026-12-24 (Chen): restricted short drama; chips are
+    // 推薦/熱度 plus the site's top-navigation sections and the
+    // filter-config tag groups live in 排序與篩選.
+    SourceSite(
+      'jinguo',
+      '禁果',
+      '推薦 · 熱度 · 短劇分類',
+      contentKind: SourceContentKind.restrictedShortDrama,
+    ),
     dsd,
     SourceSite(
       'huangguo-video',
@@ -257,6 +278,7 @@ class SourceSite {
     ),
     chaoliu,
     jable,
+    supjav,
     SourceSite(
       '7mmtv',
       '7MMTV',
@@ -531,11 +553,13 @@ bool isPlaceholderCoverUrl(String value) {
 }
 
 /// A cached row that is a sort-window option or navigation
-/// link, not a work (Chen #2972: javrate's AV女優選片 nav
-/// link and actress profiles were harvested as cards and
-/// could persist in favorites/history). Old caches normalize
-/// away on load; a real work keeps its verified identity
-/// shape (javrate `movie/detail/<uuid>.html`).
+/// link, not a work (Chen 2026-12-21: supjav's 熱門
+/// Day/Week/Month tabs were harvested as cards and could
+/// persist in favorites/history; Chen #2972: javrate's
+/// AV女優選片 nav link and actress profiles likewise). Old
+/// caches normalize away on load; a real work keeps its
+/// verified identity shape (supjav `video/<slug>` or legacy
+/// `<id>.html`, javrate `movie/detail/<uuid>.html`).
 bool isSortOptionJunkDrama(String source, String title, String sourceId) {
   final id = sourceId.trim().toLowerCase().replaceAll(RegExp(r'^/+|/+$'), '');
   if (source == 'javrate') {
@@ -571,7 +595,26 @@ bool isSortOptionJunkDrama(String source, String title, String sourceId) {
     if (groupTitles.contains(title.trim())) return true;
     return id == 'categories' || id.startsWith('categories/');
   }
-  return false;
+  if (source != 'supjav') return false;
+  const sortWindowTitles = {
+    'day',
+    'week',
+    'month',
+    'today',
+    '本日',
+    '今日',
+    '本週',
+    '本月',
+  };
+  if (sortWindowTitles.contains(title.trim().toLowerCase())) return true;
+  // Identities arrive as video/<slug>, <id>.html, or the player
+  // path /zh/video/<slug>; normalize the language prefix away.
+  final supjavId = id.replaceFirst(RegExp(r'^(zh|en|ja)/'), '');
+  if (supjavId == 'popular' || supjavId.startsWith('popular/')) return true;
+  // Stored identity must be a work shape; listing identities
+  // (category/…, search…) are junk rows from the same harvest.
+  return !RegExp(r'^(video/[^/]+|[^/]+\.html)$').hasMatch(supjavId) &&
+      supjavId.isNotEmpty;
 }
 
 String normalizedDramaCategory(String source, String category) {
@@ -587,6 +630,7 @@ String normalizedDramaCategory(String source, String category) {
   const stationNames = {
     'huangju': {'劇果', '剧果'},
     'yeguo': {'野果'},
+    'jinguo': {'禁果', '禁果短劇', '禁果短剧'},
     'huangdou': {'黃豆', '黄豆'},
     'huangguo-video': {'黃果影片', '黄果影片'},
     'huangguoai': {'黃果AI', '黄果AI'},
@@ -974,6 +1018,7 @@ class Drama {
     this.tags = const [],
     this.releaseStatus = '',
     this.badge = '',
+    this.durationSec = 0,
   }) : vipStatus = vip;
   final String id;
   final String source;
@@ -1030,6 +1075,10 @@ class Drama {
   final List<String> tags;
   final String releaseStatus;
   final String badge;
+
+  /// Site-reported duration in seconds （劇果 durationSec);
+  /// 0 when the source does not report one.
+  final int durationSec;
   String get releaseLabel => switch (releaseStatus) {
     'finished' || 'completed' => '已完結',
     'ongoing' => '連載中',
@@ -1092,6 +1141,7 @@ class Drama {
       tags: (json['tags'] as List? ?? const []).whereType<String>().toList(),
       releaseStatus: json['releaseStatus'] as String? ?? '',
       badge: json['badge'] as String? ?? '',
+      durationSec: intValue(json['durationSec']),
     );
   }
   Map<String, dynamic> toJson() => {
@@ -1119,6 +1169,7 @@ class Drama {
     'tags': tags,
     'releaseStatus': releaseStatus,
     'badge': badge,
+    if (durationSec > 0) 'durationSec': durationSec,
   };
 
   Drama withSeriesGroupId(String value) => Drama(
@@ -1146,6 +1197,7 @@ class Drama {
     tags: tags,
     releaseStatus: releaseStatus,
     badge: badge,
+    durationSec: durationSec,
   );
 
   Drama withSeriesIdentity({
@@ -1178,6 +1230,7 @@ class Drama {
     tags: tags,
     releaseStatus: releaseStatus,
     badge: badge,
+    durationSec: durationSec,
   );
 
   /// Same drama with an authoritative episode count. A detail load
@@ -1213,6 +1266,7 @@ class Drama {
     tags: tags,
     releaseStatus: releaseStatus,
     badge: badge,
+    durationSec: durationSec,
   );
 
   Drama withEpisodes(int value) => Drama(
@@ -1240,6 +1294,7 @@ class Drama {
     tags: tags,
     releaseStatus: releaseStatus,
     badge: badge,
+    durationSec: durationSec,
   );
 
   Drama merge(Drama fresh) {
@@ -1413,6 +1468,7 @@ class Drama {
           ? releaseStatus
           : fresh.releaseStatus,
       badge: fresh.badge.isEmpty ? badge : fresh.badge,
+      durationSec: fresh.durationSec > 0 ? fresh.durationSec : durationSec,
     );
   }
 }

@@ -31,6 +31,21 @@ func TestAdultProviderRegistrationAndCategories(t *testing.T) {
 	if got := providerSourceForURL("https://missav.live/"); got != sourceMissAV {
 		t.Fatalf("current MissAV domain = %q", got)
 	}
+	if got := canonicalProviderSource("supjav"); got != sourceSupJav {
+		t.Fatalf("canonicalProviderSource(%q) = %q, want SupJav identity retained for legacy records", "supjav", got)
+	}
+	if got := providerSourceForURL("https://supjav.blog/"); got != sourceSupJav {
+		t.Fatalf("providerSourceForURL(%q) = %q, want SupJav", "https://supjav.blog/", got)
+	}
+	if got := providerSourceForURL("https://supjav.com/"); got != sourceSupJav {
+		t.Fatalf("legacy SupJav bookmark host = %q, want %q", got, sourceSupJav)
+	}
+	if got := providerSourceForURL("https://lk1.supremejav.com/"); got != sourceSupJav {
+		t.Fatalf("legacy SupJav media host = %q, want %q", got, sourceSupJav)
+	}
+	if got := (&Downloader{cfg: defaultConfig()}).providerBaseURL(sourceSupJav); got != supjavBaseURL {
+		t.Fatalf("SupJav default site changed to a legacy host: %q", got)
+	}
 	if !validNativeCategory(sourceMissAV, "") || !validAdultProviderCategory(sourceMissAV, "") ||
 		validAdultProviderCategory(sourceMissAV, "../bad") {
 		t.Fatal("MissAV category validation changed")

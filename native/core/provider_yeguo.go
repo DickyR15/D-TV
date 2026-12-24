@@ -53,7 +53,7 @@ func firstPresent(values map[string]any, keys ...string) any {
 // carries no group title of its own.
 var yeguoFilterGroupNames = map[string]string{
 	"theme": "主題", "setting": "設定", "background": "背景",
-	"time": "年代", "recommend": "推薦",
+	"time": "時間", "recommend": "推薦",
 }
 
 // fetchYeguoFilterGroups returns the site's video_filter
@@ -72,23 +72,24 @@ func (d *Downloader) fetchYeguoFilterGroups(ctx context.Context) ([]catalogFilte
 	for _, field := range yeguoFilterFields {
 		filter, _ := filters[field].(map[string]any)
 		options, _ := filter["list"].([]any)
-		if len(options) > 300 {
-			return nil, errors.New("野果分类条目过多")
-		}
 		group := catalogFilterGroup{
 			ID:      field,
 			Name:    firstNonEmpty(mapString(filter, "title", "name", "label"), yeguoFilterGroupNames[field]),
 			Options: []catalogFilterOption{{ID: "", Name: "全部"}},
 		}
+		// One invalid/duplicate option must not kill the whole
+		// panel (audit 2026-12-24): skip it and keep the rest.
+		// The 300 cap likewise truncates instead of failing.
 		seen := map[string]bool{}
 		for _, option := range options {
+			if len(group.Options) > 300 {
+				break
+			}
 			row, _ := option.(map[string]any)
 			value, name := mapString(row, "value"), mapString(row, "name")
-			if value == "0" {
+			if value == "0" || !validYeguoCategory(field+":"+value) ||
+				name == "" || len([]rune(name)) > 48 || seen[value] {
 				continue
-			}
-			if !validYeguoCategory(field+":"+value) || name == "" || len([]rune(name)) > 48 || seen[value] {
-				return nil, errors.New("野果分類資料包含無效或重複項目")
 			}
 			seen[value] = true
 			group.Options = append(group.Options, catalogFilterOption{ID: value, Name: name})
@@ -137,6 +138,16 @@ func yeguoDramaFromMap(row map[string]any, site string) (Drama, error) {
 	coverCandidates := providerCoverAddresses(row, site+"/")
 	cover := firstNonEmpty(coverCandidates...)
 	description := truncate(mapString(row, "description"), 12000)
+	// actor_list shape was not confirmable from the build
+	// network (audit 2026-12-24); parse only the two shapes
+	// every other provider evidences — a name string list or
+	// objects carrying name/title/label — and drop numeric
+	// entries so an id list can never render as actor names.
+	if actors := yeguoActorNames(row["actor_list"]); len(actors) > 0 {
+		if tag := siteCastTag(actors); tag != "" {
+			tags = append(tags, tag)
+		}
+	}
 	drama := Drama{ID: providerDramaID(sourceYeguo, id), Source: sourceYeguo, SourceID: id,
 		Title: truncate(title, 512), Name: truncate(title, 512), Desc: description, Intro: description,
 		Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates),
@@ -146,7 +157,60 @@ func yeguoDramaFromMap(row map[string]any, site string) (Drama, error) {
 	if vip, known := yeguoFlag(row["is_vip"]); known {
 		drama.VIP = &vip
 	}
+	// Paid marker follows the existing convention （黃豆/4K:
+	// paid content carries the VIP flag and gold label);
+	// content_access_type=coin is the site's coin-paid access.
+	// The badge slot stays for cover_badge so the episode
+	// count is not displaced by a paid label.
+	if strings.EqualFold(mapString(row, "content_access_type"), "coin") {
+		vip := true
+		drama.VIP = &vip
+	}
+	// cover_badge priority: completed （完結） outranks new
+	// （新劇） — a finished series is the stronger signal, and
+	// the badge replaces the episode-count text either way.
+	switch strings.ToLower(mapString(row, "cover_badge")) {
+	case "completed", "complete", "finished":
+		drama.Badge = "完結"
+		if drama.ReleaseStatus == "" {
+			drama.ReleaseStatus = "finished"
+		}
+	case "new":
+		drama.Badge = "新劇"
+	}
 	return drama, nil
+}
+
+func yeguoActorNames(value any) []string {
+	var names []string
+	seen := map[string]bool{}
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] || len(names) >= 24 {
+			return
+		}
+		if _, err := strconv.Atoi(name); err == nil {
+			return
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	switch value := value.(type) {
+	case string:
+		for _, name := range splitSiteCastNames(value) {
+			add(name)
+		}
+	case []any:
+		for _, entry := range value {
+			switch entry := entry.(type) {
+			case string:
+				add(entry)
+			case map[string]any:
+				add(mapString(entry, "name", "title", "label"))
+			}
+		}
+	}
+	return names
 }
 
 func (d *Downloader) fetchYeguoCatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {

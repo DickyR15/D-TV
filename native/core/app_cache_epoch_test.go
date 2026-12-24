@@ -29,7 +29,7 @@ func TestCatalogCacheEpochPurgesAuditedSourcesOnly(t *testing.T) {
 		Catalogs: map[string][]nativeDrama{
 			"missav":       {row("missav", "a")},
 			"missav|new":   {row("missav", "b")},
-			"removed-src":  {row("removed-src", "c")},
+			"supjav":       {row("supjav", "c")},
 			"huangju":      {row("huangju", "d")},
 			"gimyai|tv":    {row("gimyai", "e")},
 			"ppnix":        {row("ppnix", "f")},
@@ -59,7 +59,7 @@ func TestCatalogCacheEpochPurgesAuditedSourcesOnly(t *testing.T) {
 	engine := &nativeEngine{directory: directory}
 	engine.loadCatalogCache()
 	for _, key := range []string{
-		"missav", "missav|new", "removed-src", "huangju",
+		"missav", "missav|new", "supjav", "huangju",
 		"gimyai|tv", "ppnix", "maple|movie",
 	} {
 		if _, found := engine.catalogs[key]; found {
@@ -183,13 +183,13 @@ func TestBindNativeCoversRejectsSharedAdultArtwork(t *testing.T) {
 // Jable and general sources keep the refill behavior.
 func TestMergeNativeDramaAdultCoverAuthoritative(t *testing.T) {
 	previous := nativeDrama{
-		ID: "missav:a", Source: sourceMissAV, Title: "A",
+		ID: "supjav:a", Source: sourceSupJav, Title: "A",
 		Cover: "https://imgs.example/old.jpg",
 	}
-	fresh := nativeDrama{ID: "missav:a", Source: sourceMissAV, Title: "A"}
+	fresh := nativeDrama{ID: "supjav:a", Source: sourceSupJav, Title: "A"}
 	if merged := mergeNativeDrama(previous, fresh); merged.Cover != "" ||
 		len(merged.CoverCandidates) != 0 {
-		t.Fatalf("stale missav poster resurrected: %+v", merged)
+		t.Fatalf("stale supjav poster resurrected: %+v", merged)
 	}
 	previous = nativeDrama{
 		ID: "jable:a", Source: sourceJable, Title: "A",

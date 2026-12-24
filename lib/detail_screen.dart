@@ -202,7 +202,7 @@ class _DetailScreenState extends State<DetailScreen> {
       try {
         detail = await widget.repository.detail(requestedDrama);
       } catch (error) {
-        // gimyai #2986: the native detail
+        // gimyai #2986 / supjav 2026-12-23: the native detail
         // request itself can answer HTTP 403 demanding browser
         // verification. That must not end at the retry-seconds
         // message: load the detail inside the in-app WebView
@@ -1518,6 +1518,7 @@ class _DetailScreenState extends State<DetailScreen> {
         _followingControls(drama),
         if (drama.onlineDate.isNotEmpty ||
             drama.heat.isNotEmpty ||
+            drama.durationSec > 0 ||
             drama.displayViews.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 10),
@@ -1526,6 +1527,8 @@ class _DetailScreenState extends State<DetailScreen> {
                 if (drama.onlineDate.isNotEmpty)
                   '${uiTraditional(drama.onlineDate)} 上線',
                 if (drama.heat.isNotEmpty) '熱度 ${uiTraditional(drama.heat)}',
+                if (drama.durationSec > 0)
+                  '時長 ${(drama.durationSec / 60).ceil()} 分鐘',
                 if (drama.displayViews.isNotEmpty)
                   '播放 ${uiTraditional(drama.displayViews)}',
               ].join(' · '),

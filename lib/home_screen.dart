@@ -267,6 +267,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         'chaoliu' => 'category:中文字幕',
         'ppp' => 'category:最新上架',
         'missav' => 'category:最近更新',
+        'jinguo' => 'category:推薦',
         _ => '',
       };
       if (fallback.isNotEmpty) return fallback;
@@ -281,6 +282,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         'chaoliu',
         'ppp',
         'missav',
+        // 禁果 chips are 推薦/熱度 plus the site sections; 全部
+        // would duplicate 推薦.
+        'jinguo',
       }.contains(_group.sources.single.id);
 
   bool get _isDuoduoCatalog =>
@@ -319,6 +323,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               'dsd',
               'yeguo',
               'huangju',
+              'jinguo',
+              // 黃果 AI remote sort （熱門/最新） and 黃果影片
+              // harvested Sort/Tags reload from the host
+              // (audit 2026-12-24).
+              'huangguoai',
+              'huangguo-video',
               '123av',
               'rou',
               'shise',
@@ -335,11 +345,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             'hongguo',
             'hanxiaoquan',
             'ikanbot',
-            // No evidenced site filter parameter; 類型/年份
-            // derive from loaded rows (restricted audit
-            // 2026-12-22).
-            'huangdou',
-            'huangguoai',
+            // 黃豆 removed 2026-12-24: its rows carry no
+            // usable 類型/年份 metadata, so the local panel
+            // groups were empty or misleading — no panel
+            // groups is the honest state. 黃果 AI moved to
+            // remote sort the same round.
           }.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';

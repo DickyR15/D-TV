@@ -80,6 +80,7 @@ void main() {
       'yeguo',
       'huangdou',
       'huangju',
+      'jinguo',
     ]) {
       expect(
         kind(id),

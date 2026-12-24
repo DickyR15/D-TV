@@ -20,7 +20,10 @@ func huangdouVIPFlag(item map[string]any) *bool {
 		}
 	}
 	switch strings.ToLower(mapString(item, "pay_type")) {
-	case "vip":
+	case "vip", "money", "coin", "points", "paid":
+		// pay_type=money is coin/points-paid access (audit
+		// 2026-12-24); paid content carries the VIP marker
+		// like every other source.
 		result := true
 		return &result
 	case "free":
@@ -34,12 +37,27 @@ func huangdouVIPFlag(item map[string]any) *bool {
 		}
 	}
 	for _, episode := range huangdouList(item["episodes"]) {
-		if strings.EqualFold(mapString(episode, "type"), "vip") {
+		if huangdouEpisodePaid(episode) {
 			result := true
 			return &result
 		}
 	}
 	return known
+}
+
+// huangdouEpisodePaid reports an episode-level paid marker:
+// type vip/coin/points/money, or a positive coin/points price.
+func huangdouEpisodePaid(episode map[string]any) bool {
+	switch strings.ToLower(mapString(episode, "type")) {
+	case "vip", "coin", "points", "money", "paid":
+		return true
+	}
+	for _, key := range []string{"coin", "coins", "points", "point", "price"} {
+		if value, err := strconv.ParseFloat(mapString(episode, key), 64); err == nil && value > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func huangdouVIPEpisodes(item map[string]any) []int {
@@ -55,11 +73,11 @@ func huangdouVIPEpisodes(item map[string]any) []int {
 }
 
 func huangdouEpisodeVIP(detail, episode map[string]any, seq int) bool {
-	switch strings.ToLower(mapString(episode, "type")) {
-	case "vip":
-		return true
-	case "free":
+	if strings.EqualFold(mapString(episode, "type"), "free") {
 		return false
+	}
+	if huangdouEpisodePaid(episode) {
+		return true
 	}
 	for _, index := range huangdouVIPEpisodes(detail) {
 		if index == seq {
@@ -69,9 +87,15 @@ func huangdouEpisodeVIP(detail, episode map[string]any, seq int) bool {
 	if flag := huangdouVIPFlag(episode); flag != nil {
 		return *flag
 	}
-	if strings.EqualFold(mapString(detail, "pay_type"), "vip") {
+	switch strings.ToLower(mapString(detail, "pay_type")) {
+	case "vip", "money", "coin", "points", "paid":
 		free, err := strconv.Atoi(mapString(detail, "free_episodes"))
-		return err == nil && free >= 0 && seq > free
+		if err == nil && free >= 0 {
+			return seq > free
+		}
+		// Paid series with no free-episode count: every
+		// episode is paid, never silently free.
+		return true
 	}
 	return false
 }

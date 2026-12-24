@@ -45,6 +45,7 @@ import 'player_interactions.dart';
 import 'player_gesture_policy.dart';
 import 'player_menu.dart';
 import 'episode_browser.dart';
+import 'human_verification_browse.dart';
 import 'television_controls.dart';
 import 'widgets.dart';
 import 'ui_localization.dart';
@@ -249,6 +250,15 @@ class _PlayerScreenState extends State<PlayerScreen>
   AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
   String _loadingMessage = '正在準備播放';
   String? _error;
+  // supjav verification wall (Chen 2026-12-23): the native
+  // resolve re-reads the detail page and can answer HTTP 403
+  // demanding browser verification. That routes into the
+  // in-app WebView (user verifies, playback auto-continues)
+  // instead of the「暫時無法播放…請在 N 秒後重試」dead end;
+  // while pending, retry reopens verification, never the
+  // native resolve that just walled.
+  bool _verificationPending = false;
+  bool _verificationRouting = false;
   String _hongguoAuthorizationCode = '';
   String? _lastPlaybackError;
   String? _saveWarning;
@@ -4205,6 +4215,33 @@ class _PlayerScreenState extends State<PlayerScreen>
           } else {
             _queueRecovery(reason: 'open_exception');
           }
+        } else if (prepared == null &&
+            !widget.localOnly &&
+            widget.handoff == null &&
+            !_desktopMiniActive &&
+            verificationDetailNeedsWebView(
+              widget.detail.drama.source,
+              error,
+            ) &&
+            verificationSupjavDirectPlayUrl(widget.detail.drama)
+                .isNotEmpty) {
+          // supjav detail layer walled the native resolve
+          // (Chen 2026-12-23 screenshot): open the in-app
+          // verification WebView and auto-continue after the
+          // user passes it — never the retry-seconds panel.
+          // Only supjav routes here (single-episode work; the
+          // direct-play address is empty for every other
+          // source, Jable included).
+          _loadingOverlayTimer?.cancel();
+          if (mounted && !_closed && ticket == _generation) {
+            setState(() {
+              _loading = false;
+              _showLoadingOverlay = false;
+              _error = null;
+              _verificationPending = true;
+            });
+            unawaited(_routeSupjavVerification(position: position));
+          }
         } else {
           if (prepared != null) {
             await _releasePlayback(prepared.session, 'failed_preparation');
@@ -4841,11 +4878,58 @@ class _PlayerScreenState extends State<PlayerScreen>
     await _retry();
   }
 
+  /// Open the supjav detail page in the verification WebView:
+  /// the user passes the challenge personally and playback
+  /// auto-continues in the DTV player at [position]. Played
+  /// through means this (walled) player route closes too;
+  /// backing out keeps a verification panel whose retry
+  /// reopens verification instead of the native resolve.
+  Future<void> _routeSupjavVerification({required double position}) async {
+    if (_verificationRouting || _closed || !mounted) return;
+    final playUrl = verificationSupjavDirectPlayUrl(widget.detail.drama);
+    if (playUrl.isEmpty) return;
+    _verificationRouting = true;
+    _verificationPending = true;
+    DiaryService.add('[VerifyDetail] source=supjav stage=player-route');
+    bool? played;
+    try {
+      played = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => HumanVerificationBrowseScreen(
+            repository: widget.repository,
+            store: widget.store,
+            sourceId: widget.detail.drama.source,
+            initialPlayUrl: playUrl,
+            initialPlayTitle: widget.detail.drama.title,
+            initialPlayCover: widget.detail.drama.cover,
+            initialPlayPosition: position,
+          ),
+        ),
+      );
+    } finally {
+      _verificationRouting = false;
+    }
+    if (!mounted || _closed) return;
+    if (played == true) {
+      _exitPlayback(force: true);
+      return;
+    }
+    setState(() {
+      _loading = false;
+      _showLoadingOverlay = false;
+      _error = '尚未完成瀏覽器驗證，完成驗證後即可播放';
+    });
+  }
+
   Future<void> _retry({int? quality, bool fromBeginning = false}) async {
     final position = playbackRetryPosition(
       _currentPosition,
       fromBeginning: fromBeginning,
     );
+    if (_verificationPending) {
+      await _routeSupjavVerification(position: position);
+      return;
+    }
     if (fromBeginning) {
       DiaryService.add('[Recovery] manual_restart_from_beginning');
     }
@@ -5734,7 +5818,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   Widget _playbackFailurePanel() => PlaybackFailurePanel(
     key: const ValueKey('playback-failure-panel'),
     television: _television,
-    title: switch (_hongguoAuthorizationCode) {
+    title: _verificationPending
+        ? '需要瀏覽器驗證'
+        : switch (_hongguoAuthorizationCode) {
             'hongguo_protected_media' => '需要平台授權播放',
             'hongguo_signature_rejected' => '紅果 API 驗證未通過',
             'hongguo_full_episode_unverified' ||
@@ -5750,7 +5836,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           icon: Icons.refresh_rounded,
           onPressed: () => _runFailureAction(() => _retry()),
         ),
-      if (_failureCanRetry &&
+      if (_failureCanRetry && !_verificationPending &&
           _televisionDecoderApplies &&
           (!_mpvEmbedBackend || _canRecreateAndroidTvVideo))
         PlaybackFailureAction(
@@ -5759,7 +5845,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           icon: Icons.memory_rounded,
           onPressed: () => _runFailureAction(_selectFailureDecoder),
         ),
-      if (_failureCanRetry && !widget.localOnly &&
+      if (_failureCanRetry && !_verificationPending && !widget.localOnly &&
           !_localFailure && _plan?.local != true)
         PlaybackFailureAction(
           id: 'quality',

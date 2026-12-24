@@ -3,7 +3,10 @@ package core
 import (
 	"context"
 	"errors"
+	"html"
+	"net/url"
 	"strings"
+	"unicode"
 )
 
 // Restricted-source sort/filter panel groups (Chen 2026-12-22: every
@@ -22,7 +25,8 @@ import (
 
 func isRestrictedFilterSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceMissAV, sourcePPP, sourceMadou, sourceDSD, sourceYeguo, sourceHuangju:
+	case sourceMissAV, sourcePPP, sourceMadou, sourceDSD, sourceYeguo, sourceHuangju,
+		sourceJinguo, sourceHuangguoAI, sourceHuangguoVideo:
 		return true
 	}
 	return false
@@ -138,7 +142,11 @@ func (engine *nativeEngine) restrictedFilterGroups(ctx context.Context, source s
 		}}, nil
 	case sourceYeguo:
 		return engine.downloader.fetchYeguoFilterGroups(ctx)
-	case sourceHuangju:
+	case sourceJinguo:
+		return engine.downloader.fetchJinguoFilterGroups(ctx)
+	case sourceHuangguoAI:
+		// Remote sort only; the tag listing route is verified
+		// empty upstream (see fetchHuangguoAICatalogPageFiltered).
 		return []catalogFilterGroup{{
 			ID:   "sort",
 			Name: "排序",
@@ -147,8 +155,114 @@ func (engine *nativeEngine) restrictedFilterGroups(ctx context.Context, source s
 				{ID: "new", Name: "最新"},
 			},
 		}}, nil
+	case sourceHuangguoVideo:
+		// Sort/Tags are harvested from the site's own /videos
+		// links — no parameter is invented. The site is
+		// 403-walled from the build network, so this is
+		// device-pending; a harvest failure returns the error
+		// and the panel keeps its local sort sheet.
+		if engine.downloader == nil {
+			return nil, errors.New("黃果影片分類讀取失敗")
+		}
+		return engine.downloader.fetchHuangguoVideoFilterGroups(ctx)
+	case sourceHuangju:
+		groups := []catalogFilterGroup{{
+			ID:   "sort",
+			Name: "排序",
+			Options: []catalogFilterOption{
+				{ID: "", Name: "熱門"},
+				{ID: "new", Name: "最新"},
+			},
+		}}
+		// 類型 from /categories (442 rows live): panel group,
+		// never 442 chips. A categories failure must not hold
+		// the sort group hostage.
+		if engine.downloader != nil {
+			if options, err := engine.downloader.fetchHuangjuCategoryOptions(ctx); err == nil && len(options) > 0 {
+				groups = append(groups, catalogFilterGroup{
+					ID:      "category",
+					Name:    "類型",
+					Options: append([]catalogFilterOption{{ID: "", Name: "全部"}}, options...),
+				})
+			}
+		}
+		return groups, nil
 	}
 	return nil, errors.New("請選擇有效的片源")
+}
+
+// huangguoVideoFilterKeys are the only query keys harvested
+// from 黃果影片 /videos links into the panel. Anything else on
+// the page (tracking, pagination, category chips) never
+// becomes a filter, and no key/value is invented: options are
+// exactly the site's own links. Device-pending — the site is
+// 403-walled from the build network (audit 2026-12-24).
+var huangguoVideoFilterKeys = []struct{ key, name string }{
+	{"sort", "排序"}, {"order", "排序"}, {"tag", "標籤"}, {"tags", "標籤"},
+}
+
+func validHuangguoVideoFilter(key, value string) bool {
+	known := false
+	for _, entry := range huangguoVideoFilterKeys {
+		if entry.key == key {
+			known = true
+		}
+	}
+	if !known || value == "" || len(value) > 64 || strings.TrimSpace(value) != value {
+		return false
+	}
+	return !strings.ContainsAny(value, "/\\:?#%|\"<>") &&
+		strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+func (d *Downloader) fetchHuangguoVideoFilterGroups(ctx context.Context) ([]catalogFilterGroup, error) {
+	address := d.providerBaseURL(sourceHuangguoVideo) + "/videos"
+	body, err := d.fetchProviderText(ctx, address, d.providerBaseURL(sourceHuangguoVideo)+"/")
+	if err != nil {
+		return nil, err
+	}
+	return parseHuangguoVideoFilterGroups(body), nil
+}
+
+func parseHuangguoVideoFilterGroups(body string) []catalogFilterGroup {
+	options := map[string][]catalogFilterOption{}
+	seen := map[string]bool{}
+	for _, match := range categoryAnchorPattern.FindAllStringSubmatch(body, -1) {
+		href := html.UnescapeString(extractAttr("<a "+match[1]+">", "href"))
+		address, err := url.Parse(href)
+		if err != nil || address.Host != "" &&
+			strings.ToLower(address.Hostname()) != "huangguo.video" &&
+			!strings.HasSuffix(strings.ToLower(address.Hostname()), ".huangguo.video") ||
+			strings.TrimRight(address.Path, "/") != "/videos" {
+			continue
+		}
+		name := strings.TrimSpace(html.UnescapeString(categoryTextPattern.ReplaceAllString(match[2], "")))
+		if name == "" || len([]rune(name)) > 24 {
+			continue
+		}
+		for _, entry := range huangguoVideoFilterKeys {
+			value := address.Query().Get(entry.key)
+			if !validHuangguoVideoFilter(entry.key, value) || seen[entry.key+"\x00"+value] {
+				continue
+			}
+			seen[entry.key+"\x00"+value] = true
+			if len(options[entry.key]) < 300 {
+				options[entry.key] = append(options[entry.key], catalogFilterOption{ID: value, Name: name})
+			}
+		}
+	}
+	var groups []catalogFilterGroup
+	for _, entry := range huangguoVideoFilterKeys {
+		if len(options[entry.key]) == 0 {
+			continue
+		}
+		groups = append(groups, catalogFilterGroup{
+			ID:      entry.key,
+			Name:    entry.name,
+			Options: append([]catalogFilterOption{{ID: "", Name: "全部"}}, options[entry.key]...),
+		})
+	}
+	return groups
 }
 
 // missAVGenres caches the dynamic genre list beside (never inside)
@@ -238,8 +352,33 @@ func validRestrictedFilters(source string, filters map[string]string) bool {
 			if !validYeguoCategory(key + ":" + value) {
 				return false
 			}
-		case sourceHuangju:
+		case sourceJinguo:
+			// Panel groups/options are the site's numeric
+			// filter-config group and tag ids.
+			if !webProviderNumericID.MatchString(key) ||
+				!webProviderNumericID.MatchString(value) {
+				return false
+			}
+		case sourceHuangguoAI:
 			if key != "sort" || value != "new" {
+				return false
+			}
+		case sourceHuangguoVideo:
+			if !validHuangguoVideoFilter(key, value) {
+				return false
+			}
+		case sourceHuangju:
+			switch key {
+			case "sort":
+				if value != "new" {
+					return false
+				}
+			case "category":
+				if !validHuangjuID(value) || strings.HasPrefix(value, "@") ||
+					strings.ContainsAny(value, " \t") {
+					return false
+				}
+			default:
 				return false
 			}
 		default:

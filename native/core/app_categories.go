@@ -20,16 +20,24 @@ type nativeCategory struct {
 
 // Only these two AI categories remain upstream; ai-huanlian/ai-mogai were
 // taken offline (HTTP 410) and must not be requested or aggregated.
+// 黃果原創 is the site's /original/ section (detail breadcrumb,
+// verified 2026-12-24); it is not a category slug upstream
+// (/api/videos/category/original answers 分类不存在） but the
+// is_original=1 filter over both categories, which the catalog
+// fetch applies for this chip.
 var nativeAICategories = []nativeCategory{
 	{ID: "ai-duanju", Name: "AI 短剧"},
 	{ID: "ai-manju", Name: "AI 漫剧"},
+	{ID: "original", Name: "黃果原創"},
 }
+
+const huangguoAIOriginalCategory = "original"
 
 // Retired providers stay recognizable for saved records (identity and
 // provider code are retained, mirroring the cloudfront legacy pattern in
 // the UI), but no new catalog/category/detail requests are served: the
-// upstream content is paywalled (heitao) — which may not be
-// bypassed — or the site no longer
+// upstream content is paywalled (heitao), behind browser verification
+// (supjav) — neither of which may be bypassed — or the site no longer
 // answers at all (guipian shell pages; jisuzhuiju completes TLS then
 // returns an empty reply on multiple networks, so playback cannot be
 // verified and the source is deleted rather than shipped broken), or
@@ -56,7 +64,7 @@ func retiredCatalogSource(source string) bool {
 }
 
 func retiredSourceError(source string) error {
-	name := map[string]string{sourceHeitao: "黑桃", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視", sourceJuchangTV: "劇場TV", sourceKubo: "123Kubo", source91Porna: "91porna"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視", sourceJuchangTV: "劇場TV", sourceKubo: "123Kubo", source91Porna: "91porna"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -107,6 +115,12 @@ func nativeCatalogKey(source, category string) string {
 	// way （全部 and the section chip are one catalog, one cache
 	// entry): MissAV/ppp 最近更新/最新上架 (new), chaoliu 中文字幕.
 	switch source {
+	case sourceJinguo:
+		// 推薦 is the default listing; 全部/empty and the chip
+		// share one cache entry.
+		if category == jinguoRecommendCategory {
+			category = ""
+		}
 	case sourceMissAV, sourcePPP:
 		if category == "new" {
 			category = ""
@@ -157,6 +171,8 @@ func validNativeCategory(source, category string) bool {
 		return category == huangjuNewestCategory || validHuangjuID(category) && !strings.HasPrefix(category, "@")
 	case sourceYeguo:
 		return validYeguoCategory(category)
+	case sourceJinguo:
+		return validJinguoCategory(category)
 	case sourceDSD:
 		return webProviderNumericID.MatchString(category)
 	case sourceDuoduo:
@@ -173,7 +189,7 @@ func validNativeCategory(source, category string) bool {
 		return validJableCategory(category)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		return validNewSourceCategory(source, category)
-	case sourceMissAV, sourcePPP, sourceMadou:
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
 		return validAdultProviderCategory(source, category)
 	case sourceChaoliu:
 		return validChaoliuCategory(category)
@@ -229,6 +245,8 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 			}
 		}
 		return all, nil
+	case sourceSupJav:
+		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourcePPP:
 		// Chen #2993 chips in his order; no 全部 chip (it
 		// duplicated 最新上架 /new/). 主題與衣著 subcategories
@@ -253,21 +271,23 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		// groups, not flattened chips; 全部 is the
 		// unfiltered explore catalog.
 		return all, nil
+	case sourceJinguo:
+		// Chips are 推薦/熱度 plus the site's top-navigation
+		// sections; no 全部 chip (推薦 is the default
+		// listing) and the filter-config tag groups live in
+		// 排序與篩選.
+		return engine.downloader.fetchJinguoCategories(ctx)
+	case sourceHuangju:
+		// Chips stay 全部 only (audit 2026-12-24): the
+		// site's 劇場推薦/最新/熱門 are sorts in the panel and
+		// its 442 categories are the panel 類型 group, never
+		// chips. Returning before the cache read also stops
+		// an older build's cached category menu resurrecting.
+		return all, nil
 	}
 	engine.mu.Lock()
 	cached := append([]nativeCategory{}, engine.categoryOptions[source]...)
 	engine.mu.Unlock()
-	if source == sourceHuangju {
-		// 最新 moved to 排序與篩選 排序 (2026-12-22); a menu
-		// cached by an older build must not resurrect its chip.
-		kept := cached[:0]
-		for _, category := range cached {
-			if category.ID != huangjuNewestCategory {
-				kept = append(kept, category)
-			}
-		}
-		cached = kept
-	}
 	// shise cached menu: sanitize to 全部 plus the six mains
 	// (Chen's five real paths always; 日本AV's recorded
 	// segment, seed id only while unrecorded — a partial
@@ -305,12 +325,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		body, err = d.fetchProviderText(ctx, address, d.providerBaseURL(source)+"/")
 		if err == nil {
 			all = append(all, parseHuangguoVideoCategories(body)...)
-		}
-	case sourceHuangju:
-		var categories []nativeCategory
-		categories, err = d.fetchHuangjuCategories(ctx)
-		if err == nil {
-			all = append(all, categories...)
 		}
 	case sourceDSD:
 		var categories []nativeCategory
@@ -391,8 +405,24 @@ func parseHuangguoVideoCategories(body string) []nativeCategory {
 }
 
 func (d *Downloader) fetchHuangguoAICatalogPage(ctx context.Context, page int, category string) ([]Drama, bool, error) {
-	categories := nativeAICategories
-	if category != "" {
+	return d.fetchHuangguoAICatalogPageFiltered(ctx, page, category, nil)
+}
+
+// fetchHuangguoAICatalogPageFiltered applies the panel 排序
+// selection (hot default / new, both verified against the site
+// API 2026-12-24: sort=new returns newest first). The tag
+// dimension is deliberately not offered: /api/tags exists but
+// its listing route /api/videos/tag/<slug> returns empty items
+// for known tags and category tag parameters answer HTTP 400,
+// so a tag panel would only load an empty catalog.
+func (d *Downloader) fetchHuangguoAICatalogPageFiltered(ctx context.Context, page int, category string, filters map[string]string) ([]Drama, bool, error) {
+	sort := "hot"
+	if filters["sort"] == "new" {
+		sort = "new"
+	}
+	original := category == huangguoAIOriginalCategory
+	categories := nativeAICategories[:2]
+	if category != "" && !original {
 		found := false
 		for _, entry := range categories {
 			if entry.ID == category {
@@ -425,11 +455,16 @@ func (d *Downloader) fetchHuangguoAICatalogPage(ctx context.Context, page int, c
 				results[index].err = ctx.Err()
 				return
 			}
-			path := fmt.Sprintf("/api/videos/category/%s?sort=hot&page=%d&size=24", url.PathEscape(entry.ID), page)
+			path := fmt.Sprintf("/api/videos/category/%s?sort=%s&page=%d&size=24", url.PathEscape(entry.ID), sort, page)
+			name := entry.Name
+			if original {
+				path += "&is_original=1"
+				name = "黃果原創"
+			}
 			var body json.RawMessage
 			err := d.huangguoAIAPI(ctx, path, &body)
 			if err == nil {
-				results[index].items = parseHuangguoAIJSONCards(body, d.providerBaseURL(sourceHuangguoAI)+"/", entry.Name)
+				results[index].items = parseHuangguoAIJSONCards(body, d.providerBaseURL(sourceHuangguoAI)+"/", name)
 			}
 			if err != nil {
 				results[index].err = fmt.Errorf("%s: %w", entry.Name, err)

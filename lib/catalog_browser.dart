@@ -69,6 +69,7 @@ const remoteFilterCatalogSources = {
   'dsd',
   'yeguo',
   'huangju',
+  'jinguo',
 };
 
 String categoryName(String name, {String source = ''}) {
@@ -121,6 +122,14 @@ bool suppressedCategoryChip(String source, String displayName) {
   String compactId(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
   if (compactId(displayName) == compactId(source)) return true;
+  // Single-全部 menus （黃豆/劇果/野果）: row categories （短劇 and
+  // friends) must never become local chips beside 全部, and a
+  // stored local: selection from an older build downgrades to
+  // 全部 instead of filtering the catalog empty (audit
+  // 2026-12-24). Their real dimensions live in 排序與篩選.
+  if (source == 'huangdou' || source == 'huangju' || source == 'yeguo') {
+    return true;
+  }
   // SA影視/劇場TV deleted outright 2026-12-21 and 123Kubo
   // 2026-12-22 (Chen): retired rows must not resurrect any chip
   // from old caches.
@@ -287,6 +296,7 @@ bool suppressedCategoryChip(String source, String displayName) {
     },
     'huangju': {'劇果', '剧果', '最新'},
     'yeguo': {'野果', '短劇', '短剧'},
+    'jinguo': {'全部', '禁果', '禁果短劇', '禁果短剧'},
     'huangdou': {'黃豆', '黄豆'},
     'huangguo-video': {'黃果影片', '黄果影片', 'video', 'series'},
     'huangguoai': {'黃果 AI', '黄果 AI', '黃果AI', '黄果AI'},
@@ -314,6 +324,10 @@ bool suppressedCategoryChip(String source, String displayName) {
   // Verification-walled sources keep only 全部/最新 chips (Chen
   // 2026-12-20); a chip named after the source itself showed the same
   // catalog as 全部/最新 and must not reappear from cached rows.
+  if (source == 'supjav' &&
+      const {'supjav', 'SupJav', 'Supjav'}.contains(displayName)) {
+    return true;
+  }
   if (source == 'jable' && const {'jable', 'Jable'}.contains(displayName)) {
     return true;
   }
@@ -719,6 +733,7 @@ class CatalogBrowser {
       'yeguo',
       'huangdou',
       'huangju',
+      'jinguo',
     };
     final names = <String>{
       for (final source in group.sources)

@@ -74,6 +74,8 @@ type Downloader struct {
 	huangju                      *huangjuAPIClient
 	yeguoOnce                    sync.Once
 	yeguo                        *yeguoAPIClient
+	jinguoOnce                   sync.Once
+	jinguo                       *jinguoAPIClient
 	dsdCatalog                   dsdCatalogState
 	diagnostics                  *diagnosticLog
 	apiMu                        sync.Mutex
@@ -136,6 +138,7 @@ type nativeDrama struct {
 	Tags                  []string `json:"tags,omitempty"`
 	ReleaseStatus         string   `json:"releaseStatus,omitempty"`
 	Badge                 string   `json:"badge,omitempty"`
+	DurationSec           int      `json:"durationSec,omitempty"`
 }
 
 type nativeInput struct {
@@ -423,6 +426,10 @@ func nativeNormalize(drama Drama) nativeDrama {
 			episodes = count
 		}
 	}
+	durationSec := 0
+	if value, err := strconv.Atoi(nativeText(drama.Duration)); err == nil && value > 0 && value <= 604800 {
+		durationSec = value
+	}
 	onlineDate := providerReleaseDate(drama.OnlineDate)
 	if onlineDate == "" {
 		onlineDate = strings.TrimSpace(drama.OnlineDate)
@@ -436,7 +443,7 @@ func nativeNormalize(drama Drama) nativeDrama {
 		EpisodesVerified: drama.EpisodesVerified || episodes > 0,
 		Category:         nativeDramaCategory(drama), VIP: drama.VIP,
 		Heat: drama.Heat, Views: drama.Views, Score: strings.TrimSpace(drama.Score), OnlineDate: onlineDate,
-		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge}
+		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge, DurationSec: durationSec}
 }
 
 func nativeDramaCategory(drama Drama) string {
@@ -1149,7 +1156,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceMissAV || source == sourcePPP || source == sourceMadou || isNewRestrictedSource(source)) {
+	if query != "" && (source == sourceMissAV || source == sourceSupJav || source == sourcePPP || source == sourceMadou || isNewRestrictedSource(source)) {
 		var items []Drama
 		var more bool
 		var err error
@@ -1167,12 +1174,14 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceYeguo || source == sourceDSD) {
+	if query != "" && (source == sourceYeguo || source == sourceDSD || source == sourceJinguo) {
 		var items []Drama
 		var more bool
 		var err error
 		if source == sourceYeguo {
 			items, more, err = d.fetchYeguoCatalogPage(ctx, page, "", query)
+		} else if source == sourceJinguo {
+			items, more, err = d.fetchJinguoCatalogPage(ctx, page, "", query)
 		} else {
 			items, more, err = d.fetchDSDCatalogPage(ctx, page, "", query)
 		}
@@ -1258,11 +1267,13 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			result.HasMore = len(rows) >= 30
 		}
 	case sourceHuangguoAI:
-		items, result.HasMore, err = d.fetchHuangguoAICatalogPage(ctx, page, category)
+		items, result.HasMore, err = d.fetchHuangguoAICatalogPageFiltered(ctx, page, category, restrictedFilters)
 	case sourceHuangju:
 		items, result.HasMore, err = d.fetchHuangjuCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
 	case sourceYeguo:
 		items, result.HasMore, err = d.fetchYeguoCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
+	case sourceJinguo:
+		items, result.HasMore, err = d.fetchJinguoCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
 	case sourceDSD:
 		items, result.HasMore, err = d.fetchDSDCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
 	case sourceDuoduo:
@@ -1275,7 +1286,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		items, result.HasMore, err = d.fetchNewSourceCatalogFiltered(ctx, source, page, category, "", newSourceFilters)
-	case sourceMissAV, sourcePPP, sourceMadou:
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
 		items, result.HasMore, err = d.fetchAdultCatalogFiltered(ctx, source, page, category, "", restrictedFilters)
 	case sourceIkanBot:
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
@@ -1289,6 +1300,15 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		address := fmt.Sprintf("%s/videos?page=%d", d.providerBaseURL(source), page)
 		if category != "" {
 			address += "&category=" + url.QueryEscape(category)
+		}
+		// Harvested Sort/Tags selections reload through the
+		// site's own query keys (validated in
+		// validRestrictedFilters; device-pending behind the
+		// site's 403 wall).
+		for _, entry := range huangguoVideoFilterKeys {
+			if value := restrictedFilters[entry.key]; value != "" {
+				address += "&" + entry.key + "=" + url.QueryEscape(value)
+			}
 		}
 		var body string
 		body, err = d.fetchProviderText(ctx, address, d.providerBaseURL(source)+"/")
@@ -1317,7 +1337,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		}
 		return result, err
 	}
-	if len(items) == 0 && page == 1 && source != sourceHuangju && source != sourceYeguo && source != sourceDSD && source != sourceDuoduo && source != sourceHanxiaoquan && source != sourceHeitao {
+	if len(items) == 0 && page == 1 && source != sourceHuangju && source != sourceYeguo && source != sourceJinguo && source != sourceDSD && source != sourceDuoduo && source != sourceHanxiaoquan && source != sourceHeitao {
 		if nativeRemoteListingSource(source) && query == "" &&
 			len(generalFilters) == 0 && len(newSourceFilters) == 0 &&
 			len(restrictedFilters) == 0 && ctx.Err() == nil {
@@ -1376,6 +1396,13 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		delete(engine.detailCache, drama.ID)
 		hasCached = false
 	}
+	if hasCached && source == sourceSupJav && !supjavChaptersBound(sourceID, cached.Chapters) {
+		// Episode identity from an older catalog/cache shape no longer
+		// binds to this work: drop the stale entry and re-parse the
+		// detail below instead of serving chapters playback rejects.
+		delete(engine.detailCache, drama.ID)
+		hasCached = false
+	}
 	if hasCached && now.Before(cached.ExpiresAt) {
 		cachedDrama := mergeNativeDrama(cached.Drama, drama)
 		chapters := append([]Chapter(nil), cached.Chapters...)
@@ -1404,6 +1431,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchHuangjuDetail(ctx, sourceID)
 	case sourceYeguo:
 		raw, chapters, err = engine.downloader.fetchYeguoDetail(ctx, sourceID)
+	case sourceJinguo:
+		raw, chapters, err = engine.downloader.fetchJinguoDetail(ctx, sourceID)
 	case sourceDSD:
 		raw, chapters, err = engine.downloader.fetchDSDDetail(ctx, sourceID)
 	case sourceDuoduo:
@@ -1422,7 +1451,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise, source5lxtv:
 		raw, chapters, err = engine.downloader.fetchNewSourceDetail(ctx, source, sourceID)
-	case sourceMissAV, sourcePPP, sourceMadou:
+	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:
 		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)
@@ -1519,7 +1548,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 			drama.Episodes = episodeCount
 		}
 	}
-	if source == sourceHuangju || source == sourceYeguo {
+	if source == sourceHuangju || source == sourceYeguo || source == sourceJinguo {
 		drama.Episodes = max(drama.Episodes, nativeNormalize(raw).Episodes)
 	}
 	warning := ""

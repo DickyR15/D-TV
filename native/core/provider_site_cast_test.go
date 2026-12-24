@@ -38,7 +38,7 @@ func TestSiteCastNoKeyStillShowsSiteNames(t *testing.T) {
 		}
 	}
 	// 紅果/限制級 never query cast at all.
-	for _, source := range []string{"hongguo", "jable"} {
+	for _, source := range []string{"hongguo", "jable", "supjav"} {
 		result := engine.nativeTMDBCast(context.Background(), nativeDrama{
 			ID: source + ":1", Source: source, Title: "某作品",
 			Tags: []string{"主演：演員甲"},
