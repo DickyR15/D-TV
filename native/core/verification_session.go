@@ -125,6 +125,18 @@ var verificationSites = []verificationSite{
 		probeURL: xoBaseURL + "/",
 		domains:  []string{"xojav.tv"},
 	},
+	// 黃果影片 (Chen 2026-12-24 screenshot): native detail
+	// answered HTTP 403 demanding browser verification with
+	// a 50-second retry. Its Dart registry entry routes
+	// catalog/detail/playback through the WebView; without a
+	// native site entry saveVerificationSession rejected its
+	// session and cover downloads never carried it.
+	{
+		source:   sourceHuangguoVideo,
+		name:     "黃果影片",
+		probeURL: huangguoVideoBaseURL + "/videos",
+		domains:  []string{"huangguo.video"},
+	},
 }
 
 func verificationSiteFor(source string) (verificationSite, bool) {

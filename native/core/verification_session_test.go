@@ -134,3 +134,24 @@ func TestApplyVerificationSessionAllowlist(t *testing.T) {
 		t.Fatal("jable cookie applied to javrate request")
 	}
 }
+
+// 黃果影片 (Chen 2026-12-24): detail 403 demanding browser
+// verification; its WebView session must save and inject
+// only for huangguo.video hosts.
+func TestVerificationSessionHuangguoVideo(t *testing.T) {
+	engine := &nativeEngine{directory: t.TempDir()}
+	if err := engine.saveVerificationSession(sourceHuangguoVideo, "cf_clearance=abc123", "UA-Test"); err != nil {
+		t.Fatal(err)
+	}
+	site, ok := verificationSiteFor("huangguo-video")
+	if !ok || site.probeURL != "https://huangguo.video/videos" {
+		t.Fatalf("huangguo-video site = %+v ok=%v", site, ok)
+	}
+	if !site.hostAllowed("huangguo.video") || site.hostAllowed("evil.example") {
+		t.Fatal("huangguo-video host allowlist wrong")
+	}
+	// 黃果 AI is a different source and must not resolve here.
+	if site, ok := verificationSiteFor("huangguo"); ok && site.source == sourceHuangguoVideo {
+		t.Fatal("huangguo alias must not map to huangguo-video")
+	}
+}

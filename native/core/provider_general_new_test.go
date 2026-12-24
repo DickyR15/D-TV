@@ -491,3 +491,27 @@ func TestParsePPNixFractionBadge(t *testing.T) {
 		t.Fatalf("current>total read as fraction: %d", got)
 	}
 }
+
+// Cloudflare injects its JSD script into ordinary ppnix content
+// pages (verified live 2026-12-24); that alone is not a
+// verification wall. Real interstitials still fail formally.
+func TestGeneralNewBlockedBodyJSDScript(t *testing.T) {
+	content := `<html><head><title>電視劇 - PPnix</title></head><body>` +
+		`<a href="/tw/tv/9440.html">無間警探 第四季</a>` +
+		`<script>var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=abc';</script>` +
+		`</body></html>`
+	if generalNewBlockedBody(content) {
+		t.Fatal("content page with JSD script read as verification wall")
+	}
+	for name, body := range map[string]string{
+		"just a moment": `<title>Just a moment...</title>` +
+			`<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>`,
+		"challenge path": `<script src="/cdn-cgi/challenge-platform/h/b/scripts/abc"></script>`,
+		"verify human":   `<p>Verify you are human</p>`,
+		"cn wall":        `<p>安全验证</p>`,
+	} {
+		if !generalNewBlockedBody(body) {
+			t.Fatalf("%s wall not detected", name)
+		}
+	}
+}

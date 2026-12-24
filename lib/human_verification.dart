@@ -259,6 +259,42 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
     searchUrlTemplate: 'https://gimyai.tw/find/-------------.html?wd={q}',
     detailUrlTemplate: 'https://gimyai.tw/detail/{id}.html',
   ),
+  // 黃果影片 (Chen 2026-12-24 screenshot): the native detail
+  // answered 「huangguo.video HTTP 403：片源要求瀏覽器驗證，
+  // 目前的要求無法通過，請在 50 秒後重試」 with no way to
+  // verify. It joins the WebView-internal path like gimyai:
+  // selecting 黃果影片 verifies in place on 瀏覽 and the
+  // catalog auto-loads right after, 全部站源 prompts for it
+  // while unverified (only when this advanced source is
+  // enabled — verificationPromptEligible), a catalog/detail
+  // 403 opens verification instead of the retry-seconds dead
+  // end, and detail/playback parse inside the verified
+  // session. Chips keep the existing 黃果影片 spec: 全部
+  // (the /videos listing) plus the site's own
+  // /videos?category=<id> categories harvested in the
+  // WebView; the harvested sort/order/tag links live in
+  // 排序與篩選 (verificationHuangguoFilterGroups), never as
+  // chips. Works are /series/<code> and /video/<code> (the
+  // native provider's identity, kept verbatim as sourceId).
+  // The search shape is untested — the site is 403-walled
+  // from the build network and the native provider only
+  // ever local-searched — so /videos?q= follows the site's
+  // query-listing shape (category/page/sort all ride
+  // /videos) and stays device-pending. No settings entry.
+  'huangguo-video': HumanVerificationConfig(
+    sourceId: 'huangguo-video',
+    name: '黃果影片',
+    url: 'https://huangguo.video/videos',
+    hosts: ['huangguo.video'],
+    categories: [
+      HumanVerificationCategory('全部', 'https://huangguo.video/videos'),
+    ],
+    searchUrlTemplate: 'https://huangguo.video/videos?q={q}',
+    // Bare codes are series works (native default); saved
+    // series/<code> and video/<code> ids rebuild verbatim
+    // through detailUrl's path rule.
+    detailUrlTemplate: 'https://huangguo.video/series/{id}',
+  ),
   'supjav': HumanVerificationConfig(
     sourceId: 'supjav',
     name: 'supjav',

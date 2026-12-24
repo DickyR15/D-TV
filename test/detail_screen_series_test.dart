@@ -417,6 +417,80 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  // Chen 2026-12-24 （黃果AI 《合歡宗小弟子》): episode 1 showed "1"
+  // and the rest showed episode names. Multi-episode buttons are
+  // pure numbers on every source; a single 正片 keeps 正片.
+  testWidgets('named multi-episode list shows pure numbers', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const drama = Drama(
+      id: 'kkys:named-eps',
+      source: 'kkys',
+      title: '合歡宗小弟子',
+      category: 'AI 漫劇',
+      episodes: 4,
+    );
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [
+        Episode({'title': '1', 'currentEpisode': 1}, 1),
+        Episode({'title': '劉錚誤闖後山，撞見師姐', 'currentEpisode': 2}, 2),
+        Episode({'title': '冷清秋跪請逐出劉錚', 'currentEpisode': 3}, 3),
+        Episode({'title': '蘇媚夜闖戒律堂', 'currentEpisode': 4}, 4),
+      ],
+    );
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      AppLayout(
+        television: false,
+        formFactor: FormFactor.window,
+        child: MaterialApp(
+          home: DetailScreen(drama: drama, repository: repository, store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final number in [1, 2, 3, 4]) {
+      expect(find.text('$number'), findsOneWidget, reason: 'episode $number');
+    }
+    expect(find.textContaining('劉錚誤闖後山'), findsNothing);
+    expect(find.textContaining('冷清秋跪請'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('single 正片 episode keeps 正片 label', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const drama = Drama(
+      id: 'kkys:single-feature',
+      source: 'kkys',
+      title: '單片測試',
+      category: '電影',
+      episodes: 1,
+    );
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [Episode({'title': '正片', 'currentEpisode': 1}, 1)],
+    );
+    await tester.pumpWidget(
+      AppLayout(
+        television: false,
+        formFactor: FormFactor.phone,
+        child: MaterialApp(
+          home: DetailScreen(drama: drama, repository: repository, store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('正片'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   test('season lookup covers general sources, not restricted ones', () {
     const supported = {
       'hongguo',

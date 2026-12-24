@@ -277,11 +277,21 @@ func (d *Downloader) fetchGeneralNewText(ctx context.Context, source, address, r
 	return body, nil
 }
 
+// generalNewJSDScriptPattern matches Cloudflare's JavaScript
+// Detections script, which the edge injects into ordinary content
+// pages (verified live on ppnix catalog/search/detail pages
+// 2026-12-24: full card lists plus this script, no wall). It is
+// not a verification interstitial; a real challenge page carries
+// challenge-platform/h/ paths and the strong markers below.
+var generalNewJSDScriptPattern = regexp.MustCompile(
+	`(?i)/cdn-cgi/challenge-platform/scripts/jsd/[^'"\s]*`)
+
 // generalNewBlockedBody spots verification-wall interstitials so
 // they surface as a formal access error instead of an empty
 // catalog. The wall itself is never bypassed.
 func generalNewBlockedBody(body string) bool {
-	lower := strings.ToLower(body)
+	lower := generalNewJSDScriptPattern.ReplaceAllString(
+		strings.ToLower(body), "")
 	for _, marker := range []string{
 		"just a moment", "cf-challenge", "challenge-platform",
 		"verify you are human", "人機驗證", "人机验证", "安全驗證", "安全验证",

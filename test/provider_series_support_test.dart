@@ -11,6 +11,9 @@ void main() {
     expect(supportsNativeSeriesSeasons('fourkvm'), isTrue);
     expect(supportsNativeSeriesSeasons('kkys'), isTrue);
     expect(supportsNativeSeriesSeasons('xykk'), isTrue);
+    expect(supportsNativeSeriesSeasons('ppnix'), isTrue);
+    expect(supportsNativeSeriesSeasons('gimyai'), isTrue);
+    expect(supportsNativeSeriesSeasons('maple'), isTrue);
     // Retired 2026-12-20: no season dispatch for deleted sources.
     expect(supportsNativeSeriesSeasons('ddys'), isFalse);
     expect(supportsNativeSeriesSeasons('4kcz'), isFalse);

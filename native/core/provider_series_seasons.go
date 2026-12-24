@@ -12,7 +12,8 @@ import (
 )
 
 // Generic series-season discovery for general sources without an official
-// season endpoint （韓小圈/愛看機器人/4K影視/可可影視/小鴨看看）. Candidates come
+// season endpoint （韓小圈/愛看機器人/4K影視/可可影視/小鴨看看/ppnix/
+// gimyai劇迷/楓林網）. Candidates come
 // from the source's own title search; a season is accepted only when the
 // normalized base title matches exactly (traditional/simplified folded) and
 // the title carries an explicit 第N季/部 marker, or is the exact unnumbered
@@ -178,6 +179,19 @@ func fetchGenericSeriesSeasonsMode(
 		current.Category != "漫劇" {
 		seriesTitle = gimySeriesTitle
 	}
+	// ppnix seasons are separate works titled 「X 第N季」
+	// （無間警探 第一季～第四季 tv/9437–9440, 慶餘年 第一/二季，
+	// verified live 2026-12-24); the detail page carries no
+	// sibling-season rail, so title search is the only route.
+	// TV works also carry bare trailing season numbers
+	// （喜人奇妙夜/2/3 tv/4061, tv/4062, tv/9495). Bare numbers
+	// apply to 電視劇 only: a movie sequel （博物館驚魂夜2) is
+	// not a season, and movie candidates never join a TV series.
+	ppnixTV := current.Source == sourcePPNix &&
+		strings.HasPrefix(current.SourceID, "tv/")
+	if ppnixTV {
+		seriesTitle = ppnixSeriesTitle
+	}
 	base := strings.TrimSpace(current.Title)
 	if current.Source == sourceGimyAI {
 		base = gimyStripTitleSuffix(base)
@@ -198,6 +212,9 @@ func fetchGenericSeriesSeasonsMode(
 	seenIDs := map[string]bool{}
 	classify := func(item Drama) {
 		if item.ID == "" || item.Source != current.Source || seenIDs[item.ID] {
+			return
+		}
+		if ppnixTV && !strings.HasPrefix(item.SourceID, "tv/") {
 			return
 		}
 		seenIDs[item.ID] = true
@@ -291,13 +308,20 @@ func fetchGenericSeriesSeasonsMode(
 			jobs = append(jobs, counted{number: number, item: item})
 		}
 	}
-	if degradeSearchError {
+	if degradeSearchError && current.Source != sourcePPNix {
 		// Degrade mode: return the matched seasons immediately.
 		// Per-candidate detail hydration is a request burst that
 		// can delay the answer past the detail page's budget, so
 		// the chips never appear. Duplicate seasons keep the
 		// best-scored record; episode counts come from the
 		// catalog rows when present.
+		// ppnix is the exception: its catalog cards carry no
+		// episode count at all (empty note badge in native HTML,
+		// verified live 2026-12-24), so without detail hydration
+		// every season chip would be count-less. Search having
+		// succeeded natively proves this network is not walled,
+		// and hydration stays bounded well inside the UI's 60s
+		// background budget; a failed count just stays absent.
 		best := map[int]counted{}
 		for _, job := range jobs {
 			existing, found := best[job.number]
@@ -307,14 +331,35 @@ func fetchGenericSeriesSeasonsMode(
 		}
 		return buildGenericSeasons(current, baseKey, unit, best), nil
 	}
-	hydrateCtx, cancelHydrate := context.WithTimeout(ctx, 60*time.Second)
+	totalBudget, itemBudget := 60*time.Second, 25*time.Second
+	if degradeSearchError {
+		// ppnix bounded hydration (see above).
+		totalBudget, itemBudget = 15*time.Second, 8*time.Second
+	}
+	best := hydrateGenericSeasonCounts(
+		ctx, jobs, detailCount, current.ID, totalBudget, itemBudget)
+	return buildGenericSeasons(current, baseKey, unit, best), nil
+}
+
+// hydrateGenericSeasonCounts fills per-candidate chapter counts
+// with bounded concurrency and budgets, then picks the most
+// complete record per season. A failed or timed-out count leaves
+// the candidate count-less instead of failing the season list.
+func hydrateGenericSeasonCounts(
+	ctx context.Context,
+	jobs []genericSeasonCounted,
+	detailCount seriesSeasonDetailCountFunc,
+	currentID string,
+	totalBudget, itemBudget time.Duration,
+) map[int]genericSeasonCounted {
+	hydrateCtx, cancelHydrate := context.WithTimeout(ctx, totalBudget)
 	defer cancelHydrate()
-	results := make(chan counted, len(jobs))
+	results := make(chan genericSeasonCounted, len(jobs))
 	var workers sync.WaitGroup
 	semaphore := make(chan struct{}, 3)
 	for _, job := range jobs {
 		workers.Add(1)
-		go func(job counted) {
+		go func(job genericSeasonCounted) {
 			defer workers.Done()
 			select {
 			case semaphore <- struct{}{}:
@@ -323,7 +368,7 @@ func fetchGenericSeriesSeasonsMode(
 				return
 			}
 			defer func() { <-semaphore }()
-			itemCtx, cancelItem := context.WithTimeout(hydrateCtx, 25*time.Second)
+			itemCtx, cancelItem := context.WithTimeout(hydrateCtx, itemBudget)
 			count, err := detailCount(itemCtx, job.item)
 			cancelItem()
 			if err == nil {
@@ -333,14 +378,40 @@ func fetchGenericSeriesSeasonsMode(
 		}(job)
 	}
 	go func() { workers.Wait(); close(results) }()
-	best := map[int]counted{}
+	best := map[int]genericSeasonCounted{}
 	for result := range results {
 		existing, found := best[result.number]
-		if !found || genericSeasonCandidateBetter(result.item, result.count, existing.item, existing.count, current.ID) {
+		if !found || genericSeasonCandidateBetter(result.item, result.count, existing.item, existing.count, currentID) {
 			best[result.number] = result
 		}
 	}
-	return buildGenericSeasons(current, baseKey, unit, best), nil
+	return best
+}
+
+// ppnixSeriesTitle reads ppnix TV season markers: the explicit
+// 第N季/部 form plus a bare trailing season digit 2–9
+// （喜人奇妙夜2/3, verified live 2026-12-24). Callers restrict it
+// to tv/ works and tv/ candidates, so movie sequels never join.
+func ppnixSeriesTitle(title string) (base string, number int, unit string, ok bool) {
+	if base, number, unit, ok = duoduoSeriesTitle(title); ok {
+		return base, number, unit, true
+	}
+	runes := []rune(strings.TrimSpace(title))
+	if len(runes) < 3 {
+		return "", 0, "", false
+	}
+	last := runes[len(runes)-1]
+	if last < '2' || last > '9' {
+		return "", 0, "", false
+	}
+	if prev := runes[len(runes)-2]; prev >= '0' && prev <= '9' {
+		return "", 0, "", false
+	}
+	base = strings.TrimSpace(string(runes[:len(runes)-1]))
+	if len([]rune(base)) < 2 {
+		return "", 0, "", false
+	}
+	return base, int(last - '0'), "季", true
 }
 
 func buildGenericSeasons(

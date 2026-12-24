@@ -206,15 +206,16 @@ func TestGenericSeriesSeasonsGeneralSearchFailureDegrades(t *testing.T) {
 
 // Per-candidate detail hydration can delay the answer past the UI
 // budget. Degrade mode must return matched seasons without any
-// detail-count request.
+// detail-count request (ppnix excepted: its cards carry no count,
+// see TestGenericSeriesSeasonsPPNixLiveRows).
 func TestGenericSeriesSeasonsGeneralSkipsDetailHydration(t *testing.T) {
 	current := nativeDrama{
-		ID: "ppnix:s2", Source: sourcePPNix,
+		ID: "maple:s2", Source: sourceMaple,
 		SourceID: "s2", Title: "甜豌豆 第二季",
 	}
 	rows := []Drama{
-		seasonFixtureDrama(sourcePPNix, "s1", "甜豌豆"),
-		seasonFixtureDrama(sourcePPNix, "s2", "甜豌豆 第二季"),
+		seasonFixtureDrama(sourceMaple, "s1", "甜豌豆"),
+		seasonFixtureDrama(sourceMaple, "s2", "甜豌豆 第二季"),
 	}
 	detailCalls := 0
 	seasons, err := fetchGenericSeriesSeasonsMode(
@@ -236,5 +237,136 @@ func TestGenericSeriesSeasonsGeneralSkipsDetailHydration(t *testing.T) {
 	}
 	if detailCalls != 0 {
 		t.Fatalf("detail hydration calls = %d, want 0", detailCalls)
+	}
+}
+
+// ppnix seasons are separate tv/ works titled 「X 第N季」 with
+// their own posters; the detail page has no sibling rail, so
+// discovery rides title search (rows captured live 2026-12-24
+// from /tw/search/無間警探--.html; season 1 = 8 chapters and
+// season 4 = 6 chapters verified on their detail pages, the
+// middle counts here are fixture values). Movie rows from the
+// same search must never join, and degrade mode still hydrates
+// ppnix counts because its cards carry none.
+func TestGenericSeriesSeasonsPPNixLiveRows(t *testing.T) {
+	row := func(id, title, cover string) Drama {
+		item := seasonFixtureDrama(sourcePPNix, id, title)
+		item.CoverURL = cover
+		return item
+	}
+	rows := []Drama{
+		row("tv/9439", "無間警探 第三季", "https://img.example/s3.webp"),
+		row("tv/9437", "無間警探 第一季", "https://img.example/s1.webp"),
+		row("tv/9438", "無間警探 第二季", "https://img.example/s2.webp"),
+		row("tv/9440", "無間警探 第四季", "https://img.example/s4.webp"),
+		row("movie/1792", "無間道3：終極無間", "https://img.example/m3.webp"),
+		row("movie/2547", "終極警探2", "https://img.example/m2.webp"),
+	}
+	counts := map[string]int{"tv/9437": 8, "tv/9438": 8, "tv/9439": 8, "tv/9440": 6}
+	current := nativeDrama{
+		ID: "ppnix:tv/9440", Source: sourcePPNix, SourceID: "tv/9440",
+		Title: "無間警探 第四季", Category: "電視劇",
+		Cover: "https://img.example/s4.webp",
+	}
+	detailCalls := 0
+	seasons, err := fetchGenericSeriesSeasonsMode(
+		context.Background(), current,
+		func(_ context.Context, page int, query string) ([]Drama, bool, error) {
+			if query != "無間警探" {
+				t.Errorf("search query = %q, want base title 無間警探", query)
+			}
+			if page > 1 {
+				return nil, false, nil
+			}
+			return rows, false, nil
+		},
+		func(_ context.Context, item Drama) (int, error) {
+			detailCalls++
+			return counts[item.SourceID], nil
+		},
+		true, nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seasons) != 4 {
+		t.Fatalf("seasons=%d want 4: %+v", len(seasons), seasons)
+	}
+	wantIDs := []string{"ppnix:tv/9437", "ppnix:tv/9438", "ppnix:tv/9439", "ppnix:tv/9440"}
+	for index, season := range seasons {
+		if season.Number != index+1 || season.Drama.ID != wantIDs[index] {
+			t.Fatalf("season %d = number %d id %s want %s",
+				index, season.Number, season.Drama.ID, wantIDs[index])
+		}
+		if season.Drama.Episodes != counts[season.Drama.SourceID] ||
+			!season.Drama.EpisodesVerified {
+			t.Fatalf("season %d episodes=%d verified=%v want %d/true",
+				index, season.Drama.Episodes, season.Drama.EpisodesVerified,
+				counts[season.Drama.SourceID])
+		}
+		wantCover := "https://img.example/s" + string(rune('1'+index)) + ".webp"
+		if season.Drama.Cover != wantCover {
+			t.Fatalf("season %d cover=%q want own poster %q",
+				index, season.Drama.Cover, wantCover)
+		}
+		if season.Label == "" || season.Drama.SeriesGroupID == "" {
+			t.Fatalf("season %d label/group missing: %+v", index, season)
+		}
+	}
+	if detailCalls == 0 {
+		t.Fatal("ppnix degrade mode must hydrate episode counts")
+	}
+}
+
+// ppnix TV works also carry bare trailing season numbers
+// （喜人奇妙夜/2/3, captured live 2026-12-24); the same search's
+// movie sequels （博物館驚魂夜2/3) must not join, and a movie
+// current work never reads its sequel number as a season.
+func TestGenericSeriesSeasonsPPNixBareNumberTV(t *testing.T) {
+	rows := []Drama{
+		seasonFixtureDrama(sourcePPNix, "tv/9495", "喜人奇妙夜3"),
+		seasonFixtureDrama(sourcePPNix, "tv/4061", "喜人奇妙夜"),
+		seasonFixtureDrama(sourcePPNix, "tv/4062", "喜人奇妙夜2"),
+		seasonFixtureDrama(sourcePPNix, "movie/3618", "博物館驚魂夜2"),
+		seasonFixtureDrama(sourcePPNix, "movie/3619", "博物館驚魂夜3"),
+		seasonFixtureDrama(sourcePPNix, "movie/3617", "博物館驚魂夜"),
+	}
+	search := func(_ context.Context, page int, _ string) ([]Drama, bool, error) {
+		if page > 1 {
+			return nil, false, nil
+		}
+		return rows, false, nil
+	}
+	count := func(_ context.Context, _ Drama) (int, error) { return 10, nil }
+	current := nativeDrama{
+		ID: "ppnix:tv/9495", Source: sourcePPNix, SourceID: "tv/9495",
+		Title: "喜人奇妙夜3", Category: "電視劇",
+	}
+	seasons, err := fetchGenericSeriesSeasonsMode(
+		context.Background(), current, search, count, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seasons) != 3 {
+		t.Fatalf("seasons=%d want 3: %+v", len(seasons), seasons)
+	}
+	wantIDs := []string{"ppnix:tv/4061", "ppnix:tv/4062", "ppnix:tv/9495"}
+	for index, season := range seasons {
+		if season.Number != index+1 || season.Drama.ID != wantIDs[index] {
+			t.Fatalf("season %d = number %d id %s want %s",
+				index, season.Number, season.Drama.ID, wantIDs[index])
+		}
+	}
+	movie := nativeDrama{
+		ID: "ppnix:movie/3618", Source: sourcePPNix, SourceID: "movie/3618",
+		Title: "博物館驚魂夜2", Category: "電影",
+	}
+	seasons, err = fetchGenericSeriesSeasonsMode(
+		context.Background(), movie, search, count, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seasons != nil {
+		t.Fatalf("movie sequel seasons=%+v want nil", seasons)
 	}
 }

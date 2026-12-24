@@ -162,6 +162,7 @@ abstract class AppRepository {
         'jable',
         'ppnix',
         'gimyai',
+        'huangguo-video',
         'getav',
         '5lxtv',
         'javrate',

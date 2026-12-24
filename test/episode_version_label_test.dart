@@ -104,19 +104,125 @@ void main() {
     });
 
     test('plain markers and quality labels stay numbers', () {
-      for (final title in [
-        '',
-        '1',
-        '12',
-        '第1集',
-        '第2期',
-        '正片',
-        '全集',
-        '1080P',
-        '720',
-      ]) {
+      for (final title in ['', '1', '12', '第1集', '第2期', '1080P', '720']) {
         expect(episodeDisplayLabel(ep(title)), isNull, reason: title);
       }
+    });
+
+    test('single 正片/全集 keeps its name, not a synthetic number', () {
+      expect(episodeDisplayLabel(ep('正片')), '正片');
+      expect(episodeDisplayLabel(ep('全集')), '全集');
+      expect(episodeFullLabel(ep('正片')), '正片');
+      expect(episodeOptionLabel(ep('正片')), '正片');
+    });
+  });
+
+  group('episodeButtonLabels (Chen 2026-12-24)', () {
+    Episode epLine(String title, int number, String line) => Episode({
+      'title': title,
+      'currentEpisode': number,
+      'playLine': line,
+    }, number);
+
+    test('multi-episode names become pure numbers （黃果AI shape)', () {
+      // Screenshot shape: episode 1 titled "1", the rest episode names.
+      final episodes = [
+        ep('1', 1),
+        ep('劉錚誤闖後山，撞見師姐', 2),
+        ep('冷清秋跪請逐出劉錚', 3),
+        ep('蘇媚夜闖戒律堂', 4),
+      ];
+      expect(episodeButtonLabels(episodes), [null, null, null, null]);
+      // Raw names survive for tooltip/semantics/playback title.
+      expect(episodeFullLabel(episodes[1]), '劉錚誤闖後山，撞見師姐');
+      expect(episodeOptionLabel(episodes[1]), '劉錚誤闖後山，撞見師姐');
+    });
+
+    test('variety part names without dates become pure numbers', () {
+      final episodes = [ep('第1期上', 1), ep('第1期下', 2), ep('第1期加更', 3)];
+      expect(episodeButtonLabels(episodes), [null, null, null]);
+    });
+
+    test('language/version split shows the language name', () {
+      expect(
+        episodeButtonLabels([ep('国语版', 1), ep('粤语版', 2), ep('中字版', 3)]),
+        ['國語版', '粤語版', '中字版'],
+      );
+      // A plain 正片 beside language options keeps 正片.
+      expect(episodeButtonLabels([ep('正片', 1), ep('國語版', 2)]), [
+        '正片',
+        '國語版',
+      ]);
+      expect(episodesAreVersionOptions([ep('正片', 1), ep('國語版', 2)]), isTrue);
+      expect(episodesAreVersionOptions([ep('正片', 1)]), isFalse);
+    });
+
+    test('merged language routes prefix repeated numbers', () {
+      final byTitle = [
+        ep('國語第1集', 1),
+        ep('粵語第1集', 1),
+        ep('國語第2集', 2),
+        ep('粵語第2集', 2),
+      ];
+      expect(episodeButtonLabels(byTitle), ['國語1', '粵語1', '國語2', '粵語2']);
+      final byLine = [
+        epLine('第1集', 1, '國語線路'),
+        epLine('第1集', 1, '粵語線路'),
+        epLine('第2集', 2, '中字線路'),
+        epLine('第2集', 2, '國語線路'),
+      ];
+      expect(episodeButtonLabels(byLine), ['國語1', '粵語1', '中字2', '國語2']);
+      // Unique numbers on one language line stay pure numbers.
+      expect(
+        episodeButtonLabels([
+          epLine('第1集', 1, '國語線路'),
+          epLine('第2集', 2, '國語線路'),
+        ]),
+        [null, null],
+      );
+    });
+
+    test('single episode keeps 正片/language/date/name', () {
+      expect(episodeButtonLabels([ep('正片')]), ['正片']);
+      expect(episodeButtonLabels([ep('国语版')]), ['國語版']);
+      expect(episodeButtonLabels([ep('第20261010期上')]), ['10/10 上']);
+      expect(episodeButtonLabels([ep('某部電影完整版')]), ['某部電影完整版']);
+      expect(episodeButtonLabels([ep('第1集')]), [null]);
+      expect(episodeButtonLabels([ep('1080P')]), [null]);
+      expect(episodeButtonLabels(const []), isEmpty);
+    });
+
+    test('date-named variety episodes keep identifiable dates', () {
+      final episodes = [
+        ep('第20261010期上', 1),
+        ep('第20261010期下', 2),
+        ep('第20261017期加更', 3),
+        ep('2026-10-24花絮特輯', 4),
+        ep('261031直播回放', 5),
+      ];
+      expect(episodeButtonLabels(episodes), [
+        '10/10 上',
+        '10/10 下',
+        '10/17 加更',
+        '10/24 花絮特輯',
+        '10/31 直播回放',
+      ]);
+      expect(episodeDateLabel(ep('第1期上')), isNull);
+      expect(episodeDateLabel(ep('第20261340期上')), isNull);
+      expect(episodeDateLabel(ep('劉錚誤闖後山')), isNull);
+    });
+
+    test('movie options keep the source option name', () {
+      final episodes = [
+        ep('國語版', 1),
+        ep('片源 2（來源乙）', 2),
+        ep('1080P', 3),
+      ];
+      expect(episodeButtonLabels(episodes, movieOptions: true), [
+        '國語版',
+        '片源 2（來源乙）',
+        '1080P',
+      ]);
     });
   });
 

@@ -568,6 +568,19 @@ bool isVerificationCatalogCard(
         title.trim().isNotEmpty &&
         !junk.contains(title.trim());
   }
+  // 黃果影片 works live only at /series/<code> and
+  // /video/<code> (native provider identity). The generic
+  // rule below refuses every series card ('series' is a nav
+  // segment) and short Chinese titles, so the whole catalog
+  // read as empty. Category/filter listings (/videos?…) and
+  // nav labels are never cards.
+  if (uri.host.toLowerCase() == 'huangguo.video' ||
+      uri.host.toLowerCase().endsWith('.huangguo.video')) {
+    const junk = {'黃果影片', '黄果影片', '首頁', '首页', '全部', '立即播放', '查看詳情', '詳情', '播放'};
+    return RegExp(r'^/(series|video)/[^/]+/?$').hasMatch(uri.path) &&
+        title.trim().length >= 2 &&
+        !junk.contains(title.trim());
+  }
   // MacCMS listing shapes are categories/search/filter pages,
   // never works (huaduys subcategories link to
   // /index.php/vod/type/id/<n>.html and became cards, Chen
@@ -2719,6 +2732,13 @@ String verificationCardSourceId(
       r'/(?:vod/detail/id/|vod/play/id/|voddetail/?|vodplay/)(\d+)',
     ).firstMatch('/$path');
     if (mac != null) return mac.group(1)!;
+  } else if (config.sourceId == 'huangguo-video') {
+    // Native identity is series/<code> or video/<code> with
+    // no trailing slash (huangguoVideoSourceID); keeping the
+    // catalog href's slash split favorites/history from
+    // native-catalog records of the same work.
+    final work = RegExp(r'^(series|video)/([^/]+)/?$').firstMatch(path);
+    if (work != null) return '${work.group(1)}/${work.group(2)}';
   } else if (config.sourceId == 'gimyai') {
     // Works are /detail/{numeric id}.html and the native
     // provider's identity is that bare id (gimyai:256503), so
@@ -2785,7 +2805,12 @@ Drama verificationCardDrama(
   final known = folded > remarkCount ? folded : remarkCount;
   final episodes = known > 0
       ? known
-      : (config.sourceId == 'gimyai' || config.sourceId == 'ppnix')
+      : (config.sourceId == 'gimyai' ||
+            config.sourceId == 'ppnix' ||
+            // 黃果影片 series cards badge 更新至N集 (harvested
+            // into duration); a card without a count must not
+            // fabricate 共1集 either.
+            config.sourceId == 'huangguo-video')
       ? 0
       : 1;
   return Drama(
@@ -3359,7 +3384,7 @@ String verificationListingKey(String url) {
   // (Chen 2026-12-21). Sort/page stay out: they re-order or
   // page the same listing.
   final search = [
-    for (final key in const [
+    for (final key in [
       'q',
       'query',
       'keyword',
@@ -3377,6 +3402,17 @@ String verificationListingKey(String url) {
       'subtitle',
       'filter',
       'wd',
+      // 黃果影片 sort/tag selections ARE the listing (the
+      // native panel reloads /videos with them): keying them
+      // out let 載入更多 page a filtered catalog into the
+      // unfiltered one. Scoped to its host; every other
+      // source keeps sort out of listing identity.
+      if (host == 'huangguo.video' || host.endsWith('.huangguo.video')) ...[
+        'sort',
+        'order',
+        'tag',
+        'tags',
+      ],
     ])
       if ((uri.queryParameters[key] ?? '').isNotEmpty)
         '$key=${uri.queryParameters[key]}',
@@ -3937,7 +3973,10 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
   // order, not a sort-menu entry — refusing it dropped
   // AI去碼 and left categories=4. The label allowlist in
   // verificationSiteCategories keeps sort labels out.
+  // 黃果影片 category links may likewise carry the listing's
+  // default sort; its branch below decides by category id.
   if (config.sourceId != 'getav' &&
+      config.sourceId != 'huangguo-video' &&
       uri.queryParameters.keys.any(
         (key) => key.toLowerCase().contains('sort'),
       )) {
@@ -3947,6 +3986,22 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
     // Explore listings by type id; genre/find/detail/play
     // shapes are filter/search/work addresses, not chips.
     return RegExp(r'^/explore/\d+(?:-[^/]*)?\.html$').hasMatch(uri.path);
+  }
+  if (config.sourceId == 'huangguo-video') {
+    // Existing 黃果影片 spec (native parseHuangguoVideo-
+    // Categories): chips are exactly the site's own
+    // /videos?category=<numeric id> links. Sort/order/tag
+    // links are 排序與篩選 options, page/search are not
+    // categories, and the plain /videos listing is 全部.
+    if (uri.path != '/videos' && uri.path != '/videos/') return false;
+    final category = uri.queryParameters['category'] ?? '';
+    if (int.tryParse(category) == null || int.parse(category) <= 0) {
+      return false;
+    }
+    return uri.queryParameters.keys.every(
+      (key) =>
+          key == 'category' || key == 'page' || key == 'sort' || key == 'order',
+    );
   }
   final path = uri.path.endsWith('/') ? uri.path : '${uri.path}/';
   if (config.sourceId == 'jable') {
@@ -4334,6 +4389,18 @@ List<HumanVerificationCategory> verificationSiteCategories(
       path: path,
       queryParameters: uri.queryParameters.isEmpty ? null : uri.queryParameters,
     ).toString();
+    if (config.sourceId == 'huangguo-video') {
+      // Chip identity is the category id alone (native spec):
+      // a harvested default sort/page riding the link must
+      // not make the chip a sorted/paged listing, and the
+      // listing path keeps its exact /videos shape.
+      normalized = Uri(
+        scheme: uri.scheme,
+        host: uri.host,
+        path: '/videos',
+        queryParameters: {'category': uri.queryParameters['category']!},
+      ).toString();
+    }
     // huaduys chips load the vodshow aggregate, never the
     // vodtype section page (see verificationHuaduysListingUrl).
     if (config.sourceId == 'huaduys') {
@@ -4409,6 +4476,14 @@ List<HumanVerificationCategory> verificationSiteCategories(
       out.insert(0, HumanVerificationCategory('全部', config.url));
     }
     return out;
+  }
+  if (config.sourceId == 'huangguo-video') {
+    // 全部 (the /videos listing) plus the site's harvested
+    // categories in site order, however many the site has;
+    // an empty harvest keeps the 全部 seed instead of
+    // shrinking the chip row to nothing.
+    if (out.isEmpty) return const [];
+    return [HumanVerificationCategory('全部', config.url), ...out];
   }
   return out.length >= 3 ? out : const [];
 }
@@ -5389,6 +5464,85 @@ List<(String, List<HumanVerificationCategory>)> verificationXoFilterGroups(
   return [
     for (final group in groupOrder)
       if ((byGroup[group] ?? const []).isNotEmpty) (group, byGroup[group]!),
+  ];
+}
+
+/// 黃果影片 排序與篩選 from the site's own harvested
+/// /videos links, mirroring the native panel
+/// (parseHuangguoVideoFilterGroups): only sort/order/tag/tags
+/// query keys qualify, options are exactly the site's links
+/// (no key/value invented), and picking one loads that
+/// filtered listing inside the currently selected category
+/// — the native panel reloads category + filter together,
+/// so a pick must not silently drop the chip's category.
+/// 全部 returns to the selected category listing unfiltered.
+/// A page without such links yields no panel.
+List<(String, List<HumanVerificationCategory>)>
+verificationHuangguoFilterGroups(
+  HumanVerificationConfig config,
+  List<dynamic> rows, {
+  String selectedCategoryUrl = '',
+}) {
+  const keys = {'sort': '排序', 'order': '排序', 'tag': '標籤', 'tags': '標籤'};
+  bool validValue(String value) =>
+      value.isNotEmpty &&
+      value.length <= 64 &&
+      value.trim() == value &&
+      !RegExp(r'[/\\:?#%|"<>\x00-\x1f]').hasMatch(value);
+  final selected = Uri.tryParse(selectedCategoryUrl);
+  final category = selected?.queryParameters['category'] ?? '';
+  String listingUrl(String key, String value) {
+    final query = <String, String>{
+      if (category.isNotEmpty) 'category': category,
+      if (key.isNotEmpty) key: value,
+    };
+    return Uri(
+      scheme: 'https',
+      host: 'huangguo.video',
+      path: '/videos',
+      queryParameters: query.isEmpty ? null : query,
+    ).toString();
+  }
+
+  final options = <String, List<HumanVerificationCategory>>{};
+  final seen = <String>{};
+  for (final row in rows) {
+    if (row is! Map) continue;
+    final name = '${row['name'] ?? ''}'.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final url = '${row['url'] ?? ''}'.trim();
+    if (name.isEmpty || name.length > 24) continue;
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !(uri.host.toLowerCase() == 'huangguo.video' ||
+            uri.host.toLowerCase().endsWith('.huangguo.video')) ||
+        (uri.path != '/videos' && uri.path != '/videos/')) {
+      continue;
+    }
+    for (final entry in keys.entries) {
+      final value = uri.queryParameters[entry.key] ?? '';
+      // sort/order and tag/tags merge into one group each, so
+      // the same value under both spellings is one option.
+      if (!validValue(value) || !seen.add('${entry.value}\x00$value')) {
+        continue;
+      }
+      final group = options.putIfAbsent(entry.value, () => []);
+      if (group.length < 300) {
+        group.add(
+          HumanVerificationCategory(name, listingUrl(entry.key, value)),
+        );
+      }
+    }
+  }
+  return [
+    for (final groupName in const ['排序', '標籤'])
+      if ((options[groupName] ?? const []).isNotEmpty)
+        (
+          groupName,
+          [
+            HumanVerificationCategory('全部', listingUrl('', '')),
+            ...options[groupName]!,
+          ],
+        ),
   ];
 }
 
@@ -9100,6 +9254,140 @@ bool verificationSupjavProviderLandedNoStream({
     providerLanded &&
     const {'timeout', 'line-timeout', 'no-stream'}.contains(result);
 
+/// Ambient (no SERVER attribution) lines tried per supjav
+/// play. Ambient lines used to be exempt from every skip
+/// rule, so a queue of unattributed provider-shaped lines
+/// each burned a full line budget after the named servers
+/// were done — the tail of the 解析 loop Chen saw. Two
+/// bounded chances, then formal failure.
+const verificationSupjavMaxAmbientLines = 2;
+
+/// Whether one queued supjav line is skipped under the
+/// one-attempt-per-SERVER rule (Chen 2026-12-24: 重複解析
+/// 播放串流 loop). One attempt is the SERVER's chain
+/// progressing toward the provider page (?l= declaration
+/// -> ?c= jump -> provider, stage ranks 2 -> 1 -> 0): a
+/// strictly progressing shape continues the same attempt,
+/// while an equivalent or regressing shape (another
+/// provider page, ?l= after ?c=, a second ?c=) is a repeat
+/// of a route that already failed and is never retried.
+/// The chain itself is capped by
+/// [verificationSupjavMaxLinesPerServer], a landed
+/// provider page with no stream exhausts the SERVER, and
+/// ambient lines are capped separately. Retrying a failed
+/// SERVER is the user's explicit 重試解析, never automatic.
+bool verificationSupjavServerLineSkipped({
+  required String server,
+  required int linesTriedForServer,
+  required int? minTriedStageRank,
+  required int stageRank,
+  required bool providerLandedNoStream,
+  required int ambientLinesTried,
+}) {
+  if (server.trim().isEmpty) {
+    return ambientLinesTried >= verificationSupjavMaxAmbientLines;
+  }
+  if (providerLandedNoStream) return true;
+  if (linesTriedForServer >= verificationSupjavMaxLinesPerServer) {
+    return true;
+  }
+  if (minTriedStageRank != null && stageRank >= minTriedStageRank) {
+    return true;
+  }
+  return false;
+}
+
+/// Drop supjav ?l= declaration lines whose SERVER already
+/// has its direct ?c= jump queued: the ?c= attempt is the
+/// same route one step further, and running ?l= after it
+/// fails is exactly the repeated parse Chen reported. A
+/// ?l= line with no ?c= sibling stays — it is that
+/// SERVER's only route and its declared jump continues
+/// the same attempt. Order and attribution are preserved.
+List<String> verificationSupjavPruneEquivalentLines(
+  List<String> lines,
+  Map<String, String> lineServers,
+) {
+  final serversWithJump = <String>{
+    for (final line in lines)
+      if (verificationSupjavJumpKind(line) == 'c' &&
+          (lineServers[line] ?? '').trim().isNotEmpty)
+        lineServers[line]!.trim(),
+  };
+  if (serversWithJump.isEmpty) return [...lines];
+  return [
+    for (final line in lines)
+      if (!(verificationSupjavJumpKind(line) == 'l' &&
+          serversWithJump.contains((lineServers[line] ?? '').trim())))
+        line,
+  ];
+}
+
+/// Whether the whole supjav play has spent its total
+/// budget (plus the single granted human-verification
+/// extension). Checked inside every stage loop, not only
+/// between lines: a flickering challenge or wedged
+/// extractions in detail collection previously stretched
+/// past the total because only the line loop consulted it.
+bool verificationSupjavPlayDeadlineExceeded({
+  required int elapsedMs,
+  required bool challengeExtensionGranted,
+}) =>
+    verificationSupjavTotalRemainingMs(
+      elapsedMs: elapsedMs,
+      challengeExtensionGranted: challengeExtensionGranted,
+    ) <=
+    0;
+
+/// User-facing reason one supjav SERVER attempt failed, for
+/// the progress status and the formal failure. Empty for
+/// results that are not failures (nested progression,
+/// played), so they never read as a failed server.
+String verificationSupjavFailureLabel(String result) => switch (result) {
+  'timeout' || 'line-timeout' => '逾時',
+  'rate-limited' => '站方限流',
+  'forbidden' => '拒絕存取（403）',
+  'hijack' || 'redirect' => '廣告跳轉攔截',
+  'challenge' => '驗證未完成',
+  'probe-failed' => '串流驗證未通過',
+  'no-stream' => '找不到可播放串流',
+  _ => '',
+};
+
+/// Progress status for one supjav resolve attempt: which
+/// SERVER of how many is being tried (the count is fixed
+/// when the line loop starts, so nested lines joining the
+/// queue cannot grow the denominator and read as a loop),
+/// and why the previous SERVER failed. Ambient lines name
+/// themselves as the bounded fallback they are.
+String verificationSupjavResolveStatus({
+  required String server,
+  required int serverOrdinal,
+  required int serverCount,
+  required int ambientOrdinal,
+  String previousServer = '',
+  String previousResult = '',
+  bool progression = false,
+}) {
+  final previousLabel = verificationSupjavFailureLabel(previousResult);
+  final previous =
+      previousServer.isNotEmpty &&
+          previousServer != server &&
+          previousLabel.isNotEmpty
+      ? '；$previousServer 失敗：$previousLabel'
+      : '';
+  if (server.trim().isEmpty) {
+    return '正在解析播放串流（備用線路 $ambientOrdinal/'
+        '$verificationSupjavMaxAmbientLines$previous）…';
+  }
+  final ordinal =
+      serverCount > 0 && serverOrdinal >= 1 && serverOrdinal <= serverCount
+      ? '第 $serverOrdinal/$serverCount 個 SERVER：$server'
+      : server;
+  return '正在解析播放串流（$ordinal'
+      '${progression ? '，進階線路' : ''}$previous）…';
+}
+
 // Navigate is the stage that can actually succeed on a
 // provider page (land + play-icon + stream capture), so it
 // gets most of the line budget; fetch-parse is a bounded
@@ -10277,6 +10565,13 @@ const _extractCardsJs = r"""
     if (host === 'gimyai.tw' || host.endsWith('.gimyai.tw')) {
       return /^\/(detail\/\d+|play\/\d+-\d+-\d+)\.html$/.test(path);
     }
+    // 黃果影片 works: /series/<code> and /video/<code> only;
+    // the generic rule's 'series' nav segment rejected every
+    // series card, and /videos category/filter listings must
+    // never count as work links.
+    if (host === 'huangguo.video' || host.endsWith('.huangguo.video')) {
+      return /^\/(series|video)\/[^/]+\/?$/.test(path);
+    }
     // MacCMS listing shapes (huaduys subcategory type links,
     // Chen 2026-12-21) are categories, never works.
     const lower = path.toLowerCase();
@@ -10575,6 +10870,16 @@ const _extractCardsJs = r"""
       const statusText = clean(status && status.textContent);
       if (statusText) duration = statusText;
     }
+    // 黃果影片 series cards badge 更新至N集/共N集/全N集
+    // (native huangguoCardEpisodeTotal); harvesting only a
+    // runtime left the count unknown. The badge rides
+    // duration; Dart parses its episode count. A bare 第N集
+    // is an episode label, never a total.
+    if (/(^|\.)huangguo\.video$/i.test(location.hostname)) {
+      const badge = clean(box.textContent).match(
+        /(?:更新至|更新到|共|全)\s*0*\d+\s*(?:集|话|話|期)/);
+      if (badge) duration = clean(badge[0]);
+    }
     // ppnix poster anchor badges 「2026 8 / 30」 (year, current
     // episode / total; fused 「20268 / 30」 in one text node).
     // The denominator is the work's episode count and must
@@ -10783,7 +11088,11 @@ const _extractCardsJs = r"""
       // 5lxtv sort tabs ride ?sort=views and javrate sort
       // listings may carry a sort query too (audit C): those
       // rows feed 排序與篩選 in Dart, never chips.
-      const sortHost = /(^|\.)(getav\.net|5lxtv\.com|javrate\.com)$/i
+      // 黃果影片 sort/order/tag links are its 排序與篩選
+      // options (Dart verificationHuangguoFilterGroups);
+      // dropping sort-query rows here left the panel empty.
+      const sortHost =
+        /(^|\.)(getav\.net|5lxtv\.com|javrate\.com|huangguo\.video)$/i
         .test(location.hostname);
       if (!sortHost &&
           [...u.searchParams.keys()].some(k => /sort/i.test(k))) return;
@@ -12811,8 +13120,16 @@ bool verificationExtractionMatchesTarget(
   if (normPath(actual.path) != normPath(target.path)) return false;
   // Same path, different listing query (GetAV 有碼 vs AI去碼
   // source=uc): the stale previous category must not satisfy
-  // the switch.
-  for (final key in const [
+  // the switch. 黃果影片 sort/order/tag picks are listing
+  // identity too (scoped: other sources may canonicalize a
+  // default sort away).
+  for (final key in [
+    if (config.sourceId == 'huangguo-video') ...[
+      'sort',
+      'order',
+      'tag',
+      'tags',
+    ],
     'source',
     'type',
     'cat',
@@ -12871,6 +13188,16 @@ bool verificationIsSearchListingUrl(
 ) => switch (config.sourceId) {
   'gimyai' => verificationIsGimyaiSearchUrl(url),
   'ppnix' => verificationIsPpnixSearchUrl(url),
+  // 黃果影片 search rides the /videos listing query; a
+  // keyword matching one/two/no works is a real outcome.
+  'huangguo-video' => () {
+    final uri = Uri.tryParse(url.trim());
+    return uri != null &&
+        (uri.host.toLowerCase() == 'huangguo.video' ||
+            uri.host.toLowerCase().endsWith('.huangguo.video')) &&
+        (uri.path == '/videos' || uri.path == '/videos/') &&
+        (uri.queryParameters['q'] ?? '').trim().isNotEmpty;
+  }(),
   _ => false,
 };
 
@@ -12914,11 +13241,17 @@ VerificationSearchDecision verificationSearchDecision({
 /// — where the user passes verification personally and the
 /// detail auto-loads in the same session — never end at a
 /// retry-later message. Other failures (timeout, offline,
-/// parse) keep their formal error; only gimyai and supjav have
-/// a WebView detail shape, so other sources (Jable included)
-/// are untouched.
+/// parse) keep their formal error; only gimyai, supjav and
+/// 黃果影片 (Chen 2026-12-24: 「huangguo.video HTTP 403：
+/// 片源要求瀏覽器驗證，請在 50 秒後重試」) have a WebView
+/// detail shape, so other sources (Jable included) are
+/// untouched.
 bool verificationDetailNeedsWebView(String sourceId, Object error) {
-  if (sourceId != 'gimyai' && sourceId != 'supjav') return false;
+  if (sourceId != 'gimyai' &&
+      sourceId != 'supjav' &&
+      sourceId != 'huangguo-video') {
+    return false;
+  }
   final message = '$error';
   return message.contains('瀏覽器驗證') ||
       message.contains('浏览器验证') ||
@@ -13555,6 +13888,244 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   return VerificationWebDetail(DramaDetail(drama, episodes), candidates);
 }
 
+/// In-page extraction for the 黃果影片 detail page, mirroring
+/// the native parser's shapes (provider_huangguo.go: works
+/// are /series/<code> and /video/<code>, episodes are the
+/// series page's /video/<code> anchors, a single work carries
+/// data-hls, og/canonical bind the poster). Runs only inside
+/// the WebView session the user verified in; a challenge page
+/// reports `challenge: true` and Dart uncovers the WebView.
+/// Readable episode anchors / data-hls prove the work page
+/// rendered, so a merely embedded turnstile widget is not a
+/// challenge (supjav lesson).
+const verificationHuangguoDetailExtractScript = r"""
+(() => {
+  const clean = (t) => (t || '').trim().replace(/\s+/g, ' ');
+  const text = (el) => clean(el && el.textContent);
+  const metaOf = (name) => {
+    const el = document.querySelector(
+      'meta[property="' + name + '"], meta[name="' + name + '"]');
+    return clean(el && el.getAttribute('content'));
+  };
+  const episodes = [];
+  const seen = new Set();
+  document.querySelectorAll('a[href*="/video/"]').forEach(a => {
+    let path = '';
+    try { path = new URL(a.href).pathname; } catch (e) { return; }
+    if (!/^\/video\/[^/]+\/?$/.test(path) || seen.has(a.href)) return;
+    seen.add(a.href);
+    // VIP marker on the episode anchor or its card box
+    // (native huangguoBlockVIP); bounded climb so a page-wide
+    // VIP banner never marks every episode.
+    let boxText = text(a);
+    let node = a.parentElement;
+    for (let depth = 0; depth < 3 && node; depth++, node = node.parentElement) {
+      const t = text(node);
+      if (t.length > 200) break;
+      boxText = t;
+    }
+    episodes.push({
+      label: clean(a.getAttribute('title')) || text(a),
+      url: a.href,
+      vip: /\bVIP\b|付費|付费|會員專享|会员专享|會員限定|会员限定/i
+        .test(boxText),
+    });
+  });
+  const hlsEl = document.querySelector('[data-hls]');
+  const dataHls = hlsEl ? clean(hlsEl.getAttribute('data-hls')) : '';
+  const canonicalEl = document.querySelector('link[rel="canonical"]');
+  const tags = [];
+  document.querySelectorAll('a[href*="/tag/"], .hg-tag').forEach(el => {
+    const name = text(el);
+    if (name && name.length <= 24 && !tags.includes(name)) tags.push(name);
+  });
+  const h1 = document.querySelector('h1');
+  return JSON.stringify({
+    url: location.href,
+    challenge: document.title.includes('Just a moment') ||
+      (!!document.querySelector('#challenge-form, .cf-turnstile') &&
+        episodes.length === 0 && !dataHls),
+    title: text(h1) || metaOf('og:title'),
+    covers: [metaOf('og:image'), metaOf('twitter:image')].filter(Boolean),
+    description: metaOf('description') || metaOf('og:description'),
+    canonical: canonicalEl ? canonicalEl.href : '',
+    episodes: episodes.slice(0, 2000),
+    dataHls: dataHls,
+    tags: tags.slice(0, 12),
+  });
+})()
+""";
+
+/// Parse one WebView extraction of [fallback]'s 黃果影片
+/// detail page. Identity is bound by address: the page must
+/// be this exact work's /series/<code> or /video/<code> on
+/// huangguo.video (series and video codes are different
+/// works, never equated — native parseHuangguoSortDetail),
+/// and a canonical naming another work binds nothing.
+/// Episodes mirror parseHuangguoVideoEpisodes: /video/<code>
+/// anchors, numbered labels win (unnumbered related anchors
+/// drop when numbered ones exist), VIP flags kept. A video
+/// work, or a series page carrying only data-hls, is one
+/// episode. Playback resolves per episode page inside the
+/// verified session. Returns null while the page is still a
+/// challenge/shell, which the caller treats as keep-waiting.
+VerificationWebDetail? verificationHuangguoWebDetail(
+  Map<String, dynamic> data,
+  Drama fallback,
+) {
+  if (data['challenge'] == true) return null;
+  final idMatch = RegExp(r'^(?:(series|video)/)?([^/\s]+)/?$')
+      .firstMatch(fallback.sourceId.trim());
+  if (idMatch == null) return null;
+  final kind = idMatch.group(1) ?? 'series';
+  final code = idMatch.group(2)!;
+  bool boundPath(String path) =>
+      RegExp('^/$kind/${RegExp.escape(code)}/?\$').hasMatch(path);
+  final pageUri = Uri.tryParse('${data['url'] ?? ''}');
+  if (pageUri == null ||
+      !(pageUri.host.toLowerCase() == 'huangguo.video' ||
+          pageUri.host.toLowerCase().endsWith('.huangguo.video')) ||
+      !boundPath(pageUri.path)) {
+    return null;
+  }
+  final canonical = '${data['canonical'] ?? ''}'.trim();
+  if (canonical.isNotEmpty) {
+    final canonicalUri = Uri.tryParse(canonical);
+    if (canonicalUri == null || !boundPath(canonicalUri.path)) return null;
+  }
+  final pageUrl = 'https://huangguo.video/$kind/$code';
+  final entries =
+      <({String label, String url, String epCode, int number, bool vip})>[];
+  final seen = <String>{};
+  for (final raw in (data['episodes'] as List? ?? const [])) {
+    if (raw is! Map) continue;
+    final url = '${raw['url'] ?? ''}'.trim();
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !(uri.host.toLowerCase() == 'huangguo.video' ||
+            uri.host.toLowerCase().endsWith('.huangguo.video'))) {
+      continue;
+    }
+    final match = RegExp(r'^/video/([^/]+)/?$').firstMatch(uri.path);
+    if (match == null || !seen.add(match.group(1)!)) continue;
+    // The series page linking itself / the work's own video
+    // page is not an episode of itself.
+    if (kind == 'video' && match.group(1) == code) continue;
+    final label = _gimyClean(raw['label']);
+    final numberMatch = RegExp(r'第\s*0*([0-9]{1,4})\s*(?:集|话|話|期)')
+        .firstMatch(label);
+    entries.add((
+      label: label,
+      url: 'https://huangguo.video/video/${match.group(1)}',
+      epCode: match.group(1)!,
+      number: numberMatch == null ? 0 : int.parse(numberMatch.group(1)!),
+      vip: raw['vip'] == true,
+    ));
+  }
+  var episodeEntries = entries;
+  if (kind == 'series' && entries.any((e) => e.number > 0)) {
+    episodeEntries = [
+      for (final entry in entries)
+        if (entry.number > 0) entry,
+    ];
+  }
+  // Site order is the tiebreak; numbered episodes sort by
+  // number like the native parser.
+  final indexed =
+      [for (var i = 0; i < episodeEntries.length; i++) (i, episodeEntries[i])]
+        ..sort((a, b) {
+          final byNumber = (a.$2.number > 0 ? a.$2.number : 1 << 30).compareTo(
+            b.$2.number > 0 ? b.$2.number : 1 << 30,
+          );
+          return byNumber != 0 ? byNumber : a.$1.compareTo(b.$1);
+        });
+  final ordered = [for (final entry in indexed) entry.$2];
+  final episodes = <Episode>[];
+  if (kind == 'video' || ordered.isEmpty) {
+    // Single work (native: data-hls on the page, or no
+    // episode anchors at all): one episode on this page.
+    // A series shell with neither anchors nor data-hls is
+    // still rendering — keep waiting instead of inventing
+    // a one-episode detail.
+    if (kind == 'series' && '${data['dataHls'] ?? ''}'.trim().isEmpty) {
+      return null;
+    }
+    episodes.add(
+      Episode({
+        'id': 'huangguo-video:$kind/$code:1',
+        'title': '正片',
+        'currentEpisode': 1,
+        'pageUrl': pageUrl,
+        'referer': pageUrl,
+        'videoUrl': 'adult-page://$pageUrl',
+      }, 1),
+    );
+  } else {
+    final usedNumbers = <int>{};
+    for (var i = 0; i < ordered.length; i++) {
+      var number = ordered[i].number > 0 ? ordered[i].number : i + 1;
+      while (!usedNumbers.add(number)) {
+        number++;
+      }
+      episodes.add(
+        Episode({
+          'id': 'huangguo-video:$kind/$code:${ordered[i].epCode}',
+          'title': ordered[i].label.isEmpty ? '第$number集' : ordered[i].label,
+          'currentEpisode': number,
+          'pageUrl': ordered[i].url,
+          'referer': pageUrl,
+          'vip': ordered[i].vip,
+          'videoUrl': 'adult-page://${ordered[i].url}',
+        }, number),
+      );
+    }
+  }
+  var title = _gimyClean(data['title'])
+      .replaceAll(
+        RegExp(
+          r'\s*[-|—_]\s*(?:黃果影片|黄果影片|huangguo\.video).*$',
+          caseSensitive: false,
+        ),
+        '',
+      )
+      .trim();
+  if (title.isEmpty ||
+      title == '黃果影片' ||
+      title == '黄果影片' ||
+      title == '短剧' ||
+      title.length > 200) {
+    title = fallback.title;
+  }
+  final covers = <String>[
+    for (final raw in (data['covers'] as List? ?? const []))
+      if (_gimyCoverUsable('${raw ?? ''}'.trim())) '${raw ?? ''}'.trim(),
+  ];
+  final description = _gimyClean(data['description']);
+  final tags = <String>[
+    for (final raw in (data['tags'] as List? ?? const []))
+      if (_gimyClean(raw).isNotEmpty) _gimyClean(raw),
+  ];
+  final drama = Drama(
+    id: fallback.id.isNotEmpty ? fallback.id : 'huangguo-video:$kind/$code',
+    source: 'huangguo-video',
+    sourceId: '$kind/$code',
+    title: title,
+    description: description.isNotEmpty ? description : fallback.description,
+    cover: covers.isNotEmpty ? covers.first : fallback.cover,
+    coverCandidates: covers.length > 1
+        ? covers.skip(1).toList()
+        : fallback.coverCandidates,
+    episodes: episodes.length,
+    episodesVerified: episodes.length > 1,
+    category: fallback.category,
+    onlineDate: fallback.onlineDate,
+    tags: tags.isNotEmpty ? tags : fallback.tags,
+    releaseStatus: fallback.releaseStatus,
+    badge: fallback.badge,
+  );
+  return VerificationWebDetail(DramaDetail(drama, episodes), const []);
+}
+
 /// Canonical supjav work identity, mirroring supjavCanonicalID
 /// in the Go core plus the Dart detailUrl bare-slug rule: every
 /// evidenced shape (catalog /lang/video/slug, legacy
@@ -13904,18 +14475,30 @@ bool verificationPpnixBoundStream(Drama drama, Episode episode) {
 /// grouped works (Chen 2026-12-22): each episode is its own
 /// `/videos/<id>` page on the source host, and playing the
 /// selected episode must open that page, never episode 1's.
+/// 黃果影片 likewise: each episode is its own
+/// `/video/<code>` page; the series detail address would
+/// resolve episode 1 for every pick.
 String verificationEpisodePageUrl(String sourceId, Object? rawPageUrl) {
   final pageUrl = '${rawPageUrl ?? ''}'.trim();
-  if (sourceId != '5lxtv') return '';
   final uri = Uri.tryParse(pageUrl);
-  if (uri == null ||
-      uri.scheme != 'https' ||
-      !(uri.host.toLowerCase() == '5lxtv.com' ||
-          uri.host.toLowerCase().endsWith('.5lxtv.com')) ||
-      !RegExp(r'^/videos/[^/]+/?$').hasMatch(uri.path)) {
-    return '';
+  if (uri == null || uri.scheme != 'https') return '';
+  if (sourceId == '5lxtv') {
+    if (!(uri.host.toLowerCase() == '5lxtv.com' ||
+            uri.host.toLowerCase().endsWith('.5lxtv.com')) ||
+        !RegExp(r'^/videos/[^/]+/?$').hasMatch(uri.path)) {
+      return '';
+    }
+    return pageUrl;
   }
-  return pageUrl;
+  if (sourceId == 'huangguo-video') {
+    if (!(uri.host.toLowerCase() == 'huangguo.video' ||
+            uri.host.toLowerCase().endsWith('.huangguo.video')) ||
+        !RegExp(r'^/video/[^/]+/?$').hasMatch(uri.path)) {
+      return '';
+    }
+    return pageUrl;
+  }
+  return '';
 }
 
 /// How long the detail page waits for the core provider
@@ -14563,6 +15146,18 @@ class _HumanVerificationCatalogViewState
   // shapes instead of retrying them).
   bool _supjavChallengeExtensionGranted = false;
   bool _lineProviderLanded = false;
+  // supjav bounded resolve (Chen 2026-12-24): the card whose
+  // resolve formally failed, kept so the failure state offers
+  // an explicit 重試解析 instead of trapping the user into
+  // backing out and re-entering (each re-entry silently
+  // restarted the whole parse). Cleared when a new resolve
+  // starts or one succeeds; retry is always the user's tap,
+  // never automatic.
+  VerificationCard? _resolveFailedCard;
+  // Generation whose captured stream already opened the
+  // player (supjav): a repeated guard capture for the same
+  // play must never push a second player / re-enter resolve.
+  int _supjavPlayerOpenedGeneration = -1;
   // Per-play identity: the generation comes from the GLOBAL
   // monotonic counter (verificationNextResolveGeneration), never a
   // per-widget field — a fresh resolve widget per play restarted
@@ -15266,6 +15861,19 @@ class _HumanVerificationCatalogViewState
   int get _resolveElapsedMs => _playStartedAtMs == 0
       ? -1
       : DateTime.now().millisecondsSinceEpoch - _playStartedAtMs;
+
+  /// supjav whole-play deadline, consulted inside every
+  /// stage loop (detail collection, navigate, same-origin)
+  /// so no stage can stretch past the total budget plus
+  /// the one granted verification extension. Other sources
+  /// keep their exact flow.
+  bool get _supjavPlayDeadlineExceeded =>
+      widget.sourceId == 'supjav' &&
+      _playStartedAtMs > 0 &&
+      verificationSupjavPlayDeadlineExceeded(
+        elapsedMs: _resolveElapsedMs,
+        challengeExtensionGranted: _supjavChallengeExtensionGranted,
+      );
 
   /// Log a blocked embed line's host (once per address per play)
   /// and count it toward the 攔截 N 條 failure message. Host only,
@@ -16332,6 +16940,7 @@ class _HumanVerificationCatalogViewState
       'supjav',
       '5lxtv',
       'javrate',
+      'huangguo-video',
     }.contains(widget.sourceId)) {
       final selected = verificationResolveCategory(
         _categories,
@@ -16352,6 +16961,11 @@ class _HumanVerificationCatalogViewState
           selectedCategoryUrl: selected.url,
         ),
         'javrate' => verificationJavrateFilterGroups(
+          widget.config,
+          rows,
+          selectedCategoryUrl: selected.url,
+        ),
+        'huangguo-video' => verificationHuangguoFilterGroups(
           widget.config,
           rows,
           selectedCategoryUrl: selected.url,
@@ -17219,6 +17833,8 @@ class _HumanVerificationCatalogViewState
       final data = await _extract(
         widget.sourceId == 'supjav'
             ? verificationSupjavDetailExtractScript
+            : widget.sourceId == 'huangguo-video'
+            ? verificationHuangguoDetailExtractScript
             : verificationGimyaiDetailExtractScript,
       );
       if (!mounted || data == null || _detailResolved) return;
@@ -17284,6 +17900,8 @@ class _HumanVerificationCatalogViewState
       }
       final parsed = widget.sourceId == 'supjav'
           ? verificationSupjavWebDetail(data, drama)
+          : widget.sourceId == 'huangguo-video'
+          ? verificationHuangguoWebDetail(data, drama)
           : verificationGimyaiWebDetail(data, drama);
       if (parsed == null) {
         // Loaded but no bound episodes yet (shell still
@@ -17419,7 +18037,12 @@ class _HumanVerificationCatalogViewState
     // Scrolling wakes lazy/IntersectionObserver grids the
     // hidden WebView never scrolled.
     final sparseHuaduys =
-        const {'huaduys', 'gimyai', 'getav'}.contains(widget.sourceId) &&
+        const {
+          'huaduys',
+          'gimyai',
+          'getav',
+          'huangguo-video',
+        }.contains(widget.sourceId) &&
         items.length < 3 &&
         _catalogEmptyPolls < 8;
     if (sparseHuaduys && data['challenge'] != true) {
@@ -18737,6 +19360,7 @@ class _HumanVerificationCatalogViewState
     var challengeRevealed = false;
     for (var attempt = 0; attempt < 440; attempt++) {
       if (_resolveStale) return null;
+      if (_supjavPlayDeadlineExceeded) break;
       if (!challengeRevealed && attempt >= 40) break;
       if (deadlineMs != null && elapsedMs() >= deadlineMs) break;
       await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -18897,6 +19521,7 @@ class _HumanVerificationCatalogViewState
     // challenge is revealed the user gets ~84s to complete it.
     for (var inner = 0; inner < 560; inner++) {
       if (_resolveStale) return 'stale';
+      if (_supjavPlayDeadlineExceeded) break;
       if (!challengeRevealed && inner >= (budgetMs == null ? 100 : 200)) {
         break;
       }
@@ -19325,6 +19950,7 @@ class _HumanVerificationCatalogViewState
       _loggedStreamHosts.clear();
       _loggedRejected.clear();
       _status = '正在解析播放串流…';
+      _resolveFailedCard = null;
     });
     _logResolve(
       'detail-start source=${widget.sourceId} '
@@ -19609,6 +20235,20 @@ class _HumanVerificationCatalogViewState
         // and whatever lines exist still resolve below.
         if (widget.sourceId == 'supjav') {
           final nowMs = DateTime.now().millisecondsSinceEpoch;
+          // Whole-play hard deadline inside collection too:
+          // a challenge flickering clear/active reset the
+          // per-activation challenge clock and the poll
+          // bound, stretching detail collection past the
+          // total budget (Chen 2026-12-24 解析 loop).
+          if (_supjavPlayDeadlineExceeded) {
+            _logResolve(
+              'resolve-deadline slug=$resolveSlug '
+              'gen=$_resolveGeneration class=line-timeout '
+              'stage=detail elapsedMs=$_resolveElapsedMs '
+              '${serverDiag()}',
+            );
+            break;
+          }
           if (challengeActive &&
               challengeSinceMs > 0 &&
               nowMs - challengeSinceMs >= verificationSupjavChallengeBudgetMs) {
@@ -20514,14 +21154,11 @@ class _HumanVerificationCatalogViewState
         if (challengeNow && !challengeActive) {
           challengeActive = true;
           challengeSinceMs = DateTime.now().millisecondsSinceEpoch;
-          // The detail challenge spends the play's one
-          // human-verification extension (round11-B): a
-          // provider challenge later in the same play does
-          // not extend again, so challenge time cannot stack
-          // per stage/line into minutes of 解析中.
-          if (widget.sourceId == 'supjav') {
-            _supjavChallengeExtensionGranted = true;
-          }
+          // The extension is granted only when the challenge
+          // is actually revealed for the user to complete
+          // (below): a challenge flag that auto-passes in a
+          // poll must not add 90s to the whole-play budget
+          // and stretch the parse (Chen 2026-12-24).
         } else if (!challengeNow && challengeActive) {
           // Challenge cleared by the user: restart the collection
           // budget so buttons get their full click cycle.
@@ -20575,6 +21212,13 @@ class _HumanVerificationCatalogViewState
           // Real challenge only: reveal for the user personally,
           // pause the click cycle, never reveal an ad page.
           _challengeSeen = true;
+          // Revealed to the user: this spends the play's one
+          // human-verification extension (round11-B), so a
+          // provider challenge later in the same play does
+          // not extend again.
+          if (widget.sourceId == 'supjav') {
+            _supjavChallengeExtensionGranted = true;
+          }
           _revealWebView('請在下方頁面親自完成驗證，完成後會自動繼續');
           continue;
         }
@@ -20582,6 +21226,20 @@ class _HumanVerificationCatalogViewState
           setState(() => _showWebView = false);
         }
         if (challengeNow) continue;
+        // Detail-collection progress (supjav): the status
+        // used to sit frozen at 正在解析播放串流… for the
+        // whole collection window, which read as a loop.
+        // Name the phase and how many SERVERs are known;
+        // update only when the text changes.
+        if (widget.sourceId == 'supjav' && mounted && !_showWebView) {
+          final collectStatus = servers.isEmpty
+              ? '正在解析播放串流（讀取 SERVER 線路…）'
+              : '正在解析播放串流（已找到 ${servers.length} 個 SERVER，'
+                    '收集線路中…）';
+          if (_status != collectStatus) {
+            setState(() => _status = collectStatus);
+          }
+        }
         final effectivePolls = attempt - budgetResetAttempt;
         // supjav hex SERVER row: lines already queued for every
         // discovered server (count varies per title); once the
@@ -20947,13 +21605,53 @@ class _HumanVerificationCatalogViewState
       // once and 403 spends one same-origin retry. Every supjav
       // stage shares the line's wall-clock budget.
       final resolveStartedAtMs = DateTime.now().millisecondsSinceEpoch;
-      // supjav per-SERVER attempt/exhaustion tracking
-      // (round11-B): a SERVER whose provider page landed
-      // with no stream, or that already tried its whole
-      // ?c=/provider/?l= chain, is skipped instead of
-      // re-running equivalent shapes — the visible loop.
+      // supjav one attempt per SERVER (Chen 2026-12-24
+      // 重複解析 loop): ?l= lines whose SERVER already has
+      // the direct ?c= jump are pruned before the loop, and
+      // the loop skips equivalent/regressing shapes of a
+      // SERVER already attempted (verificationSupjav
+      // ServerLineSkipped). Only strict chain progression
+      // (?l= -> ?c= -> provider) continues the same
+      // attempt. The SERVER count shown in the status is
+      // fixed here so nested lines cannot grow it.
+      if (widget.sourceId == 'supjav') {
+        final pruned = verificationSupjavPruneEquivalentLines(
+          frames,
+          lineServers,
+        );
+        if (pruned.length != frames.length) {
+          _logResolve(
+            'line-pruned count=${frames.length - pruned.length} '
+            'slug=$resolveSlug gen=$_resolveGeneration '
+            'class=equivalent-shape ${serverDiag()}',
+          );
+          frames
+            ..clear()
+            ..addAll(pruned);
+        }
+      }
+      final supjavServerOrderSnapshot = <String>[];
+      if (widget.sourceId == 'supjav') {
+        for (final name in effectiveServerOrder()) {
+          if (name.isNotEmpty &&
+              !supjavServerOrderSnapshot.contains(name) &&
+              frames.any((f) => lineServers[f] == name)) {
+            supjavServerOrderSnapshot.add(name);
+          }
+        }
+        for (final frame in frames) {
+          final name = lineServers[frame] ?? '';
+          if (name.isNotEmpty && !supjavServerOrderSnapshot.contains(name)) {
+            supjavServerOrderSnapshot.add(name);
+          }
+        }
+      }
       final supjavLinesTriedByServer = <String, int>{};
+      final supjavMinTriedRankByServer = <String, int>{};
       final supjavExhaustedServers = <String>{};
+      var supjavAmbientLinesTried = 0;
+      var supjavPreviousServer = '';
+      var supjavPreviousResult = '';
       lineLoop:
       for (var index = 0; index < frames.length; index++) {
         if (widget.sourceId == 'supjav') {
@@ -21018,34 +21716,60 @@ class _HumanVerificationCatalogViewState
         final embed = frames[index];
         final serverName = lineServers[embed] ?? '';
         _resolveServerName = serverName;
+        final supjavStageRank = widget.sourceId == 'supjav'
+            ? verificationSupjavLineStageRank(embed)
+            : 0;
         if (widget.sourceId == 'supjav' &&
-            verificationSupjavLineSkipped(
+            verificationSupjavServerLineSkipped(
               server: serverName,
               linesTriedForServer: supjavLinesTriedByServer[serverName] ?? 0,
+              minTriedStageRank: supjavMinTriedRankByServer[serverName],
+              stageRank: supjavStageRank,
               providerLandedNoStream: supjavExhaustedServers.contains(
                 serverName,
               ),
+              ambientLinesTried: supjavAmbientLinesTried,
             )) {
           _logResolve(
-            'line-skipped server=$serverName embed=$index '
-            'slug=$resolveSlug gen=$_resolveGeneration '
+            'line-skipped server=${serverName.isEmpty ? '-' : serverName} '
+            'embed=$index slug=$resolveSlug gen=$_resolveGeneration '
             'class=server-exhausted '
             'tried=${supjavLinesTriedByServer[serverName] ?? 0} '
-            '${serverDiag()}',
+            'rank=$supjavStageRank ${serverDiag()}',
           );
           continue;
         }
-        if (widget.sourceId == 'supjav' && serverName.isNotEmpty) {
-          supjavLinesTriedByServer[serverName] =
-              (supjavLinesTriedByServer[serverName] ?? 0) + 1;
+        final supjavProgression =
+            widget.sourceId == 'supjav' &&
+            serverName.isNotEmpty &&
+            (supjavLinesTriedByServer[serverName] ?? 0) > 0;
+        if (widget.sourceId == 'supjav') {
+          if (serverName.isEmpty) {
+            supjavAmbientLinesTried++;
+          } else {
+            supjavLinesTriedByServer[serverName] =
+                (supjavLinesTriedByServer[serverName] ?? 0) + 1;
+            final minRank = supjavMinTriedRankByServer[serverName];
+            if (minRank == null || supjavStageRank < minRank) {
+              supjavMinTriedRankByServer[serverName] = supjavStageRank;
+            }
+          }
         }
         if (widget.sourceId == 'supjav' && mounted) {
-          // Progress, not a frozen spinner: name the SERVER
-          // being tried so switching lines reads as progress.
+          // Progress, not a frozen spinner: which SERVER of
+          // how many (fixed count), and why the previous
+          // SERVER failed, so switching reads as progress
+          // instead of a repeating parse.
           setState(
-            () => _status = serverName.isEmpty
-                ? '正在解析播放串流（線路 ${index + 1}/${frames.length}）…'
-                : '正在解析播放串流（$serverName 線路 ${index + 1}/${frames.length}）…',
+            () => _status = verificationSupjavResolveStatus(
+              server: serverName,
+              serverOrdinal: supjavServerOrderSnapshot.indexOf(serverName) + 1,
+              serverCount: supjavServerOrderSnapshot.length,
+              ambientOrdinal: supjavAmbientLinesTried,
+              previousServer: supjavPreviousServer,
+              previousResult: supjavPreviousResult,
+              progression: supjavProgression,
+            ),
           );
         }
         if (widget.sourceId == 'supjav' || widget.sourceId == 'javrate') {
@@ -21092,6 +21816,14 @@ class _HumanVerificationCatalogViewState
                 result: result,
               )) {
             supjavExhaustedServers.add(serverName);
+          }
+          // Previous-SERVER failure for the next status line;
+          // nested progression is not a failure.
+          if (widget.sourceId == 'supjav' &&
+              serverName.isNotEmpty &&
+              verificationSupjavFailureLabel(result).isNotEmpty) {
+            supjavPreviousServer = serverName;
+            supjavPreviousResult = result;
           }
         }
 
@@ -21764,6 +22496,17 @@ class _HumanVerificationCatalogViewState
               : frames.isEmpty && _blockedFrameCount > 0
               ? '播放解析失敗：播放線路不在允許清單（攔截 $_blockedFrameCount 條），請回報此畫面'
               : '播放解析失敗：找不到可播放串流（線路逾時），請換一部或稍後重試';
+          if (widget.sourceId == 'supjav') {
+            // Formal failure, bounded and final: name how
+            // many SERVERs were tried (each once) and arm
+            // the explicit 重試解析 action. Nothing retries
+            // automatically past this point.
+            if (supjavServerOrderSnapshot.isNotEmpty) {
+              _status =
+                  '$_status（已嘗試 ${supjavServerOrderSnapshot.length} 個 SERVER）';
+            }
+            _resolveFailedCard = card;
+          }
         });
       }
     } finally {
@@ -22525,6 +23268,21 @@ class _HumanVerificationCatalogViewState
       );
       return false;
     }
+    // One player per supjav resolve generation: a repeated
+    // guard capture for the same play (the stream report
+    // re-posting after a guard reset) must not push a
+    // second player or re-enter parsing when it pops.
+    if (widget.sourceId == 'supjav') {
+      if (_supjavPlayerOpenedGeneration == _resolveGeneration) {
+        _logResolve(
+          'play-duplicate-suppressed gen=$_resolveGeneration '
+          'stage=open-player',
+        );
+        return true;
+      }
+      _supjavPlayerOpenedGeneration = _resolveGeneration;
+      _resolveFailedCard = null;
+    }
     // Resolution succeeded and the stream is handed to the
     // player: if playback still fails after this line, the fault
     // is stream access (referer/UA/CDN), not line collection.
@@ -22922,6 +23680,20 @@ class _HumanVerificationCatalogViewState
                       unawaited(_loadUrl(_initialLoadUrl));
                     },
                     child: const Text('重試'),
+                  ),
+                // Formal resolve failure (supjav bounded
+                // parse): retry is an explicit user action
+                // that starts one fresh bounded attempt;
+                // nothing re-parses on its own.
+                if (_resolveFailedCard != null && !_busy)
+                  TextButton(
+                    key: const ValueKey('verification-resolve-retry'),
+                    onPressed: () {
+                      final card = _resolveFailedCard!;
+                      setState(() => _resolveFailedCard = null);
+                      unawaited(_play(card));
+                    },
+                    child: const Text('重試解析'),
                   ),
               ],
             ),

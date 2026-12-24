@@ -23,6 +23,48 @@ import 'cast_cache.dart';
 import 'human_verification_browse.dart';
 import 'human_verification.dart';
 
+/// Backoff before each automatic season-lookup retry. The native
+/// core caps concurrent reads (16) and answers 「正在处理的请求较多，
+/// 请稍后重试」 when the background season lookup loses that race
+/// against detail/cast/catalog requests (Chen 2026-12-24: 系列季別
+/// 暫時無法載入）. That is transient congestion, not a failure to
+/// show the user: retry within bounds and only surface the error
+/// (with its manual 重試） after the last attempt.
+const seasonLookupRetryDelays = <Duration>[
+  Duration(seconds: 2),
+  Duration(seconds: 5),
+  Duration(seconds: 10),
+  Duration(seconds: 20),
+];
+
+/// True when a season-lookup error is rate limiting / concurrency
+/// congestion worth an automatic backoff retry: the native core's
+/// request-cap message, an HTTP 429, or a site's too-frequent reply.
+/// Other failures (verification walls, invalid data, timeouts after
+/// their long budget) keep failing formally at once.
+bool isSeasonLookupRateLimited(Object error) {
+  final message = error.toString();
+  const phrases = [
+    '请求较多',
+    '請求較多',
+    '请求过多',
+    '請求過多',
+    '请求频繁',
+    '請求頻繁',
+    '操作频繁',
+    '操作頻繁',
+    '访问频繁',
+    '訪問頻繁',
+    '过于频繁',
+    '過於頻繁',
+  ];
+  if (phrases.any(message.contains)) return true;
+  return RegExp(
+    r'\b429\b|too many requests|rate[\s_-]?limit',
+    caseSensitive: false,
+  ).hasMatch(message);
+}
+
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
     super.key,
@@ -51,6 +93,10 @@ class _DetailScreenState extends State<DetailScreen> {
   List<Drama> _webSeasonCandidates = const [];
   String? _seriesSeasonsError;
   bool _seriesSeasonsLoading = false;
+  // In-flight season lookup identity (generation + drama), so the
+  // several _load paths cannot stack duplicate lookups — and their
+  // retries — for the same work on top of each other.
+  String? _seriesSeasonsLoadKey;
   String? _error;
   bool _loading = true;
   List<TmdbCastMember> _cast = const [];
@@ -445,98 +491,124 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
+  bool _seasonLoadCurrent(Drama drama, int generation) =>
+      mounted &&
+      generation == _generation &&
+      _profileEpoch == widget.store.profileEpoch &&
+      _activeDrama.id == drama.id;
+
   Future<void> _loadSeriesSeasons(Drama drama, int generation) async {
-    if (mounted && generation == _generation) {
-      setState(() => _seriesSeasonsLoading = true);
-    }
-    if (!_supportsSeriesSeasons(drama.source)) {
-      if (mounted && generation == _generation) {
-        setState(() {
-          _seriesSeasons = const [];
-          _seriesSeasonsLoading = false;
-          _seriesSeasonsError = null;
-        });
-      }
-      return;
-    }
+    final loadKey = '$generation\u0000${drama.id}';
+    if (_seriesSeasonsLoadKey == loadKey) return;
+    _seriesSeasonsLoadKey = loadKey;
     try {
-      // Bounded background lookup: a slow season search must not
-      // leave the detail page in a loading state indefinitely.
-      // Search-based sources walk a catalog matrix; 25s can cut
-      // their season lookup off before it answers and the chips
-      // never appear. They get a longer background budget; the
-      // detail page itself is already shown.
-      final seasons = await widget.repository
-          .seasons(drama)
-          .timeout(
-            Duration(seconds: _seasonsAfterDetail(drama.source) ? 60 : 25),
-          );
-      if (!mounted ||
-          generation != _generation ||
-          _profileEpoch != widget.store.profileEpoch ||
-          _activeDrama.id != drama.id) {
+      if (mounted && generation == _generation) {
+        setState(() => _seriesSeasonsLoading = true);
+      }
+      if (!_supportsSeriesSeasons(drama.source)) {
+        if (mounted && generation == _generation) {
+          setState(() {
+            _seriesSeasons = const [];
+            _seriesSeasonsLoading = false;
+            _seriesSeasonsError = null;
+          });
+        }
         return;
       }
-      final effectiveSeasons = seasons.isNotEmpty
-          ? seasons
-          : verificationGimyaiWebSeasons(drama, _webSeasonCandidates);
-      _syncSeasonFocusNodes(effectiveSeasons);
-      setState(() {
-        _seriesSeasons = effectiveSeasons;
-        _seriesSeasonsLoading = false;
-        _seriesSeasonsError = null;
-      });
-      // Render official seasons immediately; local metadata persistence must
-      // not delay the season chips or erase a successful network response.
-      if (seasons.isNotEmpty) {
+      // Rate-limit/concurrency congestion （正在处理的请求较多） retries
+      // with backoff instead of failing to the user at once; the
+      // already-loaded seasons stay on screen and no error flashes
+      // while a retry is still pending. Bounded by
+      // [seasonLookupRetryDelays]; the manual 重試 remains after that.
+      for (var attempt = 0; ; attempt++) {
         try {
-          if (drama.source == SourceSite.hongguo.id) {
-            await widget.store.registerHongguoSeriesSeasons(
-              drama,
-              seasons.map((season) => season.drama),
-            );
+          // Bounded background lookup: a slow season search must not
+          // leave the detail page in a loading state indefinitely.
+          // Search-based sources walk a catalog matrix; 25s can cut
+          // their season lookup off before it answers and the chips
+          // never appear. They get a longer background budget; the
+          // detail page itself is already shown.
+          final seasons = await widget.repository
+              .seasons(drama)
+              .timeout(
+                Duration(seconds: _seasonsAfterDetail(drama.source) ? 60 : 25),
+              );
+          if (!_seasonLoadCurrent(drama, generation)) return;
+          final webSeasons = verificationGimyaiWebSeasons(
+            drama,
+            _webSeasonCandidates,
+          );
+          // A degraded empty answer never erases seasons already on
+          // screen for this work; keep the last complete list.
+          final effectiveSeasons = seasons.isNotEmpty
+              ? seasons
+              : webSeasons.isNotEmpty
+              ? webSeasons
+              : _seriesSeasons.any((season) => season.drama.id == drama.id)
+              ? _seriesSeasons
+              : const <DramaSeason>[];
+          _syncSeasonFocusNodes(effectiveSeasons);
+          setState(() {
+            _seriesSeasons = effectiveSeasons;
+            _seriesSeasonsLoading = false;
+            _seriesSeasonsError = null;
+          });
+          // Render official seasons immediately; local metadata
+          // persistence must not delay the season chips or erase a
+          // successful network response.
+          if (seasons.isNotEmpty) {
+            try {
+              if (drama.source == SourceSite.hongguo.id) {
+                await widget.store.registerHongguoSeriesSeasons(
+                  drama,
+                  seasons.map((season) => season.drama),
+                );
+              }
+              if (_seasonLoadCurrent(drama, generation)) {
+                await widget.store.refreshDramas(
+                  seasons.map((season) => season.drama),
+                );
+              }
+            } catch (error) {
+              debugPrint('Series metadata persistence failed: $error');
+            }
           }
-          if (mounted &&
-              generation == _generation &&
-              _profileEpoch == widget.store.profileEpoch &&
-              _activeDrama.id == drama.id) {
-            await widget.store.refreshDramas(
-              seasons.map((season) => season.drama),
-            );
-          }
+          return;
         } catch (error) {
-          debugPrint('Series metadata persistence failed: $error');
+          if (!_seasonLoadCurrent(drama, generation)) return;
+          // Native season lookup walled by the same verification
+          // 403: fall back to the WebView detail page's own cards
+          // instead of showing a season error with no chips.
+          final webSeasons = verificationGimyaiWebSeasons(
+            drama,
+            _webSeasonCandidates,
+          );
+          if (webSeasons.isNotEmpty) {
+            _syncSeasonFocusNodes(webSeasons);
+            setState(() {
+              _seriesSeasons = webSeasons;
+              _seriesSeasonsLoading = false;
+              _seriesSeasonsError = null;
+            });
+            return;
+          }
+          if (attempt < seasonLookupRetryDelays.length &&
+              isSeasonLookupRateLimited(error)) {
+            await Future<void>.delayed(seasonLookupRetryDelays[attempt]);
+            if (!_seasonLoadCurrent(drama, generation)) return;
+            continue;
+          }
+          setState(() {
+            _seriesSeasonsLoading = false;
+            _seriesSeasonsError = error is TimeoutException
+                ? '季別載入逾時'
+                : uiTraditional(error.toString());
+          });
+          return;
         }
       }
-    } catch (error) {
-      if (!mounted ||
-          generation != _generation ||
-          _profileEpoch != widget.store.profileEpoch ||
-          _activeDrama.id != drama.id) {
-        return;
-      }
-      // Native season lookup walled by the same verification
-      // 403: fall back to the WebView detail page's own cards
-      // instead of showing a season error with no chips.
-      final webSeasons = verificationGimyaiWebSeasons(
-        drama,
-        _webSeasonCandidates,
-      );
-      if (webSeasons.isNotEmpty) {
-        _syncSeasonFocusNodes(webSeasons);
-        setState(() {
-          _seriesSeasons = webSeasons;
-          _seriesSeasonsLoading = false;
-          _seriesSeasonsError = null;
-        });
-        return;
-      }
-      setState(() {
-        _seriesSeasonsLoading = false;
-        _seriesSeasonsError = error is TimeoutException
-            ? '季別載入逾時'
-            : uiTraditional(error.toString());
-      });
+    } finally {
+      if (_seriesSeasonsLoadKey == loadKey) _seriesSeasonsLoadKey = null;
     }
   }
 
@@ -949,6 +1021,12 @@ class _DetailScreenState extends State<DetailScreen> {
                       .skip(start)
                       .take(episodePageSize)
                       .toList();
+                  // Labels decided on the whole list （多集純數字/
+                  // 語種/日期）, never on the visible page alone.
+                  final episodeLabels = episodeButtonLabels(
+                    episodes,
+                    movieOptions: movieOptions,
+                  );
                   return CustomScrollView(
                     controller: _detailScroll,
                     slivers: [
@@ -1028,10 +1106,8 @@ class _DetailScreenState extends State<DetailScreen> {
                                 return RemoteEpisodeButton(
                                   key: ValueKey('episode-${episode.number}'),
                                   number: episode.number,
-                                  displayLabel: movieOptions
-                                      ? episodeVersionLabel(episode) ??
-                                            episode.title
-                                      : episodeDisplayLabel(episode),
+                                  displayLabel:
+                                      episodeLabels[start + index],
                                   fullLabel: episodeFullLabel(episode),
                                   vip: episode.vip,
                                   current:
