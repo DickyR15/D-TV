@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +19,7 @@ import (
 const (
 	duoduoPublicEntryURL = "https://duoduozhuiju.com/"
 	duoduoClientID       = "8f3d2a1c7b6e5d4c9a0b1f2e3d4c5b6a"
-	duoduoWebSign        = "ddtvf65f3a83d6d9ad6f"
+	duoduoWebSign        = "ddtvf65f3a83d8d9ad6f"
 	duoduoPageSize       = 15
 )
 
@@ -29,7 +30,7 @@ var duoduoAPIHosts = []string{
 	"dduotv01.top",
 }
 
-var errDuoduoNoDirectPlayback = errors.New("多多追劇目前沒有可直接播放的影片線路")
+var errDuoduoNoDirectPlayback = errors.New("多多影視目前沒有可直接播放的影片線路")
 
 type duoduoPlayEpisode struct {
 	Title string
@@ -332,6 +333,16 @@ func duoduoCleanYear(value string) string {
 	return value
 }
 
+// duoduoCastNames normalizes a vod_actor value (comma string or
+// list of names) into actor names.
+func duoduoCastNames(value any) []string {
+	var names []string
+	for _, entry := range duoduoStrings(value) {
+		names = append(names, splitSiteCastNames(entry)...)
+	}
+	return names
+}
+
 func duoduoDramaFromRow(row map[string]any) Drama {
 	id := firstNonEmpty(duoduoString(row["vod_id"]), duoduoString(row["id"]))
 	title := firstNonEmpty(duoduoString(row["vod_name"]), duoduoString(row["title"]), duoduoString(row["name"]))
@@ -359,12 +370,19 @@ func duoduoDramaFromRow(row map[string]any) Drama {
 		}
 		tags = append(tags, area)
 	}
+	// Site 主演 list (Chen 2026-12-21): vod_actor rides the shared
+	// 主演 tag so the detail cast row shows the site names when
+	// TMDB has no match — and in PR builds with no TMDB key at
+	// all. MacCMS rows carry it as a comma string or a list.
+	if tag := siteCastTag(duoduoCastNames(row["vod_actor"])); tag != "" {
+		tags = append(tags, tag)
+	}
 	episodeCount := duoduoEpisodeCountFromRow(row)
 	drama := Drama{
 		ID: providerDramaID(sourceDuoduo, id), Source: sourceDuoduo, SourceID: id,
 		Title: truncate(title, 512), Name: truncate(title, 512),
 		Desc: truncate(description, 12000), Intro: truncate(description, 12000),
-		Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates, ChannelName: "多多追劇",
+		Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates, ChannelName: "多多影視",
 		CategoryName: category,
 		Remark: truncate(remarks, 96), Score: duoduoString(row["vod_douban_score"]),
 		Heat: duoduoString(row["vod_hits"]), OnlineDate: year,
@@ -383,9 +401,147 @@ func htmlUnescapeDuoduo(value string) string {
 	return htmlstd.UnescapeString(value)
 }
 
+var (
+	duoduoBundleAssetPattern = regexp.MustCompile(`(?:src|href)=["']([^"']*assets/index-[A-Za-z0-9_-]+\.js)["']`)
+	duoduoWebSignPattern     = regexp.MustCompile(`web-sign["']?\s*[:=]\s*["']([A-Za-z0-9_-]{8,64})["']`)
+	duoduoWebSignVarPattern  = regexp.MustCompile(`["']web-sign["']\]\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*)`)
+	duoduoWebSignValue       = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+)
+
+func validDuoduoWebSign(sign string) bool {
+	return duoduoWebSignValue.MatchString(sign)
+}
+
+// duoduoExtractWebSign reads the sign from the public bundle. The
+// current bundle assigns it through a minified variable
+// (headers["web-sign"] = Me, with Me = "..." earlier), so both the
+// direct literal and the variable-indirect forms are accepted.
+func duoduoExtractWebSign(bundle string) (string, bool) {
+	if match := duoduoWebSignPattern.FindStringSubmatch(bundle); len(match) == 2 && validDuoduoWebSign(match[1]) {
+		return match[1], true
+	}
+	varMatch := duoduoWebSignVarPattern.FindStringSubmatch(bundle)
+	if len(varMatch) != 2 {
+		return "", false
+	}
+	assignPattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(varMatch[1]) + `\s*=\s*["']([A-Za-z0-9_-]{8,64})["']`)
+	match := assignPattern.FindStringSubmatch(bundle)
+	if len(match) != 2 || !validDuoduoWebSign(match[1]) {
+		return "", false
+	}
+	return match[1], true
+}
+
+func (d *Downloader) duoduoCurrentSign() string {
+	d.duoduoSignMu.Lock()
+	defer d.duoduoSignMu.Unlock()
+	if d.duoduoSign != "" {
+		return d.duoduoSign
+	}
+	return duoduoWebSign
+}
+
+// refreshDuoduoWebSign re-reads the current web-sign from the site's
+// public web bundle after the API rejects the bundled value with
+// HTTP 458. Only the allowlisted mirror hosts are consulted, the
+// extracted value must match the strict sign format, and attempts
+// are cooled down so a broken bundle is not refetched per request.
+func (d *Downloader) refreshDuoduoWebSign(ctx context.Context, current string) (string, bool) {
+	d.duoduoSignRefreshMu.Lock()
+	defer d.duoduoSignRefreshMu.Unlock()
+	if existing := d.duoduoCurrentSign(); existing != current {
+		return existing, true
+	}
+	if !d.duoduoSignRefreshAt.IsZero() && time.Since(d.duoduoSignRefreshAt) < 5*time.Minute {
+		return "", false
+	}
+	d.duoduoSignRefreshAt = time.Now()
+	for _, host := range duoduoAPIHosts {
+		if err := ctx.Err(); err != nil {
+			return "", false
+		}
+		base := "https://" + host
+		htmlBody, err := d.fetchDuoduoPublicText(ctx, base+"/", 1<<20)
+		if err != nil {
+			continue
+		}
+		match := duoduoBundleAssetPattern.FindStringSubmatch(htmlBody)
+		if len(match) != 2 {
+			continue
+		}
+		asset, err := url.Parse(match[1])
+		if err != nil {
+			continue
+		}
+		assetURL := (&url.URL{Scheme: "https", Host: host}).ResolveReference(asset)
+		if assetURL.Scheme != "https" || !strings.EqualFold(assetURL.Host, host) {
+			continue
+		}
+		bundle, err := d.fetchDuoduoPublicText(ctx, assetURL.String(), 16<<20)
+		if err != nil {
+			continue
+		}
+		sign, found := duoduoExtractWebSign(bundle)
+		if !found {
+			continue
+		}
+		if sign == current {
+			return "", false
+		}
+		d.duoduoSignMu.Lock()
+		d.duoduoSign = sign
+		d.duoduoSignMu.Unlock()
+		return sign, true
+	}
+	return "", false
+}
+
+func (d *Downloader) fetchDuoduoPublicText(ctx context.Context, address string, limit int64) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("User-Agent", userAgent)
+	request.Header.Set("Accept", "text/html,application/javascript,*/*")
+	response, err := d.doCatalogRequestWithTimeout(request, providerTimeout)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", fmt.Errorf("多多影視公開頁面 HTTP %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(body)) > limit {
+		return "", errors.New("多多影視公開頁面超過大小限制")
+	}
+	return string(body), nil
+}
+
+// fetchDuoduoAPI tries each mirror line in health order (remembering
+// the successful line) and, when every line rejects the web-sign
+// with HTTP 458, refreshes the sign from the public bundle and
+// retries the whole request exactly once.
 func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params url.Values) (map[string]any, string, error) {
+	sign := d.duoduoCurrentSign()
+	payload, base, rejected, err := d.fetchDuoduoAPIWithSign(ctx, route, params, sign)
+	if err == nil || !rejected {
+		return payload, base, err
+	}
+	refreshed, ok := d.refreshDuoduoWebSign(ctx, sign)
+	if !ok {
+		return nil, "", err
+	}
+	payload, base, _, err = d.fetchDuoduoAPIWithSign(ctx, route, params, refreshed)
+	return payload, base, err
+}
+
+func (d *Downloader) fetchDuoduoAPIWithSign(ctx context.Context, route string, params url.Values, sign string) (map[string]any, string, bool, error) {
 	if !strings.HasPrefix(route, "/api.php/web/") || strings.ContainsAny(route, "?#\x00\r\n") {
-		return nil, "", errors.New("多多追劇 API 路徑無效")
+		return nil, "", false, errors.New("多多影視 API 路徑無效")
 	}
 	hosts := append([]string(nil), duoduoAPIHosts...)
 	d.providerMu.Lock()
@@ -403,9 +559,10 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 	}
 	hosts = d.orderProviderHostNames(sourceDuoduo, "api", duoduoUniqueStrings(hosts))
 	var lastErr error
+	signRejected := false
 	for _, host := range duoduoUniqueStrings(hosts) {
 		if err := ctx.Err(); err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		base := "https://" + host
 		address := base + route
@@ -414,12 +571,12 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		request.Header.Set("User-Agent", userAgent)
 		request.Header.Set("Accept", "application/json")
 		request.Header.Set("X-Client", duoduoClientID)
-		request.Header.Set("web-sign", duoduoWebSign)
+		request.Header.Set("web-sign", sign)
 		request.Header.Set("Origin", base)
 		request.Header.Set("Referer", base+"/")
 		started := time.Now()
@@ -442,12 +599,21 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 			continue
 		}
 		if len(body) > 4<<20 {
-			lastErr = errors.New("多多追劇 API 回應超過大小限制")
+			lastErr = errors.New("多多影視 API 回應超過大小限制")
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
+		if response.StatusCode == 458 {
+			// The site rotates web-sign and answers a stale value with
+			// HTTP 458 on every mirror; switching lines cannot help, so
+			// stop and let the caller refresh the sign once.
+			signRejected = true
+			lastErr = errors.New("多多影視站方驗證已更新")
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
+			break
+		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			lastErr = fmt.Errorf("多多追劇 API HTTP %d", response.StatusCode)
+			lastErr = fmt.Errorf("多多影視 API HTTP %d", response.StatusCode)
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
@@ -455,17 +621,23 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 		decoder := json.NewDecoder(strings.NewReader(string(body)))
 		decoder.UseNumber()
 		if err := decoder.Decode(&payload); err != nil {
-			lastErr = fmt.Errorf("多多追劇 API JSON 格式錯誤：%w", err)
+			lastErr = fmt.Errorf("多多影視 API JSON 格式錯誤：%w", err)
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
+		if duoduoString(payload["code"]) == "458" {
+			signRejected = true
+			lastErr = errors.New("多多影視站方驗證已更新")
+			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
+			break
+		}
 		if duoduoString(payload["code"]) != "200" {
-			lastErr = fmt.Errorf("多多追劇 API：%s", firstNonEmpty(duoduoString(payload["msg"]), "回應失敗"))
+			lastErr = fmt.Errorf("多多影視 API：%s", firstNonEmpty(duoduoString(payload["msg"]), "回應失敗"))
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
 		if _, ok := payload["data"]; !ok {
-			lastErr = errors.New("多多追劇 API 缺少 data 欄位")
+			lastErr = errors.New("多多影視 API 缺少 data 欄位")
 			d.recordProviderEndpoint(sourceDuoduo, "api", address, time.Since(started), lastErr)
 			continue
 		}
@@ -476,12 +648,12 @@ func (d *Downloader) fetchDuoduoAPI(ctx context.Context, route string, params ur
 		}
 		d.providerHosts[sourceDuoduo] = base
 		d.providerMu.Unlock()
-		return payload, base, nil
+		return payload, base, false, nil
 	}
 	if lastErr == nil {
-		lastErr = errors.New("多多追劇目前沒有可用的 API 鏡像站")
+		lastErr = errors.New("多多影視目前沒有可用的 API 鏡像站")
 	}
-	return nil, "", fmt.Errorf("多多追劇連線失敗：%w", lastErr)
+	return nil, "", signRejected, fmt.Errorf("多多影視連線失敗：%w", lastErr)
 }
 
 func (d *Downloader) fetchDuoduoHomeData(ctx context.Context) (map[string]any, error) {
@@ -491,7 +663,7 @@ func (d *Downloader) fetchDuoduoHomeData(ctx context.Context) (map[string]any, e
 	}
 	data, ok := payload["data"].(map[string]any)
 	if !ok {
-		return nil, errors.New("多多追劇首頁沒有回傳有效資料")
+		return nil, errors.New("多多影視首頁沒有回傳有效資料")
 	}
 	return data, nil
 }
@@ -518,7 +690,7 @@ func (d *Downloader) fetchDuoduoCategories(ctx context.Context) ([]nativeCategor
 	}
 	categories := duoduoCategoriesFromHome(data)
 	if len(categories) == 0 {
-		return nil, errors.New("多多追劇目前沒有可用的影片分類")
+		return nil, errors.New("多多影視目前沒有可用的影片分類")
 	}
 	return categories, nil
 }
@@ -658,7 +830,7 @@ func (d *Downloader) fetchDuoduoCatalogPage(ctx context.Context, page int, categ
 
 func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, category, query string, filters map[string]string, requestedSort ...string) ([]Drama, bool, error) {
 	if page < 1 || page > 100000 || len(query) > 256 || category != "" && len(category) > 16 {
-		return nil, false, errors.New("多多追劇目錄查詢參數無效")
+		return nil, false, errors.New("多多影視目錄查詢參數無效")
 	}
 	sortValue := "hits"
 	if len(requestedSort) > 0 && strings.TrimSpace(requestedSort[0]) != "" {
@@ -667,7 +839,7 @@ func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, c
 	switch sortValue {
 	case "hits", "time", "score", "year":
 	default:
-		return nil, false, errors.New("多多追劇排序選項無效")
+		return nil, false, errors.New("多多影視排序選項無效")
 	}
 	var route string
 	params := url.Values{"page": {strconv.Itoa(page)}}
@@ -703,7 +875,7 @@ func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, c
 			// The upstream web API filters by type_name; type_id is only the
 			// identifier used by its category menu and is ignored by the filter.
 			if catalogCategoryName == "" {
-				return nil, false, errors.New("多多追劇分類名稱無效")
+				return nil, false, errors.New("多多影視分類名稱無效")
 			}
 			params.Set("type_name", catalogCategoryName)
 		}
@@ -749,7 +921,7 @@ func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, c
 
 func (d *Downloader) fetchDuoduoAggregate(ctx context.Context, sourceID string) ([]duoduoPlayLine, error) {
 	if !webProviderNumericID.MatchString(sourceID) {
-		return nil, errors.New("多多追劇影片 ID 無效")
+		return nil, errors.New("多多影視影片 ID 無效")
 	}
 	payload, _, err := d.fetchDuoduoAPI(ctx, "/api.php/web/internal/search_aggregate", url.Values{"vod_id": {sourceID}})
 	if err != nil {
@@ -760,7 +932,7 @@ func (d *Downloader) fetchDuoduoAggregate(ctx context.Context, sourceID string) 
 
 func (d *Downloader) fetchDuoduoDetailRow(ctx context.Context, sourceID string) (Drama, map[string]any, map[string]any, string, error) {
 	if !webProviderNumericID.MatchString(sourceID) {
-		return Drama{}, nil, nil, "", errors.New("多多追劇影片 ID 無效")
+		return Drama{}, nil, nil, "", errors.New("多多影視影片 ID 無效")
 	}
 	payload, base, err := d.fetchDuoduoAPI(ctx, "/api.php/web/vod/get_detail", url.Values{"vod_id": {sourceID}})
 	if err != nil {
@@ -768,12 +940,12 @@ func (d *Downloader) fetchDuoduoDetailRow(ctx context.Context, sourceID string) 
 	}
 	rows := duoduoRows(payload["data"])
 	if len(rows) == 0 {
-		return Drama{}, nil, nil, "", errors.New("多多追劇目前沒有回傳這部影片的詳情")
+		return Drama{}, nil, nil, "", errors.New("多多影視目前沒有回傳這部影片的詳情")
 	}
 	row := rows[0]
 	drama := duoduoDramaFromRow(row)
 	if drama.ID == "" || drama.SourceID != sourceID {
-		return Drama{}, nil, nil, "", errors.New("多多追劇詳情與查詢影片不符")
+		return Drama{}, nil, nil, "", errors.New("多多影視詳情與查詢影片不符")
 	}
 	return drama, row, payload, base, nil
 }
@@ -851,6 +1023,57 @@ orderedLines := append([]duoduoPlayLine(nil), lines...)
 sort.SliceStable(orderedLines, func(i, j int) bool {
 	return len(orderedLines[i].Episodes) > len(orderedLines[j].Episodes)
 })
+// Every line carries one entry for the same feature: one
+// chapter, the other lines ride as automatic-switch variants
+// instead of being dropped as naming variants.
+{
+var titles []string
+single := len(orderedLines) > 1
+for _, line := range orderedLines {
+direct := 0
+for _, episode := range line.Episodes {
+if duoduoDirectMediaURL(episode.URL) {
+direct++
+titles = append(titles, episode.Title)
+}
+}
+if direct != 1 {
+single = false
+break
+}
+}
+if single && providerSingleEntryLineTitles(titles) {
+var primary duoduoPlayEpisode
+for _, episode := range orderedLines[0].Episodes {
+if duoduoDirectMediaURL(episode.URL) {
+primary = episode
+break
+}
+}
+var variants []string
+seen := map[string]bool{primary.URL: true}
+for _, line := range orderedLines[1:] {
+for _, episode := range line.Episodes {
+if duoduoDirectMediaURL(episode.URL) && !seen[episode.URL] {
+seen[episode.URL] = true
+variants = append(variants, episode.URL)
+}
+}
+}
+title := strings.TrimSpace(primary.Title)
+if title == "" || gimyVersionOnlyLabel(title) {
+title = "正片"
+}
+return []Chapter{{
+ID: providerChapterID(sourceDuoduo, sourceID, "1"),
+Source: sourceDuoduo, Title: truncate(title, 128),
+CurrentEpisode: rawEpisode(1),
+VideoURL: primary.URL,
+Referer: base + "/",
+PlaybackVariants: duoduoUniqueStrings(variants),
+}}, 1
+}
+}
 var choices []*episodeChoice
 byIdentity := make(map[string]*episodeChoice)
 for lineIndex, line := range orderedLines {
@@ -1095,7 +1318,7 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 	source, sourceID, valid := splitProviderDramaID(task.DramaID)
 	prefix := providerChapterID(source, sourceID, "")
 	if !valid || source != sourceDuoduo || task.Chapter.Source != source || !strings.HasPrefix(task.Chapter.ID, prefix) {
-		return providerMedia{}, errors.New("多多追劇播放分集資訊無效，請重新整理詳情")
+		return providerMedia{}, errors.New("多多影視播放分集資訊無效，請重新整理詳情")
 	}
 	key := strings.TrimPrefix(task.Chapter.ID, prefix)
 	lineOrdinal := 0
@@ -1103,14 +1326,14 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 	if lineKey, episodeValue, found := strings.Cut(key, "-"); found {
 		parsedLine, parseErr := strconv.Atoi(lineKey)
 		if parseErr != nil || parsedLine < 1 || parsedLine > 1000 {
-			return providerMedia{}, errors.New("多多追劇播放線路編號無效")
+			return providerMedia{}, errors.New("多多影視播放線路編號無效")
 		}
 		lineOrdinal = parsedLine
 		episodeKey = episodeValue
 	}
 	episodeIndex, err := strconv.Atoi(episodeKey)
 	if err != nil || episodeIndex < 1 || episodeIndex > 100000 {
-		return providerMedia{}, errors.New("多多追劇播放集數無效")
+		return providerMedia{}, errors.New("多多影視播放集數無效")
 	}
 	// Keep Duoduo on the dedicated stream transport used by the 1.0.1 player.
 	// It pins media requests to HTTP/1.1 and retains the CDN/TLS fallback path;
@@ -1204,7 +1427,7 @@ func (d *Downloader) resolveDuoduoMedia(ctx context.Context, task Task) (provide
 		}
 	}
 	if len(options) == 0 {
-		return providerMedia{}, errors.New("多多追劇目前找不到這一集可直接播放的線路")
+		return providerMedia{}, errors.New("多多影視目前找不到這一集可直接播放的線路")
 	}
 	optionURLs := make([]string, 0, len(options))
 	for _, option := range options {

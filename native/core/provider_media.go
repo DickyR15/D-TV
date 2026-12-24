@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -36,14 +35,14 @@ func (d *Downloader) providerBaseURL(source string) string {
 		configured, fallback = d.cfg.HuangguoAIURL, huangguoAIBaseURL
 	case sourceHuangguoVideo:
 		configured, fallback = d.cfg.HuangguoVideoURL, huangguoVideoBaseURL
-	case sourceHuangdou:
-		configured, fallback = d.cfg.HuangdouURL, huangdouBaseURL
 	case sourceHongguo:
 		configured, fallback = d.cfg.HongguoURL, hongguoBaseURL
 	case sourceHuangju:
 		configured, fallback = d.cfg.HuangjuURL, huangjuBaseURL
 	case sourceYeguo:
 		configured, fallback = d.cfg.YeguoURL, yeguoBaseURL
+	case sourceJinguo:
+		fallback = jinguoBaseURL
 	case sourceDSD:
 		configured, fallback = d.cfg.DSDURL, dsdBaseURL
 	case sourceGuipian:
@@ -60,7 +59,39 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = jisuBaseURL
 	case sourceXYKK:
 		fallback = xykkBaseURL
-	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceNunuyy:
+		fallback = nunuyyBaseURL
+	case sourceDDYS:
+		fallback = ddysBaseURL
+	case sourceCZ:
+		fallback = czBaseURL
+	case sourcePPNix, sourceGimyAI, sourceMaple:
+		fallback = generalNewBaseURL(source)
+	case sourceJable:
+		fallback = jableBaseURL
+	case sourceAV123:
+		fallback = av123BaseURL
+	case source7MMTV:
+		fallback = sevenMMBaseURL
+	case sourceRou:
+		fallback = rouBaseURL
+	case sourceXMOREX:
+		fallback = xmorexBaseURL
+	case sourceSex8zy:
+		fallback = sex8zyBaseURLs[0]
+	case sourceGetAV:
+		fallback = getavBaseURL
+	case source5lxtv:
+		fallback = lxtvBaseURL
+	case sourceJavrate:
+		fallback = javrateBaseURL
+	case sourceHuaduys:
+		fallback = huaduysBaseURL
+	case sourceXO:
+		fallback = xoBaseURL
+	case sourceShise:
+		fallback = shiseBaseURL
+	case sourcePPP, sourceMadou:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
 		d.providerMu.Lock()
@@ -93,7 +124,11 @@ func providerSourceForURL(raw string) string {
 		return sourceHuangguoAI
 	case host == "huangguo.video":
 		return sourceHuangguoVideo
-	case isHuangdouHost(host):
+	case host == "ferncider.cc" || host == "onyxripple.cc" ||
+		host == "reeflumen.cc" || host == "niniharbor.top" ||
+		host == "halomeadow.top" || host == "larksummit.icu":
+		// Retired huangdou hosts resolve to the retired
+		// identity for old records only.
 		return sourceHuangdou
 	case host == "hongguoduanju.com" || host == "www.hongguoduanju.com":
 		return sourceHongguo
@@ -106,6 +141,9 @@ func providerSourceForURL(raw string) string {
 		return sourceYeguo
 	case host == "dsd.com.se" || host == "www.dsd.com.se":
 		return sourceDSD
+	case host == "jinguoduanju.app" || host == "www.jinguoduanju.app" ||
+		host == "play.jinguoduanju.app" || host == "jgdj.app" || host == "www.jgdj.app":
+		return sourceJinguo
 	case host == "jennyhow.com" || host == "www.jennyhow.com":
 		return sourceHanxiaoquan
 	case host == "heitaodj.com" || host == "www.heitaodj.com":
@@ -120,12 +158,10 @@ func providerSourceForURL(raw string) string {
 		return sourceJisu
 	case manifestSiteHost(sourceXYKK, host):
 		return sourceXYKK
+	case manifestSiteHost(sourceNunuyy, host):
+		return sourceNunuyy
 	case host == "www1.ikanbot.com" || host == "www.ikanbot.com" || host == "ikanbot.com" || strings.HasSuffix(host, ".ikanbot.com") || host == "admin-api.aikanbot.com":
 		return sourceIkanBot
-	case host == "supjav.blog" || strings.HasSuffix(host, ".supjav.blog") ||
-		host == "supjav.com" || strings.HasSuffix(host, ".supjav.com") ||
-		host == "lk1.supremejav.com":
-		return sourceSupJav
 	case host == "ppp.porn" || strings.HasSuffix(host, ".ppp.porn") || host == "cdnlab.live" || strings.HasSuffix(host, ".cdnlab.live"):
 		return sourcePPP
 	case host == "madou.club" || strings.HasSuffix(host, ".madou.club"):
@@ -139,6 +175,56 @@ func providerSourceForURL(raw string) string {
 		host == "missav.live" || host == "www.missav.live" ||
 		host == "missav123.com" || host == "www.missav123.com":
 		return sourceMissAV
+	case host == "ddys.io" || host == "www.ddys.io" || host == "dduanys.lol" || host == "dduanys.homes" || host == "dduanys.beauty":
+		return sourceDDYS
+	case host == "4kcz.com" || host == "www.4kcz.com":
+		return sourceCZ
+	case host == "jable.tv" || host == "www.jable.tv":
+		return sourceJable
+	case host == "ppnix.com" || host == "www.ppnix.com":
+		return sourcePPNix
+	case host == "lsjys11.com" || host == "www.lsjys11.com":
+		return sourceSA
+	case host == "ddmf.net" || host == "www.ddmf.net":
+		return sourceDDMF
+	case host == "haopianwang.com" || host == "www.haopianwang.com":
+		return sourceHaopian
+	case host == "juchangtv.cc" || host == "www.juchangtv.cc":
+		return sourceJuchangTV
+	case host == "gimyai.tw" || host == "www.gimyai.tw":
+		return sourceGimyAI
+	case host == "123kubo.net" || host == "www.123kubo.net":
+		return sourceKubo
+	case host == "8maple.st" || host == "www.8maple.st" || host == "play.8maple.st":
+		return sourceMaple
+	case host == "hsck123.25img.com" || host == "hsck123.26img.com":
+		return sourceHSck123
+	case host == "123av.com" || host == "www.123av.com":
+		return sourceAV123
+	case host == "7mmtv.sx" || host == "www.7mmtv.sx":
+		return source7MMTV
+	case host == "rou.video" || host == "www.rou.video":
+		return sourceRou
+	case host == "xmorex.com" || host == "www.xmorex.com" || host == "tw.xmorex.com":
+		return sourceXMOREX
+	case host == "sex8zy1.com" || host == "www.sex8zy1.com" || host == "sex8zy.com" || host == "www.sex8zy.com":
+		return sourceSex8zy
+	case host == "hsck.la" || host == "www.hsck.la":
+		return sourceHSck
+	case host == "getav.net" || host == "www.getav.net":
+		return sourceGetAV
+	case host == "5lxtv.com" || host == "www.5lxtv.com":
+		return source5lxtv
+	case host == "javrate.com" || host == "www.javrate.com":
+		return sourceJavrate
+	case host == "huaduys.org" || strings.HasSuffix(host, ".huaduys.org") ||
+		host == "huaduys.vip" || strings.HasSuffix(host, ".huaduys.vip") ||
+		host == "huaduys.com" || strings.HasSuffix(host, ".huaduys.com"):
+		return sourceHuaduys
+	case host == "xojav.tv" || host == "www.xojav.tv":
+		return sourceXO
+	case host == "shise.me" || strings.HasSuffix(host, ".shise.me"):
+		return sourceShise
 	default:
 		return ""
 	}
@@ -191,9 +277,10 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 		}
 		return d.orderProviderEndpoints(sourceHuangguoAI, "site", candidates)
 	}
-	if source == "" || source == sourceHuangju || source == sourceYeguo ||
-		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
-		source == sourceMadou || source == source91Porna {
+	if source == "" || source == sourceHuangju || source == sourceYeguo || source == sourceJinguo ||
+		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceNunuyy || source == sourcePPP ||
+		source == sourceMadou || source == sourceJable || isGeneralNewSource(source) ||
+		isNewRestrictedSource(source) {
 		return []string{raw}
 	}
 	d.providerMu.Lock()
@@ -245,6 +332,9 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceYeguo {
 		return d.resolveYeguoMedia(ctx, task)
 	}
+	if chapter.Source == sourceJinguo {
+		return d.resolveJinguoMedia(ctx, task)
+	}
 	if chapter.Source == sourceDSD {
 		return d.resolveDSDMedia(ctx, task)
 	}
@@ -263,13 +353,22 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if chapter.Source == sourceIkanBot {
 		return d.resolveIkanbotMedia(ctx, task)
 	}
-	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS || chapter.Source == sourceXYKK {
+	if chapter.Source == sourceFourKVM || chapter.Source == sourceKKYS || chapter.Source == sourceXYKK || chapter.Source == sourceNunuyy {
 		return d.resolveManifestMedia(ctx, task)
 	}
 	if chapter.Source == sourceChaoliu {
 		return d.resolveChaoliuMedia(ctx, task)
 	}
-	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou || chapter.Source == source91Porna {
+	if isGeneralNewSource(chapter.Source) {
+		return d.resolveGeneralNewMedia(ctx, task)
+	}
+	if chapter.Source == sourceJable {
+		return d.resolveJableMedia(ctx, task)
+	}
+	if isNewRestrictedSource(chapter.Source) {
+		return d.resolveNewSourceMedia(ctx, task)
+	}
+	if chapter.Source == sourcePPP || chapter.Source == sourceMadou {
 		return d.resolveAdultMedia(ctx, task)
 	}
 	if chapter.Source == sourceHongguo || strings.HasPrefix(chapter.VideoURL, "hongguo-cenc://") {
@@ -299,21 +398,6 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 		// Single-route source: a transient segment failure has no other
 		// route to fail over to, so retry segments in-stream (phase 11).
 		media.retryTransientSegments = true
-	}
-	if chapter.Source == sourceHuangdou {
-		_, sourceID, valid := splitProviderDramaID(task.DramaID)
-		if valid {
-			sequence, err := strconv.Atoi(chapter.EpisodeString(task.Index))
-			if err != nil || sequence < 1 {
-				return providerMedia{}, fmt.Errorf("黃豆集數無效")
-			}
-			client := newHuangdouAPIClient(d)
-			media, err = d.resolveHuangdouPlayback(ctx, client, sourceID, sequence)
-			if err != nil {
-				return providerMedia{}, err
-			}
-			media.Referer = client.host + "/home"
-		}
 	}
 	if chapter.Source == sourceHuangguoAI {
 		_, sourceID, valid := splitProviderDramaID(task.DramaID)

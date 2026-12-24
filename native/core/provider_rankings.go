@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -34,11 +33,6 @@ var rankingBoards = []rankingBoard{
 	{ID: "hongguo-real", Source: sourceHongguo, Name: "真人剧榜", Description: "红果真人剧热播榜；每日更新。", path: "hot-real-drama", upstreamKey: "real"},
 	{ID: "hongguo-comic", Source: sourceHongguo, Name: "漫剧榜", Description: "红果漫剧热播榜；每日更新。", path: "hot-comic-drama", upstreamKey: "comic"},
 	{ID: "hongguo-ai", Source: sourceHongguo, Name: "AI剧榜", Description: "红果 AI 剧热播榜；每日更新。", path: "hot-ai-drama", upstreamKey: "ai"},
-	{ID: "huangdou-all", Source: sourceHuangdou, Name: "总榜", Description: "黄豆短剧总榜，保留站点返回的顺序。", upstreamKey: "all"},
-	{ID: "huangdou-mogai", Source: sourceHuangdou, Name: "魔改榜", Description: "黄豆站点魔改榜。", upstreamKey: "mogai"},
-	{ID: "huangdou-search", Source: sourceHuangdou, Name: "搜尋榜", Description: "黃豆片源搜尋榜。", upstreamKey: "search"},
-	{ID: "huangdou-favorite", Source: sourceHuangdou, Name: "收藏榜", Description: "黄豆站点收藏榜。", upstreamKey: "favorite"},
-	{ID: "huangdou-finish", Source: sourceHuangdou, Name: "完结榜", Description: "黄豆站点完结榜。", upstreamKey: "finish"},
 	{ID: "huangguo-hot", Source: sourceHuangguoAI, Name: "热播榜", Description: "黄果站点热播 TOP 20；每日更新。", path: "hot"},
 	{ID: "huangguo-recommend", Source: sourceHuangguoAI, Name: "推荐榜", Description: "黄果站点推荐 TOP 20。", path: "recommend"},
 	{ID: "huangguo-potential", Source: sourceHuangguoAI, Name: "潜力榜", Description: "黄果站点潜力 TOP 20。", path: "potential"},
@@ -282,13 +276,6 @@ func (d *Downloader) fetchRankingPage(ctx context.Context, board rankingBoard, p
 	switch board.Source {
 	case sourceHongguo:
 		return d.fetchHongguoRankingPage(ctx, board, page)
-	case sourceHuangdou:
-		var decoded any
-		err := newHuangdouAPIClient(d).call(ctx, "/drama/rank", map[string]any{"tab": board.upstreamKey, "page": strconv.Itoa(page)}, &decoded)
-		if err != nil {
-			return rankingPage{}, err
-		}
-		return parseHuangdouRanking(decoded, page)
 	case sourceHuangguoAI:
 		if page != 1 {
 			return rankingPage{}, errors.New("該榜單只有一頁")
@@ -318,12 +305,17 @@ func (d *Downloader) fetchCatalogRankingPage(ctx context.Context, board rankingB
 	category := board.path
 	if board.Source == sourceYeguo && category == "recommend" {
 		category = ""
-		categories, err := d.fetchYeguoCategories(ctx)
+		groups, err := d.fetchYeguoFilterGroups(ctx)
 		if err == nil {
-			for _, item := range categories {
-				if strings.HasPrefix(item.ID, "recommend:") {
-					category = item.ID
-					break
+			for _, group := range groups {
+				if group.ID != "recommend" {
+					continue
+				}
+				for _, option := range group.Options {
+					if option.ID != "" {
+						category = "recommend:" + option.ID
+						break
+					}
 				}
 			}
 		}

@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -136,6 +136,7 @@ func TestDuoduoPosterUsesOfficialPlayPageRefererBeforeHomepage(t *testing.T) {
 		t.Fatalf("homepage Referer compatibility retry was lost: %+v", attempts)
 	}
 }
+
 type posterTestRoundTripper func(*http.Request) (*http.Response, error)
 
 func (roundTrip posterTestRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -739,6 +740,106 @@ func TestDuoduoMirrorFailoverAndPreferredHost(t *testing.T) {
 	}
 }
 
+func TestDuoduoSignRefreshAfter458(t *testing.T) {
+	const refreshedSign = "refreshed-sign-1234"
+	var apiCalls, bundleCalls int32
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch {
+		case request.URL.Path == "/api.php/web/index/home":
+			atomic.AddInt32(&apiCalls, 1)
+			if request.Header.Get("web-sign") != refreshedSign {
+				return sourceFixtureResponse(request, 458, `{"code":458,"msg":"LOGIN_USERNAME_EMPTY"}`), nil
+			}
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":200,"data":{"ok":true}}`), nil
+		case request.URL.Path == "/":
+			return sourceFixtureResponse(request, http.StatusOK,
+				`<script type="module" src="/assets/index-AbC123.js"></script>`), nil
+		case request.URL.Path == "/assets/index-AbC123.js":
+			atomic.AddInt32(&bundleCalls, 1)
+			return sourceFixtureResponse(request, http.StatusOK,
+				`Me = "`+refreshedSign+`"; e.headers["web-sign"] = Me;`), nil
+		default:
+			t.Fatalf("unexpected Duoduo request: %s", request.URL.String())
+			return nil, nil
+		}
+	})
+	if _, _, err := d.fetchDuoduoAPI(context.Background(), "/api.php/web/index/home", nil); err != nil {
+		t.Fatalf("458 sign refresh did not recover: %v", err)
+	}
+	if bundleCalls != 1 {
+		t.Fatalf("bundle fetched %d times, want 1", bundleCalls)
+	}
+	// The refreshed sign is cached: a second call must not refetch.
+	if _, _, err := d.fetchDuoduoAPI(context.Background(), "/api.php/web/index/home", nil); err != nil {
+		t.Fatalf("cached refreshed sign failed: %v", err)
+	}
+	if bundleCalls != 1 || apiCalls != 3 {
+		t.Fatalf("sign cache not reused: bundle=%d api=%d", bundleCalls, apiCalls)
+	}
+}
+
+func TestDuoduoSignRefreshFailureReportsFormally(t *testing.T) {
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasPrefix(request.URL.Path, "/api.php/"):
+			return sourceFixtureResponse(request, 458, `{"code":458,"msg":"LOGIN_USERNAME_EMPTY"}`), nil
+		case request.URL.Path == "/":
+			return sourceFixtureResponse(request, http.StatusOK,
+				`<script type="module" src="/assets/index-AbC123.js"></script>`), nil
+		case request.URL.Path == "/assets/index-AbC123.js":
+			// Invalid sign shape must be rejected, not adopted.
+			return sourceFixtureResponse(request, http.StatusOK,
+				`Me = "bad sign!"; e.headers["web-sign"] = Me;`), nil
+		default:
+			return sourceFixtureResponse(request, http.StatusNotFound, "nope"), nil
+		}
+	})
+	_, _, err := d.fetchDuoduoAPI(context.Background(), "/api.php/web/index/home", nil)
+	if err == nil || !strings.Contains(err.Error(), "站方驗證已更新") || strings.Contains(err.Error(), "458") {
+		t.Fatalf("refresh failure must report a friendly formal error, got %v", err)
+	}
+}
+
+func TestDuoduoWebSignFormatValidation(t *testing.T) {
+	for _, sign := range []string{"abcd1234", "ddtvf65f3a83d6d9ad6f", "a_b-c1234567"} {
+		if !validDuoduoWebSign(sign) {
+			t.Fatalf("valid sign rejected: %q", sign)
+		}
+	}
+	for _, sign := range []string{"", "short", "has space in it", "semi;colon123", strings.Repeat("a", 65)} {
+		if validDuoduoWebSign(sign) {
+			t.Fatalf("invalid sign accepted: %q", sign)
+		}
+	}
+	if sign, ok := duoduoExtractWebSign(`"web-sign":"direct-sign-123"`); !ok || sign != "direct-sign-123" {
+		t.Fatalf("direct sign extraction failed: %q %v", sign, ok)
+	}
+	if _, ok := duoduoExtractWebSign(`e.headers["web-sign"] = Me;`); ok {
+		t.Fatal("missing variable assignment must not extract a sign")
+	}
+}
+
+func TestDuoduoMirrorFailoverOnConnectionError(t *testing.T) {
+	var first, second int
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Host {
+		case duoduoAPIHosts[0]:
+			first++
+			return nil, fmt.Errorf("dial timeout")
+		case duoduoAPIHosts[1]:
+			second++
+			return sourceFixtureResponse(request, http.StatusOK, `{"code":200,"data":{"ok":true}}`), nil
+		default:
+			t.Fatalf("unexpected mirror host: %s", request.URL.Host)
+			return nil, nil
+		}
+	})
+	_, base, err := d.fetchDuoduoAPI(context.Background(), "/api.php/web/index/home", nil)
+	if err != nil || base != "https://"+duoduoAPIHosts[1] || first != 1 || second != 1 {
+		t.Fatalf("connection-error failover failed: base=%q first=%d second=%d err=%v", base, first, second, err)
+	}
+}
+
 func TestDuoduoDetailAndPlaybackMergesLinesIntoOneEpisodeList(t *testing.T) {
 	directA := "https://media.example.test/movie/index.m3u8"
 	directB := "https://backup.example.test/movie/index.mp4"
@@ -836,7 +937,6 @@ func TestDuoduoDetailDirectURLSurvivesAggregateEndpointFailure(t *testing.T) {
 		t.Fatalf("stored direct URL should resolve without aggregate API: media=%+v err=%v", media, err)
 	}
 }
-
 
 func TestDuoduoHomeFeaturedVideosAreIncludedOnFirstPage(t *testing.T) {
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
@@ -1018,7 +1118,6 @@ func TestDuoduoProviderBaseURLRemembersWorkingMirror(t *testing.T) {
 	}
 }
 
-
 func TestDuoduoCatalogPaginationUsesTypeNameAndStopsOnShortPage(t *testing.T) {
 	homeCalls := 0
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
@@ -1077,7 +1176,6 @@ func queryPageNumber(value string) int {
 	}
 	return page
 }
-
 
 func TestDuoduoMovieLanguagesRemainOneEpisode(t *testing.T) {
   chapters := []Chapter{
@@ -1138,7 +1236,6 @@ func TestMigrateNativeDramaRemovesObsoleteDuoduoCategory(t *testing.T) {
   }
 }
 
-
 func TestDuoduoMovieDetectionUsesExplicitRemarkOnlyWhenCategoryIsMissing(t *testing.T) {
   if !duoduoShouldCollapseMovie(Drama{}, map[string]any{
     "vod_remarks": "更新至HD",
@@ -1163,7 +1260,6 @@ func TestDuoduoMovieDetectionUsesExplicitRemarkOnlyWhenCategoryIsMissing(t *test
     t.Fatal("ordinary episodic update remark was mistaken for a movie")
   }
 }
-
 
 func TestDuoduoSynopsisRemovesHTMLMarkup(t *testing.T) {
 	cases := []struct {
@@ -1309,8 +1405,6 @@ func TestDuoduoDetailFallsBackToPlayableVerifiedSameSeasonAlias(t *testing.T) {
 		t.Fatalf("playable episode metadata was not updated from the fallback: %+v", drama)
 	}
 }
-
-
 
 func TestDuoduoAnimeCategoryFallbackEnablesPosterMatchingWhenRowsOmitTypeName(t *testing.T) {
 	row := map[string]any{

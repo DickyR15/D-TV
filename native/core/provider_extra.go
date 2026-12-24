@@ -2,15 +2,10 @@ package core
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -19,42 +14,38 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	htmlnet "golang.org/x/net/html"
 )
 
 const (
-	supjavBaseURL = "https://supjav.blog"
 	pppBaseURL = "https://ppp.porn"
 	madouBaseURL = "https://madou.club"
 	madouDashBaseURL = "https://dash.madou.club"
-	ninetyOneBaseURL = "https://91porna.com"
-	ninetyOneMobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 )
 
 var extraAdultCategories = map[string][]nativeCategory{
-	sourceSupJav: {{ID:"0",Name:"最新"},{ID:"uncensored",Name:"無碼"},{ID:"uncensored-leaked",Name:"無碼破解"},{ID:"censored",Name:"有碼"},{ID:"chinese",Name:"中文字幕"},{ID:"amateur",Name:"素人"}},
-	sourcePPP: {{ID:"new",Name:"最新上架"},{ID:"c-china",Name:"中國"},{ID:"c-japan",Name:"日本"},{ID:"c-taiwan",Name:"台灣"},{ID:"c-korea",Name:"韓國"},{ID:"c-hongkong",Name:"香港"},{ID:"c-se-asia",Name:"東南亞"},{ID:"c-amateur",Name:"素人自拍"},{ID:"c-cosplay",Name:"角色扮演"},{ID:"c-streamer",Name:"直播主"},{ID:"c-first-person-pov",Name:"第一人稱"},{ID:"c-china-av",Name:"中國成人影片"},{ID:"c-japan-producer",Name:"日本片商"}},
-	sourceMadou: {{ID:"麻豆传媒",Name:"madou"},{ID:"麻豆番外篇",Name:"麻豆番外篇"},{ID:"麻豆花絮",Name:"麻豆花絮"},{ID:"hongkongdoll",Name:"HongKongDoll"},{ID:"psychoporntw",Name:"PsychopornTW"},{ID:"91制片厂",Name:"91製片廠"},{ID:"果冻传媒",Name:"果凍傳媒"},{ID:"蜜桃影像",Name:"蜜桃影像"},{ID:"天美传媒",Name:"天美傳媒"},{ID:"皇家华人",Name:"皇家華人"},{ID:"兔子先生",Name:"兔子先生"},{ID:"星空无限传媒",Name:"星空無限傳媒"},{ID:"爱豆",Name:"愛豆"},{ID:"麻豆导演系列",Name:"麻豆導演系列"},{ID:"大象传媒",Name:"大象傳媒"},{ID:"猫爪影像",Name:"貓爪影像"},{ID:"精东影业",Name:"精東影業"},{ID:"杏吧",Name:"杏吧"},{ID:"乐播传媒",Name:"樂播傳媒"},{ID:"草莓",Name:"草莓"},{ID:"抖阴",Name:"抖陰"},{ID:"sa国际传媒",Name:"SA國際傳媒"},{ID:"起点传媒-性视界传媒",Name:"起點傳媒／性視界傳媒"},{ID:"大鸟十八",Name:"大鳥十八"},{ID:"小鹏奇啪行",Name:"小鵬奇啪行"},{ID:"女优淫娃培训营",Name:"女優培訓營"},{ID:"淫欲游戏王",Name:"淫慾遊戲王"},{ID:"女神羞羞研究所",Name:"女神羞羞研究所"},{ID:"突袭女优家",Name:"突襲女優家"},{ID:"情趣K歌房",Name:"情趣 K 歌房"},{ID:"kiss糖果屋",Name:"KISS 糖果屋"}},
-	source91Porna: {{ID:"play",Name:"正在播放"},{ID:"now_hot",Name:"目前最熱門"},{ID:"new_update",Name:"最近更新"},{ID:"original",Name:"91 原創"},{ID:"now_month_hot",Name:"本月最熱門"},{ID:"ten_minutes",Name:"10 分鐘以上"},{ID:"twenty_minutes",Name:"20 分鐘以上"},{ID:"now_month_collect",Name:"本月收藏"},{ID:"hd",Name:"高畫質"},{ID:"month_hot",Name:"上月最熱門"},{ID:"now_month_comment",Name:"本月討論"},{ID:"max_collect",Name:"收藏最多"}},
+	// ppp chips in Chen's #2993 order (2026-12-22): 最新上架/
+	// 熱門排行/中國AV/日本片商/素人自拍/中國/台灣/日本/東南亞/
+	// 韓國/香港. The 主題與衣著 subcategories after them live in
+	// 排序與篩選 only. 中國AV keeps the c-china-av listing ID
+	// (was 中國成人影片); 熱門排行 is the site's /pp1/hot/
+	// listing (see extraAdultCategoryPath).
+	sourcePPP: {{ID:"new",Name:"最新上架"},{ID:"popular",Name:"熱門排行"},{ID:"c-china-av",Name:"中國AV"},{ID:"c-japan-producer",Name:"日本片商"},{ID:"c-amateur",Name:"素人自拍"},{ID:"c-china",Name:"中國"},{ID:"c-taiwan",Name:"台灣"},{ID:"c-japan",Name:"日本"},{ID:"c-se-asia",Name:"東南亞"},{ID:"c-korea",Name:"韓國"},{ID:"c-hongkong",Name:"香港"},{ID:"c-cosplay",Name:"角色扮演"},{ID:"c-streamer",Name:"直播主"},{ID:"c-first-person-pov",Name:"第一人稱"}},
+	sourceMadou: {{ID:"麻豆传媒",Name:"麻豆傳媒"},{ID:"麻豆番外篇",Name:"麻豆番外篇"},{ID:"麻豆花絮",Name:"麻豆花絮"},{ID:"hongkongdoll",Name:"HongKongDoll"},{ID:"psychoporntw",Name:"PsychopornTW"},{ID:"91制片厂",Name:"91製片廠"},{ID:"果冻传媒",Name:"果凍傳媒"},{ID:"蜜桃影像",Name:"蜜桃影像"},{ID:"天美传媒",Name:"天美傳媒"},{ID:"皇家华人",Name:"皇家華人"},{ID:"兔子先生",Name:"兔子先生"},{ID:"星空无限传媒",Name:"星空無限傳媒"},{ID:"爱豆",Name:"愛豆"},{ID:"麻豆导演系列",Name:"麻豆導演系列"},{ID:"大象传媒",Name:"大象傳媒"},{ID:"猫爪影像",Name:"貓爪影像"},{ID:"精东影业",Name:"精東影業"},{ID:"杏吧",Name:"杏吧"},{ID:"乐播传媒",Name:"樂播傳媒"},{ID:"草莓",Name:"草莓"},{ID:"抖阴",Name:"抖陰"},{ID:"sa国际传媒",Name:"SA國際傳媒"},{ID:"起点传媒-性视界传媒",Name:"起點傳媒／性視界傳媒"},{ID:"大鸟十八",Name:"大鳥十八"},{ID:"小鹏奇啪行",Name:"小鵬奇啪行"},{ID:"女优淫娃培训营",Name:"女優培訓營"},{ID:"淫欲游戏王",Name:"淫慾遊戲王"},{ID:"女神羞羞研究所",Name:"女神羞羞研究所"},{ID:"突袭女优家",Name:"突襲女優家"},{ID:"情趣K歌房",Name:"情趣 K 歌房"},{ID:"kiss糖果屋",Name:"KISS 糖果屋"}},
 }
 
 func extraAdultBaseURL(source string) string {
 	switch canonicalProviderSource(source) {
-	case sourceSupJav: return supjavBaseURL
 	case sourcePPP: return pppBaseURL
 	case sourceMadou: return madouBaseURL
-	case source91Porna: return ninetyOneBaseURL
 	default: return ""
 	}
 }
 func extraAdultSourceName(source string) string {
 	switch canonicalProviderSource(source) {
-	case sourceSupJav: return "SupJav"
 	case sourcePPP: return "ppp"
 	case sourceMadou: return "madou"
-	case source91Porna: return "91porna"
 	default: return "進階片源"
 	}
 }
@@ -80,10 +71,23 @@ func extraAdultCategoryPath(source string, page int, category string) (string,er
 	source=canonicalProviderSource(source)
 	if page<1 || page>100000 || !extraAdultValidCategory(source,category) { return "",errors.New("進階片源分類或頁碼無效") }
 	switch source {
-	case sourceSupJav:
-		if category=="" { category="0" }; return fmt.Sprintf("/%s?page=%d",url.PathEscape(category),page),nil
 	case sourcePPP:
 		if category=="" || category=="new" { if page==1{return "/new/",nil};return fmt.Sprintf("/new/%d/",page),nil }
+		// 熱門排行： the site's hot listing is /pp1/hot/, not
+		// /popular/ — the provisional /popular/ route failed on
+		// Chen's device (目錄讀取失敗）. Pagination is the path
+		// shape /pp1/hot/<page>/, same as /new/<page>/ and the
+		// category listings: harvested 2026-12-22, the listing's
+		// own paginator links are /pp1/hot/2/ … /pp1/hot/1338/,
+		// and ?page=2 answers with page 1's exact items (the
+		// query is ignored), so the old ?page=N primary made
+		// 載入更多 re-fetch page 1 and dedup dropped every row.
+		if category == "popular" {
+			if page == 1 {
+				return "/pp1/hot/", nil
+			}
+			return fmt.Sprintf("/pp1/hot/%d/", page), nil
+		}
 		slug:=strings.TrimPrefix(category,"c-");if page==1{return "/categories/"+url.PathEscape(slug)+"/",nil};return fmt.Sprintf("/categories/%s/%d/",url.PathEscape(slug),page),nil
 	case sourceMadou:
 		if category=="" || category=="0" {
@@ -93,21 +97,25 @@ func extraAdultCategoryPath(source string, page int, category string) (string,er
 		path := "/category/" + url.PathEscape(category)
 		if page > 1 { path += fmt.Sprintf("/page/%d", page) }
 		return path, nil
-	case source91Porna:
-		if category==""||category=="new"{category="play"}
-		path := "/comic/index/video?category=" + url.QueryEscape(category)
-		if page > 1 { path += "&page=" + strconv.Itoa(page) }
-		return path, nil
 	}
 	return "",errors.New("不支援的進階片源")
+}
+
+// extraAdultCategoryPaths lists the routes to try for one catalog
+// load, primary first. Every listing keeps its single evidenced
+// route: ppp 熱門排行 formerly retried the ?page=N shape, but
+// that shape ignores the query and serves page 1 again, so a
+// retry could only splice duplicate rows into a later page.
+func extraAdultCategoryPaths(source string, page int, category string) ([]string, error) {
+	primary, err := extraAdultCategoryPath(source, page, category)
+	if err != nil {
+		return nil, err
+	}
+	return []string{primary}, nil
 }
 func extraAdultSearchPath(source string,page int,query string)(string,bool,error){
 	query=strings.TrimSpace(query);if query==""||len([]rune(query))>256||page<1||page>100000{return "",false,errors.New("搜尋條件無效")};q:=url.QueryEscape(query)
 	switch canonicalProviderSource(source){
-	case sourceSupJav:
-		p := "/search?keyword=" + q
-		if page > 1 { p += "&page=" + strconv.Itoa(page) }
-		return p, true, nil
 	case sourcePPP:
 		p := "/search/?q=" + q
 		if page > 1 { p += "&page=" + strconv.Itoa(page) }
@@ -115,10 +123,6 @@ func extraAdultSearchPath(source string,page int,query string)(string,bool,error
 	case sourceMadou:
 		if page == 1 { return "/?s=" + q, true, nil }
 		return fmt.Sprintf("/page/%d/?s=%s", page, q), true, nil
-	case source91Porna:
-		p := "/comic/index/search?keyword=" + q
-		if page > 1 { p += "&page=" + strconv.Itoa(page) }
-		return p, true, nil
 	};return "",false,errors.New("不支援的進階片源搜尋")
 }
 func extraAdultNormalizeID(source,raw string)string{
@@ -132,44 +136,33 @@ func extraAdultNormalizeID(source,raw string)string{
 			raw=parsed.Path
 		}else if parsed.IsAbs(){
 			raw=parsed.EscapedPath()
-			if source==source91Porna&&parsed.RawQuery!=""{raw+="?"+parsed.RawQuery}
 		}
 	}
 	raw=strings.TrimLeft(raw,"/")
 	switch source{
-	case sourceSupJav:if strings.HasPrefix(raw,"video.php?slug="){return raw};return strings.TrimRight(raw,"/")
 	case sourcePPP:return strings.Trim(strings.TrimPrefix(raw,"v/"),"/")
 	case sourceMadou:return strings.TrimRight(raw,"/")
-	case source91Porna:if parsed,err:=url.Parse(raw);err==nil&&strings.Contains(raw,"video_key="){return parsed.Query().Get("video_key")};return raw
 	};return ""
 }
 func extraAdultValidID(source,id string)bool{
 	switch canonicalProviderSource(source){
-	case sourceSupJav:return regexp.MustCompile("^(video/[A-Za-z0-9._-]{1,180}|video\\.php\\?slug=[A-Za-z0-9._-]{1,180})$").MatchString(id)
 	case sourcePPP:return regexp.MustCompile("^[a-z0-9]{1,100}$").MatchString(id)
 	case sourceMadou:return regexp.MustCompile("^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{0,180}(\\.html)?$").MatchString(id)
-	case source91Porna:return regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$").MatchString(id)
 	};return false
 }
 func extraAdultDetailURL(source,id string)string{
 	if !extraAdultValidID(source,id){return ""};base:=extraAdultBaseURL(source)
 	switch canonicalProviderSource(source){
-	case sourceSupJav:if strings.HasPrefix(id,"video.php?")||strings.HasPrefix(id,"video/"){return base+"/"+id};return base+"/video/"+id
 	case sourcePPP:return base+"/v/"+url.PathEscape(id)+"/"
 	case sourceMadou:return base+"/"+url.PathEscape(id)
-	case source91Porna:return base+"/comic/index/detail?video_key="+url.QueryEscape(id)
 	};return ""
 }
 func extraAdultDetailURLs(source,id string)[]string {
 	primary:=extraAdultDetailURL(source,id)
 	if primary=="" { return nil }
-	if canonicalProviderSource(source)!=source91Porna { return []string{primary} }
-	legacy:=extraAdultBaseURL(source)+"/comic/index/avdetail?video_key="+url.QueryEscape(id)
-	if legacy==primary { return []string{primary} }
-	return []string{primary,legacy}
+	return []string{primary}
 }
 func extraAdultUserAgent(source string) string {
-	if canonicalProviderSource(source)==source91Porna { return ninetyOneMobileUserAgent }
 	return adultUserAgent
 }
 func extraAdultFetch(ctx context.Context,d *Downloader,source,address,referer string)(string,string,error){
@@ -179,7 +172,7 @@ func extraAdultFetch(ctx context.Context,d *Downloader,source,address,referer st
 func extraAdultFetchWithUserAgent(ctx context.Context,d *Downloader,source,address,referer,agent string)(string,string,error){
 	source = canonicalProviderSource(source)
 	if strings.TrimSpace(agent)=="" { agent=adultUserAgent }
-	if source == source91Porna || source == sourcePPP {
+	if source == sourcePPP {
 		ctx = context.WithValue(ctx, nativeRPZFallbackKey{}, true)
 	}
 	ctx=context.WithValue(ctx,providerTextUserAgentKey{},agent);rs:=&playbackResponseURLs{};ctx=context.WithValue(ctx,playbackResponseURLsKey{},rs)
@@ -190,25 +183,34 @@ func extraAdultFetchWithUserAgent(ctx context.Context,d *Downloader,source,addre
 func extraAdultSegments(body,source string)[]string{
 	var re *regexp.Regexp
 	switch source{
-	case sourceSupJav:re=regexp.MustCompile("(?i)<div\\b[^>]*class=['\\x22]box-item['\\x22][^>]*>")
 	case sourcePPP:re=regexp.MustCompile("(?i)<div\\b[^>]*class=['\\x22][^'\\x22]*item\\s+card-video[^'\\x22]*['\\x22][^>]*>")
 	case sourceMadou:re=regexp.MustCompile("(?i)<article\\b[^>]*class=['\\x22][^'\\x22]*excerpt[^'\\x22]*['\\x22][^>]*>")
-	case source91Porna:re=regexp.MustCompile("(?i)<div\\b[^>]*class=['\\x22]video-item['\\x22][^>]*>")
 	default:return nil}
 	starts:=re.FindAllStringIndex(body,-1);out:=make([]string,0,len(starts))
 	for i,x:=range starts{end:=len(body);if i+1<len(starts){end=starts[i+1][0]}else if end>x[0]+6000{end=x[0]+6000};out=append(out,body[x[0]:end])};return out
 }
 func extraAdultHasNextPage(body, baseURL string, currentPage int, source string) bool {
+	more, _ := extraAdultNextPageEvidence(body, baseURL, currentPage, source)
+	return more
+}
+
+// extraAdultNextPageEvidence also reports whether the page carried
+// paginator evidence for this listing at all (a numbered page link
+// or a next link). When it did, the paginator decides 到底： a
+// full last page must not force one more load-more round just
+// because it filled the page size.
+func extraAdultNextPageEvidence(body, baseURL string, currentPage int, source string) (bool, bool) {
 	base, err := url.Parse(baseURL)
 	if err != nil || base.Hostname() == "" || currentPage < 1 {
-		return false
+		return false, false
 	}
 	doc, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
-		return false
+		return false, false
 	}
+	evidenced := false
 	pagePathPatterns := map[string]*regexp.Regexp{
-		sourcePPP: regexp.MustCompile("(?i)/(?:new|categories/[^/]+)/([0-9]+)/?$"),
+		sourcePPP:   regexp.MustCompile("(?i)/(?:new|pp1/hot|categories/[^/]+)/([0-9]+)/?$"),
 		sourceMadou: regexp.MustCompile("(?i)/(?:page|category/[^/]+/page)/([0-9]+)/?$"),
 	}
 	for _, anchor := range providerHTMLNodes(doc, func(n *htmlnet.Node) bool {
@@ -239,8 +241,9 @@ func extraAdultHasNextPage(body, baseURL string, currentPage int, source string)
 			}
 		}
 		if nextPage > 0 {
+			evidenced = true
 			if nextPage > currentPage {
-				return true
+				return true, true
 			}
 			continue
 		}
@@ -258,80 +261,11 @@ func extraAdultHasNextPage(body, baseURL string, currentPage int, source string)
 			strings.Contains(label, "下页") ||
 			strings.Contains(label, "下頁") ||
 			label == "»" || label == "›" || label == "→" {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, evidenced
 }
-
-// extraAdult91PornaDetailLink normalizes both relative and absolute
-// links returned by the live catalogue. The old selector only matched
-// href="/comic/index/detail?..."; absolute hrefs (and //host/... links) were
-// silently dropped, leaving stale cached video_key values to be diagnosed.
-func extraAdult91PornaDetailLink(raw, base string) (string, bool) {
-	raw = strings.TrimSpace(html.UnescapeString(raw))
-	if raw == "" || strings.ContainsAny(raw, "\r\n\x00") {
-		return "", false
-	}
-	baseURL, err := url.Parse(strings.TrimSpace(base))
-	if err != nil || baseURL.Scheme != "https" ||
-		(baseURL.Hostname() != "91porna.com" && baseURL.Hostname() != "www.91porna.com") {
-		return "", false
-	}
-	reference, err := url.Parse(raw)
-	if err != nil || reference.User != nil {
-		return "", false
-	}
-	target := baseURL.ResolveReference(reference)
-	if target.Scheme != "https" || target.User != nil ||
-		(target.Hostname() != "91porna.com" && target.Hostname() != "www.91porna.com") {
-		return "", false
-	}
-	if target.Path != "/comic/index/detail" && target.Path != "/comic/index/avdetail" {
-		return "", false
-	}
-	id := strings.TrimSpace(target.Query().Get("video_key"))
-	if !extraAdultValidID(source91Porna, id) {
-		return "", false
-	}
-	return id, true
-}
-
-// extraAdult91PornaDetailPageError avoids treating a 200 challenge/login shell
-// or a redirect to a different page as a valid detail result. It also makes a
-// route fallback meaningful: a failed /detail candidate can be followed by
-// /avdetail, rather than stopping on the first non-empty HTTP response.
-func extraAdult91PornaDetailPageError(id, body, page string) error {
-	parsed, err := url.Parse(strings.TrimSpace(page))
-	if err != nil || parsed.Scheme != "https" ||
-		(parsed.Hostname() != "91porna.com" && parsed.Hostname() != "www.91porna.com") ||
-		(parsed.Path != "/comic/index/detail" && parsed.Path != "/comic/index/avdetail") ||
-		parsed.Query().Get("video_key") != id {
-		return errors.New("91Porna 詳情頁網址與作品 video_key 不相符")
-	}
-	lower := strings.ToLower(body)
-	for _, marker := range []string{
-		"just a moment", "cf-chl-", "challenge-platform",
-		"checking your browser", "access denied", "video not found",
-		"video has been removed", "該影片已刪除", "影片不存在",
-		"視頻不存在", "视频不存在",
-	} {
-		if strings.Contains(lower, strings.ToLower(marker)) {
-			return fmt.Errorf("91Porna 詳情頁回傳驗證頁或作品不存在訊息：%s", marker)
-		}
-	}
-	hasDetailMarker := strings.Contains(lower, "<h1") ||
-		strings.Contains(lower, "<title") ||
-		strings.Contains(lower, "og:title") ||
-		strings.Contains(lower, "data-video") ||
-		strings.Contains(lower, "embed_play.js") ||
-		strings.Contains(lower, "/comic/index/embed")
-	if !hasDetailMarker {
-		return errors.New("91Porna 回應不是可辨識的作品詳情頁")
-	}
-	return nil
-}
-
 
 func extraAdultCardCoverCandidates(source, chunk, base, primary string) []string {
 	candidates := adultImageCandidates(chunk, base, source)
@@ -360,8 +294,6 @@ func extraAdultDetailCoverCandidates(body, base, source string) []string {
 func extraAdultParseCard(source,chunk,base string)(Drama,bool){
 	var id,title,cover,remark string
 	switch source{
-	case sourceSupJav:
-		m:=regexp.MustCompile("(?is)href=['\\x22]([^'\\x22]*(?:video/|video\\.php\\?slug=)[^'\\x22]*)['\\x22]").FindStringSubmatch(chunk);if len(m)<2{return Drama{},false};id=extraAdultNormalizeID(source,m[1]);img:=regexp.MustCompile("(?is)<img\\b[^>]*>").FindString(chunk);if img!=""{cover=adultAttribute(img,"src");if cover==""{cover=adultAttribute(img,"data-src")};title=adultAttribute(img,"alt")};if m:=regexp.MustCompile("(?is)<div\\b[^>]*class=['\\x22]detail['\\x22][^>]*>(.*?)</div>").FindStringSubmatch(chunk);len(m)>1{title=adultClean(m[1])}
 	case sourcePPP:
 		m:=regexp.MustCompile("(?i)/v/([a-z0-9]{1,100})/").FindStringSubmatch(chunk);if len(m)<2{return Drama{},false};id=m[1];img:=regexp.MustCompile("(?is)<img\\b[^>]*>").FindString(chunk);if img!=""{cover=adultAttribute(img,"data-src");if cover==""{cover=adultAttribute(img,"src")};title=adultAttribute(img,"alt")};if m:=regexp.MustCompile("(?is)card-video__duration[^>]*>([^<]+)<").FindStringSubmatch(chunk);len(m)>1{remark=adultClean(m[1])}
 	case sourceMadou:
@@ -387,26 +319,6 @@ func extraAdultParseCard(source,chunk,base string)(Drama,bool){
 		if match := regexp.MustCompile("(?is)<h2\\b[^>]*>(.*?)</h2>").FindStringSubmatch(chunk); len(match) > 1 {
 			title = adultClean(match[1])
 		}
-	case source91Porna:
-		for _, anchor := range adultAnchorPattern.FindAllStringSubmatch(chunk, -1) {
-			if len(anchor) < 3 { continue }
-			href := adultAttribute("<a "+anchor[1]+">", "href")
-			if candidate, ok := extraAdult91PornaDetailLink(href, base); ok {
-				id = candidate
-				break
-			}
-		}
-		if id == "" { return Drama{}, false }
-		img := regexp.MustCompile("(?is)<img\\b[^>]*>").FindString(chunk)
-		if img != "" {
-			cover = adultAttribute(img, "data-src")
-			if cover == "" { cover = adultAttribute(img, "data-original") }
-			if cover == "" { cover = adultAttribute(img, "src") }
-			title = adultAttribute(img, "alt")
-		}
-		if m := regexp.MustCompile("(?i)([0-9]{1,3}:[0-9]{2})").FindStringSubmatch(chunk); len(m) > 1 {
-			remark = m[1]
-		}
 	}
 	if !extraAdultValidID(source,id){return Drama{},false}
 	title=adultClean(title);if title==""{title=id}
@@ -421,68 +333,92 @@ func (d *Downloader) fetchExtraAdultCatalog(ctx context.Context, source string, 
 		return nil, false, errors.New("進階片源目錄條件無效")
 	}
 	base := extraAdultBaseURL(source)
-	var address string
+	var paths []string
 	if strings.TrimSpace(query) != "" {
 		path, _, err := extraAdultSearchPath(source, page, query)
 		if err != nil { return nil, false, err }
-		address = base + path
+		paths = []string{path}
 	} else {
-		path, err := extraAdultCategoryPath(source, page, category)
+		var err error
+		paths, err = extraAdultCategoryPaths(source, page, category)
 		if err != nil { return nil, false, err }
-		address = base + path
 	}
-	body, _, err := extraAdultFetch(ctx, d, source, address, base+"/")
-	if err != nil {
-		return nil, false, fmt.Errorf("%s 目錄讀取失敗：%w", extraAdultSourceName(source), err)
+	// A successful empty reply outranks a retry error: the last
+	// page of a listing is legitimately empty, not a read
+	// failure.
+	var lastErr error
+	sawEmpty := false
+	for index, path := range paths {
+		body, _, err := extraAdultFetch(ctx, d, source, base+path, base+"/")
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			lastErr = fmt.Errorf("%s 目錄讀取失敗：%w", extraAdultSourceName(source), err)
+			continue
+		}
+		items := make([]Drama, 0, 40)
+		seen := map[string]bool{}
+		for _, block := range extraAdultSegments(body, source) {
+			item, ok := extraAdultParseCard(source, block, base)
+			if !ok || seen[item.ID] { continue }
+			seen[item.ID] = true
+			items = append(items, item)
+			if len(items) >= 100 { break }
+		}
+		if len(items) == 0 && index+1 < len(paths) {
+			sawEmpty = true
+			continue
+		}
+		limit := 20
+		if source == sourcePPP || source == sourceMadou {
+			limit = 12
+		}
+		more, evidenced := extraAdultNextPageEvidence(body, base, page, source)
+		if source == sourcePPP && evidenced {
+			// The site's own paginator decides: a full last
+			// page （熱門排行 /pp1/hot/<last>/ links only to
+			// earlier pages) is 到底， not another load-more.
+		} else if len(items) >= limit {
+			more = true
+		}
+		if len(items) == 0 {
+			more = false
+		}
+		return items, more, nil
 	}
-	items := make([]Drama, 0, 40)
-	seen := map[string]bool{}
-	for _, block := range extraAdultSegments(body, source) {
-		item, ok := extraAdultParseCard(source, block, base)
-		if !ok || seen[item.ID] { continue }
-		seen[item.ID] = true
-		items = append(items, item)
-		if len(items) >= 100 { break }
+	if sawEmpty {
+		return nil, false, nil
 	}
-	limit := 20
-	if source == sourcePPP || source == sourceMadou { limit = 12 }
-	if source == source91Porna { limit = 10 }
-	more := extraAdultHasNextPage(body, base, page, source) || len(items) >= limit
-	return items, more, nil
+	return nil, false, lastErr
 }
-// extraAdultMobileScanRequired detects the current 91Porna desktop detail
-// template, which exposes a phone-browser QR handoff instead of a web player.
-func extraAdultMobileScanRequired(body string) bool {
-	plain := adultClean(body)
-	return strings.Contains(plain, "手機瀏覽器") &&
-		(strings.Contains(plain, "掃碼觀看") || strings.Contains(plain, "扫码观看"))
-}
-
 func extraAdultTitle(body,fallback string)string{
-	t:=adultClean(adultMetaValue(body,"og:title"));if t==""{t=adultClean(adultMetaValue(body,"twitter:title"))};if t==""{if m:=regexp.MustCompile("(?is)<h1\\b[^>]*>(.*?)</h1>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{if m:=regexp.MustCompile("(?is)<title\\b[^>]*>(.*?)</title>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{t=fallback};t=regexp.MustCompile("(?i)\\s*[-|]\\s*(?:SupJav|PPP\\.Porn|麻豆.*|91porna|91視頻).*$").ReplaceAllString(t,"");return strings.TrimSpace(t)
+	t:=adultClean(adultMetaValue(body,"og:title"));if t==""{t=adultClean(adultMetaValue(body,"twitter:title"))};if t==""{if m:=regexp.MustCompile("(?is)<h1\\b[^>]*>(.*?)</h1>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{if m:=regexp.MustCompile("(?is)<title\\b[^>]*>(.*?)</title>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{t=fallback};t=regexp.MustCompile("(?i)\\s*[-|]\\s*(?:PPP\\.Porn|麻豆.*).*$").ReplaceAllString(t,"");return strings.TrimSpace(t)
 }
 func (d *Downloader) fetchExtraAdultDetail(ctx context.Context,source,id string)(Drama,[]Chapter,error){
 	source=canonicalProviderSource(source);if !extraAdultValidID(source,id){return Drama{},nil,errors.New("作品識別碼無效")};base:=extraAdultBaseURL(source)
 	var body,final string
 	var e error
 	for _,address:=range extraAdultDetailURLs(source,id) {
-		body,final,e=extraAdultFetch(ctx,d,source,address,base+"/")
-		if e == nil && source == source91Porna {
-			if validationErr := extraAdult91PornaDetailPageError(id, body, final); validationErr != nil {
-				e = validationErr
-			}
-		}
+		referer:=base+"/"
+		if parsed,parseErr:=url.Parse(address);parseErr==nil&&parsed.Host!=""{referer=parsed.Scheme+"://"+parsed.Host+"/"}
+		body,final,e=extraAdultFetch(ctx,d,source,address,referer)
 		if e==nil { break }
 		if ctx.Err()!=nil { return Drama{},nil,ctx.Err() }
 	}
 	if e!=nil{return Drama{},nil,fmt.Errorf("%s 作品詳情讀取失敗：%w",extraAdultSourceName(source),e)}
 	title:=extraAdultTitle(body,id);desc:=adultClean(adultMetaValue(body,"description"))
-	if source==source91Porna && extraAdultMobileScanRequired(body) {
-		const note = "網站頁面顯示手機掃碼入口；D-TV 會另外解析作品嵌入播放器，若頁面沒有提供可用串流才會無法播放。"
-		if desc!="" { desc += "\n\n" }
-		desc += note
-	}
 	coverCandidates:=extraAdultDetailCoverCandidates(body,base,source)
+	// madou/ppp detail poster identity (Chen 2026-12-23 madou:
+	// catalog poster normal, detail poster became another
+	// work's): bound artwork only — og:image / twitter:image /
+	// own video poster from the rail-stripped body; the scored
+	// whole-page fallback harvested related-rail posters and,
+	// as a strict poster-bound source, replaced the catalog
+	// poster with the wrong work's.
+	if source==sourceMadou||source==sourcePPP {
+		coverCandidates=boundDetailCoverCandidates(body,xmorexStripAsideSections(xmorexStripRecommendationSections(body)),base)
+	}
 	cover:=""
 	if len(coverCandidates)>0{cover=coverCandidates[0]}
 	drama:=Drama{ID:providerDramaID(source,id),Source:source,SourceID:id,Title:truncate(title,512),Name:truncate(title,512),Desc:truncate(desc,12000),Intro:truncate(desc,12000),Cover:cover,CoverURL:cover,CoverCandidates:nativeCoverBackupAddresses(coverCandidates),ChannelName:extraAdultSourceName(source),CategoryName:extraAdultSourceName(source),TotalEpisode:1,EpisodeCount:1}
@@ -504,7 +440,7 @@ func extraAdultFrames(page, body, source string) []string {
 }
 
 func extraAdultFrame(page, body string) string {
-	// Keep this helper provider-neutral: Madou and SupJav have their own
+	// Keep this helper provider-neutral: Madou has its own
 	// stricter host validation immediately after extracting the iframe URL.
 	pattern := regexp.MustCompile("(?is)<iframe\\b[^>]*\\bsrc\\s*=\\s*(?:['\\x22]([^'\\x22]+)['\\x22]|([^\\s>]+))")
 	match := pattern.FindStringSubmatch(body)
@@ -838,556 +774,6 @@ func (d *Downloader) resolveExtraAdultPPPStream(ctx context.Context, body, page 
 	return routes[0].URL, routes[0].Referer, nil
 }
 
-
-func extraAdult91PornaEmbedCandidates(id, page, body string) []string {
-	base, err := url.Parse(strings.TrimSpace(page))
-	if err != nil || base.Scheme != "https" ||
-		(base.Hostname() != "91porna.com" && base.Hostname() != "www.91porna.com") ||
-		!extraAdultValidID(source91Porna, id) {
-		return nil
-	}
-	seen := map[string]bool{}
-	var result []string
-	add := func(raw string) {
-		value := normalize91PornaEmbedURL(raw, base)
-		if value != "" && !seen[value] {
-			seen[value] = true
-			result = append(result, value)
-		}
-	}
-	// Current detail pages are keyed by video_key. Prefer the matching embed
-	// route, then keep the older id parameter as a compatibility fallback.
-	add(ninetyOneBaseURL + "/comic/index/embed?video_key=" + url.QueryEscape(id))
-	add(ninetyOneBaseURL + "/comic/index/embed?id=" + url.QueryEscape(id))
-	if document, parseErr := htmlnet.Parse(strings.NewReader(body)); parseErr == nil {
-		for _, node := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
-			return node.Type == htmlnet.ElementNode && node.Data == "iframe"
-		}) {
-			for _, attribute := range []string{"src", "data-src"} {
-				if raw := strings.TrimSpace(providerHTMLAttr(node, attribute)); raw != "" {
-					add(raw)
-				}
-			}
-		}
-	}
-	_, embeddedURL := extraAdult91PornaPlayParams(body)
-	if embeddedURL != "" {
-		add(embeddedURL)
-	}
-	return result
-}
-
-func extraAdult91PornaImageFallback(body, page string) string {
-	if img, _ := extraAdult91PornaPlayParams(body); strings.TrimSpace(img) != "" {
-		return strings.TrimSpace(img)
-	}
-	candidates := []string{
-		adultMetaValue(body, "og:image"),
-		adultMetaValue(body, "twitter:image"),
-	}
-	if document, err := htmlnet.Parse(strings.NewReader(body)); err == nil {
-		for _, node := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
-			if node.Type != htmlnet.ElementNode {
-				return false
-			}
-			if node.Data == "video" {
-				return providerHTMLAttr(node, "poster") != ""
-			}
-			return node.Data == "img" &&
-				(providerHTMLClass(node, "cover") || providerHTMLClass(node, "poster") ||
-					providerHTMLClass(node, "thumb") || providerHTMLClass(node, "video-cover"))
-		}) {
-			attributes := []string{"poster", "data-original", "data-src", "data-lazy-src", "src"}
-			for _, attribute := range attributes {
-				if raw := strings.TrimSpace(providerHTMLAttr(node, attribute)); raw != "" {
-					candidates = append(candidates, raw)
-				}
-			}
-		}
-	}
-	for _, raw := range candidates {
-		raw = strings.TrimSpace(html.UnescapeString(raw))
-		if raw == "" || strings.ContainsAny(raw, "\r\n\x00") {
-			continue
-		}
-		if parsed, err := url.Parse(raw); err == nil {
-			if !parsed.IsAbs() {
-				if base, baseErr := url.Parse(page); baseErr == nil {
-					parsed = base.ResolveReference(parsed)
-				}
-			}
-			if parsed.Hostname() == "" || (strings.EqualFold(parsed.Hostname(), "91porna.com") || strings.EqualFold(parsed.Hostname(), "www.91porna.com")) {
-				value := strings.TrimLeft(parsed.EscapedPath(), "/")
-				if value != "" && len(value) <= 2048 {
-					return value
-				}
-			}
-		}
-		if len(raw) <= 2048 {
-			return raw
-		}
-	}
-	return ""
-}
-
-// extraAdult91PornaPlayScriptURL prefers the exact script src emitted by the
-// embed page. Rebuilding only img/u used to drop additional signed arguments
-// and could also call the wrong path when the site moved embed_play.js.
-func extraAdult91PornaPlayScriptURL(body, page string) (string, error) {
-	normalize := func(value string) string {
-		return strings.NewReplacer(
-			"\\/", "/",
-			"\\u002F", "/",
-			"\\u0026", "&",
-			"\\u003D", "=",
-			"&amp;", "&",
-			"\\\"", "\"",
-		).Replace(html.UnescapeString(value))
-	}
-	base, err := url.Parse(strings.TrimSpace(page))
-	if err != nil || base.Scheme != "https" ||
-		(base.Hostname() != "91porna.com" && base.Hostname() != "www.91porna.com") ||
-		base.User != nil {
-		return "", errors.New("91Porna 嵌入頁網址無效")
-	}
-
-	imgFallback, uFallback := extraAdult91PornaPlayParams(body)
-	imgFallback = strings.TrimSpace(imgFallback)
-	if decoded, decodeErr := url.QueryUnescape(imgFallback); decodeErr == nil && decoded != "" {
-		imgFallback = decoded
-	}
-	if imgFallback == "" {
-		imgFallback = extraAdult91PornaImageFallback(body, page)
-	}
-	uFallback = normalize91PornaEmbedURL(uFallback, base)
-
-	candidates := make([]string, 0, 8)
-	document, parseErr := htmlnet.Parse(strings.NewReader(body))
-	if parseErr == nil {
-		for _, node := range providerHTMLNodes(document, func(node *htmlnet.Node) bool {
-			return node.Type == htmlnet.ElementNode && node.Data == "script"
-		}) {
-			for _, attribute := range []string{"src", "data-src"} {
-				if value := strings.TrimSpace(providerHTMLAttr(node, attribute)); value != "" {
-					candidates = append(candidates, normalize(value))
-				}
-			}
-		}
-	}
-	normalizedBody := normalize(body)
-	scriptPattern := regexp.MustCompile(`(?is)(?:https?:)?//[^"'<>[:space:]]*embed_play\.js(?:\?[^"'<>[:space:]]*)?|(?:\.\.?/|/)?[A-Za-z0-9_./-]*embed_play\.js(?:\?[^"'<>[:space:]]*)?`)
-	for _, match := range scriptPattern.FindAllString(normalizedBody, 32) {
-		candidates = append(candidates, strings.TrimRight(match, `);,]}`))
-	}
-
-	for _, candidate := range candidates {
-		candidate = strings.TrimSpace(strings.Trim(candidate, `"'`))
-		if candidate == "" {
-			continue
-		}
-		reference, parseErr := url.Parse(candidate)
-		if parseErr != nil || reference.User != nil {
-			continue
-		}
-		target := base.ResolveReference(reference)
-		host := strings.ToLower(target.Hostname())
-		if target.Scheme != "https" ||
-			(host != "91porna.com" && host != "www.91porna.com") ||
-			!strings.EqualFold(path.Base(target.Path), "embed_play.js") {
-			continue
-		}
-
-		query, queryErr := url.ParseQuery(target.RawQuery)
-		if queryErr != nil {
-			continue
-		}
-		img := strings.TrimSpace(query.Get("img"))
-		if img == "" {
-			img = imgFallback
-		}
-		embedURL := normalize91PornaEmbedURL(query.Get("u"), base)
-		if embedURL == "" {
-			embedURL = uFallback
-		}
-		// Some current templates provide img in the script URL but omit u.
-		// The validated current embed page is the intended u target.
-		if embedURL == "" {
-			embedURL = normalize91PornaEmbedURL(page, base)
-		}
-		if img == "" || strings.ContainsAny(img, "\r\n\x00") || embedURL == "" {
-			continue
-		}
-		query.Set("img", img)
-		query.Set("u", embedURL)
-		if query.Get("t") == "" {
-			query.Set("t", strconv.FormatInt(time.Now().Unix()/1800, 10))
-		}
-		target.RawQuery = query.Encode()
-		target.Fragment = ""
-		return target.String(), nil
-	}
-
-	// Compatibility fallback for older pages where the script URL is assembled
-	// from inline img/u variables rather than exposed in a script src attribute.
-	if imgFallback == "" || strings.ContainsAny(imgFallback, "\r\n\x00") || uFallback == "" {
-		return "", errors.New("91Porna 嵌入頁缺少 embed_play.js 的 img/u 引數")
-	}
-	query := url.Values{}
-	query.Set("img", imgFallback)
-	query.Set("u", uFallback)
-	query.Set("t", strconv.FormatInt(time.Now().Unix()/1800, 10))
-	return "https://91porna.com/index/embed_play.js?" + query.Encode(), nil
-}
-
-func normalize91PornaEmbedURL(raw string, base *url.URL) string {
-	raw = strings.TrimSpace(html.UnescapeString(raw))
-	raw = strings.NewReplacer("\\/", "/", "\\u002F", "/", "\\u0026", "&").Replace(raw)
-	for attempt := 0; attempt < 3 && raw != ""; attempt++ {
-		reference, err := url.Parse(raw)
-		if err == nil {
-			target := base.ResolveReference(reference)
-			host := strings.ToLower(target.Hostname())
-			if target.Scheme == "https" &&
-				(host == "91porna.com" || host == "www.91porna.com") &&
-				strings.HasPrefix(strings.ToLower(target.Path), "/comic/index/embed") &&
-				target.User == nil {
-				target.Fragment = ""
-				return target.String()
-			}
-		}
-		decoded, decodeErr := url.QueryUnescape(raw)
-		if decodeErr != nil || decoded == raw {
-			break
-		}
-		raw = decoded
-	}
-	return ""
-}
-
-// 91Porna playback: detail -> embed?id=... -> embed_play.js -> HLS/MP4.
-func extraAdult91PornaPlayParams(body string) (string, string) {
-	normalize := func(value string) string {
-		return strings.NewReplacer(
-			"\\/", "/",
-			"\\u002F", "/",
-			"\\u0026", "&",
-			"\\\"", "\"",
-			"\\'", "'",
-			"&amp;", "&",
-		).Replace(value)
-	}
-	unpacked := adultUnpackPacker(body)
-	if unpacked == "" {
-		unpacked = body
-	}
-	unpacked = normalize(unpacked)
-	normalizedBody := normalize(body)
-
-	var img, encodedURL string
-	// Current pages may put both values in the embed_play.js script URL,
-	// not in JavaScript img/u variable declarations.
-	scriptURLPattern := regexp.MustCompile("(?is)embed_play\\.js\\?([^\"'<>[:space:]]+)")
-	for _, source := range []string{unpacked, normalizedBody} {
-		for _, match := range scriptURLPattern.FindAllStringSubmatch(source, 32) {
-			query := strings.TrimRight(match[1], "});,]")
-			values, err := url.ParseQuery(query)
-			if err != nil {
-				continue
-			}
-			if img == "" {
-				img = strings.TrimSpace(values.Get("img"))
-			}
-			if encodedURL == "" {
-				encodedURL = strings.TrimSpace(values.Get("u"))
-			}
-		}
-		if img != "" && encodedURL != "" {
-			break
-		}
-	}
-
-	if img == "" {
-		imgPatterns := []*regexp.Regexp{
-			regexp.MustCompile("(?is)embed_play\\.js\\?[^\"'&[:space:]]*?img=([^\"'&[:space:]]+)"),
-			regexp.MustCompile("(?is)\\bimg\\s*=\\s*['\"]([^'\"]+)['\"]"),
-		}
-		for _, source := range []string{unpacked, normalizedBody} {
-			for _, pattern := range imgPatterns {
-				if match := pattern.FindStringSubmatch(source); len(match) > 1 {
-					img = strings.TrimSpace(match[1])
-					break
-				}
-			}
-			if img != "" {
-				break
-			}
-		}
-	}
-	if encodedURL == "" {
-		uPatterns := []*regexp.Regexp{
-			regexp.MustCompile("(?is)encodeURIComponent\\s*\\(\\s*['\"]([^'\"]+)['\"]\\s*\\)"),
-			regexp.MustCompile("(?is)\\b(?:var|let|const)\\s+(?:u|src|embedUrl|embed_url|embed)\\s*=\\s*['\"]([^'\"]+)['\"]"),
-		}
-		for _, source := range []string{unpacked, normalizedBody} {
-			for _, pattern := range uPatterns {
-				if match := pattern.FindStringSubmatch(source); len(match) > 1 {
-					encodedURL = strings.TrimSpace(match[1])
-					break
-				}
-			}
-			if encodedURL != "" {
-				break
-			}
-		}
-	}
-
-	// Some player templates encode the entire target URL twice.
-	if encodedURL != "" &&
-		!strings.HasPrefix(strings.ToLower(encodedURL), "https://") &&
-		!strings.HasPrefix(strings.ToLower(encodedURL), "http://") {
-		if decoded, err := url.QueryUnescape(encodedURL); err == nil &&
-			(strings.HasPrefix(strings.ToLower(decoded), "https://") ||
-				strings.HasPrefix(strings.ToLower(decoded), "http://")) {
-			encodedURL = decoded
-		}
-	}
-	return img, encodedURL
-}
-
-func extraAdult91PornaDirectMediaURL(body, page string) string {
-	body = strings.NewReplacer("\\/", "/", "\\u002F", "/", "&amp;", "&").Replace(body)
-	if match := adultM3U8Pattern.FindString(body); match != "" {
-		media := adultResolvePlaybackURL(page, strings.TrimRight(match, "\\),;]"))
-		if isProviderHTTPMediaURL(media) {
-			return media
-		}
-	}
-	mp4Pattern := regexp.MustCompile("(?i)https?://[^\\x22'<>\\s\\\\]+\\.mp4(?:\\?[^\\x22'<>\\s\\\\]*)?")
-	if match := mp4Pattern.FindString(body); match != "" {
-		media := adultResolvePlaybackURL(page, strings.TrimRight(match, "\\),;]"))
-		if isProviderHTTPMediaURL(media) {
-			return media
-		}
-	}
-	return ""
-}
-
-func extraAdult91PornaDecryptAES(ciphertext []byte) []byte {
-	if len(ciphertext) == 0 || len(ciphertext)%aes.BlockSize != 0 {
-		return nil
-	}
-	key := []byte("f5d965df75336270")
-	iv := []byte("97b60394abc2fbe1")
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil
-	}
-	plain := make([]byte, len(ciphertext))
-	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, ciphertext)
-	padding := int(plain[len(plain)-1])
-	if padding < 1 || padding > aes.BlockSize || padding > len(plain) {
-		return nil
-	}
-	for _, value := range plain[len(plain)-padding:] {
-		if int(value) != padding {
-			return nil
-		}
-	}
-	return plain[:len(plain)-padding]
-}
-
-func extraAdult91PornaMediaURL(body, page string) string {
-	body = strings.NewReplacer("\\/", "/", "\\u002F", "/", "&amp;", "&").Replace(body)
-	if unpacked := adultUnpackPacker(body); unpacked != "" {
-		body += "\\n" + unpacked
-	}
-	if media := extraAdult91PornaDirectMediaURL(body, page); media != "" {
-		return media
-	}
-
-	// Current player scripts can carry an AES-CBC encrypted URL as either
-	// base64 or hex; decode only the well-known player payload format.
-	base64Pattern := regexp.MustCompile("[A-Za-z0-9+/]{40,}={0,2}")
-	for _, encoded := range base64Pattern.FindAllString(body, 128) {
-		decoded, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			decoded, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded, "="))
-		}
-		if err != nil {
-			continue
-		}
-		if plain := extraAdult91PornaDecryptAES(decoded); len(plain) > 0 {
-			if media := extraAdult91PornaDirectMediaURL(string(plain), page); media != "" {
-				return media
-			}
-		}
-	}
-
-	hexPattern := regexp.MustCompile("(?i)[0-9a-f]{64,}")
-	for _, encoded := range hexPattern.FindAllString(body, 128) {
-		decoded, err := hex.DecodeString(encoded)
-		if err != nil {
-			continue
-		}
-		if plain := extraAdult91PornaDecryptAES(decoded); len(plain) > 0 {
-			if media := extraAdult91PornaDirectMediaURL(string(plain), page); media != "" {
-				return media
-			}
-		}
-	}
-	return ""
-}
-
-var extraAdult91PornaMediaIDPattern = regexp.MustCompile(`(?i)\bdata-video\s*=\s*['"]([0-9]{1,20})['"]`)
-
-// The current upstream module resolves detail -> data-video media ID ->
-// POST /api/videos/{id}/playback. Prefer that documented API path; the older
-// embed_play.js flow remains a compatibility fallback below.
-func extraAdult91PornaMediaID(body string) string {
-	match := extraAdult91PornaMediaIDPattern.FindStringSubmatch(body)
-	if len(match) < 2 {
-		return ""
-	}
-	return match[1]
-}
-
-func extraAdult91PornaPlaybackURLs(payload map[string]any, page string) []string {
-	streams := nestedMap(payload, "data", "streams")
-	seen := make(map[string]bool, 3)
-	var result []string
-	for _, field := range []string{"main", "hevc", "preview"} {
-		raw, _ := streams[field].(string)
-		address := adultResolvePlaybackURL(page, raw)
-		parsed, err := url.Parse(address)
-		if err != nil || !isProviderHTTPMediaURL(address) || parsed.User != nil {
-			continue
-		}
-		path := strings.ToLower(parsed.Path)
-		if !(strings.HasSuffix(path, ".m3u8") || strings.HasSuffix(path, ".mp4")) || seen[address] {
-			continue
-		}
-		seen[address] = true
-		result = append(result, address)
-	}
-	return result
-}
-
-func (d *Downloader) fetchExtraAdult91PornaPlayback(ctx context.Context, mediaID, page string) (providerMedia, error) {
-	if !regexp.MustCompile("^[0-9]{1,20}$").MatchString(strings.TrimSpace(mediaID)) {
-		return providerMedia{}, errors.New("91Porna 媒體 ID 無效")
-	}
-	parsedPage, err := url.Parse(strings.TrimSpace(page))
-	if err != nil || parsedPage.Scheme != "https" || parsedPage.User != nil ||
-		(parsedPage.Hostname() != "91porna.com" && parsedPage.Hostname() != "www.91porna.com") {
-		return providerMedia{}, errors.New("91Porna 播放頁網址無效")
-	}
-	if d == nil || d.client == nil {
-		return providerMedia{}, errors.New("91Porna 播放 API 用戶端尚未初始化")
-	}
-	requestCtx, cancel := context.WithTimeout(ctx, providerTimeout)
-	defer cancel()
-	requestCtx = context.WithValue(requestCtx, nativeRPZFallbackKey{}, true)
-	endpoint := ninetyOneBaseURL + "/api/videos/" + mediaID + "/playback"
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, strings.NewReader("{}"))
-	if err != nil {
-		return providerMedia{}, err
-	}
-	request.Header.Set("User-Agent", ninetyOneMobileUserAgent)
-	request.Header.Set("Accept", "application/json, text/plain, */*")
-	request.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-	request.Header.Set("Referer", page)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := d.client.Do(request)
-	if err != nil {
-		return providerMedia{}, fmt.Errorf("91Porna 播放 API 請求失敗：%w", err)
-	}
-	defer response.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, 4<<20+1))
-	if readErr != nil {
-		return providerMedia{}, readErr
-	}
-	if len(body) > 4<<20 {
-		return providerMedia{}, errors.New("91Porna 播放 API 回應過大")
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return providerMedia{}, fmt.Errorf("91Porna 播放 API 回應 HTTP %d", response.StatusCode)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return providerMedia{}, errors.New("91Porna 播放 API 回應不是有效 JSON")
-	}
-	addresses := extraAdult91PornaPlaybackURLs(payload, page)
-	if len(addresses) == 0 {
-		return providerMedia{}, errors.New("91Porna 播放 API 沒有提供 main、hevc 或 preview 串流")
-	}
-	credentials := &providerMediaCredentials{referer: page, userAgent: ninetyOneMobileUserAgent}
-	media := providerMedia{
-		URL: addresses[0], Referer: page, credentials: credentials,
-		StandardHTTP: runtime.GOOS == "android",
-	}
-	for _, address := range addresses[1:] {
-		media.Variants = append(media.Variants, providerMedia{
-			URL: address, Referer: page, credentials: credentials,
-			StandardHTTP: runtime.GOOS == "android",
-		})
-	}
-	return media, nil
-}
-
-func (d *Downloader) resolveExtraAdult91PornaAPI(ctx context.Context, sourceID string, body, page string) (providerMedia, error) {
-	tryPage := func(candidateBody, candidateURL string) (providerMedia, bool, error) {
-		mediaID := extraAdult91PornaMediaID(candidateBody)
-		if mediaID == "" {
-			return providerMedia{}, false, nil
-		}
-		media, err := d.fetchExtraAdult91PornaPlayback(ctx, mediaID, candidateURL)
-		if err != nil {
-			return providerMedia{}, false, err
-		}
-		return media, true, nil
-	}
-	var lastErr error
-	if media, ok, err := tryPage(body, page); ok {
-		return media, nil
-	} else if err != nil {
-		lastErr = err
-	}
-	for _, detailPath := range []string{
-		"/comic/index/detail?video_key=" + url.QueryEscape(sourceID),
-		"/comic/index/avdetail?video_key=" + url.QueryEscape(sourceID),
-	} {
-		address := ninetyOneBaseURL + detailPath
-		if address == page {
-			continue
-		}
-		candidateBody, finalURL, fetchErr := extraAdultFetchWithUserAgent(
-			ctx, d, source91Porna, address, ninetyOneBaseURL+"/", ninetyOneMobileUserAgent,
-		)
-		if fetchErr != nil {
-			lastErr = fetchErr
-			if ctx.Err() != nil {
-				return providerMedia{}, ctx.Err()
-			}
-			continue
-		}
-		media, ok, resolveErr := tryPage(candidateBody, finalURL)
-		if ok {
-			return media, nil
-		}
-		if resolveErr != nil {
-			lastErr = resolveErr
-			if ctx.Err() != nil {
-				return providerMedia{}, ctx.Err()
-			}
-		}
-	}
-	if lastErr != nil {
-		return providerMedia{}, lastErr
-	}
-	return providerMedia{}, errors.New("91Porna 詳情頁沒有 data-video 媒體 ID")
-}
-
-
 func extraAdultHLS(body,page string)string{
 	body=strings.ReplaceAll(body,"\\/","/")
 	patterns:=[]*regexp.Regexp{regexp.MustCompile("(?i)setVideoHLS\\s*\\(\\s*['\\x22]([^'\\x22]+)['\\x22]"),regexp.MustCompile("(?i)\\bvar\\s+m3u8\\s*=\\s*['\\x22]([^'\\x22]+)['\\x22]"),regexp.MustCompile("(?i)['\\x22](?:m3u8|hls|file)['\\x22]\\s*:\\s*['\\x22]([^'\\x22]*\\.m3u8[^'\\x22]*)['\\x22]")}
@@ -1455,7 +841,8 @@ func (d *Downloader) resolveMadouMedia(ctx context.Context, frame, referer strin
 	return providerMedia{}, lastErr
 }
 func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(providerMedia,error){
-	source,id,ok:=splitProviderDramaID(task.DramaID);prefix:=providerChapterID(source,id,"");if !ok||!extraAdultValidID(source,id)||!strings.HasPrefix(task.Chapter.ID,prefix){return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
+	source,id,ok:=splitProviderDramaID(task.DramaID);prefix:=providerChapterID(source,id,"")
+	if !ok||!extraAdultValidID(source,id)||!strings.HasPrefix(task.Chapter.ID,prefix){return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
 	userAgent:=extraAdultUserAgent(source)
 	base:=extraAdultBaseURL(source);page:=firstNonEmpty(task.Chapter.PageURL,strings.TrimPrefix(task.Chapter.ID,prefix));if page==""{page=extraAdultDetailURL(source,id)};body,final,e:=extraAdultFetchWithUserAgent(ctx,d,source,page,base+"/",userAgent);if e!=nil{return providerMedia{},fmt.Errorf("%s 播放頁讀取失敗：%w",extraAdultSourceName(source),e)}
 	switch source{
@@ -1470,75 +857,6 @@ func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(provi
 	case sourceMadou:
 		frame := extraAdultFrame(final, body)
 		return d.resolveMadouMedia(ctx, frame, final)
-	case sourceSupJav:
-		media:=extraAdultHLS(body,final);referer:=final
-		if media==""{
-			var lastErr error
-			for _,frame:=range extraAdultFrames(final,body,source){
-				u,err:=url.Parse(frame);if err!=nil||u.Scheme!="https"||u.User!=nil{continue}
-				embed,eu,err:=extraAdultFetch(ctx,d,source,frame,final);if err!=nil{lastErr=err;continue}
-				media=extraAdultHLS(embed,eu);referer=eu
-				if media==""{if m:=regexp.MustCompile("(?is)window\\.PLAYER_CONFIG\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*;").FindStringSubmatch(embed);len(m)>1{var cfg map[string]any;if json.Unmarshal([]byte(m[1]),&cfg)==nil{for _,k:=range []string{"m3u8","url","hls","file"}{if s,ok:=cfg[k].(string);ok{media=adultResolvePlaybackURL(eu,s);if media!=""{break}}}}}}
-				if media!=""{break}
-			}
-			if media==""&&lastErr!=nil{return providerMedia{},lastErr}
-		}
-		if media==""{return providerMedia{},errors.New("SupJav 播放器沒有提供 HLS 網址")}
-		cred:=&providerMediaCredentials{referer:referer,userAgent:adultUserAgent};return d.prepareWebProviderMedia(ctx,providerMedia{URL:media,Referer:referer,credentials:cred,StandardHTTP:runtime.GOOS=="android"},sourceSupJav,"SupJav")
-	case source91Porna:
-		apiMedia, apiErr := d.resolveExtraAdult91PornaAPI(ctx, id, body, final)
-		if apiErr == nil {
-			return d.prepareWebProviderMediaWithFallback(ctx, apiMedia, source91Porna, "91Porna")
-		}
-		media := extraAdult91PornaMediaURL(body, final)
-		referer := final
-		scanOnly := extraAdultMobileScanRequired(body)
-		if media == "" {
-			embedURLs := extraAdult91PornaEmbedCandidates(id, final, body)
-			var lastEmbedErr error
-			for _, embedURL := range embedURLs {
-				embed, embedFinal, fetchErr := extraAdultFetchWithUserAgent(ctx, d, source, embedURL, final, ninetyOneMobileUserAgent)
-				if fetchErr != nil {
-					lastEmbedErr = fetchErr
-					continue
-				}
-				currentScanOnly := extraAdultMobileScanRequired(embed)
-				media = extraAdult91PornaMediaURL(embed, embedFinal)
-				if media == "" {
-					jsURL, scriptErr := extraAdult91PornaPlayScriptURL(embed, embedFinal)
-					if scriptErr != nil {
-						lastEmbedErr = scriptErr
-						scanOnly = scanOnly || currentScanOnly
-						continue
-					}
-					jsBody, _, jsErr := extraAdultFetchWithUserAgent(ctx, d, source, jsURL, embedFinal, ninetyOneMobileUserAgent)
-					if jsErr != nil {
-						lastEmbedErr = jsErr
-						scanOnly = scanOnly || currentScanOnly
-						continue
-					}
-					media = extraAdult91PornaMediaURL(jsBody, embedFinal)
-					currentScanOnly = currentScanOnly || extraAdultMobileScanRequired(jsBody)
-				}
-				if media != "" {
-					referer = embedFinal
-					scanOnly = scanOnly || currentScanOnly
-					break
-				}
-				scanOnly = scanOnly || currentScanOnly
-			}
-			if media == "" && lastEmbedErr != nil && !scanOnly {
-				return providerMedia{}, fmt.Errorf("91Porna 嵌入播放器解析失敗：%w", lastEmbedErr)
-			}
-		}
-		if !isProviderHTTPMediaURL(media) {
-			if scanOnly {
-				return providerMedia{}, errors.New("91Porna 目前仍要求以手機瀏覽器開啟掃碼頁面；這次回應沒有提供 D-TV 可直接使用的 HLS／MP4 網址")
-			}
-			return providerMedia{}, fmt.Errorf("91Porna 官方播放 API 與嵌入備援均未取得有效串流（API：%v）", apiErr)
-		}
-		cred := &providerMediaCredentials{referer: referer, userAgent: ninetyOneMobileUserAgent}
-		return d.prepareWebProviderMedia(ctx, providerMedia{URL: media, Referer: referer, credentials: cred, StandardHTTP: runtime.GOOS == "android"}, source91Porna, "91Porna")
 	}
 	return providerMedia{},errors.New("不支援的進階片源")
 }

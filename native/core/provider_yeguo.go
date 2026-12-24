@@ -48,7 +48,18 @@ func firstPresent(values map[string]any, keys ...string) any {
 	return nil
 }
 
-func (d *Downloader) fetchYeguoCategories(ctx context.Context) ([]nativeCategory, error) {
+// yeguoFilterGroupNames are provisional display names for the
+// site's video_filter dimensions, used only when the payload
+// carries no group title of its own.
+var yeguoFilterGroupNames = map[string]string{
+	"theme": "主題", "setting": "設定", "background": "背景",
+	"time": "時間", "recommend": "推薦",
+}
+
+// fetchYeguoFilterGroups returns the site's video_filter
+// dimensions as 排序與篩選 groups (Chen 2026-12-22). They used to
+// be flattened into one chip row with the group names lost.
+func (d *Downloader) fetchYeguoFilterGroups(ctx context.Context) ([]catalogFilterGroup, error) {
 	data, err := d.yeguoClient().call(ctx, "/api/home/contentOptions", nil)
 	if err != nil {
 		return nil, err
@@ -57,32 +68,40 @@ func (d *Downloader) fetchYeguoCategories(ctx context.Context) ([]nativeCategory
 	if !valid {
 		return nil, errors.New("野果分類資料格式無效")
 	}
-	var categories []nativeCategory
-	seen := map[string]bool{}
+	var groups []catalogFilterGroup
 	for _, field := range yeguoFilterFields {
 		filter, _ := filters[field].(map[string]any)
 		options, _ := filter["list"].([]any)
-		if len(options) > 300 {
-			return nil, errors.New("野果分类条目过多")
+		group := catalogFilterGroup{
+			ID:      field,
+			Name:    firstNonEmpty(mapString(filter, "title", "name", "label"), yeguoFilterGroupNames[field]),
+			Options: []catalogFilterOption{{ID: "", Name: "全部"}},
 		}
+		// One invalid/duplicate option must not kill the whole
+		// panel (audit 2026-12-24): skip it and keep the rest.
+		// The 300 cap likewise truncates instead of failing.
+		seen := map[string]bool{}
 		for _, option := range options {
+			if len(group.Options) > 300 {
+				break
+			}
 			row, _ := option.(map[string]any)
 			value, name := mapString(row, "value"), mapString(row, "name")
-			if value == "0" {
+			if value == "0" || !validYeguoCategory(field+":"+value) ||
+				name == "" || len([]rune(name)) > 48 || seen[value] {
 				continue
 			}
-			id := field + ":" + value
-			if !validYeguoCategory(id) || name == "" || len([]rune(name)) > 48 || seen[id] {
-				return nil, errors.New("野果分類資料包含無效或重複項目")
-			}
-			seen[id] = true
-			categories = append(categories, nativeCategory{ID: id, Name: name})
+			seen[value] = true
+			group.Options = append(group.Options, catalogFilterOption{ID: value, Name: name})
+		}
+		if len(group.Options) > 1 {
+			groups = append(groups, group)
 		}
 	}
-	if len(categories) == 0 {
+	if len(groups) == 0 {
 		return nil, errors.New("野果暂未返回分类")
 	}
-	return categories, nil
+	return groups, nil
 }
 
 func yeguoDramaFromMap(row map[string]any, site string) (Drama, error) {
@@ -119,6 +138,16 @@ func yeguoDramaFromMap(row map[string]any, site string) (Drama, error) {
 	coverCandidates := providerCoverAddresses(row, site+"/")
 	cover := firstNonEmpty(coverCandidates...)
 	description := truncate(mapString(row, "description"), 12000)
+	// actor_list shape was not confirmable from the build
+	// network (audit 2026-12-24); parse only the two shapes
+	// every other provider evidences — a name string list or
+	// objects carrying name/title/label — and drop numeric
+	// entries so an id list can never render as actor names.
+	if actors := yeguoActorNames(row["actor_list"]); len(actors) > 0 {
+		if tag := siteCastTag(actors); tag != "" {
+			tags = append(tags, tag)
+		}
+	}
 	drama := Drama{ID: providerDramaID(sourceYeguo, id), Source: sourceYeguo, SourceID: id,
 		Title: truncate(title, 512), Name: truncate(title, 512), Desc: description, Intro: description,
 		Cover: cover, CoverURL: cover, CoverCandidates: nativeCoverBackupAddresses(coverCandidates),
@@ -128,10 +157,71 @@ func yeguoDramaFromMap(row map[string]any, site string) (Drama, error) {
 	if vip, known := yeguoFlag(row["is_vip"]); known {
 		drama.VIP = &vip
 	}
+	// Paid marker follows the existing convention (4K:
+	// paid content carries the VIP flag and gold label);
+	// content_access_type=coin is the site's coin-paid access.
+	// The badge slot stays for cover_badge so the episode
+	// count is not displaced by a paid label.
+	if strings.EqualFold(mapString(row, "content_access_type"), "coin") {
+		vip := true
+		drama.VIP = &vip
+	}
+	// cover_badge priority: completed （完結） outranks new
+	// （新劇） — a finished series is the stronger signal, and
+	// the badge replaces the episode-count text either way.
+	switch strings.ToLower(mapString(row, "cover_badge")) {
+	case "completed", "complete", "finished":
+		drama.Badge = "完結"
+		if drama.ReleaseStatus == "" {
+			drama.ReleaseStatus = "finished"
+		}
+	case "new":
+		drama.Badge = "新劇"
+	}
 	return drama, nil
 }
 
+func yeguoActorNames(value any) []string {
+	var names []string
+	seen := map[string]bool{}
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] || len(names) >= 24 {
+			return
+		}
+		if _, err := strconv.Atoi(name); err == nil {
+			return
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	switch value := value.(type) {
+	case string:
+		for _, name := range splitSiteCastNames(value) {
+			add(name)
+		}
+	case []any:
+		for _, entry := range value {
+			switch entry := entry.(type) {
+			case string:
+				add(entry)
+			case map[string]any:
+				add(mapString(entry, "name", "title", "label"))
+			}
+		}
+	}
+	return names
+}
+
 func (d *Downloader) fetchYeguoCatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
+	return d.fetchYeguoCatalogPageFiltered(ctx, page, category, query, nil)
+}
+
+// fetchYeguoCatalogPageFiltered sends every selected panel
+// dimension to exploreList; dimensions combine on the site API.
+// A legacy chip category (field:value) still applies when the
+// panel has no selection for that field.
+func (d *Downloader) fetchYeguoCatalogPageFiltered(ctx context.Context, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
 	if page < 1 || page > 1000000 || len(query) > 1024 || category != "" && !validYeguoCategory(category) {
 		return nil, false, errors.New("野果目錄查詢參數無效")
 	}
@@ -141,9 +231,16 @@ func (d *Downloader) fetchYeguoCatalogPage(ctx context.Context, page int, catego
 		route = "/api/search/result"
 		values.Set("keyword", query)
 		values.Set("tab", "video")
-	} else if category != "" {
-		field, value, _ := strings.Cut(category, ":")
-		values.Set(field, value)
+	} else {
+		if category != "" {
+			field, value, _ := strings.Cut(category, ":")
+			values.Set(field, value)
+		}
+		for field, value := range filters {
+			if value != "" && validYeguoCategory(field+":"+value) {
+				values.Set(field, value)
+			}
+		}
 	}
 	data, err := d.yeguoClient().call(ctx, route, values)
 	if err != nil {
