@@ -22,6 +22,7 @@ class FakeBridge {
     this.detailEmpty = false,
     this.nativeDetailFail = false,
     this.headerNotApproved = false,
+    this.http444 = false,
   });
 
   final bool enabled;
@@ -34,6 +35,7 @@ class FakeBridge {
   bool detailEmpty;
   bool nativeDetailFail;
   bool headerNotApproved;
+  bool http444;
   final calls = <Map<String, dynamic>>[];
 
   List<String> get actions =>
@@ -86,6 +88,14 @@ class FakeBridge {
                 input['customMethod'] == 'seriesSeasons')) {
           throw AppFailure(
             '片源 JS 非同步工作遭拒或執行失敗（DTV_FETCH_HEADER_NOT_APPROVED:x-gorgon）',
+            code: 'pure_core_failed',
+          );
+        }
+        if (http444 &&
+            (input['customMethod'] == 'detail' ||
+                input['customMethod'] == 'seriesSeasons')) {
+          throw AppFailure(
+            '片源 JS 非同步工作遭拒或執行失敗（HTTP_444）',
             code: 'pure_core_failed',
           );
         }
@@ -448,6 +458,17 @@ void main() {
 
   test('JS header rejection switches detail and seasons to native', () async {
     final bridge = FakeBridge(headerNotApproved: true);
+    final repo = repository(bridge);
+    final detail = await repo.detail(pureDrama);
+    expect(detail.episodes.map((e) => e.id), ['111', '222']);
+    final seasons = await repo.seasons(pureDrama);
+    expect(seasons, hasLength(1));
+    expect(seasons.single.drama.id, pureDrama.id);
+    expect(bridge.actions, containsAll(<String>['detail', 'seasons']));
+  });
+
+  test('JS HTTP_444 switches detail and seasons to native', () async {
+    final bridge = FakeBridge(http444: true);
     final repo = repository(bridge);
     final detail = await repo.detail(pureDrama);
     expect(detail.episodes.map((e) => e.id), ['111', '222']);

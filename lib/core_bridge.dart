@@ -1995,8 +1995,7 @@ class NativeRepository extends AppRepository {
         // playback work. Like the 1.0.7 native fallback, keep the
         // current season only and never fabricate siblings; the detail
         // page then shows no season selector instead of a red error.
-        if (error.message.contains('DTV_FETCH_HEADER_NOT_APPROVED') ||
-            error.message.contains('EMPTY_RESPONSE')) {
+        if (_hongguoStageSwitch(error)) {
           // JS stage cannot run (untrusted installed module in a build
           // without private staging rejects signed headers; empty-body
           // detail stage likewise). Switch to native seasons instead
@@ -2075,6 +2074,21 @@ class NativeRepository extends AppRepository {
     return items;
   }
 
+  /// JS detail/seasons failures that switch to native stages instead
+  /// of surfacing: EMPTY_RESPONSE (detail endpoint rejects legacy
+  /// shape with HTTP 200 empty body), DTV_FETCH_HEADER_NOT_APPROVED
+  /// (untrusted installed module, signed headers rejected locally),
+  /// and HTTP_444 (Chen 2026-12-25 device: edge/risk-control reject
+  /// of the JS detail/seasons request shape; same stage-switch
+  /// recovery, never same-stage retry or session churn).
+  static bool _hongguoStageSwitch(AppFailure error) {
+    bool has(String marker) =>
+        error.message.contains(marker) || error.code.contains(marker);
+    return has('EMPTY_RESPONSE') ||
+        has('DTV_FETCH_HEADER_NOT_APPROVED') ||
+        has('HTTP_444');
+  }
+
   /// JS detail first; on EMPTY_RESPONSE switch stage to native detail
   /// (V5-signed App detail, then SDK, then official web) instead of
   /// repeating the JS request. Chen 2026-12-24: registration and other
@@ -2094,10 +2108,7 @@ class NativeRepository extends AppRepository {
       // signing-injected formal install), so signed headers are
       // rejected before any request. Both switch stage to native
       // detail; the header allowlist itself stays fail-closed.
-      if (!error.message.contains('EMPTY_RESPONSE') &&
-          !error.code.contains('EMPTY_RESPONSE') &&
-          !error.message.contains('DTV_FETCH_HEADER_NOT_APPROVED') &&
-          !error.code.contains('DTV_FETCH_HEADER_NOT_APPROVED')) {
+      if (!_hongguoStageSwitch(error)) {
         rethrow;
       }
       try {

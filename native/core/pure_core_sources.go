@@ -1013,9 +1013,15 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	// churn both already failed on Chen's device (2026-12-24, twelve
 	// empty bodies across three rounds, reset included), so neither
 	// is repeated here; switching stage is the recovery.
-	hongguoDetailEmpty := id == sourceHongguo && method == "detail" &&
-		err != nil && strings.Contains(err.Error(), "EMPTY_RESPONSE")
-	if !hongguoDetailEmpty {
+	// HTTP_444 (Chen 2026-12-25) is the same JS detail/seasons
+	// request-shape rejection surfacing as an edge reject instead
+	// of an empty body; it likewise fails fast to native stages.
+	hongguoStageSwitch := id == sourceHongguo &&
+		(method == "detail" || method == "seriesSeasons") && err != nil &&
+		(strings.Contains(err.Error(), "EMPTY_RESPONSE") ||
+			strings.Contains(err.Error(), "HTTP_444") ||
+			strings.Contains(err.Error(), "DTV_FETCH_HEADER_NOT_APPROVED"))
+	if !hongguoStageSwitch {
 		// Bounded backoff for transient failures of every JS preset,
 		// always with the persisted session so retries never register
 		// extra devices.
@@ -1042,7 +1048,7 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 			raw, err = runCounted(false)
 		}
 	}
-	if err != nil && (attempts > 1 || hongguoDetailEmpty) {
+	if err != nil && (attempts > 1 || hongguoStageSwitch) {
 		err = fmt.Errorf("%w (stage=js attempts=%d session_reset=%v)",
 			err, attempts, sessionReset)
 	}
