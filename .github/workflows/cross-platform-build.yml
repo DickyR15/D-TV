@@ -123,12 +123,13 @@ jobs:
         with:
           repository: DickyR15/hongguo-private
           ref: main
+          # Historical verification needs old Git blobs after credentials are removed.
+          # A sparse checkout fetches blob:none and cannot read those blobs offline.
           fetch-depth: 0
           ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
           path: .private-hongguo-checkout
-          sparse-checkout: hongguo
       - name: Verify signed archive history and lock exact source
         if: steps.private-policy.outputs.enabled == 'true'
         id: private-lock
