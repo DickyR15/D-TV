@@ -87,7 +87,11 @@ bool supportsNativeSeriesSeasons(String source) =>
     source == 'ikanbot' ||
     source == 'fourkvm' ||
     source == 'kkys' ||
-    source == 'xykk';
+    source == 'xykk' ||
+     source == 'nunuyy' ||
+    source == 'ppnix' ||
+    source == 'gimyai' ||
+    source == 'maple';
 
 class AppFailure implements Exception {
   AppFailure(String message, {this.code = ''})
@@ -123,13 +127,40 @@ abstract class AppRepository {
   ) async => throw AppFailure('目前環境不支援資源設定');
   Future<Map<String, dynamic>> testResourceConnection() async =>
       throw AppFailure('目前環境不支援連線測試');
+  Future<Map<String, dynamic>> setVerificationSession({
+    required String source,
+    required String cookieHeader,
+    required String userAgent,
+  }) async => throw AppFailure('目前環境不支援人工驗證 session');
+  Future<Map<String, dynamic>> verificationProbe(String source) async =>
+      throw AppFailure('目前環境不支援人工驗證測試');
+  Future<Map<String, dynamic>> verificationStatus(String source) async =>
+      throw AppFailure('目前環境不支援人工驗證狀態');
+  Future<Map<String, dynamic>> clearVerificationSession(String source) async =>
+      throw AppFailure('目前環境不支援清除人工驗證 session');
   Future<void> clearSourceCache() async => throw AppFailure('目前環境不支援清除片源快取');
   Future<void> deleteAllData() async => throw AppFailure('目前環境不支援刪除全部資料');
   final catalogUpdates = CatalogUpdates();
   Future<void> cancelPreload() async {}
 
   /// Null means the current repository can attempt foreground preloading.
-  String? preloadUnavailableReason(Drama drama) => null;
+  /// Verification-walled sources resolve playback inside the in-app
+  /// WebView only; a core preload would fail against the verification
+  /// wall (Chen 2026-12-20 log) and must not be attempted.
+  String? preloadUnavailableReason(Drama drama) =>
+      const {
+        'jable',
+        'ppnix',
+        'gimyai',
+        'huangguo-video',
+        'getav',
+        '5lxtv',
+        'javrate',
+        'huaduys',
+        'xo',
+      }.contains(drama.source)
+      ? '人工驗證片源在內置瀏覽器解析，不預載'
+      : null;
   Future<PlaybackPlan?> preload(
     Drama drama,
     Episode episode, {
@@ -288,6 +319,11 @@ class _SeriesSeasonsCacheEntry {
 class NativeRepository extends AppRepository {
   static final _coverDecoder = CoverDecoder();
   static final _coverPaths = <String, String>{};
+  // In-flight poster downloads by cache key: the same cover is
+  // routinely requested twice at once (grid tile + detail page,
+  // remounted tiles), and each duplicate used to pay a second
+  // native download of the same slow poster.
+  static final _coverInFlight = <String, Future<String>>{};
   NativeRepository({this.background = false, this.testCallOverride});
   final bool background;
 
@@ -402,11 +438,45 @@ class NativeRepository extends AppRepository {
   }
 
   @override
+  Future<Map<String, dynamic>> setVerificationSession({
+    required String source,
+    required String cookieHeader,
+    required String userAgent,
+  }) {
+    _adminPermission();
+    return _call({
+      'action': 'setVerificationSession',
+      'source': source,
+      'verificationCookie': cookieHeader,
+      'verificationUserAgent': userAgent,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> verificationProbe(String source) {
+    _adminPermission();
+    return _call({'action': 'verificationProbe', 'source': source});
+  }
+
+  @override
+  Future<Map<String, dynamic>> verificationStatus(String source) {
+    _adminPermission();
+    return _call({'action': 'verificationStatus', 'source': source});
+  }
+
+  @override
+  Future<Map<String, dynamic>> clearVerificationSession(String source) {
+    _adminPermission();
+    return _call({'action': 'clearVerificationSession', 'source': source});
+  }
+
+  @override
   Future<void> clearSourceCache() async {
     _adminPermission();
     await _coverDecoder.prepareForCacheClear();
     await _call({'action': 'clearSourceCache'});
     _coverPaths.clear();
+    _coverInFlight.clear();
     _invalidatePureStatus();
     _detailCache.clear();
     _seriesCacheGeneration++;
@@ -421,12 +491,30 @@ class NativeRepository extends AppRepository {
     await _coverDecoder.prepareForCacheClear();
     await _call({'action': 'deleteAllData'});
     _coverPaths.clear();
+    _coverInFlight.clear();
     _invalidatePureStatus();
     _detailCache.clear();
     _seriesCacheGeneration++;
     _seriesSeasonsCache.clear();
     _seriesSeasonsInFlight.clear();
     RankingSearchCache.clear();
+  }
+
+  /// The core only accepts read sessions of [A-Za-z0-9\-_:.] up to 128
+  /// chars, but scopes embed drama ids and category paths that can
+  /// contain '/' — those reads failed with 請求標記無效 before reaching
+  /// the provider. Map the scope to a safe, bounded,
+  /// collision-resistant session: the
+  /// sanitized prefix stays readable, an FNV-1a hash of the full
+  /// scope keeps distinct scopes distinct.
+  String _readSession(String scope) {
+    var hash = 0x811c9dc5;
+    for (final unit in scope.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
+    }
+    final safe = scope.replaceAll(RegExp(r'[^A-Za-z0-9\-_:.]'), '_');
+    final prefix = safe.length > 80 ? safe.substring(0, 80) : safe;
+    return '$_readOwner:$prefix-${hash.toRadixString(16)}';
   }
 
   Future<Map<String, dynamic>> _read(
@@ -438,7 +526,7 @@ class NativeRepository extends AppRepository {
     try {
       return await _call({
         ...input,
-        'session': '$_readOwner:$scope',
+        'session': _readSession(scope),
         'sequence': sequence,
       });
     } finally {
@@ -455,7 +543,7 @@ class NativeRepository extends AppRepository {
         try {
           await _call({
             'action': 'cancelRead',
-            'session': '$_readOwner:${entry.key}',
+            'session': _readSession(entry.key),
             'sequence': entry.value,
           });
         } catch (_) {}
@@ -651,9 +739,7 @@ class NativeRepository extends AppRepository {
   @override
   Future<Drama?> supplementMetadata(Drama drama) async {
     if (PureCoreAdapter.isPureSource(drama.source)) return null;
-    if (!(drama.source == 'hongguo' && drama.onlineDate.isEmpty ||
-        drama.source == 'huangdou' &&
-            (drama.heat.isEmpty || drama.vipStatus == null))) {
+    if (!(drama.source == 'hongguo' && drama.onlineDate.isEmpty)) {
       return null;
     }
     final result = await _read('metadata', {
@@ -1728,21 +1814,105 @@ class NativeRepository extends AppRepository {
     );
   }
 
-  String _coverCacheKey(Drama drama) =>
-      '${drama.stableId}\u0000${drama.cover}\u0000${drama.coverCandidates.join('\u0001')}';
+  // Poster cache is keyed by the work id alone, shared across
+  // categories: the same title fetched under 全部 vs 最新 may carry
+  // different cover URLs/candidates, and keying on them lost the
+  // already-fetched poster (or pinned a logo placeholder) whenever
+  // the category switched (Chen 2026-12-20). A forced retry still
+  // bypasses and replaces the remembered path.
+  //
+  // The audited restricted / browser-imported sources are
+  // the exception (#2986/#2993, generalized 2026-12-22):
+  // their poster URL is the identity binding itself — a
+  // corrected/shared-ad poster, a new category's poster or a
+  // ranking-rail poster arrives under a different URL for the
+  // same work id, and the id-only key kept serving the old
+  // image file until a manual force refresh. Keying those
+  // sources by work id + cover URL means a new poster is
+  // fetched automatically and the old image can never
+  // impersonate the new catalog. Jable keeps the id-only key
+  // (device-verified normal).
+  String _coverCacheKey(Drama drama) {
+    final base = coverUrlKeyedSources.contains(drama.source)
+        ? '${drama.stableId}\u0000${drama.cover.trim()}'
+        : drama.stableId;
+    // A WebView-captured poster is a different image source
+    // than the cover address: key it separately so neither
+    // paints the other's file.
+    return drama.coverData.isEmpty
+        ? base
+        : '$base\u0000data:${drama.coverDataKey}';
+  }
+
+  /// Poster bytes captured inside the verified WebView
+  /// (GetAV site-hosted covers): write them to a session
+  /// file and serve that, instead of re-downloading the
+  /// same address natively outside the WebView
+  /// session/fingerprint, where the site challenges it and
+  /// every 無碼 card stayed blank on iOS (Chen 2026-12-23).
+  /// Strict shape only (bounded base64 JPEG); anything else
+  /// falls through to the normal cover download.
+  Future<String?> _coverDataPath(Drama drama, String key) async {
+    final data = drama.coverData.trim();
+    if (data.isEmpty || data.length > 240000) return null;
+    List<int> bytes;
+    try {
+      bytes = base64Decode(data);
+    } catch (_) {
+      return null;
+    }
+    if (bytes.length < 1024 ||
+        bytes.length > 180000 ||
+        bytes[0] != 0xFF ||
+        bytes[1] != 0xD8) {
+      return null;
+    }
+    final digest = Object.hash(drama.stableId, drama.coverDataKey);
+    final dir = Directory(
+      path.join(Directory.systemTemp.path, 'dtv-cover-data'),
+    );
+    await dir.create(recursive: true);
+    final file = File(
+      path.join(dir.path, '${digest.toUnsigned(32).toRadixString(16)}.jpg'),
+    );
+    if (!await file.exists() || await file.length() != bytes.length) {
+      await file.writeAsBytes(bytes, flush: true);
+    }
+    return _rememberCover(key, file.path);
+  }
 
   @override
   bool coverCached(Drama drama) =>
       _coverPaths.containsKey(_coverCacheKey(drama));
 
   @override
-  Future<String> cover(Drama drama, {bool force = false}) async {
+  Future<String> cover(Drama drama, {bool force = false}) {
+    if (!force) {
+      final pending = _coverInFlight[_coverCacheKey(drama)];
+      if (pending != null) return pending;
+    }
+    late final Future<String> request;
+    request = _cover(drama, force: force).whenComplete(() {
+      if (identical(_coverInFlight[_coverCacheKey(drama)], request)) {
+        _coverInFlight.remove(_coverCacheKey(drama));
+      }
+    });
+    if (!force) _coverInFlight[_coverCacheKey(drama)] = request;
+    return request;
+  }
+
+  Future<String> _cover(Drama drama, {bool force = false}) async {
     final key = _coverCacheKey(drama);
     final known = force ? null : _coverPaths[key];
     if (known != null) {
       _authorize(drama.source);
       if (await File(known).exists()) return known;
       _coverPaths.remove(key);
+    }
+    if (drama.coverData.isNotEmpty) {
+      _authorize(drama.source);
+      final captured = await _coverDataPath(drama, key);
+      if (captured != null) return captured;
     }
     final epoch = access?.profileEpoch;
     final result = await _call({

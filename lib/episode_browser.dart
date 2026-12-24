@@ -54,6 +54,10 @@ String? episodeVersionLabel(Episode episode) {
   if (title.isEmpty) return null;
   if (RegExp(r'^\d+$').hasMatch(title)) return null;
   if (RegExp(r'^第\s*\d+\s*[集話话期回]$').hasMatch(title)) return null;
+  // 國語第1集 is a language route of an episode, not a version
+  // option: it renders as a number (language-prefixed only when
+  // merged routes repeat the number, see [episodeButtonLabels]).
+  if (RegExp(r'第\s*\d+\s*[集話话期回]').hasMatch(title)) return null;
   if (title == '正片' || title == '全集') return null;
   if (!_episodeVersionKeywords.any(title.contains)) return null;
   return uiTraditional(title);
@@ -63,7 +67,10 @@ String? episodeVersionLabel(Episode episode) {
 /// meaningful raw title (variety parts such as 第1期上/第1期加更 or
 /// date-named specials) so same-期 parts stay distinguishable. Plain
 /// episode markers keep rendering as numbers. Used for semantics,
-/// tooltips and player titles where the complete name fits.
+/// tooltips and player titles where the complete name fits; the
+/// episode buttons themselves follow [episodeButtonLabels] (pure
+/// numbers for a multi-episode list, Chen 2026-12-24), so the raw
+/// episode name survives only here and in playback titles/history.
 String? episodeFullLabel(Episode episode) {
   final version = episodeVersionLabel(episode);
   if (version != null) return version;
@@ -79,7 +86,9 @@ String? episodeFullLabel(Episode episode) {
     return title;
   }
   if (RegExp(r'^第\s*\d+\s*[集話话期回]$').hasMatch(title)) return null;
-  if (title == '正片' || title == '全集') return null;
+  // A single-feature 正片/全集 keeps its name instead of a synthetic
+  // 第1集 in semantics, tooltips and the player title.
+  if (title == '正片' || title == '全集') return title;
   if (RegExp(
     r'^(?:標清|标清|高清|超清|超高清|藍光|蓝光|sd|hd|fhd|uhd)?'
     r'(?:4320|2160|1440|1080|720|576|540|480|360|240|180|144)p?$',
@@ -90,16 +99,28 @@ String? episodeFullLabel(Episode episode) {
   return uiTraditional(title);
 }
 
-/// Short label for an episode button. Date-named variety episodes are
-/// compressed so the distinguishing part （上/下/加更/花絮/特輯） stays
-/// visible instead of truncating behind the date:
-/// 第20260905期回顧特輯 -> 09/05 回顧特輯， 第20261010期上 -> 10/10 上，
-/// 260905回顧特輯 -> 09/05 回顧特輯， 20261010第1期上 -> 10/10 第1期上.
-/// The full name remains available via [episodeFullLabel].
-String? episodeDisplayLabel(Episode episode) {
-  final full = episodeFullLabel(episode);
-  if (full == null) return null;
-  return shortenEpisodeDateLabel(full);
+/// Short label for one episode button in a single-episode context.
+/// List surfaces must use [episodeButtonLabels] instead: whether a
+/// name may show depends on the whole list （多集純數字）, not on one
+/// episode alone. The full name remains via [episodeFullLabel].
+String? episodeDisplayLabel(Episode episode) =>
+    episodeButtonLabels([episode]).first;
+
+/// Identifiable date label for a date-named variety episode, or null
+/// when the title is not date-led. Date episodes keep their date
+/// (compressed to MM/DD plus the distinguishing part) instead of a
+/// bare position number, because the date is the episode identity:
+/// 第20261010期上 -> 10/10 上， 260905回顧特輯 -> 09/05 回顧特輯，
+/// 2026-09-05加更 -> 09/05 加更.
+String? episodeDateLabel(Episode episode) {
+  final title = episode.title.trim();
+  if (title.isEmpty) return null;
+  final traditional = uiTraditional(title);
+  final shortened = shortenEpisodeDateLabel(traditional);
+  // shortenEpisodeDateLabel returns the input unchanged when no valid
+  // date prefix is present; only a real compression counts as a date.
+  if (shortened == traditional) return null;
+  return shortened;
 }
 
 /// Compresses a leading date in [label] to MM/DD. Returns [label]
@@ -130,6 +151,15 @@ String shortenEpisodeDateLabel(String label) {
   if (match != null) {
     return build(match.group(1)!, match.group(2)!, match.group(3)!) ?? label;
   }
+  // 2026-09-05加更 / 2026/9/5 上 / 第2026年9月5日期下
+  match = RegExp(
+    r'^第?\s*(?:19|20)\d{2}\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*日?\s*期?\s*(.*)$',
+  ).firstMatch(label);
+  if (match != null) {
+    final month = match.group(1)!.padLeft(2, '0');
+    final day = match.group(2)!.padLeft(2, '0');
+    return build(month, day, match.group(3)!) ?? label;
+  }
   return label;
 }
 
@@ -138,11 +168,91 @@ String shortenEpisodeDateLabel(String label) {
 String episodeOptionLabel(Episode episode) =>
     episodeFullLabel(episode) ?? '第 ${episode.number} 集';
 
-/// True when every episode is a language/version option, so the list
+/// True when every episode is a language/version option （國語版/
+/// 粵語版/中字…, optionally beside a plain 正片/全集）, so the list
 /// reads as 片源 options (like an ikanbot movie) not episodes.
 bool episodesAreVersionOptions(List<Episode> episodes) =>
     episodes.isNotEmpty &&
-    episodes.every((episode) => episodeVersionLabel(episode) != null);
+    episodes.any((episode) => episodeVersionLabel(episode) != null) &&
+    episodes.every(
+      (episode) =>
+          episodeVersionLabel(episode) != null ||
+          episode.title.trim() == '正片' ||
+          episode.title.trim() == '全集',
+    );
+
+/// Language keywords specific enough to name a language-split route.
+/// Generic 版/字幕/配音 are excluded: they do not say which language.
+const _episodeLanguageKeywords = [
+  '英語', '英语', '英文', '英配',
+  '國語', '国语', '普通話', '普通话', '國配', '国配',
+  '粵語', '粤语', '日語', '日语', '韓語', '韩语', '台語', '台语',
+  '雙語', '双语', '原聲', '原声', '中字',
+];
+
+String? _episodeLanguageKeyword(String text) {
+  for (final keyword in _episodeLanguageKeywords) {
+    if (text.contains(keyword)) return uiTraditional(keyword);
+  }
+  return null;
+}
+
+/// Button label per episode, aligned with [episodes]; null renders
+/// the pure episode number. Chen 2026-12-24, all sources:
+///
+/// - Multi-episode lists show pure numbers (1, 2, 3…), never episode
+///   names — 黃果AI 第1集顯示 1、其餘顯示集名 was the reported defect.
+/// - A list split by language/version （國語版/粵語版/中字…) shows the
+///   language/version name; when language routes are merged into one
+///   list and episode numbers repeat, the language from the title or
+///   the play-line label prefixes the number （國語1/粵語1).
+/// - A single episode needs no number: 正片/全集， a language name, a
+///   date, or its own episode/feature name shows instead. A plain
+///   第1集/quality marker still renders as the number.
+/// - Date-named variety episodes keep an identifiable MM/DD label
+///   (plus 上/下/加更…) in multi-episode lists too: the date is the
+///   identity, a position number would not tell two 期 apart.
+/// - [movieOptions] （片源 choices, e.g. an ikanbot movie) keeps the
+///   source's own option name when it is not a language label.
+///
+/// Raw titles are untouched, so playback titles, tooltips/semantics
+/// ([episodeFullLabel]) and watch history keep the full name.
+List<String?> episodeButtonLabels(
+  List<Episode> episodes, {
+  bool movieOptions = false,
+}) {
+  if (episodes.isEmpty) return const [];
+  if (movieOptions || episodesAreVersionOptions(episodes)) {
+    return [
+      for (final episode in episodes)
+        episodeVersionLabel(episode) ??
+            (episode.title.trim().isEmpty
+                ? null
+                : uiTraditional(episode.title.trim())),
+    ];
+  }
+  if (episodes.length == 1) {
+    final episode = episodes.single;
+    final full = episodeFullLabel(episode);
+    if (full == null) return const [null];
+    return [episodeDateLabel(episode) ?? full];
+  }
+  final numberCounts = <int, int>{};
+  for (final episode in episodes) {
+    numberCounts[episode.number] = (numberCounts[episode.number] ?? 0) + 1;
+  }
+  return [
+    for (final episode in episodes)
+      if ((numberCounts[episode.number] ?? 0) > 1)
+        switch (_episodeLanguageKeyword(episode.title) ??
+            _episodeLanguageKeyword(episode.playLine)) {
+          final keyword? => '$keyword${episode.number}',
+          null => episodeDateLabel(episode),
+        }
+      else
+        episodeDateLabel(episode),
+  ];
+}
 
 class EpisodeRangeBar extends StatefulWidget {
   const EpisodeRangeBar({
@@ -423,6 +533,12 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
     _page = _page.clamp(0, max(0, (widget.episodes.length - 1) ~/ pageSize));
     final start = _page * pageSize;
     final visible = widget.episodes.skip(start).take(pageSize).toList();
+    // Labels are decided on the whole list （多集純數字/語種/日期）,
+    // never on the visible segment alone.
+    final labels = episodeButtonLabels(
+      widget.episodes,
+      movieOptions: widget.movieOptions,
+    );
     final formFactor = AppLayout.formFactorOf(context);
     final television = formFactor == FormFactor.television;
     return Column(
@@ -531,9 +647,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                   return RemoteEpisodeButton(
                     key: ValueKey('${widget.keyPrefix}-${episode.number}'),
                     number: episode.number,
-                    displayLabel: widget.movieOptions
-                        ? episodeVersionLabel(episode) ?? episode.title
-                        : episodeDisplayLabel(episode),
+                    displayLabel: labels[start + index],
                     fullLabel: episodeFullLabel(episode),
                     vip: episode.vip,
                     compact: widget.compact,
@@ -596,6 +710,10 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
 
   Widget _continuousGrid(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
+      final labels = episodeButtonLabels(
+        widget.episodes,
+        movieOptions: widget.movieOptions,
+      );
       final formFactor = AppLayout.formFactorOf(context);
       final television = formFactor == FormFactor.television;
       final scale = MediaQuery.textScalerOf(context);
@@ -659,9 +777,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                 return RemoteEpisodeButton(
                   key: ValueKey('${widget.keyPrefix}-${episode.number}'),
                   number: episode.number,
-                  displayLabel: widget.movieOptions
-                      ? episodeVersionLabel(episode) ?? episode.title
-                      : episodeDisplayLabel(episode),
+                  displayLabel: labels[index],
                   fullLabel: episodeFullLabel(episode),
                   vip: episode.vip,
                   compact: true,

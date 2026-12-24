@@ -65,6 +65,111 @@ class AppUpdateInfo {
       assetForPlatform(Platform.operatingSystem);
 }
 
+enum AppUpdateDownloadStatus { downloading, completed, failed }
+
+/// Progress of one update-asset download, shared by the Windows ZIP,
+/// Android APK and macOS DMG flows. [totalBytes] is the release asset size;
+/// when it is missing (<= 0) the total is unknown and no percentage is
+/// fabricated — only the downloaded amount is reported.
+class AppUpdateDownloadProgress {
+  const AppUpdateDownloadProgress({
+    required this.receivedBytes,
+    required this.totalBytes,
+    this.status = AppUpdateDownloadStatus.downloading,
+    this.errorMessage,
+  });
+
+  final int receivedBytes;
+  final int totalBytes;
+  final AppUpdateDownloadStatus status;
+  final String? errorMessage;
+
+  bool get hasKnownTotal => totalBytes > 0;
+
+  /// 0..1 when the total is known, otherwise null (indeterminate bar).
+  double? get fraction {
+    if (status == AppUpdateDownloadStatus.completed) return 1;
+    if (!hasKnownTotal) return null;
+    return (receivedBytes / totalBytes).clamp(0.0, 1.0);
+  }
+
+  int? get percent {
+    final value = fraction;
+    if (value == null) return null;
+    return (value * 100).floor();
+  }
+
+  static String formatMegabytes(int bytes) {
+    final megabytes = bytes <= 0 ? 0.0 : bytes / (1024 * 1024);
+    if (megabytes > 0 && megabytes < 10) {
+      return '${megabytes.toStringAsFixed(1)} MB';
+    }
+    return '${megabytes.round()} MB';
+  }
+
+  /// e.g. `45%・90 MB / 200 MB`, or `已下載 68 MB` when the total is unknown.
+  String get label {
+    final received = formatMegabytes(receivedBytes);
+    if (!hasKnownTotal) return '已下載 $received';
+    return '$percent%・$received / ${formatMegabytes(totalBytes)}';
+  }
+
+  AppUpdateDownloadProgress copyWith({
+    int? receivedBytes,
+    int? totalBytes,
+    AppUpdateDownloadStatus? status,
+    String? errorMessage,
+  }) {
+    return AppUpdateDownloadProgress(
+      receivedBytes: receivedBytes ?? this.receivedBytes,
+      totalBytes: totalBytes ?? this.totalBytes,
+      status: status ?? this.status,
+      errorMessage: errorMessage ?? this.errorMessage,
+    );
+  }
+}
+
+/// Limits progress callbacks so a fast download does not rebuild the
+/// progress dialog on every network chunk: at most one update per
+/// [minInterval], sooner when the displayed percentage changes, and always
+/// for the first / terminal (completed or failed) update.
+class AppUpdateProgressThrottle {
+  AppUpdateProgressThrottle({
+    this.minInterval = const Duration(milliseconds: 200),
+    this.percentInterval = const Duration(milliseconds: 50),
+  });
+
+  final Duration minInterval;
+  final Duration percentInterval;
+
+  DateTime? _lastEmittedAt;
+  int? _lastReceivedBytes;
+  int? _lastPercent;
+
+  bool shouldEmit(
+    AppUpdateDownloadProgress progress, {
+    DateTime? now,
+    bool force = false,
+  }) {
+    final at = now ?? DateTime.now();
+    final percent = progress.percent;
+    final emit = force ||
+        _lastEmittedAt == null ||
+        progress.status != AppUpdateDownloadStatus.downloading ||
+        (progress.receivedBytes != _lastReceivedBytes &&
+            (at.difference(_lastEmittedAt!) >= minInterval ||
+                (percent != null &&
+                    percent != _lastPercent &&
+                    at.difference(_lastEmittedAt!) >= percentInterval)));
+    if (emit) {
+      _lastEmittedAt = at;
+      _lastReceivedBytes = progress.receivedBytes;
+      _lastPercent = percent;
+    }
+    return emit;
+  }
+}
+
 class _RetryableUpdateException implements Exception {
   const _RetryableUpdateException(this.message);
   final String message;
@@ -194,7 +299,38 @@ class AppUpdateService {
     }
   }
 
-  Future<File> downloadAsset(AppUpdateAsset asset) async {
+  Future<File> downloadAsset(
+    AppUpdateAsset asset, {
+    void Function(AppUpdateDownloadProgress progress)? onProgress,
+  }) async {
+    final throttle = AppUpdateProgressThrottle();
+    void report(int receivedBytes, {bool force = false}) {
+      if (onProgress == null) return;
+      final progress = AppUpdateDownloadProgress(
+        receivedBytes: receivedBytes,
+        totalBytes: asset.size,
+      );
+      if (!throttle.shouldEmit(progress, force: force)) return;
+      try {
+        onProgress(progress);
+      } catch (_) {
+        // A broken progress listener must never fail the download itself.
+      }
+    }
+
+    void reportCompleted(int downloadedBytes) {
+      if (onProgress == null) return;
+      try {
+        onProgress(
+          AppUpdateDownloadProgress(
+            receivedBytes: downloadedBytes,
+            totalBytes: asset.size,
+            status: AppUpdateDownloadStatus.completed,
+          ),
+        );
+      } catch (_) {}
+    }
+
     final uri = Uri.tryParse(asset.downloadUrl);
     if (uri == null ||
         uri.scheme != 'https' ||
@@ -226,7 +362,9 @@ class AppUpdateService {
     if (await partial.exists()) await partial.delete();
 
     Object? lastError;
+    report(0, force: true);
     for (var attempt = 1; attempt <= 3; attempt++) {
+      if (attempt > 1) report(0, force: true);
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 20)
         ..idleTimeout = const Duration(seconds: 45)
@@ -264,13 +402,17 @@ class AppUpdateService {
         )) {
           sink.add(chunk);
           receivedBytes += chunk.length;
+          report(receivedBytes);
         }
         readingResponseBody = false;
         await sink.flush();
         await sink.close();
         sink = null;
+        report(receivedBytes, force: true);
 
-        return await _finishDownload(partial, finalTarget, asset, receivedBytes: receivedBytes);
+        final file = await _finishDownload(partial, finalTarget, asset, receivedBytes: receivedBytes);
+        reportCompleted(await file.length());
+        return file;
       } catch (error) {
         lastError = error;
         try {
@@ -282,9 +424,26 @@ class AppUpdateService {
           } catch (_) {}
         }
         if (shouldUseWindowsTLSFallback(error, windows: Platform.isWindows)) {
+          // curl writes the file itself, so poll its length for progress.
+          var polling = false;
+          final pollTimer = Timer.periodic(
+            const Duration(milliseconds: 400),
+            (_) async {
+              if (polling) return;
+              polling = true;
+              try {
+                if (await partial.exists()) report(await partial.length());
+              } catch (_) {
+              } finally {
+                polling = false;
+              }
+            },
+          );
           try {
             await _windowsTLSRequest(uri, outputPath: partial.path);
-            return await _finishDownload(partial, finalTarget, asset);
+            final file = await _finishDownload(partial, finalTarget, asset);
+            reportCompleted(await file.length());
+            return file;
           } catch (_) {
             if (await partial.exists()) {
               try {
@@ -292,6 +451,8 @@ class AppUpdateService {
               } catch (_) {}
             }
             rethrow;
+          } finally {
+            pollTimer.cancel();
           }
         }
         final retryable = error is SocketException ||

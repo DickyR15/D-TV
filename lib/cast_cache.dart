@@ -1,3 +1,4 @@
+// Cast cache persistence.
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -89,12 +90,14 @@ class CastPersistentCache {
     if (result.items.isEmpty || !_sources.contains(result.source)) return;
     final key = keyForDrama(drama);
     if (key.startsWith('|')) return;
+    final seen = <String>{};
     final items = [
       for (final member in result.items.take(_maxMembers))
-        if (member.name.trim().isNotEmpty)
+        if (cleanCastName(member.name).isNotEmpty &&
+            seen.add(cleanCastName(member.name)))
           TmdbCastMember(
-            name: member.name.trim(),
-            character: member.character.trim(),
+            name: cleanCastName(member.name),
+            character: cleanCastName(member.character),
             // Re-run the allowlist so only TMDB/Douban CDN avatars
             // are ever persisted.
             profileUrl: tmdbAvatarUrl(member.profileUrl),
@@ -208,11 +211,20 @@ class _CastCacheEntry {
           items is! List) {
         return null;
       }
-      final members = <TmdbCastMember>[
-        for (final item in items.take(CastPersistentCache._maxMembers))
-          if (item is Map)
-            TmdbCastMember.fromJson(Map<String, dynamic>.from(item)),
-      ].where((member) => member.name.isNotEmpty).toList(growable: false);
+      // fromJson cleans edge punctuation, so a retained entry written
+      // before the cleaning (": 郭麒麟") reads back clean; dedupe by
+      // the cleaned name.
+      final seen = <String>{};
+      final members =
+          <TmdbCastMember>[
+                for (final item in items.take(CastPersistentCache._maxMembers))
+                  if (item is Map)
+                    TmdbCastMember.fromJson(Map<String, dynamic>.from(item)),
+              ]
+              .where(
+                (member) => member.name.isNotEmpty && seen.add(member.name),
+              )
+              .toList(growable: false);
       if (members.isEmpty) return null;
       return _CastCacheEntry(
         key: key,

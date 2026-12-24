@@ -87,10 +87,18 @@ Future<Map<String, dynamic>?> googleCastPayloadFromNsdService(
   var port = currentService.port;
   InternetAddress? address;
 
-  bool acceptable(InternetAddress candidate) =>
-      candidate.type == InternetAddressType.IPv4 &&
-      !candidate.isLoopback &&
-      !candidate.isMulticast;
+  bool acceptable(InternetAddress candidate) {
+    if (candidate.type != InternetAddressType.IPv4 ||
+        candidate.isLoopback ||
+        candidate.isMulticast) {
+      return false;
+    }
+    // 198.18.0.0/15 is the benchmarking range proxy fake-IP DNS
+    // answers from: a hostname lookup landing there is not a real
+    // LAN receiver and must not become one.
+    final bytes = candidate.rawAddress;
+    return !(bytes.length == 4 && bytes[0] == 198 && (bytes[1] & 0xfe) == 18);
+  }
 
   for (final candidate
       in currentService.addresses ?? const <InternetAddress>[]) {

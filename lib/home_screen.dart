@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'app_layout.dart';
 import 'app_update_service.dart';
 import 'update_prompt_dialog.dart';
+import 'update_download_dialog.dart';
 import 'playback_failure_panel.dart';
 import 'television_action_dialog.dart';
 import 'app_bottom_navigation.dart';
@@ -30,6 +31,8 @@ import 'settings_screen.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
 import 'source_switcher_sheet.dart';
+import 'human_verification.dart';
+import 'human_verification_browse.dart';
 import 'search_input.dart';
 import 'drama_actions.dart';
 import 'diary_service.dart';
@@ -59,9 +62,81 @@ String searchPlaceholderForSources(List<SourceSite> sources) {
   final names = online.length > 2
       ? '全部站源'
       : online.map((source) => uiTraditional(source.name)).join('、');
-  return online.length == sources.length
-      ? '搜尋$names'
-      : '搜尋$names及本機劇庫';
+  return online.length == sources.length ? '搜尋$names' : '搜尋$names及本機劇庫';
+}
+
+/// Whether a catalogue failure looks transient (connect refused/reset,
+/// dial/DNS/TLS hiccup, timeout, upstream 502/503/504) and is worth a
+/// bounded automatic retry instead of immediately showing the offline
+/// panel. Chen 2026-12-19: 瀏覽偶爾出現含 connect 的離線畫面，切來切去
+/// 又正常 — a one-off connect failure after the first successful load
+/// had no retry, so it surfaced until switching tabs reloaded.
+/// Cancellation, verification walls, login/VIP and sign-rotation
+/// answers (403/458) are not transient here; retrying them in place
+/// would not help and must keep their formal error. Go context
+/// errors are the exception: the load catch already returns without
+/// surfacing anything when the user switched away (generation
+/// guard), so a "context canceled/deadline exceeded" that still
+/// reaches classification is an internal timeout or a native
+/// same-session cancellation of a load the user is still waiting
+/// for (Chen 2026-12-19 recalled the offline text as "contxt off
+/// 啥的") — retry it instead of showing the raw English error.
+bool _isTransientCatalogError(String message) {
+  final text = message.toLowerCase();
+  if (text.contains('context canceled') ||
+      text.contains('context cancelled') ||
+      text.contains('context deadline')) {
+    return true;
+  }
+  const excluded = [
+    '已取消',
+    'cancel',
+    '403',
+    '458',
+    '驗證',
+    'verification',
+    '登入',
+    'login',
+    'vip',
+    '付費',
+  ];
+  if (excluded.any(text.contains)) return false;
+  const transient = [
+    'connect',
+    'dial',
+    'timeout',
+    'timed out',
+    'deadline',
+    'dns',
+    'network',
+    'eof',
+    'reset by peer',
+    'broken pipe',
+    'temporarily',
+    '連線失敗',
+    '連接失敗',
+    '連線逾時',
+    '逾時',
+    '超時',
+    '暫時無法',
+    'http 502',
+    'http 503',
+    'http 504',
+    '502',
+    '503',
+    '504',
+  ];
+  return transient.any(text.contains);
+}
+
+/// User-facing catalogue error: raw Go dial/connect strings are not
+/// shown verbatim; transient failures get a plain explanation (the
+/// raw error still goes to the diagnostic log).
+String _catalogErrorMessage(String message) {
+  if (_isTransientCatalogError(message)) {
+    return '連線暫時中斷，請稍後重試';
+  }
+  return message;
 }
 
 class HomeScreen extends StatefulWidget {
@@ -88,6 +163,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _searchEmpty = true;
   late SourceSite _source;
   bool _allSources = false;
+
+  /// Verification sources already named by the 全部站源 reminder
+  /// this app session: one dialog lists every enabled unverified
+  /// source at once, and a listed source is never re-prompted in
+  /// the same session (Chen 2026-12-24).
+  final _verificationPrompted = <String>{};
+
+  /// Sequential verification walk started from that dialog, or
+  /// null when no walk is running. In-memory only, never
+  /// persisted; [_verificationQueueReturnSource] is the
+  /// 全部站源 representative to restore when the walk finishes
+  /// or is cancelled from its queue bar.
+  VerificationQueue? _verificationQueue;
+  SourceSite? _verificationQueueReturnSource;
+
+  /// Guards the reminder against stacking: re-selecting
+  /// 全部站源 while a prompt check/dialog is already in flight
+  /// must not open a second dialog.
+  bool _verificationPromptOpen = false;
   List<Drama> _items = [];
   bool _loading = true;
   bool _loadingMore = false;
@@ -101,6 +195,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _submittedQuery = '';
   final _categorySelections = <String, String>{};
   late final CatalogBrowser _browser;
+  final _verificationController = HumanVerificationCatalogController();
   bool _searchVisible = false;
   bool _categoriesLoading = false;
   // Last successfully fetched remote sort/filter groups per
@@ -187,6 +282,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           .where((group) => group.id == (_allSources ? 'all' : _source.groupId))
           .firstOrNull ??
       SourceGroup(_source.groupId, _source.groupName, [_source]);
+
+  /// Single verification-walled source selected: its catalog is the
+  /// embedded WebView view on this 瀏覽 page (Chen 2026-12-20), not
+  /// the native catalog. Null for every other group, including
+  /// 全部站源 aggregation.
+  String? get _verificationSourceId =>
+      !_allSources &&
+          _group.sources.length == 1 &&
+          sourceCatalogInWebView(_group.sources.single.id)
+      ? _group.sources.single.id
+      : null;
   bool get _onlineSearch => _group.sources.any((source) => source.onlineSearch);
   bool get _searchSuggestions =>
       _group.sources.any((source) => source.searchSuggestions);
@@ -205,7 +311,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   String get _searchHint => searchPlaceholderForSources(_group.sources);
 
-  String get _category => _categorySelections[_group.id] ?? '';
+  String get _category {
+    var stored = _categorySelections[_group.id] ?? '';
+    // Renamed chips (chaoliu H動畫→H動漫, ppp 中國成人影片→
+    // 中國AV, Chen #2993): a stored selection follows the rename
+    // so it still matches a chip instead of resetting to the
+    // default section.
+    if (stored.startsWith('category:') && _group.sources.length == 1) {
+      final renamed = renamedCategorySelections[_group.sources.single.id]
+          ?[stored.substring('category:'.length)];
+      if (renamed != null) stored = 'category:$renamed';
+      // Retired MissAV chips （今日/本週/本月熱門/無碼流出， Chen
+      // 2026-12-22) land on 最近更新 so the chip highlight and
+      // the loaded catalog agree.
+      if (_group.sources.single.id == 'missav') {
+        final legacy =
+            missAVLegacyChipSelections[stored.substring('category:'.length)];
+        if (legacy != null) stored = 'category:$legacy';
+      }
+    }
+    // Sources whose 全部 duplicated their default section have no
+    // 全部 chip (XMOREX Chen 2026-12-21; chaoliu/ppp/MissAV
+    // restricted audit 2026-12-22): an empty/legacy selection
+    // lands on the default section instead of an unlabelled
+    // 全部 catalog.
+    if (stored.isEmpty && _group.sources.length == 1) {
+      final fallback = switch (_group.sources.single.id) {
+        'xmorex' => 'category:最近更新',
+        'chaoliu' => 'category:中文字幕',
+        'ppp' => 'category:最新上架',
+        'missav' => 'category:最近更新',
+        'jinguo' => 'category:推薦',
+        _ => '',
+      };
+      if (fallback.isNotEmpty) return fallback;
+    }
+    return stored;
+  }
+
+  bool get _noAllChip =>
+      _group.sources.length == 1 &&
+      const {
+        'xmorex',
+        'chaoliu',
+        'ppp',
+        'missav',
+        // 禁果 chips are 推薦/熱度 plus the site sections; 全部
+        // would duplicate 推薦.
+        'jinguo',
+      }.contains(_group.sources.single.id);
+
   bool get _isDuoduoCatalog =>
       _group.sources.length == 1 && _group.sources.single.id == 'duoduo';
 
@@ -213,18 +368,46 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// sort/filter groups; '' for every other group.
   String get _manifestFilterSource =>
       _group.sources.length == 1 &&
-          const {'kkys', 'fourkvm', 'xykk'}.contains(_group.sources.single.id)
+          const {'kkys', 'fourkvm', 'xykk', 'nunuyy'}.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
 
-  /// Single-source catalog whose filters are remote (manifest presets
-  /// plus Duoduo's verified year/area/class): selections are sent to
-  /// the host and changing them reloads the catalog.
-  String get _remoteFilterSource =>
-      _manifestFilterSource.isNotEmpty
+  /// Single-source catalog whose filters are remote (manifest presets,
+  /// Duoduo's verified year/area/class, gimyai 類型/地區/年份
+  /// — Chen 2026-12-21 — XMOREX 素人/無碼 plus sex8zy zone
+  /// subcategories — Chen 2026-12-21 — and 123AV 業餘/無碼
+  /// subcategories plus rou site sort, audit B 2026-12-22):
+  /// selections are sent to the host and changing them reloads
+  /// the catalog.
+  String get _remoteFilterSource => _manifestFilterSource.isNotEmpty
       ? _manifestFilterSource
       : _isDuoduoCatalog
       ? 'duoduo'
+      : _group.sources.length == 1 &&
+            const {
+              'gimyai',
+              'maple',
+              'xmorex',
+              'sex8zy',
+              // Restricted audit 2026-12-22: panel selections
+              // reload the catalog from the host.
+              'missav',
+              'ppp',
+              'madou',
+              'dsd',
+              'yeguo',
+              'huangju',
+              'jinguo',
+              // 黃果 AI remote sort （熱門/最新） and 黃果影片
+              // harvested Sort/Tags reload from the host
+              // (audit 2026-12-24).
+              'huangguoai',
+              'huangguo-video',
+              '123av',
+              'rou',
+              'shise',
+            }.contains(_group.sources.single.id)
+      ? _group.sources.single.id
       : '';
 
   /// Single-source native catalog with local filter groups derived
@@ -236,6 +419,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             'hongguo',
             'hanxiaoquan',
             'ikanbot',
+            // 黃果 AI moved to remote sort 2026-12-24: no
+            // local panel groups for it.
           }.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
@@ -265,7 +450,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String get _displayCategory =>
       _showRecommendations ? _recommendationCategory : _category;
   List<CatalogCategory> get _displayCategories => [
-    CatalogCategory.all,
+    // XMOREX top level is only 最近更新/無碼/素人 (Chen
+    // 2026-12-21): no 全部 chip duplicating 最近更新.
+    if (!_noAllChip) CatalogCategory.all,
     if (_group.id == 'hongguo')
       const CatalogCategory(_recommendationCategory, '推薦'),
     ..._categories.where((entry) => entry.id.isNotEmpty),
@@ -276,6 +463,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool cacheOnly = false,
   }) async {
     _categoriesNeedsReload = false;
+    if (_verificationSourceId != null) return;
     final generation = ++_categoryGeneration;
     final group = _group;
     setState(() {
@@ -448,9 +636,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
             }
           } catch (error) {
-            if (mounted && epoch == widget.store.profileEpoch) {
-              setState(() => _error = '更新後讀取快取失敗：$error');
-            }
+            // Advisory background refresh: a cache read hiccup must not
+            // replace the browse page with an offline panel (it did
+            // whenever the visible list happened to be empty).
+            DiaryService.add(
+              '[Catalog] updated_cache_read_failed source=$source '
+              'error=$error',
+            );
           }
         }
         if (!mounted || epoch != widget.store.profileEpoch) return;
@@ -488,9 +680,272 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _changeGroup(SourceGroup group) {
-    if (_group.id != group.id) {
+    final changed = _group.id != group.id;
+    if (changed) {
+      // A manual source switch during a sequential verification
+      // walk is the user taking over: end the walk silently and
+      // go where they picked (Chen 2026-12-24). Queue-internal
+      // switches call _changeSource directly, never this.
+      _cancelVerificationQueue(reason: 'manual', returnToAllSources: false);
       _changeSource(group.sources.first, allSources: group.id == 'all');
     }
+    // Chen 2026-12-20: selecting a verification-walled source shows
+    // its catalog on this 瀏覽 page (embedded WebView view; human
+    // verification appears in place only when the site demands it,
+    // then the catalog loads automatically). Selecting 全部站源
+    // prompts for enabled sources that still need verification —
+    // including re-selecting 全部站源 while already on it (the app
+    // restores into 全部站源， so a changed-only gate meant the
+    // reminder never fired for never-opened sources, Chen
+    // 2026-12-23). One dialog lists every enabled unverified
+    // source and starting walks them sequentially (Chen
+    // 2026-12-24); the per-session prompted set keeps listed
+    // sources from prompting again. No settings entry, no
+    // separate verification page.
+    if (group.id == 'all') {
+      unawaited(_promptPendingVerification());
+    }
+  }
+
+  Future<void> _promptPendingVerification() async {
+    if (_verificationPromptOpen || (_verificationQueue?.isActive ?? false)) {
+      return;
+    }
+    _verificationPromptOpen = true;
+    try {
+      // Only enabled sources may prompt (Chen 2026-12-23
+      // clarification): a verification/advanced source the user
+      // has not switched on never prompts from 全部站源 and never
+      // appears in the reminder. store.sources is already the
+      // enabled list; the explicit sourceEnabled filter keeps
+      // that guarantee independent of list construction.
+      final enabledIds = {
+        for (final source in widget.store.sources)
+          if (widget.store.sourceEnabled(source.id)) source.id,
+      };
+      final pendingAll = <SourceSite>[];
+      for (final source in widget.store.sources) {
+        if (await humanVerificationPending(source.id)) pendingAll.add(source);
+      }
+      final eligibleIds = verificationPromptEligible([
+        for (final source in pendingAll) source.id,
+      ], enabledIds).toSet();
+      // One dialog lists every enabled unverified source not yet
+      // named this session (Chen 2026-12-24); listed sources are
+      // recorded at once so re-entering 全部站源 never re-prompts
+      // them, whichever button the user picks.
+      final pending = [
+        for (final source in pendingAll)
+          if (eligibleIds.contains(source.id) &&
+              !_verificationPrompted.contains(source.id))
+            source,
+      ];
+      if (!mounted || !_allSources) return;
+      DiaryService.add(
+        '[VerifyPrompt] pending=${pending.length} '
+        'prompted=${_verificationPrompted.length} '
+        'listed=${pending.map((source) => source.id).join(',')}',
+      );
+      if (pending.isEmpty) return;
+      _verificationPrompted.addAll(pending.map((source) => source.id));
+      final names = [
+        for (final source in pending)
+          uiTraditional(
+            humanVerificationConfigs[source.id]?.name ?? source.name,
+          ),
+      ];
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          key: const ValueKey('verification-prompt-dialog'),
+          title: const Text('需要人工驗證'),
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.6,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '以下站源尚未完成人工驗證。開始後會逐站開啟驗證頁，'
+                    '每站完成後自動前往下一站，全部完成後回到全部站源目錄；'
+                    '中途可跳過此站或取消。',
+                  ),
+                  const SizedBox(height: 12),
+                  for (final name in names) Text('・$name'),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('verification-prompt-later'),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('稍後'),
+            ),
+            FilledButton(
+              key: const ValueKey('verification-prompt-start'),
+              autofocus: AppLayout.isTelevision(dialogContext),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text('開始驗證（${pending.length}站）'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || go != true || !_allSources) return;
+      _startVerificationQueue(pending);
+    } finally {
+      _verificationPromptOpen = false;
+    }
+  }
+
+  void _startVerificationQueue(List<SourceSite> pending) {
+    if (pending.isEmpty || (_verificationQueue?.isActive ?? false)) return;
+    final queue = VerificationQueue([for (final source in pending) source.id]);
+    _verificationQueue = queue;
+    _verificationQueueReturnSource = _source;
+    DiaryService.add(
+      '[VerifyQueue] start total=${queue.total} '
+      'ids=${queue.sourceIds.join(',')}',
+    );
+    // First source: its 瀏覽 catalog view starts verification in
+    // place; entering that catalog advances the queue.
+    _changeSource(pending.first);
+  }
+
+  /// Catalog of the queue's current source was entered (its
+  /// verification passed): switch to the next source after this
+  /// frame, or finish back on 全部站源. A cancel/skip/manual
+  /// switch landing in the same frame wins over the advance.
+  void _verificationQueueCatalogEntered(String sourceId) {
+    if (_verificationQueue?.currentId != sourceId ||
+        _source.id != sourceId ||
+        _allSources) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _verificationQueue?.currentId != sourceId ||
+          _source.id != sourceId ||
+          _allSources) {
+        return;
+      }
+      _advanceVerificationQueue(skipped: false);
+    });
+  }
+
+  void _advanceVerificationQueue({required bool skipped}) {
+    final queue = _verificationQueue;
+    if (queue == null || !queue.isActive) return;
+    final fromId = queue.currentId;
+    final position = queue.position;
+    final nextId = skipped ? queue.skip() : queue.advance();
+    if (skipped) {
+      DiaryService.add(
+        '[VerifyQueue] skip from=$fromId to=${nextId ?? '-'} '
+        'index=$position/${queue.total}',
+      );
+    }
+    if (nextId != null) {
+      if (!skipped) {
+        DiaryService.add(
+          '[VerifyQueue] advance from=$fromId to=$nextId '
+          'index=$position/${queue.total}',
+        );
+      }
+      final next =
+          widget.store.sources
+              .where((source) => source.id == nextId)
+              .firstOrNull ??
+          SourceSite.byId(nextId);
+      _changeSource(next);
+      return;
+    }
+    final total = queue.total;
+    final returnSource = _verificationQueueReturnSite();
+    _verificationQueue = null;
+    _verificationQueueReturnSource = null;
+    DiaryService.add('[VerifyQueue] finish total=$total from=$fromId');
+    // Direct _changeSource (not _changeGroup): returning to
+    // 全部站源 after the walk must not re-open the reminder.
+    _changeSource(returnSource, allSources: true);
+  }
+
+  void _cancelVerificationQueue({
+    required String reason,
+    required bool returnToAllSources,
+  }) {
+    final queue = _verificationQueue;
+    if (queue == null || !queue.isActive) {
+      _verificationQueue = null;
+      _verificationQueueReturnSource = null;
+      return;
+    }
+    DiaryService.add(
+      '[VerifyQueue] cancel at=${queue.currentId} '
+      'index=${queue.position}/${queue.total} reason=$reason',
+    );
+    queue.cancel();
+    final returnSource = _verificationQueueReturnSite();
+    _verificationQueue = null;
+    _verificationQueueReturnSource = null;
+    if (returnToAllSources) {
+      _changeSource(returnSource, allSources: true);
+    }
+  }
+
+  /// 全部站源 representative captured at walk start, unless it
+  /// was disabled meanwhile — then the first enabled source.
+  SourceSite _verificationQueueReturnSite() {
+    final captured = _verificationQueueReturnSource;
+    if (captured != null &&
+        widget.store.sources.any((source) => source.id == captured.id)) {
+      return captured;
+    }
+    return widget.store.sources.firstOrNull ?? _source;
+  }
+
+  /// 連續驗證 i/N bar above the current queue source's catalog:
+  /// skip this source, or cancel the whole walk back to
+  /// 全部站源. A failed verification simply stays here, so the
+  /// source's own retry and this skip/cancel remain available.
+  Widget _verificationQueueBar(String sourceId) {
+    final queue = _verificationQueue!;
+    final name = uiTraditional(
+      humanVerificationConfigs[sourceId]?.name ??
+          SourceSite.byId(sourceId).name,
+    );
+    return Padding(
+      key: const ValueKey('verification-queue-bar'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '連續驗證 ${queue.position}/${queue.total}・$name',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('verification-queue-skip'),
+            onPressed: () => _advanceVerificationQueue(skipped: true),
+            child: const Text('跳過此站'),
+          ),
+          TextButton(
+            key: const ValueKey('verification-queue-cancel'),
+            onPressed: () => _cancelVerificationQueue(
+              reason: 'button',
+              returnToAllSources: true,
+            ),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _changeCategory(String category) {
@@ -1348,6 +1803,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool cacheOnly = false,
   }) async {
     if (_showRecommendations) return;
+    // Verification-walled single source: catalog comes from the
+    // embedded WebView view, never the native catalog (its client
+    // is fingerprint-blocked). 全部站源 aggregation is unaffected.
+    if (_verificationSourceId != null) return;
     if (more && (_loading || _loadingMore || !_hasMore)) return;
     final generation = ++_generation;
     final group = _group;
@@ -1390,7 +1849,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ? null
             : result.warning.isEmpty
             ? null
-            : result.warning;
+            : _catalogErrorMessage(result.warning);
       });
       if (identical(result, refreshed)) return;
       refreshed = result;
@@ -1406,13 +1865,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // device registration and the first signed request with no cache to
     // paint, so a transient connection failure used to surface as an
     // error panel that only cleared after switching tabs away and
-    // back. Retry a couple of times with backoff while the loading
-    // state stays up; a genuine failure still reports formally.
+    // back. The same applied mid-session: switching source/category
+    // clears the items, and one transient connect failure then showed
+    // the offline panel with no retry (Chen 2026-12-19, intermittent).
+    // Retry a couple of times with backoff while the loading state
+    // stays up — any failure on the very first load, and transient
+    // connect/timeout failures on later empty loads; a genuine
+    // failure still reports formally after the bounded retries.
     final firstLoadRetry = !_catalogEverLoaded &&
         !more &&
         !cacheOnly &&
         query.isEmpty &&
         _items.isEmpty;
+    bool transientRetry(Object error) =>
+        !more &&
+        !cacheOnly &&
+        _items.isEmpty &&
+        _isTransientCatalogError(error.toString());
     for (var attempt = 0; ; attempt++) {
       try {
         final result = await _browser.load(
@@ -1434,17 +1903,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       } catch (error) {
         if (!mounted || generation != _generation) return;
-        if (!firstLoadRetry || attempt >= 2 || _items.isNotEmpty) {
+        if (attempt >= 2 ||
+            _items.isNotEmpty ||
+            (!firstLoadRetry && !transientRetry(error))) {
           setState(() {
             _loading = false;
             _loadingMore = false;
-            _error = error.toString();
+            _error = _catalogErrorMessage(error.toString());
           });
           return;
         }
         DiaryService.add(
-          '[Catalog] first_load_retry attempt=${attempt + 1} '
-          'error=${error.toString()}',
+          '[Catalog] load_retry attempt=${attempt + 1} '
+          'first=$firstLoadRetry error=${error.toString()}',
         );
         await Future<void>.delayed(
           Duration(milliseconds: attempt == 0 ? 1500 : 3000),
@@ -1530,7 +2001,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
     }
     if (normalized.isEmpty) {
-      if (_onlineSearch) {
+      if (_verificationSourceId != null) {
+        // Clearing the header search returns the embedded
+        // verification catalog to its selected category listing.
+        _debounce = Timer(
+          const Duration(milliseconds: 300),
+          () => _submitSearch(''),
+        );
+      } else if (_onlineSearch) {
         _debounce = Timer(const Duration(milliseconds: 300), () => _load());
       }
       return;
@@ -1548,6 +2026,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _submitSearch(String query) {
+    if (_verificationSourceId != null) {
+      _search.text = query.trim();
+      _debounce?.cancel();
+      if (_search.text.isNotEmpty) {
+        unawaited(
+          saveUserChange(
+            context,
+            () => widget.store.rememberSearch(_search.text),
+          ),
+        );
+      }
+      // Empty query = leave search results, back to the category
+      // listing inside the verification catalog.
+      _verificationController.search(_search.text);
+      return;
+    }
     if (_showRecommendations) {
       _showRecommendations = false;
       _categorySelections[_group.id] = '';
@@ -1810,35 +2304,72 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
+    // One progress dialog for the Windows ZIP / Android APK / macOS DMG
+    // flows. Progress ticks only update this notifier; the dialog rebuilds
+    // its content without touching focus (see UpdateDownloadProgressDialog).
+    final progress = ValueNotifier<AppUpdateDownloadProgress>(
+      AppUpdateDownloadProgress(receivedBytes: 0, totalBytes: asset.size),
+    );
     var progressDialogOpen = true;
     final progressDialog = showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        title: const Text('正在下載 D TV 更新'),
-        content: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(
-              width: 28,
-              height: 28,
-              child: CircularProgressIndicator(strokeWidth: 3),
-            ),
-            const SizedBox(width: 18),
-            Expanded(child: Text(asset.name)),
-          ],
-        ),
+      builder: (_) => UpdateDownloadProgressDialog(
+        assetName: asset.name,
+        progress: progress,
+        onOpenReleasePage: () {
+          unawaited(
+            AppDevice.openExternalUrl(update.releaseUrl).catchError((
+              Object openError,
+            ) {
+              DiaryService.add(
+                '[Update] fallback_release_page_failed=' +
+                    openError.toString(),
+              );
+            }),
+          );
+        },
       ),
     );
-    unawaited(progressDialog.then<void>((_) {}));
+    unawaited(
+      progressDialog.whenComplete(() {
+        progressDialogOpen = false;
+        progress.dispose();
+      }),
+    );
+
+    final File file;
     try {
       await Future<void>.delayed(Duration.zero);
-      final file = await service.downloadAsset(asset);
-      if (!mounted) return;
-      if (progressDialogOpen) {
-        Navigator.of(context, rootNavigator: true).pop();
-        progressDialogOpen = false;
+      file = await service.downloadAsset(
+        asset,
+        onProgress: (value) {
+          if (progressDialogOpen) progress.value = value;
+        },
+      );
+    } catch (error) {
+      DiaryService.add('[Update] download_failed=' + error.toString());
+      if (mounted && progressDialogOpen) {
+        // Keep the failure in the dialog so it is readable and dismissible
+        // with a TV remote, instead of a transient SnackBar.
+        progress.value = progress.value.copyWith(
+          status: AppUpdateDownloadStatus.failed,
+          errorMessage: uiTraditional(error.toString()),
+        );
+        await progressDialog;
       }
+      return;
+    }
+    if (!mounted) return;
+    // Let the completed (100%) state be seen briefly before installing.
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    if (progressDialogOpen && mounted) {
+      Navigator.of(context, rootNavigator: true).pop();
+      await progressDialog;
+    }
+    if (!mounted) return;
+
+    try {
 
       if (Platform.isAndroid) {
         await AppDevice.installApk(file.path);
@@ -1870,15 +2401,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await AppDevice.openExternalUrl(update.releaseUrl);
       }
     } catch (error) {
-      if (progressDialogOpen && mounted) {
-        Navigator.of(context, rootNavigator: true).maybePop();
-        progressDialogOpen = false;
-      }
-      DiaryService.add('[Update] download_failed=' + error.toString());
+      DiaryService.add('[Update] install_failed=' + error.toString());
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('下載或啟動更新失敗：${uiTraditional(error.toString())}'),
+            content: Text('啟動更新失敗：${uiTraditional(error.toString())}'),
             action: SnackBarAction(
               label: '開啟更新頁',
               onPressed: () {
@@ -1908,27 +2435,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => television
             ? TelevisionActionDialog(
-                title: '關於 D TV', icon: Icons.info_outline_rounded,
+                title: '關於 D TV',
+                icon: Icons.info_outline_rounded,
                 message: '目前版本：${AppLayout.versionOf(context)}\n作者：$appAuthor',
                 initialActionId: 'check-update',
                 actions: [
-                  PlaybackFailureAction(id: 'startup-check',
+                  PlaybackFailureAction(
+                    id: 'startup-check',
                     label: '啟動時檢查更新：${checkOnStartup ? '開' : '關'}',
                     icon: Icons.settings_rounded,
                     onPressed: () async {
                       final previous = checkOnStartup;
                       setDialogState(() => checkOnStartup = !previous);
                       try {
-                        await widget.store.setCheckForUpdatesOnStartup(!previous);
+                        await widget.store.setCheckForUpdatesOnStartup(
+                          !previous,
+                        );
                       } catch (_) {
-                        if (dialogContext.mounted) setDialogState(() => checkOnStartup = previous);
+                        if (dialogContext.mounted)
+                          setDialogState(() => checkOnStartup = previous);
                       }
-                    }),
-                  PlaybackFailureAction(id: 'check-update', label: '立即檢查更新',
+                    },
+                  ),
+                  PlaybackFailureAction(
+                    id: 'check-update',
+                    label: '立即檢查更新',
                     icon: Icons.system_update_alt_rounded,
-                    onPressed: () => Navigator.pop(dialogContext, true)),
-                  PlaybackFailureAction(id: 'close', label: '關閉', icon: Icons.close_rounded,
-                    onPressed: () => Navigator.pop(dialogContext, false)),
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                  ),
+                  PlaybackFailureAction(
+                    id: 'close',
+                    label: '關閉',
+                    icon: Icons.close_rounded,
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                  ),
                 ],
               )
             : AlertDialog(
@@ -1967,7 +2507,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       final previous = checkOnStartup;
                       setDialogState(() => checkOnStartup = value);
                       try {
-                        await widget.store.setCheckForUpdatesOnStartup(value);
+                              await widget.store.setCheckForUpdatesOnStartup(
+                                value,
+                              );
                       } catch (_) {
                         if (dialogContext.mounted) {
                           setDialogState(() => checkOnStartup = previous);
@@ -2208,7 +2750,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   bool get _supportsVipFilter => _group.sources.any(
-    (source) => source.id == 'huangdou' || source.id == 'fourkvm',
+    (source) => source.id == 'fourkvm',
   );
   bool get _hideVip => _supportsVipFilter && widget.store.hideVip;
 
@@ -2251,7 +2793,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return false;
       }
       if (hideVip &&
-          (drama.source == 'huangdou' || drama.source == 'fourkvm') &&
+          drama.source == 'fourkvm' &&
           drama.vip) {
         return false;
       }
@@ -2486,6 +3028,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       '[Catalog] manual_refresh group=${_group.id} '
                       'category=$_category',
                     );
+                    if (_verificationSourceId != null) {
+                      _verificationController.refresh();
+                      return;
+                    }
                     unawaited(_load(force: true));
                     unawaited(_loadCategories(force: true));
                   },
@@ -2795,7 +3341,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(width: 6),
                   ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: compact ? 112 : 160),
+                      constraints: BoxConstraints(
+                        maxWidth: compact ? 112 : 160,
+                      ),
                     child: Text(
                       currentName,
                       maxLines: 1,
@@ -3357,6 +3905,59 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _catalog() {
+    final verificationSourceId = _verificationSourceId;
+    if (verificationSourceId != null && !_searchResultsOnCurrentTab) {
+      // 瀏覽 page catalog for a verification-walled source: category
+      // chips and poster grid from the WebView, with the WebView
+      // hidden but alive underneath (Chen 2026-12-20). Search is
+      // this page's own header search — the wide app-bar field, or
+      // the toggled SearchInput below on narrow layouts — routed
+      // into the embedded catalog via _verificationController; the
+      // catalog itself carries no second search field.
+      final television =
+          AppLayout.formFactorOf(context) == FormFactor.television;
+      return Column(
+        children: [
+          // Sequential verification walk: progress + skip/cancel
+          // above the current source's catalog (Chen 2026-12-24).
+          if (_verificationQueue?.currentId == verificationSourceId)
+            _verificationQueueBar(verificationSourceId),
+          if (_searchVisible && !television)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: SearchInput(
+                key: ValueKey('search-${_group.id}'),
+                controller: _search,
+                focusNode: _desktopSearchFocus,
+                autofocus: true,
+                suggestions: _suggestionsClosure,
+                onChanged: _searchChanged,
+                onCancel: () =>
+                    unawaited(widget.repository.cancelSuggestions()),
+                onSearch: _submitSearch,
+              ),
+            ),
+          Expanded(
+            child: HumanVerificationCatalogView(
+              key: ValueKey('verification-catalog-$verificationSourceId'),
+              repository: widget.repository,
+              store: widget.store,
+              sourceId: verificationSourceId,
+              controller: _verificationController,
+              // Only the queue's current source auto-advances;
+              // a plain single-source selection (Jable included)
+              // passes no callback and behaves as before.
+              onCatalogEntered:
+                  _verificationQueue?.currentId == verificationSourceId
+                  ? () => _verificationQueueCatalogEntered(
+                      verificationSourceId,
+                    )
+                  : null,
+            ),
+          ),
+        ],
+      );
+    }
     final items = _reveal(_visible);
     final formFactor = AppLayout.formFactorOf(context);
     final television = formFactor == FormFactor.television;
@@ -3485,30 +4086,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         else ...[
           if (_loading && _items.isNotEmpty)
             const LinearProgressIndicator(minHeight: 2),
-          // Stale cache paints first; a failed refresh must still surface
-          // as a formal error with retry instead of silently looking
-          // current.
+          // Stale cache paints first. A failed background refresh
+          // over a visible cached catalog is a low-key notice, not
+          // a red error banner: the catalog below is usable and the
+          // full WAF error text only alarms (Chen, 2026-12-20:
+          // 第一次海報慢、會出現錯誤紅 banner 但下方有快取目錄）.
+          // The empty-catalog error panel below keeps the formal
+          // message.
           if (!_loading && _items.isNotEmpty && _error != null)
             Container(
               key: const ValueKey('catalog-warning-banner'),
               width: double.infinity,
-              color: Theme.of(context).colorScheme.errorContainer,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
               child: Row(
                 children: [
                   Icon(
-                    Icons.wifi_off_rounded,
-                    size: 18,
-                    color: Theme.of(context).colorScheme.onErrorContainer,
+                    Icons.info_outline_rounded,
+                    size: 16,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      uiTraditional(_error!),
-                      maxLines: 2,
+                      '目錄更新失敗，顯示上次內容',
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: Theme.of(context).colorScheme.onErrorContainer,
+                        fontSize: 13,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ),

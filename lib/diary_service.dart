@@ -66,6 +66,7 @@ class DiaryService {
     _dataDeletionShutdown = true;
     _journal?.clear();
     _entries.clear();
+    _resetRepeatCollapse();
     _restoredEntries = <String>[];
     _nativeText = '';
     revision.value++;
@@ -78,9 +79,51 @@ class DiaryService {
   static String _nativeText = '';
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
+  // Repeat collapse: a wedged player can emit the same error
+  // hundreds of times in one second (Chen 2026-12-22 log:
+  // 122x the same MPV/Recovery lines; 2026-12-23 log: four
+  // alternating MPV/Recovery lines x121 each, which evaded
+  // consecutive-only collapse and evicted every
+  // [VerifyCatalog]/stage line from the 500-entry diary, so
+  // GetAV poster counters and javrate stage timing could not
+  // be discriminated). A message accepted maxRepeatRun times
+  // within the recent window is suppressed until it falls out
+  // of the window, however the repeats interleave; distinct
+  // diagnostic lines are never collapsed.
+  static final List<String> _recentAccepted = <String>[];
+  static int _suppressedRepeats = 0;
+  static const int maxRepeatRun = 3;
+  static const int repeatWindow = 100;
+
+  static void _resetRepeatCollapse() {
+    _recentAccepted.clear();
+    _suppressedRepeats = 0;
+  }
+
   /// 記錄一條紀錄
   static void add(String message, {bool durable = false}) {
     if (_dataDeletionShutdown) return;
+    final repeats = _recentAccepted.where((entry) => entry == message).length;
+    if (repeats >= maxRepeatRun) {
+      _suppressedRepeats++;
+      return;
+    }
+    if (_suppressedRepeats > 0) {
+      final suppressed = _suppressedRepeats;
+      _suppressedRepeats = 0;
+      _append('[Diary] suppressed_repeats=$suppressed', durable: durable);
+    }
+    _recentAccepted.add(message);
+    if (_recentAccepted.length > repeatWindow) {
+      _recentAccepted.removeRange(
+        0,
+        _recentAccepted.length - repeatWindow,
+      );
+    }
+    _append(message, durable: durable);
+  }
+
+  static void _append(String message, {bool durable = false}) {
     final now = DateTime.now();
     final timeStr =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}.${(now.millisecond ~/ 100)}';
@@ -104,6 +147,7 @@ class DiaryService {
   /// 清空紀錄
   static Future<void> clear() async {
     _entries.clear();
+    _resetRepeatCollapse();
     _restoredEntries = <String>[];
     _journal?.clear();
     _nativeText = '';
