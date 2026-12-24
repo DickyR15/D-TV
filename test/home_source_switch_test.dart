@@ -110,7 +110,7 @@ void main() {
     expect(duoduo, findsOneWidget);
     expect(find.byKey(const ValueKey('home-source-choice-fourkvm')), findsOneWidget);
     expect(find.byKey(const ValueKey('home-source-choice-kkys')), findsOneWidget);
-    expect(find.descendant(of: duoduo, matching: find.text('多多追劇')), findsOneWidget);
+    expect(find.descendant(of: duoduo, matching: find.text('多多影視')), findsOneWidget);
     expect(find.byKey(const ValueKey('home-source-choice-xykk')), findsOneWidget);
     expect(find.text('全部站源'), findsOneWidget);
     expect(find.text('影視'), findsOneWidget);

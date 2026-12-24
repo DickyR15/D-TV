@@ -170,6 +170,29 @@ void main() {
     expect(find.text('錢文青'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+  test('retained entry with leading-colon name reads back clean', () async {
+    // Entry written before cast-name cleaning (Chen 2026-12-21:
+    // 楓林網 ": 郭麒麟") must not keep showing the colon, and the
+    // duplicate cleans to one member.
+    final prefs = await _prefs({
+      CastPersistentCache.storageKey:
+          '{"v":1,"entries":[{"k":"平凡之路|2023","at":'
+          '${DateTime.now().millisecondsSinceEpoch},'
+          '"source":"site","items":['
+          '{"name":": 郭麒麟","character":"","profileUrl":""},'
+          '{"name":"郭麒麟","character":"","profileUrl":""},'
+          '{"name":"金晨","character":"","profileUrl":""}]}]}',
+    });
+    const drama = Drama(
+      id: 'maple:fixture',
+      source: 'maple',
+      title: '平凡之路',
+      onlineDate: '2023',
+    );
+    final hit = await CastPersistentCache(prefs).read(drama);
+    expect(hit, isNotNull);
+    expect(hit!.items.map((m) => m.name), ['郭麒麟', '金晨']);
+  });
 }
 
 class _CountingRepository extends FixtureRepository {

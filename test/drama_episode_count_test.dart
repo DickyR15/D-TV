@@ -34,8 +34,8 @@ void main() {
 
   test('other providers keep displaying an available count', () {
     final drama = Drama(
-      id: 'huangdou:123',
-      source: 'huangdou',
+      id: 'huangju:123',
+      source: 'huangju',
       title: '其他來源劇集',
       episodes: 12,
     );

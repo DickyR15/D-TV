@@ -70,6 +70,7 @@ void main() {
       'fourkvm',
       'kkys',
       'xykk',
+      'nunuyy',
     ]) {
       expect(kind(id), SourceContentKind.normal, reason: id);
     }
@@ -78,8 +79,8 @@ void main() {
       'huangguo-video',
       'huangguoai',
       'yeguo',
-      'huangdou',
       'huangju',
+      'jinguo',
     ]) {
       expect(
         kind(id),
@@ -108,7 +109,7 @@ void main() {
 
   test('source order seed preserves registry then advanced order', () async {
     final store = await create();
-    expect(store.sourceOrder.take(7), [
+    expect(store.sourceOrder.take(8), [
       'hongguo',
       'hanxiaoquan',
       'duoduo',
@@ -116,6 +117,7 @@ void main() {
       'fourkvm',
       'kkys',
       'xykk',
+      'nunuyy',
     ]);
   });
 

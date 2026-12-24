@@ -1,7 +1,7 @@
 name: hgtv
 description: D TV 短劇播放器（繁體中文台灣版）
 publish_to: none
-version: 1.0.11+1677
+version: 1.0.12+1678
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
@@ -32,6 +32,8 @@ dependencies:
   dart_cast: ^0.7.4
   package_info_plus: ^10.2.1
   qr_flutter: ^4.1.0
+  webview_flutter: ^4.14.1
+  webview_flutter_windows: ^1.3.2
 
 dev_dependencies:
   flutter_test:
@@ -53,4 +55,4 @@ flutter:
     - assets/hongguo/
     - assets/brand/dtv-home-header.webp
     - assets/brand/dtv-tv-banner.webp
-# D-TV 1.0.11 formal release — verified candidate #2896
+# D-TV 1.0.12 formal release

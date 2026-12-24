@@ -317,7 +317,7 @@ void main() {
       isNull,
     );
     expect(
-      RankingBoard.resolveLegacyHongguoBoard('huangdou-all', boards),
+      RankingBoard.resolveLegacyHongguoBoard('huangju-hot', boards),
       isNull,
     );
   });

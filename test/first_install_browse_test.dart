@@ -15,8 +15,17 @@ import 'fixtures.dart';
 /// transient connection failure must retry automatically instead of
 /// showing an error panel that only clears after switching tabs.
 class _FlakyFirstCatalogRepository extends FixtureRepository {
-  _FlakyFirstCatalogRepository(this.failuresBeforeSuccess);
+  _FlakyFirstCatalogRepository(
+    this.failuresBeforeSuccess, {
+    this.failOnCalls = const {},
+    this.failureMessage = '紅果裝置註冊連線失敗（合成）',
+  });
   final int failuresBeforeSuccess;
+
+  /// 1-based catalog call numbers that fail once, even after earlier
+  /// calls succeeded (a transient connect error mid-session).
+  final Set<int> failOnCalls;
+  final String failureMessage;
   int catalogCalls = 0;
 
   @override
@@ -31,8 +40,9 @@ class _FlakyFirstCatalogRepository extends FixtureRepository {
     bool force = false,
   }) async {
     catalogCalls++;
-    if (catalogCalls <= failuresBeforeSuccess) {
-      throw AppFailure('紅果裝置註冊連線失敗（合成）');
+    if (catalogCalls <= failuresBeforeSuccess ||
+        failOnCalls.contains(catalogCalls)) {
+      throw AppFailure(failureMessage);
     }
     await super.catalog(
       source,
@@ -193,7 +203,7 @@ void main() {
       await _openSourceSheet(tester);
       await _remoteSelectSource(tester, 'duoduo');
       await tester.pump(const Duration(milliseconds: 700));
-      expect(find.text('多多追劇'), findsWidgets);
+      expect(find.text('多多影視'), findsWidgets);
       expect(repository.requests, contains('duoduo'));
       expect(find.text('duoduo 專屬劇'), findsWidgets);
 
@@ -254,7 +264,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('切換站源'), findsNothing);
-    expect(find.text('多多追劇'), findsWidgets);
+    expect(find.text('多多影視'), findsWidgets);
   });
 
   testWidgets('TV first browse load still reports a persistent failure', (
@@ -270,5 +280,135 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('暫時無法載入'), findsOneWidget);
     expect(repository.catalogCalls, 3);
+  });
+
+  testWidgets(
+    'TV source switch transient connect failure retries without offline panel',
+    (tester) async {
+      // Chen 2026-12-19: 瀏覽偶爾出現離線（含 connect 的英文錯誤），
+      // 切來切去又正常。The catalogue had already loaded once, so the
+      // first-install retry no longer applied: switching source clears
+      // the items, one transient connect failure then surfaced the
+      // offline panel until switching tabs away and back reloaded.
+      final repository = _FlakyFirstCatalogRepository(
+        0,
+        failOnCalls: {2},
+        failureMessage:
+            'dial tcp 203.0.113.7:443: connect: connection refused',
+      );
+      await _pumpTvHome(tester, repository);
+
+      await tester.tap(find.text('瀏覽').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(find.text('hongguo 專屬劇'), findsWidgets);
+      expect(repository.catalogCalls, 1);
+
+      // Switch source inside 瀏覽; the kkys catalogue request hits a
+      // one-off connect failure.
+      await _openSourceSheet(tester);
+      await _remoteSelectSource(tester, 'kkys');
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        find.text('暫時無法載入'),
+        findsNothing,
+        reason: 'transient connect failure must retry, not show offline',
+      );
+
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('暫時無法載入'), findsNothing);
+      expect(find.text('kkys 專屬劇'), findsWidgets);
+    },
+  );
+
+  for (final contextError in [
+    'context canceled',
+    'context deadline exceeded',
+  ]) {
+    testWidgets(
+      'TV source switch $contextError retries without offline panel',
+      (tester) async {
+        // Chen 2026-12-19: the intermittent browse offline text was
+        // a request-cancellation error. A user-initiated cancel is
+        // swallowed by the generation guard; a context error that
+        // still reaches the current load is internal (native
+        // same-session cancellation / request timeout) and must
+        // retry, never surface as the offline panel.
+        final repository = _FlakyFirstCatalogRepository(
+          0,
+          failOnCalls: {2},
+          failureMessage: contextError,
+        );
+        await _pumpTvHome(tester, repository);
+        await tester.tap(find.text('瀏覽').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(find.text('hongguo 專屬劇'), findsWidgets);
+
+        await _openSourceSheet(tester);
+        await _remoteSelectSource(tester, 'kkys');
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(
+          find.text('暫時無法載入'),
+          findsNothing,
+          reason: '$contextError must retry, not show offline',
+        );
+        expect(find.textContaining('context'), findsNothing);
+
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('暫時無法載入'), findsNothing);
+        expect(find.text('kkys 專屬劇'), findsWidgets);
+      },
+    );
+  }
+
+  testWidgets(
+    'TV persistent connect failure reports friendly offline after retries',
+    (tester) async {
+      final repository = _FlakyFirstCatalogRepository(
+        0,
+        failOnCalls: {2, 3, 4},
+        failureMessage:
+            'dial tcp 203.0.113.7:443: connect: connection refused',
+      );
+      await _pumpTvHome(tester, repository);
+      await tester.tap(find.text('瀏覽').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(find.text('hongguo 專屬劇'), findsWidgets);
+
+      await _openSourceSheet(tester);
+      await _remoteSelectSource(tester, 'kkys');
+      // Initial attempt plus two bounded retries (1.5s + 3s backoff).
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(repository.catalogCalls, 4);
+      expect(find.text('暫時無法載入'), findsOneWidget);
+      expect(find.text('連線暫時中斷，請稍後重試'), findsOneWidget);
+      expect(find.textContaining('connect:'), findsNothing);
+    },
+  );
+
+  testWidgets('TV non-transient catalogue failure is not retried', (
+    tester,
+  ) async {
+    final repository = _FlakyFirstCatalogRepository(
+      0,
+      failOnCalls: {2},
+      failureMessage: '站方驗證 HTTP 403',
+    );
+    await _pumpTvHome(tester, repository);
+    await tester.tap(find.text('瀏覽').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(find.text('hongguo 專屬劇'), findsWidgets);
+
+    await _openSourceSheet(tester);
+    await _remoteSelectSource(tester, 'kkys');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('暫時無法載入'), findsOneWidget);
+    expect(repository.catalogCalls, 2, reason: '403 must not auto-retry');
   });
 }

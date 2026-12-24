@@ -13,15 +13,24 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('edition sources include DSD only in the all-source build', () async {
-    SharedPreferences.setMockInitialValues({'source': 'huangdou'});
+    SharedPreferences.setMockInitialValues({'source': 'huangju'});
     final store = testStore(await SharedPreferences.getInstance());
     expect(appSlug, 'dtv');
-    // 一般版與全片源版都預設開啟紅果、韓小圈、多多追劇及愛看機器人（鬼片已移除）。
+    // 一般版與全片源版都預設開啟紅果、韓小圈、多多影視及愛看機器人（鬼片已移除）。
     expect(store.sources.length, SourceSite.primaryValues.length);
-    expect(
-      store.sources.map((source) => source.id),
-      ['hongguo', 'hanxiaoquan', 'duoduo', 'ikanbot', 'fourkvm', 'kkys', 'xykk'],
-    );
+    expect(store.sources.map((source) => source.id), [
+      'hongguo',
+      'hanxiaoquan',
+      'duoduo',
+      'ikanbot',
+      'fourkvm',
+      'kkys',
+      'xykk',
+      'nunuyy',
+      'ppnix',
+      'gimyai',
+      'maple',
+    ]);
     expect(
       SourceSite.values.any((source) => source.id == 'dsd'),
       allSourcesEnabled,
@@ -42,10 +51,7 @@ void main() {
       await store.unlockAdvancedSources('source-pass-123');
       await store.setSourceEnabled('dsd', true);
       expect(store.sources.length, SourceSite.primaryValues.length + 1);
-      expect(
-        store.sources.map((source) => source.id),
-        contains('dsd'),
-      );
+      expect(store.sources.map((source) => source.id), contains('dsd'));
       expect(store.allowsSource('dsd'), isTrue);
     } else {
       await expectLater(store.setSourceEnabled('dsd', true), throwsStateError);
@@ -57,7 +63,7 @@ void main() {
     'a restored foreign-source profile keeps its identity and permissions',
     () async {
       SharedPreferences.setMockInitialValues({
-        'sourceSwitches': jsonEncode({'huangdou': true}),
+        'sourceSwitches': jsonEncode({'huangju': true}),
         'profiles': jsonEncode([
           LocalProfile(
             id: 'default',
@@ -69,24 +75,58 @@ void main() {
           const LocalProfile(
             id: 'viewer',
             name: '已有使用者',
-            sources: ['huangdou'],
+            sources: ['huangju'],
             download: false,
           ).toJson(),
         ]),
         'activeProfile': 'viewer',
-        'profile.viewer.source': 'huangdou',
+        'profile.viewer.source': 'huangju',
       });
       final store = testStore(await SharedPreferences.getInstance());
       expect(store.profile.id, 'viewer');
       expect(store.profile.admin, isFalse);
-      expect(store.profile.sources, ['huangdou']);
+      expect(store.profile.sources, ['huangju']);
       expect(store.canDownload, isFalse);
-      expect(store.source, allSourcesEnabled ? 'huangdou' : '');
+      expect(store.source, allSourcesEnabled ? 'huangju' : '');
       expect(store.allowsSource('hongguo'), isFalse);
-      expect(store.allowsSource('huangdou'), allSourcesEnabled);
+      expect(store.allowsSource('huangju'), allSourcesEnabled);
       store.dispose();
     },
   );
+
+  test('old full-general profile auto-grants the 2026-12-20 batch', () {
+    final restored = LocalProfile.fromJson({
+      'id': 'viewer',
+      'name': '舊使用者',
+      'admin': false,
+      'sources': [
+        'hongguo',
+        'hanxiaoquan',
+        'duoduo',
+        'ikanbot',
+        'fourkvm',
+        'kkys',
+        'xykk',
+      ],
+      'download': true,
+    });
+    for (final id in ['ppnix', 'gimyai', 'maple']) {
+      expect(restored.allows(id), isTrue, reason: id);
+    }
+    final restricted = LocalProfile.fromJson({
+      'id': 'viewer',
+      'name': '受限使用者',
+      'admin': false,
+      'sources': ['hongguo'],
+      'download': true,
+    });
+    expect(restricted.allows('ppnix'), isFalse);
+    // 123Kubo deleted outright 2026-12-22 (Chen): never granted.
+    expect(restricted.allows('123kubo'), isFalse);
+    expect(restored.allows('123kubo'), isFalse);
+    expect(restricted.allows('maple'), isFalse);
+    expect(restricted.sources, ['hongguo']);
+  });
 
   test('restored DSD profile data follows edition availability', () async {
     SharedPreferences.setMockInitialValues({

@@ -186,7 +186,7 @@ function scrapeFilterGroups(classify) {
       continue;
     }
     seen[param][value] = true;
-    byParam[param].push({ id: value, name: label });
+    byParam[param].push({ id: value, name: label === "unknown" ? "未知" : label });
   }
   var groups = [];
   for (var i = 0; i < FILTER_GROUPS.length; i++) {
@@ -429,15 +429,27 @@ function chapterKey(chapter) {
   return pos >= 0 ? id.slice(pos + 1) : id;
 }
 
-function userLink(pageUrl) {
-  var cached = host.cacheGet("fourkvm-userlink");
-  if (cached) {
-    return cached;
+// The play token (userlink) is only issued on /play/ pages: the
+// homepage and filter pages carry userlink:'0', and caching that
+// placeholder poisoned every playback for an hour with the site's
+// plain-text 401 token rejection (Chen 2026-12-21: every title
+// failed with 播放介面回傳異常內容）. Only a real token is cached,
+// and resolveMedia force-refreshes it once on a token rejection.
+function validUserLink(link) {
+  return !!link && link !== DEFAULT_USERLINK && link.length >= 8;
+}
+
+function userLink(pageUrl, forceRefresh) {
+  if (!forceRefresh) {
+    var cached = host.cacheGet("fourkvm-userlink");
+    if (validUserLink(cached)) {
+      return cached;
+    }
   }
-  var html = fetchHtml(pageUrl || SITE + "/");
+  var html = fetchHtml(pageUrl);
   var link = extract("userlink:['\"]([^'\"]+)['\"]", html);
-  if (!link) {
-    link = DEFAULT_USERLINK;
+  if (!validUserLink(link)) {
+    return "";
   }
   host.cacheSet("fourkvm-userlink", link, 60 * 60 * 1000);
   return link;
@@ -455,6 +467,13 @@ function qualityFor(entry) {
 }
 
 function resolveMedia(task) {
+  if (!SIGN_SECRET || SIGN_SECRET.indexOf("__DTV_") === 0) {
+    // No staged signing material in this build (e.g. a PR test
+    // build, where CI private staging does not run): fail formally
+    // instead of masking the token with the placeholder and
+    // reporting a site verification failure.
+    throw new Error("4K影視播放簽名未設定，此版本無法播放，請使用正式版");
+  }
   var key = chapterKey(task.chapter);
   var split = key.indexOf("_");
   var dataid = split > 0 ? key.slice(0, split) : key;
@@ -463,8 +482,19 @@ function resolveMedia(task) {
     throw new Error("4K影視缺少這一集的播放參數");
   }
   var pageUrl = task.chapter && task.chapter.pageUrl ? task.chapter.pageUrl : "";
-  var link = userLink(pageUrl);
-  var timestamp = Date.now();
+  if (pageUrl.indexOf(SITE + "/play/") !== 0) {
+    // Chapters restored without a pageUrl (history/cache) must
+    // still read the token from this episode's play page, never
+    // the homepage placeholder.
+    pageUrl = SITE + "/play/" + secretKey;
+  }
+  var data = null;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var link = userLink(pageUrl, attempt > 0);
+    if (!link) {
+      throw new Error("4K影視站方播放驗證未通過，請稍後重試");
+    }
+    var timestamp = Date.now();
 
   var message = host.utf8Encode(dataid + ":" + String(timestamp) + ":" + secretKey);
   var digest = hmacSha256(host.utf8Encode(secretKey), message);
@@ -489,13 +519,23 @@ function resolveMedia(task) {
     timeoutMs: 25000,
     acceptStatus: [400, 401, 403, 404, 500]
   });
-  var data;
-  try {
-    data = JSON.parse(String(res.body || ""));
-  } catch (error) {
-    throw new Error("4K影視播放介面回傳異常內容");
+    try {
+      data = JSON.parse(String(res.body || ""));
+    } catch (error) {
+      data = null;
+    }
+    // A stale/placeholder token is answered with a plain-text
+    // 401, not JSON. Refresh the token from the play page and
+    // retry exactly once before reporting the failure.
+    var tokenRejected = !data || res.status === 401;
+    if (!tokenRejected || attempt > 0) {
+      break;
+    }
   }
-  if (!data || data.code !== 200 || !data.data) {
+  if (!data) {
+    throw new Error("4K影視站方播放驗證未通過，請稍後重試");
+  }
+  if (data.code !== 200 || !data.data) {
     throw new Error(data && data.message ? "4K影視：" + data.message : "4K影視播放位址解析失敗");
   }
   var entries = data.data.quality_urls || [];
@@ -791,8 +831,13 @@ function splitNames(value) {
   var names = [];
   var parts = extStr(value).split("/");
   for (var i = 0; i < parts.length; i++) {
-    var name = parts[i].trim();
-    if (name) {
+    // Strip label punctuation clinging to the edges (": name")
+    // and deduplicate, mirroring the host cast cleaning.
+    var name = parts[i].trim()
+      .replace(/^[\s:：;；,，、|·•\-—_~～]+/, "")
+      .replace(/[\s:：;；,，、|·•\-—_~～]+$/, "")
+      .trim();
+    if (name && names.indexOf(name) < 0) {
       names.push(name);
     }
   }

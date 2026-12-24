@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/catalog_browser.dart';
+import 'package:hgtv/core_bridge.dart';
 import 'package:hgtv/models.dart';
 
 import 'fixtures.dart';
@@ -14,6 +15,94 @@ class _DelayedCacheRepository extends FixtureRepository {
     final request = Completer<CatalogPage>();
     pending.add(request);
     return request.future;
+  }
+}
+
+class _GimyRepository extends FixtureRepository {
+  var tvRound = 0;
+
+  @override
+  Future<List<CatalogCategory>> categories(
+    String source, {
+    bool force = false,
+  }) async => const [
+    CatalogCategory('tv', '電視劇'),
+    CatalogCategory('short', '短劇'),
+  ];
+
+  Drama _row(String id, String cover, String category) => Drama(
+    id: 'gimyai:$id',
+    source: 'gimyai',
+    sourceId: id,
+    title: '新聊齋',
+    cover: cover,
+    category: category,
+  );
+
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    bool force = false,
+  }) async {
+    if (category == 'short') {
+      return CatalogPage([
+        _row('302', 'https://imgs.example/short.jpg', '短劇'),
+      ], fresh: true);
+    }
+    tvRound++;
+    if (tvRound == 1) {
+      return CatalogPage([
+        _row('301', 'https://imgs.example/old.jpg', '電視劇'),
+        _row('999', 'https://imgs.example/stale.jpg', '電視劇'),
+      ], fresh: true);
+    }
+    return CatalogPage([
+      _row('301', 'https://imgs.example/tv.jpg', '電視劇'),
+    ], fresh: true);
+  }
+}
+
+
+// Chen #2993: catalog update rounds — success, throw, empty
+// warning, success — plus a native-cache last listing.
+class _GimyUpdateRepository extends _GimyRepository {
+  var round = 0;
+
+  Drama lastRow(String id) => Drama(
+    id: 'gimyai:$id',
+    source: 'gimyai',
+    sourceId: id,
+    title: '上次作品$id',
+    cover: 'https://imgs.example/$id.jpg',
+    category: '電視劇',
+  );
+
+  @override
+  Future<CatalogPage> cached(String source, {String category = ''}) async =>
+      CatalogPage([lastRow('301'), lastRow('302')], page: 1, hasMore: true);
+
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    bool force = false,
+  }) async {
+    round++;
+    switch (round) {
+      case 1:
+        return CatalogPage([lastRow('301'), lastRow('302')], fresh: true);
+      case 2:
+        throw AppFailure('目錄更新失敗');
+      case 3:
+        return CatalogPage(const [], warning: '目錄更新失敗');
+      default:
+        return CatalogPage([lastRow('401')], fresh: true);
+    }
   }
 }
 
@@ -43,5 +132,92 @@ void main() {
 
     repository.pending[1].complete(CatalogPage([]));
     await currentRead;
+  });
+  // Chen 2026-12-22 (#2979): gimyai posters mismatched titles and
+  // the same title duplicated across chips. A chip catalog is
+  // exactly its fetched listing: library rows remembered from an
+  // earlier load/other chip must not splice back in.
+  test('gimyai chip catalog does not splice library rows', () async {
+    final repository = _GimyRepository();
+    final browser = CatalogBrowser(repository);
+    const group = SourceGroup('gimyai', 'gimyai劇迷', [SourceSite.gimyai]);
+    await browser.loadCategories(group);
+
+    final first = await browser.load(group, category: 'category:電視劇');
+    expect(first.items.map((item) => item.id), ['gimyai:301', 'gimyai:999']);
+
+    final refreshed = await browser.load(
+      group,
+      category: 'category:電視劇',
+      force: true,
+    );
+    expect(refreshed.items.map((item) => item.id), ['gimyai:301']);
+    expect(refreshed.items.single.cover, 'https://imgs.example/tv.jpg');
+
+    final short = await browser.load(group, category: 'category:短劇');
+    expect(short.items.map((item) => item.id), ['gimyai:302']);
+    expect(short.items.single.cover, 'https://imgs.example/short.jpg');
+    expect(short.items.single.category, '短劇');
+  });
+
+  // Chen #2993: a failed gimyai catalog update keeps the last
+  // complete listing (retryable warning), never splices or
+  // discards it; only a complete success replaces it. A forced
+  // refresh in a fresh session restores the native-cache last
+  // listing instead of an empty error screen.
+  test('gimyai catalog update failure keeps last complete listing', () async {
+    final repository = _GimyUpdateRepository();
+    final browser = CatalogBrowser(repository);
+    const group = SourceGroup('gimyai', 'gimyai劇迷', [SourceSite.gimyai]);
+    await browser.loadCategories(group);
+
+    final first = await browser.load(group, category: 'category:電視劇');
+    expect(first.items.map((item) => item.id), ['gimyai:301', 'gimyai:302']);
+
+    final failed = await browser.load(
+      group,
+      category: 'category:電視劇',
+      force: true,
+    );
+    expect(failed.items.map((item) => item.id), ['gimyai:301', 'gimyai:302']);
+    expect(failed.warning, contains('目錄更新失敗'));
+    expect(failed.fresh, isFalse);
+    expect(failed.hasMore, isTrue, reason: 'failure stays retryable');
+
+    final empty = await browser.load(
+      group,
+      category: 'category:電視劇',
+      force: true,
+    );
+    expect(empty.items.map((item) => item.id), ['gimyai:301', 'gimyai:302']);
+    expect(empty.warning, contains('目錄更新失敗'));
+    expect(empty.fresh, isFalse);
+
+    final replaced = await browser.load(
+      group,
+      category: 'category:電視劇',
+      force: true,
+    );
+    expect(replaced.items.map((item) => item.id), ['gimyai:401']);
+    expect(replaced.warning, isEmpty);
+    expect(replaced.fresh, isTrue);
+
+    // Fresh session, first action is a forced refresh that
+    // fails: the last complete listing comes back from cache.
+    final freshRepository = _GimyUpdateRepository()..round = 1;
+    final freshBrowser = CatalogBrowser(freshRepository);
+    await freshBrowser.loadCategories(group);
+    final restored = await freshBrowser.load(
+      group,
+      category: 'category:電視劇',
+      force: true,
+    );
+    expect(restored.items.map((item) => item.id), [
+      'gimyai:301',
+      'gimyai:302',
+    ]);
+    expect(restored.warning, contains('目錄更新失敗'));
+    expect(restored.fresh, isFalse);
+    expect(restored.hasMore, isTrue);
   });
 }

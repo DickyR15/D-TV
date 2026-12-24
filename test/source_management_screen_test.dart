@@ -17,14 +17,16 @@ void main() {
 
   test('adult metadata is independent from advanced source membership', () {
     expect(SourceSite.missav.adult, isTrue);
-    expect(SourceSite.isAvailable('supjav'), isFalse);
-    expect(SourceSite.isLegacyRecordOnly('supjav'), isTrue);
-    expect(SourceSite.byId('supjav').adult, isTrue);
+    expect(SourceSite.isRestricted('jable'), isTrue);
+    expect(SourceSite.isLegacyRecordOnly('jable'), isFalse);
+    expect(SourceSite.byId('jable').adult, isTrue);
     expect(SourceSite.isKnown('guipian'), isTrue);
     expect(SourceSite.isAvailable('guipian'), isFalse);
     expect(SourceSite.isLegacyRecordOnly('guipian'), isTrue);
     expect(SourceSite.byId('guipian').adult, isFalse);
     expect(SourceSite.byId('huangdou').adult, isFalse);
+    expect(SourceSite.isLegacyRecordOnly('huangdou'), isTrue);
+    expect(SourceSite.isAvailable('huangdou'), isFalse);
   });
 
   test('source management removes the Dart Bad state prefix', () {
@@ -91,17 +93,22 @@ void main() {
     expect(find.text('紅果'), findsOneWidget);
     expect(find.text('韓小圈'), findsOneWidget);
     expect(find.text('鬼片'), findsNothing);
-    expect(find.text('多多追劇'), findsOneWidget);
+    expect(find.text('低端影視'), findsNothing);
+    expect(find.text('廠長資源'), findsNothing);
+    expect(find.text('多多影視'), findsOneWidget);
     expect(find.text('愛看機器人'), findsOneWidget);
     expect(find.text('4K影視'), findsOneWidget);
     expect(find.text('可可影視'), findsOneWidget);
     expect(find.text('極速追劇'), findsNothing);
     expect(find.text('電影 · 電影 · 動漫 · 綜藝'), findsNothing);
-    expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsOneWidget);
+    // 多多影視 and 愛看機器人 share this description.
+    expect(find.text('電影 · 電視劇 · 動漫 · 綜藝'), findsAtLeastNWidgets(1));
     expect(find.text('電影 · 電視劇 · 動漫'), findsOneWidget);
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
     expect(
-      find.textContaining('預設開啟 7 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看。'),
+      find.textContaining(
+        '預設開啟 11 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、努努影院、ppnix、gimyai劇迷、楓林網。',
+      ),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('hongguo-module-settings')), findsNothing);
@@ -203,18 +210,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       final firstAdvanced = tester.widget<Focus>(
-        find.byKey(const ValueKey('source-row-focus-huangdou')),
+        find.byKey(const ValueKey('source-row-focus-huangju')),
       );
       expect(firstAdvanced.focusNode!.hasPrimaryFocus, isTrue);
       final firstRow = tester.widget<AnimatedContainer>(
         find.descendant(
-          of: find.byKey(const ValueKey('reorderable-source-huangdou')),
+          of: find.byKey(const ValueKey('reorderable-source-huangju')),
           matching: find.byType(AnimatedContainer),
         ),
       );
       expect(firstRow.decoration, isA<BoxDecoration>());
       expect((firstRow.decoration as BoxDecoration).border, isNotNull);
-      expect(find.textContaining('目前焦點：黃豆'), findsOneWidget);
+      expect(find.textContaining('目前焦點：劇果'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
@@ -287,7 +294,7 @@ void main() {
       expect(find.text('紅果'), findsOneWidget);
       expect(find.text('韓小圈'), findsOneWidget);
       expect(find.text('鬼片'), findsNothing);
-      expect(find.text('多多追劇'), findsOneWidget);
+      expect(find.text('多多影視'), findsOneWidget);
       expect(find.text('暴風'), findsNothing);
       expect(find.text('極速'), findsNothing);
       expect(find.text('360'), findsNothing);
@@ -297,13 +304,15 @@ void main() {
       expect(find.text('管理功能已上鎖'), findsOneWidget);
       expect(find.text('進階片源'), findsNothing);
       expect(
-        find.textContaining('預設開啟 7 個一般片源：紅果、韓小圈、多多追劇、愛看機器人、4K影視、可可影視、小鴨看看。'),
+        find.textContaining(
+          '預設開啟 11 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、努努影院、ppnix、gimyai劇迷、楓林網。',
+        ),
         findsOneWidget,
       );
       expect(find.textContaining('七個進階片源'), findsNothing);
       expect(find.textContaining('忘記管理員密碼'), findsNothing);
       expect(find.textContaining('shared_preferences'), findsNothing);
-      expect(find.text('黃豆'), findsNothing);
+      expect(find.text('劇果'), findsNothing);
 
       await tester.enterText(
         find.byKey(const ValueKey('advanced-source-password')),
@@ -323,23 +332,23 @@ void main() {
       // This test covers the password gate and the first advanced switch.
       // The complete source registry and all source permissions are covered by
       // source_switches_test.dart; do not assert lazy ListView children here.
-      final huangdouSwitch = find.byKey(
-        const ValueKey('source-switch-huangdou'),
+      final huangjuSwitch = find.byKey(
+        const ValueKey('source-switch-huangju'),
       );
-      await tester.ensureVisible(huangdouSwitch);
+      await tester.ensureVisible(huangjuSwitch);
       await tester.pumpAndSettle();
-      expect(huangdouSwitch, findsOneWidget);
-      expect(store.sourceEnabled('huangdou'), isFalse);
+      expect(huangjuSwitch, findsOneWidget);
+      expect(store.sourceEnabled('huangju'), isFalse);
 
-      await tester.tap(huangdouSwitch);
+      await tester.tap(huangjuSwitch);
       await tester.pumpAndSettle();
-      expect(store.sourceEnabled('huangdou'), isTrue);
+      expect(store.sourceEnabled('huangju'), isTrue);
 
       await tester.pumpWidget(const MaterialApp(home: Text('已離開片源管理')));
       await tester.pumpAndSettle();
       expect(store.advancedSourcesUnlocked, isFalse);
       await expectLater(
-        store.setSourceEnabled('huangdou', false),
+        store.setSourceEnabled('huangju', false),
         throwsStateError,
       );
     },
@@ -405,8 +414,9 @@ void main() {
     },
   );
 
-  testWidgets('general sources long-press drag reorders and persists',
-      (tester) async {
+  testWidgets('general sources long-press drag reorders and persists', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -419,12 +429,8 @@ void main() {
     final before = store.sourceOrder;
     expect(before.first, 'hongguo');
 
-    final from = find.byKey(
-      const ValueKey('reorderable-general-source-xykk'),
-    );
-    final to = find.byKey(
-      const ValueKey('reorderable-general-source-hongguo'),
-    );
+    final from = find.byKey(const ValueKey('reorderable-general-source-xykk'));
+    final to = find.byKey(const ValueKey('reorderable-general-source-hongguo'));
     await tester.ensureVisible(from);
     await tester.pumpAndSettle();
     final gesture = await tester.startGesture(tester.getCenter(from));
@@ -521,7 +527,7 @@ void main() {
       final text = tester.widget<Text>(badgeText);
       expect(text.style?.color, Colors.white, reason: source.id);
     }
-    expect(SourceSite.byId('huangdou').adult, isFalse);
+    expect(SourceSite.byId('huangju').adult, isFalse);
     expect(SourceSite.byId('guipian').adult, isFalse);
   });
 

@@ -6,6 +6,134 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/app_update_service.dart';
 
 void main() {
+  group('download progress', () {
+    const mb = 1024 * 1024;
+
+    test('known total reports percent and sizes', () {
+      const progress = AppUpdateDownloadProgress(
+        receivedBytes: 90 * mb,
+        totalBytes: 200 * mb,
+      );
+      expect(progress.percent, 45);
+      expect(progress.fraction, closeTo(0.45, 0.0001));
+      expect(progress.label, '45%・90 MB / 200 MB');
+    });
+
+    test('percent is clamped and completed is 100%', () {
+      const over = AppUpdateDownloadProgress(
+        receivedBytes: 300 * mb,
+        totalBytes: 200 * mb,
+      );
+      expect(over.percent, 100);
+      const done = AppUpdateDownloadProgress(
+        receivedBytes: 200 * mb,
+        totalBytes: 200 * mb,
+        status: AppUpdateDownloadStatus.completed,
+      );
+      expect(done.percent, 100);
+      expect(done.label, '100%・200 MB / 200 MB');
+    });
+
+    test('unknown total shows downloaded MB without a percentage', () {
+      for (final total in [0, -1]) {
+        final progress = AppUpdateDownloadProgress(
+          receivedBytes: 68 * mb,
+          totalBytes: total,
+        );
+        expect(progress.percent, isNull);
+        expect(progress.fraction, isNull);
+        expect(progress.label, '已下載 68 MB');
+        expect(progress.label, isNot(contains('%')));
+      }
+      const doneUnknown = AppUpdateDownloadProgress(
+        receivedBytes: 68 * mb,
+        totalBytes: 0,
+        status: AppUpdateDownloadStatus.completed,
+      );
+      expect(doneUnknown.fraction, 1);
+      expect(doneUnknown.label, '已下載 68 MB');
+    });
+
+    test('small downloads keep one decimal MB', () {
+      expect(AppUpdateDownloadProgress.formatMegabytes(mb ~/ 2), '0.5 MB');
+      expect(AppUpdateDownloadProgress.formatMegabytes(0), '0 MB');
+    });
+
+    test('throttle limits chunk updates but always emits terminal states', () {
+      final throttle = AppUpdateProgressThrottle();
+      final start = DateTime(2026, 12, 21);
+      AppUpdateDownloadProgress at(
+        int receivedMb, [
+        AppUpdateDownloadStatus status = AppUpdateDownloadStatus.downloading,
+      ]) =>
+          AppUpdateDownloadProgress(
+            receivedBytes: receivedMb * mb,
+            totalBytes: 200 * mb,
+            status: status,
+          );
+
+      expect(throttle.shouldEmit(at(0), now: start), isTrue);
+      // Same instant, same percent: suppressed.
+      expect(throttle.shouldEmit(at(1), now: start), isFalse);
+      // Percent changed but too soon (<50ms): suppressed.
+      expect(
+        throttle.shouldEmit(
+          at(10),
+          now: start.add(const Duration(milliseconds: 30)),
+        ),
+        isFalse,
+      );
+      // Percent changed after 50ms: emitted.
+      expect(
+        throttle.shouldEmit(
+          at(10),
+          now: start.add(const Duration(milliseconds: 60)),
+        ),
+        isTrue,
+      );
+      // No percent change within 200ms of the last emit: suppressed.
+      expect(
+        throttle.shouldEmit(
+          at(11),
+          now: start.add(const Duration(milliseconds: 160)),
+        ),
+        isFalse,
+      );
+      // 200ms after the last emit: emitted even without percent change.
+      expect(
+        throttle.shouldEmit(
+          at(11),
+          now: start.add(const Duration(milliseconds: 260)),
+        ),
+        isTrue,
+      );
+      // Terminal states always emit immediately.
+      expect(
+        throttle.shouldEmit(
+          at(200, AppUpdateDownloadStatus.completed),
+          now: start.add(const Duration(milliseconds: 261)),
+        ),
+        isTrue,
+      );
+      expect(
+        throttle.shouldEmit(
+          at(11, AppUpdateDownloadStatus.failed),
+          now: start.add(const Duration(milliseconds: 262)),
+        ),
+        isTrue,
+      );
+      // Forced updates (retry reset) always emit.
+      expect(
+        throttle.shouldEmit(
+          at(0),
+          now: start.add(const Duration(milliseconds: 263)),
+          force: true,
+        ),
+        isTrue,
+      );
+    });
+  });
+
   test('verified portable ZIP can bootstrap updater without separate asset', () async {
     final directory = await Directory.systemTemp.createTemp('dtv-updater-test');
     addTearDown(() => directory.delete(recursive: true));

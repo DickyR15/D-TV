@@ -33,8 +33,8 @@ class FixtureRepository extends AppRepository {
     category: '合成資料',
   );
   static const vip = Drama(
-    id: 'huangdou:200',
-    source: 'huangdou',
+    id: 'huangju:200',
+    source: 'huangju',
     title: '會員測試劇',
     episodes: 4,
     vip: true,

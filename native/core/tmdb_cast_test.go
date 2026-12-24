@@ -179,7 +179,7 @@ func TestTMDBCastIneligibleSourcesNeverQuery(t *testing.T) {
 		calls.Add(1)
 		return nil, fmt.Errorf("must not be called")
 	})})
-	for _, source := range []string{"hongguo", "missav", "chaoliu", "huangdou", "dsd", ""} {
+	for _, source := range []string{"hongguo", "missav", "chaoliu", "huangju", "dsd", ""} {
 		result := engine.nativeTMDBCast(context.Background(), nativeDrama{
 			ID: source + ":1", Source: source, Title: "測試", Episodes: 10,
 		})
@@ -321,5 +321,40 @@ func TestTMDBCastParallelSearchLatency(t *testing.T) {
 	// parallel search+credits takes 2 (300ms).
 	if elapsed > 500*time.Millisecond {
 		t.Fatalf("lookup took %s, want parallel (<500ms)", elapsed)
+	}
+}
+
+// Chen 2026-12-21: 楓林網 site cast showed ": 郭麒麟" — the 主演
+// tag colon rode into the first name. Every cast path cleans edge
+// punctuation and deduplicates by the cleaned name.
+func TestCastNameCleaningAllPaths(t *testing.T) {
+	for input, want := range map[string]string{
+		": 郭麒麟":         "郭麒麟",
+		"：郭麒麟":          "郭麒麟",
+		" 金晨 ":          "金晨",
+		"晏紫東、":          "晏紫東",
+		"-Ada Example-": "Ada Example",
+		"Jean-Luc":      "Jean-Luc",
+		":":             "",
+	} {
+		if got := cleanCastName(input); got != want {
+			t.Fatalf("cleanCastName(%q) = %q, want %q", input, got, want)
+		}
+	}
+	items := siteActorsCast(nativeDrama{Tags: []string{
+		"主演：: 郭麒麟/金晨/郭麒麟/晏紫東、",
+	}})
+	if len(items) != 3 || items[0].Name != "郭麒麟" ||
+		items[1].Name != "金晨" || items[2].Name != "晏紫東" {
+		t.Fatalf("site actors = %+v", items)
+	}
+	items = siteActorsCast(nativeDrama{
+		Description: "主演：: 郭麒麟、金晨。劇情簡介",
+	})
+	if len(items) != 2 || items[0].Name != "郭麒麟" {
+		t.Fatalf("description site actors = %+v", items)
+	}
+	if got := cleanCastNames([]string{": 郭麒麟", "郭麒麟", " 金晨 "}); len(got) != 2 || got[0] != "郭麒麟" {
+		t.Fatalf("cleanCastNames = %v", got)
 	}
 }

@@ -291,6 +291,16 @@ void main() {
     expect(PlaybackHealth.startupTimeoutForSource('guipian', 0), const Duration(seconds: 16));
     expect(PlaybackHealth.startupTimeoutForSource('other', 0), const Duration(seconds: 16));
     expect(PlaybackHealth.startupTimeoutForSource('duoduo', 1), const Duration(seconds: 8));
+    // Multi-line site sources switch to the next line quickly.
+    // Maple routes are pre-probed in parallel, so its startup
+    // stall judgement is 5s on every route (2026-12-22 speed).
+    expect(PlaybackHealth.startupTimeoutForSource('maple', 0), const Duration(seconds: 5));
+    expect(PlaybackHealth.startupTimeoutForSource('maple', 3), const Duration(seconds: 5));
+    expect(PlaybackHealth.stallTimeoutForSource('maple'), const Duration(seconds: 15));
+    expect(PlaybackHealth.stallTimeoutForSource('gimyai'), const Duration(seconds: 32));
+    expect(PlaybackHealth.stallTimeoutForSource('other'), const Duration(seconds: 32));
+    expect(PlaybackHealth.startupTimeoutForSource('gimyai', 0), const Duration(seconds: 8));
+    expect(PlaybackHealth.startupTimeoutForSource('kkys', 0), const Duration(seconds: 16));
     expect(stalled(0), isFalse);
     expect(stalled(10), isFalse);
     expect(stalled(15), isFalse);
@@ -311,6 +321,27 @@ void main() {
     expect(stalled(300, duration: 120), isFalse); // Duration discovery is progress.
     expect(stalled(331, duration: 120), isFalse);
     expect(stalled(332, duration: 120), isTrue); // Mid-playback timeout remains 32s.
+  });
+
+  test('maple mid-playback stall switches line at 15s, others stay 32s', () {
+    final health = PlaybackHealth();
+    final start = DateTime(2026, 12, 22, 12);
+    bool stalled(int seconds, String source) => health.stalled(
+      position: const Duration(minutes: 10),
+      duration: const Duration(minutes: 40),
+      intendedToPlay: true,
+      foreground: true,
+      now: start.add(Duration(seconds: seconds)),
+      source: source,
+    );
+    expect(stalled(0, 'maple'), isFalse);
+    expect(stalled(14, 'maple'), isFalse);
+    expect(stalled(15, 'maple'), isTrue);
+    health.reset();
+    expect(stalled(0, 'gimyai'), isFalse);
+    expect(stalled(15, 'gimyai'), isFalse);
+    expect(stalled(31, 'gimyai'), isFalse);
+    expect(stalled(32, 'gimyai'), isTrue);
   });
 
   test('buffer oscillation cannot keep a stalled startup alive forever', () {
@@ -521,7 +552,7 @@ void main() {
 
 
   test('Duoduo and Guipian get bounded retries then one clean player recreation', () {
-    for (final source in ['多多追劇', '鬼片網']) {
+    for (final source in ['多多影視', '鬼片網']) {
       final recovery = PlaybackRecovery();
       const alternativeLimit = 2;
       const durationLimit = Duration(seconds: 60);
@@ -587,4 +618,13 @@ void main() {
     }
   });
 
+  test('a dead single route stops after one refresh, no recreate retry', () {
+    final recovery = PlaybackRecovery();
+    final dead = route(0, count: 1);
+    expect(
+      recovery.next(dead, routeDead: true),
+      PlaybackRecoveryAction.refresh,
+    );
+    expect(recovery.next(dead, routeDead: true), PlaybackRecoveryAction.stop);
+  });
 }

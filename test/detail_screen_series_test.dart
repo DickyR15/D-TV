@@ -60,7 +60,9 @@ void main() {
     expect(merged.episodesVerified, isFalse);
   });
 
-  testWidgets('Ikanbot movie choices use source labels instead of episode numbers', (tester) async {
+  testWidgets(
+    'Ikanbot movie choices use source labels instead of episode numbers',
+    (tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -71,17 +73,24 @@ void main() {
       category: '電影',
       episodes: 31,
     );
-    final repository = _SeriesFixtureRepository(const [], episodes: [
+      final repository = _SeriesFixtureRepository(
+        const [],
+        episodes: [
       Episode({'title': '國語版', 'currentEpisode': 1}, 1),
       Episode({'title': '日語版', 'currentEpisode': 2}, 2),
       Episode({'title': '片源 2（來源乙）', 'currentEpisode': 3}, 3),
-    ]);
+        ],
+      );
     await tester.pumpWidget(
       AppLayout(
         television: false,
         formFactor: FormFactor.phone,
         child: MaterialApp(
-          home: DetailScreen(drama: movie, repository: repository, store: store),
+            home: DetailScreen(
+              drama: movie,
+              repository: repository,
+              store: store,
+            ),
         ),
       ),
     );
@@ -95,10 +104,12 @@ void main() {
     expect(find.text('第 1 集'), findsNothing);
     expect(find.text('播放電影'), findsOneWidget);
     expect(tester.takeException(), isNull);
-  });
+    },
+  );
 
-  testWidgets('kkys language options show labels, not synthetic episodes',
-      (tester) async {
+  testWidgets('kkys language options show labels, not synthetic episodes', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -108,16 +119,23 @@ void main() {
       title: '測試電影',
       category: '電影',
     );
-    final repository = _SeriesFixtureRepository(const [], episodes: [
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [
       Episode({'title': '英语版', 'currentEpisode': 1}, 1),
       Episode({'title': '国语版', 'currentEpisode': 2}, 2),
-    ]);
+      ],
+    );
     await tester.pumpWidget(
       AppLayout(
         television: false,
         formFactor: FormFactor.phone,
         child: MaterialApp(
-          home: DetailScreen(drama: movie, repository: repository, store: store),
+          home: DetailScreen(
+            drama: movie,
+            repository: repository,
+            store: store,
+          ),
         ),
       ),
     );
@@ -131,8 +149,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('kkys series numeric titles stay episode numbers',
-      (tester) async {
+  testWidgets('kkys series numeric titles stay episode numbers', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -142,18 +161,24 @@ void main() {
       title: '測試劇集',
       category: '連續劇',
     );
-    final repository = _SeriesFixtureRepository(const [], episodes: [
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [
       Episode({'title': '1', 'currentEpisode': 1}, 1),
       Episode({'title': '2', 'currentEpisode': 2}, 2),
       Episode({'title': '3', 'currentEpisode': 3}, 3),
-    ]);
+      ],
+    );
     await tester.pumpWidget(
       AppLayout(
         television: false,
         formFactor: FormFactor.phone,
         child: MaterialApp(
-          home:
-              DetailScreen(drama: series, repository: repository, store: store),
+          home: DetailScreen(
+            drama: series,
+            repository: repository,
+            store: store,
+          ),
         ),
       ),
     );
@@ -183,11 +208,7 @@ void main() {
         seriesGroupId: '123456',
       );
       final repository = _SeriesFixtureRepository([
-        const DramaSeason(
-          drama: currentSeason,
-          number: 1,
-          label: '第1季',
-        ),
+        const DramaSeason(drama: currentSeason, number: 1, label: '第1季'),
         const DramaSeason(
           drama: upcomingSeason,
           number: 2,
@@ -218,9 +239,7 @@ void main() {
         const ValueKey('official-season-hongguo:1002'),
       );
       expect(upcomingChipFinder, findsOneWidget);
-      final upcomingButton = tester.widget<RemoteButton>(
-        upcomingChipFinder,
-      );
+      final upcomingButton = tester.widget<RemoteButton>(upcomingChipFinder);
       expect(upcomingButton.onPressed, isNotNull);
       final currentButton = tester.widget<RemoteButton>(
         find.byKey(const ValueKey('official-season-hongguo:1001')),
@@ -237,15 +256,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(repository.lastDetailId, upcomingSeason.id);
-      expect(
-        find.widgetWithText(AppBar, '測試系列第二季'),
-        findsOneWidget,
-      );
+      expect(find.widgetWithText(AppBar, '測試系列第二季'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
 
-  testWidgets('TV synopsis can be scrolled with the remote directional keys', (tester) async {
+  testWidgets('TV synopsis can be scrolled with the remote directional keys', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -277,7 +295,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final scrollFinder = find.byKey(const ValueKey('tv-detail-synopsis-scroll'));
+    final scrollFinder = find.byKey(
+      const ValueKey('tv-detail-synopsis-scroll'),
+    );
     expect(scrollFinder, findsOneWidget);
     final scroll = tester.widget<SingleChildScrollView>(scrollFinder);
     expect(scroll.controller!.position.maxScrollExtent, greaterThan(0));
@@ -292,9 +312,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'TV detail收藏 can be focused and activated with the remote',
-    (tester) async {
+  testWidgets('TV detail收藏 can be focused and activated with the remote', (
+    tester,
+  ) async {
       SharedPreferences.setMockInitialValues({});
       final store = testStore(await SharedPreferences.getInstance());
       addTearDown(store.dispose);
@@ -307,10 +327,7 @@ void main() {
       final repository = _SeriesFixtureRepository(
         const [],
         episodes: [
-          Episode(
-            {'id': '1', 'title': '第1集', 'currentEpisode': 1},
-            1,
-          ),
+        Episode({'id': '1', 'title': '第1集', 'currentEpisode': 1}, 1),
         ],
       );
       tester.view.physicalSize = const Size(1920, 1080);
@@ -355,10 +372,11 @@ void main() {
       expect(store.following(drama.id), isNotNull);
       expect(find.text('取消收藏'), findsOneWidget);
       expect(tester.takeException(), isNull);
-    },
-  );
+  });
 
-  testWidgets('Redfruit seasons appear before the episode list finishes', (tester) async {
+  testWidgets('Redfruit seasons appear before the episode list finishes', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final store = testStore(await SharedPreferences.getInstance());
     addTearDown(store.dispose);
@@ -375,17 +393,101 @@ void main() {
         television: true,
         formFactor: FormFactor.television,
         child: MaterialApp(
-          home: DetailScreen(drama: first, repository: repository, store: store),
+          home: DetailScreen(
+            drama: first,
+            repository: repository,
+            store: store,
+          ),
         ),
       ),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(gate.isCompleted, isFalse);
-    expect(find.byKey(const ValueKey('official-season-hongguo:1002')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('official-season-hongguo:1002')),
+      findsOneWidget,
+    );
     gate.complete();
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('official-season-hongguo:1002')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('official-season-hongguo:1002')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  // Chen 2026-12-24 （黃果AI 《合歡宗小弟子》): episode 1 showed "1"
+  // and the rest showed episode names. Multi-episode buttons are
+  // pure numbers on every source; a single 正片 keeps 正片.
+  testWidgets('named multi-episode list shows pure numbers', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const drama = Drama(
+      id: 'kkys:named-eps',
+      source: 'kkys',
+      title: '合歡宗小弟子',
+      category: 'AI 漫劇',
+      episodes: 4,
+    );
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [
+        Episode({'title': '1', 'currentEpisode': 1}, 1),
+        Episode({'title': '劉錚誤闖後山，撞見師姐', 'currentEpisode': 2}, 2),
+        Episode({'title': '冷清秋跪請逐出劉錚', 'currentEpisode': 3}, 3),
+        Episode({'title': '蘇媚夜闖戒律堂', 'currentEpisode': 4}, 4),
+      ],
+    );
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      AppLayout(
+        television: false,
+        formFactor: FormFactor.window,
+        child: MaterialApp(
+          home: DetailScreen(drama: drama, repository: repository, store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final number in [1, 2, 3, 4]) {
+      expect(find.text('$number'), findsOneWidget, reason: 'episode $number');
+    }
+    expect(find.textContaining('劉錚誤闖後山'), findsNothing);
+    expect(find.textContaining('冷清秋跪請'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('single 正片 episode keeps 正片 label', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const drama = Drama(
+      id: 'kkys:single-feature',
+      source: 'kkys',
+      title: '單片測試',
+      category: '電影',
+      episodes: 1,
+    );
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [Episode({'title': '正片', 'currentEpisode': 1}, 1)],
+    );
+    await tester.pumpWidget(
+      AppLayout(
+        television: false,
+        formFactor: FormFactor.phone,
+        child: MaterialApp(
+          home: DetailScreen(drama: drama, repository: repository, store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('正片'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -398,6 +500,10 @@ void main() {
       'fourkvm',
       'kkys',
       'xykk',
+      'nunuyy',
+      'ppnix',
+      'gimyai',
+      'maple',
     };
     for (final id in supported) {
       expect(supportsNativeSeriesSeasons(id), isTrue, reason: id);
@@ -478,4 +584,204 @@ void main() {
     },
   );
 
+  // Chen 2026-12-22 #2979 《來自遠方》: 楓林網 detail showed a
+  // manual 播放線路 picker, 左欄共14集 vs 分組12集 and category
+  // 電影 beside many episodes. Lines are automatic fallback
+  // only: no picker, every episode visible, and the count is
+  // the loaded list itself.
+  testWidgets(
+    'maple hides line picker and keeps count and category consistent',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+      const drama = Drama(
+        id: 'maple:Ab12',
+        source: 'maple',
+        sourceId: 'Ab12',
+        title: '來自遠方',
+        episodes: 14,
+        category: '電影',
+        cover: 'https://cdn02.kolvod.com/upload/vod/far.jpg',
+        tags: ['主演：甲/乙/丙/丁/戊'],
+      );
+      final repository = _SeriesFixtureRepository(
+        const [],
+        episodes: [
+          for (var episode = 1; episode <= 12; episode++)
+            Episode({
+              'id': 'maple:Ab12:$episode',
+              'title': '第$episode集',
+              'currentEpisode': episode,
+              'playLine': episode <= 10 ? '速通線路' : '無界線路',
+            }, episode),
+        ],
+      );
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        AppLayout(
+          television: true,
+          formFactor: FormFactor.television,
+          child: MaterialApp(
+            home: DetailScreen(
+              drama: drama,
+              repository: repository,
+              store: store,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('播放線路'), findsNothing);
+      expect(find.text('速通線路'), findsNothing);
+      for (var episode = 1; episode <= 12; episode++) {
+        expect(
+          find.byKey(ValueKey('episode-$episode')),
+          findsOneWidget,
+          reason: 'episode $episode must stay visible across lines',
+        );
+      }
+      expect(find.textContaining('共 12 集'), findsWidgets);
+      expect(find.textContaining('共 14 集'), findsNothing);
+      expect(find.text('電視劇'), findsOneWidget);
+      expect(find.text('電影'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  // Chen #2993 (Windows): gimyai劇迷 detail showed a manual
+  // 播放線路 picker. Lines are automatic fallback only: no
+  // picker, every episode visible even when the per-episode
+  // playLine varies by whichever line listed it, and 共N集 is
+  // the loaded list itself.
+  testWidgets('gimyai hides line picker and keeps every episode', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = testStore(await SharedPreferences.getInstance());
+    addTearDown(store.dispose);
+    const drama = Drama(
+      id: 'gimyai:12345',
+      source: 'gimyai',
+      sourceId: '12345',
+      title: '範例劇',
+      episodes: 14,
+      category: '電視劇',
+    );
+    final repository = _SeriesFixtureRepository(
+      const [],
+      episodes: [
+        for (var episode = 1; episode <= 12; episode++)
+          Episode({
+            'id': 'gimyai:12345:$episode',
+            'title': '第$episode集',
+            'currentEpisode': episode,
+            'playLine': episode <= 10 ? '高清雲' : '清晰雲',
+            'pageUrl': 'https://gimyai.tw/play/12345-1-$episode.html',
+            'playbackVariants': [
+              '清晰雲\thttps://gimyai.tw/play/12345-2-$episode.html',
+            ],
+          }, episode),
+      ],
+    );
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      AppLayout(
+        television: true,
+        formFactor: FormFactor.television,
+        child: MaterialApp(
+          home: DetailScreen(
+            drama: drama,
+            repository: repository,
+            store: store,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('播放線路'), findsNothing);
+    expect(find.text('高清雲'), findsNothing);
+    expect(find.text('清晰雲'), findsNothing);
+    for (var episode = 1; episode <= 12; episode++) {
+      expect(
+        find.byKey(ValueKey('episode-$episode')),
+        findsOneWidget,
+        reason: 'episode $episode must stay visible across lines',
+      );
+    }
+    expect(find.textContaining('共 12 集'), findsWidgets);
+    expect(find.textContaining('共 14 集'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('maple merge: placeholder poster and movie label yield', () {
+    const placeholder =
+        'https://8maple.st/template/mytheme/statics/img/load.jpg';
+    const poster = 'https://cdn02.kolvod.com/upload/vod/far.jpg';
+    expect(isPlaceholderCoverUrl(placeholder), isTrue);
+    expect(
+      isPlaceholderCoverUrl(
+        'https://8maple.st/template/mytheme/statics/img/load_f.jpg',
+      ),
+      isTrue,
+    );
+    expect(
+      isPlaceholderCoverUrl(
+        'https://cdn02.kolvod.com/upload/vod/20260101/load.jpg',
+      ),
+      isFalse,
+    );
+    const catalog = Drama(
+      id: 'maple:Ab12',
+      source: 'maple',
+      sourceId: 'Ab12',
+      title: '來自遠方',
+      episodes: 14,
+      category: '電影',
+      cover: poster,
+    );
+    const detail = Drama(
+      id: 'maple:Ab12',
+      source: 'maple',
+      sourceId: 'Ab12',
+      title: '來自遠方',
+      episodes: 12,
+      category: '',
+      cover: placeholder,
+      coverCandidates: [placeholder],
+    );
+    final merged = catalog.merge(detail);
+    expect(merged.cover, poster);
+    expect(merged.coverCandidates, isNot(contains(placeholder)));
+    expect(merged.episodes, 12);
+    expect(merged.category, '電視劇');
+    // A single-episode maple movie keeps 電影.
+    const movieCatalog = Drama(
+      id: 'maple:Mv01',
+      source: 'maple',
+      sourceId: 'Mv01',
+      title: '單片',
+      episodes: 1,
+      category: '電影',
+    );
+    const movieDetail = Drama(
+      id: 'maple:Mv01',
+      source: 'maple',
+      sourceId: 'Mv01',
+      title: '單片',
+      episodes: 1,
+      category: '電影',
+    );
+    expect(movieCatalog.merge(movieDetail).category, '電影');
+  });
 }

@@ -29,7 +29,7 @@ func TestPureCoreFirstLaunchImportAndDefaultEnable(t *testing.T) {
 	root := t.TempDir()
 	status := importPureCorePresets(root)
 	modules, _ := status["modules"].([]any)
-	if len(modules) != 4 {
+	if len(modules) != 5 {
 		t.Fatalf("modules = %v", status)
 	}
 	entry, _ := modules[0].(map[string]any)
@@ -101,27 +101,35 @@ func TestPureCoreVersionAndConflictRules(t *testing.T) {
 	root := t.TempDir()
 	importPureCorePresets(root)
 	dir := pureCoreSourcesDir(root)
-	// Same version, tampered actual file: keep it, flag conflict, and refuse
-	// execution. Conflict detection compares the actual file digest, so
-	// editing only state cannot bless or condemn a script.
+	// Same version, damaged actual file: auto-repair re-imports the exact
+	// bundled preset instead of bricking the source until reinstall.
+	// The damaged bytes are never executed.
 	scriptPath := filepath.Join(dir, "hongguo.js")
 	original, err := os.ReadFile(scriptPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(scriptPath, append(original, []byte("\n// tampered\n")...), 0644); err != nil {
+	if err := os.WriteFile(scriptPath, append(original, []byte("\n// damaged\n")...), 0644); err != nil {
 		t.Fatal(err)
 	}
 	status := importPureCorePresets(root)
 	entry, _ := status["modules"].([]any)[0].(map[string]any)
-	if entry["conflict"] != true || entry["origin"] != "local-conflict-kept" ||
-		entry["enabled"] != true {
-		t.Fatalf("conflict entry = %v", entry)
+	if entry["repaired"] != true || entry["repairReason"] != "digest-mismatch" ||
+		entry["origin"] != "bundled-preset-repaired" || entry["enabled"] != true ||
+		entry["repairCount"] != 1 || entry["trusted"] != true {
+		t.Fatalf("repair entry = %v", entry)
 	}
-	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err == nil {
-		t.Fatal("conflicting module must not execute")
+	restored, err := os.ReadFile(scriptPath)
+	if err != nil || string(restored) != string(original) {
+		t.Fatalf("repaired file must equal the bundled install: %v", err)
+	}
+	if _, err := invokePureCoreModule(context.Background(), root, "hongguo", "meta", nil); err != nil {
+		t.Fatalf("repaired module must execute: %v", err)
 	}
 	// Strictly newer local version is kept when its digest matches state.
+	if err := os.WriteFile(scriptPath, append(original, []byte("\n// newer\n")...), 0644); err != nil {
+		t.Fatal(err)
+	}
 	state := readPureCoreState(dir)
 	actualSHA, _, _ := pureCoreFileSHA256(scriptPath)
 	state.Modules["hongguo"].Version = "9.9.9"

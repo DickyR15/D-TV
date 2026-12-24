@@ -47,6 +47,7 @@ void main() {
       'fourkvm',
       'kkys',
       'xykk',
+      'nunuyy',
     ]) {
       expect(tmdbCastEligibleSource(source), isTrue, reason: source);
     }
@@ -54,7 +55,7 @@ void main() {
       'hongguo',
       'missav',
       'chaoliu',
-      'huangdou',
+      'huangju',
       'dsd',
       '',
     ]) {
@@ -115,5 +116,41 @@ void main() {
     expect(find.text('主演陣容'), findsNothing);
     expect(find.byType(SizedBox), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  group('cast name cleaning (楓林網 leading colon)', () {
+    test('cleanCastName strips edge punctuation only', () {
+      expect(cleanCastName(': 郭麒麟'), '郭麒麟');
+      expect(cleanCastName('：郭麒麟'), '郭麒麟');
+      expect(cleanCastName(' 金晨 '), '金晨');
+      expect(cleanCastName('晏紫東、'), '晏紫東');
+      expect(cleanCastName('Jean-Luc'), 'Jean-Luc');
+      expect(cleanCastName(':'), '');
+      expect(castInitial(': 郭麒麟'), '郭');
+    });
+
+    test('siteActorsFromTags cleans and deduplicates', () {
+      final items = siteActorsFromTags(['主演：: 郭麒麟/金晨/郭麒麟/晏紫東、']);
+      expect(items.map((m) => m.name), ['郭麒麟', '金晨', '晏紫東']);
+      final spaced = siteActorsFromTags(['主演 : 郭麒麟 / 金晨']);
+      expect(spaced.map((m) => m.name), ['郭麒麟', '金晨']);
+      // ppnix foreign casts keep spaces inside names; placeholder
+      // values never become actors.
+      final foreign = siteActorsFromTags(['主演：James Stewart/Kim Novak/未知']);
+      expect(foreign.map((m) => m.name), ['James Stewart', 'Kim Novak']);
+      // Separator-free legacy lists still split on whitespace.
+      final legacy = siteActorsFromTags(['主演：演員甲 演員乙']);
+      expect(legacy.map((m) => m.name), ['演員甲', '演員乙']);
+    });
+
+    test('fromJson cleans TMDB/Douban/cache names', () {
+      final member = TmdbCastMember.fromJson({
+        'name': ': 郭麒麟',
+        'character': '：潘岩',
+        'profileUrl': '',
+      });
+      expect(member.name, '郭麒麟');
+      expect(member.character, '潘岩');
+    });
   });
 }
