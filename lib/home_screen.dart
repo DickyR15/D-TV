@@ -345,11 +345,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             'hongguo',
             'hanxiaoquan',
             'ikanbot',
-            // 黃豆 removed 2026-12-24: its rows carry no
-            // usable 類型/年份 metadata, so the local panel
-            // groups were empty or misleading — no panel
-            // groups is the honest state. 黃果 AI moved to
-            // remote sort the same round.
+            // 黃果 AI moved to remote sort 2026-12-24: no
+            // local panel groups for it.
           }.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
@@ -2664,7 +2661,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   bool get _supportsVipFilter => _group.sources.any(
-    (source) => source.id == 'huangdou' || source.id == 'fourkvm',
+    (source) => source.id == 'fourkvm',
   );
   bool get _hideVip => _supportsVipFilter && widget.store.hideVip;
 
@@ -2707,7 +2704,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return false;
       }
       if (hideVip &&
-          (drama.source == 'huangdou' || drama.source == 'fourkvm') &&
+          drama.source == 'fourkvm' &&
           drama.vip) {
         return false;
       }

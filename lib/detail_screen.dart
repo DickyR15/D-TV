@@ -248,7 +248,7 @@ class _DetailScreenState extends State<DetailScreen> {
       try {
         detail = await widget.repository.detail(requestedDrama);
       } catch (error) {
-        // gimyai #2986 / supjav 2026-12-23: the native detail
+        // gimyai #2986: the native detail
         // request itself can answer HTTP 403 demanding browser
         // verification. That must not end at the retry-seconds
         // message: load the detail inside the in-app WebView
@@ -1572,18 +1572,6 @@ class _DetailScreenState extends State<DetailScreen> {
                       child: Text(
                         uiTraditional(displayCategory),
                         style: TextStyle(color: colors.onSurfaceVariant),
-                      ),
-                    ),
-                  if (drama.source == 'huangdou')
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        drama.vipStatus == null
-                            ? 'VIP 狀態待補齊'
-                            : drama.vip
-                            ? 'VIP 內容'
-                            : '免費內容',
-                        style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
                 ],

@@ -136,21 +136,10 @@ void main() {
       // starting walks them sequentially (VerificationQueue,
       // covered in verification_queue_test.dart) instead of
       // rotating one source per entry.
-      // Verified sources are not pending, so they never prompt.
-      // supjav re-added 2026-12-24 (Chen direction, superseding
-      // its deletion): registered again, and it joins the
-      // reminder/sequential queue only when enabled, exactly
-      // like every other verification source.
-      expect(sourceNeedsHumanVerification('supjav'), isTrue);
-      expect(humanVerificationConfigs.containsKey('supjav'), isTrue);
-      expect(
-        verificationPromptEligible(['supjav', 'ppnix'], {'ppnix'}),
-        ['ppnix'],
-      );
-      expect(
-        verificationPromptEligible(['supjav', 'ppnix'], {'supjav', 'ppnix'}),
-        ['supjav', 'ppnix'],
-      );
+      // Verified sources are not pending, so they never prompt;
+      // a fully removed source is not in the registry at all.
+      expect(sourceNeedsHumanVerification('removed-source'), isFalse);
+      expect(humanVerificationConfigs.containsKey('removed-source'), isFalse);
       // Chen clarification: only enabled sources prompt. A
       // not-enabled verification source never appears, even
       // though it is pending (never opened/verified).

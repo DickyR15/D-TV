@@ -13,7 +13,7 @@ import 'fixtures.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const drama = Drama(id: 'hongguo:1', source: 'hongguo', title: '合成短劇');
-  const denied = Drama(id: 'huangdou:2', source: 'huangdou', title: '受限合成短劇');
+  const denied = Drama(id: 'huangju:2', source: 'huangju', title: '受限合成短劇');
 
   test('password hash keeps the existing PBKDF2-HMAC-SHA256 output', () async {
     expect(
@@ -196,8 +196,8 @@ void main() {
       final repository = NativeRepository()..access = store;
       expect(repository.supportsDownloads, isFalse);
       for (final request in [
-        () => repository.catalog('huangdou'),
-        () => repository.cached('huangdou'),
+        () => repository.catalog('huangju'),
+        () => repository.cached('huangju'),
         () => repository.detail(denied),
         () => repository.cover(denied),
         () => repository.resolve(denied, Episode({'id': '1'}, 1)),

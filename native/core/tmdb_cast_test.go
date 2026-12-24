@@ -179,7 +179,7 @@ func TestTMDBCastIneligibleSourcesNeverQuery(t *testing.T) {
 		calls.Add(1)
 		return nil, fmt.Errorf("must not be called")
 	})})
-	for _, source := range []string{"hongguo", "missav", "chaoliu", "huangdou", "dsd", ""} {
+	for _, source := range []string{"hongguo", "missav", "chaoliu", "huangju", "dsd", ""} {
 		result := engine.nativeTMDBCast(context.Background(), nativeDrama{
 			ID: source + ":1", Source: source, Title: "測試", Episodes: 10,
 		})

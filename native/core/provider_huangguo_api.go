@@ -231,7 +231,7 @@ func (d *Downloader) fetchHuangguoAIPlayURL(ctx context.Context, sourceID string
 	// A preview-only answer must never play as the full
 	// episode (audit 2026-12-24): prefer main, then the full
 	// hevc stream, and fail formally when only the preview
-	// stream is offered — same honesty rule as 黃豆試看.
+	// stream is offered — same honesty rule as other previews.
 	address := normalizeProviderMediaURL(d.providerBaseURL(sourceHuangguoAI)+"/",
 		firstNonEmpty(mapString(streams, "main"), mapString(streams, "hevc")))
 	if address == "" {

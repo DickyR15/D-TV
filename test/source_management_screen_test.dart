@@ -20,14 +20,13 @@ void main() {
     expect(SourceSite.isRestricted('jable'), isTrue);
     expect(SourceSite.isLegacyRecordOnly('jable'), isFalse);
     expect(SourceSite.byId('jable').adult, isTrue);
-    expect(SourceSite.isRestricted('supjav'), isTrue);
-    expect(SourceSite.isLegacyRecordOnly('supjav'), isFalse);
-    expect(SourceSite.byId('supjav').adult, isTrue);
     expect(SourceSite.isKnown('guipian'), isTrue);
     expect(SourceSite.isAvailable('guipian'), isFalse);
     expect(SourceSite.isLegacyRecordOnly('guipian'), isTrue);
     expect(SourceSite.byId('guipian').adult, isFalse);
     expect(SourceSite.byId('huangdou').adult, isFalse);
+    expect(SourceSite.isLegacyRecordOnly('huangdou'), isTrue);
+    expect(SourceSite.isAvailable('huangdou'), isFalse);
   });
 
   test('source management removes the Dart Bad state prefix', () {
@@ -211,18 +210,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       final firstAdvanced = tester.widget<Focus>(
-        find.byKey(const ValueKey('source-row-focus-huangdou')),
+        find.byKey(const ValueKey('source-row-focus-huangju')),
       );
       expect(firstAdvanced.focusNode!.hasPrimaryFocus, isTrue);
       final firstRow = tester.widget<AnimatedContainer>(
         find.descendant(
-          of: find.byKey(const ValueKey('reorderable-source-huangdou')),
+          of: find.byKey(const ValueKey('reorderable-source-huangju')),
           matching: find.byType(AnimatedContainer),
         ),
       );
       expect(firstRow.decoration, isA<BoxDecoration>());
       expect((firstRow.decoration as BoxDecoration).border, isNotNull);
-      expect(find.textContaining('目前焦點：黃豆'), findsOneWidget);
+      expect(find.textContaining('目前焦點：劇果'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
@@ -313,7 +312,7 @@ void main() {
       expect(find.textContaining('七個進階片源'), findsNothing);
       expect(find.textContaining('忘記管理員密碼'), findsNothing);
       expect(find.textContaining('shared_preferences'), findsNothing);
-      expect(find.text('黃豆'), findsNothing);
+      expect(find.text('劇果'), findsNothing);
 
       await tester.enterText(
         find.byKey(const ValueKey('advanced-source-password')),
@@ -333,23 +332,23 @@ void main() {
       // This test covers the password gate and the first advanced switch.
       // The complete source registry and all source permissions are covered by
       // source_switches_test.dart; do not assert lazy ListView children here.
-      final huangdouSwitch = find.byKey(
-        const ValueKey('source-switch-huangdou'),
+      final huangjuSwitch = find.byKey(
+        const ValueKey('source-switch-huangju'),
       );
-      await tester.ensureVisible(huangdouSwitch);
+      await tester.ensureVisible(huangjuSwitch);
       await tester.pumpAndSettle();
-      expect(huangdouSwitch, findsOneWidget);
-      expect(store.sourceEnabled('huangdou'), isFalse);
+      expect(huangjuSwitch, findsOneWidget);
+      expect(store.sourceEnabled('huangju'), isFalse);
 
-      await tester.tap(huangdouSwitch);
+      await tester.tap(huangjuSwitch);
       await tester.pumpAndSettle();
-      expect(store.sourceEnabled('huangdou'), isTrue);
+      expect(store.sourceEnabled('huangju'), isTrue);
 
       await tester.pumpWidget(const MaterialApp(home: Text('已離開片源管理')));
       await tester.pumpAndSettle();
       expect(store.advancedSourcesUnlocked, isFalse);
       await expectLater(
-        store.setSourceEnabled('huangdou', false),
+        store.setSourceEnabled('huangju', false),
         throwsStateError,
       );
     },
@@ -528,7 +527,7 @@ void main() {
       final text = tester.widget<Text>(badgeText);
       expect(text.style?.color, Colors.white, reason: source.id);
     }
-    expect(SourceSite.byId('huangdou').adult, isFalse);
+    expect(SourceSite.byId('huangju').adult, isFalse);
     expect(SourceSite.byId('guipian').adult, isFalse);
   });
 

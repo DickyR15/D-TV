@@ -6,8 +6,8 @@ func TestProviderCoverAddressesRecognizesSourceSpecificPosterAliases(t *testing.
 	row := map[string]any{
 		"series_cover":  "/hongguo/series.jpg",
 		"coverUrl":      "/huangju/cover.webp",
-		"img_y":         "/huangdou/img-y.jpg",
-		"img_x":         "/huangdou/img-x.jpg",
+		"img_y":         "/poster/img-y.jpg",
+		"img_x":         "/poster/img-x.jpg",
 		"poster_url":    "/poster/backup.jpg",
 		"thumbnail_url": "/thumbnail/backup.jpg",
 	}
@@ -15,8 +15,8 @@ func TestProviderCoverAddressesRecognizesSourceSpecificPosterAliases(t *testing.
 	for _, want := range []string{
 		"https://images.example/hongguo/series.jpg",
 		"https://images.example/huangju/cover.webp",
-		"https://images.example/huangdou/img-y.jpg",
-		"https://images.example/huangdou/img-x.jpg",
+		"https://images.example/poster/img-y.jpg",
+		"https://images.example/poster/img-x.jpg",
 		"https://images.example/poster/backup.jpg",
 		"https://images.example/thumbnail/backup.jpg",
 	} {
@@ -40,17 +40,8 @@ func TestAPIProviderDramaRowsRetainAlternatePosters(t *testing.T) {
 		t.Fatalf("Hongguo posters = %#v", hongguo)
 	}
 
-	huangdou := huangdouDramaFromMap(map[string]any{
-		"id": "rp_88", "name": "黃豆測試作品",
-		"img_y": "/huangdou/main.jpg", "img_x": "/huangdou/backup.jpg",
-	})
-	if huangdou.Cover != "https://ferncider.cc/huangdou/main.jpg" ||
-		!containsString(huangdou.CoverCandidates, "https://ferncider.cc/huangdou/backup.jpg") {
-		t.Fatalf("Huangdou posters = %#v", huangdou)
-	}
-
 	huangju, err := huangjuDramaFromMap(map[string]any{
-		"id":  "8", "slug": "test-drama", "title": "劇果測試作品",
+		"id": "8", "slug": "test-drama", "title": "劇果測試作品",
 		"coverUrl": "/huangju/main.jpg", "poster_url": "/huangju/backup.jpg",
 	}, "https://huangju.net", "test-drama-8")
 	if err != nil || huangju.Cover != "https://huangju.net/huangju/main.jpg" ||
@@ -81,11 +72,6 @@ func TestPosterCandidateFallbacksAllowMissingArtwork(t *testing.T) {
 	}, "短劇")
 	if hongguo.ID == "" || hongguo.Cover != "" || len(hongguo.CoverCandidates) != 0 {
 		t.Fatalf("Hongguo without artwork should remain valid: %#v", hongguo)
-	}
-
-	huangdou := huangdouDramaFromMap(map[string]any{"id": "rp_89", "name": "黃豆無海報"})
-	if huangdou.ID == "" || huangdou.Cover != "" || len(huangdou.CoverCandidates) != 0 {
-		t.Fatalf("Huangdou without artwork should remain valid: %#v", huangdou)
 	}
 
 	huangju, err := huangjuDramaFromMap(map[string]any{

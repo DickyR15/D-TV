@@ -1026,7 +1026,6 @@ void main() {
       'javrate': ['javrate'],
       'huaduys': ['huaduys'],
       'xo': ['xo'],
-      'supjav': ['SupJav'],
       'jable': ['Jable'],
       // Restricted audit 2026-12-22 group A: older advanced
       // sources + restricted short drama.
@@ -1094,7 +1093,6 @@ void main() {
     }
     // Legit chips on other sources are untouched.
     expect(suppressedCategoryChip('jable', '最新'), isFalse);
-    expect(suppressedCategoryChip('supjav', '最新'), isFalse);
     expect(suppressedCategoryChip('hongguo', '123AV'), isFalse);
     expect(normalizedDramaCategory('123av', '有碼'), '有碼');
     // Chen 2026-12-20/21: chips are 熱門/最近加入/業餘/有碼/無碼/
@@ -1186,9 +1184,11 @@ void main() {
   });
 
   test('restricted short drama audit: chip suppression and search', () {
-    // Single-全部 menus （黃豆/劇果/野果）: row categories never
+    // Single-全部 menus （劇果/野果）: row categories never
     // become local chips, stored local selections downgrade.
-    for (final source in ['huangdou', 'huangju', 'yeguo']) {
+    // Retired 黃豆 rows likewise never resurrect a chip.
+    expect(suppressedCategoryChip('huangdou', '短劇'), isTrue);
+    for (final source in ['huangju', 'yeguo']) {
       expect(suppressedCategoryChip(source, '短剧'), isTrue, reason: source);
       expect(suppressedCategoryChip(source, '短劇'), isTrue, reason: source);
       expect(suppressedCategoryChip(source, '都市'), isTrue, reason: source);

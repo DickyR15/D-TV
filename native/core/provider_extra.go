@@ -19,17 +19,12 @@ import (
 )
 
 const (
-	supjavBaseURL = "https://supjav.blog"
 	pppBaseURL = "https://ppp.porn"
 	madouBaseURL = "https://madou.club"
 	madouDashBaseURL = "https://dash.madou.club"
 )
 
-// SupJav 只保留「最新」（「全部」由 nativeCategories 前置，Chen
-// 2026-12-20）；舊分類 ID 見 extraAdultLegacySupJavCategories，
-// 仍可載入並安全降級為最新，不回分類無效錯誤。
 var extraAdultCategories = map[string][]nativeCategory{
-	sourceSupJav: {{ID:"0",Name:"最新"}},
 	// ppp chips in Chen's #2993 order (2026-12-22): 最新上架/
 	// 熱門排行/中國AV/日本片商/素人自拍/中國/台灣/日本/東南亞/
 	// 韓國/香港. The 主題與衣著 subcategories after them live in
@@ -42,7 +37,6 @@ var extraAdultCategories = map[string][]nativeCategory{
 
 func extraAdultBaseURL(source string) string {
 	switch canonicalProviderSource(source) {
-	case sourceSupJav: return supjavBaseURL
 	case sourcePPP: return pppBaseURL
 	case sourceMadou: return madouBaseURL
 	default: return ""
@@ -50,17 +44,10 @@ func extraAdultBaseURL(source string) string {
 }
 func extraAdultSourceName(source string) string {
 	switch canonicalProviderSource(source) {
-	case sourceSupJav: return "SupJav"
 	case sourcePPP: return "ppp"
 	case sourceMadou: return "madou"
 	default: return "進階片源"
 	}
-}
-// extraAdultLegacySupJavCategories 是已移除顯示的 SupJav 分類；
-// 舊存選擇仍視為有效，目錄路徑一律降級為最新（"0"）。
-var extraAdultLegacySupJavCategories = map[string]bool{
-	"uncensored": true, "uncensored-leaked": true, "censored": true,
-	"chinese": true, "amateur": true,
 }
 func extraAdultValidCategory(source, category string) bool {
 	source = canonicalProviderSource(source)
@@ -68,7 +55,6 @@ func extraAdultValidCategory(source, category string) bool {
 	// Keep accepting the legacy "0" selection from saved Madou preferences,
 	// but expose only the shared "全部" option in the category picker.
 	if source == sourceMadou && category == "0" { return true }
-	if source == sourceSupJav && extraAdultLegacySupJavCategories[category] { return true }
 	for _, item := range extraAdultCategories[source] { if item.ID == category { return true } }
 	return false
 }
@@ -85,8 +71,6 @@ func extraAdultCategoryPath(source string, page int, category string) (string,er
 	source=canonicalProviderSource(source)
 	if page<1 || page>100000 || !extraAdultValidCategory(source,category) { return "",errors.New("進階片源分類或頁碼無效") }
 	switch source {
-	case sourceSupJav:
-		if category=="" || extraAdultLegacySupJavCategories[category] { category="0" }; return fmt.Sprintf("/%s?page=%d",url.PathEscape(category),page),nil
 	case sourcePPP:
 		if category=="" || category=="new" { if page==1{return "/new/",nil};return fmt.Sprintf("/new/%d/",page),nil }
 		// 熱門排行： the site's hot listing is /pp1/hot/, not
@@ -132,10 +116,6 @@ func extraAdultCategoryPaths(source string, page int, category string) ([]string
 func extraAdultSearchPath(source string,page int,query string)(string,bool,error){
 	query=strings.TrimSpace(query);if query==""||len([]rune(query))>256||page<1||page>100000{return "",false,errors.New("搜尋條件無效")};q:=url.QueryEscape(query)
 	switch canonicalProviderSource(source){
-	case sourceSupJav:
-		p := "/search?keyword=" + q
-		if page > 1 { p += "&page=" + strconv.Itoa(page) }
-		return p, true, nil
 	case sourcePPP:
 		p := "/search/?q=" + q
 		if page > 1 { p += "&page=" + strconv.Itoa(page) }
@@ -156,70 +136,16 @@ func extraAdultNormalizeID(source,raw string)string{
 			raw=parsed.Path
 		}else if parsed.IsAbs(){
 			raw=parsed.EscapedPath()
-			if source==sourceSupJav&&parsed.RawQuery!=""{raw+="?"+parsed.RawQuery}
 		}
 	}
 	raw=strings.TrimLeft(raw,"/")
 	switch source{
-	case sourceSupJav:if canonical:=supjavCanonicalID(raw);canonical!=""{return canonical};return strings.TrimRight(raw,"/")
 	case sourcePPP:return strings.Trim(strings.TrimPrefix(raw,"v/"),"/")
 	case sourceMadou:return strings.TrimRight(raw,"/")
 	};return ""
 }
-// supjavCanonicalID maps every evidenced SupJav work identity to one
-// canonical shape. The WebView catalog harvests /<lang>/video/<slug>
-// and the legacy /<lang>/<id>.html (Chen log dramaId supjav:479962.html),
-// older rows keep zh/video/<slug> or a trailing slash, and the Go
-// catalog keeps video/<slug> / video.php?slug=<slug>. Detail and
-// playback previously accepted only the last two, so a catalog card
-// opened a detail whose episode identity was rejected as invalid
-// （進階片源分集資訊無效） with no way to recover but manual refresh.
-// Canonicalizing at every entry re-parses the same work instead.
-func supjavCanonicalID(id string) string {
-	id = strings.Trim(strings.TrimSpace(id), "/")
-	for _, lang := range []string{"zh/", "en/", "ja/"} {
-		if strings.HasPrefix(strings.ToLower(id), lang) {
-			id = id[len(lang):]
-			break
-		}
-	}
-	id = strings.TrimRight(id, "/")
-	if regexp.MustCompile(`^(video/[A-Za-z0-9._-]{1,180}|video\.php\?slug=[A-Za-z0-9._-]{1,180}|[A-Za-z0-9][A-Za-z0-9._-]{0,179}\.html)$`).MatchString(id) {
-		return id
-	}
-	return ""
-}
-
-// supjavChaptersBound reports whether cached chapters still bind to
-// this work identity (original or canonical prefix). A stale detail
-// cache entry from an older identity shape must be evicted and
-// re-parsed, never served into a playback identity rejection.
-func supjavChaptersBound(sourceID string, chapters []Chapter) bool {
-	if len(chapters) == 0 {
-		return false
-	}
-	prefixes := []string{providerChapterID(sourceSupJav, sourceID, "")}
-	if canonical := supjavCanonicalID(sourceID); canonical != "" && canonical != sourceID {
-		prefixes = append(prefixes, providerChapterID(sourceSupJav, canonical, ""))
-	}
-	for _, chapter := range chapters {
-		bound := false
-		for _, prefix := range prefixes {
-			if strings.HasPrefix(chapter.ID, prefix) {
-				bound = true
-				break
-			}
-		}
-		if !bound {
-			return false
-		}
-	}
-	return true
-}
-
 func extraAdultValidID(source,id string)bool{
 	switch canonicalProviderSource(source){
-	case sourceSupJav:return supjavCanonicalID(id)!=""
 	case sourcePPP:return regexp.MustCompile("^[a-z0-9]{1,100}$").MatchString(id)
 	case sourceMadou:return regexp.MustCompile("^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{0,180}(\\.html)?$").MatchString(id)
 	};return false
@@ -227,7 +153,6 @@ func extraAdultValidID(source,id string)bool{
 func extraAdultDetailURL(source,id string)string{
 	if !extraAdultValidID(source,id){return ""};base:=extraAdultBaseURL(source)
 	switch canonicalProviderSource(source){
-	case sourceSupJav:id=supjavCanonicalID(id);if strings.HasSuffix(id,".html"){return "https://supjav.com/zh/"+id};return base+"/"+id
 	case sourcePPP:return base+"/v/"+url.PathEscape(id)+"/"
 	case sourceMadou:return base+"/"+url.PathEscape(id)
 	};return ""
@@ -258,7 +183,6 @@ func extraAdultFetchWithUserAgent(ctx context.Context,d *Downloader,source,addre
 func extraAdultSegments(body,source string)[]string{
 	var re *regexp.Regexp
 	switch source{
-	case sourceSupJav:re=regexp.MustCompile("(?i)<div\\b[^>]*class=['\\x22]box-item['\\x22][^>]*>")
 	case sourcePPP:re=regexp.MustCompile("(?i)<div\\b[^>]*class=['\\x22][^'\\x22]*item\\s+card-video[^'\\x22]*['\\x22][^>]*>")
 	case sourceMadou:re=regexp.MustCompile("(?i)<article\\b[^>]*class=['\\x22][^'\\x22]*excerpt[^'\\x22]*['\\x22][^>]*>")
 	default:return nil}
@@ -370,8 +294,6 @@ func extraAdultDetailCoverCandidates(body, base, source string) []string {
 func extraAdultParseCard(source,chunk,base string)(Drama,bool){
 	var id,title,cover,remark string
 	switch source{
-	case sourceSupJav:
-		m:=regexp.MustCompile("(?is)href=['\\x22]([^'\\x22]*(?:video/|video\\.php\\?slug=)[^'\\x22]*)['\\x22]").FindStringSubmatch(chunk);if len(m)<2{return Drama{},false};id=extraAdultNormalizeID(source,m[1]);img:=regexp.MustCompile("(?is)<img\\b[^>]*>").FindString(chunk);if img!=""{cover=adultAttribute(img,"src");if cover==""{cover=adultAttribute(img,"data-src")};title=adultAttribute(img,"alt")};if m:=regexp.MustCompile("(?is)<div\\b[^>]*class=['\\x22]detail['\\x22][^>]*>(.*?)</div>").FindStringSubmatch(chunk);len(m)>1{title=adultClean(m[1])}
 	case sourcePPP:
 		m:=regexp.MustCompile("(?i)/v/([a-z0-9]{1,100})/").FindStringSubmatch(chunk);if len(m)<2{return Drama{},false};id=m[1];img:=regexp.MustCompile("(?is)<img\\b[^>]*>").FindString(chunk);if img!=""{cover=adultAttribute(img,"data-src");if cover==""{cover=adultAttribute(img,"src")};title=adultAttribute(img,"alt")};if m:=regexp.MustCompile("(?is)card-video__duration[^>]*>([^<]+)<").FindStringSubmatch(chunk);len(m)>1{remark=adultClean(m[1])}
 	case sourceMadou:
@@ -471,10 +393,10 @@ func (d *Downloader) fetchExtraAdultCatalog(ctx context.Context, source string, 
 	return nil, false, lastErr
 }
 func extraAdultTitle(body,fallback string)string{
-	t:=adultClean(adultMetaValue(body,"og:title"));if t==""{t=adultClean(adultMetaValue(body,"twitter:title"))};if t==""{if m:=regexp.MustCompile("(?is)<h1\\b[^>]*>(.*?)</h1>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{if m:=regexp.MustCompile("(?is)<title\\b[^>]*>(.*?)</title>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{t=fallback};t=regexp.MustCompile("(?i)\\s*[-|]\\s*(?:SupJav|PPP\\.Porn|麻豆.*).*$").ReplaceAllString(t,"");return strings.TrimSpace(t)
+	t:=adultClean(adultMetaValue(body,"og:title"));if t==""{t=adultClean(adultMetaValue(body,"twitter:title"))};if t==""{if m:=regexp.MustCompile("(?is)<h1\\b[^>]*>(.*?)</h1>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{if m:=regexp.MustCompile("(?is)<title\\b[^>]*>(.*?)</title>").FindStringSubmatch(body);len(m)>1{t=adultClean(m[1])}};if t==""{t=fallback};t=regexp.MustCompile("(?i)\\s*[-|]\\s*(?:PPP\\.Porn|麻豆.*).*$").ReplaceAllString(t,"");return strings.TrimSpace(t)
 }
 func (d *Downloader) fetchExtraAdultDetail(ctx context.Context,source,id string)(Drama,[]Chapter,error){
-	source=canonicalProviderSource(source);if source==sourceSupJav{if canonical:=supjavCanonicalID(id);canonical!=""{id=canonical}};if !extraAdultValidID(source,id){return Drama{},nil,errors.New("作品識別碼無效")};base:=extraAdultBaseURL(source)
+	source=canonicalProviderSource(source);if !extraAdultValidID(source,id){return Drama{},nil,errors.New("作品識別碼無效")};base:=extraAdultBaseURL(source)
 	var body,final string
 	var e error
 	for _,address:=range extraAdultDetailURLs(source,id) {
@@ -518,7 +440,7 @@ func extraAdultFrames(page, body, source string) []string {
 }
 
 func extraAdultFrame(page, body string) string {
-	// Keep this helper provider-neutral: Madou and SupJav have their own
+	// Keep this helper provider-neutral: Madou has its own
 	// stricter host validation immediately after extracting the iframe URL.
 	pattern := regexp.MustCompile("(?is)<iframe\\b[^>]*\\bsrc\\s*=\\s*(?:['\\x22]([^'\\x22]+)['\\x22]|([^\\s>]+))")
 	match := pattern.FindStringSubmatch(body)
@@ -920,24 +842,7 @@ func (d *Downloader) resolveMadouMedia(ctx context.Context, frame, referer strin
 }
 func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(providerMedia,error){
 	source,id,ok:=splitProviderDramaID(task.DramaID);prefix:=providerChapterID(source,id,"")
-	if ok && source==sourceSupJav {
-		// Stale episode identity (older catalog/cache shape) must not
-		// dead-end on a manual-refresh message: canonicalize the work
-		// identity, accept a chapter bound to either shape, and when
-		// neither binds, re-parse the detail once (bounded) and play
-		// from the fresh chapter bound to the same work.
-		canonical:=supjavCanonicalID(id)
-		if canonical==""{return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
-		canonicalPrefix:=providerChapterID(source,canonical,"")
-		if !strings.HasPrefix(task.Chapter.ID,prefix) && !strings.HasPrefix(task.Chapter.ID,canonicalPrefix) {
-			_,freshChapters,detailErr:=d.fetchExtraAdultDetail(ctx,source,canonical)
-			if detailErr!=nil{return providerMedia{},detailErr}
-			if len(freshChapters)==0||!supjavChaptersBound(canonical,freshChapters){return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
-			task.Chapter=freshChapters[0]
-		}
-		if task.Chapter.PageURL=="" && strings.HasPrefix(task.Chapter.ID,prefix) && !strings.HasPrefix(task.Chapter.ID,canonicalPrefix) { task.Chapter.PageURL=strings.TrimPrefix(task.Chapter.ID,prefix) }
-		id=canonical;prefix=canonicalPrefix
-	} else if !ok||!extraAdultValidID(source,id)||!strings.HasPrefix(task.Chapter.ID,prefix){return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
+	if !ok||!extraAdultValidID(source,id)||!strings.HasPrefix(task.Chapter.ID,prefix){return providerMedia{},errors.New("進階片源分集資訊無效，請重新整理")}
 	userAgent:=extraAdultUserAgent(source)
 	base:=extraAdultBaseURL(source);page:=firstNonEmpty(task.Chapter.PageURL,strings.TrimPrefix(task.Chapter.ID,prefix));if page==""{page=extraAdultDetailURL(source,id)};body,final,e:=extraAdultFetchWithUserAgent(ctx,d,source,page,base+"/",userAgent);if e!=nil{return providerMedia{},fmt.Errorf("%s 播放頁讀取失敗：%w",extraAdultSourceName(source),e)}
 	switch source{
@@ -952,21 +857,6 @@ func (d *Downloader) resolveExtraAdultMedia(ctx context.Context,task Task)(provi
 	case sourceMadou:
 		frame := extraAdultFrame(final, body)
 		return d.resolveMadouMedia(ctx, frame, final)
-	case sourceSupJav:
-		media:=extraAdultHLS(body,final);referer:=final
-		if media==""{
-			var lastErr error
-			for _,frame:=range extraAdultFrames(final,body,source){
-				u,err:=url.Parse(frame);if err!=nil||u.Scheme!="https"||u.User!=nil{continue}
-				embed,eu,err:=extraAdultFetch(ctx,d,source,frame,final);if err!=nil{lastErr=err;continue}
-				media=extraAdultHLS(embed,eu);referer=eu
-				if media==""{if m:=regexp.MustCompile("(?is)window\\.PLAYER_CONFIG\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*;").FindStringSubmatch(embed);len(m)>1{var cfg map[string]any;if json.Unmarshal([]byte(m[1]),&cfg)==nil{for _,k:=range []string{"m3u8","url","hls","file"}{if s,ok:=cfg[k].(string);ok{media=adultResolvePlaybackURL(eu,s);if media!=""{break}}}}}}
-				if media!=""{break}
-			}
-			if media==""&&lastErr!=nil{return providerMedia{},lastErr}
-		}
-		if media==""{return providerMedia{},errors.New("SupJav 播放器沒有提供 HLS 網址")}
-		cred:=&providerMediaCredentials{referer:referer,userAgent:adultUserAgent};return d.prepareWebProviderMedia(ctx,providerMedia{URL:media,Referer:referer,credentials:cred,StandardHTTP:runtime.GOOS=="android"},sourceSupJav,"SupJav")
 	}
 	return providerMedia{},errors.New("不支援的進階片源")
 }

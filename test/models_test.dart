@@ -255,8 +255,8 @@ void main() {
   test('zero playback counts from current and legacy caches are hidden', () {
     for (final value in ['0', '0.0', '0.00萬', '0次', '0次播放', ' 0 播放量 ']) {
       final drama = Drama.fromJson({
-        'id': 'huangdou:zero',
-        'source': 'huangdou',
+        'id': 'huangju:zero',
+        'source': 'huangju',
         'title': '零播放量',
         'views': value,
       });
@@ -264,8 +264,8 @@ void main() {
     }
 
     final numericLegacyCache = Drama.fromJson({
-      'id': 'huangdou:legacy-zero',
-      'source': 'huangdou',
+      'id': 'huangju:legacy-zero',
+      'source': 'huangju',
       'title': '舊快取零播放量',
       'views': 0,
     });
@@ -308,8 +308,8 @@ void main() {
   test('positive and non-numeric provider playback labels remain visible', () {
     for (final value in ['1', '15,200', '1.2萬', '少量播放']) {
       final drama = Drama(
-        id: 'huangdou:positive',
-        source: 'huangdou',
+        id: 'huangju:positive',
+        source: 'huangju',
         title: '有播放量',
         views: value,
       );
@@ -319,14 +319,14 @@ void main() {
 
   test('a refreshed zero count hides the old cached display value', () {
     const cached = Drama(
-      id: 'huangdou:refresh',
-      source: 'huangdou',
+      id: 'huangju:refresh',
+      source: 'huangju',
       title: '播放量更新',
       views: '1.2萬',
     );
     const refreshed = Drama(
-      id: 'huangdou:refresh',
-      source: 'huangdou',
+      id: 'huangju:refresh',
+      source: 'huangju',
       title: '播放量更新',
       views: '0',
     );

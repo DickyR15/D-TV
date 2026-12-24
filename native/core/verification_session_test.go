@@ -81,9 +81,6 @@ func TestVerificationSessionJableSaveStatusClear(t *testing.T) {
 	if _, ok := engine.loadVerificationSession(sourceJavrate); ok {
 		t.Fatal("jable session leaked into javrate")
 	}
-	if _, ok := engine.loadVerificationSession(sourceSupJav); ok {
-		t.Fatal("jable session leaked into supjav")
-	}
 	if err := engine.clearVerificationSession(sourceJable); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +109,6 @@ func TestApplyVerificationSessionAllowlist(t *testing.T) {
 		{"https://notjable.tv/", false},
 		{"https://cdn.example.net/hls/master.m3u8", false},
 		{"https://javrate.com/", false},
-		{"https://supjav.com/zh/", false},
 	} {
 		req, err := http.NewRequest(http.MethodGet, tc.address, nil)
 		if err != nil {

@@ -39,7 +39,6 @@ type nativeSourceRecord struct {
 }
 
 type nativeSourceStatus struct {
-	UnknownVIP   int                 `json:"unknownVip"`
 	Source       string              `json:"source"`
 	Count        int                 `json:"count"`
 	Page         int                 `json:"page"`
@@ -139,18 +138,10 @@ func (engine *nativeEngine) sourceStatusLocked(source string) nativeSourceStatus
 	state, found := engine.catalogStates[source]
 	warning := engine.storageWarningLocked()
 	stage := record.Stage
-	unknownVIP := 0
-	if source == sourceHuangdou {
-		for _, drama := range engine.catalogs[source] {
-			if drama.VIP == nil {
-				unknownVIP++
-			}
-		}
-	}
 	if warning != "" && !record.Running && stage == "已完成" {
 		stage = "等待儲存"
 	}
-	return nativeSourceStatus{Source: source, Count: len(engine.catalogs[source]), UnknownVIP: unknownVIP, Page: max(1, state.Page), HasMore: !found || state.HasMore,
+	return nativeSourceStatus{Source: source, Count: len(engine.catalogs[source]), Page: max(1, state.Page), HasMore: !found || state.HasMore,
 		UpdatedAt: state.UpdatedAt, Operation: record.Operation, Running: record.Running, Stage: stage,
 		Completed: record.Completed, Total: record.Total, Added: record.Added, Error: record.Error,
 		StorageError: warning,
@@ -175,12 +166,9 @@ func (engine *nativeEngine) startSourceTask(source, operation string, drama nati
 		return nativeSourceStatus{}, errNativeBuildSource
 	}
 	switch operation {
-	case "update", "more", "metadata", "vipMetadata", "check", "checkCatalog", "retrySave":
+	case "update", "more", "metadata", "check", "checkCatalog", "retrySave":
 	default:
 		return nativeSourceStatus{}, errors.New("無效的片源操作")
-	}
-	if operation == "vipMetadata" && source != sourceHuangdou {
-		return nativeSourceStatus{}, errors.New("目前片源不需要補齊 VIP 資料")
 	}
 	if drama.ID != "" && (!nativeDramaAvailable(drama) || sourceFromDramaID(drama.ID) != source) {
 		return nativeSourceStatus{}, errNativeBuildSource
@@ -301,9 +289,9 @@ func (engine *nativeEngine) runSourceTask(ctx context.Context, source, operation
 }
 
 // sourceUpdateHistoryPageLimit bounds historical paging for each source.
- // Red Fruit's catalog request already scans several feed pages internally, so
- // treating its outer page as if it were one remote page multiplies the work.
- // Keep other providers' configured batch-update behavior unchanged.
+// Red Fruit's catalog request already scans several feed pages internally, so
+// treating its outer page as if it were one remote page multiplies the work.
+// Keep other providers' configured batch-update behavior unchanged.
 func sourceUpdateHistoryPageLimit(source, operation string, maxPages int) int {
 	source = canonicalProviderSource(source)
 	switch operation {
@@ -464,7 +452,6 @@ func (engine *nativeEngine) updateSource(ctx context.Context, source, operation 
 	return engine.completeSourceMetadata(ctx, source, operation, items)
 }
 
-
 const sourceMetadataBatchSize = 8
 
 // sourceDramaNeedsMetadata describes which catalog entries still need their
@@ -472,9 +459,6 @@ const sourceMetadataBatchSize = 8
 // not a request to refetch every complete title.
 func sourceDramaNeedsMetadata(source, operation string, drama nativeDrama) bool {
 	source = canonicalProviderSource(source)
-	if operation == "vipMetadata" {
-		return drama.VIP == nil
-	}
 	if source == sourceHongguo {
 		// The feed intentionally omits some optional synopsis/date fields for
 		// many titles. They are not required for posters or playback, and
@@ -482,7 +466,7 @@ func sourceDramaNeedsMetadata(source, operation string, drama nativeDrama) bool 
 		// Only enrich Red Fruit entries whose episode count is actually unknown.
 		return drama.Episodes <= 0
 	}
-	return operation == "metadata" || operation == "vipMetadata" || drama.Episodes <= 0 || drama.Description == "" || source == sourceHuangdou && drama.VIP == nil
+	return operation == "metadata" || drama.Episodes <= 0 || drama.Description == ""
 }
 
 // sourceMetadataCandidates returns every eligible entry in cursor order. The
@@ -501,7 +485,7 @@ func sourceMetadataCandidates(items []nativeDrama, source, operation string, rec
 	candidates := make([]nativeDrama, 0, len(items))
 	for scanned := 0; scanned < len(items); scanned++ {
 		drama := items[(start+scanned)%len(items)]
-		if operation != "vipMetadata" && now.Sub(record.MetadataChecked[drama.ID]) < 24*time.Hour {
+		if now.Sub(record.MetadataChecked[drama.ID]) < 24*time.Hour {
 			continue
 		}
 		if now.Before(record.MetadataRetryAt[drama.ID]) {
@@ -571,7 +555,6 @@ func (engine *nativeEngine) completeSourceMetadata(ctx context.Context, source, 
 				}
 			}
 			result, err := engine.nativeDetail(ctx, drama)
-			unknownVIP := false
 			incompleteMetadata := false
 			if err == nil {
 				fresh := result.(map[string]any)["drama"].(nativeDrama)
@@ -579,7 +562,6 @@ func (engine *nativeEngine) completeSourceMetadata(ctx context.Context, source, 
 				if nativeNeedsExtraMetadata(fresh) {
 					fresh, metadataErr = engine.nativeExtraMetadata(ctx, fresh)
 				}
-				unknownVIP = source == sourceHuangdou && fresh.VIP == nil
 				incompleteMetadata = source == sourceHongguo && sourceDramaNeedsMetadata(source, operation, fresh)
 				engine.mu.Lock()
 				engine.catalogs[source] = mergeNativeCatalog(engine.catalogs[source], []nativeDrama{fresh})
@@ -615,12 +597,6 @@ func (engine *nativeEngine) completeSourceMetadata(ctx context.Context, source, 
 						}
 						record.MetadataChecked[drama.ID] = time.Now()
 						delete(record.MetadataRetryAt, drama.ID)
-					}
-					if unknownVIP {
-						if record.MetadataRetryAt == nil {
-							record.MetadataRetryAt = map[string]time.Time{}
-						}
-						record.MetadataRetryAt[drama.ID] = time.Now().Add(5 * time.Minute)
 					}
 				} else if ctx.Err() == nil {
 					if record.MetadataRetryAt == nil {

@@ -66,7 +66,6 @@ void main() {
   test('cover URL keying covers audited sources, never jable', () {
     for (final source in [
       'missav',
-      'supjav',
       'getav',
       '5lxtv',
       'javrate',

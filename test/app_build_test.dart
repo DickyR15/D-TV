@@ -13,7 +13,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('edition sources include DSD only in the all-source build', () async {
-    SharedPreferences.setMockInitialValues({'source': 'huangdou'});
+    SharedPreferences.setMockInitialValues({'source': 'huangju'});
     final store = testStore(await SharedPreferences.getInstance());
     expect(appSlug, 'dtv');
     // 一般版與全片源版都預設開啟紅果、韓小圈、多多影視及愛看機器人（鬼片已移除）。
@@ -62,7 +62,7 @@ void main() {
     'a restored foreign-source profile keeps its identity and permissions',
     () async {
       SharedPreferences.setMockInitialValues({
-        'sourceSwitches': jsonEncode({'huangdou': true}),
+        'sourceSwitches': jsonEncode({'huangju': true}),
         'profiles': jsonEncode([
           LocalProfile(
             id: 'default',
@@ -74,21 +74,21 @@ void main() {
           const LocalProfile(
             id: 'viewer',
             name: '已有使用者',
-            sources: ['huangdou'],
+            sources: ['huangju'],
             download: false,
           ).toJson(),
         ]),
         'activeProfile': 'viewer',
-        'profile.viewer.source': 'huangdou',
+        'profile.viewer.source': 'huangju',
       });
       final store = testStore(await SharedPreferences.getInstance());
       expect(store.profile.id, 'viewer');
       expect(store.profile.admin, isFalse);
-      expect(store.profile.sources, ['huangdou']);
+      expect(store.profile.sources, ['huangju']);
       expect(store.canDownload, isFalse);
-      expect(store.source, allSourcesEnabled ? 'huangdou' : '');
+      expect(store.source, allSourcesEnabled ? 'huangju' : '');
       expect(store.allowsSource('hongguo'), isFalse);
-      expect(store.allowsSource('huangdou'), allSourcesEnabled);
+      expect(store.allowsSource('huangju'), allSourcesEnabled);
       store.dispose();
     },
   );

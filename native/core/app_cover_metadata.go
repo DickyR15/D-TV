@@ -191,12 +191,6 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 			return nil, drama.DoubanID, errors.New("紅果詳情與請求劇集不符")
 		}
 		fresh = hongguoDramaFromAny(row, "短劇")
-	case sourceHuangdou:
-		var row map[string]any
-		row, err = d.huangdouDetail(ctx, id)
-		if err == nil {
-			fresh = huangdouDramaFromMap(row)
-		}
 	case sourceHuangju:
 		fresh, _, err = d.fetchHuangjuDetail(ctx, id)
 	case sourceYeguo:
@@ -221,7 +215,7 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, _, err = d.fetchJableDetail(ctx, id)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		fresh, _, err = d.fetchNewSourceDetail(ctx, source, id)
-	case sourceSupJav, sourcePPP, sourceMadou:
+	case sourcePPP, sourceMadou:
 		fresh, _, err = d.fetchExtraAdultDetail(ctx, source, id)
 	case sourceHeitao:
 		// Use the same exact-title stale-ID recovery as the detail/player path.
@@ -401,16 +395,6 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 		}
 		address := hongguoCoverAddress(mapString(row, "series_cover", "cover"))
 		return nativeUniqueCoverAddresses(address), nil
-	case sourceHuangdou:
-		row, err := d.huangdouDetail(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		fresh := huangdouDramaFromMap(row)
-		if nativeNormalize(fresh).ID != drama.ID {
-			return nil, errors.New("黃豆詳情與請求劇集不符")
-		}
-		return nativeCoverAddressesFromDrama(fresh), nil
 	case sourceHuangju:
 		fresh, _, err := d.fetchHuangjuDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
@@ -465,7 +449,7 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		fresh, _, err := d.fetchNewSourceDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
-	case sourceSupJav, sourcePPP, sourceMadou:
+	case sourcePPP, sourceMadou:
 		fresh, _, err := d.fetchExtraAdultDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:

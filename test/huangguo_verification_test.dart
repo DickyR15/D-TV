@@ -332,7 +332,6 @@ void main() {
     expect(verificationDetailUsesRealRepository('gimyai'), isTrue);
     // Verified local-detail paths stay untouched.
     expect(verificationDetailUsesRealRepository('jable'), isFalse);
-    expect(verificationDetailUsesRealRepository('supjav'), isFalse);
     expect(verificationDetailUsesRealRepository('ppnix'), isFalse);
     expect(
       verificationDetailNeedsWebView(

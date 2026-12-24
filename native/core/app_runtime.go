@@ -26,7 +26,6 @@ type Config struct {
 	InsecureTLS      bool
 	HuangguoAIURL    string
 	HuangguoVideoURL string
-	HuangdouURL      string
 	HongguoURL       string
 	HuangjuURL       string
 	HuangjuAPIURL    string
@@ -52,8 +51,6 @@ type Downloader struct {
 	streamClient                 *http.Client
 	streamHostMu                 sync.Mutex
 	streamHostFailures           map[string]nativeStreamHostFailureState
-	huangdouDetails              map[string]huangdouDetailEntry
-	huangdouDetailPending        map[string]*huangdouDetailCall
 	providerMu                   sync.Mutex
 	providerHosts                map[string]string
 	duoduoSignMu                 sync.Mutex
@@ -1156,7 +1153,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceMissAV || source == sourceSupJav || source == sourcePPP || source == sourceMadou || isNewRestrictedSource(source)) {
+	if query != "" && (source == sourceMissAV || source == sourcePPP || source == sourceMadou || isNewRestrictedSource(source)) {
 		var items []Drama
 		var more bool
 		var err error
@@ -1253,19 +1250,6 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		// the error surfaces formally (stale cache paints first in the
 		// UI). The website history continuation above only runs after
 		// the App cursor is exhausted, as in 1.0.7.
-	case sourceHuangdou:
-		client := newHuangdouAPIClient(d)
-		var decoded any
-		err = client.call(ctx, "/drama/list", map[string]any{"page": strconv.Itoa(page), "page_size": "30"}, &decoded)
-		if err == nil {
-			rows := huangdouList(decoded)
-			for _, row := range rows {
-				if drama := huangdouDramaFromMap(row); drama.ID != "" {
-					items = append(items, drama)
-				}
-			}
-			result.HasMore = len(rows) >= 30
-		}
 	case sourceHuangguoAI:
 		items, result.HasMore, err = d.fetchHuangguoAICatalogPageFiltered(ctx, page, category, restrictedFilters)
 	case sourceHuangju:
@@ -1286,7 +1270,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		items, result.HasMore, err = d.fetchNewSourceCatalogFiltered(ctx, source, page, category, "", newSourceFilters)
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
+	case sourceMissAV, sourcePPP, sourceMadou:
 		items, result.HasMore, err = d.fetchAdultCatalogFiltered(ctx, source, page, category, "", restrictedFilters)
 	case sourceIkanBot:
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
@@ -1396,13 +1380,6 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		delete(engine.detailCache, drama.ID)
 		hasCached = false
 	}
-	if hasCached && source == sourceSupJav && !supjavChaptersBound(sourceID, cached.Chapters) {
-		// Episode identity from an older catalog/cache shape no longer
-		// binds to this work: drop the stale entry and re-parse the
-		// detail below instead of serving chapters playback rejects.
-		delete(engine.detailCache, drama.ID)
-		hasCached = false
-	}
 	if hasCached && now.Before(cached.ExpiresAt) {
 		cachedDrama := mergeNativeDrama(cached.Drama, drama)
 		chapters := append([]Chapter(nil), cached.Chapters...)
@@ -1451,7 +1428,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise, source5lxtv:
 		raw, chapters, err = engine.downloader.fetchNewSourceDetail(ctx, source, sourceID)
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
+	case sourceMissAV, sourcePPP, sourceMadou:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:
 		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)
@@ -1529,14 +1506,6 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	if source == sourceHongguo {
 		raw := engine.downloader.hongguoCachedDrama(Drama{ID: drama.ID, Title: drama.Title, Source: source})
 		drama = mergeNativeDrama(drama, nativeNormalize(raw))
-	}
-	if source == sourceHuangdou {
-		if row, err := engine.downloader.huangdouDetail(ctx, sourceID); err == nil {
-			fresh := nativeNormalize(huangdouDramaFromMap(row))
-			if fresh.ID == drama.ID {
-				drama = mergeNativeDrama(drama, fresh)
-			}
-		}
 	}
 	resolvedSourceID := sourceID
 	if source == sourceHeitao && webProviderNumericID.MatchString(strings.TrimSpace(raw.SourceID)) {

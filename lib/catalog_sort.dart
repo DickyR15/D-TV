@@ -394,9 +394,8 @@ String catalogSortButtonTooltip(
 /// Local filter groups derived from loaded rows for native sources
 /// whose site offers no usable remote filter (hanxiaoquan's sort/year
 /// is behind a browser-verification wall, ikanbot has none, hongguo
-/// keeps its 1.0.7 native category path; 黃豆 rows carry no
-/// usable 類型/年份 metadata and 黃果 AI sorts remotely, so
-/// neither derives local groups). Long groups are not truncated:
+/// keeps its 1.0.7 native category path; 黃果 AI sorts
+/// remotely, so it derives no local groups). Long groups are not truncated:
 /// the panel collapses them to the first 24 plus 展開全部. Groups appear only when the
 /// loaded metadata actually carries the dimension: 年份 from the
 /// online date, 類型 from tags. Selection lives in

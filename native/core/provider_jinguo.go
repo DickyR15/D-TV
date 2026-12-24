@@ -18,7 +18,7 @@ import (
 
 // 禁果 (jinguo) is a restricted short-drama source (Chen 2026-12-24).
 // The id follows the existing pinyin convention of the other
-// restricted short-drama sources （紅果 hongguo, 黃豆 huangdou,
+// restricted short-drama sources （紅果 hongguo,
 // 野果 yeguo, 劇果 huangju); the module id jinguoduanju and the
 // site hosts stay canonical aliases.
 //

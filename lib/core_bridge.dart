@@ -92,16 +92,6 @@ bool supportsNativeSeriesSeasons(String source) =>
     source == 'gimyai' ||
     source == 'maple';
 
-/// SupJav detail failures caused by a stale episode/work identity
-/// shape: recoverable by one automatic re-parse, never by asking
-/// the user to refresh manually. Other failures (verification,
-/// network, rate limit) must not be retried harder.
-bool isSupjavStaleDetailError(String source, Object error) {
-  if (source != 'supjav') return false;
-  final text = error.toString();
-  return text.contains('分集資訊無效') || text.contains('作品識別碼無效');
-}
-
 class AppFailure implements Exception {
   AppFailure(String message, {this.code = ''})
     : message = uiTraditional(message);
@@ -158,7 +148,6 @@ abstract class AppRepository {
   /// wall (Chen 2026-12-20 log) and must not be attempted.
   String? preloadUnavailableReason(Drama drama) =>
       const {
-        'supjav',
         'jable',
         'ppnix',
         'gimyai',
@@ -749,9 +738,7 @@ class NativeRepository extends AppRepository {
   @override
   Future<Drama?> supplementMetadata(Drama drama) async {
     if (PureCoreAdapter.isPureSource(drama.source)) return null;
-    if (!(drama.source == 'hongguo' && drama.onlineDate.isEmpty ||
-        drama.source == 'huangdou' &&
-            (drama.heat.isEmpty || drama.vipStatus == null))) {
+    if (!(drama.source == 'hongguo' && drama.onlineDate.isEmpty)) {
       return null;
     }
     final result = await _read('metadata', {
@@ -2096,28 +2083,6 @@ class NativeRepository extends AppRepository {
           } on FormatException catch (error) {
             throw AppFailure(error.message);
           }
-        } else if (drama.source == 'supjav') {
-          // A stale episode identity must refresh itself: drop any
-          // cached entry and re-parse the detail once (bounded)
-          // instead of surfacing 分集資訊無效 for a manual refresh.
-          // The native side canonicalizes the work identity and
-          // evicts its own unbound detail cache on the retry.
-          DramaDetail? parsed;
-          try {
-            parsed = DramaDetail.fromJson(
-              await _call({'action': 'detail', 'drama': drama.toJson()}),
-            );
-          } catch (error) {
-            if (!isSupjavStaleDetailError(drama.source, error)) rethrow;
-            if (identical(_detailCache[key], entry)) {
-              _detailCache.remove(key);
-            }
-            parsed = DramaDetail.fromJson(
-              await _call({'action': 'detail', 'drama': drama.toJson()}),
-            );
-            _detailCache[key] = entry;
-          }
-          value = parsed;
         } else {
           value = DramaDetail.fromJson(
             await _call({'action': 'detail', 'drama': drama.toJson()}),

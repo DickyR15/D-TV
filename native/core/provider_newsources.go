@@ -6,13 +6,13 @@ package core
 // identities remain, see retiredCatalogSource). Each was
 // verified against the live site
 // (catalog/search/detail/playback decode) before integration. Sites that
-// could not be verified playable from the build network (jable.tv,
-// supjav.com) are intentionally not registered here.
+// could not be verified playable from the build network (jable.tv)
+// are intentionally not registered here.
 //
 // Second batch added 2026-12-20 (Chen request): XMOREX and sex8zy
 // as native providers here, plus GetAV/5lxtv/javrate/huaduys/xo
 // as in-app human-verification WebView sources (Dart registry in
-// lib/supjav_verification.dart; Go only registers their identity so
+// lib/human_verification.dart; Go only registers their identity so
 // aggregate catalog/search and saved records resolve). The second
 // batch is fixture-tested only — the build network cannot reach the
 // sites, so catalog/playback shapes marked untested below await

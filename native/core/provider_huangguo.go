@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,7 +37,6 @@ const (
 	sourceGuipian         = "guipian"
 	sourceMissAV          = "missav"
 	sourceIkanBot         = "ikanbot"
-	sourceSupJav          = "supjav"
 	sourcePPP             = "ppp"
 	sourceMadou           = "madou"
 	source91Porna         = "91porna"
@@ -158,7 +159,7 @@ func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 
 func isHuangguoProviderSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourceSupJav, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceGimyAI, sourceKubo, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceHSck, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO, sourceMaple, sourceShise, sourceJinguo:
+	case sourceHuangguoAI, sourceHuangguoVideo, sourceHuangdou, sourceHongguo, sourceHuangju, sourceYeguo, sourceDSD, sourceCloudFront, sourceDuoduo, sourceHanxiaoquan, sourceHeitao, sourceGuipian, sourceFourKVM, sourceKKYS, sourceJisu, sourceXYKK, sourceMissAV, sourceIkanBot, sourcePPP, sourceMadou, source91Porna, sourceChaoliu, sourceDDYS, sourceCZ, sourceJable, sourcePPNix, sourceGimyAI, sourceKubo, sourceSA, sourceDDMF, sourceHaopian, sourceJuchangTV, sourceHSck123, sourceHSck, sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO, sourceMaple, sourceShise, sourceJinguo:
 		return true
 	default:
 		return false
@@ -207,8 +208,6 @@ func canonicalProviderSource(source string) string {
 		return sourceXYKK
 	case "ikanbot", "ikanbot.com", "www.ikanbot.com", "www1.ikanbot.com", "admin-api.aikanbot.com":
 		return sourceIkanBot
-	case "supjav", "supjav.blog", "www.supjav.blog", "supjav.com", "www.supjav.com", "lk1.supremejav.com":
-		return sourceSupJav
 	case "ppp", "ppp.porn", "www.ppp.porn", "cdnlab.live":
 		return sourcePPP
 	case "madou", "madou.club", "www.madou.club", "dash.madou.club":
@@ -372,8 +371,6 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 		return d.fetchHuangguoAIChapters(ctx, sourceID)
 	case sourceHuangguoVideo:
 		return d.fetchHuangguoVideoChapters(ctx, sourceID)
-	case sourceHuangdou:
-		return d.fetchHuangdouChapters(ctx, sourceID)
 	case sourceHongguo:
 		return d.fetchHongguoChapters(ctx, sourceID)
 	case sourceHuangju:
@@ -546,7 +543,7 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			if cookie, ok := ctx.Value(providerTextCookieKey{}).(string); ok && cookie != "" {
 				req.Header.Set("Cookie", cookie)
 			}
-			// Human-verification session (supjav/jable): inject the
+			// Human-verification session: inject the
 			// user-passed Cloudflare cookie with the exact WebView user
 			// agent, only for that source's allowlisted hosts and only
 			// while the session is fresh. Covers catalog/search/detail
@@ -1624,4 +1621,21 @@ func normalizeProviderMediaURL(pageURL, raw string) string {
 func isProviderHTTPMediaURL(raw string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != "" && parsed.User == nil
+}
+
+// randomHex/uuidLike are shared provider helpers.
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(b)
+}
+
+func uuidLike() string {
+	raw := randomHex(16)
+	if len(raw) != 32 {
+		return raw
+	}
+	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:]
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -36,8 +35,6 @@ func (d *Downloader) providerBaseURL(source string) string {
 		configured, fallback = d.cfg.HuangguoAIURL, huangguoAIBaseURL
 	case sourceHuangguoVideo:
 		configured, fallback = d.cfg.HuangguoVideoURL, huangguoVideoBaseURL
-	case sourceHuangdou:
-		configured, fallback = d.cfg.HuangdouURL, huangdouBaseURL
 	case sourceHongguo:
 		configured, fallback = d.cfg.HongguoURL, hongguoBaseURL
 	case sourceHuangju:
@@ -92,7 +89,7 @@ func (d *Downloader) providerBaseURL(source string) string {
 		fallback = xoBaseURL
 	case sourceShise:
 		fallback = shiseBaseURL
-	case sourceSupJav, sourcePPP, sourceMadou:
+	case sourcePPP, sourceMadou:
 		fallback = extraAdultBaseURL(source)
 	case sourceChaoliu:
 		d.providerMu.Lock()
@@ -125,7 +122,11 @@ func providerSourceForURL(raw string) string {
 		return sourceHuangguoAI
 	case host == "huangguo.video":
 		return sourceHuangguoVideo
-	case isHuangdouHost(host):
+	case host == "ferncider.cc" || host == "onyxripple.cc" ||
+		host == "reeflumen.cc" || host == "niniharbor.top" ||
+		host == "halomeadow.top" || host == "larksummit.icu":
+		// Retired huangdou hosts resolve to the retired
+		// identity for old records only.
 		return sourceHuangdou
 	case host == "hongguoduanju.com" || host == "www.hongguoduanju.com":
 		return sourceHongguo
@@ -157,10 +158,6 @@ func providerSourceForURL(raw string) string {
 		return sourceXYKK
 	case host == "www1.ikanbot.com" || host == "www.ikanbot.com" || host == "ikanbot.com" || strings.HasSuffix(host, ".ikanbot.com") || host == "admin-api.aikanbot.com":
 		return sourceIkanBot
-	case host == "supjav.blog" || strings.HasSuffix(host, ".supjav.blog") ||
-		host == "supjav.com" || strings.HasSuffix(host, ".supjav.com") ||
-		host == "lk1.supremejav.com":
-		return sourceSupJav
 	case host == "ppp.porn" || strings.HasSuffix(host, ".ppp.porn") || host == "cdnlab.live" || strings.HasSuffix(host, ".cdnlab.live"):
 		return sourcePPP
 	case host == "madou.club" || strings.HasSuffix(host, ".madou.club"):
@@ -277,7 +274,7 @@ func (d *Downloader) providerURLCandidates(raw string) []string {
 		return d.orderProviderEndpoints(sourceHuangguoAI, "site", candidates)
 	}
 	if source == "" || source == sourceHuangju || source == sourceYeguo || source == sourceJinguo ||
-		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourceSupJav || source == sourcePPP ||
+		source == sourceIkanBot || source == sourceFourKVM || source == sourceKKYS || source == sourceXYKK || source == sourcePPP ||
 		source == sourceMadou || source == sourceJable || isGeneralNewSource(source) ||
 		isNewRestrictedSource(source) {
 		return []string{raw}
@@ -367,7 +364,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 	if isNewRestrictedSource(chapter.Source) {
 		return d.resolveNewSourceMedia(ctx, task)
 	}
-	if chapter.Source == sourceSupJav || chapter.Source == sourcePPP || chapter.Source == sourceMadou {
+	if chapter.Source == sourcePPP || chapter.Source == sourceMadou {
 		return d.resolveAdultMedia(ctx, task)
 	}
 	if chapter.Source == sourceHongguo || strings.HasPrefix(chapter.VideoURL, "hongguo-cenc://") {
@@ -397,21 +394,6 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (provi
 		// Single-route source: a transient segment failure has no other
 		// route to fail over to, so retry segments in-stream (phase 11).
 		media.retryTransientSegments = true
-	}
-	if chapter.Source == sourceHuangdou {
-		_, sourceID, valid := splitProviderDramaID(task.DramaID)
-		if valid {
-			sequence, err := strconv.Atoi(chapter.EpisodeString(task.Index))
-			if err != nil || sequence < 1 {
-				return providerMedia{}, fmt.Errorf("黃豆集數無效")
-			}
-			client := newHuangdouAPIClient(d)
-			media, err = d.resolveHuangdouPlayback(ctx, client, sourceID, sequence)
-			if err != nil {
-				return providerMedia{}, err
-			}
-			media.Referer = client.host + "/home"
-		}
 	}
 	if chapter.Source == sourceHuangguoAI {
 		_, sourceID, valid := splitProviderDramaID(task.DramaID)

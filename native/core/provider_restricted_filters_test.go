@@ -22,7 +22,6 @@ func TestRestrictedAuditChipMenus(t *testing.T) {
 		sourceMadou:      {"全部", "麻豆傳媒", "麻豆番外篇", "麻豆花絮"},
 		sourceChaoliu:    {"中文字幕", "有碼 AV", "無碼 AV", "無碼破解", "素人 AV", "國產自拍", "H 動漫", "H 有碼動漫", "H 無碼動漫", "H 3D 動漫"},
 		sourceYeguo:      {"全部"},
-		sourceHuangdou:   {"全部"},
 		sourceHuangguoAI: {"全部", "AI 短剧", "AI 漫剧", "黃果原創"},
 		sourceHuangju:    {"全部"},
 	}

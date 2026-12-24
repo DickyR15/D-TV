@@ -458,16 +458,16 @@ void main() {
     final manyRows = [
       for (var i = 0; i < 40; i++)
         Drama(
-          id: 'huangdou:$i',
-          source: 'huangdou',
+          id: 'huangju:$i',
+          source: 'huangju',
           title: '劇$i',
           onlineDate: '${1980 + i}-01-01',
           tags: ['類型${i % 30}'],
         ),
       for (var i = 40; i < 70; i++)
         Drama(
-          id: 'huangdou:$i',
-          source: 'huangdou',
+          id: 'huangju:$i',
+          source: 'huangju',
           title: '劇$i',
           onlineDate: '2025-01-01',
           tags: ['類型${i % 30}'],

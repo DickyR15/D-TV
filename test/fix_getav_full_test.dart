@@ -377,7 +377,7 @@ void main() {
         ),
         isTrue,
       );
-      // Jable/supjav entry is device-verified and untouched.
+      // Jable entry is device-verified and untouched.
       expect(
         verificationGetavEntryNeedsCategoryLoad(
           sourceId: 'jable',

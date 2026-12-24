@@ -14,8 +14,7 @@ import (
 	"time"
 )
 
-// Human-verification sessions (generalized from the supjav prototype,
-// feat/supjav-verification-prototype PR #62, cherry-picked --no-commit).
+// Human-verification sessions.
 //
 // The user personally completes the site's Cloudflare challenge inside the
 // app WebView; Dart hands the resulting cookie header and the exact
@@ -25,7 +24,7 @@ import (
 // user-passed challenge there is no session and requests fail formally
 // as before — nothing here bypasses the verification wall.
 //
-// Supported sites: supjav, jable, and the 2026-12-20 batch
+// Supported sites: jable and the 2026-12-20 batch
 // (GetAV, 5lxtv, javrate, huaduys, xo). All use the same Chen flow
 // (2026-12-20): selecting the source opens in-app verification and the
 // catalog auto-loads; selecting 全部站源 prompts for unverified sources;
@@ -54,12 +53,6 @@ type verificationSite struct {
 }
 
 var verificationSites = []verificationSite{
-	{
-		source:   sourceSupJav,
-		name:     "supjav",
-		probeURL: "https://supjav.com/zh/",
-		domains:  []string{"supjav.com", "supjav.blog", "supremejav.com"},
-	},
 	{
 		source:   sourceJable,
 		name:     jableSiteName,

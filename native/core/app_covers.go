@@ -210,18 +210,6 @@ func nativeCoverReferer(downloader *Downloader, source, address string) string {
 			return downloader.providerBaseURL(sourceHuangguoAI) + "/"
 		}
 	}
-	if source == sourceHuangdou {
-		if parsed, err := url.Parse(address); err == nil && (strings.EqualFold(parsed.Hostname(), "tideember.cc") || strings.EqualFold(parsed.Hostname(), "xqjurgek.top")) {
-			return parsed.Scheme + "://" + parsed.Host + "/home"
-		}
-		downloader.providerMu.Lock()
-		host := downloader.providerHosts[source]
-		downloader.providerMu.Unlock()
-		if host == "" {
-			host = downloader.providerBaseURL(source)
-		}
-		return host + "/home"
-	}
 	return downloader.providerBaseURL(source) + "/"
 }
 
@@ -355,7 +343,7 @@ func nativeCoverPolicyError(err error) bool {
 // detail-page Referer + default mobile UA, so any poster host
 // whose hotlink policy wants the homepage Referer, no Referer, an
 // https address, or the desktop UA the catalog was fetched with
-// blanked every card. Jable/supjav keep their verified paths.
+// blanked every card. Jable keeps its verified paths.
 func nativeCoverRetrySource(source string) bool {
 	if isNewRestrictedSource(source) || isGeneralNewSource(source) {
 		// General batch too (ppnix/gimyai/楓林網): their
@@ -1109,7 +1097,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	// challenged and all posters stayed blank (Chen 2026-12-21).
 	// applyVerificationSession only injects for that source's
 	// allowlisted hosts and only while the session is fresh;
-	// Jable/supjav poster paths are untouched.
+	// Jable poster paths are untouched.
 	switch canonicalProviderSource(source) {
 	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO,
 		sourcePPNix, sourceGimyAI:
@@ -1346,57 +1334,9 @@ func nativeCoverResponseComplete(response *http.Response) bool {
 		start == 0 && total > 0 && end >= 0 && end+1 == total
 }
 
-// Huangdou posters are AES-ECB encrypted with no padding, as declared
-// by the public guoapp-modules/huangdou module (coverDecrypt). The key
-// is written inline like the existing CBC cover keys below.
-const huangdouCoverECBKeyHex = "35323532303266393134396530363164"
-
-// huangdouCoverECBDecrypt probe-decrypts the first 256 bytes and only
-// decrypts the whole body when the probe carries an image signature,
-// so a plain or differently-encoded body is never mangled.
-func huangdouCoverECBDecrypt(data []byte) ([]byte, bool) {
-	if len(data) == 0 || len(data)%aes.BlockSize != 0 {
-		return nil, false
-	}
-	key, err := hex.DecodeString(huangdouCoverECBKeyHex)
-	if err != nil {
-		return nil, false
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, false
-	}
-	probe := data
-	if len(probe) > 256 {
-		probe = probe[:256]
-	}
-	probePlain := make([]byte, len(probe))
-	for offset := 0; offset < len(probe); offset += aes.BlockSize {
-		block.Decrypt(probePlain[offset:], probe[offset:])
-	}
-	if !nativeIsCoverImage(probePlain) {
-		return nil, false
-	}
-	plain := make([]byte, len(data))
-	for offset := 0; offset < len(data); offset += aes.BlockSize {
-		block.Decrypt(plain[offset:], data[offset:])
-	}
-	// Padding is "none"; a zero-padded tail is not part of the image.
-	plain = bytes.TrimRight(plain, "\x00")
-	if !nativeIsCoverImage(plain) {
-		return nil, false
-	}
-	return plain, true
-}
-
 func nativeDecodeCover(data []byte, source ...string) []byte {
 	if nativeIsCoverImage(data) {
 		return data
-	}
-	if len(source) > 0 && source[0] == sourceHuangdou {
-		if plain, ok := huangdouCoverECBDecrypt(data); ok {
-			return plain
-		}
 	}
 	// Some poster CDNs return a gzip-wrapped image body while still labelling
 	// it as image/jpeg or image/png. Go only transparently decompresses HTTP

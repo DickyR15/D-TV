@@ -158,7 +158,6 @@ void main() {
       'ppnix',
       'gimyai劇迷',
       '楓林網',
-      '黃豆',
       '劇果',
       '野果',
       '禁果',
@@ -170,7 +169,6 @@ void main() {
       'madou',
       'chaoliu',
       'Jable',
-      'supjav',
       '7MMTV',
       '123AV',
       'rou',
@@ -195,6 +193,7 @@ void main() {
       'SA影視',
       '劇場TV',
       '123Kubo',
+      '黃豆',
     ]);
     expect(SourceSite.duoduo.description, '電影 · 電視劇 · 動漫 · 綜藝');
     expect(SourceSite.ikanbot.name, '愛看機器人');
@@ -203,6 +202,9 @@ void main() {
     expect(SourceSite.fourkvm.description, '電影 · 電視劇 · 動漫');
     expect(SourceSite.byId('jisuzhuiju').name, '極速追劇');
     expect(SourceSite.isLegacyRecordOnly('jisuzhuiju'), isTrue);
+    expect(SourceSite.byId('huangdou').name, '黃豆');
+    expect(SourceSite.isLegacyRecordOnly('huangdou'), isTrue);
+    expect(SourceSite.isAvailable('huangdou'), isFalse);
     expect(SourceSite.kkys.description, '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
     expect(SourceSite.hanxiaoquan.description, '韓劇 · 韓國電影 · 綜藝節目 · 動漫');
   });

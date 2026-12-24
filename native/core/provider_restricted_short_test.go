@@ -13,7 +13,7 @@ import (
 )
 
 // Restricted short-drama audit fixtures (2026-12-24): 野果 /
-// 黃果 AI / 黃果影片 / 劇果 / 黃豆.
+// 黃果 AI / 黃果影片 / 劇果.
 
 func TestYeguoCoinBadgeAndActors(t *testing.T) {
 	drama, err := yeguoDramaFromMap(map[string]any{
@@ -369,62 +369,5 @@ func TestHuangjuChipsOnlyAll(t *testing.T) {
 	categories, err := engine.nativeCategories(context.Background(), sourceHuangju, false)
 	if err != nil || len(categories) != 1 || categories[0].Name != "全部" {
 		t.Fatalf("huangju chips = %#v err=%v", categories, err)
-	}
-}
-
-func TestHuangdouMoneyCoinPointsPaid(t *testing.T) {
-	if flag := huangdouVIPFlag(map[string]any{"pay_type": "money"}); flag == nil || !*flag {
-		t.Fatal("pay_type=money must mark paid")
-	}
-	detail := map[string]any{"pay_type": "money", "free_episodes": "2"}
-	if huangdouEpisodeVIP(detail, nil, 2) || !huangdouEpisodeVIP(detail, nil, 3) {
-		t.Fatal("money free-episode boundary wrong")
-	}
-	if !huangdouEpisodeVIP(map[string]any{}, map[string]any{"type": "coin"}, 1) ||
-		!huangdouEpisodeVIP(map[string]any{}, map[string]any{"points": 30}, 1) ||
-		huangdouEpisodeVIP(map[string]any{}, map[string]any{"type": "free", "points": 30}, 1) {
-		t.Fatal("episode coin/points markers wrong")
-	}
-}
-
-func TestHuangdouPlayLinesVariants(t *testing.T) {
-	lines := huangdouPlayLines(map[string]any{
-		"lines": []any{
-			"https://cdn.example.test/a/index.m3u8",
-			map[string]any{"name": "備援", "url": "https://cdn.example.test/b/index.m3u8"},
-			"https://cdn.example.test/a/index.m3u8",
-			"https://cdn.example.test/preview.m3u8",
-			"not-a-url",
-		},
-	}, "https://ferncider.cc")
-	if len(lines) != 2 {
-		t.Fatalf("play lines = %v", lines)
-	}
-}
-
-func TestHuangdouCatalogVIPLeaks(t *testing.T) {
-	// Live sample 2026-12-24: catalog rows have no episode
-	// list. A paid corner badge on a pay_type=free row and a
-	// multi-episode row with no pay_type both hid paid
-	// episodes beyond episode 1 and leaked past hideVip.
-	for _, item := range []map[string]any{
-		{"pay_type": "free", "corner": "金币", "episode_count": "14"},
-		{"pay_type": "free", "corner": "会员", "episode_count": "3"},
-		{"episode_count": "15"},
-		{"pay_type": "", "episode_count": "5", "corner": "新剧"},
-	} {
-		if flag := huangdouVIPFlag(item); flag == nil || !*flag {
-			t.Fatalf("paid catalog row not flagged: %v", item)
-		}
-	}
-	// Confirmed-free and genuinely unknown rows stay so.
-	if flag := huangdouVIPFlag(map[string]any{"pay_type": "free", "corner": "新剧", "episode_count": "7"}); flag == nil || *flag {
-		t.Fatal("free row must stay free")
-	}
-	if flag := huangdouVIPFlag(map[string]any{"episode_count": "1"}); flag != nil {
-		t.Fatal("single-episode no-pay_type row stays unknown")
-	}
-	if flag := huangdouVIPFlag(map[string]any{"pay_type": "vip", "episode_count": "19"}); flag == nil || !*flag {
-		t.Fatal("vip row must stay paid")
 	}
 }

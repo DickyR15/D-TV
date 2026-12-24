@@ -61,7 +61,7 @@ func TestNativeCategoryDiscoveryUsesSourceLinks(t *testing.T) {
 	if len(categories) != 2 || categories[0].ID != "2" || categories[0].Name != "合成分类甲" || categories[1].ID != "5" {
 		t.Fatal("category discovery included unrelated navigation", categories)
 	}
-	for _, source := range []string{sourceHongguo, sourceHuangdou, sourceHuangguoAI, sourceHuangguoVideo, sourceCloudFront, sourceDuoduo} {
+	for _, source := range []string{sourceHongguo, sourceHuangju, sourceHuangguoAI, sourceHuangguoVideo, sourceCloudFront, sourceDuoduo} {
 		if validNativeCategory(source, "../other|source") {
 			t.Fatal("invalid category entered a cache namespace")
 		}
@@ -124,7 +124,7 @@ func TestRetiredSourcesCatalogAndCategoriesFailFormally(t *testing.T) {
 		requests++
 		return nil, errors.New("retired source must not reach the network")
 	})
-	for _, source := range []string{sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceJuchangTV, sourceKubo, source91Porna} {
+	for _, source := range []string{sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceJuchangTV, sourceKubo, source91Porna, sourceHuangdou} {
 		if validNativeCategory(source, "") {
 			t.Fatalf("%s category still valid", source)
 		}

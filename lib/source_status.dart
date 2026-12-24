@@ -46,7 +46,6 @@ class SourceStatus {
   SourceStatus.fromJson(Map<String, dynamic> json)
     : source = json['source'] as String? ?? '',
       count = intValue(json['count']),
-      unknownVip = intValue(json['unknownVip']),
       page = intValue(json['page']),
       hasMore = json['hasMore'] == true,
       updatedAt = sourceTime(json['updatedAt']),
@@ -68,7 +67,7 @@ class SourceStatus {
           : null;
 
   final String source, operation, stage, error, storageError;
-  final int count, page, completed, total, added, unknownVip;
+  final int count, page, completed, total, added;
   final bool hasMore, running;
   final DateTime? updatedAt, startedAt, finishedAt, retryAt;
   final SourceHealth? health;
@@ -77,7 +76,6 @@ class SourceStatus {
     'update' => '目錄更新',
     'more' => '載入更多目錄',
     'metadata' => '補齊劇集資料',
-    'vipMetadata' => '補齊 VIP 資料',
     'check' => '播放健康檢查',
     'checkCatalog' => '目錄連線檢查',
     'retrySave' => '重試儲存',

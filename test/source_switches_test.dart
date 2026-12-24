@@ -148,12 +148,6 @@ void main() {
     expect(SourceSite.isAvailable('removed-source'), isFalse);
     expect(SourceSite.isRestricted('removed-source'), isFalse);
     expect(SourceSite.isLegacyRecordOnly('removed-source'), isFalse);
-    // supjav re-added 2026-12-24 as a restricted source behind
-    // human verification (Chen direction).
-    expect(SourceSite.byId('supjav').name, 'supjav');
-    expect(SourceSite.byId('supjav').adult, isTrue);
-    expect(SourceSite.isRestricted('supjav'), isTrue);
-    expect(SourceSite.isLegacyRecordOnly('supjav'), isFalse);
   });
 
   test(
@@ -190,8 +184,8 @@ void main() {
       expect(store.allowsSource('fourkvm'), isTrue);
       expect(store.allowsSource('kkys'), isTrue);
       expect(store.allowsSource('xykk'), isTrue);
-      expect(store.sourceEnabled('huangdou'), isFalse);
-      expect(store.allowsSource('huangdou'), isFalse);
+      expect(store.sourceEnabled('huangju'), isFalse);
+      expect(store.allowsSource('huangju'), isFalse);
     },
   );
 
@@ -208,15 +202,15 @@ void main() {
         pin: 'source-pass-123',
       );
       await store.unlockAdvancedSources('source-pass-123');
-      await store.setSourceEnabled('huangdou', true);
-      expect(store.allowsSource('huangdou'), isTrue);
+      await store.setSourceEnabled('huangju', true);
+      expect(store.allowsSource('huangju'), isTrue);
       store.lockAdvancedSources();
       await store.setForceLogin(false);
     }
     final restarted = testStore(store.preferences);
     addTearDown(restarted.dispose);
     expect(restarted.sourceEnabled('hongguo'), isFalse);
-    expect(restarted.allowsSource('huangdou'), allSourcesEnabled);
+    expect(restarted.allowsSource('huangju'), allSourcesEnabled);
   });
 
   test(
@@ -225,7 +219,7 @@ void main() {
       if (!allSourcesEnabled) return;
       final store = await create();
       await expectLater(
-        store.setSourceEnabled('huangdou', true),
+        store.setSourceEnabled('huangju', true),
         throwsStateError,
       );
       await expectLater(
@@ -246,12 +240,12 @@ void main() {
       expect(store.advancedSourcesUnlocked, isFalse);
       await store.unlockAdvancedSources('source-pass-123');
       expect(store.advancedSourcesUnlocked, isTrue);
-      await store.setSourceEnabled('huangdou', true);
-      expect(store.sourceEnabled('huangdou'), isTrue);
+      await store.setSourceEnabled('huangju', true);
+      expect(store.sourceEnabled('huangju'), isTrue);
       store.lockAdvancedSources();
       expect(store.advancedSourcesUnlocked, isFalse);
       await expectLater(
-        store.setSourceEnabled('huangdou', false),
+        store.setSourceEnabled('huangju', false),
         throwsStateError,
       );
     },
@@ -259,7 +253,7 @@ void main() {
 
   test('only the administrator can switch sources', () async {
     final store = await create({
-      'sourceSwitches': jsonEncode({'huangdou': true}),
+      'sourceSwitches': jsonEncode({'huangju': true}),
       'profiles': jsonEncode([
         LocalProfile(
           id: 'default',
@@ -271,12 +265,12 @@ void main() {
         const LocalProfile(
           id: 'viewer',
           name: '普通使用者',
-          sources: ['hongguo', 'huangdou'],
+          sources: ['hongguo', 'huangju'],
         ).toJson(),
       ]),
       'activeProfile': 'viewer',
     });
-    expect(store.allowsSource('huangdou'), allSourcesEnabled);
+    expect(store.allowsSource('huangju'), allSourcesEnabled);
     await expectLater(
       store.setSourceEnabled('hongguo', false),
       throwsStateError,
@@ -304,7 +298,7 @@ void main() {
       }),
     });
     expect(store.configurationError, isNull);
-    expect(store.allowsSource('huangdou'), isFalse);
+    expect(store.allowsSource('huangju'), isFalse);
     await store.setSourceEnabled('hongguo', false);
     expect(
       store.preferences.getString(LocalSnapshot.storageKey),
@@ -316,7 +310,7 @@ void main() {
     final store = await create({'sourceSwitches': 'not json'});
     expect(store.configurationError, isNull);
     expect(store.sourceEnabled('hongguo'), isTrue);
-    expect(store.sourceEnabled('huangdou'), isFalse);
+    expect(store.sourceEnabled('huangju'), isFalse);
   });
   test('active Huangguo providers remain independent source groups', () {
     const sources = [
@@ -434,8 +428,8 @@ void main() {
       expect(store.allowsSource('jisuzhuiju'), isFalse);
     expect(store.sources.map((site) => site.id), contains('xykk'));
       // Restricted sources are never granted by the upgrade.
-      expect(store.profile.allows('huangdou'), isFalse);
-      expect(store.allowsSource('huangdou'), isFalse);
+      expect(store.profile.allows('huangju'), isFalse);
+      expect(store.allowsSource('huangju'), isFalse);
   });
 
   test('upgrade: deliberately restricted profile does not gain xykk', () async {

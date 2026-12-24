@@ -36,8 +36,8 @@ const huangguoAIOriginalCategory = "original"
 // Retired providers stay recognizable for saved records (identity and
 // provider code are retained, mirroring the cloudfront legacy pattern in
 // the UI), but no new catalog/category/detail requests are served: the
-// upstream content is paywalled (heitao), behind browser verification
-// (supjav) — neither of which may be bypassed — or the site no longer
+// upstream content is paywalled (heitao) — which may not be
+// bypassed — or the site no longer
 // answers at all (guipian shell pages; jisuzhuiju completes TLS then
 // returns an empty reply on multiple networks, so playback cannot be
 // verified and the source is deleted rather than shipped broken), or
@@ -54,17 +54,19 @@ const huangguoAIOriginalCategory = "original"
 // (123Kubo 2026-12-22, Chen; provider and verification entry
 // gone, no mirror fallback), or deleted outright with no
 // entry point left (91porna 2026-12-22, Chen; provider code
-// gone, only identity remains).
+// gone, only identity remains), or deleted outright instead
+// of further repair (huangdou 2026-12-24, Chen; provider
+// code gone, only identity remains).
 func retiredCatalogSource(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123, sourceHSck, sourceDDMF, sourceHaopian, sourceSA, sourceJuchangTV, sourceKubo, source91Porna:
+	case sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceHSck123, sourceHSck, sourceDDMF, sourceHaopian, sourceSA, sourceJuchangTV, sourceKubo, source91Porna, sourceHuangdou:
 		return true
 	}
 	return false
 }
 
 func retiredSourceError(source string) error {
-	name := map[string]string{sourceHeitao: "黑桃", sourceSupJav: "SupJav", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視", sourceJuchangTV: "劇場TV", sourceKubo: "123Kubo", source91Porna: "91porna"}[canonicalProviderSource(source)]
+	name := map[string]string{sourceHeitao: "黑桃", sourceGuipian: "鬼片", sourceJisu: "極速追劇", sourceDDYS: "低端影視", sourceCZ: "廠長資源", sourceHSck123: "hsck123", sourceHSck: "hsck", sourceDDMF: "蛋蛋魔法", sourceHaopian: "好片嚴選", sourceSA: "SA影視", sourceJuchangTV: "劇場TV", sourceKubo: "123Kubo", source91Porna: "91porna", sourceHuangdou: "黃豆"}[canonicalProviderSource(source)]
 	if name == "" {
 		name = "此片源"
 	}
@@ -189,7 +191,7 @@ func validNativeCategory(source, category string) bool {
 		return validJableCategory(category)
 	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
 		return validNewSourceCategory(source, category)
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou:
+	case sourceMissAV, sourcePPP, sourceMadou:
 		return validAdultProviderCategory(source, category)
 	case sourceChaoliu:
 		return validChaoliuCategory(category)
@@ -211,8 +213,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		return all, nil
 	case sourceHuangguoAI:
 		return append(all, nativeAICategories...), nil
-	case sourceHuangdou:
-		return all, nil
 	case sourceIkanBot:
 		return append(all, ikanbotCategories...), nil
 	case sourcePPNix, sourceGimyAI, sourceMaple:
@@ -245,8 +245,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 			}
 		}
 		return all, nil
-	case sourceSupJav:
-		return append(all, parseExtraAdultCategories(source)...), nil
 	case sourcePPP:
 		// Chen #2993 chips in his order; no 全部 chip (it
 		// duplicated 最新上架 /new/). 主題與衣著 subcategories

@@ -157,7 +157,7 @@ func yeguoDramaFromMap(row map[string]any, site string) (Drama, error) {
 	if vip, known := yeguoFlag(row["is_vip"]); known {
 		drama.VIP = &vip
 	}
-	// Paid marker follows the existing convention （黃豆/4K:
+	// Paid marker follows the existing convention (4K:
 	// paid content carries the VIP flag and gold label);
 	// content_access_type=coin is the site's coin-paid access.
 	// The badge slot stays for cover_badge so the episode

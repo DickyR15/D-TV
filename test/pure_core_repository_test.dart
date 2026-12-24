@@ -176,7 +176,7 @@ class FakeBridge {
             {'id': 'hongguo-real', 'source': 'hongguo', 'name': '真人劇榜'},
             {'id': 'hongguo-ai', 'source': 'hongguo', 'name': 'AI劇榜'},
             {'id': 'hongguo-comic', 'source': 'hongguo', 'name': '漫劇榜'},
-            {'id': 'huangdou-all', 'source': 'huangdou', 'name': '總榜'},
+            {'id': 'huangju-hot', 'source': 'huangju', 'name': '熱門榜'},
           ],
         };
       case 'rankings':

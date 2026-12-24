@@ -11,7 +11,7 @@ import (
 )
 
 func TestNativeBuildAuthorization(t *testing.T) {
-	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceGuipian, sourceFourKVM, sourceKKYS, sourceDuoduo, sourceHuangdou, sourceHuangguoVideo, sourceHuangguoAI, sourceCloudFront, sourceDSD, sourceChaoliu, "unknown"} {
+	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceGuipian, sourceFourKVM, sourceKKYS, sourceDuoduo, sourceHuangju, sourceHuangguoVideo, sourceHuangguoAI, sourceCloudFront, sourceDSD, sourceChaoliu, "unknown"} {
 		allowed := nativeSourceAvailable(source)
 		for _, action := range []string{"catalog", "cached", "sourceStatus", "sourceJob", "cancelSourceJob", "detail", "followCheck", "cover", "prepareCover", "resolve", "enqueueDownloads", "localPlayback"} {
 			input := nativeInput{Action: action, Source: source, Drama: nativeDrama{ID: source + ":123", Source: source}}
@@ -38,7 +38,7 @@ func TestNativeBuildAuthorization(t *testing.T) {
 	if _, ok := pureCorePresetByID(sourceJisu); ok {
 		t.Fatal("Jisuzhuiju preset must not be bundled")
 	}
-	for _, source := range []string{sourceDDYS, sourceCZ, sourceJuchangTV, sourceKubo, source91Porna} {
+	for _, source := range []string{sourceDDYS, sourceCZ, sourceJuchangTV, sourceKubo, source91Porna, sourceHuangdou} {
 		if nativePrimarySource(source) || !retiredCatalogSource(source) {
 			t.Fatalf("%s must be retired: no primary entry, formal retired error", source)
 		}
@@ -46,7 +46,7 @@ func TestNativeBuildAuthorization(t *testing.T) {
 			t.Fatalf("%s must not keep season/TMDB dispatch", source)
 		}
 	}
-	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceDuoduo, sourceHuangdou} {
+	for _, source := range []string{sourceHongguo, sourceHanxiaoquan, sourceDuoduo, sourceHuangju} {
 		allowed := nativeSourceAvailable(source)
 		err := nativeAuthorizeInput(nativeInput{Action: "cast", Command: "play",
 			Drama:   nativeDrama{ID: source + ":123", Source: source},
@@ -60,10 +60,10 @@ func TestNativeBuildAuthorization(t *testing.T) {
 		t.Fatalf("device discovery should not require a source: %v", err)
 	}
 	for _, input := range []nativeInput{
-		{Action: "cast", Command: "play", Drama: nativeDrama{ID: "huangdou:123", Source: sourceHongguo}, Chapter: Chapter{ID: "episode-1", Source: sourceHongguo}},
-		{Action: "resolve", Drama: nativeDrama{ID: "huangdou:123", Source: sourceHongguo}},
-		{Action: "resolve", Drama: nativeDrama{ID: "hongguo:123", Source: sourceHongguo}, Chapter: Chapter{Source: sourceHuangdou}},
-		{Action: "resolve", Drama: nativeDrama{ID: "hongguo:123", Source: sourceHongguo}, Chapter: Chapter{ID: "huangdou:123:1"}},
+		{Action: "cast", Command: "play", Drama: nativeDrama{ID: "huangju:123", Source: sourceHongguo}, Chapter: Chapter{ID: "episode-1", Source: sourceHongguo}},
+		{Action: "resolve", Drama: nativeDrama{ID: "huangju:123", Source: sourceHongguo}},
+		{Action: "resolve", Drama: nativeDrama{ID: "hongguo:123", Source: sourceHongguo}, Chapter: Chapter{Source: sourceHuangju}},
+		{Action: "resolve", Drama: nativeDrama{ID: "hongguo:123", Source: sourceHongguo}, Chapter: Chapter{ID: "huangju:123:1"}},
 	} {
 		if !errors.Is(nativeAuthorizeInput(input), errNativeBuildSource) {
 			t.Fatal("mismatched source passed native authorization")
@@ -71,7 +71,7 @@ func TestNativeBuildAuthorization(t *testing.T) {
 	}
 	manager := downloadTestManager(t)
 	input := downloadTestInput(1)
-	input.Entries[0].Chapter.Source = sourceHuangdou
+	input.Entries[0].Chapter.Source = sourceHuangju
 	if _, err := manager.enqueue(input); !errors.Is(err, errNativeBuildSource) {
 		t.Fatalf("mismatched download source accepted: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestNativeBuildAuthorization(t *testing.T) {
 func TestNativeBuildPreservesForeignDownloadRecordsAndRestrictsScheduling(t *testing.T) {
 	manager := downloadTestManager(t)
 	records := []*nativeDownloadRecord{}
-	for index, source := range []string{sourceHongguo, sourceHuangdou, sourceHuangguoVideo, sourceHuangguoAI, sourceCloudFront, sourceDSD, sourceHanxiaoquan, "guipian", sourceDuoduo} {
+	for index, source := range []string{sourceHongguo, sourceHuangju, sourceHuangguoVideo, sourceHuangguoAI, sourceCloudFront, sourceDSD, sourceHanxiaoquan, "guipian", sourceDuoduo} {
 		drama := nativeDrama{ID: source + ":123", Source: source, Title: "合成下载"}
 		record := &nativeDownloadRecord{nativeDownloadJob: nativeDownloadJob{
 			ID: nativeDownloadID(drama.ID, 1), Drama: drama, Index: 1,
@@ -131,7 +131,7 @@ func TestNativeBuildPreservesForeignDownloadRecordsAndRestrictsScheduling(t *tes
 	}
 	expectedSecondSource := sourceHanxiaoquan
 	if buildAllSources == "true" {
-		expectedSecondSource = sourceHuangdou
+		expectedSecondSource = sourceHuangju
 	}
 	if !seen[sourceHongguo] || !seen[expectedSecondSource] {
 		t.Fatalf("wrong sources scheduled: %v", seen)

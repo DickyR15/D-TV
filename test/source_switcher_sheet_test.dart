@@ -78,7 +78,6 @@ void main() {
       'huangguo-video',
       'huangguoai',
       'yeguo',
-      'huangdou',
       'huangju',
       'jinguo',
     ]) {

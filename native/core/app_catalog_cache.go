@@ -52,7 +52,7 @@ func nativePosterBoundSource(source string) bool {
 func nativeAdultPosterSource(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceMissAV, sourcePPP, sourceMadou, sourceChaoliu,
-		sourceSupJav, source7MMTV, sourceAV123, sourceRou,
+		source7MMTV, sourceAV123, sourceRou,
 		sourceXMOREX, sourceSex8zy, sourceGetAV, source5lxtv,
 		sourceJavrate, sourceHuaduys, sourceXO, sourceShise:
 		return true
@@ -70,7 +70,7 @@ func nativeCacheEpochPurgeSource(source string) bool {
 		return true
 	}
 	switch canonicalProviderSource(source) {
-	case sourceHuangdou, sourceHuangju, sourceYeguo, sourceJinguo, sourceDSD,
+	case sourceHuangju, sourceYeguo, sourceJinguo, sourceDSD,
 		sourceHuangguoVideo, sourceHuangguoAI,
 		sourcePPNix, sourceGimyAI, sourceMaple:
 		return true
@@ -90,7 +90,7 @@ func nativeCacheEpochPurgeSource(source string) bool {
 func nativeRemoteListingSource(source string) bool {
 	switch canonicalProviderSource(source) {
 	case sourceGimyAI, sourceXMOREX, sourceMissAV, sourcePPP,
-		sourceMadou, sourceChaoliu, sourceSupJav, source7MMTV,
+		sourceMadou, sourceChaoliu, source7MMTV,
 		sourceAV123, sourceRou, sourceSex8zy, sourcePPNix,
 		sourceMaple, sourceShise:
 		return true
@@ -139,6 +139,32 @@ func (engine *nativeEngine) purgeStaleEpochCatalogs() {
 	}
 	for key := range engine.categoryOptions {
 		if nativeCacheEpochPurgeSource(key) {
+			delete(engine.categoryOptions, key)
+		}
+	}
+}
+
+// dropUnknownSourceCatalogs removes persisted catalogs, states
+// and category menus whose base source this build no longer
+// knows (a removed source keeps no retired identity, so its
+// rebuildable cache must not linger or resurface). Retired
+// sources that keep an identity for old records are known
+// provider sources and keep their caches.
+func (engine *nativeEngine) dropUnknownSourceCatalogs() {
+	for key := range engine.catalogs {
+		base, _, _ := strings.Cut(key, "|")
+		if !isHuangguoProviderSource(base) {
+			delete(engine.catalogs, key)
+		}
+	}
+	for key := range engine.catalogStates {
+		base, _, _ := strings.Cut(key, "|")
+		if !isHuangguoProviderSource(base) {
+			delete(engine.catalogStates, key)
+		}
+	}
+	for key := range engine.categoryOptions {
+		if !isHuangguoProviderSource(key) {
 			delete(engine.categoryOptions, key)
 		}
 	}
@@ -194,6 +220,7 @@ func (engine *nativeEngine) loadCatalogCache() {
 			engine.catalogStates = disk.States
 		}
 		engine.categoryOptions = disk.Categories
+		engine.dropUnknownSourceCatalogs()
 		if disk.Epoch < nativeCatalogCacheEpoch {
 			engine.purgeStaleEpochCatalogs()
 		}
@@ -221,6 +248,7 @@ func (engine *nativeEngine) loadCatalogCache() {
 			}
 		}
 		engine.dropMissAVNonWorkRows()
+		engine.dropUnknownSourceCatalogs()
 		// The legacy bare-map format predates every epoch.
 		engine.purgeStaleEpochCatalogs()
 	}
@@ -251,9 +279,6 @@ func migrateNativeDrama(drama nativeDrama) nativeDrama {
 	}
 	if drama.Source == sourceDuoduo && (drama.Category == "影視" || drama.Category == "影视") {
 		drama.Category = ""
-	}
-	if drama.MetadataSchema == 0 && drama.Source == sourceHuangdou && drama.VIP != nil && !*drama.VIP {
-		drama.VIP = nil
 	}
 	drama.MetadataSchema = 1
 	return drama

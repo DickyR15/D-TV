@@ -21,7 +21,6 @@ const adultPosterBoundSources = {
   'ppp',
   'madou',
   'chaoliu',
-  'supjav',
   '7mmtv',
   '123av',
   'rou',
@@ -52,7 +51,6 @@ const posterBoundSources = {...adultPosterBoundSources, 'gimyai'};
 /// Mirrors nativeCacheEpochPurgeSource in the Go core.
 const coverUrlKeyedSources = {
   ...adultPosterBoundSources,
-  'huangdou',
   'huangju',
   'yeguo',
   'jinguo',
@@ -101,7 +99,6 @@ class SourceSite {
       id == 'maple' ||
       id == 'jable' ||
       id == 'chaoliu' ||
-      id == 'supjav' ||
       id == '123av' ||
       id == '7mmtv' ||
       id == 'rou' ||
@@ -120,7 +117,6 @@ class SourceSite {
   String get groupName => name;
   bool get hasRankings => const {
     'hongguo',
-    'huangdou',
     'huangguoai',
     'huangju',
     'yeguo',
@@ -181,13 +177,6 @@ class SourceSite {
     adult: true,
     contentKind: SourceContentKind.restricted,
   );
-  static const supjav = SourceSite(
-    'supjav',
-    'supjav',
-    '分類 · 搜尋 · 播放（需人工驗證）',
-    adult: true,
-    contentKind: SourceContentKind.restricted,
-  );
   static const chaoliu = SourceSite(
     'chaoliu',
     'chaoliu',
@@ -219,14 +208,8 @@ class SourceSite {
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   /// 站源 sheet 分組：進階片源依限制級短劇（黃果影片/黃果AI/野果/
-  /// 黃豆/劇果）與限制級（MissAV/ppp/madou/chaoliu/帝果）兩組排在下方。
+  /// 劇果/禁果）與限制級（MissAV/ppp/madou/chaoliu/帝果）兩組排在下方。
   static const restrictedValues = [
-    SourceSite(
-      'huangdou',
-      '黃豆',
-      '精選短劇',
-      contentKind: SourceContentKind.restrictedShortDrama,
-    ),
     SourceSite(
       'huangju',
       '劇果',
@@ -278,7 +261,6 @@ class SourceSite {
     ),
     chaoliu,
     jable,
-    supjav,
     SourceSite(
       '7mmtv',
       '7MMTV',
@@ -407,6 +389,9 @@ class SourceSite {
     // 123Kubo於 2026-12-22 依 Chen 指示整站刪除、不再修復；
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
     SourceSite('123kubo', '123Kubo', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 黃豆於 2026-12-24 依 Chen 指示直接刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('huangdou', '黃豆', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -553,13 +538,11 @@ bool isPlaceholderCoverUrl(String value) {
 }
 
 /// A cached row that is a sort-window option or navigation
-/// link, not a work (Chen 2026-12-21: supjav's 熱門
-/// Day/Week/Month tabs were harvested as cards and could
-/// persist in favorites/history; Chen #2972: javrate's
-/// AV女優選片 nav link and actress profiles likewise). Old
-/// caches normalize away on load; a real work keeps its
-/// verified identity shape (supjav `video/<slug>` or legacy
-/// `<id>.html`, javrate `movie/detail/<uuid>.html`).
+/// link, not a work (Chen #2972: javrate's AV女優選片 nav
+/// link and actress profiles were harvested as cards and
+/// could persist in favorites/history). Old caches normalize
+/// away on load; a real work keeps its verified identity
+/// shape (javrate `movie/detail/<uuid>.html`).
 bool isSortOptionJunkDrama(String source, String title, String sourceId) {
   final id = sourceId.trim().toLowerCase().replaceAll(RegExp(r'^/+|/+$'), '');
   if (source == 'javrate') {
@@ -595,26 +578,7 @@ bool isSortOptionJunkDrama(String source, String title, String sourceId) {
     if (groupTitles.contains(title.trim())) return true;
     return id == 'categories' || id.startsWith('categories/');
   }
-  if (source != 'supjav') return false;
-  const sortWindowTitles = {
-    'day',
-    'week',
-    'month',
-    'today',
-    '本日',
-    '今日',
-    '本週',
-    '本月',
-  };
-  if (sortWindowTitles.contains(title.trim().toLowerCase())) return true;
-  // Identities arrive as video/<slug>, <id>.html, or the player
-  // path /zh/video/<slug>; normalize the language prefix away.
-  final supjavId = id.replaceFirst(RegExp(r'^(zh|en|ja)/'), '');
-  if (supjavId == 'popular' || supjavId.startsWith('popular/')) return true;
-  // Stored identity must be a work shape; listing identities
-  // (category/…, search…) are junk rows from the same harvest.
-  return !RegExp(r'^(video/[^/]+|[^/]+\.html)$').hasMatch(supjavId) &&
-      supjavId.isNotEmpty;
+  return false;
 }
 
 String normalizedDramaCategory(String source, String category) {
@@ -631,7 +595,6 @@ String normalizedDramaCategory(String source, String category) {
     'huangju': {'劇果', '剧果'},
     'yeguo': {'野果'},
     'jinguo': {'禁果', '禁果短劇', '禁果短剧'},
-    'huangdou': {'黃豆', '黄豆'},
     'huangguo-video': {'黃果影片', '黄果影片'},
     'huangguoai': {'黃果AI', '黄果AI'},
     'dsd': {'帝果'},
@@ -813,13 +776,14 @@ String normalizedDramaCategory(String source, String category) {
   if (verificationJunkChips[source]?.contains(compact) ?? false) {
     return '';
   }
-  // Retired hsck/hsck123/SA影視/123Kubo rows carry no live
+  // Retired hsck/hsck123/SA影視/123Kubo/黃豆 rows carry no live
   // category; old cached rows must not resurrect a chip
-  // (Chen 2026-12-21/22).
+  // (Chen 2026-12-21/22/24).
   if (source == 'hsck' ||
       source == 'hsck123' ||
       source == 'sa' ||
       source == 'juchangtv' ||
+      source == 'huangdou' ||
       source == '123kubo') {
     return '';
   }
@@ -1129,9 +1093,7 @@ class Drama {
       imdbId: json['imdbId'] as String? ?? '',
       vip: json['vip'] == true
           ? true
-          : json['vip'] == false &&
-                (originalSource != 'huangdou' ||
-                    intValue(json['metadataSchema']) >= 1)
+          : json['vip'] == false
           ? false
           : null,
       heat: json['heat']?.toString() ?? '',

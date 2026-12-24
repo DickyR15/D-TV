@@ -29,7 +29,7 @@ func TestCatalogCacheEpochPurgesAuditedSourcesOnly(t *testing.T) {
 		Catalogs: map[string][]nativeDrama{
 			"missav":       {row("missav", "a")},
 			"missav|new":   {row("missav", "b")},
-			"supjav":       {row("supjav", "c")},
+			"removed-src":  {row("removed-src", "c")},
 			"huangju":      {row("huangju", "d")},
 			"gimyai|tv":    {row("gimyai", "e")},
 			"ppnix":        {row("ppnix", "f")},
@@ -41,10 +41,12 @@ func TestCatalogCacheEpochPurgesAuditedSourcesOnly(t *testing.T) {
 		},
 		States: map[string]nativeCatalogState{
 			"missav": {Page: 2}, "jable": {Page: 3}, "hongguo": {Page: 4},
+			"removed-src": {Page: 5},
 		},
 		Categories: map[string][]nativeCategory{
-			"missav": {{ID: "new", Name: "最近更新"}},
-			"jable":  {{ID: "latest", Name: "最新影片"}},
+			"missav":      {{ID: "new", Name: "最近更新"}},
+			"jable":       {{ID: "latest", Name: "最新影片"}},
+			"removed-src": {{ID: "all", Name: "全部"}},
 		},
 	}
 	body, err := json.Marshal(disk)
@@ -59,7 +61,7 @@ func TestCatalogCacheEpochPurgesAuditedSourcesOnly(t *testing.T) {
 	engine := &nativeEngine{directory: directory}
 	engine.loadCatalogCache()
 	for _, key := range []string{
-		"missav", "missav|new", "supjav", "huangju",
+		"missav", "missav|new", "removed-src", "huangju",
 		"gimyai|tv", "ppnix", "maple|movie",
 	} {
 		if _, found := engine.catalogs[key]; found {
@@ -83,6 +85,14 @@ func TestCatalogCacheEpochPurgesAuditedSourcesOnly(t *testing.T) {
 	if len(engine.categoryOptions["jable"]) != 1 {
 		t.Fatal("jable category menu was purged")
 	}
+	// A fully removed source keeps no retired identity: its
+	// catalog, state and category menu are all dropped on load.
+	if _, found := engine.catalogStates["removed-src"]; found {
+		t.Fatal("removed-source state survived load")
+	}
+	if _, found := engine.categoryOptions["removed-src"]; found {
+		t.Fatal("removed-source category menu survived load")
+	}
 
 	// A current-epoch file keeps everything, audited or not.
 	disk.Epoch = nativeCatalogCacheEpoch
@@ -100,6 +110,16 @@ func TestCatalogCacheEpochPurgesAuditedSourcesOnly(t *testing.T) {
 	if len(engine.catalogs["missav"]) != 1 ||
 		len(engine.catalogs["gimyai|tv"]) != 1 {
 		t.Fatalf("current-epoch catalogs were purged: %+v", engine.catalogs)
+	}
+	// Unknown-source caches drop even at the current epoch.
+	if _, found := engine.catalogs["removed-src"]; found {
+		t.Fatal("current-epoch removed-source catalog survived load")
+	}
+	if _, found := engine.catalogStates["removed-src"]; found {
+		t.Fatal("current-epoch removed-source state survived load")
+	}
+	if _, found := engine.categoryOptions["removed-src"]; found {
+		t.Fatal("current-epoch removed-source category menu survived load")
 	}
 }
 
@@ -183,13 +203,13 @@ func TestBindNativeCoversRejectsSharedAdultArtwork(t *testing.T) {
 // Jable and general sources keep the refill behavior.
 func TestMergeNativeDramaAdultCoverAuthoritative(t *testing.T) {
 	previous := nativeDrama{
-		ID: "supjav:a", Source: sourceSupJav, Title: "A",
+		ID: "missav:a", Source: sourceMissAV, Title: "A",
 		Cover: "https://imgs.example/old.jpg",
 	}
-	fresh := nativeDrama{ID: "supjav:a", Source: sourceSupJav, Title: "A"}
+	fresh := nativeDrama{ID: "missav:a", Source: sourceMissAV, Title: "A"}
 	if merged := mergeNativeDrama(previous, fresh); merged.Cover != "" ||
 		len(merged.CoverCandidates) != 0 {
-		t.Fatalf("stale supjav poster resurrected: %+v", merged)
+		t.Fatalf("stale missav poster resurrected: %+v", merged)
 	}
 	previous = nativeDrama{
 		ID: "jable:a", Source: sourceJable, Title: "A",
