@@ -994,10 +994,15 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		}
 		return raw, runErr
 	}
+	// A session that existed before this invoke may be stale; one
+	// registered during it is fresh. Dropping a fresh session and
+	// re-registering churns device registrations, which itself
+	// provokes empty-body risk-control answers (Chen 2026-12-24
+	// 1.0.12 Android TV EMPTY_RESPONSE persisted through recovery).
+	hadSessionBefore := trusted && loadGuestDeviceSession(dir, id) != ""
 	raw, err := run(true)
-	sessionDropped := false
 	if err != nil && trusted && pureCoreSessionFailure(err) &&
-		loadGuestDeviceSession(dir, id) != "" && pureCoreRetryWithoutSession(method) {
+		hadSessionBefore && pureCoreRetryWithoutSession(method) {
 		// Guest-session refresh on failure (THLRedGuo refresh path): drop
 		// the cached device once and let the module re-register; the new
 		// device is persisted through __native_save_device. Exactly one
@@ -1008,21 +1013,26 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		// endpoint answers a stale session with an empty body and
 		// the module has no in-module retry for it.
 		clearGuestDeviceSession(dir, id)
-		sessionDropped = true
 		raw, err = run(false)
 	}
-	if err != nil && pureCoreTransientFailure(err) &&
-		pureCoreRetryWithoutSession(method) && ctx.Err() == nil {
-		// Bounded automatic recovery for every JS preset
-		// （紅果/可可/4K/小鴨）: one more invoke after a short
-		// pause for empty/timeout/5xx/connection-class
-		// failures, instead of surfacing the error for a
-		// manual retry. Session state follows whatever the
-		// session-refresh step left behind.
+	// Bounded automatic recovery for every JS preset
+	// （紅果/可可/4K/小鴨）: backoff invokes for
+	// empty/timeout/5xx/connection-class failures instead of
+	// surfacing the error for a manual retry. Empty-body answers
+	// arrive in risk-control windows, so a single 500ms retry
+	// lands inside the same window. Retries always load the
+	// persisted session: after a session-drop retry the newly
+	// registered device is already saved, and invoking without
+	// it would register yet another device.
+	for _, delay := range pureCoreTransientRetryDelays() {
+		if err == nil || !pureCoreTransientFailure(err) ||
+			!pureCoreRetryWithoutSession(method) || ctx.Err() != nil {
+			break
+		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(500 * time.Millisecond):
-			raw, err = run(!sessionDropped)
+		case <-time.After(delay):
+			raw, err = run(true)
 		}
 	}
 	if err != nil {
@@ -1241,6 +1251,14 @@ func pureCoreTransientFailure(err error) bool {
 		}
 	}
 	return false
+}
+
+// pureCoreTransientRetryDelays is the bounded backoff schedule for
+// transient JS-preset failures: three extra invokes spanning about
+// eight seconds, long enough to leave a short empty-body window
+// without stalling the UI indefinitely.
+func pureCoreTransientRetryDelays() []time.Duration {
+	return []time.Duration{500 * time.Millisecond, 2 * time.Second, 5 * time.Second}
 }
 
 func pureCoreRetryWithoutSession(method string) bool {

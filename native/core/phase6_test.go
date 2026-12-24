@@ -87,3 +87,25 @@ func TestPureCorePresetMediaDomains(t *testing.T) {
 		}
 	}
 }
+
+// EMPTY_RESPONSE recovery (Chen 2026-12-24, 1.0.12 Android TV):
+// backoff must span a risk-control window, not a single 500ms retry.
+func TestPureCoreTransientRetryDelays(t *testing.T) {
+	delays := pureCoreTransientRetryDelays()
+	if len(delays) != 3 {
+		t.Fatalf("want 3 backoff retries, got %d", len(delays))
+	}
+	var total int64
+	for i, d := range delays {
+		if d <= 0 {
+			t.Fatalf("delay %d not positive: %v", i, d)
+		}
+		if i > 0 && d <= delays[i-1] {
+			t.Fatalf("delays must increase: %v", delays)
+		}
+		total += int64(d)
+	}
+	if total < int64(5_000_000_000) {
+		t.Fatalf("backoff span too short: %v", delays)
+	}
+}
