@@ -362,7 +362,7 @@ var (
 	macCMSIDPattern = regexp.MustCompile(`^[0-9]{1,12}$`)
 	// 5lxtv work slug in /videos/<slug> (detail episodes only;
 	// catalog/playback stay in the verified WebView).
-	lxtvIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,80}$`)
+	lxtvIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$`)
 )
 
 func validNewSourceID(source, id string) bool {
@@ -2156,48 +2156,104 @@ func cleanNewSourceDescription(desc string) string {
 // kept a single episode. Chapters bind only when one of them
 // is this work's own slug; ranking/related cards (no 第N集
 // title in the chips) never become episodes.
+//
+// Shape tolerance (Chen 2026-12-24, detail still 1 episode):
+// EPS entries may reorder fields, quote keys/values with
+// single or double quotes (or none), use uppercase field
+// names and uppercase/longer slugs; chips anchors may put
+// title before href and title episodes 第N集/話/回. An EPS
+// segment yielding fewer than 2 episodes or not containing
+// this work's slug no longer suppresses the chips — both
+// evidences union, binding is judged on the union.
 func parse5lxtvEpisodeChapters(body, address, id string) []Chapter {
 	byNumber := map[int]string{}
-	// The EPS array is the selector's own data (exact segment);
-	// chips are the fallback, scoped to their container so
-	// related cards elsewhere never become episodes.
+	add := func(number int, rawPath string) {
+		if number < 1 || number > 2000 {
+			return
+		}
+		path := strings.TrimSpace(strings.ReplaceAll(rawPath, `\/`, "/"))
+		if parsed, err := url.Parse(path); err == nil && parsed.Host != "" {
+			path = parsed.Path
+		}
+		path = strings.TrimSuffix(path, "/")
+		slug := strings.TrimPrefix(path, "/videos/")
+		if slug == path || !lxtvIDPattern.MatchString(slug) {
+			return
+		}
+		if _, exists := byNumber[number]; !exists {
+			byNumber[number] = "/videos/" + slug
+		}
+	}
+	bound := func() bool {
+		for _, path := range byNumber {
+			if path == "/videos/"+id {
+				return true
+			}
+		}
+		return false
+	}
+	// The EPS array is the selector's own data (exact segment).
 	epsPattern := regexp.MustCompile(
-		`(?s)var EPS=\[(.*?)\],\s*CUR=`)
+		`(?is)\bvar\s+EPS\s*=\s*\[(.*?)\]\s*(?:,|;|</script>)`)
 	if match := epsPattern.FindStringSubmatch(body); len(match) > 1 {
-		entryPattern := regexp.MustCompile(
-			`\{\s*"n"\s*:\s*(\d{1,4})\s*,\s*"s"\s*:\s*"[a-z0-9][a-z0-9_-]*"\s*,\s*"h"\s*:\s*"(/videos/[a-z0-9][a-z0-9_-]*)"`)
-		for _, entry := range entryPattern.FindAllStringSubmatch(match[1], -1) {
-			number, err := strconv.Atoi(entry[1])
-			if err == nil && number >= 1 && number <= 2000 {
-				byNumber[number] = entry[2]
+		field := func(object, name string) string {
+			pattern := regexp.MustCompile(
+				`(?i)(?:^|[{,])\s*["']?` + name +
+					`["']?\s*:\s*(?:"([^"]*)"|'([^']*)'|([0-9]+))`)
+			m := pattern.FindStringSubmatch(object)
+			if len(m) < 4 {
+				return ""
 			}
+			for _, value := range m[1:] {
+				if value != "" {
+					return value
+				}
+			}
+			return ""
+		}
+		for _, object := range regexp.MustCompile(`\{[^{}]*\}`).
+			FindAllString(match[1], -1) {
+			number, err := strconv.Atoi(strings.TrimSpace(field(object, "n")))
+			if err != nil {
+				continue
+			}
+			path := field(object, "h")
+			if path == "" {
+				if slug := field(object, "s"); slug != "" {
+					path = "/videos/" + slug
+				}
+			}
+			add(number, path)
 		}
 	}
-	if len(byNumber) == 0 {
+	// Chips union whenever EPS alone is short or unbound,
+	// scoped to their container so related cards elsewhere
+	// never become episodes.
+	if len(byNumber) < 2 || !bound() {
 		chipsBody := ""
-		if start := strings.Index(body, `id="aio-chips"`); start >= 0 {
-			chipsBody = body[start:]
-			if end := strings.Index(chipsBody, `id="aio-epsheet"`); end >= 0 {
-				chipsBody = chipsBody[:end]
+		if loc := regexp.MustCompile(
+			`(?is)\bid\s*=\s*["']aio-chips["']`).FindStringIndex(body); loc != nil {
+			chipsBody = body[loc[0]:]
+			if end := regexp.MustCompile(
+				`(?is)\bid\s*=\s*["']aio-epsheet["']`).
+				FindStringIndex(chipsBody); end != nil {
+				chipsBody = chipsBody[:end[0]]
 			}
 		}
-		chipPattern := regexp.MustCompile(
-			`(?is)<a\b[^>]*href="(/videos/[a-z0-9][a-z0-9_-]*)"[^>]*title="第\s*(\d{1,4})\s*集"`)
-		for _, match := range chipPattern.FindAllStringSubmatch(chipsBody, -1) {
-			number, err := strconv.Atoi(match[2])
-			if err == nil && number >= 1 && number <= 2000 {
-				byNumber[number] = match[1]
+		titlePattern := regexp.MustCompile(`^第\s*([0-9]{1,4})\s*[集話话回]`)
+		for _, tag := range regexp.MustCompile(`(?is)<a\b[^>]*>`).
+			FindAllString(chipsBody, -1) {
+			title := titlePattern.FindStringSubmatch(adultAttribute(tag, "title"))
+			if len(title) < 2 {
+				continue
+			}
+			number, err := strconv.Atoi(title[1])
+			if err == nil {
+				add(number, adultAttribute(tag, "href"))
 			}
 		}
 	}
-	bound := false
-	for _, path := range byNumber {
-		if path == "/videos/"+id {
-			bound = true
-			break
-		}
-	}
-	if !bound || len(byNumber) < 2 {
+	if !bound() || len(byNumber) < 2 {
 		return nil
 	}
 	numbers := make([]int, 0, len(byNumber))

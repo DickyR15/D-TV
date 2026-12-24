@@ -91,10 +91,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _allSources = false;
 
   /// Verification sources already named by the 全部站源 reminder
-  /// this app session: one dialog per entry into 全部站源，
-  /// rotating through pending sources, never re-prompting the
-  /// same source twice in a session (Chen 2026-12-23).
+  /// this app session: one dialog lists every enabled unverified
+  /// source at once, and a listed source is never re-prompted in
+  /// the same session (Chen 2026-12-24).
   final _verificationPrompted = <String>{};
+
+  /// Sequential verification walk started from that dialog, or
+  /// null when no walk is running. In-memory only, never
+  /// persisted; [_verificationQueueReturnSource] is the
+  /// 全部站源 representative to restore when the walk finishes
+  /// or is cancelled from its queue bar.
+  VerificationQueue? _verificationQueue;
+  SourceSite? _verificationQueueReturnSource;
+
+  /// Guards the reminder against stacking: re-selecting
+  /// 全部站源 while a prompt check/dialog is already in flight
+  /// must not open a second dialog.
+  bool _verificationPromptOpen = false;
   List<Drama> _items = [];
   bool _loading = true;
   bool _loadingMore = false;
@@ -584,6 +597,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _changeGroup(SourceGroup group) {
     final changed = _group.id != group.id;
     if (changed) {
+      // A manual source switch during a sequential verification
+      // walk is the user taking over: end the walk silently and
+      // go where they picked (Chen 2026-12-24). Queue-internal
+      // switches call _changeSource directly, never this.
+      _cancelVerificationQueue(reason: 'manual', returnToAllSources: false);
       _changeSource(group.sources.first, allSources: group.id == 'all');
     }
     // Chen 2026-12-20: selecting a verification-walled source shows
@@ -594,74 +612,255 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // including re-selecting 全部站源 while already on it (the app
     // restores into 全部站源， so a changed-only gate meant the
     // reminder never fired for never-opened sources, Chen
-    // 2026-12-23). The per-session prompted set keeps it to one
-    // dialog per entry, rotating through pending sources.
-    // No settings entry, no separate verification page.
+    // 2026-12-23). One dialog lists every enabled unverified
+    // source and starting walks them sequentially (Chen
+    // 2026-12-24); the per-session prompted set keeps listed
+    // sources from prompting again. No settings entry, no
+    // separate verification page.
     if (group.id == 'all') {
       unawaited(_promptPendingVerification());
     }
   }
 
   Future<void> _promptPendingVerification() async {
-    // Only enabled sources may prompt (Chen 2026-12-23
-    // clarification): a verification/advanced source the user
-    // has not switched on never prompts from 全部站源 and never
-    // appears in the reminder. store.sources is already the
-    // enabled list; the explicit sourceEnabled filter keeps
-    // that guarantee independent of list construction.
-    final enabledIds = {
-      for (final source in widget.store.sources)
-        if (widget.store.sourceEnabled(source.id)) source.id,
-    };
-    final pendingAll = <SourceSite>[];
-    for (final source in widget.store.sources) {
-      if (await humanVerificationPending(source.id)) pendingAll.add(source);
+    if (_verificationPromptOpen || (_verificationQueue?.isActive ?? false)) {
+      return;
     }
-    final eligibleIds = verificationPromptEligible(
-      [for (final source in pendingAll) source.id],
-      enabledIds,
-    ).toSet();
-    final pending = [
-      for (final source in pendingAll)
-        if (eligibleIds.contains(source.id)) source,
-    ];
-    if (!mounted || !_allSources) return;
-    final candidateId = verificationPromptCandidate(
-      [for (final source in pending) source.id],
-      _verificationPrompted,
-    );
-    DiaryService.add(
-      '[VerifyPrompt] pending=${pending.length} '
-      'prompted=${_verificationPrompted.length} '
-      'candidate=${candidateId ?? '-'}',
-    );
-    if (candidateId == null) return;
-    final source = pending.firstWhere((site) => site.id == candidateId);
-    _verificationPrompted.add(candidateId);
-    final name = humanVerificationConfigs[source.id]?.name ?? source.name;
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('需要人工驗證'),
-        content: Text('請瀏覽 $name，進行人工驗證'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('稍後'),
+    _verificationPromptOpen = true;
+    try {
+      // Only enabled sources may prompt (Chen 2026-12-23
+      // clarification): a verification/advanced source the user
+      // has not switched on never prompts from 全部站源 and never
+      // appears in the reminder. store.sources is already the
+      // enabled list; the explicit sourceEnabled filter keeps
+      // that guarantee independent of list construction.
+      final enabledIds = {
+        for (final source in widget.store.sources)
+          if (widget.store.sourceEnabled(source.id)) source.id,
+      };
+      final pendingAll = <SourceSite>[];
+      for (final source in widget.store.sources) {
+        if (await humanVerificationPending(source.id)) pendingAll.add(source);
+      }
+      final eligibleIds = verificationPromptEligible([
+        for (final source in pendingAll) source.id,
+      ], enabledIds).toSet();
+      // One dialog lists every enabled unverified source not yet
+      // named this session (Chen 2026-12-24); listed sources are
+      // recorded at once so re-entering 全部站源 never re-prompts
+      // them, whichever button the user picks.
+      final pending = [
+        for (final source in pendingAll)
+          if (eligibleIds.contains(source.id) &&
+              !_verificationPrompted.contains(source.id))
+            source,
+      ];
+      if (!mounted || !_allSources) return;
+      DiaryService.add(
+        '[VerifyPrompt] pending=${pending.length} '
+        'prompted=${_verificationPrompted.length} '
+        'listed=${pending.map((source) => source.id).join(',')}',
+      );
+      if (pending.isEmpty) return;
+      _verificationPrompted.addAll(pending.map((source) => source.id));
+      final names = [
+        for (final source in pending)
+          uiTraditional(
+            humanVerificationConfigs[source.id]?.name ?? source.name,
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('前往驗證'),
+      ];
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          key: const ValueKey('verification-prompt-dialog'),
+          title: const Text('需要人工驗證'),
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.6,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '以下站源尚未完成人工驗證。開始後會逐站開啟驗證頁，'
+                    '每站完成後自動前往下一站，全部完成後回到全部站源目錄；'
+                    '中途可跳過此站或取消。',
+                  ),
+                  const SizedBox(height: 12),
+                  for (final name in names) Text('・$name'),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('verification-prompt-later'),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('稍後'),
+            ),
+            FilledButton(
+              key: const ValueKey('verification-prompt-start'),
+              autofocus: AppLayout.isTelevision(dialogContext),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text('開始驗證（${pending.length}站）'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || go != true || !_allSources) return;
+      _startVerificationQueue(pending);
+    } finally {
+      _verificationPromptOpen = false;
+    }
+  }
+
+  void _startVerificationQueue(List<SourceSite> pending) {
+    if (pending.isEmpty || (_verificationQueue?.isActive ?? false)) return;
+    final queue = VerificationQueue([for (final source in pending) source.id]);
+    _verificationQueue = queue;
+    _verificationQueueReturnSource = _source;
+    DiaryService.add(
+      '[VerifyQueue] start total=${queue.total} '
+      'ids=${queue.sourceIds.join(',')}',
+    );
+    // First source: its 瀏覽 catalog view starts verification in
+    // place; entering that catalog advances the queue.
+    _changeSource(pending.first);
+  }
+
+  /// Catalog of the queue's current source was entered (its
+  /// verification passed): switch to the next source after this
+  /// frame, or finish back on 全部站源. A cancel/skip/manual
+  /// switch landing in the same frame wins over the advance.
+  void _verificationQueueCatalogEntered(String sourceId) {
+    if (_verificationQueue?.currentId != sourceId ||
+        _source.id != sourceId ||
+        _allSources) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _verificationQueue?.currentId != sourceId ||
+          _source.id != sourceId ||
+          _allSources) {
+        return;
+      }
+      _advanceVerificationQueue(skipped: false);
+    });
+  }
+
+  void _advanceVerificationQueue({required bool skipped}) {
+    final queue = _verificationQueue;
+    if (queue == null || !queue.isActive) return;
+    final fromId = queue.currentId;
+    final position = queue.position;
+    final nextId = skipped ? queue.skip() : queue.advance();
+    if (skipped) {
+      DiaryService.add(
+        '[VerifyQueue] skip from=$fromId to=${nextId ?? '-'} '
+        'index=$position/${queue.total}',
+      );
+    }
+    if (nextId != null) {
+      if (!skipped) {
+        DiaryService.add(
+          '[VerifyQueue] advance from=$fromId to=$nextId '
+          'index=$position/${queue.total}',
+        );
+      }
+      final next =
+          widget.store.sources
+              .where((source) => source.id == nextId)
+              .firstOrNull ??
+          SourceSite.byId(nextId);
+      _changeSource(next);
+      return;
+    }
+    final total = queue.total;
+    final returnSource = _verificationQueueReturnSite();
+    _verificationQueue = null;
+    _verificationQueueReturnSource = null;
+    DiaryService.add('[VerifyQueue] finish total=$total from=$fromId');
+    // Direct _changeSource (not _changeGroup): returning to
+    // 全部站源 after the walk must not re-open the reminder.
+    _changeSource(returnSource, allSources: true);
+  }
+
+  void _cancelVerificationQueue({
+    required String reason,
+    required bool returnToAllSources,
+  }) {
+    final queue = _verificationQueue;
+    if (queue == null || !queue.isActive) {
+      _verificationQueue = null;
+      _verificationQueueReturnSource = null;
+      return;
+    }
+    DiaryService.add(
+      '[VerifyQueue] cancel at=${queue.currentId} '
+      'index=${queue.position}/${queue.total} reason=$reason',
+    );
+    queue.cancel();
+    final returnSource = _verificationQueueReturnSite();
+    _verificationQueue = null;
+    _verificationQueueReturnSource = null;
+    if (returnToAllSources) {
+      _changeSource(returnSource, allSources: true);
+    }
+  }
+
+  /// 全部站源 representative captured at walk start, unless it
+  /// was disabled meanwhile — then the first enabled source.
+  SourceSite _verificationQueueReturnSite() {
+    final captured = _verificationQueueReturnSource;
+    if (captured != null &&
+        widget.store.sources.any((source) => source.id == captured.id)) {
+      return captured;
+    }
+    return widget.store.sources.firstOrNull ?? _source;
+  }
+
+  /// 連續驗證 i/N bar above the current queue source's catalog:
+  /// skip this source, or cancel the whole walk back to
+  /// 全部站源. A failed verification simply stays here, so the
+  /// source's own retry and this skip/cancel remain available.
+  Widget _verificationQueueBar(String sourceId) {
+    final queue = _verificationQueue!;
+    final name = uiTraditional(
+      humanVerificationConfigs[sourceId]?.name ??
+          SourceSite.byId(sourceId).name,
+    );
+    return Padding(
+      key: const ValueKey('verification-queue-bar'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '連續驗證 ${queue.position}/${queue.total}・$name',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('verification-queue-skip'),
+            onPressed: () => _advanceVerificationQueue(skipped: true),
+            child: const Text('跳過此站'),
+          ),
+          TextButton(
+            key: const ValueKey('verification-queue-cancel'),
+            onPressed: () => _cancelVerificationQueue(
+              reason: 'button',
+              returnToAllSources: true,
+            ),
+            child: const Text('取消'),
           ),
         ],
       ),
     );
-    if (!mounted) return;
-    if (go == true) {
-      // Switch to that source: the 瀏覽 page shows its embedded
-      // catalog view and verification starts there in place.
-      _changeSource(source);
-    }
   }
 
   void _changeCategory(String category) {
@@ -3623,6 +3822,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           AppLayout.formFactorOf(context) == FormFactor.television;
       return Column(
         children: [
+          // Sequential verification walk: progress + skip/cancel
+          // above the current source's catalog (Chen 2026-12-24).
+          if (_verificationQueue?.currentId == verificationSourceId)
+            _verificationQueueBar(verificationSourceId),
           if (_searchVisible && !television)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
@@ -3645,6 +3848,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               store: widget.store,
               sourceId: verificationSourceId,
               controller: _verificationController,
+              // Only the queue's current source auto-advances;
+              // a plain single-source selection (Jable included)
+              // passes no callback and behaves as before.
+              onCatalogEntered:
+                  _verificationQueue?.currentId == verificationSourceId
+                  ? () => _verificationQueueCatalogEntered(
+                      verificationSourceId,
+                    )
+                  : null,
             ),
           ),
         ],

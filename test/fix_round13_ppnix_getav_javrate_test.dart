@@ -129,20 +129,13 @@ void main() {
   });
 
   group('all-sources verification reminder', () {
-    test('rotates through pending, once per source per session', () {
+    test('only enabled pending sources are listed, all at once', () {
       // Chen 2026-12-23: selecting 全部站源 never prompted for
-      // never-opened verification sources. One dialog per entry,
-      // rotating; already-reminded sources do not re-prompt.
-      expect(verificationPromptCandidate(['ppnix', 'gimyai'], {}), 'ppnix');
-      expect(
-        verificationPromptCandidate(['ppnix', 'gimyai'], {'ppnix'}),
-        'gimyai',
-      );
-      expect(
-        verificationPromptCandidate(['ppnix', 'gimyai'], {'ppnix', 'gimyai'}),
-        isNull,
-      );
-      expect(verificationPromptCandidate([], {}), isNull);
+      // never-opened verification sources. Chen 2026-12-24: one
+      // dialog now lists every enabled unverified source and
+      // starting walks them sequentially (VerificationQueue,
+      // covered in verification_queue_test.dart) instead of
+      // rotating one source per entry.
       // Verified sources are not pending, so they never prompt;
       // supjav is deleted and not in the registry at all.
       expect(sourceNeedsHumanVerification('supjav'), isFalse);
@@ -156,11 +149,11 @@ void main() {
       );
       expect(verificationPromptEligible(['getav'], <String>{}), isEmpty);
       expect(
-        verificationPromptCandidate(
-          verificationPromptEligible(['getav', 'ppnix'], {'ppnix'}),
-          {},
+        verificationPromptEligible(
+          ['getav', 'ppnix', 'gimyai'],
+          {'ppnix', 'gimyai'},
         ),
-        'ppnix',
+        ['ppnix', 'gimyai'],
       );
     });
   });
@@ -265,7 +258,7 @@ void main() {
     });
 
     test('windows javrate fetch wait is wall-clock capped, iOS untouched', () {
-      expect(verificationFetchParseDeadlineMs('javrate', true), 2500);
+      expect(verificationFetchParseDeadlineMs('javrate', true), 1200);
       expect(verificationFetchParseDeadlineMs('javrate', false), 0);
       expect(verificationFetchParseDeadlineMs('getav', true), 0);
     });

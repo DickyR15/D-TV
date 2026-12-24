@@ -803,3 +803,40 @@ func TestParse5lxtvEpisodeChapters(t *testing.T) {
 		t.Fatal("5lxtv detail identity")
 	}
 }
+
+// Chen 2026-12-24: 5lxtv detail still 1 episode when the EPS
+// shape drifted. Field order/quotes/case and uppercase slugs
+// parse; an EPS segment that is short or unbound still unions
+// with the chips; chips accept title-before-href and 第N話/回.
+func TestParse5lxtvEpisodeChaptersShapes(t *testing.T) {
+	// Reordered fields, single quotes, uppercase keys/slug,
+	// quoted number, no CUR tail.
+	body := `<script>var EPS = [ {'H':'/videos/Work-1','N':'1'}, {s:"Work-2", n:2}, {"h":"https://5lxtv.com/videos/Work-3","n":3} ];</script>`
+	chapters := parse5lxtvEpisodeChapters(body, "https://5lxtv.com/videos/Work-1", "Work-1")
+	if len(chapters) != 3 || chapters[2].PageURL != "https://5lxtv.com/videos/Work-3" {
+		t.Fatalf("EPS shape chapters = %+v", chapters)
+	}
+	// EPS segment unbound (episodes 2-3 only): chips union
+	// brings in this work's episode 1; title before href,
+	// 第N話/回 titles, single-quoted container id.
+	body = `<div id='aio-chips'><a title="第1話" href="/videos/work-1">01</a>` +
+		`<a title='第2回' href='/videos/work-2'>02</a></div>` +
+		`<script>var EPS=[{"n":2,"h":"/videos/work-2"},{"n":3,"h":"/videos/work-3"}], CUR=1</script>`
+	chapters = parse5lxtvEpisodeChapters(body, "https://5lxtv.com/videos/work-1", "work-1")
+	if len(chapters) != 3 || chapters[0].PageURL != "https://5lxtv.com/videos/work-1" {
+		t.Fatalf("EPS+chips union chapters = %+v", chapters)
+	}
+	// EPS short (<2): chips alone still bind.
+	body = `<div id="aio-chips"><a href="/videos/work-1" title="第1集">01</a>` +
+		`<a href="/videos/work-2" title="第2集">02</a></div>` +
+		`<script>var EPS=[{"n":1,"h":"/videos/work-1"}], CUR=0</script>`
+	chapters = parse5lxtvEpisodeChapters(body, "https://5lxtv.com/videos/work-1", "work-1")
+	if len(chapters) != 2 {
+		t.Fatalf("short EPS chapters = %+v", chapters)
+	}
+	// Uppercase/longer slug identity is valid.
+	longSlug := "Work-" + strings.Repeat("Ab1-", 30) + "Z9"
+	if !validNewSourceID(source5lxtv, longSlug) {
+		t.Fatalf("long uppercase slug rejected: %s", longSlug)
+	}
+}

@@ -504,22 +504,61 @@ Future<bool> humanVerificationPending(String sourceId) async {
   }
 }
 
-/// Which pending source the 全部站源 reminder names next: the
-/// first pending source not yet reminded this app session, or
-/// null when every pending source was already reminded (or none
-/// is pending). One dialog per entry into 全部站源， rotating
-/// through the pending sources across entries, so a never-opened
-/// source is eventually named instead of the loop always stopping
-/// at the first pending one, and re-entering 全部站源 never
-/// re-prompts a source already reminded this session.
-String? verificationPromptCandidate(
-  List<String> pendingSourceIds,
-  Set<String> promptedSourceIds,
-) {
-  for (final sourceId in pendingSourceIds) {
-    if (!promptedSourceIds.contains(sourceId)) return sourceId;
+/// Sequential verification queue for the 全部站源 reminder
+/// (Chen 2026-12-24): one dialog lists every enabled unverified
+/// source; starting walks them one by one — each verified
+/// catalog auto-advances to the next source, and finishing the
+/// last one returns to the 全部站源 catalog. Pure in-memory
+/// state (never persisted): a failure simply stays on the
+/// current source for retry/skip, and cancelling (button or a
+/// manual source switch taking over) ends the walk. Duplicate
+/// ids collapse to their first position so a source is never
+/// queued twice.
+class VerificationQueue {
+  VerificationQueue(List<String> sourceIds)
+    : _sourceIds = List.unmodifiable({...sourceIds});
+
+  final List<String> _sourceIds;
+  int _index = 0;
+  bool _active = true;
+
+  /// Sources in walk order.
+  List<String> get sourceIds => _sourceIds;
+
+  int get total => _sourceIds.length;
+
+  /// 1-based position of the current source, for the 連續驗證
+  /// i/N label; stays at [total] once finished.
+  int get position => total == 0 ? 0 : _index.clamp(0, total - 1) + 1;
+
+  bool get isActive => _active && _index < total;
+
+  /// Source currently being verified, or null when the queue is
+  /// finished/cancelled (or was empty).
+  String? get currentId => isActive ? _sourceIds[_index] : null;
+
+  /// Current source verified: move to the next one and return
+  /// its id, or null when that was the last (queue finished).
+  String? advance() => _step();
+
+  /// Current source skipped by the user: same step as [advance],
+  /// kept distinct so callers log skip vs verified-advance.
+  String? skip() => _step();
+
+  String? _step() {
+    if (!isActive) return null;
+    _index++;
+    if (_index >= total) {
+      _active = false;
+      return null;
+    }
+    return _sourceIds[_index];
   }
-  return null;
+
+  /// End the walk without visiting the remaining sources.
+  void cancel() {
+    _active = false;
+  }
 }
 
 /// Pending sources eligible for the 全部站源 reminder: only

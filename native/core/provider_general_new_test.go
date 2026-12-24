@@ -459,3 +459,35 @@ func TestProviderTextBudgetOverride(t *testing.T) {
 		t.Fatalf("attempts = %d, want 1", hits)
 	}
 }
+
+// Chen 2026-12-24: ppnix 電視劇 poster badge 「2026 8 / 30」
+// denominator never reached the native card, so the catalog
+// read 共1集 / no badge. The fraction denominator is the
+// episode count and badges 共N集; a neighbour card's fraction
+// must not bleed across the bounded chunk.
+func TestParsePPNixFractionBadge(t *testing.T) {
+	body := `<div><a href="/tw/tv/8945.html"><img src="/a.jpg" alt="範例劇"><span>2026 8 / 30</span></a><h3>範例劇</h3></div>` +
+		`<div><a href="/tw/movie/111.html"><img src="/b.jpg" alt="範例電影"></a><h3>範例電影</h3></div>` +
+		`<div><a href="/tw/tv/8946.html"><img src="/c.jpg" alt="另一部劇"><span>202612 / 12</span></a><h3>另一部劇</h3></div>`
+	items := parseGeneralNewCards(sourcePPNix, body, "")
+	if len(items) != 3 {
+		t.Fatalf("items = %+v", items)
+	}
+	if items[0].EpisodeCount != 30 || items[0].Badge != "共30集" {
+		t.Fatalf("fraction card = %+v", items[0])
+	}
+	// Neighbour fraction does not bleed into the movie card.
+	if items[1].EpisodeCount != 0 || items[1].Badge != "" {
+		t.Fatalf("movie card bled badge = %+v", items[1])
+	}
+	// Fused year+current shape.
+	if items[2].EpisodeCount != 12 || items[2].Badge != "共12集" {
+		t.Fatalf("fused fraction card = %+v", items[2])
+	}
+	if got := ppnixFractionEpisodeCount(`<span>2026/8/30</span>`); got != 0 {
+		t.Fatalf("date read as fraction: %d", got)
+	}
+	if got := ppnixFractionEpisodeCount(`<span>2026 31 / 30</span>`); got != 0 {
+		t.Fatalf("current>total read as fraction: %d", got)
+	}
+}

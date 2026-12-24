@@ -167,6 +167,7 @@ class HumanVerificationCatalogView extends StatefulWidget {
     this.initialPlayPosition = 0,
     this.initialDetailDrama,
     this.popAfterPlay = false,
+    this.onCatalogEntered,
     this.debugInitialCards,
     this.debugInitialFilterGroups,
   });
@@ -208,6 +209,15 @@ class HumanVerificationCatalogView extends StatefulWidget {
   /// route too so the user lands back on the detail page instead of
   /// the site homepage (Chen 2026-12-20).
   final bool popAfterPlay;
+
+  /// Sequential-verification queue hook (Chen 2026-12-24): fired
+  /// once when this source's catalog is actually entered (the
+  /// verification wall passed and works are readable), so the
+  /// 全部站源 queue can auto-advance to the next source. Null
+  /// for a plain single-source selection — including Jable —
+  /// whose behavior is unchanged. Never fired on a challenge,
+  /// failure or timeout: the queue stays put for retry/skip.
+  final VoidCallback? onCatalogEntered;
 
   /// Test hook: render a verified catalog without a platform WebView.
   final List<VerificationCard>? debugInitialCards;
@@ -2107,10 +2117,23 @@ List<VerificationCard> verificationGroupEpisodeCards(
     final cover = episodes
         .map((e) => e.cover)
         .firstWhere((c) => c.isNotEmpty, orElse: () => '');
+    // A series badge naming more episodes than this page
+    // folded （共3集 over two folded cards) rides the grouped
+    // card, so verificationCardDrama can take the max.
+    var groupedDuration = '';
+    var groupedRemark = 0;
+    for (final i in sorted) {
+      final count = verificationRemarkEpisodeCount(rows[i].duration);
+      if (count > groupedRemark) {
+        groupedRemark = count;
+        groupedDuration = rows[i].duration;
+      }
+    }
     groupedAt[indexes.first] = VerificationCard(
       base,
       first.url,
       cover,
+      duration: groupedDuration,
       // One card, one poster: only the lowest episode's own
       // candidates ride along, never a sibling episode's.
       coverCandidates: first.coverCandidates,
@@ -2204,7 +2227,14 @@ List<VerificationCard> verificationMergeCards(
       preferLaterTitle ? card.title : existing.title,
       existing.url,
       cover,
-      duration: existing.duration.isNotEmpty
+      // An episode-count remark （共30集 ppnix fraction / 共3集
+      // 5lxtv series badge) beats a runtime from the duplicate
+      // anchor; runtimes keep first-wins as before (Jable).
+      duration:
+          verificationRemarkEpisodeCount(card.duration) >
+              verificationRemarkEpisodeCount(existing.duration)
+          ? card.duration
+          : existing.duration.isNotEmpty
           ? existing.duration
           : card.duration,
       coverCandidates: candidates.where((c) => c != cover).toList(),
@@ -2400,6 +2430,33 @@ List<VerificationCard> verificationBindSharedCovers(
   ];
 }
 
+/// How many poster bytes / cover addresses shared-cover
+/// binding dropped between [before] and [after] (same works,
+/// matched by address): the posterDiag ladder counted
+/// pairing and capture, but bytes that landed and were then
+/// dropped here — or by the valid-payload gate — were
+/// invisible in Chen's log (captured>0 yet withData=0 had no
+/// named layer).
+({int droppedData, int droppedCover}) verificationBindingDropCounts(
+  List<VerificationCard> before,
+  List<VerificationCard> after,
+) {
+  final beforeByUrl = {for (final card in before) card.url: card};
+  var droppedData = 0;
+  var droppedCover = 0;
+  for (final card in after) {
+    final prev = beforeByUrl[card.url];
+    if (prev == null) continue;
+    if (prev.coverData.isNotEmpty && card.coverData.isEmpty) {
+      droppedData++;
+    }
+    if (prev.cover.isNotEmpty && card.cover.isEmpty) {
+      droppedCover++;
+    }
+  }
+  return (droppedData: droppedData, droppedCover: droppedCover);
+}
+
 /// Adult verification sources whose cards get shared-cover
 /// binding. Jable excluded (device-verified normal).
 const verificationPosterBoundSources = {
@@ -2492,11 +2549,19 @@ Drama verificationCardDrama(
   // never a fabricated 1. Other sources keep the single-work
   // default their cards are built on.
   final remarkCount = verificationRemarkEpisodeCount(card.duration);
-  final episodes = card.episodes.length > 1
-      ? card.episodes.length
-      : remarkCount > 0
-      ? remarkCount
-      : config.sourceId == 'gimyai'
+  // Folded episodes and a remark count are independent
+  // evidences (5lxtv: two folded cards under a 共3集 series
+  // badge); the larger is the work's count, never the smaller
+  // folded subset. ppnix joins gimyai in never fabricating
+  // 共1集: its poster fraction denominator rides duration as
+  // 共N集 (extraction below), and a card with no count badges
+  // nothing with episodes unknown (0) — the old default made
+  // every ppnix 電視劇 read 共1集 outside (Chen 2026-12-24).
+  final folded = card.episodes.length > 1 ? card.episodes.length : 0;
+  final known = folded > remarkCount ? folded : remarkCount;
+  final episodes = known > 0
+      ? known
+      : (config.sourceId == 'gimyai' || config.sourceId == 'ppnix')
       ? 0
       : 1;
   return Drama(
@@ -2510,10 +2575,37 @@ Drama verificationCardDrama(
     episodes: episodes,
     category: config.name,
     // A grouped work card badges its episode count, not one
-    // episode's runtime.
-    badge: card.episodes.length > 1
-        ? '共${card.episodes.length}集'
-        : card.duration,
+    // episode's runtime; a remark naming more episodes than
+    // were folded badges its own text （共3集 / 更新至25集）.
+    badge: folded > 1 && folded >= remarkCount ? '共$folded集' : card.duration,
+  );
+}
+
+/// Catalog card with its badge upgraded to a detail-adopted
+/// core episode count (ppnix/5lxtv): returning from a detail
+/// page that adopted N bound episodes, the grid card must not
+/// keep reading 共1集 / no badge. Only an upgrade applies — a
+/// bound subset smaller than the card's own known count
+/// （共30集 denominator, folded episodes) never downgrades the
+/// badge, and a single adopted episode never overwrites a
+/// runtime/remark badge.
+VerificationCard verificationCardWithEpisodeBadge(
+  VerificationCard card,
+  int adoptedEpisodes,
+) {
+  final folded = card.episodes.length > 1 ? card.episodes.length : 0;
+  final remarkCount = verificationRemarkEpisodeCount(card.duration);
+  final known = folded > remarkCount ? folded : remarkCount;
+  if (adoptedEpisodes < 2 || adoptedEpisodes <= known) return card;
+  return VerificationCard(
+    card.title,
+    card.url,
+    card.cover,
+    duration: '共$adoptedEpisodes集',
+    coverCandidates: card.coverCandidates,
+    episodes: card.episodes,
+    coverData: card.coverData,
+    coverDataSrc: card.coverDataSrc,
   );
 }
 
@@ -6408,6 +6500,37 @@ bool verificationGetavStableWait({
   required int maxAttempt,
 }) => sourceId == 'getav' && stablePolls < 2 && attempt < maxAttempt;
 
+/// Poster-bytes fetch (capFetch) still in flight at a catalog
+/// finalization point: the bound site-hosted cover addresses
+/// already read as covered (withCover counts an address), so
+/// entry / category accept / append accepted the page while
+/// the in-page fetches that produce the displayable bytes
+/// were still pending, and the bytes landing afterwards had
+/// no extraction poll left to ride (Chen log: matched=40
+/// withCover=40 captured=0 withData=0). While fetches are
+/// pending the finalization waits a bounded number of extra
+/// polls — never indefinitely: a fetch that never lands
+/// still accepts the page as-is, address path standing.
+/// Scoped to GetAV; Jable/shise acceptance is untouched.
+bool verificationGetavCapFetchWait({
+  required String sourceId,
+  required int pending,
+  required int waits,
+  required int maxWaits,
+}) => sourceId == 'getav' && pending > 0 && waits < maxWaits;
+
+/// In-flight capFetch count from one extraction's posterDiag
+/// (0 when the payload carries none: older page, other
+/// source, or every fetch already settled).
+int verificationCapFetchPending(Map<String, dynamic>? data) {
+  final diag = data?['posterDiag'];
+  if (diag is Map) {
+    final value = diag['capFetchPending'];
+    if (value is num) return value.toInt();
+  }
+  return 0;
+}
+
 /// GetAV entry auto-refresh (#2986 先載入舊圖要手動重新整理）:
 /// the seed is the /zh-TW landing page, whose cards are not the
 /// selected category's listing （有碼 chip over landing posters).
@@ -6984,11 +7107,45 @@ int verificationFetchParseAttempts(String sourceId) => sourceId == 'javrate'
 /// stash poll is a WebView2 JS round-trip, so a poll-count
 /// window stretches well past its nominal length on Windows
 /// while iOS polls return fast. Cap Windows javrate by wall
-/// clock (2.5s) so the navigate/capture stage that actually
-/// plays starts sooner; iOS keeps the shipped poll window
-/// exactly (its ~6s is the floor reference, do not disturb).
+/// clock so the navigate/capture stage that actually plays
+/// starts sooner; iOS keeps the shipped poll window exactly
+/// (its ~6s is the floor reference, do not disturb). The
+/// window is ~1.2s, not 2.5s: the navigate fallback (with
+/// its capture and play-click schedule) exists and is the
+/// stage that actually plays on Windows, so a fetch that
+/// has not named a stream inside ~1.2s is only delaying it.
+/// The deadline is enforced at every layer — inject
+/// timeout, per-poll extract timeout taking the remaining
+/// budget, and an in-page AbortController — because the
+/// old 2.5s cap was checked only between polls while one
+/// extract could block 6s and the fetch itself never
+/// aborted.
 int verificationFetchParseDeadlineMs(String sourceId, bool isWindows) =>
-    sourceId == 'javrate' && isWindows ? 2500 : 0;
+    sourceId == 'javrate' && isWindows ? 1200 : 0;
+
+/// Timeout for one fetch-parse stash extract: the remaining
+/// deadline budget when a wall-clock deadline runs (a fixed
+/// 6s extract blew straight through the Windows javrate
+/// cap), else the shipped 6s. Never below 1ms; the caller
+/// breaks out once the deadline has passed.
+int verificationFetchParseExtractTimeoutMs({
+  required int deadlineMs,
+  required int elapsedMs,
+}) {
+  if (deadlineMs <= 0) return 6000;
+  final remaining = deadlineMs - elapsedMs;
+  return remaining < 1 ? 1 : remaining;
+}
+
+/// Timeout for one JS round-trip inside the embed navigate
+/// stage (DOM extract, play-icon click). javrate's stage
+/// polls on a 150ms grid, but one wedged extract/click
+/// blocked it for 6s / unboundedly on Windows; ~800ms
+/// reads as a missed poll and the stage schedule (landing,
+/// activation retries, capture) continues. Other sources
+/// keep the shipped 6s extract exactly.
+int verificationNavigateEmbedJsTimeoutMs(String sourceId) =>
+    sourceId == 'javrate' ? 800 : 6000;
 
 /// Whether a same-origin / navigate stage tick runs the
 /// full DOM extraction. Ticks are 150ms; extraction every
@@ -8088,13 +8245,26 @@ List<String> verificationStreamsInHtml(String html) {
 /// `credentials: 'omit'` and reports which mode answered. The
 /// result carries counts/length/status for diagnosis; Dart logs
 /// host/status/counts only, never the full URL or cookies.
-String verificationFetchParseScript(String embedUrl) {
+String verificationFetchParseScript(
+  String embedUrl, {
+  int abortAfterMs = 0,
+}) {
   final encoded = jsonEncode(embedUrl);
   return '''
 (() => {
   window.__dtvFetchResult = null;
   const started = Date.now();
-  const dtvSignal = undefined;
+  // Stage deadline (Windows javrate): abort the fetch itself
+  // when the budget runs out, instead of leaving it running
+  // behind the navigate fallback that superseded it. The
+  // old placeholder signal never aborted anything.
+  const dtvAbortAfterMs = $abortAfterMs;
+  const dtvCtl = dtvAbortAfterMs > 0 &&
+      typeof AbortController !== 'undefined'
+    ? new AbortController() : null;
+  const dtvSignal = dtvCtl ? dtvCtl.signal : undefined;
+  const dtvTimer = dtvCtl
+    ? setTimeout(() => dtvCtl.abort(), dtvAbortAfterMs) : null;
   (async () => {
     let credentials = 'include';
     let r;
@@ -8107,6 +8277,7 @@ String verificationFetchParseScript(String embedUrl) {
       });
     } catch (first) {
       if (first && first.name === 'AbortError') {
+        if (dtvTimer) clearTimeout(dtvTimer);
         window.__dtvFetchResult = JSON.stringify({
           ok: false, credentials,
           error: 'AbortError',
@@ -8124,6 +8295,7 @@ String verificationFetchParseScript(String embedUrl) {
           signal: dtvSignal,
         });
       } catch (e) {
+        if (dtvTimer) clearTimeout(dtvTimer);
         window.__dtvFetchResult = JSON.stringify({
           ok: false, credentials,
           error: String((e && e.name) || e),
@@ -8226,10 +8398,18 @@ String verificationFetchParseScript(String embedUrl) {
       // Player authorization config (javrate): secret + its
       // issue time + session/movie/guid ids ride to Dart for
       // the isolated renewal session; never logged there.
+      // Double-quoted JS strings here: in this Dart string
+      // an escaped quote collapses to a bare quote, which
+      // terminated the JS string early and made the WHOLE
+      // fetch-parse script a syntax error — the stash was
+      // never set and every fetch-parse poll ran to its
+      // timeout (javrate log: fetch-timeout ~9s,
+      // result=none, stream only via the navigate stage)
+      // however fast the fetch would have answered.
       const authField = (name) => {
         const m = flat.match(new RegExp(
-          '["\']?' + name + '["\']?\\\\s*[:=]\\\\s*' +
-          '(?:["\']([^"\']*)["\']|(-?\\\\d+(?:\\\\.\\\\d+)?))'));
+          "[\\"']?" + name + "[\\"']?\\\\s*[:=]\\\\s*" +
+          "(?:[\\"']([^\\"']*)[\\"']|(-?\\\\d+(?:\\\\.\\\\d+)?))"));
         if (!m) return '';
         return m[1] !== undefined ? m[1] : Number(m[2]);
       };
@@ -8242,6 +8422,7 @@ String verificationFetchParseScript(String embedUrl) {
         timeDiff: authField('timeDiff'),
         cloudType: authField('cloudType'),
       };
+      if (dtvTimer) clearTimeout(dtvTimer);
       window.__dtvFetchResult = JSON.stringify({
         ok: true, status: r.status, finalUrl: r.url, credentials,
         rid: window.__dtvResolveId || 0,
@@ -8254,6 +8435,7 @@ String verificationFetchParseScript(String embedUrl) {
         signedStreams, javrateAuth,
       });
     } catch (e) {
+      if (dtvTimer) clearTimeout(dtvTimer);
       window.__dtvFetchResult = JSON.stringify({
         ok: false, credentials,
         error: String((e && e.name) || e),
@@ -9381,6 +9563,30 @@ const _extractCardsJs = r"""
       const statusText = clean(status && status.textContent);
       if (statusText) duration = statusText;
     }
+    // ppnix poster anchor badges 「2026 8 / 30」 (year, current
+    // episode / total; fused 「20268 / 30」 in one text node).
+    // The denominator is the work's episode count and must
+    // ride duration as 共N集 — harvesting only a runtime left
+    // it empty, so Dart badged every 電視劇 共1集 outside while
+    // the detail page listed all episodes (Chen 2026-12-24).
+    // Year-prefixed in the card box, or a bare fraction as the
+    // poster anchor's whole text; a date (2026/8/30) never
+    // matches, and total must cover the current episode.
+    if (ppnixHost) {
+      const fractionOf = (t) => {
+        const m = clean(t).match(
+          /(?:^|\s)(?:19|20)\d{2}\s*(\d{1,4})\s*\/\s*(\d{1,4})(?=\s|$)/) ||
+          clean(t).match(/^(\d{1,4})\s*\/\s*(\d{1,4})$/);
+        if (!m) return 0;
+        const current = parseInt(m[1]);
+        const total = parseInt(m[2]);
+        return total >= 1 && total <= 9999 && current >= 1 &&
+            current <= total ? total : 0;
+      };
+      const ppnixTotal = fractionOf(a.textContent) ||
+        fractionOf(box.textContent);
+      if (ppnixTotal > 0) duration = '共' + ppnixTotal + '集';
+    }
     title = clean(title.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' '));
     // 5lxtv episode identity lives in the card meta line, never
     // the heading (verified live 2026-12-22): every episode of
@@ -9395,16 +9601,24 @@ const _extractCardsJs = r"""
     // carry that as the 共N集 badge, never an episode number.
     if (lxHost && title) {
       const boxText = clean(box.textContent);
-      if (!/第\s*\d+\s*[集話话]/.test(title)) {
+      if (!/第\s*\d+\s*[集話话回]/.test(title)) {
         // Meta shapes: 更新中第 N 集 · date (verified live),
         // plus separator/date variants and a bare 更新中第N集
-        // tail. 更新至/共/全第N集 is a total/latest marker,
-        // never this card's episode, and must not append.
+        // tail. H動漫畫 cards badge 第N話 with no date at all
+        // (Chen 2026-12-24: 3 episodes showed as 1) — a bare
+        // 第N[話回] meta tail / separator / view count is this
+        // card's episode too. 更新至/共/全第N集 is a
+        // total/latest marker, never this card's episode, and
+        // must not append (prefix guard below).
         const meta = boxText.match(
           /第\s*(\d{1,4})\s*集\s*[·・]\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}/) ||
           boxText.match(
-            /第\s*(\d{1,4})\s*[集話话]\s*[·・|｜]\s*(?:\d{1,2}[-/]\d{1,2}|\d+\s*(?:小時|小时|天|分鐘|分钟)前)/) ||
-          boxText.match(/更新中\s*第\s*(\d{1,4})\s*[集話话](?!\s*集)/);
+            /第\s*(\d{1,4})\s*[集話话回]\s*[·・|｜]\s*(?:\d{1,2}[-/]\d{1,2}|\d+\s*(?:小時|小时|天|分鐘|分钟)前)/) ||
+          boxText.match(/更新中\s*第\s*(\d{1,4})\s*[集話话回](?!\s*集)/) ||
+          boxText.match(
+            /第\s*(\d{1,4})\s*[話话回](?=\s*(?:[·・|｜/▶]|$|\d+\s*(?:次|觀看|观看|views?)))/i) ||
+          boxText.match(
+            /第\s*(\d{1,4})\s*集(?=\s*[·・|｜▶])/);
         if (meta && !/(?:更新至|更新到|共|全)\s*$/.test(
             boxText.slice(0, meta.index))) {
           title = clean(title.replace(/[【\[(（]+$/, '') +
@@ -9650,6 +9864,10 @@ const _extractCardsJs = r"""
       }
       if (!prev.coverData && card.coverData) {
         prev.coverData = card.coverData;
+        // Provenance rides with the bytes: without it Dart
+        // binding treated the capture as unknown-origin and
+        // dropped it with any rejected primary.
+        prev.coverDataSrc = card.coverDataSrc || '';
       }
       for (const cover of card.covers) {
         if (!prev.covers.includes(cover)) prev.covers.push(cover);
@@ -10194,22 +10412,104 @@ const _extractCardsJs = r"""
       // picks the bytes up; identity rides coverDataSrc =
       // the bound address itself, and Dart's shared-bytes
       // drop still applies. Bounded: one fetch per distinct
-      // address per page, failures marked and never retried
-      // in-page (the address path stands).
+      // address per page at limited concurrency, failures
+      // marked with their layer and never retried in-page
+      // (the address path stands); pending fetches are
+      // counted apart from failures so Dart finalization
+      // can wait for the bytes instead of truncating them.
       let capFetchApplied = 0;
       let capFetchStarted = 0;
       let capFetchFailed = 0;
+      // Pending is its own count, never folded into failed:
+      // Dart finalization waits (boundedly) on pending>0, and
+      // a pending fetch counted as failed both hid the wait
+      // signal and read as a definitive loss in the log.
+      // Failures carry their layer (http incl. transport /
+      // CORS throw, type = non-image body such as a challenge
+      // page, size, bitmap = neither decoder could read it,
+      // encode = canvas JPEG outside the bounded range).
+      let capFetchPending = 0;
+      const capFetchFailReasons =
+        {http: 0, type: 0, size: 0, bitmap: 0, encode: 0};
       try {
         const stash = window.__dtvPosterBytes ||
           (window.__dtvPosterBytes = {});
+        // Bounded concurrency (7): firing one fetch per card
+        // at once (40 on a full grid) queued behind the
+        // browser's per-host limit anyway and starved the
+        // first posters; a small pool lands bytes steadily
+        // inside the finalization wait. Queue state lives on
+        // window so it survives across extraction polls of
+        // the same document.
+        const fetchState = window.__dtvPosterFetchState ||
+          (window.__dtvPosterFetchState = {active: 0, queue: []});
+        const pumpPosterFetches = () => {
+          while (fetchState.active < 7 &&
+              fetchState.queue.length > 0) {
+            const task = fetchState.queue.shift();
+            fetchState.active++;
+            task().finally(() => {
+              fetchState.active--;
+              pumpPosterFetches();
+            });
+          }
+        };
+        // Decode a fetched poster blob: createImageBitmap
+        // first, blob-URL <img> as fallback (bitmap decode
+        // rejects some formats the image element reads, and
+        // older WebViews lack it entirely — either way the
+        // old code marked the poster failed with no second
+        // route). Both failing is the bitmap layer.
+        const decodePosterBlob = async (blob) => {
+          if (typeof createImageBitmap === 'function') {
+            try {
+              const bmp = await createImageBitmap(blob);
+              return {
+                source: bmp, width: bmp.width, height: bmp.height,
+                release: () => { if (bmp.close) bmp.close(); },
+              };
+            } catch (e) { /* fall through to <img> decode */ }
+          }
+          const objectUrl = URL.createObjectURL(blob);
+          try {
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+              img.onload = () => resolve();
+              img.onerror = () => reject(new Error('bitmap'));
+              img.src = objectUrl;
+            });
+            if (!img.naturalWidth || !img.naturalHeight) {
+              throw new Error('bitmap');
+            }
+            return {
+              source: img,
+              width: img.naturalWidth, height: img.naturalHeight,
+              release: () => URL.revokeObjectURL(objectUrl),
+            };
+          } catch (e) {
+            URL.revokeObjectURL(objectUrl);
+            throw new Error('bitmap');
+          }
+        };
         for (const card of cardsOut) {
           if (card.coverData) continue;
-          const cover = (card.covers || [])[0] || '';
-          if (!cover || placeholderCover(cover)) continue;
-          let host = '';
-          try { host = new URL(cover, location.href).hostname; }
-          catch (e) { continue; }
-          if (!/(^|\.)getav\.net$/i.test(host)) continue;
+          // First site-hosted cover, not covers[0]: the
+          // primary may be an external address while a later
+          // candidate is the site-hosted one this session can
+          // fetch — covers[0]-only never tried it.
+          let cover = '';
+          for (const candidate of (card.covers || [])) {
+            if (!candidate || placeholderCover(candidate)) continue;
+            let host = '';
+            try {
+              host = new URL(candidate, location.href).hostname;
+            } catch (e) { continue; }
+            if (/(^|\.)getav\.net$/i.test(host)) {
+              cover = candidate;
+              break;
+            }
+          }
+          if (!cover) continue;
           const hit = stash[cover];
           if (hit && hit.data) {
             card.coverData = hit.data;
@@ -10218,34 +10518,67 @@ const _extractCardsJs = r"""
             capFetchApplied++;
             continue;
           }
-          if (hit) { capFetchFailed++; continue; }
+          if (hit && hit.pending) { capFetchPending++; continue; }
+          if (hit) {
+            capFetchFailed++;
+            const reason =
+              capFetchFailReasons[hit.reason] !== undefined
+                ? hit.reason : 'http';
+            capFetchFailReasons[reason]++;
+            continue;
+          }
           stash[cover] = {pending: true};
           capFetchStarted++;
-          (async () => {
+          capFetchPending++;
+          fetchState.queue.push(async () => {
+            let stage = 'http';
             try {
               const r = await fetch(cover, {credentials: 'include'});
               if (!r.ok) throw new Error('http');
               const blob = await r.blob();
+              stage = 'type';
+              const blobType =
+                String((blob && blob.type) || '').toLowerCase();
+              if (blobType && !blobType.startsWith('image/') &&
+                  blobType !== 'application/octet-stream') {
+                throw new Error('type');
+              }
+              stage = 'size';
               if (!blob || blob.size < 2000 || blob.size > 600000) {
                 throw new Error('size');
               }
-              const bmp = await createImageBitmap(blob);
-              const scale = Math.min(1, 360 / bmp.width);
-              const cv = document.createElement('canvas');
-              cv.width = Math.max(1, Math.round(bmp.width * scale));
-              cv.height = Math.max(1, Math.round(bmp.height * scale));
-              cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
-              const dataUrl = cv.toDataURL('image/jpeg', 0.8);
-              const data = dataUrl.slice(dataUrl.indexOf(',') + 1);
-              if (data.length < 1400 || data.length > 160000) {
-                throw new Error('encode');
+              stage = 'bitmap';
+              const decoded = await decodePosterBlob(blob);
+              try {
+                stage = 'encode';
+                const scale = Math.min(1, 360 / decoded.width);
+                const cv = document.createElement('canvas');
+                cv.width = Math.max(1, Math.round(decoded.width * scale));
+                cv.height =
+                  Math.max(1, Math.round(decoded.height * scale));
+                const ctx = cv.getContext('2d');
+                if (!ctx) throw new Error('encode');
+                ctx.drawImage(
+                  decoded.source, 0, 0, cv.width, cv.height);
+                const dataUrl = cv.toDataURL('image/jpeg', 0.8);
+                const comma = dataUrl.indexOf(',');
+                const data = comma < 0 ? '' : dataUrl.slice(comma + 1);
+                if (data.length < 1400 || data.length > 160000) {
+                  throw new Error('encode');
+                }
+                stash[cover] = {data: data};
+              } finally {
+                decoded.release();
               }
-              stash[cover] = {data: data};
             } catch (e) {
-              stash[cover] = {failed: true};
+              const reason =
+                capFetchFailReasons[e && e.message] !== undefined
+                  ? e.message : stage;
+              stash[cover] = {failed: true, reason: reason};
             }
-          })();
+          });
         }
+        pumpPosterFetches();
       } catch (e) { /* address path stands */ }
       // Discriminator ladder for Chen's log: localImgs=0 is
       // an RSC shape/timing miss, ids=0 with localImgs>0 is
@@ -10270,6 +10603,12 @@ const _extractCardsJs = r"""
         capFetchApplied: capFetchApplied,
         capFetchStarted: capFetchStarted,
         capFetchFailed: capFetchFailed,
+        capFetchPending: capFetchPending,
+        capFetchFailHttp: capFetchFailReasons.http,
+        capFetchFailType: capFetchFailReasons.type,
+        capFetchFailSize: capFetchFailReasons.size,
+        capFetchFailBitmap: capFetchFailReasons.bitmap,
+        capFetchFailEncode: capFetchFailReasons.encode,
       };
     } catch (e) {
       posterDiag = {error: String((e && e.name) || 'error')};
@@ -12300,18 +12639,20 @@ List<DramaSeason> verificationGimyaiWebSeasons(
 String verificationCoreDetailId(String source, String sourceId) {
   final path = sourceId.trim().replaceFirst(RegExp(r'^/+'), '');
   if (source == 'ppnix') {
-    final match = RegExp(
-      r'^(?:tw/)?((?:movie|tv)/\d+)\.html$',
-    ).firstMatch(path);
+    final match = RegExp(r'^(?:tw/)?((?:movie|tv)/\d+)\.html$')
+        .firstMatch(path);
     if (match != null) return match.group(1)!;
     if (RegExp(r'^(?:movie|tv)/\d+$').hasMatch(path)) return path;
     return '';
   }
   if (source == '5lxtv') {
     // Cards save videos/<slug>; the core detail wants the slug.
-    final match = RegExp(
-      r'^(?:videos/)?([a-z0-9][a-z0-9_-]{0,80})$',
-    ).firstMatch(path);
+    // Slugs are not all lowercase/short: an uppercase or longer
+    // slug silently produced no core id, so the detail never
+    // asked the core and stayed at one episode (Chen
+    // 2026-12-24). Mirrors the Go lxtvIDPattern bound.
+    final match = RegExp(r'^(?:videos/)?([A-Za-z0-9][A-Za-z0-9_-]{0,159})/?$')
+        .firstMatch(path);
     if (match != null) return match.group(1)!;
     return '';
   }
@@ -12366,6 +12707,30 @@ String verificationEpisodePageUrl(String sourceId, Object? rawPageUrl) {
   return pageUrl;
 }
 
+/// How long the detail page waits for the core provider
+/// (ppnix/5lxtv episode adoption). The Go fetch attempt itself
+/// is bounded at ~12s; the old 6s Dart timeout silently
+/// discarded a core answer that was still legitimately in
+/// flight and kept the local single episode (Chen 2026-12-24).
+/// 14s covers the Go bound plus bridge overhead.
+const verificationCoreDetailTimeout = Duration(seconds: 14);
+
+/// Title identity for the ppnix metadata merge, normalized
+/// across 簡/繁 (OpenCC via uiTraditional), case, whitespace
+/// and punctuation: the card title and the core detail title
+/// spell the same work differently often enough that raw
+/// containment rejected bound episodes.
+bool verificationTitlesMatch(String a, String b) {
+  String normalize(String value) =>
+      uiTraditional(value)
+          .toLowerCase()
+          .replaceAll(RegExp(r'[\s《〈「『》〉」』【】\[\]()（）:：·・\-—_|｜/]'), '');
+  final left = normalize(a);
+  final right = normalize(b);
+  if (left.isEmpty || right.isEmpty) return true;
+  return left.contains(right) || right.contains(left);
+}
+
 class VerificationDetailRepository extends AppRepository {
   VerificationDetailRepository(this.inner, {this.episodes = const []});
   final AppRepository inner;
@@ -12373,6 +12738,11 @@ class VerificationDetailRepository extends AppRepository {
   /// Episodes folded into the tapped card (5lxtv grouped work);
   /// empty for single-video cards.
   final List<VerificationEpisodeRef> episodes;
+
+  /// Core episode count adopted by the last detail() call
+  /// (0 = local detail kept). _openDetail reads it on return
+  /// to upgrade the catalog card's badge to match.
+  int adoptedEpisodeCount = 0;
 
   @override
   CatalogUpdates get catalogUpdates => inner.catalogUpdates;
@@ -12403,9 +12773,9 @@ class VerificationDetailRepository extends AppRepository {
     // page the local card never saw (Chen 2026-12-21 逐站主演
     // 檢查； 2026-12-23 電視劇還是只有一集）. Ask the core
     // provider with a bounded wait and merge metadata (tags
-    // incl. 主演， description, year) plus its episodes when
-    // every episode's stream is bound to this work
-    // (verificationPpnixBoundStream); DetailScreen then plays
+    // incl. 主演， description, year) plus the bound subset of
+    // its episodes (verificationPpnixBoundStream);
+    // DetailScreen then plays
     // the selected episode through the native resolver. A
     // verification wall / timeout / unbound answer keeps the
     // local single-episode detail and its WebView play button
@@ -12416,11 +12786,20 @@ class VerificationDetailRepository extends AppRepository {
       // 2026-12-23): folded refs may not reach here (series
       // card / aggregate entry), so ask the core for the
       // detail page's own episode selector and union it with
-      // any folded episodes by number. Bound only when one
-      // core episode is this card's own slug; playback stays
-      // the WebView resolve per episode page.
+      // any folded episodes by number. The Go selector parser
+      // already binds its chapters to this work's slug before
+      // returning more than one, so a bound subset of >=2 is
+      // adopted even when this card's own episode sits in a
+      // different selector segment; playback stays the WebView
+      // resolve per episode page.
       final coreId = verificationCoreDetailId(drama.source, drama.sourceId);
-      if (coreId.isEmpty) return local;
+      if (coreId.isEmpty) {
+        DiaryService.add(
+          '[VerifyDetail] source=5lxtv stage=core-id-invalid '
+          'episodes=${local.episodes.length}',
+        );
+        return local;
+      }
       try {
         final core = await inner
             .detail(
@@ -12432,15 +12811,19 @@ class VerificationDetailRepository extends AppRepository {
                 cover: drama.cover,
               ),
             )
-            .timeout(const Duration(seconds: 6));
-        final bound = core.episodes
-            .where(
-              (episode) => verificationEpisodePageUrl(
-                '5lxtv',
-                episode.raw['pageUrl'],
-              ).isNotEmpty,
-            )
-            .toList();
+            .timeout(verificationCoreDetailTimeout);
+        // Bound subset: own-host episode pages, one per number.
+        final boundByNumber = <int, Episode>{};
+        for (final episode in core.episodes) {
+          if (verificationEpisodePageUrl(
+            '5lxtv',
+            episode.raw['pageUrl'],
+          ).isEmpty) {
+            continue;
+          }
+          boundByNumber.putIfAbsent(episode.number, () => episode);
+        }
+        final bound = boundByNumber.values.toList();
         final selfBound = bound.any(
           (episode) => '${episode.raw['pageUrl']}'.contains('/videos/$coreId'),
         );
@@ -12449,7 +12832,7 @@ class VerificationDetailRepository extends AppRepository {
           'coreEpisodes=${core.episodes.length} bound=${bound.length} '
           'selfBound=$selfBound local=${local.episodes.length}',
         );
-        if (!selfBound || bound.length < 2) return local;
+        if (bound.length < 2) return local;
         final byNumber = <int, Episode>{
           for (final episode in bound) episode.number: episode,
           if (episodes.length > 1)
@@ -12458,6 +12841,7 @@ class VerificationDetailRepository extends AppRepository {
         final merged = byNumber.values.toList()
           ..sort((a, b) => a.number.compareTo(b.number));
         if (merged.length < 2) return local;
+        adoptedEpisodeCount = merged.length;
         return DramaDetail(
           Drama(
             id: drama.id,
@@ -12504,14 +12888,28 @@ class VerificationDetailRepository extends AppRepository {
               cover: drama.cover,
             ),
           )
-          .timeout(const Duration(seconds: 6));
+          .timeout(verificationCoreDetailTimeout);
       final coreDrama = core.drama;
-      final boundEpisodes = core.episodes
-          .where((episode) => verificationPpnixBoundStream(drama, episode))
-          .toList();
+      // Bound subset, one per number: every bound stream's
+      // infoid is this work's id, so adopting the subset is
+      // safe even when some core episodes are unbound — the
+      // old all-or-nothing rule discarded 29 bound episodes
+      // over one unbound line and kept the local single
+      // episode (Chen 2026-12-24). A lone bound episode among
+      // many unbound ones is not adopted (it cannot be told
+      // from a stray), while a single-episode work adopts its
+      // one bound stream as before.
+      final boundByNumber = <int, Episode>{};
+      for (final episode in core.episodes) {
+        if (!verificationPpnixBoundStream(drama, episode)) continue;
+        boundByNumber.putIfAbsent(episode.number, () => episode);
+      }
+      final boundEpisodes = boundByNumber.values.toList()
+        ..sort((a, b) => a.number.compareTo(b.number));
       final adoptEpisodes =
-          core.episodes.isNotEmpty &&
-          boundEpisodes.length == core.episodes.length;
+          boundEpisodes.length >= 2 ||
+          (boundEpisodes.isNotEmpty &&
+              boundEpisodes.length == core.episodes.length);
       DiaryService.add(
         '[VerifyDetail] source=ppnix stage=core '
         'coreEpisodes=${core.episodes.length} '
@@ -12521,16 +12919,28 @@ class VerificationDetailRepository extends AppRepository {
           (!adoptEpisodes &&
               coreDrama.tags.isEmpty &&
               coreDrama.description.isEmpty)) {
+        DiaryService.add(
+          '[VerifyDetail] source=ppnix stage=core-rejected '
+          'coreEpisodes=${core.episodes.length} '
+          'bound=${boundEpisodes.length} '
+          'tags=${coreDrama.tags.length} '
+          'desc=${coreDrama.description.length}',
+        );
         return local;
       }
-      // Identity binding: never merge another work's cast or
-      // episodes.
-      final cardTitle = drama.title.trim();
-      final coreTitle = coreDrama.title.trim();
-      if (cardTitle.isNotEmpty &&
-          coreTitle.isNotEmpty &&
-          !coreTitle.contains(cardTitle) &&
-          !cardTitle.contains(coreTitle)) {
+      // Identity binding: never merge another work's cast.
+      // Adopted episodes are already infoid-bound to this
+      // work, so a title spelling difference （簡/繁， suffixes)
+      // must not discard them; the normalized title check
+      // still guards the metadata-only merge.
+      if (!adoptEpisodes &&
+          !verificationTitlesMatch(drama.title, coreDrama.title)) {
+        DiaryService.add(
+          '[VerifyDetail] source=ppnix stage=title-mismatch '
+          'cardTitle=${drama.title.trim().length} '
+          'coreTitle=${coreDrama.title.trim().length} '
+          'bound=${boundEpisodes.length}',
+        );
         return local;
       }
       final tags = <String>[
@@ -12539,6 +12949,7 @@ class VerificationDetailRepository extends AppRepository {
           if (!drama.tags.contains(tag)) tag,
       ];
       final episodes = adoptEpisodes ? boundEpisodes : local.episodes;
+      if (adoptEpisodes) adoptedEpisodeCount = episodes.length;
       return DramaDetail(
         Drama(
           id: drama.id,
@@ -12557,7 +12968,11 @@ class VerificationDetailRepository extends AppRepository {
               ? drama.onlineDate
               : coreDrama.onlineDate,
           tags: tags,
-          badge: drama.badge,
+          // Adopted count badges the detail page too; a bound
+          // subset never downgrades a larger card badge.
+          badge: adoptEpisodes && episodes.length > drama.episodes
+              ? '共${episodes.length}集'
+              : drama.badge,
         ),
         episodes,
       );
@@ -12899,6 +13314,10 @@ class _HumanVerificationCatalogViewState
   // Reset by a challenge (user still verifying) or by entering.
   int _catalogEmptyPolls = 0;
   bool _catalogEntryFailed = false;
+  // onCatalogEntered fires at most once per view instance, even
+  // when entry passes through both _maybeEnterCatalog and a
+  // following _navigateAndExtract (GetAV category auto-load).
+  bool _catalogEnteredNotified = false;
   // Mirror-seed rotation (huaduys): index into config.seedUrls,
   // consecutive entry failures on the current seed, and whether
   // entry already exhausted every seed. Reset only by an
@@ -13025,6 +13444,7 @@ class _HumanVerificationCatalogViewState
   // named a working alternate. Cleared every play.
   final List<String> _getavApiStreams = [];
   int _getavPosterWaits = 0;
+  int _getavCapFetchWaits = 0;
   String _lastPosterDiag = '';
   StreamSubscription<String>? _winUrlSub;
   StreamSubscription<dynamic>? _winMessageSub;
@@ -14158,8 +14578,21 @@ class _HumanVerificationCatalogViewState
     _resolveStage = 'fetch';
     final startedAtMs = DateTime.now().millisecondsSinceEpoch;
     int elapsedMs() => DateTime.now().millisecondsSinceEpoch - startedAtMs;
+    // Wall-clock deadline (Windows javrate ~1.2s) enforced at
+    // every layer: the in-page fetch aborts at the deadline,
+    // the inject round-trip itself times out with it, and
+    // each stash extract takes only the remaining budget —
+    // the old cap was checked between polls while inject had
+    // no timeout and one extract could block 6s.
+    final deadlineMs = verificationFetchParseDeadlineMs(
+      widget.sourceId,
+      Platform.isWindows,
+    );
     try {
-      await _runJs(verificationFetchParseScript(embed));
+      await _runJs(
+        verificationFetchParseScript(embed, abortAfterMs: deadlineMs),
+        timeout: deadlineMs > 0 ? Duration(milliseconds: deadlineMs) : null,
+      );
     } catch (error) {
       // Script injection itself failed (page mid-navigation): log
       // it distinctly from a CORS TypeError or a fetch timeout.
@@ -14173,10 +14606,6 @@ class _HumanVerificationCatalogViewState
     // Poll-count bound as before. javrate polls the stash twice
     // as often (signed window), with the cap scaled so the
     // total window is unchanged.
-    final deadlineMs = verificationFetchParseDeadlineMs(
-      widget.sourceId,
-      Platform.isWindows,
-    );
     for (
       var attempt = 0;
       attempt < verificationFetchParseAttempts(widget.sourceId);
@@ -14184,18 +14613,30 @@ class _HumanVerificationCatalogViewState
     ) {
       if (_resolveStale) return null;
       if (deadlineMs > 0 && elapsedMs() >= deadlineMs) break;
+      final pollDelayMs = verificationFetchParsePollDelayMs(
+        widget.sourceId,
+        attempt,
+      );
+      final remainingMs = deadlineMs > 0
+          ? deadlineMs - elapsedMs()
+          : pollDelayMs;
       await Future<void>.delayed(
         Duration(
-          milliseconds: verificationFetchParsePollDelayMs(
-            widget.sourceId,
-            attempt,
-          ),
+          milliseconds: pollDelayMs < remainingMs
+              ? pollDelayMs
+              : remainingMs,
         ),
       );
+      if (deadlineMs > 0 && elapsedMs() >= deadlineMs) break;
       if (_capturedStream != null) return null;
       final data = await _extract(
         'window.__dtvFetchResult ? window.__dtvFetchResult : null',
-        timeout: const Duration(milliseconds: 6000),
+        timeout: Duration(
+          milliseconds: verificationFetchParseExtractTimeoutMs(
+            deadlineMs: deadlineMs,
+            elapsedMs: elapsedMs(),
+          ),
+        ),
       );
       if (data != null) {
         // The stash is page state shared across plays/lines: only
@@ -14238,6 +14679,7 @@ class _HumanVerificationCatalogViewState
         : widget.config.url;
     var coverDroppedIdentity = 0;
     var coverCandidatesSeen = 0;
+    var droppedInvalidData = 0;
     final rows = (data?['items'] as List? ?? const []).whereType<Map>().map((
       row,
     ) {
@@ -14271,6 +14713,10 @@ class _HumanVerificationCatalogViewState
           ? '${row['duration']}'
           : verificationDurationIn(rawTitle);
       final coverData = '${row['coverData'] ?? ''}'.trim();
+      final validCoverData = verificationValidCoverData(coverData);
+      if (coverData.isNotEmpty && !validCoverData) {
+        droppedInvalidData++;
+      }
       final coverDataSrc = verificationCoverCandidates(
         ['${row['coverDataSrc'] ?? ''}'],
         base,
@@ -14282,7 +14728,7 @@ class _HumanVerificationCatalogViewState
         covers.isEmpty ? '' : covers.first,
         duration: duration,
         coverCandidates: covers.skip(1).toList(),
-        coverData: verificationValidCoverData(coverData) ? coverData : '',
+        coverData: validCoverData ? coverData : '',
         coverDataSrc: coverDataSrc.isEmpty ? '' : coverDataSrc.first,
       );
     });
@@ -14298,8 +14744,14 @@ class _HumanVerificationCatalogViewState
               verificationIsSourceUrl(widget.config, card.url),
         )
         .toList();
+    var droppedBindingData = 0;
+    var droppedBindingCover = 0;
     if (verificationPosterBoundSources.contains(widget.sourceId)) {
+      final beforeBinding = cards;
       cards = verificationBindSharedCovers(cards);
+      final drops = verificationBindingDropCounts(beforeBinding, cards);
+      droppedBindingData = drops.droppedData;
+      droppedBindingCover = drops.droppedCover;
     }
     // Poster-harvest discriminator (GetAV): localImg bySlug
     // hits vs cards, and cover drops by identity, separate
@@ -14352,10 +14804,19 @@ class _HumanVerificationCatalogViewState
           'capFetchApplied=${diag is Map ? diag['capFetchApplied'] : '-'} '
           'capFetchStarted=${diag is Map ? diag['capFetchStarted'] : '-'} '
           'capFetchFailed=${diag is Map ? diag['capFetchFailed'] : '-'} '
+          'capFetchPending=${diag is Map ? diag['capFetchPending'] : '-'} '
+          'capFetchFailHttp=${diag is Map ? diag['capFetchFailHttp'] : '-'} '
+          'capFetchFailType=${diag is Map ? diag['capFetchFailType'] : '-'} '
+          'capFetchFailSize=${diag is Map ? diag['capFetchFailSize'] : '-'} '
+          'capFetchFailBitmap=${diag is Map ? diag['capFetchFailBitmap'] : '-'} '
+          'capFetchFailEncode=${diag is Map ? diag['capFetchFailEncode'] : '-'} '
           'cards=${cards.length} withCover=$withCover '
           'withData=$withData siteHosted=$siteHosted '
           'candidates=$coverCandidatesSeen '
           'droppedIdentity=$coverDroppedIdentity '
+          'droppedInvalidData=$droppedInvalidData '
+          'droppedBindingData=$droppedBindingData '
+          'droppedBindingCover=$droppedBindingCover '
           'error=${diag is Map ? diag['error'] ?? '-' : '-'}';
       if (signature != _lastPosterDiag) {
         _lastPosterDiag = signature;
@@ -15304,7 +15765,17 @@ class _HumanVerificationCatalogViewState
         pairs.addAll([for (final c in cookies) (c.name, c.value)]);
       }
       final header = verificationCookieHeader(pairs);
-      if (header.isEmpty) return;
+      if (header.isEmpty) {
+        // Counts only, never cookie names/values: an empty
+        // harvest silently left the core session bare, which
+        // reads downstream as a verification wall (Chen
+        // 2026-12-24 ppnix/5lxtv detail diagnosis).
+        DiaryService.add(
+          '[VerifySession] source=${widget.sourceId} '
+          'stage=harvest-empty pairs=${pairs.length}',
+        );
+        return;
+      }
       // The session identity is the UA the WebView actually
       // presented when the user passed verification: the
       // configured string on Chromium engines (navigator
@@ -15509,6 +15980,14 @@ class _HumanVerificationCatalogViewState
     }
   }
 
+  void _notifyCatalogEntered() {
+    if (_catalogEnteredNotified) return;
+    final callback = widget.onCatalogEntered;
+    if (callback == null) return;
+    _catalogEnteredNotified = true;
+    callback();
+  }
+
   Future<void> _maybeEnterCatalog() async {
     if (widget.initialDetailDrama != null) {
       unawaited(_maybeResolveWebDetail());
@@ -15599,6 +16078,26 @@ class _HumanVerificationCatalogViewState
       return;
     }
     _getavPosterWaits = 0;
+    // Poster bytes still fetching in-page (capFetch): the
+    // addresses already read as covered, so the wait above
+    // never held entry and the bytes landed after the grid
+    // froze (matched=40 withCover=40 captured=0). Bounded
+    // extra entry polls (the verify poll is ~2s) while
+    // fetches are pending; a landing page about to load the
+    // selected category never waits, exactly as above.
+    if (data['challenge'] != true &&
+        !getavWillLoadCategory &&
+        verificationGetavCapFetchWait(
+          sourceId: widget.sourceId,
+          pending: verificationCapFetchPending(data),
+          waits: _getavCapFetchWaits,
+          maxWaits: 4,
+        )) {
+      _getavCapFetchWaits++;
+      setState(() => _status = '作品已載入，正在等待海報…');
+      return;
+    }
+    _getavCapFetchWaits = 0;
     switch (verificationCatalogEntryDecision(
       challenge: data['challenge'] == true,
       itemCount: sparseHuaduys ? 0 : items.length,
@@ -15661,6 +16160,7 @@ class _HumanVerificationCatalogViewState
           _cards = const [];
           _status = '載入${category.name}…';
         });
+        _notifyCatalogEntered();
         unawaited(_navigateAndExtract(category.url, '載入${category.name}…'));
         return;
       }
@@ -15686,6 +16186,7 @@ class _HumanVerificationCatalogViewState
       _status = '';
     });
     _logCatalog(1, items.length, _catalogNextUrl);
+    _notifyCatalogEntered();
     unawaited(_fetchSiteCategoriesOnce());
     unawaited(_fetchPpnixFiltersOnce());
   }
@@ -15759,6 +16260,7 @@ class _HumanVerificationCatalogViewState
     var huaduysPartial = false;
     var getavSignature = '';
     var getavStablePolls = 0;
+    var getavCapFetchWaits = 0;
     // Search acceptance (gimyai/ppnix, see
     // verificationSearchDecision): settling is judged
     // by polls of the matched search page itself, and a
@@ -15861,6 +16363,7 @@ class _HumanVerificationCatalogViewState
                 _loadMoreError = '';
               });
               _logCatalog(page, 0, '');
+              _notifyCatalogEntered();
             }
             return;
           }
@@ -16026,6 +16529,23 @@ class _HumanVerificationCatalogViewState
             continue;
           }
         }
+        // Poster bytes still fetching (capFetch): two stable
+        // signatures (~1.4s) accepted the page while the
+        // in-page fetches were still pending, truncating the
+        // byte backfill. Bounded extra polls while pending;
+        // the attempt guard keeps the accept inside the loop
+        // budget instead of timing the listing out.
+        if (attempt < 20 &&
+            verificationGetavCapFetchWait(
+              sourceId: widget.sourceId,
+              pending: verificationCapFetchPending(data),
+              waits: getavCapFetchWaits,
+              maxWaits: 8,
+            )) {
+          getavCapFetchWaits++;
+          unawaited(_scrollCatalogForLazy());
+          continue;
+        }
         unawaited(HumanVerificationStore.saveVerifiedAt(widget.sourceId));
         unawaited(_harvestVerificationSession());
         if (mounted) {
@@ -16046,6 +16566,7 @@ class _HumanVerificationCatalogViewState
             _loadMoreInfo = huaduysPartial ? '共${items.length}部（這一頁尚未讀完整）' : '';
           });
           _logCatalog(page, items.length, _catalogNextUrl);
+          _notifyCatalogEntered();
           unawaited(_fetchSiteCategoriesOnce());
           unawaited(_fetchPpnixFiltersOnce());
         }
@@ -16307,6 +16828,7 @@ class _HumanVerificationCatalogViewState
     var misses = 0;
     var lastItemSignature = '';
     var stablePolls = 0;
+    var capFetchWaits = 0;
     // In-page attempt: the listing reloads at its current
     // address, so reaching [page] may take several presses of
     // the site's next/load-more control (scheduled in-page).
@@ -16438,6 +16960,26 @@ class _HumanVerificationCatalogViewState
             attempt: attempt,
             maxAttempt: maxAttempts - 1,
           )) {
+        continue;
+      }
+      // Poster bytes still fetching (capFetch): the append
+      // stability window is even shorter (350ms polls), so
+      // appended pages accepted before any byte landed.
+      // Bounded extra polls while pending, with the attempt
+      // budget extended once so the wait cannot eat the
+      // accept poll and read as inconclusive.
+      if (items.isNotEmpty &&
+          newCount > 0 &&
+          !inPagePressesPending &&
+          (sameListing || matchesTarget) &&
+          verificationGetavCapFetchWait(
+            sourceId: widget.sourceId,
+            pending: verificationCapFetchPending(data),
+            waits: capFetchWaits,
+            maxWaits: 12,
+          )) {
+        capFetchWaits++;
+        if (maxAttempts < 40) maxAttempts = 40;
         continue;
       }
       // Never accept on page number alone: an invalid shape can
@@ -16933,7 +17475,19 @@ class _HumanVerificationCatalogViewState
         lastPlayClickTick = inner - landedTick;
         var clickResult = 'error';
         try {
-          final raw = await _runJs(verificationEmbedPlayClickScript);
+          final raw = await _runJs(
+            verificationEmbedPlayClickScript,
+            // javrate: a wedged click round-trip must not stall
+            // the stage schedule; ~800ms reads as a missed
+            // attempt and the retry cadence continues.
+            timeout: widget.sourceId == 'javrate'
+                ? Duration(
+                    milliseconds: verificationNavigateEmbedJsTimeoutMs(
+                      widget.sourceId,
+                    ),
+                  )
+                : null,
+          );
           clickResult = '${raw ?? ''}'.replaceAll('"', '');
         } catch (_) {}
         _logResolve(
@@ -16947,7 +17501,11 @@ class _HumanVerificationCatalogViewState
       if (!verificationStageExtractDue(widget.sourceId, inner)) continue;
       final data = await _extract(
         _extractStreamJs,
-        timeout: const Duration(milliseconds: 6000),
+        timeout: Duration(
+          milliseconds: verificationNavigateEmbedJsTimeoutMs(
+            widget.sourceId,
+          ),
+        ),
       );
       final pageUrl = '${data?['url'] ?? ''}';
       if (pageUrl.isNotEmpty &&
@@ -18927,6 +19485,12 @@ class _HumanVerificationCatalogViewState
     }
 
     appNavigationObserver.changes.addListener(onNavigation);
+    final detailRepository = widget.sourceId == 'gimyai'
+        ? null
+        : VerificationDetailRepository(
+            widget.repository,
+            episodes: card.episodes,
+          );
     try {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -18941,16 +19505,37 @@ class _HumanVerificationCatalogViewState
             // (detail_screen, #2986). The local single-episode
             // VerificationDetailRepository would strand a
             // series on episode 1 with no episode list.
-            repository: widget.sourceId == 'gimyai'
-                ? widget.repository
-                : VerificationDetailRepository(
-                    widget.repository,
-                    episodes: card.episodes,
-                  ),
+            repository: detailRepository ?? widget.repository,
             store: widget.store,
           ),
         ),
       );
+      // Detail adopted a core episode count (ppnix/5lxtv):
+      // write it back onto this catalog card so the grid
+      // badge matches the detail page instead of reverting
+      // to 共1集 / no badge on return (Chen 2026-12-24).
+      // Upgrade-only inside the helper; other sources never
+      // set adoptedEpisodeCount.
+      final adopted = detailRepository?.adoptedEpisodeCount ?? 0;
+      if (adopted >= 2 && mounted) {
+        final key = verificationCardKey(card.url);
+        var changed = false;
+        final updated = [
+          for (final existing in _cards)
+            if (verificationCardKey(existing.url) == key)
+              () {
+                final next = verificationCardWithEpisodeBadge(
+                  existing,
+                  adopted,
+                );
+                if (!identical(next, existing)) changed = true;
+                return next;
+              }()
+            else
+              existing,
+        ];
+        if (changed) setState(() => _cards = updated);
+      }
     } finally {
       appNavigationObserver.changes.removeListener(onNavigation);
     }

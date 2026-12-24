@@ -406,7 +406,37 @@ var (
 	generalNewAnchorPattern = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*['"]([^'"]+)['"][^>]*>`)
 	generalNewRemarkPattern = regexp.MustCompile(`(?is)class=["'][^"']*(?:pic-text|remark|note|badge|status)[^"']*["'][^>]*>([^<]+)<`)
 	generalNewEpisodeCount  = regexp.MustCompile(`(?:更新至|更新到|全|共)\s*第?\s*([0-9]+)\s*[集話话期回]`)
+	// ppnix poster badge 「2026 8 / 30」 (year, current/total;
+	// fused 「20268 / 30」) or a bare fraction badge element.
+	// The denominator is the episode count; harvesting only
+	// 更新至/共N集 left native ppnix cards badgeless while the
+	// WebView catalog read 共1集 (Chen 2026-12-24).
+	ppnixYearFractionPattern = regexp.MustCompile(`(?:^|\s)(?:19|20)[0-9]{2}\s*([0-9]{1,4})\s*/\s*([0-9]{1,4})(?:\s|$)`)
+	ppnixBareFractionPattern = regexp.MustCompile(`>\s*([0-9]{1,4})\s*/\s*([0-9]{1,4})\s*<`)
 )
+
+// ppnixFractionEpisodeCount reads the denominator of a ppnix
+// poster fraction badge inside one card chunk. The chunk is
+// already bounded at the next different work's anchor, so a
+// neighbour's fraction cannot bleed in; a date (2026/8/30)
+// never matches and total must cover the current episode.
+func ppnixFractionEpisodeCount(chunk string) int {
+	for _, match := range [][]string{
+		ppnixYearFractionPattern.FindStringSubmatch(adultClean(chunk)),
+		ppnixBareFractionPattern.FindStringSubmatch(chunk),
+	} {
+		if len(match) < 3 {
+			continue
+		}
+		current, err1 := strconv.Atoi(match[1])
+		total, err2 := strconv.Atoi(match[2])
+		if err1 == nil && err2 == nil && current >= 1 &&
+			total >= current && total <= 9999 {
+			return total
+		}
+	}
+	return 0
+}
 
 // generalNewIDFromHref extracts the detail identity from a card
 // href, or "" when the href is not a detail link for the source.
@@ -660,6 +690,15 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 		if m := generalNewEpisodeCount.FindStringSubmatch(adultClean(chunk)); len(m) > 1 {
 			episodes, _ = strconv.Atoi(m[1])
 		}
+		badge := ""
+		if source == sourcePPNix {
+			if total := ppnixFractionEpisodeCount(chunk); total > episodes {
+				episodes = total
+			}
+			if episodes > 0 {
+				badge = fmt.Sprintf("共%d集", episodes)
+			}
+		}
 		items = append(items, Drama{
 			ID: providerDramaID(source, id), Source: source, SourceID: id,
 			Title: truncate(title, 512), Name: truncate(title, 512),
@@ -667,6 +706,7 @@ func parseGeneralNewCards(source, body, category string) []Drama {
 			ChannelName:  generalNewName(source),
 			CategoryName: cardCategory, TypeName: cardCategory,
 			Remark:       truncate(adultClean(remark), 64),
+			Badge:        badge,
 			TotalEpisode: episodes, EpisodeCount: episodes,
 		})
 	}
