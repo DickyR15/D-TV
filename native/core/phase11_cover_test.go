@@ -1,10 +1,7 @@
 package core
 
 import (
-	"bytes"
 	"context"
-	"crypto/aes"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,43 +11,6 @@ import (
 
 	htmlnet "golang.org/x/net/html"
 )
-
-// Phase 11: Huangdou ECB cover decryption is source-scoped and
-// probe-first; other sources and unaligned bodies are untouched.
-func TestPhase11HuangdouECBCoverDecrypt(t *testing.T) {
-	plain := posterTestJPEGSize(t, 120, 180)
-	padded := append([]byte(nil), plain...)
-	for len(padded)%aes.BlockSize != 0 {
-		padded = append(padded, 0)
-	}
-	key, err := hex.DecodeString(huangdouCoverECBKeyHex)
-	if err != nil || len(key) != 16 {
-		t.Fatalf("declared ECB key is not 32 hex chars: %v", err)
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	encrypted := make([]byte, len(padded))
-	for offset := 0; offset < len(padded); offset += aes.BlockSize {
-		block.Encrypt(encrypted[offset:], padded[offset:])
-	}
-	decoded := nativeDecodeCover(encrypted, sourceHuangdou)
-	if !nativeIsCoverImage(decoded) ||
-		!bytes.Equal(decoded, bytes.TrimRight(plain, "\x00")) {
-		t.Fatal("huangdou ECB cover was not decrypted to the synthetic JPEG")
-	}
-	if nativeIsCoverImage(nativeDecodeCover(encrypted, sourceDuoduo)) {
-		t.Fatal("ECB decryption leaked into another source")
-	}
-	if nativeIsCoverImage(nativeDecodeCover(encrypted)) {
-		t.Fatal("ECB decryption ran without a source scope")
-	}
-	unaligned := append(append([]byte(nil), encrypted...), 0x01)
-	if nativeIsCoverImage(nativeDecodeCover(unaligned, sourceHuangdou)) {
-		t.Fatal("unaligned huangdou body was ECB decrypted")
-	}
-}
 
 // Phase 11: ikanbot candidates drop SVG/logo chrome and prefer the
 // img3 Douban CDN host while keeping img9 as a candidate.

@@ -33,8 +33,10 @@ var chaoliuMediaDomains = []string{"mavrtracktor.com","eemmhh01.com","imgstream1
 var chaoliuCategories = []nativeCategory{
 	{ID:"chinese",Name:"中文字幕"},{ID:"censored",Name:"有碼 AV"},{ID:"uncensored",Name:"無碼 AV"},
 	{ID:"reducing-mosaic",Name:"無碼破解"},{ID:"amateurjav",Name:"素人 AV"},{ID:"dt",Name:"國產自拍"},
-	{ID:"animation",Name:"H 動畫"},{ID:"CensoredAnimation",Name:"H 有碼動畫"},
-	{ID:"UncensoredAnimation",Name:"H 無碼動畫"},{ID:"tdAnimation",Name:"H 3D 動畫"},
+	// H 動漫， never H 動畫 (Chen #2993); IDs unchanged, and the
+	// UI maps stored H 動畫 selections onto the new names.
+	{ID:"animation",Name:"H 動漫"},{ID:"CensoredAnimation",Name:"H 有碼動漫"},
+	{ID:"UncensoredAnimation",Name:"H 無碼動漫"},{ID:"tdAnimation",Name:"H 3D 動漫"},
 }
 var (
 	chaoliuCardHref=regexp.MustCompile("(?is)href=['\\x22](?:https?:)?//[^'\\x22]*?/zh/([A-Za-z0-9-]+)_content/([0-9]+)/([^'\\x22/?#]+?)\\.html|href=['\\x22]/?zh/([A-Za-z0-9-]+)_content/([0-9]+)/([^'\\x22/?#]+?)\\.html")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -51,7 +52,7 @@ func TestHongguoBackupAddressesAndCodecAlternatives(t *testing.T) {
 
 func TestNativePlaybackChoicesKeepAllQualitiesForEveryProvider(t *testing.T) {
 	media := providerMedia{
-		URL: "https://provider.test/360p.m3u8",
+		URL:     "https://provider.test/360p.m3u8",
 		Quality: 360,
 		Variants: []providerMedia{
 			{URL: "https://provider.test/480p.m3u8", Quality: 480},
@@ -122,7 +123,7 @@ func TestNativePlaybackRefreshRetainsAllRoutes(t *testing.T) {
 
 func TestNativeInitialPlaybackChoiceKeepsProviderPreferredRoute(t *testing.T) {
 	media := providerMedia{
-		URL: "https://provider-first.test/episode.mp4",
+		URL:     "https://provider-first.test/episode.mp4",
 		Quality: 1080,
 		Variants: []providerMedia{
 			{URL: "https://provider-backup.test/episode.mp4", Quality: 1080},
@@ -279,7 +280,6 @@ func TestNextNativePlaybackRouteSkipsCoolingCDNHosts(t *testing.T) {
 	}
 }
 
-
 func TestNativePlaybackRefreshSkipsTriedURLsAndKeepsUnusedFallbacks(t *testing.T) {
 	previous := nativePlaybackChoice{
 		media: []providerMedia{
@@ -295,7 +295,7 @@ func TestNativePlaybackRefreshSkipsTriedURLsAndKeepsUnusedFallbacks(t *testing.T
 		requestedQuality: 1080,
 	}
 	fresh := nativePlaybackChoices(providerMedia{
-		URL: "https://fresh-a.test/new.mp4",
+		URL:     "https://fresh-a.test/new.mp4",
 		Quality: 1080,
 		Variants: []providerMedia{
 			{URL: "https://old-a.test/failed-0.mp4", Quality: 1080},
@@ -336,13 +336,13 @@ func TestNativePlaybackRefreshDoesNotDropOldRoutesWhenRefreshAddsNothing(t *test
 			{URL: "https://old.test/failed.mp4", Quality: 1080},
 			{URL: "https://old.test/still-available.mp4", Quality: 1080},
 		},
-		index: 0,
-		qualities: []int{1080},
-		task: Task{DramaID: "hongguo:fixture"},
+		index:            0,
+		qualities:        []int{1080},
+		task:             Task{DramaID: "hongguo:fixture"},
 		requestedQuality: 1080,
 	}
 	fresh := nativePlaybackChoices(providerMedia{
-		URL: "https://old.test/failed.mp4",
+		URL:     "https://old.test/failed.mp4",
 		Quality: 1080,
 	}, 1080)
 	fresh.media = nativeExcludeAttemptedPlaybackRoutes(fresh.media, previous.media[:1])
@@ -408,7 +408,7 @@ func TestHongguoAutomaticQualityKeepsHigherRoutesBeforeDowngrade(t *testing.T) {
 
 func TestHongguoAutomaticQualityRefreshPreservesHighestAvailable(t *testing.T) {
 	previous := nativePlaybackChoice{
-		task: Task{DramaID: "hongguo:7710822671759461438"},
+		task:      Task{DramaID: "hongguo:7710822671759461438"},
 		qualities: []int{1080, 720},
 	}
 	fresh := nativePlaybackChoice{
@@ -426,4 +426,46 @@ func TestHongguoAutomaticQualityRefreshPreservesHighestAvailable(t *testing.T) {
 		merged.media[1].URL != fresh.media[0].URL {
 		t.Fatalf("highest available quality was lost across refresh: %+v", merged.media)
 	}
+}
+
+// Multi-line site sources （楓林網/gimyai) sweep every untried
+// same-episode line before the early re-resolve refresh, which
+// would return the same lines and reshuffle the sweep.
+func TestNativeNextPlaybackMultiLineSweepBeforeRefresh(t *testing.T) {
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	media := providerMedia{
+		URL: "https://line1.test/ep10.m3u8", Label: "愛看線路",
+		Playlist: "#EXTM3U\n",
+	}
+	for index := 2; index <= 8; index++ {
+		media.Variants = append(media.Variants, providerMedia{
+			URL:   fmt.Sprintf("https://line%d.test/ep10.m3u8", index),
+			Label: fmt.Sprintf("線路%d", index),
+		})
+	}
+	choice := nativeInitialPlaybackChoice(media, 0,
+		Task{DramaID: "maple:fixture", Index: 10})
+	plan, err := engine.nativeOpenPlayback(context.Background(), choice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.RouteCount != 8 || plan.RouteLabel != "愛看線路" {
+		t.Fatalf("initial plan = %+v", plan)
+	}
+	// Three failed routes would normally trigger the early
+	// refresh; maple must keep advancing through its lines.
+	for want := 1; want < 8; want++ {
+		plan, err = engine.nativeNextPlayback(
+			context.Background(), plan.Session)
+		if err != nil {
+			t.Fatalf("route %d: %v", want, err)
+		}
+		if plan.RouteIndex != want || plan.RouteCount != 8 {
+			t.Fatalf("route %d plan = %+v", want, plan)
+		}
+	}
+	engine.nativeReleasePlayback(plan.Session)
 }

@@ -11,7 +11,10 @@ import 'profiles_screen.dart';
 import 'ui_localization.dart';
 
 String sourceManagementErrorMessage(Object error) => uiTraditional(
-  error.toString().replaceFirst(RegExp(r'^(?:Bad state:\s*)+', caseSensitive: false), ''),
+  error.toString().replaceFirst(
+    RegExp(r'^(?:Bad state:\s*)+', caseSensitive: false),
+    '',
+  ),
 );
 
 class SourceManagementScreen extends StatefulWidget {
@@ -37,15 +40,14 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   final _setupPasswordFocus = FocusNode(
     debugLabel: 'source-management-setup-password',
   );
-  final _passwordFocus = FocusNode(
-    debugLabel: 'source-management-password',
-  );
+  final _passwordFocus = FocusNode(debugLabel: 'source-management-password');
   final _unlockButtonFocus = FocusNode(
     debugLabel: 'source-management-unlock-button',
   );
   final Map<String, FocusNode> _generalFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _advancedFocusNodes = <String, FocusNode>{};
-  final Map<String, FocusNode> _advancedSwitchFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _advancedSwitchFocusNodes =
+      <String, FocusNode>{};
   Timer? _tvReorderHoldTimer;
   String? _tvPendingReorderSourceId;
   String? _tvSelectedReorderSourceId;
@@ -64,8 +66,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   final Map<String, int> _switchSequences = <String, int>{};
 
   bool _switchValue(SourceSite source) =>
-      _pendingSwitchValues[source.id] ??
-      widget.store.sourceEnabled(source.id);
+      _pendingSwitchValues[source.id] ?? widget.store.sourceEnabled(source.id);
   String? _error;
 
   void _onFocusChanged() {
@@ -82,7 +83,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   }
 
   FocusNode _generalSourceFocus(String sourceId) {
-    if (sourceId == SourceSite.primaryValues.first.id) return _firstGeneralFocus;
+    if (sourceId == SourceSite.primaryValues.first.id)
+      return _firstGeneralFocus;
     return _generalFocusNodes.putIfAbsent(sourceId, () {
       final node = FocusNode(debugLabel: 'source-general-$sourceId');
       node.addListener(_onFocusChanged);
@@ -172,7 +174,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     if (mounted) {
       setState(() => _error = null);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _passwordFocus.context != null &&
+        if (mounted &&
+            _passwordFocus.context != null &&
             _passwordFocus.canRequestFocus) {
           _passwordFocus.requestFocus();
         }
@@ -191,7 +194,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       _error = null;
     });
     try {
-      final update = widget.updateSourceEnabled ?? widget.store.setSourceEnabled;
+      final update =
+          widget.updateSourceEnabled ?? widget.store.setSourceEnabled;
       await update(source.id, enabled);
     } catch (error) {
       if (mounted && _switchSequences[source.id] == sequence) {
@@ -252,8 +256,10 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     if (_ordering) return;
     final order = _visibleAdvancedSourceIds;
     final target = index + delta;
-    if (index < 0 || index >= order.length ||
-        target < 0 || target >= order.length) {
+    if (index < 0 ||
+        index >= order.length ||
+        target < 0 ||
+        target >= order.length) {
       return;
     }
     final moved = order.removeAt(index);
@@ -316,8 +322,10 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   void _moveGeneralSource(int index, int delta) {
     final order = _visibleGeneralSources.map((site) => site.id).toList();
     final target = index + delta;
-    if (index < 0 || index >= order.length ||
-        target < 0 || target >= order.length) {
+    if (index < 0 ||
+        index >= order.length ||
+        target < 0 ||
+        target >= order.length) {
       return;
     }
     final moved = order.removeAt(index);
@@ -434,10 +442,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
               key == LogicalKeyboardKey.arrowDown) &&
           (event is KeyDownEvent || event is KeyRepeatEvent)) {
         if (selectedId == source.id) {
-          _moveGeneralSource(
-            index,
-            key == LogicalKeyboardKey.arrowUp ? -1 : 1,
-          );
+          _moveGeneralSource(index, key == LogicalKeyboardKey.arrowUp ? -1 : 1);
         }
         return KeyEventResult.handled;
       }
@@ -472,8 +477,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     final selectedForReorder = _tvSelectedReorderSourceId == source.id;
     final rowFocus = isTelevision ? _advancedSourceFocus(source.id) : null;
     final switchFocus = isTelevision ? _advancedSwitchFocus(source.id) : null;
-    final hasFocus = isTelevision &&
-        (rowFocus!.hasFocus || switchFocus!.hasFocus);
+    final hasFocus =
+        isTelevision && (rowFocus!.hasFocus || switchFocus!.hasFocus);
     final colors = Theme.of(context).colorScheme;
     final enabled = _switchValue(source);
     final subtitle = selectedForReorder
@@ -496,9 +501,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                 : hasFocus
                 ? Border.all(color: colors.primary, width: 1.8)
                 : null,
-            color: hasFocus
-                ? colors.primary.withValues(alpha: 0.08)
-                : null,
+            color: hasFocus ? colors.primary.withValues(alpha: 0.08) : null,
             borderRadius: BorderRadius.circular(12),
           ),
           child: ListTile(
@@ -520,8 +523,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
-                    source.contentKind ==
-                            SourceContentKind.restrictedShortDrama
+                    source.contentKind == SourceContentKind.restrictedShortDrama
                         ? '限制級短劇'
                         : '限制級',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -555,7 +557,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       _error = null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _passwordFocus.context != null &&
+      if (mounted &&
+          _passwordFocus.context != null &&
           _passwordFocus.canRequestFocus) {
         _passwordFocus.requestFocus();
       }
@@ -583,7 +586,10 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
           ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.08)
           : null,
       border: focusNode?.hasFocus == true
-          ? Border.all(color: Theme.of(context).colorScheme.primary, width: 1.8)
+                ? Border.all(
+                    color: Theme.of(context).colorScheme.primary,
+                    width: 1.8,
+                  )
           : null,
       borderRadius: BorderRadius.circular(10),
     ),
@@ -606,7 +612,16 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   // Bundled general sources already carry Traditional descriptions whose
   // 動漫 wording must not be converted back to 動畫.
   String _sourceDescription(SourceSite source) {
-    const raw = {'duoduo', 'kkys', 'fourkvm', 'xykk'};
+    const raw = {
+      'duoduo',
+      'kkys',
+      'fourkvm',
+      'xykk',
+      'nunuyy',
+      'ppnix',
+      'gimyai',
+      'maple',
+    };
     return raw.contains(source.id)
         ? source.description
         : uiTraditional(source.description);
@@ -685,7 +700,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
               ),
             ),
             const SizedBox(height: 8),
-
           ],
         ),
         ),
@@ -701,12 +715,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
       animation: widget.store,
       builder: (context, _) {
         final unlocked = _unlocked && widget.store.advancedSourcesUnlocked;
-        final advancedOrder = unlocked
-            ? _visibleAdvancedSourceIds
-            : <String>[];
-        final advanced = [
-          for (final id in advancedOrder) SourceSite.byId(id),
-        ];
+        final advancedOrder = unlocked ? _visibleAdvancedSourceIds : <String>[];
+        final advanced = [for (final id in advancedOrder) SourceSite.byId(id)];
         final hasAdvancedSources = SourceSite.restrictedValues.any(
           (source) => SourceSite.isAvailable(source.id),
         );
@@ -716,10 +726,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             const SizedBox(height: 12),
             const Text('只有已登入的管理員可以管理片源。'),
           ] else ...[
-            Text(
-              '一般片源',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
+            Text('一般片源', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 4),
             Text(
               '預設開啟 ${general.length} 個一般片源：${generalNames}。關閉片源只會將其隱藏，不會刪除收藏及觀看紀錄。',
@@ -749,10 +756,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             if (hasAdvancedSources) ...[
               const Divider(height: 28),
               if (unlocked) ...[
-                Text(
-                  '進階片源',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
+                Text('進階片源', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 4),
                 Text(
                   AppLayout.isTelevision(context)
@@ -778,9 +782,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         ];
         final isAdmin = !widget.store.locked && widget.store.profile.admin;
         return Scaffold(
-          appBar: AppBar(
-            title: const Text('片源管理'),
-          ),
+          appBar: AppBar(title: const Text('片源管理')),
           body: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
@@ -828,10 +830,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                                 ),
                               ),
                             ),
-                        itemBuilder: (context, index) => _advancedSourceTile(
-                          advanced[index],
-                          index: index,
-                        ),
+                        itemBuilder: (context, index) =>
+                            _advancedSourceTile(advanced[index], index: index),
                       ),
                     ),
                   if (isAdmin && unlocked)

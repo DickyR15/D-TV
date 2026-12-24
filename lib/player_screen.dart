@@ -1036,7 +1036,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           _recover(
             reason: startup
                 ? 'startup_stalled_${startupSeconds}s'
-                : 'position_stalled_32s',
+                : 'position_stalled_${PlaybackHealth.stallTimeoutForSource(widget.detail.drama.source).inSeconds}s',
           ),
         );
       }
@@ -3212,6 +3212,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 widget.handoff == null &&
                 widget.playerFactory == null &&
                 widget.videoBuilder == null,
+            routeDead: reason == 'demuxer_open_error',
             alternativeAttemptLimit: androidRedFruit
                 ? 2
                 : multiRouteRecovery
@@ -5734,12 +5735,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     key: const ValueKey('playback-failure-panel'),
     television: _television,
     title: switch (_hongguoAuthorizationCode) {
-      'hongguo_protected_media' => '需要平台授權播放',
-      'hongguo_signature_rejected' => '紅果 API 驗證未通過',
-      'hongguo_full_episode_unverified' ||
-      'hongguo_full_episode_unavailable' => '目前沒有完整正片來源',
-      _ => '暫時無法播放',
-    },
+            'hongguo_protected_media' => '需要平台授權播放',
+            'hongguo_signature_rejected' => '紅果 API 驗證未通過',
+            'hongguo_full_episode_unverified' ||
+            'hongguo_full_episode_unavailable' => '目前沒有完整正片來源',
+            _ => '暫時無法播放',
+          },
     message: uiTraditional(_error!),
     actions: [
       if (_failureCanRetry)
@@ -5749,7 +5750,8 @@ class _PlayerScreenState extends State<PlayerScreen>
           icon: Icons.refresh_rounded,
           onPressed: () => _runFailureAction(() => _retry()),
         ),
-      if (_failureCanRetry && _televisionDecoderApplies &&
+      if (_failureCanRetry &&
+          _televisionDecoderApplies &&
           (!_mpvEmbedBackend || _canRecreateAndroidTvVideo))
         PlaybackFailureAction(
           id: 'decoder',

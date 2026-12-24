@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+var huangguoLinkTag = regexp.MustCompile(`(?is)<link\b[^>]*>`)
 
 func parseHongguoSortDetail(body, id string) (Drama, error) {
 	row := nestedMap(routerLoaderMap(parseRouterData(body), "detail_page", "detail_"), "seriesDetail")
@@ -35,6 +38,33 @@ func parseHuangguoSortDetail(body, pageURL string, patch Drama) (Drama, error) {
 		Thumbnail any    `json:"thumbnailUrl"`
 	}
 	expected, _ := url.Parse(pageURL)
+	// Identity binding: the page must name the requested work.
+	// 黃果 AI serves one id under both /detail/<id> and
+	// /video/<id> (redirect), so those two spellings bind to
+	// the same work; 黃果影片 series/<id> and video/<id> are
+	// different works and never equate.
+	sameWork := func(actual *url.URL) bool {
+		if actual == nil {
+			return false
+		}
+		if strings.TrimRight(actual.Path, "/") == strings.TrimRight(expected.Path, "/") {
+			return true
+		}
+		if patch.Source != sourceHuangguoAI {
+			return false
+		}
+		kindID := func(path string) (string, string) {
+			parts := strings.Split(strings.Trim(path, "/"), "/")
+			if len(parts) >= 2 {
+				return parts[len(parts)-2], parts[len(parts)-1]
+			}
+			return "", ""
+		}
+		actualKind, actualID := kindID(actual.Path)
+		expectedKind, expectedID := kindID(expected.Path)
+		aiKind := func(kind string) bool { return kind == "detail" || kind == "video" }
+		return aiKind(actualKind) && aiKind(expectedKind) && actualID != "" && actualID == expectedID
+	}
 	matched := false
 	for _, block := range rankingJSONLD.FindAllStringSubmatch(body, -1) {
 		var graph struct {
@@ -49,7 +79,7 @@ func parseHuangguoSortDetail(body, pageURL string, patch Drama) (Drama, error) {
 				continue
 			}
 			actual, err := url.Parse(firstNonEmpty(row.URL, row.ID))
-			if err != nil || actual.Host != "" && !strings.EqualFold(actual.Host, expected.Host) && providerSourceForURL(actual.String()) != patch.Source || strings.TrimRight(actual.Path, "/") != strings.TrimRight(expected.Path, "/") || row.Name == "" || patch.Source == sourceHuangguoAI && huangguoTitleNeedsRepair(row.Name, patch.SourceID) {
+			if err != nil || actual.Host != "" && !strings.EqualFold(actual.Host, expected.Host) && providerSourceForURL(actual.String()) != patch.Source || !sameWork(actual) || row.Name == "" || patch.Source == sourceHuangguoAI && huangguoTitleNeedsRepair(row.Name, patch.SourceID) {
 				continue
 			}
 			matched = true
@@ -82,7 +112,41 @@ func parseHuangguoSortDetail(body, pageURL string, patch Drama) (Drama, error) {
 		}
 	}
 	if !matched {
+		// 黃果影片 pages may carry no JSON-LD (audit
+		// 2026-12-24, site walled from the build network):
+		// bind og:image/og:title by the canonical link naming
+		// this exact work instead. A canonical naming another
+		// work binds nothing.
+		canonical := ""
+		for _, tag := range huangguoLinkTag.FindAllString(body, -1) {
+			if strings.EqualFold(extractAttr(tag, "rel"), "canonical") {
+				canonical = extractAttr(tag, "href")
+				break
+			}
+		}
+		actual, err := url.Parse(canonical)
+		if canonical == "" || err != nil ||
+			actual.Host != "" && !strings.EqualFold(actual.Host, expected.Host) && providerSourceForURL(actual.String()) != patch.Source ||
+			!sameWork(actual) {
 		return patch, fmt.Errorf("黃果詳情未提供要求劇集的中繼資料")
+	}
+		for _, tag := range coverMetaTag.FindAllString(body, -1) {
+			switch strings.ToLower(extractAttr(tag, "property", "name")) {
+			case "og:image":
+				if address := providerCoverAddress(extractAttr(tag, "content"), pageURL); address != "" && nativeNormalize(patch).Cover == "" {
+					patch.Cover, patch.CoverURL = address, address
+				}
+			case "og:title":
+				if title := strings.TrimSpace(extractAttr(tag, "content")); title != "" &&
+					(patch.Title == "" || patch.Title == "短剧") &&
+					!(patch.Source == sourceHuangguoAI && huangguoTitleNeedsRepair(title, patch.SourceID)) {
+					patch.Title, patch.Name = title, title
+				}
+			}
+		}
+		if nativeNormalize(patch).Cover == "" && patch.Title == "" {
+			return patch, fmt.Errorf("黃果詳情未提供要求劇集的中繼資料")
+		}
 	}
 	if nativeNormalize(patch).Cover == "" {
 		for _, tag := range coverMetaTag.FindAllString(body, -1) {

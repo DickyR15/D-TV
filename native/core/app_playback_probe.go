@@ -40,7 +40,16 @@ const nativePlaybackRouteProbePlaylistBytes = 256 * 1024
 // retain their original startup policy.
 func nativePlaybackRouteProbeEnabled(source string) bool {
 	switch canonicalProviderSource(source) {
-	case sourceIkanBot, sourcePPP, sourceDuoduo, sourceHongguo, sourceKKYS:
+	case sourceIkanBot, sourcePPP, sourceDuoduo, sourceHongguo, sourceKKYS, sourceMaple:
+		// 楓林網 (2026-12-22 speed): up to eight same-episode site
+		// lines ride as routes, but maple was missing here, so a
+		// line whose playlist answered yet whose segments refused
+		// was only discovered by the player's 8s startup stall,
+		// one line at a time. The bounded parallel probe (8 routes,
+		// 800ms wait window / 2 proven, 2.5s budget, playlist +
+		// first segment) now ranks a proven line first and keeps
+		// the rest as labelled fallbacks; proven-dead routes are
+		// dropped only when another route survives.
 		return true
 	default:
 		return false

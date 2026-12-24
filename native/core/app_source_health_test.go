@@ -12,13 +12,13 @@ func TestSourceHealthSampleCandidatesSkipsVIPAndChecksSeveralFreeWorks(t *testin
 	vip := true
 	nonVIP := false
 	items := []nativeDrama{
-		{ID:"91porna:stale-1",Title:"第一部失效作品",VIP:&nonVIP},
-		{ID:"91porna:vip-1",Title:"VIP 作品",VIP:&vip},
-		{ID:"91porna:stale-2",Title:"第二部失效作品",VIP:&nonVIP},
-		{ID:"91porna:free-3",Title:"第三部免費作品",VIP:&nonVIP},
-		{ID:"91porna:free-4",Title:"第四部免費作品",VIP:&nonVIP},
-		{ID:"91porna:free-5",Title:"第五部免費作品",VIP:&nonVIP},
-		{ID:"91porna:free-6",Title:"第六部免費作品",VIP:&nonVIP},
+		{ID:"ppp:stale-1",Title:"第一部失效作品",VIP:&nonVIP},
+		{ID:"ppp:vip-1",Title:"VIP 作品",VIP:&vip},
+		{ID:"ppp:stale-2",Title:"第二部失效作品",VIP:&nonVIP},
+		{ID:"ppp:free-3",Title:"第三部免費作品",VIP:&nonVIP},
+		{ID:"ppp:free-4",Title:"第四部免費作品",VIP:&nonVIP},
+		{ID:"ppp:free-5",Title:"第五部免費作品",VIP:&nonVIP},
+		{ID:"ppp:free-6",Title:"第六部免費作品",VIP:&nonVIP},
 	}
 	got := sourceHealthSampleCandidates(nativeDrama{}, items)
 	if len(got) != 5 {
@@ -29,14 +29,14 @@ func TestSourceHealthSampleCandidatesSkipsVIPAndChecksSeveralFreeWorks(t *testin
 			t.Fatalf("VIP item should not be selected while free candidates exist: %#v", item)
 		}
 	}
-	if got[0].ID != "91porna:stale-1" || got[1].ID != "91porna:stale-2" {
+	if got[0].ID != "ppp:stale-1" || got[1].ID != "ppp:stale-2" {
 		t.Fatalf("catalogue order was not preserved among free samples: %#v", got)
 	}
 }
 
 func TestSourceHealthSampleCandidatesKeepsExplicitSelection(t *testing.T) {
-	selected := nativeDrama{ID:"91porna:selected",Title:"明確選取的作品"}
-	items := []nativeDrama{{ID:"91porna:other",Title:"其他作品"}}
+	selected := nativeDrama{ID:"ppp:selected",Title:"明確選取的作品"}
+	items := []nativeDrama{{ID:"ppp:other",Title:"其他作品"}}
 	got := sourceHealthSampleCandidates(selected, items)
 	if len(got) != 1 || got[0].ID != selected.ID {
 		t.Fatalf("explicit diagnostic selection was silently replaced: %#v", got)

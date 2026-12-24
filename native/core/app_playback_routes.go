@@ -267,8 +267,18 @@ func (engine *nativeEngine) nativeNextPlayback(ctx context.Context, session stri
 	// A repeated open/demux failure is often caused by an expired signed URL
 	// set, not by the TV decoder. Refresh after a few failures rather than making
 	// the viewer wait through ten serial opens. Untried prior routes are kept.
+	// Multi-line site sources （楓林網/gimyai) are the exception: their
+	// routes are distinct site lines for the same episode, so every
+	// untried line gets its turn before a re-resolve (which would
+	// return the same lines and reshuffle the sweep).
+	multiLineSource := false
+	switch sourceFromDramaID(choice.task.DramaID) {
+	case sourceMaple, sourceGimyAI:
+		multiLineSource = choice.index+1 < len(choice.media)
+	}
 	if !choice.earlyRefreshUsed &&
 		choice.task.DramaID != "" &&
+		!multiLineSource &&
 		(choice.index+1 >= nativeEarlyPlaybackRefreshAfterFailedRoutes || len(choice.media) == 1) {
 		// A single-route source gets one refresh too: a fresh token may
 		// fix it. nativeRefreshPlaybackAfterFailures refuses to replay

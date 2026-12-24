@@ -761,12 +761,15 @@ class _TelevisionEpisodeDialogState extends State<TelevisionEpisodeDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(
-      episodesAreVersionOptions(widget.episodes)
-          ? '片源 · 共 ${widget.episodes.length} 個選項'
-          : '選集 · 共 ${widget.episodes.length} 集',
-    ),
+  Widget build(BuildContext context) {
+    // Same list-level labels as the detail page （多集純數字/語種/日期）.
+    final labels = episodeButtonLabels(widget.episodes);
+    return AlertDialog(
+      title: Text(
+        episodesAreVersionOptions(widget.episodes)
+            ? '片源 · 共 ${widget.episodes.length} 個選項'
+            : '選集 · 共 ${widget.episodes.length} 集',
+      ),
     content: SizedBox(
       width: 700,
       height: MediaQuery.sizeOf(context).height * .55,
@@ -782,7 +785,7 @@ class _TelevisionEpisodeDialogState extends State<TelevisionEpisodeDialog> {
           itemBuilder: (_, index, node, onFocus) => RemoteEpisodeButton(
             key: ValueKey('tv-select-episode-${widget.episodes[index].number}'),
             number: widget.episodes[index].number,
-            displayLabel: episodeDisplayLabel(widget.episodes[index]),
+            displayLabel: labels[index],
             fullLabel: episodeFullLabel(widget.episodes[index]),
             vip: widget.episodes[index].vip,
             current: index == widget.currentIndex,
@@ -801,8 +804,9 @@ class _TelevisionEpisodeDialogState extends State<TelevisionEpisodeDialog> {
         autofocus: widget.episodes.isEmpty,
         onPressed: () => Navigator.pop(context),
       ),
-    ],
-  );
+      ],
+    );
+  }
 }
 
 class TelevisionPlaybackSetting {

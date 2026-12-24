@@ -79,11 +79,13 @@ const Map<String, String> _twPhrases = {
   '目前來源': '目前片源',
   '当前来源': '目前片源',
   '使用權限': '使用權限',
-  '番劇': '動畫連載',
-  '番剧': '動畫連載',
+  '番劇': '動漫連載',
+  '番剧': '動漫連載',
   '劇場動畫': '劇場版動畫',
-  '动漫': '動畫',
-  '動漫': '動畫',
+  // Chen 2026-12-20: 動漫 is the DTV wording everywhere; the
+  // generic phrase pass must never rewrite it to 動畫.
+  '动漫': '動漫',
+  '動漫': '動漫',
   '缓存': '快取',
   '緩存': '快取',
   '缓存目录': '快取目錄',
@@ -786,10 +788,20 @@ String uiTraditional(String value) {
 /// 依片源調整作品分類顯示名稱；不修改站源原始分類或 API 參數。
 String uiDramaCategory(String source, String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
-  if (const {'duoduo', 'kkys', 'fourkvm', 'xykk'}.contains(source) &&
-      const {'動畫', '动画', '動漫', '动漫'}.contains(compact)) {
+  // Every source (Chen 2026-12-20): the anime category displays
+  // 動漫, never 動畫. Exact names only — 日本動畫 keeps theirs;
+  // chaoliu's H動畫 family became H動漫 (Chen #2993).
+  if (const {'動畫', '动画', '動漫', '动漫', '動畫連載', '动画连载', '動漫連載', '动漫连载'}
+      .contains(compact)) {
     return '動漫';
   }
+  const hAnime = {
+    'H動畫': 'H 動漫',
+    'H有碼動畫': 'H 有碼動漫',
+    'H無碼動畫': 'H 無碼動漫',
+    'H3D動畫': 'H 3D 動漫',
+  };
+  if (hAnime.containsKey(compact)) return hAnime[compact]!;
   return uiTraditional(category);
 }
 
@@ -799,6 +811,17 @@ String uiDramaCategory(String source, String category) {
 /// back into 動畫 when the category receives keyboard/remote focus.
 String uiCatalogCategoryLabel(String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
-  if (compact == '動漫') return '動漫';
+  if (const {'動漫', '动漫', '動畫', '动画'}.contains(compact)) return '動漫';
+  const hAnime = {
+    'H動畫': 'H 動漫',
+    'H動漫': 'H 動漫',
+    'H有碼動畫': 'H 有碼動漫',
+    'H有碼動漫': 'H 有碼動漫',
+    'H無碼動畫': 'H 無碼動漫',
+    'H無碼動漫': 'H 無碼動漫',
+    'H3D動畫': 'H 3D 動漫',
+    'H3D動漫': 'H 3D 動漫',
+  };
+  if (hAnime.containsKey(compact)) return hAnime[compact]!;
   return uiTraditional(category);
 }

@@ -31,21 +31,6 @@ func TestAdultProviderRegistrationAndCategories(t *testing.T) {
 	if got := providerSourceForURL("https://missav.live/"); got != sourceMissAV {
 		t.Fatalf("current MissAV domain = %q", got)
 	}
-	if got := canonicalProviderSource("supjav"); got != sourceSupJav {
-		t.Fatalf("canonicalProviderSource(%q) = %q, want SupJav identity retained for legacy records", "supjav", got)
-	}
-	if got := providerSourceForURL("https://supjav.blog/"); got != sourceSupJav {
-		t.Fatalf("providerSourceForURL(%q) = %q, want SupJav", "https://supjav.blog/", got)
-	}
-	if got := providerSourceForURL("https://supjav.com/"); got != sourceSupJav {
-		t.Fatalf("legacy SupJav bookmark host = %q, want %q", got, sourceSupJav)
-	}
-	if got := providerSourceForURL("https://lk1.supremejav.com/"); got != sourceSupJav {
-		t.Fatalf("legacy SupJav media host = %q, want %q", got, sourceSupJav)
-	}
-	if got := (&Downloader{cfg: defaultConfig()}).providerBaseURL(sourceSupJav); got != supjavBaseURL {
-		t.Fatalf("SupJav default site changed to a legacy host: %q", got)
-	}
 	if !validNativeCategory(sourceMissAV, "") || !validAdultProviderCategory(sourceMissAV, "") ||
 		validAdultProviderCategory(sourceMissAV, "../bad") {
 		t.Fatal("MissAV category validation changed")
@@ -325,5 +310,222 @@ func TestGetHuangguoChaptersDispatchesAdultProvider(t *testing.T) {
 	if title != "madou 診斷測試作品" || len(chapters) != 1 ||
 		chapters[0].Source != sourceMadou || chapters[0].Title != "正片" {
 		t.Fatalf("madou health-check detail = %q, %#v", title, chapters)
+	}
+}
+
+// #2993: 本月熱門/中文字幕/無碼流出 showed no cards. Main
+// sections route bare (/cn/<slug>); an empty shell or error on
+// the primary shape retries /cn/genres/<slug> once.
+func TestAdultMissAVMainSectionRouteFallback(t *testing.T) {
+	for _, category := range []string{"monthly-hot", "chinese-subtitle", "uncensored-leak"} {
+		var paths []string
+		d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+			paths = append(paths, request.URL.Path)
+			if strings.Contains(request.URL.Path, "/genres/") {
+				return sourceFixtureResponse(request, 200, `<div class="thumbnail group"><a href="/cn/sone-543"><img data-src="/covers/sample.webp" alt="SAMPLE-543"></a><div class="my-2">SAMPLE-543</div></div>`), nil
+			}
+			// Primary bare route: empty shell, no cards.
+			return sourceFixtureResponse(request, 200, `<html><body>shell</body></html>`), nil
+		})
+		items, _, err := d.fetchAdultCatalog(context.Background(), sourceMissAV, 1, category, "")
+		if err != nil || len(items) != 1 {
+			t.Fatalf("%s fallback = %#v, %v (paths %v)", category, items, err, paths)
+		}
+		if len(paths) != 2 || paths[0] != "/cn/"+category || paths[1] != "/cn/genres/"+category {
+			t.Fatalf("%s paths = %v, want bare then genres", category, paths)
+		}
+	}
+	// Primary route serving cards must not pay the retry.
+	var paths []string
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		paths = append(paths, request.URL.Path)
+		return sourceFixtureResponse(request, 200, `<div class="thumbnail group"><a href="/cn/sone-543"><img data-src="/covers/sample.webp" alt="SAMPLE-543"></a><div class="my-2">SAMPLE-543</div></div>`), nil
+	})
+	items, _, err := d.fetchAdultCatalog(context.Background(), sourceMissAV, 1, "monthly-hot", "")
+	if err != nil || len(items) != 1 || len(paths) != 1 {
+		t.Fatalf("monthly-hot primary = %#v, %v (paths %v)", items, err, paths)
+	}
+}
+
+// Ranking-style rows carry small wide thumbs that cover scoring
+// rejects; candidate discovery must still find the cards.
+func TestAdultMissAVCardParserKeepsSmallThumbRows(t *testing.T) {
+	body := `<div class="rank-row"><a href="/cn/sone-543"><img src="/covers/small.jpg" width="160" height="90" alt="SAMPLE-543"></a><span>SAMPLE-543</span></div>` +
+		`<a href="/cn/chinese-subtitle"><img src="/images/flag.png" width="24" height="16">中文字幕</a>` +
+		`<a href="/cn/uncensored-leak"><img src="/images/flag.png" width="24" height="16">無碼流出</a>`
+	items := adultParseCards(body, missAVBaseURL, sourceMissAV)
+	if len(items) != 1 || items[0].SourceID != "sone-543" {
+		t.Fatalf("small-thumb rows = %#v, want only sone-543", items)
+	}
+}
+
+// Chen device report: a MissAV card surfaced the language-switcher
+// label 「簡體中文」 as its title. Language labels must never win
+// any title slot — my-2 node, anchor title, heading, image alt or
+// anchor text — and the real title behind them must be recovered.
+func TestAdultMissAVTitleRejectsLanguageLabels(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "flag alt before poster alt, no title node",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123"><img src="/images/flag.png" alt="簡體中文" width="24" height="16"><img data-src="/covers/sample.webp" alt="SAMPLE-123 真標題"></a></div>`,
+			want: "SAMPLE-123 真標題",
+		},
+		{
+			name: "empty my-2 keeps anchor title",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123" title="SAMPLE-123 真標題"><img data-src="/covers/sample.webp" alt="簡體中文"></a><div class="my-2"></div></div>`,
+			want: "SAMPLE-123 真標題",
+		},
+		{
+			name: "language my-2 falls to title anchor text",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123"><img data-src="/covers/sample.webp" alt="English"></a><div class="my-2">繁體中文</div><a href="/cn/sample-123">SAMPLE-123 真標題</a></div>`,
+			want: "SAMPLE-123 真標題",
+		},
+		{
+			name: "badge glued to anchor text is stripped",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123"><img data-src="/covers/sample.webp" alt="简体中文">簡體中文 SAMPLE-123 真標題</a></div>`,
+			want: "SAMPLE-123 真標題",
+		},
+		{
+			name: "only language labels fall back to slug",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123" title="English"><img data-src="/covers/sample.webp" alt="日本語"></a><div class="my-2">한국어</div></div>`,
+			want: "sample-123",
+		},
+		{
+			name: "real title starting with English keeps its word",
+			body: `<div class="thumbnail group"><a href="/cn/sample-123"><img data-src="/covers/sample.webp" alt="English Teacher SAMPLE-123"></a></div>`,
+			want: "English Teacher SAMPLE-123",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			items := adultParseCards(test.body, missAVBaseURL, sourceMissAV)
+			if len(items) != 1 {
+				t.Fatalf("cards = %d, want 1: %#v", len(items), items)
+			}
+			if items[0].Title != test.want {
+				t.Fatalf("title = %q, want %q", items[0].Title, test.want)
+			}
+		})
+	}
+	for _, label := range []string{"簡體中文", "繁體中文", "简体中文", "【English】", "中文", "日本語"} {
+		if got := adultTitleCandidate(label); got != "" {
+			t.Fatalf("adultTitleCandidate(%q) = %q, want rejected", label, got)
+		}
+	}
+}
+
+// Chen 2026-12-23: MissAV header 升級 VIP promo link parsed as
+// a fake work card and opened a detail page over the site
+// promo text. The promo slug/label must never card, never
+// build a detail URL, and a cached row must drop on load,
+// while real works (including titles merely containing VIP)
+// stay.
+func TestAdultMissAVUpgradeVIPPromoNeverCards(t *testing.T) {
+	body := `<div class="thumbnail group"><a href="/cn/vip"><img data-src="/covers/vip.webp" alt="升級 VIP"></a><div class="my-2">升級 VIP</div></div>
+	<div class="thumbnail group"><a href="/cn/upgrade-vip"><img data-src="/covers/vip2.webp" alt="升级VIP"></a><div class="my-2">升级VIP</div></div>
+	<div class="thumbnail group"><a href="/cn/member-page"><img data-src="/covers/vip3.webp" alt="升級 VIP"></a><div class="my-2">升級 VIP</div></div>
+	<div class="thumbnail group"><a href="/cn/sone-543"><img data-src="/covers/sample.webp" alt="SAMPLE-543"></a><div class="my-2">SAMPLE-543 VIP 特別版</div></div>`
+	items := adultParseCards(body, missAVBaseURL, sourceMissAV)
+	if len(items) != 1 || items[0].SourceID != "sone-543" {
+		t.Fatalf("MissAV cards = %#v, want only the real work", items)
+	}
+	for _, slug := range []string{"vip", "upgrade", "upgrade-vip", "premium", "membership"} {
+		if got, _ := adultSourceIDFromHref("/cn/"+slug, missAVBaseURL, sourceMissAV); got != "" {
+			t.Fatalf("promo slug %q parsed as work %q", slug, got)
+		}
+		if adultDetailURL(sourceMissAV, slug) != "" {
+			t.Fatalf("promo slug %q built a detail URL", slug)
+		}
+	}
+	for _, title := range []string{"升級 VIP", "升级VIP", "Upgrade VIP", "VIP 升級"} {
+		if !adultMissAVNonWorkTitle(title) {
+			t.Fatalf("promo title %q not rejected", title)
+		}
+	}
+	if adultMissAVNonWorkTitle("SAMPLE-543 VIP 特別版") {
+		t.Fatal("real title containing VIP rejected")
+	}
+	engine := &nativeEngine{catalogs: map[string][]nativeDrama{
+		"missav": {
+			{Source: sourceMissAV, SourceID: "vip", Title: "升級 VIP"},
+			{Source: sourceMissAV, SourceID: "member-page", Title: "升級 VIP"},
+			{Source: sourceMissAV, SourceID: "sone-543", Title: "SAMPLE-543"},
+		},
+		"missav|new": {
+			{Source: sourceMissAV, SourceID: "upgrade-vip", Title: "升级VIP"},
+		},
+	}}
+	engine.dropMissAVNonWorkRows()
+	if len(engine.catalogs["missav"]) != 1 ||
+		engine.catalogs["missav"][0].SourceID != "sone-543" ||
+		len(engine.catalogs["missav|new"]) != 0 {
+		t.Fatalf("cached promo rows survived: %#v", engine.catalogs)
+	}
+}
+
+// Chen 2026-12-23: MissAV account menu 我的影片收藏 link
+// carded as a fake work, same shape as 升級 VIP. The account
+// slug/label must never card, never build a detail URL, and a
+// cached row must drop on load, while real works (including a
+// title merely containing 我的影片收藏） and other sources'
+// rows stay.
+func TestAdultMissAVMyCollectionNeverCards(t *testing.T) {
+	body := `<div class="thumbnail group"><a href="/cn/favorites"><img data-src="/covers/fav.webp" alt="我的影片收藏"></a><div class="my-2">我的影片收藏</div></div>
+	<div class="thumbnail group"><a href="/cn/my-collection"><img data-src="/covers/fav2.webp" alt="我的视频收藏"></a><div class="my-2">我的视频收藏</div></div>
+	<div class="thumbnail group"><a href="/cn/member-page"><img data-src="/covers/fav3.webp" alt="我的影片收藏"></a><div class="my-2">我的影片收藏</div></div>
+	<div class="thumbnail group"><a href="/cn/sone-543"><img data-src="/covers/sample.webp" alt="SAMPLE-543"></a><div class="my-2">SAMPLE-543 我的影片收藏特別版</div></div>`
+	items := adultParseCards(body, missAVBaseURL, sourceMissAV)
+	if len(items) != 1 || items[0].SourceID != "sone-543" {
+		t.Fatalf("MissAV cards = %#v, want only the real work", items)
+	}
+	for _, slug := range []string{
+		"favorites", "my-favorites", "my_collection",
+		"collection", "bookmarks", "saved-videos",
+	} {
+		if got, _ := adultSourceIDFromHref("/cn/"+slug, missAVBaseURL, sourceMissAV); got != "" {
+			t.Fatalf("account slug %q parsed as work %q", slug, got)
+		}
+		if adultDetailURL(sourceMissAV, slug) != "" {
+			t.Fatalf("account slug %q built a detail URL", slug)
+		}
+	}
+	for _, title := range []string{
+		"我的影片收藏", "我的视频收藏", "影片收藏",
+		"【我的影片收藏】", "My Favorites", "My Video Collection",
+	} {
+		if !adultMissAVNonWorkTitle(title) {
+			t.Fatalf("account title %q not rejected", title)
+		}
+	}
+	for _, title := range []string{
+		"SAMPLE-543 我的影片收藏特別版", "我的影片收藏室的秘密",
+	} {
+		if adultMissAVNonWorkTitle(title) {
+			t.Fatalf("real title %q rejected", title)
+		}
+	}
+	engine := &nativeEngine{catalogs: map[string][]nativeDrama{
+		"missav": {
+			{Source: sourceMissAV, SourceID: "favorites", Title: "我的影片收藏"},
+			{Source: sourceMissAV, SourceID: "member-page", Title: "我的影片收藏"},
+			{Source: sourceMissAV, SourceID: "sone-543", Title: "SAMPLE-543 我的影片收藏特別版"},
+		},
+		"missav|release": {
+			{Source: sourceMissAV, SourceID: "my-collection", Title: "我的视频收藏"},
+		},
+		"ppp": {
+			{Source: "ppp", SourceID: "abc-123", Title: "我的影片收藏"},
+		},
+	}}
+	engine.dropMissAVNonWorkRows()
+	if len(engine.catalogs["missav"]) != 1 ||
+		engine.catalogs["missav"][0].SourceID != "sone-543" ||
+		len(engine.catalogs["missav|release"]) != 0 ||
+		len(engine.catalogs["ppp"]) != 1 {
+		t.Fatalf("cached account rows survived: %#v", engine.catalogs)
 	}
 }

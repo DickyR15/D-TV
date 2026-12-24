@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -54,6 +53,13 @@ func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) tim
 		// Single byteimg CDN with a long tail: fail fast and retry
 		// once immediately instead of holding a blank poster for 12s.
 		return 3 * time.Second
+	}
+	if nativeCoverRetrySource(source) {
+		// The compatibility matrix walks up to ~11 Referer/UA/scheme
+		// variants inside the 25s fetch budget; a 12s per-attempt
+		// budget let one hanging variant starve every later one
+		// (XMOREX/GetAV/huaduys blank posters, Chen 2026-12-21).
+		return 6 * time.Second
 	}
 	if source == sourceDuoduo {
 		parsed, err := url.Parse(strings.TrimSpace(address))
@@ -121,7 +127,8 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		nodeFailures: map[string]time.Time{},
 		nodeStreaks:  map[string]int{},
 		// Match the six-request Flutter scheduler for the first visible grid.
-		slots: make(chan struct{}, 6), limit: nativeCoverCacheBytes,
+		slots:        make(chan struct{}, 6),
+		limit:        nativeCoverCacheBytes,
 		refreshSlots: make(chan struct{}, 2),
 		repairSlots:  make(chan struct{}, nativeCoverRepairConcurrency), repairs: map[string]*nativeCoverRepair{},
 	}
@@ -150,6 +157,22 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 	cache.loadCoverRepairs()
 	cache.prune("")
 	return cache
+}
+
+// registrableDomain approximates the registrable domain (last
+// two labels, three for common multi-part public suffixes) for
+// Sec-Fetch-Site classification.
+func registrableDomain(host string) string {
+	labels := strings.Split(strings.ToLower(strings.TrimSpace(host)), ".")
+	if len(labels) <= 2 {
+		return strings.Join(labels, ".")
+	}
+	switch strings.Join(labels[len(labels)-2:], ".") {
+	case "co.uk", "org.uk", "com.tw", "com.hk", "com.cn",
+		"com.au", "co.jp", "co.kr", "com.br", "com.mx":
+		return strings.Join(labels[len(labels)-3:], ".")
+	}
+	return strings.Join(labels[len(labels)-2:], ".")
 }
 
 func nativeCoverOriginReferer(address string) string {
@@ -187,18 +210,6 @@ func nativeCoverReferer(downloader *Downloader, source, address string) string {
 			return downloader.providerBaseURL(sourceHuangguoAI) + "/"
 		}
 	}
-	if source == sourceHuangdou {
-		if parsed, err := url.Parse(address); err == nil && (strings.EqualFold(parsed.Hostname(), "tideember.cc") || strings.EqualFold(parsed.Hostname(), "xqjurgek.top")) {
-			return parsed.Scheme + "://" + parsed.Host + "/home"
-		}
-		downloader.providerMu.Lock()
-		host := downloader.providerHosts[source]
-		downloader.providerMu.Unlock()
-		if host == "" {
-			host = downloader.providerBaseURL(source)
-		}
-		return host + "/home"
-	}
 	return downloader.providerBaseURL(source) + "/"
 }
 
@@ -212,6 +223,55 @@ func nativeCoverRefererForDrama(downloader *Downloader, drama nativeDrama, addre
 	}
 	if source == sourceMissAV {
 		return strings.TrimRight(downloader.providerBaseURL(source), "/") + "/cn/"
+	}
+	if isGeneralNewSource(source) {
+		// Detail-page Referer: poster hosts may hotlink-reject a
+		// homepage-only Referer.
+		if _, sourceID, valid := splitProviderDramaID(drama.ID); valid {
+			if detail := generalNewDetailURL(source, sourceID); detail != "" {
+				return detail
+			}
+		}
+		if drama.SourceID != "" {
+			if detail := generalNewDetailURL(source, drama.SourceID); detail != "" {
+				return detail
+			}
+		}
+		return generalNewBaseURL(source) + "/"
+	}
+	if isNewRestrictedSource(source) {
+		// Detail-page Referer (XMOREX/GetAV posters invisible on
+		// Chen's device 2026-12-21): poster hosts may hotlink-
+		// reject a homepage-only Referer. The root-page Referer
+		// stays as the compatibility retry in
+		// duoduoPosterAttemptsForDrama.
+		if _, sourceID, valid := splitProviderDramaID(drama.ID); valid {
+			if detail := newSourceDetailURL(source, sourceID); detail != "" {
+				return detail
+			}
+		}
+		if drama.SourceID != "" {
+			if detail := newSourceDetailURL(source, drama.SourceID); detail != "" {
+				return detail
+			}
+		}
+		return downloader.providerBaseURL(source) + "/"
+	}
+	switch source {
+	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+		// Human-verification sources save the card's site path as
+		// the source id; that detail page is the poster Referer.
+		base := strings.TrimRight(downloader.providerBaseURL(source), "/")
+		sourceID := strings.Trim(drama.SourceID, "/")
+		if sourceID == "" {
+			if _, id, valid := splitProviderDramaID(drama.ID); valid {
+				sourceID = strings.Trim(id, "/")
+			}
+		}
+		if sourceID != "" && !strings.Contains(sourceID, "..") {
+			return base + "/" + sourceID
+		}
+		return base + "/"
 	}
 	if source == sourceDuoduo {
 		// Bilibili's CDN requires its own site Referer to avoid returning its
@@ -242,10 +302,19 @@ func nativeCoverRefererForDrama(downloader *Downloader, drama nativeDrama, addre
 type duoduoPosterAttempt struct {
 	address string
 	referer string
-	// rootRefererRetry marks the homepage-Referer compatibility group.
-	// It only runs after a 401/403 (hotlink policy) answer; timeouts,
-	// EOF and 404s cannot be fixed by changing the Referer, so the
-	// group is skipped for those failures.
+	// userAgent overrides the default cover UA for this attempt
+	// (empty keeps the default). Adult-source poster CDNs may
+	// policy-reject the default mobile UA while serving the
+	// desktop Chrome UA the catalog itself was fetched with.
+	userAgent string
+	// rootRefererRetry marks the compatibility retry group. It
+	// runs after any first-attempt failure (or cooldown skip):
+	// poster hosts also answer a disliked Referer/UA with EOF,
+	// a reset, a fake 404 or a hang, and the previous
+	// policy-answer-only gate meant those hosts never saw a
+	// single variant — every card stayed blank on Chen's device
+	// (2026-12-21) while the matrix existed. The group stays
+	// bounded by the fetch budget and per-variant cooldowns.
 	rootRefererRetry bool
 }
 
@@ -255,6 +324,97 @@ func nativeCoverAuthError(err error) bool {
 	var statusErr *nativeCoverHTTPStatusError
 	return errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == 401 || statusErr.StatusCode == 403)
+}
+
+// errNativeCoverInvalidImage marks a 200 answer whose body is not a
+// usable image (challenge HTML, hotlink notice page). Like a 403 it
+// is a policy answer a different Referer/UA may fix.
+var errNativeCoverInvalidImage = errors.New("站源未返回有效海報")
+
+func nativeCoverPolicyError(err error) bool {
+	return nativeCoverAuthError(err) ||
+		errors.Is(err, errNativeCoverInvalidImage)
+}
+
+// nativeCoverRetrySource reports whether a source's posters get the
+// compatibility retry matrix below. The 2026-12-20/21 restricted
+// batch (XMOREX/GetAV/huaduys posters all invisible on Chen's
+// device while titles loaded) previously had exactly one attempt:
+// detail-page Referer + default mobile UA, so any poster host
+// whose hotlink policy wants the homepage Referer, no Referer, an
+// https address, or the desktop UA the catalog was fetched with
+// blanked every card. Jable keeps its verified paths.
+func nativeCoverRetrySource(source string) bool {
+	if isNewRestrictedSource(source) || isGeneralNewSource(source) {
+		// General batch too (ppnix/gimyai/楓林網): their
+		// posters previously got exactly one detail-Referer
+		// attempt, so a hotlink policy wanting the homepage or
+		// no Referer blanked the grid the same way.
+		return true
+	}
+	switch canonicalProviderSource(source) {
+	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+		return true
+	}
+	return false
+}
+
+// nativeCoverAttemptsForDrama is the poster attempt list for the
+// retry-matrix sources: the historical first attempt (detail-page
+// Referer, default UA, address as harvested) unchanged, then —
+// only after a policy answer — homepage Referer, no Referer, the
+// https variant of an http address, and the adult desktop UA the
+// catalog fetch itself uses, in that order.
+func nativeCoverAttemptsForDrama(
+	address string,
+	downloader *Downloader,
+	drama nativeDrama,
+	referer string,
+) []duoduoPosterAttempt {
+	source := canonicalProviderSource(drama.Source)
+	if source == "" {
+		source = sourceFromDramaID(drama.ID)
+	}
+	rootReferer := nativeCoverReferer(downloader, source, address)
+	secure := ""
+	if parsed, err := url.Parse(strings.TrimSpace(address)); err == nil &&
+		strings.EqualFold(parsed.Scheme, "http") && validNativeCoverURL(parsed) {
+		upgraded := *parsed
+		upgraded.Scheme = "https"
+		secure = upgraded.String()
+	}
+	attempts := []duoduoPosterAttempt{{address: address, referer: referer}}
+	seen := map[string]bool{address + "\x00" + referer + "\x00": true}
+	add := func(candidate, candidateReferer, candidateUA string) {
+		if candidate == "" {
+			return
+		}
+		key := candidate + "\x00" + candidateReferer + "\x00" + candidateUA
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		attempts = append(attempts, duoduoPosterAttempt{
+			address: candidate, referer: candidateReferer,
+			userAgent: candidateUA, rootRefererRetry: true,
+		})
+	}
+	// Most-likely-served first: homepage/no Referer, then the
+	// desktop UA the catalog itself was fetched with, then the
+	// https upgrade of an http address. The fetch budget is
+	// finite, so ordering decides which variants actually run.
+	add(address, rootReferer, "")
+	add(address, "", "")
+	add(address, rootReferer, adultUserAgent)
+	add(address, "", adultUserAgent)
+	add(address, referer, adultUserAgent)
+	add(secure, rootReferer, "")
+	add(secure, "", "")
+	add(secure, referer, "")
+	add(secure, rootReferer, adultUserAgent)
+	add(secure, "", adultUserAgent)
+	add(secure, referer, adultUserAgent)
+	return attempts
 }
 
 // recordDuoduoPosterAttempt captures origin-vs-edge latency without writing
@@ -489,6 +649,7 @@ func (cache *nativeCoverCache) downloadDuoduoPosterPair(
 			)
 			data, requestErr := cache.downloadAttempt(
 				attemptCtx, attempt.address, attempt.referer, source, "provider",
+				attempt.userAgent,
 			)
 			attemptCancel()
 			cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, requestErr)
@@ -643,12 +804,14 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 		if source == sourceDuoduo {
 			attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
 		}
+		if nativeCoverRetrySource(source) {
+			attempts = nativeCoverAttemptsForDrama(drama.Cover, cache.downloader, drama, referer)
+		}
 		for _, attempt := range attempts {
 			cache.clearCoverFailure(attempt.address, attempt.referer)
 		}
 	}
-	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer))
-	key := hex.EncodeToString(digest[:])
+	key := nativeCoverCacheDigest(source, drama.Cover, referer)
 	path := filepath.Join(cache.directory, key+".img")
 	cache.mu.Lock()
 	fallback := ""
@@ -724,9 +887,10 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			err = queueCtx.Err()
 		}
 	}
+	slots := cache.slots
 	if err == nil {
 		select {
-		case cache.slots <- struct{}{}:
+		case slots <- struct{}{}:
 			// Duoduo image mirrors can spend a long time on dead hosts or Referer
 			// retries. Bound the initial poster path so the repair pipeline can start
 			// sooner; other providers retain the existing 25-second budget.
@@ -735,6 +899,11 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			attempts := []duoduoPosterAttempt{{address: drama.Cover, referer: referer}}
 			if coverSource == sourceDuoduo {
 				attempts = duoduoPosterAttemptsForDrama(drama.Cover, cache.downloader, drama)
+			}
+			if nativeCoverRetrySource(coverSource) {
+				attempts = nativeCoverAttemptsForDrama(
+					drama.Cover, cache.downloader, drama, referer,
+				)
 			}
 			if isManifestPresetSource(coverSource) && referer != "" {
 				// kkys/fourkvm cover CDNs may hotlink-reject the site
@@ -745,26 +914,56 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 				})
 			}
 			startIndex := 0
+			nodeFailureAddress := ""
+			var nodeFailureErr error
 			if coverSource == sourceDuoduo {
 				data, startIndex, err = cache.downloadDuoduoPosterPair(ctx, drama, attempts)
 			}
 			if startIndex == 0 || err != nil {
-				sawAuthError := nativeCoverAuthError(err)
+				sawAuthError := nativeCoverPolicyError(err)
+				// Retry-matrix sources: any first failure — or a
+				// cooldown skip of the first attempt, which the
+				// persisted failure cache from a previous build
+				// produces for every card — must still let the
+				// Referer/UA variants run. The old policy-only
+				// gate read the generic cooldown error as "not a
+				// policy answer" and skipped the whole matrix.
+				sawFailure := err != nil
 				for index := startIndex; index < len(attempts); index++ {
 					if ctx.Err() != nil {
 						err = ctx.Err()
 						break
 					}
 					attempt := attempts[index]
-					if attempt.rootRefererRetry && !sawAuthError {
+					if attempt.rootRefererRetry && !sawAuthError &&
+						!(nativeCoverRetrySource(coverSource) && sawFailure) {
 						continue
 					}
-					if cache.coverNodeOnCooldown(attempt.address) {
+					// The retry matrix's variants must run even
+					// when the node is cooling: one card walking
+					// its variants used to cool the whole poster
+					// host (each variant counted as a node
+					// failure), after which every other card
+					// skipped every variant — the matrix blanked
+					// the grid it was meant to save (XMOREX/GetAV
+					// posters, Chen 2026-12-21). Node cooldown
+					// still skips the first attempt of a fresh
+					// card; variants are bounded by the fetch
+					// budget and per-URL cooldowns.
+					if !attempt.rootRefererRetry &&
+						cache.coverNodeOnCooldown(attempt.address) {
 						err = errors.New("海報節點暫時冷卻，略過重複請求")
+						sawFailure = true
 						continue
 					}
-					if cache.coverOnCooldown(attempt.address, attempt.referer) {
+					// A deliberate policy retry in this same load
+					// must not be skipped by the failure cooldown
+					// the first attempt just recorded under the
+					// same address+Referer (the UA variant).
+					if !attempt.rootRefererRetry &&
+						cache.coverOnCooldown(attempt.address, attempt.referer) {
 						err = errors.New("海報網址暫時冷卻，略過重複請求")
+						sawFailure = true
 						continue
 					}
 					cacheClass := ""
@@ -784,6 +983,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 						)
 						data, err = cache.downloadAttempt(
 							attemptCtx, attempt.address, attempt.referer, coverSource, cacheClass,
+							attempt.userAgent,
 						)
 						attemptCancel()
 						cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, err)
@@ -796,16 +996,24 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 						cache.clearCoverNodeFailure(attempt.address)
 						break
 					}
-					if nativeCoverAuthError(err) {
+					if nativeCoverPolicyError(err) {
 						sawAuthError = true
 					}
+					sawFailure = true
 					if !(coverSource == sourceHongguo && nativeCoverTransientError(err)) {
 						// A transient Hongguo failure must not cool this
 						// URL for 90s; the UI auto-retry re-requests it.
 						cache.noteCoverFailure(attempt.address, attempt.referer, err)
 					}
-					cache.noteCoverNodeFailure(attempt.address, err)
+					// One node-failure note per fetch, not per
+					// variant (see the cooldown skip above).
+					nodeFailureAddress = attempt.address
+					nodeFailureErr = err
 				}
+			}
+
+			if err != nil && nodeFailureErr != nil {
+				cache.noteCoverNodeFailure(nodeFailureAddress, nodeFailureErr)
 			}
 
 			// Provider-detail alternatives are checked once by load() -> repair().
@@ -813,7 +1021,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			// catalogue poster fails; that used to add one full network round trip
 			// before the actual fallback pipeline could even start.
 
-			<-cache.slots
+			<-slots
 		case <-queueCtx.Done():
 			err = queueCtx.Err()
 		}
@@ -846,24 +1054,85 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 	delete(cache.pending, key)
 	close(call.done)
 	if err != nil {
-		cache.downloader.recordDiagnostic(diagnosticEvent{Event: "cover_failed", Source: drama.Source, DramaID: drama.ID, Message: err.Error()})
+		// Host + status only (never the full poster URL), so a device
+		// log can tell "no poster URL parsed" (catalog.covers) apart
+		// from "poster URL rejected" and by which host/status.
+		host := ""
+		if parsed, parseErr := url.Parse(strings.TrimSpace(drama.Cover)); parseErr == nil {
+			host = strings.ToLower(parsed.Hostname())
+		}
+		status := 0
+		var statusErr *nativeCoverHTTPStatusError
+		if errors.As(err, &statusErr) {
+			status = statusErr.StatusCode
+		}
+		cache.downloader.recordDiagnostic(diagnosticEvent{
+			Level: "warn", Event: "cover_failed", Source: drama.Source,
+			DramaID: drama.ID, Host: host, HTTPStatus: status,
+			Message: err.Error(),
+		})
 	}
 }
 
-func (cache *nativeCoverCache) download(ctx context.Context, address, referer, source string) ([]byte, error) {
+func (cache *nativeCoverCache) download(ctx context.Context, address, referer, source string, userAgentOverride ...string) ([]byte, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(context.WithValue(attemptCtx, nativeCoverNetworkKey{}, true), http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("User-Agent", userAgent)
+	agent := userAgent
+	if len(userAgentOverride) > 0 && userAgentOverride[0] != "" {
+		agent = userAgentOverride[0]
+	}
+	request.Header.Set("User-Agent", agent)
 	if referer != "" {
 		request.Header.Set("Referer", referer)
 	}
 	request.Header.Set("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
+	// Human-verification batch (GetAV/huaduys/…): posters served
+	// from the site's own domain sit behind the same Cloudflare
+	// wall as the catalog. The cover download never carried the
+	// user-passed session, so every Referer/UA variant was
+	// challenged and all posters stayed blank (Chen 2026-12-21).
+	// applyVerificationSession only injects for that source's
+	// allowlisted hosts and only while the session is fresh;
+	// Jable poster paths are untouched.
+	switch canonicalProviderSource(source) {
+	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO,
+		sourcePPNix, sourceGimyAI:
+		if cache.downloader != nil {
+			applyVerificationSession(request, cache.downloader.cfg.dataDir, source)
+		}
+	}
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
+	if nativeCoverRetrySource(source) {
+		// Browser-shaped image request: the catalog itself was
+		// fetched with a desktop Chrome UA + Accept-Language,
+		// while poster downloads went out with neither language
+		// nor client hints — hotlink policies that compare the
+		// two blanked every card (XMOREX/GetAV, Chen 2026-12-21).
+		request.Header.Set("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
+		site := "cross-site"
+		if referer != "" {
+			if ref, refErr := url.Parse(referer); refErr == nil &&
+				strings.EqualFold(ref.Hostname(), request.URL.Hostname()) {
+				site = "same-origin"
+			} else if refErr == nil && ref.Hostname() != "" &&
+				registrableDomain(ref.Hostname()) ==
+					registrableDomain(request.URL.Hostname()) {
+				site = "same-site"
+			}
+		}
+		request.Header.Set("Sec-Fetch-Site", site)
+		if strings.Contains(agent, "Chrome/") {
+			request.Header.Set("Sec-Ch-Ua",
+				`"Chromium";v="131", "Google Chrome";v="131", "Not_A Brand";v="24"`)
+			request.Header.Set("Sec-Ch-Ua-Mobile", "?0")
+			request.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
+		}
+	}
 	client := *cache.downloader.client
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !validNativeCoverURL(request.URL) {
@@ -923,37 +1192,113 @@ func nativeValidateDuoduoProviderPoster(data []byte) error {
 		if format == "" && nativeIsCoverImage(data) {
 			return nil
 		}
-		return fmt.Errorf("多多追劇海報尺寸檢查失敗：%w", err)
+		return fmt.Errorf("多多影視海報尺寸檢查失敗：%w", err)
 	}
 	if config.Width < nativeDuoduoPosterMinimumWidth ||
 		config.Height < nativeDuoduoPosterMinimumHeight {
 		return fmt.Errorf(
-			"多多追劇海報尺寸過小（%dx%d），疑似防盜鏈佔位圖",
+			"多多影視海報尺寸過小（%dx%d），疑似防盜鏈佔位圖",
 			config.Width, config.Height,
 		)
 	}
 	return nil
 }
 
+// nativeMaplePlaceholderPoster reports the site's own no-poster
+// artwork: a 100x140 near-white icon PNG (1677 bytes) hosted on
+// the poster CDN itself (Chen 2026-12-22 《來自遠方》 detail
+// poster was this icon, bound to the right detail id but not a
+// real poster). URL heuristics cannot see it; only the bytes
+// can. Scoped to maple and to tiny near-white thumbnails so a
+// real small poster with actual artwork survives. Rejecting it
+// lets the cover pipeline fall through to detail/external
+// repair instead of caching the icon for 30 days.
+func nativeMaplePlaceholderPoster(data []byte) bool {
+	if len(data) == 0 || len(data) > 4096 {
+		return false
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 ||
+		config.Width > 120 || config.Height > 168 {
+		return false
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	// The icon is entirely bright neutral gray (background
+	// 242, glyph 224, verified on the live file); real artwork
+	// at this size carries colour or dark pixels.
+	bounds := img.Bounds()
+	total, brightGray := 0, 0
+	for y := bounds.Min.Y; y < bounds.Max.Y; y += 2 {
+		for x := bounds.Min.X; x < bounds.Max.X; x += 2 {
+			r, g, b, _ := img.At(x, y).RGBA()
+			r, g, b = r>>8, g>>8, b>>8
+			total++
+			hi, lo := r, r
+			if g > hi {
+				hi = g
+			}
+			if b > hi {
+				hi = b
+			}
+			if g < lo {
+				lo = g
+			}
+			if b < lo {
+				lo = b
+			}
+			if lo >= 200 && hi-lo <= 8 {
+				brightGray++
+			}
+		}
+	}
+	return total > 0 && brightGray*100 >= total*98
+}
+
 func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
-	if source != sourceDuoduo || cacheClass != "provider" {
+	// Retry-matrix sources too: a tiny anti-hotlink placeholder
+	// cached by an older build must be evicted on first read in a
+	// fresh process instead of being served for the 30-day TTL.
+	if !(source == sourceDuoduo && cacheClass == "provider") &&
+		!nativeCoverRetrySource(source) {
 		return true
 	}
 	data, err := os.ReadFile(path)
-	return err == nil && nativeValidateDuoduoProviderPoster(data) == nil
+	if err != nil || nativeValidateDuoduoProviderPoster(data) != nil {
+		return false
+	}
+	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
+		return false
+	}
+	return true
 }
 
 func (cache *nativeCoverCache) downloadAttempt(
 	ctx context.Context,
 	address, referer, source, cacheClass string,
+	userAgentOverride ...string,
 ) ([]byte, error) {
-	data, err := cache.download(ctx, address, referer, source)
+	data, err := cache.download(ctx, address, referer, source, userAgentOverride...)
 	if err != nil {
 		return nil, err
 	}
 	if source == sourceDuoduo && cacheClass == "provider" {
 		if err := nativeValidateDuoduoProviderPoster(data); err != nil {
 			return nil, err
+		}
+	}
+	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
+		return nil, fmt.Errorf("%w：楓林網海報為站方佔位圖", errNativeCoverInvalidImage)
+	}
+	if nativeCoverRetrySource(source) {
+		// A tiny valid-image anti-hotlink placeholder must not
+		// count as success: it was cached for 30 days and the
+		// retry matrix never ran again. Rejecting it as an
+		// invalid image keeps the variants walking.
+		if err := nativeValidateDuoduoProviderPoster(data); err != nil {
+			return nil, fmt.Errorf("%w：%v", errNativeCoverInvalidImage, err)
 		}
 	}
 	return data, nil
@@ -989,57 +1334,9 @@ func nativeCoverResponseComplete(response *http.Response) bool {
 		start == 0 && total > 0 && end >= 0 && end+1 == total
 }
 
-// Huangdou posters are AES-ECB encrypted with no padding, as declared
-// by the public guoapp-modules/huangdou module (coverDecrypt). The key
-// is written inline like the existing CBC cover keys below.
-const huangdouCoverECBKeyHex = "35323532303266393134396530363164"
-
-// huangdouCoverECBDecrypt probe-decrypts the first 256 bytes and only
-// decrypts the whole body when the probe carries an image signature,
-// so a plain or differently-encoded body is never mangled.
-func huangdouCoverECBDecrypt(data []byte) ([]byte, bool) {
-	if len(data) == 0 || len(data)%aes.BlockSize != 0 {
-		return nil, false
-	}
-	key, err := hex.DecodeString(huangdouCoverECBKeyHex)
-	if err != nil {
-		return nil, false
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, false
-	}
-	probe := data
-	if len(probe) > 256 {
-		probe = probe[:256]
-	}
-	probePlain := make([]byte, len(probe))
-	for offset := 0; offset < len(probe); offset += aes.BlockSize {
-		block.Decrypt(probePlain[offset:], probe[offset:])
-	}
-	if !nativeIsCoverImage(probePlain) {
-		return nil, false
-	}
-	plain := make([]byte, len(data))
-	for offset := 0; offset < len(data); offset += aes.BlockSize {
-		block.Decrypt(plain[offset:], data[offset:])
-	}
-	// Padding is "none"; a zero-padded tail is not part of the image.
-	plain = bytes.TrimRight(plain, "\x00")
-	if !nativeIsCoverImage(plain) {
-		return nil, false
-	}
-	return plain, true
-}
-
 func nativeDecodeCover(data []byte, source ...string) []byte {
 	if nativeIsCoverImage(data) {
 		return data
-	}
-	if len(source) > 0 && source[0] == sourceHuangdou {
-		if plain, ok := huangdouCoverECBDecrypt(data); ok {
-			return plain
-		}
 	}
 	// Some poster CDNs return a gzip-wrapped image body while still labelling
 	// it as image/jpeg or image/png. Go only transparently decompresses HTTP
@@ -1089,7 +1386,7 @@ func nativeDecodeCover(data []byte, source ...string) []byte {
 
 func nativeValidateCoverImage(data []byte) error {
 	if !nativeIsCoverImage(data) {
-		return errors.New("站源未返回有效海報")
+		return errNativeCoverInvalidImage
 	}
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -1098,18 +1395,18 @@ func nativeValidateCoverImage(data []byte) error {
 		if format == "" {
 			return nil
 		}
-		return fmt.Errorf("海報影像標頭解碼失敗：%w", err)
+		return fmt.Errorf("%w：海報影像標頭解碼失敗：%w", errNativeCoverInvalidImage, err)
 	}
 	if config.Width <= 0 || config.Height <= 0 ||
 		config.Width > 8192 || config.Height > 8192 ||
 		int64(config.Width)*int64(config.Height) > 20_000_000 {
-		return errors.New("海報影像尺寸無效")
+		return fmt.Errorf("%w：海報影像尺寸無效", errNativeCoverInvalidImage)
 	}
 	if _, format, err = image.Decode(bytes.NewReader(data)); err != nil {
 		if format == "" {
 			return nil
 		}
-		return fmt.Errorf("海報影像解碼失敗：%w", err)
+		return fmt.Errorf("%w：海報影像解碼失敗：%w", errNativeCoverInvalidImage, err)
 	}
 	return nil
 }

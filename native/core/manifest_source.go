@@ -26,19 +26,28 @@ const (
 	sourceKKYS     = "kkys"
 	sourceJisu     = "jisuzhuiju"
 	sourceXYKK     = "xykk"
+	sourceNunuyy   = "nunuyy"
 	fourkvmBaseURL = "https://www.4kvm.net"
 	kkysBaseURL    = "https://www.kkys20.com"
 	xykkBaseURL    = "https://xykk.tv"
+	nunuyyBaseURL  = "https://nnyy.in"
 	// guipian retired 2026-12-17: site serves empty shell pages.
 	guipianBaseURL = "https://guipianwu.com"
 	// jisuzhuiju retired 2026-12-18: TLS completes, then empty reply /
 	// no HTTP response on multiple networks; playback unverifiable.
 	jisuBaseURL = "https://www.jisuzhuiju.com"
+	// ddys/4kcz retired 2026-12-20 at Chen's direction (deleted, not
+	// repaired further); identity/base URL retained only so saved
+	// favorites/history resolve to the formal retired error.
+	sourceDDYS  = "ddys"
+	ddysBaseURL = "https://ddys.io"
+	sourceCZ    = "4kcz"
+	czBaseURL   = "https://www.4kcz.com"
 )
 
 func isManifestPresetSource(source string) bool {
 	switch source {
-	case sourceKKYS, sourceFourKVM, sourceXYKK:
+	case sourceKKYS, sourceFourKVM, sourceXYKK, sourceNunuyy:
 		return true
 	}
 	return false
@@ -52,6 +61,8 @@ func manifestSourceName(source string) string {
 		return "可可影視"
 	case sourceXYKK:
 		return "小鴨看看"
+	case sourceNunuyy:
+		return "努努影院"
 	}
 	return source
 }
@@ -69,6 +80,8 @@ func manifestSiteHost(source, host string) bool {
 		}
 	case sourceXYKK:
 		return host == "xykk.tv" || host == "www.xykk.tv"
+	case sourceNunuyy:
+		return host == "nnyy.in" || host == "www.nnyy.in"
 	}
 	return false
 }
@@ -199,7 +212,7 @@ func normalizeManifestCategory(source, category string) string {
 		if source == sourceKKYS {
 			return "連續劇"
 		}
-		if source == sourceFourKVM || source == sourceXYKK {
+		if source == sourceFourKVM || source == sourceXYKK || source == sourceNunuyy {
 			return "電視劇"
 		}
 	}
@@ -259,6 +272,8 @@ func manifestFilterKeys(source string) map[string]bool {
 		return map[string]bool{"areas": true, "types": true, "years": true, "tags": true, "sort": true}
 	case sourceXYKK:
 		return map[string]bool{"area": true, "sort": true, "year": true}
+	case sourceNunuyy:
+		return map[string]bool{"sort": true, "genre": true, "country": true, "year": true}
 	}
 	return nil
 }
@@ -494,6 +509,32 @@ func (d *Downloader) manifestFiltersOnce(ctx context.Context, source, category s
 	return groups, nil
 }
 
+// manifestSiteCastTag reads the preset detail contract's optional
+// cast list ([{name: …}] or bare strings) into the shared 主演 tag.
+func manifestSiteCastTag(rawDrama map[string]any) string {
+	rows, _ := rawDrama["cast"].([]any)
+	var names []string
+	for _, row := range rows {
+		switch typed := row.(type) {
+		case map[string]any:
+			// Candidate 努努影院 lists directors in the same cast
+			// array with role 导演； only actors belong in 主演.
+			if role, _ := typed["role"].(string); role == "导演" ||
+				role == "導演" || role == "director" {
+				continue
+			}
+			if name, _ := typed["name"].(string); name != "" {
+				names = append(names, name)
+			} else if name, _ := typed["actor"].(string); name != "" {
+				names = append(names, name)
+			}
+		case string:
+			names = append(names, typed)
+		}
+	}
+	return siteCastTag(names)
+}
+
 func (d *Downloader) fetchManifestDetail(ctx context.Context, source, sourceID string) (Drama, []Chapter, error) {
 	reply, err := d.invokeManifestPreset(ctx, source, "detail", []any{sourceID})
 	if err != nil {
@@ -506,6 +547,24 @@ func (d *Downloader) fetchManifestDetail(ctx context.Context, source, sourceID s
 	drama.ID = providerDramaID(source, sourceID)
 	drama.Source = source
 	drama.SourceID = sourceID
+	// The preset detail contract carries site 主演 names in
+	// drama.cast （可可 演員列 / 4K 資訊格主演 / 小鴨 detail__cast-line),
+	// but Drama has no cast field, so the names were dropped on
+	// unmarshal and the site-cast fallback never saw them (Chen
+	// 2026-12-21 逐站主演檢查）. Fold them into the shared 主演 tag
+	// unless the module already supplied one.
+	if tag := manifestSiteCastTag(rawDrama); tag != "" {
+		hasCastTag := false
+		for _, existing := range drama.Tags {
+			if strings.HasPrefix(strings.TrimSpace(existing), "主演") {
+				hasCastTag = true
+				break
+			}
+		}
+		if !hasCastTag {
+			drama.Tags = append(drama.Tags, tag)
+		}
+	}
 	drama.CategoryName = normalizeManifestCategory(source, drama.CategoryName)
 	drama.Category = normalizeManifestCategory(source, drama.Category)
 	if drama.ChannelName == "" {

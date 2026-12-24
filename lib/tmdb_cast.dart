@@ -21,8 +21,8 @@ class TmdbCastMember {
   final String profileUrl;
 
   factory TmdbCastMember.fromJson(Map<String, dynamic> json) => TmdbCastMember(
-    name: (json['name'] as String? ?? '').trim(),
-    character: (json['character'] as String? ?? '').trim(),
+    name: cleanCastName(json['name'] as String? ?? ''),
+    character: cleanCastName(json['character'] as String? ?? ''),
     profileUrl: tmdbAvatarUrl(json['profileUrl'] as String? ?? ''),
   );
 }
@@ -37,6 +37,10 @@ bool tmdbCastEligibleSource(String source) => const {
   'fourkvm',
   'kkys',
   'xykk',
+  'nunuyy',
+  'ppnix',
+  'gimyai',
+  'maple',
 }.contains(source);
 
 /// Allowlist for avatar URLs: only the TMDB image CDN and Douban's
@@ -63,11 +67,23 @@ class CastResult {
   static const empty = CastResult([], '');
 }
 
+/// Strips label punctuation and whitespace clinging to the edges of a
+/// cast name (Chen 2026-12-21: 楓林網 site cast showed ": 郭麒麟"
+/// because the 主演 tag's colon rode into the first name). Interior
+/// characters (hyphens, apostrophes, middle dots in transliterated
+/// names) are untouched. Applied on every cast path: TMDB/Douban
+/// JSON, site tags, and the retained cast cache.
+String cleanCastName(String value) => value
+    .trim()
+    .replaceAll(RegExp(r'^[\s:：;；,，、/／|·•\-—_~～]+'), '')
+    .replaceAll(RegExp(r'[\s:：;；,，、/／|·•\-—_~～]+$'), '')
+    .trim();
+
 /// Surname-initial shown in the circular placeholder avatar: the first
 /// character of the name (姓氏首字 for Chinese names), upper-cased for
 /// Latin names. Empty names show a neutral placeholder.
 String castInitial(String name) {
-  final trimmed = name.trim();
+  final trimmed = cleanCastName(name);
   if (trimmed.isEmpty) return '?';
   final first = String.fromCharCode(trimmed.runes.first);
   return first.toUpperCase();
@@ -106,9 +122,8 @@ class TmdbCastRow extends StatelessWidget {
             children: [
               Text(
                 '主演陣容',
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(width: 8),
               Text(
@@ -224,6 +239,38 @@ class _CastAvatar extends StatelessWidget {
   }
 }
 
+/// Left-column detail tags with a cast list that duplicates
+/// the 主演 tag removed (Chen 2026-12-23 愛看機器人： the
+/// actor list chip repeated the 主演： chip below it).
+/// Cross-source: any non-主演 tag whose separator-split names
+/// mostly overlap the 主演 names is the same list again; the
+/// 主演 tag itself (and the cast row) stays untouched.
+List<String> detailVisibleTags(List<String> tags) {
+  bool isCastTag(String tag) {
+    final trimmed = tag.trim();
+    return trimmed.startsWith('主演') ||
+        trimmed.startsWith('演员') ||
+        trimmed.startsWith('演員');
+  }
+
+  final castNames = siteActorsFromTags(tags).map((m) => m.name).toSet();
+  if (castNames.length < 2) return tags;
+  return [
+    for (final tag in tags)
+      if (isCastTag(tag) || !_tagDuplicatesCast(tag, castNames)) tag,
+  ];
+}
+
+bool _tagDuplicatesCast(String tag, Set<String> castNames) {
+  final parts = tag
+      .split(RegExp(r'[/／,，、;；|]'))
+      .map(cleanCastName)
+      .where((part) => part.isNotEmpty)
+      .toList();
+  if (parts.length < 2) return false;
+  final overlap = parts.where(castNames.contains).length;
+  return overlap >= 2 && overlap * 2 >= parts.length;
+}
 
 /// Immediate site-supplied 主演 names parsed from drama tags, shown
 /// with initial avatars while TMDB/Douban lookup is still running.
@@ -239,16 +286,25 @@ List<TmdbCastMember> siteActorsFromTags(List<String> tags) {
       }
     }
     if (rest == null) continue;
-    for (final part in rest.split(RegExp(r'[/／,，、;；]'))) {
-      for (final name in part.trim().split(RegExp(r'\s+'))) {
-        final value = name.trim();
-        if (value.isEmpty || seen.contains(value) || value.runes.length > 12) {
-          continue;
-        }
-        seen.add(value);
-        items.add(TmdbCastMember(name: value));
-        if (items.length >= 12) return items;
+    // Punctuation-separated lists keep spaces inside a name
+    // (ppnix foreign casts "James Stewart / Kim Novak");
+    // whitespace splitting shredded them. Only a separator-free
+    // list （韓小圈 legacy) splits on whitespace. Mirrors
+    // splitSiteCastNames in the native core.
+    final chunk = cleanCastName(rest);
+    var parts = chunk.split(RegExp(r'[/／,，、;；|]'));
+    if (parts.length <= 1) parts = chunk.split(RegExp(r'\s+'));
+    for (final part in parts) {
+      final value = cleanCastName(part);
+      if (value.isEmpty ||
+          seen.contains(value) ||
+          value.runes.length > 40 ||
+          const {'未知', '內詳', '内详', '暫無', '暂无'}.contains(value)) {
+        continue;
       }
+      seen.add(value);
+      items.add(TmdbCastMember(name: value));
+      if (items.length >= 12) return items;
     }
   }
   return items;
@@ -269,9 +325,8 @@ class TmdbCastSkeleton extends StatelessWidget {
         children: [
           Text(
             '主演陣容',
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 10),
           SizedBox(

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -67,8 +68,9 @@ func (cache *nativeCoverCache) cachedPrimaryCoverPath(drama nativeDrama) (string
 		source = sourceFromDramaID(drama.ID)
 	}
 	referer := nativeCoverRefererForDrama(cache.downloader, drama, drama.Cover)
-	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer))
-	return cache.cachedCoverPath(hex.EncodeToString(digest[:]), source, "provider")
+	return cache.cachedCoverPath(
+		nativeCoverCacheDigest(source, drama.Cover, referer),
+		source, "provider")
 }
 
 func (cache *nativeCoverCache) cachedAlternativeCoverPath(
@@ -92,8 +94,9 @@ func (cache *nativeCoverCache) cachedAlternativeCoverPath(
 		}
 		referer = nativeCoverFallbackReferer(cache.downloader, drama, address)
 	}
-	digest := sha256.Sum256([]byte(source + "\x00" + cacheClass + "\x00" + address + "\x00" + referer))
-	return cache.cachedCoverPath(hex.EncodeToString(digest[:]), source, cacheClass)
+	return cache.cachedCoverPath(
+		nativeCoverCacheDigest(source, cacheClass, address, referer),
+		source, cacheClass)
 }
 
 // load keeps a strict source-preference order:
@@ -110,6 +113,40 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 		if entry, ok := nativeVerifiedOfficialPosterEntry(drama); ok && entry.preferred {
 			preferredOfficialOverride = entry.overrideProvider
 		}
+	}
+	// A cached site logo / placeholder (123AV og:image) is not a
+	// poster: treat it as absent so the real catalog/detail artwork
+	// or repair wins, and never serve the logo from cache as cover.
+	if providerCoverLooksLikePlaceholder(drama.Cover) {
+		drama.Cover = ""
+	}
+	if providerCoverLooksLikePlaceholder(drama.FallbackCover) {
+		drama.FallbackCover = ""
+	}
+	if providerCoverLooksLikePlaceholder(drama.ProviderFallbackCover) {
+		drama.ProviderFallbackCover = ""
+	}
+	keptCandidates := drama.CoverCandidates[:0]
+	for _, candidate := range drama.CoverCandidates {
+		if !providerCoverLooksLikePlaceholder(candidate) {
+			keptCandidates = append(keptCandidates, candidate)
+		}
+	}
+	drama.CoverCandidates = keptCandidates
+	// XMOREX/GetAV/5lxtv strict poster identity (#2986/#2993):
+	// a persisted fallback/repair address must never outrank
+	// or replace the
+	// fresh catalog poster — the shared ad creative (XMOREX)
+	// and the previous category's poster (GetAV) survived
+	// exactly there, served from cache before the new primary
+	// was even tried, until a manual force refresh. Only the
+	// card's own cover/candidates, then a freshly derived
+	// detail repair (XMOREX/5lxtv og:image / GetAV candidates),
+	// may display; no external title-matched artwork either.
+	strictPoster := nativeStrictPosterSource(drama)
+	if strictPoster {
+		drama.FallbackCover = ""
+		drama.ProviderFallbackCover = ""
 	}
 	primaryAddress := strings.TrimSpace(drama.Cover)
 
@@ -340,7 +377,12 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 
 	// Refresh provider metadata only when no previously validated local poster
 	// can be reused. This still refreshes expired or unavailable fallback URLs.
-	providerAddress, repairedExternal, repairErr := cache.repair(ctx, drama, force, true)
+	// Strict sources re-derive repair every time: the repair
+	// cache is keyed by work id alone, so a previous
+	// category's derived address must not answer for the new
+	// catalog row. The derived image file itself still hits
+	// the address-keyed cover cache.
+	providerAddress, repairedExternal, repairErr := cache.repair(ctx, drama, force || strictPoster, !strictPoster)
 	if providerAddress != "" && providerAddress != primaryAddress {
 		path, err := cache.loadAlternativeAddress(
 			ctx, drama, providerAddress,
@@ -369,7 +411,7 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 	}
 
 	if force && repairErr == nil {
-		providerAddress, repairedExternal, repairErr = cache.repair(ctx, drama, true, true)
+		providerAddress, repairedExternal, repairErr = cache.repair(ctx, drama, true, !strictPoster)
 		if providerAddress != "" && providerAddress != primaryAddress {
 			path, err := cache.loadAlternativeAddress(
 				ctx, drama, providerAddress,
@@ -501,14 +543,40 @@ func (cache *nativeCoverCache) loadCoverRepairs() {
 	if err != nil || len(body) == 0 || len(body) > nativeCoverRepairCacheMaxBytes {
 		return
 	}
-	var saved map[string]nativeCoverRepairRecord
-	if json.Unmarshal(body, &saved) != nil {
+	// Current format wraps records with the cache epoch; the
+	// bare-map format predates it (epoch 0). Repair addresses
+	// are keyed by work id alone with no title/cover binding,
+	// so an address derived by an older parser must not answer
+	// for the current card: audited sources' records drop on
+	// an epoch advance (strict adult sources never restore at
+	// all, below; Jable records are untouched).
+	var disk struct {
+		Epoch   int                                `json:"epoch"`
+		Records map[string]nativeCoverRepairRecord `json:"records"`
+	}
+	saved := map[string]nativeCoverRepairRecord(nil)
+	epoch := 0
+	if json.Unmarshal(body, &disk) == nil && disk.Records != nil {
+		saved, epoch = disk.Records, disk.Epoch
+	} else if json.Unmarshal(body, &saved) != nil {
 		return
 	}
 	now := time.Now()
 	for id, record := range saved {
 		if id == "" || len(id) > 256 || len(cache.repairs) >= nativeCoverRepairCacheEntries {
 			continue
+		}
+		if nativeStrictPosterID(id) {
+			// Strict poster sources never restore a saved
+			// repair address (#2986 stale ad/old-category
+			// artwork); bound artwork is re-derived.
+			continue
+		}
+		if epoch < nativeCatalogCacheEpoch {
+			if source, _, found := strings.Cut(id, ":"); found &&
+				nativeCacheEpochPurgeSource(source) {
+				continue
+			}
 		}
 		// Addresses stay useful while their cached image can live;
 		// a bare failure cooldown is only worth its retry window.
@@ -559,6 +627,9 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 		if repair == nil || repair.retryAt.IsZero() || id == "" || len(id) > 256 {
 			continue
 		}
+		if nativeStrictPosterID(id) {
+			continue
+		}
 		if repair.retryAt.Before(now.Add(-nativeCoverTTL)) {
 			continue
 		}
@@ -578,7 +649,10 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 		_ = os.Remove(path)
 		return
 	}
-	body, err := json.Marshal(records)
+	body, err := json.Marshal(struct {
+		Epoch   int                                `json:"epoch"`
+		Records map[string]nativeCoverRepairRecord `json:"records"`
+	}{Epoch: nativeCatalogCacheEpoch, Records: records})
 	if err != nil || len(body) > nativeCoverRepairCacheMaxBytes {
 		return
 	}
@@ -588,14 +662,66 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 	_ = nativeDownloadWrite(path, body)
 }
 
+// nativeStrictPosterSource reports sources whose poster must
+// be bound to the current card/detail only (XMOREX/GetAV/
+// 5lxtv rule generalized 2026-12-22 to every adult restricted
+// source except device-verified Jable, plus gimyai after its
+// poster->wrong-work splice): persisted fallback/repair
+// artwork and external matches are never served (#2986).
+func nativeStrictPosterSource(drama nativeDrama) bool {
+	source := canonicalProviderSource(drama.Source)
+	if source == "" {
+		source = sourceFromDramaID(drama.ID)
+	}
+	return nativePosterBoundSource(source)
+}
+
+func nativeStrictPosterID(id string) bool {
+	source, _, found := strings.Cut(id, ":")
+	return found && nativePosterBoundSource(source)
+}
+
+// nativeCoverCacheDigest keys a cached cover image file. The
+// audited sources include the cache epoch so an image file
+// downloaded under an older parser/binding (shared rail or
+// ad artwork served at a poster URL, TTL 30 days) is never
+// served again after an epoch bump; every other source —
+// Jable included — keeps its exact previous key.
+func nativeCoverCacheDigest(source string, parts ...string) string {
+	prefix := source
+	if nativeCacheEpochPurgeSource(source) {
+		prefix = source + "\x00epoch" +
+			strconv.Itoa(nativeCatalogCacheEpoch)
+	}
+	digest := sha256.Sum256([]byte(
+		strings.Join(append([]string{prefix}, parts...), "\x00")))
+	return hex.EncodeToString(digest[:])
+}
+
 func (cache *nativeCoverCache) cachedRepair(id string) (string, string) {
+	if nativeStrictPosterID(id) {
+		// A repair address saved by an earlier build/process
+		// may be the shared ad creative or the previous
+		// category's poster; it is never reused. repair()
+		// re-derives bound artwork in-process when needed.
+		return "", ""
+	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	repair := cache.repairs[id]
 	if repair == nil || repair.retryAt.IsZero() {
 		return "", ""
 	}
-	return repair.providerAddress, repair.address
+	// Repairs saved by older builds may hold the site logo; it must
+	// not be reused as the poster.
+	providerAddress, address := repair.providerAddress, repair.address
+	if providerCoverLooksLikePlaceholder(providerAddress) {
+		providerAddress = ""
+	}
+	if providerCoverLooksLikePlaceholder(address) {
+		address = ""
+	}
+	return providerAddress, address
 }
 
 func nativeCoverFallbackReferer(downloader *Downloader, drama nativeDrama, address string) string {
@@ -660,8 +786,7 @@ func (cache *nativeCoverCache) loadAlternativeAddress(
 	if referer == "" {
 		referer = nativeCoverRefererForDrama(cache.downloader, drama, address)
 	}
-	digest := sha256.Sum256([]byte(source + "\x00" + cacheClass + "\x00" + address + "\x00" + referer))
-	key := hex.EncodeToString(digest[:])
+	key := nativeCoverCacheDigest(source, cacheClass, address, referer)
 	path := filepathJoinCover(cache.directory, key+".img")
 
 	cache.mu.Lock()
@@ -760,8 +885,19 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 	if source == sourceDuoduo && cacheClass == "provider" {
 		attempts = duoduoPosterAttemptsForDrama(address, cache.downloader, drama)
 	}
+	// Provider-class alternatives (catalog cover candidates,
+	// detail posters) of the restricted batch get the same
+	// policy-retry matrix as the primary poster; external
+	// artwork keeps its own trusted Referer only.
+	if cacheClass == "provider" && nativeCoverRetrySource(source) {
+		attempts = nativeCoverAttemptsForDrama(address, cache.downloader, drama, referer)
+	}
 	startIndex := 0
 	sawAuthError := false
+	// Same matrix gate as the primary path: any failure or
+	// cooldown skip lets the Referer/UA variants run for
+	// retry-matrix sources (see app_covers.go fetch).
+	sawFailure := false
 	if source == sourceDuoduo && cacheClass == "provider" {
 		if force {
 			for _, attempt := range attempts {
@@ -770,7 +906,8 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			}
 		}
 		data, startIndex, downloadErr = cache.downloadDuoduoPosterPair(requestCtx, drama, attempts)
-		sawAuthError = nativeCoverAuthError(downloadErr)
+		sawAuthError = nativeCoverPolicyError(downloadErr)
+		sawFailure = downloadErr != nil
 	}
 	if startIndex == 0 || downloadErr != nil {
 		for index := startIndex; index < len(attempts); index++ {
@@ -779,7 +916,8 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 				break
 			}
 			attempt := attempts[index]
-			if attempt.rootRefererRetry && !sawAuthError {
+			if attempt.rootRefererRetry && !sawAuthError &&
+				!(nativeCoverRetrySource(source) && sawFailure) {
 				continue
 			}
 			if force {
@@ -787,10 +925,13 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			}
 			if !force && cache.coverNodeOnCooldown(attempt.address) {
 				downloadErr = errors.New("海報節點暫時冷卻，略過重複請求")
+				sawFailure = true
 				continue
 			}
-			if !force && cache.coverOnCooldown(attempt.address, attempt.referer) {
+			if !force && !attempt.rootRefererRetry &&
+				cache.coverOnCooldown(attempt.address, attempt.referer) {
 				downloadErr = errors.New("海報網址暫時冷卻，略過重複請求")
+				sawFailure = true
 				continue
 			}
 			started := time.Now()
@@ -799,6 +940,7 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			)
 			data, downloadErr = cache.downloadAttempt(
 				attemptCtx, attempt.address, attempt.referer, source, cacheClass,
+				attempt.userAgent,
 			)
 			attemptCancel()
 			cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, downloadErr)
@@ -807,9 +949,10 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 				cache.clearCoverNodeFailure(attempt.address)
 				break
 			}
-			if nativeCoverAuthError(downloadErr) {
+			if nativeCoverPolicyError(downloadErr) {
 				sawAuthError = true
 			}
+			sawFailure = true
 			cache.noteCoverFailure(attempt.address, attempt.referer, downloadErr)
 			cache.noteCoverNodeFailure(attempt.address, downloadErr)
 		}
@@ -1055,36 +1198,46 @@ func nativeMergeCoverRepairMetadata(drama, cached nativeDrama) nativeDrama {
 }
 
 func (engine *nativeEngine) loadCover(ctx context.Context, drama nativeDrama, force bool) (map[string]any, error) {
+	// XMOREX: never refill cover/candidates from the persisted
+	// catalog/detail cache (#2985) — a deliberately emptied
+	// (unprovable/shared) poster would resurrect the pre-fix
+	// wrong artwork, and stale candidates resurface on primary
+	// failure. Detail repair re-derives bound artwork instead.
+	xmorexStrict := nativeStrictPosterSource(drama)
 	engine.mu.Lock()
 	for _, cached := range engine.catalogs[drama.Source] {
 		if cached.ID != drama.ID {
 			continue
 		}
 		drama = nativeMergeCoverRepairMetadata(drama, cached)
-		if drama.Cover == "" {
-			drama.Cover = cached.Cover
+		if !xmorexStrict {
+			if drama.Cover == "" {
+				drama.Cover = cached.Cover
+			}
+			if drama.ProviderFallbackCover == "" {
+				drama.ProviderFallbackCover = cached.ProviderFallbackCover
+			}
+			if drama.FallbackCover == "" {
+				drama.FallbackCover = cached.FallbackCover
+			}
+			drama.CoverCandidates = nativeUniqueCoverAddresses(append(drama.CoverCandidates, cached.CoverCandidates...)...)
 		}
-		if drama.ProviderFallbackCover == "" {
-			drama.ProviderFallbackCover = cached.ProviderFallbackCover
-		}
-		if drama.FallbackCover == "" {
-			drama.FallbackCover = cached.FallbackCover
-		}
-		drama.CoverCandidates = nativeUniqueCoverAddresses(append(drama.CoverCandidates, cached.CoverCandidates...)...)
 		break
 	}
 	if cached, ok := engine.detailCache[drama.ID]; ok {
 		drama = nativeMergeCoverRepairMetadata(drama, cached.Drama)
-		if drama.Cover == "" {
-			drama.Cover = cached.Drama.Cover
+		if !xmorexStrict {
+			if drama.Cover == "" {
+				drama.Cover = cached.Drama.Cover
+			}
+			if drama.ProviderFallbackCover == "" {
+				drama.ProviderFallbackCover = cached.Drama.ProviderFallbackCover
+			}
+			if drama.FallbackCover == "" {
+				drama.FallbackCover = cached.Drama.FallbackCover
+			}
+			drama.CoverCandidates = nativeUniqueCoverAddresses(append(drama.CoverCandidates, cached.Drama.CoverCandidates...)...)
 		}
-		if drama.ProviderFallbackCover == "" {
-			drama.ProviderFallbackCover = cached.Drama.ProviderFallbackCover
-		}
-		if drama.FallbackCover == "" {
-			drama.FallbackCover = cached.Drama.FallbackCover
-		}
-		drama.CoverCandidates = nativeUniqueCoverAddresses(append(drama.CoverCandidates, cached.Drama.CoverCandidates...)...)
 	}
 	engine.mu.Unlock()
 
@@ -1119,7 +1272,7 @@ func (engine *nativeEngine) loadCover(ctx context.Context, drama nativeDrama, fo
 // Provider-native detail artwork is kept separately so it always outranks an
 // external database match while leaving the original catalogue URL untouched.
 func (engine *nativeEngine) saveProviderFallbackCover(id, address string) {
-	if strings.TrimSpace(address) == "" {
+	if strings.TrimSpace(address) == "" || providerCoverLooksLikePlaceholder(address) {
 		return
 	}
 	engine.mu.Lock()
@@ -1147,7 +1300,7 @@ func (engine *nativeEngine) saveProviderFallbackCover(id, address string) {
 // External matches are cached independently from both catalogue and provider
 // detail artwork. A refreshed upstream poster can therefore regain priority.
 func (engine *nativeEngine) saveFallbackCover(id, address string) {
-	if strings.TrimSpace(address) == "" {
+	if strings.TrimSpace(address) == "" || providerCoverLooksLikePlaceholder(address) {
 		return
 	}
 	engine.mu.Lock()

@@ -26,7 +26,6 @@ type Config struct {
 	InsecureTLS      bool
 	HuangguoAIURL    string
 	HuangguoVideoURL string
-	HuangdouURL      string
 	HongguoURL       string
 	HuangjuURL       string
 	HuangjuAPIURL    string
@@ -46,47 +45,51 @@ type Config struct {
 }
 
 type Downloader struct {
-	rankings                      rankingCache
-	cfg                           Config
-	client                        *http.Client
-	streamClient                  *http.Client
-	streamHostMu                  sync.Mutex
-	streamHostFailures            map[string]nativeStreamHostFailureState
-	huangdouDetails               map[string]huangdouDetailEntry
-	huangdouDetailPending         map[string]*huangdouDetailCall
-	providerMu                    sync.Mutex
-	providerHosts                 map[string]string
-	providerHealthMu              sync.Mutex
-	providerHealth                map[string]providerEndpointHealth
-	huangguoEdgeMu                sync.Mutex
-	huangguoEdgeSession           *huangguoEdgeSession
-	limiter                       *requestLimiter
-	proxyRouter                   *proxyRouter
-	hongguoOnce                   sync.Once
-	hongguo                       *hongguoAppClient
-	hongguoSDKOnce                sync.Once
-	hongguoSDKSession             hongguoSDKClientSession
-	huangjuOnce                   sync.Once
-	huangju                       *huangjuAPIClient
-	yeguoOnce                     sync.Once
-	yeguo                         *yeguoAPIClient
-	dsdCatalog                    dsdCatalogState
-	diagnostics                   *diagnosticLog
-	apiMu                         sync.Mutex
-	apiBase                       string
-	apiFailures                   map[string]time.Time
-	legacyOnce                    sync.Once
-	legacy                        *legacyAPIClient
-	previewMu                     sync.Mutex
-	previewSessions               map[string]*huangguoPreviewSession
-	compatibilityMu               sync.RWMutex
-	compatibilityRefreshMu        sync.Mutex
-	compatibilityRefreshOnce      sync.Once
-	compatibilityManifest         *providerCompatibilityManifest
-	compatibilityLastFetch        time.Time
-	compatibilityLastError        string
-	compatibilityOrigin           string
-	compatibilityStartupVerified  atomic.Bool
+	rankings                     rankingCache
+	cfg                          Config
+	client                       *http.Client
+	streamClient                 *http.Client
+	streamHostMu                 sync.Mutex
+	streamHostFailures           map[string]nativeStreamHostFailureState
+	providerMu                   sync.Mutex
+	providerHosts                map[string]string
+	duoduoSignMu                 sync.Mutex
+	duoduoSign                   string
+	duoduoSignRefreshMu          sync.Mutex
+	duoduoSignRefreshAt          time.Time
+	providerHealthMu             sync.Mutex
+	providerHealth               map[string]providerEndpointHealth
+	huangguoEdgeMu               sync.Mutex
+	huangguoEdgeSession          *huangguoEdgeSession
+	limiter                      *requestLimiter
+	proxyRouter                  *proxyRouter
+	hongguoOnce                  sync.Once
+	hongguo                      *hongguoAppClient
+	hongguoSDKOnce               sync.Once
+	hongguoSDKSession            hongguoSDKClientSession
+	huangjuOnce                  sync.Once
+	huangju                      *huangjuAPIClient
+	yeguoOnce                    sync.Once
+	yeguo                        *yeguoAPIClient
+	jinguoOnce                   sync.Once
+	jinguo                       *jinguoAPIClient
+	dsdCatalog                   dsdCatalogState
+	diagnostics                  *diagnosticLog
+	apiMu                        sync.Mutex
+	apiBase                      string
+	apiFailures                  map[string]time.Time
+	legacyOnce                   sync.Once
+	legacy                       *legacyAPIClient
+	previewMu                    sync.Mutex
+	previewSessions              map[string]*huangguoPreviewSession
+	compatibilityMu              sync.RWMutex
+	compatibilityRefreshMu       sync.Mutex
+	compatibilityRefreshOnce     sync.Once
+	compatibilityManifest        *providerCompatibilityManifest
+	compatibilityLastFetch       time.Time
+	compatibilityLastError       string
+	compatibilityOrigin          string
+	compatibilityStartupVerified atomic.Bool
 	// stripAdsDisabled is set from the playback preference on every
 	// resolve/preload/handoff/cast request; the zero value keeps the
 	// default (stripping enabled) before the first request arrives.
@@ -132,6 +135,7 @@ type nativeDrama struct {
 	Tags                  []string `json:"tags,omitempty"`
 	ReleaseStatus         string   `json:"releaseStatus,omitempty"`
 	Badge                 string   `json:"badge,omitempty"`
+	DurationSec           int      `json:"durationSec,omitempty"`
 }
 
 type nativeInput struct {
@@ -176,6 +180,8 @@ type nativeInput struct {
 	StartMS                     int64                   `json:"startMs"`
 	Force                       bool                    `json:"force"`
 	CacheOnly                   bool                    `json:"cacheOnly"`
+	VerificationCookie          string                  `json:"verificationCookie"`
+	VerificationUserAgent       string                  `json:"verificationUserAgent"`
 }
 
 type nativeCatalogResult struct {
@@ -417,6 +423,10 @@ func nativeNormalize(drama Drama) nativeDrama {
 			episodes = count
 		}
 	}
+	durationSec := 0
+	if value, err := strconv.Atoi(nativeText(drama.Duration)); err == nil && value > 0 && value <= 604800 {
+		durationSec = value
+	}
 	onlineDate := providerReleaseDate(drama.OnlineDate)
 	if onlineDate == "" {
 		onlineDate = strings.TrimSpace(drama.OnlineDate)
@@ -426,11 +436,11 @@ func nativeNormalize(drama Drama) nativeDrama {
 		SeriesSeasonNumber: drama.SeriesSeasonNumber,
 		SeriesSeasonUnit:   strings.TrimSpace(drama.SeriesSeasonUnit),
 		DoubanID:           strings.TrimSpace(drama.DoubanID), IMDbID: duoduoNormalizeIMDbID(drama.IMDbID), Title: drama.DisplayTitle(),
-		Description: firstNonEmpty(drama.Desc, drama.Intro), Cover: cover, CoverCandidates: candidates, Episodes: episodes,
+		Description: cleanNewSourceDescription(firstNonEmpty(drama.Desc, drama.Intro)), Cover: cover, CoverCandidates: candidates, Episodes: episodes,
 		EpisodesVerified: drama.EpisodesVerified || episodes > 0,
 		Category:         nativeDramaCategory(drama), VIP: drama.VIP,
 		Heat: drama.Heat, Views: drama.Views, Score: strings.TrimSpace(drama.Score), OnlineDate: onlineDate,
-		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge}
+		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge, DurationSec: durationSec}
 }
 
 func nativeDramaCategory(drama Drama) string {
@@ -714,6 +724,20 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.saveResourceSettings(input.Settings)
 	case "testResourceConnection":
 		return engine.testResourceConnection(ctx)
+	case "setVerificationSession":
+		if err := engine.saveVerificationSession(input.Source, input.VerificationCookie, input.VerificationUserAgent); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"saved": true}, nil
+	case "verificationProbe":
+		return engine.verificationProbe(ctx, input.Source)
+	case "verificationStatus":
+		return engine.verificationStatus(input.Source)
+	case "clearVerificationSession":
+		if err := engine.clearVerificationSession(input.Source); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"cleared": true}, nil
 	case "clearSourceCache":
 		return map[string]bool{"cleared": true}, engine.clearSourceCache()
 	case "deleteAllData":
@@ -795,6 +819,54 @@ func nativeDispatch(input nativeInput) (any, error) {
 		if source == sourceDuoduo {
 			return map[string]any{"items": duoduoFilterGroups()}, nil
 		}
+		if source == sourceXMOREX || source == sourceSex8zy ||
+			source == sourceAV123 || source == sourceRou ||
+			source == sourceShise {
+			// XMOREX 素人/無碼 and sex8zy zone subcategories for
+			// the 排序與篩選 panel (Chen 2026-12-21), plus
+			// 123AV 業餘/無碼 subcategories and rou site sort
+			// (audit B 2026-12-22); they are never chips or
+			// work cards.
+			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
+				return nil, errors.New("內容分類無效")
+			}
+			category := strings.TrimSpace(input.Category)
+			groups := newSourceFilterGroups(source, category)
+			if source == sourceShise &&
+				!shiseSubcategoriesHarvested() &&
+				engine.downloader != nil {
+				// The panel shows Chen's seed list either way;
+				// read the navigation once so seed picks have
+				// their real same-name paths harvested before
+				// one is chosen. A failed read keeps the seed
+				// panel and local sort sheet usable, and the
+				// catalog load retries the harvest formally.
+				_, _ = engine.downloader.fetchShiseCategories(ctx)
+				groups = newSourceFilterGroups(source, category)
+			}
+			return map[string]any{"items": groups}, nil
+		}
+		if isRestrictedFilterSource(source) {
+			// Older restricted sources (MissAV/ppp/madou/帝果）
+			// and restricted short drama （野果/劇果） panel
+			// groups (Chen 2026-12-22): subcategories, type/
+			// region, studio, filter dimensions and sort.
+			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
+				return nil, errors.New("內容分類無效")
+			}
+			groups, err := engine.restrictedFilterGroups(ctx, source)
+			return map[string]any{"items": groups}, err
+		}
+		if isGeneralNewSource(source) {
+			// gimyai 類型/地區/年份/排序 groups for the
+			// 排序與篩選 panel (Chen 2026-12-21); ppnix offers
+			// none natively (WebView catalog).
+			if !validNativeCategory(source, strings.TrimSpace(input.Category)) {
+				return nil, errors.New("內容分類無效")
+			}
+			return map[string]any{"items": generalNewFilterGroups(
+				source, strings.TrimSpace(input.Category))}, nil
+		}
 		if !isManifestPresetSource(source) {
 			return map[string]any{"items": []catalogFilterGroup{}}, nil
 		}
@@ -854,6 +926,9 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	if !isHuangguoProviderSource(source) {
 		return nativeCatalogResult{}, errors.New("請選擇有效的片源")
 	}
+	if retiredCatalogSource(source) {
+		return nativeCatalogResult{}, retiredSourceError(source)
+	}
 	category := strings.TrimSpace(input.Category)
 	if !validNativeCategory(source, category) {
 		return nativeCatalogResult{}, errors.New("內容分類無效")
@@ -873,7 +948,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		switch duoduoSort {
 		case "hits", "time", "score", "year":
 		default:
-			return nativeCatalogResult{}, errors.New("多多追劇排序選項無效")
+			return nativeCatalogResult{}, errors.New("多多影視排序選項無效")
 		}
 	}
 	// Manifest preset sources (kkys/fourkvm) take the module's own
@@ -891,6 +966,41 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			return nativeCatalogResult{}, errors.New(manifestSourceName(source) + "篩選選項無效")
 		}
 	}
+	newSourceFilters := map[string]string{}
+	if (source == sourceXMOREX || source == sourceSex8zy ||
+		source == sourceAV123 || source == sourceRou ||
+		source == sourceShise) && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				newSourceFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validNewSourceFilters(source, newSourceFilters) {
+			return nativeCatalogResult{}, errors.New(newSourceName(source) + "篩選選項無效")
+		}
+	}
+	generalFilters := map[string]string{}
+	if isGeneralNewSource(source) && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				generalFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validGeneralNewFilters(source, generalFilters) {
+			return nativeCatalogResult{}, errors.New(generalNewName(source) + "篩選選項無效")
+		}
+	}
+	restrictedFilters := map[string]string{}
+	if isRestrictedFilterSource(source) && query == "" {
+		for key, value := range input.Filters {
+			if strings.TrimSpace(value) != "" {
+				restrictedFilters[key] = strings.TrimSpace(value)
+			}
+		}
+		if !validRestrictedFilters(source, restrictedFilters) {
+			return nativeCatalogResult{}, errors.New("排序與篩選選項無效")
+		}
+	}
 	duoduoFilters := map[string]string{}
 	if source == sourceDuoduo && query == "" {
 		for key, value := range input.Filters {
@@ -899,12 +1009,13 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			}
 		}
 		if !validDuoduoFilters(duoduoFilters) {
-			return nativeCatalogResult{}, errors.New("多多追劇篩選選項無效")
+			return nativeCatalogResult{}, errors.New("多多影視篩選選項無效")
 		}
 	}
 	bypassUnsortedDuoduoCache :=
 		source == sourceDuoduo && query == "" && (duoduoSort != "hits" || len(duoduoFilters) > 0) ||
-			len(manifestFilters) > 0
+			len(manifestFilters) > 0 || len(generalFilters) > 0 ||
+			len(newSourceFilters) > 0 || len(restrictedFilters) > 0
 	if query == "" && !bypassUnsortedDuoduoCache {
 		if retried, err := engine.retryCatalogSave(); retried {
 			cached := engine.nativeCached(cacheKey)
@@ -1031,8 +1142,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceMissAV || source == sourceSupJav || source == sourcePPP || source == sourceMadou || source == source91Porna) {
-		items, more, err := d.fetchAdultCatalog(ctx, source, page, "", query)
+	if query != "" && (source == sourceJable || isGeneralNewSource(source)) {
+		items, more, err := d.fetchBlockedSourceCatalog(ctx, source, page, "", query)
 		if err != nil {
 			return result, err
 		}
@@ -1042,12 +1153,32 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && (source == sourceYeguo || source == sourceDSD) {
+	if query != "" && (source == sourceMissAV || source == sourcePPP || source == sourceMadou || isNewRestrictedSource(source)) {
+		var items []Drama
+		var more bool
+		var err error
+		if isNewRestrictedSource(source) {
+			items, more, err = d.fetchNewSourceCatalog(ctx, source, page, "", query)
+		} else {
+			items, more, err = d.fetchAdultCatalog(ctx, source, page, "", query)
+		}
+		if err != nil {
+			return result, err
+		}
+		for _, drama := range items {
+			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		result.HasMore = more
+		return result, nil
+	}
+	if query != "" && (source == sourceYeguo || source == sourceDSD || source == sourceJinguo) {
 		var items []Drama
 		var more bool
 		var err error
 		if source == sourceYeguo {
 			items, more, err = d.fetchYeguoCatalogPage(ctx, page, "", query)
+		} else if source == sourceJinguo {
+			items, more, err = d.fetchJinguoCatalogPage(ctx, page, "", query)
 		} else {
 			items, more, err = d.fetchDSDCatalogPage(ctx, page, "", query)
 		}
@@ -1119,45 +1250,49 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		// the error surfaces formally (stale cache paints first in the
 		// UI). The website history continuation above only runs after
 		// the App cursor is exhausted, as in 1.0.7.
-	case sourceHuangdou:
-		client := newHuangdouAPIClient(d)
-		var decoded any
-		err = client.call(ctx, "/drama/list", map[string]any{"page": strconv.Itoa(page), "page_size": "30"}, &decoded)
-		if err == nil {
-			rows := huangdouList(decoded)
-			for _, row := range rows {
-				if drama := huangdouDramaFromMap(row); drama.ID != "" {
-					items = append(items, drama)
-				}
-			}
-			result.HasMore = len(rows) >= 30
-		}
 	case sourceHuangguoAI:
-		items, result.HasMore, err = d.fetchHuangguoAICatalogPage(ctx, page, category)
+		items, result.HasMore, err = d.fetchHuangguoAICatalogPageFiltered(ctx, page, category, restrictedFilters)
 	case sourceHuangju:
-		items, result.HasMore, err = d.fetchHuangjuCatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchHuangjuCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
 	case sourceYeguo:
-		items, result.HasMore, err = d.fetchYeguoCatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchYeguoCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
+	case sourceJinguo:
+		items, result.HasMore, err = d.fetchJinguoCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
 	case sourceDSD:
-		items, result.HasMore, err = d.fetchDSDCatalogPage(ctx, page, category, "")
+		items, result.HasMore, err = d.fetchDSDCatalogPageFiltered(ctx, page, category, "", restrictedFilters)
 	case sourceDuoduo:
 		items, result.HasMore, err = d.fetchDuoduoCatalogFiltered(ctx, page, category, "", duoduoFilters, duoduoSort)
 	case sourceHanxiaoquan:
 		items, result.HasMore, err = d.fetchHanxiaoquanCatalogPage(ctx, page, category, "")
 	case sourceHeitao:
 		items, result.HasMore, err = d.fetchHeitaoCatalogPage(ctx, page, category, "")
-	case sourceFourKVM, sourceKKYS, sourceXYKK:
+	case sourceFourKVM, sourceKKYS, sourceXYKK, sourceNunuyy:
 		items, result.HasMore, err = d.fetchManifestCatalog(ctx, source, page, category, "", manifestFilters)
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
-		items, result.HasMore, err = d.fetchAdultCatalog(ctx, source, page, category, "")
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
+		items, result.HasMore, err = d.fetchNewSourceCatalogFiltered(ctx, source, page, category, "", newSourceFilters)
+	case sourceMissAV, sourcePPP, sourceMadou:
+		items, result.HasMore, err = d.fetchAdultCatalogFiltered(ctx, source, page, category, "", restrictedFilters)
 	case sourceIkanBot:
 		items, result.HasMore, err = d.fetchIkanbotCatalogPage(ctx, page, category, "")
+	case sourceJable:
+		items, result.HasMore, err = d.fetchBlockedSourceCatalog(ctx, source, page, category, "")
+	case sourcePPNix, sourceGimyAI, sourceMaple:
+		items, result.HasMore, err = d.fetchGeneralNewCatalog(ctx, source, page, category, "", generalFilters)
 	case sourceChaoliu:
 		items, result.HasMore, err = d.fetchChaoliuCatalogPage(ctx, page, category, "")
 	case sourceHuangguoVideo:
 		address := fmt.Sprintf("%s/videos?page=%d", d.providerBaseURL(source), page)
 		if category != "" {
 			address += "&category=" + url.QueryEscape(category)
+		}
+		// Harvested Sort/Tags selections reload through the
+		// site's own query keys (validated in
+		// validRestrictedFilters; device-pending behind the
+		// site's 403 wall).
+		for _, entry := range huangguoVideoFilterKeys {
+			if value := restrictedFilters[entry.key]; value != "" {
+				address += "&" + entry.key + "=" + url.QueryEscape(value)
+			}
 		}
 		var body string
 		body, err = d.fetchProviderText(ctx, address, d.providerBaseURL(source)+"/")
@@ -1169,9 +1304,32 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		items, result.HasMore, err = d.fetchLegacyCatalogCategoryPage(ctx, page, category)
 	}
 	if err != nil && len(items) == 0 {
+		// Remote-listing update failure (Chen #2993, generalized
+		// 2026-12-22): show the last
+		// complete listing with the failure as a retryable
+		// warning instead of an empty error screen. Only the
+		// unfiltered chip listing has a saved complete catalog
+		// under this key; a filtered fetch must not be answered
+		// with the unfiltered listing spliced in its place.
+		if nativeRemoteListingSource(source) && query == "" &&
+			len(generalFilters) == 0 && len(newSourceFilters) == 0 &&
+			len(restrictedFilters) == 0 && ctx.Err() == nil {
+			if cached, ok := engine.gimyLastCatalog(
+				cacheKey, publicError(err).Error()); ok {
+				return cached, nil
+			}
+		}
 		return result, err
 	}
-	if len(items) == 0 && page == 1 && source != sourceHuangju && source != sourceYeguo && source != sourceDSD && source != sourceDuoduo && source != sourceHanxiaoquan && source != sourceHeitao {
+	if len(items) == 0 && page == 1 && source != sourceHuangju && source != sourceYeguo && source != sourceJinguo && source != sourceDSD && source != sourceDuoduo && source != sourceHanxiaoquan && source != sourceHeitao {
+		if nativeRemoteListingSource(source) && query == "" &&
+			len(generalFilters) == 0 && len(newSourceFilters) == 0 &&
+			len(restrictedFilters) == 0 && ctx.Err() == nil {
+			if cached, ok := engine.gimyLastCatalog(
+				cacheKey, "片源尚未提供劇集，請稍後重新整理"); ok {
+				return cached, nil
+			}
+		}
 		return result, errors.New("片源尚未提供劇集，請稍後重新整理")
 	}
 	if err != nil {
@@ -1212,6 +1370,16 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		delete(engine.detailCache, drama.ID)
 		hasCached = false
 	}
+	if hasCached && source == sourceGimyAI &&
+		!gimyTitlesMatch(drama.Title, cached.Drama.Title) {
+		// A cached detail naming another work than the card
+		// that opened it (spliced card identity, Chen:
+		// 《快樂老家第二季》 poster -> 《東張西望》粵語） must
+		// never serve; drop it and re-parse below, where the
+		// fresh detail is identity-checked the same way.
+		delete(engine.detailCache, drama.ID)
+		hasCached = false
+	}
 	if hasCached && now.Before(cached.ExpiresAt) {
 		cachedDrama := mergeNativeDrama(cached.Drama, drama)
 		chapters := append([]Chapter(nil), cached.Chapters...)
@@ -1240,6 +1408,8 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchHuangjuDetail(ctx, sourceID)
 	case sourceYeguo:
 		raw, chapters, err = engine.downloader.fetchYeguoDetail(ctx, sourceID)
+	case sourceJinguo:
+		raw, chapters, err = engine.downloader.fetchJinguoDetail(ctx, sourceID)
 	case sourceDSD:
 		raw, chapters, err = engine.downloader.fetchDSDDetail(ctx, sourceID)
 	case sourceDuoduo:
@@ -1254,12 +1424,18 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw, chapters, err = engine.downloader.fetchHeitaoDetailWithFallback(
 			ctx, sourceID, lookupSourceID, drama.Title,
 		)
-	case sourceFourKVM, sourceKKYS, sourceXYKK:
+	case sourceFourKVM, sourceKKYS, sourceXYKK, sourceNunuyy:
 		raw, chapters, err = engine.downloader.fetchManifestDetail(ctx, source, sourceID)
-	case sourceMissAV, sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise, source5lxtv:
+		raw, chapters, err = engine.downloader.fetchNewSourceDetail(ctx, source, sourceID)
+	case sourceMissAV, sourcePPP, sourceMadou:
 		raw, chapters, err = engine.downloader.fetchAdultDetail(ctx, source, sourceID)
 	case sourceIkanBot:
 		raw, chapters, err = engine.downloader.fetchIkanbotDetail(ctx, sourceID)
+	case sourcePPNix, sourceGimyAI, sourceMaple:
+		raw, chapters, err = engine.downloader.fetchGeneralNewDetail(ctx, source, sourceID)
+	case sourceJable:
+		raw, chapters, err = engine.downloader.fetchJableDetail(ctx, sourceID)
 	default:
 		title, chapters, err = engine.downloader.GetHuangguoChapters(ctx, source, sourceID)
 	}
@@ -1305,6 +1481,14 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	if len(chapters) == 0 {
 		return nil, errors.New("该剧暂时没有可播放的分集")
 	}
+	if source == sourceGimyAI && !gimyTitlesMatch(drama.Title, raw.Title) {
+		// Card identity spliced upstream (cache/catalog): the
+		// detail page is a different work than the poster that
+		// was tapped. Fail formally for a catalog refresh
+		// instead of displaying (and persisting) the wrong
+		// work under this card.
+		return nil, errors.New("作品身分不一致，請重新整理目錄後重試")
+	}
 	if title != "" && title != "短剧" {
 		drama.Title = title
 	}
@@ -1323,14 +1507,6 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		raw := engine.downloader.hongguoCachedDrama(Drama{ID: drama.ID, Title: drama.Title, Source: source})
 		drama = mergeNativeDrama(drama, nativeNormalize(raw))
 	}
-	if source == sourceHuangdou {
-		if row, err := engine.downloader.huangdouDetail(ctx, sourceID); err == nil {
-			fresh := nativeNormalize(huangdouDramaFromMap(row))
-			if fresh.ID == drama.ID {
-				drama = mergeNativeDrama(drama, fresh)
-			}
-		}
-	}
 	resolvedSourceID := sourceID
 	if source == sourceHeitao && webProviderNumericID.MatchString(strings.TrimSpace(raw.SourceID)) {
 		resolvedSourceID = strings.TrimSpace(raw.SourceID)
@@ -1341,7 +1517,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 			drama.Episodes = episodeCount
 		}
 	}
-	if source == sourceHuangju || source == sourceYeguo {
+	if source == sourceHuangju || source == sourceYeguo || source == sourceJinguo {
 		drama.Episodes = max(drama.Episodes, nativeNormalize(raw).Episodes)
 	}
 	warning := ""

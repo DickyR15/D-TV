@@ -61,7 +61,7 @@ func TestNativeCategoryDiscoveryUsesSourceLinks(t *testing.T) {
 	if len(categories) != 2 || categories[0].ID != "2" || categories[0].Name != "合成分类甲" || categories[1].ID != "5" {
 		t.Fatal("category discovery included unrelated navigation", categories)
 	}
-	for _, source := range []string{sourceHongguo, sourceHuangdou, sourceHuangguoAI, sourceHuangguoVideo, sourceCloudFront, sourceDuoduo} {
+	for _, source := range []string{sourceHongguo, sourceHuangju, sourceHuangguoAI, sourceHuangguoVideo, sourceCloudFront, sourceDuoduo} {
 		if validNativeCategory(source, "../other|source") {
 			t.Fatal("invalid category entered a cache namespace")
 		}
@@ -118,13 +118,13 @@ func TestHongguoCategoriesUseCurrentBuiltInList(t *testing.T) {
 	}
 }
 
-func TestRetiredHeitaoSupJavCatalogAndCategoriesFailFormally(t *testing.T) {
+func TestRetiredSourcesCatalogAndCategoriesFailFormally(t *testing.T) {
 	requests := 0
 	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
 		requests++
 		return nil, errors.New("retired source must not reach the network")
 	})
-	for _, source := range []string{sourceHeitao, sourceSupJav} {
+	for _, source := range []string{sourceHeitao, sourceGuipian, sourceJisu, sourceDDYS, sourceCZ, sourceJuchangTV, sourceKubo, source91Porna, sourceHuangdou} {
 		if validNativeCategory(source, "") {
 			t.Fatalf("%s category still valid", source)
 		}
@@ -132,8 +132,18 @@ func TestRetiredHeitaoSupJavCatalogAndCategoriesFailFormally(t *testing.T) {
 			!strings.Contains(err.Error(), "已停止提供新目錄") {
 			t.Fatalf("%s categories error = %v", source, err)
 		}
-		if _, err := engine.nativeCatalog(context.Background(), nativeInput{Source: source, Page: 1}); err == nil {
-			t.Fatalf("%s catalog did not fail formally", source)
+		if _, err := engine.nativeCatalog(context.Background(), nativeInput{Source: source, Page: 1}); err == nil ||
+			!strings.Contains(err.Error(), "已停止提供新目錄") {
+			t.Fatalf("%s catalog error = %v", source, err)
+		}
+		// A saved favorite/history record opens to the same formal
+		// retired error instead of crashing or reaching the network.
+		if _, err := engine.nativeDetail(context.Background(), nativeDrama{ID: source + ":saved-1", Source: source}); err == nil ||
+			!strings.Contains(err.Error(), "已停止提供新目錄") {
+			t.Fatalf("%s saved-record detail error = %v", source, err)
+		}
+		if nativePrimarySource(source) || !retiredCatalogSource(source) {
+			t.Fatalf("%s must stay out of primary sources as retired", source)
 		}
 		if _, _, err := engine.downloader.GetHuangguoChapters(context.Background(), source, "1"); err == nil ||
 			!strings.Contains(err.Error(), "已停止提供新目錄") {

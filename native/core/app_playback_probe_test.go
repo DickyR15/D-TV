@@ -315,9 +315,9 @@ func TestNativePlaybackRouteProbePolicyIncludesHongguoAndPreservesOtherSourceSco
 		}
 	}
 	for _, source := range []string{
-		sourceMissAV, sourceSupJav, sourceMadou, source91Porna,
+		sourceMissAV, sourceMadou,
 		sourceChaoliu, sourceHanxiaoquan, sourceGuipian, sourceHeitao, sourceDSD,
-		sourceHuangdou, sourceHuangju, sourceYeguo,
+		sourceHuangju, sourceYeguo,
 		sourceHuangguoAI, sourceHuangguoVideo,
 	} {
 		if nativePlaybackRouteProbeEnabled(source) {

@@ -21,11 +21,41 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 	value := strings.ToLower(parsed.Path)
 	for _, marker := range []string{
 		"placeholder", "loading", "no-image", "no_image", "noimage",
-		"default-cover", "default_cover", "transparent", "spacer",
+		"default-cover", "default_cover", "no-cover", "no_cover",
+		"nocover", "transparent", "spacer",
 	} {
 		if strings.Contains(value, marker) {
 			return true
 		}
+	}
+	// Site-logo artwork (123AV /assets/123av/logo-square.png is the
+	// detail og:image) is placeholder, never a poster. Match logo as
+	// a path token so legit names like catalogo.jpg stay usable.
+	for _, segment := range strings.FieldsFunc(value, func(r rune) bool {
+		return r == '/' || r == '-' || r == '_' || r == '.'
+	}) {
+		if segment == "logo" || segment == "favicon" {
+			return true
+		}
+	}
+	// XMOREX's real poster file is literally named default.jpg
+	// under a numeric thumbnail directory
+	// (img.xmorex.com/w_330/media/videos/tmb6/{id}/default.jpg,
+	// verified live 2026-12-21): the generic default.* rule
+	// dropped every XMOREX cover at harvest time, so titles
+	// loaded with no image at all (Chen 2026-12-21). A numeric
+	// parent directory is a per-work thumbnail, never CMS
+	// placeholder artwork.
+	if regexp.MustCompile(`/tmb[0-9]*/[0-9]+/default\.(?:jpg|jpeg|png|webp)$`).MatchString(value) {
+		return false
+	}
+	// MacCMS mytheme lazyload artwork （楓林網 detail img src=
+	// /template/mytheme/statics/img/load.jpg, real poster in
+	// data-original): template-static load* files are the
+	// loading placeholder, never a poster. Scoped to template/
+	// static paths so a real upload named load.jpg survives.
+	if regexp.MustCompile(`/(?:template|statics?|assets?)/.*/(?:load|loading)(?:[_-][a-z0-9]+)?\.(?:jpg|jpeg|png|webp|gif)$`).MatchString(value) {
+		return true
 	}
 	base := value
 	if index := strings.LastIndex(base, "/"); index >= 0 {
@@ -33,7 +63,8 @@ func providerCoverLooksLikePlaceholder(raw string) bool {
 	}
 	switch base {
 	case "default.jpg", "default.jpeg", "default.png", "default.webp", "default.gif",
-		"blank.gif", "pixel.gif", "1x1.gif", "1x1.png", "no.jpg", "no.png":
+		"blank.gif", "blank.jpg", "blank.png", "blank.webp",
+		"pixel.gif", "1x1.gif", "1x1.png", "no.jpg", "no.png":
 		return true
 	default:
 		return false
@@ -101,7 +132,15 @@ func nativeCoverAddressesFromDrama(drama Drama) []string {
 	if normalized.Cover != "" {
 		addresses = append([]string{normalized.Cover}, addresses...)
 	}
-	return nativeUniqueCoverAddresses(addresses...)
+	// Logo/placeholder artwork (123AV detail og:image) must never be
+	// offered as a poster candidate or saved as a repair result.
+	filtered := addresses[:0]
+	for _, address := range addresses {
+		if !providerCoverLooksLikePlaceholder(address) {
+			filtered = append(filtered, address)
+		}
+	}
+	return nativeUniqueCoverAddresses(filtered...)
 }
 
 func nativeLegacyCoverAddresses(values ...any) []string {
@@ -152,16 +191,12 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 			return nil, drama.DoubanID, errors.New("紅果詳情與請求劇集不符")
 		}
 		fresh = hongguoDramaFromAny(row, "短劇")
-	case sourceHuangdou:
-		var row map[string]any
-		row, err = d.huangdouDetail(ctx, id)
-		if err == nil {
-			fresh = huangdouDramaFromMap(row)
-		}
 	case sourceHuangju:
 		fresh, _, err = d.fetchHuangjuDetail(ctx, id)
 	case sourceYeguo:
 		fresh, _, err = d.fetchYeguoDetail(ctx, id)
+	case sourceJinguo:
+		fresh, _, err = d.fetchJinguoDetail(ctx, id)
 	case sourceDSD:
 		fresh, _, err = d.fetchDSDDetail(ctx, id)
 	case sourceHanxiaoquan:
@@ -174,7 +209,13 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, err = d.fetchIkanbotCoverDetail(ctx, id)
 	case sourceMissAV:
 		fresh, _, err = d.fetchAdultDetail(ctx, source, id)
-	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourcePPNix, sourceGimyAI, sourceMaple:
+		fresh, _, err = d.fetchGeneralNewDetail(ctx, source, id)
+	case sourceJable:
+		fresh, _, err = d.fetchJableDetail(ctx, id)
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
+		fresh, _, err = d.fetchNewSourceDetail(ctx, source, id)
+	case sourcePPP, sourceMadou:
 		fresh, _, err = d.fetchExtraAdultDetail(ctx, source, id)
 	case sourceHeitao:
 		// Use the same exact-title stale-ID recovery as the detail/player path.
@@ -201,7 +242,11 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 			fresh = raw
 		}
 	case sourceHuangguoAI, sourceHuangguoVideo:
-		route := "/detail/" + url.PathEscape(id) + "/"
+		// 黃果 AI detail lives at /video/<id>/ (verified
+		// 2026-12-24); the old /detail/<id>/ repair route only
+		// worked through a redirect whose JSON-LD identity
+		// then mismatched the requested path.
+		route := "/video/" + url.PathEscape(id) + "/"
 		if source == sourceHuangguoAI && !rankingSourceID.MatchString(id) {
 			return nil, drama.DoubanID, errors.New("無效的黃果劇集 ID")
 		}
@@ -298,12 +343,19 @@ func nativeMergeCoverRecoveryMetadata(drama *nativeDrama, fresh Drama) []string 
 		drama.Cover = freshAddresses[0]
 		candidates := append([]string{}, freshAddresses[1:]...)
 		candidates = append(candidates, drama.CoverCandidates...)
-		if previousCover != "" && previousCover != drama.Cover {
+		if previousCover != "" && previousCover != drama.Cover &&
+			!providerCoverLooksLikePlaceholder(previousCover) {
 			candidates = append(candidates, previousCover)
 		}
 		drama.CoverCandidates = nativeUniqueCoverAddresses(candidates...)
-	} else if drama.Cover == "" {
-		drama.Cover = normalized.Cover
+	} else if drama.Cover == "" || providerCoverLooksLikePlaceholder(drama.Cover) {
+		// A cached logo placeholder yields to the detail poster (or
+		// to empty, so repair continues) instead of sticking.
+		if !providerCoverLooksLikePlaceholder(normalized.Cover) {
+			drama.Cover = normalized.Cover
+		} else if providerCoverLooksLikePlaceholder(drama.Cover) {
+			drama.Cover = ""
+		}
 	}
 	// Preserve alternate fields from the refreshed detail row even when the
 	// primary cover is already populated by a higher-priority source field.
@@ -314,7 +366,13 @@ func nativeMergeCoverRecoveryMetadata(drama *nativeDrama, fresh Drama) []string 
 	if drama.Cover != "" {
 		addresses = append([]string{drama.Cover}, addresses...)
 	}
-	return nativeUniqueCoverAddresses(addresses...)
+	filtered := addresses[:0]
+	for _, address := range addresses {
+		if !providerCoverLooksLikePlaceholder(address) {
+			filtered = append(filtered, address)
+		}
+	}
+	return nativeUniqueCoverAddresses(filtered...)
 }
 
 func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama) ([]string, error) {
@@ -337,21 +395,14 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 		}
 		address := hongguoCoverAddress(mapString(row, "series_cover", "cover"))
 		return nativeUniqueCoverAddresses(address), nil
-	case sourceHuangdou:
-		row, err := d.huangdouDetail(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		fresh := huangdouDramaFromMap(row)
-		if nativeNormalize(fresh).ID != drama.ID {
-			return nil, errors.New("黃豆詳情與請求劇集不符")
-		}
-		return nativeCoverAddressesFromDrama(fresh), nil
 	case sourceHuangju:
 		fresh, _, err := d.fetchHuangjuDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceYeguo:
 		fresh, _, err := d.fetchYeguoDetail(ctx, id)
+		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceJinguo:
+		fresh, _, err := d.fetchJinguoDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
 	case sourceDSD:
 		fresh, _, err := d.fetchDSDDetail(ctx, id)
@@ -366,7 +417,7 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceHanxiaoquan:
 		fresh, _, err := d.fetchHanxiaoquanDetail(ctx, id)
 		return nativeCoverAddressesFromDrama(fresh), err
-	case sourceKKYS, sourceFourKVM, sourceXYKK:
+	case sourceKKYS, sourceFourKVM, sourceXYKK, sourceNunuyy:
 		// Manifest preset sources: poster repair goes through the JS
 		// module detail export (its coverAddress logic), not a native
 		// adapter. Without this case a stale/empty catalogue cover had
@@ -389,9 +440,38 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 	case sourceMissAV:
 		fresh, _, err := d.fetchAdultDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
-	case sourceSupJav, sourcePPP, sourceMadou, source91Porna:
+	case sourcePPNix, sourceGimyAI, sourceMaple:
+		fresh, _, err := d.fetchGeneralNewDetail(ctx, source, id)
+		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceJable:
+		fresh, _, err := d.fetchJableDetail(ctx, id)
+		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceAV123, source7MMTV, sourceRou, sourceXMOREX, sourceSex8zy, sourceShise:
+		fresh, _, err := d.fetchNewSourceDetail(ctx, source, id)
+		return nativeCoverAddressesFromDrama(fresh), err
+	case sourcePPP, sourceMadou:
 		fresh, _, err := d.fetchExtraAdultDetail(ctx, source, id)
 		return nativeCoverAddressesFromDrama(fresh), err
+	case sourceGetAV, source5lxtv, sourceJavrate, sourceHuaduys, sourceXO:
+		// Human-verification WebView sources have no native
+		// detail fetch (it would hit the same wall the WebView
+		// session exists for); repair walks the card's own
+		// harvested candidates instead of erroring
+		// 「不支援補齊海報」, which left a rejected first poster
+		// with no fallback at all (GetAV covers partial,
+		// Chen 2026-12-21).
+		addresses := nativeUniqueCoverAddresses(
+			append([]string{drama.Cover}, drama.CoverCandidates...)...)
+		filtered := addresses[:0]
+		for _, address := range addresses {
+			if !providerCoverLooksLikePlaceholder(address) {
+				filtered = append(filtered, address)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil, errors.New("詳情暫未提供海報網址")
+		}
+		return filtered, nil
 	case sourceCloudFront:
 		if !rankingSourceID.MatchString(id) {
 			return nil, errors.New("無效的黃果劇集 ID")
@@ -413,7 +493,11 @@ func (d *Downloader) nativeCoverAddresses(ctx context.Context, drama nativeDrama
 		}
 		return addresses, nil
 	case sourceHuangguoAI, sourceHuangguoVideo:
-		route := "/detail/" + url.PathEscape(id) + "/"
+		// 黃果 AI detail lives at /video/<id>/ (verified
+		// 2026-12-24); the old /detail/<id>/ repair route only
+		// worked through a redirect whose JSON-LD identity
+		// then mismatched the requested path.
+		route := "/video/" + url.PathEscape(id) + "/"
 		if source == sourceHuangguoAI && !rankingSourceID.MatchString(id) {
 			return nil, errors.New("無效的黃果劇集 ID")
 		}
@@ -457,7 +541,7 @@ func providerCoverAddresses(value any, pageURL string) []string {
 		case map[string]any:
 			for _, key := range []string{
 				"url", "contentUrl", "thumbnailUrl", "thumbnail_url", "src",
-				"series_cover", "img_y", "img_x", "img", "cover", "coverUrl", "cover_url",
+				"series_cover", "img_y", "img_x", "img", "cover", "coverUrl", "cover_url", "coverHUrl", "cover_h_url",
 				"coverImage", "cover_image", "image", "imageUrl", "image_url",
 				"pic", "picture", "poster", "posterUrl", "poster_url", "thumb",
 				"thumbnail", "large", "medium", "small", "original", "origin", "common", "grid",

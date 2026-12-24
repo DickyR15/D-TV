@@ -45,17 +45,87 @@ func adultProviderBaseURL(source string) string {
 	return extraAdultBaseURL(source)
 }
 
+// MissAV chips are only 中文字幕/最近更新/新作上市 (Chen
+// 2026-12-22). 今日/本週/本月熱門 and 無碼流出 no longer chip;
+// 無碼流出 moved into the 無碼影片 panel group below, and a
+// stored hot/leak chip selection maps onto 最近更新 in the UI
+// (the routes stay loadable here for compatibility).
 func adultProviderCategories(source string) []nativeCategory {
-	if canonicalProviderSource(source) != sourceMissAV { return extraAdultCategoriesFor(source) }
+	if canonicalProviderSource(source) != sourceMissAV {
+		return extraAdultCategoriesFor(source)
+	}
 	return []nativeCategory{
-		{ID: "today-hot", Name: "今日熱門"},
-		{ID: "weekly-hot", Name: "本週熱門"},
-		{ID: "monthly-hot", Name: "本月熱門"},
 		{ID: "chinese-subtitle", Name: "中文字幕"},
 		{ID: "new", Name: "最近更新"},
 		{ID: "release", Name: "新作上市"},
-		{ID: "uncensored-leak", Name: "無碼流出"},
 	}
+}
+
+// MissAV 無碼影片/亞洲AV/素人 subcategories for 排序與篩選
+// (Chen 2026-12-22): names/order/slugs harvested from the site
+// navigation (zh labels; /cn/<slug> routes, e.g. /cn/fc2,
+// /cn/klive 韓國直播, /cn/clive 中國直播), cross-checked
+// against a public parser's provider rows. The build network
+// is verification-walled, so the listing contents themselves
+// are device-pending, but no name or slug is invented.
+type missAVSubcategoryGroup struct {
+	key     string
+	name    string
+	options []nativeCategory
+}
+
+var missAVSubcategoryGroups = []missAVSubcategoryGroup{
+	{"uncensored-sub", "無碼影片", []nativeCategory{
+		{ID: "uncensored-leak", Name: "無碼流出"},
+		{ID: "fc2", Name: "FC2"},
+		{ID: "heyzo", Name: "HEYZO"},
+		{ID: "tokyohot", Name: "東京熱"},
+		{ID: "1pondo", Name: "一本道"},
+		{ID: "caribbeancom", Name: "Caribbeancom"},
+		{ID: "caribbeancompr", Name: "Caribbeancompr"},
+		{ID: "10musume", Name: "10musume"},
+		{ID: "pacopacomama", Name: "pacopacomama"},
+		{ID: "gachinco", Name: "Gachinco"},
+		{ID: "xxxav", Name: "XXX-AV"},
+		{ID: "marriedslash", Name: "人妻斬"},
+		{ID: "naughty4610", Name: "頑皮 4610"},
+		{ID: "naughty0930", Name: "頑皮 0930"},
+	}},
+	{"asian-sub", "亞洲AV", []nativeCategory{
+		{ID: "madou", Name: "麻豆傳媒"},
+		{ID: "twav", Name: "TWAV"},
+		{ID: "furuke", Name: "Furuke"},
+		{ID: "klive", Name: "韓國直播"},
+		{ID: "clive", Name: "中國直播"},
+	}},
+	{"amateur-sub", "素人", []nativeCategory{
+		{ID: "siro", Name: "SIRO"},
+		{ID: "luxu", Name: "LUXU"},
+		{ID: "gana", Name: "GANA"},
+		{ID: "maan", Name: "PRESTIGE PREMIUM"},
+		{ID: "scute", Name: "S-CUTE"},
+		{ID: "ara", Name: "ARA"},
+	}},
+}
+
+func missAVSubcategoryGroupFor(key string) (missAVSubcategoryGroup, bool) {
+	for _, group := range missAVSubcategoryGroups {
+		if group.key == key {
+			return group, true
+		}
+	}
+	return missAVSubcategoryGroup{}, false
+}
+
+func missAVSubcategorySlug(slug string) bool {
+	for _, group := range missAVSubcategoryGroups {
+		for _, option := range group.options {
+			if option.ID == slug {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validAdultProviderCategory(source, category string) bool {
@@ -71,9 +141,8 @@ func adultDetailURL(source, sourceID string) string {
 		!adultSlugPattern.MatchString(sourceID) {
 		return ""
 	}
-	for _, category := range adultProviderCategories(sourceMissAV) {
-		if sourceID == category.ID { return "" }
-	}
+	if adultMissAVMainSection(sourceID) || sourceID == "new" ||
+		adultMissAVNonWorkSlug(sourceID) { return "" }
 	return base + "/cn/" + url.PathEscape(sourceID)
 }
 
@@ -83,8 +152,104 @@ func adultCategoryURL(source, category string) (string, error) {
 		!validAdultProviderCategory(source, category) {
 		return "", errors.New("片源分類無效")
 	}
-	if category == "" { return base + "/cn/new", nil }
+	if category == "" || category == "new" { return base + "/cn/new", nil }
+	if adultMissAVMainSection(category) {
+		// Main sections live at /cn/<slug> (site nav links are
+		// /dmNNN/cn/<slug>, e.g. monthly-hot and
+		// uncensored-leak); only genre slugs live under
+		// /cn/genres/. Routing chinese-subtitle/uncensored-leak
+		// under genres left those catalogs empty on Chen's
+		// device (#2993, 2026-12-22).
+		return base + "/cn/" + url.PathEscape(category), nil
+	}
 	return base + "/cn/genres/" + url.PathEscape(category), nil
+}
+
+// adultMissAVMainSection reports whether a category ID routes
+// at /cn/<slug>: the three chips, the retired hot sections
+// (legacy selections stay loadable), and the 無碼影片/亞洲AV/
+// 素人 panel subcategories. Only genre slugs live under
+// /cn/genres/. These slugs are also navigation, never works.
+func adultMissAVMainSection(category string) bool {
+	switch category {
+	case "today-hot", "weekly-hot", "monthly-hot", "chinese-subtitle",
+		"release":
+		return true
+	}
+	return missAVSubcategorySlug(category)
+}
+
+// MissAV account/promo routes share the /cn/<slug> work shape:
+// the header's 升級 VIP link parsed as a posterless 共1集 card
+// and opened a detail page titled 升級 VIP over the site promo
+// text (Chen 2026-12-23 screenshot), and the account menu's
+// 我的影片收藏 link carded the same way (Chen 2026-12-23). A
+// membership-upgrade or my-collection slug or label is never a
+// work, in the catalog, in a cached catalog, or on the detail
+// page. Exact matches only, so a real title merely containing
+// VIP or 我的影片收藏 survives.
+func adultMissAVNonWorkSlug(slug string) bool {
+	slug = strings.ReplaceAll(
+		strings.ToLower(strings.TrimSpace(slug)), "_", "-")
+	switch slug {
+	case "vip", "upgrade", "upgrade-vip", "vip-upgrade",
+		"premium", "membership", "member-upgrade",
+		"upgrade-membership", "subscribe", "subscription",
+		"favorite", "favorites", "favourite", "favourites",
+		"my-favorite", "my-favorites", "my-favourite",
+		"my-favourites", "favorite-videos", "favourite-videos",
+		"collection", "collections", "my-collection",
+		"video-collection", "bookmark", "bookmarks",
+		"my-bookmarks", "saved-videos":
+		return true
+	}
+	return false
+}
+
+func adultMissAVNonWorkTitle(title string) bool {
+	normalized := strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '-', '_', '·', '・', '|', '｜', ':', '：',
+			'【', '】', '[', ']', '(', ')', '（', '）', '《', '》',
+			'<', '>':
+			return -1
+		}
+		return r
+	}, strings.ToLower(adultClean(title)))
+	switch normalized {
+	case "升級vip", "升级vip", "upgradevip", "vip升級", "vip升级",
+		"升級會員", "升级会员", "會員升級", "会员升级",
+		"升級premium", "升级premium",
+		"我的影片收藏", "我的视频收藏", "影片收藏", "视频收藏",
+		"我的收藏", "myfavorites", "myfavourites",
+		"myvideocollection", "mycollection", "videocollection":
+		return true
+	}
+	return false
+}
+
+// adultCategoryURLs lists the routes to try for one catalog load,
+// primary first. A main section whose bare route answers with an
+// empty shell (or an error) retries its /cn/genres/ shape once, so
+// a site-side route flip cannot leave a chip catalog blank while
+// the other shape serves cards (#2993 monthly-hot). Genre picks
+// and search keep their single evidenced route.
+func adultCategoryURLs(source, category string) ([]string, error) {
+	primary, err := adultCategoryURL(source, category)
+	if err != nil {
+		return nil, err
+	}
+	switch category {
+	case "today-hot", "weekly-hot", "monthly-hot", "chinese-subtitle",
+		"release", "uncensored-leak":
+	default:
+		// Genre picks and panel subcategories keep their single
+		// evidenced route; a /cn/genres/ retry could serve a
+		// different catalog under the same slug.
+		return []string{primary}, nil
+	}
+	return []string{primary,
+		adultProviderBaseURL(source) + "/cn/genres/" + url.PathEscape(category)}, nil
 }
 
 func adultAttribute(tag, wanted string) string {
@@ -123,19 +288,10 @@ func adultSafeURL(base, raw, source string) string {
 	switch canonicalProviderSource(source) {
 	case sourceMissAV:
 		if host != "missav.ai" && host != "www.missav.ai" && host != "missav.ws" && host != "www.missav.ws" && host != "missav.live" && host != "www.missav.live" && host != "missav123.com" && host != "www.missav123.com" { return "" }
-	case sourceSupJav:
-		if host != "supjav.blog" && !strings.HasSuffix(host, ".supjav.blog") &&
-			host != "supjav.com" && !strings.HasSuffix(host, ".supjav.com") &&
-			host != "lk1.supremejav.com" &&
-			host != "playrandom.click" && !strings.HasSuffix(host, ".playrandom.click") {
-			return ""
-		}
 	case sourcePPP:
 		if host != "ppp.porn" && !strings.HasSuffix(host, ".ppp.porn") && host != "cdnlab.live" && !strings.HasSuffix(host, ".cdnlab.live") { return "" }
 	case sourceMadou:
 		if host != "madou.club" && !strings.HasSuffix(host, ".madou.club") { return "" }
-	case source91Porna:
-		if host != "91porna.com" && !strings.HasSuffix(host, ".91porna.com") { return "" }
 	default:
 		return ""
 	}
@@ -168,7 +324,17 @@ func adultImageCandidates(fragment, base, source string) []string {
 }
 
 func adultMetaValue(body, wanted string) string {
-	for _, tag := range adultMetaPattern.FindAllString(body, -1) {
+	// Stop at the matching tag: FindAllString scanned the whole
+	// page first, so every meta lookup (og:title, description,
+	// og:image, ...) cost a full-body regex pass even when the
+	// tag sat in the head (slow detail pages, Chen 2026-12-21).
+	for offset := 0; offset < len(body); {
+		loc := adultMetaPattern.FindStringIndex(body[offset:])
+		if loc == nil {
+			break
+		}
+		tag := body[offset+loc[0] : offset+loc[1]]
+		offset += loc[1]
 		name := adultAttribute(tag, "property")
 		if name == "" {
 			name = adultAttribute(tag, "name")
@@ -178,6 +344,38 @@ func adultMetaValue(body, wanted string) string {
 		}
 	}
 	return ""
+}
+
+// adultMetaValues reads several meta values in one pass over
+// the page's meta tags, stopping once every wanted name is
+// found. Detail parsing previously rescanned the body once per
+// name (description, og:description, og:image, twitter:image,
+// image) — five full passes when a template omitted them
+// (slow detail pages, Chen 2026-12-21).
+func adultMetaValues(body string, wanted ...string) map[string]string {
+	values := make(map[string]string, len(wanted))
+	remaining := make(map[string]bool, len(wanted))
+	for _, name := range wanted {
+		remaining[strings.ToLower(name)] = true
+	}
+	for offset := 0; offset < len(body) && len(remaining) > 0; {
+		loc := adultMetaPattern.FindStringIndex(body[offset:])
+		if loc == nil {
+			break
+		}
+		tag := body[offset+loc[0] : offset+loc[1]]
+		offset += loc[1]
+		name := adultAttribute(tag, "property")
+		if name == "" {
+			name = adultAttribute(tag, "name")
+		}
+		key := strings.ToLower(name)
+		if remaining[key] {
+			values[key] = adultAttribute(tag, "content")
+			delete(remaining, key)
+		}
+	}
+	return values
 }
 
 func adultHTMLClass(node *htmlnet.Node, wanted string) bool {
@@ -248,9 +446,15 @@ func adultSourceIDFromHref(raw, base, source string) (string, string) {
 	if !adultSlugPattern.MatchString(slug) {
 		return "", ""
 	}
+	// Main-section slugs are navigation, never works: without this
+	// the chinese-subtitle/uncensored-leak nav anchors (which carry
+	// flag/section images) could parse as bogus cards.
+	if adultMissAVMainSection(strings.ToLower(slug)) ||
+		adultMissAVNonWorkSlug(slug) {
+		return "", ""
+	}
 	switch strings.ToLower(slug) {
-	case "genres", "search", "new", "videos", "release", "today-hot",
-		"weekly-hot", "monthly-hot":
+	case "genres", "search", "new", "videos", "actresses", "makers":
 		return "", ""
 	}
 	return slug, address
@@ -268,6 +472,40 @@ func adultHTMLCardNodes(document *htmlnet.Node, source string) []*htmlnet.Node {
 		}
 	})
 	return cards
+}
+
+// adultNodeHasImage reports whether a node carries any poster-ish
+// element, regardless of cover scoring. Ranking-style rows
+// (monthly-hot) use small wide thumbs that cover scoring rejects
+// (height < 96); requiring a *scored* image there dropped every
+// card and left the catalog empty (#2993). Scoring still picks
+// the cover; presence only gates candidate discovery.
+func adultNodeHasImage(node *htmlnet.Node) bool {
+	found := false
+	adultHTMLWalk(node, func(candidate *htmlnet.Node) {
+		if found || candidate.Type != htmlnet.ElementNode {
+			return
+		}
+		switch candidate.Data {
+		case "img", "video":
+			found = true
+			return
+		}
+		for _, attr := range []string{
+			"data-original", "data-src", "data-lazy-src", "data-image",
+			"data-background-image", "data-bg",
+		} {
+			if providerHTMLAttr(candidate, attr) != "" {
+				found = true
+				return
+			}
+		}
+		if style := providerHTMLAttr(candidate, "style"); style != "" &&
+			adultCSSImagePattern.MatchString(style) {
+			found = true
+		}
+	})
+	return found
 }
 
 // adultMissAVCardCandidates keeps the known selector first, then discovers
@@ -293,7 +531,7 @@ func adultMissAVCardCandidates(document *htmlnet.Node, base string) []*htmlnet.N
 			}
 			switch parent.Data {
 			case "div", "article", "li":
-				if len(adultNodeImages(parent, base, sourceMissAV)) > 0 {
+				if adultNodeHasImage(parent) {
 					candidate = parent
 					break
 				}
@@ -302,7 +540,7 @@ func adultMissAVCardCandidates(document *htmlnet.Node, base string) []*htmlnet.N
 				break
 			}
 		}
-		if len(adultNodeImages(candidate, base, sourceMissAV)) == 0 || seen[candidate] {
+		if !adultNodeHasImage(candidate) || seen[candidate] {
 			continue
 		}
 		seen[candidate] = true
@@ -477,6 +715,173 @@ func adultImageAlt(card *htmlnet.Node) string {
 	return alt
 }
 
+// adultLanguageLabels are the language-switcher labels MissAV
+// renders beside flag images. A card whose title nodes are missing
+// or empty used to fall through to the first image alt / anchor
+// text and surface one of these as the work title (Chen device
+// report: 片名出現「簡體中文」). They are never a title, alone or
+// as a badge glued to one. Longest first so 簡體中文 wins over 中文.
+var adultLanguageLabels = []string{
+	"簡體中文", "繁體中文", "简体中文", "繁体中文",
+	"繁體字幕", "簡體字幕", "繁体字幕", "简体字幕", "中文字幕",
+	"tiếng việt", "bahasa indonesia", "bahasa melayu",
+	"português", "español", "français", "deutsch", "italiano",
+	"русский", "ภาษาไทย", "한국어", "日本語", "english",
+	"繁體", "簡體", "繁体", "简体", "中文",
+}
+
+// adultTitleCandidate cleans one title candidate and rejects
+// language labels masquerading as a title: an exact label (with
+// or without badge punctuation) yields "", and a label badge
+// glued to a real title by a separator is stripped. A plain space
+// only separates CJK labels — "English Teacher …" keeps its first
+// word, while "簡體中文 <title>" from concatenated anchor text
+// loses the badge.
+func adultTitleCandidate(value string) string {
+	value = adultClean(value)
+	for value != "" {
+		trimmed := strings.Trim(value, " \t【】[]()（）<>《》|｜:：·•-–—/\\")
+		changed := trimmed != value
+		value = trimmed
+		lower := strings.ToLower(value)
+		matched := false
+		for _, label := range adultLanguageLabels {
+			if lower == label {
+				return ""
+			}
+			if rest, ok := adultStripLanguageBadge(value, lower, label); ok {
+				value = rest
+				matched = true
+				break
+			}
+		}
+		if !matched && !changed {
+			return value
+		}
+	}
+	return ""
+}
+
+// adultStripLanguageBadge removes one leading or trailing
+// language label when a separator proves it is a badge rather
+// than part of the title text.
+func adultStripLanguageBadge(value, lower, label string) (string, bool) {
+	cjk := len([]rune(label)) == len(label)/3 && label != "english"
+	isSeparator := func(r rune) bool {
+		switch r {
+		case '|', '｜', ':', '：', '·', '•', '-', '–', '—', '/', '\\',
+			'【', '】', '[', ']', '(', ')', '（', '）', '<', '>', '《', '》', ',':
+			return true
+		case ' ':
+			return cjk
+		}
+		return false
+	}
+	if strings.HasPrefix(lower, label) {
+		rest := value[len(label):]
+		restRunes := []rune(rest)
+		// A separator, or another glued-on language label,
+		// proves this label is a badge, not title text.
+		glued := false
+		for _, other := range adultLanguageLabels {
+			if strings.HasPrefix(strings.ToLower(rest), other) {
+				glued = true
+				break
+			}
+		}
+		if len(restRunes) > 1 && (isSeparator(restRunes[0]) || glued) {
+			if cleaned := strings.Trim(rest, " \t【】[]()（）<>《》|｜:：·•-–—/\\"); cleaned != "" {
+				return cleaned, true
+			}
+		}
+	}
+	if strings.HasSuffix(lower, label) {
+		head := value[:len(value)-len(label)]
+		headRunes := []rune(head)
+		glued := false
+		for _, other := range adultLanguageLabels {
+			if strings.HasSuffix(strings.ToLower(head), other) {
+				glued = true
+				break
+			}
+		}
+		if len(headRunes) > 1 && (isSeparator(headRunes[len(headRunes)-1]) || glued) {
+			if cleaned := strings.Trim(head, " \t【】[]()（）<>《》|｜:：·•-–—/\\"); cleaned != "" {
+				return cleaned, true
+			}
+		}
+	}
+	return "", false
+}
+
+// adultMissAVCardTitle picks the first real title from the card's
+// candidates in the parser's established priority — my-2 title
+// node, anchor title/aria-label, headings, same-work anchor
+// title/text, image alt/title, anchor text — skipping empty and
+// language-label candidates instead of letting one overwrite or
+// impersonate the title. The slug is the last resort.
+func adultMissAVCardTitle(card, anchor *htmlnet.Node, slug, base string) string {
+	// Candidates are tried as each priority tier is collected, so
+	// the common my-2 hit never walks the rest of the card.
+	pick := func(candidates ...string) string {
+		for _, candidate := range candidates {
+			if title := adultTitleCandidate(candidate); title != "" {
+				return title
+			}
+		}
+		return ""
+	}
+	for _, node := range providerHTMLNodes(card, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && adultHTMLClass(node, "my-2")
+	}) {
+		if title := pick(providerHTMLText(node)); title != "" {
+			return title
+		}
+	}
+	if title := pick(providerHTMLAttr(anchor, "title"),
+		providerHTMLAttr(anchor, "aria-label")); title != "" {
+		return title
+	}
+	for _, headingTag := range []string{"h2", "h3", "h4"} {
+		for _, node := range providerHTMLNodes(card, func(node *htmlnet.Node) bool {
+			return node.Type == htmlnet.ElementNode && node.Data == headingTag
+		}) {
+			if title := pick(providerHTMLText(node)); title != "" {
+				return title
+			}
+		}
+	}
+	// The poster anchor and the title anchor share the work slug;
+	// the title anchor's text is the real title when the poster
+	// anchor only carries a language badge overlay.
+	for _, node := range providerHTMLNodes(card, func(node *htmlnet.Node) bool {
+		return node.Type == htmlnet.ElementNode && node.Data == "a"
+	}) {
+		if nodeSlug, _ := adultSourceIDFromHref(providerHTMLAttr(node, "href"), base, sourceMissAV); nodeSlug != slug {
+			continue
+		}
+		if title := pick(providerHTMLAttr(node, "title"),
+			providerHTMLAttr(node, "aria-label"),
+			providerHTMLText(node)); title != "" {
+			return title
+		}
+	}
+	var imageTitle string
+	adultHTMLWalk(card, func(node *htmlnet.Node) {
+		if imageTitle == "" && node.Type == htmlnet.ElementNode && node.Data == "img" {
+			imageTitle = pick(providerHTMLAttr(node, "alt"),
+				providerHTMLAttr(node, "title"))
+		}
+	})
+	if imageTitle != "" {
+		return imageTitle
+	}
+	if title := pick(providerHTMLText(anchor)); title != "" {
+		return title
+	}
+	return slug
+}
+
 func adultVideoPoster(body, base string) string {
 	document, err := htmlnet.Parse(strings.NewReader(body))
 	if err != nil {
@@ -531,34 +936,7 @@ func adultParseCards(body, base, source string) []Drama {
 			title = providerHTMLAttr(anchor, "aria-label")
 		}
 		if source == sourceMissAV {
-			titleNode := adultHTMLFirst(card, func(node *htmlnet.Node) bool {
-				return node.Type == htmlnet.ElementNode && adultHTMLClass(node, "my-2")
-			})
-			if titleNode != nil {
-				title = providerHTMLText(titleNode)
-			}
-			if title == "" {
-				for _, headingTag := range []string{"h2", "h3", "h4"} {
-					titleNode := adultHTMLFirst(card, func(node *htmlnet.Node) bool {
-						return node.Type == htmlnet.ElementNode && node.Data == headingTag
-					})
-					if titleNode != nil {
-						title = providerHTMLText(titleNode)
-						if title != "" {
-							break
-						}
-					}
-				}
-			}
-			if title == "" {
-				title = adultImageAlt(card)
-			}
-			if title == "" {
-				title = providerHTMLText(anchor)
-			}
-			if title == "" {
-				title = slug
-			}
+			title = adultMissAVCardTitle(card, anchor, slug, base)
 		} else if title == "" {
 			title = providerHTMLText(anchor)
 			if title == "" {
@@ -569,16 +947,24 @@ func adultParseCards(body, base, source string) []Drama {
 		if title == "" {
 			continue
 		}
+		// The 升級 VIP / 我的影片收藏 account links can ride an
+		// unlisted slug shape; the exact label still proves the
+		// card is not a work.
+		if source == sourceMissAV && adultMissAVNonWorkTitle(title) {
+			continue
+		}
 		covers := adultNodeImages(card, base, source)
 		cover := ""
+		var coverCandidates []string
 		if len(covers) > 0 {
 			cover = covers[0]
+			coverCandidates = append([]string(nil), covers[1:]...)
 		}
 		seen[slug] = true
 		items = append(items, Drama{
 			ID: providerDramaID(source, slug), Source: source, SourceID: slug,
 			Title: truncate(title, 512), Name: truncate(title, 512),
-			Cover: cover, CoverURL: cover, CoverCandidates: append([]string(nil), covers[1:]...),
+			Cover: cover, CoverURL: cover, CoverCandidates: coverCandidates,
 			ChannelName: adultSourceName(source), CategoryName: adultSourceName(source),
 			TotalEpisode: 1, EpisodeCount: 1,
 		})
@@ -688,43 +1074,71 @@ func adultCatalogHasMorePages(body string, page, parsedItemCount int) bool {
 }
 
 func (d *Downloader) fetchAdultCatalog(ctx context.Context, source string, page int, category, query string) ([]Drama, bool, error) {
+	return d.fetchAdultCatalogFiltered(ctx, source, page, category, query, nil)
+}
+
+// fetchAdultCatalogFiltered applies the 排序與篩選 selection: a
+// MissAV genre / ppp category / madou studio pick replaces the
+// chip category for this load (the site serves one listing).
+func (d *Downloader) fetchAdultCatalogFiltered(ctx context.Context, source string, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
 	source = canonicalProviderSource(source)
+	if query == "" {
+		category = restrictedFilterSelection(source, category, filters)
+	}
 	if source != sourceMissAV { return d.fetchExtraAdultCatalog(ctx, source, page, category, query) }
 	if page < 1 || page > 100000 {
 		return nil, false, errors.New("目錄頁碼無效")
 	}
 	base := adultProviderBaseURL(source)
-	var address string
+	var addresses []string
 	if strings.TrimSpace(query) != "" {
 		if len(query) > 256 {
 			return nil, false, errors.New("搜尋關鍵字過長")
 		}
-		address = base + "/cn/search/" + url.PathEscape(strings.TrimSpace(query))
+		addresses = []string{base + "/cn/search/" + url.PathEscape(strings.TrimSpace(query))}
 	} else {
 		var err error
-		address, err = adultCategoryURL(source, category)
+		addresses, err = adultCategoryURLs(source, category)
 		if err != nil {
 			return nil, false, err
 		}
-	}
-	if page > 1 {
-		parsed, err := url.Parse(address)
-		if err != nil {
-			return nil, false, err
-		}
-		q := parsed.Query()
-		q.Set("page", strconv.Itoa(page))
-		parsed.RawQuery = q.Encode()
-		address = parsed.String()
 	}
 	requestContext := context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
 	referer := base + "/cn/"
-	body, err := d.fetchProviderText(requestContext, address, referer)
-	if err != nil {
-		return nil, false, fmt.Errorf("%s 目錄讀取失敗：%w", adultSourceName(source), err)
+	var lastErr error
+	for _, address := range addresses {
+		if page > 1 {
+			parsed, err := url.Parse(address)
+			if err != nil {
+				return nil, false, err
+			}
+			q := parsed.Query()
+			q.Set("page", strconv.Itoa(page))
+			parsed.RawQuery = q.Encode()
+			address = parsed.String()
+		}
+		body, err := d.fetchProviderText(requestContext, address, referer)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			lastErr = fmt.Errorf("%s 目錄讀取失敗：%w", adultSourceName(source), err)
+			continue
+		}
+		items := adultParseCards(body, base, source)
+		if len(items) == 0 && len(addresses) > 1 {
+			// Empty shell on the primary shape: try the
+			// alternate route before declaring the catalog
+			// empty (#2993 monthly-hot/chinese-subtitle/
+			// uncensored-leak showed no cards).
+			continue
+		}
+		return items, adultCatalogHasMorePages(body, page, len(items)), nil
 	}
-	items := adultParseCards(body, base, source)
-	return items, adultCatalogHasMorePages(body, page, len(items)), nil
+	if lastErr != nil {
+		return nil, false, lastErr
+	}
+	return nil, false, nil
 }
 
 func adultEncodeBase(value, base int) string {
@@ -903,14 +1317,20 @@ func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID stri
 	if err != nil {
 		return Drama{}, nil, fmt.Errorf("%s 作品詳情讀取失敗：%w", adultSourceName(source), err)
 	}
-	title := adultClean(adultMetaValue(body, "og:title"))
+	title := adultTitleCandidate(adultMetaValue(body, "og:title"))
 	if title == "" {
 		if match := regexp.MustCompile("(?is)<h1\\b[^>]*>(.*?)</h1>").FindStringSubmatch(body); len(match) > 1 {
-			title = adultClean(match[1])
+			title = adultTitleCandidate(match[1])
 		}
 	}
 	if title == "" {
 		return Drama{}, nil, fmt.Errorf("%s 詳情頁缺少作品標題", adultSourceName(source))
+	}
+	// A saved/favorite 升級 VIP / 我的影片收藏 row must not
+	// reopen as a work detail however its slug was shaped
+	// (Chen 2026-12-23).
+	if adultMissAVNonWorkTitle(title) {
+		return Drama{}, nil, errors.New("作品識別碼無效")
 	}
 	covers := adultImageCandidates(body, base, source)
 	// Prefer an actual video poster when available, but keep metadata images as
@@ -967,7 +1387,7 @@ func (d *Downloader) fetchAdultDetail(ctx context.Context, source, sourceID stri
 func (d *Downloader) resolveAdultMedia(ctx context.Context, task Task) (providerMedia, error) {
 	source, sourceID, valid := splitProviderDramaID(task.DramaID)
 	if valid && source != sourceMissAV { return d.resolveExtraAdultMedia(ctx, task) }
-	if !valid || source != sourceMissAV {
+	if !valid || source != sourceMissAV || adultMissAVNonWorkSlug(sourceID) {
 		return providerMedia{}, errors.New("進階片源作品資訊無效，請重新整理")
 	}
 	prefix := providerChapterID(source, sourceID, "")
