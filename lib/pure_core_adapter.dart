@@ -256,6 +256,82 @@ class PureCoreAdapter {
     throw const FormatException('紅果查無此作品');
   }
 
+  /// Maps a native detail reply (drama/chapters) into the same
+  /// DramaDetail shape the JS detail produces. Used only when the JS
+  /// detail stage answers EMPTY_RESPONSE and the native stages
+  /// (V5-signed App detail, SDK, official web) supplied the episodes.
+  /// Episode identity is the bare numeric video id the JS play path
+  /// requires, recovered from the native chapter's hongguo-cenc://
+  /// URL or its hongguo series/video id; anything else is dropped,
+  /// and a reply for another series or with no usable episode fails
+  /// formally instead of showing a wrong or empty detail.
+  static DramaDetail nativeDetail(Map<String, dynamic> reply, Drama requested) {
+    final seriesId = seriesIdOf(requested);
+    final dramaRow = reply['drama'];
+    final chapterRows = reply['chapters'];
+    if (seriesId.isEmpty || dramaRow is! Map || chapterRows is! List) {
+      throw const FormatException('紅果原生詳情格式無效');
+    }
+    final native = Drama.fromJson(Map<String, dynamic>.from(dramaRow));
+    if (native.source != sourceId ||
+        (native.sourceId.isNotEmpty && native.sourceId != seriesId) ||
+        (native.id.isNotEmpty && native.id != '$sourceId:$seriesId')) {
+      throw const FormatException('紅果原生詳情作品不一致');
+    }
+    final episodes = <Episode>[];
+    final seen = <String>{};
+    for (final row in chapterRows.whereType<Map>()) {
+      final videoUrl = _text(row['videoUrl'], 256);
+      var videoId = videoUrl.startsWith('hongguo-cenc://')
+          ? videoUrl.substring('hongguo-cenc://'.length)
+          : '';
+      if (!_videoId.hasMatch(videoId)) {
+        final chapterId = _text(row['id'], 128);
+        final prefix = '$sourceId:$seriesId:';
+        videoId = chapterId.startsWith(prefix)
+            ? chapterId.substring(prefix.length)
+            : '';
+      }
+      if (!_videoId.hasMatch(videoId) || !seen.add(videoId)) continue;
+      final number = _number(row['currentEpisode'], 10000);
+      episodes.add(
+        Episode({
+          'id': videoId,
+          'title': _text(row['title'], 80).isEmpty
+              ? '第${number > 0 ? number : episodes.length + 1}集'
+              : _text(row['title'], 80),
+          'currentEpisode': number > 0 ? number : episodes.length + 1,
+          'playLine': '官方直链',
+          if (row['vertical'] is bool) 'vertical': row['vertical'],
+        }, episodes.length + 1),
+      );
+      if (episodes.length >= 10000) break;
+    }
+    if (episodes.isEmpty) {
+      throw const FormatException('紅果原生詳情未回傳分集');
+    }
+    episodes.sort((a, b) => a.number.compareTo(b.number));
+    final drama = Drama(
+      id: requested.id,
+      source: sourceId,
+      sourceId: seriesId,
+      title: native.title.isEmpty ? requested.title : native.title,
+      description: native.description.isEmpty
+          ? requested.description
+          : native.description,
+      cover: native.cover.isEmpty ? requested.cover : native.cover,
+      episodes: episodes.length,
+      episodesVerified: true,
+      category: native.category.isEmpty ? requested.category : native.category,
+      heat: native.heat,
+      views: native.views,
+      onlineDate: native.onlineDate,
+      tags: native.tags.isEmpty ? requested.tags : native.tags,
+      releaseStatus: native.releaseStatus,
+    );
+    return DramaDetail(drama, episodes);
+  }
+
   static List<DramaSeason> seasons(Map<String, dynamic> reply) {
     final seen = <String>{};
     final rows = <(Drama, int, Map)>[];

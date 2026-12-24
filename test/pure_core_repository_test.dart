@@ -19,6 +19,8 @@ class FakeBridge {
     this.rankingBoardsMalformed = false,
     this.seasonsDiscoveryRejected = false,
     this.nativeCatalogFail = false,
+    this.detailEmpty = false,
+    this.nativeDetailFail = false,
   });
 
   final bool enabled;
@@ -28,6 +30,8 @@ class FakeBridge {
   final bool rankingBoardsMalformed;
   final bool seasonsDiscoveryRejected;
   bool nativeCatalogFail;
+  bool detailEmpty;
+  bool nativeDetailFail;
   final calls = <Map<String, dynamic>>[];
 
   List<String> get actions =>
@@ -72,6 +76,12 @@ class FakeBridge {
             input['customMethod'] == 'seriesSeasons') {
           throw AppFailure(
             '片源 JS 非同步工作遭拒或執行失敗（DISCOVERY_REJECTED）',
+            code: 'pure_core_failed',
+          );
+        }
+        if (detailEmpty && input['customMethod'] == 'detail') {
+          throw AppFailure(
+            'App 接口返回空正文（EMPTY_RESPONSE） (stage=js attempts=1 session_reset=false)',
             code: 'pure_core_failed',
           );
         }
@@ -229,6 +239,37 @@ class FakeBridge {
           'hasMore': false,
           'fresh': true,
         };
+      case 'detail':
+        if (nativeDetailFail) {
+          throw AppFailure(
+            'detail stages exhausted: EMPTY_RESPONSE (stage=detail_v5 status=200 body_bytes=0)',
+          );
+        }
+        return {
+          'drama': {
+            'id': 'hongguo:$seriesId',
+            'source': 'hongguo',
+            'sourceId': seriesId,
+            'title': '合成短劇',
+          },
+          'chapters': [
+            {
+              'id': 'hongguo:$seriesId:111',
+              'source': 'hongguo',
+              'title': '第1集',
+              'videoUrl': 'hongguo-cenc://111',
+              'currentEpisode': 1,
+            },
+            {
+              'id': 'hongguo:$seriesId:222',
+              'source': 'hongguo',
+              'title': '第2集',
+              'videoUrl': 'hongguo-cenc://222',
+              'currentEpisode': 2,
+            },
+          ],
+          'warning': '',
+        };
       case 'localPlayback':
         return <String, dynamic>{};
       default:
@@ -345,6 +386,36 @@ void main() {
     expect(preloaded?.url, plan.url);
     final followed = await repo.followCheck(pureDrama);
     expect(followed.id, pureDrama.id);
+  });
+
+  test('JS detail EMPTY_RESPONSE switches to native detail stage', () async {
+    final bridge = FakeBridge(detailEmpty: true);
+    final repo = repository(bridge);
+    final detail = await repo.detail(pureDrama);
+    expect(detail.episodes.map((e) => e.id), ['111', '222']);
+    expect(detail.episodes.map((e) => e.number), [1, 2]);
+    expect(detail.drama.episodesVerified, isTrue);
+    // Exactly one JS detail attempt, then the native stage; playback
+    // still resolves through the JS play identity.
+    expect(bridge.methods, ['detail']);
+    expect(bridge.actions, contains('detail'));
+    final plan = await repo.resolve(pureDrama, detail.episodes.first);
+    expect(plan.url, 'https://media.hongguoduanju.com/video.m3u8');
+  });
+
+  test('native detail stage failure keeps stage diagnostics', () async {
+    final bridge = FakeBridge(detailEmpty: true, nativeDetailFail: true);
+    final repo = repository(bridge);
+    await expectLater(
+      repo.detail(pureDrama),
+      throwsA(
+        isA<AppFailure>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('EMPTY_RESPONSE'), contains('stage=detail_v5')),
+        ),
+      ),
+    );
   });
 
   test('seasons discovery rejection falls back to current season', () async {

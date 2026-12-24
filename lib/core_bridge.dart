@@ -88,7 +88,7 @@ bool supportsNativeSeriesSeasons(String source) =>
     source == 'fourkvm' ||
     source == 'kkys' ||
     source == 'xykk' ||
-     source == 'nunuyy' ||
+    source == 'nunuyy' ||
     source == 'ppnix' ||
     source == 'gimyai' ||
     source == 'maple';
@@ -2051,6 +2051,37 @@ class NativeRepository extends AppRepository {
     return items;
   }
 
+  /// JS detail first; on EMPTY_RESPONSE switch stage to native detail
+  /// (V5-signed App detail, then SDK, then official web) instead of
+  /// repeating the JS request. Chen 2026-12-24: registration and other
+  /// stages succeed while detail alone returns HTTP 200 empty bodies,
+  /// through resets and same-stage retries, so the defect is in the
+  /// detail request shape/host/signing stage, not network or session.
+  Future<DramaDetail> _pureDetail(Drama drama, String seriesId) async {
+    try {
+      final reply = await _pureInvoke('detail', [seriesId]);
+      return PureCoreAdapter.detail(reply, drama);
+    } on FormatException catch (error) {
+      throw AppFailure(error.message);
+    } on AppFailure catch (error) {
+      if (!error.message.contains('EMPTY_RESPONSE') &&
+          !error.code.contains('EMPTY_RESPONSE')) {
+        rethrow;
+      }
+      try {
+        final reply = await _call({
+          'action': 'detail',
+          'drama': drama.toJson(),
+        });
+        return PureCoreAdapter.nativeDetail(reply, drama);
+      } on FormatException catch (nativeError) {
+        throw AppFailure('${error.message}；原生詳情階段失敗：${nativeError.message}');
+      } on AppFailure catch (nativeError) {
+        throw AppFailure('${error.message}；原生詳情階段失敗：${nativeError.message}');
+      }
+    }
+  }
+
   @override
   Future<DramaDetail> detail(Drama drama) {
     _authorize(drama.source);
@@ -2078,12 +2109,7 @@ class NativeRepository extends AppRepository {
         if (PureCoreAdapter.isPureSource(drama.source)) {
           final seriesId = PureCoreAdapter.seriesIdOf(drama);
           if (seriesId.isEmpty) throw AppFailure('紅果作品資訊無效');
-          try {
-            final reply = await _pureInvoke('detail', [seriesId]);
-            value = PureCoreAdapter.detail(reply, drama);
-          } on FormatException catch (error) {
-            throw AppFailure(error.message);
-          }
+          value = await _pureDetail(drama, seriesId);
         } else {
           value = DramaDetail.fromJson(
             await _call({'action': 'detail', 'drama': drama.toJson()}),

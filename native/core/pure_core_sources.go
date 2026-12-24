@@ -1000,40 +1000,51 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	// provokes empty-body risk-control answers (Chen 2026-12-24
 	// 1.0.12 Android TV EMPTY_RESPONSE persisted through recovery).
 	hadSessionBefore := trusted && loadGuestDeviceSession(dir, id) != ""
-	raw, err := run(true)
-	if err != nil && trusted && pureCoreSessionFailure(err) &&
-		hadSessionBefore && pureCoreRetryWithoutSession(method) {
-		// Guest-session refresh on failure (THLRedGuo refresh path): drop
-		// the cached device once and let the module re-register; the new
-		// device is persisted through __native_save_device. Exactly one
-		// retry, including play: a stale session otherwise fails every
-		// title until reinstall, and resolve/preload retrying on top of
-		// a cleared session is harmless. EMPTY_RESPONSE joins this
-		// path (Chen 2026-12-23 Windows 紅果 detail): the detail
-		// endpoint answers a stale session with an empty body and
-		// the module has no in-module retry for it.
-		clearGuestDeviceSession(dir, id)
-		raw, err = run(false)
+	attempts := 0
+	sessionReset := false
+	runCounted := func(withSession bool) (string, error) {
+		attempts++
+		return run(withSession)
 	}
-	// Bounded automatic recovery for every JS preset
-	// （紅果/可可/4K/小鴨）: backoff invokes for
-	// empty/timeout/5xx/connection-class failures instead of
-	// surfacing the error for a manual retry. Empty-body answers
-	// arrive in risk-control windows, so a single 500ms retry
-	// lands inside the same window. Retries always load the
-	// persisted session: after a session-drop retry the newly
-	// registered device is already saved, and invoking without
-	// it would register yet another device.
-	for _, delay := range pureCoreTransientRetryDelays() {
-		if err == nil || !pureCoreTransientFailure(err) ||
-			!pureCoreRetryWithoutSession(method) || ctx.Err() != nil {
-			break
+	raw, err := runCounted(true)
+	// Hongguo detail EMPTY_RESPONSE fails fast to the native detail
+	// stages (V5-signed App detail, then SDK, then official web) in
+	// the Dart detail path. Same-stage backoff and guest-session
+	// churn both already failed on Chen's device (2026-12-24, twelve
+	// empty bodies across three rounds, reset included), so neither
+	// is repeated here; switching stage is the recovery.
+	hongguoDetailEmpty := id == sourceHongguo && method == "detail" &&
+		err != nil && strings.Contains(err.Error(), "EMPTY_RESPONSE")
+	if !hongguoDetailEmpty {
+		// Bounded backoff for transient failures of every JS preset,
+		// always with the persisted session so retries never register
+		// extra devices.
+		for _, delay := range pureCoreTransientRetryDelays() {
+			if err == nil || !pureCoreTransientFailure(err) ||
+				!pureCoreRetryWithoutSession(method) || ctx.Err() != nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(delay):
+				raw, err = runCounted(true)
+			}
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(delay):
-			raw, err = run(true)
+		// Session reset is the last resort, exactly once, and only
+		// for a session that predates this invoke: dropping a fresh
+		// session churns registrations and itself provokes
+		// empty-body risk-control answers.
+		if err != nil && trusted && pureCoreSessionFailure(err) &&
+			hadSessionBefore && pureCoreRetryWithoutSession(method) &&
+			ctx.Err() == nil {
+			clearGuestDeviceSession(dir, id)
+			sessionReset = true
+			raw, err = runCounted(false)
 		}
+	}
+	if err != nil && (attempts > 1 || hongguoDetailEmpty) {
+		err = fmt.Errorf("%w (stage=js attempts=%d session_reset=%v)",
+			err, attempts, sessionReset)
 	}
 	if err != nil {
 		if method == "accountParse" || method == "accountRequest" {

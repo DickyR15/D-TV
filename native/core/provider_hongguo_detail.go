@@ -57,22 +57,51 @@ func (downloader *Downloader) hongguoAppDetail(ctx context.Context, seriesID str
 	pending := &hongguoDetailCall{done: make(chan struct{})}
 	client.pending[seriesID] = pending
 	client.mu.Unlock()
-	result, err := downloader.hongguoAppRequest(ctx, http.MethodPost, "/novel/player/video_detail/v1/", nil, map[string]any{"series_id": seriesID})
+	// Stage order (Chen 2026-12-24 EMPTY_RESPONSE): V5-signed native
+	// detail first, with the module's own biz_param body shape; the
+	// legacy-signed stage runs once only if V5 answers an empty body.
+	// Same-stage repetition and session churn are deliberately absent:
+	// both already failed on device. SDK and official-web stages follow
+	// in fetchHongguoChapters.
+	result, err := downloader.hongguoAppDetailRequest(ctx, http.MethodPost, "/novel/player/video_detail/v1/", nil, map[string]any{
+		"series_id": seriesID,
+		"biz_param": map[string]any{"video_id_type": 1, "source": 5, "detail_page_version": 0},
+	})
+	if err != nil && hongguoEmptyBodyStage(err) && ctx.Err() == nil {
+		legacyResult, legacyErr := downloader.hongguoAppRequest(ctx, http.MethodPost, "/novel/player/video_detail/v1/", nil, map[string]any{"series_id": seriesID})
+		if legacyErr == nil {
+			result, err = legacyResult, nil
+		} else {
+			err = fmt.Errorf("detail stages exhausted: %v; %w", err, legacyErr)
+		}
+	}
 	var entry hongguoDetailEntry
 	if err == nil {
 		entry, err = parseHongguoAppDetail(result, seriesID)
-		if script,ok:=ctx.Value(manifestRankingScriptKey{}).(string);ok && err==nil{
-			raw,jsErr:=manifestMetadataParse(ctx,script,"detailExport",manifestMetadataDetailProjection(result),seriesID)
-			if jsErr==nil{
-				parsed,e:=decodeManifestV1Detail(raw,seriesID,entry.Chapters)
-				jsErr=e
-				if e==nil && parsed.Drama.Title==entry.Drama.DisplayTitle(){
-					if entry.Drama.Desc==""{entry.Drama.Desc=parsed.Drama.Desc}
-					if entry.Drama.Intro==""{entry.Drama.Intro=parsed.Drama.Intro}
-				}else if e==nil{jsErr=errors.New("detail title mismatch")}
+		if script, ok := ctx.Value(manifestRankingScriptKey{}).(string); ok && err == nil {
+			raw, jsErr := manifestMetadataParse(ctx, script, "detailExport", manifestMetadataDetailProjection(result), seriesID)
+			if jsErr == nil {
+				parsed, e := decodeManifestV1Detail(raw, seriesID, entry.Chapters)
+				jsErr = e
+				if e == nil && parsed.Drama.Title == entry.Drama.DisplayTitle() {
+					if entry.Drama.Desc == "" {
+						entry.Drama.Desc = parsed.Drama.Desc
+					}
+					if entry.Drama.Intro == "" {
+						entry.Drama.Intro = parsed.Drama.Intro
+					}
+				} else if e == nil {
+					jsErr = errors.New("detail title mismatch")
+				}
 			}
-			if jsErr==nil{downloader.recordDiagnostic(diagnosticEvent{Level:"info",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=manifest_v1 native_snapshot=validated"})}else{downloader.recordDiagnostic(diagnosticEvent{Level:"warn",Event:"hongguo.manifest_detail",Source:sourceHongguo,Message:"backend=native fallback=parser_failed"})}
-			if ctx.Err()!=nil{err=ctx.Err()}
+			if jsErr == nil {
+				downloader.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.manifest_detail", Source: sourceHongguo, Message: "backend=manifest_v1 native_snapshot=validated"})
+			} else {
+				downloader.recordDiagnostic(diagnosticEvent{Level: "warn", Event: "hongguo.manifest_detail", Source: sourceHongguo, Message: "backend=native fallback=parser_failed"})
+			}
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
 		}
 	}
 	client.mu.Lock()
