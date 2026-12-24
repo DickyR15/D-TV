@@ -7,6 +7,61 @@ import 'app_build.dart';
 /// the current profile; they are never merged into 影視.
 enum SourceContentKind { normal, shortDrama, restrictedShortDrama, restricted }
 
+/// Adult restricted sources whose poster is bound to the
+/// current card only (XMOREX/GetAV/5lxtv rule generalized
+/// 2026-12-22 after Chen asked whether old caches cause wrong
+/// posters): a fresh row's cover is authoritative in merges,
+/// shared primary artwork across distinct works is rejected,
+/// and persisted fallback/repair artwork never resurrects.
+/// Jable is deliberately absent — device-verified normal,
+/// audit only, its paths stay byte-identical. Mirrors
+/// nativeAdultPosterSource in the Go core.
+const adultPosterBoundSources = {
+  'missav',
+  'ppp',
+  'madou',
+  'chaoliu',
+  '7mmtv',
+  '123av',
+  'rou',
+  'xmorex',
+  'sex8zy',
+  'getav',
+  '5lxtv',
+  'javrate',
+  'huaduys',
+  'xo',
+  'shise',
+};
+
+/// Poster-bound sources: the adult set plus gimyai, whose
+/// poster/title spliced across works in cache merges (Chen:
+/// 《快樂老家第二季》 poster opened 《東張西望》粵語). A fresh
+/// gimyai row's cover is authoritative; the previous row's
+/// poster/candidates never refill under a new title. Mirrors
+/// nativePosterBoundSource in the Go core.
+const posterBoundSources = {...adultPosterBoundSources, 'gimyai'};
+
+/// Sources whose in-memory poster path is keyed by work id +
+/// cover URL instead of work id alone: a corrected or
+/// other-category poster URL must fetch its own image instead
+/// of painting the previous poster's file for the whole
+/// process. Same URL keeps the same key, so nothing changes
+/// for a stable poster. Jable excluded (verified normal).
+/// Mirrors nativeCacheEpochPurgeSource in the Go core.
+const coverUrlKeyedSources = {
+  ...adultPosterBoundSources,
+  'huangju',
+  'yeguo',
+  'jinguo',
+  'dsd',
+  'huangguo-video',
+  'huangguoai',
+  'ppnix',
+  'gimyai',
+  'maple',
+};
+
 class SourceSite {
   const SourceSite(
     this.id,
@@ -28,8 +83,11 @@ class SourceSite {
       id == 'fourkvm' ||
       id == 'kkys' ||
       id == 'xykk' ||
+      id == 'nunuyy' ||
       id == 'huangju' ||
+      id == 'huangguoai' ||
       id == 'yeguo' ||
+      id == 'jinguo' ||
       id == 'dsd' ||
       id == 'duoduo' ||
       id == 'hanxiaoquan' ||
@@ -37,7 +95,22 @@ class SourceSite {
       id == 'ppp' ||
       id == 'madou' ||
       id == 'ikanbot' ||
-      id == 'chaoliu';
+      id == 'ppnix' ||
+      id == 'gimyai' ||
+      id == 'maple' ||
+      id == 'jable' ||
+      id == 'chaoliu' ||
+      id == '123av' ||
+      id == '7mmtv' ||
+      id == 'rou' ||
+      id == 'xmorex' ||
+      id == 'sex8zy' ||
+      id == 'getav' ||
+      id == '5lxtv' ||
+      id == 'javrate' ||
+      id == 'huaduys' ||
+      id == 'xo' ||
+      id == 'shise';
   bool get searchSuggestions => id == 'hongguo';
   // These providers must remain independent in
   // source switching and ranking filters.
@@ -45,7 +118,6 @@ class SourceSite {
   String get groupName => name;
   bool get hasRankings => const {
     'hongguo',
-    'huangdou',
     'huangguoai',
     'huangju',
     'yeguo',
@@ -74,20 +146,39 @@ class SourceSite {
     '影片分類 · 線上搜尋',
     contentKind: SourceContentKind.restricted,
   );
-  static const duoduo = SourceSite('duoduo', '多多追劇', '電影 · 電視劇 · 動漫 · 綜藝');
+  static const duoduo = SourceSite('duoduo', '多多影視', '電影 · 電視劇 · 動漫 · 綜藝');
   static const hanxiaoquan = SourceSite(
     'hanxiaoquan',
     '韓小圈',
-    '韓劇 · 韓國電影 · 綜藝節目 · 動畫',
+    '韓劇 · 韓國電影 · 綜藝節目 · 動漫',
   );
   static const ikanbot = SourceSite('ikanbot', '愛看機器人', '電影 · 電視劇 · 動漫 · 綜藝');
   static const fourkvm = SourceSite('fourkvm', '4K影視', '電影 · 電視劇 · 動漫');
   static const kkys = SourceSite('kkys', '可可影視', '電影 · 連續劇 · 動漫 · 綜藝 · 短劇');
-  static const xykk = SourceSite(
-    'xykk',
-    '小鴨看看',
-    '動漫 · 電影 · 電視劇 · 綜藝 · 短劇',
+  static const xykk = SourceSite('xykk', '小鴨看看', '動漫 · 電影 · 電視劇 · 綜藝 · 短劇');
+  // 2026-12-20 batch (Chen): general sources, default on like the
+  // rest of primaryValues. Descriptions mirror each site's main
+  // navigation; subcategories live in 排序與篩選.
+  static const ppnix = SourceSite('ppnix', 'ppnix', '電影 · 電視劇');
+  // 2026-12-21 (Chen): description mirrors the site navigation
+  // order; 類型/地區/年份 live in 排序與篩選.
+  static const gimyai = SourceSite(
+    'gimyai',
+    'gimyai劇迷',
+    '電視劇 · 短劇 · 電影 · 動漫 · 綜藝 · 漫劇',
   );
+  // 2026-12-21 (Chen): description mirrors the site navigation
+  // order; 倫理片 is excluded (adult content on a general
+  // source) and 類型/劇情/地區/年份/語言/排序 live in 排序與篩選.
+  static const maple = SourceSite('maple', '楓林網', '電視劇 · 電影 · 綜藝 · 動漫');
+  static const jable = SourceSite(
+    'jable',
+    'Jable',
+    '分類 · 搜尋 · 播放（需人工驗證）',
+    adult: true,
+    contentKind: SourceContentKind.restricted,
+  );
+  static const nunuyy = SourceSite('nunuyy', '努努影院', '電影 · 電視劇 · 綜藝 · 動漫');
   static const chaoliu = SourceSite(
     'chaoliu',
     'chaoliu',
@@ -104,18 +195,24 @@ class SourceSite {
   );
 
   /// 預設開啟的一般片源；新片源不改變既有片源的身分與排序。
-  static const primaryValues = [hongguo, hanxiaoquan, duoduo, ikanbot, fourkvm, kkys, xykk];
+  static const primaryValues = [
+    hongguo,
+    hanxiaoquan,
+    duoduo,
+    ikanbot,
+    fourkvm,
+    kkys,
+    xykk,
+    nunuyy,
+    ppnix,
+    gimyai,
+    maple,
+  ];
 
   /// 進階片源：預設關閉，需通過管理員密碼驗證後才能管理。
   /// 站源 sheet 分組：進階片源依限制級短劇（黃果影片/黃果AI/野果/
-  /// 黃豆/劇果）與限制級（MissAV/ppp/madou/chaoliu/帝果）兩組排在下方。
+  /// 劇果/禁果）與限制級（MissAV/ppp/madou/chaoliu/帝果）兩組排在下方。
   static const restrictedValues = [
-    SourceSite(
-      'huangdou',
-      '黃豆',
-      '精選短劇',
-      contentKind: SourceContentKind.restrictedShortDrama,
-    ),
     SourceSite(
       'huangju',
       '劇果',
@@ -126,6 +223,15 @@ class SourceSite {
       'yeguo',
       '野果',
       '短劇分類 · 線上搜尋',
+      contentKind: SourceContentKind.restrictedShortDrama,
+    ),
+    // 2026-12-24 (Chen): restricted short drama; chips are
+    // 推薦/熱度 plus the site's top-navigation sections and the
+    // filter-config tag groups live in 排序與篩選.
+    SourceSite(
+      'jinguo',
+      '禁果',
+      '推薦 · 熱度 · 短劇分類',
       contentKind: SourceContentKind.restrictedShortDrama,
     ),
     dsd,
@@ -157,22 +263,138 @@ class SourceSite {
       contentKind: SourceContentKind.restricted,
     ),
     chaoliu,
+    jable,
+    SourceSite(
+      '7mmtv',
+      '7MMTV',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      '123av',
+      '123AV',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'rou',
+      'rou',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    // 2026-12-20 batch (Chen): native providers first, then the
+    // human-verification WebView sources. All restricted,
+    // admin-authorized, default off like the rest of this list.
+    SourceSite(
+      'xmorex',
+      'XMOREX',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'sex8zy',
+      'sex8zy',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'getav',
+      'GetAV',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      '5lxtv',
+      '5lxtv',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'javrate',
+      'javrate',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'huaduys',
+      'huaduys',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    SourceSite(
+      'xo',
+      'xo',
+      '分類 · 搜尋 · 播放（需人工驗證）',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
+    // 2026-12-22 (Chen): native provider; only 全部/日本AV/
+    // 國產 chip (2026-12-23), subcategories live in
+    // 排序與篩選. Restricted, admin-
+    // authorized, default off like the rest of this list.
+    SourceSite(
+      'shise',
+      'shise',
+      '分類 · 搜尋 · 播放',
+      adult: true,
+      contentKind: SourceContentKind.restricted,
+    ),
   ];
 
   /// Retired providers remain recognizable for saved library records only.
   /// They are not available for new catalog browsing or source management.
   static const legacyValues = [
     SourceSite('cloudfront', '黃果舊版', '已停止提供新目錄；保留舊紀錄相容性'),
-    // 黑桃全站付費牆、SupJav 播放全數瀏覽器驗證，皆不繞過；停用新目錄，
+    // 黑桃全站付費牆不繞過；停用新目錄，
     // 僅保留舊紀錄的身分與名稱對照。
     SourceSite('heitao', '黑桃', '已停止提供新目錄；保留舊紀錄相容性'),
-    SourceSite('supjav', 'SupJav', '已停止提供新目錄；保留舊紀錄相容性', adult: true),
     // 鬼片站已失效（2026-12-17 實測列表/詳情為空殼頁），移除入口；
     // 僅保留舊收藏/歷史紀錄的身分與名稱對照。
     SourceSite('guipian', '鬼片', '已停止提供新目錄；保留舊紀錄相容性'),
     // 極速追劇站 TLS 後空回應、無 HTTP 回應（2026-12-18 雙網路實測），
     // 無法驗證播放，移除入口；僅保留舊收藏/歷史紀錄的身分與名稱對照。
     SourceSite('jisuzhuiju', '極速追劇', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 低端影視/廠長資源於 2026-12-20 依 Chen 指示直接刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('ddys', '低端影視', '已停止提供新目錄；保留舊紀錄相容性'),
+    SourceSite('4kcz', '廠長資源', '已停止提供新目錄；保留舊紀錄相容性'),
+    // hsck123 （黃色倉庫舊入口，25img/26img) deleted outright
+    // 2026-12-20 (Chen), and hsck (hsck.la) deleted outright
+    // 2026-12-21 (Chen): neither appears in any list, search
+    // aggregate or authorization entry and there is no mirror
+    // fallback; identities retained so old favorites/history
+    // resolve and formally report 已停止提供， like other
+    // retired sources （蛋蛋魔法/低端影視/廠長資源）.
+    SourceSite('hsck123', 'hsck123', '已停止提供新目錄；保留舊紀錄相容性'),
+    SourceSite('hsck', 'hsck', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 蛋蛋魔法於 2026-12-20 依 Chen 指示直接刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('ddmf', '蛋蛋魔法', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 好片嚴選於 2026-12-21 依 Chen 指示直接刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('haopian', '好片嚴選', '已停止提供新目錄；保留舊紀錄相容性'),
+    // SA影視於 2026-12-21 依 Chen 指示刪除：播放/海報無合法路徑
+    // （海報為不可解的 .bnc、播放走混淆 API 不觸碰），不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('sa', 'SA影視', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 劇場TV於 2026-12-21 依 Chen 指示直接刪除（速度慢）；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('juchangtv', '劇場TV', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 123Kubo於 2026-12-22 依 Chen 指示整站刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('123kubo', '123Kubo', '已停止提供新目錄；保留舊紀錄相容性'),
+    // 黃豆於 2026-12-24 依 Chen 指示直接刪除、不再修復；
+    // 僅保留舊收藏/歷史紀錄的身分與名稱對照，開啟時正式回報已停止提供。
+    SourceSite('huangdou', '黃豆', '已停止提供新目錄；保留舊紀錄相容性'),
   ];
   static const currentValues = [...primaryValues, ...restrictedValues];
   static const knownValues = [...currentValues, ...legacyValues];
@@ -278,20 +500,465 @@ bool _isZeroMetric(String value) {
 /// the removed 影集 label maps to the source's series category, and the
 /// anime category reads 動漫 for the sources that use that wording.
 /// Saved favorites/history and old catalog caches pass through here.
+/// Site-logo / loading-placeholder artwork is not a poster (123AV
+/// detail og:image is its logo). Such URLs must never be cached or
+/// shown as a cover, and must never overwrite a real poster when
+/// category copies merge. Logo matches as a path token so legit
+/// names like catalogo.jpg stay usable.
+bool isPlaceholderCoverUrl(String value) {
+  final path = (Uri.tryParse(value.trim())?.path ?? value).toLowerCase();
+  for (final marker in const [
+    'placeholder',
+    'no-image',
+    'no_image',
+    'noimage',
+    'default-cover',
+    'default_cover',
+    'no-cover',
+    'no_cover',
+    'nocover',
+    'loading',
+    'spacer',
+    'transparent',
+  ]) {
+    if (path.contains(marker)) return true;
+  }
+  for (final segment in path.split(RegExp(r'[/\-_.]'))) {
+    if (segment == 'logo' || segment == 'favicon') return true;
+  }
+  // MacCMS mytheme lazyload artwork （楓林網 detail img src=
+  // /template/mytheme/statics/img/load.jpg, real poster in
+  // data-original): template-static load* files are the loading
+  // placeholder, never a poster, and must not overwrite the real
+  // catalog cover on merge. Scoped to template/static paths so a
+  // real upload named load.jpg survives.
+  if (RegExp(
+    r'/(?:template|statics?|assets?)/.*/(?:load|loading)(?:[_-][a-z0-9]+)?\.(?:jpg|jpeg|png|webp|gif)$',
+  ).hasMatch(path)) {
+    return true;
+  }
+  return false;
+}
+
+/// A cached row that is a sort-window option or navigation
+/// link, not a work (Chen #2972: javrate's AV女優選片 nav
+/// link and actress profiles were harvested as cards and
+/// could persist in favorites/history). Old caches normalize
+/// away on load; a real work keeps its verified identity
+/// shape (javrate `movie/detail/<uuid>.html`).
+bool isSortOptionJunkDrama(String source, String title, String sourceId) {
+  final id = sourceId.trim().toLowerCase().replaceAll(RegExp(r'^/+|/+$'), '');
+  if (source == 'javrate') {
+    const navTitles = {
+      'av女優',
+      'av女優選片',
+      '全部av女優',
+      '女優選片',
+      'a片廠商',
+      '分類找片',
+      '最多人看',
+      '官方電報群',
+      '成人直播',
+      '標籤找a片',
+      '無碼a片',
+      '日本a片',
+      '國產av',
+      '無碼破解',
+      '最新更新',
+      '中文字幕',
+    };
+    if (navTitles.contains(title.trim().toLowerCase())) return true;
+    // Actress profiles (actor/detail/…), the 選片 index
+    // (<code>/actor/list), category listings (menu/…,
+    // movie/demosaic) and every other non-work identity from
+    // the old harvest are junk rows.
+    return id.isNotEmpty && !RegExp(r'^movie/detail/[^/]+\.html$').hasMatch(id);
+  }
+  if (source == 'xo') {
+    // Category-index rows (categories/<slug>) and group
+    // headings harvested as cards are not works.
+    const groupTitles = {'按主題', '衣著', '身材', '交合', '玩法', '劇情', '角色', '地點', '雜項'};
+    if (groupTitles.contains(title.trim())) return true;
+    return id == 'categories' || id.startsWith('categories/');
+  }
+  return false;
+}
+
 String normalizedDramaCategory(String source, String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk'}.contains(source) &&
+  // Rows whose category is the source name itself （站名） carry no
+  // category: old restricted-source caches stored 7MMTV/123AV/…
+  // there and it became a duplicate chip beside 全部.
+  String compactId(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'[\s\-_]'), '');
+  if (compactId(compact) == compactId(source)) return '';
+  // Restricted audit 2026-12-22 group A: Chinese station names
+  // stored as row categories normalize away the same way.
+  const stationNames = {
+    'huangju': {'劇果', '剧果'},
+    'yeguo': {'野果'},
+    'jinguo': {'禁果', '禁果短劇', '禁果短剧'},
+    'huangguo-video': {'黃果影片', '黄果影片'},
+    'huangguoai': {'黃果AI', '黄果AI'},
+    'dsd': {'帝果'},
+  };
+  if (stationNames[source]?.contains(compact) ?? false) return '';
+  if (source == '123av') {
+    // Chen 2026-12-20: 趨勢 (今天/本週/本月) deleted, 最近添加
+    // renamed 最近加入, and 業餘/無碼 subcategories merge into
+    // their big category — old cached rows normalize accordingly
+    // and never resurrect the removed chips.
+    if (const {'趨勢', '今天', '本週', '本月', '最新', '新發布'}.contains(compact)) {
+      // 新發布 deleted 2026-12-21 (Chen); old rows normalize to
+      // 全部 and never resurrect the chip.
+      return '';
+    }
+    if (compact == '最近添加') return '最近加入';
+    const amateurSubs = {
+      'SIRO',
+      'LUXU',
+      '200GANA',
+      'GANA',
+      'PRESTIGE',
+      'ORECO',
+      'S-CUTE',
+      'ARA',
+      '390JAC',
+    };
+    if (amateurSubs.contains(compact.toUpperCase())) return '業餘';
+    const uncensoredSubs = {
+      'FC2',
+      'HEYZO',
+      '1PONDO',
+      'CARIBBEANCOM',
+      '10MUSUME',
+      'PACOPACOMAMA',
+      'TOKYOHOT',
+      'TOKYO-HOT',
+      'XXX-AV',
+    };
+    if (uncensoredSubs.contains(compact.toUpperCase())) return '無碼';
+  }
+  // XMOREX (Chen 2026-12-21): top level is only 最近更新/無碼/素人.
+  // 日本AV/全部 rows normalize to 最近更新, the deleted 無碼流出
+  // top chip and 無碼 subcategory rows to 無碼, and 素人
+  // subcategory rows to 素人 — subcategories live in 排序與篩選
+  // and must never become chips or work cards.
+  if (source == 'xmorex') {
+    if (const {'日本AV', '全部', '最近更新'}.contains(compact)) {
+      return '最近更新';
+    }
+    if (const {
+      '無碼流出',
+      'FC2',
+      'HEYZO',
+      '一本道',
+      'Caribbeancom',
+      'Caribbeancompr',
+      '10musume',
+      'Pacopacomama',
+      'XXX-AV',
+      '人妻斬',
+      '無碼頑皮4610',
+      '無碼頑皮0930',
+    }.contains(compact)) {
+      return '無碼';
+    }
+    if (const {
+      'SIRO',
+      'LUXU',
+      'GANA',
+      'PRESTIGEPREMIUM',
+      'S-CUTE',
+    }.contains(compact.toUpperCase())) {
+      return '素人';
+    }
+  }
+  // sex8zy subcategory rows normalize to their zone (Chen
+  // 2026-12-21: subcategories live in 排序與篩選, never chips);
+  // 小說專區 is not offered and normalizes away.
+  if (source == 'sex8zy') {
+    const sex8zyZones = {
+      '日韓無碼': '視頻一區',
+      '國產主播': '視頻一區',
+      '日韓精品': '視頻一區',
+      '歐美勁爆': '視頻一區',
+      '自拍偷拍': '視頻一區',
+      '倫理影片': '視頻一區',
+      '成人黃劇': '視頻一區',
+      '巨乳尤物': '視頻二區',
+      '顏射系列': '視頻二區',
+      '口交視頻': '視頻二區',
+      '自慰系列': '視頻二區',
+      '教師學生': '視頻二區',
+      '群P換妻': '視頻二區',
+      'AI換臉': '視頻二區',
+      '中文字幕': '視頻三區',
+      '人妻系列': '視頻三區',
+      '制服誘惑': '視頻三區',
+      '強姦亂倫': '視頻三區',
+      'AV明星': '視頻三區',
+      'SM重味': '視頻三區',
+      'AV解說': '視頻三區',
+      '吃瓜黑料': '視頻四區',
+      '酒店探花': '視頻四區',
+      '直播裸聊': '視頻四區',
+      '反差母狗': '視頻四區',
+      '顏值正義': '視頻四區',
+      '熟女少婦': '視頻四區',
+      '國產傳媒': '視頻四區',
+      '野戰車震': '視頻五區',
+      'SM調教': '視頻五區',
+      '家庭亂倫': '視頻五區',
+      '百合女同': '視頻五區',
+      '學生空姐': '視頻五區',
+      '擼管必看': '視頻五區',
+      '偷情少婦': '視頻五區',
+      '小說專區': '',
+    };
+    final zone = sex8zyZones[compact];
+    if (zone != null) return zone;
+  }
+  // GetAV/5lxtv/javrate junk chips from old caches normalize away
+  // (Chen 2026-12-20); 4K4K is GetAV's duplicated 4K label.
+  if (source == 'getav' && compact.toUpperCase() == '4K4K') return '4K';
+  const verificationJunkChips = {
+    // GetAV (Chen 2026-12-21): only 有碼/無碼/AI去碼/字幕/4K are
+    // categories; AI去碼 is real now, 熱門/中文字幕/英文字幕/新作/
+    // 最新更新 and index/footer junk normalize away.
+    'getav': {
+      '演員',
+      '題材',
+      '片商',
+      '系列',
+      '番號',
+      '導演',
+      '資料庫',
+      '遊戲中心',
+      '服務條款',
+      '隱私政策',
+      'DMCA',
+      '檢舉濫用',
+      '熱門',
+      '中文字幕',
+      '英文字幕',
+      '新作',
+      '最新更新',
+    },
+    // 5lxtv (Chen 2026-12-21): 最新 chip deleted; 短劇 rows map to
+    // 成人短劇 below (same /ai-drama listing).
+    '5lxtv': {
+      '女優',
+      '標籤',
+      '排行',
+      '加入桌面',
+      '收藏',
+      '首頁',
+      '分類',
+      '最新日本AV',
+      '中文字幕A片',
+      '無碼片',
+      '本土國產',
+      'FC2素人',
+      '最新',
+      // Sort tabs live in 排序與篩選 (audit C), never chips.
+      '最新上架',
+      '最多觀看',
+    },
+    'javrate': {'AV女優', 'A片廠商', '分類找片', '最多人看', '官方電報群', '成人直播', '標籤找A片'},
+  };
+  // xo (Chen 2026-12-23): the only statically known chip is
+  // 最新上傳 （按主題 categories chip from the site harvest,
+  // names unknown statically); the eight text-heading
+  // groups and subcategory rows from old caches normalize
+  // away, never resurrecting as chips.
+  if (source == 'xo') {
+    return compact == '最新上傳' ? compact : '';
+  }
+  if (source == '5lxtv' && compact == '短劇') return '成人短劇';
+  if (verificationJunkChips[source]?.contains(compact) ?? false) {
+    return '';
+  }
+  // Retired hsck/hsck123/SA影視/123Kubo/黃豆 rows carry no live
+  // category; old cached rows must not resurrect a chip
+  // (Chen 2026-12-21/22/24).
+  if (source == 'hsck' ||
+      source == 'hsck123' ||
+      source == 'sa' ||
+      source == 'juchangtv' ||
+      source == 'huangdou' ||
+      source == '123kubo') {
+    return '';
+  }
+  // javrate (Chen 2026-12-21): only the six nav categories;
+  // nav/tag labels stored by the junk-card build （AV女優/
+  // 分類找片/最多人看/最新A片/中文字幕A片…) normalize away.
+  if (source == 'javrate') {
+    const javrateCategories = {
+      '最新更新',
+      '無碼A片',
+      '日本A片',
+      '國產AV',
+      '中文字幕',
+      '無碼破解',
+      '',
+    };
+    return javrateCategories.contains(compact) ? compact : '';
+  }
+  // huaduys (Chen 2026-12-20): only 中文字幕/無字幕/國產/動漫/歐美；
+  // simplified site names normalize to the traditional chip and
+  // anything else from old caches disappears.
+  if (source == 'huaduys') {
+    const huaduysCategories = {
+      '中文字幕': '中文字幕',
+      '无字幕': '無字幕',
+      '無字幕': '無字幕',
+      '国产': '國產',
+      '國產': '國產',
+      '动漫': '動漫',
+      '動漫': '動漫',
+      '欧美': '歐美',
+      '歐美': '歐美',
+      '': '',
+    };
+    return huaduysCategories[compact] ?? '';
+  }
+  if (const {
+        'duoduo',
+        'kkys',
+        'fourkvm',
+        'jisuzhuiju',
+        'xykk',
+        'nunuyy',
+      }.contains(source) &&
       const {'影視', '影视', '未分類', '未分类'}.contains(compact)) {
     return '';
   }
   if (compact == '影集' && source == 'kkys') return '連續劇';
   if (compact == '影集' && source == 'ikanbot') return '電視劇';
-  if (const {'duoduo', 'kkys', 'fourkvm', 'jisuzhuiju', 'xykk', 'ikanbot'}
-          .contains(source) &&
-      const {'動畫', '动画'}.contains(compact)) {
+  if (const {
+        'duoduo',
+        'kkys',
+        'fourkvm',
+        'jisuzhuiju',
+        'xykk',
+        'nunuyy',
+        'ikanbot',
+        'ppnix',
+        'gimyai',
+        'maple',
+      }.contains(source) &&
+      const {'動畫', '动画', '動畫連載', '动画连载', '動漫連載', '动漫连载'}.contains(compact)) {
     return '動漫';
   }
+  // maple subtype rows （陸劇/劇情片/日韓綜藝…) normalize to their
+  // chip category; 倫理片 never chips on this general source.
+  if (source == 'maple') {
+    const mapleSubtypes = {
+      '陸劇': '電視劇',
+      '韓劇': '電視劇',
+      '美劇': '電視劇',
+      '台劇': '電視劇',
+      '日劇': '電視劇',
+      '港劇': '電視劇',
+      '泰劇': '電視劇',
+      '海外劇': '電視劇',
+      '劇情片': '電影',
+      '動作片': '電影',
+      '科幻片': '電影',
+      '喜劇片': '電影',
+      '愛情片': '電影',
+      '戰爭片': '電影',
+      '恐怖片': '電影',
+      '動畫片': '電影',
+      '動漫片': '電影',
+      '紀錄片': '電影',
+      '日韓綜藝': '綜藝',
+      '大陸綜藝': '綜藝',
+      '歐美綜藝': '綜藝',
+      '台港綜藝': '綜藝',
+      '日韓動漫': '動漫',
+      '國產動漫': '動漫',
+      '歐美動漫': '動漫',
+    };
+    final parent = mapleSubtypes[compact];
+    if (parent != null) return parent;
+  }
+  // gimyai subtype rows （陸劇/AI短劇/劇情片…) normalize to their
+  // chip category; 動畫電影 is a 類型 name and stays a filter
+  // option, never a chip (Chen 2026-12-21).
+  if (source == 'gimyai') {
+    const gimySubtypes = {
+      '陸劇': '電視劇',
+      '韓劇': '電視劇',
+      '美劇': '電視劇',
+      '日劇': '電視劇',
+      '台劇': '電視劇',
+      '港劇': '電視劇',
+      '海外劇': '電視劇',
+      '紀錄片': '電視劇',
+      'AI短劇': '漫劇',
+      'AI漫劇': '漫劇',
+      '劇情片': '電影',
+      '動作片': '電影',
+      '科幻片': '電影',
+      '喜劇片': '電影',
+      '恐怖片': '電影',
+      '愛情片': '電影',
+      '戰爭片': '電影',
+      '動畫電影': '電影',
+    };
+    final parent = gimySubtypes[compact];
+    if (parent != null) return parent;
+  }
+  // Fixed native menus: only the site's main categories chip.
+  const generalNewMenus = {
+    'ppnix': {'電影', '電視劇', ''},
+    'gimyai': {'電視劇', '短劇', '電影', '動漫', '綜藝', '漫劇', ''},
+    'maple': {'電視劇', '電影', '綜藝', '動漫', ''},
+  };
+  final generalNewMenu = generalNewMenus[source];
+  if (generalNewMenu != null && !generalNewMenu.contains(compact)) {
+    return '';
+  }
   return category;
+}
+
+/// A poster-badge label harvested as a title: a bare year, a year
+/// fused with an episode fraction (ppnix 電視劇 cards showed
+/// 「20268 / 30」 = 2026 + 8/30, Chen 2026-12-21), an episode
+/// fraction/count alone, a year+score badge, or a bare numeric id.
+/// Never a work title on ppnix, whose poster anchor carries only
+/// these badges while the real title sits in the card heading.
+bool isYearEpisodeBadgeTitle(String title) {
+  final value = title.trim().replaceAll(RegExp(r'\s+'), ' ');
+  if (value.isEmpty) return false;
+  return RegExp(r'^(19|20)\d{2}$').hasMatch(value) ||
+      RegExp(r'^(19|20)\d{2}\s*\d{1,4}\s*/\s*\d{1,4}$').hasMatch(value) ||
+      RegExp(r'^\d{1,4}\s*/\s*\d{1,4}$').hasMatch(value) ||
+      RegExp(r'^(19|20)\d{2}\s*(更新至|第)?\d{1,4}\s*集$').hasMatch(value) ||
+      RegExp(r'^\d{1,4}\s*集$').hasMatch(value) ||
+      RegExp(r'^(19|20)\d{2}\s*\d\.\d$').hasMatch(value) ||
+      RegExp(r'^\d+$').hasMatch(value);
+}
+
+/// Cached-title normalization: ppnix rows saved by the badge-title
+/// build carry 「20268 / 30」-style titles in favorites/history/
+/// catalog cache. Clear a badge-only title (a fresh catalog row
+/// with the real title then wins the merge) and strip a fused
+/// year+episode prefix when a real title follows it. Other
+/// sources keep their titles verbatim (a real work may be titled
+/// with a year elsewhere).
+String normalizedDramaTitle(String source, String title) {
+  final value = title.trim().replaceAll(RegExp(r'\s+'), ' ');
+  if (source != 'ppnix') return title;
+  if (isYearEpisodeBadgeTitle(value)) return '';
+  return value
+      .replaceFirst(
+        RegExp(r'^(19|20)\d{2}\s*\d{1,4}\s*/\s*\d{1,4}\s*(?=\D)'),
+        '',
+      )
+      .trim();
 }
 
 class Drama {
@@ -306,6 +973,7 @@ class Drama {
     this.description = '',
     this.cover = '',
     this.coverCandidates = const [],
+    this.coverData = '',
     this.episodes = 0,
     this.episodesVerified = false,
     this.category = '',
@@ -319,6 +987,7 @@ class Drama {
     this.tags = const [],
     this.releaseStatus = '',
     this.badge = '',
+    this.durationSec = 0,
   }) : vipStatus = vip;
   final String id;
   final String source;
@@ -339,6 +1008,20 @@ class Drama {
   final String description;
   final String cover;
   final List<String> coverCandidates;
+
+  /// Poster bytes captured inside the verified WebView
+  /// (base64 JPEG, GetAV site-hosted covers): the image the
+  /// site itself rendered for this card, carried because a
+  /// native re-download of the same address is challenged
+  /// outside the WebView session/fingerprint (Chen iOS
+  /// 2026-12-23 無碼海報依舊看不到）. Session-scoped only —
+  /// never serialized to favorites/history/catalog cache.
+  final String coverData;
+
+  /// Cheap in-memory identity for [coverData] so a corrected
+  /// capture never paints the previous capture's file.
+  String get coverDataKey =>
+      coverData.isEmpty ? '' : '${coverData.length}:${coverData.hashCode}';
   final int episodes;
   final bool episodesVerified;
   bool get canShowEpisodeCount =>
@@ -361,6 +1044,10 @@ class Drama {
   final List<String> tags;
   final String releaseStatus;
   final String badge;
+
+  /// Site-reported duration in seconds （劇果 durationSec);
+  /// 0 when the source does not report one.
+  final int durationSec;
   String get releaseLabel => switch (releaseStatus) {
     'finished' || 'completed' => '已完結',
     'ongoing' => '連載中',
@@ -387,13 +1074,18 @@ class Drama {
       seriesGroupId: json['seriesGroupId'] as String? ?? '',
       seriesSeasonNumber: intValue(json['seriesSeasonNumber']),
       seriesSeasonUnit: json['seriesSeasonUnit'] as String? ?? '',
-      title: json['title'] as String? ?? '短劇',
+      title: normalizedDramaTitle(
+        originalSource,
+        json['title'] as String? ?? '短劇',
+      ),
       description: json['description'] as String? ?? '',
-      cover: json['cover'] as String? ?? '',
+      cover: isPlaceholderCoverUrl(json['cover'] as String? ?? '')
+          ? ''
+          : json['cover'] as String? ?? '',
       coverCandidates: (json['coverCandidates'] as List? ?? const [])
           .whereType<String>()
           .map((value) => value.trim())
-          .where((value) => value.isNotEmpty)
+          .where((value) => value.isNotEmpty && !isPlaceholderCoverUrl(value))
           .toSet()
           .toList(growable: false),
       episodes: intValue(json['episodes']),
@@ -406,9 +1098,7 @@ class Drama {
       imdbId: json['imdbId'] as String? ?? '',
       vip: json['vip'] == true
           ? true
-          : json['vip'] == false &&
-                (originalSource != 'huangdou' ||
-                    intValue(json['metadataSchema']) >= 1)
+          : json['vip'] == false
           ? false
           : null,
       heat: json['heat']?.toString() ?? '',
@@ -418,6 +1108,7 @@ class Drama {
       tags: (json['tags'] as List? ?? const []).whereType<String>().toList(),
       releaseStatus: json['releaseStatus'] as String? ?? '',
       badge: json['badge'] as String? ?? '',
+      durationSec: intValue(json['durationSec']),
     );
   }
   Map<String, dynamic> toJson() => {
@@ -445,6 +1136,7 @@ class Drama {
     'tags': tags,
     'releaseStatus': releaseStatus,
     'badge': badge,
+    if (durationSec > 0) 'durationSec': durationSec,
   };
 
   Drama withSeriesGroupId(String value) => Drama(
@@ -458,6 +1150,7 @@ class Drama {
     description: description,
     cover: cover,
     coverCandidates: coverCandidates,
+    coverData: coverData,
     episodes: episodes,
     episodesVerified: episodesVerified,
     category: category,
@@ -471,6 +1164,7 @@ class Drama {
     tags: tags,
     releaseStatus: releaseStatus,
     badge: badge,
+    durationSec: durationSec,
   );
 
   Drama withSeriesIdentity({
@@ -489,6 +1183,7 @@ class Drama {
     description: description,
     cover: cover,
     coverCandidates: coverCandidates,
+    coverData: coverData,
     episodes: episodes,
     episodesVerified: episodesVerified,
     category: category,
@@ -502,10 +1197,82 @@ class Drama {
     tags: tags,
     releaseStatus: releaseStatus,
     badge: badge,
+    durationSec: durationSec,
+  );
+
+  /// Same drama with an authoritative episode count. A detail load
+  /// that answered with zero playable episodes must clear a stale
+  /// catalog count instead of showing a fake 共1集 (Chen,
+  /// 2026-12-20: 網盤-only detail 左側共1集）.
+  /// Same drama with a replacement cover. Detail enrichment
+  /// that answers without a poster must not clear the catalog
+  /// card's bound poster (empty detail cover is missing
+  /// metadata, not a poster-binding drop).
+  Drama withCover(String value) => Drama(
+    id: id,
+    source: source,
+    sourceId: sourceId,
+    seriesGroupId: seriesGroupId,
+    seriesSeasonNumber: seriesSeasonNumber,
+    seriesSeasonUnit: seriesSeasonUnit,
+    title: title,
+    description: description,
+    cover: value,
+    coverCandidates: coverCandidates,
+    coverData: coverData,
+    episodes: episodes,
+    episodesVerified: episodesVerified,
+    category: category,
+    doubanId: doubanId,
+    imdbId: imdbId,
+    vip: vipStatus,
+    heat: heat,
+    views: views,
+    score: score,
+    onlineDate: onlineDate,
+    tags: tags,
+    releaseStatus: releaseStatus,
+    badge: badge,
+    durationSec: durationSec,
+  );
+
+  Drama withEpisodes(int value) => Drama(
+    id: id,
+    source: source,
+    sourceId: sourceId,
+    seriesGroupId: seriesGroupId,
+    seriesSeasonNumber: seriesSeasonNumber,
+    seriesSeasonUnit: seriesSeasonUnit,
+    title: title,
+    description: description,
+    cover: cover,
+    coverCandidates: coverCandidates,
+    coverData: coverData,
+    episodes: value,
+    episodesVerified: episodesVerified,
+    category: category,
+    doubanId: doubanId,
+    imdbId: imdbId,
+    vip: vipStatus,
+    heat: heat,
+    views: views,
+    score: score,
+    onlineDate: onlineDate,
+    tags: tags,
+    releaseStatus: releaseStatus,
+    badge: badge,
+    durationSec: durationSec,
   );
 
   Drama merge(Drama fresh) {
-    if (stableId != fresh.stableId) return fresh;
+    // An empty identity is not an identity: two identity-less
+    // rows must never merge into one card (cross-work poster/
+    // title splice).
+    if (stableId.isEmpty ||
+        fresh.stableId.isEmpty ||
+        stableId != fresh.stableId) {
+      return fresh;
+    }
     const genericCategories = {
       '短劇',
       '真人劇',
@@ -522,19 +1289,53 @@ class Drama {
       fresh.source.isEmpty ? source : fresh.source,
       fresh.category,
     );
+    // Adult poster-bound sources (XMOREX/GetAV/5lxtv rule
+    // generalized 2026-12-22): fresh cover is authoritative;
+    // the previous cover/candidates never resurrect. An empty
+    // fresh cover is poster binding dropping unprovable/
+    // shared artwork — refilling from the persisted cache
+    // undid the bind (#2985), for GetAV it served the
+    // previous category's poster until a manual refresh
+    // (#2986), and for 5lxtv it resurrected ranking-rail
+    // posters onto the card (Chen #2993, 一卡一圖）.
+    final xmorexAuthoritative =
+        posterBoundSources.contains(
+          fresh.source.isEmpty ? source : fresh.source,
+        ) ||
+        posterBoundSources.contains(source);
     final mergedCoverCandidates = <String>[];
     final seenCoverCandidates = <String>{};
     for (final candidate in [
       ...fresh.coverCandidates,
-      if (fresh.cover.isNotEmpty && cover.isNotEmpty && cover != fresh.cover)
+      if (!xmorexAuthoritative &&
+          fresh.cover.isNotEmpty &&
+          cover.isNotEmpty &&
+          cover != fresh.cover)
         cover,
-      ...coverCandidates,
+      if (!xmorexAuthoritative) ...coverCandidates,
     ]) {
       final normalized = candidate.trim();
-      if (normalized.isNotEmpty && seenCoverCandidates.add(normalized)) {
+      if (normalized.isNotEmpty &&
+          !isPlaceholderCoverUrl(normalized) &&
+          seenCoverCandidates.add(normalized)) {
         mergedCoverCandidates.add(normalized);
       }
     }
+    // 楓林網： a multi-episode work is not a movie (Chen
+    // 2026-12-22 《來自遠方》分類電影卻多集）. The catalog chip it
+    // was opened from （電影） or a 劇情片 subtype must not label a
+    // series as 電影 beside its episode list; single-episode
+    // movies keep 電影.
+    final mapleMultiEpisode =
+        (fresh.source.isEmpty ? source : fresh.source) == 'maple' &&
+        (fresh.episodes > 1 || (fresh.episodes == 0 && episodes > 1));
+    final mergedCategory =
+        freshCategory.isEmpty ||
+            genericCategories.contains(freshCategory) &&
+                currentCategory.isNotEmpty &&
+                !genericCategories.contains(currentCategory)
+        ? currentCategory
+        : freshCategory;
     final freshIsIkanbotMovie =
         fresh.source == 'ikanbot' &&
         const {
@@ -556,10 +1357,56 @@ class Drama {
       seriesSeasonUnit: fresh.seriesSeasonUnit.isEmpty
           ? seriesSeasonUnit
           : fresh.seriesSeasonUnit,
-      title: fresh.title.isEmpty || fresh.title == '短劇' ? title : fresh.title,
+      // A ppnix badge title (either side) never beats a real one:
+      // the stale cache clears to empty and the fresh row wins.
+      title:
+          normalizedDramaTitle(
+                fresh.source.isEmpty ? source : fresh.source,
+                fresh.title,
+              ).isEmpty ||
+              fresh.title == '短劇'
+          ? normalizedDramaTitle(source, title)
+          : normalizedDramaTitle(
+              fresh.source.isEmpty ? source : fresh.source,
+              fresh.title,
+            ),
       description: fresh.description.isEmpty ? description : fresh.description,
-      cover: fresh.cover.isEmpty ? cover : fresh.cover,
+      // A placeholder/logo copy (stale 全部 cache) must never
+      // overwrite the real poster fetched under another category.
+      // Authoritative fresh cover, except a placeholder/logo
+      // copy is parser junk, not a binding drop: the same
+      // work's real poster survives it (123AV logo). An empty
+      // fresh cover still clears (binding drop) — except
+      // sex8zy, whose catalog poster binds by the work id in
+      // the thumb anchor, so a posterless detail answer is
+      // missing metadata and the catalog poster survives
+      // (Chen 2026-12-23: 目錄海報正常，進詳情頁海報消失；
+      // mirrors mergeNativeDrama in the Go core).
+      cover: xmorexAuthoritative
+          ? (isPlaceholderCoverUrl(fresh.cover) ||
+                    (fresh.cover.isEmpty &&
+                        (fresh.source == 'sex8zy' ||
+                            source == 'sex8zy' ||
+                            fresh.source == 'madou' ||
+                            source == 'madou'))
+                ? (isPlaceholderCoverUrl(cover) ? '' : cover)
+                : fresh.cover)
+          : fresh.cover.isEmpty || isPlaceholderCoverUrl(fresh.cover)
+          ? (isPlaceholderCoverUrl(cover) ? '' : cover)
+          : fresh.cover,
       coverCandidates: mergedCoverCandidates,
+      // WebView-captured poster bytes follow the same
+      // authority rule as the cover address: a fresh bound
+      // row's capture wins for poster-bound sources, never a
+      // previous category's capture. A detail answer naming
+      // the same bound cover but carrying no capture is
+      // missing metadata, not a binding drop — the catalog
+      // capture of that same poster survives it.
+      coverData: fresh.coverData.isNotEmpty
+          ? fresh.coverData
+          : xmorexAuthoritative && fresh.cover.trim() != cover.trim()
+          ? ''
+          : coverData,
       // Older cached Ikanbot movie records may contain the number of
       // selectable tracks as an episode count. Clear that stale TV metadata.
       episodes: freshIsIkanbotMovie
@@ -572,13 +1419,9 @@ class Drama {
           : episodesVerified ||
                 fresh.episodesVerified ||
                 (fresh.episodes > 0 && fresh.source != 'hongguo'),
-      category:
-          freshCategory.isEmpty ||
-              genericCategories.contains(freshCategory) &&
-                  currentCategory.isNotEmpty &&
-                  !genericCategories.contains(currentCategory)
-          ? currentCategory
-          : freshCategory,
+      category: mapleMultiEpisode && mergedCategory == '電影'
+          ? '電視劇'
+          : mergedCategory,
       doubanId: fresh.doubanId.isEmpty ? doubanId : fresh.doubanId,
       imdbId: fresh.imdbId.isEmpty ? imdbId : fresh.imdbId,
       vip: fresh.vipStatus ?? vipStatus,
@@ -592,6 +1435,7 @@ class Drama {
           ? releaseStatus
           : fresh.releaseStatus,
       badge: fresh.badge.isEmpty ? badge : fresh.badge,
+      durationSec: fresh.durationSec > 0 ? fresh.durationSec : durationSec,
     );
   }
 }
@@ -723,6 +1567,9 @@ String playbackDemuxerOptions(PlaybackPlan plan) {
     'seg_max_retry=3',
     'strict=experimental',
     'allowed_extensions=ALL',
+    // Segment files disguised as .jpg (5lxtv) fail the HLS
+    // extension check without this (verified 2026-12-20).
+    'extension_picky=0',
     plan.local
         ? 'protocol_whitelist=[file,crypto,data]'
         : 'protocol_whitelist=[http,https,tcp,tls,crypto,data,file]',

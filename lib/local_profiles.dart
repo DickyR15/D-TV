@@ -26,6 +26,7 @@ class LocalProfile {
   final bool download;
   final String salt;
   final String pinHash;
+
   /// Unix epoch milliseconds of the last profile or PIN change.
   /// Zero denotes a legacy record that predates profile-directory sync.
   final int updatedAt;
@@ -67,7 +68,15 @@ class LocalProfile {
     // source missing) is untouched, and restricted/adult sources are
     // never granted here. Add future general sources to this set in
     // the release that introduces them.
-    const newPrimarySources = {'xykk'};
+    const newPrimarySources = {
+      'xykk',
+      'nunuyy',
+      // 2026-12-20 general batch.
+      'ppnix',
+      // 2026-12-21 general addition.
+      'gimyai',
+      'maple',
+    };
     if (!admin) {
       final otherPrimaries = SourceSite.primaryValues
           .map((site) => site.id)

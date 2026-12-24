@@ -797,7 +797,12 @@ class LocalStore extends ChangeNotifier {
     for (final row in readJsonList(_string(_key('history')))) {
       try {
         final entry = WatchEntry.fromJson(row);
-        if (SourceSite.isKnown(entry.drama.source)) {
+        if (SourceSite.isKnown(entry.drama.source) &&
+            !isSortOptionJunkDrama(
+              entry.drama.source,
+              entry.drama.title,
+              entry.drama.sourceId,
+            )) {
           _history[entry.drama.id] = entry;
         }
       } catch (_) {}
@@ -805,7 +810,8 @@ class LocalStore extends ChangeNotifier {
     for (final row in readJsonList(_string(_key('favorites')))) {
       try {
         final drama = Drama.fromJson(row);
-        if (SourceSite.isKnown(drama.source)) {
+        if (SourceSite.isKnown(drama.source) &&
+            !isSortOptionJunkDrama(drama.source, drama.title, drama.sourceId)) {
           _favorites[drama.id] = drama;
         }
       } catch (_) {}

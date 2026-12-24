@@ -106,7 +106,6 @@ bool lanProfileIdentityMatches({
 
 const lanLegacySources = {
   'hongguo',
-  'huangdou',
   'huangguo-video',
   'huangguoai',
   'cloudfront',

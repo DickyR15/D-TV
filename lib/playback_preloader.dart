@@ -230,11 +230,24 @@ class PlaybackPreloader extends ChangeNotifier {
     }
     final elapsed = _now().difference(startedAt);
     if (elapsed < minHeadStart) return null;
+    // A preload that already ran past maxWait is usually close to
+    // done; abandoning it and starting a second foreground resolve
+    // makes the two compete (one can fail while the other succeeds).
+    // Keep waiting for the same resolve until it has had a total
+    // budget, capped so a hung preload still falls back.
+    const totalJoinBudget = Duration(seconds: 15);
+    var wait = maxWait;
+    final remainingBudget = totalJoinBudget - elapsed;
+    if (elapsed > maxWait && remainingBudget > wait) {
+      wait = remainingBudget > const Duration(seconds: 12)
+          ? const Duration(seconds: 12)
+          : remainingBudget;
+    }
     DiaryService.add(
-      '[NextEpisodePreload] join source=${drama.source} dramaId=${drama.id} episode=${episode.number} elapsedMs=${elapsed.inMilliseconds} maxWaitMs=${maxWait.inMilliseconds}',
+      '[NextEpisodePreload] join source=${drama.source} dramaId=${drama.id} episode=${episode.number} elapsedMs=${elapsed.inMilliseconds} maxWaitMs=${wait.inMilliseconds}',
     );
     try {
-      await inFlight.timeout(maxWait);
+      await inFlight.timeout(wait);
     } on TimeoutException {
       DiaryService.add(
         '[NextEpisodePreload] join timeout source=${drama.source} dramaId=${drama.id} episode=${episode.number}',
