@@ -195,6 +195,40 @@ type HostBridge struct {
 	// fetch response body (e.g. to restore metadata the module drops
 	// from its reply). It must not log or forward the body.
 	OnFetchBody func(body string)
+	// OnFetchSummary is an optional native-only diagnostic callback. No
+	// request headers, query string or response body are provided.
+	OnFetchSummary func(FetchSummary)
+}
+
+// FetchSummary reports bounded response metadata to the trusted native host.
+// Path is for classification only; callers must not persist arbitrary paths.
+type FetchSummary struct {
+	Path       string
+	Status     int
+	BodyBytes  int
+	BlankBody  bool
+	ErrorCode  string
+}
+
+func summarizeFetch(raw string, reply fetchResult, err error) FetchSummary {
+	summary := FetchSummary{Status: reply.Status, BodyBytes: len(reply.Body),
+		BlankBody: strings.TrimSpace(reply.Body) == ""}
+	var request struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal([]byte(raw), &request) == nil {
+		if address, parseErr := url.Parse(request.URL); parseErr == nil {
+			summary.Path = address.Path
+		}
+	}
+	if err != nil {
+		summary.ErrorCode = "DTV_FETCH_FAILED"
+		var coded *fetchCodedError
+		if errors.As(err, &coded) {
+			summary.ErrorCode = coded.code
+		}
+	}
+	return summary
 }
 
 func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool, broker func(string) (string, error), host *HostBridge) (result string, err error) {
@@ -376,6 +410,9 @@ func EvaluateWithHost(parent context.Context, input []byte, networkEnabled bool,
 				}
 			} else {
 				reply, e = performPublicFetch(ctx, client, activeDomains[0], raw)
+			}
+			if host != nil && host.OnFetchSummary != nil {
+				host.OnFetchSummary(summarizeFetch(raw, reply, e))
 			}
 			if e != nil {
 				panic(fetchFailureValue(vm, e))

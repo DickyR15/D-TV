@@ -700,7 +700,11 @@ func nativeDispatch(input nativeInput) (any, error) {
 		if engine.downloader != nil && engine.downloader.client != nil {
 			transport = engine.downloader.client.Transport
 		}
-		return invokePureCoreModuleWithTransport(ctx, engine.directory, input.Source, input.CustomMethod, input.CustomArgs, transport)
+		var record func(diagnosticEvent)
+		if engine.downloader != nil {
+			record = engine.downloader.recordDiagnostic
+		}
+		return invokePureCoreModuleWithDiagnostics(ctx, engine.directory, input.Source, input.CustomMethod, input.CustomArgs, transport, record)
 	case "pureCoreSetEnabled":
 		return pureCoreSetEnabledCommand(engine.directory, input.Source, input.Command)
 	case "hongguoManifestCategories":

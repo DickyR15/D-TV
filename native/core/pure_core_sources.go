@@ -796,6 +796,10 @@ func invokePureCoreModule(ctx context.Context, root, id, method string, args []a
 // native providers instead of a pinned public-IP dialer that fails behind
 // proxies and fake-IP/RPZ DNS.
 func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method string, args []any, transport http.RoundTripper) (map[string]any, error) {
+	return invokePureCoreModuleWithDiagnostics(ctx, root, id, method, args, transport, nil)
+}
+
+func invokePureCoreModuleWithDiagnostics(ctx context.Context, root, id, method string, args []any, transport http.RoundTripper, record func(diagnosticEvent)) (map[string]any, error) {
 	// Danmaku was removed from D-TV in an earlier version and must not
 	// be reintroduced: the JS danmaku() interface is deliberately not
 	// in this allowlist, so it can never be invoked by the host.
@@ -975,7 +979,9 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 			genreCollector = newHongguoGenreCollector()
 		}
 	}
-	run := func(withSession bool) (string, error) {
+	attempt := 0
+	runWithSession := func(session string) (string, error) {
+		attempt++
 		var host *jsworker.HostBridge
 		if trusted {
 			// Paged catalog invokes replay earlier raw pages in a fresh
@@ -984,8 +990,11 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 			if genreCollector != nil {
 				host.OnFetchBody = genreCollector.observe
 			}
-			if withSession {
-				host.DeviceJSON = loadGuestDeviceSession(dir, id)
+			host.DeviceJSON = session
+			if id == sourceHongguo && method == "detail" && record != nil {
+				host.OnFetchSummary = func(summary jsworker.FetchSummary) {
+					record(hongguoDetailFetchDiagnostic(attempt, summary))
+				}
 			}
 		}
 		raw, runErr := jsworker.EvaluateWithHost(execCtx, input, true, nil, host)
@@ -994,35 +1003,58 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		}
 		return raw, runErr
 	}
-	raw, err := run(true)
-	sessionDropped := false
-	if err != nil && trusted && pureCoreSessionFailure(err) &&
-		loadGuestDeviceSession(dir, id) != "" && pureCoreRetryWithoutSession(method) {
-		// Guest-session refresh on failure (THLRedGuo refresh path): drop
-		// the cached device once and let the module re-register; the new
-		// device is persisted through __native_save_device. Exactly one
-		// retry, including play: a stale session otherwise fails every
-		// title until reinstall, and resolve/preload retrying on top of
-		// a cleared session is harmless. EMPTY_RESPONSE joins this
-		// path (Chen 2026-12-23 Windows 紅果 detail): the detail
-		// endpoint answers a stale session with an empty body and
-		// the module has no in-module retry for it.
-		clearGuestDeviceSession(dir, id)
-		sessionDropped = true
-		raw, err = run(false)
+	loadSession := func() string {
+		if !trusted {
+			return ""
+		}
+		return loadGuestDeviceSession(dir, id)
 	}
-	if err != nil && pureCoreTransientFailure(err) &&
-		pureCoreRetryWithoutSession(method) && ctx.Err() == nil {
-		// Bounded automatic recovery for every JS preset
-		// （紅果/可可/4K/小鴨）: one more invoke after a short
-		// pause for empty/timeout/5xx/connection-class
-		// failures, instead of surfacing the error for a
-		// manual retry. Session state follows whatever the
-		// session-refresh step left behind.
-		select {
-		case <-ctx.Done():
-		case <-time.After(500 * time.Millisecond):
-			raw, err = run(!sessionDropped)
+	run := func(withSession bool) (string, error) {
+		if withSession {
+			return runWithSession(loadSession())
+		}
+		return runWithSession("")
+	}
+	initialSession := loadSession()
+	raw, err := runWithSession(initialSession)
+	if trusted && id == sourceHongguo && method == "detail" && hongguoDetailIsEmptyResponse(err) {
+		// A guest session that was just registered, or refreshed by another
+		// request, is not stale merely because the detail body was empty.
+		// Preserve it and never start a second guest registration on the
+		// final transient retry.
+		raw, err = retryHongguoEmptyDetail(ctx, raw, err, initialSession, loadSession,
+			func(expected string) bool { return clearGuestDeviceSessionIfMatches(dir, id, expected) },
+			runWithSession, waitHongguoDetailRetry)
+	} else {
+		sessionDropped := false
+		if err != nil && trusted && pureCoreSessionFailure(err) &&
+			loadGuestDeviceSession(dir, id) != "" && pureCoreRetryWithoutSession(method) {
+			// Guest-session refresh on failure (THLRedGuo refresh path): drop
+			// the cached device once and let the module re-register; the new
+			// device is persisted through __native_save_device. Exactly one
+			// retry, including play: a stale session otherwise fails every
+			// title until reinstall, and resolve/preload retrying on top of
+			// a cleared session is harmless. EMPTY_RESPONSE joins this
+			// path (Chen 2026-12-23 Windows 紅果 detail): the detail
+			// endpoint answers a stale session with an empty body and
+			// the module has no in-module retry for it.
+			clearGuestDeviceSession(dir, id)
+			sessionDropped = true
+			raw, err = run(false)
+		}
+		if err != nil && pureCoreTransientFailure(err) &&
+			pureCoreRetryWithoutSession(method) && ctx.Err() == nil {
+			// Bounded automatic recovery for every JS preset
+			// （紅果/可可/4K/小鴨）: one more invoke after a short
+			// pause for empty/timeout/5xx/connection-class
+			// failures, instead of surfacing the error for a
+			// manual retry. Session state follows whatever the
+			// session-refresh step left behind.
+			select {
+			case <-ctx.Done():
+			case <-time.After(500 * time.Millisecond):
+				raw, err = run(!sessionDropped)
+			}
 		}
 	}
 	if err != nil {
@@ -1103,6 +1135,10 @@ func pureCorePlayReply(reply map[string]any, mediaDomains []string, trusted bool
 // stable across the disposable Goja VMs. Only trusted bundled scripts
 // receive or save a session.
 
+// Serialize guest-session writes/removals so a failing detail request cannot
+// erase a newer validated session saved concurrently by the catalog.
+var guestDeviceSessionMu sync.Mutex
+
 var guestDeviceIDPattern = regexp.MustCompile(`^[1-9][0-9]{9,23}$`)
 
 func guestDeviceSessionPath(dir, id string) string {
@@ -1159,6 +1195,8 @@ func loadGuestDeviceSession(dir, id string) string {
 }
 
 func saveGuestDeviceSession(dir, id, raw string) {
+	guestDeviceSessionMu.Lock()
+	defer guestDeviceSessionMu.Unlock()
 	device, ok := validGuestDeviceJSON(raw)
 	if !ok {
 		return
@@ -1183,13 +1221,26 @@ func saveGuestDeviceSession(dir, id, raw string) {
 }
 
 func clearGuestDeviceSession(dir, id string) {
+	guestDeviceSessionMu.Lock()
+	defer guestDeviceSessionMu.Unlock()
 	_ = os.Remove(guestDeviceSessionPath(dir, id))
+}
+
+func clearGuestDeviceSessionIfMatches(dir, id, expected string) bool {
+	guestDeviceSessionMu.Lock()
+	defer guestDeviceSessionMu.Unlock()
+	if expected != "" && loadGuestDeviceSession(dir, id) == expected {
+		return os.Remove(guestDeviceSessionPath(dir, id)) == nil
+	}
+	return false
 }
 
 // repairCorruptGuestDeviceSession removes a session file that exists but
 // fails validation, returning true when it repaired one. A valid session
 // and a missing file are left alone.
 func repairCorruptGuestDeviceSession(dir, id string) bool {
+	guestDeviceSessionMu.Lock()
+	defer guestDeviceSessionMu.Unlock()
 	path := guestDeviceSessionPath(dir, id)
 	if _, err := os.Stat(path); err != nil {
 		return false
