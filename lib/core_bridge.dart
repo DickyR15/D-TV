@@ -1995,20 +1995,44 @@ class NativeRepository extends AppRepository {
         // playback work. Like the 1.0.7 native fallback, keep the
         // current season only and never fabricate siblings; the detail
         // page then shows no season selector instead of a red error.
-        if (!error.message.contains('DISCOVERY_REJECTED') &&
+        if (error.message.contains('DTV_FETCH_HEADER_NOT_APPROVED') ||
+            error.message.contains('EMPTY_RESPONSE')) {
+          // JS stage cannot run (untrusted installed module in a build
+          // without private staging rejects signed headers; empty-body
+          // detail stage likewise). Switch to native seasons instead
+          // of surfacing the JS error; header allowlist stays closed.
+          try {
+            final result = await _read('seasons-${drama.id}', {
+              'action': 'seasons',
+              'drama': drama.toJson(),
+            });
+            warning = result['warning']?.toString() ?? '';
+            items = List<DramaSeason>.unmodifiable([
+              for (final row in result['items'] as List? ?? const [])
+                DramaSeason.fromJson(Map<String, dynamic>.from(row as Map)),
+            ]);
+            if (items.isEmpty) throw error;
+          } on AppFailure catch (nativeError) {
+            if (identical(nativeError, error)) rethrow;
+            throw AppFailure(
+              '${error.message}；原生季別階段失敗：${nativeError.message}',
+            );
+          }
+        } else if (!error.message.contains('DISCOVERY_REJECTED') &&
             !error.message.contains('SERIES_REJECTED')) {
           rethrow;
+        } else {
+          items = List<DramaSeason>.unmodifiable([
+            DramaSeason(
+              drama: drama,
+              number: drama.seriesSeasonNumber,
+              label: drama.seriesSeasonNumber > 0
+                  ? '第${drama.seriesSeasonNumber}季'
+                  : '目前作品',
+              playable: drama.episodes > 0,
+            ),
+          ]);
         }
-        items = List<DramaSeason>.unmodifiable([
-          DramaSeason(
-            drama: drama,
-            number: drama.seriesSeasonNumber,
-            label: drama.seriesSeasonNumber > 0
-                ? '第${drama.seriesSeasonNumber}季'
-                : '目前作品',
-            playable: drama.episodes > 0,
-          ),
-        ]);
       }
     } else {
       final result = await _read('seasons-${drama.id}', {
@@ -2064,8 +2088,16 @@ class NativeRepository extends AppRepository {
     } on FormatException catch (error) {
       throw AppFailure(error.message);
     } on AppFailure catch (error) {
+      // EMPTY_RESPONSE: detail endpoint rejects legacy shape.
+      // DTV_FETCH_HEADER_NOT_APPROVED: installed module is untrusted
+      // in this build (e.g. PR build without private staging over a
+      // signing-injected formal install), so signed headers are
+      // rejected before any request. Both switch stage to native
+      // detail; the header allowlist itself stays fail-closed.
       if (!error.message.contains('EMPTY_RESPONSE') &&
-          !error.code.contains('EMPTY_RESPONSE')) {
+          !error.code.contains('EMPTY_RESPONSE') &&
+          !error.message.contains('DTV_FETCH_HEADER_NOT_APPROVED') &&
+          !error.code.contains('DTV_FETCH_HEADER_NOT_APPROVED')) {
         rethrow;
       }
       try {

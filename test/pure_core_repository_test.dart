@@ -21,6 +21,7 @@ class FakeBridge {
     this.nativeCatalogFail = false,
     this.detailEmpty = false,
     this.nativeDetailFail = false,
+    this.headerNotApproved = false,
   });
 
   final bool enabled;
@@ -32,6 +33,7 @@ class FakeBridge {
   bool nativeCatalogFail;
   bool detailEmpty;
   bool nativeDetailFail;
+  bool headerNotApproved;
   final calls = <Map<String, dynamic>>[];
 
   List<String> get actions =>
@@ -76,6 +78,14 @@ class FakeBridge {
             input['customMethod'] == 'seriesSeasons') {
           throw AppFailure(
             '片源 JS 非同步工作遭拒或執行失敗（DISCOVERY_REJECTED）',
+            code: 'pure_core_failed',
+          );
+        }
+        if (headerNotApproved &&
+            (input['customMethod'] == 'detail' ||
+                input['customMethod'] == 'seriesSeasons')) {
+          throw AppFailure(
+            '片源 JS 非同步工作遭拒或執行失敗（DTV_FETCH_HEADER_NOT_APPROVED:x-gorgon）',
             code: 'pure_core_failed',
           );
         }
@@ -270,6 +280,24 @@ class FakeBridge {
           ],
           'warning': '',
         };
+      case 'seasons':
+        return {
+          'items': [
+            {
+              'drama': {
+                'id': 'hongguo:$seriesId',
+                'source': 'hongguo',
+                'sourceId': seriesId,
+                'title': '合成短劇',
+                'episodes': 2,
+              },
+              'number': 1,
+              'label': '第1季',
+              'playable': true,
+            },
+          ],
+          'warning': '',
+        };
       case 'localPlayback':
         return <String, dynamic>{};
       default:
@@ -416,6 +444,17 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('JS header rejection switches detail and seasons to native', () async {
+    final bridge = FakeBridge(headerNotApproved: true);
+    final repo = repository(bridge);
+    final detail = await repo.detail(pureDrama);
+    expect(detail.episodes.map((e) => e.id), ['111', '222']);
+    final seasons = await repo.seasons(pureDrama);
+    expect(seasons, hasLength(1));
+    expect(seasons.single.drama.id, pureDrama.id);
+    expect(bridge.actions, containsAll(<String>['detail', 'seasons']));
   });
 
   test('seasons discovery rejection falls back to current season', () async {

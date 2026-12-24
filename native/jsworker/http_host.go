@@ -215,7 +215,7 @@ func buildPublicFetch(parent context.Context, host, raw string) (*http.Request, 
 			if allowSigned && signedRequestHeaders[key] {
 				if len(values) != 1 {
 					cancel()
-					return fail("DTV_FETCH_HEADER_NOT_APPROVED")
+					return fail("DTV_FETCH_HEADER_NOT_APPROVED:" + key)
 				}
 				continue
 			}
@@ -224,7 +224,7 @@ func buildPublicFetch(parent context.Context, host, raw string) (*http.Request, 
 			case "user-agent":
 				if len(values) != 1 {
 					cancel()
-					return fail("DTV_FETCH_HEADER_NOT_APPROVED")
+					return fail("DTV_FETCH_HEADER_NOT_APPROVED:" + key)
 				}
 			case "content-type":
 				media, params, e := mime.ParseMediaType(value)
@@ -232,26 +232,26 @@ func buildPublicFetch(parent context.Context, host, raw string) (*http.Request, 
 				if len(values) != 1 || e != nil || media != "application/json" ||
 					(params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
 					cancel()
-					return fail("DTV_FETCH_HEADER_NOT_APPROVED")
+					return fail("DTV_FETCH_HEADER_NOT_APPROVED:" + key)
 				}
 			case "referer":
 				if len(values) != 1 {
 					cancel()
-					return fail("DTV_FETCH_HEADER_NOT_APPROVED")
+					return fail("DTV_FETCH_HEADER_NOT_APPROVED:" + key)
 				}
 				ref, e := allowedApprovedURL(value, domains)
 				if e != nil || ref.RawQuery != "" || ref.ForceQuery {
 					cancel()
-					return fail("DTV_FETCH_HEADER_NOT_APPROVED")
+					return fail("DTV_FETCH_HEADER_NOT_APPROVED:" + key)
 				}
 			case "range":
 				if method == http.MethodPost || len(values) != 1 || !regexp.MustCompile(`^bytes=[0-9]{1,12}-[0-9]{0,12}$`).MatchString(value) {
 					cancel()
-					return fail("DTV_FETCH_HEADER_NOT_APPROVED")
+					return fail("DTV_FETCH_HEADER_NOT_APPROVED:" + key)
 				}
 			default:
 				cancel()
-				return fail("DTV_FETCH_HEADER_NOT_APPROVED")
+				return fail("DTV_FETCH_HEADER_NOT_APPROVED:" + key)
 			}
 		}
 		request.Header.Del(key)

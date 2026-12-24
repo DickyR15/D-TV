@@ -59,7 +59,7 @@ func TestSignedGETContentTypeAllowed(t *testing.T) {
 	} else {
 		cancel()
 		var coded *fetchCodedError
-		if !errors.As(err, &coded) || coded.code != "DTV_FETCH_HEADER_NOT_APPROVED" {
+		if !errors.As(err, &coded) || !strings.HasPrefix(coded.code, "DTV_FETCH_HEADER_NOT_APPROVED:") {
 			t.Fatalf("want header code, got %v", err)
 		}
 	}
