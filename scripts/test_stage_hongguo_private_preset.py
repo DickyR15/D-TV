@@ -94,6 +94,31 @@ class PrivatePresetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage.resolve(self.repo)
 
+    def test_corrected_revision_after_rejected_conflict(self):
+        self.write_archive("1.1.0-dev.25", 25)
+        self.commit()
+        with self.assertRaises(ValueError):
+            stage.resolve(self.repo)
+        self.write_archive("1.1.0-dev.25", 26)
+        head = self.commit()
+        lock = stage.resolve(self.repo)
+        self.assertEqual((lock["commit"], lock["revision"]), (head, 26))
+
+    def test_rejected_history_never_lowers_high_water_mark(self):
+        self.write_archive("1.1.0-dev.26", 27)
+        self.commit()
+        self.write_archive("1.1.0-dev.25", 26)
+        self.commit()
+        with self.assertRaises(ValueError):
+            stage.resolve(self.repo)
+        self.write_archive("1.1.0-dev.25", 28)
+        self.commit()
+        with self.assertRaises(ValueError):
+            stage.resolve(self.repo)
+        self.write_archive("1.1.0-dev.27", 28)
+        head = self.commit()
+        self.assertEqual(stage.resolve(self.repo)["commit"], head)
+
     def test_later_replay_of_older_signed_archive_rejected(self):
         old = {n:(self.repo/"hongguo"/n).read_bytes() for n in stage.FILES}
         self.write_archive("1.1.0-dev.25", 26)

@@ -138,8 +138,9 @@ def resolve(checkout):
     """Verify head and all valid signed snapshots since the immutable anchor.
 
     Separate uploads of the two files may leave an invalid intermediate
-    commit; skip it, but never skip an invalid current head. Valid historical
-    signed revisions are monotonic, even if a later commit replays one.
+    commit; skip it, but never skip an invalid current head. Rejected historical
+    snapshots do not advance the last accepted monotonic revision. A corrected
+    upload must still advance from that high-water mark.
     """
     head = head_commit(checkout)
     history = git(checkout, "rev-list", "--first-parent", "--max-count=10001", head).decode().splitlines()
@@ -166,7 +167,14 @@ def resolve(checkout):
             if metadata != {"revision": MIN_REVISION, "version": MIN_VERSION, "sha256": BASELINE_DIGEST}:
                 raise ValueError("verified anchor changed")
         else:
-            require_forward(previous, metadata)
+            try:
+                require_forward(previous, metadata)
+            except ValueError:
+                if commit == head:
+                    raise
+                # Never accept a rollback or a conflicting revision, but allow
+                # a later corrected snapshot to advance the accepted history.
+                continue
         previous, last_blobs = metadata, blobs
     # Re-read the head regardless of earlier history: stale/partial latest is fatal.
     with tempfile.TemporaryDirectory() as tmp:
