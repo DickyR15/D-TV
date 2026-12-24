@@ -385,3 +385,54 @@ func TestMapleAllLinesDeadFailsFormally(t *testing.T) {
 		t.Fatalf("formal failure error = %v", err)
 	}
 }
+
+// Chen 2026-12-24: 《沙丘3》showed 英語 / TC中字v2 as two
+// options (共2集）; the site lists only TC中字v2, 英語 is the
+// language metadata. Distinct version-only labels are versions
+// of one film however indexed (same line nid 1/2 here), never
+// episodes; a series repeating one label stays episodes.
+func TestGimyLanguageVersionLabelsAreOneFilm(t *testing.T) {
+	body := `<h1 class="detail__title">範例電影</h1>
+<nav class="crumb"><a href="/genre/1.html">電影</a></nav>
+<h3 class="route-title">DTYun</h3>
+<div class="episodes-route">
+<a href="/play/304-1-1.html">英語</a>
+<a href="/play/304-1-2.html">TC中字v2</a>
+</div>`
+	drama, chapters, err := parseGeneralNewDetail(sourceGimyAI, "304",
+		body, "https://gimyai.tw/detail/304.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 1 || chapters[0].Title != "正片" ||
+		drama.TotalEpisode != 1 ||
+		len(chapters[0].PlaybackVariants) != 1 {
+		t.Fatalf("language versions became episodes: drama=%+v chapters=%+v",
+			drama, chapters)
+	}
+	// Generic fallback harvest, same shape.
+	chapters = parseGeneralNewChapters(sourceGimyAI, "304",
+		`<a href="/play/304-1-1.html">英語</a><a href="/play/304-1-2.html">TC中字v2</a>`,
+		"https://gimyai.tw/detail/304.html")
+	if len(chapters) != 1 || chapters[0].Title != "正片" ||
+		len(chapters[0].PlaybackVariants) != 1 {
+		t.Fatalf("fallback language versions became episodes: %+v", chapters)
+	}
+	// Repeated identical version label = series episodes.
+	body = `<h1 class="detail__title">範例劇</h1>
+<nav class="crumb"><a href="/genre/2.html">電視劇</a></nav>
+<h3 class="route-title">優質雲</h3>
+<div class="episodes-route">
+<a href="/play/305-1-1.html">HD</a>
+<a href="/play/305-1-2.html">HD</a>
+<a href="/play/305-1-3.html">HD</a>
+</div>`
+	_, chapters, err = parseGeneralNewDetail(sourceGimyAI, "305",
+		body, "https://gimyai.tw/detail/305.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chapters) != 3 {
+		t.Fatalf("HD-labelled series collapsed: %+v", chapters)
+	}
+}

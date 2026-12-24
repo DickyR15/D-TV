@@ -12306,7 +12306,7 @@ bool _gimyVersionOnlyLabel(String label) {
       .toLowerCase()
       .replaceAll(
         RegExp(
-          r'(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd',
+          r'(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd|v[0-9]+$',
         ),
         '',
       );
@@ -12612,23 +12612,41 @@ VerificationWebDetail? verificationGimyaiWebDetail(
   // A film: every line holds a single entry at the same nid,
   // however the anchors are labelled (HD / 1080P / TC中字 /
   // 第1集). Differing nids are different episodes.
+  // Distinct version-only labels （英語 / TC中字v2) are
+  // language/subtitle versions of one film, not episodes
+  // (Chen 2026-12-24 《沙丘3》共2集）; a series repeating one
+  // label (HD, HD, HD) stays episodes. Mirrors gimyChapters.
+  final allEpisodes = [for (final line in ordered) ...line.episodes];
+  final seenLabels = <String>{};
+  final versionFilm =
+      allEpisodes.length >= 2 &&
+      allEpisodes.length <= 6 &&
+      allEpisodes.every((episode) {
+        final label = episode.label.replaceAll(' ', '');
+        return label.isNotEmpty &&
+            _gimyVersionOnlyLabel(label) &&
+            seenLabels.add(label);
+      });
   final single =
-      ordered.every((line) => line.episodes.length == 1) &&
-      ordered.every(
-        (line) => line.episodes.single.nid == primary.episodes.single.nid,
-      ) &&
-      !_gimyIsDateKey(primary.episodes.single.key);
+      versionFilm ||
+      (ordered.every((line) => line.episodes.length == 1) &&
+          ordered.every(
+            (line) =>
+                line.episodes.single.nid == primary.episodes.single.nid,
+          ) &&
+          !_gimyIsDateKey(primary.episodes.single.key));
   final entries =
       <({String label, String lineName, String url, List<String> variants})>[];
   if (single) {
     entries.add((
       label: '正片',
       lineName: primary.label,
-      url: primary.episodes.single.url,
+      url: primary.episodes.first.url,
       variants: [
-        for (final line in ordered.skip(1))
-          if (line.episodes.single.url != primary.episodes.single.url)
-            '${line.label}\t${line.episodes.single.url}',
+        for (final line in ordered)
+          for (final episode in line.episodes)
+            if (episode.url != primary.episodes.first.url)
+              '${line.label}\t${episode.url}',
       ],
     ));
   } else {

@@ -675,7 +675,7 @@ func gimyVersionOnlyLabel(label string) bool {
 	// Quality tails glued to a version word: TC1080P, HD中字,
 	// 1080P中字, 4K國語…
 	trimmed := regexp.MustCompile(
-		`(?i)(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd`).
+		`(?i)(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd|v[0-9]+$`).
 		ReplaceAllString(lower, "")
 	for _, word := range []string{
 		"tc", "sc", "中字", "字幕", "國語", "国语", "粵語", "粤语",
@@ -833,6 +833,30 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonical
 			break
 		}
 	}
+	// Distinct version-only labels （英語 / TC中字v2, Chen
+	// 2026-12-24 《沙丘3》共2集） are language/subtitle versions
+	// of one film, however the site indexes them (same line
+	// nid 1/2 included): the language metadata label is not an
+	// episode. A series labelling every episode the same (HD,
+	// HD, HD) repeats one label and stays episodes.
+	if !single {
+		seenLabels := map[string]bool{}
+		versionFilm := true
+		total := 0
+		for _, line := range ordered {
+			for _, episode := range line.episodes {
+				total++
+				label := strings.ReplaceAll(strings.TrimSpace(episode.label), " ", "")
+				if label == "" || !gimyVersionOnlyLabel(label) || seenLabels[label] {
+					versionFilm = false
+				}
+				seenLabels[label] = true
+			}
+		}
+		if versionFilm && total >= 2 && total <= 6 {
+			single = true
+		}
+	}
 	type entry struct {
 		label    string
 		lineName string
@@ -848,10 +872,13 @@ func gimyChapters(source, id string, lines []gimyLine, pageURL string, canonical
 	var entries []*entry
 	if single {
 		var variants []string
-		for _, line := range ordered[1:] {
-			if line.episodes[0].url != primary.episodes[0].url {
-				variants = append(variants,
-					generalNewVariant(line.label, line.episodes[0].url))
+		for _, line := range ordered {
+			for _, episode := range line.episodes {
+				if episode.url != primary.episodes[0].url &&
+					!generalNewVariantKnown(variants, episode.url) {
+					variants = append(variants,
+						generalNewVariant(line.label, episode.url))
+				}
 			}
 		}
 		entries = append(entries, &entry{

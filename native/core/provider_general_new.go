@@ -1378,6 +1378,41 @@ func parseGeneralNewChapters(source, id, body, pageURL string) []Chapter {
 			VideoURL: "adult-page://" + pageURL, CurrentEpisode: rawEpisode(1),
 		}}
 	}
+	// Distinct version-only labels （英語 / TC中字v2) are
+	// language/subtitle versions of one film, not episodes
+	// (Chen 2026-12-24 gimyai《沙丘3》共2集）: one 正片, the
+	// rest automatic-switch variants. A series repeating one
+	// label (HD, HD, HD) stays episodes.
+	if len(links) >= 2 && len(links) <= 6 {
+		seenLabels := map[string]bool{}
+		versionFilm := true
+		for _, link := range links {
+			label := strings.ReplaceAll(strings.TrimSpace(link.title), " ", "")
+			if label == "" || !gimyVersionOnlyLabel(label) || seenLabels[label] {
+				versionFilm = false
+				break
+			}
+			seenLabels[label] = true
+		}
+		if versionFilm {
+			var variants []string
+			for _, link := range links[1:] {
+				name := link.lineName
+				if name == "" {
+					name = link.title
+				}
+				variants = append(variants, generalNewVariant(name, link.url))
+			}
+			return []Chapter{{
+				ID: providerChapterID(source, id, "1"), Source: source,
+				Title: "正片", PlayLine: links[0].lineName,
+				PageURL: links[0].url, Referer: pageURL,
+				VideoURL:         "adult-page://" + links[0].url,
+				CurrentEpisode:   rawEpisode(1),
+				PlaybackVariants: variants,
+			}}
+		}
+	}
 	lines := map[int][]generalNewEpisodeLink{}
 	var lineOrder []int
 	for _, link := range links {

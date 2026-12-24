@@ -252,6 +252,31 @@ void main() {
     expect(variants.length, 4);
   });
 
+  // Chen 2026-12-24: 《沙丘3》英語 / TC中字v2 顯示共2集，
+  // 英語是語言欄位。Distinct version-only labels are one film.
+  test('language version labels are one 正片, not two episodes', () {
+    final parsed = verificationGimyaiWebDetail(
+      extraction(
+        lines: [
+          {
+            'label': 'DTYun',
+            'episodes': [
+              {'label': '英語', 'url': 'https://gimyai.tw/play/12345-1-1.html'},
+              {
+                'label': 'TC中字v2',
+                'url': 'https://gimyai.tw/play/12345-1-2.html',
+              },
+            ],
+          },
+        ],
+      ),
+      fallback,
+    )!;
+    expect(parsed.detail.episodes.length, 1);
+    expect(parsed.detail.drama.episodes, 1);
+    expect(parsed.detail.episodes.single.title, '正片');
+  });
+
   test('flattened line anchors regroup by sid into one 正片', () {
     final parsed = verificationGimyaiWebDetail(
       extraction(
