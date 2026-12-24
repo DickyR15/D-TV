@@ -53,9 +53,7 @@ permissions:
 
 env:
   FLUTTER_VERSION: "3.47.9"
-  # Pin the private deployment checkout across candidate and official builds.
-  # Advance this SHA with a new candidate and revalidate before releasing.
-  DTV_HONGGUO_MODULE_REF: "4a40672b06bc9eed8dded8a9434ed0d93bea23b4"
+  # Signed archive resolved once by ci-plan.
   # Installation packages use local signed adapters; no external module feed.
   DTV_AUTHORIZED_SOURCE_FEED_BASE: ""
   DTV_DEVELOPER_PRIVATE_SOURCE_ACCESS: "false"
@@ -78,6 +76,9 @@ jobs:
       ios: ${{ steps.plan.outputs.ios }}
       macos: ${{ steps.plan.outputs.macos }}
       release: ${{ steps.plan.outputs.release }}
+      private_enabled: ${{ steps.private-policy.outputs.enabled }}
+      private_commit: ${{ steps.private-lock.outputs.commit }}
+      private_lock: ${{ steps.private-lock.outputs.lock }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -93,6 +94,64 @@ jobs:
         run: python scripts/plan_release_ci.py
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Test signed source auto-resolution
+        run: |
+          python -m unittest discover -s scripts -p test_stage_hongguo_private_preset.py
+          python -m unittest discover -s scripts -p test_verify_hongguo_candidate_lock.py
+      - name: Decide trusted private staging policy
+        id: private-policy
+        shell: bash
+        env:
+          PRIVATE_ALLOWED: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+          VALIDATE: ${{ steps.plan.outputs.validate }}
+          RELEASE: ${{ steps.plan.outputs.release }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE" == true && "$PRIVATE_ALLOWED" != true ]]; then
+            echo "Authorized private bundling is required for this release" >&2
+            exit 1
+          fi
+          if [[ "$PRIVATE_ALLOWED" == true && "$VALIDATE" == true ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Resolve latest signed private archive from one immutable checkout
+        if: steps.private-policy.outputs.enabled == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: DickyR15/hongguo-private
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+          path: .private-hongguo-checkout
+          sparse-checkout: hongguo
+      - name: Verify signed archive history and lock exact source
+        if: steps.private-policy.outputs.enabled == 'true'
+        id: private-lock
+        shell: bash
+        run: python scripts/stage_hongguo_private_preset.py resolve --checkout .private-hongguo-checkout --output "$RUNNER_TEMP/hongguo-lock.json"
+      - name: Require identical full candidate before official release
+        if: steps.plan.outputs.release == 'true'
+        run: python scripts/verify_hongguo_candidate_lock.py
+        env:
+          DTV_HONGGUO_LOCK: ${{ steps.private-lock.outputs.lock }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Preserve source provenance (metadata only)
+        if: steps.private-policy.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: DTV-Hongguo-Build-Lock
+          path: ${{ runner.temp }}/hongguo-lock.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Remove private checkout from planner
+        if: always() && steps.private-policy.outputs.enabled == 'true'
+        shell: bash
+        run: rm -rf .private-hongguo-checkout
 
   hongguo-deploy-verification:
     if: github.repository == 'DickyR15/D-TV' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/v1.0.8-candidate' && inputs.platform == 'verify-hongguo'
@@ -132,23 +191,32 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check out pinned authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
         uses: actions/checkout@v7.0.1
         with:
           repository: DickyR15/hongguo-private
-          ref: ${{ env.DTV_HONGGUO_MODULE_REF }}
+          ref: ${{ needs.ci-plan.outputs.private_commit }}
           ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
           path: .private-hongguo-checkout
           sparse-checkout: hongguo
       - name: Verify SHA-256 and stage authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
-        run: python scripts/stage_private_hongguo.py
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
+        shell: bash
+        env:
+          DTV_HONGGUO_LOCK: ${{ needs.ci-plan.outputs.private_lock }}
+        run: |
+          # Use OpenSSL 3 for Ed25519 verification on macOS (system LibreSSL may lack -rawin).
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          fi
+          python scripts/stage_hongguo_private_preset.py stage --checkout .private-hongguo-checkout
+          python scripts/stage_private_hongguo.py
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
           cache-dependency-path: |
             native/go.mod
             native/go.sum
@@ -161,7 +229,7 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
       - name: Resolve Flutter dependencies (retry transient network errors)
         run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
       - name: Test Android MPV download integrity and retries
@@ -193,6 +261,10 @@ jobs:
           test/source_switches_test.dart
           test/app_build_test.dart
           test/source_management_screen_test.dart
+      - name: Test staged guest-only detail compatibility
+        if: needs.ci-plan.outputs.private_enabled == 'true'
+        working-directory: native
+        run: go test ./core -run '^TestStagedHongguoDetailEmptyResponseFixture$' -count=1 -v
       - name: Test shared Go core
         working-directory: native
         run: python ../scripts/retry_command.py --attempts 3 -- go test ./...
@@ -212,25 +284,34 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check out pinned authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
         uses: actions/checkout@v7.0.1
         with:
           repository: DickyR15/hongguo-private
-          ref: ${{ env.DTV_HONGGUO_MODULE_REF }}
+          ref: ${{ needs.ci-plan.outputs.private_commit }}
           ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
           path: .private-hongguo-checkout
           sparse-checkout: hongguo
       - name: Verify SHA-256 and stage authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
-        run: python scripts/stage_private_hongguo.py
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
+        shell: bash
+        env:
+          DTV_HONGGUO_LOCK: ${{ needs.ci-plan.outputs.private_lock }}
+        run: |
+          # Use OpenSSL 3 for Ed25519 verification on macOS (system LibreSSL may lack -rawin).
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          fi
+          python scripts/stage_hongguo_private_preset.py stage --checkout .private-hongguo-checkout
+          python scripts/stage_private_hongguo.py
       - name: Install Pillow for platform icons
         run: python -m pip install --disable-pip-version-check "Pillow>=10.4,<13"
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
           cache-dependency-path: |
             native/go.mod
             native/go.sum
@@ -243,7 +324,7 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
       - name: Resolve Flutter dependencies (retry transient network errors)
         run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
 
@@ -363,19 +444,28 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check out pinned authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
         uses: actions/checkout@v7.0.1
         with:
           repository: DickyR15/hongguo-private
-          ref: ${{ env.DTV_HONGGUO_MODULE_REF }}
+          ref: ${{ needs.ci-plan.outputs.private_commit }}
           ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
           path: .private-hongguo-checkout
           sparse-checkout: hongguo
       - name: Verify SHA-256 and stage authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
-        run: python scripts/stage_private_hongguo.py
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
+        shell: bash
+        env:
+          DTV_HONGGUO_LOCK: ${{ needs.ci-plan.outputs.private_lock }}
+        run: |
+          # Use OpenSSL 3 for Ed25519 verification on macOS (system LibreSSL may lack -rawin).
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          fi
+          python scripts/stage_hongguo_private_preset.py stage --checkout .private-hongguo-checkout
+          python scripts/stage_private_hongguo.py
       - name: Install Pillow for platform icons
         run: python -m pip install --disable-pip-version-check "Pillow>=10.4,<13"
       - uses: actions/setup-java@v6.3.0
@@ -387,12 +477,12 @@ jobs:
         with:
           # Cache Gradle dependencies and reusable task outputs between branch builds.
           cache-provider: basic
-          cache-disabled: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+          cache-disabled: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
           cache-dependency-path: |
             native/go.mod
             native/go.sum
@@ -405,7 +495,7 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
       - name: Resolve Flutter dependencies (retry transient network errors)
         run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
 
@@ -546,25 +636,34 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check out pinned authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
         uses: actions/checkout@v7.0.1
         with:
           repository: DickyR15/hongguo-private
-          ref: ${{ env.DTV_HONGGUO_MODULE_REF }}
+          ref: ${{ needs.ci-plan.outputs.private_commit }}
           ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
           path: .private-hongguo-checkout
           sparse-checkout: hongguo
       - name: Verify SHA-256 and stage authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
-        run: python scripts/stage_private_hongguo.py
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
+        shell: bash
+        env:
+          DTV_HONGGUO_LOCK: ${{ needs.ci-plan.outputs.private_lock }}
+        run: |
+          # Use OpenSSL 3 for Ed25519 verification on macOS (system LibreSSL may lack -rawin).
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          fi
+          python scripts/stage_hongguo_private_preset.py stage --checkout .private-hongguo-checkout
+          python scripts/stage_private_hongguo.py
       - name: Install Pillow for platform icons
         run: python -m pip install --disable-pip-version-check "Pillow>=10.4,<13"
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
           cache-dependency-path: |
             native/go.mod
             native/go.sum
@@ -580,7 +679,7 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
       - name: Resolve Flutter dependencies (retry transient network errors)
         run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
 
@@ -657,25 +756,34 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check out pinned authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
         uses: actions/checkout@v7.0.1
         with:
           repository: DickyR15/hongguo-private
-          ref: ${{ env.DTV_HONGGUO_MODULE_REF }}
+          ref: ${{ needs.ci-plan.outputs.private_commit }}
           ssh-key: ${{ secrets.HONGGUO_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
           path: .private-hongguo-checkout
           sparse-checkout: hongguo
       - name: Verify SHA-256 and stage authorized Hongguo module
-        if: ${{ github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3')) }}
-        run: python scripts/stage_private_hongguo.py
+        if: ${{ needs.ci-plan.outputs.private_enabled == 'true' }}
+        shell: bash
+        env:
+          DTV_HONGGUO_LOCK: ${{ needs.ci-plan.outputs.private_lock }}
+        run: |
+          # Use OpenSSL 3 for Ed25519 verification on macOS (system LibreSSL may lack -rawin).
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          fi
+          python scripts/stage_hongguo_private_preset.py stage --checkout .private-hongguo-checkout
+          python scripts/stage_private_hongguo.py
       - name: Install Pillow for platform icons
         run: python -m pip install --disable-pip-version-check "Pillow>=10.4,<13"
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: native/go.mod
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
           cache-dependency-path: |
             native/go.mod
             native/go.sum
@@ -691,7 +799,7 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
-          cache: ${{ !(github.repository == 'DickyR15/D-TV' && vars.HONGGUO_PUBLIC_BUNDLE_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && ((startsWith(github.ref, 'refs/heads/release/v') && endsWith(github.ref, '-candidate') && github.ref != 'refs/heads/release/v1.0.8-candidate' && github.ref != 'refs/heads/release/v1.0.9-candidate') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release]')) || (startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v1.0.3'))) }}
+          cache: ${{ needs.ci-plan.outputs.private_enabled != 'true' }}
       - name: Resolve Flutter dependencies (retry transient network errors)
         run: python scripts/retry_command.py --resolve-flutter --attempts 3 -- flutter pub get
 

@@ -41,13 +41,10 @@ func (fn privateDetailFixtureTransport) RoundTrip(req *http.Request) (*http.Resp
 	return fn(req)
 }
 
-// Run this test only in the private build that actually stages dev.24.
+// Run this compatibility contract on every build with a signed private preset.
 func TestStagedHongguoDetailEmptyResponseFixture(t *testing.T) {
 	if hongguoPrivatePreset.Version == "" {
 		t.Skip("private preset not staged in this public build")
-	}
-	if hongguoPrivatePreset.Version != "1.1.0-dev.24" {
-		t.Fatal("unexpected staged version")
 	}
 	for _, tc := range []struct {
 		name   string
@@ -97,7 +94,7 @@ func TestStagedHongguoDetailEmptyResponseFixture(t *testing.T) {
 				return
 			}
 			if err != nil || calls != 2 {
-				t.Fatalf("dev.24 detail fixture failed: %v; calls=%d", err, calls)
+				t.Fatalf("staged detail fixture failed: %v; calls=%d", err, calls)
 			}
 			rows, _ := reply["list"].([]any)
 			if len(rows) != 1 {
