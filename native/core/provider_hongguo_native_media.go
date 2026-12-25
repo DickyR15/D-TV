@@ -44,42 +44,40 @@ func selectHongguoAppResponseMedia(data map[string]any) (providerMedia, error) {
 	return selectHongguoAppMedia(model)
 }
 
-
-
 // resolveHongguoV5Media uses the playback-specific V5 endpoint from
 // guoapp-modules/hongguo v1.0.2. Catalog/detail API requests deliberately
 // continue to use hongguoAppRequest's legacy signing mode.
 type hongguoPlaybackModelCacheEntry struct {
-	model map[string]any
+	model     map[string]any
 	expiresAt time.Time
 }
 
 type hongguoPlaybackRoute struct {
-	name string
+	name        string
 	fallbackURL string
-	single bool
+	single      bool
 }
 
 var hongguoPlaybackRoutes = map[string]hongguoPlaybackRoute{
 	"playbackPrimary": {
-		name: "playbackPrimary",
+		name:        "playbackPrimary",
 		fallbackURL: "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1",
 	},
 	"playbackReadingMulti": {
-		name: "playbackReadingMulti",
+		name:        "playbackReadingMulti",
 		fallbackURL: "https://reading.snssdk.com/novel/player/multi_video_model/player/v1",
 	},
 	"playbackReadingSingle": {
-		name: "playbackReadingSingle",
+		name:        "playbackReadingSingle",
 		fallbackURL: "https://reading.snssdk.com/novel/player/video_model/v1/",
-		single: true,
+		single:      true,
 	},
 	"playbackFqMulti": {
-		name: "playbackFqMulti",
+		name:        "playbackFqMulti",
 		fallbackURL: "https://api5-normal.fqnovel.com/novel/player/multi_video_model/player/v1",
 	},
 	"playbackLegacy": {
-		name: "playbackLegacy",
+		name:        "playbackLegacy",
 		fallbackURL: hongguoPlaybackBaseURL + hongguoPlaybackPath,
 	},
 }
@@ -193,14 +191,14 @@ func hongguoPlaybackPayload(videoID string, single bool) map[string]any {
 		"detail_page_version": 0,
 		// Level 1 keeps streams on bytevc1; level 3 makes the server
 		// substitute bytevc2 below 1080p, which the player cannot decode.
-		"device_level": 1,
-		"disable_digg_stat": false,
+		"device_level":              1,
+		"disable_digg_stat":         false,
 		"disable_video_relate_book": false,
 		"need_all_video_definition": true,
-		"need_mp4_align": false,
-		"use_os_player": false,
-		"use_server_dns": false,
-		"video_platform": 1024,
+		"need_mp4_align":            false,
+		"use_os_player":             false,
+		"use_server_dns":            false,
+		"video_platform":            1024,
 	}
 	if single {
 		return map[string]any{"video_id": videoID, "content_type": 1, "biz_param": biz}
@@ -316,7 +314,7 @@ func (downloader *Downloader) cacheHongguoPlaybackModel(videoID string, model ma
 		}
 	}
 	downloader.hongguoPlaybackModels[cacheKey] = hongguoPlaybackModelCacheEntry{
-		model: model,
+		model:     model,
 		expiresAt: expiresAt,
 	}
 }
@@ -404,12 +402,12 @@ func (downloader *Downloader) resolveHongguoV5Media(ctx context.Context, videoID
 			continue
 		}
 		expiry := hongguoPlaybackModelExpiry(model, entry, time.Now())
-		if expiry.After(time.Now().Add(5*time.Second)) {
+		if expiry.After(time.Now().Add(5 * time.Second)) {
 			downloader.cacheHongguoPlaybackModel(videoID, model, expiry)
 		}
 		downloader.hongguoPlaybackMu.Lock()
 		downloader.hongguoPlaybackPreferredRoute = name
-		downloader.hongguoPlaybackPreferredUntil = time.Now().Add(5*time.Minute)
+		downloader.hongguoPlaybackPreferredUntil = time.Now().Add(5 * time.Minute)
 		downloader.hongguoPlaybackMu.Unlock()
 		return media, nil
 	}
@@ -482,7 +480,7 @@ func selectHongguoAppMedia(model map[string]any) (providerMedia, error) {
 			continue
 		}
 		media := providerMedia{
-			Referer: "https://novelquickapp.com/",
+			Referer:  "https://novelquickapp.com/",
 			Duration: time.Duration(duration * float64(time.Second)),
 		}
 		encryption := nestedMap(variant, "encrypt_info")
@@ -540,7 +538,7 @@ func selectHongguoAppMedia(model map[string]any) (providerMedia, error) {
 		return selected, nil
 	}
 	if keyErr != nil {
-		return providerMedia{}, fmt.Errorf("紅果 App 媒體金鑰無法使用：%w", keyErr)
+		return providerMedia{}, fmt.Errorf("%w：%v", errHongguoCENCKeyUnavailable, keyErr)
 	}
 	if hasH266Variant {
 		return providerMedia{}, errHongguoH266Only

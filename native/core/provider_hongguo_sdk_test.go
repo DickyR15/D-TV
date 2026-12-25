@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -26,15 +27,15 @@ func TestHongguoSDKPlaybackMapsStreamsAndBackupURLs(t *testing.T) {
 		Streams: []model.Stream{
 			{
 				Definition: "720p", Codec: "h264", Width: 720, Height: 1280,
-				URL: "https://media.test/720.m3u8?token=720",
+				URL:       "https://media.test/720.m3u8?token=720",
 				BackupURL: "https://backup.test/720.m3u8?token=720",
-				HLS: true,
+				HLS:       true,
 			},
 			{
 				Definition: "1080p", Codec: "h264", Width: 1080, Height: 1920,
-				URL: "https://media.test/1080.m3u8?token=1080",
+				URL:       "https://media.test/1080.m3u8?token=1080",
 				BackupURL: "https://backup.test/1080.m3u8?token=1080",
-				HLS: true,
+				HLS:       true,
 			},
 		},
 	}
@@ -68,7 +69,7 @@ func TestHongguoSDKPlaybackMapsStreamsAndBackupURLs(t *testing.T) {
 
 func TestHongguoSDKPlaybackRejectsInvalidAndUnsupportedStreams(t *testing.T) {
 	for _, tc := range []struct {
-		name string
+		name     string
 		playback *model.Playback
 		wantH266 bool
 	}{
@@ -128,7 +129,7 @@ func TestHongguoSDKRegistrationCooldownClassifiesEdgeStatuses(t *testing.T) {
 func TestHongguoSDKPlaybackRegistrationRejectedClassifiesEdgeAndPolicyResponses(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		err error
+		err  error
 		want bool
 	}{
 		{name: "edge 444", err: &openhongguo.APIError{HTTPStatus: 444}, want: true},
@@ -150,7 +151,6 @@ func TestHongguoSDKPlaybackRegistrationRejectedClassifiesEdgeAndPolicyResponses(
 		})
 	}
 }
-
 
 type hongguoSDKTestRoundTripper func(*http.Request) (*http.Response, error)
 
@@ -186,14 +186,14 @@ func TestHongguoSDKPlaybackResetsUsedAnonymousDeviceOnce(t *testing.T) {
 			StatusCode: http.StatusOK,
 			Header: http.Header{
 				"Content-Type": []string{"application/json"},
-				"Set-Cookie": []string{"ttreq=unit-test-ticket; Path=/"},
+				"Set-Cookie":   []string{"ttreq=unit-test-ticket; Path=/"},
 			},
-			Body: io.NopCloser(strings.NewReader(body)),
+			Body:    io.NopCloser(strings.NewReader(body)),
 			Request: request,
 		}, nil
 	})
 	downloader := &Downloader{
-		cfg: Config{dataDir: t.TempDir()},
+		cfg:    Config{dataDir: t.TempDir()},
 		client: &http.Client{Transport: transport},
 	}
 	client, err := downloader.hongguoSDKClient()
@@ -268,8 +268,8 @@ func TestHongguoSDKTransportPreservesRawCompressedResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		headers map[string]string
+		name         string
+		headers      map[string]string
 		wantEncoding string
 	}{
 		{name: "no explicit encoding", wantEncoding: "identity"},
@@ -300,7 +300,7 @@ func TestHongguoSDKTransportPreservesRawCompressedResponse(t *testing.T) {
 
 func TestHongguoPlaybackAccessStatus(t *testing.T) {
 	for _, tc := range []struct {
-		err error
+		err  error
 		want string
 	}{
 		{nil, "available"},
@@ -331,7 +331,7 @@ func TestHongguoPlaybackAccessStatus(t *testing.T) {
 
 func TestHongguoSDKTransportFailureClassification(t *testing.T) {
 	for _, tc := range []struct {
-		err error
+		err  error
 		want string
 	}{
 		{context.Canceled, "cancelled"},
@@ -380,7 +380,7 @@ func TestHongguoSDKEpisodesPreserveIdentityOrderAndAvailability(t *testing.T) {
 		t.Fatalf("unexpected chapter list: %+v, %v", chapters, err)
 	}
 	if chapters[0].ID != providerChapterID(sourceHongguo, series, first) ||
-		chapters[0].VideoURL != "hongguo-cenc://" + first ||
+		chapters[0].VideoURL != "hongguo-cenc://"+first ||
 		chapters[0].VIP || chapters[0].Vertical == nil || !*chapters[0].Vertical {
 		t.Fatalf("playable episode mapping: %+v", chapters[0])
 	}
@@ -404,9 +404,9 @@ func TestHongguoUnavailableSDKEpisodeDoesNotResolve(t *testing.T) {
 	_, err := downloader.resolveHongguoMedia(context.Background(), Task{
 		DramaID: "hongguo:7710822671759461438",
 		Chapter: Chapter{
-			ID: "hongguo:7710822671759461438:7710822671759461439",
+			ID:     "hongguo:7710822671759461438:7710822671759461439",
 			Source: sourceHongguo,
-			VIP: true,
+			VIP:    true,
 		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "不可播放") {
@@ -665,7 +665,7 @@ func TestHongguoSDKRegistrationTransportHonorsDenial(t *testing.T) {
 			return &http.Response{StatusCode: 444, Body: io.NopCloser(strings.NewReader("denied")), Header: http.Header{}, Request: req}, nil
 		})},
 		onRegistrationStatus: session.recordRegistrationStatus,
-		acquireRegistration: session.acquireRegistration,
+		acquireRegistration:  session.acquireRegistration,
 	}
 	req := &openhongguo.Request{Method: http.MethodPost, URL: hongguoSDKRegisterOrigin + hongguoDeviceRegisterPath}
 	resp, err := transport.Do(context.Background(), req)
@@ -680,11 +680,51 @@ func TestHongguoSDKRegistrationTransportHonorsDenial(t *testing.T) {
 func TestHongguoSDKRegistrationGateCancellation(t *testing.T) {
 	session := &hongguoSDKClientSession{}
 	release, err := session.acquireRegistration(context.Background())
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer release()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := session.acquireRegistration(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled registration acquired slot", err)
+	}
+}
+
+// ResolvePlayback returns a CENC-protected model together with
+// ErrDRMProtected; the mapping must derive the content key instead of the
+// caller discarding the model as protected_media.
+func TestHongguoSDKProtectedPlaybackMapsCENCKey(t *testing.T) {
+	wantKey, _ := hex.DecodeString("00112233445566778899aabbccddeeff")
+	playback := &model.Playback{
+		Protected:   true,
+		KeyMaterial: fixtureHongguoSpadeA(wantKey),
+		Streams: []model.Stream{{
+			Definition: "1080p", Codec: "h264", Width: 1080, Height: 1920,
+			URL: "https://media.test/full.mp4", BackupURL: "https://media.test/backup.mp4",
+			Protected: true, Encryption: "cenc-aes-ctr",
+		}},
+	}
+	media, err := hongguoSDKPlaybackToNativeMedia(playback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(media.Variants) != 2 {
+		t.Fatalf("variants=%d, want primary plus backup", len(media.Variants))
+	}
+	for _, variant := range media.Variants {
+		if !bytes.Equal(variant.CENCKey, wantKey) {
+			t.Fatalf("variant CENC key=%x, want %x", variant.CENCKey, wantKey)
+		}
+	}
+	// Unusable key material falls through to native CENC recovery instead
+	// of stopping as protected_media.
+	playback.KeyMaterial = "fixture-not-a-key"
+	_, err = hongguoSDKPlaybackToNativeMedia(playback)
+	if !errors.Is(err, errHongguoCENCKeyUnavailable) || errors.Is(err, openhongguo.ErrDRMProtected) {
+		t.Fatalf("unusable SDK key material misclassified: %v", err)
+	}
+	if status, _ := hongguoPlaybackAccessStatus(err); hongguoPlaybackStopsFallback(status) {
+		t.Fatalf("unusable SDK key material must not stop fallback: status=%s", status)
 	}
 }

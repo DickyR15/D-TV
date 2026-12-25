@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -21,9 +20,14 @@ import (
 // Reuse only an already registered native session and the existing request
 // implementation. Never rotate a rejected identity or derive a media key here.
 var (
-	errHongguoTabUnavailable = errors.New("紅果分集播放介面未啟用")
+	errHongguoTabUnavailable  = errors.New("紅果分集播放介面未啟用")
 	errHongguoTHLMissingModel = errors.New("紅果 THL 回應缺少指定分集模型")
 	errHongguoTHLInvalidModel = errors.New("紅果 THL 分集模型格式異常")
+	// A CENC model whose key material is missing or cannot be unwrapped by
+	// the existing native path is not a policy rejection: the SDK and
+	// recovery routes carry the same supported CENC shape and must still
+	// get their attempt instead of a protected-media dead end.
+	errHongguoCENCKeyUnavailable = errors.New("紅果 CENC 金鑰資料無法使用")
 )
 
 func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlaybackRequest) (providerMedia, error) {
@@ -99,11 +103,11 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	if code := firstNonEmpty(mapString(result, "code", "Code", "status_code"), mapString(nestedMap(result, "BaseResp"), "StatusCode")); code != "" && code != "0" {
 		return providerMedia{}, fmt.Errorf("紅果分集播放介面拒絕請求（%s）", truncate(code, 20))
 	}
-	media, err := hongguoTabClearMedia(req, result)
+	media, err := hongguoTabMedia(req, result)
 	var blocked *hongguoTabProtectionError
 	if errors.As(err, &blocked) {
-		d.recordDiagnostic(diagnosticEvent{Level:"warn", Event:"hongguo.tab_model_protection", Source:sourceHongguo,
-			Message:"stage="+blocked.stage+" field="+blocked.field})
+		d.recordDiagnostic(diagnosticEvent{Level: "warn", Event: "hongguo.tab_model_protection", Source: sourceHongguo,
+			Message: "stage=" + blocked.stage + " field=" + blocked.field})
 	}
 	return media, err
 }
@@ -142,7 +146,14 @@ func decodeHongguoTHLResponse(raw []byte, encoding string) (map[string]any, erro
 	return result, nil
 }
 
-func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (providerMedia, error) {
+// hongguoTabMedia selects playable media from the playback model. Hongguo's
+// normal full-episode shape is CENC-encrypted MP4 (encrypt_info/spade_a,
+// key_seed-wrapped URLs); that is the platform-supported path the native
+// selector already handles by deriving providerMedia.CENCKey for the
+// player's demuxer, so it must not be classified as unsupported DRM.
+// Preview/trial rows, a drm flag, a license URL or an unknown encryption
+// method remain formal protected-media failures and never cascade.
+func hongguoTabMedia(req hongguoPlaybackRequest, result map[string]any) (providerMedia, error) {
 	entry := hongguoPlaybackEpisodeEntry(result, req.videoID, false)
 	if len(entry) == 0 {
 		return providerMedia{}, errHongguoTHLMissingModel
@@ -150,8 +161,8 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 	if id := mapString(entry, "vid", "video_id"); id != "" && id != req.videoID {
 		return providerMedia{}, errHongguoTHLMissingModel
 	}
-	if field := hongguoTabProtectionField(entry); field != "" {
-		return providerMedia{}, &hongguoTabProtectionError{stage:"episode",field:field}
+	if field := hongguoTabUnsupportedField(entry); field != "" {
+		return providerMedia{}, &hongguoTabProtectionError{stage: "episode", field: field}
 	}
 	model := decodeHongguoVideoModel(entry["video_model"])
 	if len(model) == 0 && hongguoHasVideoList(entry["video_list"]) {
@@ -160,8 +171,11 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 	if len(model) == 0 {
 		return providerMedia{}, errHongguoTHLInvalidModel
 	}
-	if expiry := hongguoPlaybackModelExpiry(model, entry, time.Now()); !expiry.After(time.Now().Add(5*time.Second)) {
+	if expiry := hongguoPlaybackModelExpiry(model, entry, time.Now()); !expiry.After(time.Now().Add(5 * time.Second)) {
 		return providerMedia{}, errors.New("紅果播放模型已過期")
+	}
+	if field := hongguoTabUnsupportedField(model); field != "" {
+		return providerMedia{}, &hongguoTabProtectionError{stage: "model", field: field}
 	}
 	rows := anyList(model["video_list"])
 	if object, ok := model["video_list"].(map[string]any); ok && len(rows) == 0 {
@@ -174,113 +188,167 @@ func hongguoTabClearMedia(req hongguoPlaybackRequest, result map[string]any) (pr
 			rows = append(rows, object[key])
 		}
 	}
-	if field := hongguoTabProtectionField(model); field != "" {
-		return providerMedia{}, &hongguoTabProtectionError{stage:"model",field:field}
-	}
-	seconds, _ := strconv.ParseFloat(mapString(model, "video_duration", "duration"), 64)
-	var duration time.Duration
-	if seconds > 0 && seconds <= 86400 {
-		duration = time.Duration(seconds * float64(time.Second))
-	}
-	module := hongguoModuleResult{Version: hongguoModuleContractVersion, SeriesID: req.seriesID, VideoID: req.videoID, Duration: duration}
+	// spade_a/key_seed may sit on the episode entry or the model instead of
+	// each variant; the native selector reads them per variant (and the
+	// model key_seed), so propagate the shared values without mutating the
+	// parsed response.
+	sharedSpade := firstNonEmpty(hongguoTabSpade(entry), hongguoTabSpade(model))
+	sharedSeed := firstNonEmpty(mapString(entry, "key_seed"), mapString(model, "key_seed"),
+		mapString(nestedMap(entry, "encrypt_info"), "key_seed"),
+		mapString(nestedMap(model, "encrypt_info"), "key_seed"))
+	sharedEncrypted := hongguoTabEncrypted(entry) || hongguoTabEncrypted(model)
+	var filtered []any
 	blockedField := ""
 	for _, item := range rows {
 		row, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if field := hongguoTabProtectionField(row); field != "" {
-			if blockedField=="" {blockedField=field}
+		if field := hongguoTabUnsupportedField(row); field != "" {
+			if blockedField == "" {
+				blockedField = field
+			}
 			continue
 		}
-		meta := nestedMap(row, "video_meta")
-		codec := firstNonEmpty(mapString(meta, "codec_type"), mapString(row, "codec_type"))
-		if hongguoSDKCodecRank(codec) == 0 || strings.Contains(strings.ToLower(mapString(row, "gear_des_key")), "bytevc2") {
-			continue
+		variant := make(map[string]any, len(row)+2)
+		for key, value := range row {
+			variant[key] = value
 		}
-		width, _ := strconv.Atoi(firstNonEmpty(mapString(row, "vwidth", "width"), mapString(meta, "vwidth", "width")))
-		height, _ := strconv.Atoi(firstNonEmpty(mapString(row, "vheight", "height"), mapString(meta, "vheight", "height")))
-		definition, _ := strconv.Atoi(hongguoQualityNumber.FindString(firstNonEmpty(mapString(row, "quality_desc", "definition"), mapString(meta, "quality_desc", "definition"))))
-		quality := hongguoMediaShortEdgeQuality(width, height, definition)
-		add := func(raw any) {
-			address, ok := raw.(string)
-			if !ok || len(address) > 16384 {
-				return
-			}
-			address = strings.TrimSpace(address)
-			if !strings.HasPrefix(address, "https://") {
-				if decoded, err := decodeHongguoBase64(address); err == nil {
-					address = strings.TrimSpace(string(decoded))
-				}
-			}
-			if strings.HasPrefix(address, "https://") {
-				module.Streams = append(module.Streams, hongguoModuleStream{URL: address, Quality: quality})
-			}
+		if hongguoTabSpade(variant) == "" && sharedSpade != "" {
+			variant["spade_a"] = sharedSpade
 		}
-		for _, key := range []string{"main_url", "backup_url", "backup_url_1", "backup_url_2", "backup_url_3", "backup_url_list", "url_list"} {
-			if list, ok := row[key].([]any); ok {
-				for _, raw := range list {
-					add(raw)
-				}
-			} else {
-				add(row[key])
-			}
+		if mapString(variant, "key_seed") == "" && sharedSeed != "" {
+			variant["key_seed"] = sharedSeed
+		}
+		if sharedEncrypted && hongguoTabSpade(variant) == "" && !hongguoTabEncrypted(variant) {
+			// Encrypted model with no key material anywhere: let the native
+			// selector report the missing key so this falls through to the
+			// SDK/recovery CENC routes instead of playing ciphertext clear.
+			variant["encrypt_info"] = map[string]any{"encrypt": true}
+		}
+		filtered = append(filtered, variant)
+	}
+	if len(filtered) == 0 && blockedField != "" {
+		return providerMedia{}, &hongguoTabProtectionError{stage: "stream", field: blockedField}
+	}
+	normalized := make(map[string]any, len(model)+1)
+	for key, value := range model {
+		normalized[key] = value
+	}
+	normalized["video_list"] = filtered
+	if mapString(normalized, "key_seed") == "" && sharedSeed != "" {
+		normalized["key_seed"] = sharedSeed
+	}
+	media, err := selectHongguoAppMedia(normalized)
+	if err != nil {
+		return providerMedia{}, err
+	}
+	if media.Duration < 0 || media.Duration > 86400*time.Second {
+		media.Duration = 0
+		for index := range media.Variants {
+			media.Variants[index].Duration = 0
 		}
 	}
-	if len(module.Streams) == 0 && blockedField!="" {
-		return providerMedia{}, &hongguoTabProtectionError{stage:"stream",field:blockedField}
+	seen := make(map[string]bool, len(media.Variants))
+	distinct := media.Variants[:0]
+	for _, variant := range media.Variants {
+		if !seen[variant.URL] {
+			seen[variant.URL] = true
+			distinct = append(distinct, variant)
+		}
 	}
-	return hongguoModuleMedia(req, module)
+	media.Variants = distinct
+	return media, nil
+}
+
+func hongguoTabSpade(value map[string]any) string {
+	return firstNonEmpty(mapString(value, "spade_a"), mapString(nestedMap(value, "encrypt_info"), "spade_a"))
+}
+
+func hongguoTabEncrypted(value map[string]any) bool {
+	if flag, present := value["encrypt"]; present && !hongguoTabExplicitFalse(flag) && flag != nil && flag != "" {
+		return true
+	}
+	info := nestedMap(value, "encrypt_info")
+	if flag, present := info["encrypt"]; present && !hongguoTabExplicitFalse(flag) && flag != nil && flag != "" {
+		return true
+	}
+	return mapString(info, "encryption_method") == "cenc-aes-ctr" || hongguoTabSpade(value) != ""
 }
 
 // Preserve the typed access failure. Diagnostics report only a fixed
 // stage and allowlisted field name, never a URL, raw model or key.
-type hongguoTabProtectionError struct { stage,field string }
+type hongguoTabProtectionError struct{ stage, field string }
+
 func (e *hongguoTabProtectionError) Error() string {
-	return fmt.Sprintf("紅果播放模型未通過驗證（stage=%s field=%s）",e.stage,e.field)
+	return fmt.Sprintf("紅果播放模型未通過驗證（stage=%s field=%s）", e.stage, e.field)
 }
 func (e *hongguoTabProtectionError) Unwrap() error { return openhongguo.ErrDRMProtected }
 
 // Boolean flags may be serialized as JSON booleans, 0, "0" or "false".
 // Do not apply these coercions to keys, licenses or encryption methods.
 func hongguoTabExplicitFalse(value any) bool {
-	switch field:=value.(type) {
-	case bool: return !field
-	case json.Number: return string(field)=="0"
-	case float64: return field==0
-	case int: return field==0
-	case string: return field=="0"||strings.EqualFold(field,"false")
-	default: return false
+	switch field := value.(type) {
+	case bool:
+		return !field
+	case json.Number:
+		return string(field) == "0"
+	case float64:
+		return field == 0
+	case int:
+		return field == 0
+	case string:
+		return field == "0" || strings.EqualFold(field, "false")
+	default:
+		return false
 	}
 }
 
 func hongguoTabProtected(value map[string]any) bool {
-	return hongguoTabProtectionField(value)!=""
+	return hongguoTabUnsupportedField(value) != ""
 }
 
-func hongguoTabProtectionField(value map[string]any) string {
-	for _, key := range []string{"encrypt", "preview", "is_preview", "drm", "spade_a", "license_url", "encryption_method", "key_seed"} {
-		field:=value[key]
-		if (key=="encrypt"||key=="preview"||key=="is_preview"||key=="drm")&&hongguoTabExplicitFalse(field){continue}
-		switch field := field.(type) {
-		case nil:
-		case bool:
-			if field {return key}
-		case string:
-			if field != "" {return key}
-		default:
+// hongguoTabUnsupportedField reports only protection shapes the existing
+// native CENC path cannot play: preview/trial, a drm flag, a license URL,
+// a raw decryption key, an encryption method other than cenc-aes-ctr, or an
+// encrypt_info carrying fields outside the supported CENC envelope.
+// encrypt/spade_a/key_seed by themselves are that supported envelope.
+func hongguoTabUnsupportedField(value map[string]any) string {
+	for _, key := range []string{"preview", "is_preview", "drm"} {
+		field := value[key]
+		if field == nil || field == "" || hongguoTabExplicitFalse(field) {
+			continue
+		}
+		return key
+	}
+	for _, key := range []string{"license_url", "decryptionKey"} {
+		if field := value[key]; field != nil && field != "" {
 			return key
 		}
 	}
+	if method := mapString(value, "encryption_method"); method != "" && method != "cenc-aes-ctr" {
+		return "encryption_method"
+	}
 	if field, exists := value["encrypt_info"]; exists && field != nil {
 		info, ok := field.(map[string]any)
-		if !ok {return "encrypt_info"}
+		if !ok {
+			return "encrypt_info"
+		}
 		for key, item := range info {
-			if (key == "encrypt" && hongguoTabExplicitFalse(item)) || item == nil || item == "" {
+			if item == nil || item == "" ||
+				((key == "encrypt" || key == "preview" || key == "is_preview" || key == "drm") && hongguoTabExplicitFalse(item)) {
 				continue
 			}
-			// Unknown nested field names are not safe to echo in logs.
-			return "encrypt_info"
+			switch key {
+			case "encrypt", "spade_a", "key_seed":
+			case "encryption_method":
+				if mapString(info, key) != "cenc-aes-ctr" {
+					return "encrypt_info"
+				}
+			default:
+				// Unknown nested field names are not safe to echo in logs.
+				return "encrypt_info"
+			}
 		}
 	}
 	return ""

@@ -26,10 +26,10 @@ import (
 )
 
 const (
-	hongguoSDKAPIOrigin       = "https://api5-normal-sinfonlinea.fqnovel.com"
-	hongguoSDKRegisterOrigin  = "https://log5-applog-lq.fqnovel.com"
-	hongguoSDKRegisterPause   = 10 * time.Minute
-	hongguoSDKPlaybackPause   = 30 * time.Second
+	hongguoSDKAPIOrigin      = "https://api5-normal-sinfonlinea.fqnovel.com"
+	hongguoSDKRegisterOrigin = "https://log5-applog-lq.fqnovel.com"
+	hongguoSDKRegisterPause  = 10 * time.Minute
+	hongguoSDKPlaybackPause  = 30 * time.Second
 )
 
 var (
@@ -49,15 +49,15 @@ func hongguoHTTPRegistrationHosts() []string {
 }
 
 type hongguoSDKClientSession struct {
-	client                *openhongguo.Client
-	err                   error
-	mu                    sync.Mutex
-	registerPausedUntil   time.Time
-	registerPauseStatus   int
-	playbackPausedUntil   time.Time
-	playbackEmptyStreak    int
-	playbackGate          chan struct{}
-	registrationGate      chan struct{}
+	client              *openhongguo.Client
+	err                 error
+	mu                  sync.Mutex
+	registerPausedUntil time.Time
+	registerPauseStatus int
+	playbackPausedUntil time.Time
+	playbackEmptyStreak int
+	playbackGate        chan struct{}
+	registrationGate    chan struct{}
 }
 
 // Serialize SDK playback requests for this shared session. A queued request
@@ -581,23 +581,23 @@ func (downloader *Downloader) hongguoSDKClient() (*openhongguo.Client, error) {
 		})
 		client, err := openhongguo.NewClient(openhongguo.Options{
 			Transport: hongguoSDKTransport{
-				client: downloader.client,
+				client:               downloader.client,
 				onRegistrationStatus: downloader.hongguoSDKSession.recordRegistrationStatus,
-				acquireRegistration: downloader.hongguoSDKSession.acquireRegistration,
-				onPlaybackResponse: downloader.recordHongguoSDKPlaybackResponse,
-				onTransportFailure: downloader.recordHongguoSDKTransportFailure,
+				acquireRegistration:  downloader.hongguoSDKSession.acquireRegistration,
+				onPlaybackResponse:   downloader.recordHongguoSDKPlaybackResponse,
+				onTransportFailure:   downloader.recordHongguoSDKTransportFailure,
 			},
-			ProfileStore:  profiles,
-			APIOrigin:     hongguoSDKAPIOrigin,
+			ProfileStore:   profiles,
+			APIOrigin:      hongguoSDKAPIOrigin,
 			RegisterOrigin: hongguoSDKRegisterOrigin,
-			Device:        device,
-			RetryAttempts: 1,
+			Device:         device,
+			RetryAttempts:  1,
 			// Upstream treats an empty playback response as a used-device
 			// signal and recovers with a fresh anonymous device (default
 			// two resets). Allow exactly one bounded reset per call; the
 			// tab route no longer suppresses this attempt, and explicit
 			// auth/verification rejections still stop in the resolver.
-			DeviceResets:  openhongguo.Int(1),
+			DeviceResets: openhongguo.Int(1),
 		})
 		downloader.hongguoSDKSession.client = client
 		downloader.hongguoSDKSession.err = err
@@ -635,10 +635,10 @@ func hongguoSDKAlbumToNativeSeasons(album *model.Album) ([]nativeDramaSeason, er
 		seen[seriesID] = true
 
 		row := map[string]any{
-			"series_id":   seriesID,
-			"title":       title,
+			"series_id":    seriesID,
+			"title":        title,
 			"series_cover": season.CoverURL,
-			"episode_cnt": season.EpisodeCount,
+			"episode_cnt":  season.EpisodeCount,
 		}
 		drama := hongguoDramaFromAny(map[string]any{"video_data": row}, "短劇")
 		drama.ID = "hongguo:" + seriesID
@@ -721,11 +721,11 @@ func hongguoSDKEpisodesToChapters(seriesID string, episodes []model.Episode) ([]
 		numbers[episode.Number] = true
 		title := firstNonEmpty(episode.Title, fmt.Sprintf("第%d集", episode.Number))
 		chapter := Chapter{
-			ID: providerChapterID(sourceHongguo, seriesID, id),
-			Source: sourceHongguo,
-			Title: title,
+			ID:             providerChapterID(sourceHongguo, seriesID, id),
+			Source:         sourceHongguo,
+			Title:          title,
 			CurrentEpisode: rawEpisode(episode.Number),
-			VIP: !episode.Playable,
+			VIP:            !episode.Playable,
 		}
 		if episode.Playable {
 			chapter.VideoURL = "hongguo-cenc://" + id
@@ -795,7 +795,7 @@ func (downloader *Downloader) fetchHongguoSDKSeasons(ctx context.Context, series
 
 // hongguoSDKPlaybackRegistrationRejected also covers anonymous empty responses:
 // after both SDK playback endpoints return empty data, the legacy App paths
- // only repeat the retired registration flow and cannot provide a new stream.
+// only repeat the retired registration flow and cannot provide a new stream.
 func hongguoSDKPlaybackRegistrationRejected(err error) bool {
 	if err == nil {
 		return false
@@ -865,12 +865,28 @@ func hongguoSDKPlaybackToNativeMedia(playback *model.Playback) (providerMedia, e
 	var cencKey []byte
 	if protected {
 		contentKey, err := openhongguo.ContentKey(playback)
-		if err != nil {
-			return providerMedia{}, fmt.Errorf("紅果 SDK CENC 金鑰解析失敗：%w", err)
+		if err == nil {
+			cencKey, err = hex.DecodeString(contentKey.Hex)
+			if err != nil || len(cencKey) != 16 {
+				cencKey, err = nil, errors.New("紅果 SDK CENC 金鑰格式無效")
+			}
 		}
-		cencKey, err = hex.DecodeString(contentKey.Hex)
-		if err != nil || len(cencKey) != 16 {
-			return providerMedia{}, errors.New("紅果 SDK CENC 金鑰格式無效")
+		if len(cencKey) != 16 {
+			// KeyMaterial is the model's encrypt_info.spade_a. The SDK
+			// unwrapper rejects the current official envelope shape that
+			// the existing native selector already handles, so derive
+			// through that same path before giving up on this model.
+			cencKey, err = hongguoSpadeAKey(playback.KeyMaterial)
+			if err != nil {
+				cencKey, err = hongguoContentKey(playback.KeyMaterial)
+			}
+		}
+		if len(cencKey) != 16 {
+			// Key material neither unwrapper can use is not a policy
+			// rejection: keep it out of the protected_media class so the
+			// native CENC recovery routes still get their attempt. The
+			// underlying error text carries no key material.
+			return providerMedia{}, fmt.Errorf("%w：%v", errHongguoCENCKeyUnavailable, err)
 		}
 	}
 	duration := time.Duration(max(playback.DurationSeconds, 0)) * time.Second
@@ -947,11 +963,19 @@ func (downloader *Downloader) resolveHongguoSDKMedia(ctx context.Context, videoI
 		Message: "caller=" + hongguoPlaybackRequestOrigin(ctx),
 	})
 	playback, err := client.ResolvePlayback(ctx, videoID, openhongguo.PlaybackOptions{})
+	if playback != nil && errors.Is(err, openhongguo.ErrDRMProtected) {
+		// The SDK returns a CENC-protected model together with this
+		// sentinel; the model is playable through the existing native
+		// CENC path (ContentKey -> providerMedia.CENCKey). Discarding it
+		// here dead-ended every encrypted episode as protected_media
+		// even though the playback endpoint returned data.
+		err = nil
+	}
 	downloader.hongguoSDKSession.recordPlaybackResult(err)
 	if errors.Is(err, openhongguo.ErrAnonymousLimited) {
 		downloader.recordDiagnostic(diagnosticEvent{
 			Level: "warn", Event: "hongguo.sdk_playback_soft_reject",
-			Source: sourceHongguo,
+			Source:  sourceHongguo,
 			Message: "anonymous playback returned empty data; progressive retry cooldown; caller=" + hongguoPlaybackRequestOrigin(ctx),
 		})
 	}
