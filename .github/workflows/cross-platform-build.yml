@@ -649,7 +649,8 @@ jobs:
     if: needs.ci-plan.outputs.macos == 'true'
     name: macOS Universal DMG (arm64 + x86_64)
     needs: [ci-plan, core-validation]
-    runs-on: macos-26
+    # Intel runner verified to produce arm64 + x86_64 Universal DMG.
+    runs-on: macos-26-intel
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7.0.1
@@ -699,6 +700,78 @@ jobs:
         run: gem install cocoapods --no-document
       - name: Build universal Go core, Flutter app and DMG
         run: python scripts/retry_command.py --attempts 3 -- python scripts/build_macos.py --all-sources
+
+      - name: Verify packaged Intel-built Universal DMG (all Mach-O binaries)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          shopt -s nullglob
+          dmgs=(dist/macos/DTV-*.dmg)
+          test "${#dmgs[@]}" -eq 1
+          dmg="${dmgs[0]}"
+          hdiutil verify "$dmg"
+          mount_dir="$(mktemp -d "$RUNNER_TEMP/dtv-dmg.XXXXXX")"
+          mounted=false
+          cleanup() {
+            if [ "$mounted" = true ]; then
+              hdiutil detach "$mount_dir" -quiet || hdiutil detach "$mount_dir" -force -quiet || true
+            fi
+            rmdir "$mount_dir" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg"
+          mounted=true
+          app="$mount_dir/D TV.app"
+          test -d "$app"
+          codesign --verify --deep --strict "$app"
+          python - "$app" <<'PY'
+          import pathlib
+          import plistlib
+          import subprocess
+          import sys
+
+          app = pathlib.Path(sys.argv[1])
+          contents = app / "Contents"
+          info = plistlib.loads((contents / "Info.plist").read_bytes())
+          required = [
+              contents / "MacOS" / info["CFBundleExecutable"],
+              contents / "MacOS" / "DTV-JSWorker",
+              contents / "Frameworks" / "libduanju_core.dylib",
+          ]
+          for path in required:
+              if not path.is_file():
+                  raise SystemExit(f"Required Universal binary missing: {path.relative_to(app)}")
+
+          expected = {"arm64", "x86_64"}
+          magics = {
+              bytes.fromhex(magic) for magic in (
+                  "feedface", "cefaedfe", "feedfacf", "cffaedfe",
+                  "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
+              )
+          }
+          checked = {}
+          for path in sorted(contents.rglob("*")):
+              if path.is_symlink() or not path.is_file():
+                  continue
+              with path.open("rb") as handle:
+                  if handle.read(4) not in magics:
+                      continue
+              # FAT Mach-O and Java class files share a magic number.
+              kind = subprocess.check_output(["file", "-b", str(path)], text=True)
+              if "Mach-O" not in kind:
+                  continue
+              archs = set(subprocess.check_output(["lipo", "-archs", str(path)], text=True).split())
+              checked[path.resolve()] = archs
+              print(f"{path.relative_to(app)}: {' '.join(sorted(archs))}")
+          for path in required:
+              if path.resolve() not in checked:
+                  raise SystemExit(f"Required Mach-O binary not inspected: {path.relative_to(app)}")
+          incomplete = [str(path.relative_to(app.resolve())) for path, archs in checked.items() if not expected.issubset(archs)]
+          if incomplete:
+              raise SystemExit("Non-universal packaged Mach-O binaries: " + "; ".join(incomplete))
+          print(f"PASS: {len(checked)} packaged Mach-O binaries contain arm64 and x86_64")
+          PY
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: DTV-macOS-DMG
