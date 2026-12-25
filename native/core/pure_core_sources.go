@@ -61,7 +61,7 @@ const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb60558
 const kkysPresetSHA256 = "2ea0122db4bef79b29c5bd9e7d56e641176f019c16f1d587e3bf7883e8b055a7"
 const fourkvmPresetSHA256 = "b20ff2540f3f62530798d1e5d8656ae1c2b288f889132ff7fe3840cd65039a70"
 const xykkPresetSHA256 = "c847dcf4a51363448d36b48ce9796e50ac73cf0c617fce0389d5a785a4acd245"
-const nunuyyPresetSHA256 = "0ea8e7bb17c87d8d322ddbaef9455a827e209dbc54fb7680b7d5fe3574da1d5b"
+const nunuyyPresetSHA256 = "ddd9d906c949bfac9e55e6db2ab7a4194651584c25da4749338cc0f26c83e12c"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
 // constant in the bundled copy. The real material is injected by the host
@@ -171,7 +171,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceNunuyy,
 		Name:     "努努影院",
-		Version:  "1.0.426",
+		Version:  "1.0.427",
 		SHA256:   nunuyyPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "suggestions", "recommendations", "categories"},

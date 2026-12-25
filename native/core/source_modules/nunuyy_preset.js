@@ -143,6 +143,20 @@ function parseCards(html, categoryName) {
     //「年份 · 地區」保留，詳情頁照見。
     var badges = [];
 
+    // 目錄縮圖走 /nnimg2/、詳情海報走 /nnimg/：同一作品兩條路徑，
+    // 其中一條可能是站方佔位圖（Chen 2026-12-26 三部電影目錄圖
+    // 為同一張近白佔位圖）。把另一條列為候選，host 驗證佔位圖後
+    // 自動換候選／外部修復，不捏造海報。
+    var coverCandidates = [];
+    if (cover) {
+      var altCover = cover.replace("/nnimg2/", "/nnimg/");
+      if (altCover === cover) altCover = cover.replace("/nnimg/", "/nnimg2/");
+      if (altCover !== cover) coverCandidates.push(altCover);
+    } else {
+      cover = absUrl("/nnimg2/" + numId + ".jpg");
+      coverCandidates.push(absUrl("/nnimg/" + numId + ".jpg"));
+    }
+
     var item = {
       id: host.dramaId(sid),
       source: host.source,
@@ -154,6 +168,7 @@ function parseCards(html, categoryName) {
       intro: "",
       cover: cover,
       coverUrl: cover,
+      coverCandidates: coverCandidates,
       badges: badges,
       categoryName: categoryName || (CAT_MAP[cat] ? CAT_MAP[cat].name : ""),
     };
@@ -262,6 +277,21 @@ function episodeNumberOf(label) {
   return n;
 }
 
+// Play-button labels that name a version/line of one work, not an
+// episode: HD中字 / HD / 其他 / 正片 / 國語版 … (Chen 2026-12-26:
+// 《諸神之戰3》詳情顯示 2 集，實際是 HD中字＋其他 兩條版本線，
+// 其中一條還沒有播放數據). A movie's buttons are always versions;
+// other categories fold only when every label is version-like, so
+// numbered/date/titled episodes are never merged.
+function isVersionLabel(label) {
+  var s = str(label).trim();
+  if (!s) return false;
+  if (/^(正片|其他|其它|原版|高清|超清|蓝光|藍光|抢先版|搶先版|泄漏版|洩漏版|TC|TS|HD|SD|4K|1080P|720P)$/i.test(s)) return true;
+  if (/中字|字幕|国语|國語|粤语|粵語|英语|英語|日语|日語|韩语|韓語/.test(s) &&
+      !/第\s*\d+\s*[集期话話]/.test(s)) return true;
+  return false;
+}
+
 function detail(sourceId) {
   var parsed = splitSid(sourceId);
   if (!parsed.numId) throw new Error("努努影院編號無效");
@@ -276,6 +306,10 @@ function detail(sourceId) {
   var imgM = /<img[^>]*class="[^"]*detail-img[^"]*"[^>]*src="([^"]+)"/i.exec(html) ||
     /<img[^>]*src="([^"]*\/nnimg\/[^"]+)"/i.exec(html);
   var cover = imgM ? absUrl(imgM[1]) : absUrl("/nnimg/" + parsed.numId + ".jpg");
+  var coverCandidates = [];
+  var altCover = cover.replace("/nnimg/", "/nnimg2/");
+  if (altCover === cover) altCover = cover.replace("/nnimg2/", "/nnimg/");
+  if (altCover !== cover) coverCandidates.push(altCover);
 
   var introM = /剧情简介：\s*<span>([\s\S]*?)<\/span>/i.exec(html) ||
     /<meta\s+name="description"\s+content="([^"]*)"/i.exec(html);
@@ -322,12 +356,42 @@ function detail(sourceId) {
       referer: activeBase + detailPath
     });
   }
+  // 版本線摺疊：電影的 play-btn 全是版本（HD中字／其他／正片），
+  // 其他分類僅當全部標籤都是版本名時摺疊。摺成 1 集正片，其餘
+  // slug 以 playbackVariants 帶給 resolveMedia 合併線路自動換源，
+  // 不顯示手動線路選擇器（Chen 2026-12-26）。
+  var foldVersions = chapters.length > 0 &&
+    (parsed.cat === "dianying" ||
+      chapters.every(function (c) { return isVersionLabel(c.title); }));
+  if (foldVersions) {
+    var primary = chapters[0];
+    var variantUrls = [];
+    for (var vi = 1; vi < chapters.length; vi++) {
+      if (chapters[vi].pageUrl && variantUrls.indexOf(chapters[vi].pageUrl) < 0) {
+        variantUrls.push(chapters[vi].pageUrl);
+      }
+    }
+    chapters = [{
+      id: primary.id,
+      source: host.source,
+      title: "正片",
+      name: "正片",
+      currentEpisode: 1,
+      pageUrl: primary.pageUrl,
+      referer: primary.referer,
+      playbackVariants: variantUrls
+    }];
+  }
+
   // 數字集數按集號升序並顯示純數字；日期命名綜藝（20260905、
   // 第20261010期上）與語言版等非集號標籤保留原始集名與站方順序，
   // currentEpisode 依序編號，避免日期變假集號（D-TV host 標籤規則）。
   var latestLabel = chapters.length ? chapters[0].title : "";
   var numbered = chapters.filter(function (c) { return c.currentEpisode > 0; });
-  var mostlyNumbered = chapters.length > 0 && numbered.length >= chapters.length / 2;
+  // A folded single 正片 keeps its name: the numbered rename below
+  // would turn it into a bare "1".
+  var mostlyNumbered = !foldVersions && chapters.length > 0 &&
+    numbered.length >= chapters.length / 2;
   if (mostlyNumbered) {
     // 數字集升序；先導片/預告片等附加集保留原始標籤排在後面。
     var extras = chapters.filter(function (c) { return !(c.currentEpisode > 0); });
@@ -335,7 +399,7 @@ function detail(sourceId) {
     numbered.forEach(function (c) { c.title = String(c.currentEpisode); c.name = c.title; });
     chapters = numbered.concat(extras);
     chapters.forEach(function (c, i) { c.currentEpisode = i + 1; });
-  } else {
+  } else if (!foldVersions) {
     // 站方綜藝列表新到舊（日期遞減）；反轉成播出順序。
     var dateKey = function (label) {
       var m = /(\d{4})[-\/]?(\d{2})[-\/]?(\d{2})/.exec(str(label));
@@ -361,6 +425,7 @@ function detail(sourceId) {
       intro: intro,
       cover: cover,
       coverUrl: cover,
+      coverCandidates: coverCandidates,
       tags: tags,
       cast: cast,
       categoryName: CAT_MAP[parsed.cat] ? CAT_MAP[parsed.cat].name : "影視",
@@ -373,44 +438,64 @@ function detail(sourceId) {
 
 function resolveMedia(task) {
   var ch = (task && task.chapter) || {};
-  var pageUrl = str(ch.pageUrl || "");
-  var path = pageUrl.replace(/^https?:\/\/[^/]+/i, "");
-  if (!path) {
+  // Primary slug plus folded version slugs (playbackVariants):
+  // every version's lines merge into one variant list so playback
+  // auto-switches lines; a version with no plays (其他 often
+  // returns an empty video_plays) never blocks the working one.
+  var pageUrls = [];
+  if (str(ch.pageUrl || "")) pageUrls.push(str(ch.pageUrl));
+  if (Array.isArray(ch.playbackVariants)) {
+    ch.playbackVariants.forEach(function (u) {
+      u = str(u).trim();
+      if (u && pageUrls.indexOf(u) < 0) pageUrls.push(u);
+    });
+  }
+  if (!pageUrls.length) {
     var parts = str(ch.id || "").split(":");
     var did = str(task && task.dramaId || "").split(":")[1] || "";
     var parsed = splitSid(did);
     var slug = parts[parts.length - 1] || "";
     if (parsed.numId && slug) {
-      path = "/_gp/" + parsed.numId + "/" + encodeURIComponent(slug);
+      pageUrls.push(activeBase + "/_gp/" + parsed.numId + "/" + encodeURIComponent(slug));
     }
   }
-  if (!path) throw new Error("努努影院播放地址無效");
+  if (!pageUrls.length) throw new Error("努努影院播放地址無效");
 
-  var raw = fetchPath(path, ch.referer || activeBase + "/");
-  var json;
-  try {
-    json = JSON.parse(raw);
-  } catch (e) {
-    throw new Error("努努影院播放數據解析失敗");
-  }
-  var plays = (json && Array.isArray(json.video_plays)) ? json.video_plays : [];
   var variants = [];
-  for (var i = 0; i < plays.length; i++) {
-    var p = plays[i] || {};
-    var u = str(p.play_data).trim();
-    if (!u) continue;
-    try { u = decodeURIComponent(u); } catch (e2) {}
-    if (!/^https?:\/\//i.test(u)) continue;
-    var isHls = /\.m3u8(?:[?#]|$)/i.test(u);
-    variants.push({
-      url: u,
-      referer: activeBase + "/",
-      quality: 1080,
-      label: (p.src_site ? p.src_site.toUpperCase() + " " : "") + (isHls ? "HLS" : "MP4"),
-      credentials: { userAgent: UA, referer: activeBase + "/" }
-    });
+  var seenUrls = {};
+  var lastErr = null;
+  for (var pi = 0; pi < pageUrls.length; pi++) {
+    var path = pageUrls[pi].replace(/^https?:\/\/[^/]+/i, "");
+    if (!path) continue;
+    var json = null;
+    try {
+      var raw = fetchPath(path, ch.referer || activeBase + "/");
+      json = JSON.parse(raw);
+    } catch (e) {
+      lastErr = e;
+      continue;
+    }
+    var plays = (json && Array.isArray(json.video_plays)) ? json.video_plays : [];
+    for (var i = 0; i < plays.length; i++) {
+      var p = plays[i] || {};
+      var u = str(p.play_data).trim();
+      if (!u) continue;
+      try { u = decodeURIComponent(u); } catch (e2) {}
+      if (!/^https?:\/\//i.test(u) || seenUrls[u]) continue;
+      seenUrls[u] = true;
+      var isHls = /\.m3u8(?:[?#]|$)/i.test(u);
+      variants.push({
+        url: u,
+        referer: activeBase + "/",
+        quality: 1080,
+        label: (p.src_site ? p.src_site.toUpperCase() + " " : "") + (isHls ? "HLS" : "MP4"),
+        credentials: { userAgent: UA, referer: activeBase + "/" }
+      });
+    }
   }
-  if (!variants.length) throw new Error("努努影院暫無可用播放線路");
+  if (!variants.length) {
+    throw lastErr || new Error("努努影院暫無可用播放線路");
+  }
   var primary = variants[0];
   return {
     url: primary.url,

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -322,6 +323,122 @@ func (d *Downloader) fetchManifestCatalogPage(ctx context.Context, source string
 }
 
 func (d *Downloader) fetchManifestCatalog(ctx context.Context, source string, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
+	items, hasMore, err := d.fetchManifestCatalogRaw(ctx, source, page, category, query, filters)
+	if err == nil && source == sourceNunuyy && len(items) > 0 {
+		d.enrichNunuyyCatalogCounts(ctx, items)
+	}
+	return items, hasMore, err
+}
+
+// 努努影院目錄卡沒有集數欄位（站方列表只有年份／地區，2026-12-26
+// 真站核實四分類皆無集數文字）：電影固定 1 集，其餘分類原本留空、
+// 海報卡不顯示共N集，點進詳情才有集數（Chen 2026-12-26）。目錄
+// 回傳前以詳情集數補齊（並行有界、結果快取），失敗的作品維持
+// 未知不捏造，目錄本身不因補齊失敗而失敗。補齊同時把詳情海報
+// （/nnimg/）併入候選，目錄縮圖（/nnimg2/）是佔位圖時可換圖。
+type nunuyyCountEntry struct {
+	count     int
+	cover     string
+	expiresAt time.Time
+}
+
+var nunuyyCountCache sync.Map // sourceID -> nunuyyCountEntry
+
+const (
+	nunuyyCountCacheTTL   = 6 * time.Hour
+	nunuyyEnrichWorkers   = 8
+	nunuyyEnrichItemLimit = 12 * time.Second
+)
+
+func nunuyyDramaEpisodeCount(drama Drama) int {
+	count := 0
+	for _, value := range []any{drama.TotalEpisode, drama.EpisodeCount, drama.Episodes} {
+		switch typed := value.(type) {
+		case float64:
+			if int(typed) > count {
+				count = int(typed)
+			}
+		case int:
+			if typed > count {
+				count = typed
+			}
+		case string:
+			if parsed, err := strconv.Atoi(strings.TrimSpace(typed)); err == nil && parsed > count {
+				count = parsed
+			}
+		}
+	}
+	return count
+}
+
+func (d *Downloader) enrichNunuyyCatalogCounts(ctx context.Context, items []Drama) {
+	type job struct{ index int }
+	jobs := make(chan job)
+	var group sync.WaitGroup
+	workers := nunuyyEnrichWorkers
+	if workers > len(items) {
+		workers = len(items)
+	}
+	for w := 0; w < workers; w++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for entry := range jobs {
+				item := &items[entry.index]
+				if nunuyyDramaEpisodeCount(*item) > 0 || item.SourceID == "" {
+					continue
+				}
+				if cached, ok := nunuyyCountCache.Load(item.SourceID); ok {
+					if hit, valid := cached.(nunuyyCountEntry); valid &&
+						time.Now().Before(hit.expiresAt) && hit.count > 0 {
+						item.TotalEpisode = hit.count
+						item.EpisodeCount = hit.count
+						if hit.cover != "" {
+							item.CoverCandidates = nativeUniqueCoverAddresses(
+								append(item.CoverCandidates, hit.cover)...)
+						}
+						continue
+					}
+					nunuyyCountCache.Delete(item.SourceID)
+				}
+				itemCtx, cancel := context.WithTimeout(ctx, nunuyyEnrichItemLimit)
+				detail, chapters, err := d.fetchManifestDetail(itemCtx, sourceNunuyy, item.SourceID)
+				cancel()
+				if err != nil || len(chapters) == 0 {
+					continue
+				}
+				item.TotalEpisode = len(chapters)
+				item.EpisodeCount = len(chapters)
+				cover := ""
+				for _, address := range nativeCoverAddressesFromDrama(detail) {
+					cover = address
+					break
+				}
+				if cover != "" {
+					item.CoverCandidates = nativeUniqueCoverAddresses(
+						append(item.CoverCandidates, cover)...)
+				}
+				nunuyyCountCache.Store(item.SourceID, nunuyyCountEntry{
+					count: len(chapters), cover: cover,
+					expiresAt: time.Now().Add(nunuyyCountCacheTTL),
+				})
+			}
+		}()
+	}
+	for index := range items {
+		select {
+		case jobs <- job{index: index}:
+		case <-ctx.Done():
+			close(jobs)
+			group.Wait()
+			return
+		}
+	}
+	close(jobs)
+	group.Wait()
+}
+
+func (d *Downloader) fetchManifestCatalogRaw(ctx context.Context, source string, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -692,6 +809,20 @@ func (d *Downloader) resolveManifestMedia(ctx context.Context, task Task) (provi
 		"id": task.Chapter.ID, "title": task.Chapter.Title,
 		"pageUrl": task.Chapter.PageURL, "referer": task.Chapter.Referer,
 		"source": source,
+	}
+	// Folded version lines （努努影院電影 HD中字／其他摺成 1 集正片）
+	// ride as playbackVariants; dropping them here left resolveMedia
+	// with only the primary slug, so a dead primary version could
+	// not auto-switch to the folded lines.
+	if len(task.Chapter.PlaybackVariants) > 0 {
+		variants := make([]any, 0, len(task.Chapter.PlaybackVariants))
+		for _, variant := range task.Chapter.PlaybackVariants {
+			variants = append(variants, variant)
+		}
+		chapter["playbackVariants"] = variants
+	}
+	if task.Chapter.PlayLine != "" {
+		chapter["playLine"] = task.Chapter.PlayLine
 	}
 	reply, err := d.invokeManifestPreset(ctx, source, "resolveMedia", []any{
 		map[string]any{"dramaId": task.DramaID, "chapter": chapter},

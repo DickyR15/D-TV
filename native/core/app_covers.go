@@ -414,7 +414,32 @@ func nativeCoverAttemptsForDrama(
 	add(secure, rootReferer, adultUserAgent)
 	add(secure, "", adultUserAgent)
 	add(secure, referer, adultUserAgent)
+	// AVIF thumb CDNs (GetAV 無碼 external posters on
+	// static.worldstatic.com, Chen 2026-12-26) may serve the same
+	// thumb as JPEG under the .jpg shape, and a JPEG needs no
+	// FFmpeg AV1 transcode on Windows. Bounded extra attempts,
+	// only after the AVIF address itself failed every variant;
+	// a 404 here simply leaves the address path as it was.
+	if jpegAddress := nativeCoverJPEGVariant(address); jpegAddress != "" {
+		add(jpegAddress, rootReferer, "")
+		add(jpegAddress, "", adultUserAgent)
+	}
 	return attempts
+}
+
+// nativeCoverJPEGVariant maps an .avif poster address to its .jpg
+// sibling shape, or "" when the address is not an AVIF file path.
+func nativeCoverJPEGVariant(address string) string {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || !validNativeCoverURL(parsed) {
+		return ""
+	}
+	if !strings.HasSuffix(strings.ToLower(parsed.Path), ".avif") {
+		return ""
+	}
+	parsed.Path = parsed.Path[:len(parsed.Path)-len(".avif")] + ".jpg"
+	parsed.RawPath = ""
+	return parsed.String()
 }
 
 // recordDuoduoPosterAttempt captures origin-vs-edge latency without writing
@@ -1089,7 +1114,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	if referer != "" {
 		request.Header.Set("Referer", referer)
 	}
-	request.Header.Set("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
+	request.Header.Set("Accept", "image/avif,image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
 	// Human-verification batch (GetAV/huaduys/…): posters served
 	// from the site's own domain sit behind the same Cloudflare
 	// wall as the catalog. The cover download never carried the
@@ -1214,12 +1239,28 @@ func nativeValidateDuoduoProviderPoster(data []byte) error {
 // lets the cover pipeline fall through to detail/external
 // repair instead of caching the icon for 30 days.
 func nativeMaplePlaceholderPoster(data []byte) bool {
+	return nativeBrightGrayPlaceholderPoster(data, 120, 168)
+}
+
+// nativeNunuyyPlaceholderPoster reports 努努影院's no-poster artwork:
+// a 150x214 near-white gray JPEG (806 bytes, identical hash across
+// works, verified 2026-12-26 on 《戀愛方程式》《諸神之戰3》
+// 《讓我來告訴你》catalog thumbs; the detail /nnimg/ path may carry
+// the same placeholder). It decodes as a valid image, so without
+// this check it was cached and displayed as the poster while the
+// real detail/external repair never ran. Scoped to nunuyy and to
+// tiny near-white thumbnails so real artwork survives.
+func nativeNunuyyPlaceholderPoster(data []byte) bool {
+	return nativeBrightGrayPlaceholderPoster(data, 180, 260)
+}
+
+func nativeBrightGrayPlaceholderPoster(data []byte, maxWidth, maxHeight int) bool {
 	if len(data) == 0 || len(data) > 4096 {
 		return false
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || config.Width <= 0 || config.Height <= 0 ||
-		config.Width > 120 || config.Height > 168 {
+		config.Width > maxWidth || config.Height > maxHeight {
 		return false
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
@@ -1262,11 +1303,19 @@ func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 	// cached by an older build must be evicted on first read in a
 	// fresh process instead of being served for the 30-day TTL.
 	if !(source == sourceDuoduo && cacheClass == "provider") &&
-		!nativeCoverRetrySource(source) {
+		!nativeCoverRetrySource(source) && source != sourceNunuyy {
 		return true
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || nativeValidateDuoduoProviderPoster(data) != nil {
+	if err != nil {
+		return false
+	}
+	if source == sourceNunuyy {
+		// Evict a placeholder cached by an older build so the
+		// detail/external repair can run on first read.
+		return !nativeNunuyyPlaceholderPoster(data)
+	}
+	if nativeValidateDuoduoProviderPoster(data) != nil {
 		return false
 	}
 	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
@@ -1291,6 +1340,9 @@ func (cache *nativeCoverCache) downloadAttempt(
 	}
 	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
 		return nil, fmt.Errorf("%w：楓林網海報為站方佔位圖", errNativeCoverInvalidImage)
+	}
+	if source == sourceNunuyy && nativeNunuyyPlaceholderPoster(data) {
+		return nil, fmt.Errorf("%w：努努影院海報為站方佔位圖", errNativeCoverInvalidImage)
 	}
 	if nativeCoverRetrySource(source) {
 		// A tiny valid-image anti-hotlink placeholder must not

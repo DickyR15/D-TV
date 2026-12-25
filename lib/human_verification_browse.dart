@@ -10604,6 +10604,19 @@ const _extractCardsJs = r"""
       // page, size, bitmap = neither decoder could read it,
       // encode = canvas JPEG outside the bounded range).
       let capFetchPending = 0;
+      // External-host covers (GetAV 無碼 FC2 posters on
+      // static.worldstatic.com AVIF thumbs, Chen 2026-12-26):
+      // the canvas capture taints cross-origin and this fetch
+      // fallback used to try only site-hosted covers, so those
+      // cards depended solely on a native re-download plus an
+      // FFmpeg AV1 transcode. The card's own external candidate
+      // is now fetched in-page too (credentials omitted so the
+      // verified session never leaks cross-origin; a CDN
+      // without CORS simply fails as http and the address path
+      // stands). Counted apart so the log names this layer.
+      let capFetchExtStarted = 0;
+      let capFetchExtApplied = 0;
+      let capFetchExtFailed = 0;
       const capFetchFailReasons =
         {http: 0, type: 0, size: 0, bitmap: 0, encode: 0};
       try {
@@ -10671,8 +10684,11 @@ const _extractCardsJs = r"""
           // First site-hosted cover, not covers[0]: the
           // primary may be an external address while a later
           // candidate is the site-hosted one this session can
-          // fetch — covers[0]-only never tried it.
+          // fetch — covers[0]-only never tried it. With no
+          // site-hosted candidate, the first external candidate
+          // is fetched instead (see capFetchExt counters).
           let cover = '';
+          let externalCover = '';
           for (const candidate of (card.covers || [])) {
             if (!candidate || placeholderCover(candidate)) continue;
             let host = '';
@@ -10683,7 +10699,12 @@ const _extractCardsJs = r"""
               cover = candidate;
               break;
             }
+            if (!externalCover && /^https?:\/\//i.test(candidate)) {
+              externalCover = candidate;
+            }
           }
+          const isExternal = !cover && !!externalCover;
+          if (isExternal) cover = externalCover;
           if (!cover) continue;
           const hit = stash[cover];
           if (hit && hit.data) {
@@ -10691,11 +10712,13 @@ const _extractCardsJs = r"""
             card.coverDataSrc = cover;
             capturedPosters++;
             capFetchApplied++;
+            if (isExternal) capFetchExtApplied++;
             continue;
           }
           if (hit && hit.pending) { capFetchPending++; continue; }
           if (hit) {
             capFetchFailed++;
+            if (isExternal) capFetchExtFailed++;
             const reason =
               capFetchFailReasons[hit.reason] !== undefined
                 ? hit.reason : 'http';
@@ -10704,11 +10727,12 @@ const _extractCardsJs = r"""
           }
           stash[cover] = {pending: true};
           capFetchStarted++;
+          if (isExternal) capFetchExtStarted++;
           capFetchPending++;
           fetchState.queue.push(async () => {
             let stage = 'http';
             try {
-              const r = await fetch(cover, {credentials: 'include'});
+              const r = await fetch(cover, {credentials: isExternal ? 'omit' : 'include'});
               if (!r.ok) throw new Error('http');
               const blob = await r.blob();
               stage = 'type';
@@ -10784,6 +10808,9 @@ const _extractCardsJs = r"""
         capFetchFailSize: capFetchFailReasons.size,
         capFetchFailBitmap: capFetchFailReasons.bitmap,
         capFetchFailEncode: capFetchFailReasons.encode,
+        capFetchExtStarted: capFetchExtStarted,
+        capFetchExtApplied: capFetchExtApplied,
+        capFetchExtFailed: capFetchExtFailed,
       };
     } catch (e) {
       posterDiag = {error: String((e && e.name) || 'error')};
@@ -15486,6 +15513,9 @@ class _HumanVerificationCatalogViewState
           'capFetchFailSize=${diag is Map ? diag['capFetchFailSize'] : '-'} '
           'capFetchFailBitmap=${diag is Map ? diag['capFetchFailBitmap'] : '-'} '
           'capFetchFailEncode=${diag is Map ? diag['capFetchFailEncode'] : '-'} '
+          'capFetchExtStarted=${diag is Map ? diag['capFetchExtStarted'] : '-'} '
+          'capFetchExtApplied=${diag is Map ? diag['capFetchExtApplied'] : '-'} '
+          'capFetchExtFailed=${diag is Map ? diag['capFetchExtFailed'] : '-'} '
           'cards=${cards.length} withCover=$withCover '
           'withData=$withData siteHosted=$siteHosted '
           'candidates=$coverCandidatesSeen '
