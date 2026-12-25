@@ -88,7 +88,7 @@ bool supportsNativeSeriesSeasons(String source) =>
     source == 'fourkvm' ||
     source == 'kkys' ||
     source == 'xykk' ||
-     source == 'nunuyy' ||
+    source == 'nunuyy' ||
     source == 'ppnix' ||
     source == 'gimyai' ||
     source == 'maple';
@@ -1217,13 +1217,51 @@ class NativeRepository extends AppRepository {
     // plan (existing refresh/lower-quality recovery still applies).
     PlaybackPlan? lastPlan;
     for (var attempt = 0; attempt < 3; attempt++) {
-      final reply = await _pureInvoke('play', [
-        episode.playLine.isEmpty ? '官方直链' : episode.playLine,
-        '${seriesId}_${episode.id}',
-        [
-          {'seriesId': seriesId, 'quality': quality},
-        ],
-      ], readScope: readScope);
+      final Map<String, dynamic> reply;
+      try {
+        reply = await _pureInvoke('play', [
+          episode.playLine.isEmpty ? '官方直链' : episode.playLine,
+          '${seriesId}_${episode.id}',
+          [
+            {'seriesId': seriesId, 'quality': quality},
+          ],
+        ], readScope: readScope);
+      } on AppFailure catch (error) {
+        // JS play rejected like JS detail (EMPTY_RESPONSE, header
+        // rejection, HTTP_444 at prepare; Chen 2026-12-25 detail
+        // episodes loaded via native SDK while play failed HTTP_444,
+        // and episode 1 surfaced a bare 播放解析失敗 with the JS error
+        // code swallowed). Any JS play failure except cancellation
+        // switches stage once to native resolve (SDK/native provider
+        // chain) instead of repeating the JS request; the signing
+        // header allowlist stays fail-closed.
+        if (error.message.contains('CANCELLED') ||
+            error.code.contains('CANCELLED')) {
+          rethrow;
+        }
+        try {
+          return PlaybackPlan.fromJson(
+            await _call({
+              'action': 'resolve',
+              'drama': drama.toJson(),
+              'chapter': {
+                'id': '${drama.source}:$seriesId:${episode.id}',
+                'source': drama.source,
+                'title': episode.title,
+                'videoUrl': 'hongguo-cenc://${episode.id}',
+                'currentEpisode': episode.number,
+              },
+              'index': episode.number,
+              'quality': quality,
+              'stripAds': _stripAds,
+              'force': true,
+              'sequence': ++_playbackSequence,
+            }),
+          );
+        } on AppFailure catch (nativeError) {
+          throw AppFailure('${error.message}；原生播放階段失敗：${nativeError.message}');
+        }
+      }
       try {
         lastPlan = PureCoreAdapter.playbackPlan(reply);
       } on FormatException catch (error) {
@@ -1995,20 +2033,43 @@ class NativeRepository extends AppRepository {
         // playback work. Like the 1.0.7 native fallback, keep the
         // current season only and never fabricate siblings; the detail
         // page then shows no season selector instead of a red error.
-        if (!error.message.contains('DISCOVERY_REJECTED') &&
+        if (_hongguoStageSwitch(error)) {
+          // JS stage cannot run (untrusted installed module in a build
+          // without private staging rejects signed headers; empty-body
+          // detail stage likewise). Switch to native seasons instead
+          // of surfacing the JS error; header allowlist stays closed.
+          try {
+            final result = await _read('seasons-${drama.id}', {
+              'action': 'seasons',
+              'drama': drama.toJson(),
+            });
+            warning = result['warning']?.toString() ?? '';
+            items = List<DramaSeason>.unmodifiable([
+              for (final row in result['items'] as List? ?? const [])
+                DramaSeason.fromJson(Map<String, dynamic>.from(row as Map)),
+            ]);
+            if (items.isEmpty) throw error;
+          } on AppFailure catch (nativeError) {
+            if (identical(nativeError, error)) rethrow;
+            throw AppFailure(
+              '${error.message}；原生季別階段失敗：${nativeError.message}',
+            );
+          }
+        } else if (!error.message.contains('DISCOVERY_REJECTED') &&
             !error.message.contains('SERIES_REJECTED')) {
           rethrow;
+        } else {
+          items = List<DramaSeason>.unmodifiable([
+            DramaSeason(
+              drama: drama,
+              number: drama.seriesSeasonNumber,
+              label: drama.seriesSeasonNumber > 0
+                  ? '第${drama.seriesSeasonNumber}季'
+                  : '目前作品',
+              playable: drama.episodes > 0,
+            ),
+          ]);
         }
-        items = List<DramaSeason>.unmodifiable([
-          DramaSeason(
-            drama: drama,
-            number: drama.seriesSeasonNumber,
-            label: drama.seriesSeasonNumber > 0
-                ? '第${drama.seriesSeasonNumber}季'
-                : '目前作品',
-            playable: drama.episodes > 0,
-          ),
-        ]);
       }
     } else {
       final result = await _read('seasons-${drama.id}', {
@@ -2051,6 +2112,57 @@ class NativeRepository extends AppRepository {
     return items;
   }
 
+  /// JS detail/seasons failures that switch to native stages instead
+  /// of surfacing: EMPTY_RESPONSE (detail endpoint rejects legacy
+  /// shape with HTTP 200 empty body), DTV_FETCH_HEADER_NOT_APPROVED
+  /// (untrusted installed module, signed headers rejected locally),
+  /// and HTTP_444 (Chen 2026-12-25 device: edge/risk-control reject
+  /// of the JS detail/seasons request shape; same stage-switch
+  /// recovery, never same-stage retry or session churn).
+  static bool _hongguoStageSwitch(AppFailure error) {
+    bool has(String marker) =>
+        error.message.contains(marker) || error.code.contains(marker);
+    return has('EMPTY_RESPONSE') ||
+        has('DTV_FETCH_HEADER_NOT_APPROVED') ||
+        has('HTTP_444');
+  }
+
+  /// JS detail first; on EMPTY_RESPONSE switch stage to native detail
+  /// (V5-signed App detail, then SDK, then official web) instead of
+  /// repeating the JS request. Chen 2026-12-24: registration and other
+  /// stages succeed while detail alone returns HTTP 200 empty bodies,
+  /// through resets and same-stage retries, so the defect is in the
+  /// detail request shape/host/signing stage, not network or session.
+  Future<DramaDetail> _pureDetail(Drama drama, String seriesId) async {
+    try {
+      final reply = await _pureInvoke('detail', [seriesId]);
+      return PureCoreAdapter.detail(reply, drama);
+    } on FormatException catch (error) {
+      throw AppFailure(error.message);
+    } on AppFailure catch (error) {
+      // EMPTY_RESPONSE: detail endpoint rejects legacy shape.
+      // DTV_FETCH_HEADER_NOT_APPROVED: installed module is untrusted
+      // in this build (e.g. PR build without private staging over a
+      // signing-injected formal install), so signed headers are
+      // rejected before any request. Both switch stage to native
+      // detail; the header allowlist itself stays fail-closed.
+      if (!_hongguoStageSwitch(error)) {
+        rethrow;
+      }
+      try {
+        final reply = await _call({
+          'action': 'detail',
+          'drama': drama.toJson(),
+        });
+        return PureCoreAdapter.nativeDetail(reply, drama);
+      } on FormatException catch (nativeError) {
+        throw AppFailure('${error.message}；原生詳情階段失敗：${nativeError.message}');
+      } on AppFailure catch (nativeError) {
+        throw AppFailure('${error.message}；原生詳情階段失敗：${nativeError.message}');
+      }
+    }
+  }
+
   @override
   Future<DramaDetail> detail(Drama drama) {
     _authorize(drama.source);
@@ -2078,12 +2190,7 @@ class NativeRepository extends AppRepository {
         if (PureCoreAdapter.isPureSource(drama.source)) {
           final seriesId = PureCoreAdapter.seriesIdOf(drama);
           if (seriesId.isEmpty) throw AppFailure('紅果作品資訊無效');
-          try {
-            final reply = await _pureInvoke('detail', [seriesId]);
-            value = PureCoreAdapter.detail(reply, drama);
-          } on FormatException catch (error) {
-            throw AppFailure(error.message);
-          }
+          value = await _pureDetail(drama, seriesId);
         } else {
           value = DramaDetail.fromJson(
             await _call({'action': 'detail', 'drama': drama.toJson()}),

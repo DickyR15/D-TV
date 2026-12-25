@@ -162,6 +162,17 @@ func (d *Downloader) resolveHongguoMediaWithBackend(ctx context.Context, task Ta
 	return providerMedia{}, fmt.Errorf("紅果播放介接 %s：%s；%w", backend.name(), explanation, sdkErr)
 }
 
+// hongguoRecoveryLimitedToWeb is true only when registration/auth itself
+// was rejected. Empty playback responses and local cooldowns keep the
+// full recovery chain.
+func hongguoRecoveryLimitedToWeb(err error) bool {
+	if err == nil || errors.Is(err, openhongguo.ErrAnonymousLimited) ||
+		errors.Is(err, errHongguoSDKPlaybackCooling) {
+		return false
+	}
+	return hongguoSDKPlaybackRegistrationRejected(err)
+}
+
 // Legacy recovery is owned exclusively by the existing SDK adapter.
 // A future supported provider does not depend on these routes.
 func (d *Downloader) recoverHongguoSDKMedia(ctx context.Context, request hongguoPlaybackRequest, sdkErr error, explanation string) (providerMedia, error) {
@@ -174,22 +185,26 @@ func (d *Downloader) recoverHongguoSDKMedia(ctx context.Context, request hongguo
 	quick := attempt{"quick", func() (providerMedia, error) { return d.resolveHongguoQuickAppMedia(ctx, seriesID, videoID) }}
 	native := attempt{"native", func() (providerMedia, error) { return d.resolveHongguoAppMedia(ctx, videoID) }}
 	multi := attempt{"multi", func() (providerMedia, error) { return d.resolveHongguoMultiModelMedia(ctx, videoID) }}
+	v5 := attempt{"v5", func() (providerMedia, error) { return d.resolveHongguoV5Media(ctx, videoID) }}
 	web := attempt{"web", func() (providerMedia, error) { return d.resolveHongguoWebMedia(ctx, seriesID, videoID) }}
 
 	profile := d.providerParserProfile(sourceHongguo, "hongguo_v5_first")
 	var attempts []attempt
-	if hongguoSDKPlaybackRegistrationRejected(sdkErr) {
-		// Once the new guest-registration path has been rejected, avoid
-		// cascading into legacy App routes that try the same retired hosts.
+	if hongguoRecoveryLimitedToWeb(sdkErr) {
+		// Once the guest-registration path itself has been rejected,
+		// avoid cascading into legacy App routes that try the same
+		// retired hosts. An empty playback response is not that: the
+		// V5 multi-host routes and the player/v1 multi route have not
+		// been tried yet at that point and must get their attempt.
 		attempts = []attempt{quick, web}
 	} else {
 		switch profile {
 		case "hongguo_legacy_first":
-			attempts = []attempt{native, multi, quick, web}
+			attempts = []attempt{native, multi, v5, quick, web}
 		case "hongguo_web_first":
-			attempts = []attempt{quick, web, native, multi}
+			attempts = []attempt{quick, web, v5, native, multi}
 		default:
-			attempts = []attempt{quick, native, multi, web}
+			attempts = []attempt{quick, v5, native, multi, web}
 		}
 	}
 
@@ -222,12 +237,13 @@ func (d *Downloader) recoverHongguoSDKMedia(ctx context.Context, request hongguo
 	}
 	quickWebErr, pageErr := errs["quick"], errs["web"]
 	return providerMedia{}, fmt.Errorf(
-		"紅果取流失敗：%s；播放介接 %s：%v；解析設定 %s；快捷網頁：%v；舊版 App：%v；多畫質：%v；官網網頁：%w",
+		"紅果取流失敗：%s；播放介接 %s：%v；解析設定 %s；快捷網頁：%v；V5 多路線：%v；舊版 App：%v；多畫質：%v；官網網頁：%w",
 		explanation,
 		"openhongguo",
 		publicError(sdkErr),
 		profile,
 		hongguoAttemptDiagnostic(quickWebErr),
+		hongguoAttemptDiagnostic(errs["v5"]),
 		hongguoAttemptDiagnostic(nativeErr),
 		hongguoAttemptDiagnostic(multiModelErr),
 		pageErr,

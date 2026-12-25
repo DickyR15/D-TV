@@ -42,10 +42,14 @@ func (b hongguoSDKPlaybackBackend) resolve(ctx context.Context, request hongguoP
 		if err == nil {
 			return media, nil
 		}
-		if !errors.Is(err, errHongguoTabUnavailable) {
+		if !errors.Is(err, errHongguoTabUnavailable) && !hongguoTabFailureFallsThrough(err) {
 			return providerMedia{}, &hongguoTabRequestError{cause: err}
 		}
 	}
+	// An empty/missing-model tab response is not a policy rejection:
+	// the SDK route (different guest identity, its own retry and
+	// legacy-interface fallback) must still get its attempt instead
+	// of recovery jumping straight to quick/web pages.
 	return b.downloader.resolveHongguoSDKMedia(ctx, request.videoID)
 }
 
@@ -59,18 +63,40 @@ func (e *hongguoTabRequestError) Unwrap() error { return e.cause }
 func (b hongguoSDKPlaybackBackend) recover(ctx context.Context, request hongguoPlaybackRequest, err error, explanation string) (providerMedia, error) {
 	var tabErr *hongguoTabRequestError
 	if errors.As(err, &tabErr) {
-		return providerMedia{}, err
+		// An empty playback-model response or a local cooldown is not a
+		// policy rejection: cascade into the existing recovery routes
+		// (quick-app page, legacy App, multi-model, official web player)
+		// instead of stopping at the first empty endpoint. Explicit
+		// auth/verification/signature rejections still stop here.
+		status, _ := hongguoPlaybackAccessStatus(tabErr.cause)
+		if hongguoPlaybackStopsFallback(status) {
+			return providerMedia{}, err
+		}
 	}
 	return b.downloader.recoverHongguoSDKMedia(ctx, request, err, explanation)
+}
+
+// hongguoTabFailureFallsThrough reports tab failures that may continue to
+// the SDK attempt: empty body, missing/invalid model, expired model and
+// local cooldowns. Explicit auth/verification/signature/rate/protection
+// rejections stop here and never cascade to another identity.
+func hongguoTabFailureFallsThrough(err error) bool {
+	if err == nil {
+		return false
+	}
+	status, _ := hongguoPlaybackAccessStatus(err)
+	return !hongguoPlaybackStopsFallback(status)
 }
 
 func hongguoPlaybackStopsFallback(status string) bool {
 	switch status {
 	case "interrupted", "authentication_required", "verification_required",
-		"signature_rejected", "rate_limited", "access_rejected", "protected_media",
-		"anonymous_empty", "playback_cooldown", "registration_cooldown":
+		"signature_rejected", "rate_limited", "access_rejected", "protected_media":
 		return true
 	default:
+		// anonymous_empty and the local cooldowns deliberately cascade:
+		// detail loads while the playback endpoint returns an empty body,
+		// so other existing routes must get their attempt.
 		return false
 	}
 }

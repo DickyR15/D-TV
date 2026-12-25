@@ -19,6 +19,12 @@ class FakeBridge {
     this.rankingBoardsMalformed = false,
     this.seasonsDiscoveryRejected = false,
     this.nativeCatalogFail = false,
+    this.detailEmpty = false,
+    this.nativeDetailFail = false,
+    this.headerNotApproved = false,
+    this.http444 = false,
+    this.play444 = false,
+    this.playBare = false,
   });
 
   final bool enabled;
@@ -28,6 +34,12 @@ class FakeBridge {
   final bool rankingBoardsMalformed;
   final bool seasonsDiscoveryRejected;
   bool nativeCatalogFail;
+  bool detailEmpty;
+  bool nativeDetailFail;
+  bool headerNotApproved;
+  bool http444;
+  bool play444;
+  bool playBare;
   final calls = <Map<String, dynamic>>[];
 
   List<String> get actions =>
@@ -72,6 +84,37 @@ class FakeBridge {
             input['customMethod'] == 'seriesSeasons') {
           throw AppFailure(
             '片源 JS 非同步工作遭拒或執行失敗（DISCOVERY_REJECTED）',
+            code: 'pure_core_failed',
+          );
+        }
+        if (headerNotApproved &&
+            (input['customMethod'] == 'detail' ||
+                input['customMethod'] == 'seriesSeasons')) {
+          throw AppFailure(
+            '片源 JS 非同步工作遭拒或執行失敗（DTV_FETCH_HEADER_NOT_APPROVED:x-gorgon）',
+            code: 'pure_core_failed',
+          );
+        }
+        if (play444 && input['customMethod'] == 'play') {
+          throw AppFailure(
+            '片源 JS 非同步工作遭拒或執行失敗（HTTP_444）',
+            code: 'pure_core_failed',
+          );
+        }
+        if (playBare && input['customMethod'] == 'play') {
+          throw AppFailure('播放解析失敗', code: 'pure_core_failed');
+        }
+        if (http444 &&
+            (input['customMethod'] == 'detail' ||
+                input['customMethod'] == 'seriesSeasons')) {
+          throw AppFailure(
+            '片源 JS 非同步工作遭拒或執行失敗（HTTP_444）',
+            code: 'pure_core_failed',
+          );
+        }
+        if (detailEmpty && input['customMethod'] == 'detail') {
+          throw AppFailure(
+            'App 接口返回空正文（EMPTY_RESPONSE） (stage=js attempts=1 session_reset=false)',
             code: 'pure_core_failed',
           );
         }
@@ -229,6 +272,60 @@ class FakeBridge {
           'hasMore': false,
           'fresh': true,
         };
+      case 'detail':
+        if (nativeDetailFail) {
+          throw AppFailure(
+            'detail stages exhausted: EMPTY_RESPONSE (stage=detail_v5 status=200 body_bytes=0)',
+          );
+        }
+        return {
+          'drama': {
+            'id': 'hongguo:$seriesId',
+            'source': 'hongguo',
+            'sourceId': seriesId,
+            'title': '合成短劇',
+          },
+          'chapters': [
+            {
+              'id': 'hongguo:$seriesId:111',
+              'source': 'hongguo',
+              'title': '第1集',
+              'videoUrl': 'hongguo-cenc://111',
+              'currentEpisode': 1,
+            },
+            {
+              'id': 'hongguo:$seriesId:222',
+              'source': 'hongguo',
+              'title': '第2集',
+              'videoUrl': 'hongguo-cenc://222',
+              'currentEpisode': 2,
+            },
+          ],
+          'warning': '',
+        };
+      case 'seasons':
+        return {
+          'items': [
+            {
+              'drama': {
+                'id': 'hongguo:$seriesId',
+                'source': 'hongguo',
+                'sourceId': seriesId,
+                'title': '合成短劇',
+                'episodes': 2,
+              },
+              'number': 1,
+              'label': '第1季',
+              'playable': true,
+            },
+          ],
+          'warning': '',
+        };
+      case 'resolve':
+        return {
+          'url': 'https://media.hongguoduanju.com/native.m3u8',
+          'headers': <String, String>{},
+        };
       case 'localPlayback':
         return <String, dynamic>{};
       default:
@@ -345,6 +442,80 @@ void main() {
     expect(preloaded?.url, plan.url);
     final followed = await repo.followCheck(pureDrama);
     expect(followed.id, pureDrama.id);
+  });
+
+  test('JS detail EMPTY_RESPONSE switches to native detail stage', () async {
+    final bridge = FakeBridge(detailEmpty: true);
+    final repo = repository(bridge);
+    final detail = await repo.detail(pureDrama);
+    expect(detail.episodes.map((e) => e.id), ['111', '222']);
+    expect(detail.episodes.map((e) => e.number), [1, 2]);
+    expect(detail.drama.episodesVerified, isTrue);
+    // Exactly one JS detail attempt, then the native stage; playback
+    // still resolves through the JS play identity.
+    expect(bridge.methods, ['detail']);
+    expect(bridge.actions, contains('detail'));
+    final plan = await repo.resolve(pureDrama, detail.episodes.first);
+    expect(plan.url, 'https://media.hongguoduanju.com/video.m3u8');
+  });
+
+  test('native detail stage failure keeps stage diagnostics', () async {
+    final bridge = FakeBridge(detailEmpty: true, nativeDetailFail: true);
+    final repo = repository(bridge);
+    await expectLater(
+      repo.detail(pureDrama),
+      throwsA(
+        isA<AppFailure>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('EMPTY_RESPONSE'), contains('stage=detail_v5')),
+        ),
+      ),
+    );
+  });
+
+  test('JS header rejection switches detail and seasons to native', () async {
+    final bridge = FakeBridge(headerNotApproved: true);
+    final repo = repository(bridge);
+    final detail = await repo.detail(pureDrama);
+    expect(detail.episodes.map((e) => e.id), ['111', '222']);
+    final seasons = await repo.seasons(pureDrama);
+    expect(seasons, hasLength(1));
+    expect(seasons.single.drama.id, pureDrama.id);
+    expect(bridge.actions, containsAll(<String>['detail', 'seasons']));
+  });
+
+  test('JS HTTP_444 switches detail and seasons to native', () async {
+    final bridge = FakeBridge(http444: true);
+    final repo = repository(bridge);
+    final detail = await repo.detail(pureDrama);
+    expect(detail.episodes.map((e) => e.id), ['111', '222']);
+    final seasons = await repo.seasons(pureDrama);
+    expect(seasons, hasLength(1));
+    expect(seasons.single.drama.id, pureDrama.id);
+    expect(bridge.actions, containsAll(<String>['detail', 'seasons']));
+  });
+
+  test('JS play HTTP_444 switches resolve to native', () async {
+    final bridge = FakeBridge(play444: true);
+    final repo = repository(bridge);
+    final episode = Episode({'id': '111', 'currentEpisode': 1}, 1);
+    final plan = await repo.resolve(pureDrama, episode);
+    expect(plan.url, 'https://media.hongguoduanju.com/native.m3u8');
+    expect(bridge.actions, contains('resolve'));
+    final resolveCall = bridge.calls.firstWhere(
+      (call) => call['action'] == 'resolve',
+    );
+    expect((resolveCall['chapter'] as Map)['id'], 'hongguo:$seriesId:111');
+  });
+
+  test('JS play bare failure switches resolve to native', () async {
+    final bridge = FakeBridge(playBare: true);
+    final repo = repository(bridge);
+    final episode = Episode({'id': '111', 'currentEpisode': 1}, 1);
+    final plan = await repo.resolve(pureDrama, episode);
+    expect(plan.url, 'https://media.hongguoduanju.com/native.m3u8');
+    expect(bridge.actions, contains('resolve'));
   });
 
   test('seasons discovery rejection falls back to current season', () async {

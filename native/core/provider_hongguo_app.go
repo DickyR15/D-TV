@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,14 +31,14 @@ type hongguoCatalogCursor struct {
 }
 
 type hongguoCatalogState struct {
-	Version    int                             `json:"version"`
-	DeviceID   string                          `json:"deviceId"`
-	InstallID  string                          `json:"installId"`
+	Version          int                             `json:"version"`
+	DeviceID         string                          `json:"deviceId"`
+	InstallID        string                          `json:"installId"`
 	Registered       bool                            `json:"registered,omitempty"`
 	HelperDeviceID   string                          `json:"helperDeviceId,omitempty"`
 	HelperInstallID  string                          `json:"helperInstallId,omitempty"`
 	HelperRegistered bool                            `json:"helperRegistered,omitempty"`
-	Feeds      map[string]hongguoCatalogCursor `json:"feeds"`
+	Feeds            map[string]hongguoCatalogCursor `json:"feeds"`
 }
 
 type hongguoAppClient struct {
@@ -198,21 +199,73 @@ func (downloader *Downloader) hongguoAppRequest(ctx context.Context, method, pat
 // hongguoAppCatalogRequest is the category landpage request. The legacy
 // player signer no longer produces an accepted signature for it (HTTP 200
 // with an empty body), so the category path signs with the same host V5
-// signer as playback. This is scoped to the catalog caller only: every
-// other native App request keeps its existing signing mode and is not
-// revived by this change. Signing material stays in the host; it is never
+// signer as playback. Signing material stays in the host; it is never
 // logged or returned.
 func (downloader *Downloader) hongguoAppCatalogRequest(ctx context.Context, method, path string, extra url.Values, payload any) (map[string]any, error) {
 	return downloader.hongguoAppRequestMode(ctx, method, path, extra, payload, true)
 }
 
-func (downloader *Downloader) hongguoAppRequestMode(ctx context.Context, method, path string, extra url.Values, payload any, catalogV5 bool) (map[string]any, error) {
+// hongguoAppDetailRequest is the native detail stage. Chen 2026-12-24:
+// the JS detail request (reading.snssdk.com, legacy/local signing shape
+// shared with THLRedGuo and the original author's module) returned
+// HTTP 200 with an empty body on every title, through session resets
+// and same-path retries, while a different request stage returned a
+// full body. The catalog landpage already proved the legacy signer
+// earns exactly that empty-body answer and the host V5 signer is
+// accepted, so native detail tries the V5 stage first (App UA, same
+// fqnovel host family as other native App requests) instead of
+// repeating the JS stage. Fail-closed: a signing failure is returned,
+// never downgraded silently.
+func (downloader *Downloader) hongguoAppDetailRequest(ctx context.Context, method, path string, extra url.Values, payload any) (map[string]any, error) {
+	return downloader.hongguoAppRequestMode(ctx, method, path, extra, payload, true)
+}
+
+// hongguoStageError classifies one native Hongguo request stage so a
+// formal failure carries stage/attempt/body_bytes diagnostics instead
+// of a bare empty-response claim. It never carries headers, signing
+// material, or body content.
+type hongguoStageError struct {
+	Stage     string
+	Status    int
+	BodyBytes int
+	EmptyBody bool
+	Err       error
+}
+
+func (e *hongguoStageError) Error() string {
+	return fmt.Sprintf("%s (stage=%s status=%d body_bytes=%d)", e.Err, e.Stage, e.Status, e.BodyBytes)
+}
+
+func (e *hongguoStageError) Unwrap() error { return e.Err }
+
+func hongguoEmptyBodyStage(err error) bool {
+	var stage *hongguoStageError
+	return errors.As(err, &stage) && stage.EmptyBody
+}
+
+func hongguoRequestStage(path string, v5, playback bool) string {
+	switch {
+	case playback:
+		return "playback_v5"
+	case v5 && path == "/novel/player/video_detail/v1/":
+		return "detail_v5"
+	case v5:
+		return "catalog_v5"
+	case path == "/novel/player/video_detail/v1/":
+		return "detail_legacy"
+	default:
+		return "app_legacy"
+	}
+}
+
+func (downloader *Downloader) hongguoAppRequestMode(ctx context.Context, method, path string, extra url.Values, payload any, appV5 bool) (map[string]any, error) {
 	client := downloader.hongguoClient()
 	helper, _ := ctx.Value(hongguoHelperDeviceKey{}).(bool)
 	signed := path != hongguoBookmallTabPath
 	playback := path == hongguoPlaybackPath
-	v5 := playback || catalogV5
+	v5 := playback || appV5
 	path = downloader.hongguoCompatibilityPath(path)
+	stage := hongguoRequestStage(path, v5, playback)
 	if signed {
 		// Never issue a signed request using an unregistered or rejected
 		// identity after registration has failed.
@@ -250,6 +303,19 @@ func (downloader *Downloader) hongguoAppRequestMode(ctx context.Context, method,
 		body, err = json.Marshal(payload)
 		if err != nil {
 			return nil, err
+		}
+		if playback {
+			// player/v1 takes the gzip-compressed JSON body; the V5
+			// signature covers the exact compressed bytes sent.
+			var output bytes.Buffer
+			writer := gzip.NewWriter(&output)
+			if _, err := writer.Write(body); err != nil {
+				return nil, err
+			}
+			if err := writer.Close(); err != nil {
+				return nil, err
+			}
+			body = output.Bytes()
 		}
 	}
 	attempts := downloader.cfg.Retries
@@ -300,6 +366,9 @@ func (downloader *Downloader) hongguoAppRequestMode(ctx context.Context, method,
 			for key, values := range v5Headers {
 				request.Header[key] = append([]string(nil), values...)
 			}
+			if playback {
+				request.Header.Set("Content-Encoding", "gzip")
+			}
 		} else {
 			request.Header.Set("User-Agent", hongguoAppUserAgent)
 			request.Header.Set("Accept", "application/json")
@@ -337,15 +406,21 @@ func (downloader *Downloader) hongguoAppRequestMode(ctx context.Context, method,
 			continue
 		}
 		if response.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("紅果 App 接口 HTTP %d", response.StatusCode)
+			lastErr = &hongguoStageError{Stage: stage, Status: response.StatusCode,
+				BodyBytes: len(content),
+				Err:       fmt.Errorf("紅果 App 接口 HTTP %d", response.StatusCode)}
 			if response.StatusCode >= 400 && response.StatusCode < 500 {
 				return nil, lastErr
 			}
 			continue
 		}
 		if len(bytes.TrimSpace(content)) == 0 {
-			// A missing response is not proof that a new device is required.
-			return nil, errors.New("紅果 App 接口未返回有效資料")
+			// A missing response is not proof that a new device is
+			// required; classify it so callers can switch stage
+			// instead of churning device registrations.
+			return nil, &hongguoStageError{Stage: stage, Status: response.StatusCode,
+				BodyBytes: len(content), EmptyBody: true,
+				Err: errors.New("紅果 App 接口未返回有效資料 EMPTY_RESPONSE")}
 		}
 		if len(content) > providerMaxBodyBytes {
 			return nil, errors.New("紅果 App 介面未提供有效資料")

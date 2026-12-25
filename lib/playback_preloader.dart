@@ -46,6 +46,10 @@ class PlaybackPreloader extends ChangeNotifier {
   String? _identity;
   Timer? _delay;
   Future<void>? _inFlight;
+  // Arguments of the scheduled (delay-pending) prepare, so a play tap can
+  // promote it to an immediate resolve and join it instead of cancelling
+  // it and starting a competing foreground resolve.
+  (Drama, Episode, int, bool)? _pending;
   DateTime? _loadStartedAt;
   DateTime _expires = DateTime(2000), _retryAt = DateTime(2000);
   int _readyResolveMs = 0;
@@ -122,8 +126,10 @@ class PlaybackPreloader extends ChangeNotifier {
     DiaryService.add(
       '[NextEpisodePreload] scheduled source=${drama.source} dramaId=${drama.id} episode=${episode.number} quality=$quality online=$online delayMs=${prepareDelay.inMilliseconds}',
     );
+    _pending = (drama, episode, quality, online);
     _delay = Timer(prepareDelay, () {
       _delay = null;
+      _pending = null;
       _inFlight = _run(drama, episode, quality, online, ticket);
     });
     notifyListeners();
@@ -204,58 +210,70 @@ class PlaybackPreloader extends ChangeNotifier {
     }
   }
 
-  /// Like [take], but when the same episode's preload is already in flight
-  /// with a meaningful head start, briefly join it instead of letting the
-  /// foreground player start a duplicate resolve that competes with it.
-  /// An instant tap (preload barely started or still in its scheduling
-  /// delay) does not wait: the caller clears and resolves in the foreground
-  /// exactly as before. The wait is capped so a hung preload adds at most
-  /// [maxWait] before the caller falls back to a foreground resolve.
+  /// Like [take], but a play tap for the same episode always joins the
+  /// detail/next-episode warming resolve instead of starting a duplicate
+  /// foreground resolve that competes with it (Chen 2026-12-25: tapping
+  /// play immediately after the poster intermittently failed or spun,
+  /// while waiting a moment played fast). A still-scheduled prepare is
+  /// promoted to run now; a warming resolve that already failed (or fails
+  /// while joined) is retried once automatically before giving up to the
+  /// foreground path, so the failure is not shown to the user. The join
+  /// wait is capped so a hung preload still falls back.
   Future<PlaybackPlan?> takeWhenReady(
     Drama drama,
     Episode episode, {
     int quality = 0,
     bool online = false,
-    Duration minHeadStart = const Duration(milliseconds: 800),
-    Duration maxWait = const Duration(seconds: 3),
+    Duration maxWait = const Duration(seconds: 12),
   }) async {
     final ready = take(drama, episode, quality: quality, online: online);
     if (ready != null) return ready;
-    final inFlight = _inFlight;
-    final startedAt = _loadStartedAt;
-    if (inFlight == null ||
-        startedAt == null ||
-        _identity != _key(drama, episode, quality, online)) {
+    if (_closed || _identity != _key(drama, episode, quality, online)) {
       return null;
     }
-    final elapsed = _now().difference(startedAt);
-    if (elapsed < minHeadStart) return null;
-    // A preload that already ran past maxWait is usually close to
-    // done; abandoning it and starting a second foreground resolve
-    // makes the two compete (one can fail while the other succeeds).
-    // Keep waiting for the same resolve until it has had a total
-    // budget, capped so a hung preload still falls back.
-    const totalJoinBudget = Duration(seconds: 15);
-    var wait = maxWait;
-    final remainingBudget = totalJoinBudget - elapsed;
-    if (elapsed > maxWait && remainingBudget > wait) {
-      wait = remainingBudget > const Duration(seconds: 12)
-          ? const Duration(seconds: 12)
-          : remainingBudget;
-    }
-    DiaryService.add(
-      '[NextEpisodePreload] join source=${drama.source} dramaId=${drama.id} episode=${episode.number} elapsedMs=${elapsed.inMilliseconds} maxWaitMs=${wait.inMilliseconds}',
-    );
-    try {
-      await inFlight.timeout(wait);
-    } on TimeoutException {
+    // One automatic retry: either the warming already failed before the
+    // tap, or it fails while joined below.
+    var retried = false;
+    while (true) {
+      if (_delay != null && _pending != null) {
+        _delay!.cancel();
+        _delay = null;
+        final (d, e, q, o) = _pending!;
+        _pending = null;
+        DiaryService.add(
+          '[NextEpisodePreload] promote source=${drama.source} dramaId=${drama.id} episode=${episode.number}',
+        );
+        _inFlight = _run(d, e, q, o, _generation);
+      } else if (_inFlight == null) {
+        if (error.isEmpty || retried || error.contains('尚未確認為完整正片')) return null;
+        retried = true;
+        _retryAt = DateTime(2000);
+        DiaryService.add(
+          '[NextEpisodePreload] retry source=${drama.source} dramaId=${drama.id} episode=${episode.number} reason=join_failed_warming',
+        );
+        _inFlight = _run(drama, episode, quality, online, _generation);
+      }
+      final inFlight = _inFlight!;
+      final startedAt = _loadStartedAt ?? _now();
+      final elapsed = _now().difference(startedAt);
       DiaryService.add(
-        '[NextEpisodePreload] join timeout source=${drama.source} dramaId=${drama.id} episode=${episode.number}',
+        '[NextEpisodePreload] join source=${drama.source} dramaId=${drama.id} episode=${episode.number} elapsedMs=${elapsed.inMilliseconds} maxWaitMs=${maxWait.inMilliseconds}',
       );
-      return null;
+      try {
+        await inFlight.timeout(maxWait);
+      } on TimeoutException {
+        DiaryService.add(
+          '[NextEpisodePreload] join timeout source=${drama.source} dramaId=${drama.id} episode=${episode.number}',
+        );
+        return null;
+      }
+      if (_closed) return null;
+      final plan = take(drama, episode, quality: quality, online: online);
+      if (plan != null) return plan;
+      if (_identity != _key(drama, episode, quality, online)) return null;
+      // Joined warming failed: loop retries it once (error branch above).
+      if (retried || error.isEmpty || error.contains('尚未確認為完整正片')) return null;
     }
-    if (_closed) return null;
-    return take(drama, episode, quality: quality, online: online);
   }
 
   PlaybackPlan? take(
@@ -328,6 +346,7 @@ class PlaybackPreloader extends ChangeNotifier {
     _generation++;
     _delay?.cancel();
     _delay = null;
+    _pending = null;
     _inFlight = null;
     _loadStartedAt = null;
     if (loading) {

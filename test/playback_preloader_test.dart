@@ -44,6 +44,25 @@ class DelayedPreloadRepository extends FixtureRepository {
   }
 }
 
+class FlakyPreloadRepository extends FixtureRepository {
+  int preloadCalls = 0;
+
+  @override
+  Future<PlaybackPlan?> preload(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+    bool online = false,
+  }) async {
+    preloadCalls++;
+    if (preloadCalls == 1) throw TimeoutException('warming empty response');
+    return const PlaybackPlan(
+      url: 'https://example.test/retried.m3u8',
+      session: 'retried',
+    );
+  }
+}
+
 class DetailPreloadRepository extends FixtureRepository {
   DetailPreloadRepository(this.plan);
 
@@ -446,7 +465,11 @@ void main() {
     expect(DiaryService.fullText, contains('[NextEpisodePreload] join'));
   });
 
-  testWidgets('takeWhenReady does not wait on an instant tap', (tester) async {
+  testWidgets('takeWhenReady joins even on an instant tap', (tester) async {
+    // Chen 2026-12-25: tapping play immediately after the poster used to
+    // cancel the warming and start a competing foreground resolve, which
+    // intermittently failed; the tap now promotes and joins the warming.
+    DiaryService.clear();
     final repository = DelayedPreloadRepository();
     final preloader = PlaybackPreloader(
       repository,
@@ -454,22 +477,45 @@ void main() {
     );
     addTearDown(preloader.dispose);
     preloader.prepare(FixtureRepository.free, episode(1));
-    // Still in the scheduling delay: no wait, foreground resolves as before.
-    expect(
-      await preloader.takeWhenReady(FixtureRepository.free, episode(1)),
-      isNull,
-    );
-    await tester.pump(const Duration(milliseconds: 200));
+    // Still in the scheduling delay: promote to an immediate resolve.
+    final joined = preloader.takeWhenReady(FixtureRepository.free, episode(1));
+    await tester.pump();
     expect(repository.preloadCalls, 1);
-    // Just started (no head start yet): still no wait.
-    expect(
-      await preloader.takeWhenReady(FixtureRepository.free, episode(1)),
-      isNull,
-    );
+    expect(DiaryService.fullText, contains('[NextEpisodePreload] promote'));
     repository.completer.complete(
-      const PlaybackPlan(url: 'https://example.test/late.m3u8'),
+      const PlaybackPlan(
+        url: 'https://example.test/instant.m3u8',
+        session: 'instant',
+      ),
     );
     await tester.pump();
+    expect((await joined)?.session, 'instant');
+    expect(repository.preloadCalls, 1);
+    expect(repository.cancelPreloadCalls, 0);
+  });
+
+  testWidgets('takeWhenReady retries a failed warming once', (tester) async {
+    DiaryService.clear();
+    final repository = FlakyPreloadRepository();
+    final preloader = PlaybackPreloader(
+      repository,
+      prepareDelay: const Duration(milliseconds: 200),
+    );
+    addTearDown(preloader.dispose);
+    preloader.prepare(FixtureRepository.free, episode(1));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump();
+    expect(repository.preloadCalls, 1);
+    expect(preloader.error, isNotEmpty);
+    // The warming already failed before the tap: retry it automatically
+    // instead of surfacing the failure or duplicating in the foreground.
+    final plan = await preloader.takeWhenReady(
+      FixtureRepository.free,
+      episode(1),
+    );
+    expect(plan?.session, 'retried');
+    expect(repository.preloadCalls, 2);
+    expect(DiaryService.fullText, contains('[NextEpisodePreload] retry'));
   });
 
   testWidgets('takeWhenReady caps the join wait for a hung preload', (

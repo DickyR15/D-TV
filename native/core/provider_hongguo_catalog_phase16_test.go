@@ -39,7 +39,9 @@ func TestHongguoNativeCategoryGateExactPayloads(t *testing.T) {
 		{Action: "cached", Source: "hongguo-js"},
 		{Action: "categories", Source: "hongguo-js"},
 		// Every other native Hongguo content action stays fail-closed.
-		{Action: "detail", Source: "hongguo", Drama: nativeDrama{ID: "hongguo:1234567890", Source: "hongguo"}},
+		// Detail/seasons/resolve are the stage-switch fallback exception;
+		// resolve without an exact chapter identity stays rejected.
+		// (Chen 2026-12-25) and are covered in app_build_test.go.
 		{Action: "resolve", Source: "hongguo", Drama: nativeDrama{ID: "hongguo:1234567890", Source: "hongguo"}},
 		{Action: "recommendations", Source: "hongguo"},
 		{Action: "suggestions", Source: "hongguo", Query: "合"},

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -20,7 +21,7 @@ func TestResolveHongguoV5MediaUsesPlayerV1Endpoint(t *testing.T) {
 		if request.URL.Host != "api5-normal-sinfonlineb.fqnovel.com" {
 			t.Errorf("host=%s, want THL-compatible primary playback host", request.URL.Host)
 		}
-		if request.URL.Path != "/novel/player/multi_video_model/v1/" {
+		if request.URL.Path != "/novel/player/multi_video_model/player/v1" {
 			t.Errorf("path=%s, want official multi_video_model endpoint", request.URL.Path)
 		}
 		for _, name := range []string{
@@ -48,15 +49,19 @@ func TestResolveHongguoV5MediaUsesPlayerV1Endpoint(t *testing.T) {
 			t.Errorf("playback device profile did not match the current official route: %v", request.URL.Query())
 		}
 		var payload map[string]any
-		body, readErr := io.ReadAll(request.Body)
+		gunzip, gzErr := gzip.NewReader(request.Body)
+		if gzErr != nil {
+			t.Fatalf("playback body must be gzip: %v", gzErr)
+		}
+		body, readErr := io.ReadAll(gunzip)
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
 		if err := json.Unmarshal(body, &payload); err != nil {
 			t.Fatalf("decode playback payload: %v", err)
 		}
-		if _, found := payload["dr_scene"]; found {
-			t.Errorf("unexpected legacy dr_scene field in official playback payload")
+		if mapString(payload, "dr_scene") != "player" {
+			t.Errorf("dr_scene missing in player payload: %v", payload["dr_scene"])
 		}
 		mixed := nestedMap(payload, "mixed_video_id_map")
 		ids := anyList(mixed["1004"])

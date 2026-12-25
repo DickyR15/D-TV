@@ -1,6 +1,7 @@
 package core
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -124,7 +125,7 @@ func TestResolveHongguoMultiModelMediaUsesDocumentedV1Endpoint(t *testing.T) {
 	var calls []string
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		calls = append(calls, request.URL.Path)
-		if request.URL.Path != "/novel/player/multi_video_model/v1/" {
+		if request.URL.Path != "/novel/player/multi_video_model/player/v1" {
 			t.Errorf("unexpected playback endpoint: %s", request.URL.Path)
 			return sourceFixtureResponse(request, http.StatusNotFound, "{}"), nil
 		}
@@ -132,15 +133,19 @@ func TestResolveHongguoMultiModelMediaUsesDocumentedV1Endpoint(t *testing.T) {
 			t.Errorf("playback method = %s, want POST", request.Method)
 		}
 		var payload map[string]any
-		decoder := json.NewDecoder(request.Body)
+		gunzip, gzErr := gzip.NewReader(request.Body)
+		if gzErr != nil {
+			t.Fatalf("playback body must be gzip: %v", gzErr)
+		}
+		decoder := json.NewDecoder(gunzip)
 		decoder.UseNumber()
 		if err := decoder.Decode(&payload); err != nil {
 			t.Fatalf("decode playback request: %v", err)
 		}
 		mixed := nestedMap(payload, "mixed_video_id_map")
-		ids := anyList(mixed["1"])
+		ids := anyList(mixed["1004"])
 		if len(ids) != 1 || ids[0] != videoID {
-			t.Errorf("mixed_video_id_map = %#v, want key 1 with video ID %s", mixed, videoID)
+			t.Errorf("mixed_video_id_map = %#v, want key 1004 with video ID %s", mixed, videoID)
 		}
 		if mapString(nestedMap(payload, "biz_param"), "video_platform") != "1024" {
 			t.Errorf("unexpected video platform in payload: %#v", payload["biz_param"])
@@ -158,7 +163,7 @@ func TestResolveHongguoMultiModelMediaUsesDocumentedV1Endpoint(t *testing.T) {
 	if media.URL != "https://media.test/1080.mp4" {
 		t.Fatalf("media URL = %q, want documented video_model URL", media.URL)
 	}
-	if !reflect.DeepEqual(calls, []string{"/novel/player/multi_video_model/v1/"}) {
+	if !reflect.DeepEqual(calls, []string{"/novel/player/multi_video_model/player/v1"}) {
 		t.Fatalf("unexpected fallback requests after successful v1 response: %#v", calls)
 	}
 }
@@ -168,7 +173,7 @@ func TestResolveHongguoMultiModelMediaKeepsPreloadFallback(t *testing.T) {
 	var calls []string
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		calls = append(calls, request.URL.Path)
-		if request.URL.Path == "/novel/player/multi_video_model/v1/" {
+		if request.URL.Path == "/novel/player/multi_video_model/player/v1" {
 			return sourceFixtureResponse(request, http.StatusOK, `{"code":1001}`), nil
 		}
 		if request.URL.Path != "/novel/player/multi_video_model/preload/v1" {
@@ -196,7 +201,7 @@ func TestResolveHongguoMultiModelMediaKeepsPreloadFallback(t *testing.T) {
 		t.Fatalf("media URL = %q, want preload fallback URL", media.URL)
 	}
 	if !reflect.DeepEqual(calls, []string{
-		"/novel/player/multi_video_model/v1/",
+		"/novel/player/multi_video_model/player/v1",
 		"/novel/player/multi_video_model/preload/v1",
 	}) {
 		t.Fatalf("unexpected endpoint fallback order: %#v", calls)

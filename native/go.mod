@@ -3,10 +3,10 @@ module duanjuapp/native
 go 1.27.4
 
 require (
-	github.com/beilunyang/openhongguo v0.4.1
-	github.com/dop251/goja v0.0.0-20250630131328-58d95d85e994
+	github.com/beilunyang/openhongguo v0.4.2
 	github.com/bogdanfinn/fhttp v0.6.9
 	github.com/bogdanfinn/tls-client v1.16.0
+	github.com/dop251/goja v0.0.0-20250630131328-58d95d85e994
 	golang.org/x/net v0.48.0
 	golang.org/x/text v0.32.0
 )
@@ -28,7 +28,3 @@ require (
 	golang.org/x/crypto v0.46.0 // indirect
 	golang.org/x/sys v0.39.0 // indirect
 )
-
-// Temporary candidate-only SDK compatibility fix: upstream PR #25.
-// Exact fork commit, based on v0.4.1; remove when the fix is released upstream.
-replace github.com/beilunyang/openhongguo => github.com/J3n5en/openhongguo v0.0.0-20261124180309-09a0160f6f72

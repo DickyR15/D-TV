@@ -994,36 +994,63 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 		}
 		return raw, runErr
 	}
-	raw, err := run(true)
-	sessionDropped := false
-	if err != nil && trusted && pureCoreSessionFailure(err) &&
-		loadGuestDeviceSession(dir, id) != "" && pureCoreRetryWithoutSession(method) {
-		// Guest-session refresh on failure (THLRedGuo refresh path): drop
-		// the cached device once and let the module re-register; the new
-		// device is persisted through __native_save_device. Exactly one
-		// retry, including play: a stale session otherwise fails every
-		// title until reinstall, and resolve/preload retrying on top of
-		// a cleared session is harmless. EMPTY_RESPONSE joins this
-		// path (Chen 2026-12-23 Windows 紅果 detail): the detail
-		// endpoint answers a stale session with an empty body and
-		// the module has no in-module retry for it.
-		clearGuestDeviceSession(dir, id)
-		sessionDropped = true
-		raw, err = run(false)
+	// A session that existed before this invoke may be stale; one
+	// registered during it is fresh. Dropping a fresh session and
+	// re-registering churns device registrations, which itself
+	// provokes empty-body risk-control answers (Chen 2026-12-24
+	// 1.0.12 Android TV EMPTY_RESPONSE persisted through recovery).
+	hadSessionBefore := trusted && loadGuestDeviceSession(dir, id) != ""
+	attempts := 0
+	sessionReset := false
+	runCounted := func(withSession bool) (string, error) {
+		attempts++
+		return run(withSession)
 	}
-	if err != nil && pureCoreTransientFailure(err) &&
-		pureCoreRetryWithoutSession(method) && ctx.Err() == nil {
-		// Bounded automatic recovery for every JS preset
-		// （紅果/可可/4K/小鴨）: one more invoke after a short
-		// pause for empty/timeout/5xx/connection-class
-		// failures, instead of surfacing the error for a
-		// manual retry. Session state follows whatever the
-		// session-refresh step left behind.
-		select {
-		case <-ctx.Done():
-		case <-time.After(500 * time.Millisecond):
-			raw, err = run(!sessionDropped)
+	raw, err := runCounted(true)
+	// Hongguo detail EMPTY_RESPONSE fails fast to the native detail
+	// stages (V5-signed App detail, then SDK, then official web) in
+	// the Dart detail path. Same-stage backoff and guest-session
+	// churn both already failed on Chen's device (2026-12-24, twelve
+	// empty bodies across three rounds, reset included), so neither
+	// is repeated here; switching stage is the recovery.
+	// HTTP_444 (Chen 2026-12-25) is the same JS detail/seasons
+	// request-shape rejection surfacing as an edge reject instead
+	// of an empty body; it likewise fails fast to native stages.
+	hongguoStageSwitch := id == sourceHongguo &&
+		(method == "detail" || method == "seriesSeasons") && err != nil &&
+		(strings.Contains(err.Error(), "EMPTY_RESPONSE") ||
+			strings.Contains(err.Error(), "HTTP_444") ||
+			strings.Contains(err.Error(), "DTV_FETCH_HEADER_NOT_APPROVED"))
+	if !hongguoStageSwitch {
+		// Bounded backoff for transient failures of every JS preset,
+		// always with the persisted session so retries never register
+		// extra devices.
+		for _, delay := range pureCoreTransientRetryDelays() {
+			if err == nil || !pureCoreTransientFailure(err) ||
+				!pureCoreRetryWithoutSession(method) || ctx.Err() != nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(delay):
+				raw, err = runCounted(true)
+			}
 		}
+		// Session reset is the last resort, exactly once, and only
+		// for a session that predates this invoke: dropping a fresh
+		// session churns registrations and itself provokes
+		// empty-body risk-control answers.
+		if err != nil && trusted && pureCoreSessionFailure(err) &&
+			hadSessionBefore && pureCoreRetryWithoutSession(method) &&
+			ctx.Err() == nil {
+			clearGuestDeviceSession(dir, id)
+			sessionReset = true
+			raw, err = runCounted(false)
+		}
+	}
+	if err != nil && (attempts > 1 || hongguoStageSwitch) {
+		err = fmt.Errorf("%w (stage=js attempts=%d session_reset=%v)",
+			err, attempts, sessionReset)
 	}
 	if err != nil {
 		if method == "accountParse" || method == "accountRequest" {
@@ -1050,7 +1077,7 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	return reply, nil
 }
 
-var pureCoreErrorCodePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
+var pureCoreErrorCodePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 
 // scrubPureCoreReply recursively removes decryption keys from a module reply
 // so no nested shape can forward one to Dart or the player.
@@ -1241,6 +1268,14 @@ func pureCoreTransientFailure(err error) bool {
 		}
 	}
 	return false
+}
+
+// pureCoreTransientRetryDelays is the bounded backoff schedule for
+// transient JS-preset failures: three extra invokes spanning about
+// eight seconds, long enough to leave a short empty-body window
+// without stalling the UI indefinitely.
+func pureCoreTransientRetryDelays() []time.Duration {
+	return []time.Duration{500 * time.Millisecond, 2 * time.Second, 5 * time.Second}
 }
 
 func pureCoreRetryWithoutSession(method string) bool {
