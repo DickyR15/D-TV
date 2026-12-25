@@ -21,9 +21,22 @@ func TestHongguoTHLForegroundPlayback(t *testing.T) {
 		if request.Method != http.MethodPost || request.URL.Path != "/novel/player/multi_video_model/player/v1" {
 			t.Fatalf("unexpected playback route: %s %s", request.Method, request.URL.Path)
 		}
-		var payload map[string]any
-		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+		if request.Header.Get("Content-Encoding") != "gzip" {
+			t.Fatalf("playback body must be gzip, got %q", request.Header.Get("Content-Encoding"))
+		}
+		gunzip, err := gzip.NewReader(request.Body)
+		if err != nil {
 			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(gunzip).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if mapString(payload, "dr_scene") != "player" {
+			t.Fatalf("dr_scene missing: %v", payload["dr_scene"])
+		}
+		if mapString(nestedMap(payload, "biz_param"), "device_level") != "1" {
+			t.Fatalf("device_level must stay 1 for bytevc1: %v", payload["biz_param"])
 		}
 		ids := anyList(nestedMap(payload, "mixed_video_id_map")["1004"])
 		if len(ids) != 1 || ids[0] != videoID {
@@ -136,4 +149,30 @@ func TestHongguoTabExplicitFalseRepresentations(t *testing.T) {
 	_,err=hongguoTabClearMedia(req,result)
 	var blocked *hongguoTabProtectionError
 	if !errors.Is(err,openhongguo.ErrDRMProtected)||!errors.As(err,&blocked)||blocked.stage!="stream"||blocked.field!="encrypt_info"{t.Fatalf("protection diagnosis missing: %v",err)}
+}
+
+func TestHongguoTabEmptyFallsThroughAndRecoveryKeepsFullChain(t *testing.T) {
+	for _, err := range []error{
+		openhongguo.ErrAnonymousLimited, errHongguoTHLMissingModel,
+		errHongguoTHLInvalidModel, errHongguoSDKPlaybackCooling,
+	} {
+		if !hongguoTabFailureFallsThrough(err) {
+			t.Fatalf("tab failure must fall through to SDK: %v", err)
+		}
+		if hongguoRecoveryLimitedToWeb(err) {
+			t.Fatalf("recovery must keep V5/multi routes for: %v", err)
+		}
+	}
+	for _, err := range []error{
+		openhongguo.ErrAuthenticationRequired, openhongguo.ErrRateLimited,
+		openhongguo.ErrDRMProtected, openhongguo.ErrSignatureRejected,
+		openhongguo.ErrChallengeRequired,
+	} {
+		if hongguoTabFailureFallsThrough(err) {
+			t.Fatalf("policy rejection must not cascade: %v", err)
+		}
+	}
+	if !hongguoRecoveryLimitedToWeb(openhongguo.ErrAuthenticationRequired) {
+		t.Fatal("registration/auth rejection must limit recovery to web")
+	}
 }

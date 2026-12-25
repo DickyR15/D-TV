@@ -158,7 +158,7 @@ func (roundTrip hongguoSDKTestRoundTripper) RoundTrip(request *http.Request) (*h
 	return roundTrip(request)
 }
 
-func TestHongguoSDKPlaybackDoesNotRotateRejectedAnonymousDevice(t *testing.T) {
+func TestHongguoSDKPlaybackResetsUsedAnonymousDeviceOnce(t *testing.T) {
 	var registrations int
 	const registerHost = "log5-applog-lq.fqnovel.com"
 	const apiHost = "api5-normal-sinfonlinea.fqnovel.com"
@@ -204,11 +204,13 @@ func TestHongguoSDKPlaybackDoesNotRotateRejectedAnonymousDevice(t *testing.T) {
 	if !errors.Is(err, openhongguo.ErrAnonymousLimited) {
 		t.Fatalf("ResolvePlayback error = %v, want anonymous empty response", err)
 	}
-	if registrations != 1 {
-		t.Fatalf("device registrations = %d, want only initial registration", registrations)
+	// Empty playback is upstream's used-device signal: exactly one
+	// bounded fresh-device reset, then the empty result stands.
+	if registrations != 2 {
+		t.Fatalf("device registrations = %d, want initial plus one reset", registrations)
 	}
-	if len(playbackDeviceIDs) != 1 {
-		t.Fatalf("unique playback device IDs = %d, want one stable identity", len(playbackDeviceIDs))
+	if len(playbackDeviceIDs) != 2 {
+		t.Fatalf("unique playback device IDs = %d, want initial plus reset identity", len(playbackDeviceIDs))
 	}
 }
 

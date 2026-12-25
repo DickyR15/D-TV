@@ -27,7 +27,7 @@ func (downloader *Downloader) resolveHongguoMultiModelMedia(ctx context.Context,
 	officialPayload := map[string]any{
 		"biz_param": map[string]any{
 			"detail_page_version": 0,
-			"device_level": 3,
+			"device_level": 1,
 			"disable_digg_stat": false,
 			"disable_video_relate_book": false,
 			"need_all_video_definition": true,
@@ -36,11 +36,12 @@ func (downloader *Downloader) resolveHongguoMultiModelMedia(ctx context.Context,
 			"use_server_dns": false,
 			"video_platform": 1024,
 		},
-		"mixed_video_id_map": map[string]any{"1": []string{videoID}},
+		"dr_scene": "player",
+		"mixed_video_id_map": map[string]any{"1004": []string{videoID}},
 	}
 	officialCtx, cancelOfficial := context.WithTimeout(ctx, 8*time.Second)
 	officialResult, officialErr := downloader.hongguoAppRequest(
-		officialCtx, http.MethodPost, "/novel/player/multi_video_model/v1/", nil, officialPayload,
+		officialCtx, http.MethodPost, hongguoPlaybackPath, nil, officialPayload,
 	)
 	cancelOfficial()
 	if officialErr == nil {
@@ -57,7 +58,7 @@ func (downloader *Downloader) resolveHongguoMultiModelMedia(ctx context.Context,
 	preloadPayload := map[string]any{
 		"biz_param": map[string]any{
 			"detail_page_version": 0,
-			"device_level": 3,
+			"device_level": 1,
 			"disable_digg_stat": false,
 			"need_all_video_definition": true,
 			"need_mp4_align": false,
@@ -118,7 +119,7 @@ func (downloader *Downloader) resolveHongguoHelperMedia(ctx context.Context, ser
 	multiPayload := map[string]any{
 		"biz_param": map[string]any{
 			"detail_page_version": 0,
-			"device_level": 3,
+			"device_level": 1,
 			"disable_digg_stat": false,
 			"disable_video_relate_book": false,
 			"need_all_video_definition": true,
@@ -127,9 +128,10 @@ func (downloader *Downloader) resolveHongguoHelperMedia(ctx context.Context, ser
 			"use_server_dns": false,
 			"video_platform": 1024,
 		},
-		"mixed_video_id_map": map[string]any{"1": []string{videoID}},
+		"dr_scene": "player",
+		"mixed_video_id_map": map[string]any{"1004": []string{videoID}},
 	}
-	multiResult, multiErr := downloader.hongguoHelperAppRequest(ctx, http.MethodPost, "/novel/player/multi_video_model/v1/", nil, multiPayload)
+	multiResult, multiErr := downloader.hongguoHelperAppRequest(ctx, http.MethodPost, hongguoPlaybackPath, nil, multiPayload)
 	if multiErr == nil {
 		media, parseErr := downloader.resolveHongguoMultiModelResult(ctx, multiResult, videoID)
 		if parseErr == nil {

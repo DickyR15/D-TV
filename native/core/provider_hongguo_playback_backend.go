@@ -42,10 +42,14 @@ func (b hongguoSDKPlaybackBackend) resolve(ctx context.Context, request hongguoP
 		if err == nil {
 			return media, nil
 		}
-		if !errors.Is(err, errHongguoTabUnavailable) {
+		if !errors.Is(err, errHongguoTabUnavailable) && !hongguoTabFailureFallsThrough(err) {
 			return providerMedia{}, &hongguoTabRequestError{cause: err}
 		}
 	}
+	// An empty/missing-model tab response is not a policy rejection:
+	// the SDK route (different guest identity, its own retry and
+	// legacy-interface fallback) must still get its attempt instead
+	// of recovery jumping straight to quick/web pages.
 	return b.downloader.resolveHongguoSDKMedia(ctx, request.videoID)
 }
 
@@ -70,6 +74,18 @@ func (b hongguoSDKPlaybackBackend) recover(ctx context.Context, request hongguoP
 		}
 	}
 	return b.downloader.recoverHongguoSDKMedia(ctx, request, err, explanation)
+}
+
+// hongguoTabFailureFallsThrough reports tab failures that may continue to
+// the SDK attempt: empty body, missing/invalid model, expired model and
+// local cooldowns. Explicit auth/verification/signature/rate/protection
+// rejections stop here and never cascade to another identity.
+func hongguoTabFailureFallsThrough(err error) bool {
+	if err == nil {
+		return false
+	}
+	status, _ := hongguoPlaybackAccessStatus(err)
+	return !hongguoPlaybackStopsFallback(status)
 }
 
 func hongguoPlaybackStopsFallback(status string) bool {

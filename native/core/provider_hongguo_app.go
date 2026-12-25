@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -303,6 +304,19 @@ func (downloader *Downloader) hongguoAppRequestMode(ctx context.Context, method,
 		if err != nil {
 			return nil, err
 		}
+		if playback {
+			// player/v1 takes the gzip-compressed JSON body; the V5
+			// signature covers the exact compressed bytes sent.
+			var output bytes.Buffer
+			writer := gzip.NewWriter(&output)
+			if _, err := writer.Write(body); err != nil {
+				return nil, err
+			}
+			if err := writer.Close(); err != nil {
+				return nil, err
+			}
+			body = output.Bytes()
+		}
 	}
 	attempts := downloader.cfg.Retries
 	if attempts < 1 {
@@ -351,6 +365,9 @@ func (downloader *Downloader) hongguoAppRequestMode(ctx context.Context, method,
 			request.Header.Set("Accept", "application/json")
 			for key, values := range v5Headers {
 				request.Header[key] = append([]string(nil), values...)
+			}
+			if playback {
+				request.Header.Set("Content-Encoding", "gzip")
 			}
 		} else {
 			request.Header.Set("User-Agent", hongguoAppUserAgent)

@@ -592,9 +592,12 @@ func (downloader *Downloader) hongguoSDKClient() (*openhongguo.Client, error) {
 			RegisterOrigin: hongguoSDKRegisterOrigin,
 			Device:        device,
 			RetryAttempts: 1,
-			// Repeated empty playback responses persisted across fresh devices.
-			// Keep a single guest identity instead of rotating it on rejection.
-			DeviceResets:  openhongguo.Int(0),
+			// Upstream treats an empty playback response as a used-device
+			// signal and recovers with a fresh anonymous device (default
+			// two resets). Allow exactly one bounded reset per call; the
+			// tab route no longer suppresses this attempt, and explicit
+			// auth/verification rejections still stop in the resolver.
+			DeviceResets:  openhongguo.Int(1),
 		})
 		downloader.hongguoSDKSession.client = client
 		downloader.hongguoSDKSession.err = err

@@ -37,13 +37,11 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 		return providerMedia{}, err
 	}
 	defer release()
-	if err := d.hongguoSDKRegistrationCooldownError(); err != nil {
-		return providerMedia{}, err
-	}
-	if err := d.hongguoSDKSession.playbackCooldownError(); err != nil {
-		return providerMedia{}, err
-	}
-	body, err := json.Marshal(hongguoPlaybackPayload(req.videoID, false))
+	// This route uses the native registered identity, not the SDK guest
+	// profile: SDK registration/playback cooldowns must neither block it
+	// nor be set by it, or an empty tab response would also suppress the
+	// SDK attempt that follows it.
+	body, err := hongguoPlaybackBody(req.videoID)
 	if err != nil {
 		return providerMedia{}, err
 	}
@@ -65,6 +63,7 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	request.Header.Set("User-Agent", hongguoPlaybackUserAgent)
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Content-Type", "application/json; charset=utf-8")
+	request.Header.Set("Content-Encoding", "gzip")
 	response, err := d.doPreparedCatalogRequest(request, 6*time.Second, nil)
 	if err != nil {
 		return providerMedia{}, err
@@ -95,7 +94,6 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 	)
 	result, err := decodeHongguoTHLResponse(raw, response.Header.Get("Content-Encoding"))
 	if err != nil {
-		d.hongguoSDKSession.recordPlaybackResult(err)
 		return providerMedia{}, err
 	}
 	if code := firstNonEmpty(mapString(result, "code", "Code", "status_code"), mapString(nestedMap(result, "BaseResp"), "StatusCode")); code != "" && code != "0" {
@@ -107,7 +105,6 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 		d.recordDiagnostic(diagnosticEvent{Level:"warn", Event:"hongguo.tab_model_protection", Source:sourceHongguo,
 			Message:"stage="+blocked.stage+" field="+blocked.field})
 	}
-	d.hongguoSDKSession.recordPlaybackResult(err)
 	return media, err
 }
 

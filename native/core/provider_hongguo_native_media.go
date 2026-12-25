@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,11 +63,11 @@ type hongguoPlaybackRoute struct {
 var hongguoPlaybackRoutes = map[string]hongguoPlaybackRoute{
 	"playbackPrimary": {
 		name: "playbackPrimary",
-		fallbackURL: "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/",
+		fallbackURL: "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1",
 	},
 	"playbackReadingMulti": {
 		name: "playbackReadingMulti",
-		fallbackURL: "https://reading.snssdk.com/novel/player/multi_video_model/v1/",
+		fallbackURL: "https://reading.snssdk.com/novel/player/multi_video_model/player/v1",
 	},
 	"playbackReadingSingle": {
 		name: "playbackReadingSingle",
@@ -74,7 +76,7 @@ var hongguoPlaybackRoutes = map[string]hongguoPlaybackRoute{
 	},
 	"playbackFqMulti": {
 		name: "playbackFqMulti",
-		fallbackURL: "https://api5-normal.fqnovel.com/novel/player/multi_video_model/v1/",
+		fallbackURL: "https://api5-normal.fqnovel.com/novel/player/multi_video_model/player/v1",
 	},
 	"playbackLegacy": {
 		name: "playbackLegacy",
@@ -110,6 +112,18 @@ func (downloader *Downloader) hongguoSignedPlaybackRequest(
 	if err != nil {
 		return nil, err
 	}
+	gzipped := false
+	if _, playerScene := payload["dr_scene"]; playerScene {
+		var output bytes.Buffer
+		writer := gzip.NewWriter(&output)
+		if _, err := writer.Write(body); err != nil {
+			return nil, err
+		}
+		if err := writer.Close(); err != nil {
+			return nil, err
+		}
+		body, gzipped = output.Bytes(), true
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		deviceID, installID, registered := client.device(false)
 		if !registered || !hongguoNumericID.MatchString(deviceID) ||
@@ -127,6 +141,9 @@ func (downloader *Downloader) hongguoSignedPlaybackRequest(
 		}
 		request.Header.Set("User-Agent", hongguoPlaybackUserAgent)
 		request.Header.Set("Accept", "application/json, application/x-protobuf")
+		if gzipped {
+			request.Header.Set("Content-Encoding", "gzip")
+		}
 		for key, items := range headers {
 			request.Header[key] = append([]string(nil), items...)
 		}
@@ -174,7 +191,9 @@ func (downloader *Downloader) hongguoSignedPlaybackRequest(
 func hongguoPlaybackPayload(videoID string, single bool) map[string]any {
 	biz := map[string]any{
 		"detail_page_version": 0,
-		"device_level": 3,
+		// Level 1 keeps streams on bytevc1; level 3 makes the server
+		// substitute bytevc2 below 1080p, which the player cannot decode.
+		"device_level": 1,
 		"disable_digg_stat": false,
 		"disable_video_relate_book": false,
 		"need_all_video_definition": true,
@@ -186,7 +205,27 @@ func hongguoPlaybackPayload(videoID string, single bool) map[string]any {
 	if single {
 		return map[string]any{"video_id": videoID, "content_type": 1, "biz_param": biz}
 	}
-	return map[string]any{"biz_param": biz, "mixed_video_id_map": map[string]any{"1004": []string{videoID}}}
+	return map[string]any{"biz_param": biz, "dr_scene": "player", "mixed_video_id_map": map[string]any{"1004": []string{videoID}}}
+}
+
+// hongguoPlaybackBody is the player/v1 request body in the shape the
+// current client sends it: gzip-compressed JSON, signed over the exact
+// compressed bytes. A plain-JSON body earned an empty response on device
+// while detail (a different stage) loaded normally.
+func hongguoPlaybackBody(videoID string) ([]byte, error) {
+	raw, err := json.Marshal(hongguoPlaybackPayload(videoID, false))
+	if err != nil {
+		return nil, err
+	}
+	var output bytes.Buffer
+	writer := gzip.NewWriter(&output)
+	if _, err := writer.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
 }
 
 func hongguoPlaybackEpisodeEntry(result map[string]any, videoID string, single bool) map[string]any {
