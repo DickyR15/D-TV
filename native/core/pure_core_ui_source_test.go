@@ -240,15 +240,21 @@ func TestHongguoJSNativeGuardAndCoverAlias(t *testing.T) {
 			t.Fatalf("%s must be allowed for hongguo-js cover: %v", action, err)
 		}
 	}
-	// The JS module replaced the built-in Hongguo provider for search,
-	// detail and playback: native actions for the hongguo identity fail
-	// closed, with no native fallback. Category actions carrying a drama
+	// The JS module replaced the built-in Hongguo provider for search
+	// and playback: native actions for the hongguo identity fail
+	// closed, except the detail/seasons stage-switch fallback (Chen
+	// 2026-12-25). Category actions carrying a drama
 	// identity are not the exact Dart catalog payload and stay rejected;
 	// the exact payloads are covered by the phase-16 gate test.
 	hongguoDrama := nativeDrama{ID: "hongguo:1234567890", Source: "hongguo"}
+	for _, action := range []string{"detail", "seasons"} {
+		if err := nativeAuthorizeInput(nativeInput{Action: action, Source: "hongguo", Drama: hongguoDrama}); err != nil {
+			t.Fatalf("native hongguo %s fallback must be allowed: %v", action, err)
+		}
+	}
 	for _, action := range []string{
-		"catalog", "cached", "cachedPreview", "categories", "detail",
-		"seasons", "metadata", "followCheck", "resolve", "preload",
+		"catalog", "cached", "cachedPreview", "categories",
+		"metadata", "followCheck", "resolve", "preload",
 		"prepareHandoff", "enqueueDownloads",
 		"sourceStatus", "sourceJob", "cancelSourceJob",
 		"recommendations", "cachedRecommendations", "suggestions",
@@ -322,9 +328,19 @@ func TestPureCoreModuleActionsPassNativeGateWithDartPayload(t *testing.T) {
 	if err := nativeAuthorizeInput(nativeInput{Action: "pureCoreSources"}); err != nil {
 		t.Fatalf("pureCoreSources rejected: %v", err)
 	}
+	// Detail/seasons native stage-switch fallback (Chen 2026-12-25)
+	// is authorized for an exact Hongguo drama identity.
+	for _, action := range []string{"detail", "seasons"} {
+		if err := nativeAuthorizeInput(nativeInput{
+			Action: action, Source: "hongguo",
+			Drama: nativeDrama{ID: "hongguo:1234567890", Source: "hongguo"},
+		}); err != nil {
+			t.Fatalf("native hongguo %s fallback rejected: %v", action, err)
+		}
+	}
 	// Retired native provider actions for Hongguo still fail closed.
 	for _, action := range []string{
-		"catalog", "categories", "detail", "seasons", "resolve",
+		"catalog", "categories", "resolve",
 		"preload", "prepareHandoff", "metadata", "followCheck",
 		"sourceStatus", "sourceJob", "cancelSourceJob",
 		"enqueueDownloads", "recommendations", "suggestions",

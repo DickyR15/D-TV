@@ -89,7 +89,7 @@ func nativeAuthorizeInput(input nativeInput) error {
 			return errNativeBuildSource
 		}
 	}
-	// The bundled JS module is the Hongguo source for search, detail and
+	// The bundled JS module is the Hongguo source for search and
 	// playback. Native provider actions for Hongguo are retired and must
 	// fail closed rather than serve as a fallback when the module is
 	// disabled or unconfigured. Cover cache reuse and playback of
@@ -97,9 +97,16 @@ func nativeAuthorizeInput(input nativeInput) error {
 	// the second native exception (after the official hot boards): it is
 	// served by the 1.0.7 native App landpage path because the JS module
 	// replays its whole cursor in a disposable VM on every chunk.
+	// Detail/seasons are the third exception (Chen 2026-12-25): the JS
+	// detail stage is rejected by the service (empty body, header
+	// rejection, HTTP 444) while registration/other stages succeed, so
+	// Dart switches stage to the native detail chain (V5, legacy once,
+	// SDK, official web) and native seasons. Search and playback stay
+	// on the JS module; this exception only reads episode/season lists
+	// for an exact Hongguo drama identity, validated below.
 	if hongguoNativeIdentity(input) {
 		switch input.Action {
-		case "cover", "prepareCover", "localPlayback":
+		case "cover", "prepareCover", "localPlayback", "detail", "seasons":
 			// Falls through to drama validation below.
 		case "catalog", "cached", "cachedPreview", "categories":
 			// Exact Dart catalog payloads only: source="hongguo", no

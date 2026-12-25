@@ -18,15 +18,30 @@ func TestNativeBuildAuthorization(t *testing.T) {
 			err := nativeAuthorizeInput(input)
 			actionAllowed := allowed
 			if source == sourceHongguo {
-				// The JS module replaced native Hongguo: only cover cache
-				// reuse and existing-download local playback remain native.
+				// The JS module replaced native Hongguo: cover cache
+				// reuse, existing-download local playback, and the
+				// detail/seasons stage-switch fallback (Chen
+				// 2026-12-25, JS detail rejected with empty body /
+				// HTTP 444) remain native. Search and playback stay
+				// on the JS module.
 				actionAllowed = allowed &&
-					(action == "cover" || action == "prepareCover" || action == "localPlayback")
+					(action == "cover" || action == "prepareCover" || action == "localPlayback" || action == "detail")
 			}
 			if (err == nil) != actionAllowed {
 				t.Fatalf("%s %s: allowed=%v, error=%v", action, source, actionAllowed, err)
 			}
 		}
+	}
+	// Hongguo detail/seasons native stage-switch fallback is authorized
+	// for an exact drama identity; native playback resolve stays retired.
+	if err := nativeAuthorizeInput(nativeInput{Action: "seasons", Drama: nativeDrama{ID: sourceHongguo + ":123", Source: sourceHongguo}}); err != nil {
+		t.Fatalf("hongguo native seasons fallback rejected: %v", err)
+	}
+	if err := nativeAuthorizeInput(nativeInput{Action: "detail", Drama: nativeDrama{ID: sourceHongguo + ":123", Source: sourceHongguo}}); err != nil {
+		t.Fatalf("hongguo native detail fallback rejected: %v", err)
+	}
+	if !errors.Is(nativeAuthorizeInput(nativeInput{Action: "resolve", Drama: nativeDrama{ID: sourceHongguo + ":123", Source: sourceHongguo}, Chapter: Chapter{ID: "episode-1", Source: sourceHongguo}}), errNativeBuildSource) {
+		t.Fatal("hongguo native resolve must stay retired")
 	}
 	if nativePrimarySource(sourceGuipian) || !retiredCatalogSource(sourceGuipian) {
 		t.Fatal("Guipian must be retired: no primary entry, formal retired error")
