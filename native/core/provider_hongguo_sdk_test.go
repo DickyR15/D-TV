@@ -421,6 +421,9 @@ func TestHongguoCooldownCascadesToRecoveryRoutes(t *testing.T) {
 		return sourceFixtureResponse(request, http.StatusNotFound, "unexpected request"), nil
 	})
 	d.hongguoSDKSession.recordPlaybackResult(openhongguo.ErrAnonymousLimited)
+	// Short cooldowns are waited out by foreground playback; a long one
+	// still cascades to recovery with the cooldown context preserved.
+	d.hongguoSDKSession.playbackPausedUntil = time.Now().Add(30 * time.Second)
 	task := Task{
 		DramaID: "hongguo:7710822671759461438",
 		Chapter: Chapter{VideoURL: "hongguo-cenc://7710822671759461439"},

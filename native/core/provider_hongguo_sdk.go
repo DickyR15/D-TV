@@ -183,6 +183,34 @@ func (session *hongguoSDKClientSession) recordPlaybackResult(err error) {
 	}
 }
 
+// Remaining empty-response cooldown, zero when expired. Foreground
+// playback waits this out (bounded) instead of failing on a cooldown a
+// preload just wrote; the empty response is intermittent and the same
+// request returned data on a later attempt on device.
+func (session *hongguoSDKClientSession) playbackCooldownRemaining() time.Duration {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	remaining := time.Until(session.playbackPausedUntil)
+	if remaining <= 0 {
+		return 0
+	}
+	return remaining
+}
+
+func waitHongguoCooldown(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (session *hongguoSDKClientSession) playbackCooldownError() error {
 	session.mu.Lock()
 	defer session.mu.Unlock()
@@ -951,27 +979,59 @@ func (downloader *Downloader) resolveHongguoSDKMedia(ctx context.Context, videoI
 	if err := downloader.hongguoSDKRegistrationCooldownError(); err != nil {
 		return providerMedia{}, err
 	}
-	if err := downloader.hongguoSDKSession.playbackCooldownError(); err != nil {
-		return providerMedia{}, err
-	}
 	client, err := downloader.hongguoSDKClient()
 	if err != nil {
 		return providerMedia{}, fmt.Errorf("紅果播放 SDK 初始化失敗：%w", err)
 	}
-	downloader.recordDiagnostic(diagnosticEvent{
-		Level: "info", Event: "hongguo.sdk_playback_request_start", Source: sourceHongguo,
-		Message: "caller=" + hongguoPlaybackRequestOrigin(ctx),
-	})
-	playback, err := client.ResolvePlayback(ctx, videoID, openhongguo.PlaybackOptions{})
-	if playback != nil && errors.Is(err, openhongguo.ErrDRMProtected) {
-		// The SDK returns a CENC-protected model together with this
-		// sentinel; the model is playable through the existing native
-		// CENC path (ContentKey -> providerMedia.CENCKey). Discarding it
-		// here dead-ended every encrypted episode as protected_media
-		// even though the playback endpoint returned data.
-		err = nil
+	// Empty playback responses are intermittent: on device the same
+	// request returned data after device-reset retries in one round and
+	// stayed empty in the next, while a preload-written cooldown then
+	// blocked the foreground tap without sending any request. Foreground
+	// playback therefore waits out a short cooldown and retries the SDK
+	// resolve a bounded number of times; preloads neither wait nor write
+	// the cooldown, so they cannot pollute the foreground attempt.
+	origin := hongguoPlaybackRequestOrigin(ctx)
+	foreground := origin != "preload" && origin != "background_catalog" && origin != "source_health_check"
+	maxAttempts := 1
+	if foreground {
+		maxAttempts = 3
 	}
-	downloader.hongguoSDKSession.recordPlaybackResult(err)
+	var playback *model.Playback
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if remaining := downloader.hongguoSDKSession.playbackCooldownRemaining(); remaining > 0 {
+			if !foreground || remaining > 15*time.Second {
+				return providerMedia{}, downloader.hongguoSDKSession.playbackCooldownError()
+			}
+			if err := waitHongguoCooldown(ctx, remaining); err != nil {
+				return providerMedia{}, err
+			}
+		}
+		downloader.recordDiagnostic(diagnosticEvent{
+			Level: "info", Event: "hongguo.sdk_playback_request_start", Source: sourceHongguo,
+			Message: fmt.Sprintf("caller=%s attempt=%d", origin, attempt+1),
+		})
+		playback, err = client.ResolvePlayback(ctx, videoID, openhongguo.PlaybackOptions{})
+		if playback != nil && errors.Is(err, openhongguo.ErrDRMProtected) {
+			// The SDK returns a CENC-protected model together with this
+			// sentinel; the model is playable through the existing native
+			// CENC path (ContentKey -> providerMedia.CENCKey). Discarding it
+			// here dead-ended every encrypted episode as protected_media
+			// even though the playback endpoint returned data.
+			err = nil
+		}
+		if err == nil || !errors.Is(err, openhongguo.ErrAnonymousLimited) {
+			break
+		}
+		if foreground {
+			downloader.hongguoSDKSession.recordPlaybackResult(err)
+		}
+		if attempt == maxAttempts-1 {
+			break
+		}
+	}
+	if err == nil || foreground {
+		downloader.hongguoSDKSession.recordPlaybackResult(err)
+	}
 	if errors.Is(err, openhongguo.ErrAnonymousLimited) {
 		downloader.recordDiagnostic(diagnosticEvent{
 			Level: "warn", Event: "hongguo.sdk_playback_soft_reject",
