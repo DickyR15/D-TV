@@ -211,7 +211,7 @@ func TestHongguoJSNativeGuardAndCoverAlias(t *testing.T) {
 	drama := nativeDrama{ID: "hongguo-js:1234567890", Source: "hongguo-js"}
 	for _, action := range []string{
 		"catalog", "cached", "cachedPreview", "categories", "detail",
-		"seasons", "metadata", "followCheck", "resolve", "preload",
+		"seasons", "metadata", "followCheck", "preload",
 		"prepareHandoff", "enqueueDownloads", "localPlayback",
 		"sourceStatus", "sourceJob", "cancelSourceJob",
 	} {
@@ -254,7 +254,7 @@ func TestHongguoJSNativeGuardAndCoverAlias(t *testing.T) {
 	}
 	for _, action := range []string{
 		"catalog", "cached", "cachedPreview", "categories",
-		"metadata", "followCheck", "resolve", "preload",
+		"metadata", "followCheck", "preload",
 		"prepareHandoff", "enqueueDownloads",
 		"sourceStatus", "sourceJob", "cancelSourceJob",
 		"recommendations", "cachedRecommendations", "suggestions",
@@ -269,6 +269,9 @@ func TestHongguoJSNativeGuardAndCoverAlias(t *testing.T) {
 		Action: "cast", Command: "play", Drama: hongguoDrama,
 	}); err == nil {
 		t.Fatal("native hongguo cast must be rejected")
+	}
+	if err := nativeAuthorizeInput(nativeInput{Action: "resolve", Drama: hongguoDrama, Chapter: Chapter{ID: "hongguo:1234567890:456", Source: "hongguo", VideoURL: "hongguo-cenc://456"}}); err != nil {
+		t.Fatalf("native hongguo resolve fallback must be allowed: %v", err)
 	}
 	// The four legacy hot boards are the one native exception: the
 	// official website ranking (exactly 100 rows). Detail/playback of
@@ -340,7 +343,7 @@ func TestPureCoreModuleActionsPassNativeGateWithDartPayload(t *testing.T) {
 	}
 	// Retired native provider actions for Hongguo still fail closed.
 	for _, action := range []string{
-		"catalog", "categories", "resolve",
+		"catalog", "categories",
 		"preload", "prepareHandoff", "metadata", "followCheck",
 		"sourceStatus", "sourceJob", "cancelSourceJob",
 		"enqueueDownloads", "recommendations", "suggestions",

@@ -102,12 +102,29 @@ func nativeAuthorizeInput(input nativeInput) error {
 	// rejection, HTTP 444) while registration/other stages succeed, so
 	// Dart switches stage to the native detail chain (V5, legacy once,
 	// SDK, official web) and native seasons. Search and playback stay
-	// on the JS module; this exception only reads episode/season lists
-	// for an exact Hongguo drama identity, validated below.
+	// on the JS module. Resolve joined the exception (Chen
+	// 2026-12-25): detail episodes load via the native SDK stage but
+	// JS play is rejected HTTP_444 at prepare, so Dart switches play
+	// stage to native resolve (SDK/native provider chain) for an
+	// exact Hongguo drama+chapter identity, validated below. Cast,
+	// downloads, preload and handoff actions stay fail-closed; Dart
+	// preload/handoff reach playback through this resolve action.
 	if hongguoNativeIdentity(input) {
 		switch input.Action {
 		case "cover", "prepareCover", "localPlayback", "detail", "seasons":
 			// Falls through to drama validation below.
+		case "resolve":
+			// Exact chapter identity only: canonical
+			// hongguo:<series>:<video> chapter with matching
+			// hongguo-cenc:// video URL, as Dart constructs it.
+			_, seriesID, valid := splitProviderDramaID(input.Drama.ID)
+			videoID := hongguoChapterVideoID(seriesID, input.Chapter)
+			if !valid || videoID == "" ||
+				input.Chapter.ID != providerChapterID(sourceHongguo, seriesID, videoID) ||
+				input.Chapter.VideoURL != "hongguo-cenc://"+videoID ||
+				canonicalProviderSource(input.Chapter.Source) != sourceHongguo {
+				return errNativeBuildSource
+			}
 		case "catalog", "cached", "cachedPreview", "categories":
 			// Exact Dart catalog payloads only: source="hongguo", no
 			// drama/chapter identity, and never a search query (native

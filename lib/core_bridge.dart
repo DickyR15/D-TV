@@ -1217,13 +1217,46 @@ class NativeRepository extends AppRepository {
     // plan (existing refresh/lower-quality recovery still applies).
     PlaybackPlan? lastPlan;
     for (var attempt = 0; attempt < 3; attempt++) {
-      final reply = await _pureInvoke('play', [
-        episode.playLine.isEmpty ? '官方直链' : episode.playLine,
-        '${seriesId}_${episode.id}',
-        [
-          {'seriesId': seriesId, 'quality': quality},
-        ],
-      ], readScope: readScope);
+      final Map<String, dynamic> reply;
+      try {
+        reply = await _pureInvoke('play', [
+          episode.playLine.isEmpty ? '官方直链' : episode.playLine,
+          '${seriesId}_${episode.id}',
+          [
+            {'seriesId': seriesId, 'quality': quality},
+          ],
+        ], readScope: readScope);
+      } on AppFailure catch (error) {
+        // JS play rejected like JS detail (EMPTY_RESPONSE, header
+        // rejection, HTTP_444 at prepare; Chen 2026-12-25 detail
+        // episodes loaded via native SDK while play failed HTTP_444).
+        // Switch stage once to native resolve (SDK/native provider
+        // chain) instead of repeating the JS request; the signing
+        // header allowlist stays fail-closed.
+        if (!_hongguoStageSwitch(error)) rethrow;
+        try {
+          return PlaybackPlan.fromJson(
+            await _call({
+              'action': 'resolve',
+              'drama': drama.toJson(),
+              'chapter': {
+                'id': '${drama.source}:$seriesId:${episode.id}',
+                'source': drama.source,
+                'title': episode.title,
+                'videoUrl': 'hongguo-cenc://${episode.id}',
+                'currentEpisode': episode.number,
+              },
+              'index': episode.number,
+              'quality': quality,
+              'stripAds': _stripAds,
+              'force': true,
+              'sequence': ++_playbackSequence,
+            }),
+          );
+        } on AppFailure catch (nativeError) {
+          throw AppFailure('${error.message}；原生播放階段失敗：${nativeError.message}');
+        }
+      }
       try {
         lastPlan = PureCoreAdapter.playbackPlan(reply);
       } on FormatException catch (error) {
