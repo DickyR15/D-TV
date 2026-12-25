@@ -440,7 +440,7 @@ jobs:
           echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
       - name: Cache pinned Android MPV JARs
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: build/media_kit_libs_android_video/v1.1.7
           key: mpv-android-v1.1.7-${{ hashFiles('scripts/prepare_android_mpv.py') }}
