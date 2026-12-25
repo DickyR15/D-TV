@@ -68,7 +68,31 @@ func dispatchManifestPlayback(ctx context.Context, task Task, backend manifestPl
 }
 
 func (d *Downloader) resolveHongguoManifestProvider(ctx context.Context, task Task) (providerMedia, error) {
-	return dispatchManifestPlayback(ctx, task, manifestPublicBackend{downloader: d}, func(message string) {
+	return d.resolveHongguoManifestProviderWithSDK(ctx, task, func(ctx context.Context, task Task) (providerMedia, error) {
+		return d.resolveHongguoMediaWithBackend(ctx, task, hongguoSDKPlaybackBackend{downloader: d})
+	})
+}
+
+// Chen 2026-12-25: JS play rejected (HTTP_444) switched stage to native
+// resolve, but the native stage stopped at module_missing with the SDK
+// never invoked, while the SDK detail stage had just loaded all 210
+// episodes. The native stage therefore continues to the SDK playback
+// backend when the JS module is missing, unavailable, or fails to
+// resolve; full-episode-unverified and VIP stops never fall through.
+func (d *Downloader) resolveHongguoManifestProviderWithSDK(ctx context.Context, task Task, sdk func(context.Context, Task) (providerMedia, error)) (providerMedia, error) {
+	media, err := dispatchManifestPlayback(ctx, task, manifestPublicBackend{downloader: d}, func(message string) {
 		d.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.manifest_resolve", Source: sourceHongguo, Message: message})
 	})
+	if err == nil {
+		return media, nil
+	}
+	if ctx.Err() != nil || errors.Is(err, errHongguoFullEpisodeUnverified) || task.Chapter.VIP {
+		return providerMedia{}, err
+	}
+	d.recordDiagnostic(diagnosticEvent{Level: "info", Event: "hongguo.manifest_resolve", Source: sourceHongguo, Message: "stage=sdk_fallback sdk_invoked=true"})
+	sdkMedia, sdkErr := sdk(ctx, task)
+	if sdkErr != nil {
+		return providerMedia{}, errors.Join(err, sdkErr)
+	}
+	return sdkMedia, nil
 }

@@ -1229,11 +1229,16 @@ class NativeRepository extends AppRepository {
       } on AppFailure catch (error) {
         // JS play rejected like JS detail (EMPTY_RESPONSE, header
         // rejection, HTTP_444 at prepare; Chen 2026-12-25 detail
-        // episodes loaded via native SDK while play failed HTTP_444).
-        // Switch stage once to native resolve (SDK/native provider
+        // episodes loaded via native SDK while play failed HTTP_444,
+        // and episode 1 surfaced a bare 播放解析失敗 with the JS error
+        // code swallowed). Any JS play failure except cancellation
+        // switches stage once to native resolve (SDK/native provider
         // chain) instead of repeating the JS request; the signing
         // header allowlist stays fail-closed.
-        if (!_hongguoStageSwitch(error)) rethrow;
+        if (error.message.contains('CANCELLED') ||
+            error.code.contains('CANCELLED')) {
+          rethrow;
+        }
         try {
           return PlaybackPlan.fromJson(
             await _call({

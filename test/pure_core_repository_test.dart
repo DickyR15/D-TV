@@ -24,6 +24,7 @@ class FakeBridge {
     this.headerNotApproved = false,
     this.http444 = false,
     this.play444 = false,
+    this.playBare = false,
   });
 
   final bool enabled;
@@ -38,6 +39,7 @@ class FakeBridge {
   bool headerNotApproved;
   bool http444;
   bool play444;
+  bool playBare;
   final calls = <Map<String, dynamic>>[];
 
   List<String> get actions =>
@@ -98,6 +100,9 @@ class FakeBridge {
             '片源 JS 非同步工作遭拒或執行失敗（HTTP_444）',
             code: 'pure_core_failed',
           );
+        }
+        if (playBare && input['customMethod'] == 'play') {
+          throw AppFailure('播放解析失敗', code: 'pure_core_failed');
         }
         if (http444 &&
             (input['customMethod'] == 'detail' ||
@@ -502,6 +507,15 @@ void main() {
       (call) => call['action'] == 'resolve',
     );
     expect((resolveCall['chapter'] as Map)['id'], 'hongguo:$seriesId:111');
+  });
+
+  test('JS play bare failure switches resolve to native', () async {
+    final bridge = FakeBridge(playBare: true);
+    final repo = repository(bridge);
+    final episode = Episode({'id': '111', 'currentEpisode': 1}, 1);
+    final plan = await repo.resolve(pureDrama, episode);
+    expect(plan.url, 'https://media.hongguoduanju.com/native.m3u8');
+    expect(bridge.actions, contains('resolve'));
   });
 
   test('seasons discovery rejection falls back to current season', () async {

@@ -1077,7 +1077,7 @@ func invokePureCoreModuleWithTransport(ctx context.Context, root, id, method str
 	return reply, nil
 }
 
-var pureCoreErrorCodePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
+var pureCoreErrorCodePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
 
 // scrubPureCoreReply recursively removes decryption keys from a module reply
 // so no nested shape can forward one to Dart or the player.
