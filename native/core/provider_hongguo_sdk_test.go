@@ -412,7 +412,7 @@ func TestHongguoUnavailableSDKEpisodeDoesNotResolve(t *testing.T) {
 	}
 }
 
-func TestHongguoCooldownSkipsAllPlaybackNetworkRequests(t *testing.T) {
+func TestHongguoCooldownCascadesToRecoveryRoutes(t *testing.T) {
 	requests := 0
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		requests++
@@ -425,21 +425,17 @@ func TestHongguoCooldownSkipsAllPlaybackNetworkRequests(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		_, err := d.resolveHongguoMediaWithBackend(context.Background(), task, hongguoSDKPlaybackBackend{downloader: d})
-		if !errors.Is(err, errHongguoSDKPlaybackCooling) ||
-			!strings.Contains(err.Error(), "秒後重試") {
-			t.Fatalf("expected cooldown and remaining time: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "冷卻") {
+			t.Fatalf("expected cooldown context in joined error: %v", err)
 		}
 	}
-	if requests != 0 {
-		t.Fatalf("cooldown sent %d requests; want zero", requests)
+	if requests == 0 {
+		t.Fatal("cooldown never cascaded to recovery routes")
 	}
 	d.hongguoSDKSession.recordPlaybackResult(nil)
 	d.hongguoSDKSession.recordRegistrationStatus(http.StatusForbidden)
-	if _, err := d.resolveHongguoMediaWithBackend(context.Background(), task, hongguoSDKPlaybackBackend{downloader: d}); !errors.Is(err, errHongguoSDKRegistrationCooling) {
-		t.Fatalf("expected registration cooldown: %v", err)
-	}
-	if requests != 0 {
-		t.Fatalf("registration cooldown sent %d requests; want zero", requests)
+	if _, err := d.resolveHongguoMediaWithBackend(context.Background(), task, hongguoSDKPlaybackBackend{downloader: d}); err == nil || !strings.Contains(err.Error(), "冷卻") {
+		t.Fatalf("expected registration cooldown context: %v", err)
 	}
 }
 

@@ -18,7 +18,7 @@ func TestHongguoTHLForegroundPlayback(t *testing.T) {
 	requests := 0
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		requests++
-		if request.Method != http.MethodPost || request.URL.Path != "/novel/player/multi_video_model/v1/" {
+		if request.Method != http.MethodPost || request.URL.Path != "/novel/player/multi_video_model/player/v1" {
 			t.Fatalf("unexpected playback route: %s %s", request.Method, request.URL.Path)
 		}
 		var payload map[string]any

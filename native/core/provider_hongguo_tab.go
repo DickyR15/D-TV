@@ -48,7 +48,7 @@ func (d *Downloader) resolveHongguoTabMedia(ctx context.Context, req hongguoPlay
 		return providerMedia{}, err
 	}
 	// Use the configured playback origin, not the legacy metadata origin.
-	endpoint := strings.TrimRight(d.providerCompatibilityPlaybackBaseURL(sourceHongguo, hongguoPlaybackBaseURL), "/") + "/novel/player/multi_video_model/v1/"
+	endpoint := strings.TrimRight(d.providerCompatibilityPlaybackBaseURL(sourceHongguo, hongguoPlaybackBaseURL), "/") + hongguoPlaybackPath
 	requestURL, headers, err := signHongguoPlaybackV5(endpoint, hongguoPlaybackQuery(deviceID, installID), body, time.Now())
 	if err != nil {
 		return providerMedia{}, err

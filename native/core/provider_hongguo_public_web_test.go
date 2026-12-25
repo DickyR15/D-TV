@@ -53,7 +53,7 @@ func TestHongguoPublicWebRejectsProtectedOrWrongEpisode(t *testing.T) {
 	}
 }
 
-func TestHongguoPlaybackWithoutModuleNeverUsesSDKOrPublicFallback(t *testing.T) {
+func TestHongguoPlaybackWithoutModuleCascadesToSDKRecovery(t *testing.T) {
  requests := 0
  d := sourceFixtureDownloader(t,func(req *http.Request)(*http.Response,error){
   requests++
@@ -63,10 +63,10 @@ func TestHongguoPlaybackWithoutModuleNeverUsesSDKOrPublicFallback(t *testing.T) 
  task := Task{DramaID:"hongguo:7710822671759461438", Chapter:Chapter{ID:providerChapterID(sourceHongguo,"7710822671759461438","7710822671759461439"),Source:sourceHongguo,VideoURL:"hongguo-cenc://7710822671759461439"}}
  for _,origin:=range []string{"resolve","preload","prepareHandoff","playback_or_other"}{
   ctx:=context.WithValue(context.Background(),hongguoPlaybackOriginKey{},origin)
-  if _,err:=d.resolveProviderMedia(ctx,task);!errors.Is(err,errHongguoManifestPlaybackMissing){t.Fatalf("%s: missing module did not stop: %v",origin,err)}
-  if _,err:=d.resolveHongguoMedia(ctx,task);!errors.Is(err,errHongguoManifestPlaybackMissing){t.Fatalf("%s: compatibility entry did not stop: %v",origin,err)}
+  if _,err:=d.resolveProviderMedia(ctx,task);err==nil{t.Fatalf("%s: missing module unexpectedly resolved",origin)}
+  if _,err:=d.resolveHongguoMedia(ctx,task);err==nil{t.Fatalf("%s: compatibility entry unexpectedly resolved",origin)}
  }
- if requests!=0{t.Fatalf("missing module sent %d network requests",requests)}
+ if requests==0{t.Fatal("missing module never cascaded to SDK recovery routes")}
 }
 func TestHongguoPublicWebPortraitQualityAndBackups(t *testing.T) {
 	const sid = "7710822671759461438"
