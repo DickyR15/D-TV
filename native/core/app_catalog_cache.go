@@ -309,7 +309,6 @@ func migrateNativeDrama(drama nativeDrama) nativeDrama {
 func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	source = canonicalProviderSource(source)
 	engine.mu.Lock()
-	defer engine.mu.Unlock()
 	items := append([]nativeDrama{}, engine.catalogs[source]...)
 	for index := range items {
 		items[index].Cover = repairLegacyCoverURL(items[index])
@@ -329,7 +328,7 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 		// shows on return. Once every card is proven the same
 		// rows are fresh again without waiting out the TTL.
 		Fresh: len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < nativeCatalogTTL &&
-			!catalogCountsIncomplete(source, items),
+			!(catalogCountsBlockFresh(source) && catalogCountsIncomplete(source, items)),
 		Warning: state.Warning,
 	}
 	if engine.catalogSaveError != nil {
@@ -337,6 +336,13 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 		result.saveError = engine.catalogSaveError
 		result.Fresh, result.HasMore = false, true
 	}
+	engine.mu.Unlock()
+	// 愛看 cached listing paints first; still-unknown counts
+	// keep proving in the background (restart-safe: a fresh
+	// cached catalog no longer triggers a listing re-read, so
+	// this kick is what restarts the heal). Dedup/negative
+	// cache inside the backfill prevent fetch storms.
+	engine.kickIkanbotCountBackfill(source, items)
 	return result
 }
 
@@ -367,7 +373,8 @@ func (engine *nativeEngine) nativeCachedPreview(source string) nativeCatalogResu
 		// after the full cache has been read.
 		HasMore: false,
 		Fresh: len(all) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() &&
-			age >= 0 && age < nativeCatalogTTL && !state.CountsIncomplete,
+			age >= 0 && age < nativeCatalogTTL &&
+			!(catalogCountsBlockFresh(source) && state.CountsIncomplete),
 		Warning: state.Warning,
 	}
 	if engine.catalogSaveError != nil {
@@ -805,7 +812,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	state.CountsIncomplete = catalogCountsIncomplete(baseSource, items)
 	if result.Warning == "" {
 		state.UpdatedAt = time.Now()
-		result.Fresh = !state.CountsIncomplete
+		result.Fresh = !(catalogCountsBlockFresh(baseSource) && state.CountsIncomplete)
 	}
 	engine.catalogStates[source] = state
 	// Remote-listing sources keep 全部 as the site home aggregate

@@ -445,3 +445,58 @@ func TestSaveCatalogCacheIncompleteCountsNotFresh(t *testing.T) {
 		t.Fatal("non-backfill catalog lost freshness over unknown count")
 	}
 }
+
+// Native-catalog chain (Chen ppnix device 51969048544): catalog
+// card with unknown count -> opened detail proves N ->
+// saveDetailMetadata writes N into the stored catalog rows ->
+// returning to the catalog and a later page-1 refresh whose
+// fresh row again states no count must both keep N (the merge
+// must never resurrect episodes=0 over a proven count). The
+// single-source ppnix grid is the WebView catalog, healed
+// Dart-side; this locks the native/全部站源 half of the chain.
+func TestPPNixDetailProvenCountSurvivesCatalogRefresh(t *testing.T) {
+	catalogCountCache.Delete(catalogCountKey(sourcePPNix, "tv/51969048544"))
+	catalogCountNegative.Delete(catalogCountKey(sourcePPNix, "tv/51969048544"))
+	engine := &nativeEngine{
+		directory:     t.TempDir(),
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	card := nativeDrama{
+		ID:     providerDramaID(sourcePPNix, "tv/51969048544"),
+		Source: sourcePPNix, SourceID: "tv/51969048544",
+		Title: "測試劇集", Category: "電視劇",
+	}
+	first := nativeCatalogResult{Page: 1, Items: []nativeDrama{card}}
+	if err := engine.saveCatalogCache(sourcePPNix, &first); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.nativeCached(sourcePPNix).Items[0].Episodes; got != 0 {
+		t.Fatalf("unknown catalog count = %d, want 0", got)
+	}
+	// The opened detail proves 30 episodes under the same
+	// native identity (tv/<id>).
+	detail := card
+	detail.Episodes = 30
+	detail.EpisodesVerified = true
+	rememberDetailEpisodeCount(sourcePPNix, "tv/51969048544",
+		Drama{TotalEpisode: 30}, make([]Chapter, 30))
+	if err := engine.saveDetailMetadata(detail); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.nativeCached(sourcePPNix).Items[0].Episodes; got != 30 {
+		t.Fatalf("return-to-catalog episodes = %d, want 30", got)
+	}
+	// Switch away and back with a page-1 refresh whose fresh
+	// site row again states no count: the proven count stays.
+	refresh := nativeCatalogResult{Page: 1, Items: []nativeDrama{card}}
+	if err := engine.saveCatalogCache(sourcePPNix, &refresh); err != nil {
+		t.Fatal(err)
+	}
+	if got := refresh.Items[0].Episodes; got != 30 {
+		t.Fatalf("refreshed catalog episodes = %d, want 30", got)
+	}
+	if got := engine.nativeCached(sourcePPNix).Items[0].Episodes; got != 30 {
+		t.Fatalf("cached catalog episodes after refresh = %d, want 30", got)
+	}
+}

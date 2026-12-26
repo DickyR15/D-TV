@@ -362,17 +362,33 @@ func (d *Downloader) fetchHanxiaoquanCatalogPage(ctx context.Context, page int, 
 	if err != nil {
 		return nil, false, err
 	}
-	items := dedupeHanxiaoquanCards(parseHanxiaoquanCardsWithCategory(body, category, d.providerBaseURL(sourceHanxiaoquan)))
-	if len(items) == 0 {
+	rawItems := parseHanxiaoquanCardsWithCategory(body, category, d.providerBaseURL(sourceHanxiaoquan))
+	if len(rawItems) == 0 {
+		if page > 1 {
+			// Load-more is only requested when the site pager
+			// proved a next page exists （韓國動漫 page 1 pager:
+			// 下一页 /hxq/4-2.html), so a next page parsing to
+			// zero cards is a shape/wall failure, not the end
+			// of the catalog. Surface it as a retryable error
+			// instead of silently declaring no more works
+			// (Chen device 51969048544: 韓國動漫無法載入更多）.
+			return nil, false, fmt.Errorf(
+				"韓小圈第 %d 頁沒有作品卡片，請重試", page)
+		}
 		return []Drama{}, false, nil
 	}
+	items := dedupeHanxiaoquanCards(rawItems)
 	d.enrichHanxiaoquanCounts(ctx, items)
 	// Second pass with detail fingerprints proven by the count
 	// backfill: translation-variant twins （熱烈的告別/炙熱的告別）
 	// collapse here; any still unproven heal on the re-read
 	// once the background tail lands their fingerprints.
 	items = dedupeHanxiaoquanCards(items)
-	pageCount := hanxiaoquanPageCount(body, category, page, len(items))
+	// Judge the pager fallback by the site's raw card count,
+	// never the deduped count: duplicate collapse must not
+	// shrink a full page below the page size and declare the
+	// end while the site still lists more works.
+	pageCount := hanxiaoquanPageCount(body, category, page, len(rawItems))
 	return items, page < pageCount, nil
 }
 
@@ -783,31 +799,101 @@ type hanxiaoquanFingerprintEntry struct {
 
 const hanxiaoquanFingerprintTTL = 6 * time.Hour
 
+// hanxiaoquanPlaceholderNames are site filler values for
+// cast/director fields, never people （未知/内详/暂无 on legacy
+// 韓國動漫 details). Normalized (traditional) forms.
+var hanxiaoquanPlaceholderNames = map[string]bool{
+	"未知": true, "內詳": true, "暫無": true, "無": true,
+	"不詳": true, "沒有": true, "待定": true, "佚名": true,
+}
+
+// hanxiaoquanGenericIntroPrefixes are placeholder intros the
+// site stamps on works with no real synopsis. Normalized
+// (traditional) forms; an intro that is only such a prefix
+// (plus short boilerplate) is not identity.
+var hanxiaoquanGenericIntroPrefixes = []string{
+	"暫無簡介", "暫無劇情介紹", "暫無劇情", "沒有簡介",
+	"無簡介", "暫無內容", "敬請期待", "暫無", "未知", "內詳",
+}
+
+// hanxiaoquanFingerprintNames extracts the real people named
+// by one 主演/導演 tag, dropping placeholder filler.
+func hanxiaoquanFingerprintNames(tag string, labels ...string) []string {
+	value := strings.TrimSpace(tag)
+	matched := false
+	for _, label := range labels {
+		if strings.HasPrefix(value, label) {
+			value = strings.TrimSpace(strings.TrimPrefix(value, label))
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return nil
+	}
+	value = strings.TrimLeft(value, "：: ")
+	parts := strings.FieldsFunc(value, func(r rune) bool {
+		switch r {
+		case '/', '／', '、', ',', '，', ';', '；', '|', ' ', '\t':
+			return true
+		}
+		return false
+	})
+	var names []string
+	seen := map[string]bool{}
+	for _, part := range parts {
+		name := normalizeBangumiPosterExactTitle(part)
+		if name == "" || hanxiaoquanPlaceholderNames[name] || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names
+}
+
 // hanxiaoquanDetailFingerprint folds a detail row into its
-// identity fingerprint. A bare count or a one-line intro is
-// not identity: at least a substantial intro or a cast tag
-// must be present, so two different works with empty metadata
-// never share a fingerprint.
+// identity fingerprint. Only strong identity counts: a
+// substantial non-placeholder intro, or at least two real
+// cast names, plus the episode count. Weak legacy metadata
+// is shared by whole categories — 韓國動漫 works routinely
+// carry 暂无简介 + 导演/主演 未知 + 1 episode, and the old
+// gate (any cast/director tag sufficed) minted the identical
+// fingerprint "|導演未知|1" for every such work, collapsing
+// a whole load-more page and dropping every distinct page-2
+// identity in the cross-page merge (Chen device 51969048544:
+// 韓國動漫無法載入更多）. A director name alone never proves
+// identity either; it only rides along once the intro or
+// cast already does.
 func hanxiaoquanDetailFingerprint(detail Drama, episodes int) string {
 	intro := normalizeBangumiPosterExactTitle(
 		firstNonEmpty(detail.Intro, detail.Desc))
-	var castTags []string
-	for _, tag := range detail.Tags {
-		tag = strings.TrimSpace(tag)
-		if strings.HasPrefix(tag, "主演") || strings.HasPrefix(tag, "导演") ||
-			strings.HasPrefix(tag, "導演") {
-			castTags = append(castTags,
-				normalizeBangumiPosterExactTitle(tag))
-		}
+	substantiveIntro := intro
+	for _, prefix := range hanxiaoquanGenericIntroPrefixes {
+		substantiveIntro = strings.TrimPrefix(substantiveIntro, prefix)
 	}
-	if len([]rune(intro)) < 20 && len(castTags) == 0 {
+	introStrong := len([]rune(substantiveIntro)) >= 20
+
+	var castNames, directorNames []string
+	for _, tag := range detail.Tags {
+		castNames = append(castNames,
+			hanxiaoquanFingerprintNames(tag, "主演")...)
+		directorNames = append(directorNames,
+			hanxiaoquanFingerprintNames(tag, "导演", "導演")...)
+	}
+	if !introStrong && len(castNames) < 2 {
 		return ""
 	}
-	if len([]rune(intro)) > 200 {
-		intro = string([]rune(intro)[:200])
+	// Keep enough of the intro that a shared promo prefix
+	// cannot make two different synopses collide.
+	if runes := []rune(intro); len(runes) > 600 {
+		intro = string(runes[:600])
 	}
-	sort.Strings(castTags)
-	return intro + "|" + strings.Join(castTags, "|") +
+	sort.Strings(castNames)
+	sort.Strings(directorNames)
+	return intro +
+		"|主演" + strings.Join(castNames, "/") +
+		"|導演" + strings.Join(directorNames, "/") +
 		"|" + strconv.Itoa(episodes)
 }
 

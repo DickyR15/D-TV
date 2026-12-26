@@ -2420,8 +2420,7 @@ List<VerificationCard> verificationBindSharedCovers(
       // — is the one proven image and stays. Unknown capture
       // provenance (no address recorded) keeps the old drop.
       final captureSrc = card.coverDataSrc.trim();
-      if (captureSrc.isEmpty ||
-          identity(captureSrc) == identity(original)) {
+      if (captureSrc.isEmpty || identity(captureSrc) == identity(original)) {
         return '';
       }
     }
@@ -2657,6 +2656,74 @@ VerificationCard verificationCardWithEpisodeBadge(
   );
 }
 
+/// Catalog card healed from an episode count a detail page
+/// already proved this session (ppnix/5lxtv, Chen device
+/// 51969048544: ppnix 集數進詳情退出仍不顯示）. The adopted
+/// count used to live only in the _openDetail write-back onto
+/// the current _cards list: switching source away and back
+/// (the catalog view state is keyed per source and rebuilt),
+/// switching category, or any re-extraction replaced the cards
+/// with fresh site rows whose duration states no count, and
+/// the badge vanished even though DetailScreen had published
+/// the proven count. The grid therefore re-applies the proven
+/// count at build time from CatalogUpdates, which outlives the
+/// catalog view on the shared repository. Both identities are
+/// consulted: the WebView card id (`ppnix:tw/tv/8945.html`,
+/// `5lxtv:videos/<slug>`) that the WebView detail publishes
+/// under, and the core/native id (`ppnix:tv/8945`,
+/// `5lxtv:<slug>`) that a native-catalog detail （全部站源） and
+/// the Go count cache/saveDetailMetadata key on — the same
+/// work under two shapes must heal either grid. Upgrade-only:
+/// a proven count never downgrades the card's own known count,
+/// and a single proven episode badges only a ppnix card whose
+/// duration states no count/runtime (a proven 電影）, never a
+/// 5lxtv runtime badge. Other verification sources (Jable
+/// included) return the card untouched.
+VerificationCard verificationCardWithProvenEpisodeCount(
+  HumanVerificationConfig config,
+  VerificationCard card,
+  CatalogUpdates updates,
+) {
+  if (config.sourceId != 'ppnix' && config.sourceId != '5lxtv') {
+    return card;
+  }
+  final drama = verificationCardDrama(config, card);
+  var proven = updates.current(drama).episodes;
+  final coreId = verificationCoreDetailId(config.sourceId, drama.sourceId);
+  if (coreId.isNotEmpty && coreId != drama.sourceId) {
+    final coreProven = updates
+        .current(
+          Drama(
+            id: '${config.sourceId}:$coreId',
+            source: config.sourceId,
+            sourceId: coreId,
+            title: drama.title,
+          ),
+        )
+        .episodes;
+    if (coreProven > proven) proven = coreProven;
+  }
+  if (proven <= drama.episodes) return card;
+  if (proven == 1) {
+    if (config.sourceId != 'ppnix' ||
+        verificationRemarkEpisodeCount(card.duration) > 0 ||
+        card.duration.contains(':')) {
+      return card;
+    }
+    return VerificationCard(
+      card.title,
+      card.url,
+      card.cover,
+      duration: '共1集',
+      coverCandidates: card.coverCandidates,
+      episodes: card.episodes,
+      coverData: card.coverData,
+      coverDataSrc: card.coverDataSrc,
+    );
+  }
+  return verificationCardWithEpisodeBadge(card, proven);
+}
+
 /// huaduys aggregate listing for a main category. The site's
 /// category page `/vodtype/<slug>.html` is a section page (the
 /// latest 40 works of EACH subcategory, no pager — verified
@@ -2790,9 +2857,7 @@ String verificationNextPageUrl(
       final paged = uri
           .replace(path: '/find/${fields.join('-')}.html', query: '')
           .toString();
-      return paged.endsWith('?')
-          ? paged.substring(0, paged.length - 1)
-          : paged;
+      return paged.endsWith('?') ? paged.substring(0, paged.length - 1) : paged;
     }
     return uri
         .replace(path: '/${gimyai.group(1)}/${fields.join('-')}.html')
@@ -2854,8 +2919,7 @@ String verificationNextPageUrl(
   final ppnixSearch = RegExp(
     r'^(/tw/search/[^-]*-)[^-]*(-[^-]*\.html)$',
   ).firstMatch(uri.path);
-  if (ppnixSearch != null &&
-      uri.host.toLowerCase().endsWith('ppnix.com')) {
+  if (ppnixSearch != null && uri.host.toLowerCase().endsWith('ppnix.com')) {
     return uri
         .replace(
           path:
@@ -3804,8 +3868,9 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
     // refused every /tags/ harvest row, so the panel could
     // never upgrade a seed subcategory to its real slug
     // and picks fell back to name search (wrong works).
-    final match = RegExp(r'^/(?:tags|categories|category|genres)/([^/]+)/$')
-        .firstMatch(path);
+    final match = RegExp(
+      r'^/(?:tags|categories|category|genres)/([^/]+)/$',
+    ).firstMatch(path);
     return match != null && int.tryParse(match.group(1)!) == null;
   }
   if (config.sourceId == 'getav') {
@@ -5886,9 +5951,7 @@ bool verificationServerButtonAdShaped({
 /// click cycle can never wander onto unrelated controls again.
 /// Ad-shaped candidates are always rejected.
 /// DOM order is preserved; duplicates collapse by identity.
-List<VerificationServerButton> verificationServerButtons(
-  List<dynamic> rows,
-) {
+List<VerificationServerButton> verificationServerButtons(List<dynamic> rows) {
   final seen = <String>{};
   final out = <VerificationServerButton>[];
   for (final row in rows) {
@@ -6806,8 +6869,7 @@ Map<String, String> verificationPlaybackHeaders({
   return {
     'Referer': referer,
     'User-Agent': userAgent,
-    if (sourceId != 'jable' && origin.isNotEmpty)
-      'Origin': origin,
+    if (sourceId != 'jable' && origin.isNotEmpty) 'Origin': origin,
   };
 }
 
@@ -8422,10 +8484,7 @@ List<String> verificationStreamsInHtml(String html) {
 /// `credentials: 'omit'` and reports which mode answered. The
 /// result carries counts/length/status for diagnosis; Dart logs
 /// host/status/counts only, never the full URL or cookies.
-String verificationFetchParseScript(
-  String embedUrl, {
-  int abortAfterMs = 0,
-}) {
+String verificationFetchParseScript(String embedUrl, {int abortAfterMs = 0}) {
   final encoded = jsonEncode(embedUrl);
   return '''
 (() => {
@@ -12365,8 +12424,7 @@ String _gimyEpisodeKey(String label) {
       caseSensitive: false,
     ).firstMatch(compact);
     if (number != null) {
-      final digits =
-          number.group(1) ?? number.group(2) ?? number.group(3)!;
+      final digits = number.group(1) ?? number.group(2) ?? number.group(3)!;
       final key = '${int.parse(digits)}';
       for (final suffix in const [
         '上',
@@ -12399,20 +12457,47 @@ bool _gimyVersionOnlyLabel(String label) {
   final compact = label.replaceAll(' ', '');
   if (compact.isEmpty) return true;
   if (_gimyIsDateKey(_gimyEpisodeKey(compact))) return false;
-  var trimmed = compact
-      .toLowerCase()
-      .replaceAll(
-        RegExp(
-          r'(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd|v[0-9]+$',
-        ),
-        '',
-      );
+  var trimmed = compact.toLowerCase().replaceAll(
+    RegExp(
+      r'(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd|v[0-9]+$',
+    ),
+    '',
+  );
   for (final word in const [
-    'tc', 'sc', '中字', '字幕', '國語', '国语', '粵語', '粤语',
-    '英語', '英语', '英文', '日語', '日语', '韓語', '韩语',
-    '台語', '台语', '雙語', '双语', '原聲', '原声', '配音',
-    '正片', '全集', '高清', '超清', '藍光', '蓝光', '標清', '标清',
-    '完整版', '完結版', '完结版', '版',
+    'tc',
+    'sc',
+    '中字',
+    '字幕',
+    '國語',
+    '国语',
+    '粵語',
+    '粤语',
+    '英語',
+    '英语',
+    '英文',
+    '日語',
+    '日语',
+    '韓語',
+    '韩语',
+    '台語',
+    '台语',
+    '雙語',
+    '双语',
+    '原聲',
+    '原声',
+    '配音',
+    '正片',
+    '全集',
+    '高清',
+    '超清',
+    '藍光',
+    '蓝光',
+    '標清',
+    '标清',
+    '完整版',
+    '完結版',
+    '完结版',
+    '版',
   ]) {
     trimmed = trimmed.replaceAll(word, '');
   }
@@ -12429,8 +12514,7 @@ int _gimyEpisodeNumber(String label) {
     caseSensitive: false,
   ).firstMatch(label.replaceAll(' ', ''));
   if (match == null) return 0;
-  return int.tryParse(match.group(1) ?? match.group(2) ?? match.group(3)!) ??
-      0;
+  return int.tryParse(match.group(1) ?? match.group(2) ?? match.group(3)!) ?? 0;
 }
 
 /// Site type id -> chip category, mirroring gimyTypeParent.
@@ -12661,7 +12745,8 @@ VerificationWebDetail? verificationGimyaiWebDetail(
           lines.add((
             label: rawLine.label,
             suspect: false,
-            episodes: <({String label, String url, String key, int sid, int nid})>[],
+            episodes:
+                <({String label, String url, String key, int sid, int nid})>[],
           ));
           suspectAll[episode.sid] = true;
           return lines.length - 1;
@@ -12728,8 +12813,7 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       versionFilm ||
       (ordered.every((line) => line.episodes.length == 1) &&
           ordered.every(
-            (line) =>
-                line.episodes.single.nid == primary.episodes.single.nid,
+            (line) => line.episodes.single.nid == primary.episodes.single.nid,
           ) &&
           !_gimyIsDateKey(primary.episodes.single.key));
   final entries =
@@ -12850,17 +12934,16 @@ VerificationWebDetail? verificationGimyaiWebDetail(
         if (aDate != bDate) return aDate ? -1 : 1;
         return a.key.compareTo(b.key);
       });
-    } else if (entryList.isNotEmpty &&
-        entryList.every((e) => e.number > 0)) {
+    } else if (entryList.isNotEmpty && entryList.every((e) => e.number > 0)) {
       // Union extras belong at their episode number, not
       // appended after the finale; Dart sort is not stable,
       // so tie-break on the original order.
-      final decorated = [
-        for (var i = 0; i < entryList.length; i++) (i, entryList[i]),
-      ]..sort((a, b) {
-        final byNumber = a.$2.number.compareTo(b.$2.number);
-        return byNumber != 0 ? byNumber : a.$1.compareTo(b.$1);
-      });
+      final decorated =
+          [for (var i = 0; i < entryList.length; i++) (i, entryList[i])]
+            ..sort((a, b) {
+              final byNumber = a.$2.number.compareTo(b.$2.number);
+              return byNumber != 0 ? byNumber : a.$1.compareTo(b.$1);
+            });
       entryList
         ..clear()
         ..addAll([for (final item in decorated) item.$2]);
@@ -13130,8 +13213,9 @@ VerificationWebDetail? verificationHuangguoWebDetail(
   Drama fallback,
 ) {
   if (data['challenge'] == true) return null;
-  final idMatch = RegExp(r'^(?:(series|video)/)?([^/\s]+)/?$')
-      .firstMatch(fallback.sourceId.trim());
+  final idMatch = RegExp(
+    r'^(?:(series|video)/)?([^/\s]+)/?$',
+  ).firstMatch(fallback.sourceId.trim());
   if (idMatch == null) return null;
   final kind = idMatch.group(1) ?? 'series';
   final code = idMatch.group(2)!;
@@ -13168,8 +13252,9 @@ VerificationWebDetail? verificationHuangguoWebDetail(
     // page is not an episode of itself.
     if (kind == 'video' && match.group(1) == code) continue;
     final label = _gimyClean(raw['label']);
-    final numberMatch = RegExp(r'第\s*0*([0-9]{1,4})\s*(?:集|话|話|期)')
-        .firstMatch(label);
+    final numberMatch = RegExp(
+      r'第\s*0*([0-9]{1,4})\s*(?:集|话|話|期)',
+    ).firstMatch(label);
     entries.add((
       label: label,
       url: 'https://huangguo.video/video/${match.group(1)}',
@@ -13400,8 +13485,9 @@ List<DramaSeason> verificationGimyaiWebSeasons(
 String verificationCoreDetailId(String source, String sourceId) {
   final path = sourceId.trim().replaceFirst(RegExp(r'^/+'), '');
   if (source == 'ppnix') {
-    final match = RegExp(r'^(?:tw/)?((?:movie|tv)/\d+)\.html$')
-        .firstMatch(path);
+    final match = RegExp(
+      r'^(?:tw/)?((?:movie|tv)/\d+)\.html$',
+    ).firstMatch(path);
     if (match != null) return match.group(1)!;
     if (RegExp(r'^(?:movie|tv)/\d+$').hasMatch(path)) return path;
     return '';
@@ -13412,8 +13498,9 @@ String verificationCoreDetailId(String source, String sourceId) {
     // slug silently produced no core id, so the detail never
     // asked the core and stayed at one episode (Chen
     // 2026-12-24). Mirrors the Go lxtvIDPattern bound.
-    final match = RegExp(r'^(?:videos/)?([A-Za-z0-9][A-Za-z0-9_-]{0,159})/?$')
-        .firstMatch(path);
+    final match = RegExp(
+      r'^(?:videos/)?([A-Za-z0-9][A-Za-z0-9_-]{0,159})/?$',
+    ).firstMatch(path);
     if (match != null) return match.group(1)!;
     return '';
   }
@@ -13494,10 +13581,9 @@ const verificationCoreDetailTimeout = Duration(seconds: 14);
 /// spell the same work differently often enough that raw
 /// containment rejected bound episodes.
 bool verificationTitlesMatch(String a, String b) {
-  String normalize(String value) =>
-      uiTraditional(value)
-          .toLowerCase()
-          .replaceAll(RegExp(r'[\s《〈「『》〉」』【】\[\]()（）:：·・\-—_|｜/]'), '');
+  String normalize(String value) => uiTraditional(
+    value,
+  ).toLowerCase().replaceAll(RegExp(r'[\s《〈「『》〉」』【】\[\]()（）:：·・\-—_|｜/]'), '');
   final left = normalize(a);
   final right = normalize(b);
   if (left.isEmpty || right.isEmpty) return true;
@@ -14282,6 +14368,16 @@ class _HumanVerificationCatalogViewState
   String _preferredPageShape = '';
   final _gridScroll = ScrollController();
 
+  // ppnix/5lxtv: a detail page publishing its proven episode
+  // count must repaint the grid badges on return, even when
+  // the _openDetail write-back had nothing to upgrade (the
+  // count was proven under the core/native identity). Scoped
+  // to those two sources; every other verification catalog
+  // (Jable included) keeps its exact previous rebuild paths.
+  void _provenCountChanged() {
+    if (mounted) setState(() {});
+  }
+
   /// First page to load: the play-mode detail address only when it
   /// is on the source host; a foreign/ad address never loads.
   String get _initialLoadUrl {
@@ -14368,6 +14464,9 @@ class _HumanVerificationCatalogViewState
       // no WebView, timers or controller hooks ever start.
       _status = '目前版本不包含此片源';
       return;
+    }
+    if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
+      widget.repository.catalogUpdates.addListener(_provenCountChanged);
     }
     _gridScroll.addListener(() {
       if (!_gridScroll.hasClients || _loadingMore || _busy || !_hasMore) {
@@ -14610,6 +14709,9 @@ class _HumanVerificationCatalogViewState
     _capturedStreamBound = false;
 
     _capturedEmbedLines.clear();
+    if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
+      widget.repository.catalogUpdates.removeListener(_provenCountChanged);
+    }
     _loadTimer?.cancel();
     _verifyPoll?.cancel();
     _pointerFocus.dispose();
@@ -14788,10 +14890,7 @@ class _HumanVerificationCatalogViewState
         _ => _pointer.translate(0, step),
       };
       setState(() {
-        _pointer = Offset(
-          next.dx.clamp(0.01, 0.99),
-          next.dy.clamp(0.01, 0.99),
-        );
+        _pointer = Offset(next.dx.clamp(0.01, 0.99), next.dy.clamp(0.01, 0.99));
         if (grabbed) _grabMoved = true;
       });
       if (grabbed) unawaited(_dragAtPointer(size, 'move'));
@@ -15536,9 +15635,7 @@ class _HumanVerificationCatalogViewState
           : pollDelayMs;
       await Future<void>.delayed(
         Duration(
-          milliseconds: pollDelayMs < remainingMs
-              ? pollDelayMs
-              : remainingMs,
+          milliseconds: pollDelayMs < remainingMs ? pollDelayMs : remainingMs,
         ),
       );
       if (deadlineMs > 0 && elapsedMs() >= deadlineMs) break;
@@ -15977,9 +16074,7 @@ class _HumanVerificationCatalogViewState
           }
         }
         if (!followed && _xoPanelPick == null) {
-          for (final (_, options) in verificationXoPanelGroups(
-            _filterGroups,
-          )) {
+          for (final (_, options) in verificationXoPanelGroups(_filterGroups)) {
             for (final option in options) {
               if (option.name == _selectedCategory &&
                   verificationListingKey(option.url) ==
@@ -17201,10 +17296,7 @@ class _HumanVerificationCatalogViewState
     // 1–2-work / zero-work result is a real search outcome,
     // not a sparse category to reject against the catalog
     // already on screen.
-    final isSearchListing = verificationIsSearchListingUrl(
-      widget.config,
-      url,
-    );
+    final isSearchListing = verificationIsSearchListingUrl(widget.config, url);
     var searchMatchedPolls = 0;
     var searchSignature = '';
     var searchStablePolls = 0;
@@ -18436,9 +18528,7 @@ class _HumanVerificationCatalogViewState
       final data = await _extract(
         _extractStreamJs,
         timeout: Duration(
-          milliseconds: verificationNavigateEmbedJsTimeoutMs(
-            widget.sourceId,
-          ),
+          milliseconds: verificationNavigateEmbedJsTimeoutMs(widget.sourceId),
         ),
       );
       final pageUrl = '${data?['url'] ?? ''}';
@@ -18620,8 +18710,7 @@ class _HumanVerificationCatalogViewState
     );
     await _loadUrl(
       _catalogBaseUrl.isNotEmpty ? _catalogBaseUrl : widget.config.url,
-      timeout:
-          verificationResolveLoadCapMs(widget.sourceId, 'catalog') != null
+      timeout: verificationResolveLoadCapMs(widget.sourceId, 'catalog') != null
           ? const Duration(seconds: 8)
           : null,
     );
@@ -18742,8 +18831,7 @@ class _HumanVerificationCatalogViewState
     } catch (_) {}
     Future<void> loadResolveUrl(String url) => _loadUrl(
       verificationMirrorRewriteUrl(widget.config, _activeSeedUrl, url),
-      timeout:
-          verificationResolveLoadCapMs(widget.sourceId, 'detail') != null
+      timeout: verificationResolveLoadCapMs(widget.sourceId, 'detail') != null
           ? const Duration(seconds: 8)
           : null,
     );
@@ -19269,9 +19357,7 @@ class _HumanVerificationCatalogViewState
                 detailPlayClicks++;
                 var clickResult = 'error';
                 try {
-                  final raw = await _runJs(
-                    verificationEmbedPlayClickScript,
-                  );
+                  final raw = await _runJs(verificationEmbedPlayClickScript);
                   clickResult = '${raw ?? ''}'.replaceAll('"', '');
                 } catch (_) {}
                 _logResolve(
@@ -21675,9 +21761,23 @@ class _HumanVerificationCatalogViewState
                                         final card = _cards[index];
                                         return DramaTile(
                                           key: ValueKey(card.url),
+                                          // A count a detail page
+                                          // already proved heals the
+                                          // card at build time, so
+                                          // re-extraction (category
+                                          // switch, source switch
+                                          // away/back rebuilding this
+                                          // view) cannot drop the
+                                          // badge back to unknown
+                                          // (ppnix/5lxtv; other
+                                          // sources pass through).
                                           drama: verificationCardDrama(
                                             widget.config,
-                                            card,
+                                            verificationCardWithProvenEpisodeCount(
+                                              widget.config,
+                                              card,
+                                              widget.repository.catalogUpdates,
+                                            ),
                                           ),
                                           repository: widget.repository,
                                           subtitle: widget.config.name,

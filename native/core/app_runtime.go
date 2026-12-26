@@ -260,7 +260,13 @@ type nativeEngine struct {
 	sourceRecords            map[string]nativeSourceRecord
 	sourceCatalogMu          sync.Mutex
 	sourceCatalogs           map[string]chan struct{}
-	detailCache              map[string]nativeDetailCacheEntry
+	// 愛看 next-page prefetch (provider_ikanbot_speed.go):
+	// one advisory background fetch at a time, cancelled by
+	// any foreground 愛看 catalog/search request.
+	ikanbotPrefetchMu     sync.Mutex
+	ikanbotPrefetchKey    string
+	ikanbotPrefetchCancel context.CancelFunc
+	detailCache           map[string]nativeDetailCacheEntry
 	// Set by deleteAllData before the data directory is wiped. Later
 	// dispatches fail closed so nothing recreates data before the process
 	// exits; a delete retry stays allowed.
@@ -949,6 +955,11 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	page := max(1, input.Page)
 	query := strings.TrimSpace(input.Query)
+	if source == sourceIkanBot && !isIkanbotPrefetch(ctx) {
+		// Foreground 愛看 request takes the catalog lock /
+		// host back from any advisory next-page prefetch.
+		engine.cancelIkanbotPrefetch()
+	}
 	duoduoSort := ""
 	if source == sourceDuoduo && query == "" {
 		duoduoSort = strings.TrimSpace(input.Sort)
@@ -1036,6 +1047,20 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	if query == "" && page == 1 && !input.Force && !bypassUnsortedDuoduoCache {
 		if cached := engine.nativeCached(cacheKey); cached.Fresh {
+			if source == sourceIkanBot && cached.HasMore {
+				engine.scheduleIkanbotPrefetch(category, cached.Page+1)
+			}
+			return cached, nil
+		}
+	}
+	// 愛看 load-more cache serve: the next page prefetched in
+	// the background (or loaded earlier this TTL) is already
+	// merged into the cached catalog, so load-more returns it
+	// instantly instead of re-fetching the page. The UI merges
+	// by id and continues from result.Page+1.
+	if source == sourceIkanBot && query == "" && page > 1 && !input.Force {
+		if cached := engine.nativeCached(cacheKey); cached.Fresh &&
+			cached.Page >= page && len(cached.Items) > 0 {
 			return cached, nil
 		}
 	}
@@ -1358,6 +1383,10 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	if hongguoWebsiteErr != nil {
 		return result, hongguoWebsiteErr
+	}
+	if source == sourceIkanBot && query == "" && result.HasMore &&
+		result.Warning == "" && !isIkanbotPrefetch(ctx) {
+		engine.scheduleIkanbotPrefetch(category, result.Page+1)
 	}
 	return result, nil
 }

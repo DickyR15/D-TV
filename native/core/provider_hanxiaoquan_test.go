@@ -1,6 +1,9 @@
 package core
 
 import (
+	"context"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -257,5 +260,132 @@ func TestHanxiaoquanDedupeDetailFingerprint(t *testing.T) {
 	want := []string{"990011", "990013", "990014"}
 	if strings.Join(ids, ",") != strings.Join(want, ",") {
 		t.Fatalf("kept ids = %v, want %v", ids, want)
+	}
+}
+
+// 韓小圈「韓國動漫」無法載入更多 (Chen device 51969048544):
+// the category is only two pages (live 2026-12-27 page 1:
+// 29 cards, pager 首页/上一页 4-0/下一页 4-2/尾页 4.html),
+// and its legacy works carry weak detail metadata — placeholder
+// intro, 导演/主演 未知, one episode. A fingerprint built from
+// that shape alone ("|导演未知|1") is identical for every such
+// work, so the post-enrich dedupe collapsed a whole page and
+// the cross-page merge dropped every distinct page-2 identity.
+// Weak metadata must never fingerprint; page 2 must append its
+// distinct works.
+func TestHanxiaoquanAnimeLoadMoreWeakMetadataKeepsDistinctWorks(t *testing.T) {
+	weak := Drama{
+		Intro: "暂无简介",
+		Tags:  []string{"导演 未知"},
+	}
+	if got := hanxiaoquanDetailFingerprint(weak, 1); got != "" {
+		t.Fatalf("weak detail fingerprint = %q, want empty", got)
+	}
+	if got := hanxiaoquanDetailFingerprint(Drama{
+		Tags: []string{"导演 内详", "主演：甲演員"},
+	}, 12); got != "" {
+		t.Fatalf("director-placeholder/single-cast fingerprint = %q, want empty", got)
+	}
+	// Two real cast names with the same count stay a usable
+	// identity even without an intro (translation twin shape).
+	castOnly := Drama{Tags: []string{"主演：甲演員/乙演員"}}
+	if got := hanxiaoquanDetailFingerprint(castOnly, 12); got == "" {
+		t.Fatal("two-real-cast fingerprint empty, want proven identity")
+	}
+
+	card := func(id, title string) string {
+		return fmt.Sprintf(
+			`<a href="/hanxiaoquan/%s.html" title="%s" class="module-item-pic">`+
+				`<img data-src="https://img.example.com/upload/vod/%s.jpg"></a>`+
+				`<div class="module-item-text">2026-12-20</div>`, id, title, id)
+	}
+	page1 := card("987101", "甲動漫") + card("987102", "乙動漫") +
+		card("987103", "丙動漫") +
+		`<a href="/hxq/4.html">首页</a><a href="/hxq/4-0.html">上一页</a>` +
+		`<a href="/hxq/4-2.html">下一页</a><a href="/hxq/4.html">尾页</a>`
+	page2 := card("987201", "丁動漫") + card("987202", "戊動漫") +
+		card("987203", "己動漫") + card("987204", "庚動漫") +
+		`<a href="/hxq/4.html">首页</a><a href="/hxq/4.html">上一页</a>` +
+		`<a href="/hxq/4-2.html">尾页</a>`
+	for _, id := range []string{
+		"987101", "987102", "987103",
+		"987201", "987202", "987203", "987204",
+	} {
+		defer hanxiaoquanDetailFingerprints.Delete(id)
+	}
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Path {
+		case "/hxq/4.html":
+			return sourceFixtureResponse(request, http.StatusOK, page1), nil
+		case "/hxq/4-2.html":
+			return sourceFixtureResponse(request, http.StatusOK, page2), nil
+		default:
+			id := strings.TrimSuffix(
+				strings.TrimPrefix(request.URL.Path, "/hanxiaoquan/"), ".html")
+			body := `<h1 class="page-title">動漫</h1>` +
+				`<span class="video-info-itemtitle">剧情</span>` +
+				`<div class="video-info-item">暂无简介</div>` +
+				`<span class="video-info-itemtitle">导演</span>` +
+				`<div class="video-info-item">未知</div>` +
+				`<span class="video-info-itemtitle">主演</span>` +
+				`<div class="video-info-item">未知</div>` +
+				`<div id="playlist1"><a title="第01集" href="/play/` +
+				id + `-1-1.html">1</a></div>`
+			return sourceFixtureResponse(request, http.StatusOK, body), nil
+		}
+	})
+
+	first, more, err := d.fetchHanxiaoquanCatalogPage(
+		context.Background(), 1, "4", "")
+	if err != nil || len(first) != 3 || !more {
+		t.Fatalf("anime page1 = %d items more=%v err=%v, want 3/true/nil",
+			len(first), more, err)
+	}
+	second, more, err := d.fetchHanxiaoquanCatalogPage(
+		context.Background(), 2, "4", "")
+	if err != nil || len(second) != 4 || more {
+		t.Fatalf("anime page2 = %d items more=%v err=%v, want 4/false/nil",
+			len(second), more, err)
+	}
+	seen := map[string]bool{}
+	for _, item := range first {
+		seen[item.SourceID] = true
+	}
+	distinctNew := 0
+	for _, item := range second {
+		if !seen[item.SourceID] {
+			distinctNew++
+		}
+	}
+	if distinctNew != 4 {
+		t.Fatalf("page2 distinct new identities = %d, want 4", distinctNew)
+	}
+	rows := make([]nativeDrama, 0, len(first))
+	for _, item := range first {
+		rows = append(rows, nativeNormalize(item))
+	}
+	secondRows := make([]nativeDrama, 0, len(second))
+	for _, item := range second {
+		secondRows = append(secondRows, nativeNormalize(item))
+	}
+	if merged := mergeNativeCatalog(rows, secondRows); len(merged) != 7 {
+		t.Fatalf("merged anime catalog = %d rows, want 7 distinct works",
+			len(merged))
+	}
+}
+
+// A pager-proven next page that parses to zero cards is a
+// shape failure, not the end of the catalog: it must surface
+// as a retryable error instead of silently declaring no more.
+func TestHanxiaoquanEmptyNextPageIsFormalError(t *testing.T) {
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		return sourceFixtureResponse(request, http.StatusOK,
+			`<html><body>请稍候</body></html>`), nil
+	})
+	items, more, err := d.fetchHanxiaoquanCatalogPage(
+		context.Background(), 2, "4", "")
+	if err == nil || len(items) != 0 || more {
+		t.Fatalf("empty page2 = %d items more=%v err=%v, want formal error",
+			len(items), more, err)
 	}
 }

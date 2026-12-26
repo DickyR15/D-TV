@@ -334,19 +334,25 @@ func (d *Downloader) fetchIkanbotCatalogQuery(ctx context.Context,page int,categ
 	// Cards carry no count: bounded detail backfill (movie cards
 	// already 1; a detail with chapters but display count 0 is a
 	// movie whose language choices are not episodes).
-	enrichCatalogEpisodeCounts(ctx,sourceIkanBot,items,func(itemCtx context.Context,sourceID string)(int,error){
-		detail,chapters,err:=d.fetchIkanbotDetail(itemCtx,sourceID)
-		if err!=nil{return 0,err}
-		if count:=nunuyyDramaEpisodeCount(detail);count>0{return count,nil}
-		if len(chapters)>0{return 1,nil}
-		return 0,nil
-	})
+	enrichCatalogEpisodeCounts(ctx,sourceIkanBot,items,d.ikanbotDetailEpisodeCount)
 	if strings.TrimSpace(query)!=""{return items,false,nil}
 	maxPage:=page
 	re:=regexp.MustCompile("-p-([0-9]+)\\.html")
 	for _,m:=range re.FindAllStringSubmatch(body,-1){if len(m)>1{if n,e:=strconv.Atoi(m[1]);e==nil&&n>maxPage&&n<100000{maxPage=n}}}
 	more:=maxPage>page||len(items)>=ikanbotPageSize
 	return items,more,nil
+}
+// ikanbotDetailEpisodeCount proves a card's episode count from
+// its detail: the stated total, or 1 for a movie whose chapters
+// are language choices (display count 0). Shared by the catalog
+// backfill and the cached-catalog background heal; a failure
+// keeps the count unknown, never fabricated.
+func (d *Downloader) ikanbotDetailEpisodeCount(ctx context.Context,sourceID string)(int,error){
+	detail,chapters,err:=d.fetchIkanbotDetail(ctx,sourceID)
+	if err!=nil{return 0,err}
+	if count:=nunuyyDramaEpisodeCount(detail);count>0{return count,nil}
+	if len(chapters)>0{return 1,nil}
+	return 0,nil
 }
 func ikanbotInput(root *htmlnet.Node,id string)string{
 	for _,n:=range providerHTMLNodes(root,func(n *htmlnet.Node)bool{return n.Type==htmlnet.ElementNode&&n.Data=="input"&&providerHTMLAttr(n,"id")==id}){return strings.TrimSpace(providerHTMLAttr(n,"value"))}

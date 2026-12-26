@@ -179,6 +179,34 @@ const (
 // still complete a page inside the budget.
 var catalogCountForegroundBudget = 1200 * time.Millisecond
 
+// catalogCountBudgetFor is the per-source foreground wait.
+// 愛看機器人 (Chen device 51969048544, 2026-12-27: 載入更多/
+// 切分類再優化): zero — the catalog/load-more paints as soon
+// as its own listing arrives, counts proven by the background
+// tail land in the count cache + persisted rows and heal the
+// cards on the next cached read (switch away and back), never
+// holding the listing. Cached counts still apply synchronously
+// before dispatch, so a warm page keeps its badges at paint.
+func catalogCountBudgetFor(source string) time.Duration {
+	if canonicalProviderSource(source) == sourceIkanBot {
+		return 0
+	}
+	return catalogCountForegroundBudget
+}
+
+// catalogCountWorkersFor bounds the backfill pool per source.
+// 愛看 cards state no count at all, so a full 36-card page is
+// 36 detail proofs (page + lines API each); 12 workers finish
+// the background tail sooner for the switch-back heal while
+// the per-item limit, negative cache and host backoff still
+// bound the load. Other sources keep the shared pool size.
+func catalogCountWorkersFor(source string) int {
+	if canonicalProviderSource(source) == sourceIkanBot {
+		return 12
+	}
+	return catalogCountWorkers
+}
+
 // catalogCountInFlight marks detail backfills already running
 // (foreground or background tail) so a re-read of a not-fresh
 // catalog never spawns a duplicate pool for the same works.
@@ -246,6 +274,21 @@ func catalogCountBackfillSource(source string) bool {
 		return true
 	}
 	return false
+}
+
+// catalogCountsBlockFresh reports whether still-unknown counts
+// keep a cached catalog not-fresh (forcing a listing re-read to
+// heal badges). 愛看機器人 is exempt (Chen 51969048544): its
+// listing freshness is the catalog TTL alone, so switching
+// category back paints the cached listing instantly with no
+// network re-read; counts heal from the count cache on every
+// cached read and the background tail / cached-read kick keeps
+// proving the rest. Other backfill sources keep the not-fresh
+// heal round-trip.
+func catalogCountsBlockFresh(source string) bool {
+	base, _, _ := strings.Cut(source, "|")
+	return catalogCountBackfillSource(source) &&
+		canonicalProviderSource(base) != sourceIkanBot
 }
 
 // catalogCountsIncomplete reports whether a backfill source's
@@ -467,7 +510,7 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 	results := make(chan countResult, len(pendingIndexes))
 	jobs := make(chan int)
 	var group sync.WaitGroup
-	workers := catalogCountWorkers
+	workers := catalogCountWorkersFor(source)
 	if workers > len(pendingIndexes) {
 		workers = len(pendingIndexes)
 	}
@@ -520,7 +563,14 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 			persistProvenCatalogCounts(source)
 		}()
 	}
-	budget := time.NewTimer(catalogCountForegroundBudget)
+	foregroundBudget := catalogCountBudgetFor(source)
+	if foregroundBudget <= 0 {
+		// Non-blocking source （愛看）: listing paints now, the
+		// tail proves counts into cache/persisted rows.
+		finishBackground()
+		return
+	}
+	budget := time.NewTimer(foregroundBudget)
 	defer budget.Stop()
 	remaining := len(pendingIndexes)
 	for remaining > 0 {
