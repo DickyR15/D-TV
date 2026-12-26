@@ -123,20 +123,20 @@ void main() {
       expect(SourceSite.isAvailable('cloudfront'), isFalse);
       expect(store.allowsSource('cloudfront'), isTrue);
       await updater.update(SourceSite.knownValues);
-      // 啟動順序跟著傳入的 knownValues（registry 序），不是顯示排序。
-      expect(repository.starts, [
-        'hongguo:update',
-        'hanxiaoquan:update',
-        'duoduo:update',
-        'ikanbot:update',
-        'fourkvm:update',
-        'kkys:update',
-        'xykk:update',
-        'nunuyy:update',
-        'ppnix:update',
-        'gimyai:update',
-        'maple:update',
-      ]);
+      // 啟動順序跟著傳入的 knownValues（registry 序），不是顯示排序；
+      // 退役源被排除（一般版與全片源版都成立）。
+      expect(
+        repository.starts,
+        SourceSite.knownValues
+            .map((source) => source.id)
+            .toSet()
+            .where(
+              (id) =>
+                  SourceSite.isAvailable(id) && store.allowsSource(id),
+            )
+            .map((id) => '$id:update')
+            .toList(),
+      );
       expect(updater.error('hongguo'), contains('合成片源啟動失敗'));
       for (final source in store.sources.where(
         (source) => source.id != 'hongguo',

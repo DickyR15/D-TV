@@ -210,18 +210,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       final firstAdvanced = tester.widget<Focus>(
-        find.byKey(const ValueKey('source-row-focus-huangju')),
+        find.byKey(const ValueKey('source-row-focus-5lxtv')),
       );
       expect(firstAdvanced.focusNode!.hasPrimaryFocus, isTrue);
       final firstRow = tester.widget<AnimatedContainer>(
         find.descendant(
-          of: find.byKey(const ValueKey('reorderable-source-huangju')),
+          of: find.byKey(const ValueKey('reorderable-source-5lxtv')),
           matching: find.byType(AnimatedContainer),
         ),
       );
       expect(firstRow.decoration, isA<BoxDecoration>());
       expect((firstRow.decoration as BoxDecoration).border, isNotNull);
-      expect(find.textContaining('目前焦點：劇果'), findsOneWidget);
+      expect(find.textContaining('目前焦點：5lxtv'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
@@ -332,23 +332,24 @@ void main() {
       // This test covers the password gate and the first advanced switch.
       // The complete source registry and all source permissions are covered by
       // source_switches_test.dart; do not assert lazy ListView children here.
-      final huangjuSwitch = find.byKey(
-        const ValueKey('source-switch-huangju'),
+      // 預設排序第一個進階片源是數字開頭的 7MMTV。
+      final firstSwitch = find.byKey(
+        const ValueKey('source-switch-7mmtv'),
       );
-      await tester.ensureVisible(huangjuSwitch);
+      await tester.ensureVisible(firstSwitch);
       await tester.pumpAndSettle();
-      expect(huangjuSwitch, findsOneWidget);
-      expect(store.sourceEnabled('huangju'), isFalse);
+      expect(firstSwitch, findsOneWidget);
+      expect(store.sourceEnabled('7mmtv'), isFalse);
 
-      await tester.tap(huangjuSwitch);
+      await tester.tap(firstSwitch);
       await tester.pumpAndSettle();
-      expect(store.sourceEnabled('huangju'), isTrue);
+      expect(store.sourceEnabled('7mmtv'), isTrue);
 
       await tester.pumpWidget(const MaterialApp(home: Text('已離開片源管理')));
       await tester.pumpAndSettle();
       expect(store.advancedSourcesUnlocked, isFalse);
       await expectLater(
-        store.setSourceEnabled('huangju', false),
+        store.setSourceEnabled('7mmtv', false),
         throwsStateError,
       );
     },
@@ -486,7 +487,9 @@ void main() {
           matching: find.byType(Scrollable),
         )
         .first;
-    for (final source in SourceSite.restrictedValues) {
+    for (final source in sortedByDefaultSourceOrder(
+      SourceSite.restrictedValues,
+    )) {
       final title = find.text(source.name);
       final badge = find.byKey(ValueKey('restricted-badge-${source.id}'));
       // The lazy sliver may not build a far-off row yet. Scroll by a bounded
