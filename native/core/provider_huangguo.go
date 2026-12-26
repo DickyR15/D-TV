@@ -1035,6 +1035,11 @@ func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
 		// Episode count only when the card itself states a
 		// total （共N集/全N集/更新至N集）; a bare 第N集 is an
 		// episode label, never a total.
+		if category == "video" {
+			// A video/ card is a single work (detail is one chapter);
+			// series/ cards keep unknown until the card states a total.
+			drama.TotalEpisode, drama.EpisodeCount = 1, 1
+		}
 		if count := huangguoCardEpisodeTotal(cleanText(block)); count > 0 {
 			drama.TotalEpisode, drama.EpisodeCount = count, count
 			if drama.Remark == "" {

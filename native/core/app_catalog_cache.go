@@ -591,6 +591,7 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	}
 	if fresh.Episodes == 0 {
 		fresh.Episodes = previous.Episodes
+		fresh.EpisodesVerified = fresh.EpisodesVerified || previous.EpisodesVerified
 	}
 	if fresh.VIP == nil {
 		fresh.VIP = previous.VIP

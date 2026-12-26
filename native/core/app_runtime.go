@@ -427,6 +427,7 @@ func nativeNormalize(drama Drama) nativeDrama {
 	if value, err := strconv.Atoi(nativeText(drama.Duration)); err == nil && value > 0 && value <= 604800 {
 		durationSec = value
 	}
+	episodes, badge := resolveCatalogEpisodeBadge(source, nativeDramaCategory(drama), drama.Remark, drama.Badge, episodes)
 	onlineDate := providerReleaseDate(drama.OnlineDate)
 	if onlineDate == "" {
 		onlineDate = strings.TrimSpace(drama.OnlineDate)
@@ -440,7 +441,7 @@ func nativeNormalize(drama Drama) nativeDrama {
 		EpisodesVerified: drama.EpisodesVerified || episodes > 0,
 		Category:         nativeDramaCategory(drama), VIP: drama.VIP,
 		Heat: drama.Heat, Views: drama.Views, Score: strings.TrimSpace(drama.Score), OnlineDate: onlineDate,
-		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge, DurationSec: durationSec}
+		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: badge, DurationSec: durationSec}
 }
 
 func nativeDramaCategory(drama Drama) string {

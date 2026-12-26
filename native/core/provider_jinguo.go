@@ -306,9 +306,8 @@ func jinguoDramaFromMap(row map[string]any, site string) (Drama, error) {
 	if filmType := strings.ToUpper(mapString(row, "filmType")); filmType != "" {
 		vip := filmType != "FREE"
 		drama.VIP = &vip
-		if vip {
-			drama.Badge = "VIP"
-		}
+		// No Badge="VIP": the gold VIP label already shows and the
+		// badge slot masked the episode count (Chen 2026-12-26).
 	}
 	if episodes > 0 {
 		drama.Remark = fmt.Sprintf("全%d集", episodes)

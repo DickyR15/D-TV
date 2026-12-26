@@ -40,7 +40,7 @@ class _SeriesFixtureRepository extends FixtureRepository {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('Ikanbot movie merge clears stale episode count metadata', () {
+  test('Ikanbot movie merge folds stale track count to one work', () {
     const cached = Drama(
       id: 'ikanbot:movie-1',
       source: 'ikanbot',
@@ -56,8 +56,9 @@ void main() {
       category: '電影',
     );
     final merged = cached.merge(fresh);
-    expect(merged.episodes, 0);
-    expect(merged.episodesVerified, isFalse);
+    // 31 was selectable tracks, not episodes: one movie work.
+    expect(merged.episodes, 1);
+    expect(merged.episodesVerified, isTrue);
   });
 
   testWidgets(

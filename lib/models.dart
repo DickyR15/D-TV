@@ -1410,12 +1410,12 @@ class Drama {
       // Older cached Ikanbot movie records may contain the number of
       // selectable tracks as an episode count. Clear that stale TV metadata.
       episodes: freshIsIkanbotMovie
-          ? 0
+          ? 1
           : fresh.episodes > 0
           ? fresh.episodes
           : episodes,
       episodesVerified: freshIsIkanbotMovie
-          ? false
+          ? true
           : episodesVerified ||
                 fresh.episodesVerified ||
                 (fresh.episodes > 0 && fresh.source != 'hongguo'),

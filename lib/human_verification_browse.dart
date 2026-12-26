@@ -2586,7 +2586,10 @@ Drama verificationCardDrama(
             // 黃果影片 series cards badge 更新至N集 (harvested
             // into duration); a card without a count must not
             // fabricate 共1集 either.
-            config.sourceId == 'huangguo-video')
+            config.sourceId == 'huangguo-video' ||
+            // huaduys carries series （動漫/AI短劇）; a card with no
+            // harvested count must not fabricate 共1集 either.
+            config.sourceId == 'huaduys')
       ? 0
       : 1;
   return Drama(
@@ -9732,6 +9735,14 @@ const _extractCardsJs = r"""
     if (/(^|\.)huangguo\.video$/i.test(location.hostname)) {
       const badge = clean(box.textContent).match(
         /(?:更新至|更新到|共|全)\s*0*\d+\s*(?:集|话|話|期)/);
+      if (badge) duration = clean(badge[0]);
+    }
+    // huaduys (MacCMS) series cards badge 更新至N集/全N集 in the
+    // card text; harvesting only a runtime left multi-episode
+    // works reading as single (Chen 2026-12-26 audit).
+    if (/(^|\.)huaduys\.(org|vip|com)$/i.test(location.hostname)) {
+      const badge = clean(box.textContent).match(
+        /(?:更新至|更新到|共|全)\s*第?\s*\d{1,4}\s*(?:集|话|話|期)|\d{1,4}\s*集全/);
       if (badge) duration = clean(badge[0]);
     }
     // ppnix poster anchor badges 「2026 8 / 30」 (year, current

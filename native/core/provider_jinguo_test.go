@@ -136,7 +136,7 @@ func TestJinguoCatalogPagingSearchAndTags(t *testing.T) {
 		!strings.HasSuffix(fmt.Sprint(page[0].Cover), "/covers/1.png") {
 		t.Fatalf("free row parsed incorrectly: %+v", page[0])
 	}
-	if page[1].VIP == nil || !*page[1].VIP || page[1].Badge != "VIP" {
+	if page[1].VIP == nil || !*page[1].VIP || page[1].Badge != "" {
 		t.Fatalf("VIP row not labelled: %+v", page[1])
 	}
 	page, more, err = downloader.fetchJinguoCatalogPage(ctx, 2, "", "")

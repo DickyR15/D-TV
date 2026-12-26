@@ -261,6 +261,9 @@ func TestProviderCatalogRankingsUseProviderCatalogPages(t *testing.T) {
 			switch request.URL.Path {
 			case "/":
 				return sourceFixtureResponse(request, http.StatusOK, `<a href="/index.php/vod/type/id/9.html">帝果分类</a>`), nil
+			case "/index.php/vod/play/id/456/sid/1/nid/1.html":
+				// Episode-badge detail backfill (Chen 2026-12-26).
+				return sourceFixtureResponse(request, http.StatusOK, `<main class="video-box"><div class="video-info"><h1>帝果榜一</h1></div></main>`), nil
 			case "/index.php/vod/type/id/9/page/1.html":
 				return sourceFixtureResponse(request, http.StatusOK, `<main class="lists"><a class="video-item" href="/index.php/vod/play/id/456/sid/1/nid/1.html"><span class="video-title">帝果榜一</span></a></main>`), nil
 			default:

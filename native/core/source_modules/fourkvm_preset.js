@@ -77,6 +77,13 @@ function cardFromBlock(block, categoryName) {
     extract("([0-9]\\.[0-9])</span>", block);
   var intro = extract("<p class=\"text-gray-400 text-xs[^\"]*\"[^>]*>([\\s\\S]*?)</p>", block);
   var source = href.replace(/^ch/, "");
+  // Card status text states the count （更新至206集/全22集/35集全）;
+  // 正片 is a single work. Unknown stays 0, never fabricated.
+  var statusText = block.replace(/<[^>]*>/g, " ");
+  var countMatch = /(?:更新至|更新到|全|共)\s*第?\s*(\d{1,4})\s*[集話话期]/.exec(statusText) ||
+    /(\d{1,4})\s*集全/.exec(statusText);
+  var totalEpisode = countMatch ? parseInt(countMatch[1], 10) || 0
+    : (statusText.indexOf("正片") >= 0 ? 1 : 0);
   return {
     id: host.dramaId(href),
     source: host.source,
@@ -87,7 +94,7 @@ function cardFromBlock(block, categoryName) {
     intro: intro,
     score: score,
     onlineDate: year,
-    totalEpisode: 0,
+    totalEpisode: totalEpisode,
     badge: source ? "4k" : "",
     categoryName: categoryName || "",
     // The site marks VIP titles with a badge span on the card (verified

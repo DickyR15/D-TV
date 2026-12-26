@@ -254,7 +254,7 @@ func ikanbotParseCards(root *htmlnet.Node,pageURL,category string)[]Drama{
 			cover = coverCandidates[0]
 		}
 		seen[id]=true
-		out=append(out,Drama{ID:providerDramaID(sourceIkanBot,id),Source:sourceIkanBot,SourceID:id,Title:truncate(title,512),Name:truncate(title,512),Cover:cover,CoverURL:cover,CoverCandidates:append([]string(nil),coverCandidates[1:]...),ChannelName:"愛看機器人",CategoryName:ikanbotCategoryKind(category)})
+		kind:=ikanbotCategoryKind(category);episodes:=0;if kind=="電影"{episodes=1};out=append(out,Drama{ID:providerDramaID(sourceIkanBot,id),Source:sourceIkanBot,SourceID:id,Title:truncate(title,512),Name:truncate(title,512),Cover:cover,CoverURL:cover,CoverCandidates:append([]string(nil),coverCandidates[1:]...),ChannelName:"愛看機器人",CategoryName:kind,TotalEpisode:episodes,EpisodeCount:episodes})
 		if len(out)>=500{break}
 	}
 	return out
@@ -316,8 +316,19 @@ func (d *Downloader) fetchIkanbotCatalogPage(ctx context.Context,page int,catego
 		path="/search?q="+url.QueryEscape(strings.TrimSpace(query));if page>1{return []Drama{},false,nil}
 	}else{path,err=ikanbotCategoryPath(page,category);if err!=nil{return nil,false,err}}
 	doc,body,final,err:=fetchIkanbotPage(ctx,d,ikanbotBaseURL+path,ikanbotBaseURL+"/");if err!=nil{return nil,false,fmt.Errorf("愛看機器人目錄讀取失敗：%w",err)}
-	if strings.TrimSpace(query)!=""{return ikanbotParseSearch(doc,final),false,nil}
-	items:=ikanbotParseCards(doc,final,category)
+	var items []Drama
+	if strings.TrimSpace(query)!=""{items=ikanbotParseSearch(doc,final)}else{items=ikanbotParseCards(doc,final,category)}
+	// Cards carry no count: bounded detail backfill (movie cards
+	// already 1; a detail with chapters but display count 0 is a
+	// movie whose language choices are not episodes).
+	enrichCatalogEpisodeCounts(ctx,sourceIkanBot,items,func(itemCtx context.Context,sourceID string)(int,error){
+		detail,chapters,err:=d.fetchIkanbotDetail(itemCtx,sourceID)
+		if err!=nil{return 0,err}
+		if count:=nunuyyDramaEpisodeCount(detail);count>0{return count,nil}
+		if len(chapters)>0{return 1,nil}
+		return 0,nil
+	})
+	if strings.TrimSpace(query)!=""{return items,false,nil}
 	maxPage:=page
 	re:=regexp.MustCompile("-p-([0-9]+)\\.html")
 	for _,m:=range re.FindAllStringSubmatch(body,-1){if len(m)>1{if n,e:=strconv.Atoi(m[1]);e==nil&&n>maxPage&&n<100000{maxPage=n}}}

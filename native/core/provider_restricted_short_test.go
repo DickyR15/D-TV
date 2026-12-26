@@ -234,8 +234,9 @@ func TestHuangguoVideoCardEpisodesTagsVIP(t *testing.T) {
 	if !strings.Contains(joined, "都市") || !strings.Contains(joined, "甜寵") {
 		t.Fatalf("card tags = %v", items[0].Tags)
 	}
-	if items[1].EpisodeCount != nil && items[1].EpisodeCount != 0 && items[1].EpisodeCount != "" {
-		t.Fatalf("bare 第N集 must not become a total: %#v", items[1].EpisodeCount)
+	// A video/ card is a single work: 共1集, never the bare 第3集 label.
+	if items[1].EpisodeCount != 1 {
+		t.Fatalf("video card count = %#v, want 1", items[1].EpisodeCount)
 	}
 	episodes := parseHuangguoVideoEpisodes(
 		`<article class="video-card"><a href="/video/ep1/">第1集</a></article>
