@@ -1558,6 +1558,15 @@ class _DetailScreenState extends State<DetailScreen> {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
+                  if (drama.originalTitle.isNotEmpty &&
+                      drama.originalTitle != drama.title)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '站方名稱：${uiTraditional(drama.originalTitle)}',
+                        style: TextStyle(color: colors.onSurfaceVariant),
+                      ),
+                    ),
                   const SizedBox(height: 10),
                   Text(
                     meta.join(' · '),

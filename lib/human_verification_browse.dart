@@ -2604,11 +2604,19 @@ Drama verificationCardDrama(
             config.sourceId == 'huaduys')
       ? 0
       : 1;
+  // Known alias titles display under the canonical name
+  // （訊號2 -> 信號2） with the site name kept for traceability;
+  // a tv/ detail path proves the TV category for 訊號 alone.
+  final correctedTitle = knownTitleCorrection(
+    card.title,
+    category: sourceId.startsWith('tv/') ? '電視劇' : '',
+  );
   return Drama(
     id: '${config.sourceId}:$sourceId',
     source: config.sourceId,
     sourceId: sourceId,
-    title: card.title,
+    title: correctedTitle.isNotEmpty ? correctedTitle : card.title,
+    originalTitle: correctedTitle.isNotEmpty ? card.title : '',
     cover: card.cover,
     coverCandidates: card.coverCandidates,
     coverData: card.coverData,

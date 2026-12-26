@@ -360,7 +360,7 @@ func (d *Downloader) fetchHanxiaoquanCatalogPage(ctx context.Context, page int, 
 	if err != nil {
 		return nil, false, err
 	}
-	items := parseHanxiaoquanCardsWithCategory(body, category, d.providerBaseURL(sourceHanxiaoquan))
+	items := dedupeHanxiaoquanCards(parseHanxiaoquanCardsWithCategory(body, category, d.providerBaseURL(sourceHanxiaoquan)))
 	if len(items) == 0 {
 		return []Drama{}, false, nil
 	}
@@ -667,6 +667,163 @@ func (d *Downloader) searchHanxiaoquan(ctx context.Context, page int, query stri
 		return nil, false, err
 	}
 	items := parseHanxiaoquanCards(body, d.providerBaseURL(sourceHanxiaoquan))
+	if len(items) == 0 {
+		// Canonical-title search, site-side alias listing
+		// （搜尋信號2，站方叫訊號2）: retry the alias names.
+		for _, alias := range titleSearchAliases(query) {
+			aliasBody, aliasErr := d.hanxiaoquanGet(ctx,
+				"/search.php?"+url.Values{"searchword": {alias}}.Encode())
+			if aliasErr != nil {
+				continue
+			}
+			if aliasItems := parseHanxiaoquanCards(aliasBody,
+				d.providerBaseURL(sourceHanxiaoquan)); len(aliasItems) > 0 {
+				items = aliasItems
+				break
+			}
+		}
+	}
+	items = dedupeHanxiaoquanCards(items)
 	d.enrichHanxiaoquanCounts(ctx, items)
 	return items, false, nil
+}
+
+// 韓小圈目錄重複卡 (Chen 2026-12-26: 慾望的陷阱/2026、
+// 任何事都為你做兩卡、我獨自盜墓兩卡): the site lists the
+// same work under two ids, sometimes with a year suffix on
+// one title. Dedupe only on same poster + near-identical
+// title; a different season marker always keeps both cards,
+// and same-title remakes with different posters stay.
+
+var (
+	reHanxiaoquanYearSuffix = regexp.MustCompile(
+		`[\s/／·\-—_（(【\[]*(?:19|20)[0-9]{2}[\s）)】\]]*$`)
+	reHanxiaoquanSeasonMark = regexp.MustCompile(
+		`第\s*([0-9一二三四五六七八九十]+)\s*[季部]`)
+)
+
+// hanxiaoquanDedupeTitle folds a title for duplicate
+// detection: exact-title folding plus a trailing release
+// year stripped （慾望的陷阱/2026 == 慾望的陷阱）. Season
+// markers are kept in the key, never stripped.
+func hanxiaoquanDedupeTitle(title string) string {
+	trimmed := strings.TrimSpace(title)
+	trimmed = reHanxiaoquanYearSuffix.ReplaceAllString(trimmed, "")
+	return normalizeBangumiPosterExactTitle(trimmed)
+}
+
+func hanxiaoquanSeasonMark(title string) string {
+	if match := reHanxiaoquanSeasonMark.FindStringSubmatch(title); len(match) > 1 {
+		return match[1]
+	}
+	return ""
+}
+
+// hanxiaoquanCoverIdentity is the poster identity for dedupe:
+// host-independent path (CDN mirrors / resize queries of the
+// same artwork still match), "" when there is no poster.
+func hanxiaoquanCoverIdentity(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Path == "" {
+		return strings.ToLower(raw)
+	}
+	return strings.ToLower(parsed.Path)
+}
+
+// hanxiaoquanCardsDuplicate: live catalog 2026-12-26 shows
+// the duplicate pattern is a double import — 欲望的陷阱2026
+// (4597) beside 欲望的陷阱 (4595), 天赋2026/天赋， 文武2026/文武 —
+// with DIFFERENT poster URLs (different CDNs), so cover
+// identity cannot be required. Same dedupe-title + same
+// season marker on this source is the duplicate signal;
+// different seasons （第一季/第二季， trailing-number sequels
+// keep their number in the key) never merge.
+func hanxiaoquanCardsDuplicate(aTitle, aCover, bTitle, bCover string) bool {
+	if hanxiaoquanSeasonMark(aTitle) != hanxiaoquanSeasonMark(bTitle) {
+		return false
+	}
+	aKey := hanxiaoquanDedupeTitle(aTitle)
+	return aKey != "" && aKey == hanxiaoquanDedupeTitle(bTitle)
+}
+
+func hanxiaoquanTitleHasYearSuffix(title string) bool {
+	trimmed := strings.TrimSpace(title)
+	return reHanxiaoquanYearSuffix.ReplaceAllString(trimmed, "") != trimmed
+}
+
+// dedupeHanxiaoquanCards drops later duplicate cards within
+// one listing (same id, or same work double-listed), keeping
+// the plain-title card over its year-suffixed twin and
+// merging poster candidates from the dropped twin.
+func dedupeHanxiaoquanCards(items []Drama) []Drama {
+	seenIDs := map[string]bool{}
+	var kept []Drama
+	for _, item := range items {
+		if item.SourceID != "" && seenIDs[item.SourceID] {
+			continue
+		}
+		duplicateIndex := -1
+		for index, existing := range kept {
+			if hanxiaoquanCardsDuplicate(existing.Title, nativeText(existing.Cover),
+				item.Title, nativeText(item.Cover)) {
+				duplicateIndex = index
+				break
+			}
+		}
+		if duplicateIndex >= 0 {
+			existing := &kept[duplicateIndex]
+			if hanxiaoquanTitleHasYearSuffix(existing.Title) &&
+				!hanxiaoquanTitleHasYearSuffix(item.Title) {
+				// Plain title wins; keep the twin's poster as
+				// a candidate behind the kept card's own.
+				candidates := append([]string(nil), item.CoverCandidates...)
+				if cover := nativeText(existing.Cover); cover != "" {
+					candidates = append(candidates, cover)
+				}
+				item.CoverCandidates = candidates
+				*existing = item
+			}
+			continue
+		}
+		seenIDs[item.SourceID] = true
+		kept = append(kept, item)
+	}
+	return kept
+}
+
+// dedupeHanxiaoquanNativeRows is the cross-page form: paging
+// can re-list a work under its second id on a later page, so
+// the merged catalog dedupes with the same rule. Other
+// sources' rows are untouched.
+func dedupeHanxiaoquanNativeRows(items []nativeDrama) []nativeDrama {
+	var kept []nativeDrama
+	for _, item := range items {
+		if canonicalProviderSource(item.Source) != sourceHanxiaoquan {
+			kept = append(kept, item)
+			continue
+		}
+		duplicate := false
+		for _, existing := range kept {
+			if canonicalProviderSource(existing.Source) != sourceHanxiaoquan {
+				continue
+			}
+			if existing.SourceID == item.SourceID && item.SourceID != "" {
+				duplicate = true
+				break
+			}
+			if hanxiaoquanCardsDuplicate(existing.Title, existing.Cover,
+				item.Title, item.Cover) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }

@@ -583,7 +583,11 @@ class LocalStore extends ChangeNotifier {
     }
     return [
       ...saved,
-      for (final site in SourceSite.restrictedValues)
+      // Newly added advanced sources append in the default order
+      // （數字→小寫→大寫→繁中）, not raw registry order.
+      for (final site in sortedByDefaultSourceOrder(
+        SourceSite.restrictedValues,
+      ))
         if (!saved.contains(site.id)) site.id,
     ];
   }
@@ -598,17 +602,20 @@ class LocalStore extends ChangeNotifier {
       .map((site) => site.id)
       .toList();
 
-  /// Per-profile source order for the switcher sheet. The migration
-  /// seed is the previous behaviour: general sources in registry
-  /// order, then advanced sources in their existing global
-  /// [advancedSourceOrder]. Unknown/legacy ids are dropped and newly
-  /// added sources append in seed order. Local only (trackSync
-  /// false): ordering is a per-device, per-profile preference.
+  /// Per-profile source order for the switcher sheet. The default
+  /// (no saved reorder) is general sources in default name order
+  /// （數字→小寫英文→大寫英文→繁中， Chen 2026-12-26), then advanced
+  /// sources in their global [advancedSourceOrder], which defaults
+  /// to the same name order. A saved drag-reorder always wins over
+  /// the default. Unknown/legacy ids are dropped and newly added
+  /// sources append in seed order. Local only (trackSync false):
+  /// ordering is a per-device, per-profile preference.
   List<String> get sourceOrder =>
       _normalizedSourceOrder(_string(_key('sourceOrder')));
 
   List<String> _sourceOrderSeed() => [
-    for (final site in SourceSite.primaryValues) site.id,
+    for (final site in sortedByDefaultSourceOrder(SourceSite.primaryValues))
+      site.id,
     ...advancedSourceOrder,
   ];
 
@@ -1111,8 +1118,13 @@ class LocalStore extends ChangeNotifier {
     if (locked) return '';
     final stored = _string(_key('source')) ?? '';
     final value = stored == 'hongguo-js' ? 'hongguo' : stored;
-    return sources.any((site) => site.id == value)
-        ? value
+    if (sources.any((site) => site.id == value)) return value;
+    // No stored source (first install, or the stored one was
+    // disabled): land on 紅果 as before. The default list order
+    // （數字→小寫→大寫→繁中） sorts the picker, it does not change
+    // which source the app opens on.
+    return sources.any((site) => site.id == SourceSite.hongguo.id)
+        ? SourceSite.hongguo.id
         : sources.firstOrNull?.id ?? '';
   }
 

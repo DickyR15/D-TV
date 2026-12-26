@@ -119,6 +119,9 @@ type nativeDrama struct {
 	DoubanID              string   `json:"doubanId,omitempty"`
 	IMDbID                string   `json:"imdbId,omitempty"`
 	Title                 string   `json:"title"`
+	// OriginalTitle keeps the site-side name when Title was
+	// corrected to the canonical work name (title_correction.go).
+	OriginalTitle         string   `json:"originalTitle,omitempty"`
 	Description           string   `json:"description"`
 	Cover                 string   `json:"cover"`
 	CoverCandidates       []string `json:"coverCandidates,omitempty"`
@@ -428,20 +431,23 @@ func nativeNormalize(drama Drama) nativeDrama {
 		durationSec = value
 	}
 	episodes, badge := resolveCatalogEpisodeBadge(source, nativeDramaCategory(drama), drama.Remark, drama.Badge, episodes)
+	displayTitle := drama.DisplayTitle()
 	onlineDate := providerReleaseDate(drama.OnlineDate)
 	if onlineDate == "" {
 		onlineDate = strings.TrimSpace(drama.OnlineDate)
 	}
-	return nativeDrama{MetadataSchema: 1, ID: id, Source: source, SourceID: sourceID,
+	normalized := nativeDrama{MetadataSchema: 1, ID: id, Source: source, SourceID: sourceID,
 		SeriesGroupID:      strings.TrimSpace(drama.SeriesGroupID),
 		SeriesSeasonNumber: drama.SeriesSeasonNumber,
 		SeriesSeasonUnit:   strings.TrimSpace(drama.SeriesSeasonUnit),
-		DoubanID:           strings.TrimSpace(drama.DoubanID), IMDbID: duoduoNormalizeIMDbID(drama.IMDbID), Title: drama.DisplayTitle(),
+		DoubanID:           strings.TrimSpace(drama.DoubanID), IMDbID: duoduoNormalizeIMDbID(drama.IMDbID), Title: displayTitle,
 		Description: cleanNewSourceDescription(firstNonEmpty(drama.Desc, drama.Intro)), Cover: cover, CoverCandidates: candidates, Episodes: episodes,
 		EpisodesVerified: drama.EpisodesVerified || episodes > 0,
 		Category:         nativeDramaCategory(drama), VIP: drama.VIP,
 		Heat: drama.Heat, Views: drama.Views, Score: strings.TrimSpace(drama.Score), OnlineDate: onlineDate,
 		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: badge, DurationSec: durationSec}
+	applyTitleCorrection(&normalized)
+	return normalized
 }
 
 func nativeDramaCategory(drama Drama) string {
@@ -1390,6 +1396,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		// card on return instead of leaving episodes=0 frozen.
 		rememberDetailEpisodeCount(source, sourceID,
 			Drama{TotalEpisode: cachedDrama.Episodes, CategoryName: cachedDrama.Category}, chapters)
+		applyTitleCorrection(&cachedDrama)
 		return map[string]any{"drama": cachedDrama, "chapters": chapters, "warning": warning}, nil
 	}
 	stale, hasStale := cached, hasCached && len(cached.Chapters) > 0
@@ -1526,6 +1533,10 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		drama.Episodes = max(drama.Episodes, nativeNormalize(raw).Episodes)
 	}
 	rememberDetailEpisodeCount(source, resolvedSourceID, raw, chapters)
+	// 片名校正：known alias / cached first, else 豆瓣/TMDB/維基
+	// exact-or-alias unique consensus (bounded, detail-time
+	// only); ambiguity keeps the site title.
+	engine.downloader.correctDetailTitle(ctx, &drama)
 	warning := ""
 	if err := engine.saveDetailMetadata(drama); err != nil {
 		warning = err.Error()

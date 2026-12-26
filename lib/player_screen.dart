@@ -43,6 +43,7 @@ import 'luna_exo_player.dart';
 import 'player_controls.dart';
 import 'player_interactions.dart';
 import 'player_gesture_policy.dart';
+import 'player_subtitle_layout.dart';
 import 'player_menu.dart';
 import 'episode_browser.dart';
 import 'television_controls.dart';
@@ -6230,7 +6231,44 @@ class _PlayerScreenState extends State<PlayerScreen>
     ),
   );
 
-  Widget _videoOutput({required BoxFit fit, required Widget controls}) {
+  Widget _videoOutput({
+    required BoxFit fit,
+    required Widget controls,
+    required bool controlsMayShow,
+  }) => LayoutBuilder(
+    builder: (context, constraints) {
+      // Small-window subtitle placement (1.0.14): scale the font with
+      // the pane and lift it above the bottom control bar on short
+      // panes instead of the package default 32px/24px, which the
+      // control bar covered at the Windows minimum window size.
+      final subtitle = playerSubtitleLayout(
+        paneHeight: constraints.maxHeight,
+        controlsMayShow: controlsMayShow,
+      );
+      return _videoOutputSized(
+        fit: fit,
+        controls: controls,
+        subtitleViewConfiguration: SubtitleViewConfiguration(
+          style: TextStyle(
+            height: 1.4,
+            fontSize: subtitle.fontSize,
+            letterSpacing: 0,
+            wordSpacing: 0,
+            color: const Color(0xffffffff),
+            fontWeight: FontWeight.normal,
+            backgroundColor: const Color(0xaa000000),
+          ),
+          padding: EdgeInsets.fromLTRB(16, 0, 16, subtitle.bottomPadding),
+        ),
+      );
+    },
+  );
+
+  Widget _videoOutputSized({
+    required BoxFit fit,
+    required Widget controls,
+    required SubtitleViewConfiguration subtitleViewConfiguration,
+  }) {
     final retainVideoOutputInBackground =
         Platform.isAndroid && _pictureInPictureVisible ||
         Platform.isIOS &&
@@ -6352,6 +6390,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 fill: portraitBlurActive ? Colors.transparent : Colors.black,
                 pauseUponEnteringBackgroundMode: !retainVideoOutputInBackground,
                 controls: null,
+                subtitleViewConfiguration: subtitleViewConfiguration,
               ),
             ),
           ),
@@ -6376,6 +6415,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 fill: Colors.black,
                 pauseUponEnteringBackgroundMode: !retainVideoOutputInBackground,
                 controls: null,
+                subtitleViewConfiguration: subtitleViewConfiguration,
               ),
             ),
           ),
@@ -6425,6 +6465,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               fill: Colors.transparent,
               pauseUponEnteringBackgroundMode: !retainVideoOutputInBackground,
               controls: null,
+              subtitleViewConfiguration: subtitleViewConfiguration,
             ),
           ),
         ),
@@ -6613,6 +6654,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           )
                         : playbackAspectRatioFit(_playbackAspectRatio),
                     controls: layeredControls,
+                    controlsMayShow: !hideOverlayForPictureInPicture,
                   ),
                 ),
               if (_loading &&

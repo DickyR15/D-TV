@@ -107,17 +107,19 @@ void main() {
     expect(SourceSite.isAvailable('jisuzhuiju'), isFalse);
   });
 
-  test('source order seed preserves registry then advanced order', () async {
+  test('source order seed defaults to 數字→小寫→大寫→繁中', () async {
     final store = await create();
+    // 4K影視 (digit), gimyai劇迷/ppnix (lowercase), then 繁中 names
+    // in registry order; advanced sources follow in the same order.
     expect(store.sourceOrder.take(8), [
+      'fourkvm',
+      'gimyai',
+      'ppnix',
       'hongguo',
       'hanxiaoquan',
       'duoduo',
       'ikanbot',
-      'fourkvm',
       'kkys',
-      'xykk',
-      'nunuyy',
     ]);
   });
 
@@ -263,14 +265,15 @@ void main() {
       );
     }
 
-    // Three chips per row in 影視： first three share a row, fourth wraps.
+    // Three chips per row in 影視： default order is 4K影視/gimyai劇迷/
+    // ppnix on the first row, then 繁中 names wrap to the next row.
     Offset chipTopLeft(String id) =>
         tester.getTopLeft(find.byKey(ValueKey('home-source-choice-$id')));
-    expect(chipTopLeft('hanxiaoquan').dy, chipTopLeft('duoduo').dy);
-    expect(chipTopLeft('duoduo').dy, chipTopLeft('ikanbot').dy);
-    expect(chipTopLeft('fourkvm').dy, greaterThan(chipTopLeft('ikanbot').dy));
-    expect(chipTopLeft('hanxiaoquan').dx, lessThan(chipTopLeft('duoduo').dx));
-    expect(chipTopLeft('duoduo').dx, lessThan(chipTopLeft('ikanbot').dx));
+    expect(chipTopLeft('fourkvm').dy, chipTopLeft('gimyai').dy);
+    expect(chipTopLeft('gimyai').dy, chipTopLeft('ppnix').dy);
+    expect(chipTopLeft('hanxiaoquan').dy, greaterThan(chipTopLeft('ppnix').dy));
+    expect(chipTopLeft('fourkvm').dx, lessThan(chipTopLeft('gimyai').dx));
+    expect(chipTopLeft('gimyai').dx, lessThan(chipTopLeft('ppnix').dx));
 
     // No search box (Chen removed it); 全部站源 stays fixed at the top.
     expect(

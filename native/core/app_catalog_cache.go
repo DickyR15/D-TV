@@ -292,6 +292,9 @@ func migrateNativeDrama(drama nativeDrama) nativeDrama {
 	}
 	drama.Episodes, drama.Badge = resolveCatalogEpisodeBadge(
 		drama.Source, drama.Category, "", drama.Badge, drama.Episodes)
+	// Cached rows froze the site alias title （訊號2）; known /
+	// detail-proven corrections heal on load.
+	applyTitleCorrection(&drama)
 	drama.MetadataSchema = 1
 	return drama
 }
@@ -384,6 +387,10 @@ func mergeNativeCatalog(first, second []nativeDrama) []nativeDrama {
 	// aggregate splice) and display duplicated after load-more
 	// (#2985). Re-bind across the merged catalog.
 	bindNativeCovers(items)
+	// 韓小圈 cross-page duplicate listings (same work, second
+	// id on a later page) collapse here; other sources keep
+	// every row.
+	items = dedupeHanxiaoquanNativeRows(items)
 	return items
 }
 
@@ -528,6 +535,10 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 			fresh.Title = previous.Title
 		}
 	}
+	if fresh.OriginalTitle == "" {
+		fresh.OriginalTitle = previous.OriginalTitle
+	}
+	applyTitleCorrection(&fresh)
 	if fresh.Description == "" {
 		fresh.Description = previous.Description
 	}

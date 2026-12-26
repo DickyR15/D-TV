@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'app_layout.dart';
 import 'back_safe_dialog.dart';
+import 'horizontal_drag_scroll.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
 import 'ui_localization.dart';
@@ -289,6 +290,7 @@ class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
   // Explicit focus nodes per segment chip, like the season chips, so
   // TV D-pad traversal lands deterministically on the chip row.
   final Map<int, FocusNode> _segmentFocusNodes = {};
+  final _segmentScroll = ScrollController();
 
   FocusNode _segmentFocusNode(int segment) => _segmentFocusNodes.putIfAbsent(
     segment,
@@ -297,6 +299,7 @@ class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
 
   @override
   void dispose() {
+    _segmentScroll.dispose();
     for (final node in _segmentFocusNodes.values) {
       node.dispose();
     }
@@ -410,9 +413,15 @@ class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
           if (count > 1)
             Padding(
               padding: const EdgeInsets.only(top: 6, bottom: 2),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
+              // Many segments overflow the row: mouse drag + wheel +
+              // touch all scroll it sideways (1.0.14); TV focus on
+              // the chips is unchanged.
+              child: HorizontalDragScroll(
+                controller: _segmentScroll,
+                child: SingleChildScrollView(
+                  controller: _segmentScroll,
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
                   children: [
                     for (var segment = 0; segment < count; segment++)
                       Padding(
@@ -421,7 +430,8 @@ class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
                         ),
                         child: _segmentChip(context, segment, selected),
                       ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -493,6 +503,7 @@ class EpisodeBrowser extends StatefulWidget {
 
 class _EpisodeBrowserState extends State<EpisodeBrowser> {
   final _scroll = ScrollController();
+  final _compactRangeScroll = ScrollController();
   String _layout = '';
   int get _pageSize => episodePageSize;
   late int _page =
@@ -523,6 +534,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
   @override
   void dispose() {
     _scroll.dispose();
+    _compactRangeScroll.dispose();
     super.dispose();
   }
 
@@ -673,7 +685,10 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
     final selectedPage = (target ~/ episodePageSize).clamp(0, pageCount - 1);
     return SizedBox(
       height: 34,
-      child: ListView.separated(
+      child: HorizontalDragScroll(
+        controller: _compactRangeScroll,
+        child: ListView.separated(
+        controller: _compactRangeScroll,
         padding: const EdgeInsets.fromLTRB(4, 2, 4, 3),
         scrollDirection: Axis.horizontal,
         itemCount: pageCount,
@@ -704,6 +719,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
             child: Text(episodeSegmentLabel(widget.episodes, page)),
           );
         },
+        ),
       ),
     );
   }

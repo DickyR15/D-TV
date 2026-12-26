@@ -471,6 +471,12 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 	defer cancel()
 	matches := map[string]string{}
 	allMatches := map[string]string{}
+	// 豆瓣 suggest labels some TV works type=movie (verified
+	// 2026-12-26: 第二个信号 type=movie, detail type=tv), so a
+	// type mismatch must not discard the only exact-title hit.
+	// Type-compatible hits still win when both kinds exist.
+	typeMatches := map[string]string{}
+	typeAllMatches := map[string]string{}
 	var lastErr error
 	for _, keyword := range posterTitleVariants(drama.Title) {
 		if err := searchCtx.Err(); err != nil {
@@ -526,10 +532,10 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 			kind := strings.TrimSpace(duoduoString(row["type"]))
 			year := strings.TrimSpace(duoduoString(row["year"]))
 			if !validDoubanSubjectID(id) || title == "" ||
-				!nativePosterTypeCompatible(drama, kind) ||
 				!nativePosterTitleMatches(drama.Title, title) {
 				continue
 			}
+			typeCompatible := nativePosterTypeCompatible(drama, kind)
 			address := validDoubanPosterAddress(firstNonEmpty(
 				duoduoString(row["img"]), duoduoString(row["pic"]),
 			))
@@ -537,12 +543,21 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 				continue
 			}
 			allMatches[id] = address
+			if typeCompatible {
+				typeAllMatches[id] = address
+			}
 			sourceYear := posterSourceYear(drama.OnlineDate)
 			candidateYear := bangumiPosterYear(year)
 			if sourceYear == "" || candidateYear == "" || sourceYear == candidateYear {
 				matches[id] = address
+				if typeCompatible {
+					typeMatches[id] = address
+				}
 			}
 		}
+	}
+	if len(typeMatches) > 0 || len(typeAllMatches) > 0 {
+		matches, allMatches = typeMatches, typeAllMatches
 	}
 	// A dirty source year must not discard the only exact title/type
 	// hit; ambiguity (multiple hits) still requires the year to agree.

@@ -309,7 +309,20 @@ func ikanbotParseSearch(root *htmlnet.Node,pageURL string)[]Drama{
 	}
 	return out
 }
+// fetchIkanbotCatalogPage retries a canonical-title search with
+// site-side aliases （搜尋信號2，站方叫第二個訊號） when the
+// canonical query finds nothing.
 func (d *Downloader) fetchIkanbotCatalogPage(ctx context.Context,page int,category,query string)([]Drama,bool,error){
+	items,hasMore,err:=d.fetchIkanbotCatalogQuery(ctx,page,category,query)
+	if (err!=nil||len(items)==0)&&page==1&&query!=""{
+		for _,alias:=range titleSearchAliases(query){
+			aliasItems,aliasMore,aliasErr:=d.fetchIkanbotCatalogQuery(ctx,page,category,alias)
+			if aliasErr==nil&&len(aliasItems)>0{return aliasItems,aliasMore,nil}
+		}
+	}
+	return items,hasMore,err
+}
+func (d *Downloader) fetchIkanbotCatalogQuery(ctx context.Context,page int,category,query string)([]Drama,bool,error){
 	var path string;var err error
 	if strings.TrimSpace(query)!=""{
 		if len([]rune(query))>256{return nil,false,errors.New("愛看機器人搜尋關鍵字過長")}

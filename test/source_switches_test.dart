@@ -154,19 +154,23 @@ void main() {
     'eleven primary sources start enabled and restricted sources start switched off',
     () async {
       final store = await create();
+      // Default order: 數字→小寫英文→大寫英文→繁中 (1.0.14).
       expect(store.sources.map((site) => site.id), [
+        'fourkvm',
+        'gimyai',
+        'ppnix',
         'hongguo',
         'hanxiaoquan',
         'duoduo',
         'ikanbot',
-        'fourkvm',
         'kkys',
         'xykk',
         'nunuyy',
-        'ppnix',
-        'gimyai',
         'maple',
       ]);
+      // List sorting does not change the first-install landing
+      // source: still 紅果, not the digit-first 4K影視.
+      expect(store.source, 'hongguo');
       expect(store.permittedSources.length, SourceSite.values.length);
       expect(store.sourceEnabled('hongguo'), isTrue);
       expect(store.allowsSource('hongguo'), isTrue);

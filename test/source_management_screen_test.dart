@@ -107,7 +107,7 @@ void main() {
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
     expect(
       find.textContaining(
-        '預設開啟 11 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、努努影院、ppnix、gimyai劇迷、楓林網。',
+        '預設開啟 11 個一般片源：4K影視、gimyai劇迷、ppnix、紅果、韓小圈、多多影視、愛看機器人、可可影視、小鴨看看、努努影院、楓林網。',
       ),
       findsOneWidget,
     );
@@ -305,7 +305,7 @@ void main() {
       expect(find.text('進階片源'), findsNothing);
       expect(
         find.textContaining(
-          '預設開啟 11 個一般片源：紅果、韓小圈、多多影視、愛看機器人、4K影視、可可影視、小鴨看看、努努影院、ppnix、gimyai劇迷、楓林網。',
+          '預設開啟 11 個一般片源：4K影視、gimyai劇迷、ppnix、紅果、韓小圈、多多影視、愛看機器人、可可影視、小鴨看看、努努影院、楓林網。',
         ),
         findsOneWidget,
       );
@@ -427,7 +427,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final before = store.sourceOrder;
-    expect(before.first, 'hongguo');
+    expect(before.first, 'fourkvm'); // default order 數字 first
 
     final from = find.byKey(const ValueKey('reorderable-general-source-xykk'));
     final to = find.byKey(const ValueKey('reorderable-general-source-hongguo'));

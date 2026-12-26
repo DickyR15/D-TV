@@ -241,6 +241,7 @@ func applyCatalogCountCache(items []nativeDrama) {
 		}
 		item.Episodes, item.Badge = resolveCatalogEpisodeBadge(
 			item.Source, item.Category, "", item.Badge, item.Episodes)
+		applyTitleCorrection(item)
 	}
 }
 
@@ -323,14 +324,26 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 	}
 	// Overall budget: backfill must never hold the catalog read
 	// (and its concurrency slot) for a minute while switching
-	// sources stacks reads up (Chen 2026-12-26). Partial counts
-	// stand; the rest stay unknown.
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	ctx = context.WithValue(ctx, catalogCountFetchKey{}, true)
+	// sources stacks reads up (Chen 2026-12-26). Counts proven
+	// inside the budget land on the cards; the rest finish in
+	// the background into the count cache only, so the next
+	// catalog read heals those cards without the user having
+	// to open each detail first (Chen: ppnix《信號2》集數進
+	// 詳情後才顯示 — a slow detail page late in the list lost
+	// the 8s race and stayed unknown until visited).
+	type countResult struct {
+		index int
+		count int
+	}
+	// The background tail gets its own bounded context: the
+	// caller's context dies with the catalog read.
+	workCtx, workCancel := context.WithTimeout(
+		context.Background(), 45*time.Second)
+	workCtx = context.WithValue(workCtx, catalogCountFetchKey{}, true)
 	// One attempt per detail document: the worker pool is the
 	// redundancy, a retrying page must not burn the whole budget.
-	ctx = context.WithValue(ctx, providerTextAttemptsKey{}, 1)
+	workCtx = context.WithValue(workCtx, providerTextAttemptsKey{}, 1)
+	results := make(chan countResult, len(pendingIndexes))
 	jobs := make(chan int)
 	var group sync.WaitGroup
 	workers := catalogCountWorkers
@@ -342,27 +355,65 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 		go func() {
 			defer group.Done()
 			for index := range jobs {
-				item := &items[index]
-				itemCtx, cancel := context.WithTimeout(ctx, catalogCountItemLimit)
-				count, err := detailCount(itemCtx, item.SourceID)
+				sourceID := items[index].SourceID
+				itemCtx, cancel := context.WithTimeout(workCtx, catalogCountItemLimit)
+				count, err := detailCount(itemCtx, sourceID)
 				cancel()
 				if err != nil || count <= 0 {
 					continue
 				}
-				item.TotalEpisode, item.EpisodeCount, item.Episodes = count, count, count
-				rememberCatalogEpisodeCount(source, item.SourceID, count)
+				rememberCatalogEpisodeCount(source, sourceID, count)
+				results <- countResult{index: index, count: count}
 			}
 		}()
 	}
-	for _, index := range pendingIndexes {
+	go func() {
+		for _, index := range pendingIndexes {
+			select {
+			case jobs <- index:
+			case <-workCtx.Done():
+				close(jobs)
+				group.Wait()
+				close(results)
+				return
+			}
+		}
+		close(jobs)
+		group.Wait()
+		close(results)
+	}()
+	budget := time.NewTimer(8 * time.Second)
+	defer budget.Stop()
+	remaining := len(pendingIndexes)
+	for remaining > 0 {
 		select {
-		case jobs <- index:
+		case result, open := <-results:
+			if !open {
+				workCancel()
+				return
+			}
+			remaining--
+			item := &items[result.index]
+			item.TotalEpisode, item.EpisodeCount, item.Episodes =
+				result.count, result.count, result.count
+		case <-budget.C:
+			// Background tail: keep draining into the cache
+			// (workers already remember each count) without
+			// touching the returned rows.
+			go func() {
+				for range results {
+				}
+				workCancel()
+			}()
+			return
 		case <-ctx.Done():
-			close(jobs)
-			group.Wait()
+			go func() {
+				for range results {
+				}
+				workCancel()
+			}()
 			return
 		}
 	}
-	close(jobs)
-	group.Wait()
+	workCancel()
 }

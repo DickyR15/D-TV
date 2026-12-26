@@ -305,7 +305,7 @@ void main() {
           find.byKey(const ValueKey('verification-queue-bar')),
           findsOneWidget,
         );
-        expect(find.text('連續驗證 1/2・ppnix'), findsOneWidget);
+        expect(find.text('連續驗證 1/2・gimyai劇迷'), findsOneWidget);
         expect(find.text('跳過此站'), findsOneWidget);
         expect(find.text('取消'), findsOneWidget);
 
@@ -313,7 +313,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         drainWebViewExceptions(tester);
-        expect(find.text('連續驗證 2/2・gimyai劇迷'), findsOneWidget);
+        expect(find.text('連續驗證 2/2・ppnix'), findsOneWidget);
 
         // Cancel ends the walk back on the 全部站源 catalog, with
         // no reminder re-opening for the listed sources.

@@ -227,9 +227,11 @@ void main() {
     );
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
+    // Default order 數字→小寫→大寫→繁中： the first 影視 chip below
+    // 紅果 (短劇） is now 4K影視.
     expect(
       FocusManager.instance.primaryFocus?.debugLabel,
-      'source-switcher-hanxiaoquan',
+      'source-switcher-fourkvm',
     );
     await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
     await tester.pump(const Duration(milliseconds: 60));
@@ -237,7 +239,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('切換站源'), findsNothing);
-    expect(find.text('韓小圈'), findsWidgets);
+    expect(find.text('4K影視'), findsWidgets);
 
     // Pointer/air-mouse taps select on TV too.
     await _openSourceSheet(tester);

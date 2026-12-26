@@ -425,6 +425,80 @@ class SourceSite {
       : allValues.firstWhere((site) => site.id == id, orElse: () => hongguo);
 }
 
+/// Default source-list order (Chen 2026-12-26, 1.0.14): by display
+/// name, digit-led first, then lowercase-led, then uppercase-led,
+/// then Traditional Chinese （繁中） names. Within the digit/latin
+/// classes names compare naturally (numeric chunks by value, so
+/// 4K影視 before 123AV; gimyai劇迷 before ppnix). Chinese-led names
+/// keep their registry order: there is no agreed stroke/zhuyin
+/// collation to sort them by, and inventing codepoint order would
+/// look random. This only seeds the default order; a user's saved
+/// drag-reorder always wins, and category chips inside a source keep
+/// the site's own order (untouched here).
+int _sourceNameClass(String name) {
+  if (name.isEmpty) return 3;
+  final first = name.codeUnitAt(0);
+  if (first >= 0x30 && first <= 0x39) return 0; // 0-9
+  if (first >= 0x61 && first <= 0x7a) return 1; // a-z
+  if (first >= 0x41 && first <= 0x5a) return 2; // A-Z
+  return 3; // 繁中 and anything else
+}
+
+/// Natural comparison for digit/latin-led names: digit runs compare
+/// by numeric value, other characters by code unit. A Chinese suffix
+/// (gimyai劇迷） sorts after a latin character at the same position
+/// so it never reorders against another latin prefix.
+int _compareSourceNamesNatural(String a, String b) {
+  var i = 0;
+  var j = 0;
+  bool isDigit(int c) => c >= 0x30 && c <= 0x39;
+  while (i < a.length && j < b.length) {
+    final ca = a.codeUnitAt(i);
+    final cb = b.codeUnitAt(j);
+    if (isDigit(ca) && isDigit(cb)) {
+      var endA = i;
+      while (endA < a.length && isDigit(a.codeUnitAt(endA))) {
+        endA++;
+      }
+      var endB = j;
+      while (endB < b.length && isDigit(b.codeUnitAt(endB))) {
+        endB++;
+      }
+      final numA = int.parse(a.substring(i, endA));
+      final numB = int.parse(b.substring(j, endB));
+      if (numA != numB) return numA.compareTo(numB);
+      i = endA;
+      j = endB;
+      continue;
+    }
+    if (ca != cb) {
+      if (ca > 0x7f && cb <= 0x7f) return 1;
+      if (cb > 0x7f && ca <= 0x7f) return -1;
+      return ca.compareTo(cb);
+    }
+    i++;
+    j++;
+  }
+  return (a.length - i).compareTo(b.length - j);
+}
+
+/// [sites] in default source-list order, stable for Chinese-led
+/// names (registry order preserved).
+List<SourceSite> sortedByDefaultSourceOrder(Iterable<SourceSite> sites) {
+  final indexed = sites.toList().asMap().entries.toList();
+  indexed.sort((a, b) {
+    final classA = _sourceNameClass(a.value.name);
+    final classB = _sourceNameClass(b.value.name);
+    if (classA != classB) return classA.compareTo(classB);
+    if (classA < 3) {
+      final byName = _compareSourceNamesNatural(a.value.name, b.value.name);
+      if (byName != 0) return byName;
+    }
+    return a.key.compareTo(b.key);
+  });
+  return [for (final entry in indexed) entry.value];
+}
+
 class SourceGroup {
   const SourceGroup(this.id, this.name, this.sources);
   final String id;
@@ -962,8 +1036,50 @@ bool isYearEpisodeBadgeTitle(String title) {
 /// year+episode prefix when a real title follows it. Other
 /// sources keep their titles verbatim (a real work may be titled
 /// with a year elsewhere).
-String normalizedDramaTitle(String source, String title) {
+/// Known wrong/alias site titles with a cited canonical name
+/// (mirrors Go title_correction.go; evidence there). Exact
+/// match only — a title merely containing an alias never
+/// rewrites, and 訊號 alone corrects only in a TV category
+/// (it is otherwise a disambiguation term).
+const _knownTitleAliases = <String, List<String>>{
+  '信號2': [
+    '訊號2', '讯号2', '第二個訊號', '第二个讯号', '第二個信號',
+    '第二个信号', '第二次訊號', '第二次信号', '信號第二季',
+    '訊號第二季', '信号第二季', '讯号第二季',
+  ],
+};
+const _knownTvTitleAliases = <String, List<String>>{
+  '信號': ['訊號', 'Signal 訊號', 'Signal 讯号'],
+};
+
+bool _titleCategoryIsTv(String category) => RegExp(
+  r'電視劇|电视剧|連續劇|连续剧|影集|劇集|剧集|韓劇|韩剧|日劇|日剧|'
+  r'陸劇|陆剧|台劇|台剧|港劇|港剧|美劇|美剧|英劇|英剧|中國劇|中国剧',
+).hasMatch(category);
+
+/// Canonical display title for an exact known alias, or ''
+/// when the title needs no correction.
+String knownTitleCorrection(String title, {String category = ''}) {
   final value = title.trim().replaceAll(RegExp(r'\s+'), ' ');
+  for (final entry in _knownTitleAliases.entries) {
+    if (entry.value.contains(value)) return entry.key;
+  }
+  if (_titleCategoryIsTv(category)) {
+    for (final entry in _knownTvTitleAliases.entries) {
+      if (entry.value.contains(value)) return entry.key;
+    }
+  }
+  return '';
+}
+
+String normalizedDramaTitle(
+  String source,
+  String title, {
+  String category = '',
+}) {
+  final value = title.trim().replaceAll(RegExp(r'\s+'), ' ');
+  final corrected = knownTitleCorrection(value, category: category);
+  if (corrected.isNotEmpty) return corrected;
   if (source != 'ppnix') return title;
   if (isYearEpisodeBadgeTitle(value)) return '';
   return value
@@ -974,11 +1090,23 @@ String normalizedDramaTitle(String source, String title) {
       .trim();
 }
 
+String _originalTitleOf(Map<String, dynamic> json) {
+  final stored = (json['originalTitle'] as String? ?? '').trim();
+  if (stored.isNotEmpty) return stored;
+  final raw = (json['title'] as String? ?? '').trim();
+  final corrected = knownTitleCorrection(
+    raw,
+    category: json['category'] as String? ?? '',
+  );
+  return corrected.isNotEmpty && corrected != raw ? raw : '';
+}
+
 class Drama {
   const Drama({
     required this.id,
     required this.source,
     required this.title,
+    this.originalTitle = '',
     this.sourceId = '',
     this.seriesGroupId = '',
     this.seriesSeasonNumber = 0,
@@ -1018,6 +1146,10 @@ class Drama {
       ? '$source:$sourceId'
       : '';
   final String title;
+
+  /// Site-side name kept when [title] was corrected to the
+  /// canonical work name; '' when no correction happened.
+  final String originalTitle;
   final String description;
   final String cover;
   final List<String> coverCandidates;
@@ -1113,7 +1245,9 @@ class Drama {
       title: normalizedDramaTitle(
         originalSource,
         json['title'] as String? ?? '短劇',
+        category: json['category'] as String? ?? '',
       ),
+      originalTitle: _originalTitleOf(json),
       description: json['description'] as String? ?? '',
       cover: isPlaceholderCoverUrl(json['cover'] as String? ?? '')
           ? ''
@@ -1156,6 +1290,7 @@ class Drama {
     if (seriesSeasonNumber > 0) 'seriesSeasonNumber': seriesSeasonNumber,
     if (seriesSeasonUnit.isNotEmpty) 'seriesSeasonUnit': seriesSeasonUnit,
     'title': title,
+    if (originalTitle.isNotEmpty) 'originalTitle': originalTitle,
     'description': description,
     'cover': cover,
     if (coverCandidates.isNotEmpty) 'coverCandidates': coverCandidates,
@@ -1183,6 +1318,7 @@ class Drama {
     seriesSeasonNumber: seriesSeasonNumber,
     seriesSeasonUnit: seriesSeasonUnit,
     title: title,
+    originalTitle: originalTitle,
     description: description,
     cover: cover,
     coverCandidates: coverCandidates,
@@ -1216,6 +1352,7 @@ class Drama {
     seriesSeasonNumber: seasonNumber,
     seriesSeasonUnit: seasonUnit,
     title: displayTitle ?? title,
+    originalTitle: originalTitle,
     description: description,
     cover: cover,
     coverCandidates: coverCandidates,
@@ -1252,6 +1389,7 @@ class Drama {
     seriesSeasonNumber: seriesSeasonNumber,
     seriesSeasonUnit: seriesSeasonUnit,
     title: title,
+    originalTitle: originalTitle,
     description: description,
     cover: value,
     coverCandidates: coverCandidates,
@@ -1280,6 +1418,7 @@ class Drama {
     seriesSeasonNumber: seriesSeasonNumber,
     seriesSeasonUnit: seriesSeasonUnit,
     title: title,
+    originalTitle: originalTitle,
     description: description,
     cover: cover,
     coverCandidates: coverCandidates,
@@ -1406,6 +1545,9 @@ class Drama {
               fresh.source.isEmpty ? source : fresh.source,
               fresh.title,
             ),
+      originalTitle: fresh.originalTitle.isNotEmpty
+          ? fresh.originalTitle
+          : originalTitle,
       description: fresh.description.isEmpty ? description : fresh.description,
       // A placeholder/logo copy (stale 全部 cache) must never
       // overwrite the real poster fetched under another category.
