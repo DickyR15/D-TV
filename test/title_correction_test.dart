@@ -3,8 +3,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/human_verification.dart';
 import 'package:hgtv/human_verification_browse.dart';
 import 'package:hgtv/models.dart';
+import 'package:hgtv/ui_localization.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    await initializeUiLocalization();
+  });
   group('known title correction', () {
     test('exact alias corrects, containing title does not', () {
       expect(knownTitleCorrection('訊號2', category: '電視劇'), '信號2');
@@ -45,6 +50,17 @@ void main() {
       expect(drama.title, '信號2');
       expect(drama.originalTitle, '訊號2');
       expect(drama.episodes, 8);
+    });
+
+    test('display conversion keeps canonical 信號2, site 訊號2 intact',
+        () {
+      // Corrected card/detail title must not be turned back into
+      // the site's wrong name by the Taiwan phrase pass.
+      expect(uiTraditional('信號2'), '信號2');
+      expect(uiTraditional('信號'), '信號');
+      // 站方名稱 keeps the site spelling for traceability.
+      expect(uiTraditional('訊號2'), '訊號2');
+      expect(uiTraditional('站方名稱：訊號2'), '站方名稱：訊號2');
     });
   });
 }

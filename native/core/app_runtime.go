@@ -522,6 +522,9 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 	engine.loadSourceRecords()
 	engine.covers = newNativeCoverCache(directory, d)
 	engine.downloads = newNativeDownloads(engine)
+	// Background episode-count backfill persists proven counts
+	// into this engine's catalog rows when its tail finishes.
+	setCatalogCountPersistHook(engine.persistProvenCatalogCounts)
 	return engine, nil
 }
 

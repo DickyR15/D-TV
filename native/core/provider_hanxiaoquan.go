@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 var reHTMLTag = regexp.MustCompile(`<[^>]+>`)
@@ -365,6 +367,11 @@ func (d *Downloader) fetchHanxiaoquanCatalogPage(ctx context.Context, page int, 
 		return []Drama{}, false, nil
 	}
 	d.enrichHanxiaoquanCounts(ctx, items)
+	// Second pass with detail fingerprints proven by the count
+	// backfill: translation-variant twins （熱烈的告別/炙熱的告別）
+	// collapse here; any still unproven heal on the re-read
+	// once the background tail lands their fingerprints.
+	items = dedupeHanxiaoquanCards(items)
 	pageCount := hanxiaoquanPageCount(body, category, page, len(items))
 	return items, page < pageCount, nil
 }
@@ -605,6 +612,11 @@ func (d *Downloader) fetchHanxiaoquanDetail(ctx context.Context, sourceID string
 		chapters[index].ID = providerChapterID(sourceHanxiaoquan, sourceID, chapters[index].PageURL)
 	}
 	drama.TotalEpisode, drama.EpisodeCount = len(chapters), len(chapters)
+	// Prove the detail identity for duplicate detection: the
+	// count backfill fetches every catalog card's detail, so
+	// translation-variant twins become mergeable without any
+	// extra request.
+	rememberHanxiaoquanFingerprint(sourceID, drama, len(chapters))
 	return drama, chapters, nil
 }
 
@@ -685,15 +697,18 @@ func (d *Downloader) searchHanxiaoquan(ctx context.Context, page int, query stri
 	}
 	items = dedupeHanxiaoquanCards(items)
 	d.enrichHanxiaoquanCounts(ctx, items)
+	items = dedupeHanxiaoquanCards(items)
 	return items, false, nil
 }
 
 // 韓小圈目錄重複卡 (Chen 2026-12-26: 慾望的陷阱/2026、
-// 任何事都為你做兩卡、我獨自盜墓兩卡): the site lists the
-// same work under two ids, sometimes with a year suffix on
-// one title. Dedupe only on same poster + near-identical
-// title; a different season marker always keeps both cards,
-// and same-title remakes with different posters stay.
+// 任何事都為你做兩卡、我獨自盜墓兩卡、熱烈的告別/炙熱的告別
+// 翻譯異名兩卡): the site lists the same work under two ids,
+// sometimes with a year suffix or a different translation on
+// one title. Dedupe on near-identical title, or on the same
+// poster identity with no season/sequel/category/count
+// conflict; a different season marker always keeps both
+// cards.
 
 var (
 	reHanxiaoquanYearSuffix = regexp.MustCompile(
@@ -734,6 +749,131 @@ func hanxiaoquanCoverIdentity(raw string) string {
 	return strings.ToLower(parsed.Path)
 }
 
+// hanxiaoquanCardIdentity is the duplicate-detection shape of
+// one 韓小圈 card: title, every poster address the card claims
+// (primary + candidates), proven episode count (0 = unknown)
+// and category.
+type hanxiaoquanCardIdentity struct {
+	title    string
+	covers   []string
+	episodes int
+	category string
+	// fingerprint is the proven detail identity (intro +
+	// cast/director/year tags + episode count) when a detail
+	// fetch has already proven it for this id; "" otherwise.
+	fingerprint string
+}
+
+// hanxiaoquanDetailFingerprints caches proven detail
+// identities by source id. The translation-variant double
+// import （熱烈的告別 4665 / 炙熱的告別 4664, live 2026-12-26)
+// claims DIFFERENT poster addresses on different CDNs for the
+// same artwork, so poster identity cannot merge it; the two
+// detail pages carry the same intro/cast/count, which the
+// count backfill already fetches. Fingerprints proven there
+// (foreground or background tail) let the next dedupe pass —
+// post-enrich in the same read, or the healed re-read —
+// collapse the twin without guessing from title similarity.
+var hanxiaoquanDetailFingerprints sync.Map // sourceID -> hanxiaoquanFingerprintEntry
+
+type hanxiaoquanFingerprintEntry struct {
+	fingerprint string
+	expiresAt   time.Time
+}
+
+const hanxiaoquanFingerprintTTL = 6 * time.Hour
+
+// hanxiaoquanDetailFingerprint folds a detail row into its
+// identity fingerprint. A bare count or a one-line intro is
+// not identity: at least a substantial intro or a cast tag
+// must be present, so two different works with empty metadata
+// never share a fingerprint.
+func hanxiaoquanDetailFingerprint(detail Drama, episodes int) string {
+	intro := normalizeBangumiPosterExactTitle(
+		firstNonEmpty(detail.Intro, detail.Desc))
+	var castTags []string
+	for _, tag := range detail.Tags {
+		tag = strings.TrimSpace(tag)
+		if strings.HasPrefix(tag, "主演") || strings.HasPrefix(tag, "导演") ||
+			strings.HasPrefix(tag, "導演") {
+			castTags = append(castTags,
+				normalizeBangumiPosterExactTitle(tag))
+		}
+	}
+	if len([]rune(intro)) < 20 && len(castTags) == 0 {
+		return ""
+	}
+	if len([]rune(intro)) > 200 {
+		intro = string([]rune(intro)[:200])
+	}
+	sort.Strings(castTags)
+	return intro + "|" + strings.Join(castTags, "|") +
+		"|" + strconv.Itoa(episodes)
+}
+
+func rememberHanxiaoquanFingerprint(sourceID string, detail Drama, episodes int) {
+	fingerprint := hanxiaoquanDetailFingerprint(detail, episodes)
+	if fingerprint == "" || !hanxiaoquanNumericID(sourceID) {
+		return
+	}
+	hanxiaoquanDetailFingerprints.Store(sourceID, hanxiaoquanFingerprintEntry{
+		fingerprint: fingerprint,
+		expiresAt:   time.Now().Add(hanxiaoquanFingerprintTTL),
+	})
+}
+
+func hanxiaoquanCachedFingerprint(sourceID string) string {
+	cached, ok := hanxiaoquanDetailFingerprints.Load(sourceID)
+	if !ok {
+		return ""
+	}
+	entry, valid := cached.(hanxiaoquanFingerprintEntry)
+	if !valid || time.Now().After(entry.expiresAt) {
+		hanxiaoquanDetailFingerprints.Delete(sourceID)
+		return ""
+	}
+	return entry.fingerprint
+}
+
+var reHanxiaoquanSequelNumber = regexp.MustCompile(`([0-9]+)$`)
+
+// hanxiaoquanSequelNumber is the trailing sequel number of the
+// dedupe title （信號2 -> "2", 信號 -> ""), year suffix already
+// stripped by hanxiaoquanDedupeTitle.
+func hanxiaoquanSequelNumber(title string) string {
+	match := reHanxiaoquanSequelNumber.FindStringSubmatch(
+		hanxiaoquanDedupeTitle(title))
+	if len(match) > 1 {
+		return match[1]
+	}
+	return ""
+}
+
+// hanxiaoquanSharedPoster reports whether both cards claim the
+// same poster identity (host-independent path, so CDN mirrors
+// and resize queries of one artwork match). Placeholder-shaped
+// addresses never count: two works sharing the site's
+// no-poster art are not the same work.
+func hanxiaoquanSharedPoster(a, b hanxiaoquanCardIdentity) bool {
+	identities := map[string]bool{}
+	for _, cover := range a.covers {
+		if identity := hanxiaoquanCoverIdentity(cover); identity != "" &&
+			!providerCoverLooksLikePlaceholder(cover) {
+			identities[identity] = true
+		}
+	}
+	if len(identities) == 0 {
+		return false
+	}
+	for _, cover := range b.covers {
+		if identity := hanxiaoquanCoverIdentity(cover); identity != "" &&
+			!providerCoverLooksLikePlaceholder(cover) && identities[identity] {
+			return true
+		}
+	}
+	return false
+}
+
 // hanxiaoquanCardsDuplicate: live catalog 2026-12-26 shows
 // the duplicate pattern is a double import — 欲望的陷阱2026
 // (4597) beside 欲望的陷阱 (4595), 天赋2026/天赋， 文武2026/文武 —
@@ -742,12 +882,65 @@ func hanxiaoquanCoverIdentity(raw string) string {
 // season marker on this source is the duplicate signal;
 // different seasons （第一季/第二季， trailing-number sequels
 // keep their number in the key) never merge.
-func hanxiaoquanCardsDuplicate(aTitle, aCover, bTitle, bCover string) bool {
-	if hanxiaoquanSeasonMark(aTitle) != hanxiaoquanSeasonMark(bTitle) {
+//
+// The same double import also lands under two translations of
+// one title （熱烈的告別/炙熱的告別， Chen 2026-12-26), where the
+// titles differ but both imports claim the identical poster
+// file. Same poster identity is therefore a second duplicate
+// signal, guarded so distinct works survive: season markers
+// and trailing sequel numbers must agree, categories must not
+// conflict, and proven episode counts must not conflict
+// (either count still unknown is compatible — catalog cards
+// state no count until detail backfill, and the cross-page
+// native-row pass re-checks with counts proven).
+func hanxiaoquanCardsDuplicate(a, b hanxiaoquanCardIdentity) bool {
+	if hanxiaoquanSeasonMark(a.title) != hanxiaoquanSeasonMark(b.title) {
 		return false
 	}
-	aKey := hanxiaoquanDedupeTitle(aTitle)
-	return aKey != "" && aKey == hanxiaoquanDedupeTitle(bTitle)
+	if hanxiaoquanSequelNumber(a.title) != hanxiaoquanSequelNumber(b.title) {
+		return false
+	}
+	if a.category != "" && b.category != "" && a.category != b.category {
+		return false
+	}
+	aKey := hanxiaoquanDedupeTitle(a.title)
+	if aKey != "" && aKey == hanxiaoquanDedupeTitle(b.title) {
+		return true
+	}
+	// Proven detail identity: the translation-variant twin
+	// whose poster addresses differ per CDN still carries the
+	// same intro/cast/count on both detail pages.
+	if a.fingerprint != "" && a.fingerprint == b.fingerprint {
+		return true
+	}
+	if a.episodes > 0 && b.episodes > 0 && a.episodes != b.episodes {
+		return false
+	}
+	return hanxiaoquanSharedPoster(a, b)
+}
+
+func hanxiaoquanDramaIdentity(item Drama) hanxiaoquanCardIdentity {
+	covers := []string{nativeText(item.Cover)}
+	covers = append(covers, item.CoverCandidates...)
+	return hanxiaoquanCardIdentity{
+		title:       item.Title,
+		covers:      covers,
+		episodes:    nunuyyDramaEpisodeCount(item),
+		category:    firstNonEmpty(item.CategoryName, item.Category),
+		fingerprint: hanxiaoquanCachedFingerprint(item.SourceID),
+	}
+}
+
+func hanxiaoquanNativeIdentity(item nativeDrama) hanxiaoquanCardIdentity {
+	covers := []string{item.Cover}
+	covers = append(covers, item.CoverCandidates...)
+	return hanxiaoquanCardIdentity{
+		title:       item.Title,
+		covers:      covers,
+		episodes:    item.Episodes,
+		category:    item.Category,
+		fingerprint: hanxiaoquanCachedFingerprint(item.SourceID),
+	}
 }
 
 func hanxiaoquanTitleHasYearSuffix(title string) bool {
@@ -768,8 +961,8 @@ func dedupeHanxiaoquanCards(items []Drama) []Drama {
 		}
 		duplicateIndex := -1
 		for index, existing := range kept {
-			if hanxiaoquanCardsDuplicate(existing.Title, nativeText(existing.Cover),
-				item.Title, nativeText(item.Cover)) {
+			if hanxiaoquanCardsDuplicate(hanxiaoquanDramaIdentity(existing),
+				hanxiaoquanDramaIdentity(item)) {
 				duplicateIndex = index
 				break
 			}
@@ -786,6 +979,17 @@ func dedupeHanxiaoquanCards(items []Drama) []Drama {
 				}
 				item.CoverCandidates = candidates
 				*existing = item
+			} else {
+				// First card wins (translation-variant twin
+				// included); keep the dropped twin's poster
+				// addresses as candidates so a dead primary
+				// still has the twin's mirror to fall back to.
+				candidates := append([]string(nil), existing.CoverCandidates...)
+				if cover := nativeText(item.Cover); cover != "" {
+					candidates = append(candidates, cover)
+				}
+				candidates = append(candidates, item.CoverCandidates...)
+				existing.CoverCandidates = nativeUniqueCoverAddresses(candidates...)
 			}
 			continue
 		}
@@ -815,8 +1019,8 @@ func dedupeHanxiaoquanNativeRows(items []nativeDrama) []nativeDrama {
 				duplicate = true
 				break
 			}
-			if hanxiaoquanCardsDuplicate(existing.Title, existing.Cover,
-				item.Title, item.Cover) {
+			if hanxiaoquanCardsDuplicate(hanxiaoquanNativeIdentity(existing),
+				hanxiaoquanNativeIdentity(item)) {
 				duplicate = true
 				break
 			}

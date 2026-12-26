@@ -157,7 +157,115 @@ const (
 	catalogCountWorkers    = 8
 	catalogCountItemLimit  = 10 * time.Second
 	catalogCountMaxPerPage = 80
+	// A failed detail attempt is not retried for this long, so
+	// the not-fresh re-reads below cannot turn into a detail
+	// fetch storm for works whose detail page keeps failing.
+	// The count stays unknown (never fabricated) and a detail
+	// the user opens still proves it immediately.
+	catalogCountNegativeTTL = 10 * time.Minute
 )
+
+// catalogCountForegroundBudget bounds how long a catalog read
+// waits for backfill before returning the listing. Chen device
+// 51960192617 (2026-12-26): 愛看機器人切分類目錄載入約 8 秒 —
+// the old 8s budget was the load time whenever details were
+// slow. The catalog now paints after at most this wait; counts
+// proven inside it land on the cards, the rest finish in the
+// background into the count cache and the persisted catalog
+// rows, and the incomplete catalog is saved not-fresh so
+// switching away and back re-reads the healed rows instead of
+// reusing the stale listing (ppnix 集數進詳情才顯示、切源回來
+// 又消失， same device round). Warm details (~0.3s, 8 workers)
+// still complete a page inside the budget.
+var catalogCountForegroundBudget = 1200 * time.Millisecond
+
+// catalogCountInFlight marks detail backfills already running
+// (foreground or background tail) so a re-read of a not-fresh
+// catalog never spawns a duplicate pool for the same works.
+var catalogCountInFlight sync.Map // source|sourceID -> struct{}
+
+// catalogCountNegative records failed backfill attempts:
+// source|sourceID -> expiry time.Time.
+var catalogCountNegative sync.Map
+
+func catalogCountKey(source, sourceID string) string {
+	return canonicalProviderSource(source) + "|" + strings.TrimSpace(sourceID)
+}
+
+func catalogCountAttemptFailed(source, sourceID string) bool {
+	if cached, ok := catalogCountNegative.Load(catalogCountKey(source, sourceID)); ok {
+		if expiry, valid := cached.(time.Time); valid && time.Now().Before(expiry) {
+			return true
+		}
+		catalogCountNegative.Delete(catalogCountKey(source, sourceID))
+	}
+	return false
+}
+
+func markCatalogCountFailed(source, sourceID string) {
+	catalogCountNegative.Store(catalogCountKey(source, sourceID),
+		time.Now().Add(catalogCountNegativeTTL))
+}
+
+// catalogCountPersistHook persists counts a background backfill
+// tail proved into the engine's catalog rows (catalogs.json),
+// so they survive an app restart instead of living only in the
+// in-memory count cache. Registered by newNativeEngine; nil in
+// unit tests that never build an engine.
+var (
+	catalogCountPersistMu   sync.Mutex
+	catalogCountPersistHook func(source string)
+)
+
+func setCatalogCountPersistHook(hook func(source string)) {
+	catalogCountPersistMu.Lock()
+	catalogCountPersistHook = hook
+	catalogCountPersistMu.Unlock()
+}
+
+func persistProvenCatalogCounts(source string) {
+	catalogCountPersistMu.Lock()
+	hook := catalogCountPersistHook
+	catalogCountPersistMu.Unlock()
+	if hook != nil {
+		hook(canonicalProviderSource(source))
+	}
+}
+
+// catalogCountBackfillSource reports sources whose catalog read
+// backfills unknown counts from detail. Only these catalogs
+// are saved not-fresh while counts are still unknown: other
+// sources have no backfill coming, so an unknown count there
+// must not defeat the catalog TTL / session reuse.
+func catalogCountBackfillSource(source string) bool {
+	// Catalog cache keys are `source` or `source|category`.
+	base, _, _ := strings.Cut(source, "|")
+	switch canonicalProviderSource(base) {
+	case sourcePPNix, sourceMaple, sourceIkanBot, sourceHanxiaoquan,
+		sourceDuoduo, sourceDSD, sourceKKYS, sourceXYKK, sourceNunuyy:
+		return true
+	}
+	return false
+}
+
+// catalogCountsIncomplete reports whether a backfill source's
+// catalog still has cards with no proven count. Such a catalog
+// is a partial result: it must not be cached or reused as
+// fresh, or the counts proven later (background tail, an
+// opened detail) never reach the poster cards until the TTL
+// expires (Chen ppnix, device 51960192617).
+func catalogCountsIncomplete(source string, items []nativeDrama) bool {
+	if !catalogCountBackfillSource(source) {
+		return false
+	}
+	for _, item := range items {
+		if item.Episodes <= 0 &&
+			cachedCatalogEpisodeCount(item.Source, item.SourceID) <= 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // catalogCountFetchKey marks a detail-backfill request so the
 // request limiter gives each document its own gate (maple play
@@ -225,6 +333,7 @@ func rememberCatalogEpisodeCount(source, sourceID string, count int) {
 	}
 	catalogCountCache.Store(source+"|"+sourceID, catalogCountEntry{
 		count: count, expiresAt: time.Now().Add(catalogCountCacheTTL)})
+	catalogCountNegative.Delete(source + "|" + sourceID)
 }
 
 // applyCatalogCountCache heals cached catalog rows (episodes=0
@@ -302,9 +411,14 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 	}
 	source = canonicalProviderSource(source)
 	// Cache hits apply instantly and never consume the budget, so
-	// a refresh after a partial round spends its 8s only on the
+	// a re-read after a partial round spends its wait only on the
 	// still-unknown cards (progress accumulates across rounds;
 	// the catalog cache merge likewise keeps proven counts).
+	// Works already being backfilled by an earlier read's
+	// background tail, or whose detail attempt failed recently,
+	// are not fetched again here: the catalog stays incomplete
+	// (saved not-fresh) and the next re-read heals from the
+	// count cache once a count is proven.
 	var pendingIndexes []int
 	for index := range items {
 		item := &items[index]
@@ -315,22 +429,29 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 			item.TotalEpisode, item.EpisodeCount, item.Episodes = count, count, count
 			continue
 		}
-		if len(pendingIndexes) < catalogCountMaxPerPage {
-			pendingIndexes = append(pendingIndexes, index)
+		if catalogCountAttemptFailed(source, item.SourceID) {
+			continue
 		}
+		if len(pendingIndexes) >= catalogCountMaxPerPage {
+			continue
+		}
+		if _, running := catalogCountInFlight.LoadOrStore(
+			catalogCountKey(source, item.SourceID), struct{}{}); running {
+			continue
+		}
+		pendingIndexes = append(pendingIndexes, index)
 	}
 	if len(pendingIndexes) == 0 {
 		return
 	}
-	// Overall budget: backfill must never hold the catalog read
-	// (and its concurrency slot) for a minute while switching
-	// sources stacks reads up (Chen 2026-12-26). Counts proven
-	// inside the budget land on the cards; the rest finish in
-	// the background into the count cache only, so the next
-	// catalog read heals those cards without the user having
-	// to open each detail first (Chen: ppnix《信號2》集數進
-	// 詳情後才顯示 — a slow detail page late in the list lost
-	// the 8s race and stayed unknown until visited).
+	// Foreground budget (catalogCountForegroundBudget): the
+	// listing must paint first — 愛看切分類曾被 8s budget 擋滿
+	// (Chen device 51960192617). Counts proven inside the budget
+	// land on the cards; the rest finish in the background into
+	// the count cache and, on completion, the persisted catalog
+	// rows, so the next catalog read (switch away and back)
+	// heals those cards without the user opening each detail
+	// first (ppnix 集數進詳情才顯示、切源回來又消失).
 	type countResult struct {
 		index int
 		count int
@@ -359,7 +480,9 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 				itemCtx, cancel := context.WithTimeout(workCtx, catalogCountItemLimit)
 				count, err := detailCount(itemCtx, sourceID)
 				cancel()
+				catalogCountInFlight.Delete(catalogCountKey(source, sourceID))
 				if err != nil || count <= 0 {
+					markCatalogCountFailed(source, sourceID)
 					continue
 				}
 				rememberCatalogEpisodeCount(source, sourceID, count)
@@ -368,10 +491,17 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 		}()
 	}
 	go func() {
-		for _, index := range pendingIndexes {
+		for position, index := range pendingIndexes {
 			select {
 			case jobs <- index:
 			case <-workCtx.Done():
+				// Never dispatched: release the in-flight mark
+				// without a negative entry, so a later read
+				// may retry these works.
+				for _, rest := range pendingIndexes[position:] {
+					catalogCountInFlight.Delete(
+						catalogCountKey(source, items[rest].SourceID))
+				}
 				close(jobs)
 				group.Wait()
 				close(results)
@@ -382,7 +512,15 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 		group.Wait()
 		close(results)
 	}()
-	budget := time.NewTimer(8 * time.Second)
+	finishBackground := func() {
+		go func() {
+			for range results {
+			}
+			workCancel()
+			persistProvenCatalogCounts(source)
+		}()
+	}
+	budget := time.NewTimer(catalogCountForegroundBudget)
 	defer budget.Stop()
 	remaining := len(pendingIndexes)
 	for remaining > 0 {
@@ -390,6 +528,7 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 		case result, open := <-results:
 			if !open {
 				workCancel()
+				persistProvenCatalogCounts(source)
 				return
 			}
 			remaining--
@@ -400,20 +539,13 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 			// Background tail: keep draining into the cache
 			// (workers already remember each count) without
 			// touching the returned rows.
-			go func() {
-				for range results {
-				}
-				workCancel()
-			}()
+			finishBackground()
 			return
 		case <-ctx.Done():
-			go func() {
-				for range results {
-				}
-				workCancel()
-			}()
+			finishBackground()
 			return
 		}
 	}
 	workCancel()
+	persistProvenCatalogCounts(source)
 }

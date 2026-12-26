@@ -154,7 +154,7 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 	// from the global cap like ranking pages so the bounded
 	// 8-worker pool is really parallel （努努 JS backfill already
 	// fetches 8-wide outside this limiter); host backoff and
-	// the pool's own 8s budget still bound the load.
+	// the pool's own foreground/background budgets bound the load.
 	countFetch, _ := ctx.Value(catalogCountFetchKey{}).(bool)
 	if countFetch {
 		// Query included: 愛看 lines / 多多 detail share one API

@@ -137,3 +137,125 @@ func TestHanxiaoquanPlaylistVarietyLabelsRenumberSequentially(t *testing.T) {
 		}
 	}
 }
+
+// 韓小圈 translation-variant duplicates (Chen 2026-12-26:
+// 熱烈的告別/炙熱的告別同一作品兩卡): different titles, same
+// poster file. Same poster identity dedupes; a different
+// season, sequel number, category or proven episode count
+// always keeps both cards, and a shared placeholder address
+// never merges distinct works.
+func TestHanxiaoquanDedupeTranslationVariantSamePoster(t *testing.T) {
+	poster := "https://img.example.com/upload/vod/20261201-1/farewell.jpg"
+	items := []Drama{
+		{SourceID: "11", Title: "熱烈的告別", Cover: poster,
+			CategoryName: "韓劇", TotalEpisode: 12},
+		// Same poster on a CDN mirror with a resize query.
+		{SourceID: "12", Title: "炙熱的告別",
+			Cover:        "https://cdn-mirror.example.com/upload/vod/20261201-1/farewell.jpg?w=300",
+			CategoryName: "韓劇", TotalEpisode: 12},
+		// Different season reusing the artwork stays.
+		{SourceID: "13", Title: "熱烈的告別第二季", Cover: poster,
+			CategoryName: "韓劇", TotalEpisode: 12},
+		// Trailing-number sequel reusing the artwork stays.
+		{SourceID: "14", Title: "炙熱的告別2", Cover: poster,
+			CategoryName: "韓劇", TotalEpisode: 12},
+		// Same poster but a proven different episode count
+		// (another season/work) stays.
+		{SourceID: "15", Title: "燃燒的告別", Cover: poster,
+			CategoryName: "韓劇", TotalEpisode: 16},
+		// Same poster in another category stays.
+		{SourceID: "16", Title: "熱情的告別", Cover: poster,
+			CategoryName: "電影", TotalEpisode: 1},
+		// Shared placeholder art never merges distinct works.
+		{SourceID: "17", Title: "甲劇", CategoryName: "韓劇",
+			Cover: "https://img.example.com/static/no-image.jpg"},
+		{SourceID: "18", Title: "乙劇", CategoryName: "韓劇",
+			Cover: "https://img.example.com/static/no-image.jpg"},
+		// Catalog shape before count backfill: counts unknown,
+		// same poster still dedupes the translation twin.
+		{SourceID: "19", Title: "冬日的信", CategoryName: "韓劇",
+			Cover: "https://img.example.com/upload/vod/letter.jpg"},
+		{SourceID: "20", Title: "冬天來信", CategoryName: "韓劇",
+			CoverCandidates: []string{"https://img.example.com/upload/vod/letter.jpg"}},
+	}
+	kept := dedupeHanxiaoquanCards(items)
+	var ids []string
+	for _, item := range kept {
+		ids = append(ids, item.SourceID)
+	}
+	want := []string{"11", "13", "14", "15", "16", "17", "18", "19"}
+	if strings.Join(ids, ",") != strings.Join(want, ",") {
+		t.Fatalf("kept ids = %v, want %v", ids, want)
+	}
+	// The dropped twin's poster address survives as a candidate
+	// behind the kept card.
+	found := false
+	for _, candidate := range kept[0].CoverCandidates {
+		if strings.Contains(candidate, "cdn-mirror.example.com") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("kept card candidates = %v, want twin mirror kept",
+			kept[0].CoverCandidates)
+	}
+	// Cross-page native rows: same rule with proven counts; a
+	// count conflict keeps both seasons.
+	rows := []nativeDrama{
+		{ID: "hanxiaoquan:11", Source: sourceHanxiaoquan, SourceID: "11",
+			Title: "熱烈的告別", Cover: poster, Category: "韓劇", Episodes: 12},
+		{ID: "hanxiaoquan:12", Source: sourceHanxiaoquan, SourceID: "12",
+			Title: "炙熱的告別", Cover: poster, Category: "韓劇", Episodes: 12},
+		{ID: "hanxiaoquan:15", Source: sourceHanxiaoquan, SourceID: "15",
+			Title: "燃燒的告別", Cover: poster, Category: "韓劇", Episodes: 16},
+	}
+	if got := dedupeHanxiaoquanNativeRows(rows); len(got) != 2 {
+		t.Fatalf("native dedupe kept %d rows, want 2", len(got))
+	}
+}
+
+// 韓小圈翻譯異名雙卡的真實形狀（2026-12-26 真站：熱烈的告別
+// 4665 / 炙熱的告別 4664）：海報是不同 CDN 的不同網址（同一
+// 張圖），同海報 identity 合併不了；兩邊詳情的簡介/主演/集數
+// 相同，集數補齊抓詳情時證明 fingerprint 後去重。簡介與主演
+// 都空的作品不產生 fingerprint，不誤刪不同作。
+func TestHanxiaoquanDedupeDetailFingerprint(t *testing.T) {
+	detail := Drama{
+		Intro: "十年無名的搞笑三人組在解散前夕迎來最後的舞台，" +
+			"三人各自面對夢想與現實的抉擇，笑聲背後是告別的勇氣。",
+		Tags: []string{"主演：甲演員/乙演員/丙演員", "导演 丁導演"},
+	}
+	for _, id := range []string{"990011", "990012", "990013"} {
+		rememberHanxiaoquanFingerprint(id, detail, 12)
+		defer hanxiaoquanDetailFingerprints.Delete(id)
+	}
+	// Empty metadata never fingerprints.
+	if got := hanxiaoquanDetailFingerprint(Drama{}, 12); got != "" {
+		t.Fatalf("empty detail fingerprint = %q, want empty", got)
+	}
+	if got := hanxiaoquanDetailFingerprint(
+		Drama{Intro: "簡介"}, 12); got != "" {
+		t.Fatalf("thin detail fingerprint = %q, want empty", got)
+	}
+	items := []Drama{
+		{SourceID: "990011", Title: "熱烈的告別", CategoryName: "韓劇",
+			Cover: "https://p.example.com/upload/vod/20261112-1/a.webp"},
+		{SourceID: "990012", Title: "炙熱的告別", CategoryName: "韓劇",
+			Cover: "https://pic.example.com/upload/vod/2026-11-12/b.jpg"},
+		// Same fingerprint but a different season marker stays.
+		{SourceID: "990013", Title: "熱烈的告別第二季", CategoryName: "韓劇",
+			Cover: "https://p.example.com/upload/vod/20261112-1/c.webp"},
+		// No proven fingerprint: similar title alone never merges.
+		{SourceID: "990014", Title: "燃燒的告別", CategoryName: "韓劇",
+			Cover: "https://p.example.com/upload/vod/20261112-1/d.webp"},
+	}
+	kept := dedupeHanxiaoquanCards(items)
+	var ids []string
+	for _, item := range kept {
+		ids = append(ids, item.SourceID)
+	}
+	want := []string{"990011", "990013", "990014"}
+	if strings.Join(ids, ",") != strings.Join(want, ",") {
+		t.Fatalf("kept ids = %v, want %v", ids, want)
+	}
+}

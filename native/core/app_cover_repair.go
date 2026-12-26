@@ -1080,6 +1080,9 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 			externalLookup := (<-chan nativeCoverExternalPosterResult)(nil)
 			initialYear := bangumiPosterYear(drama.OnlineDate)
 			initialDoubanID := strings.TrimSpace(drama.DoubanID)
+			initialDescription := drama.Description
+			initialTags := len(drama.Tags)
+			initialOriginalTitle := drama.OriginalTitle
 			if searchExternal {
 				externalLookup = startNativeCoverExternalPosterLookup(work, cache.downloader, drama)
 			}
@@ -1123,10 +1126,14 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 					}
 					// The parallel lookup ran with catalogue metadata. If it
 					// missed and the detail page supplemented the release
-					// year or Douban ID, re-query once with the richer
-					// metadata instead of accepting the earlier miss.
+					// year, Douban ID, intro/cast tags or original-title
+					// alias, re-query once with the richer metadata
+					// instead of accepting the earlier miss.
 					supplemented := bangumiPosterYear(drama.OnlineDate) != initialYear ||
-						(!validDoubanSubjectID(initialDoubanID) && validDoubanSubjectID(drama.DoubanID))
+						(!validDoubanSubjectID(initialDoubanID) && validDoubanSubjectID(drama.DoubanID)) ||
+						drama.Description != initialDescription ||
+						len(drama.Tags) != initialTags ||
+						drama.OriginalTitle != initialOriginalTitle
 					if externalAddress == "" && supplemented && work.Err() == nil {
 						if retryAddress, retryErr := cache.downloader.externalPosterAddress(work, drama); retryErr == nil && retryAddress != "" {
 							externalAddress, externalErr = retryAddress, nil

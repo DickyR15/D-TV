@@ -1289,27 +1289,81 @@ func nativeMaplePlaceholderPoster(data []byte) bool {
 	return nativeBrightGrayPlaceholderPoster(data, 120, 168, 4096)
 }
 
+// nativeWebPDimensions reads the canvas size from a WebP
+// header (VP8 lossy, VP8L lossless or VP8X extended) without
+// decoding pixels — Go has no WebP decoder in this build, so
+// image.DecodeConfig cannot see these files at all.
+func nativeWebPDimensions(data []byte) (int, int, bool) {
+	if len(data) < 21 || string(data[0:4]) != "RIFF" ||
+		string(data[8:12]) != "WEBP" {
+		return 0, 0, false
+	}
+	switch string(data[12:16]) {
+	case "VP8 ":
+		// Frame tag (3) + start code 9d 01 2a (3), then
+		// 14-bit width/height with 2-bit scale each.
+		if len(data) < 30 || data[23] != 0x9d || data[24] != 0x01 ||
+			data[25] != 0x2a {
+			return 0, 0, false
+		}
+		width := int(data[26]) | int(data[27]&0x3f)<<8
+		height := int(data[28]) | int(data[29]&0x3f)<<8
+		return width, height, width > 0 && height > 0
+	case "VP8L":
+		if len(data) < 25 || data[20] != 0x2f {
+			return 0, 0, false
+		}
+		bits := uint32(data[21]) | uint32(data[22])<<8 |
+			uint32(data[23])<<16 | uint32(data[24])<<24
+		return int(bits&0x3fff) + 1, int((bits>>14)&0x3fff) + 1, true
+	case "VP8X":
+		if len(data) < 30 {
+			return 0, 0, false
+		}
+		width := int(data[24]) | int(data[25])<<8 | int(data[26])<<16
+		height := int(data[27]) | int(data[28])<<8 | int(data[29])<<16
+		return width + 1, height + 1, true
+	}
+	return 0, 0, false
+}
+
 // nativeNunuyyPlaceholderPoster reports 努努影院's no-poster artwork:
-// a 150x214 near-white gray JPEG (806 bytes, identical hash across
+// a 150x214 near-white gray basket icon (identical hash across
 // works, verified 2026-12-26 on 《戀愛方程式》《諸神之戰3》
 // 《讓我來告訴你》catalog thumbs; the detail /nnimg/ 270x378 path
-// carries the same placeholder at 1392 bytes). It decodes as a
-// valid image, so without this check it was cached and displayed
-// as the poster while the real detail/external repair never ran,
-// and the title-artwork fallback never showed (Chen 2026-12-26,
-// still white in 1.0.14+1683). The pixel check alone left a hole:
-// any byte shape the Go decoder cannot fully decode (or a cached
-// copy validated under a different route) slipped through, so a
-// tiny-file shape check backs it up for this source — a poster-
-// sized JPEG of at most 2048 bytes that does not decode to real
-// artwork is the placeholder (60 sampled real nunuyy thumbs were
-// all >= 4194 bytes; both placeholder sizes are <= 1392).
+// carries the same placeholder). It is a valid image, so without
+// this check it was cached and displayed as the poster while the
+// real detail/external repair never ran, and the title-artwork
+// fallback never showed (Chen 2026-12-26). The pixel check alone
+// left a hole: any byte shape the Go decoder cannot fully decode
+// slipped through, so a tiny-file shape check backs it up for
+// this source — a poster-sized file of at most 2048 bytes that
+// does not decode to real artwork is the placeholder, in JPEG
+// (806/1392 bytes) or in the WebP re-encode Accept negotiation
+// returns today (354/576-608 bytes; 60 sampled real nunuyy
+// thumbs were all >= 4194 bytes).
 func nativeNunuyyPlaceholderPoster(data []byte) bool {
 	if nativeBrightGrayPlaceholderPoster(data, 400, 560, 32768) {
 		return true
 	}
-	if len(data) == 0 || len(data) > 2048 ||
-		!bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}) {
+	if len(data) == 0 || len(data) > 2048 {
+		return false
+	}
+	// Accept negotiation re-encodes the same placeholder as
+	// WebP (verified live 2026-12-26: catalog 150x214 at 354
+	// bytes, detail 270x378 at 576-608 bytes, identical hash
+	// across the three no-poster works). The bright-gray pixel
+	// check cannot decode WebP and the tiny-JPEG branch below
+	// requires JPEG magic, so the WebP placeholder was cached
+	// and displayed as a real poster and repair never ran.
+	// A poster-sized WebP this small carries no artwork —
+	// sampled real nunuyy thumbs are far larger in either
+	// encoding.
+	if width, height, ok := nativeWebPDimensions(data); ok {
+		return width >= 80 && height >= 80 &&
+			width <= 400 && height <= 560
+	}
+	if !bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}) {
 		return false
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))

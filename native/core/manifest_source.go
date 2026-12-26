@@ -387,73 +387,150 @@ func nunuyyDramaEpisodeCount(drama Drama) int {
 	return count
 }
 
+// enrichNunuyyCatalogCounts mirrors enrichCatalogEpisodeCounts:
+// cache hits apply instantly, the listing waits at most
+// catalogCountForegroundBudget, and the rest finish in the
+// background into the count caches + persisted catalog rows
+// (the old form held the catalog read for a full 8s whenever
+// details were slow, and counts proven after the budget were
+// lost with the read). Detail posters still merge into the
+// cover candidates for counts proven inside the budget.
 func (d *Downloader) enrichNunuyyCatalogCounts(ctx context.Context, items []Drama) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	type job struct{ index int }
-	jobs := make(chan job)
+	var pendingIndexes []int
+	for index := range items {
+		item := &items[index]
+		if nunuyyDramaEpisodeCount(*item) > 0 || item.SourceID == "" {
+			continue
+		}
+		if cached, ok := nunuyyCountCache.Load(item.SourceID); ok {
+			if hit, valid := cached.(nunuyyCountEntry); valid &&
+				time.Now().Before(hit.expiresAt) && hit.count > 0 {
+				item.TotalEpisode, item.EpisodeCount = hit.count, hit.count
+				if hit.cover != "" {
+					item.CoverCandidates = nativeUniqueCoverAddresses(
+						append(item.CoverCandidates, hit.cover)...)
+				}
+				continue
+			}
+			nunuyyCountCache.Delete(item.SourceID)
+		}
+		if count := cachedCatalogEpisodeCount(sourceNunuyy, item.SourceID); count > 0 {
+			item.TotalEpisode, item.EpisodeCount = count, count
+			continue
+		}
+		if catalogCountAttemptFailed(sourceNunuyy, item.SourceID) {
+			continue
+		}
+		if len(pendingIndexes) >= catalogCountMaxPerPage {
+			continue
+		}
+		if _, running := catalogCountInFlight.LoadOrStore(
+			catalogCountKey(sourceNunuyy, item.SourceID), struct{}{}); running {
+			continue
+		}
+		pendingIndexes = append(pendingIndexes, index)
+	}
+	if len(pendingIndexes) == 0 {
+		return
+	}
+	type countResult struct {
+		index int
+		count int
+		cover string
+	}
+	workCtx, workCancel := context.WithTimeout(
+		context.Background(), 45*time.Second)
+	workCtx = context.WithValue(workCtx, catalogCountFetchKey{}, true)
+	results := make(chan countResult, len(pendingIndexes))
+	jobs := make(chan int)
 	var group sync.WaitGroup
 	workers := nunuyyEnrichWorkers
-	if workers > len(items) {
-		workers = len(items)
+	if workers > len(pendingIndexes) {
+		workers = len(pendingIndexes)
 	}
 	for w := 0; w < workers; w++ {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			for entry := range jobs {
-				item := &items[entry.index]
-				if nunuyyDramaEpisodeCount(*item) > 0 || item.SourceID == "" {
-					continue
-				}
-				if cached, ok := nunuyyCountCache.Load(item.SourceID); ok {
-					if hit, valid := cached.(nunuyyCountEntry); valid &&
-						time.Now().Before(hit.expiresAt) && hit.count > 0 {
-						item.TotalEpisode = hit.count
-						item.EpisodeCount = hit.count
-						if hit.cover != "" {
-							item.CoverCandidates = nativeUniqueCoverAddresses(
-								append(item.CoverCandidates, hit.cover)...)
-						}
-						continue
-					}
-					nunuyyCountCache.Delete(item.SourceID)
-				}
-				itemCtx, cancel := context.WithTimeout(ctx, nunuyyEnrichItemLimit)
-				detail, chapters, err := d.fetchManifestDetail(itemCtx, sourceNunuyy, item.SourceID)
+			for index := range jobs {
+				sourceID := items[index].SourceID
+				itemCtx, cancel := context.WithTimeout(workCtx, nunuyyEnrichItemLimit)
+				detail, chapters, err := d.fetchManifestDetail(itemCtx, sourceNunuyy, sourceID)
 				cancel()
+				catalogCountInFlight.Delete(catalogCountKey(sourceNunuyy, sourceID))
 				if err != nil || len(chapters) == 0 {
+					markCatalogCountFailed(sourceNunuyy, sourceID)
 					continue
 				}
-				item.TotalEpisode = len(chapters)
-				item.EpisodeCount = len(chapters)
 				cover := ""
 				for _, address := range nativeCoverAddressesFromDrama(detail) {
 					cover = address
 					break
 				}
-				if cover != "" {
-					item.CoverCandidates = nativeUniqueCoverAddresses(
-						append(item.CoverCandidates, cover)...)
-				}
-				nunuyyCountCache.Store(item.SourceID, nunuyyCountEntry{
+				nunuyyCountCache.Store(sourceID, nunuyyCountEntry{
 					count: len(chapters), cover: cover,
 					expiresAt: time.Now().Add(nunuyyCountCacheTTL),
 				})
+				rememberCatalogEpisodeCount(sourceNunuyy, sourceID, len(chapters))
+				results <- countResult{index: index, count: len(chapters), cover: cover}
 			}
 		}()
 	}
-	for index := range items {
+	go func() {
+		for position, index := range pendingIndexes {
+			select {
+			case jobs <- index:
+			case <-workCtx.Done():
+				for _, rest := range pendingIndexes[position:] {
+					catalogCountInFlight.Delete(
+						catalogCountKey(sourceNunuyy, items[rest].SourceID))
+				}
+				close(jobs)
+				group.Wait()
+				close(results)
+				return
+			}
+		}
+		close(jobs)
+		group.Wait()
+		close(results)
+	}()
+	finishBackground := func() {
+		go func() {
+			for range results {
+			}
+			workCancel()
+			persistProvenCatalogCounts(sourceNunuyy)
+		}()
+	}
+	budget := time.NewTimer(catalogCountForegroundBudget)
+	defer budget.Stop()
+	remaining := len(pendingIndexes)
+	for remaining > 0 {
 		select {
-		case jobs <- job{index: index}:
+		case result, open := <-results:
+			if !open {
+				workCancel()
+				persistProvenCatalogCounts(sourceNunuyy)
+				return
+			}
+			remaining--
+			item := &items[result.index]
+			item.TotalEpisode, item.EpisodeCount = result.count, result.count
+			if result.cover != "" {
+				item.CoverCandidates = nativeUniqueCoverAddresses(
+					append(item.CoverCandidates, result.cover)...)
+			}
+		case <-budget.C:
+			finishBackground()
+			return
 		case <-ctx.Done():
-			close(jobs)
-			group.Wait()
+			finishBackground()
 			return
 		}
 	}
-	close(jobs)
-	group.Wait()
+	workCancel()
+	persistProvenCatalogCounts(sourceNunuyy)
 }
 
 func (d *Downloader) fetchManifestCatalogRaw(ctx context.Context, source string, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {

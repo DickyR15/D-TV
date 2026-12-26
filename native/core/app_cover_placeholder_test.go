@@ -131,3 +131,58 @@ func TestCoverCachePlaceholderEvictionGlobal(t *testing.T) {
 		}
 	}
 }
+
+// 努努影院佔位圖的 WebP 形狀（2026-12-26 真站核實）：Accept
+// 協商把同一張灰籃子佔位圖重編成 WebP（目錄 150x214/354B、
+// 詳情 270x378/576B），Go 解不開 WebP、像素檢查與小 JPEG
+// 形狀都漏掉，佔位圖被快取成真海報、修復鏈永遠不跑。海報
+// 尺寸的小 WebP 必須被拒（含舊快取淘汰），大檔真 WebP 與
+// 小尺寸真縮圖放行。
+func nunuyyWebPFixture(width, height, totalBytes int) []byte {
+	data := make([]byte, totalBytes)
+	copy(data, "RIFF")
+	copy(data[8:], "WEBPVP8 ")
+	data[23], data[24], data[25] = 0x9d, 0x01, 0x2a
+	data[26] = byte(width)
+	data[27] = byte(width >> 8)
+	data[28] = byte(height)
+	data[29] = byte(height >> 8)
+	return data
+}
+
+func TestNunuyyPlaceholderWebPShape(t *testing.T) {
+	for _, fixture := range []struct{ width, height, size int }{
+		{150, 214, 354}, // catalog thumb, live shape
+		{270, 378, 576}, // detail poster, live shape
+		{270, 378, 608},
+	} {
+		data := nunuyyWebPFixture(fixture.width, fixture.height, fixture.size)
+		if !nativeNunuyyPlaceholderPoster(data) {
+			t.Fatalf("webp placeholder %dx%d/%dB not detected",
+				fixture.width, fixture.height, fixture.size)
+		}
+	}
+	// 真 WebP 海報檔案遠大於佔位形狀，放行。
+	if nativeNunuyyPlaceholderPoster(nunuyyWebPFixture(270, 378, 20954)) {
+		t.Fatal("large real webp poster misdetected as placeholder")
+	}
+	// 小尺寸真縮圖（80px 以下）不落入形狀。
+	if nativeNunuyyPlaceholderPoster(nunuyyWebPFixture(60, 84, 354)) {
+		t.Fatal("tiny webp thumbnail misdetected as placeholder")
+	}
+	// 舊版快取的 WebP 佔位圖第一次讀取就淘汰，不當真圖顯示。
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cached.img")
+	if err := os.WriteFile(path, nunuyyWebPFixture(150, 214, 354), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if nativeCoverCacheImageValid(sourceNunuyy, "provider", path) {
+		t.Fatal("cached nunuyy webp placeholder must be evicted")
+	}
+	if err := os.WriteFile(path, nunuyyWebPFixture(270, 378, 20954), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !nativeCoverCacheImageValid(sourceNunuyy, "provider", path) {
+		t.Fatal("cached nunuyy real webp poster must stay valid")
+	}
+}

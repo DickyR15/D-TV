@@ -295,3 +295,153 @@ func TestNativeNormalizeRemarkBadge(t *testing.T) {
 		t.Fatalf("got episodes=%d badge=%q", drama.Episodes, drama.Badge)
 	}
 }
+
+// Chen device 51960192617: 愛看切分類被 enrich 的 8s budget
+// 擋滿。The catalog read must return after the short foreground
+// budget with the listing, while the slow detail finishes in
+// the background into the count cache (and the persist hook),
+// so the next read heals the card without another fetch.
+func TestEnrichForegroundBudgetBackgroundTail(t *testing.T) {
+	previousBudget := catalogCountForegroundBudget
+	catalogCountForegroundBudget = 50 * time.Millisecond
+	defer func() { catalogCountForegroundBudget = previousBudget }()
+	catalogCountCache.Delete(catalogCountKey(sourceIkanBot, "slow-51960192617"))
+	catalogCountNegative.Delete(catalogCountKey(sourceIkanBot, "slow-51960192617"))
+	persisted := make(chan string, 1)
+	setCatalogCountPersistHook(func(source string) { persisted <- source })
+	defer setCatalogCountPersistHook(nil)
+
+	var calls atomic.Int32
+	detail := func(_ context.Context, sourceID string) (int, error) {
+		calls.Add(1)
+		time.Sleep(300 * time.Millisecond)
+		return 24, nil
+	}
+	items := []Drama{{Source: sourceIkanBot, SourceID: "slow-51960192617",
+		CategoryName: "電視劇"}}
+	start := time.Now()
+	enrichCatalogEpisodeCounts(context.Background(), sourceIkanBot, items, detail)
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("catalog read blocked %v on backfill, want foreground budget", elapsed)
+	}
+	if nunuyyDramaEpisodeCount(items[0]) != 0 {
+		t.Fatalf("slow count landed inside budget unexpectedly: %+v", items[0])
+	}
+	select {
+	case source := <-persisted:
+		if source != sourceIkanBot {
+			t.Fatalf("persist hook source = %q", source)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("background tail never persisted proven counts")
+	}
+	if count := cachedCatalogEpisodeCount(sourceIkanBot, "slow-51960192617"); count != 24 {
+		t.Fatalf("background count not cached: %d", count)
+	}
+	// Switch away and back: the fresh catalog applies the proven
+	// count instantly, with no second detail fetch.
+	fresh := []Drama{{Source: sourceIkanBot, SourceID: "slow-51960192617",
+		CategoryName: "電視劇"}}
+	enrichCatalogEpisodeCounts(context.Background(), sourceIkanBot, fresh, detail)
+	if nunuyyDramaEpisodeCount(fresh[0]) != 24 {
+		t.Fatalf("proven count not applied on re-read: %+v", fresh[0])
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("detail calls = %d, want 1", calls.Load())
+	}
+}
+
+// A failing detail is attempted once, then negative-cached:
+// not-fresh re-reads must not refetch it every switch, and the
+// count stays unknown rather than fabricated.
+func TestEnrichNegativeCacheSkipsRefetch(t *testing.T) {
+	catalogCountCache.Delete(catalogCountKey(sourcePPNix, "tv/fail-51960192617"))
+	catalogCountNegative.Delete(catalogCountKey(sourcePPNix, "tv/fail-51960192617"))
+	var calls atomic.Int32
+	detail := func(_ context.Context, sourceID string) (int, error) {
+		calls.Add(1)
+		return 0, errors.New("detail unavailable")
+	}
+	for round := 0; round < 2; round++ {
+		items := []Drama{{Source: sourcePPNix, SourceID: "tv/fail-51960192617",
+			CategoryName: "電視劇"}}
+		enrichCatalogEpisodeCounts(context.Background(), sourcePPNix, items, detail)
+		if nunuyyDramaEpisodeCount(items[0]) != 0 {
+			t.Fatalf("failed detail fabricated a count: %+v", items[0])
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("detail calls = %d, want 1 (negative cache)", calls.Load())
+	}
+	// A detail the user opens still proves the count at once
+	// and clears the negative entry.
+	rememberCatalogEpisodeCount(sourcePPNix, "tv/fail-51960192617", 8)
+	if catalogCountAttemptFailed(sourcePPNix, "tv/fail-51960192617") {
+		t.Fatal("proven count left a negative entry behind")
+	}
+}
+
+// Chen ppnix device 51960192617: 集數進詳情才顯示、切源回來又
+// 消失. A catalog saved with unknown counts is partial and
+// must not be fresh (session/cache reuse froze episodes=0);
+// once a count is proven, the cached read heals the card and
+// is fresh again, and the persist hook writes it into the
+// stored rows.
+func TestSaveCatalogCacheIncompleteCountsNotFresh(t *testing.T) {
+	catalogCountCache.Delete(catalogCountKey(sourcePPNix, "tv/51960192617"))
+	engine := &nativeEngine{
+		directory:     t.TempDir(),
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	result := nativeCatalogResult{Page: 1, Items: []nativeDrama{{
+		ID:     providerDramaID(sourcePPNix, "tv/51960192617"),
+		Source: sourcePPNix, SourceID: "tv/51960192617",
+		Title: "測試劇集", Category: "電視劇",
+	}}}
+	if err := engine.saveCatalogCache(sourcePPNix, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Fresh {
+		t.Fatal("partial catalog (unknown count) saved as fresh")
+	}
+	if !engine.catalogStates[sourcePPNix].CountsIncomplete {
+		t.Fatal("partial catalog state not marked counts-incomplete")
+	}
+	if cached := engine.nativeCached(sourcePPNix); cached.Fresh ||
+		len(cached.Items) != 1 || cached.Items[0].Episodes != 0 {
+		t.Fatalf("cached partial catalog = %+v", cached)
+	}
+	// The user opens the detail: the proven count heals the
+	// cached card on switch-back and the catalog is fresh.
+	rememberCatalogEpisodeCount(sourcePPNix, "tv/51960192617", 30)
+	cached := engine.nativeCached(sourcePPNix)
+	if len(cached.Items) != 1 || cached.Items[0].Episodes != 30 {
+		t.Fatalf("proven count did not heal cached card: %+v", cached.Items)
+	}
+	if !cached.Fresh {
+		t.Fatal("fully proven catalog should be fresh again")
+	}
+	// Background-tail persistence writes the count into the
+	// stored rows and clears the partial flag.
+	engine.persistProvenCatalogCounts(sourcePPNix)
+	if got := engine.catalogs[sourcePPNix][0].Episodes; got != 30 {
+		t.Fatalf("stored row episodes = %d, want 30", got)
+	}
+	if engine.catalogStates[sourcePPNix].CountsIncomplete {
+		t.Fatal("counts-incomplete flag not cleared after persist")
+	}
+	// A non-backfill source keeps its TTL freshness even with
+	// an unknown count (no backfill is coming for it).
+	other := nativeCatalogResult{Page: 1, Items: []nativeDrama{{
+		ID:     providerDramaID(sourceGimyAI, "51960192617"),
+		Source: sourceGimyAI, SourceID: "51960192617",
+		Title: "測試劇集", Category: "電視劇",
+	}}}
+	if err := engine.saveCatalogCache(sourceGimyAI, &other); err != nil {
+		t.Fatal(err)
+	}
+	if !other.Fresh {
+		t.Fatal("non-backfill catalog lost freshness over unknown count")
+	}
+}

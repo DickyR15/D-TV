@@ -2854,6 +2854,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 .toDouble();
         final bannerHeight = _brandBannerHeight(constraints.maxWidth);
         final fullWidthBrandBar = wide && !compactBrandBar;
+        final searchFieldWidth = constraints.maxWidth >= 1450 ? 340.0 : 260.0;
+        // The brand banner is the AppBar flexibleSpace, so it is drawn
+        // underneath the action row. Reserve the actions' width so the
+        // banner slogan can shrink or hide instead of sliding under the
+        // source / cover-blur / search controls on a narrowed window.
+        final bannerActionsWidth = _bannerActionsWidth(
+          desktop: desktop,
+          television: television,
+          wideControls: wideControls,
+          searchFieldWidth: searchFieldWidth,
+          width: constraints.maxWidth,
+        );
         final scaffold = Scaffold(
           appBar: AppBar(
             // The full-width brand banner is dark artwork in both
@@ -2869,6 +2881,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ? _homeBrandBanner(
                     width: constraints.maxWidth,
                     height: bannerHeight,
+                    actionsWidth: bannerActionsWidth,
                   )
                 : null,
             title: compactBrandBar
@@ -2903,7 +2916,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 CoverBlurToggle(store: widget.store),
                 const SizedBox(width: 8),
                 SizedBox(
-                  width: constraints.maxWidth >= 1450 ? 340 : 260,
+                  width: searchFieldWidth,
                   height: 48,
                   child: television
                       ? RemoteTarget(
@@ -3515,9 +3528,77 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return (bannerWidth / (960 / 180)).clamp(100.0, 180.0).toDouble();
   }
 
+  /// Width the AppBar action row occupies over the brand banner.
+  ///
+  /// Mirrors the actions built in [build] (48-wide icon buttons unless
+  /// noted) so the banner can keep its slogan clear of them. The phone
+  /// scan button is estimated from its icon + label + padding; the
+  /// slogan box keeps extra slack, so a few pixels of estimate error
+  /// cannot push the text under a control.
+  double _bannerActionsWidth({
+    required bool desktop,
+    required bool television,
+    required bool wideControls,
+    required double searchFieldWidth,
+    required double width,
+  }) {
+    var actionsWidth = 48.0 + 48.0 + 8.0; // more menu, theme, trailing gap
+    if ((desktop || television) && widget.store.sources.isNotEmpty) {
+      actionsWidth += 40.0 + 8.0; // source switcher icon + its right padding
+    }
+    if (wideControls && (_isCatalogTab || _isRankingTab)) {
+      // Cover-blur toggle, search field and phone-scan button, each
+      // followed by an 8-wide gap.
+      actionsWidth += 48.0 + 8.0 + searchFieldWidth + 8.0 + 120.0 + 8.0;
+    }
+    if (_tab == 1) actionsWidth += 48.0; //收藏同步
+    if (_isCatalogTab) {
+      if (!television &&
+          (!desktop || width < 840) &&
+          _group.sources.any((source) => source.hasRankings)) {
+        actionsWidth += 48.0; // 熱播榜單
+      }
+      if (!wideControls) actionsWidth += 48.0; // search toggle
+      if (television && !wideControls) actionsWidth += 48.0; // phone QR
+      if (!_showRecommendations) actionsWidth += 48.0; // refresh
+    }
+    return actionsWidth;
+  }
+
   /// Desktop-only brand banner. Android TV uses a compact top bar so posters
   /// remain visible without a large hero panel.
-  Widget _homeBrandBanner({required double width, required double height}) {
+  ///
+  /// [actionsWidth] is reserved on the right for the AppBar controls
+  /// drawn over this banner. On a wide window the original layout is
+  /// untouched; as the window narrows the (mostly empty) logo box
+  /// shrinks first so the slogan stays fully left of the controls, and
+  /// when even a minimum logo plus the slogan no longer fits, the
+  /// slogan is hidden rather than covered by the search/eye controls.
+  Widget _homeBrandBanner({
+    required double width,
+    required double height,
+    required double actionsWidth,
+  }) {
+    final left = width * .035;
+    final originalContentWidth = (width * .72).clamp(340.0, 920.0).toDouble();
+    // Never let the banner content run under the action row, but also
+    // never widen it past the original wide-window layout.
+    final contentWidth = (width - left - actionsWidth - 12.0)
+        .clamp(0.0, originalContentWidth)
+        .toDouble();
+    final originalLogoWidth = (width * .46).clamp(160.0, 440.0).toDouble();
+    // The drawn logo (mark + "D TV") is about 1.76x the banner height
+    // wide; below this the logo text itself would start to ellipsize.
+    final minimumLogoWidth = height * 1.85 + 8.0;
+    const sloganWidth = 190.0;
+    const sloganGap = 18.0;
+    final showSlogan =
+        contentWidth >= minimumLogoWidth + sloganGap + sloganWidth;
+    final logoWidth = showSlogan
+        ? (contentWidth - sloganGap - sloganWidth > originalLogoWidth
+              ? originalLogoWidth
+              : contentWidth - sloganGap - sloganWidth)
+        : contentWidth.clamp(0.0, originalLogoWidth).toDouble();
     return Container(
       width: width,
       height: height,
@@ -3537,56 +3618,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           children: [
             const CustomPaint(painter: _DtvBannerBackdropPainter()),
             Positioned(
-              left: width * .035,
+              left: left,
               top: height * .08,
               bottom: height * .08,
-              width: (width * .72).clamp(340.0, 920.0).toDouble(),
+              width: contentWidth,
               child: Row(
                 children: [
                   SizedBox(
-                    width: (width * .46).clamp(160.0, 440.0).toDouble(),
-                    child: _brandLogo(
-                      width: (width * .46).clamp(160.0, 440.0).toDouble(),
-                      height: height * .78,
-                    ),
+                    width: logoWidth,
+                    child: _brandLogo(width: logoWidth, height: height * .78),
                   ),
-                  const SizedBox(width: 18),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '短劇・漫劇・AI 劇',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: const Color(0xFFD7EAF4),
-                            fontSize: (height * .09)
-                                .clamp(12.0, 17.0)
-                                .toDouble(),
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.5,
+                  if (showSlogan) ...[
+                    const SizedBox(width: sloganGap),
+                    Expanded(
+                      child: Column(
+                        key: const ValueKey('home-brand-slogan'),
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '短劇・漫劇・AI 劇',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: const Color(0xFFD7EAF4),
+                              fontSize: (height * .09)
+                                  .clamp(12.0, 17.0)
+                                  .toDouble(),
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.5,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 7),
-                        Text(
-                          '熱門榜單・收藏追劇・隨選即播',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: const Color(0xFF70CFFF),
-                            fontSize: (height * .072)
-                                .clamp(10.0, 13.5)
-                                .toDouble(),
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 0.2,
+                          const SizedBox(height: 7),
+                          Text(
+                            '熱門榜單・收藏追劇・隨選即播',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: const Color(0xFF70CFFF),
+                              fontSize: (height * .072)
+                                  .clamp(10.0, 13.5)
+                                  .toDouble(),
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.2,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),

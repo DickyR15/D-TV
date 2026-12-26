@@ -729,14 +729,38 @@ String _convertOpenCc(String input, _OpenCcNode root) {
 String uiTraditional(String value) {
   // Dart's StateError.toString() prepends "Bad state:". Never expose this
   // implementation detail in user-facing labels, errors, or status text.
-  final displayValue = value.replaceAll(
+  var displayValue = value.replaceAll(
     RegExp(r'Bad state:\s*', caseSensitive: false),
     '',
   );
+  // Corrected canonical work titles must survive the Taiwan
+  // phrase pass: OpenCC TWPhrases maps 信號 -> 訊號, which
+  // turned the corrected 《信號2》 back into the site's wrong
+  // 《訊號2》 on every card (Chen 2026-12-26, ppnix/愛看）.
+  // Protect only the canonical spelling; a site original
+  // 《訊號2》 (站方名稱） stays exactly as the site wrote it.
+  const protectedTitles = {'信號2': '\u{E001}', '信號': '\u{E002}'};
+  var protectedWholeTitle = false;
+  if (displayValue.trim() == '信號') {
+    displayValue = protectedTitles['信號']!;
+    protectedWholeTitle = true;
+  } else {
+    displayValue = displayValue.replaceAll(
+      '信號2',
+      protectedTitles['信號2']!,
+    );
+  }
+  String restoreProtected(String converted) {
+    var restored = converted.replaceAll(protectedTitles['信號2']!, '信號2');
+    if (protectedWholeTitle) {
+      restored = restored.replaceAll(protectedTitles['信號']!, '信號');
+    }
+    return restored;
+  }
   final cached = _conversionCache.remove(displayValue);
   if (cached != null) {
     _conversionCache[displayValue] = cached;
-    return _restoreFacePerson(cached);
+    return restoreProtected(_restoreFacePerson(cached));
   }
 
   final s2t = _openCcS2t;
@@ -780,7 +804,7 @@ String uiTraditional(String value) {
     _conversionCache.remove(_conversionCache.keys.first);
   }
   _conversionCache[displayValue] = result;
-  return _restoreFacePerson(result);
+  return restoreProtected(_restoreFacePerson(result));
 }
 
 
