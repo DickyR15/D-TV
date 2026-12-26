@@ -69,6 +69,42 @@ void main() {
     expect(find.byType(Text), findsOneWidget);
   });
 
+  testWidgets('source name in the category field is not small print', (
+    tester,
+  ) async {
+    // Verification-source cards carry the source name as their
+    // category (verificationCardDrama); the placeholder must not
+    // repeat it under the title (CI 51915087533: "xo" appeared
+    // three times on one catalog tile).
+    await tester.pumpWidget(
+      _host(
+        const Drama(
+          id: 'xo:abc-123',
+          source: 'xo',
+          title: 'ABC-123 測試作品',
+          category: 'xo',
+        ),
+      ),
+    );
+    expect(find.text('ABC-123 測試作品'), findsOneWidget);
+    expect(find.text('xo'), findsNothing);
+    expect(find.byType(Text), findsOneWidget);
+
+    // Case differs between config name and source id (Jable).
+    await tester.pumpWidget(
+      _host(
+        const Drama(
+          id: 'jable:abc-123',
+          source: 'jable',
+          title: 'ABC-123 測試作品',
+          category: 'Jable',
+        ),
+      ),
+    );
+    expect(find.text('Jable'), findsNothing);
+    expect(find.byType(Text), findsOneWidget);
+  });
+
   test('gradient palette is deterministic per title', () {
     final first = DramaCoverPlaceholder.paletteFor('戀愛方程式');
     final again = DramaCoverPlaceholder.paletteFor('戀愛方程式');

@@ -235,7 +235,20 @@ class DramaCoverPlaceholder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final title = uiTraditional(drama.title.trim());
-    final category = uiDramaCategory(drama.source, drama.category).trim();
+    var category = uiDramaCategory(drama.source, drama.category).trim();
+    // Verification-source cards carry the source's own name in
+    // the category field (verificationCardDrama), so printing it
+    // as poster small print would just repeat the tile subtitle
+    // (e.g. "xo" twice on the placeholder, once below it). Only
+    // a real category （電影/電視劇/…) belongs in the small print.
+    final sourceName = SourceSite.isKnown(drama.source)
+        ? SourceSite.byId(drama.source).name
+        : '';
+    if (category.toLowerCase() == drama.source.toLowerCase() ||
+        (sourceName.isNotEmpty &&
+            category.toLowerCase() == sourceName.toLowerCase())) {
+      category = '';
+    }
     final year = displayYear(drama.onlineDate);
     final smallPrint = [
       if (category.isNotEmpty) category,
