@@ -153,6 +153,18 @@ String verificationCookieHeader(Iterable<(String, String)> cookies) {
   return pairs.join('; ');
 }
 
+/// D-pad drag step (fraction of the WebView width) while the
+/// huaduys slide-puzzle handle is grabbed: fine steps first so
+/// the puzzle piece can be aligned, accelerating while the same
+/// direction repeats so crossing the slider does not take dozens
+/// of presses. The free-pointer step (0.04) is far too coarse to
+/// align a puzzle piece.
+double verificationDragStep(int streak) {
+  if (streak < 6) return 0.004;
+  if (streak < 14) return 0.008;
+  return 0.016;
+}
+
 class HumanVerificationCatalogView extends StatefulWidget {
   const HumanVerificationCatalogView({
     super.key,
@@ -14205,6 +14217,16 @@ class _HumanVerificationCatalogViewState
   Timer? _verifyPoll;
   Offset _pointer = const Offset(0.5, 0.45);
   final _pointerFocus = FocusNode(debugLabel: 'verification-browse-pointer');
+  // huaduys slide-puzzle drag state (Chen 2026-12-26): OK grabs
+  // the slider handle (pointerdown), D-pad moves drag it
+  // (pointermove), OK again releases (pointerup) — a TV remote
+  // cannot hold OK and press Right at once, and a plain click
+  // can never complete a slider. Scoped to huaduys; every other
+  // verification source keeps the single-OK click exactly.
+  bool _pointerGrabbed = false;
+  bool _grabMoved = false;
+  int _grabStreak = 0;
+  LogicalKeyboardKey? _grabDirection;
   String _status = '正在載入驗證頁…';
   List<VerificationCard> _cards = const [];
   // Chip row: registry seed first; for Jable the site's own
@@ -14638,33 +14660,164 @@ class _HumanVerificationCatalogViewState
     }
   }
 
+  /// One phase of the user's own remote drag on the huaduys
+  /// slide puzzle: 'down' grabs the element under the pointer,
+  /// 'move' drags it, 'up' releases (with a click only when the
+  /// user never moved, so a plain button still works with two OK
+  /// presses). The user chooses every position; nothing here
+  /// solves or bypasses the challenge. Events go to the grabbed
+  /// element and to document/window, where slider libraries bind
+  /// their move/up listeners after mousedown.
+  Future<void> _dragAtPointer(Size size, String phase) async {
+    final x = (_pointer.dx * size.width).round();
+    final y = (_pointer.dy * size.height).round();
+    final clickAfter = phase == 'up' && !_grabMoved;
+    try {
+      await _runJs('''
+(() => {
+  const sx = window.innerWidth / ${size.width};
+  const sy = window.innerHeight / ${size.height};
+  const cx = $x * sx, cy = $y * sy;
+  const phase = '$phase';
+  let el = phase === 'down'
+    ? document.elementFromPoint(cx, cy)
+    : (window.__dtvGrabEl || document.elementFromPoint(cx, cy));
+  if (!el) return 'none';
+  if (phase === 'down') window.__dtvGrabEl = el;
+  const buttons = phase === 'up' ? 0 : 1;
+  const fire = (target, type) => {
+    try {
+      const Ctor = type.startsWith('pointer') && window.PointerEvent
+        ? PointerEvent : MouseEvent;
+      target.dispatchEvent(new Ctor(type, {
+        bubbles: true, cancelable: true, clientX: cx, clientY: cy,
+        screenX: cx, screenY: cy, view: window, button: 0,
+        buttons: buttons, pointerId: 1, pointerType: 'mouse',
+        isPrimary: true,
+      }));
+    } catch (e) {}
+  };
+  const fireTouch = (type) => {
+    try {
+      const touch = new Touch({
+        identifier: 1, target: el, clientX: cx, clientY: cy,
+        screenX: cx, screenY: cy, pageX: cx, pageY: cy,
+      });
+      const active = type === 'touchend' || type === 'touchcancel'
+        ? [] : [touch];
+      el.dispatchEvent(new TouchEvent(type, {
+        bubbles: true, cancelable: true, view: window,
+        touches: active, targetTouches: active,
+        changedTouches: [touch],
+      }));
+    } catch (e) {}
+  };
+  const types = phase === 'down'
+    ? ['pointerdown', 'mousedown']
+    : phase === 'move'
+      ? ['pointermove', 'mousemove']
+      : ['pointerup', 'mouseup'];
+  for (const type of types) {
+    fire(el, type);
+    if (phase !== 'down') { fire(document, type); fire(window, type); }
+  }
+  fireTouch(phase === 'down'
+    ? 'touchstart'
+    : phase === 'move' ? 'touchmove' : 'touchend');
+  if (${clickAfter ? 'true' : 'false'}) {
+    fire(el, 'click');
+    if (typeof el.click === 'function') el.click();
+  }
+  if (phase === 'up') window.__dtvGrabEl = null;
+  return el.tagName;
+})()
+''');
+    } catch (_) {
+      // Page mid-navigation; the verify poll keeps checking and
+      // the user can grab again once the challenge settles.
+    }
+  }
+
   KeyEventResult _onPointerKey(KeyEvent event, Size size) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    const step = 0.04;
     final key = event.logicalKey;
-    Offset? next;
-    if (key == LogicalKeyboardKey.arrowLeft) {
-      next = _pointer.translate(-step, 0);
-    } else if (key == LogicalKeyboardKey.arrowRight) {
-      next = _pointer.translate(step, 0);
-    } else if (key == LogicalKeyboardKey.arrowUp) {
-      next = _pointer.translate(0, -step);
-    } else if (key == LogicalKeyboardKey.arrowDown) {
-      next = _pointer.translate(0, step);
-    } else if (key == LogicalKeyboardKey.select ||
+    final dragSource = widget.sourceId == 'huaduys';
+    // Back/Escape cancels a grab without releasing over the
+    // puzzle (the slider resets), instead of leaving the page
+    // mid-drag.
+    if (dragSource &&
+        _pointerGrabbed &&
+        (key == LogicalKeyboardKey.escape ||
+            key == LogicalKeyboardKey.goBack)) {
+      setState(() {
+        _pointerGrabbed = false;
+        // Cancel is a release, never a click.
+        _grabMoved = true;
+        _grabStreak = 0;
+        _grabDirection = null;
+      });
+      unawaited(_dragAtPointer(size, 'up'));
+      return KeyEventResult.handled;
+    }
+    final isArrow =
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown;
+    if (isArrow) {
+      final grabbed = dragSource && _pointerGrabbed;
+      if (grabbed) {
+        _grabStreak = _grabDirection == key ? _grabStreak + 1 : 0;
+        _grabDirection = key;
+      }
+      final step = grabbed ? verificationDragStep(_grabStreak) : 0.04;
+      final next = switch (key) {
+        LogicalKeyboardKey.arrowLeft => _pointer.translate(-step, 0),
+        LogicalKeyboardKey.arrowRight => _pointer.translate(step, 0),
+        LogicalKeyboardKey.arrowUp => _pointer.translate(0, -step),
+        _ => _pointer.translate(0, step),
+      };
+      setState(() {
+        _pointer = Offset(
+          next.dx.clamp(0.01, 0.99),
+          next.dy.clamp(0.01, 0.99),
+        );
+        if (grabbed) _grabMoved = true;
+      });
+      if (grabbed) unawaited(_dragAtPointer(size, 'move'));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.select ||
         key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter ||
         key == LogicalKeyboardKey.space) {
-      unawaited(_clickAtPointer(size));
+      // A held OK must not toggle the grab on every repeat.
+      if (event is KeyRepeatEvent) return KeyEventResult.handled;
+      if (!dragSource) {
+        unawaited(_clickAtPointer(size));
+        return KeyEventResult.handled;
+      }
+      if (!_pointerGrabbed) {
+        setState(() {
+          _pointerGrabbed = true;
+          _grabMoved = false;
+          _grabStreak = 0;
+          _grabDirection = null;
+        });
+        unawaited(_dragAtPointer(size, 'down'));
+      } else {
+        setState(() {
+          _pointerGrabbed = false;
+          _grabStreak = 0;
+          _grabDirection = null;
+        });
+        unawaited(_dragAtPointer(size, 'up'));
+      }
       return KeyEventResult.handled;
     }
-    if (next == null) return KeyEventResult.ignored;
-    setState(() {
-      _pointer = Offset(next!.dx.clamp(0.01, 0.99), next.dy.clamp(0.01, 0.99));
-    });
-    return KeyEventResult.handled;
+    return KeyEventResult.ignored;
   }
 
   Future<void> _loadUrl(
@@ -21256,6 +21409,20 @@ class _HumanVerificationCatalogViewState
     // shared category chip row, then the poster grid. No in-catalog
     // search field and no 已載入 N 部 status line; the status row
     // only appears for verification / loading / failure.
+    // A grab never survives the challenge leaving the screen
+    // (verified, resolving, catalog grid): the next challenge
+    // starts un-grabbed, so the first OK grabs again.
+    if (!_pointerActive && _pointerGrabbed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_pointerActive && _pointerGrabbed) {
+          setState(() {
+            _pointerGrabbed = false;
+            _grabStreak = 0;
+            _grabDirection = null;
+          });
+        }
+      });
+    }
     final showStatus = !_verified || _busy || _status.isNotEmpty;
     return Column(
       children: [
@@ -21275,7 +21442,7 @@ class _HumanVerificationCatalogViewState
                 Expanded(
                   child: Text(
                     AppLayout.isTelevision(context) && _pointerActive
-                        ? '$_status\n電視操作：方向鍵移動指標，OK 點擊驗證框'
+                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳') : '電視操作：方向鍵移動指標，OK 點擊驗證框'}'
                         : _status,
                   ),
                 ),
@@ -21638,12 +21805,14 @@ class _HumanVerificationCatalogViewState
                       Positioned(
                         left: _pointer.dx * size.width - 14,
                         top: _pointer.dy * size.height - 14,
-                        child: const IgnorePointer(
+                        child: IgnorePointer(
                           child: Icon(
                             Icons.navigation_rounded,
-                            size: 28,
-                            color: Colors.amber,
-                            shadows: [
+                            size: _pointerGrabbed ? 34 : 28,
+                            color: _pointerGrabbed
+                                ? Colors.greenAccent
+                                : Colors.amber,
+                            shadows: const [
                               Shadow(color: Colors.black, blurRadius: 6),
                             ],
                           ),

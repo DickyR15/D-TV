@@ -1,5 +1,6 @@
 import 'package:flutter/painting.dart';
 
+import 'player_shortcuts.dart';
 import 'video_enhancement_preferences.dart';
 
 const playbackSpeeds = [.5, .75, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0];
@@ -108,6 +109,7 @@ class PlaybackPreferences {
     this.autoFullscreen = true,
     this.stripAds = true,
     this.keyboardShortcutsEnabled = true,
+    this.shortcutBindings,
   });
 
   final double speed;
@@ -128,9 +130,16 @@ class PlaybackPreferences {
   /// stream proxy. Conservative and fail-open; see app_stream_adstrip.go.
   final bool stripAds;
 
-  /// Desktop keyboard shortcuts during playback (Space/K, J/L,
-  /// arrows, F, M). Television remote navigation is unaffected.
+  /// Desktop keyboard shortcuts during playback. Television remote
+  /// navigation is unaffected.
   final bool keyboardShortcutsEnabled;
+
+  /// Customised player key bindings from 設定 > 控制. Null means the
+  /// shipped defaults; see [PlayerShortcutBindings.defaults].
+  final PlayerShortcutBindings? shortcutBindings;
+
+  PlayerShortcutBindings get effectiveShortcutBindings =>
+      shortcutBindings ?? PlayerShortcutBindings.defaults;
 
   // Fresh installs enable next-episode preloading on phones and TVs.
   // A saved explicit choice (including false) always takes precedence.
@@ -152,6 +161,7 @@ class PlaybackPreferences {
     bool? autoFullscreen,
     bool? stripAds,
     bool? keyboardShortcutsEnabled,
+    PlayerShortcutBindings? shortcutBindings,
   }) => PlaybackPreferences(
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
@@ -170,6 +180,7 @@ class PlaybackPreferences {
     stripAds: stripAds ?? this.stripAds,
     keyboardShortcutsEnabled:
         keyboardShortcutsEnabled ?? this.keyboardShortcutsEnabled,
+    shortcutBindings: shortcutBindings ?? this.shortcutBindings,
   );
 
   Map<String, dynamic> toJson() => {
@@ -188,6 +199,8 @@ class PlaybackPreferences {
     'autoFullscreen': autoFullscreen,
     'stripAds': stripAds,
     'keyboardShortcutsEnabled': keyboardShortcutsEnabled,
+    if (shortcutBindings != null)
+      'playerShortcutBindings': shortcutBindings!.toJson(),
   };
 
   factory PlaybackPreferences.fromJson(Map<String, dynamic> value) {
@@ -225,6 +238,11 @@ class PlaybackPreferences {
       stripAds: value['stripAds'] as bool? ?? true,
       keyboardShortcutsEnabled:
           value['keyboardShortcutsEnabled'] as bool? ?? true,
+      // Missing on installs from before customisation: defaults apply.
+      // Malformed entries degrade per action, never fail the whole set.
+      shortcutBindings: value.containsKey('playerShortcutBindings')
+          ? PlayerShortcutBindings.fromJson(value['playerShortcutBindings'])
+          : null,
     );
   }
 }

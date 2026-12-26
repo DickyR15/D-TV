@@ -38,6 +38,9 @@ type seriesSeasonDetailCountFunc func(ctx context.Context, item Drama) (int, err
 
 func (d *Downloader) seriesSeasonSearch(source string) seriesSeasonSearchFunc {
 	return func(ctx context.Context, page int, query string) ([]Drama, bool, error) {
+		// Discovery search, not a poster listing: season counts
+		// hydrate separately below, so no catalog backfill.
+		ctx = context.WithValue(ctx, catalogCountSkipKey{}, true)
 		switch source {
 		case sourceHanxiaoquan:
 			return d.fetchHanxiaoquanCatalogPage(ctx, page, "", query)

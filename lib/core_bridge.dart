@@ -324,6 +324,12 @@ class NativeRepository extends AppRepository {
   // remounted tiles), and each duplicate used to pay a second
   // native download of the same slow poster.
   static final _coverInFlight = <String, Future<String>>{};
+  // Cover files already cleared by the bright-gray placeholder
+  // check (coverFileIsSitePlaceholder), so remounted tiles do not
+  // re-decode the same tiny poster. A placeholder file is never
+  // added: every request re-checks and fails to the title-artwork
+  // fallback instead of painting white (Chen 2026-12-26).
+  static final _placeholderClearedPaths = <String>{};
   NativeRepository({this.background = false, this.testCallOverride});
   final bool background;
 
@@ -1944,13 +1950,15 @@ class NativeRepository extends AppRepository {
     final known = force ? null : _coverPaths[key];
     if (known != null) {
       _authorize(drama.source);
-      if (await File(known).exists()) return known;
+      if (await File(known).exists()) {
+        return _rejectPlaceholderCover(known);
+      }
       _coverPaths.remove(key);
     }
     if (drama.coverData.isNotEmpty) {
       _authorize(drama.source);
       final captured = await _coverDataPath(drama, key);
-      if (captured != null) return captured;
+      if (captured != null) return _rejectPlaceholderCover(captured);
     }
     final epoch = access?.profileEpoch;
     final result = await _call({
@@ -1961,7 +1969,7 @@ class NativeRepository extends AppRepository {
     final file = result['path'] as String? ?? '';
     if (file.isEmpty) throw AppFailure('海報暫不可用');
     if (result['heic'] != true && result['avif'] != true) {
-      return _rememberCover(key, file);
+      return _rememberCover(key, await _rejectPlaceholderCover(file));
     }
     String converted;
     try {
@@ -1979,11 +1987,29 @@ class NativeRepository extends AppRepository {
       // the original error stands when every fallback fails.
       final fallback = await _coverFormatFallback(drama, epoch);
       if (fallback == null) rethrow;
-      return _rememberCover(key, fallback);
+      return _rememberCover(key, await _rejectPlaceholderCover(fallback));
     }
     _authorize(drama.source);
     if (epoch != access?.profileEpoch) throw AppFailure('使用者已切換，請重新操作');
-    return _rememberCover(key, converted);
+    return _rememberCover(key, await _rejectPlaceholderCover(converted));
+  }
+
+  /// A site no-poster placeholder must never reach the image
+  /// widget: failing here lands the card on the title-artwork
+  /// fallback (with its retry affordance) instead of a white
+  /// card. The native pipeline rejects the same shape at
+  /// download/cache; this is the display-layer backstop for any
+  /// copy that still arrives (Chen 2026-12-26).
+  Future<String> _rejectPlaceholderCover(String filePath) async {
+    if (_placeholderClearedPaths.contains(filePath)) return filePath;
+    if (await coverFileIsSitePlaceholder(filePath)) {
+      throw AppFailure('海報為站方佔位圖');
+    }
+    _placeholderClearedPaths.add(filePath);
+    if (_placeholderClearedPaths.length > 2000) {
+      _placeholderClearedPaths.remove(_placeholderClearedPaths.first);
+    }
+    return filePath;
   }
 
   /// One bounded pass over [coverFormatFallbackAddresses] after a

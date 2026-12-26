@@ -324,8 +324,24 @@ func (d *Downloader) fetchManifestCatalogPage(ctx context.Context, source string
 
 func (d *Downloader) fetchManifestCatalog(ctx context.Context, source string, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
 	items, hasMore, err := d.fetchManifestCatalogRaw(ctx, source, page, category, query, filters)
-	if err == nil && source == sourceNunuyy && len(items) > 0 {
+	if skip, _ := ctx.Value(catalogCountSkipKey{}).(bool); err == nil && !skip &&
+		source == sourceNunuyy && len(items) > 0 {
 		d.enrichNunuyyCatalogCounts(ctx, items)
+	}
+	if err == nil && (source == sourceKKYS || source == sourceXYKK) && len(items) > 0 {
+		// 可可/小鴨 remarks mix stated counts （全N集/更新至第N集）
+		// with 已完結/HD中字/date-期 remarks that state none
+		// (live 2026-12-26); backfill only the unknowns from
+		// detail, bounded and cached. 電影/正片 cards are
+		// already proven 1 and never fetched.
+		enrichCatalogEpisodeCounts(ctx, source, items,
+			func(itemCtx context.Context, sourceID string) (int, error) {
+				detail, chapters, err := d.fetchManifestDetail(itemCtx, source, sourceID)
+				if err != nil {
+					return 0, err
+				}
+				return detailChapterEpisodeCount(detail, chapters), nil
+			})
 	}
 	return items, hasMore, err
 }

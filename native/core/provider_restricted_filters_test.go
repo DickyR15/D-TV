@@ -17,7 +17,7 @@ import (
 func TestRestrictedAuditChipMenus(t *testing.T) {
 	engine := &nativeEngine{}
 	want := map[string][]string{
-		sourceMissAV:     {"中文字幕", "最近更新", "新作上市"},
+		sourceMissAV:     {"最近更新", "新作上市", "中文字幕"},
 		sourcePPP:        {"最新上架", "熱門排行", "中國AV", "日本片商", "素人自拍", "中國", "台灣", "日本", "東南亞", "韓國", "香港"},
 		sourceMadou:      {"全部", "麻豆傳媒", "麻豆番外篇", "麻豆花絮"},
 		sourceChaoliu:    {"中文字幕", "有碼 AV", "無碼 AV", "無碼破解", "素人 AV", "國產自拍", "H 動漫", "H 有碼動漫", "H 無碼動漫", "H 3D 動漫"},

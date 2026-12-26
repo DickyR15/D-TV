@@ -33,8 +33,8 @@ const renamedCategorySelections = {
   'ppp': {'中國成人影片': '中國AV'},
 };
 
-/// MissAV retired chips (Chen 2026-12-22): only 中文字幕/最近更新/
-/// 新作上市 chip now; 今日/本週/本月熱門 are gone and 無碼流出
+/// MissAV retired chips (Chen 2026-12-22): only 最近更新/新作上市/
+/// 中文字幕 chips now (order Chen 2026-12-26); 今日/本週/本月熱門 are gone and 無碼流出
 /// moved into the 無碼影片 panel group. A stored selection naming
 /// one lands on 最近更新 instead of an unlabelled catalog. Kept
 /// out of renamedCategorySelections on purpose: that map also
@@ -264,8 +264,8 @@ bool suppressedCategoryChip(String source, String displayName) {
       '小鵬奇啪行', '女優培訓營', '淫慾遊戲王', '女神羞羞研究所', '突襲女優家',
       '情趣 K 歌房', 'KISS 糖果屋',
     },
-    // MissAV chips are only 中文字幕/最近更新/新作上市 (Chen
-    // 2026-12-22); the retired hot chips and the 無碼影片/亞洲AV/
+    // MissAV chips are only 最近更新/新作上市/中文字幕, in
+    // that order (Chen 2026-12-26); the retired hot chips and the 無碼影片/亞洲AV/
     // 素人 panel subcategories must not resurrect as chips from
     // an old cached menu or rows.
     'missav': {

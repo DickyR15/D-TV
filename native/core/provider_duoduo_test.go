@@ -951,6 +951,14 @@ func TestDuoduoHomeFeaturedVideosAreIncludedOnFirstPage(t *testing.T) {
 			}
 			return sourceFixtureResponse(request, http.StatusOK,
 				`{"code":200,"data":[{"vod_id":100,"vod_name":"首頁電影A"},{"vod_id":400,"vod_name":"一般片庫影片"}]}`), nil
+		case "/api.php/web/vod/get_detail":
+			// Episode-count backfill for cards stating no count.
+			return sourceFixtureResponse(request, http.StatusOK,
+				fmt.Sprintf(`{"code":200,"data":[{"vod_id":%s,"vod_name":"補齊","vod_total":1}],"vodplayer":[]}`,
+					request.URL.Query().Get("vod_id"))), nil
+		case "/api.php/web/internal/search_aggregate":
+			return sourceFixtureResponse(request, http.StatusOK,
+				`{"code":200,"data":[]}`), nil
 		default:
 			t.Fatalf("unexpected Duoduo endpoint: %s", request.URL.String())
 			return nil, nil

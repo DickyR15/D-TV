@@ -1,5 +1,8 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/cover_decoder.dart';
 import 'package:hgtv/models.dart';
 import 'package:hgtv/widgets.dart';
 
@@ -103,6 +106,46 @@ void main() {
     );
     expect(find.text('Jable'), findsNothing);
     expect(find.byType(Text), findsOneWidget);
+  });
+
+  test('bright-gray site placeholder pixels are rejected', () {
+    // 努努影院佔位圖形狀：150x214、背景 242、圖示 224（Chen
+    // 2026-12-26 實測 806B 檔案）。顯示層檢查攔下後卡片落到
+    // 上面的標題備援圖，不再白圖。
+    Uint8List pixels(int width, int height, List<int> Function(int, int) at) {
+      final rgba = Uint8List(width * height * 4);
+      for (var y = 0; y < height; y++) {
+        for (var x = 0; x < width; x++) {
+          final offset = (y * width + x) * 4;
+          final rgb = at(x, y);
+          rgba[offset] = rgb[0];
+          rgba[offset + 1] = rgb[1];
+          rgba[offset + 2] = rgb[2];
+          rgba[offset + 3] = 255;
+        }
+      }
+      return rgba;
+    }
+
+    final placeholder = pixels(
+      150,
+      214,
+      (x, y) => x > 50 && x < 100 && y > 80 && y < 140
+          ? [224, 224, 224]
+          : [242, 242, 242],
+    );
+    expect(brightGrayPlaceholderPixels(placeholder, 150, 214), isTrue);
+    final real = pixels(150, 214, (x, y) => [x, y, 128]);
+    expect(brightGrayPlaceholderPixels(real, 150, 214), isFalse);
+    final whiteArtwork = pixels(
+      150,
+      214,
+      (x, y) => y > 60 && y < 150 ? [30, 30, 30] : [245, 245, 245],
+    );
+    expect(brightGrayPlaceholderPixels(whiteArtwork, 150, 214), isFalse);
+    // 小尺寸真縮圖不落入形狀。
+    final tiny = pixels(16, 24, (x, y) => [242, 242, 242]);
+    expect(brightGrayPlaceholderPixels(tiny, 16, 24), isFalse);
   });
 
   test('gradient palette is deterministic per title', () {

@@ -20,6 +20,7 @@ import 'widgets.dart';
 import 'resource_settings_screen.dart';
 import 'data_settings_screen.dart';
 import 'lan_screen.dart';
+import 'control_settings_screen.dart';
 import 'playback_settings_screen.dart';
 import 'ui_effects.dart';
 
@@ -483,6 +484,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
+              if (AppLayout.isDesktopPlatform &&
+                  !AppLayout.isTelevision(context))
+                ListTile(
+                  key: const ValueKey('control-setting'),
+                  leading: const Icon(Icons.keyboard_outlined),
+                  title: const Text('控制'),
+                  subtitle: const Text('自定義播放快捷鍵'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          ControlSettingsScreen(store: widget.store),
+                    ),
+                  ),
+                ),
               if (widget.store.profile.admin)
                 ListTile(
                   key: const ValueKey('source-management-setting'),

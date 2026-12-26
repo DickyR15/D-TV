@@ -35,8 +35,23 @@ func TestAdultProviderRegistrationAndCategories(t *testing.T) {
 		validAdultProviderCategory(sourceMissAV, "../bad") {
 		t.Fatal("MissAV category validation changed")
 	}
-	if len(adultProviderCategories(sourceMissAV)) == 0 {
-		t.Fatal("MissAV categories are missing")
+	// Chip order is 最近更新/新作上市/中文字幕 (Chen 2026-12-26);
+	// 最近更新 first matches the default section and its
+	// empty-category cache alias.
+	categories := adultProviderCategories(sourceMissAV)
+	wantCategories := []nativeCategory{
+		{ID: "new", Name: "最近更新"},
+		{ID: "release", Name: "新作上市"},
+		{ID: "chinese-subtitle", Name: "中文字幕"},
+	}
+	if len(categories) != len(wantCategories) {
+		t.Fatalf("MissAV categories = %#v, want %#v", categories, wantCategories)
+	}
+	for index, want := range wantCategories {
+		if categories[index] != want {
+			t.Fatalf("MissAV category %d = %#v, want %#v (full list %#v)",
+				index, categories[index], want, categories)
+		}
 	}
 }
 

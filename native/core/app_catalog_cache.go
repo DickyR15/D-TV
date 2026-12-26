@@ -281,8 +281,15 @@ func migrateNativeDrama(drama nativeDrama) nativeDrama {
 		drama.Category = ""
 	}
 	// Cached rows froze the pre-badge-fix pair (episodes>0 with a
-	// masking 4k/完結/VIP badge); re-resolve on load so an upgrade
-	// self-heals without dropping posters.
+	// masking 4k/完結/VIP badge, or episodes=0 with the count
+	// only inside the badge text); re-resolve on load so an
+	// upgrade self-heals without dropping posters.
+	if drama.Episodes <= 0 {
+		if count := cachedCatalogEpisodeCount(drama.Source, drama.SourceID); count > 0 {
+			drama.Episodes = count
+			drama.EpisodesVerified = true
+		}
+	}
 	drama.Episodes, drama.Badge = resolveCatalogEpisodeBadge(
 		drama.Source, drama.Category, "", drama.Badge, drama.Episodes)
 	drama.MetadataSchema = 1
@@ -297,6 +304,10 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	for index := range items {
 		items[index].Cover = repairLegacyCoverURL(items[index])
 	}
+	// Rows frozen with episodes=0 by an older build or a partial
+	// backfill heal from counts proven this session (detail
+	// visits / backfill) instead of waiting out the catalog TTL.
+	applyCatalogCountCache(items)
 	state, found := engine.catalogStates[source]
 	age := time.Since(state.UpdatedAt)
 	result := nativeCatalogResult{
@@ -327,6 +338,7 @@ func (engine *nativeEngine) nativeCachedPreview(source string) nativeCatalogResu
 	for index := range items {
 		items[index].Cover = repairLegacyCoverURL(items[index])
 	}
+	applyCatalogCountCache(items)
 
 	state, found := engine.catalogStates[source]
 	age := time.Since(state.UpdatedAt)

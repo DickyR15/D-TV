@@ -28,6 +28,7 @@ import 'remote_widgets.dart';
 import 'widgets.dart';
 import 'vip_icon.dart';
 import 'settings_screen.dart';
+import 'player_shortcuts.dart';
 import 'profiles_screen.dart';
 import 'source_management_screen.dart';
 import 'source_switcher_sheet.dart';
@@ -318,8 +319,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // so it still matches a chip instead of resetting to the
     // default section.
     if (stored.startsWith('category:') && _group.sources.length == 1) {
-      final renamed = renamedCategorySelections[_group.sources.single.id]
-          ?[stored.substring('category:'.length)];
+      final renamed =
+          renamedCategorySelections[_group.sources.single.id]?[stored.substring(
+            'category:'.length,
+          )];
       if (renamed != null) stored = 'category:$renamed';
       // Retired MissAV chips （今日/本週/本月熱門/無碼流出， Chen
       // 2026-12-22) land on 最近更新 so the chip highlight and
@@ -368,7 +371,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// sort/filter groups; '' for every other group.
   String get _manifestFilterSource =>
       _group.sources.length == 1 &&
-          const {'kkys', 'fourkvm', 'xykk', 'nunuyy'}.contains(_group.sources.single.id)
+          const {
+            'kkys',
+            'fourkvm',
+            'xykk',
+            'nunuyy',
+          }.contains(_group.sources.single.id)
       ? _group.sources.single.id
       : '';
 
@@ -1080,15 +1088,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 shortcutRow('Ctrl + 7', '漫劇熱播榜'),
                 shortcutRow('Ctrl + F／Ctrl + K', '搜尋'),
                 const Divider(height: 20),
-                Text('播放中', style: Theme.of(context).textTheme.titleSmall),
-                shortcutRow('空白鍵／K', '播放／暫停'),
-                shortcutRow('J／L', '後退／快進 10 秒'),
-                shortcutRow('←／→', '後退／快進 5 秒'),
-                shortcutRow('按住 →', '暫時 2 倍速，鬆開恢復'),
-                shortcutRow('↑／↓', '音量增加／降低 5%'),
-                shortcutRow('M', '靜音／取消靜音'),
-                shortcutRow('F／F11', '切換全螢幕'),
-                shortcutRow('PageUp／PageDown', '上一集／下一集'),
+                Text(
+                  '播放中（設定 → 控制可自定義）',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                for (final action in PlayerShortcutAction.values)
+                  shortcutRow(
+                    widget.store.playbackPreferences.effectiveShortcutBindings
+                        .slotsFor(action)
+                        .whereType<PlayerKeyBinding>()
+                        .map((binding) => binding.label)
+                        .join('／'),
+                    playerShortcutActionLabel(action),
+                  ),
                 shortcutRow('Esc', '關閉選單／退出全螢幕／返回'),
               ],
             ),
@@ -1872,7 +1884,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // stays up — any failure on the very first load, and transient
     // connect/timeout failures on later empty loads; a genuine
     // failure still reports formally after the bounded retries.
-    final firstLoadRetry = !_catalogEverLoaded &&
+    final firstLoadRetry =
+        !_catalogEverLoaded &&
         !more &&
         !cacheOnly &&
         query.isEmpty &&
@@ -2323,8 +2336,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               Object openError,
             ) {
               DiaryService.add(
-                '[Update] fallback_release_page_failed=' +
-                    openError.toString(),
+                '[Update] fallback_release_page_failed=' + openError.toString(),
               );
             }),
           );
@@ -2370,7 +2382,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
 
     try {
-
       if (Platform.isAndroid) {
         await AppDevice.installApk(file.path);
         if (mounted) {
@@ -2472,67 +2483,67 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ],
               )
             : AlertDialog(
-          title: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const DtvBrandMark(size: 42),
-              const SizedBox(width: 12),
-              const Text('關於 D TV'),
-            ],
-          ),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.info_outline_rounded),
-                    title: const Text('目前版本'),
-                    subtitle: Text(AppLayout.versionOf(context)),
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.person_outline_rounded),
-                    title: const Text('作者'),
-                    subtitle: const Text(appAuthor),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: checkOnStartup,
-                    title: const Text('啟動時檢查更新'),
-                    subtitle: const Text('關閉後仍可在這裡手動檢查更新。'),
-                    onChanged: (value) async {
-                      final previous = checkOnStartup;
-                      setDialogState(() => checkOnStartup = value);
-                      try {
+                title: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const DtvBrandMark(size: 42),
+                    const SizedBox(width: 12),
+                    const Text('關於 D TV'),
+                  ],
+                ),
+                content: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 440),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.info_outline_rounded),
+                          title: const Text('目前版本'),
+                          subtitle: Text(AppLayout.versionOf(context)),
+                        ),
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.person_outline_rounded),
+                          title: const Text('作者'),
+                          subtitle: const Text(appAuthor),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: checkOnStartup,
+                          title: const Text('啟動時檢查更新'),
+                          subtitle: const Text('關閉後仍可在這裡手動檢查更新。'),
+                          onChanged: (value) async {
+                            final previous = checkOnStartup;
+                            setDialogState(() => checkOnStartup = value);
+                            try {
                               await widget.store.setCheckForUpdatesOnStartup(
                                 value,
                               );
-                      } catch (_) {
-                        if (dialogContext.mounted) {
-                          setDialogState(() => checkOnStartup = previous);
-                        }
-                      }
-                    },
+                            } catch (_) {
+                              if (dialogContext.mounted) {
+                                setDialogState(() => checkOnStartup = previous);
+                              }
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: const Text('關閉'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    icon: const Icon(Icons.system_update_alt_rounded),
+                    label: const Text('立即檢查更新'),
                   ),
                 ],
               ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('關閉'),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              icon: const Icon(Icons.system_update_alt_rounded),
-              label: const Text('立即檢查更新'),
-            ),
-          ],
-        ),
       ),
     );
     if (checkNow == true && mounted) {
@@ -2749,9 +2760,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  bool get _supportsVipFilter => _group.sources.any(
-    (source) => source.id == 'fourkvm',
-  );
+  bool get _supportsVipFilter =>
+      _group.sources.any((source) => source.id == 'fourkvm');
   bool get _hideVip => _supportsVipFilter && widget.store.hideVip;
 
   List<Drama> get _visible {
@@ -2792,9 +2802,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               category.substring(6)) {
         return false;
       }
-      if (hideVip &&
-          drama.source == 'fourkvm' &&
-          drama.vip) {
+      if (hideVip && drama.source == 'fourkvm' && drama.vip) {
         return false;
       }
       return onlineSearch ||
@@ -2890,6 +2898,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
               if (wideControls && (_isCatalogTab || _isRankingTab)) ...[
+                // 模糊封面開關在搜尋框左邊（Chen 範例小果影視）；
+                // TV 版為 RemoteTarget，遙控器可聚焦切換。
+                CoverBlurToggle(store: widget.store),
+                const SizedBox(width: 8),
                 SizedBox(
                   width: constraints.maxWidth >= 1450 ? 340 : 260,
                   height: 48,
@@ -3287,80 +3299,80 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         padding: EdgeInsets.zero,
         ensureVisibleOnFocus: false,
         onPressed: canSwitch || canManage ? _openSourceSwitcher : null,
-      child: branded
-          ? SizedBox(
-              height: 48,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _brandLogo(width: 126, height: 46),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      currentName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
+        child: branded
+            ? SizedBox(
+                height: 48,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _brandLogo(width: 126, height: 46),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        currentName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                  ),
-                  if (canSwitch || canManage)
-                    const Icon(Icons.expand_more_rounded),
-                ],
-              ),
-            )
-          : iconOnly
-          ? SizedBox(
-              width: 40,
-              height: 40,
-              child: Icon(
-                Icons.public_rounded,
-                size: 21,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            )
-          : Container(
-              height: 42,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: Theme.of(context).colorScheme.outlineVariant,
+                    if (canSwitch || canManage)
+                      const Icon(Icons.expand_more_rounded),
+                  ],
                 ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.source_outlined,
-                    size: compact ? 17 : 19,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+              )
+            : iconOnly
+            ? SizedBox(
+                width: 40,
+                height: 40,
+                child: Icon(
+                  Icons.public_rounded,
+                  size: 21,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              )
+            : Container(
+                height: 42,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant,
                   ),
-                  const SizedBox(width: 6),
-                  ConstrainedBox(
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.source_outlined,
+                      size: compact ? 17 : 19,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
                       constraints: BoxConstraints(
                         maxWidth: compact ? 112 : 160,
                       ),
-                    child: Text(
-                      currentName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: compact ? 12 : 13,
-                        fontWeight: FontWeight.w600,
+                      child: Text(
+                        currentName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: compact ? 12 : 13,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                  ),
-                  if (canSwitch || canManage) ...[
-                    const SizedBox(width: 3),
-                    const Icon(Icons.expand_more_rounded, size: 18),
+                    if (canSwitch || canManage) ...[
+                      const SizedBox(width: 3),
+                      const Icon(Icons.expand_more_rounded, size: 18),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
       ),
     );
   }
@@ -3925,16 +3937,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (_searchVisible && !television)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-              child: SearchInput(
-                key: ValueKey('search-${_group.id}'),
-                controller: _search,
-                focusNode: _desktopSearchFocus,
-                autofocus: true,
-                suggestions: _suggestionsClosure,
-                onChanged: _searchChanged,
-                onCancel: () =>
-                    unawaited(widget.repository.cancelSuggestions()),
-                onSearch: _submitSearch,
+              child: Row(
+                children: [
+                  // 模糊封面開關在搜尋框左邊（窄版面同寬版面）。
+                  CoverBlurToggle(store: widget.store),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: SearchInput(
+                      key: ValueKey('search-${_group.id}'),
+                      controller: _search,
+                      focusNode: _desktopSearchFocus,
+                      autofocus: true,
+                      suggestions: _suggestionsClosure,
+                      onChanged: _searchChanged,
+                      onCancel: () =>
+                          unawaited(widget.repository.cancelSuggestions()),
+                      onSearch: _submitSearch,
+                    ),
+                  ),
+                ],
               ),
             ),
           Expanded(
@@ -3949,9 +3970,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               // passes no callback and behaves as before.
               onCatalogEntered:
                   _verificationQueue?.currentId == verificationSourceId
-                  ? () => _verificationQueueCatalogEntered(
-                      verificationSourceId,
-                    )
+                  ? () => _verificationQueueCatalogEntered(verificationSourceId)
                   : null,
             ),
           ),
@@ -3968,15 +3987,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (_searchVisible && !television)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-            child: SearchInput(
-              key: ValueKey('search-${_group.id}'),
-              controller: _search,
-              focusNode: _desktopSearchFocus,
-              autofocus: true,
-              suggestions: _suggestionsClosure,
-              onChanged: _searchChanged,
-              onCancel: () => unawaited(widget.repository.cancelSuggestions()),
-              onSearch: _submitSearch,
+            child: Row(
+              children: [
+                // 模糊封面開關在搜尋框左邊（窄版面同寬版面）。
+                CoverBlurToggle(store: widget.store),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SearchInput(
+                    key: ValueKey('search-${_group.id}'),
+                    controller: _search,
+                    focusNode: _desktopSearchFocus,
+                    autofocus: true,
+                    suggestions: _suggestionsClosure,
+                    onChanged: _searchChanged,
+                    onCancel: () =>
+                        unawaited(widget.repository.cancelSuggestions()),
+                    onSearch: _submitSearch,
+                  ),
+                ),
+              ],
             ),
           ),
         if (television && _searchResultsOnCurrentTab)

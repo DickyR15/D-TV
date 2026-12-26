@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:path/path.dart' as path;
 
@@ -51,6 +53,84 @@ List<String> coverFormatFallbackAddresses(
     }
   }
   return result;
+}
+
+/// Whether raw RGBA pixels are a site's bright-gray no-poster
+/// placeholder: at least 98% near-white neutral gray (the 努努影院
+/// popcorn icon is background 242 / glyph 224, verified on the
+/// live 806-byte file, Chen 2026-12-26). Pure so the shape is
+/// unit-testable without a codec.
+bool brightGrayPlaceholderPixels(Uint8List rgba, int width, int height) {
+  if (width < 64 || height < 64 || width > 400 || height > 560) {
+    return false;
+  }
+  if (rgba.length < width * height * 4) return false;
+  var total = 0;
+  var brightGray = 0;
+  for (var y = 0; y < height; y += 2) {
+    for (var x = 0; x < width; x += 2) {
+      final offset = (y * width + x) * 4;
+      final r = rgba[offset];
+      final g = rgba[offset + 1];
+      final b = rgba[offset + 2];
+      var hi = r;
+      var lo = r;
+      if (g > hi) hi = g;
+      if (b > hi) hi = b;
+      if (g < lo) lo = g;
+      if (b < lo) lo = b;
+      total++;
+      if (lo >= 200 && hi - lo <= 8) brightGray++;
+    }
+  }
+  return total > 0 && brightGray * 100 >= total * 98;
+}
+
+/// Display-layer backstop for the same placeholder shape: the
+/// native cover pipeline rejects it at download and evicts it
+/// from cache, but a copy that still reaches Dart (stale in-memory
+/// path, a route the native check did not cover) must never paint
+/// as the poster — the card shows the title-artwork fallback
+/// instead (Chen 2026-12-26: three 努努影院 cards stayed white in
+/// 1.0.14+1683). Only tiny files are decoded for the check, so
+/// real posters pay at most one stat.
+Future<bool> coverFileIsSitePlaceholder(String filePath) async {
+  try {
+    final file = File(filePath);
+    final size = await file.length();
+    if (size <= 0 || size > 32768) return false;
+    final bytes = await file.readAsBytes();
+    final codec = await ui.instantiateImageCodec(bytes);
+    try {
+      final frame = await codec.getNextFrame();
+      final image = frame.image;
+      try {
+        if (image.width < 64 ||
+            image.height < 64 ||
+            image.width > 400 ||
+            image.height > 560) {
+          return false;
+        }
+        final data = await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        if (data == null) return false;
+        return brightGrayPlaceholderPixels(
+          data.buffer.asUint8List(),
+          image.width,
+          image.height,
+        );
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  } catch (_) {
+    // Undecodable here is the image widget's error path, not a
+    // placeholder verdict.
+    return false;
+  }
 }
 
 class CoverDecoder {

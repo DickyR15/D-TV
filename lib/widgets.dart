@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
@@ -9,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import 'core_bridge.dart';
 import 'app_layout.dart';
+import 'local_store.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
 
@@ -24,6 +26,77 @@ Future<void> saveUserChange(
         context,
       ).showSnackBar(const SnackBar(content: Text('無法儲存，請檢查儲存空間與權限後再試一次。')));
     }
+  }
+}
+
+/// 模糊封面開關狀態，掛在 app 根部讓所有 DramaCover
+/// （目錄、收藏／歷史、詳情、驗證站源目錄）一致套用；
+/// 只模糊限制級／限制級短劇海報，一般影視不模糊。
+class CoverBlurScope extends InheritedWidget {
+  const CoverBlurScope({
+    super.key,
+    required this.enabled,
+    required super.child,
+  });
+  final bool enabled;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<CoverBlurScope>()?.enabled ??
+      false;
+
+  @override
+  bool updateShouldNotify(CoverBlurScope oldWidget) =>
+      enabled != oldWidget.enabled;
+}
+
+/// 搜尋框左邊的眼睛開關（Chen 範例小果影視）：未模糊時
+/// 眼睛開啟、提示「模糊封面」；模糊中眼睛關閉、提示
+/// 「顯示封面」。狀態存 LocalStore，每位使用者各自記住。
+/// TV 用 RemoteTarget，遙控器方向鍵可聚焦、OK 切換。
+class CoverBlurToggle extends StatelessWidget {
+  const CoverBlurToggle({super.key, required this.store});
+  final LocalStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final blurred = store.blurRestrictedCovers;
+    final label = blurred ? '顯示封面' : '模糊封面';
+    final icon = Icon(
+      blurred ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+    );
+    void toggle() =>
+        saveUserChange(context, () => store.setBlurRestrictedCovers(!blurred));
+    if (AppLayout.isTelevision(context)) {
+      return RemoteTarget(
+        key: const ValueKey('toggle-cover-blur'),
+        label: label,
+        selected: blurred,
+        onPressed: toggle,
+        padding: EdgeInsets.zero,
+        radius: 24,
+        borderWidth: 2,
+        child: Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHigh,
+            shape: BoxShape.circle,
+          ),
+          child: icon,
+        ),
+      );
+    }
+    return IconButton(
+      key: const ValueKey('toggle-cover-blur'),
+      tooltip: label,
+      onPressed: toggle,
+      icon: icon,
+      style: IconButton.styleFrom(
+        backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+        fixedSize: const Size(48, 48),
+        shape: const CircleBorder(),
+      ),
+    );
   }
 }
 
@@ -112,6 +185,12 @@ class DramaCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final placeholder = DramaCoverPlaceholder(drama: drama);
+    // 模糊封面只套限制級／限制級短劇的實際海報圖層；
+    // 漸層、集數徽章、VIP 標示都在模糊層之上保持可讀，
+    // 標題在卡片下方本來就不受影響。無海報的標題備援圖
+    // 與重試按鈕不模糊（不是站方海報）。
+    final blurCover =
+        CoverBlurScope.of(context) && SourceSite.coverBlurApplies(drama.source);
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: Stack(
@@ -125,6 +204,7 @@ class DramaCover extends StatelessWidget {
               repository: repository,
               placeholder: placeholder,
               priority: coverPriority,
+              blur: blurCover,
             ),
           if (showGradient)
             Positioned.fill(
@@ -324,11 +404,16 @@ class CachedCoverImage extends StatefulWidget {
     required this.repository,
     required this.placeholder,
     this.priority = false,
+    this.blur = false,
   });
   final Drama drama;
   final AppRepository repository;
   final Widget placeholder;
   final bool priority;
+
+  /// 模糊封面：只模糊已載入的海報圖片本身；載入中底色、
+  /// 無海報標題備援圖與重試按鈕維持清晰可操作。
+  final bool blur;
   @override
   State<CachedCoverImage> createState() => _CachedCoverImageState();
 }
@@ -567,6 +652,12 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   Widget _failed(String? path, [Object? error]) {
     _coverFailed = true;
     _failedPath = path;
+    // A failed cover (e.g. rejected as a site placeholder) must
+    // not keep painting its remembered file while a retry loads:
+    // the loading state falls back to the neutral surface, and
+    // the confirmed-failure state is the title artwork below
+    // (Chen 2026-12-26 white 努努影院 cards).
+    _lastCoverPaths.remove(_lastCoverKey);
     if (_retryOnFailure) _queueRetry();
     // Transient CDN failures recover on their own: retry twice
     // automatically (2s, then 5s) before leaving the manual button.
@@ -608,6 +699,26 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     );
   }
 
+  /// Strong poster blur matching the reference toggle. The
+  /// slight scale-up crops the filter's faded edges so the
+  /// placeholder title art underneath never shows through.
+  Widget _maybeBlur(Widget image) {
+    if (!widget.blur) return image;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 200.0;
+        final sigma = (width * 0.085).clamp(12.0, 30.0);
+        return ImageFiltered(
+          key: const ValueKey<String>('drama-cover-blur'),
+          imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+          child: Transform.scale(scale: 1.18, child: image),
+        );
+      },
+    );
+  }
+
   Widget _lastCoverOrPlaceholder() {
     final last = _lastCoverPaths[_lastCoverKey];
     if (last == null) {
@@ -620,15 +731,17 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         color: Color(0xFF1B2430),
       );
     }
-    return Image.file(
-      File(last),
-      fit: BoxFit.cover,
-      cacheWidth: 440,
-      gaplessPlayback: true,
-      excludeFromSemantics: true,
-      errorBuilder: (_, error, stack) => const ColoredBox(
-        key: ValueKey<String>('drama-cover-loading'),
-        color: Color(0xFF1B2430),
+    return _maybeBlur(
+      Image.file(
+        File(last),
+        fit: BoxFit.cover,
+        cacheWidth: 440,
+        gaplessPlayback: true,
+        excludeFromSemantics: true,
+        errorBuilder: (_, error, stack) => const ColoredBox(
+          key: ValueKey<String>('drama-cover-loading'),
+          color: Color(0xFF1B2430),
+        ),
       ),
     );
   }
@@ -651,13 +764,15 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
             if (_lastCoverPaths.length > 512) {
               _lastCoverPaths.remove(_lastCoverPaths.keys.first);
             }
-            return Image.file(
-              File(path),
-              fit: BoxFit.cover,
-              cacheWidth: 440,
-              gaplessPlayback: true,
-              excludeFromSemantics: true,
-              errorBuilder: (_, error, stack) => _failed(path),
+            return _maybeBlur(
+              Image.file(
+                File(path),
+                fit: BoxFit.cover,
+                cacheWidth: 440,
+                gaplessPlayback: true,
+                excludeFromSemantics: true,
+                errorBuilder: (_, error, stack) => _failed(path),
+              ),
             );
           },
         );

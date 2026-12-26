@@ -352,6 +352,21 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 			lastErr = fmt.Errorf("%s 目錄沒有可辨識的作品卡片", generalNewName(source))
 			continue
 		}
+		if source == sourcePPNix || source == sourceMaple {
+			// ppnix TV cards mostly carry an empty note and
+			// 楓林網 已完結/HD中字/date-期 remarks state no
+			// count (live 2026-12-26); backfill unknowns from
+			// detail, bounded and cached. 電影/正片 cards are
+			// already proven 1 and never fetched.
+			enrichCatalogEpisodeCounts(ctx, source, items,
+				func(itemCtx context.Context, sourceID string) (int, error) {
+					detail, chapters, err := d.fetchGeneralNewDetail(itemCtx, source, sourceID)
+					if err != nil {
+						return 0, err
+					}
+					return detailChapterEpisodeCount(detail, chapters), nil
+				})
+		}
 		if source == sourceGimyAI {
 			return items, gimyHasNextPage(body, page), nil
 		}

@@ -364,8 +364,26 @@ func (d *Downloader) fetchHanxiaoquanCatalogPage(ctx context.Context, page int, 
 	if len(items) == 0 {
 		return []Drama{}, false, nil
 	}
+	d.enrichHanxiaoquanCounts(ctx, items)
 	pageCount := hanxiaoquanPageCount(body, category, page, len(items))
 	return items, page < pageCount, nil
+}
+
+// enrichHanxiaoquanCounts backfills card episode counts from
+// detail: 韓小圈 card notes are update dates, never counts
+// (live 2026-12-26: 0/36 TV cards stated one), so every
+// non-電影 card waited for the detail page to show 共N集.
+// Bounded/cached via enrichCatalogEpisodeCounts; 電影 cards
+// are already proven 1 and never fetched.
+func (d *Downloader) enrichHanxiaoquanCounts(ctx context.Context, items []Drama) {
+	enrichCatalogEpisodeCounts(ctx, sourceHanxiaoquan, items,
+		func(itemCtx context.Context, sourceID string) (int, error) {
+			detail, chapters, err := d.fetchHanxiaoquanDetail(itemCtx, sourceID)
+			if err != nil {
+				return 0, err
+			}
+			return detailChapterEpisodeCount(detail, chapters), nil
+		})
 }
 
 // hanxiaoquanInfoFields 抽取详情页的 video-info-items 字段。
@@ -648,5 +666,7 @@ func (d *Downloader) searchHanxiaoquan(ctx context.Context, page int, query stri
 	if err != nil {
 		return nil, false, err
 	}
-	return parseHanxiaoquanCards(body, d.providerBaseURL(sourceHanxiaoquan)), false, nil
+	items := parseHanxiaoquanCards(body, d.providerBaseURL(sourceHanxiaoquan))
+	d.enrichHanxiaoquanCounts(ctx, items)
+	return items, false, nil
 }

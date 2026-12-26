@@ -146,6 +146,21 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 	if maplePlay, _ := ctx.Value(maplePlayPageKey{}).(bool); maplePlay {
 		gateKey = source + "|" + request.URL.Path
 	}
+	// Episode-count backfill (catalog_episode_badge.go): each
+	// detail document is independent, but the per-source gate
+	// serialized the whole 8-worker pool so nothing finished
+	// inside its 8s budget （愛看 0/24 measured 2026-12-26).
+	// Per-document gates like the maple play pages, and exempt
+	// from the global cap like ranking pages so the bounded
+	// 8-worker pool is really parallel （努努 JS backfill already
+	// fetches 8-wide outside this limiter); host backoff and
+	// the pool's own 8s budget still bound the load.
+	countFetch, _ := ctx.Value(catalogCountFetchKey{}).(bool)
+	if countFetch {
+		// Query included: 愛看 lines / 多多 detail share one API
+		// path and differ only by the work id in the query.
+		gateKey = source + "|count|" + request.URL.Path + "?" + request.URL.RawQuery
+	}
 	gate := limiter.gates[gateKey]
 	if gate == nil {
 		gate = &requestGate{}
@@ -173,7 +188,7 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 			}
 		}
 		lowPriorityReady := !background || limiter.foregroundWaiting == 0 && limiter.active == 0
-		if lowPriorityReady && !gate.busy && (rankingPage || limiter.active < limiter.concurrency) && delay <= 0 {
+		if lowPriorityReady && !gate.busy && (rankingPage || countFetch || limiter.active < limiter.concurrency) && delay <= 0 {
 			gate.busy = true
 			gate.lastStart = time.Now()
 			limiter.active++

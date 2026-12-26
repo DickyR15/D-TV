@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'app_layout.dart';
 import 'local_store.dart';
 import 'playback_preferences.dart';
-import 'player_interactions.dart';
 import 'portrait_blur_policy.dart';
 import 'widgets.dart';
 import 'ui_effects.dart';
@@ -59,8 +58,6 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
   late bool _showTelevisionClock =
       widget.store.playbackPreferences.showTelevisionClock;
   late bool _stripAds = widget.store.playbackPreferences.stripAds;
-  late bool _keyboardShortcutsEnabled =
-      widget.store.playbackPreferences.keyboardShortcutsEnabled;
   bool _pictureInPictureSupported = false;
   bool _playbackValuesInitialized = false;
   bool? _compatibleRendering;
@@ -150,7 +147,6 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
           showTelevisionClock: _showTelevisionClock,
           autoFullscreen: _autoFullscreen,
           stripAds: _stripAds,
-          keyboardShortcutsEnabled: _keyboardShortcutsEnabled,
         ),
       );
       if (mounted) onSaved?.call();
@@ -229,11 +225,6 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
 
   void _updateStripAds(bool value) {
     setState(() => _stripAds = value);
-    unawaited(_persistPreferences());
-  }
-
-  void _updateKeyboardShortcutsEnabled(bool value) {
-    setState(() => _keyboardShortcutsEnabled = value);
     unawaited(_persistPreferences());
   }
 
@@ -441,46 +432,6 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
               value: _stripAds,
               onChanged: _updateStripAds,
             ),
-            if (AppLayout.isDesktopPlatform &&
-                !AppLayout.isTelevision(context)) ...[
-              SwitchListTile(
-                key: const ValueKey('playback-keyboard-shortcuts-enabled'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text('鍵盤快捷鍵'),
-                subtitle: const Text(
-                  '播放中可用鍵盤控制播放；關閉後不響應下列快捷鍵。電視遙控器操作不受影響。',
-                ),
-                value: _keyboardShortcutsEnabled,
-                onChanged: _updateKeyboardShortcutsEnabled,
-              ),
-              Padding(
-                padding: const EdgeInsets.only(left: 4, bottom: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final (shortcut, action)
-                        in playerKeyboardShortcuts)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        child: Row(
-                          children: [
-                            SizedBox(
-                              width: 170,
-                              child: Text(
-                                shortcut,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            Expanded(child: Text(action)),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
             SwitchListTile(
               key: const ValueKey('playback-auto-advance'),
               contentPadding: EdgeInsets.zero,

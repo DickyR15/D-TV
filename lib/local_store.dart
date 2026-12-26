@@ -1063,6 +1063,12 @@ class LocalStore extends ChangeNotifier {
 
   bool get hideVip =>
       _configurationError == null ? _bool(_key('hideVip')) ?? true : true;
+
+  /// 模糊封面：限制級／限制級短劇海報模糊，一般影視不模糊。
+  /// 每位使用者各自記住；預設關閉，維持既有顯示。
+  bool get blurRestrictedCovers =>
+      _configurationError == null &&
+      (_bool(_key('blurRestrictedCovers')) ?? false);
   String get displayMode {
     final value = _configurationError == null ? _string('displayMode') : null;
     return {
@@ -1310,6 +1316,8 @@ class LocalStore extends ChangeNotifier {
   Future<void> setForceLogin(bool value) =>
       _setting('forceLogin', value, admin: true);
   Future<void> setHideVip(bool value) => _setting(_key('hideVip'), value);
+  Future<void> setBlurRestrictedCovers(bool value) =>
+      _setting(_key('blurRestrictedCovers'), value);
   Future<void> setSource(String value) {
     if (!allowsSource(value)) return Future.error(StateError('目前使用者沒有此片源的使用權限'));
     return _setting(_key('source'), value);
@@ -2200,6 +2208,8 @@ class LocalStore extends ChangeNotifier {
             ),
             'source': _string(_key('source', profile.id)) ?? '',
             'hideVip': _bool(_key('hideVip', profile.id)) ?? true,
+            'blurRestrictedCovers':
+                _bool(_key('blurRestrictedCovers', profile.id)) ?? false,
             'playback': jsonDecode(
               _string(_key('playback', profile.id)) ?? '{}',
             ),
@@ -2352,6 +2362,11 @@ class LocalStore extends ChangeNotifier {
       if (library['hideVip'] is! bool || library['source'] is! String) {
         throw const FormatException('備份設定無效');
       }
+      // 舊備份沒有模糊封面鍵，缺席視為關閉，不擋匯入。
+      if (library.containsKey('blurRestrictedCovers') &&
+          library['blurRestrictedCovers'] is! bool) {
+        throw const FormatException('備份模糊封面設定無效');
+      }
       PlaybackPreferences.fromJson(
         Map<String, dynamic>.from(library['playback'] as Map? ?? {}),
       );
@@ -2449,6 +2464,8 @@ class LocalStore extends ChangeNotifier {
         ),
         _key('source', profile.id): library['source'] as String,
         _key('hideVip', profile.id): library['hideVip'] as bool,
+        _key('blurRestrictedCovers', profile.id):
+            library['blurRestrictedCovers'] as bool? ?? false,
         _key('playback', profile.id): jsonEncode(library['playback'] ?? {}),
         if (library.containsKey('portraitBlurLandscapeDefaultV1'))
           _key('portraitBlurLandscapeDefaultV1', profile.id):

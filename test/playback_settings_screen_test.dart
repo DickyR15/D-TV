@@ -548,7 +548,7 @@ void main() {
   });
 
 
-  testWidgets('keyboard shortcuts toggle and list show on desktop only', (
+  testWidgets('shortcut list moved out of playback settings to 控制', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
@@ -571,37 +571,23 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final finder = find.byKey(
-        const ValueKey('playback-keyboard-shortcuts-enabled'),
+      // The old read-only list and toggle are gone from 播放 settings;
+      // they live on the 控制 page now (see control_settings_screen_test).
+      final autoAdvance = find.byKey(
+        const ValueKey('playback-auto-advance'),
       );
-      await tester.scrollUntilVisible(finder, 160);
+      await tester.scrollUntilVisible(autoAdvance, 160);
       await tester.pumpAndSettle();
-      expect(tester.widget<SwitchListTile>(finder).value, isTrue);
-      expect(find.text('空白鍵／K'), findsOneWidget);
-      expect(find.text('J／L'), findsOneWidget);
-
-      await tester.tap(finder);
-      await tester.pumpAndSettle();
-      expect(store.playbackPreferences.keyboardShortcutsEnabled, isFalse);
-
-      // Television layout hides the desktop-only section.
-      await tester.pumpWidget(
-        MaterialApp(
-          home: AppLayout(
-            television: true,
-            formFactor: FormFactor.television,
-            child: PlaybackSettingsScreen(
-              store: store,
-              portraitBlurSupported: true,
-            ),
-          ),
-        ),
+      expect(
+        find.byKey(const ValueKey('playback-keyboard-shortcuts-enabled')),
+        findsNothing,
       );
-      await tester.pumpAndSettle();
-      expect(finder, findsNothing);
+      expect(find.text('空白鍵／K'), findsNothing);
+      expect(find.text('J／L'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
   });
+
 }

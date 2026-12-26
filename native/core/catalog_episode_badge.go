@@ -19,6 +19,16 @@ import (
 // source badges the same way; unknown counts stay unknown, never
 // fabricated. Adult single-work sources already carry episodes=1
 // (duration badge on verification sources) and are untouched.
+//
+// Chen device round 51935828230 (2026-12-26) still saw partial
+// counts on ppnix/韓小圈/多多/愛看/可可/小鴨/楓林網. Live sampling
+// the same day: ppnix TV cards mostly carry an empty note (21/24,
+// only a few fraction badges), 韓小圈 notes are all update dates
+// (0/36), 多多 劇集 rows say 已完結 with no vod_total (18/30),
+// 可可/小鴨/楓林網 mix count remarks with 已完結/HD中字/date-期
+// remarks that state no count, and 愛看 cards state none at all.
+// Those unknowns now backfill from detail (bounded, cached)
+// instead of waiting for the user to open the work.
 
 func episodeBadgeSource(source string) bool {
 	switch canonicalProviderSource(source) {
@@ -42,6 +52,9 @@ var (
 		regexp.MustCompile(`^(?:已完結|已完结|完結|完结|連載至|连载至|更新至|更新到)\s*第?\s*([0-9]{1,4})\s*[集話话期]$`),
 		regexp.MustCompile(`^([0-9]{1,4})\s*[集話话期]\s*(?:完結|完结|全)$`),
 		regexp.MustCompile(`^([0-9]{1,4})\s*[集話话期]$`),
+		// 可可 live shape 第47集已完结 (2026-12-26): the count
+		// leads, the status trails.
+		regexp.MustCompile(`^第\s*([0-9]{1,4})\s*[集話话期]\s*(?:已完結|已完结|完結|完结)$`),
 	}
 )
 
@@ -87,8 +100,15 @@ func resolveCatalogEpisodeBadge(source, category, remark, badge string, episodes
 	if episodes <= 0 {
 		episodes = remarkEpisodeCount(source, remark)
 	}
+	if episodes <= 0 {
+		// Old cached rows froze the count only inside the badge
+		// text （更新至25集 / 35集全） with episodes=0 and no remark
+		// retained; read it back so the upgrade self-heals.
+		episodes = remarkEpisodeCount(source, badge)
+	}
 	if episodes <= 0 && (strings.HasPrefix(remark, "正片") ||
-		category == "電影" || category == "电影") {
+		category == "電影" || category == "电影" ||
+		category == "熱門電影" || category == "热门电影") {
 		// 正片 / a 電影 category card is one work by the site's own
 		// labelling, not a fabricated count.
 		episodes = 1
@@ -139,20 +159,183 @@ const (
 	catalogCountMaxPerPage = 80
 )
 
+// catalogCountFetchKey marks a detail-backfill request so the
+// request limiter gives each document its own gate (maple play
+// page precedent) and exempts it from the global cap (ranking
+// page precedent). Without it the per-source gate serializes
+// every backfill fetch behind one another and an 8-worker pool
+// finishes nothing inside the budget — 愛看 backfill measured
+// 0/24 in 8s while one warm detail took ~0.3s (2026-12-26).
+// Host backoff still applies; the pool bounds the load.
+type catalogCountFetchKey struct{}
+
+// catalogCountSkipKey marks an internal catalog read that is not
+// a poster listing (series-season discovery search): backfill
+// would spend its deadline on cards nobody displays.
+type catalogCountSkipKey struct{}
+
+// dramaNumericEpisodeCount reads every numeric count alias a
+// producer may set, not only Total/Episode/Episodes.
+func dramaNumericEpisodeCount(drama Drama) int {
+	count := nunuyyDramaEpisodeCount(drama)
+	for _, value := range []any{
+		drama.TotalEpisodeSnake, drama.EpisodeCountSnake,
+		drama.ChapterCount, drama.ChapterCountSnake, drama.Total,
+	} {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(nativeText(value))); err == nil && parsed > count {
+			count = parsed
+		}
+	}
+	return count
+}
+
+// catalogDramaKnownEpisodeCount is the count the card already
+// proves without a detail fetch: numeric fields, a count remark
+// or badge, 正片, or a 電影 category (one work). Backfill must
+// skip these — fetching detail for a 正片/電影 card wastes the
+// budget and a version-labelled chapter list could overwrite
+// the proven 1 with a line/version count.
+func catalogDramaKnownEpisodeCount(item Drama) int {
+	episodes, _ := resolveCatalogEpisodeBadge(
+		item.Source, nativeDramaCategory(item), item.Remark, item.Badge,
+		dramaNumericEpisodeCount(item))
+	return episodes
+}
+
+func cachedCatalogEpisodeCount(source, sourceID string) int {
+	key := canonicalProviderSource(source) + "|" + strings.TrimSpace(sourceID)
+	if cached, ok := catalogCountCache.Load(key); ok {
+		if hit, valid := cached.(catalogCountEntry); valid &&
+			time.Now().Before(hit.expiresAt) && hit.count > 0 {
+			return hit.count
+		}
+		catalogCountCache.Delete(key)
+	}
+	return 0
+}
+
+// rememberCatalogEpisodeCount records a count proven by a detail
+// the user actually opened (or by backfill), so returning to the
+// catalog heals that card without another fetch.
+func rememberCatalogEpisodeCount(source, sourceID string, count int) {
+	source = canonicalProviderSource(source)
+	sourceID = strings.TrimSpace(sourceID)
+	if count <= 0 || sourceID == "" || !episodeBadgeSource(source) {
+		return
+	}
+	catalogCountCache.Store(source+"|"+sourceID, catalogCountEntry{
+		count: count, expiresAt: time.Now().Add(catalogCountCacheTTL)})
+}
+
+// applyCatalogCountCache heals cached catalog rows (episodes=0
+// frozen by an older build or a partial backfill) from counts
+// already proven this session, and re-resolves the badge pair.
+func applyCatalogCountCache(items []nativeDrama) {
+	for index := range items {
+		item := &items[index]
+		if item.Episodes <= 0 {
+			if count := cachedCatalogEpisodeCount(item.Source, item.SourceID); count > 0 {
+				item.Episodes = count
+				item.EpisodesVerified = true
+			}
+		}
+		item.Episodes, item.Badge = resolveCatalogEpisodeBadge(
+			item.Source, item.Category, "", item.Badge, item.Episodes)
+	}
+}
+
+var catalogVersionLabelPattern = regexp.MustCompile(
+	`(?i)^(hd|other|正片|全集|tc中字|hd中字|hd国语|hd國語|hd粤语|hd粵語|中字|字幕|蓝光|藍光|超清|高清|4k|8k|[0-9]{3,4}p|.*版)$`)
+
+// detailChapterEpisodeCount derives the card count from a detail:
+// the stated total or the chapter list, whichever proves more —
+// except a chapter list made only of version/quality labels
+// (hd/other/國語版/1080P…), which is one work in several
+// versions, never that many episodes. Bare language names stay
+// episodes (language-split series keep their language episodes).
+func detailChapterEpisodeCount(detail Drama, chapters []Chapter) int {
+	if len(chapters) > 1 {
+		versionsOnly := true
+		for _, chapter := range chapters {
+			if !catalogVersionLabelPattern.MatchString(strings.TrimSpace(chapter.Title)) {
+				versionsOnly = false
+				break
+			}
+		}
+		if versionsOnly {
+			return 1
+		}
+	}
+	if count := dramaNumericEpisodeCount(detail); count > len(chapters) {
+		return count
+	}
+	return len(chapters)
+}
+
+// rememberDetailEpisodeCount records the count a detail page
+// just proved, for catalog self-heal. Version-labelled chapter
+// lists fold to one work; 愛看 movie details state total 0 with
+// language choices as chapters, which is one work; 多多 keeps
+// its canonical chapter numbering.
+func rememberDetailEpisodeCount(source, sourceID string, raw Drama, chapters []Chapter) {
+	if len(chapters) == 0 {
+		return
+	}
+	count := detailChapterEpisodeCount(raw, chapters)
+	if source == sourceIkanBot && (dramaNumericEpisodeCount(raw) <= 0 ||
+		nativeDramaCategory(raw) == "電影") {
+		count = 1
+	}
+	if source == sourceDuoduo {
+		if numbered := duoduoChapterEpisodeCount(chapters); numbered > 0 && count > 1 {
+			count = numbered
+		}
+	}
+	rememberCatalogEpisodeCount(source, sourceID, count)
+}
+
 func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Drama,
 	detailCount func(ctx context.Context, sourceID string) (int, error)) {
+	if skip, _ := ctx.Value(catalogCountSkipKey{}).(bool); skip {
+		return
+	}
+	source = canonicalProviderSource(source)
+	// Cache hits apply instantly and never consume the budget, so
+	// a refresh after a partial round spends its 8s only on the
+	// still-unknown cards (progress accumulates across rounds;
+	// the catalog cache merge likewise keeps proven counts).
+	var pendingIndexes []int
+	for index := range items {
+		item := &items[index]
+		if item.SourceID == "" || catalogDramaKnownEpisodeCount(*item) > 0 {
+			continue
+		}
+		if count := cachedCatalogEpisodeCount(source, item.SourceID); count > 0 {
+			item.TotalEpisode, item.EpisodeCount, item.Episodes = count, count, count
+			continue
+		}
+		if len(pendingIndexes) < catalogCountMaxPerPage {
+			pendingIndexes = append(pendingIndexes, index)
+		}
+	}
+	if len(pendingIndexes) == 0 {
+		return
+	}
 	// Overall budget: backfill must never hold the catalog read
 	// (and its concurrency slot) for a minute while switching
 	// sources stacks reads up (Chen 2026-12-26). Partial counts
 	// stand; the rest stay unknown.
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	pending := 0
+	ctx = context.WithValue(ctx, catalogCountFetchKey{}, true)
+	// One attempt per detail document: the worker pool is the
+	// redundancy, a retrying page must not burn the whole budget.
+	ctx = context.WithValue(ctx, providerTextAttemptsKey{}, 1)
 	jobs := make(chan int)
 	var group sync.WaitGroup
 	workers := catalogCountWorkers
-	if workers > len(items) {
-		workers = len(items)
+	if workers > len(pendingIndexes) {
+		workers = len(pendingIndexes)
 	}
 	for w := 0; w < workers; w++ {
 		group.Add(1)
@@ -160,38 +343,18 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 			defer group.Done()
 			for index := range jobs {
 				item := &items[index]
-				if nunuyyDramaEpisodeCount(*item) > 0 || item.SourceID == "" {
-					continue
-				}
-				key := source + "|" + item.SourceID
-				if cached, ok := catalogCountCache.Load(key); ok {
-					if hit, valid := cached.(catalogCountEntry); valid &&
-						time.Now().Before(hit.expiresAt) && hit.count > 0 {
-						item.TotalEpisode, item.EpisodeCount = hit.count, hit.count
-						continue
-					}
-					catalogCountCache.Delete(key)
-				}
 				itemCtx, cancel := context.WithTimeout(ctx, catalogCountItemLimit)
 				count, err := detailCount(itemCtx, item.SourceID)
 				cancel()
 				if err != nil || count <= 0 {
 					continue
 				}
-				item.TotalEpisode, item.EpisodeCount = count, count
-				catalogCountCache.Store(key, catalogCountEntry{
-					count: count, expiresAt: time.Now().Add(catalogCountCacheTTL)})
+				item.TotalEpisode, item.EpisodeCount, item.Episodes = count, count, count
+				rememberCatalogEpisodeCount(source, item.SourceID, count)
 			}
 		}()
 	}
-	for index := range items {
-		if nunuyyDramaEpisodeCount(items[index]) > 0 || items[index].SourceID == "" {
-			continue
-		}
-		pending++
-		if pending > catalogCountMaxPerPage {
-			break
-		}
+	for _, index := range pendingIndexes {
 		select {
 		case jobs <- index:
 		case <-ctx.Done():

@@ -255,6 +255,9 @@ func (downloader *Downloader) fetchDuoduoSeriesSeasons(
 		base, currentNumber, unit = parsedBase, number, parsedUnit
 	}
 	if base == "" { return nil, nil }
+	// Discovery search, not a poster listing: no episode-count
+	// backfill spending the catalog deadline.
+	ctx = context.WithValue(ctx, catalogCountSkipKey{}, true)
 	catalogCtx, cancelCatalog := context.WithTimeout(ctx, duoduoSeriesCatalogTimeout)
 	defer cancelCatalog()
 
@@ -375,6 +378,9 @@ func (downloader *Downloader) fetchDuoduoAlternateSeasonPlayback(
 		return nil, errDuoduoNoDirectPlayback
 	}
 
+	// Discovery search, not a poster listing: no episode-count
+	// backfill spending the search deadline.
+	ctx = context.WithValue(ctx, catalogCountSkipKey{}, true)
 	searchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 

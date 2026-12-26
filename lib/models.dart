@@ -112,6 +112,19 @@ class SourceSite {
       id == 'xo' ||
       id == 'shise';
   bool get searchSuggestions => id == 'hongguo';
+
+  /// 模糊封面只套用在限制級與限制級短劇片源；一般影視
+  /// （含短劇）永遠不模糊。依 registry 分類判別，不看 adult
+  /// 旗標（帝果／限制級短劇 adult 為 false 也要模糊）。
+  bool get restrictedCover =>
+      contentKind == SourceContentKind.restricted ||
+      contentKind == SourceContentKind.restrictedShortDrama;
+
+  /// Whether [id]'s posters blur under 模糊封面. Unknown or
+  /// retired ids never blur (byId's hongguo fallback must not
+  /// decide this), and neither do general sources.
+  static bool coverBlurApplies(String id) =>
+      knownValues.any((site) => site.id == id && site.restrictedCover);
   // These providers must remain independent in
   // source switching and ranking filters.
   String get groupId => id;
@@ -1048,6 +1061,7 @@ class Drama {
     if (value.toUpperCase() == 'VIP') return '共 $episodes 集';
     return '共 $episodes 集 · $value';
   }
+
   final String category;
   final String doubanId;
   final String imdbId;

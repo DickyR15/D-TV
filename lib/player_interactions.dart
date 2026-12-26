@@ -8,6 +8,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'app_layout.dart';
 import 'player_gesture_policy.dart';
+import 'player_shortcuts.dart';
 import 'widgets.dart';
 
 const double _playerHoldBoostSpeed = 2.0;
@@ -52,21 +53,6 @@ bool playerShortcutKeyAllowed({
 }) =>
     enabled && !television && !panelOpen && routeCurrent && !editingText;
 
-/// User-facing list of the desktop player keyboard shortcuts that
-/// [PlayerInteractions.key] and the player screen actually handle.
-/// Keep this in sync with those bindings; settings shows it verbatim.
-const playerKeyboardShortcuts = <(String, String)>[
-  ('空白鍵／K', '播放／暫停'),
-  ('J／L', '後退／快進 10 秒'),
-  ('←／→', '後退／快進 5 秒'),
-  ('按住 →', '暫時 2 倍速，鬆開恢復'),
-  ('↑／↓', '音量增加／降低 5%'),
-  ('M', '靜音／取消靜音'),
-  ('F／F11', '切換全螢幕'),
-  ('PageUp／PageDown', '上一集／下一集'),
-  ('Esc', '關閉選單／退出全螢幕／返回'),
-];
-
 enum SwipeAction { none, brightness, volume, episode, zoom, seek }
 
 int playerZoomPercentage(double scale) =>
@@ -87,7 +73,9 @@ class PlayerInteractions extends ChangeNotifier {
     required this.onFullscreen,
     required this.onEpisode,
     this.onSeek,
-  }) {
+    PlayerShortcutBindings Function()? shortcutBindings,
+  }) : _shortcutBindings =
+           shortcutBindings ?? (() => PlayerShortcutBindings.defaults) {
     _playing = player.stream.playing.listen((playing) {
       if (!playing) cancel();
     });
@@ -108,6 +96,10 @@ class PlayerInteractions extends ChangeNotifier {
   final VoidCallback onFullscreen;
   final String Function(int direction) onEpisode;
   final Future<void> Function(Duration)? onSeek;
+
+  /// Live lookup of the user's customised bindings (設定 > 控制), read on
+  /// every key press so a change applies without recreating the player.
+  final PlayerShortcutBindings Function() _shortcutBindings;
   late final StreamSubscription<bool> _playing;
   Timer? _holdTimer;
   Timer? _seekHoldTimer;
@@ -135,6 +127,7 @@ class PlayerInteractions extends ChangeNotifier {
   bool _held = false;
   bool _boosting = false;
   bool _keyboardHold = false;
+  PlayerKeyBinding? _keyboardHoldBinding;
   bool _cancelUntilRelease = false;
   bool _disposed = false;
   double _unmutedVolume = 100;
@@ -202,9 +195,10 @@ class PlayerInteractions extends ChangeNotifier {
     return _rates;
   }
 
-  void _beginHold({bool keyboard = false}) {
+  void _beginHold({bool keyboard = false, PlayerKeyBinding? binding}) {
     if (!available() || _holdTimer != null || _boosting) return;
     _keyboardHold = keyboard;
+    _keyboardHoldBinding = keyboard ? binding : null;
     _holdTimer = Timer(const Duration(milliseconds: 350), () {
       _holdTimer = null;
       if (_disposed ||
@@ -226,6 +220,7 @@ class PlayerInteractions extends ChangeNotifier {
     _holdTimer?.cancel();
     _holdTimer = null;
     _keyboardHold = false;
+    _keyboardHoldBinding = null;
     _boosting = false;
     if (boosted) {
       unawaited(_setRate(baseSpeed()));
@@ -676,58 +671,84 @@ class PlayerInteractions extends ChangeNotifier {
     hint(target == 0 ? '已靜音' : '音量 ${target.round()}%');
   }
 
+  /// Dispatches a hardware key through the user's customised bindings.
+  /// Modifier matching is exact; Escape and the media keys stay fixed
+  /// (media keys are handled here, Escape by the player screen), and
+  /// television remotes never reach this path (see
+  /// [playerShortcutKeyAllowed] in the player screen).
   KeyEventResult key(KeyEvent event) {
     final key = event.logicalKey;
     if (event is KeyUpEvent) {
-      if (key == LogicalKeyboardKey.arrowRight && _keyboardHold) {
+      // The hold-to-boost key may be any binding now; releasing that
+      // exact key ends the hold. Modifiers may already be released, so
+      // only the key itself is compared.
+      if (_keyboardHold && _keyboardHoldBinding?.keyId == key.keyId) {
         _endHold(tap: available());
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
+    if (playerKeyIsModifier(key)) return KeyEventResult.ignored;
     final hardware = HardwareKeyboard.instance;
-    if (hardware.isAltPressed ||
-        hardware.isMetaPressed ||
-        hardware.isShiftPressed) {
-      cancel();
+    final binding = PlayerKeyBinding.of(
+      key,
+      control: hardware.isControlPressed,
+      alt: hardware.isAltPressed,
+      shift: hardware.isShiftPressed,
+      meta: hardware.isMetaPressed,
+    );
+    final action = _shortcutBindings().actionFor(binding);
+    if (action == null) {
+      // Fixed media keys keep working whatever the custom bindings are.
+      if (!available()) return KeyEventResult.ignored;
+      if (key == LogicalKeyboardKey.mediaPlayPause) {
+        if (event is KeyDownEvent) onTogglePlayback();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.mediaTrackNext ||
+          key == LogicalKeyboardKey.mediaTrackPrevious) {
+        if (event is KeyDownEvent) {
+          hint(onEpisode(key == LogicalKeyboardKey.mediaTrackNext ? 1 : -1));
+        }
+        return KeyEventResult.handled;
+      }
       return KeyEventResult.ignored;
     }
-    if (key == LogicalKeyboardKey.f11 || key == LogicalKeyboardKey.keyF) {
+    if (action == PlayerShortcutAction.fullscreen) {
       if (event is KeyDownEvent) {
         cancel();
         onFullscreen();
       }
       return KeyEventResult.handled;
     }
-    if (hardware.isControlPressed || !available()) {
-      return KeyEventResult.ignored;
-    }
-    if (key != LogicalKeyboardKey.arrowRight) _endHold();
-    if (key == LogicalKeyboardKey.arrowRight) {
-      if (event is KeyDownEvent) _beginHold(keyboard: true);
-    } else if (key == LogicalKeyboardKey.arrowLeft) {
-      seek(-5);
-    } else if (key == LogicalKeyboardKey.arrowUp) {
-      changeVolume(5);
-    } else if (key == LogicalKeyboardKey.arrowDown) {
-      changeVolume(-5);
-    } else if (key == LogicalKeyboardKey.space ||
-        key == LogicalKeyboardKey.keyK ||
-        key == LogicalKeyboardKey.mediaPlayPause) {
-      if (event is KeyDownEvent) onTogglePlayback();
-    } else if (key == LogicalKeyboardKey.keyJ) {
-      if (event is KeyDownEvent) seek(-10);
-    } else if (key == LogicalKeyboardKey.keyL) {
-      if (event is KeyDownEvent) seek(10);
-    } else if (key == LogicalKeyboardKey.keyM) {
-      if (event is KeyDownEvent) toggleMute();
-    } else if (key == LogicalKeyboardKey.mediaTrackNext ||
-        key == LogicalKeyboardKey.mediaTrackPrevious) {
-      if (event is KeyDownEvent) {
-        hint(onEpisode(key == LogicalKeyboardKey.mediaTrackNext ? 1 : -1));
-      }
-    } else {
-      return KeyEventResult.ignored;
+    if (!available()) return KeyEventResult.ignored;
+    if (action != PlayerShortcutAction.seekForward) _endHold();
+    switch (action) {
+      case PlayerShortcutAction.playPause:
+        if (event is KeyDownEvent) onTogglePlayback();
+      case PlayerShortcutAction.nextEpisode:
+        if (event is KeyDownEvent) hint(onEpisode(1));
+      case PlayerShortcutAction.previousEpisode:
+        if (event is KeyDownEvent) hint(onEpisode(-1));
+      case PlayerShortcutAction.seekForward:
+        // Tap seeks 5 seconds on release; holding boosts to 2x.
+        if (event is KeyDownEvent) {
+          _beginHold(keyboard: true, binding: binding);
+        }
+      case PlayerShortcutAction.seekBackward:
+        seek(-5);
+      case PlayerShortcutAction.seekForward10:
+        if (event is KeyDownEvent) seek(10);
+      case PlayerShortcutAction.seekBackward10:
+        if (event is KeyDownEvent) seek(-10);
+      case PlayerShortcutAction.volumeUp:
+        changeVolume(5);
+      case PlayerShortcutAction.volumeDown:
+        changeVolume(-5);
+      case PlayerShortcutAction.mute:
+        if (event is KeyDownEvent) toggleMute();
+      case PlayerShortcutAction.fullscreen:
+        break; // Handled above.
     }
     return KeyEventResult.handled;
   }

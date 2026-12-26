@@ -1292,13 +1292,49 @@ func nativeMaplePlaceholderPoster(data []byte) bool {
 // nativeNunuyyPlaceholderPoster reports 努努影院's no-poster artwork:
 // a 150x214 near-white gray JPEG (806 bytes, identical hash across
 // works, verified 2026-12-26 on 《戀愛方程式》《諸神之戰3》
-// 《讓我來告訴你》catalog thumbs; the detail /nnimg/ path may carry
-// the same placeholder). It decodes as a valid image, so without
-// this check it was cached and displayed as the poster while the
-// real detail/external repair never ran. Scoped to nunuyy and to
-// tiny near-white thumbnails so real artwork survives.
+// 《讓我來告訴你》catalog thumbs; the detail /nnimg/ 270x378 path
+// carries the same placeholder at 1392 bytes). It decodes as a
+// valid image, so without this check it was cached and displayed
+// as the poster while the real detail/external repair never ran,
+// and the title-artwork fallback never showed (Chen 2026-12-26,
+// still white in 1.0.14+1683). The pixel check alone left a hole:
+// any byte shape the Go decoder cannot fully decode (or a cached
+// copy validated under a different route) slipped through, so a
+// tiny-file shape check backs it up for this source — a poster-
+// sized JPEG of at most 2048 bytes that does not decode to real
+// artwork is the placeholder (60 sampled real nunuyy thumbs were
+// all >= 4194 bytes; both placeholder sizes are <= 1392).
 func nativeNunuyyPlaceholderPoster(data []byte) bool {
-	return nativeBrightGrayPlaceholderPoster(data, 400, 560, 32768)
+	if nativeBrightGrayPlaceholderPoster(data, 400, 560, 32768) {
+		return true
+	}
+	if len(data) == 0 || len(data) > 2048 ||
+		!bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}) {
+		return false
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width < 80 || config.Height < 80 ||
+		config.Width > 400 || config.Height > 560 {
+		return false
+	}
+	// Decodable and not bright-gray (checked above) is real
+	// artwork, however small; only an undecodable tiny file at
+	// poster dimensions matches the placeholder shape.
+	_, _, err = image.Decode(bytes.NewReader(data))
+	return err != nil
+}
+
+// nativeSitePlaceholderPoster is the same bright-gray no-poster
+// shape generalized to every source (Chen 2026-12-26): a small
+// poster that is >= 98% near-white neutral gray carries no
+// artwork worth showing, whatever station served it, and must
+// fall through to detail/external repair or the title-artwork
+// fallback instead of being cached as the poster. The byte bound
+// is wider than nunuyy's so a re-encoded/resized copy of the same
+// icon is still caught; the dimension bound keeps full-size
+// minimalist artwork out.
+func nativeSitePlaceholderPoster(data []byte) bool {
+	return nativeBrightGrayPlaceholderPoster(data, 400, 560, 131072)
 }
 
 func nativeBrightGrayPlaceholderPoster(data []byte, maxWidth, maxHeight, maxBytes int) bool {
@@ -1306,7 +1342,9 @@ func nativeBrightGrayPlaceholderPoster(data []byte, maxWidth, maxHeight, maxByte
 		return false
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || config.Width <= 0 || config.Height <= 0 ||
+	// The 64px floor keeps tiny real thumbnails (some sources
+	// legitimately serve 16x24 posters) out of the shape.
+	if err != nil || config.Width < 64 || config.Height < 64 ||
 		config.Width > maxWidth || config.Height > maxHeight {
 		return false
 	}
@@ -1346,11 +1384,18 @@ func nativeBrightGrayPlaceholderPoster(data []byte, maxWidth, maxHeight, maxByte
 }
 
 func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
-	// Retry-matrix sources too: a tiny anti-hotlink placeholder
-	// cached by an older build must be evicted on first read in a
-	// fresh process instead of being served for the 30-day TTL.
-	if !(source == sourceDuoduo && cacheClass == "provider") &&
-		!nativeCoverRetrySource(source) && source != sourceNunuyy {
+	// A placeholder cached by an older build must be evicted on
+	// first read in a fresh process instead of being served for
+	// the 30-day TTL. The bright-gray shape is checked for every
+	// source now, but only small files can match it, so large
+	// posters are never read back just to validate them.
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	duoduoProvider := source == sourceDuoduo && cacheClass == "provider"
+	if !duoduoProvider && !nativeCoverRetrySource(source) &&
+		source != sourceNunuyy && info.Size() > 131072 {
 		return true
 	}
 	data, err := os.ReadFile(path)
@@ -1364,14 +1409,17 @@ func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 	}
 	if source == sourceNunuyy {
 		// Evict a placeholder cached by an older build so the
-		// detail/external repair can run on first read.
+		// detail/external repair (or the title-artwork fallback)
+		// can run on first read.
 		return !nativeNunuyyPlaceholderPoster(data)
 	}
-	if nativeValidateDuoduoProviderPoster(data) != nil {
+	if nativeSitePlaceholderPoster(data) {
 		return false
 	}
-	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
-		return false
+	if duoduoProvider || nativeCoverRetrySource(source) {
+		if nativeValidateDuoduoProviderPoster(data) != nil {
+			return false
+		}
 	}
 	return true
 }
@@ -1401,11 +1449,16 @@ func (cache *nativeCoverCache) downloadAttempt(
 			return nil, err
 		}
 	}
-	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
-		return nil, fmt.Errorf("%w：楓林網海報為站方佔位圖", errNativeCoverInvalidImage)
-	}
 	if source == sourceNunuyy && nativeNunuyyPlaceholderPoster(data) {
 		return nil, fmt.Errorf("%w：努努影院海報為站方佔位圖", errNativeCoverInvalidImage)
+	}
+	if nativeSitePlaceholderPoster(data) {
+		// Same bright-gray no-poster shape on any source
+		// (楓林網 icon included): reject so detail/external
+		// repair runs, and with no real poster anywhere the
+		// card shows the title-artwork fallback, never the
+		// white placeholder (Chen 2026-12-26).
+		return nil, fmt.Errorf("%w：海報為站方佔位圖", errNativeCoverInvalidImage)
 	}
 	if nativeCoverRetrySource(source) {
 		// A tiny valid-image anti-hotlink placeholder must not

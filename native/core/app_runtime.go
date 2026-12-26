@@ -1386,6 +1386,10 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		chapters := append([]Chapter(nil), cached.Chapters...)
 		warning := cached.Warning
 		engine.mu.Unlock()
+		// The opened detail proves the count; heal its catalog
+		// card on return instead of leaving episodes=0 frozen.
+		rememberDetailEpisodeCount(source, sourceID,
+			Drama{TotalEpisode: cachedDrama.Episodes, CategoryName: cachedDrama.Category}, chapters)
 		return map[string]any{"drama": cachedDrama, "chapters": chapters, "warning": warning}, nil
 	}
 	stale, hasStale := cached, hasCached && len(cached.Chapters) > 0
@@ -1521,6 +1525,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	if source == sourceHuangju || source == sourceYeguo || source == sourceJinguo {
 		drama.Episodes = max(drama.Episodes, nativeNormalize(raw).Episodes)
 	}
+	rememberDetailEpisodeCount(source, resolvedSourceID, raw, chapters)
 	warning := ""
 	if err := engine.saveDetailMetadata(drama); err != nil {
 		warning = err.Error()
