@@ -648,7 +648,19 @@ void main() {
       }
       expect(find.textContaining('共 12 集'), findsWidgets);
       expect(find.textContaining('共 14 集'), findsNothing);
-      expect(find.text('電視劇'), findsOneWidget);
+      // Detail metadata shows 電視劇; the title-artwork cover
+      // placeholder repeats it as small print while no poster
+      // is loaded. The catalog's 電影 must appear nowhere.
+      expect(find.text('電視劇'), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byKey(
+            const ValueKey<String>('drama-cover-placeholder'),
+          ),
+          matching: find.text('電視劇'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('電影'), findsNothing);
       expect(tester.takeException(), isNull);
     },

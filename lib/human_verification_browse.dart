@@ -10688,7 +10688,7 @@ const _extractCardsJs = r"""
           // site-hosted candidate, the first external candidate
           // is fetched instead (see capFetchExt counters).
           let cover = '';
-          let externalCover = '';
+          const externalCovers = [];
           for (const candidate of (card.covers || [])) {
             if (!candidate || placeholderCover(candidate)) continue;
             let host = '';
@@ -10699,17 +10699,19 @@ const _extractCardsJs = r"""
               cover = candidate;
               break;
             }
-            if (!externalCover && /^https?:\/\//i.test(candidate)) {
-              externalCover = candidate;
+            if (/^https?:\/\//i.test(candidate) &&
+                !externalCovers.includes(candidate) &&
+                externalCovers.length < 4) {
+              externalCovers.push(candidate);
             }
           }
-          const isExternal = !cover && !!externalCover;
-          if (isExternal) cover = externalCover;
+          const isExternal = !cover && externalCovers.length > 0;
+          if (isExternal) cover = externalCovers[0];
           if (!cover) continue;
           const hit = stash[cover];
           if (hit && hit.data) {
             card.coverData = hit.data;
-            card.coverDataSrc = cover;
+            card.coverDataSrc = hit.src || cover;
             capturedPosters++;
             capFetchApplied++;
             if (isExternal) capFetchExtApplied++;
@@ -10729,52 +10731,89 @@ const _extractCardsJs = r"""
           capFetchStarted++;
           if (isExternal) capFetchExtStarted++;
           capFetchPending++;
+          // Address chain for this card: a site-hosted cover
+          // alone, or every external candidate with its
+          // same-stem .jpg/.webp siblings ahead of the .avif
+          // original (a CDN may CORS-allow or serve only one
+          // shape; the first success wins and its address rides
+          // coverDataSrc for Dart binding).
+          const fetchChain = [];
+          const chainSeen = new Set();
+          const chainAdd = (address) => {
+            if (address && !chainSeen.has(address) &&
+                fetchChain.length < 8) {
+              chainSeen.add(address);
+              fetchChain.push(address);
+            }
+          };
+          if (isExternal) {
+            for (const candidate of externalCovers) {
+              if (/\.avif(\?|#|$)/i.test(candidate)) {
+                chainAdd(candidate.replace(/\.avif(?=\?|#|$)/i, '.jpg'));
+                chainAdd(candidate.replace(/\.avif(?=\?|#|$)/i, '.webp'));
+              }
+              chainAdd(candidate);
+            }
+          } else {
+            chainAdd(cover);
+          }
           fetchState.queue.push(async () => {
             let stage = 'http';
-            try {
-              const r = await fetch(cover, {credentials: isExternal ? 'omit' : 'include'});
-              if (!r.ok) throw new Error('http');
-              const blob = await r.blob();
-              stage = 'type';
-              const blobType =
-                String((blob && blob.type) || '').toLowerCase();
-              if (blobType && !blobType.startsWith('image/') &&
-                  blobType !== 'application/octet-stream') {
-                throw new Error('type');
-              }
-              stage = 'size';
-              if (!blob || blob.size < 2000 || blob.size > 600000) {
-                throw new Error('size');
-              }
-              stage = 'bitmap';
-              const decoded = await decodePosterBlob(blob);
+            let lastReason = 'http';
+            for (const address of fetchChain) {
+              stage = 'http';
               try {
-                stage = 'encode';
-                const scale = Math.min(1, 360 / decoded.width);
-                const cv = document.createElement('canvas');
-                cv.width = Math.max(1, Math.round(decoded.width * scale));
-                cv.height =
-                  Math.max(1, Math.round(decoded.height * scale));
-                const ctx = cv.getContext('2d');
-                if (!ctx) throw new Error('encode');
-                ctx.drawImage(
-                  decoded.source, 0, 0, cv.width, cv.height);
-                const dataUrl = cv.toDataURL('image/jpeg', 0.8);
-                const comma = dataUrl.indexOf(',');
-                const data = comma < 0 ? '' : dataUrl.slice(comma + 1);
-                if (data.length < 1400 || data.length > 160000) {
-                  throw new Error('encode');
+                const r = await fetch(address, {credentials: isExternal ? 'omit' : 'include'});
+                if (!r.ok) throw new Error('http');
+                const blob = await r.blob();
+                stage = 'type';
+                const blobType =
+                  String((blob && blob.type) || '').toLowerCase();
+                if (blobType && !blobType.startsWith('image/') &&
+                    blobType !== 'application/octet-stream') {
+                  throw new Error('type');
                 }
-                stash[cover] = {data: data};
-              } finally {
-                decoded.release();
+                stage = 'size';
+                // AVIF thumbs compress far below the old 2000
+                // floor; the decoded-dimension gate below is
+                // the placeholder guard now.
+                if (!blob || blob.size < 500 || blob.size > 600000) {
+                  throw new Error('size');
+                }
+                stage = 'bitmap';
+                const decoded = await decodePosterBlob(blob);
+                try {
+                  if (decoded.width < 80 || decoded.height < 45) {
+                    throw new Error('size');
+                  }
+                  stage = 'encode';
+                  const scale = Math.min(1, 360 / decoded.width);
+                  const cv = document.createElement('canvas');
+                  cv.width = Math.max(1, Math.round(decoded.width * scale));
+                  cv.height =
+                    Math.max(1, Math.round(decoded.height * scale));
+                  const ctx = cv.getContext('2d');
+                  if (!ctx) throw new Error('encode');
+                  ctx.drawImage(
+                    decoded.source, 0, 0, cv.width, cv.height);
+                  const dataUrl = cv.toDataURL('image/jpeg', 0.8);
+                  const comma = dataUrl.indexOf(',');
+                  const data = comma < 0 ? '' : dataUrl.slice(comma + 1);
+                  if (data.length < 1400 || data.length > 160000) {
+                    throw new Error('encode');
+                  }
+                  stash[cover] = {data: data, src: address};
+                  return;
+                } finally {
+                  decoded.release();
+                }
+              } catch (e) {
+                lastReason =
+                  capFetchFailReasons[e && e.message] !== undefined
+                    ? e.message : stage;
               }
-            } catch (e) {
-              const reason =
-                capFetchFailReasons[e && e.message] !== undefined
-                  ? e.message : stage;
-              stash[cover] = {failed: true, reason: reason};
             }
+            stash[cover] = {failed: true, reason: lastReason};
           });
         }
         pumpPosterFetches();

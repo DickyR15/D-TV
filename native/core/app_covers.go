@@ -307,6 +307,11 @@ type duoduoPosterAttempt struct {
 	// policy-reject the default mobile UA while serving the
 	// desktop Chrome UA the catalog itself was fetched with.
 	userAgent string
+	// accept overrides the default cover Accept header (empty
+	// keeps it). Format-variant attempts exclude image/avif so
+	// content negotiation cannot hand back AVIF bytes at a
+	// .jpg/.webp address.
+	accept string
 	// rootRefererRetry marks the compatibility retry group. It
 	// runs after any first-attempt failure (or cooldown skip):
 	// poster hosts also answer a disliked Referer/UA with EOF,
@@ -383,53 +388,72 @@ func nativeCoverAttemptsForDrama(
 		upgraded.Scheme = "https"
 		secure = upgraded.String()
 	}
-	attempts := []duoduoPosterAttempt{{address: address, referer: referer}}
-	seen := map[string]bool{address + "\x00" + referer + "\x00": true}
-	add := func(candidate, candidateReferer, candidateUA string) {
+	attempts := []duoduoPosterAttempt{}
+	seen := map[string]bool{}
+	add := func(candidate, candidateReferer, candidateUA, candidateAccept string, retry bool) {
 		if candidate == "" {
 			return
 		}
-		key := candidate + "\x00" + candidateReferer + "\x00" + candidateUA
+		key := candidate + "\x00" + candidateReferer + "\x00" + candidateUA + "\x00" + candidateAccept
 		if seen[key] {
 			return
 		}
 		seen[key] = true
 		attempts = append(attempts, duoduoPosterAttempt{
 			address: candidate, referer: candidateReferer,
-			userAgent: candidateUA, rootRefererRetry: true,
+			userAgent: candidateUA, accept: candidateAccept,
+			rootRefererRetry: retry,
 		})
 	}
+	addRetry := func(candidate, candidateReferer, candidateUA string) {
+		add(candidate, candidateReferer, candidateUA, "", true)
+	}
+	// AVIF thumbs (GetAV 無碼 external posters on
+	// static.worldstatic.com, Chen 2026-12-26): the bundled
+	// FFmpeg (ffmpeg_kit min-gpl, no dav1d) cannot software-decode
+	// AV1, so an AVIF download "succeeding" still blanks the card
+	// at transcode time — and the old .jpg fallback sat behind
+	// every AVIF variant, unreachable once the AVIF bytes landed.
+	// Same-stem .jpg/.webp siblings therefore go first, with an
+	// Accept that excludes image/avif; the AVIF address itself
+	// remains the last resort for platforms whose transcode works.
+	if jpegAddress := nativeCoverFormatVariant(address, ".jpg"); jpegAddress != "" {
+		add(jpegAddress, rootReferer, "", nativeCoverJPEGAccept, false)
+		add(jpegAddress, "", adultUserAgent, nativeCoverJPEGAccept, true)
+		if webpAddress := nativeCoverFormatVariant(address, ".webp"); webpAddress != "" {
+			add(webpAddress, rootReferer, "", nativeCoverWebPAccept, true)
+			add(webpAddress, "", adultUserAgent, nativeCoverWebPAccept, true)
+		}
+	}
+	add(address, referer, "", "", len(attempts) > 0)
 	// Most-likely-served first: homepage/no Referer, then the
 	// desktop UA the catalog itself was fetched with, then the
 	// https upgrade of an http address. The fetch budget is
 	// finite, so ordering decides which variants actually run.
-	add(address, rootReferer, "")
-	add(address, "", "")
-	add(address, rootReferer, adultUserAgent)
-	add(address, "", adultUserAgent)
-	add(address, referer, adultUserAgent)
-	add(secure, rootReferer, "")
-	add(secure, "", "")
-	add(secure, referer, "")
-	add(secure, rootReferer, adultUserAgent)
-	add(secure, "", adultUserAgent)
-	add(secure, referer, adultUserAgent)
-	// AVIF thumb CDNs (GetAV 無碼 external posters on
-	// static.worldstatic.com, Chen 2026-12-26) may serve the same
-	// thumb as JPEG under the .jpg shape, and a JPEG needs no
-	// FFmpeg AV1 transcode on Windows. Bounded extra attempts,
-	// only after the AVIF address itself failed every variant;
-	// a 404 here simply leaves the address path as it was.
-	if jpegAddress := nativeCoverJPEGVariant(address); jpegAddress != "" {
-		add(jpegAddress, rootReferer, "")
-		add(jpegAddress, "", adultUserAgent)
-	}
+	addRetry(address, rootReferer, "")
+	addRetry(address, "", "")
+	addRetry(address, rootReferer, adultUserAgent)
+	addRetry(address, "", adultUserAgent)
+	addRetry(address, referer, adultUserAgent)
+	addRetry(secure, rootReferer, "")
+	addRetry(secure, "", "")
+	addRetry(secure, referer, "")
+	addRetry(secure, rootReferer, adultUserAgent)
+	addRetry(secure, "", adultUserAgent)
+	addRetry(secure, referer, adultUserAgent)
 	return attempts
 }
 
-// nativeCoverJPEGVariant maps an .avif poster address to its .jpg
-// sibling shape, or "" when the address is not an AVIF file path.
-func nativeCoverJPEGVariant(address string) string {
+const (
+	nativeCoverDefaultAccept = "image/avif,image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5"
+	nativeCoverJPEGAccept    = "image/jpeg,image/png,image/webp,image/gif,*/*;q=0.5"
+	nativeCoverWebPAccept    = "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5"
+)
+
+// nativeCoverFormatVariant maps an .avif poster address to its
+// same-stem sibling shape (.jpg/.webp), or "" when the address is
+// not an AVIF file path.
+func nativeCoverFormatVariant(address, extension string) string {
 	parsed, err := url.Parse(strings.TrimSpace(address))
 	if err != nil || !validNativeCoverURL(parsed) {
 		return ""
@@ -437,9 +461,13 @@ func nativeCoverJPEGVariant(address string) string {
 	if !strings.HasSuffix(strings.ToLower(parsed.Path), ".avif") {
 		return ""
 	}
-	parsed.Path = parsed.Path[:len(parsed.Path)-len(".avif")] + ".jpg"
+	parsed.Path = parsed.Path[:len(parsed.Path)-len(".avif")] + extension
 	parsed.RawPath = ""
 	return parsed.String()
+}
+
+func nativeCoverJPEGVariant(address string) string {
+	return nativeCoverFormatVariant(address, ".jpg")
 }
 
 // recordDuoduoPosterAttempt captures origin-vs-edge latency without writing
@@ -674,7 +702,7 @@ func (cache *nativeCoverCache) downloadDuoduoPosterPair(
 			)
 			data, requestErr := cache.downloadAttempt(
 				attemptCtx, attempt.address, attempt.referer, source, "provider",
-				attempt.userAgent,
+				attempt.userAgent, attempt.accept,
 			)
 			attemptCancel()
 			cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, requestErr)
@@ -1008,7 +1036,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 						)
 						data, err = cache.downloadAttempt(
 							attemptCtx, attempt.address, attempt.referer, coverSource, cacheClass,
-							attempt.userAgent,
+							attempt.userAgent, attempt.accept,
 						)
 						attemptCancel()
 						cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, err)
@@ -1099,7 +1127,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 	}
 }
 
-func (cache *nativeCoverCache) download(ctx context.Context, address, referer, source string, userAgentOverride ...string) ([]byte, error) {
+func (cache *nativeCoverCache) download(ctx context.Context, address, referer, source, userAgentOverride, acceptOverride string) ([]byte, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(context.WithValue(attemptCtx, nativeCoverNetworkKey{}, true), http.MethodGet, address, nil)
@@ -1107,14 +1135,18 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 		return nil, err
 	}
 	agent := userAgent
-	if len(userAgentOverride) > 0 && userAgentOverride[0] != "" {
-		agent = userAgentOverride[0]
+	if userAgentOverride != "" {
+		agent = userAgentOverride
 	}
 	request.Header.Set("User-Agent", agent)
 	if referer != "" {
 		request.Header.Set("Referer", referer)
 	}
-	request.Header.Set("Accept", "image/avif,image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
+	accept := nativeCoverDefaultAccept
+	if acceptOverride != "" {
+		accept = acceptOverride
+	}
+	request.Header.Set("Accept", accept)
 	// Human-verification batch (GetAV/huaduys/…): posters served
 	// from the site's own domain sit behind the same Cloudflare
 	// wall as the catalog. The cover download never carried the
@@ -1326,12 +1358,19 @@ func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 
 func (cache *nativeCoverCache) downloadAttempt(
 	ctx context.Context,
-	address, referer, source, cacheClass string,
-	userAgentOverride ...string,
+	address, referer, source, cacheClass, userAgentOverride, acceptOverride string,
 ) ([]byte, error) {
-	data, err := cache.download(ctx, address, referer, source, userAgentOverride...)
+	data, err := cache.download(ctx, address, referer, source, userAgentOverride, acceptOverride)
 	if err != nil {
 		return nil, err
+	}
+	if acceptOverride != "" && !strings.Contains(acceptOverride, "image/avif") &&
+		isAVIFImage(data) {
+		// The CDN negotiated AVIF anyway at a .jpg/.webp address.
+		// Those bytes blank at transcode time (no dav1d in the
+		// bundled FFmpeg), so keep walking the attempt matrix;
+		// the AVIF address itself remains a later attempt.
+		return nil, fmt.Errorf("%w：海報 CDN 仍返回 AVIF", errNativeCoverInvalidImage)
 	}
 	if source == sourceDuoduo && cacheClass == "provider" {
 		if err := nativeValidateDuoduoProviderPoster(data); err != nil {

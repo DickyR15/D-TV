@@ -166,8 +166,10 @@ void main() {
       expect(script, contains('capFetchApplied'));
       expect(script, contains('capFetchStarted'));
       expect(script, contains('capFetchFailed'));
-      // Identity rides the bound address itself.
-      expect(script, contains('card.coverDataSrc = cover'));
+      // Identity rides the address that actually served the
+      // bytes (a .jpg/.webp sibling of an .avif candidate), or
+      // the bound address itself.
+      expect(script, contains('card.coverDataSrc = hit.src || cover'));
     });
   });
 

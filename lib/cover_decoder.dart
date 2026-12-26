@@ -7,6 +7,52 @@ import 'package:path/path.dart' as path;
 import 'core_bridge.dart';
 import 'media_pipeline.dart';
 
+/// Fallback poster addresses when AVIF/HEIC transcoding fails on
+/// this platform (the bundled FFmpeg min-gpl build has no dav1d,
+/// so AVIF posters blank on Windows even though the download
+/// succeeded — GetAV 無碼 static.worldstatic.com thumbs, Chen
+/// 2026-12-26). Same-stem .jpg/.webp siblings of an .avif cover
+/// come first, then the card's own non-AVIF candidates (and their
+/// siblings). Bounded and deduplicated; the original cover is
+/// never repeated.
+List<String> coverFormatFallbackAddresses(
+  String cover,
+  List<String> candidates,
+) {
+  final result = <String>[];
+  final seen = <String>{cover.trim()};
+  void add(String address) {
+    final value = address.trim();
+    if (value.isEmpty || !seen.add(value) || result.length >= 6) return;
+    result.add(value);
+  }
+
+  String? sibling(String address, String extension) {
+    final uri = Uri.tryParse(address.trim());
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        !uri.path.toLowerCase().endsWith('.avif')) {
+      return null;
+    }
+    return uri
+        .replace(
+          path: '${uri.path.substring(0, uri.path.length - 5)}$extension',
+        )
+        .toString();
+  }
+
+  for (final address in [cover, ...candidates]) {
+    final jpg = sibling(address, '.jpg');
+    if (jpg != null) {
+      add(jpg);
+      add(sibling(address, '.webp')!);
+    } else if (address.trim() != cover.trim()) {
+      add(address);
+    }
+  }
+  return result;
+}
+
 class CoverDecoder {
   CoverDecoder({MediaExecutor Function()? createExecutor})
     : _createExecutor = createExecutor ?? FFmpegExecutor.new;

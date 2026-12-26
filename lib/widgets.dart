@@ -111,45 +111,7 @@ class DramaCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final placeholder = Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [colors.surfaceContainerHighest, colors.surfaceContainer],
-        ),
-      ),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.movie_creation_outlined,
-                size: 40,
-                color: colors.onSurfaceVariant,
-              ),
-              if (drama.title.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  uiTraditional(drama.title),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: colors.onSurfaceVariant,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
+    final placeholder = DramaCoverPlaceholder(drama: drama);
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: Stack(
@@ -215,6 +177,132 @@ class DramaCover extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// Title-artwork fallback shown while a real poster loads and when no
+/// verified poster exists (e.g. the provider only serves a placeholder
+/// image and every external catalogue misses). The gradient is derived
+/// deterministically from the title so the same work always looks the
+/// same, and the title is set large like poster artwork instead of a
+/// blank grey box. This is pure UI: it is never cached as a poster
+/// image and never replaces a real cover.
+class DramaCoverPlaceholder extends StatelessWidget {
+  const DramaCoverPlaceholder({super.key, required this.drama});
+  final Drama drama;
+
+  static const _palettes = <List<Color>>[
+    [Color(0xFF1D3557), Color(0xFF457B9D)],
+    [Color(0xFF3A1C71), Color(0xFFD76D77)],
+    [Color(0xFF134E5E), Color(0xFF71B280)],
+    [Color(0xFF42275A), Color(0xFF734B6D)],
+    [Color(0xFF8E2DE2), Color(0xFF4A00E0)],
+    [Color(0xFF232526), Color(0xFF414345)],
+    [Color(0xFF603813), Color(0xFFB29F94)],
+    [Color(0xFF0F2027), Color(0xFF2C5364)],
+    [Color(0xFF56100F), Color(0xFFB23A48)],
+    [Color(0xFF1A2A6C), Color(0xFFB21F1F)],
+    [Color(0xFF093028), Color(0xFF237A57)],
+    [Color(0xFF2B1055), Color(0xFF7597DE)],
+  ];
+
+  /// Stable FNV-1a hash of the title (String.hashCode is not
+  /// guaranteed stable across runs, so it cannot pick the gradient).
+  static int titleHash(String title) {
+    var hash = 0x811c9dc5;
+    for (final unit in title.trim().codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0xffffffff;
+    }
+    return hash;
+  }
+
+  static List<Color> paletteFor(String title) =>
+      _palettes[titleHash(title) % _palettes.length];
+
+  /// Plausible release year for the small print, or '' when the
+  /// source date has none or is implausibly future (a 2030-style
+  /// placeholder year for an unreleased title must not print).
+  static String displayYear(String onlineDate) {
+    final match = RegExp(r'(?:19|20)\d\d').firstMatch(onlineDate);
+    if (match == null) return '';
+    final year = int.parse(match.group(0)!);
+    if (year > DateTime.now().year + 1) return '';
+    return '$year';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = uiTraditional(drama.title.trim());
+    final category = uiDramaCategory(drama.source, drama.category).trim();
+    final year = displayYear(drama.onlineDate);
+    final smallPrint = [
+      if (category.isNotEmpty) category,
+      if (year.isNotEmpty) year,
+    ].join(' · ');
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 120.0;
+        final titleSize = (width * 0.17).clamp(12.0, 30.0);
+        return Container(
+          key: const ValueKey<String>('drama-cover-placeholder'),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: paletteFor(title),
+            ),
+          ),
+          child: Padding(
+            padding: EdgeInsets.all((width * 0.09).clamp(6.0, 18.0)),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.movie_creation_outlined,
+                  size: (width * 0.2).clamp(16.0, 36.0),
+                  color: Colors.white.withValues(alpha: .75),
+                ),
+                if (title.isNotEmpty) ...[
+                  SizedBox(height: (width * 0.05).clamp(4.0, 10.0)),
+                  Text(
+                    title,
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: titleSize,
+                      height: 1.25,
+                      fontWeight: FontWeight.w800,
+                      shadows: const [
+                        Shadow(color: Colors.black45, blurRadius: 6),
+                      ],
+                    ),
+                  ),
+                ],
+                if (smallPrint.isNotEmpty) ...[
+                  SizedBox(height: (width * 0.04).clamp(3.0, 8.0)),
+                  Text(
+                    smallPrint,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: .82),
+                      fontSize: (width * 0.085).clamp(9.0, 14.0),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

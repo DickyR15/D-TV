@@ -85,7 +85,7 @@ void main() {
         expect(script, contains(field), reason: field);
       }
       // Failure layer rides the stash entry, not just a count.
-      expect(script, contains('reason: reason'));
+      expect(script, contains('reason: lastReason'));
     });
 
     test('capFetch tries first site-host cover at limited concurrency', () {

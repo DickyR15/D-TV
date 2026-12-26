@@ -415,7 +415,7 @@ func TestCoverRetryBrowserHeaders(t *testing.T) {
 	_, err = engine.covers.download(
 		context.Background(), upstream.URL+"/a.jpg",
 		"https://tw.xmorex.com/video/0123456789abcdef0123",
-		sourceXMOREX, adultUserAgent,
+		sourceXMOREX, adultUserAgent, "",
 	)
 	if err != nil {
 		t.Fatal(err)

@@ -940,7 +940,7 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			)
 			data, downloadErr = cache.downloadAttempt(
 				attemptCtx, attempt.address, attempt.referer, source, cacheClass,
-				attempt.userAgent,
+				attempt.userAgent, attempt.accept,
 			)
 			attemptCancel()
 			cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, downloadErr)

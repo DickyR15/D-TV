@@ -1963,14 +1963,65 @@ class NativeRepository extends AppRepository {
     if (result['heic'] != true && result['avif'] != true) {
       return _rememberCover(key, file);
     }
-    final converted = await _coverDecoder.convert(
-      file,
-      () => _call({'action': 'prepareCover', 'drama': drama.toJson()}),
-      force: force,
-    );
+    String converted;
+    try {
+      converted = await _coverDecoder.convert(
+        file,
+        () => _call({'action': 'prepareCover', 'drama': drama.toJson()}),
+        force: force,
+      );
+    } catch (error) {
+      // Transcode failed on this platform (AVIF without dav1d in
+      // the bundled FFmpeg blanks Windows posters whose download
+      // succeeded). Walk the format/candidate fallback chain —
+      // same-stem .jpg/.webp siblings, then the card's own
+      // non-AVIF candidates — instead of leaving the card blank;
+      // the original error stands when every fallback fails.
+      final fallback = await _coverFormatFallback(drama, epoch);
+      if (fallback == null) rethrow;
+      return _rememberCover(key, fallback);
+    }
     _authorize(drama.source);
     if (epoch != access?.profileEpoch) throw AppFailure('使用者已切換，請重新操作');
     return _rememberCover(key, converted);
+  }
+
+  /// One bounded pass over [coverFormatFallbackAddresses] after a
+  /// transcode failure. Each address is fetched natively with
+  /// force (bypassing a cached AVIF copy and failure cooldowns);
+  /// only a result that needs no transcoding is accepted.
+  Future<String?> _coverFormatFallback(Drama drama, int? epoch) async {
+    for (final address in coverFormatFallbackAddresses(
+      drama.cover,
+      drama.coverCandidates,
+    )) {
+      try {
+        final result = await _call({
+          'action': 'cover',
+          'drama': {
+            ...drama.toJson(),
+            'cover': address,
+            'coverCandidates': <String>[],
+          },
+          'force': true,
+        });
+        final file = result['path'] as String? ?? '';
+        if (file.isEmpty || result['heic'] == true || result['avif'] == true) {
+          continue;
+        }
+        _authorize(drama.source);
+        if (epoch != access?.profileEpoch) {
+          throw AppFailure('使用者已切換，請重新操作');
+        }
+        return file;
+      } on AppFailure catch (error) {
+        if (error.message == '使用者已切換，請重新操作') rethrow;
+        continue;
+      } catch (_) {
+        continue;
+      }
+    }
+    return null;
   }
 
   String _rememberCover(String key, String path) {

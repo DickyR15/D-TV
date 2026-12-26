@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -535,7 +537,7 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 				continue
 			}
 			allMatches[id] = address
-			sourceYear := bangumiPosterYear(drama.OnlineDate)
+			sourceYear := posterSourceYear(drama.OnlineDate)
 			candidateYear := bangumiPosterYear(year)
 			if sourceYear == "" || candidateYear == "" || sourceYear == candidateYear {
 				matches[id] = address
@@ -1201,6 +1203,171 @@ func (d *Downloader) tvMazePosterAddress(ctx context.Context, drama nativeDrama)
 	return "", errors.New("TVmaze 找不到片名與年份相符的影集海報")
 }
 
+// posterSourceYear extracts the source release year, treating an
+// implausibly future year (beyond next year, e.g. a 2030 placeholder
+// for an unreleased title) as unknown. A dirty future year must not
+// block an exact unique external match; ambiguity still requires a
+// plausible year to disambiguate.
+func posterSourceYear(value string) string {
+	year := bangumiPosterYear(value)
+	if year == "" {
+		return ""
+	}
+	number, err := strconv.Atoi(year)
+	if err != nil || number > time.Now().Year()+1 {
+		return ""
+	}
+	return year
+}
+
+var tmdbPosterPathPattern = regexp.MustCompile(`^/[A-Za-z0-9_-]+\.(?i:jpg|jpeg|png|webp)$`)
+
+// tmdbPosterURL builds the poster URL on the fixed TMDB image CDN
+// host at w500. Anything that is not a plain poster path yields no
+// poster, so a malformed payload cannot point the downloader at
+// another host (allowlist by construction, like tmdbProfileURL).
+func tmdbPosterURL(posterPath string) string {
+	posterPath = strings.TrimSpace(posterPath)
+	if !tmdbPosterPathPattern.MatchString(posterPath) {
+		return ""
+	}
+	return "https://image.tmdb.org/t/p/w500" + posterPath
+}
+
+// tmdbPosterAddress is the TMDB poster fallback between the Douban
+// title search and TVmaze. It reuses the staged TMDB credential and
+// search client; without a credential it skips silently (fail-closed,
+// no network, no error) so the rest of the chain still runs. Only an
+// exact normalized title match with a compatible work type is
+// accepted. Multiple exact matches with different posters are
+// rejected unless the source year picks exactly one of them; an
+// implausibly future source year counts as unknown and therefore
+// never blocks an exact unique hit. Restricted sources never query
+// TMDB (same eligibility gate as the cast lookup).
+func (d *Downloader) tmdbPosterAddress(ctx context.Context, drama nativeDrama) (string, error) {
+	key := tmdbCredential()
+	if key == "" {
+		return "", nil
+	}
+	source := canonicalProviderSource(drama.Source)
+	if source == "" {
+		source = sourceFromDramaID(drama.ID)
+	}
+	if !tmdbCastEligibleSource(source) {
+		return "", nil
+	}
+	if d == nil || d.client == nil {
+		return "", errors.New("TMDB 海報搜尋用戶端尚未初始化")
+	}
+	title := tmdbSearchTitle(drama.Title)
+	if title == "" {
+		return "", errors.New("缺少作品名稱，略過 TMDB 海報搜尋")
+	}
+	sourceYear := posterSourceYear(drama.OnlineDate)
+	if sourceYear == "" {
+		for _, tag := range drama.Tags {
+			if len(strings.TrimSpace(tag)) <= 6 {
+				if year := posterSourceYear(tag); year != "" {
+					sourceYear = year
+					break
+				}
+			}
+		}
+	}
+	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	searchCtx = context.WithValue(searchCtx, nativeCoverNetworkKey{}, true)
+	client := *d.client
+	client.Timeout = 5 * time.Second
+
+	keywords := []string{title}
+	for _, variant := range posterTitleVariants(drama.Title) {
+		if variant != title && len(keywords) < 3 {
+			keywords = append(keywords, variant)
+		}
+	}
+	type exactPoster struct {
+		address string
+		year    string
+	}
+	seen := map[string]bool{}
+	var exact []exactPoster
+	var lastErr error
+	for _, mediaType := range tmdbMediaTypeOrder(drama) {
+		if !nativePosterTypeCompatible(drama, mediaType) {
+			continue
+		}
+		for _, keyword := range keywords {
+			if err := searchCtx.Err(); err != nil {
+				return "", err
+			}
+			candidates, err := tmdbSearch(searchCtx, &client, key, mediaType, keyword, "")
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			found := false
+			for _, candidate := range candidates {
+				if !nativePosterTitleMatches(drama.Title, candidate.Title, candidate.OriginalTitle) {
+					continue
+				}
+				address := tmdbPosterURL(candidate.PosterPath)
+				if address == "" {
+					continue
+				}
+				found = true
+				identity := mediaType + ":" + strconv.Itoa(candidate.ID)
+				if seen[identity] {
+					continue
+				}
+				seen[identity] = true
+				exact = append(exact, exactPoster{address: address, year: candidate.Year})
+			}
+			// The first keyword yielding exact matches for this media
+			// type is sufficient; do not poll every alias after that.
+			if found {
+				break
+			}
+		}
+	}
+	if len(exact) == 0 {
+		if lastErr != nil {
+			return "", fmt.Errorf("TMDB 海報搜尋失敗：%w", lastErr)
+		}
+		return "", errors.New("TMDB 找不到片名完全相符的海報")
+	}
+	distinct := func(rows []exactPoster) map[string]bool {
+		addresses := map[string]bool{}
+		for _, row := range rows {
+			addresses[row.address] = true
+		}
+		return addresses
+	}
+	if sourceYear != "" {
+		var yearMatches []exactPoster
+		for _, row := range exact {
+			if row.year == sourceYear {
+				yearMatches = append(yearMatches, row)
+			}
+		}
+		if addresses := distinct(yearMatches); len(addresses) == 1 {
+			for address := range addresses {
+				return address, nil
+			}
+		} else if len(addresses) > 1 {
+			return "", errors.New("TMDB 有多個同名同年份候選，為避免錯配已略過")
+		}
+		// No year match: a dirty source year must not discard the
+		// only exact title/type hit (same rule as Douban/Bangumi).
+	}
+	if addresses := distinct(exact); len(addresses) == 1 {
+		for address := range addresses {
+			return address, nil
+		}
+	}
+	return "", errors.New("TMDB 有多個同名候選且年份無法消歧義，為避免錯配已略過")
+}
+
 // externalPosterAddress tries independent catalogues in a conservative order.
 // Each catalogue must still return an exact title match, a compatible work type,
 // and a non-conflicting release year. Ambiguous titles are never auto-selected.
@@ -1244,6 +1411,13 @@ func (d *Downloader) externalPosterAddress(ctx context.Context, drama nativeDram
 		return address, nil
 	} else {
 		failures = append(failures, fmt.Errorf("豆瓣片名備援查詢失敗：%w", err))
+	}
+	// TMDB poster fallback: exact title only, silently skipped when
+	// no credential is staged or the source is TMDB-ineligible.
+	if address, err := d.tmdbPosterAddress(ctx, drama); err == nil && address != "" {
+		return address, nil
+	} else if err != nil {
+		failures = append(failures, fmt.Errorf("TMDB 備援查詢失敗：%w", err))
 	}
 	if nativePosterIsTVSeries(drama) {
 		if address, err := d.tvMazePosterAddress(ctx, drama); err == nil {

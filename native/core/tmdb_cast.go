@@ -442,6 +442,7 @@ type tmdbSearchCandidate struct {
 	OriginalTitle string
 	Year          string
 	Popularity    float64
+	PosterPath    string
 }
 
 // tmdbCandidateScore rates one search result. An exact normalized
@@ -553,6 +554,7 @@ func tmdbSearch(ctx context.Context, client *http.Client, key, mediaType, title,
 			ReleaseDate   string  `json:"release_date"`
 			FirstAirDate  string  `json:"first_air_date"`
 			Popularity    float64 `json:"popularity"`
+			PosterPath    string  `json:"poster_path"`
 		} `json:"results"`
 	}
 	if err := tmdbGetJSON(ctx, client, key, "/search/"+mediaType, query, &payload); err != nil {
@@ -581,6 +583,7 @@ func tmdbSearch(ctx context.Context, client *http.Client, key, mediaType, title,
 			OriginalTitle: original,
 			Year:          bangumiPosterYear(date),
 			Popularity:    row.Popularity,
+			PosterPath:    row.PosterPath,
 		})
 	}
 	return candidates, nil
