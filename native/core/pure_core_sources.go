@@ -59,7 +59,7 @@ var nunuyyPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
 const kkysPresetSHA256 = "2ea0122db4bef79b29c5bd9e7d56e641176f019c16f1d587e3bf7883e8b055a7"
-const fourkvmPresetSHA256 = "7fee0ec301b5efae2c5bd06a87fb27c107c560571cdfa1124da39c2f7570ae61"
+const fourkvmPresetSHA256 = "ff7e3dd08fb298a55d81fd1e2efef196e4e01b12d3b024ff6b3e48b53ba22242"
 const xykkPresetSHA256 = "c847dcf4a51363448d36b48ce9796e50ac73cf0c617fce0389d5a785a4acd245"
 const nunuyyPresetSHA256 = "ddd9d906c949bfac9e55e6db2ab7a4194651584c25da4749338cc0f26c83e12c"
 
@@ -131,7 +131,7 @@ func pureCorePresets() []pureCorePreset {
 	}, {
 		ID:       sourceFourKVM,
 		Name:     "4K影視",
-		Version:  "1.1.7",
+		Version:  "1.1.8",
 		SHA256:   fourkvmPresetSHA256,
 		Kind:     "manifest",
 		Features: []string{"search", "suggestions", "recommendations", "categories"},

@@ -143,15 +143,12 @@ class DramaCover extends StatelessWidget {
                 ),
               ),
             ),
-          if (showEpisodeBadge &&
-              (drama.badge.isNotEmpty || drama.canShowEpisodeCount))
+          if (showEpisodeBadge && drama.displayBadge.isNotEmpty)
             Positioned(
               left: 9,
               bottom: 9,
               child: Text(
-                drama.badge.isNotEmpty
-                    ? uiTraditional(drama.badge)
-                    : '共 ${drama.episodes} 集',
+                uiTraditional(drama.displayBadge),
                 style: const TextStyle(color: Colors.white, fontSize: 12),
               ),
             ),
@@ -613,14 +610,26 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   Widget _lastCoverOrPlaceholder() {
     final last = _lastCoverPaths[_lastCoverKey];
-    if (last == null) return widget.placeholder;
+    if (last == null) {
+      // Loading state is a neutral surface, not the big title
+      // artwork: every card flashing its title then swapping to
+      // the poster read as flicker (Chen 2026-12-26). Title art
+      // is the confirmed-failure / no-poster state only.
+      return const ColoredBox(
+        key: ValueKey<String>('drama-cover-loading'),
+        color: Color(0xFF1B2430),
+      );
+    }
     return Image.file(
       File(last),
       fit: BoxFit.cover,
       cacheWidth: 440,
       gaplessPlayback: true,
       excludeFromSemantics: true,
-      errorBuilder: (_, error, stack) => widget.placeholder,
+      errorBuilder: (_, error, stack) => const ColoredBox(
+        key: ValueKey<String>('drama-cover-loading'),
+        color: Color(0xFF1B2430),
+      ),
     );
   }
 

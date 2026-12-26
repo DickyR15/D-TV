@@ -1026,6 +1026,28 @@ class Drama {
   final bool episodesVerified;
   bool get canShowEpisodeCount =>
       episodes > 0 && (source != 'hongguo' || episodesVerified);
+
+  /// Poster badge text: a status badge (4K/完結) must never mask a
+  /// known episode count (Chen 2026-12-26: 4K影視只顯示4K). Duration
+  /// badges on single-work sources stay duration-only.
+  String get displayBadge {
+    final value = badge.trim();
+    if (!canShowEpisodeCount) return value;
+    if (value.isEmpty) return '共 $episodes 集';
+    if (RegExp(r'^[0-9]{1,3}:[0-9]{2}(:[0-9]{2})?$').hasMatch(value)) {
+      return value;
+    }
+    if (value.contains('集') || value.contains('話') || value.contains('话')) {
+      // A count badge naming a different total is stale.
+      final stated = RegExp(r'([0-9]{1,4})\s*[集話话]').firstMatch(value);
+      if (stated != null && int.parse(stated.group(1)!) != episodes) {
+        return '共 $episodes 集';
+      }
+      return value;
+    }
+    if (value.toUpperCase() == 'VIP') return '共 $episodes 集';
+    return '共 $episodes 集 · $value';
+  }
   final String category;
   final String doubanId;
   final String imdbId;

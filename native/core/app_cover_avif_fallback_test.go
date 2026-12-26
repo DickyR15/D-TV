@@ -158,10 +158,9 @@ func TestGetAVAVIFCoverFallsToWebPSibling(t *testing.T) {
 	}
 }
 
-// A CDN that negotiates AVIF bytes at the .jpg address anyway must
-// not stop the chain; with no usable sibling the AVIF original
-// remains the last resort (platforms whose transcode works).
-func TestGetAVAVIFNegotiatedBytesKeepWalkingToOriginal(t *testing.T) {
+// AVIF bytes are decoded natively to JPEG; undecodable AVIF must
+// fail formally instead of caching bytes Dart cannot display.
+func TestGetAVUndecodableAVIFFailsFormally(t *testing.T) {
 	recorder := &avifFallbackRecorder{}
 	upstream := httptest.NewServer(recorder.handler(map[string][]byte{
 		"/thumb.jpg":  syntheticAVIFBytes,
@@ -169,17 +168,17 @@ func TestGetAVAVIFNegotiatedBytesKeepWalkingToOriginal(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	path := loadGetAVCover(t, upstream)
-	data, err := os.ReadFile(path)
+	engine, err := newNativeEngine(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !isAVIFImage(data) {
-		t.Fatal("cached cover is not AVIF, want last-resort AVIF bytes")
+	drama := nativeDrama{
+		ID: "getav:zh-TW/videos/fc2ppv-4111554", Source: sourceGetAV,
+		SourceID: "zh-TW/videos/fc2ppv-4111554", Title: "x",
+		Cover: upstream.URL + "/thumb.avif",
 	}
-	joined := strings.Join(recorder.paths, ",")
-	if !strings.Contains(joined, "/thumb.webp") ||
-		!strings.HasSuffix(joined, "/thumb.avif") {
-		t.Fatalf("requests = %v, want jpg/webp attempts before avif", recorder.paths)
+	if path, err := engine.covers.loadAddress(
+		context.Background(), drama, false); err == nil || path != "" {
+		t.Fatalf("loadAddress path=%q err=%v, want formal failure", path, err)
 	}
 }

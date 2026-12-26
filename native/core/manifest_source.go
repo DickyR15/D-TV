@@ -372,6 +372,8 @@ func nunuyyDramaEpisodeCount(drama Drama) int {
 }
 
 func (d *Downloader) enrichNunuyyCatalogCounts(ctx context.Context, items []Drama) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	type job struct{ index int }
 	jobs := make(chan job)
 	var group sync.WaitGroup

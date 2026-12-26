@@ -280,6 +280,11 @@ func migrateNativeDrama(drama nativeDrama) nativeDrama {
 	if drama.Source == sourceDuoduo && (drama.Category == "影視" || drama.Category == "影视") {
 		drama.Category = ""
 	}
+	// Cached rows froze the pre-badge-fix pair (episodes>0 with a
+	// masking 4k/完結/VIP badge); re-resolve on load so an upgrade
+	// self-heals without dropping posters.
+	drama.Episodes, drama.Badge = resolveCatalogEpisodeBadge(
+		drama.Source, drama.Category, "", drama.Badge, drama.Episodes)
 	drama.MetadataSchema = 1
 	return drama
 }
@@ -617,6 +622,11 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Badge == "" {
 		fresh.Badge = previous.Badge
 	}
+	// Episodes/badge merge independently above (detail count +
+	// catalog status badge); re-resolve so the poster never shows
+	// only 4K/完結/VIP while a real count exists (Chen 2026-12-26).
+	fresh.Episodes, fresh.Badge = resolveCatalogEpisodeBadge(
+		fresh.Source, fresh.Category, "", fresh.Badge, fresh.Episodes)
 	if fresh.DurationSec == 0 {
 		fresh.DurationSec = previous.DurationSec
 	}

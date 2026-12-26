@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"io"
 	"net"
@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gen2brain/gav1d/avif"
 )
 
 const nativeCoverMaxBytes = 20 << 20
@@ -1270,8 +1272,21 @@ func nativeValidateDuoduoProviderPoster(data []byte) error {
 // real small poster with actual artwork survives. Rejecting it
 // lets the cover pipeline fall through to detail/external
 // repair instead of caching the icon for 30 days.
+func nativeConvertAVIFCover(data []byte) ([]byte, error) {
+	img, err := avif.Decode(bytes.NewReader(data),
+		avif.Options{AutoRotate: true, FrameSizeLimit: 4_000_000})
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 88}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 func nativeMaplePlaceholderPoster(data []byte) bool {
-	return nativeBrightGrayPlaceholderPoster(data, 120, 168)
+	return nativeBrightGrayPlaceholderPoster(data, 120, 168, 4096)
 }
 
 // nativeNunuyyPlaceholderPoster reports 努努影院's no-poster artwork:
@@ -1283,11 +1298,11 @@ func nativeMaplePlaceholderPoster(data []byte) bool {
 // real detail/external repair never ran. Scoped to nunuyy and to
 // tiny near-white thumbnails so real artwork survives.
 func nativeNunuyyPlaceholderPoster(data []byte) bool {
-	return nativeBrightGrayPlaceholderPoster(data, 180, 260)
+	return nativeBrightGrayPlaceholderPoster(data, 400, 560, 32768)
 }
 
-func nativeBrightGrayPlaceholderPoster(data []byte, maxWidth, maxHeight int) bool {
-	if len(data) == 0 || len(data) > 4096 {
+func nativeBrightGrayPlaceholderPoster(data []byte, maxWidth, maxHeight, maxBytes int) bool {
+	if len(data) == 0 || len(data) > maxBytes {
 		return false
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
@@ -1342,6 +1357,11 @@ func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
 	if err != nil {
 		return false
 	}
+	if isAVIFImage(data) {
+		// Pre-fix cached AVIF blanks at Dart transcode; evict so
+		// the native AVIF->JPEG conversion runs on re-download.
+		return false
+	}
 	if source == sourceNunuyy {
 		// Evict a placeholder cached by an older build so the
 		// detail/external repair can run on first read.
@@ -1364,13 +1384,17 @@ func (cache *nativeCoverCache) downloadAttempt(
 	if err != nil {
 		return nil, err
 	}
-	if acceptOverride != "" && !strings.Contains(acceptOverride, "image/avif") &&
-		isAVIFImage(data) {
-		// The CDN negotiated AVIF anyway at a .jpg/.webp address.
-		// Those bytes blank at transcode time (no dav1d in the
-		// bundled FFmpeg), so keep walking the attempt matrix;
-		// the AVIF address itself remains a later attempt.
-		return nil, fmt.Errorf("%w：海報 CDN 仍返回 AVIF", errNativeCoverInvalidImage)
+	if isAVIFImage(data) {
+		// Decode AVIF natively (pure-Go dav1d port) and cache JPEG:
+		// the bundled FFmpeg has no AV1 software decode, so AVIF
+		// bytes reaching Dart blanked GetAV 無碼 cards on Windows
+		// even though the download succeeded (Chen 2026-12-26;
+		// same-stem .jpg also returns AVIF bytes, .webp 404s).
+		converted, err := nativeConvertAVIFCover(data)
+		if err != nil {
+			return nil, fmt.Errorf("%w：AVIF 海報解碼失敗", errNativeCoverInvalidImage)
+		}
+		data = converted
 	}
 	if source == sourceDuoduo && cacheClass == "provider" {
 		if err := nativeValidateDuoduoProviderPoster(data); err != nil {

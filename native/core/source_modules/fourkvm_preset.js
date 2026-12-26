@@ -80,8 +80,9 @@ function cardFromBlock(block, categoryName) {
   // Card status text states the count （更新至206集/全22集/35集全）;
   // 正片 is a single work. Unknown stays 0, never fabricated.
   var statusText = block.replace(/<[^>]*>/g, " ");
-  var countMatch = /(?:更新至|更新到|全|共)\s*第?\s*(\d{1,4})\s*[集話话期]/.exec(statusText) ||
-    /(\d{1,4})\s*集全/.exec(statusText);
+  var countMatch = /(?:更新至|更新到|已完結|已完结|連載至|全|共)\s*第?\s*(\d{1,4})\s*[集話话期]/.exec(statusText) ||
+    /(\d{1,4})\s*[集話话期]\s*(?:完結|完结|全)/.exec(statusText) ||
+    /第\s*(\d{1,4})\s*[集話话期]/.exec(statusText);
   var totalEpisode = countMatch ? parseInt(countMatch[1], 10) || 0
     : (statusText.indexOf("正片") >= 0 ? 1 : 0);
   return {
@@ -96,7 +97,7 @@ function cardFromBlock(block, categoryName) {
     onlineDate: year,
     totalEpisode: totalEpisode,
     badge: source ? "4k" : "",
-    categoryName: categoryName || "",
+    categoryName: categoryName || (statusText.indexOf("電影") >= 0 || statusText.indexOf("电影") >= 0 ? "電影" : ""),
     // The site marks VIP titles with a badge span on the card (verified
     // 2026-12-18: 4 of 30 on classify=1 page 1). Marking only: locked
     // quality lines stay excluded in resolveMedia, never bypassed.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,21 +35,34 @@ func (engine *nativeEngine) beginRead(ctx context.Context, input nativeInput) (c
 	if previous.cancel != nil {
 		previous.cancel()
 	}
-	if engine.readCount >= 16 || len(engine.reads) >= 128 && previous.sequence == 0 {
+	if engine.readCount >= 16 {
 		return nil, nil, errors.New("正在处理的请求较多，请稍后重试")
+	}
+	// Registry size must never reject a new session: browsing
+	// registers a session per source/category/work, so the old
+	// 128 cap filled within minutes and every new source failed
+	// until restart (Chen 2026-12-26). Evict oldest completed
+	// entries instead; in-flight entries are never evicted.
+	for len(engine.reads) >= 128 && previous.sequence == 0 {
+		if !engine.evictOldestReadLocked() {
+			break
+		}
 	}
 	work, cancel := context.WithCancel(ctx)
 	engine.reads[input.Session] = nativeReadRequest{sequence: input.Sequence, cancel: cancel, updated: time.Now()}
 	engine.readCount++
+	var finishOnce sync.Once
 	finish := func() {
-		cancel()
-		engine.readMu.Lock()
-		defer engine.readMu.Unlock()
-		engine.readCount--
-		if request := engine.reads[input.Session]; request.sequence == input.Sequence {
-			request.cancel, request.updated = nil, time.Now()
-			engine.reads[input.Session] = request
-		}
+		finishOnce.Do(func() {
+			cancel()
+			engine.readMu.Lock()
+			defer engine.readMu.Unlock()
+			engine.readCount--
+			if request := engine.reads[input.Session]; request.sequence == input.Sequence {
+				request.cancel, request.updated = nil, time.Now()
+				engine.reads[input.Session] = request
+			}
+		})
 	}
 	return work, finish, nil
 }
@@ -81,4 +95,24 @@ func (engine *nativeEngine) cancelRead(input nativeInput) {
 	if len(engine.reads) < 128 || previous.sequence > 0 {
 		engine.reads[input.Session] = nativeReadRequest{sequence: input.Sequence, updated: time.Now()}
 	}
+}
+
+// evictOldestReadLocked drops the least-recently-updated completed
+// session registration. Returns false when every entry is in flight.
+func (engine *nativeEngine) evictOldestReadLocked() bool {
+	oldestKey := ""
+	var oldest time.Time
+	for key, request := range engine.reads {
+		if request.cancel != nil {
+			continue
+		}
+		if oldestKey == "" || request.updated.Before(oldest) {
+			oldestKey, oldest = key, request.updated
+		}
+	}
+	if oldestKey == "" {
+		return false
+	}
+	delete(engine.reads, oldestKey)
+	return true
 }

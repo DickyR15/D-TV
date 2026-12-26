@@ -35,6 +35,14 @@ func episodeBadgeSource(source string) bool {
 var (
 	bareEpisodeRemarkPattern = regexp.MustCompile(`^第\s*([0-9]{1,4})\s*[集話话回]$`)
 	durationBadgePattern     = regexp.MustCompile(`^[0-9]{1,3}:[0-9]{2}(:[0-9]{2})?$`)
+	// Anchored status forms the gimy patterns miss: 已完結18集 /
+	// 18話完結 / 連載至12集 / 裸N集 (short remarks only, so a
+	// date or intro sentence never matches).
+	extraRemarkCountPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`^(?:已完結|已完结|完結|完结|連載至|连载至|更新至|更新到)\s*第?\s*([0-9]{1,4})\s*[集話话期]$`),
+		regexp.MustCompile(`^([0-9]{1,4})\s*[集話话期]\s*(?:完結|完结|全)$`),
+		regexp.MustCompile(`^([0-9]{1,4})\s*[集話话期]$`),
+	}
 )
 
 // remarkEpisodeCount reads a stated total/latest count from a card
@@ -49,6 +57,12 @@ func remarkEpisodeCount(source, remark string) int {
 	}
 	if count := gimyRemarkEpisodes(remark); count > 0 {
 		return count
+	}
+	for _, pattern := range extraRemarkCountPatterns {
+		if m := pattern.FindStringSubmatch(remark); len(m) > 1 {
+			count, _ := strconv.Atoi(m[1])
+			return count
+		}
 	}
 	if canonicalProviderSource(source) != sourceHuangguoVideo {
 		if m := bareEpisodeRemarkPattern.FindStringSubmatch(remark); len(m) > 1 {
@@ -85,9 +99,13 @@ func resolveCatalogEpisodeBadge(source, category, remark, badge string, episodes
 			return episodes, ""
 		case strings.EqualFold(badge, "VIP") || durationBadgePattern.MatchString(badge):
 			return episodes, ""
-		case remarkEpisodeCount(source, badge) > 0:
-			// 更新至25集 / 35集全 already states the count.
+		case remarkEpisodeCount(source, badge) == episodes:
+			// 更新至25集 / 35集全 already states this count.
 			return episodes, badge
+		case remarkEpisodeCount(source, badge) > 0:
+			// Stale count badge from an older row: the fresher
+			// episode total wins, never display the old number.
+			return episodes, ""
 		case len([]rune(badge)) <= 8:
 			return episodes, fmt.Sprintf("共%d集 · %s", episodes, badge)
 		default:
@@ -123,6 +141,12 @@ const (
 
 func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Drama,
 	detailCount func(ctx context.Context, sourceID string) (int, error)) {
+	// Overall budget: backfill must never hold the catalog read
+	// (and its concurrency slot) for a minute while switching
+	// sources stacks reads up (Chen 2026-12-26). Partial counts
+	// stand; the rest stay unknown.
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	pending := 0
 	jobs := make(chan int)
 	var group sync.WaitGroup
