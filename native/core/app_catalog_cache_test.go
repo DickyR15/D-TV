@@ -39,8 +39,12 @@ func TestSaveCatalogCachePageOnePaginationHeal(t *testing.T) {
 		{name: "agreeing terminal deep state is inherited",
 			source: "hanxiaoquan|4", storedPage: 2, storedMore: false,
 			freshMore: false, wantPage: 2, wantHasMore: false},
+		// Generic providers keep the stored deep state when the
+		// fresh pager proves none; 韓小圈 is the exception (its
+		// rendered pager is authoritative, see
+		// TestSaveCatalogCacheHanxiaoquanFreshTerminalEndsLoopState).
 		{name: "stored more-pages state kept when fresh pager proves none",
-			source: "hanxiaoquan|4", storedPage: 5, storedMore: true,
+			source: "duoduo|1", storedPage: 5, storedMore: true,
 			freshMore: false, wantPage: 5, wantHasMore: true},
 		{name: "hongguo pagination semantics unchanged",
 			source: sourceHongguo, storedPage: 2, storedMore: false,
@@ -97,7 +101,7 @@ func TestSaveCatalogCachePageOnePaginationHeal(t *testing.T) {
 // That extra row blocked the +1688 heal, and the fresh TTL
 // suppressed the page-1 fetch that would run it, so first
 // open in the new build must revalidate anyway: heal to
-// Page=1/HasMore=true (the site pager proves /hxq/4-2.html
+// Page=1/HasMore=true (a visible pager proves /hxq/4-2.html
 // exists), and load-more must then append page 2's four
 // distinct weak-metadata works. The cards share one generic
 // poster identity, so the batch-identity guard is exercised
@@ -174,16 +178,23 @@ func TestHanxiaoquanPoisonedCatalogStateHealsOnRestart(t *testing.T) {
 	for index, id := range page1IDs {
 		page1.WriteString(card(id, index))
 	}
+	// Rendered pager of a genuinely two-page category: visible
+	// 下一页/尾页 anchors (韓國動漫 itself is single-page with a
+	// hidden 下一页; see TestHanxiaoquanSinglePageCategoryHasNoMore).
 	page1.WriteString(
-		`<a href="/hxq/4.html">首页</a><a href="/hxq/4-0.html">上一页</a>` +
-			`<a href="/hxq/4-2.html">下一页</a><a href="/hxq/4.html">尾页</a>`)
+		`<a href="/hxq/4.html" class="page-number page-previous" title="首页">首页</a>` +
+			`<span class="page-number page-current display">1</span>` +
+			`<a href="/hxq/4-2.html" class="page-number page-next" title="下一页">下一页</a>` +
+			`<a href="/hxq/4-2.html" class="page-number page-next" title="尾页">尾页</a>`)
 	var page2 strings.Builder
 	for index, id := range page2IDs {
 		page2.WriteString(card(id, len(page1IDs)+index))
 	}
 	page2.WriteString(
-		`<a href="/hxq/4.html">首页</a><a href="/hxq/4.html">上一页</a>` +
-			`<a href="/hxq/4-2.html">尾页</a>`)
+		`<a href="/hxq/4.html" class="page-number page-previous" title="首页">首页</a>` +
+			`<span class="page-number page-current display">2</span>` +
+			`<a href="/hxq/4-3.html" class="page-number page-next" style="display:none;" title="下一页">下一页</a>` +
+			`<a href="/hxq/4-2.html" class="page-number page-next" title="尾页">尾页</a>`)
 
 	// Restart the engine from the poisoned disk state.
 	engine, err := newNativeEngine(directory)
@@ -381,5 +392,43 @@ func TestSaveCatalogCacheExhaustedCatalogNotHealed(t *testing.T) {
 					test.wantPage, test.wantMore)
 			}
 		})
+	}
+}
+
+// Chen iOS +1689: pressing 載入更多 against 韓國動漫's hidden
+// 下一页 anchor persisted a deep HasMore=true loop state.
+// 韓小圈's rendered pager is authoritative, so a fresh page 1
+// reporting no next page (single-page category) must end
+// pagination instead of inheriting the loop state and
+// resurrecting the button forever.
+func TestSaveCatalogCacheHanxiaoquanFreshTerminalEndsLoopState(t *testing.T) {
+	row := func(id string) nativeDrama {
+		return nativeDrama{ID: "hanxiaoquan:" + id, Source: "hanxiaoquan",
+			SourceID: id, Title: "作品" + id, Category: "動漫"}
+	}
+	engine := &nativeEngine{
+		directory: t.TempDir(),
+		catalogs: map[string][]nativeDrama{
+			"hanxiaoquan|4": {row("1"), row("2"), row("3")},
+		},
+		catalogStates: map[string]nativeCatalogState{
+			"hanxiaoquan|4": {Page: 4, HasMore: true,
+				UpdatedAt: time.Now().Add(-time.Hour)},
+		},
+	}
+	result := nativeCatalogResult{
+		Items: []nativeDrama{row("1"), row("2")},
+		Page:  1, HasMore: false,
+	}
+	if err := engine.saveCatalogCache("hanxiaoquan|4", &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.HasMore {
+		t.Fatal("fresh single-page pager inherited HasMore=true loop state")
+	}
+	state := engine.catalogStates["hanxiaoquan|4"]
+	if state.HasMore || !state.PagerVerified {
+		t.Fatalf("persisted state = HasMore %v verified %v, want false/true",
+			state.HasMore, state.PagerVerified)
 	}
 }

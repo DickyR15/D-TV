@@ -295,8 +295,9 @@ func TestHanxiaoquanDedupeDetailFingerprint(t *testing.T) {
 }
 
 // 韓小圈「韓國動漫」無法載入更多 (Chen device 51969048544):
-// the category is only two pages (live 2026-12-27 page 1:
-// 29 cards, pager 首页/上一页 4-0/下一页 4-2/尾页 4.html),
+// weak-metadata fingerprint collapse (the single-page pager
+// shape itself is covered by
+// TestHanxiaoquanSinglePageCategoryHasNoMore),
 // and its legacy works carry weak detail metadata — placeholder
 // intro, 导演/主演 未知, one episode. A fingerprint built from
 // that shape alone ("|导演未知|1") is identical for every such
@@ -332,12 +333,16 @@ func TestHanxiaoquanAnimeLoadMoreWeakMetadataKeepsDistinctWorks(t *testing.T) {
 	}
 	page1 := card("987101", "甲動漫") + card("987102", "乙動漫") +
 		card("987103", "丙動漫") +
-		`<a href="/hxq/4.html">首页</a><a href="/hxq/4-0.html">上一页</a>` +
-		`<a href="/hxq/4-2.html">下一页</a><a href="/hxq/4.html">尾页</a>`
+		`<a href="/hxq/4.html" class="page-number page-previous" title="首页">首页</a>` +
+		`<span class="page-number page-current display">1</span>` +
+		`<a href="/hxq/4-2.html" class="page-number page-next" title="下一页">下一页</a>` +
+		`<a href="/hxq/4-2.html" class="page-number page-next" title="尾页">尾页</a>`
 	page2 := card("987201", "丁動漫") + card("987202", "戊動漫") +
 		card("987203", "己動漫") + card("987204", "庚動漫") +
-		`<a href="/hxq/4.html">首页</a><a href="/hxq/4.html">上一页</a>` +
-		`<a href="/hxq/4-2.html">尾页</a>`
+		`<a href="/hxq/4.html" class="page-number page-previous" title="首页">首页</a>` +
+		`<span class="page-number page-current display">2</span>` +
+		`<a href="/hxq/4-3.html" class="page-number page-next" style="display:none;" title="下一页">下一页</a>` +
+		`<a href="/hxq/4-2.html" class="page-number page-next" title="尾页">尾页</a>`
 	for _, id := range []string{
 		"987101", "987102", "987103",
 		"987201", "987202", "987203", "987204",
@@ -506,5 +511,82 @@ func TestHanxiaoquanDedupeBatchGenericIdentityGuard(t *testing.T) {
 	if kept := dedupeHanxiaoquanCards(fingerprintTwin); len(kept) != 1 {
 		t.Fatalf("two-claimant fingerprint twin kept %d cards, want 1",
 			len(kept))
+	}
+}
+
+// Real pager shape (live 2026-12-27): 韓國動漫 is ONE page of
+// 29 works. Its pager renders page-current 1, a HIDDEN
+// 下一页 anchor to /hxq/4-2.html and 尾页 back to /hxq/4.html;
+// requesting page 2 serves page 1 again. Counting the hidden
+// href as a next page invented page 2 (then 3, 4, ... via the
+// count fallback), so 載入更多 re-fetched the same 29 works
+// forever (Chen +1686..+1689). A visible 下一页/尾页 (最新韓劇:
+// 36 cards, visible /hxq/1-2.html, 尾页 /hxq/1-60.html) is the
+// only proof of more.
+func TestHanxiaoquanSinglePageCategoryHasNoMore(t *testing.T) {
+	single := `<a href="/hxq/4.html" class="page-number page-previous" title="首页">首页</a>` +
+		`<a href="/hxq/4-0.html" class="page-number page-previous" style="display:none;" title="上一页">上一页</a>` +
+		`<span class="page-number page-current display">1</span>` +
+		`<a href="/hxq/4-2.html" class="page-number page-next" style="display:none;" title="下一页">下一页</a>` +
+		`<a href="/hxq/4.html" class="page-number page-next" title="尾页">尾页</a>`
+	if hanxiaoquanPagerHasMore(single, "4", 1, 29) {
+		t.Fatal("single-page 韓國動漫 pager reported more works")
+	}
+	// Out-of-range page clamped back to page 1: terminal.
+	if hanxiaoquanPagerHasMore(single, "4", 2, 29) {
+		t.Fatal("clamped page 2 reported more works")
+	}
+	multi := `<span class="page-number page-current display">1</span>` +
+		`<a href="/hxq/1-2.html" class="page-number page-next" title="下一页">下一页</a>` +
+		`<a href="/hxq/1-60.html" class="page-number page-next" title="尾页">尾页</a>`
+	if !hanxiaoquanPagerHasMore(multi, "1", 1, 36) {
+		t.Fatal("visible next page not reported as more")
+	}
+	// No pager markup: only a full page suggests more.
+	if hanxiaoquanPagerHasMore("<html></html>", "4", 1, 29) {
+		t.Fatal("29 cards without pager reported more (page size is 36)")
+	}
+	if !hanxiaoquanPagerHasMore("<html></html>", "4", 1, 36) {
+		t.Fatal("full page without pager should suggest more")
+	}
+}
+
+// Chen iOS +1689: 我獨自盜墓 （動漫） beside 我獨自盜墓動漫
+// （韓劇）, same poster, both 共8集 — one work double-imported
+// with a genre suffix on one title and the other category's
+// label on its row. Title core + same poster merges across
+// the category label; same title core with different art
+// across categories stays two works.
+func TestHanxiaoquanGenreSuffixTwinAcrossCategories(t *testing.T) {
+	poster := "https://img.example.com/upload/vod/20260701-1/tomb.jpg"
+	twins := []Drama{
+		{SourceID: "4550", Title: "我獨自盜墓", Cover: poster,
+			CategoryName: "動漫", TotalEpisode: 8},
+		{SourceID: "4568", Title: "我獨自盜墓動漫", Cover: poster,
+			CategoryName: "韓劇", TotalEpisode: 8},
+	}
+	if kept := dedupeHanxiaoquanCards(twins); len(kept) != 1 ||
+		kept[0].Title != "我獨自盜墓" {
+		t.Fatalf("genre-suffix twins kept %d (%v), want the plain title only",
+			len(kept), kept)
+	}
+	distinct := []Drama{
+		{SourceID: "4550", Title: "我獨自盜墓", Cover: poster,
+			CategoryName: "動漫", TotalEpisode: 8},
+		{SourceID: "4569", Title: "我獨自盜墓電影", Cover: "https://img.example.com/upload/vod/other.jpg",
+			CategoryName: "電影", TotalEpisode: 1},
+	}
+	if kept := dedupeHanxiaoquanCards(distinct); len(kept) != 2 {
+		t.Fatalf("same-core different-art cross-category kept %d, want 2", len(kept))
+	}
+	// Native cross-page rows (the persisted catalog shape).
+	rows := []nativeDrama{
+		{ID: "hanxiaoquan:4550", Source: sourceHanxiaoquan, SourceID: "4550",
+			Title: "我獨自盜墓", Cover: poster, Category: "動漫", Episodes: 8},
+		{ID: "hanxiaoquan:4568", Source: sourceHanxiaoquan, SourceID: "4568",
+			Title: "我獨自盜墓動漫", Cover: poster, Category: "韓劇", Episodes: 8},
+	}
+	if kept := dedupeHanxiaoquanNativeRows(rows); len(kept) != 1 {
+		t.Fatalf("native genre-suffix twins kept %d, want 1", len(kept))
 	}
 }

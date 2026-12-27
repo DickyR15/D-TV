@@ -854,7 +854,21 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 				} else if state.Page > 1 {
 					result.Page = state.Page
 					result.HasMore = state.HasMore
-					if !state.HasMore && !freshHasMore {
+					if baseSource == sourceHanxiaoquan && !freshHasMore {
+						// 韓小圈's rendered pager is authoritative
+						// (visible 下一页/尾页 anchors only; live
+						// 2026-12-27 韓國動漫 is one page of 29 and
+						// its 下一页 anchor is display:none). A
+						// fresh page 1 reporting no next page
+						// therefore ends pagination even when an
+						// older build persisted a deep
+						// HasMore=true loop state from pressing
+						// 載入更多 against the hidden anchor
+						// (Chen iOS +1689); keeping the inherited
+						// state would resurrect the button forever.
+						result.HasMore = false
+						pagerVerified = true
+					} else if !state.HasMore && !freshHasMore {
 						// The fresh pager itself proves there is
 						// no next page; the terminal state is
 						// verified even if an older build wrote it.

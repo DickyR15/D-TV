@@ -34,7 +34,7 @@ var reHTMLTag = regexp.MustCompile(`<[^>]+>`)
 const (
 	hanxiaoquanSiteBaseURL = "https://www.jennyhow.com"
 	hanxiaoquanUserAgent   = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-	hanxiaoquanPageSize    = 24
+	hanxiaoquanPageSize    = 36
 )
 
 var hanxiaoquanCategories = []nativeCategory{
@@ -323,22 +323,71 @@ func parseHanxiaoquanCardsWithCategory(body, category string, baseURLs ...string
 	return items
 }
 
-// hanxiaoquanPageCount 从分页链接推断末页；拿不到时按当前页是否满页保守判断。
-func hanxiaoquanPageCount(body, category string, page, count int) int {
-	pattern := regexp.MustCompile(fmt.Sprintf(`(?is)/hxq/%s-(\d+)\.html`, regexp.QuoteMeta(category)))
-	maxPage := page
-	for _, match := range pattern.FindAllStringSubmatch(body, -1) {
-		if value, err := strconv.Atoi(match[1]); err == nil && value > maxPage && value < 100000 {
-			maxPage = value
+var (
+	reHanxiaoquanPagerAnchor = regexp.MustCompile(`(?is)<a\b[^>]*>`)
+	reHanxiaoquanPageCurrent = regexp.MustCompile(`(?is)class="[^"]*page-current[^"]*"[^>]*>\s*(\d+)\s*<`)
+	reHanxiaoquanPagerHidden = regexp.MustCompile(`(?i)display\s*:\s*none`)
+)
+
+// hanxiaoquanPagerHasMore judges the site pager as rendered.
+// Live 2026-12-27: 韓國動漫 is a single page of 29 works
+// (page size 36; 最新韓劇 page 1 lists 36 with a visible
+// 下一页 /hxq/1-2.html and 尾页 /hxq/1-60.html). The
+// single-page pager still emits a 下一页 anchor to
+// /hxq/4-2.html, but hidden (display:none), with page-current
+// 1 and 尾页 pointing back at /hxq/4.html; requesting
+// /hxq/4-2.html serves page 1 again. Counting every pager
+// href as proof of a next page (the old hanxiaoquanPageCount)
+// therefore invented page 2, load-more re-fetched page 1's
+// 29 duplicates, dedupe dropped them all, and the count
+// fallback (29 >= old page size 24) invented page 3, 4, ...
+// forever (Chen device +1686..+1689: 載入更多沒有更多劇集）.
+// Only a VISIBLE pager anchor targeting a later page proves
+// more works; a rendered pager with none is a verified
+// terminal. A served page-current behind the requested page
+// is the site clamping an out-of-range page back to page 1,
+// also terminal. Without any pager markup, fall back to a
+// full page (36) suggesting a next page, which the clamp
+// check then terminates if the site disagrees.
+func hanxiaoquanPagerHasMore(body, category string, page, count int) bool {
+	served := page
+	pagerRendered := false
+	if match := reHanxiaoquanPageCurrent.FindStringSubmatch(body); len(match) > 1 {
+		if value, err := strconv.Atoi(match[1]); err == nil && value > 0 {
+			served = value
+			pagerRendered = true
 		}
 	}
-	if maxPage > page {
-		return maxPage
+	if served < page {
+		return false
 	}
-	if count >= hanxiaoquanPageSize {
-		return page + 1
+	targetPattern := regexp.MustCompile(
+		fmt.Sprintf(`(?i)^/hxq/%s(?:-(\d+))?\.html$`, regexp.QuoteMeta(category)))
+	for _, tag := range reHanxiaoquanPagerAnchor.FindAllString(body, -1) {
+		class := extractAttr(tag, "class")
+		if !strings.Contains(class, "page-number") {
+			continue
+		}
+		pagerRendered = true
+		if reHanxiaoquanPagerHidden.MatchString(extractAttr(tag, "style")) {
+			continue
+		}
+		match := targetPattern.FindStringSubmatch(extractAttr(tag, "href"))
+		if match == nil {
+			continue
+		}
+		target := 1
+		if match[1] != "" {
+			target, _ = strconv.Atoi(match[1])
+		}
+		if target > served {
+			return true
+		}
 	}
-	return page
+	if pagerRendered {
+		return false
+	}
+	return count >= hanxiaoquanPageSize
 }
 
 func (d *Downloader) fetchHanxiaoquanCatalogPage(ctx context.Context, page int, category, query string) ([]Drama, bool, error) {
@@ -366,8 +415,9 @@ func (d *Downloader) fetchHanxiaoquanCatalogPage(ctx context.Context, page int, 
 	if len(rawItems) == 0 {
 		if page > 1 {
 			// Load-more is only requested when the site pager
-			// proved a next page exists （韓國動漫 page 1 pager:
-			// 下一页 /hxq/4-2.html), so a next page parsing to
+			// proved a next page exists (a visible 下一页/尾页
+			// anchor; 韓國動漫's is hidden on its single page),
+			// so a next page parsing to
 			// zero cards is a shape/wall failure, not the end
 			// of the catalog. Surface it as a retryable error
 			// instead of silently declaring no more works
@@ -388,8 +438,7 @@ func (d *Downloader) fetchHanxiaoquanCatalogPage(ctx context.Context, page int, 
 	// never the deduped count: duplicate collapse must not
 	// shrink a full page below the page size and declare the
 	// end while the site still lists more works.
-	pageCount := hanxiaoquanPageCount(body, category, page, len(rawItems))
-	return items, page < pageCount, nil
+	return items, hanxiaoquanPagerHasMore(body, category, page, len(rawItems)), nil
 }
 
 // enrichHanxiaoquanCounts backfills card episode counts from
@@ -733,12 +782,31 @@ var (
 		`第\s*([0-9一二三四五六七八九十]+)\s*[季部]`)
 )
 
+// hanxiaoquanGenreSuffixes are category words the site
+// appends to one import of a double-listed work
+// （我獨自盜墓 vs 我獨自盜墓動漫， Chen iOS +1689, same poster,
+// both 共8集）.
+var hanxiaoquanGenreSuffixes = []string{
+	"動漫", "动漫", "韓劇", "韩剧", "電視劇", "电视剧",
+	"電影", "电影", "綜藝", "综艺",
+}
+
 // hanxiaoquanDedupeTitle folds a title for duplicate
 // detection: exact-title folding plus a trailing release
-// year stripped （慾望的陷阱/2026 == 慾望的陷阱）. Season
+// year stripped （慾望的陷阱/2026 == 慾望的陷阱） and a
+// trailing genre word stripped （我獨自盜墓動漫 ==
+// 我獨自盜墓）, when a real title core remains. Season
 // markers are kept in the key, never stripped.
 func hanxiaoquanDedupeTitle(title string) string {
 	trimmed := strings.TrimSpace(title)
+	trimmed = reHanxiaoquanYearSuffix.ReplaceAllString(trimmed, "")
+	for _, suffix := range hanxiaoquanGenreSuffixes {
+		if strings.HasSuffix(trimmed, suffix) &&
+			len([]rune(strings.TrimSuffix(trimmed, suffix))) >= 2 {
+			trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, suffix))
+			break
+		}
+	}
 	trimmed = reHanxiaoquanYearSuffix.ReplaceAllString(trimmed, "")
 	return normalizeBangumiPosterExactTitle(trimmed)
 }
@@ -1061,11 +1129,27 @@ func hanxiaoquanCardsDuplicate(a, b hanxiaoquanCardIdentity,
 	if hanxiaoquanSequelNumber(a.title) != hanxiaoquanSequelNumber(b.title) {
 		return false
 	}
-	if a.category != "" && b.category != "" && a.category != b.category {
-		return false
-	}
 	aKey := hanxiaoquanDedupeTitle(a.title)
-	if aKey != "" && aKey == hanxiaoquanDedupeTitle(b.title) {
+	titleTwin := aKey != "" && aKey == hanxiaoquanDedupeTitle(b.title)
+	if a.category != "" && b.category != "" && a.category != b.category {
+		// A category label alone must not keep a double import
+		// apart: the second import's row can carry the other
+		// category it was listed under （我獨自盜墓動漫 labelled
+		// 韓劇 inside 韓國動漫， Chen iOS +1689). Cross-category
+		// merging still needs hard identity beyond the title
+		// core — the same poster or detail fingerprint, with
+		// no proven episode-count conflict — so a same-named
+		// film and series with different art both survive.
+		if a.episodes > 0 && b.episodes > 0 && a.episodes != b.episodes {
+			return false
+		}
+		if a.fingerprint != "" && a.fingerprint == b.fingerprint &&
+			!generic.fingerprints[a.fingerprint] {
+			return true
+		}
+		return titleTwin && hanxiaoquanSharedPoster(a, b, generic)
+	}
+	if titleTwin {
 		return true
 	}
 	// Proven detail identity: the translation-variant twin
