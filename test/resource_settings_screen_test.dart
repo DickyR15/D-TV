@@ -43,8 +43,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('網路與資源'), findsOneWidget);
-    // 清除片源快取 moved to 設定與備份 > 資料.
-    expect(find.text('清除片源快取'), findsNothing);
+    // 清除站源快取 moved to 設定與備份 > 資料.
+    expect(find.text('清除站源快取'), findsNothing);
     expect(find.text('儲存'), findsNothing);
 
     await tester.tap(find.byType(DropdownButtonFormField<String>));

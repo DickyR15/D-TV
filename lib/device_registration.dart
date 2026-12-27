@@ -60,7 +60,7 @@ class _DeviceRegistrationGateState extends State<DeviceRegistrationGate> {
               children: [
                 CircularProgressIndicator(),
                 SizedBox(height: 16),
-                Text('正在確認紅果主設備與輔助設備註冊狀態…'),
+                Text('正在確認紅果主裝置與輔助裝置註冊狀態…'),
               ],
             ),
           ),
@@ -98,7 +98,7 @@ class _DeviceRegistrationDialogState extends State<_DeviceRegistrationDialog> {
         if (mounted) Navigator.of(context).pop(true);
         return;
       }
-      if (mounted) setState(() => _error = '紅果設備註冊尚未完成，請重試。');
+      if (mounted) setState(() => _error = '紅果裝置註冊尚未完成，請重試。');
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     }
@@ -122,7 +122,7 @@ class _DeviceRegistrationDialogState extends State<_DeviceRegistrationDialog> {
     return PopScope(
       canPop: false,
       child: AlertDialog(
-        title: Text(error == null ? '正在註冊紅果設備…' : '紅果設備註冊失敗'),
+        title: Text(error == null ? '正在註冊紅果裝置…' : '紅果裝置註冊失敗'),
         content: error == null
             ? const Row(
                 children: [
@@ -131,7 +131,7 @@ class _DeviceRegistrationDialogState extends State<_DeviceRegistrationDialog> {
                     child: CircularProgressIndicator(strokeWidth: 3),
                   ),
                   SizedBox(width: 16),
-                  Expanded(child: Text('首次啟動需要完成主設備與輔助設備註冊，完成後才會載入推薦內容。')),
+                  Expanded(child: Text('首次啟動需要完成主裝置與輔助裝置註冊，完成後才會載入推薦內容。')),
                 ],
               )
             : Text('$error\n\n請檢查網路連線，或開啟「網路與資源」調整代理後重試。'),

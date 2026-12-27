@@ -374,10 +374,10 @@ class TelevisionControlsState extends State<TelevisionControls> {
       if (event is KeyDownEvent) widget.onPrevious?.call();
     } else if ((!_visible || _progress.hasFocus) &&
         key == LogicalKeyboardKey.arrowLeft) {
-      _seek(-10);
+      _seek(-widget.interactions.seekStepSeconds);
     } else if ((!_visible || _progress.hasFocus) &&
         key == LogicalKeyboardKey.arrowRight) {
-      _seek(10);
+      _seek(widget.interactions.seekStepSeconds);
     } else if ((!_visible || _surface.hasPrimaryFocus) &&
         [
           LogicalKeyboardKey.arrowUp,
@@ -565,7 +565,7 @@ class TelevisionControlsState extends State<TelevisionControls> {
                     children: [
                       RemoteTarget(
                         key: const ValueKey('tv-progress'),
-                        label: '播放進度，左右鍵快進或後退十秒',
+                        label: '播放進度，左右鍵快進或後退 ${widget.interactions.seekStepSeconds} 秒',
                         focusNode: _progress,
                         onPressed: widget.onTogglePlayback,
                         child: Column(
@@ -604,7 +604,7 @@ class TelevisionControlsState extends State<TelevisionControls> {
                             Row(
                               children: [
                                 Text(
-                                  '${formatPosition(position)} / ${formatPosition(duration)}',
+                                  '${formatPosition(position)} / ${widget.interactions.timeDisplayLabel()}',
                                   style: const TextStyle(fontSize: 16),
                                 ),
                                 const Spacer(),

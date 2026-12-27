@@ -102,7 +102,7 @@ class LocalProfile {
         (salt.isNotEmpty &&
             (!RegExp(r'^[a-f0-9]{32}$').hasMatch(salt) ||
                 !RegExp(r'^[a-f0-9]{64}$').hasMatch(hash)))) {
-      throw const FormatException('使用者配置無效');
+      throw const FormatException('使用者設定無效');
     }
     return LocalProfile(
       id: id,

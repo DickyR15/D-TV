@@ -39,7 +39,7 @@ const encryptedCastBlockedMessage =
     '此影片為加密內容（如紅果），Google Cast／DLNA 接收端無法解密播放，'
     '因此不能投屏。\n\n'
     '替代方式：改用「裝置互聯」——在電視盒或另一台裝置開啟 D-TV，'
-    '透過裝置互聯接續播放同一集；或改選非加密片源投屏。';
+    '透過裝置互聯接續播放同一集；或改選非加密站源投屏。';
 
 Future<void> showEncryptedCastBlockedDialog(BuildContext context) =>
     showDialog<void>(

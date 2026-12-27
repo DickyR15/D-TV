@@ -637,7 +637,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             children: [
               const Text('尚未設定管理員密碼'),
               const SizedBox(height: 6),
-              const Text('請先設定管理員密碼，才能繼續管理片源。'),
+              const Text('請先設定管理員密碼，才能繼續管理站源。'),
               const SizedBox(height: 12),
               OutlinedButton.icon(
                 key: const ValueKey('configure-admin-source-password'),
@@ -724,18 +724,18 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
           if (widget.store.locked || !widget.store.profile.admin) ...[
             const Icon(Icons.lock_outline_rounded, size: 40),
             const SizedBox(height: 12),
-            const Text('只有已登入的管理員可以管理片源。'),
+            const Text('只有已登入的管理員可以管理站源。'),
           ] else ...[
-            Text('一般片源', style: Theme.of(context).textTheme.titleLarge),
+            Text('一般站源', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 4),
             Text(
-              '預設開啟 ${general.length} 個一般片源：${generalNames}。關閉片源只會將其隱藏，不會刪除收藏及觀看紀錄。',
+              '預設開啟 ${general.length} 個一般站源：${generalNames}。關閉站源只會將其隱藏，不會刪除收藏及觀看紀錄。',
             ),
             const SizedBox(height: 8),
             Text(
               AppLayout.isTelevision(context)
-                  ? '長按整個片源列選取，再使用遙控器方向鍵移動；短按確認可切換開關。'
-                  : '長按整個片源列即可拖曳移動；短按右側開關可切換片源。',
+                  ? '長按整個站源列選取，再使用遙控器方向鍵移動；短按確認可切換開關。'
+                  : '長按整個站源列即可拖曳移動；短按右側開關可切換站源。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
@@ -756,12 +756,12 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             if (hasAdvancedSources) ...[
               const Divider(height: 28),
               if (unlocked) ...[
-                Text('進階片源', style: Theme.of(context).textTheme.titleLarge),
+                Text('進階站源', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 4),
                 Text(
                   AppLayout.isTelevision(context)
-                      ? '長按整個片源列選取，再使用遙控器方向鍵移動；短按確認可切換開關。'
-                      : '長按整個片源列即可拖曳移動；短按右側開關可切換片源。',
+                      ? '長按整個站源列選取，再使用遙控器方向鍵移動；短按確認可切換開關。'
+                      : '長按整個站源列即可拖曳移動；短按右側開關可切換站源。',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 8),
@@ -782,7 +782,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         ];
         final isAdmin = !widget.store.locked && widget.store.profile.admin;
         return Scaffold(
-          appBar: AppBar(title: const Text('片源管理')),
+          appBar: AppBar(title: const Text('站源管理')),
           body: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),

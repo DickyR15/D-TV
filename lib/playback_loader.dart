@@ -31,7 +31,7 @@ class PlaybackLoader {
     if (localOnly) {
       final plan = await repository.localPlayback(drama, episode);
       if (plan == null || !plan.local) {
-        throw AppFailure('本地影片不可用，請重新下載或選擇線上播放。', code: 'local_media');
+        throw AppFailure('本機影片不可用，請重新下載或選擇線上播放。', code: 'local_media');
       }
       return plan;
     }

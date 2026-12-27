@@ -584,6 +584,28 @@ class _PlayerControlsState extends State<PlayerControls> {
             : null,
       ),
       _toolIcon(
+        key: const ValueKey('player-rewind'),
+        tooltip: '快退 ${widget.interactions.seekStepSeconds} 秒',
+        icon: Icons.replay_rounded,
+        onPressed: widget.enabled
+            ? () {
+                widget.interactions.seekBySetting(-1);
+                _show();
+              }
+            : null,
+      ),
+      _toolIcon(
+        key: const ValueKey('player-fast-forward'),
+        tooltip: '快進 ${widget.interactions.seekStepSeconds} 秒',
+        icon: Icons.forward_rounded,
+        onPressed: widget.enabled
+            ? () {
+                widget.interactions.seekBySetting(1);
+                _show();
+              }
+            : null,
+      ),
+      _toolIcon(
         key: const ValueKey('player-previous'),
         tooltip: '上一集',
         icon: Icons.skip_previous_rounded,
@@ -735,9 +757,20 @@ class _PlayerControlsState extends State<PlayerControls> {
                 )),
               ),
             ),
-            SizedBox(
-              width: 43,
-              child: Text(formatPosition(duration), style: timeStyle),
+            AnimatedBuilder(
+              animation: widget.interactions,
+              builder: (context, _) => GestureDetector(
+                key: const ValueKey('player-time-display'),
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.interactions.cycleTimeDisplayMode,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    widget.interactions.timeDisplayLabel(),
+                    style: timeStyle,
+                  ),
+                ),
+              ),
             ),
           ],
         ),

@@ -28,6 +28,7 @@ import 'diary_service.dart';
 import 'filter_collapse.dart';
 import 'local_store.dart';
 import 'models.dart';
+import 'remote_widgets.dart';
 import 'player_screen.dart';
 import 'human_verification.dart';
 import 'ui_localization.dart';
@@ -180,6 +181,8 @@ class HumanVerificationCatalogView extends StatefulWidget {
     this.initialDetailDrama,
     this.popAfterPlay = false,
     this.onCatalogEntered,
+    this.onSearchAllSources,
+    this.onClearSearch,
     this.debugInitialCards,
     this.debugInitialFilterGroups,
   });
@@ -231,6 +234,12 @@ class HumanVerificationCatalogView extends StatefulWidget {
   /// failure or timeout: the queue stays put for retry/skip.
   final VoidCallback? onCatalogEntered;
 
+  /// Item 8 search no-result actions, supplied by the 瀏覽
+  /// page (which owns the header search and source switch).
+  /// Null in detail/play mode: no actions are shown there.
+  final ValueChanged<String>? onSearchAllSources;
+  final VoidCallback? onClearSearch;
+
   /// Test hook: render a verified catalog without a platform WebView.
   final List<VerificationCard>? debugInitialCards;
 
@@ -247,7 +256,7 @@ class HumanVerificationCatalogView extends StatefulWidget {
   HumanVerificationConfig get config {
     final config = humanVerificationConfigs[sourceId];
     if (config == null) {
-      throw StateError('目前版本不包含此片源');
+      throw StateError('目前版本不包含此站源');
     }
     return config;
   }
@@ -290,8 +299,8 @@ class HumanVerificationBrowseScreen extends StatelessWidget {
       // Removed/unknown source: formal unavailable, never a crash
       // and never another source's catalog under its name.
       return Scaffold(
-        appBar: AppBar(title: const Text('片源不可用')),
-        body: const Center(child: Text('目前版本不包含此片源')),
+        appBar: AppBar(title: const Text('站源不可用')),
+        body: const Center(child: Text('目前版本不包含此站源')),
       );
     }
     return Scaffold(
@@ -4500,6 +4509,14 @@ class PpnixFilterSelection {
 
   bool get isEmpty =>
       genre.isEmpty && country.isEmpty && year.isEmpty && sort.isEmpty;
+
+  /// Non-default conditions in effect (item 9 marker count).
+  int get activeCount => [
+    genre,
+    country,
+    year,
+    sort,
+  ].where((value) => value.isNotEmpty).length;
 
   PpnixFilterSelection copyWith({
     String? genre,
@@ -12247,14 +12264,14 @@ VerificationSearchDecision verificationSearchDecision({
 
 /// True when a native detail failure is the site's browser
 /// verification wall (gimyai, Chen #2986: 詳情頁「gimyai.tw
-/// HTTP 403 片源要求瀏覽器驗證，請在31秒後重試」).
+/// HTTP 403 站源要求瀏覽器驗證，請在31秒後重試」).
 /// That error must route into the in-app WebView detail resolve
 /// — where the user passes verification personally and the
 /// detail auto-loads in the same session — never end at a
 /// retry-later message. Other failures (timeout, offline,
 /// parse) keep their formal error; only gimyai and
 /// 黃果影片 (Chen 2026-12-24: 「huangguo.video HTTP 403：
-/// 片源要求瀏覽器驗證，請在 50 秒後重試」) have a WebView
+/// 站源要求瀏覽器驗證，請在 50 秒後重試」) have a WebView
 /// detail shape, so other sources (Jable included) are
 /// untouched.
 bool verificationDetailNeedsWebView(String sourceId, Object error) {
@@ -14366,6 +14383,27 @@ class _HumanVerificationCatalogViewState
   // tracked apart from the selected chip; refresh/retry/
   // search-clear reload it, and any chip tap clears it.
   HumanVerificationCategory? _xoPanelPick;
+
+  /// Latest header-search keyword for this catalog (item 8):
+  /// drives the no-result actions when a search lands empty.
+  String _searchQuery = '';
+
+  /// Single-pick 排序與篩選 listing on screen for the
+  /// non-xo panel sources (gimyai/huaduys/getav/5lxtv/
+  /// javrate), so the entry icon can mark it active and the
+  /// panel can clear it back to the chip listing (item 9).
+  /// xo tracks its pick in _xoPanelPick, ppnix in
+  /// _ppnixSelection. Jable has no panel and never sets this.
+  HumanVerificationCategory? _panelPick;
+
+  /// Active 排序與篩選 conditions for the marker badge.
+  int get _activeFilterCount => switch (widget.sourceId) {
+    'ppnix' =>
+      _ppnixSelection[_selectedCategory == '電視劇' ? 'tv' : 'movie']!
+          .activeCount,
+    'xo' => _xoPanelPick == null ? 0 : 1,
+    _ => _panelPick == null ? 0 : 1,
+  };
   // Latest catalog navigation requested while busy (header search /
   // chip tap during a load): queued, never silently dropped.
   ({String url, String label})? _pendingCatalogNav;
@@ -14578,7 +14616,7 @@ class _HumanVerificationCatalogViewState
     if (!humanVerificationConfigs.containsKey(widget.sourceId)) {
       // Removed/unknown source: formal unavailable in build,
       // no WebView, timers or controller hooks ever start.
-      _status = '目前版本不包含此片源';
+      _status = '目前版本不包含此站源';
       return;
     }
     if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
@@ -14600,6 +14638,7 @@ class _HumanVerificationCatalogViewState
     // 2026-12-20: no second search field inside the catalog).
     // Clearing it returns to the selected category listing.
     widget.controller?._search = (query) {
+      _searchQuery = query.trim();
       if (query.trim().isEmpty) {
         unawaited(
           _navigateAndExtract(_selectedListingUrl(), '載入$_selectedCategory…'),
@@ -16374,9 +16413,35 @@ class _HumanVerificationCatalogViewState
                     children: [
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                        child: Text(
-                          '排序與篩選',
-                          style: Theme.of(sheetContext).textTheme.titleMedium,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '排序與篩選',
+                                style: Theme.of(
+                                  sheetContext,
+                                ).textTheme.titleMedium,
+                              ),
+                            ),
+                            if (_activeFilterCount > 0)
+                              TextButton.icon(
+                                key: const ValueKey(
+                                  'verification-clear-all-filters',
+                                ),
+                                // Sentinel pick: clear the panel
+                                // selection back to the chip
+                                // listing (handled below).
+                                onPressed: () => Navigator.pop(
+                                  sheetContext,
+                                  const HumanVerificationCategory('', ''),
+                                ),
+                                icon: const Icon(
+                                  Icons.filter_alt_off_rounded,
+                                  size: 18,
+                                ),
+                                label: const Text('清除全部篩選'),
+                              ),
+                          ],
                         ),
                       ),
                       if (visibleGroups.isEmpty)
@@ -16464,6 +16529,23 @@ class _HumanVerificationCatalogViewState
       );
       // Cancelling changes nothing: no selection, no reload.
       if (picked == null || !mounted) return;
+      if (picked.name.isEmpty && picked.url.isEmpty) {
+        // 清除全部篩選: drop the panel pick and reload the
+        // selected chip's own listing.
+        _xoTapGeneration++;
+        setState(() {
+          _xoPanelPick = null;
+          _panelPick = null;
+          _searchQuery = '';
+        });
+        unawaited(
+          _navigateAndExtract(
+            _selectedListingUrl(),
+            '載入$_selectedCategory…',
+          ),
+        );
+        return;
+      }
       var effective = picked;
       if (widget.sourceId == 'xo') {
         // The eight groups never chip (Chen 2026-12-23): the
@@ -16519,7 +16601,12 @@ class _HumanVerificationCatalogViewState
           _xoTapGeneration++;
         }
       }
-      if (widget.sourceId == 'xo') _xoPanelPick = effective;
+      _searchQuery = '';
+      if (widget.sourceId == 'xo') {
+        _xoPanelPick = effective;
+      } else {
+        _panelPick = effective;
+      }
       unawaited(_navigateAndExtract(effective.url, '篩選：${effective.name}…'));
     } finally {
       _filterSheetOpen = false;
@@ -16667,11 +16754,21 @@ class _HumanVerificationCatalogViewState
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                     child: Row(
                       children: [
-                        TextButton(
-                          onPressed: () => setSheetState(
-                            () => draft = const PpnixFilterSelection(),
+                        TextButton.icon(
+                          key: const ValueKey(
+                            'verification-clear-all-filters',
                           ),
-                          child: const Text('清除'),
+                          onPressed: draft.isEmpty
+                              ? null
+                              : () => setSheetState(
+                                  () =>
+                                      draft = const PpnixFilterSelection(),
+                                ),
+                          icon: const Icon(
+                            Icons.filter_alt_off_rounded,
+                            size: 18,
+                          ),
+                          label: const Text('清除全部篩選'),
                         ),
                         const Spacer(),
                         FilledButton(
@@ -17277,7 +17374,7 @@ class _HumanVerificationCatalogViewState
           'raw=${(data['items'] as List? ?? const []).length} '
           'polls=$_catalogEmptyPolls',
         );
-        setState(() => _status = '讀不到作品列表：站方頁面已載入但沒有可辨識的作品，請切換分類或重新進入此片源重試');
+        setState(() => _status = '讀不到作品列表：站方頁面已載入但沒有可辨識的作品，請切換分類或重新進入此站源重試');
         return;
       case VerificationCatalogEntry.enter:
         break;
@@ -21616,7 +21713,7 @@ class _HumanVerificationCatalogViewState
   Widget build(BuildContext context) {
     if (!humanVerificationConfigs.containsKey(widget.sourceId)) {
       // Removed/unknown source: formal unavailable, never a crash.
-      return const Center(child: Text('目前版本不包含此片源'));
+      return const Center(child: Text('目前版本不包含此站源'));
     }
     // Same browse-page layout as every other source (Chen
     // 2026-12-20): header search lives on the 瀏覽 page, then the
@@ -21656,7 +21753,7 @@ class _HumanVerificationCatalogViewState
                 Expanded(
                   child: Text(
                     AppLayout.isTelevision(context) && _pointerActive
-                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳') : '電視操作：方向鍵移動指標，OK 點擊驗證框'}'
+                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳') : '電視操作：方向鍵移動指標，OK 點選驗證框'}'
                         : _status,
                   ),
                 ),
@@ -21702,6 +21799,24 @@ class _HumanVerificationCatalogViewState
             ),
           ),
         if (_verified &&
+            !_busy &&
+            _cards.isEmpty &&
+            _searchQuery.isNotEmpty &&
+            widget.onClearSearch != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SearchNoResultActions(
+                onSearchAllSources: widget.onSearchAllSources == null
+                    ? null
+                    : () => widget.onSearchAllSources!(_searchQuery),
+                onClearSearch: widget.onClearSearch!,
+                autofocusFirst: AppLayout.isTelevision(context),
+              ),
+            ),
+          ),
+        if (_verified &&
             widget.initialPlayUrl == null &&
             widget.initialDetailDrama == null)
           CatalogFilters(
@@ -21718,6 +21833,8 @@ class _HumanVerificationCatalogViewState
               // the panel pick: the chip listing is on screen.
               _xoTapGeneration++;
               _xoPanelPick = null;
+              _panelPick = null;
+              _searchQuery = '';
               setState(() {
                 _selectedCategory = category.name;
                 if (widget.sourceId == 'ppnix') {
@@ -21757,11 +21874,10 @@ class _HumanVerificationCatalogViewState
                 // 2026-12-23): a small sort icon at the end of
                 // the chip row; tapping it expands the
                 // 排序與篩選 panel. No wide labelled button.
-                ? IconButton(
+                ? CatalogSortFilterButton(
                     key: ValueKey('${widget.sourceId}-sort-filter'),
-                    tooltip: '排序與篩選',
+                    activeCount: _activeFilterCount,
                     onPressed: _showFilters,
-                    icon: const Icon(Icons.sort_rounded),
                   )
                 : null,
           ),

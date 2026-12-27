@@ -265,7 +265,7 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
         .where(SourceSite.isAvailable)
         .map((id) => uiTraditional(SourceSite.byId(id).name))
         .join(' / ');
-    return sources.isEmpty ? '尚未開放片源' : '可用片源：$sources';
+    return sources.isEmpty ? '尚未開放站源' : '可用站源：$sources';
   }
 
   @override
@@ -890,11 +890,11 @@ class _ProfileEditorState extends State<ProfileEditor> {
             ],
             const SizedBox(height: 20),
             if (widget.profile?.admin != true) ...[
-              Text('允許使用的片源', style: Theme.of(context).textTheme.titleMedium),
+              Text('允許使用的站源', style: Theme.of(context).textTheme.titleMedium),
               if (!widget.store.administratorPasswordConfigured)
                 const Padding(
                   padding: EdgeInsets.only(bottom: 8),
-                  child: Text('設定管理員密碼後，才能將進階片源授予其他使用者。'),
+                  child: Text('設定管理員密碼後，才能將進階站源授予其他使用者。'),
                 ),
               for (final source in (widget.store.administratorPasswordConfigured
                   ? SourceSite.values
@@ -916,7 +916,7 @@ class _ProfileEditorState extends State<ProfileEditor> {
                   },
                 ),
             ] else
-              const Text('管理員可存取所有片源及功能。建立其他使用者前，請先設定管理員密碼。'),
+              const Text('管理員可存取全部站源及功能。建立其他使用者前，請先設定管理員密碼。'),
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),

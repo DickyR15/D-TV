@@ -365,7 +365,7 @@ class GoogleCastController {
       throw StateError('Google Cast 需要可由電視存取的 HTTP／HTTPS 影片網址');
     }
     if (plan.local || plan.decryptionKey.isNotEmpty) {
-      throw StateError('本機檔案或本機解密片源目前無法直接 Google Cast');
+      throw StateError('本機檔案或本機解密站源目前無法直接 Google Cast');
     }
 
     await _disconnectCurrent();

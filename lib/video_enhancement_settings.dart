@@ -79,7 +79,7 @@ class VideoEnhancementSettings extends StatelessWidget {
           Text(
             enabled
                 ? '自動按畫面和裝置選擇增強；省電使用輕量縮放；清晰優先允許更高負載。建議先選擇源站高畫質畫質。'
-                : '預設關閉，不改變影片輸出；開啟後再配置畫面型別和原畫對比。',
+                : '預設關閉，不改變影片輸出；開啟後再設定畫面型別和原畫對比。',
             style: helperStyle,
           ),
           if (enabled) ...[

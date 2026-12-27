@@ -162,7 +162,7 @@ void main() {
     // surfaced as a connection failure until switching away and back.
     await _openSourceSheet(tester);
     await _remoteSelectSource(tester, 'all');
-    expect(find.text('所有片源'), findsWidgets);
+    expect(find.text('全部站源'), findsWidgets);
     expect(
       repository.catalogCalls,
       0,

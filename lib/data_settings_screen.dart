@@ -48,9 +48,9 @@ class _DataSettingsScreenState extends State<DataSettingsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => GlassSurface(child: AlertDialog(
-        title: const Text('清除片源快取？'),
+        title: const Text('清除站源快取？'),
         content: const Text(
-          '這會清除片源目錄、分類、排行榜及海報圖片快取，下次進入時會重新載入。'
+          '這會清除站源目錄、分類、排行榜及海報圖片快取，下次進入時會重新載入。'
           '收藏、追劇清單、最近觀看、播放進度、使用者帳號及其他設定都會保留。',
         ),
         actions: [
@@ -104,7 +104,7 @@ class _DataSettingsScreenState extends State<DataSettingsScreen> {
         content: const Text(
           '清空所有資料後退出程式。\n\n'
           '這會刪除本機全部資料：使用者與授權、收藏清單、觀看紀錄、搜尋歷史、'
-          '站源排序與開關、全部設定、片源與海報快取、演員快取、播放除錯紀錄，'
+          '站源排序與開關、全部設定、站源與海報快取、演員快取、播放除錯紀錄，'
           '且無法復原。已匯出到下載資料夾的備份檔不會被刪除。\n\n'
           '下次開啟會像全新安裝一樣，需要重新設定。',
         ),
@@ -183,9 +183,9 @@ class _DataSettingsScreenState extends State<DataSettingsScreen> {
                   key: const ValueKey('resource-clear-source-cache'),
                   autofocus: television,
                   leading: const Icon(Icons.delete_sweep_outlined),
-                  title: const Text('清除片源快取'),
+                  title: const Text('清除站源快取'),
                   subtitle: const Text(
-                    '清除本機暫存的片源目錄、分類、排行榜與海報圖片。'
+                    '清除本機暫存的站源目錄、分類、排行榜與海報圖片。'
                     '不會刪除收藏、最近觀看、追劇清單、播放進度、使用者或設定。',
                   ),
                   onTap: _busy ? null : _clearSourceCache,

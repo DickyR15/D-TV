@@ -55,7 +55,7 @@ class ControlSettingsScreen extends StatelessWidget {
       builder: (dialogContext) => GlassSurface(
         child: AlertDialog(
           title: const Text('恢復預設鍵位？'),
-          content: const Text('所有播放快捷鍵將回到預設鍵位，自定義的綁定會被移除。'),
+          content: const Text('所有播放快捷鍵將回到預設鍵位，自訂的綁定會被移除。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),

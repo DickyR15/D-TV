@@ -364,6 +364,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     shortcutBindings: widget.store.playbackPreferences.shortcutBindings,
     pictureInPictureEnabled:
         widget.store.playbackPreferences.pictureInPictureEnabled,
+    // Carried through so saving preferences from inside the player
+    // never wipes the seek step or the detail episode order.
+    seekSeconds: widget.store.playbackPreferences.seekSeconds,
+    episodeReverseOrder:
+        widget.store.playbackPreferences.episodeReverseOrder,
   );
   int get _actualVideoQuality =>
       videoQualityShortEdge(videoDisplaySize(_player.state.videoParams)) ?? 0;
@@ -670,6 +675,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       onSeek: _seekTo,
       shortcutBindings: () =>
           widget.store.playbackPreferences.effectiveShortcutBindings,
+      seekSeconds: () => widget.store.playbackPreferences.seekSeconds,
       onFullscreen: _rotate,
       onEpisode: (direction) {
         final next = _index + direction;

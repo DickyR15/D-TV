@@ -28,7 +28,7 @@ Future<void> showDramaActions(
     if (following != null && following.hasUpdates)
       ('read', '標記 ${following.updateLabel}已讀', Icons.mark_email_read_outlined),
     if (history && store.watched(drama.id) != null)
-      ('removeHistory', '刪除這條觀看記錄', Icons.history_toggle_off),
+      ('removeHistory', '刪除這條觀看紀錄', Icons.history_toggle_off),
   ];
   final television = AppLayout.isTelevision(context);
   final choice = await showDialog<String>(

@@ -934,7 +934,7 @@ void main() {
       // icon as other sources, not a wide labelled button;
       // tapping it expands the panel.
       final entry = find.byKey(const ValueKey('xo-sort-filter'));
-      expect(tester.widget(entry), isA<IconButton>());
+      expect(find.descendant(of: entry, matching: find.byType(IconButton)), findsOneWidget);
       expect(find.text('排序與篩選'), findsNothing);
       expect(find.byIcon(Icons.sort_rounded), findsOneWidget);
       expect(tester.getSize(entry).width, lessThanOrEqualTo(48));

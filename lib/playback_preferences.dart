@@ -5,6 +5,13 @@ import 'video_enhancement_preferences.dart';
 
 const playbackSpeeds = [.5, .75, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0];
 
+/// Selectable fast-forward / rewind step sizes （設定 > 播放 >
+/// 快進／快退秒數）. A null [PlaybackPreferences.seekSeconds] keeps
+/// the shipped split exactly: desktop direction keys seek 5 seconds,
+/// J/L and the television remote seek 10 seconds. Choosing a value
+/// replaces both, so every seek entry point uses the same step.
+const playbackSeekSecondsOptions = [5, 10, 15, 30];
+
 enum TelevisionDecoder { automatic, optimized, hardware, software }
 
 enum PlaybackAspectRatio { automatic, stretch, crop, fitWidth, fitHeight, original, ratio4x3, ratio16x9 }
@@ -110,6 +117,8 @@ class PlaybackPreferences {
     this.stripAds = true,
     this.keyboardShortcutsEnabled = true,
     this.shortcutBindings,
+    this.seekSeconds,
+    this.episodeReverseOrder = false,
   });
 
   final double speed;
@@ -141,9 +150,24 @@ class PlaybackPreferences {
   PlayerShortcutBindings get effectiveShortcutBindings =>
       shortcutBindings ?? PlayerShortcutBindings.defaults;
 
+  /// Fast-forward / rewind step in seconds, one of
+  /// [playbackSeekSecondsOptions]. Null (the default) preserves the
+  /// shipped 5-second direction-key / 10-second J-L-and-TV split;
+  /// see [playbackSeekSecondsOptions].
+  final int? seekSeconds;
+
+  /// Detail-page episode list order: false is 正序 (episode 1 first),
+  /// true is 倒序 (latest episode first). Remembered across works
+  /// and restarts; playback order itself never changes.
+  final bool episodeReverseOrder;
+
   // Fresh installs enable next-episode preloading on phones and TVs.
   // A saved explicit choice (including false) always takes precedence.
   bool preloads({required bool television}) => preload ?? true;
+
+  // Sentinel so copyWith can also clear seekSeconds back to the
+  // legacy-split default (null), not only set a value.
+  static const Object _seekSecondsUnset = Object();
 
   PlaybackPreferences copyWith({
     double? speed,
@@ -162,6 +186,8 @@ class PlaybackPreferences {
     bool? stripAds,
     bool? keyboardShortcutsEnabled,
     PlayerShortcutBindings? shortcutBindings,
+    Object? seekSeconds = _seekSecondsUnset,
+    bool? episodeReverseOrder,
   }) => PlaybackPreferences(
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
@@ -181,6 +207,10 @@ class PlaybackPreferences {
     keyboardShortcutsEnabled:
         keyboardShortcutsEnabled ?? this.keyboardShortcutsEnabled,
     shortcutBindings: shortcutBindings ?? this.shortcutBindings,
+    seekSeconds: identical(seekSeconds, _seekSecondsUnset)
+        ? this.seekSeconds
+        : seekSeconds as int?,
+    episodeReverseOrder: episodeReverseOrder ?? this.episodeReverseOrder,
   );
 
   Map<String, dynamic> toJson() => {
@@ -201,6 +231,8 @@ class PlaybackPreferences {
     'keyboardShortcutsEnabled': keyboardShortcutsEnabled,
     if (shortcutBindings != null)
       'playerShortcutBindings': shortcutBindings!.toJson(),
+    if (seekSeconds != null) 'seekSeconds': seekSeconds,
+    'episodeReverseOrder': episodeReverseOrder,
   };
 
   factory PlaybackPreferences.fromJson(Map<String, dynamic> value) {
@@ -243,6 +275,12 @@ class PlaybackPreferences {
       shortcutBindings: value.containsKey('playerShortcutBindings')
           ? PlayerShortcutBindings.fromJson(value['playerShortcutBindings'])
           : null,
+      // Missing or invalid values keep the legacy 5/10 split instead
+      // of failing the whole preference set.
+      seekSeconds: playbackSeekSecondsOptions.contains(value['seekSeconds'])
+          ? value['seekSeconds'] as int
+          : null,
+      episodeReverseOrder: value['episodeReverseOrder'] as bool? ?? false,
     );
   }
 }

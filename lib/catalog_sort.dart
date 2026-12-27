@@ -62,6 +62,49 @@ class CatalogView {
     },
   );
 
+  /// Number of non-default 排序與篩選 conditions currently in
+  /// effect for one catalog context (item 9 marker): a changed
+  /// sort, a 連載狀態 pick, and each stored filter for
+  /// [filterSource]. Other sources' stored filters never count —
+  /// they do not affect the listing on screen. Duoduo's website
+  /// sort defaults to 熱門； every other catalog defaults to
+  /// 年份（由新到舊） (the stored CatalogView default).
+  int activeConditionCount({
+    String filterSource = '',
+    bool duoduoCatalog = false,
+  }) {
+    var count = 0;
+    if (duoduoCatalog
+        ? duoduoSort != CatalogSort.popular
+        : sort != CatalogSort.date) {
+      count++;
+    }
+    if (!duoduoCatalog && release.isNotEmpty) count++;
+    if (filterSource.isNotEmpty) count += filtersFor(filterSource).length;
+    return count;
+  }
+
+  /// 「清除全部篩選」: back to the default sort, no 連載狀態，
+  /// and no stored filters for [filterSource]. Other sources'
+  /// filters and the 全部站源 selection are preserved.
+  CatalogView clearedConditions({
+    String filterSource = '',
+    bool duoduoCatalog = false,
+  }) {
+    final next = filterSource.isEmpty
+        ? this
+        : withoutRemoteFilters(filterSource);
+    // Duoduo panel views carry the website sort in [sort] too
+    // (home copies duoduoSort into it), so reset both.
+    return duoduoCatalog
+        ? next.copyWith(
+            sort: CatalogSort.popular,
+            duoduoSort: CatalogSort.popular,
+            release: '',
+          )
+        : next.copyWith(sort: CatalogSort.date, release: '');
+  }
+
   /// Applies one panel pick. Subcategory groups of one source
   /// are mutually exclusive listings, not combinable dimensions:
   /// XMOREX 素人/無碼， 123AV 業餘/無碼， MissAV 無碼影片/亞洲AV/素人/類型， the sex8zy zone

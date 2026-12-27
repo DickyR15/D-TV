@@ -273,7 +273,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final sources = widget.store.sources;
     final groups = SourceGroup.fromSources(sources);
     return [
-      if (groups.length > 1) SourceGroup('all', '所有片源', sources),
+      if (groups.length > 1) SourceGroup('all', '全部站源', sources),
       ...groups,
     ];
   }
@@ -1089,7 +1089,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 shortcutRow('Ctrl + F／Ctrl + K', '搜尋'),
                 const Divider(height: 20),
                 Text(
-                  '播放中（設定 → 控制可自定義）',
+                  '播放中（設定 → 控制可自訂）',
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
                 for (final action in PlayerShortcutAction.values)
@@ -1306,6 +1306,88 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  /// Item 8: re-run the same keyword across 全部站源 from a
+  /// no-result panel. The verification reminder rule is the
+  /// same as picking 全部站源 in the source switcher: only
+  /// enabled unverified sources prompt, once per session.
+  void _searchAllSources([String? value]) {
+    final query = (value ?? _search.text).trim();
+    if (query.isEmpty || _allSources) return;
+    final all = _sourceGroups.where((group) => group.id == 'all').firstOrNull;
+    if (all == null || all.sources.isEmpty) return;
+    final wasRankingResults = _searchResultsOnCurrentTab;
+    final wasSearchVisible = _searchVisible;
+    _cancelVerificationQueue(reason: 'manual', returnToAllSources: false);
+    _changeSource(all.sources.first, allSources: true);
+    if (wasRankingResults) {
+      setState(() {
+        _searchResultsOnCurrentTab = true;
+        _catalogNeedsReload = false;
+      });
+    }
+    _searchVisible = wasSearchVisible;
+    _submitSearch(query);
+    unawaited(_promptPendingVerification());
+  }
+
+  /// Item 8: leave the search from a no-result panel, back to
+  /// the current source's catalog (or the ranking it came from).
+  void _clearSearch() {
+    if (_searchResultsOnCurrentTab) {
+      _leaveSearchResults();
+      return;
+    }
+    _debounce?.cancel();
+    _localFilterDebounce?.cancel();
+    _search.clear();
+    if (_verificationSourceId != null) {
+      _verificationController.search('');
+      setState(() {});
+    } else if (_onlineSearch) {
+      unawaited(_load());
+    } else {
+      setState(() {});
+    }
+  }
+
+  /// Non-default 排序與篩選 conditions for the catalog on
+  /// screen (item 9 marker); other sources' stored filters
+  /// never count.
+  int get _activeFilterCount => widget.store.catalogView.activeConditionCount(
+    filterSource: _remoteFilterSource.isNotEmpty
+        ? _remoteFilterSource
+        : _localFilterSource,
+    duoduoCatalog: _isDuoduoCatalog,
+  );
+
+  /// 「清除全部篩選」 from an empty catalog: same reset the
+  /// panel applies, reloading only when a remote selection
+  /// actually changed.
+  Future<void> _clearCatalogConditions() async {
+    final savedView = widget.store.catalogView;
+    final filterSource = _remoteFilterSource.isNotEmpty
+        ? _remoteFilterSource
+        : _localFilterSource;
+    final cleared = savedView.clearedConditions(
+      filterSource: filterSource,
+      duoduoCatalog: _isDuoduoCatalog,
+    );
+    final remoteChanged =
+        (_remoteFilterSource.isNotEmpty &&
+            cleared.filtersFor(filterSource).toString() !=
+                savedView.filtersFor(filterSource).toString()) ||
+        (_isDuoduoCatalog && cleared.duoduoSort != savedView.duoduoSort);
+    await saveUserChange(context, () => widget.store.setCatalogView(cleared));
+    if (!mounted) return;
+    setState(() {
+      _visibleCacheItems = null;
+      _visibleCacheKey = null;
+      if (remoteChanged) _items = [];
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if (remoteChanged) await _load(force: true);
+  }
+
   Future<void> _televisionSearch() async {
     _resetBackConfirmation();
     final query = await showDialog<String>(
@@ -1322,6 +1404,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onPhoneSearch: () => unawaited(_openPhoneSearch()),
         onClearRecentSearches: () =>
             unawaited(widget.store.clearRecentSearches()),
+        onDeleteRecentSearch: (query) =>
+            unawaited(widget.store.removeRecentSearch(query)),
         suggestions: _suggestionsClosure,
       ),
     );
@@ -2704,6 +2788,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       loadedCount: items.length,
       filterGroups: filterGroups,
       filterSource: filterSource,
+      duoduoCatalog: isDuoduo,
     );
     if (!mounted || selected == null) return;
     final remoteSortChanged = isDuoduo && selected.sort != savedView.duoduoSort;
@@ -4116,6 +4201,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _verificationQueue?.currentId == verificationSourceId
                   ? () => _verificationQueueCatalogEntered(verificationSourceId)
                   : null,
+              // Item 8 no-result actions; 改搜全部站源 is
+              // offered only when an all-sources group exists.
+              onSearchAllSources: _sourceGroups.any(
+                    (group) => group.id == 'all',
+                  )
+                  ? _searchAllSources
+                  : null,
+              onClearSearch: _clearSearch,
             ),
           ),
         ],
@@ -4183,13 +4276,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         for (final query in widget.store.recentSearches)
                           Padding(
                             padding: const EdgeInsets.only(right: 8),
-                            child: ActionChip(
+                            // Item 8: each recent search can be
+                            // deleted on its own (the × on the
+                            // chip), not only via clear-all.
+                            child: InputChip(
+                              key: ValueKey('recent-search-$query'),
                               avatar: const Icon(
                                 Icons.history_rounded,
                                 size: 16,
                               ),
                               label: Text(uiTraditional(query)),
+                              deleteIcon: const Icon(
+                                Icons.close_rounded,
+                                size: 16,
+                              ),
+                              deleteButtonTooltipMessage:
+                                  '刪除「${uiTraditional(query)}」',
                               onPressed: () => _submitSearch(query),
+                              onDeleted: () => saveUserChange(
+                                context,
+                                () => widget.store.removeRecentSearch(query),
+                              ),
                             ),
                           ),
                       ],
@@ -4218,11 +4325,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                IconButton(
+                CatalogSortFilterButton(
                   key: const ValueKey('catalog-sort-button'),
+                  activeCount: _activeFilterCount,
                   tooltip: _sortTooltip(),
                   onPressed: _chooseCatalogView,
-                  icon: const Icon(Icons.sort_rounded),
                 ),
                 if (_supportsVipFilter)
                   IconButton(
@@ -4311,25 +4418,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       icon: Icons.wifi_off_rounded,
                     )
                   : items.isEmpty
-                  ? StatusPanel(
-                      title: '沒有找到符合的影片',
-                      message: _hideVip
-                          ? '可以換個搜尋詞，或顯示 VIP 內容。'
-                          : widget.store.sources.length > 1
-                          ? '可以換個搜尋詞，或改用其他片源。'
-                          : '可以換個搜尋詞，或重新整理後重試。',
-                      onRetry:
-                          _hasMore &&
-                              !_loadingMore &&
-                              (!_onlineSearch ||
-                                  _search.text.isEmpty ||
-                                  _group.sources.any(
-                                    (source) => source.pagedSearch,
-                                  ))
-                          ? () => _load(more: true)
-                          : null,
-                      action: '載入更多',
-                    )
+                  ? _emptyCatalogPanel(television: television)
                   : LayoutBuilder(
                       builder: (context, constraints) {
                         if (television) {
@@ -4429,6 +4518,59 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ],
       ],
+    );
+  }
+
+  /// Empty catalog panel. A search with no result offers
+  /// 「改搜全部站源／清除搜尋」 (item 8; the all-sources action
+  /// hides when already searching all of them), and an empty
+  /// catalog caused by active conditions offers
+  /// 「清除全部篩選」 (item 9). 載入更多 stays when paging can
+  /// still surface results.
+  Widget _emptyCatalogPanel({required bool television}) {
+    final query = _search.text.trim();
+    final canLoadMore =
+        _hasMore &&
+        !_loadingMore &&
+        (!_onlineSearch ||
+            _search.text.isEmpty ||
+            _group.sources.any((source) => source.pagedSearch));
+    final showSearchActions = query.isNotEmpty;
+    final showClearFilters = !showSearchActions && _activeFilterCount > 0;
+    return StatusPanel(
+      title: '沒有找到符合的影片',
+      message: showSearchActions
+          ? _allSources
+                ? '「${uiTraditional(query)}」在全部站源都沒有結果，可以換個關鍵字。'
+                : '「${uiTraditional(query)}」在目前站源沒有結果，可以改搜全部站源。'
+          : showClearFilters
+          ? '目前的排序與篩選條件下沒有影片，可以清除全部篩選。'
+          : _hideVip
+          ? '可以換個搜尋詞，或顯示 VIP 內容。'
+          : widget.store.sources.length > 1
+          ? '可以換個搜尋詞，或改用其他片源。'
+          : '可以換個搜尋詞，或重新整理後重試。',
+      onRetry: canLoadMore ? () => _load(more: true) : null,
+      action: '載入更多',
+      secondaryAction: showSearchActions
+          ? SearchNoResultActions(
+              onSearchAllSources:
+                  !_allSources &&
+                      _sourceGroups.any((group) => group.id == 'all')
+                  ? () => _searchAllSources(query)
+                  : null,
+              onClearSearch: _clearSearch,
+              autofocusFirst: television && !canLoadMore,
+            )
+          : showClearFilters
+          ? OutlinedButton.icon(
+              key: const ValueKey('catalog-empty-clear-filters'),
+              autofocus: television && !canLoadMore,
+              onPressed: () => unawaited(_clearCatalogConditions()),
+              icon: const Icon(Icons.filter_alt_off_rounded),
+              label: const Text('清除全部篩選'),
+            )
+          : null,
     );
   }
 

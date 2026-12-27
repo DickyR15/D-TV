@@ -107,7 +107,7 @@ void main() {
     expect(find.text('電視劇 · 電影 · 動漫 · 綜藝 · 短劇'), findsNothing);
     expect(
       find.textContaining(
-        '預設開啟 11 個一般片源：4K影視、gimyai劇迷、ppnix、紅果、韓小圈、多多影視、愛看機器人、可可影視、小鴨看看、努努影院、楓林網。',
+        '預設開啟 11 個一般站源：4K影視、gimyai劇迷、ppnix、紅果、韓小圈、多多影視、愛看機器人、可可影視、小鴨看看、努努影院、楓林網。',
       ),
       findsOneWidget,
     );
@@ -302,14 +302,14 @@ void main() {
 
       expect(find.text('西瓜影視'), findsNothing);
       expect(find.text('管理功能已上鎖'), findsOneWidget);
-      expect(find.text('進階片源'), findsNothing);
+      expect(find.text('進階站源'), findsNothing);
       expect(
         find.textContaining(
-          '預設開啟 11 個一般片源：4K影視、gimyai劇迷、ppnix、紅果、韓小圈、多多影視、愛看機器人、可可影視、小鴨看看、努努影院、楓林網。',
+          '預設開啟 11 個一般站源：4K影視、gimyai劇迷、ppnix、紅果、韓小圈、多多影視、愛看機器人、可可影視、小鴨看看、努努影院、楓林網。',
         ),
         findsOneWidget,
       );
-      expect(find.textContaining('七個進階片源'), findsNothing);
+      expect(find.textContaining('七個進階站源'), findsNothing);
       expect(find.textContaining('忘記管理員密碼'), findsNothing);
       expect(find.textContaining('shared_preferences'), findsNothing);
       expect(find.text('劇果'), findsNothing);
@@ -327,12 +327,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(store.advancedSourcesUnlocked, isTrue);
-      expect(find.text('進階片源'), findsOneWidget);
+      expect(find.text('進階站源'), findsOneWidget);
       expect(find.text('黃果舊版'), findsNothing);
       // This test covers the password gate and the first advanced switch.
       // The complete source registry and all source permissions are covered by
       // source_switches_test.dart; do not assert lazy ListView children here.
-      // 預設排序第一個進階片源是數字開頭的 7MMTV。
+      // 預設排序第一個進階站源是數字開頭的 7MMTV。
       final firstSwitch = find.byKey(
         const ValueKey('source-switch-7mmtv'),
       );
@@ -345,7 +345,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.sourceEnabled('7mmtv'), isTrue);
 
-      await tester.pumpWidget(const MaterialApp(home: Text('已離開片源管理')));
+      await tester.pumpWidget(const MaterialApp(home: Text('已離開站源管理')));
       await tester.pumpAndSettle();
       expect(store.advancedSourcesUnlocked, isFalse);
       await expectLater(

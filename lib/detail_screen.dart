@@ -154,6 +154,75 @@ class _DetailScreenState extends State<DetailScreen> {
         category.contains('film');
   }
 
+  /// 正序／倒序 for the detail episode list, remembered in playback
+  /// preferences across works and restarts. Movie 片源 options are
+  /// not episodes and always keep their source order.
+  bool get _episodeReversed =>
+      widget.store.playbackPreferences.episodeReverseOrder;
+
+  bool _reversedFor({required bool movieOptions}) =>
+      _episodeReversed && !movieOptions;
+
+  List<Episode> _displayEpisodes(
+    List<Episode> episodes, {
+    required bool movieOptions,
+  }) => orderedEpisodes(
+    episodes,
+    reversed: _reversedFor(movieOptions: movieOptions),
+  );
+
+  /// Segment page (phone layout) containing the resume episode in
+  /// display order, so toggling or reopening never loses it.
+  int _displayEpisodePage(
+    List<Episode> episodes,
+    int resumeIndex, {
+    required bool movieOptions,
+  }) {
+    if (episodes.isEmpty || resumeIndex < 0) return 0;
+    return episodeDisplayIndex(
+          resumeIndex.clamp(0, episodes.length - 1),
+          length: episodes.length,
+          reversed: _reversedFor(movieOptions: movieOptions),
+        ) ~/
+        episodePageSize;
+  }
+
+  Future<void> _toggleEpisodeOrder() async {
+    final current = widget.store.playbackPreferences;
+    final reversed = !current.episodeReverseOrder;
+    await saveUserChange(
+      context,
+      () => widget.store.setPlaybackPreferences(
+        current.copyWith(episodeReverseOrder: reversed),
+      ),
+    );
+    if (!mounted) return;
+    // Follow the stored value in case saving failed.
+    final storedReversed = widget.store.playbackPreferences.episodeReverseOrder;
+    final detail = _detail;
+    if (detail == null) return;
+    final episodes = _episodesForLine(
+      detail.episodes,
+      source: detail.drama.source,
+    );
+    final movieOptions =
+        _isIkanbotMovie(detail.drama) || episodesAreVersionOptions(episodes);
+    final resumeIndex = resumeEpisodeIndex(
+      episodes,
+      widget.store.watched(detail.drama.id),
+    );
+    setState(() {
+      _episodePage = episodes.isEmpty
+          ? 0
+          : episodeDisplayIndex(
+                  resumeIndex.clamp(0, episodes.length - 1),
+                  length: episodes.length,
+                  reversed: storedReversed && !movieOptions,
+                ) ~/
+                episodePageSize;
+    });
+  }
+
   void _syncSeasonFocusNodes(Iterable<DramaSeason> seasons) {
     final ids = seasons.map((season) => season.drama.id).toSet();
     for (final id in _seasonFocusNodes.keys.toList()) {
@@ -335,12 +404,13 @@ class _DetailScreenState extends State<DetailScreen> {
         _selectedPlayLine = selectedLine;
         _detail = DramaDetail(merged, detail.episodes, warning: detail.warning);
         _loading = false;
-        _episodePage =
-            resumeEpisodeIndex(
-              visibleEpisodes,
-              widget.store.watched(merged.id),
-            ) ~/
-            episodePageSize;
+        _episodePage = _displayEpisodePage(
+          visibleEpisodes,
+          resumeIndex,
+          movieOptions:
+              _isIkanbotMovie(merged) ||
+              episodesAreVersionOptions(visibleEpisodes),
+        );
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted ||
@@ -893,6 +963,13 @@ class _DetailScreenState extends State<DetailScreen> {
     // like an ikanbot movie, not as synthetic episode numbers.
     final movieOptions =
         _isIkanbotMovie(drama) || episodesAreVersionOptions(episodes);
+    // Display order only （正序／倒序）: resume, preload and playback
+    // keep using the original episode order and indexes.
+    final reversedOrder = _reversedFor(movieOptions: movieOptions);
+    final displayEpisodes = _displayEpisodes(
+      episodes,
+      movieOptions: movieOptions,
+    );
     // 新劇預設第 1 集；有觀看記錄時使用續播集數（未看完則停在原進度）。
     final resumeIndex = resumeEpisodeIndex(episodes, watched);
     final resumeEpisodeNumber = episodes.isEmpty
@@ -1000,11 +1077,23 @@ class _DetailScreenState extends State<DetailScreen> {
                                   _playLineSelector(playLines),
                                 Expanded(
                                   child: EpisodeBrowser(
-                                    episodes: episodes,
+                                    episodes: displayEpisodes,
                                     currentNumber: resumeEpisodeNumber,
                                     title: movieOptions ? '片源' : '分組',
                                     movieOptions: movieOptions,
-                                    onSelected: (index) => _play(index),
+                                    reversedOrder: reversedOrder,
+                                    onToggleOrder: movieOptions
+                                        ? null
+                                        : () => unawaited(
+                                            _toggleEpisodeOrder(),
+                                          ),
+                                    onSelected: (index) => _play(
+                                      episodeOriginalIndex(
+                                        index,
+                                        length: episodes.length,
+                                        reversed: reversedOrder,
+                                      ),
+                                    ),
                                     onExitLeft: television
                                         ? () => _favoriteFocus.requestFocus()
                                         : null,
@@ -1017,15 +1106,21 @@ class _DetailScreenState extends State<DetailScreen> {
                       ],
                     );
                   }
-                  final start = _episodePage * episodePageSize;
-                  final visible = episodes
+                  final episodePage = displayEpisodes.isEmpty
+                      ? 0
+                      : _episodePage.clamp(
+                          0,
+                          (displayEpisodes.length - 1) ~/ episodePageSize,
+                        );
+                  final start = episodePage * episodePageSize;
+                  final visible = displayEpisodes
                       .skip(start)
                       .take(episodePageSize)
                       .toList();
                   // Labels decided on the whole list （多集純數字/
                   // 語種/日期）, never on the visible page alone.
                   final episodeLabels = episodeButtonLabels(
-                    episodes,
+                    displayEpisodes,
                     movieOptions: movieOptions,
                   );
                   return CustomScrollView(
@@ -1069,10 +1164,14 @@ class _DetailScreenState extends State<DetailScreen> {
                           SliverToBoxAdapter(
                             child: EpisodeRangeBar(
                               key: _episodeAnchor,
-                              episodes: episodes,
-                              page: _episodePage,
+                              episodes: displayEpisodes,
+                              page: episodePage,
                               title: movieOptions ? '片源' : '分組',
                               movieOptions: movieOptions,
+                              reversedOrder: reversedOrder,
+                              onToggleOrder: movieOptions
+                                  ? null
+                                  : () => unawaited(_toggleEpisodeOrder()),
                               currentNumber: resumeEpisodeNumber,
                               onLocate: _locateEpisode,
                               onSelectSegment: (segment) =>
@@ -1113,7 +1212,13 @@ class _DetailScreenState extends State<DetailScreen> {
                                   vip: episode.vip,
                                   current:
                                       episode.number == resumeEpisodeNumber,
-                                  onPressed: () => _play(start + index),
+                                  onPressed: () => _play(
+                                    episodeOriginalIndex(
+                                      start + index,
+                                      length: episodes.length,
+                                      reversed: reversedOrder,
+                                    ),
+                                  ),
                                 );
                               }, childCount: visible.length),
                             ),
@@ -1256,7 +1361,13 @@ class _DetailScreenState extends State<DetailScreen> {
     );
     setState(() {
       _selectedPlayLine = line;
-      _episodePage = resumeIndex ~/ episodePageSize;
+      _episodePage = _displayEpisodePage(
+        episodes,
+        resumeIndex,
+        movieOptions:
+            _isIkanbotMovie(_detail!.drama) ||
+            episodesAreVersionOptions(episodes),
+      );
     });
     _prepareDetailPlayback(_detail!.drama, episodes, resumeIndex);
   }
@@ -1375,6 +1486,8 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
+  /// [index] is a display-order index from EpisodeRangeBar
+  /// （正序／倒序 both locate by the visible position).
   void _locateEpisode(int index) {
     final episodes = _detail!.episodes;
     setState(() {

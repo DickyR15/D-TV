@@ -1498,7 +1498,7 @@ class _RankingsScreenState extends State<RankingsScreen>
           ? null
           : AppBar(
               title: PopupMenuButton<SourceGroup>(
-                tooltip: '切換榜單片源',
+                tooltip: '切換榜單站源',
                 enabled: groups.length > 1,
                 onSelected: (group) => _select(
                   _boards.firstWhere((board) => board.groupId == group.id),
@@ -1651,13 +1651,13 @@ class _RankingsScreenState extends State<RankingsScreen>
                       title: _error != null
                           ? '榜單暫時無法載入'
                           : _board == null
-                          ? '此片源沒有獨立榜單'
+                          ? '此站源沒有獨立榜單'
                           : '暫無榜單內容',
                       message: uiTraditional(
                         _error ??
                             (_board == null
-                                ? '目前片源沒有獨立熱門榜單，請切換至有提供榜單的片源。'
-                                : '目前片源沒有可顯示的排行榜。'),
+                                ? '目前站源沒有獨立熱門榜單，請切換至有提供榜單的站源。'
+                                : '目前站源沒有可顯示的排行榜。'),
                       ),
                       onRetry: _board == null
                           ? (_error == null

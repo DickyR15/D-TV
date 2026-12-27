@@ -12,23 +12,23 @@ const Map<String, String> _twPhrases = {
   '推送通知': '推播通知',
   '推送播放': '傳送播放內容',
   '未返回有效播放地址': '未提供有效的播放網址',
-  '請刷新章節或確認站點存取權限': '請重新整理分集或確認片源存取權限',
-  '請重新整理章節或確認站點存取權限': '請重新整理分集或確認片源存取權限',
+  '請刷新章節或確認站點存取權限': '請重新整理分集或確認站源存取權限',
+  '請重新整理章節或確認站點存取權限': '請重新整理分集或確認站源存取權限',
   '重新整理章節': '重新整理分集',
-  '站點存取權限': '片源存取權限',
+  '站點存取權限': '站源存取權限',
   '獲取播放地址': '取得播放網址',
   '登錄憑證': '登入憑證',
   '本機地址': '本機位址',
   '對方的本機地址': '對方的本機位址',
   '播放地址': '播放網址',
   '下載地址': '下載網址',
-'網絡': '網路',
+  '網絡': '網路',
   '在线': '線上',
   '在線': '線上',
   '自動識別設備': '自動偵測裝置',
   // OpenCC converts 設備 to 裝置 before Taiwan-specific phrase replacements.
   '自動識別裝置': '自動偵測裝置',
-'播放源': '播放來源',
+  '播放源': '播放來源',
   '播放來源': '播放來源',
   // 來源文字先經正體化，再依台灣慣用語調整。
   // 來源資料先經 OpenCC 正體化，這裡同時涵蓋正體化後的台灣用語。
@@ -74,10 +74,10 @@ const Map<String, String> _twPhrases = {
   '主页': '主畫面',
   '點擊': '點選',
   '点击': '點選',
-  '來源管理': '片源管理',
-  '来源管理': '片源管理',
-  '目前來源': '目前片源',
-  '当前来源': '目前片源',
+  '來源管理': '站源管理',
+  '来源管理': '站源管理',
+  '目前來源': '目前站源',
+  '当前来源': '目前站源',
   '使用權限': '使用權限',
   '番劇': '動漫連載',
   '番剧': '動漫連載',
@@ -128,15 +128,33 @@ const Map<String, String> _twPhrases = {
   '本機配置': '本機設定',
   '本地配置': '本機設定',
   '配置': '設定',
-  '全部站源': '所有片源',
-  '切換站源': '切換片源',
-  '站源管理': '片源管理',
-  '站源診斷': '片源診斷',
-  '站源': '片源',
+  // Chen's wording is 站源 (全部站源); never rewrite it to 片源.
+  // The 片源 phrases below only normalize app-generated labels
+  // (incl. ones still produced by other screens); a bare 片源 in
+  // site text or an episode-option label is left untouched.
+  '所有片源': '全部站源',
+  '切換片源': '切換站源',
+  '片源管理': '站源管理',
+  '片源診斷': '站源診斷',
+  '目前片源': '目前站源',
+  '一般片源': '一般站源',
+  '進階片源': '進階站源',
+  '自定義': '自訂',
+  '自定义': '自訂',
+  '前臺': '前景',
+  '前台': '前景',
+  '後臺': '背景',
+  '后台': '背景',
+  // 紀錄 is the noun (a record); 記錄 stays for the verb.
+  '觀看記錄': '觀看紀錄',
+  '下載記錄': '下載紀錄',
+  '播放記錄': '播放紀錄',
+  '同步記錄': '同步紀錄',
+  '歷史記錄': '歷史紀錄',
+  '搜尋記錄': '搜尋紀錄',
   '本地': '本機',
   '當前': '目前',
-  '全部來源': '所有片源',
-  '目前站源': '目前片源',
+  '全部來源': '全部站源',
   '红果热播榜': '紅果熱播榜',
   '真人剧热播榜': '真人劇熱播榜',
   'AI剧热播榜': 'AI 劇熱播榜',
@@ -559,7 +577,6 @@ const Map<String, String> _twCharacters = {
   '真': '真',
 };
 
-
 /// OpenCC maps 面人 to 麪人 (dough figurine, as in 捏面人), which the
 /// Taiwan variant pass then turns into 麵人. In titles such as 泥面人
 /// (Clayface) 面 is the face sense and must stay 面. Restore 面人
@@ -604,7 +621,6 @@ String _uiTraditionalFallback(String value) {
   return _restoreFacePerson(result);
 }
 
-
 class _OpenCcNode {
   final Map<int, _OpenCcNode> children = {};
   String? value;
@@ -628,8 +644,7 @@ _OpenCcTrees _buildOpenCcTrees(Map<String, String> sourceFiles) {
   final characterMap = _parseOpenCc(sourceFiles['STCharacters.txt']!);
   final phraseMap = _parseOpenCc(sourceFiles['STPhrases.txt']!);
   final taiwanPhraseMap = _parseOpenCc(sourceFiles['TWPhrases.txt']!);
-  final variantPhraseMap =
-      _parseOpenCc(sourceFiles['TWVariantsPhrases.txt']!);
+  final variantPhraseMap = _parseOpenCc(sourceFiles['TWVariantsPhrases.txt']!);
   final variantMap = _parseOpenCc(sourceFiles['TWVariants.txt']!);
 
   final s2t = _OpenCcNode();
@@ -745,10 +760,7 @@ String uiTraditional(String value) {
     displayValue = protectedTitles['信號']!;
     protectedWholeTitle = true;
   } else {
-    displayValue = displayValue.replaceAll(
-      '信號2',
-      protectedTitles['信號2']!,
-    );
+    displayValue = displayValue.replaceAll('信號2', protectedTitles['信號2']!);
   }
   String restoreProtected(String converted) {
     var restored = converted.replaceAll(protectedTitles['信號2']!, '信號2');
@@ -757,6 +769,7 @@ String uiTraditional(String value) {
     }
     return restored;
   }
+
   final cached = _conversionCache.remove(displayValue);
   if (cached != null) {
     _conversionCache[displayValue] = cached;
@@ -777,7 +790,7 @@ String uiTraditional(String value) {
     }
     // Keep this source-permission phrase normalized even when OpenCC changes
     // neighboring words before the Taiwan phrase pass.
-    converted = converted.replaceAll('站點存取權限', '片源存取權限');
+    converted = converted.replaceAll('站點存取權限', '站源存取權限');
     const restorations = {
       '皇後': '皇后',
       '太後': '太后',
@@ -807,16 +820,22 @@ String uiTraditional(String value) {
   return restoreProtected(_restoreFacePerson(result));
 }
 
-
-
-/// 依片源調整作品分類顯示名稱；不修改站源原始分類或 API 參數。
+/// 依站源調整作品分類顯示名稱；不修改站源原始分類或 API 參數。
 String uiDramaCategory(String source, String category) {
   final compact = category.trim().replaceAll(RegExp(r'\s+'), '');
   // Every source (Chen 2026-12-20): the anime category displays
   // 動漫, never 動畫. Exact names only — 日本動畫 keeps theirs;
   // chaoliu's H動畫 family became H動漫 (Chen #2993).
-  if (const {'動畫', '动画', '動漫', '动漫', '動畫連載', '动画连载', '動漫連載', '动漫连载'}
-      .contains(compact)) {
+  if (const {
+    '動畫',
+    '动画',
+    '動漫',
+    '动漫',
+    '動畫連載',
+    '动画连载',
+    '動漫連載',
+    '动漫连载',
+  }.contains(compact)) {
     return '動漫';
   }
   const hAnime = {
@@ -828,7 +847,6 @@ String uiDramaCategory(String source, String category) {
   if (hAnime.containsKey(compact)) return hAnime[compact]!;
   return uiTraditional(category);
 }
-
 
 /// Category chips may already contain source-specific Taiwan terminology.
 /// Keep 動漫 intact instead of allowing generic phrase conversion to turn it

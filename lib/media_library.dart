@@ -215,7 +215,7 @@ class MediaLibrary extends ChangeNotifier {
         numbers = <String, int>{};
     if (await file.exists()) {
       if (await file.length() > 16 * 1024 * 1024) {
-        throw AppFailure('本地媒體記錄過大，原檔案已保留');
+        throw AppFailure('本機媒體紀錄過大，原檔案已保留');
       }
       final data = jsonDecode(await file.readAsString()) as Map;
       items = (data['items'] as List)
@@ -226,7 +226,7 @@ class MediaLibrary extends ChangeNotifier {
           )
           .toList();
       if (items.map((item) => item.id).toSet().length != items.length) {
-        throw AppFailure('本地媒體記錄重複，原檔案已保留');
+        throw AppFailure('本機媒體紀錄重複，原檔案已保留');
       }
       for (final entry in (data['showFolders'] as Map? ?? {}).entries) {
         final folder = entry.value as String;
@@ -292,7 +292,7 @@ class MediaLibrary extends ChangeNotifier {
       'specialNumbers': _specialNumbers,
     });
     if (utf8.encode(content).length > 16 * 1024 * 1024) {
-      throw AppFailure('本地媒體記錄已滿，請先整理成品記錄');
+      throw AppFailure('本機媒體紀錄已滿，請先整理成品紀錄');
     }
     await _writeText(File(path.join(root!, 'media-library.json')), content);
   }
@@ -304,7 +304,7 @@ class MediaLibrary extends ChangeNotifier {
         !store.canDownload ||
         _taskEpoch != null && _taskEpoch != store.profileEpoch ||
         _taskSources.any((source) => !store.allowsSource(source))) {
-      throw AppFailure('本地媒體處理已停止，原分集和恢復記錄保留');
+      throw AppFailure('本機媒體處理已停止，原分集和恢復紀錄保留');
     }
   }
 
@@ -314,7 +314,7 @@ class MediaLibrary extends ChangeNotifier {
     String? workspace,
     Set<String> sources = const {},
   }) async {
-    if (busy) throw AppFailure('已有本地媒體任務正在處理');
+    if (busy) throw AppFailure('已有本機媒體任務正在處理');
     if (!store.canDownload ||
         sources.any((source) => !store.allowsSource(source))) {
       throw AppFailure('目前使用者沒有媒體處理權限');
@@ -499,7 +499,7 @@ class MediaLibrary extends ChangeNotifier {
   }
 
   Future<void> remove(LocalMediaItem selected) async {
-    await _task('刪除本地媒體', (_) async {
+    await _task('刪除本機媒體', (_) async {
       final item = _items.where((item) => item.id == selected.id).firstOrNull;
       if (item == null) return;
       final file = File(fileFor(item));

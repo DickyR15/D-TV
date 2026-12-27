@@ -44,7 +44,7 @@ void main() {
       findsNothing,
     );
     expect(find.text('模組管理'), findsNothing);
-    expect(find.text('片源診斷'), findsNothing);
+    expect(find.text('站源診斷'), findsNothing);
     expect(find.textContaining('匯入'), findsNothing);
   });
 }

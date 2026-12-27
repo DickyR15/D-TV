@@ -138,7 +138,7 @@ abstract class AppRepository {
       throw AppFailure('目前環境不支援人工驗證狀態');
   Future<Map<String, dynamic>> clearVerificationSession(String source) async =>
       throw AppFailure('目前環境不支援清除人工驗證 session');
-  Future<void> clearSourceCache() async => throw AppFailure('目前環境不支援清除片源快取');
+  Future<void> clearSourceCache() async => throw AppFailure('目前環境不支援清除站源快取');
   Future<void> deleteAllData() async => throw AppFailure('目前環境不支援刪除全部資料');
   final catalogUpdates = CatalogUpdates();
   Future<void> cancelPreload() async {}
@@ -159,7 +159,7 @@ abstract class AppRepository {
         'huaduys',
         'xo',
       }.contains(drama.source)
-      ? '人工驗證片源在內置瀏覽器解析，不預載'
+      ? '人工驗證站源在內置瀏覽器解析，不預載'
       : null;
   Future<PlaybackPlan?> preload(
     Drama drama,
@@ -213,11 +213,11 @@ abstract class AppRepository {
     String source,
     String operation, {
     Drama? drama,
-  }) async => throw AppFailure('目前環境不支援片源管理');
+  }) async => throw AppFailure('目前環境不支援站源管理');
   Future<SourceStatus> startAutomaticSourceCheck(String source) async =>
       startSourceJob(source, automaticSourceCheckOperation(source));
   Future<SourceStatus> cancelSourceJob(String source) async =>
-      throw AppFailure('目前環境不支援片源管理');
+      throw AppFailure('目前環境不支援站源管理');
   Future<List<String>> suggestions(String query, {String? source}) async =>
       const [];
   Future<Map<String, dynamic>> storage() async => {};
@@ -927,7 +927,7 @@ class NativeRepository extends AppRepository {
     Drama? drama,
   }) async {
     _authorize(source);
-    if (drama != null && drama.source != source) throw AppFailure('片源與劇集不相符');
+    if (drama != null && drama.source != source) throw AppFailure('站源與劇集不相符');
     if (PureCoreAdapter.isPureSource(source)) {
       return _pureSourceJob(operation);
     }
@@ -1009,7 +1009,7 @@ class NativeRepository extends AppRepository {
 
   void _authorize(String source, {bool download = false}) {
     if (!SourceSite.isAvailable(source)) {
-      throw AppFailure('目前版本不包含此片源');
+      throw AppFailure('目前版本不包含此站源');
     }
     if (access == null) return;
     if (access!.locked ||
@@ -1220,7 +1220,7 @@ class NativeRepository extends AppRepository {
       throw AppFailure('紅果模組版本衝突，請稍後重試', code: 'pure_core_conflict');
     }
     if (!status.present || !status.enabled) {
-      throw AppFailure('紅果片源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
+      throw AppFailure('紅果站源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
     }
     if (status.error.isNotEmpty) {
       throw AppFailure('紅果模組狀態異常，請稍後重試', code: 'pure_core_conflict');
@@ -1334,7 +1334,7 @@ class NativeRepository extends AppRepository {
     if (method == 'accountRequest' || method == 'accountParse') {
       final status = await pureCoreStatus();
       if (!status.present || !status.enabled || status.conflict) {
-        throw AppFailure('紅果片源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
+        throw AppFailure('紅果站源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
       }
       if (!status.accountSupported) {
         throw AppFailure(
@@ -1683,9 +1683,9 @@ class NativeRepository extends AppRepository {
           }).catchError((Object _) => <String, dynamic>{}),
         );
       }
-      throw AppFailure('片源回應逾時，請重試');
+      throw AppFailure('站源回應逾時，請重試');
     } catch (_) {
-      throw AppFailure('本機核心載入失敗，請使用完整安裝包重新安裝');
+      throw AppFailure('本機核心載入失敗，請使用完整安裝檔重新安裝');
     }
   }
 
@@ -1705,7 +1705,7 @@ class NativeRepository extends AppRepository {
       _pureStatusAt = DateTime.now();
     }
     if (build['allSources'] != allSourcesEnabled) {
-      throw AppFailure('應用程式與原生核心的片源版本不一致，請使用完整安裝包重新安裝');
+      throw AppFailure('應用程式與原生核心的站源版本不一致，請使用完整安裝檔重新安裝');
     }
     if (!background && developerPrivateSourceAccess)
       unawaited(_refreshSavedPrivateSource());

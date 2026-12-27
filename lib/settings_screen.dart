@@ -41,8 +41,9 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
   String? _message;
-  final FocusNode _deviceInterconnectFocus =
-      FocusNode(debugLabel: 'settings-device-interconnect');
+  final FocusNode _deviceInterconnectFocus = FocusNode(
+    debugLabel: 'settings-device-interconnect',
+  );
   bool _initialFocusScheduled = false;
   @override
   void initState() {
@@ -66,19 +67,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _deviceInterconnectFocus.dispose();
     super.dispose();
   }
+
   Future<void> _chooseDisplayMode() async {
     final selection = await AppLayout.chooseDisplayMode(
       context,
       currentMode: widget.store.displayMode,
     );
     if (selection == null || !mounted) return;
-    await saveUserChange(
-      context,
-      () => widget.store.setDisplayMode(selection),
-    );
+    await saveUserChange(context, () => widget.store.setDisplayMode(selection));
     if (mounted) setState(() => _message = null);
   }
-
 
   Future<void> _chooseTheme() async {
     final current = widget.store.themeMode;
@@ -86,26 +84,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (dialogContext) => DialogRouteBackHandler(
         onBack: () => Navigator.of(dialogContext).pop(),
-        child: GlassSurface(child: SimpleDialog(
-        title: const Text('外觀主題'),
-        children: [
-          for (final mode in ['light', 'dark', 'system'])
-            ListTile(
-              autofocus: mode == current && AppLayout.isTelevision(context),
-              selected: mode == current,
-              leading: Icon(
-                mode == current
-                    ? Icons.radio_button_checked_rounded
-                    : Icons.radio_button_off_rounded,
-              ),
-              title: Text(AppTheme.label(mode)),
-              subtitle: mode == 'system'
-                  ? const Text('隨裝置的深色模式自動切換')
-                  : null,
-              onTap: () => Navigator.of(dialogContext).pop(mode),
-            ),
-        ],
-        )),
+        child: GlassSurface(
+          child: SimpleDialog(
+            title: const Text('外觀主題'),
+            children: [
+              for (final mode in ['light', 'dark', 'system'])
+                ListTile(
+                  autofocus: mode == current && AppLayout.isTelevision(context),
+                  selected: mode == current,
+                  leading: Icon(
+                    mode == current
+                        ? Icons.radio_button_checked_rounded
+                        : Icons.radio_button_off_rounded,
+                  ),
+                  title: Text(AppTheme.label(mode)),
+                  subtitle: mode == 'system'
+                      ? const Text('隨裝置的深色模式自動切換')
+                      : null,
+                  onTap: () => Navigator.of(dialogContext).pop(mode),
+                ),
+            ],
+          ),
+        ),
       ),
     );
     if (selected == null || !mounted || selected == widget.store.themeMode) {
@@ -115,7 +115,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await widget.store.setThemeMode(selected);
       if (mounted) setState(() => _message = null);
     } catch (error) {
-      if (mounted) setState(() => _message = '外觀主題切換失敗：${uiTraditional(error.toString())}');
+      if (mounted)
+        setState(
+          () => _message = '外觀主題切換失敗：${uiTraditional(error.toString())}',
+        );
     }
   }
 
@@ -124,34 +127,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (dialogContext) => DialogRouteBackHandler(
         onBack: () => Navigator.of(dialogContext).pop(),
-        child: GlassSurface(child: SimpleDialog(
-          title: const Text('純黑深色模式'),
-          children: [
-            ListTile(
-              autofocus: widget.store.pureBlackTheme && AppLayout.isTelevision(context),
-              selected: widget.store.pureBlackTheme,
-              leading: Icon(widget.store.pureBlackTheme ? Icons.check_circle : Icons.circle_outlined),
-              title: const Text('開啟純黑背景'),
-              subtitle: const Text('適合 OLED 螢幕；僅在深色主題時生效'),
-              onTap: () => Navigator.of(dialogContext).pop(true),
-            ),
-            ListTile(
-              autofocus: !widget.store.pureBlackTheme && AppLayout.isTelevision(context),
-              selected: !widget.store.pureBlackTheme,
-              leading: Icon(!widget.store.pureBlackTheme ? Icons.check_circle : Icons.circle_outlined),
-              title: const Text('關閉（預設）'),
-              onTap: () => Navigator.of(dialogContext).pop(false),
-            ),
-          ],
-        )),
+        child: GlassSurface(
+          child: SimpleDialog(
+            title: const Text('純黑深色模式'),
+            children: [
+              ListTile(
+                autofocus:
+                    widget.store.pureBlackTheme &&
+                    AppLayout.isTelevision(context),
+                selected: widget.store.pureBlackTheme,
+                leading: Icon(
+                  widget.store.pureBlackTheme
+                      ? Icons.check_circle
+                      : Icons.circle_outlined,
+                ),
+                title: const Text('開啟純黑背景'),
+                subtitle: const Text('適合 OLED 螢幕；僅在深色主題時生效'),
+                onTap: () => Navigator.of(dialogContext).pop(true),
+              ),
+              ListTile(
+                autofocus:
+                    !widget.store.pureBlackTheme &&
+                    AppLayout.isTelevision(context),
+                selected: !widget.store.pureBlackTheme,
+                leading: Icon(
+                  !widget.store.pureBlackTheme
+                      ? Icons.check_circle
+                      : Icons.circle_outlined,
+                ),
+                title: const Text('關閉（預設）'),
+                onTap: () => Navigator.of(dialogContext).pop(false),
+              ),
+            ],
+          ),
+        ),
       ),
     );
-    if (selected == null || !mounted || selected == widget.store.pureBlackTheme) return;
+    if (selected == null || !mounted || selected == widget.store.pureBlackTheme)
+      return;
     try {
       await widget.store.setPureBlackTheme(selected);
       if (mounted) setState(() => _message = null);
     } catch (error) {
-      if (mounted) setState(() => _message = '純黑深色模式設定失敗：${uiTraditional(error.toString())}');
+      if (mounted)
+        setState(
+          () => _message = '純黑深色模式設定失敗：${uiTraditional(error.toString())}',
+        );
     }
   }
 
@@ -160,33 +181,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (dialogContext) => DialogRouteBackHandler(
         onBack: () => Navigator.of(dialogContext).pop(),
-        child: GlassSurface(child: SimpleDialog(
-        title: const Text('介面配色'),
-        children: [
-          for (final tone in AppTheme.accentOptions)
-            ListTile(
-              autofocus: tone == widget.store.themeAccent &&
-                  AppLayout.isTelevision(context),
-              selected: tone == widget.store.themeAccent,
-              leading: CircleAvatar(
-                radius: 13,
-                backgroundColor: AppTheme.accentPreview(tone),
-                child: tone == widget.store.themeAccent
-                    ? const Icon(Icons.check_rounded, size: 16, color: Colors.white)
-                    : null,
-              ),
-              title: Text(AppTheme.accentLabel(tone)),
-              subtitle: tone == 'system'
-                  ? Text(
-                      AppTheme.systemAccentDescription(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    )
-                  : null,
-              onTap: () => Navigator.of(dialogContext).pop(tone),
-            ),
-        ],
-        )),
+        child: GlassSurface(
+          child: SimpleDialog(
+            title: const Text('介面配色'),
+            children: [
+              for (final tone in AppTheme.accentOptions)
+                ListTile(
+                  autofocus:
+                      tone == widget.store.themeAccent &&
+                      AppLayout.isTelevision(context),
+                  selected: tone == widget.store.themeAccent,
+                  leading: CircleAvatar(
+                    radius: 13,
+                    backgroundColor: AppTheme.accentPreview(tone),
+                    child: tone == widget.store.themeAccent
+                        ? const Icon(
+                            Icons.check_rounded,
+                            size: 16,
+                            color: Colors.white,
+                          )
+                        : null,
+                  ),
+                  title: Text(AppTheme.accentLabel(tone)),
+                  subtitle: tone == 'system'
+                      ? Text(
+                          AppTheme.systemAccentDescription(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : null,
+                  onTap: () => Navigator.of(dialogContext).pop(tone),
+                ),
+            ],
+          ),
+        ),
       ),
     );
     if (selected == null || !mounted || selected == widget.store.themeAccent) {
@@ -196,7 +224,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await widget.store.setThemeAccent(selected);
       if (mounted) setState(() => _message = null);
     } catch (error) {
-      if (mounted) setState(() => _message = '介面配色切換失敗：${uiTraditional(error.toString())}');
+      if (mounted)
+        setState(
+          () => _message = '介面配色切換失敗：${uiTraditional(error.toString())}',
+        );
     }
   }
 
@@ -270,36 +301,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
           // Save directly to Download/D TV through the native MediaStore API.
           final saved = await const MethodChannel('duanju/device')
               .invokeMapMethod<String, dynamic>(
-            'exportSettingsBackup',
-            <String, dynamic>{'content': content},
-          );
+                'exportSettingsBackup',
+                <String, dynamic>{'content': content},
+              );
           if (mounted) {
             final path = saved?['path'] as String? ?? 'Download/D TV';
             setState(() => _message = '備份已儲存：$path');
             await showDialog<void>(
               context: context,
-              builder: (dialogContext) => GlassSurface(child: AlertDialog(
-                title: const Text('設定備份匯出成功'),
-                content: SelectableText(
-                  '已儲存設定備份：\n$path\n\n'
-                  '請從檔案管理器開啟 Download/D TV 資料夾，'
-                  '將 JSON 備份檔複製到電腦儲存。',
+              builder: (dialogContext) => GlassSurface(
+                child: AlertDialog(
+                  title: const Text('設定備份匯出成功'),
+                  content: SelectableText(
+                    '已儲存設定備份：\n$path\n\n'
+                    '請從檔案管理器開啟 Download/D TV 資料夾，'
+                    '將 JSON 備份檔複製到電腦儲存。',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: path));
+                        Navigator.of(dialogContext).pop();
+                      },
+                      child: const Text('複製檔案位置'),
+                    ),
+                    FilledButton(
+                      autofocus: true,
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: const Text('完成'),
+                    ),
+                  ],
                 ),
-                actions: [
-                  TextButton(
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: path));
-                      Navigator.of(dialogContext).pop();
-                    },
-                    child: const Text('複製檔案位置'),
-                  ),
-                  FilledButton(
-                    autofocus: true,
-                    onPressed: () => Navigator.of(dialogContext).pop(),
-                    child: const Text('完成'),
-                  ),
-                ],
-              )),
+              ),
             );
           }
         } else {
@@ -338,23 +371,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (!mounted) return;
         final accepted = await showDialog<bool>(
           context: context,
-          builder: (context) => GlassSurface(child: AlertDialog(
-            title: const Text('還原備份？'),
-            content: Text(
-              '包含 ${(data['profiles'] as List).length} 個使用者。還原會取代本機使用者、收藏清單、觀看紀錄與偏好設定。完成後請使用備份內的管理員密碼登入。',
+          builder: (context) => GlassSurface(
+            child: AlertDialog(
+              title: const Text('還原備份？'),
+              content: Text(
+                '包含 ${(data['profiles'] as List).length} 個使用者。還原會取代本機使用者、收藏清單、觀看紀錄與偏好設定。完成後請使用備份內的管理員密碼登入。',
+              ),
+              actions: [
+                TextButton(
+                  autofocus: AppLayout.isTelevision(context),
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('還原'),
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                autofocus: AppLayout.isTelevision(context),
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('還原'),
-              ),
-            ],
-          )),
+          ),
         );
         if (accepted != true || !mounted) return;
         await widget.store.importBackup(content);
@@ -365,17 +400,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
         setState(() => _message = uiTraditional(error.toString()));
         await showDialog<void>(
           context: context,
-          builder: (dialogContext) => GlassSurface(child: AlertDialog(
-            title: Text(restore ? '還原設定備份失敗' : '匯出設定備份失敗'),
-            content: SelectableText(uiTraditional(error.toString())),
-            actions: [
-              FilledButton(
-                autofocus: true,
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('確定'),
-              ),
-            ],
-          )),
+          builder: (dialogContext) => GlassSurface(
+            child: AlertDialog(
+              title: Text(restore ? '還原設定備份失敗' : '匯出設定備份失敗'),
+              content: SelectableText(uiTraditional(error.toString())),
+              actions: [
+                FilledButton(
+                  autofocus: true,
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('確定'),
+                ),
+              ],
+            ),
+          ),
         );
       }
     } finally {
@@ -391,185 +428,176 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // view, so it must not depend on list navigation.
     final pinAuthor = AppLayout.isTelevision(context);
     final settings = AnimatedBuilder(
-    animation: widget.store,
-    builder: (_, _) => Scaffold(
-      appBar: widget.embedded ? null : AppBar(title: const Text('設定與備份')),
-      bottomNavigationBar: pinAuthor
-          ? SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Divider(height: 1),
-                    ListTile(
-                      key: const ValueKey('app-author'),
-                      dense: true,
-                      visualDensity: VisualDensity.compact,
-                      leading: const Icon(Icons.person_outline_rounded),
-                      title: const Text('作者'),
-                      subtitle: Text(appAuthor),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          : null,
-      body: Align(
-        alignment: Platform.isWindows ? Alignment.topLeft : Alignment.center,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: Platform.isWindows ? double.infinity : 720,
-          ),
-          child: TvFixedList(
-            padding: const EdgeInsets.all(16),
-            children: [
-              ListTile(
-                key: const ValueKey('lan-settings'),
-                focusNode: _deviceInterconnectFocus,
-                leading: const Icon(Icons.devices_rounded),
-                title: const Text('裝置互聯'),
-                subtitle: const Text('透過區域網路同步收藏'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => openLanSync(context),
-              ),
-              ListTile(
-                key: const ValueKey('theme-setting'),
-                leading: const Icon(Icons.palette_outlined),
-                title: const Text('外觀主題'),
-                subtitle: Text(AppTheme.label(widget.store.themeMode)),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: _chooseTheme,
-              ),
-              ListTile(
-                key: const ValueKey('pure-black-theme-setting'),
-                leading: const Icon(Icons.brightness_2_outlined),
-                title: const Text('純黑深色模式'),
-                subtitle: Text(widget.store.pureBlackTheme ? '已開啟（OLED）' : '關閉'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: _choosePureBlackTheme,
-              ),
-              ListTile(
-                key: const ValueKey('theme-accent-setting'),
-                leading: const Icon(Icons.color_lens_outlined),
-                title: const Text('介面配色'),
-                subtitle: Text(AppTheme.accentLabel(widget.store.themeAccent)),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: _chooseThemeAccent,
-              ),
-              ListTile(
-                key: const ValueKey('display-mode-setting'),
-                leading: const Icon(Icons.devices_rounded),
-                title: const Text('介面模式'),
-                subtitle: Text(
-                  AppLayout.displayModeLabel(
-                    widget.store.displayMode,
-                    currentFactor: AppLayout.formFactorOf(context),
+      animation: widget.store,
+      builder: (_, _) => Scaffold(
+        appBar: widget.embedded ? null : AppBar(title: const Text('設定與備份')),
+        bottomNavigationBar: pinAuthor
+            ? SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Divider(height: 1),
+                      ListTile(
+                        key: const ValueKey('app-author'),
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        leading: const Icon(Icons.person_outline_rounded),
+                        title: const Text('作者'),
+                        subtitle: Text(appAuthor),
+                      ),
+                    ],
                   ),
                 ),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: _chooseDisplayMode,
-              ),
-              ListTile(
-                key: const ValueKey('playback-setting'),
-                leading: const Icon(Icons.tune_rounded),
-                title: const Text('播放'),
-                subtitle: const Text('預設播放速度、畫質、解碼方式與相容性設定'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) => PlaybackSettingsScreen(store: widget.store),
-                  ),
-                ),
-              ),
-              if (AppLayout.isDesktopPlatform &&
-                  !AppLayout.isTelevision(context))
+              )
+            : null,
+        body: Align(
+          alignment: Platform.isWindows ? Alignment.topLeft : Alignment.center,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: Platform.isWindows ? double.infinity : 720,
+            ),
+            child: TvFixedList(
+              padding: const EdgeInsets.all(16),
+              children: [
+                const _SettingsGroupHeader('連線與同步', first: true),
                 ListTile(
-                  key: const ValueKey('control-setting'),
-                  leading: const Icon(Icons.keyboard_outlined),
-                  title: const Text('控制'),
-                  subtitle: const Text('自定義播放快捷鍵'),
+                  key: const ValueKey('lan-settings'),
+                  focusNode: _deviceInterconnectFocus,
+                  leading: const Icon(Icons.devices_rounded),
+                  title: const Text('裝置互聯'),
+                  subtitle: const Text('透過區域網路同步收藏'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => openLanSync(context),
+                ),
+                const _SettingsGroupHeader('外觀與介面'),
+                ListTile(
+                  key: const ValueKey('theme-setting'),
+                  leading: const Icon(Icons.palette_outlined),
+                  title: const Text('外觀主題'),
+                  subtitle: Text(AppTheme.label(widget.store.themeMode)),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _chooseTheme,
+                ),
+                ListTile(
+                  key: const ValueKey('pure-black-theme-setting'),
+                  leading: const Icon(Icons.brightness_2_outlined),
+                  title: const Text('純黑深色模式'),
+                  subtitle: Text(
+                    widget.store.pureBlackTheme ? '已開啟（OLED）' : '關閉',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _choosePureBlackTheme,
+                ),
+                ListTile(
+                  key: const ValueKey('theme-accent-setting'),
+                  leading: const Icon(Icons.color_lens_outlined),
+                  title: const Text('介面配色'),
+                  subtitle: Text(
+                    AppTheme.accentLabel(widget.store.themeAccent),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _chooseThemeAccent,
+                ),
+                ListTile(
+                  key: const ValueKey('display-mode-setting'),
+                  leading: const Icon(Icons.devices_rounded),
+                  title: const Text('介面模式'),
+                  subtitle: Text(
+                    AppLayout.displayModeLabel(
+                      widget.store.displayMode,
+                      currentFactor: AppLayout.formFactorOf(context),
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _chooseDisplayMode,
+                ),
+                _SettingsGroupHeader(
+                  AppLayout.isDesktopPlatform &&
+                          !AppLayout.isTelevision(context)
+                      ? '播放與控制'
+                      : '播放',
+                ),
+                ListTile(
+                  key: const ValueKey('playback-setting'),
+                  leading: const Icon(Icons.tune_rounded),
+                  title: const Text('播放'),
+                  subtitle: const Text('預設播放速度、畫質、解碼方式與相容性設定'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute<void>(
                       builder: (_) =>
-                          ControlSettingsScreen(store: widget.store),
+                          PlaybackSettingsScreen(store: widget.store),
                     ),
                   ),
                 ),
-              if (widget.store.profile.admin)
+                if (AppLayout.isDesktopPlatform &&
+                    !AppLayout.isTelevision(context))
+                  ListTile(
+                    key: const ValueKey('control-setting'),
+                    leading: const Icon(Icons.keyboard_outlined),
+                    title: const Text('控制'),
+                    subtitle: const Text('自訂播放快捷鍵'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            ControlSettingsScreen(store: widget.store),
+                      ),
+                    ),
+                  ),
+                _SettingsGroupHeader(
+                  widget.store.profile.admin ? '站源與使用者' : '使用者',
+                ),
+                if (widget.store.profile.admin)
+                  ListTile(
+                    key: const ValueKey('source-management-setting'),
+                    leading: const Icon(Icons.source_outlined),
+                    title: const Text('站源管理'),
+                    subtitle: const Text('管理可用站源及其顯示狀態'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            SourceManagementScreen(store: widget.store),
+                      ),
+                    ),
+                  ),
                 ListTile(
-                  key: const ValueKey('source-management-setting'),
-                  leading: const Icon(Icons.source_outlined),
-                  title: const Text('片源管理'),
-                  subtitle: const Text('管理可用片源及其顯示狀態'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
+                  leading: const Icon(Icons.people_outline),
+                  title: const Text('使用者管理'),
+                  subtitle: Text(
+                    '目前：${uiTraditional(widget.store.profile.name)}',
+                  ),
                   onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute<void>(
-                      builder: (_) => SourceManagementScreen(store: widget.store),
+                      builder: (_) => ProfilesScreen(store: widget.store),
                     ),
                   ),
                 ),
-              ListTile(
-                leading: const Icon(Icons.people_outline),
-                title: const Text('使用者管理'),
-                subtitle: Text('目前：${uiTraditional(widget.store.profile.name)}'),
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) => ProfilesScreen(store: widget.store),
-                  ),
+                _SettingsGroupHeader(
+                  widget.store.profile.admin ? '資料與網路' : '資料',
                 ),
-              ),
-              ListTile(
-                key: const ValueKey('data-setting'),
-                leading: const Icon(Icons.storage_outlined),
-                title: const Text('資料'),
-                subtitle: const Text('清除片源快取、播放除錯紀錄、設定備份與刪除全部資料'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () async {
-                  final cleared = await Navigator.push<bool>(
-                    context,
-                    MaterialPageRoute<bool>(
-                      builder: (_) => DataSettingsScreen(
-                        repository: widget.repository,
-                        store: widget.store,
-                        onBackup: _backup,
-                      ),
-                    ),
-                  );
-                  if (cleared == true && mounted && !widget.embedded) {
-                    Navigator.of(context).pop(true);
-                  }
-                },
-              ),
-              if (widget.store.profile.admin) ...[
-                if (widget.store.hasUnavailableLocalDataFiles)
-                  ListTile(
-                    key: const ValueKey('reload-unavailable-local-data'),
-                    leading: const Icon(Icons.sync_rounded),
-                    title: const Text('重新讀取本機資料'),
-                    subtitle: const Text(
-                      '有資料暫時無法存取；原始檔案已保留，並暫停覆寫該資料。',
-                    ),
-                    onTap: _busy ? null : _reloadLocalData,
-                  ),
                 ListTile(
-                  leading: const Icon(Icons.settings_ethernet_rounded),
-                  title: const Text('網路與資源'),
-                  subtitle: const Text('代理、目錄請求間隔與片源目錄'),
+                  key: const ValueKey('data-setting'),
+                  leading: const Icon(Icons.storage_outlined),
+                  title: const Text('資料'),
+                  subtitle: const Text('清除站源快取、播放除錯紀錄、設定備份與刪除全部資料'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () async {
                     final cleared = await Navigator.push<bool>(
                       context,
                       MaterialPageRoute<bool>(
-                        builder: (_) => ResourceSettingsScreen(
+                        builder: (_) => DataSettingsScreen(
                           repository: widget.repository,
                           store: widget.store,
+                          onBackup: _backup,
                         ),
                       ),
                     );
@@ -578,28 +606,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     }
                   },
                 ),
+                if (widget.store.profile.admin) ...[
+                  if (widget.store.hasUnavailableLocalDataFiles)
+                    ListTile(
+                      key: const ValueKey('reload-unavailable-local-data'),
+                      leading: const Icon(Icons.sync_rounded),
+                      title: const Text('重新讀取本機資料'),
+                      subtitle: const Text('有資料暫時無法存取；原始檔案已保留，並暫停覆寫該資料。'),
+                      onTap: _busy ? null : _reloadLocalData,
+                    ),
+                  ListTile(
+                    leading: const Icon(Icons.settings_ethernet_rounded),
+                    title: const Text('網路與資源'),
+                    subtitle: const Text('代理、目錄請求間隔與站源目錄'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () async {
+                      final cleared = await Navigator.push<bool>(
+                        context,
+                        MaterialPageRoute<bool>(
+                          builder: (_) => ResourceSettingsScreen(
+                            repository: widget.repository,
+                            store: widget.store,
+                          ),
+                        ),
+                      );
+                      if (cleared == true && mounted && !widget.embedded) {
+                        Navigator.of(context).pop(true);
+                      }
+                    },
+                  ),
+                ],
+                if (_busy) const LinearProgressIndicator(),
+                if (_message != null)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: SelectableText(uiTraditional(_message!)),
+                  ),
+                if (!pinAuthor) ...[
+                  const _SettingsGroupHeader('關於'),
+                  ListTile(
+                    key: const ValueKey('app-author'),
+                    leading: const Icon(Icons.person_outline_rounded),
+                    title: const Text('作者'),
+                    subtitle: Text(appAuthor),
+                  ),
+                ],
               ],
-              if (_busy) const LinearProgressIndicator(),
-              if (_message != null)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: SelectableText(uiTraditional(_message!)),
-                ),
-              if (!pinAuthor) ...[
-                const Divider(height: 24),
-                ListTile(
-                  key: const ValueKey('app-author'),
-                  leading: const Icon(Icons.person_outline_rounded),
-                  title: const Text('作者'),
-                  subtitle: Text(appAuthor),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
     if (widget.embedded || !AppLayout.isTelevision(context)) {
       return settings;
     }
@@ -607,3 +664,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 }
 
+/// Non-focusable group label above a run of related settings rows.
+/// Plain text (not a ListTile) so TV D-pad traversal skips it and the
+/// initial focus stays on 裝置互聯.
+class _SettingsGroupHeader extends StatelessWidget {
+  const _SettingsGroupHeader(this.label, {this.first = false});
+
+  final String label;
+  final bool first;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      header: true,
+      child: Padding(
+        key: ValueKey('settings-group-$label'),
+        padding: EdgeInsets.fromLTRB(16, first ? 4 : 24, 16, 4),
+        child: Text(
+          label,
+          style: theme.textTheme.titleSmall?.copyWith(
+            color: theme.colorScheme.primary,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}

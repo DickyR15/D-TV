@@ -228,7 +228,7 @@ class LocalStore extends ChangeNotifier {
               _snapshot!.values.keys.any(
                 (key) => key.startsWith('profile.'),
               ))) {
-        throw const FormatException('已有使用者配置缺失');
+        throw const FormatException('已有使用者設定缺失');
       }
       _profiles = raw == null
           ? [const LocalProfile(id: 'default', name: '管理員', admin: true)]
@@ -276,7 +276,7 @@ class LocalStore extends ChangeNotifier {
         profiles.where((profile) => profile.admin).length != 1 ||
         (profiles.length > 1 &&
             !profiles.firstWhere((profile) => profile.admin).protected)) {
-      throw const FormatException('使用者配置無效');
+      throw const FormatException('使用者設定無效');
     }
     return profiles;
   }
@@ -532,12 +532,12 @@ class LocalStore extends ChangeNotifier {
       if (epoch != _epoch) throw StateError('目前使用者已變更');
       if (!RegExp(r'^[A-Za-z0-9_.-]{1,80}$').hasMatch(id) ||
           !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
-        throw const FormatException('自訂片源識別無效');
+        throw const FormatException('自訂站源識別無效');
       }
       final active = Map<String, String>.of(activeDirectSources);
       if (enabled) {
         if (!active.containsKey(id) && active.length >= 16) {
-          throw StateError('最多啟用 16 個自訂片源');
+          throw StateError('最多啟用 16 個自訂站源');
         }
         active[id] = digest;
       } else if (active[id] == digest) {
@@ -744,7 +744,7 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> setSourceEnabled(String source, bool enabled) {
     if (!SourceSite.isAvailable(source)) {
-      return Future.error(StateError('片源設定無效'));
+      return Future.error(StateError('站源設定無效'));
     }
     final epoch = _epoch;
     final sourceAccessEpoch = _sourceAccessEpoch;
@@ -753,7 +753,7 @@ class LocalStore extends ChangeNotifier {
       if (epoch != _epoch) throw StateError('目前使用者已變更，請重試');
       if (SourceSite.isRestricted(source) &&
           (!_advancedSourcesUnlocked || sourceAccessEpoch != _sourceAccessEpoch)) {
-        throw StateError('請先輸入管理員密碼解鎖進階片源');
+        throw StateError('請先輸入管理員密碼解鎖進階站源');
       }
       final switches = {..._sourceSwitches, source: enabled};
       await _commit({'sourceSwitches': jsonEncode(switches)});
@@ -773,14 +773,14 @@ class LocalStore extends ChangeNotifier {
       if (epoch != _epoch) throw StateError('目前使用者已變更，請重試');
       if (!_advancedSourcesUnlocked ||
           sourceAccessEpoch != _sourceAccessEpoch) {
-        throw StateError('請先輸入管理員密碼解鎖進階片源');
+        throw StateError('請先輸入管理員密碼解鎖進階站源');
       }
       final available = _availableAdvancedSourceIds;
       final requestedSet = requested.toSet();
       if (requested.length != available.length ||
           requestedSet.length != available.length ||
           !requestedSet.containsAll(available)) {
-        throw StateError('進階片源排序資料無效');
+        throw StateError('進階站源排序資料無效');
       }
       final availableSet = available.toSet();
       final merged = [
@@ -1235,7 +1235,7 @@ class LocalStore extends ChangeNotifier {
     final epoch = _epoch;
     return _queue(() async {
       if (!allowsSource(source) || epoch != _epoch) {
-        throw StateError('目前使用者沒有此片源的使用權限');
+        throw StateError('目前使用者沒有此站源的使用權限');
       }
       await _commit({
         _key('source'): source,
@@ -1265,6 +1265,26 @@ class LocalStore extends ChangeNotifier {
   }
 
   Future<void> clearRecentSearches() => _setting(_key('recentSearches'), '[]');
+
+  /// Delete one recent search (item 8), leaving the rest.
+  /// Matching follows rememberSearch's normalization, so a
+  /// full-width/case variant of the same query goes with it.
+  Future<void> removeRecentSearch(String text) {
+    final query = text.trim();
+    if (query.isEmpty) return Future.value();
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) return;
+      final entries = recentSearches
+          .where(
+            (entry) =>
+                normalizedSearchText(entry) != normalizedSearchText(query),
+          )
+          .toList();
+      await _commit({_key('recentSearches'): jsonEncode(entries)});
+      _notify();
+    });
+  }
 
   Future<void> _commit(
     Map<String, Object> changes, {
@@ -1331,7 +1351,7 @@ class LocalStore extends ChangeNotifier {
   Future<void> setBlurRestrictedCovers(bool value) =>
       _setting(_key('blurRestrictedCovers'), value);
   Future<void> setSource(String value) {
-    if (!allowsSource(value)) return Future.error(StateError('目前使用者沒有此片源的使用權限'));
+    if (!allowsSource(value)) return Future.error(StateError('目前使用者沒有此站源的使用權限'));
     return _setting(_key('source'), value);
   }
 
@@ -2082,7 +2102,7 @@ class LocalStore extends ChangeNotifier {
       throw StateError('使用者名稱需要 1 至 40 個字元');
     }
     if (sources.any((source) => !SourceSite.isKnown(source))) {
-      throw StateError('片源設定無效');
+      throw StateError('站源設定無效');
     }
     if (targetId != 'default' &&
         !_profiles.firstWhere((profile) => profile.admin).protected) {
@@ -2334,7 +2354,7 @@ class LocalStore extends ChangeNotifier {
           rawOrder.length > allowed.length ||
           rawOrder.any((id) => id is! String || !allowed.contains(id)) ||
           rawOrder.toSet().length != rawOrder.length) {
-        throw const FormatException('備份進階片源排序設定無效');
+        throw const FormatException('備份進階站源排序設定無效');
       }
     }
     final libraries = data['libraries'] as Map;

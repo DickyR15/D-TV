@@ -154,3 +154,61 @@ class _CatalogFiltersState extends State<CatalogFilters> {
     );
   }
 }
+
+/// 排序與篩選 entry icon with a visible active marker (item 9):
+/// when [activeCount] conditions are in effect a dot + count
+/// badge sits on the icon itself, readable on phone and TV
+/// without hovering for the tooltip. The tooltip still names
+/// the panel (and the count) for desktop/semantics.
+class CatalogSortFilterButton extends StatelessWidget {
+  const CatalogSortFilterButton({
+    super.key,
+    required this.activeCount,
+    required this.onPressed,
+    this.tooltip = '排序與篩選',
+  });
+
+  final int activeCount;
+  final VoidCallback onPressed;
+  final String tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return IconButton(
+      tooltip: activeCount > 0 ? '$tooltip（已套用 $activeCount 項）' : tooltip,
+      onPressed: onPressed,
+      icon: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          const Icon(Icons.sort_rounded),
+          if (activeCount > 0)
+            Positioned(
+              key: const ValueKey('catalog-filter-active-badge'),
+              top: -7,
+              right: -10,
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  color: colors.primary,
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(color: colors.surface, width: 1.5),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  '$activeCount',
+                  style: TextStyle(
+                    color: colors.onPrimary,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    height: 1.1,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

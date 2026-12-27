@@ -161,7 +161,7 @@ class LanCell {
       candidates.add(current);
     }
     if (candidates.length > 32) {
-      throw StateError('這條記錄的衝突過多，請先處理已有衝突');
+      throw StateError('這條紀錄的衝突過多，請先處理已有衝突');
     }
     return LanCell(candidates);
   }
@@ -181,7 +181,7 @@ Drama lanDrama(Object? input) {
   final row = lanMap(input);
   final source = lanText(row['source'], 32);
   if (!SourceSite.isKnown(source)) {
-    throw const FormatException('紀錄片源無效');
+    throw const FormatException('紀錄站源無效');
   }
   final id = lanText(row['id'], 512);
   final sourceId = lanText(row['sourceId'], 450, empty: true);
@@ -334,7 +334,7 @@ class LanRecord {
 
   factory LanRecord.fromJson(Object? value) {
     if (utf8.encode(jsonEncode(value)).length > 512 * 1024) {
-      throw const FormatException('單條同步記錄超過儲存上限');
+      throw const FormatException('單條同步紀錄超過儲存上限');
     }
     final row = lanMap(value);
     final drama = lanDrama(row['drama']);
@@ -425,13 +425,13 @@ class LanDocument {
         counter >= 9007199254740000 ||
         rows is! List ||
         rows.length > limit) {
-      throw const FormatException('區域網同步記錄損壞，原記錄已保留');
+      throw const FormatException('區域網同步紀錄損壞，原紀錄已保留');
     }
     final document = LanDocument(replica: replica, counter: counter);
     for (final raw in rows) {
       final record = LanRecord.fromJson(raw);
       if (document.records.containsKey(record.id)) {
-        throw const FormatException('同步記錄重複');
+        throw const FormatException('同步紀錄重複');
       }
       document.records[record.id] = record;
       for (final cell in record.fields.values) {
@@ -522,7 +522,7 @@ class LanDocument {
       }
       records[id] = next;
     }
-    if (records.length > limit) throw StateError('同步記錄已達儲存上限，請先整理裝置記錄');
+    if (records.length > limit) throw StateError('同步紀錄已達儲存上限，請先整理裝置紀錄');
   }
 
   String hashFor(Set<String> sources) {

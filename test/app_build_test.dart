@@ -196,7 +196,7 @@ void main() {
               isA<AppFailure>().having(
                 (error) => error.message,
                 'message',
-                '目前版本不包含此片源',
+                '目前版本不包含此站源',
               ),
             ),
           );

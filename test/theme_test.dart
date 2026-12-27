@@ -183,6 +183,12 @@ void main() {
     expect(find.byKey(const ValueKey('theme-accent-setting')), findsOneWidget);
     expect(find.byKey(const ValueKey('display-mode-setting')), findsOneWidget);
     expect(find.byKey(const ValueKey('playback-setting')), findsOneWidget);
+    // Group headers push 站源管理 below the first viewport; scroll to it.
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('source-management-setting')),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.byKey(const ValueKey('source-management-setting')), findsOneWidget);
     await tester.drag(find.byType(ListView), const Offset(0, -900));
     await tester.pumpAndSettle();

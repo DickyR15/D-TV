@@ -110,7 +110,7 @@ extension LanPlayback on LanController {
       final intent = LanPlaybackIntent.fromJson(body['intent']);
       if (!store.allowsSource(intent.drama.source) ||
           !remote.sources.contains(intent.drama.source)) {
-        throw StateError('接收裝置目前使用者沒有此片源權限');
+        throw StateError('接收裝置目前使用者沒有此站源權限');
       }
       if (!intent.playing || openPlayback == null) {
         throw StateError('接收裝置暫不能開始播放');
@@ -321,7 +321,7 @@ extension LanPlayback on LanController {
     if (remote == null) throw StateError('請先選擇接收裝置');
     final intent = snapshot();
     if (!remote.sources.contains(intent.drama.source)) {
-      throw StateError('對方目前使用者沒有此片源權限');
+      throw StateError('對方目前使用者沒有此站源權限');
     }
     final run = _run;
     final id = lanID();

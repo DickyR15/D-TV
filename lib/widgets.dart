@@ -514,7 +514,10 @@ class CachedCoverImage extends StatefulWidget {
         lower.contains('placeholder') ||
         message.contains('HTTP 404') ||
         message.contains('HTTP 410') ||
+        // Go core still phrases this with 片源； accept both so a
+        // future 站源 rename there cannot break poster fallback.
         message.contains('片源尚未提供原始海報網址') ||
+        message.contains('站源尚未提供原始海報網址') ||
         message.contains('站源未返回有效海報') ||
         message.contains('海報網址無效') ||
         message.contains('海報資料無效') ||
