@@ -81,9 +81,9 @@ class PlanTests(unittest.TestCase):
         for proof in (True, False):
             with patch.object(ci, "same_source", return_value=False), patch.object(
                 ci, "merge_candidate_parent", return_value=OLD,
-            ), patch.object(ci, "verified_candidate", return_value=proof), patch.object(
-                ci, "verified_merged_candidate_pr_build", return_value=False,
-            ):
+            ), patch.object(ci, "merge_candidate_base", return_value=MERGE_BASE), patch.object(
+                ci, "verified_candidate", return_value=proof,
+            ), patch.object(ci, "verified_merged_candidate_pr_build", return_value=False):
                 result = self.plan("push", "refs/heads/main", {"before": BASE})
             self.assertTrue(result["validate"])
             self.assertFalse(result["release"])
@@ -92,9 +92,9 @@ class PlanTests(unittest.TestCase):
     def test_candidate_merge_reuses_verified_merged_pr_build(self):
         with patch.object(ci, "same_source", return_value=False), patch.object(
             ci, "merge_candidate_parent", return_value=OLD,
-        ), patch.object(ci, "verified_candidate", return_value=False), patch.object(
-            ci, "verified_merged_candidate_pr_build", return_value=True,
-        ):
+        ), patch.object(ci, "merge_candidate_base", return_value=MERGE_BASE), patch.object(
+            ci, "verified_candidate", return_value=False,
+        ), patch.object(ci, "verified_merged_candidate_pr_build", return_value=True):
             result = self.plan("push", "refs/heads/main", {"before": BASE})
         self.assertTrue(result["validate"])
         self.assertFalse(result["release"])
