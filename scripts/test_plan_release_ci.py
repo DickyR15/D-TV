@@ -14,6 +14,7 @@ BRANCH = "release/v1.0.11-candidate"
 HEAD = "a" * 40
 BASE = "b" * 40
 OLD = "c" * 40
+MERGE_BASE = "d" * 40
 
 
 class PlanTests(unittest.TestCase):
@@ -194,6 +195,7 @@ class MergedPullRequestProofTests(unittest.TestCase):
             },
             "base": {
                 "ref": "main",
+                "sha": MERGE_BASE,
                 "repo": {"full_name": REPO},
             },
         }
@@ -202,7 +204,8 @@ class MergedPullRequestProofTests(unittest.TestCase):
             "run_number": 3120,
             "head_sha": HEAD,
             "head_branch": BRANCH,
-            "path": ci.WORKFLOW_PATH,
+            "path": ci.WORKFLOW_PATH + "@refs/pull/67/merge",
+            "display_title": f"PR#67|base:{MERGE_BASE}|head:{HEAD}",
             "event": "pull_request",
             "status": "completed",
             "conclusion": "success",
@@ -221,7 +224,7 @@ class MergedPullRequestProofTests(unittest.TestCase):
         with patch.object(ci, "same_source", return_value=tree_equal), patch.dict(
             os.environ, {"GITHUB_REPOSITORY": REPO},
         ), patch.object(ci, "api", side_effect=responses) as mocked_api:
-            result = ci.verified_merged_candidate_pr_build(HEAD, BASE)
+            result = ci.verified_merged_candidate_pr_build(HEAD, BASE, MERGE_BASE)
         return result, mocked_api
 
     def test_exact_merged_main_candidate_pr_with_all_jobs_reuses_build(self):
@@ -249,6 +252,7 @@ class MergedPullRequestProofTests(unittest.TestCase):
             lambda pr: pr["head"].update(sha=OLD),
             lambda pr: pr.update(merge_commit_sha=OLD),
             lambda pr: pr["head"]["repo"].update(full_name="someone/D-TV"),
+            lambda pr: pr["base"].update(sha=OLD),
             lambda pr: pr.update(merged_at=None),
         )
         for mutate in mutations:
@@ -266,7 +270,9 @@ class MergedPullRequestProofTests(unittest.TestCase):
         wrong_runs = (
             dict(self.run, head_sha=OLD),
             dict(self.run, head_branch="release/v1.0.13-candidate"),
-            dict(self.run, path="other.yml"),
+            dict(self.run, path="other.yml@refs/pull/67/merge"),
+            dict(self.run, display_title=f"PR#66|base:{MERGE_BASE}|head:{HEAD}"),
+            dict(self.run, display_title=f"PR#67|base:{OLD}|head:{HEAD}"),
             dict(self.run, event="push"),
         )
         for run in wrong_runs:
