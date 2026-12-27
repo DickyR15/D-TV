@@ -72,6 +72,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       validate: ${{ steps.plan.outputs.validate }}
       windows: ${{ steps.plan.outputs.windows }}
