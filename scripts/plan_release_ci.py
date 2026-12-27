@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -149,9 +150,12 @@ def verified_candidate(
                 if PLATFORM_JOBS <= passed:
                     print(f"Verified equivalent candidate run #{run['run_number']}.")
                     return True
+    except urllib.error.HTTPError as exc:
+        # GitHub API authorization/not-found errors must be visible in CI logs.
+        print(f"Candidate proof unavailable (HTTP {exc.code}: {exc.reason}); building again.")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         # Never skip package builds if provenance cannot be confirmed.
-        print(f"Candidate proof unavailable ({type(exc).__name__}); building again.")
+        print(f"Candidate proof unavailable ({type(exc).__name__}: {exc}); building again.")
     return False
 
 def verified_merged_candidate_pr_build(
@@ -223,9 +227,12 @@ def verified_merged_candidate_pr_build(
                         f"via successful PR run #{run['run_number']}."
                     )
                     return True
+    except urllib.error.HTTPError as exc:
+        # GitHub API authorization/not-found errors must be visible in CI logs.
+        print(f"Merged PR build proof unavailable (HTTP {exc.code}: {exc.reason}); building again.")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         # Never skip package builds if PR provenance cannot be confirmed.
-        print(f"Merged PR build proof unavailable ({type(exc).__name__}); building again.")
+        print(f"Merged PR build proof unavailable ({type(exc).__name__}: {exc}); building again.")
     return False
 
 
