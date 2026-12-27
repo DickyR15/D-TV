@@ -4,6 +4,9 @@ import os
 import subprocess
 import tempfile
 import unittest
+import urllib.error
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -283,6 +286,16 @@ class MergedPullRequestProofTests(unittest.TestCase):
     def test_api_error_falls_back_to_full_build(self):
         result, _ = self.verify(error=True)
         self.assertFalse(result)
+
+    def test_http_api_error_is_reported_with_status_code(self):
+        output = StringIO()
+        error = urllib.error.HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
+        with patch.object(ci, "same_source", return_value=True), patch.dict(
+            os.environ, {"GITHUB_REPOSITORY": REPO},
+        ), patch.object(ci, "api", side_effect=error), redirect_stdout(output):
+            result = ci.verified_merged_candidate_pr_build(HEAD, BASE, MERGE_BASE)
+        self.assertFalse(result)
+        self.assertIn("HTTP 403: Forbidden", output.getvalue())
 
     def test_different_tree_never_queries_api(self):
         result, mocked_api = self.verify(tree_equal=False)
