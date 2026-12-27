@@ -14,6 +14,7 @@ BRANCH = "release/v1.0.11-candidate"
 HEAD = "a" * 40
 BASE = "b" * 40
 OLD = "c" * 40
+MERGE_BASE = "d" * 40
 
 
 class PlanTests(unittest.TestCase):
@@ -80,11 +81,24 @@ class PlanTests(unittest.TestCase):
         for proof in (True, False):
             with patch.object(ci, "same_source", return_value=False), patch.object(
                 ci, "merge_candidate_parent", return_value=OLD,
-            ), patch.object(ci, "verified_candidate", return_value=proof):
+            ), patch.object(ci, "merge_candidate_base", return_value=MERGE_BASE), patch.object(
+                ci, "verified_candidate", return_value=proof,
+            ), patch.object(ci, "verified_merged_candidate_pr_build", return_value=False):
                 result = self.plan("push", "refs/heads/main", {"before": BASE})
             self.assertTrue(result["validate"])
             self.assertFalse(result["release"])
             self.check_platforms(result, () if proof else ci.PLATFORMS)
+
+    def test_candidate_merge_reuses_verified_merged_pr_build(self):
+        with patch.object(ci, "same_source", return_value=False), patch.object(
+            ci, "merge_candidate_parent", return_value=OLD,
+        ), patch.object(ci, "merge_candidate_base", return_value=MERGE_BASE), patch.object(
+            ci, "verified_candidate", return_value=False,
+        ), patch.object(ci, "verified_merged_candidate_pr_build", return_value=True):
+            result = self.plan("push", "refs/heads/main", {"before": BASE})
+        self.assertTrue(result["validate"])
+        self.assertFalse(result["release"])
+        self.check_platforms(result, ())
 
     def test_fork_cannot_claim_candidate_proof(self):
         pr = {"pull_request": {"draft": False, "head": {
@@ -166,6 +180,114 @@ class ProofTests(unittest.TestCase):
         with patch.object(ci, "same_source", return_value=False), patch.object(ci, "api") as api:
             self.assertFalse(ci.verified_candidate(HEAD, BASE, BRANCH))
         api.assert_not_called()
+
+
+class MergedPullRequestProofTests(unittest.TestCase):
+    def setUp(self):
+        self.pr = {
+            "number": 67,
+            "merged_at": "2026-12-27T12:04:38Z",
+            "merge_commit_sha": BASE,
+            "head": {
+                "sha": HEAD,
+                "ref": BRANCH,
+                "repo": {"full_name": REPO},
+            },
+            "base": {
+                "ref": "main",
+                "sha": MERGE_BASE,
+                "repo": {"full_name": REPO},
+            },
+        }
+        self.run = {
+            "id": 8,
+            "run_number": 3120,
+            "head_sha": HEAD,
+            "head_branch": BRANCH,
+            "path": ci.WORKFLOW_PATH + "@refs/pull/67/merge",
+            "display_title": f"PR#67|base:{MERGE_BASE}|head:{HEAD}",
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": "success",
+        }
+        self.jobs = [
+            {"name": name, "conclusion": "success"}
+            for name in sorted(ci.PLATFORM_JOBS)
+        ]
+
+    def verify(self, *, pull_requests=None, runs=None, jobs=None, tree_equal=True, error=False):
+        responses = OSError("Unavailable") if error else [
+            [self.pr] if pull_requests is None else pull_requests,
+            {"workflow_runs": [self.run] if runs is None else runs},
+            {"jobs": self.jobs if jobs is None else jobs},
+        ]
+        with patch.object(ci, "same_source", return_value=tree_equal), patch.dict(
+            os.environ, {"GITHUB_REPOSITORY": REPO},
+        ), patch.object(ci, "api", side_effect=responses) as mocked_api:
+            result = ci.verified_merged_candidate_pr_build(HEAD, BASE, MERGE_BASE)
+        return result, mocked_api
+
+    def test_exact_merged_main_candidate_pr_with_all_jobs_reuses_build(self):
+        result, _ = self.verify()
+        self.assertTrue(result)
+
+    def test_missing_or_skipped_required_job_never_reuses_build(self):
+        result, _ = self.verify(jobs=self.jobs[:-1])
+        self.assertFalse(result)
+
+        skipped = [dict(job) for job in self.jobs]
+        skipped[-1]["conclusion"] = "skipped"
+        result, _ = self.verify(jobs=skipped)
+        self.assertFalse(result)
+
+    def test_in_progress_pr_run_is_not_reused(self):
+        in_progress = dict(self.run, status="in_progress", conclusion=None)
+        result, _ = self.verify(runs=[in_progress])
+        self.assertFalse(result)
+
+    def test_unrelated_or_unmerged_pr_never_qualifies(self):
+        mutations = (
+            lambda pr: pr["base"].update(ref="release/v1.0.14"),
+            lambda pr: pr["head"].update(ref="fix/unrelated"),
+            lambda pr: pr["head"].update(sha=OLD),
+            lambda pr: pr.update(merge_commit_sha=OLD),
+            lambda pr: pr["head"]["repo"].update(full_name="someone/D-TV"),
+            lambda pr: pr["base"].update(sha=OLD),
+            lambda pr: pr.update(merged_at=None),
+        )
+        for mutate in mutations:
+            with self.subTest(mutation=mutate):
+                pr = {
+                    **self.pr,
+                    "head": {**self.pr["head"], "repo": dict(self.pr["head"]["repo"])},
+                    "base": {**self.pr["base"], "repo": dict(self.pr["base"]["repo"])},
+                }
+                mutate(pr)
+                result, _ = self.verify(pull_requests=[pr])
+                self.assertFalse(result)
+
+    def test_run_must_match_exact_candidate_workflow(self):
+        wrong_runs = (
+            dict(self.run, head_sha=OLD),
+            dict(self.run, head_branch="release/v1.0.13-candidate"),
+            dict(self.run, path="other.yml@refs/pull/67/merge"),
+            dict(self.run, display_title=f"PR#66|base:{MERGE_BASE}|head:{HEAD}"),
+            dict(self.run, display_title=f"PR#67|base:{OLD}|head:{HEAD}"),
+            dict(self.run, event="push"),
+        )
+        for run in wrong_runs:
+            with self.subTest(run=run):
+                result, _ = self.verify(runs=[run])
+                self.assertFalse(result)
+
+    def test_api_error_falls_back_to_full_build(self):
+        result, _ = self.verify(error=True)
+        self.assertFalse(result)
+
+    def test_different_tree_never_queries_api(self):
+        result, mocked_api = self.verify(tree_equal=False)
+        self.assertFalse(result)
+        mocked_api.assert_not_called()
 
 
 class GitTreeTests(unittest.TestCase):

@@ -1,4 +1,5 @@
 name: D TV Cross-platform Release Build
+run-name: ${{ github.event_name == 'pull_request' && format('PR#{0}|base:{1}|head:{2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.head.sha) || format('{0}|{1}', github.workflow, github.ref_name) }}
 # Explicit version tags or Main commits prefixed [release] publish releases.
 # Plan jobs before expensive builds; only verified, equivalent candidate trees may reuse prior CI.
 
