@@ -2590,8 +2590,21 @@ Drama verificationCardDrama(
   // every ppnix 電視劇 read 共1集 outside (Chen 2026-12-24).
   final folded = card.episodes.length > 1 ? card.episodes.length : 0;
   final known = folded > remarkCount ? folded : remarkCount;
+  // A ppnix movie/ card is one work by the site's own category
+  // (native proven rule: movie/ cards badge 電影/共1集 and are
+  // never detail-fetched for a count). Live ppnix 電影 cards are
+  // year-only (24/24 sampled), so waiting for a detail visit
+  // left every movie badgeless at first paint; the movie path
+  // itself proves the single episode immediately. TV cards
+  // stay unknown until the fraction badge or the first-paint
+  // count backfill proves them — never a fabricated 共1集.
+  final ppnixMovie =
+      config.sourceId == 'ppnix' &&
+      RegExp(r'^(?:tw/)?movie/').hasMatch(sourceId);
   final episodes = known > 0
       ? known
+      : ppnixMovie
+      ? 1
       : (config.sourceId == 'gimyai' ||
             config.sourceId == 'ppnix' ||
             // 黃果影片 series cards badge 更新至N集 (harvested
@@ -2624,7 +2637,17 @@ Drama verificationCardDrama(
     // A grouped work card badges its episode count, not one
     // episode's runtime; a remark naming more episodes than
     // were folded badges its own text （共3集 / 更新至25集）.
-    badge: folded > 1 && folded >= remarkCount ? '共$folded集' : card.duration,
+    // A ppnix movie whose only badge text is the release year
+    // (or nothing) badges its proven single episode instead of
+    // the bare year; a real runtime badge stays.
+    badge: folded > 1 && folded >= remarkCount
+        ? '共$folded集'
+        : ppnixMovie &&
+              remarkCount == 0 &&
+              (card.duration.trim().isEmpty ||
+                  RegExp(r'^(?:19|20)\d{2}$').hasMatch(card.duration.trim()))
+        ? '共1集'
+        : card.duration,
   );
 }
 
@@ -13607,6 +13630,12 @@ class VerificationDetailRepository extends AppRepository {
   CatalogUpdates get catalogUpdates => inner.catalogUpdates;
 
   @override
+  Future<Map<String, int>> catalogEpisodeCounts(
+    String source,
+    List<String> sourceIds,
+  ) => inner.catalogEpisodeCounts(source, sourceIds);
+
+  @override
   Future<DramaDetail> detail(Drama drama) async {
     final local = DramaDetail(
       drama,
@@ -14378,6 +14407,93 @@ class _HumanVerificationCatalogViewState
     if (mounted) setState(() {});
   }
 
+  // ppnix TV core ids already asked of the first-paint count
+  // backfill in this catalog view: category switches and
+  // 載入更多 re-schedule only works not yet requested, so a
+  // failed/unknown count is not refetched on every repaint
+  // (the Go negative cache bounds it across views).
+  final Set<String> _ppnixCountRequested = {};
+
+  /// ppnix first-paint episode badges: single-source ppnix
+  /// browses the WebView catalog, which never runs the native
+  /// catalog enrich, and live TV cards mostly state no count
+  /// (year-only; only fraction-badge cards carry 共N集）. After
+  /// the grid paints, ask the core to prove the unknown TV
+  /// counts from detail (bounded, cached Go-side) and publish
+  /// each proven count under both identities — core
+  /// (`ppnix:tv/<id>`) and WebView card (`ppnix:tw/tv/<id>.html`)
+  /// — so the existing CatalogUpdates listener repaints the
+  /// badge and a later re-extraction heals from the proven
+  /// count. Fire-and-forget: no detail() call, no grid wait,
+  /// movie cards already badge 共1集 from their path, and a
+  /// count a detail already proved is never re-asked. Other
+  /// verification sources (Jable/shise included) never enter.
+  void _schedulePpnixEpisodeCounts() {
+    if (widget.sourceId != 'ppnix') return;
+    final updates = widget.repository.catalogUpdates;
+    final pending = <String, VerificationCard>{};
+    for (final card in _cards) {
+      final drama = verificationCardDrama(widget.config, card);
+      if (drama.episodes > 0) continue;
+      final coreId = verificationCoreDetailId('ppnix', drama.sourceId);
+      if (!coreId.startsWith('tv/') ||
+          _ppnixCountRequested.contains(coreId) ||
+          pending.containsKey(coreId)) {
+        continue;
+      }
+      // Already proven this session (detail visit or an earlier
+      // backfill under either identity): the build-time heal
+      // badges it, no request needed.
+      if (!identical(
+        verificationCardWithProvenEpisodeCount(widget.config, card, updates),
+        card,
+      )) {
+        continue;
+      }
+      pending[coreId] = card;
+    }
+    if (pending.isEmpty) return;
+    _ppnixCountRequested.addAll(pending.keys);
+    unawaited(() async {
+      Map<String, int> counts;
+      try {
+        counts = await widget.repository.catalogEpisodeCounts(
+          'ppnix',
+          pending.keys.toList(),
+        );
+      } catch (_) {
+        return;
+      }
+      var proven = 0;
+      for (final entry in counts.entries) {
+        final card = pending[entry.key];
+        if (card == null || entry.value <= 0) continue;
+        proven++;
+        final drama = verificationCardDrama(widget.config, card);
+        for (final identity in [
+          (id: 'ppnix:${entry.key}', sourceId: entry.key),
+          (id: drama.id, sourceId: drama.sourceId),
+        ]) {
+          updates.publish(
+            Drama(
+              id: identity.id,
+              source: 'ppnix',
+              sourceId: identity.sourceId,
+              title: drama.title,
+              cover: drama.cover,
+              episodes: entry.value,
+              badge: '共${entry.value}集',
+            ),
+          );
+        }
+      }
+      DiaryService.add(
+        '[VerifyCatalog] source=ppnix episode-counts '
+        'requested=${pending.length} proven=$proven',
+      );
+    }());
+  }
+
   /// First page to load: the play-mode detail address only when it
   /// is on the source host; a foreign/ad address never loads.
   String get _initialLoadUrl {
@@ -14522,6 +14638,7 @@ class _HumanVerificationCatalogViewState
       _cards = widget.debugInitialCards!;
       _status = '';
       _hasMore = false;
+      _schedulePpnixEpisodeCounts();
       return;
     }
     // Windows WebView2 shows a plain grey surface while the first page
@@ -17215,6 +17332,7 @@ class _HumanVerificationCatalogViewState
       _status = '';
     });
     _logCatalog(1, items.length, _catalogNextUrl);
+    _schedulePpnixEpisodeCounts();
     _notifyCatalogEntered();
     unawaited(_fetchSiteCategoriesOnce());
     unawaited(_fetchPpnixFiltersOnce());
@@ -17592,6 +17710,7 @@ class _HumanVerificationCatalogViewState
             _loadMoreInfo = huaduysPartial ? '共${items.length}部（這一頁尚未讀完整）' : '';
           });
           _logCatalog(page, items.length, _catalogNextUrl);
+          _schedulePpnixEpisodeCounts();
           _notifyCatalogEntered();
           unawaited(_fetchSiteCategoriesOnce());
           unawaited(_fetchPpnixFiltersOnce());
@@ -18060,6 +18179,7 @@ class _HumanVerificationCatalogViewState
               : '新增$added部，共${_cards.length}部';
         });
         _logCatalog(page, added, _catalogNextUrl);
+        _schedulePpnixEpisodeCounts();
         unawaited(_fetchSiteCategoriesOnce());
         return 'added';
       }

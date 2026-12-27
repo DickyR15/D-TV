@@ -770,6 +770,7 @@ func hanxiaoquanCoverIdentity(raw string) string {
 // (primary + candidates), proven episode count (0 = unknown)
 // and category.
 type hanxiaoquanCardIdentity struct {
+	sourceID string
 	title    string
 	covers   []string
 	episodes int
@@ -935,16 +936,85 @@ func hanxiaoquanSequelNumber(title string) string {
 	return ""
 }
 
+// hanxiaoquanGenericIdentities are the poster identities and
+// detail fingerprints claimed by three or more distinct works
+// in one dedupe batch. Such an identity is generic site filler
+// (shared no-poster art that is not placeholder-shaped, or a
+// boilerplate intro/cast stamped on many legacy works), never
+// proof that two of its claimants are the same work: merging
+// on it collapsed whole 韓國動漫 pages and dropped every
+// distinct page-2 identity in the cross-page merge. Exactly
+// two claimants is the translation-variant twin shape and
+// still merges.
+type hanxiaoquanGenericIdentities struct {
+	posters      map[string]bool
+	fingerprints map[string]bool
+}
+
+// hanxiaoquanBatchGenericIdentities counts, per poster
+// identity and per fingerprint, the distinct SourceIDs
+// claiming it across the batch. A card claiming one identity
+// through several addresses still counts once; a card with no
+// SourceID counts as its own claimant so an id-less batch
+// cannot collapse on a generic identity either.
+func hanxiaoquanBatchGenericIdentities(
+	identities []hanxiaoquanCardIdentity) hanxiaoquanGenericIdentities {
+	posterClaimants := map[string]map[string]bool{}
+	fingerprintClaimants := map[string]map[string]bool{}
+	claim := func(claimants map[string]map[string]bool, identity, claimant string) {
+		if claimants[identity] == nil {
+			claimants[identity] = map[string]bool{}
+		}
+		claimants[identity][claimant] = true
+	}
+	for index, identity := range identities {
+		claimant := identity.sourceID
+		if claimant == "" {
+			claimant = "\x00" + strconv.Itoa(index)
+		}
+		seenPoster := map[string]bool{}
+		for _, cover := range identity.covers {
+			poster := hanxiaoquanCoverIdentity(cover)
+			if poster == "" || providerCoverLooksLikePlaceholder(cover) ||
+				seenPoster[poster] {
+				continue
+			}
+			seenPoster[poster] = true
+			claim(posterClaimants, poster, claimant)
+		}
+		if identity.fingerprint != "" {
+			claim(fingerprintClaimants, identity.fingerprint, claimant)
+		}
+	}
+	generic := hanxiaoquanGenericIdentities{
+		posters:      map[string]bool{},
+		fingerprints: map[string]bool{},
+	}
+	for poster, claimants := range posterClaimants {
+		if len(claimants) >= 3 {
+			generic.posters[poster] = true
+		}
+	}
+	for fingerprint, claimants := range fingerprintClaimants {
+		if len(claimants) >= 3 {
+			generic.fingerprints[fingerprint] = true
+		}
+	}
+	return generic
+}
+
 // hanxiaoquanSharedPoster reports whether both cards claim the
-// same poster identity (host-independent path, so CDN mirrors
-// and resize queries of one artwork match). Placeholder-shaped
-// addresses never count: two works sharing the site's
-// no-poster art are not the same work.
-func hanxiaoquanSharedPoster(a, b hanxiaoquanCardIdentity) bool {
+// same non-generic poster identity (host-independent path, so
+// CDN mirrors and resize queries of one artwork match).
+// Placeholder-shaped addresses never count: two works sharing
+// the site's no-poster art are not the same work.
+func hanxiaoquanSharedPoster(a, b hanxiaoquanCardIdentity,
+	generic hanxiaoquanGenericIdentities) bool {
 	identities := map[string]bool{}
 	for _, cover := range a.covers {
 		if identity := hanxiaoquanCoverIdentity(cover); identity != "" &&
-			!providerCoverLooksLikePlaceholder(cover) {
+			!providerCoverLooksLikePlaceholder(cover) &&
+			!generic.posters[identity] {
 			identities[identity] = true
 		}
 	}
@@ -978,8 +1048,13 @@ func hanxiaoquanSharedPoster(a, b hanxiaoquanCardIdentity) bool {
 // conflict, and proven episode counts must not conflict
 // (either count still unknown is compatible — catalog cards
 // state no count until detail backfill, and the cross-page
-// native-row pass re-checks with counts proven).
-func hanxiaoquanCardsDuplicate(a, b hanxiaoquanCardIdentity) bool {
+// native-row pass re-checks with counts proven). A poster
+// identity or fingerprint claimed by three or more distinct
+// works in the batch is generic filler and never merges on
+// its own (see hanxiaoquanGenericIdentities); the title
+// signal above is unaffected.
+func hanxiaoquanCardsDuplicate(a, b hanxiaoquanCardIdentity,
+	generic hanxiaoquanGenericIdentities) bool {
 	if hanxiaoquanSeasonMark(a.title) != hanxiaoquanSeasonMark(b.title) {
 		return false
 	}
@@ -995,20 +1070,24 @@ func hanxiaoquanCardsDuplicate(a, b hanxiaoquanCardIdentity) bool {
 	}
 	// Proven detail identity: the translation-variant twin
 	// whose poster addresses differ per CDN still carries the
-	// same intro/cast/count on both detail pages.
-	if a.fingerprint != "" && a.fingerprint == b.fingerprint {
+	// same intro/cast/count on both detail pages. A fingerprint
+	// claimed by three or more distinct works in the batch is
+	// generic boilerplate, not identity.
+	if a.fingerprint != "" && a.fingerprint == b.fingerprint &&
+		!generic.fingerprints[a.fingerprint] {
 		return true
 	}
 	if a.episodes > 0 && b.episodes > 0 && a.episodes != b.episodes {
 		return false
 	}
-	return hanxiaoquanSharedPoster(a, b)
+	return hanxiaoquanSharedPoster(a, b, generic)
 }
 
 func hanxiaoquanDramaIdentity(item Drama) hanxiaoquanCardIdentity {
 	covers := []string{nativeText(item.Cover)}
 	covers = append(covers, item.CoverCandidates...)
 	return hanxiaoquanCardIdentity{
+		sourceID:    item.SourceID,
 		title:       item.Title,
 		covers:      covers,
 		episodes:    nunuyyDramaEpisodeCount(item),
@@ -1021,6 +1100,7 @@ func hanxiaoquanNativeIdentity(item nativeDrama) hanxiaoquanCardIdentity {
 	covers := []string{item.Cover}
 	covers = append(covers, item.CoverCandidates...)
 	return hanxiaoquanCardIdentity{
+		sourceID:    item.SourceID,
 		title:       item.Title,
 		covers:      covers,
 		episodes:    item.Episodes,
@@ -1039,6 +1119,11 @@ func hanxiaoquanTitleHasYearSuffix(title string) bool {
 // the plain-title card over its year-suffixed twin and
 // merging poster candidates from the dropped twin.
 func dedupeHanxiaoquanCards(items []Drama) []Drama {
+	identities := make([]hanxiaoquanCardIdentity, len(items))
+	for index, item := range items {
+		identities[index] = hanxiaoquanDramaIdentity(item)
+	}
+	generic := hanxiaoquanBatchGenericIdentities(identities)
 	seenIDs := map[string]bool{}
 	var kept []Drama
 	for _, item := range items {
@@ -1048,7 +1133,7 @@ func dedupeHanxiaoquanCards(items []Drama) []Drama {
 		duplicateIndex := -1
 		for index, existing := range kept {
 			if hanxiaoquanCardsDuplicate(hanxiaoquanDramaIdentity(existing),
-				hanxiaoquanDramaIdentity(item)) {
+				hanxiaoquanDramaIdentity(item), generic) {
 				duplicateIndex = index
 				break
 			}
@@ -1090,6 +1175,13 @@ func dedupeHanxiaoquanCards(items []Drama) []Drama {
 // the merged catalog dedupes with the same rule. Other
 // sources' rows are untouched.
 func dedupeHanxiaoquanNativeRows(items []nativeDrama) []nativeDrama {
+	var identities []hanxiaoquanCardIdentity
+	for _, item := range items {
+		if canonicalProviderSource(item.Source) == sourceHanxiaoquan {
+			identities = append(identities, hanxiaoquanNativeIdentity(item))
+		}
+	}
+	generic := hanxiaoquanBatchGenericIdentities(identities)
 	var kept []nativeDrama
 	for _, item := range items {
 		if canonicalProviderSource(item.Source) != sourceHanxiaoquan {
@@ -1106,7 +1198,7 @@ func dedupeHanxiaoquanNativeRows(items []nativeDrama) []nativeDrama {
 				break
 			}
 			if hanxiaoquanCardsDuplicate(hanxiaoquanNativeIdentity(existing),
-				hanxiaoquanNativeIdentity(item)) {
+				hanxiaoquanNativeIdentity(item), generic) {
 				duplicate = true
 				break
 			}

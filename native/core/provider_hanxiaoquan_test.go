@@ -149,6 +149,12 @@ func TestHanxiaoquanPlaylistVarietyLabelsRenumberSequentially(t *testing.T) {
 // never merges distinct works.
 func TestHanxiaoquanDedupeTranslationVariantSamePoster(t *testing.T) {
 	poster := "https://img.example.com/upload/vod/20261201-1/farewell.jpg"
+	// Exactly two claimants of the poster identity in this
+	// batch: the translation twin merges. The season/sequel/
+	// count/category guards below run as their own two-claimant
+	// batches — three or more claimants would make the poster
+	// generic under the batch-identity guard and nothing would
+	// merge on it at all.
 	items := []Drama{
 		{SourceID: "11", Title: "熱烈的告別", Cover: poster,
 			CategoryName: "韓劇", TotalEpisode: 12},
@@ -156,19 +162,6 @@ func TestHanxiaoquanDedupeTranslationVariantSamePoster(t *testing.T) {
 		{SourceID: "12", Title: "炙熱的告別",
 			Cover:        "https://cdn-mirror.example.com/upload/vod/20261201-1/farewell.jpg?w=300",
 			CategoryName: "韓劇", TotalEpisode: 12},
-		// Different season reusing the artwork stays.
-		{SourceID: "13", Title: "熱烈的告別第二季", Cover: poster,
-			CategoryName: "韓劇", TotalEpisode: 12},
-		// Trailing-number sequel reusing the artwork stays.
-		{SourceID: "14", Title: "炙熱的告別2", Cover: poster,
-			CategoryName: "韓劇", TotalEpisode: 12},
-		// Same poster but a proven different episode count
-		// (another season/work) stays.
-		{SourceID: "15", Title: "燃燒的告別", Cover: poster,
-			CategoryName: "韓劇", TotalEpisode: 16},
-		// Same poster in another category stays.
-		{SourceID: "16", Title: "熱情的告別", Cover: poster,
-			CategoryName: "電影", TotalEpisode: 1},
 		// Shared placeholder art never merges distinct works.
 		{SourceID: "17", Title: "甲劇", CategoryName: "韓劇",
 			Cover: "https://img.example.com/static/no-image.jpg"},
@@ -186,9 +179,29 @@ func TestHanxiaoquanDedupeTranslationVariantSamePoster(t *testing.T) {
 	for _, item := range kept {
 		ids = append(ids, item.SourceID)
 	}
-	want := []string{"11", "13", "14", "15", "16", "17", "18", "19"}
+	want := []string{"11", "17", "18", "19"}
 	if strings.Join(ids, ",") != strings.Join(want, ",") {
 		t.Fatalf("kept ids = %v, want %v", ids, want)
+	}
+	// Guard pairs against the same poster: a different season,
+	// trailing-number sequel, proven episode count or category
+	// always keeps both cards.
+	guardPairs := []Drama{
+		{SourceID: "13", Title: "熱烈的告別第二季", Cover: poster,
+			CategoryName: "韓劇", TotalEpisode: 12},
+		{SourceID: "14", Title: "炙熱的告別2", Cover: poster,
+			CategoryName: "韓劇", TotalEpisode: 12},
+		{SourceID: "15", Title: "燃燒的告別", Cover: poster,
+			CategoryName: "韓劇", TotalEpisode: 16},
+		{SourceID: "16", Title: "熱情的告別", Cover: poster,
+			CategoryName: "電影", TotalEpisode: 1},
+	}
+	for _, other := range guardPairs {
+		pair := []Drama{items[0], other}
+		if got := dedupeHanxiaoquanCards(pair); len(got) != 2 {
+			t.Fatalf("guard pair with %s kept %d cards, want 2",
+				other.SourceID, len(got))
+		}
 	}
 	// The dropped twin's poster address survives as a candidate
 	// behind the kept card.
@@ -203,17 +216,25 @@ func TestHanxiaoquanDedupeTranslationVariantSamePoster(t *testing.T) {
 			kept[0].CoverCandidates)
 	}
 	// Cross-page native rows: same rule with proven counts; a
-	// count conflict keeps both seasons.
-	rows := []nativeDrama{
-		{ID: "hanxiaoquan:11", Source: sourceHanxiaoquan, SourceID: "11",
-			Title: "熱烈的告別", Cover: poster, Category: "韓劇", Episodes: 12},
-		{ID: "hanxiaoquan:12", Source: sourceHanxiaoquan, SourceID: "12",
-			Title: "炙熱的告別", Cover: poster, Category: "韓劇", Episodes: 12},
-		{ID: "hanxiaoquan:15", Source: sourceHanxiaoquan, SourceID: "15",
-			Title: "燃燒的告別", Cover: poster, Category: "韓劇", Episodes: 16},
+	// count conflict keeps both seasons. Two-claimant batches,
+	// as above.
+	row := func(id, title string, episodes int) nativeDrama {
+		return nativeDrama{
+			ID: "hanxiaoquan:" + id, Source: sourceHanxiaoquan, SourceID: id,
+			Title: title, Cover: poster, Category: "韓劇", Episodes: episodes,
+		}
 	}
-	if got := dedupeHanxiaoquanNativeRows(rows); len(got) != 2 {
-		t.Fatalf("native dedupe kept %d rows, want 2", len(got))
+	twinRows := []nativeDrama{
+		row("11", "熱烈的告別", 12), row("12", "炙熱的告別", 12),
+	}
+	if got := dedupeHanxiaoquanNativeRows(twinRows); len(got) != 1 {
+		t.Fatalf("native twin dedupe kept %d rows, want 1", len(got))
+	}
+	conflictRows := []nativeDrama{
+		row("11", "熱烈的告別", 12), row("15", "燃燒的告別", 16),
+	}
+	if got := dedupeHanxiaoquanNativeRows(conflictRows); len(got) != 2 {
+		t.Fatalf("native count-conflict dedupe kept %d rows, want 2", len(got))
 	}
 }
 
@@ -240,14 +261,15 @@ func TestHanxiaoquanDedupeDetailFingerprint(t *testing.T) {
 		Drama{Intro: "簡介"}, 12); got != "" {
 		t.Fatalf("thin detail fingerprint = %q, want empty", got)
 	}
+	// Exactly two fingerprint claimants in the batch: the
+	// translation twin merges. The season guard runs as its
+	// own two-claimant batch — three claimants would make the
+	// fingerprint generic under the batch-identity guard.
 	items := []Drama{
 		{SourceID: "990011", Title: "熱烈的告別", CategoryName: "韓劇",
 			Cover: "https://p.example.com/upload/vod/20261112-1/a.webp"},
 		{SourceID: "990012", Title: "炙熱的告別", CategoryName: "韓劇",
 			Cover: "https://pic.example.com/upload/vod/2026-11-12/b.jpg"},
-		// Same fingerprint but a different season marker stays.
-		{SourceID: "990013", Title: "熱烈的告別第二季", CategoryName: "韓劇",
-			Cover: "https://p.example.com/upload/vod/20261112-1/c.webp"},
 		// No proven fingerprint: similar title alone never merges.
 		{SourceID: "990014", Title: "燃燒的告別", CategoryName: "韓劇",
 			Cover: "https://p.example.com/upload/vod/20261112-1/d.webp"},
@@ -257,9 +279,18 @@ func TestHanxiaoquanDedupeDetailFingerprint(t *testing.T) {
 	for _, item := range kept {
 		ids = append(ids, item.SourceID)
 	}
-	want := []string{"990011", "990013", "990014"}
+	want := []string{"990011", "990014"}
 	if strings.Join(ids, ",") != strings.Join(want, ",") {
 		t.Fatalf("kept ids = %v, want %v", ids, want)
+	}
+	// Same fingerprint but a different season marker stays.
+	seasonPair := []Drama{
+		items[0],
+		{SourceID: "990013", Title: "熱烈的告別第二季", CategoryName: "韓劇",
+			Cover: "https://p.example.com/upload/vod/20261112-1/c.webp"},
+	}
+	if got := dedupeHanxiaoquanCards(seasonPair); len(got) != 2 {
+		t.Fatalf("fingerprint season pair kept %d cards, want 2", len(got))
 	}
 }
 
@@ -387,5 +418,93 @@ func TestHanxiaoquanEmptyNextPageIsFormalError(t *testing.T) {
 	if err == nil || len(items) != 0 || more {
 		t.Fatalf("empty page2 = %d items more=%v err=%v, want formal error",
 			len(items), more, err)
+	}
+}
+
+// Batch-identity guard: a poster identity or detail
+// fingerprint claimed by three or more distinct SourceIDs in
+// one dedupe batch is generic site filler, never proof two
+// claimants are the same work — merging on it collapsed whole
+// 韓國動漫 pages. Exactly two claimants is the
+// translation-variant twin shape and still merges. The title
+// signal is unaffected by a generic poster/fingerprint.
+func TestHanxiaoquanDedupeBatchGenericIdentityGuard(t *testing.T) {
+	genericPoster := "https://img.example.com/upload/vod/generic.jpg"
+	card := func(id, title, cover string) Drama {
+		return Drama{SourceID: id, Title: title, Cover: cover,
+			CategoryName: "動漫", TotalEpisode: 1}
+	}
+
+	// Three distinct works sharing one poster identity: all kept.
+	posterBatch := []Drama{
+		card("990021", "甲動漫", genericPoster),
+		card("990022", "乙動漫", genericPoster),
+		card("990023", "丙動漫",
+			"https://cdn.example.com/upload/vod/generic.jpg?w=300"),
+	}
+	if kept := dedupeHanxiaoquanCards(posterBatch); len(kept) != 3 {
+		t.Fatalf("generic-poster batch kept %d cards, want 3", len(kept))
+	}
+	// Cross-page native rows: four claimants, all kept.
+	var rows []nativeDrama
+	for _, item := range append(posterBatch,
+		card("990024", "丁動漫", genericPoster)) {
+		rows = append(rows, nativeDrama{
+			ID: "hanxiaoquan:" + item.SourceID, Source: sourceHanxiaoquan,
+			SourceID: item.SourceID, Title: item.Title,
+			Cover: genericPoster, Category: "動漫", Episodes: 1,
+		})
+	}
+	if kept := dedupeHanxiaoquanNativeRows(rows); len(kept) != 4 {
+		t.Fatalf("generic-poster native batch kept %d rows, want 4", len(kept))
+	}
+	// Exactly two poster claimants: the twin still merges.
+	twinBatch := []Drama{
+		card("990025", "熱烈的告別", genericPoster),
+		card("990026", "炙熱的告別", genericPoster),
+	}
+	if kept := dedupeHanxiaoquanCards(twinBatch); len(kept) != 1 {
+		t.Fatalf("two-claimant poster twin kept %d cards, want 1", len(kept))
+	}
+	// A generic poster does not block the title signal: the
+	// same-title double import still collapses, the distinct
+	// third claimant stays.
+	titleBatch := []Drama{
+		card("990027", "甲動漫", genericPoster),
+		card("990028", "甲動漫", genericPoster),
+		card("990029", "乙動漫", genericPoster),
+	}
+	if kept := dedupeHanxiaoquanCards(titleBatch); len(kept) != 2 {
+		t.Fatalf("generic-poster title batch kept %d cards, want 2", len(kept))
+	}
+
+	// Fingerprints: three claimants of one proven fingerprint
+	// are generic boilerplate; exactly two still merge.
+	detail := Drama{
+		Intro: "這是一段被許多舊作品共用的制式簡介文字，" +
+			"內容足夠長到通過強身分門檻，卻不屬於任何一部特定作品。",
+		Tags: []string{"主演：甲演員/乙演員"},
+	}
+	for _, id := range []string{
+		"990031", "990032", "990033", "990034", "990035",
+	} {
+		rememberHanxiaoquanFingerprint(id, detail, 1)
+		defer hanxiaoquanDetailFingerprints.Delete(id)
+	}
+	fingerprintBatch := []Drama{
+		card("990031", "甲動漫", "https://img.example.com/a.jpg"),
+		card("990032", "乙動漫", "https://img.example.com/b.jpg"),
+		card("990033", "丙動漫", "https://img.example.com/c.jpg"),
+	}
+	if kept := dedupeHanxiaoquanCards(fingerprintBatch); len(kept) != 3 {
+		t.Fatalf("generic-fingerprint batch kept %d cards, want 3", len(kept))
+	}
+	fingerprintTwin := []Drama{
+		card("990034", "熱烈的告別", "https://img.example.com/d.jpg"),
+		card("990035", "炙熱的告別", "https://img.example.com/e.jpg"),
+	}
+	if kept := dedupeHanxiaoquanCards(fingerprintTwin); len(kept) != 1 {
+		t.Fatalf("two-claimant fingerprint twin kept %d cards, want 1",
+			len(kept))
 	}
 }

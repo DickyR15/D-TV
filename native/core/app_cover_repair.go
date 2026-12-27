@@ -24,6 +24,177 @@ type nativeCoverRepair struct {
 	address         string
 	err             error
 	retryAt         time.Time
+	// noPoster is a confirmed absent-poster verdict: the
+	// primary poster was a site placeholder / 404 / 410 /
+	// invalid / missing and the whole repair chain (provider
+	// detail plus external catalogues) found nothing, with no
+	// transient failure in the chain. cover binds the verdict
+	// to the exact primary address it judged ("" when the
+	// catalogue supplied no usable primary), so a later row
+	// carrying a different cover URL is never suppressed by it.
+	noPoster bool
+	cover    string
+}
+
+// errNativeCoverNoPoster is the fast sentinel a non-force load
+// returns while a confirmed no-poster verdict is in its
+// cooldown, instead of re-running the external repair chain.
+// The Dart widget matches 暫無可用海報 as a no-poster verdict:
+// title artwork at once, no automatic retry, no retry button.
+var errNativeCoverNoPoster = errors.New("暫無可用海報")
+
+const (
+	// Ordinary repair outcomes (success or transient failure)
+	// keep the short refresh window they always had.
+	nativeCoverRepairTransientCooldown = 5 * time.Minute
+	// A confirmed no-poster verdict holds for most of a day:
+	// the site placeholder and every external catalogue have
+	// already answered, and re-asking on every remount only
+	// delays the title artwork. A manual force load bypasses
+	// it, and a changed cover URL does not match it.
+	nativeCoverNoPosterCooldown = 18 * time.Hour
+	// Repair budgets. A primary poster already proven to be
+	// the site placeholder gets the short budget: the external
+	// chain is a long shot for an unreleased/placeholder title,
+	// and the card should settle on its title artwork quickly
+	// instead of holding the loading surface for the full
+	// chain. Every other primary keeps the full budget.
+	nativeCoverRepairBudgetDefault     = 22 * time.Second
+	nativeCoverRepairBudgetPlaceholder = 8 * time.Second
+)
+
+func nativeCoverRepairBudget(placeholderPrimary bool) time.Duration {
+	if placeholderPrimary {
+		return nativeCoverRepairBudgetPlaceholder
+	}
+	return nativeCoverRepairBudgetDefault
+}
+
+// nativeCoverRepairVerdict carries what load() already proved
+// about the primary poster into repair(), which otherwise only
+// sees its own provider/external failures and cannot tell a
+// confirmed absent poster from a transient primary failure
+// whose external search happened to miss.
+type nativeCoverRepairVerdict struct {
+	primaryErr  error
+	cover       string
+	placeholder bool
+}
+
+// nativeCoverPrimaryNoPoster reports primary-poster failures
+// that prove there is no poster at the catalogue address: the
+// site placeholder image, a retired URL (404/410), an invalid
+// image/URL, or no usable primary address at all. Transient
+// answers (timeout, 5xx, 401/403 hotlink denial, cooldown)
+// are not proof and keep the ordinary retry behaviour.
+func nativeCoverPrimaryNoPoster(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isPermanentMissingCover(err) ||
+		errors.Is(err, errNativeCoverInvalidImage) {
+		return true
+	}
+	message := err.Error()
+	for _, marker := range []string{
+		"佔位圖",
+		"片源尚未提供原始海報網址",
+		"海報網址無效",
+		"海報資料無效",
+		"暫無可用海報",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// nativeCoverRepairTransient reports repair-chain failures
+// that leave the verdict unconfirmed: a catalogue that timed
+// out, was rate-limited/blocked, or never initialised might
+// still hold the poster, so the long no-poster cooldown must
+// not lock it out. Plain catalogue misses are not transient.
+func nativeCoverRepairTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) ||
+		nativeCoverTransientError(err) {
+		return true
+	}
+	message := err.Error()
+	for _, marker := range []string{
+		"冷卻", "正在載入", "尚未初始化", "請稍後重試",
+		"context deadline", "Client.Timeout", "i/o timeout",
+		"connection refused", "connection reset", "no such host",
+		"TLS handshake", "unexpected EOF",
+		"HTTP 401", "HTTP 403", "HTTP 408", "HTTP 425",
+		"HTTP 429", "HTTP 500", "HTTP 501", "HTTP 502",
+		"HTTP 503", "HTTP 504",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// nativeCoverRepairCooldown decides the retry window for a
+// finished repair. Only a proven-absent primary whose repair
+// chain completed without a transient failure earns the long
+// no-poster cooldown; everything else keeps the short window.
+func nativeCoverRepairCooldown(
+	verdict nativeCoverRepairVerdict,
+	repairErr error,
+) (time.Duration, bool) {
+	if repairErr == nil ||
+		!nativeCoverPrimaryNoPoster(verdict.primaryErr) ||
+		nativeCoverRepairTransient(repairErr) {
+		return nativeCoverRepairTransientCooldown, false
+	}
+	return nativeCoverNoPosterCooldown, true
+}
+
+// noPosterCoverActive reports a live confirmed no-poster
+// verdict for this work bound to this exact primary address.
+// Strict poster sources never take part: their artwork is
+// re-derived per card and a saved verdict must not answer for
+// a fresh row (Jable is not strict and is unaffected in
+// normal operation, where its posters simply load).
+func (cache *nativeCoverCache) noPosterCoverActive(id, primaryAddress string) bool {
+	if nativeStrictPosterID(id) {
+		return false
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	repair := cache.repairs[id]
+	return repair != nil && repair.noPoster &&
+		!repair.retryAt.IsZero() &&
+		time.Now().Before(repair.retryAt) &&
+		repair.cover == strings.TrimSpace(primaryAddress)
+}
+
+// clearNoPosterVerdict drops a confirmed no-poster verdict
+// after a poster for the work actually loaded: the verdict
+// judged an earlier state of the primary address (e.g. an
+// invalid-image response a manual force retry then replaced
+// with a real image), and must not answer over the cached
+// image after a restart or its expiry.
+func (cache *nativeCoverCache) clearNoPosterVerdict(id string) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	repair := cache.repairs[id]
+	if repair == nil || !repair.noPoster {
+		return
+	}
+	repair.noPoster = false
+	repair.cover = ""
+	if repair.err == errNativeCoverNoPoster {
+		repair.err = nil
+	}
+	cache.persistCoverRepairsLocked()
 }
 
 // cachedCoverPath checks the on-disk cache without starting a network request.
@@ -114,6 +285,9 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 			preferredOfficialOverride = entry.overrideProvider
 		}
 	}
+	// Remember a placeholder primary before it is stripped
+	// below: it earns the repair chain the short budget.
+	placeholderCoverURL := providerCoverLooksLikePlaceholder(drama.Cover)
 	// A cached site logo / placeholder (123AV og:image) is not a
 	// poster: treat it as absent so the real catalog/detail artwork
 	// or repair wins, and never serve the logo from cache as cover.
@@ -280,6 +454,23 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 		}
 	}
 
+	// A live confirmed no-poster verdict for this exact primary
+	// address answers at once when nothing else could still
+	// produce a poster: no curated official artwork, no
+	// catalogue candidates and no saved fallback addresses.
+	// Cached verified images above still win, a manual force
+	// load bypasses the verdict, and any other shape falls
+	// through to the ordinary attempts plus the pre-repair
+	// check below.
+	if !requestedForce && !strictPoster &&
+		preferredOfficialAddress == "" &&
+		len(drama.CoverCandidates) == 0 &&
+		strings.TrimSpace(drama.FallbackCover) == "" &&
+		strings.TrimSpace(drama.ProviderFallbackCover) == "" &&
+		cache.noPosterCoverActive(drama.ID, primaryAddress) {
+		return "", errNativeCoverNoPoster
+	}
+
 	// Exact, independently verified official artwork retains override
 	// semantics, including over stale or hotlink-denial images already cached
 	// under the original source URL.
@@ -295,7 +486,11 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 
 	if primaryAddress != "" {
 		path, err := cache.loadAddress(ctx, drama, force)
-		if err == nil || ctx.Err() != nil {
+		if err == nil {
+			cache.clearNoPosterVerdict(drama.ID)
+			return path, nil
+		}
+		if ctx.Err() != nil {
 			return path, err
 		}
 		primaryErr = err
@@ -375,6 +570,23 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 		force = true
 	}
 
+	// Every address this row carries has now been tried. A live
+	// confirmed no-poster verdict for this exact primary
+	// address stops here instead of re-running the external
+	// repair chain — the mutated force flag above (a failed
+	// candidate/fallback attempt) must not bypass the verdict;
+	// only the caller's own force load may.
+	if !requestedForce && !strictPoster &&
+		cache.noPosterCoverActive(drama.ID, primaryAddress) {
+		return "", errors.Join(primaryErr, errNativeCoverNoPoster)
+	}
+	verdict := nativeCoverRepairVerdict{
+		primaryErr: primaryErr,
+		cover:      primaryAddress,
+		placeholder: placeholderCoverURL ||
+			strings.Contains(primaryErr.Error(), "佔位圖"),
+	}
+
 	// Refresh provider metadata only when no previously validated local poster
 	// can be reused. This still refreshes expired or unavailable fallback URLs.
 	// Strict sources re-derive repair every time: the repair
@@ -382,7 +594,7 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 	// category's derived address must not answer for the new
 	// catalog row. The derived image file itself still hits
 	// the address-keyed cover cache.
-	providerAddress, repairedExternal, repairErr := cache.repair(ctx, drama, force || strictPoster, !strictPoster)
+	providerAddress, repairedExternal, repairErr := cache.repairWithVerdict(ctx, drama, force || strictPoster, !strictPoster, verdict)
 	if providerAddress != "" && providerAddress != primaryAddress {
 		path, err := cache.loadAlternativeAddress(
 			ctx, drama, providerAddress,
@@ -411,7 +623,7 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 	}
 
 	if force && repairErr == nil {
-		providerAddress, repairedExternal, repairErr = cache.repair(ctx, drama, true, !strictPoster)
+		providerAddress, repairedExternal, repairErr = cache.repairWithVerdict(ctx, drama, true, !strictPoster, verdict)
 		if providerAddress != "" && providerAddress != primaryAddress {
 			path, err := cache.loadAlternativeAddress(
 				ctx, drama, providerAddress,
@@ -521,6 +733,12 @@ type nativeCoverRepairRecord struct {
 	Address         string    `json:"address,omitempty"`
 	RetryAt         time.Time `json:"retryAt"`
 	Failed          bool      `json:"failed,omitempty"`
+	// NoPoster/Cover persist a confirmed absent-poster
+	// verdict (see nativeCoverRepair) across restarts, bound
+	// to the primary address it judged. Older records simply
+	// lack the fields and restore as ordinary outcomes.
+	NoPoster bool   `json:"noPoster,omitempty"`
+	Cover    string `json:"cover,omitempty"`
 }
 
 // loadCoverRepairs restores verified fallback addresses (and the
@@ -598,6 +816,12 @@ func (cache *nativeCoverCache) loadCoverRepairs() {
 				valid = false
 			}
 		}
+		// The verdict cover is only a comparison string (it may
+		// be the invalid address the verdict judged), so it is
+		// length-bounded rather than URL-validated.
+		if len(record.Cover) > 2048 {
+			valid = false
+		}
 		if !valid {
 			continue
 		}
@@ -606,9 +830,15 @@ func (cache *nativeCoverCache) loadCoverRepairs() {
 			providerAddress: record.ProviderAddress,
 			address:         record.Address,
 			retryAt:         record.RetryAt,
+			noPoster:        record.NoPoster,
+			cover:           record.Cover,
 		}
 		if record.Failed && record.ProviderAddress == "" && record.Address == "" {
-			repair.err = errors.New("海報修復暫時失敗，請稍後重試")
+			if record.NoPoster {
+				repair.err = errNativeCoverNoPoster
+			} else {
+				repair.err = errors.New("海報修復暫時失敗，請稍後重試")
+			}
 		}
 		close(repair.done)
 		cache.repairs[id] = repair
@@ -642,6 +872,8 @@ func (cache *nativeCoverCache) persistCoverRepairsLocked() {
 			Address:         repair.address,
 			RetryAt:         repair.retryAt,
 			Failed:          repair.err != nil,
+			NoPoster:        repair.noPoster,
+			Cover:           repair.cover,
 		}
 	}
 	path := filepath.Join(cache.directory, nativeCoverRepairCacheFile)
@@ -1031,6 +1263,10 @@ func startNativeCoverExternalPosterLookup(
 }
 
 func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, force bool, searchExternal bool) (string, string, error) {
+	return cache.repairWithVerdict(ctx, drama, force, searchExternal, nativeCoverRepairVerdict{})
+}
+
+func (cache *nativeCoverCache) repairWithVerdict(ctx context.Context, drama nativeDrama, force bool, searchExternal bool, verdict nativeCoverRepairVerdict) (string, string, error) {
 	cache.mu.Lock()
 	if previous := cache.repairs[drama.ID]; previous != nil {
 		if previous.retryAt.IsZero() {
@@ -1042,7 +1278,12 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 				return previous.providerAddress, previous.address, previous.err
 			}
 		}
-		if !force && time.Now().Before(previous.retryAt) {
+		// A no-poster verdict only answers for the exact
+		// primary address it judged; a row that now carries a
+		// different cover URL re-runs the chain instead of
+		// inheriting the old verdict for its whole cooldown.
+		if !force && time.Now().Before(previous.retryAt) &&
+			!(previous.noPoster && verdict.cover != previous.cover) {
 			cache.mu.Unlock()
 			return previous.providerAddress, previous.address, previous.err
 		}
@@ -1071,7 +1312,12 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 		// queued titles could expire before their metadata lookup even began.
 		func() {
 			defer func() { <-cache.repairSlots }()
-			work, cancel := context.WithTimeout(ctx, 22*time.Second)
+			// A primary already proven to be the site
+			// placeholder gets the short budget so the card
+			// settles on its title artwork quickly; every
+			// other primary keeps the full chain budget.
+			work, cancel := context.WithTimeout(
+				ctx, nativeCoverRepairBudget(verdict.placeholder))
 			defer cancel()
 
 			// Resolve external poster metadata while the official provider
@@ -1166,9 +1412,21 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama nativeDrama, fo
 			err = errors.New("沒有找到可驗證的備用海報")
 		}
 	}
+	// Only a proven-absent primary whose chain completed
+	// without a transient failure becomes a long-lived
+	// no-poster verdict; a timed-out/blocked catalogue keeps
+	// the short window so a later load can still find it.
+	cooldown, noPoster := nativeCoverRepairCooldown(verdict, err)
+	if noPoster {
+		err = errors.Join(err, errNativeCoverNoPoster)
+	}
 	cache.mu.Lock()
 	call.providerAddress, call.address, call.err = providerAddress, externalAddress, err
-	call.retryAt = time.Now().Add(5 * time.Minute)
+	call.noPoster = noPoster
+	if noPoster {
+		call.cover = verdict.cover
+	}
+	call.retryAt = time.Now().Add(cooldown)
 	close(call.done)
 	cache.persistCoverRepairsLocked()
 	cache.mu.Unlock()

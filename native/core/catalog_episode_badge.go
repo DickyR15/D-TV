@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -196,13 +197,13 @@ func catalogCountBudgetFor(source string) time.Duration {
 
 // catalogCountWorkersFor bounds the backfill pool per source.
 // 愛看 cards state no count at all, so a full 36-card page is
-// 36 detail proofs (page + lines API each); 12 workers finish
-// the background tail sooner for the switch-back heal while
+// 24 detail proofs (page + lines API each); 6 workers bound
+// site concurrency (12-wide tails slowed the site itself) while
 // the per-item limit, negative cache and host backoff still
 // bound the load. Other sources keep the shared pool size.
 func catalogCountWorkersFor(source string) int {
 	if canonicalProviderSource(source) == sourceIkanBot {
-		return 12
+		return 6
 	}
 	return catalogCountWorkers
 }
@@ -449,6 +450,19 @@ func rememberDetailEpisodeCount(source, sourceID string, raw Drama, chapters []C
 
 func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Drama,
 	detailCount func(ctx context.Context, sourceID string) (int, error)) {
+	enrichCatalogEpisodeCountsBudget(ctx, source, items, detailCount,
+		catalogCountBudgetFor(source))
+}
+
+// enrichCatalogEpisodeCountsBudget is enrichCatalogEpisodeCounts
+// with an explicit foreground wait: catalog reads keep their
+// short per-source budget (the listing paints first), while the
+// catalogEpisodeCounts bridge action — fired after the WebView
+// grid already painted — waits bounded for completion so the
+// counts it returns can badge the cards on screen.
+func enrichCatalogEpisodeCountsBudget(ctx context.Context, source string, items []Drama,
+	detailCount func(ctx context.Context, sourceID string) (int, error),
+	foregroundBudget time.Duration) {
 	if skip, _ := ctx.Value(catalogCountSkipKey{}).(bool); skip {
 		return
 	}
@@ -563,7 +577,6 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 			persistProvenCatalogCounts(source)
 		}()
 	}
-	foregroundBudget := catalogCountBudgetFor(source)
 	if foregroundBudget <= 0 {
 		// Non-blocking source （愛看）: listing paints now, the
 		// tail proves counts into cache/persisted rows.
@@ -598,4 +611,159 @@ func enrichCatalogEpisodeCounts(ctx context.Context, source string, items []Dram
 	}
 	workCancel()
 	persistProvenCatalogCounts(source)
+}
+
+// catalogEpisodeCountsWait bounds the catalogEpisodeCounts bridge
+// action. The single-source ppnix grid is the WebView catalog,
+// which never runs the native catalog enrich: its cards state a
+// count only when the site poster carries the year/fraction
+// badge (live sample: 電視劇 15/24 and 電影 24/24 cards are
+// year-only), so Dart asks the core to prove the unknown TV
+// counts after first paint. Unlike a catalog read this call is
+// fire-and-forget behind an already-painted grid, so it waits
+// for completion (bounded) instead of the 1200ms foreground
+// budget; counts proven after the bound still land in the count
+// cache / persisted rows and heal the next catalog read.
+var catalogEpisodeCountsWait = 20 * time.Second
+
+var ppnixBoundStreamPattern = regexp.MustCompile(
+	`^https://(?:[^/]+\.)?ppnix\.com/info/m3u8/([0-9]{1,12})/[A-Za-z0-9][A-Za-z0-9._-]{0,31}\.m3u8$`)
+
+// ppnixDetailEpisodeCount proves one ppnix TV work's episode
+// count from its detail page. Only infoid-bound chapters count
+// (the inline player params resolve to
+// /info/m3u8/{infoid}/{param}.m3u8 and infoid must equal the
+// work id's numeric suffix): a spliced or generic-anchor detail
+// that cannot bind its chapters to this work proves nothing and
+// fails, so the count stays unknown instead of badging a
+// fabricated 共1集 or another work's total. The detail's stated
+// totals are cleared before counting — they tally every parsed
+// chapter, bound or not.
+func (d *Downloader) ppnixDetailEpisodeCount(ctx context.Context, sourceID string) (int, error) {
+	numeric := strings.TrimPrefix(sourceID, "tv/")
+	if numeric == sourceID || numeric == "" {
+		return 0, errors.New("ppnix 集數回填僅支援電視劇作品")
+	}
+	for _, digit := range numeric {
+		if digit < '0' || digit > '9' {
+			return 0, errors.New("ppnix 集數回填作品識別碼無效")
+		}
+	}
+	detail, chapters, err := d.fetchGeneralNewDetail(ctx, sourcePPNix, sourceID)
+	if err != nil {
+		return 0, err
+	}
+	var bound []Chapter
+	for _, chapter := range chapters {
+		for _, raw := range []string{chapter.PageURL, chapter.VideoURL} {
+			if match := ppnixBoundStreamPattern.FindStringSubmatch(
+				strings.TrimSpace(raw)); len(match) > 1 && match[1] == numeric {
+				bound = append(bound, chapter)
+				break
+			}
+		}
+	}
+	if len(bound) == 0 {
+		return 0, errors.New("ppnix 詳情沒有綁定此作品的集數")
+	}
+	detail.TotalEpisode, detail.EpisodeCount, detail.Episodes = 0, 0, 0
+	detail.TotalEpisodeSnake, detail.EpisodeCountSnake = nil, nil
+	detail.ChapterCount, detail.ChapterCountSnake, detail.Total = nil, nil, nil
+	if count := detailChapterEpisodeCount(detail, bound); count > 0 {
+		return count, nil
+	}
+	return 0, errors.New("ppnix 詳情沒有可辨識的集數")
+}
+
+// catalogEpisodeCounts proves episode counts for ppnix TV works
+// named by core id (tv/<id>), for the WebView catalog's first
+// paint. Movie ids are proven one work by their category and
+// are never fetched; invalid ids are skipped, duplicates
+// collapse, and one call covers at most catalogCountMaxPerPage
+// works. The enrich machinery supplies the worker pool, count
+// cache, in-flight marks and negative cache, so a work another
+// read is already proving is waited on (bounded) rather than
+// fetched twice, and a recently failed detail is not retried.
+// Unknown counts are simply absent from the result — never
+// fabricated.
+func (d *Downloader) catalogEpisodeCounts(ctx context.Context, source string, ids []string) map[string]int {
+	counts := map[string]int{}
+	if canonicalProviderSource(source) != sourcePPNix {
+		return counts
+	}
+	seen := map[string]bool{}
+	var items []Drama
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if seen[id] || !strings.HasPrefix(id, "tv/") ||
+			!validGeneralNewID(sourcePPNix, id) {
+			continue
+		}
+		seen[id] = true
+		items = append(items, Drama{
+			Source: sourcePPNix, SourceID: id, CategoryName: "電視劇",
+		})
+		if len(items) >= catalogCountMaxPerPage {
+			break
+		}
+	}
+	if len(items) == 0 {
+		return counts
+	}
+	deadline := time.Now().Add(catalogEpisodeCountsWait)
+	enrichCatalogEpisodeCountsBudget(ctx, sourcePPNix, items,
+		func(itemCtx context.Context, sourceID string) (int, error) {
+			return d.ppnixDetailEpisodeCount(itemCtx, sourceID)
+		}, time.Until(deadline))
+	collect := func() {
+		for _, item := range items {
+			if counts[item.SourceID] > 0 {
+				continue
+			}
+			if count := dramaNumericEpisodeCount(item); count > 0 {
+				counts[item.SourceID] = count
+			} else if count := cachedCatalogEpisodeCount(
+				sourcePPNix, item.SourceID); count > 0 {
+				counts[item.SourceID] = count
+			}
+		}
+	}
+	collect()
+	// Works another read's background tail is still proving were
+	// skipped by enrich's in-flight marks; wait bounded for
+	// those to land in the count cache. A work that leaves
+	// in-flight without a cached count failed (negative cache)
+	// and stops being waited on.
+	for len(counts) < len(items) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 || ctx.Err() != nil {
+			break
+		}
+		waiting := false
+		for _, item := range items {
+			if counts[item.SourceID] > 0 {
+				continue
+			}
+			if _, running := catalogCountInFlight.Load(
+				catalogCountKey(sourcePPNix, item.SourceID)); running {
+				waiting = true
+				break
+			}
+		}
+		if !waiting {
+			break
+		}
+		sleep := 100 * time.Millisecond
+		if remaining < sleep {
+			sleep = remaining
+		}
+		select {
+		case <-time.After(sleep):
+		case <-ctx.Done():
+			collect()
+			return counts
+		}
+		collect()
+	}
+	return counts
 }

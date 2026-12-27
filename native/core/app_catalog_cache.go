@@ -773,8 +773,42 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 						items = append(items, item)
 					}
 				}
-				result.Page = max(1, state.Page)
-				if source != sourceHongguo && state.Page > 1 {
+				previousBeyondFresh := false
+				for _, item := range previous {
+					if !fresh[item.ID] {
+						previousBeyondFresh = true
+						break
+					}
+				}
+				if source == sourceHongguo {
+					result.Page = max(1, state.Page)
+				} else if state.Page > 1 && !state.HasMore && result.HasMore && !previousBeyondFresh {
+					// Stored terminal state contradicts the fresh
+					// page-1 pager: a pre-fix dedupe-collapsed
+					// page 2 persisted Page=2/HasMore=false for
+					// 韓小圈韓國動漫， and every page-1 refresh
+					// then overwrote the fresh pager's
+					// HasMore=true with that terminal state, so
+					// the UI never requested page 2 again (Chen
+					// device 51969048544/+1686, still failing
+					// +1687). The fresh pager wins and
+					// pagination restarts from page 1, healing
+					// the poisoned state. The reverse
+					// A legitimately exhausted catalog also has
+					// Page>1/HasMore=false with a fresh page-1
+					// HasMore=true, but its stored rows include
+					// works beyond page 1; the poisoned state
+					// holds only page-1 rows because the
+					// collapsed page never landed. Heal only
+					// the latter. The reverse
+					// disagreement (stored HasMore=true, fresh
+					// page 1 reports none) keeps the inherited
+					// deep state: several providers cannot
+					// prove a next page from page 1 alone, and
+					// source updates walk from the stored page.
+					result.Page = 1
+				} else if state.Page > 1 {
+					result.Page = state.Page
 					result.HasMore = state.HasMore
 				}
 			}

@@ -6,6 +6,8 @@ import 'package:hgtv/cover_decoder.dart';
 import 'package:hgtv/models.dart';
 import 'package:hgtv/widgets.dart';
 
+import 'fixtures.dart';
+
 Widget _host(Drama drama) => MaterialApp(
   home: Scaffold(
     body: Center(
@@ -17,6 +19,48 @@ Widget _host(Drama drama) => MaterialApp(
     ),
   ),
 );
+
+/// Records every cover request (and its force flag) and fails
+/// with the queued error messages, repeating the last one.
+class _CoverRepository extends FixtureRepository {
+  _CoverRepository(this.errors);
+  final List<String> errors;
+  final forces = <bool>[];
+  var coverCachedCalls = 0;
+
+  @override
+  bool coverCached(Drama drama) {
+    coverCachedCalls++;
+    return false;
+  }
+
+  @override
+  Future<String> cover(Drama drama, {bool force = false}) async {
+    forces.add(force);
+    final index = forces.length - 1;
+    throw Exception(errors[index < errors.length ? index : errors.length - 1]);
+  }
+}
+
+Widget _coverHost(Drama drama, _CoverRepository repository) => MaterialApp(
+  home: Scaffold(
+    body: Center(
+      child: SizedBox(
+        width: 160,
+        height: 240,
+        child: DramaCover(drama: drama, repository: repository),
+      ),
+    ),
+  ),
+);
+
+/// Lets the zero-delay scheduler timer fire and the failed
+/// cover future land in the failure state.
+Future<void> _settleCover(WidgetTester tester) async {
+  await tester.pump(Duration.zero);
+  await tester.pump();
+  await tester.pump();
+}
 
 void main() {
   testWidgets('placeholder shows large title with category and year', (
@@ -162,5 +206,209 @@ void main() {
         DramaCoverPlaceholder.paletteFor(title).first,
     };
     expect(palettes.length, greaterThan(1));
+  });
+
+  test('no-poster classification matches native error strings', () {
+    for (final message in [
+      '站源未返回有效海報：努努影院海報為站方佔位圖\n沒有找到可驗證的備用海報',
+      '海報為站方佔位圖',
+      '海報伺服器回應 HTTP 404',
+      '海報伺服器回應 HTTP 410',
+      '片源尚未提供原始海報網址\n片源詳情沒有可用的備用海報',
+      '站源未返回有效海報：海報影像尺寸無效',
+      '海報網址無效',
+      '暫無可用海報',
+    ]) {
+      expect(
+        CachedCoverImage.isNoPosterCoverError(Exception(message)),
+        isTrue,
+        reason: message,
+      );
+    }
+    // Transient/cooldown primaries stay recoverable even when
+    // the repair chain's generic miss rides along in the
+    // joined error.
+    for (final message in [
+      '海報伺服器回應 HTTP 503\n沒有找到可驗證的備用海報',
+      '海報網址暫時冷卻，略過重複請求\n沒有找到可驗證的備用海報',
+      '海報伺服器回應 HTTP 403',
+      '海報暫不可用',
+      '合成劇集沒有遠端海報',
+      '沒有找到可驗證的備用海報',
+    ]) {
+      expect(
+        CachedCoverImage.isNoPosterCoverError(Exception(message)),
+        isFalse,
+        reason: message,
+      );
+    }
+    expect(CachedCoverImage.isNoPosterCoverError(null), isFalse);
+  });
+
+  testWidgets('no-poster settles on title card: no button, no retry', (
+    tester,
+  ) async {
+    const drama = Drama(
+      id: 'nunuyy:no-poster-1',
+      source: 'nunuyy',
+      title: '無海報作品一',
+      category: '電影',
+      cover: 'https://example.invalid/no-poster-1.jpg',
+    );
+    final repository = _CoverRepository([
+      '站源未返回有效海報：努努影院海報為站方佔位圖\n沒有找到可驗證的備用海報',
+    ]);
+    await tester.pumpWidget(_coverHost(drama, repository));
+    await _settleCover(tester);
+    expect(find.text('無海報作品一'), findsWidgets);
+    expect(
+      find.byKey(const ValueKey<String>('drama-cover-placeholder')),
+      findsWidgets,
+    );
+    expect(find.byTooltip('重試海報'), findsNothing);
+    expect(find.byType(IconButton), findsNothing);
+    expect(repository.forces, [false]);
+    // No automatic retry timer is pending: time passing must
+    // not re-enter the repository (and the repair chain).
+    await tester.pump(const Duration(seconds: 30));
+    await _settleCover(tester);
+    expect(repository.forces, [false]);
+    expect(find.byTooltip('重試海報'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('negative verdict remount paints title with no repo call', (
+    tester,
+  ) async {
+    const drama = Drama(
+      id: 'nunuyy:no-poster-2',
+      source: 'nunuyy',
+      title: '無海報作品二',
+      category: '電影',
+      cover: 'https://example.invalid/no-poster-2.jpg',
+    );
+    final first = _CoverRepository(['海報伺服器回應 HTTP 404']);
+    await tester.pumpWidget(_coverHost(drama, first));
+    await _settleCover(tester);
+    expect(first.forces, [false]);
+    expect(find.byTooltip('重試海報'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+
+    // Remount (scroll back / category switch: same id + cover
+    // URL, different category) hits the session verdict.
+    final second = _CoverRepository(['海報伺服器回應 HTTP 404']);
+    await tester.pumpWidget(
+      _coverHost(
+        const Drama(
+          id: 'nunuyy:no-poster-2',
+          source: 'nunuyy',
+          title: '無海報作品二',
+          category: '電視劇',
+          cover: 'https://example.invalid/no-poster-2.jpg',
+        ),
+        second,
+      ),
+    );
+    expect(find.text('無海報作品二'), findsWidgets);
+    expect(find.byTooltip('重試海報'), findsNothing);
+    await _settleCover(tester);
+    await tester.pump(const Duration(seconds: 30));
+    expect(second.forces, isEmpty);
+    expect(second.coverCachedCalls, 0);
+    await tester.pumpWidget(const SizedBox());
+
+    // A changed cover URL is a different verdict key and loads.
+    final third = _CoverRepository(['海報伺服器回應 HTTP 503']);
+    await tester.pumpWidget(
+      _coverHost(
+        const Drama(
+          id: 'nunuyy:no-poster-2',
+          source: 'nunuyy',
+          title: '無海報作品二',
+          category: '電視劇',
+          cover: 'https://example.invalid/no-poster-2-new.jpg',
+        ),
+        third,
+      ),
+    );
+    await _settleCover(tester);
+    expect(third.forces, [false]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('transient failure hides button during auto retries, '
+      'auto never forces, manual forces', (tester) async {
+    const drama = Drama(
+      id: 'nunuyy:transient-1',
+      source: 'nunuyy',
+      title: '暫時失敗作品',
+      category: '電影',
+      cover: 'https://example.invalid/transient-1.jpg',
+    );
+    final repository = _CoverRepository(['海報伺服器回應 HTTP 503']);
+    await tester.pumpWidget(_coverHost(drama, repository));
+    await _settleCover(tester);
+    // First failure: title card, automatic retry pending,
+    // no manual button yet.
+    expect(find.text('暫時失敗作品'), findsWidgets);
+    expect(find.byTooltip('重試海報'), findsNothing);
+    expect(repository.forces, [false]);
+
+    await tester.pump(const Duration(seconds: 2));
+    await _settleCover(tester);
+    expect(repository.forces, [false, false]);
+    expect(find.byTooltip('重試海報'), findsNothing);
+
+    await tester.pump(const Duration(seconds: 5));
+    await _settleCover(tester);
+    // Automatic retries exhausted: the manual button appears,
+    // excluded from focus traversal so TV D-pad skips it.
+    expect(repository.forces, [false, false, false]);
+    expect(find.byTooltip('重試海報'), findsOneWidget);
+    final focusAncestors = tester.widgetList<Focus>(
+      find.ancestor(of: find.byType(IconButton), matching: find.byType(Focus)),
+    );
+    expect(
+      focusAncestors.any(
+        (focus) =>
+            !focus.canRequestFocus &&
+            focus.skipTraversal &&
+            !focus.descendantsAreFocusable,
+      ),
+      isTrue,
+    );
+
+    await tester.tap(find.byType(IconButton));
+    await _settleCover(tester);
+    // Only the manual tap forces; its failure re-enters the
+    // automatic cycle with the button hidden again.
+    expect(repository.forces, [false, false, false, true]);
+    expect(find.byTooltip('重試海報'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('cooldown failure offers manual force button at once', (
+    tester,
+  ) async {
+    const drama = Drama(
+      id: 'nunuyy:cooldown-1',
+      source: 'nunuyy',
+      title: '冷卻作品',
+      category: '電影',
+      cover: 'https://example.invalid/cooldown-1.jpg',
+    );
+    final repository = _CoverRepository(['海報網址暫時冷卻，略過重複請求']);
+    await tester.pumpWidget(_coverHost(drama, repository));
+    await _settleCover(tester);
+    expect(repository.forces, [false]);
+    expect(find.byTooltip('重試海報'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 30));
+    await _settleCover(tester);
+    // No automatic retry against a cooldown.
+    expect(repository.forces, [false]);
+    await tester.tap(find.byType(IconButton));
+    await _settleCover(tester);
+    expect(repository.forces, [false, true]);
+    await tester.pumpWidget(const SizedBox());
   });
 }

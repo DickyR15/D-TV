@@ -178,6 +178,17 @@ abstract class AppRepository {
   /// API credential stays in the native core; Dart only sees display
   /// data. Failures must never block detail or playback.
   Future<CastResult> tmdbCast(Drama drama) async => CastResult.empty;
+
+  /// Episode counts proven from detail for catalog cards whose
+  /// site row states none (ppnix WebView catalog first paint:
+  /// TV cards are mostly year-only). Keys are core source ids
+  /// (tv/…); unknown counts are absent, never fabricated.
+  /// Empty by default so fixtures and older cores simply keep
+  /// the card's own badge.
+  Future<Map<String, int>> catalogEpisodeCounts(
+    String source,
+    List<String> sourceIds,
+  ) async => const {};
   Future<Drama> followCheck(Drama drama) async => (await detail(drama)).drama;
   Future<CatalogPage> recommendations(
     String genre, {
@@ -774,6 +785,35 @@ class NativeRepository extends AppRepository {
       // Cast is decorative metadata: any failure (including an older
       // native core without the action) hides the row, nothing else.
       return CastResult.empty;
+    }
+  }
+
+  @override
+  Future<Map<String, int>> catalogEpisodeCounts(
+    String source,
+    List<String> sourceIds,
+  ) async {
+    if (source != 'ppnix' || sourceIds.isEmpty) return const {};
+    try {
+      final result = await _call({
+        'action': 'catalogEpisodeCounts',
+        'source': source,
+        'episodeCountIds': sourceIds,
+      });
+      final raw = result['counts'];
+      if (raw is! Map) return const {};
+      return {
+        for (final entry in raw.entries)
+          if (entry.key is String &&
+              entry.value is num &&
+              (entry.value as num) > 0)
+            entry.key as String: (entry.value as num).toInt(),
+      };
+    } catch (_) {
+      // Badge backfill is decorative metadata: any failure
+      // (including an older native core without the action)
+      // keeps the cards' own badges, nothing else.
+      return const {};
     }
   }
 
@@ -1539,6 +1579,7 @@ class NativeRepository extends AppRepository {
       }
       if ({
         'catalog',
+        'catalogEpisodeCounts',
         'cached',
         'cachedPreview',
         'categories',

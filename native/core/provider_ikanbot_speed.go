@@ -20,8 +20,11 @@ import (
 // category switch (catalogCountsBlockFresh), a cached read
 // re-kicks the count heal, and the next page prefetches in
 // the background so load-more usually serves from cache.
-// Counts are still only ever proven by a detail fetch —
-// unknown stays unknown, never fabricated.
+// The limiter classes backfill separately from foreground
+// (network_limiter.go): a 24-card page's 48-request tail no
+// longer queues the next category listing or starves the
+// prefetch behind it. Counts are still only ever proven by
+// a detail fetch — unknown stays unknown, never fabricated.
 
 // kickIkanbotCountBackfill restarts episode-count proving for
 // a cached 愛看 catalog with still-unknown cards. Needed
@@ -67,10 +70,15 @@ func isIkanbotPrefetch(ctx context.Context) bool {
 }
 
 // scheduleIkanbotPrefetch fetches the next catalog page in the
-// background (single attempt, bounded, limiter-low-priority)
-// and saves it into the catalog cache, so the user's
-// load-more serves from cache instead of waiting on the
-// network. One prefetch at a time; a different page/category
+// background (single attempt, bounded) and saves it into the
+// catalog cache, so the user's load-more serves from cache
+// instead of waiting on the network. In the request limiter
+// it is a catalogPrefetchKey request: it acquires ahead of
+// the episode-count backfill tail (only a waiting foreground
+// request blocks it) and new backfill starts yield while it
+// runs — as ordinary background work it starved behind the
+// tail until its 20s context died and load-more always paid
+// the network fetch. One prefetch at a time; a different page/category
 // replaces it, and any foreground 愛看 catalog/search request
 // cancels it so it never delays a category switch behind the
 // per-source catalog lock.
@@ -90,6 +98,7 @@ func (engine *nativeEngine) scheduleIkanbotPrefetch(category string, nextPage in
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	ctx = context.WithValue(ctx, ikanbotPrefetchKey{}, true)
 	ctx = context.WithValue(ctx, backgroundCatalogKey{}, true)
+	ctx = context.WithValue(ctx, catalogPrefetchKey{}, true)
 	// One attempt, short per-request budget: a stalled
 	// prefetch must not hold the catalog lock; load-more
 	// simply falls back to its own foreground fetch.

@@ -183,6 +183,7 @@ type nativeInput struct {
 	StartMS                     int64                   `json:"startMs"`
 	Force                       bool                    `json:"force"`
 	CacheOnly                   bool                    `json:"cacheOnly"`
+	EpisodeCountIDs             []string                `json:"episodeCountIds"`
 	VerificationCookie          string                  `json:"verificationCookie"`
 	VerificationUserAgent       string                  `json:"verificationUserAgent"`
 }
@@ -809,6 +810,15 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "localPlayback":
 		plan, _, err := engine.downloads.localPlan(input.Drama.ID, input.Index)
 		return plan, err
+	case "catalogEpisodeCounts":
+		// First-paint episode badges for the ppnix WebView
+		// catalog (single-source ppnix never runs the native
+		// catalog enrich): prove unknown TV counts from detail,
+		// bounded wait behind the already-painted grid. Movie
+		// ids are proven one work and never fetched; unknown
+		// counts are absent, never fabricated.
+		return map[string]any{"counts": engine.downloader.catalogEpisodeCounts(
+			ctx, input.Source, input.EpisodeCountIDs)}, nil
 	case "catalog":
 		return engine.nativeCatalog(ctx, input)
 	case "cached":
@@ -1061,6 +1071,9 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	if source == sourceIkanBot && query == "" && page > 1 && !input.Force {
 		if cached := engine.nativeCached(cacheKey); cached.Fresh &&
 			cached.Page >= page && len(cached.Items) > 0 {
+			if cached.HasMore {
+				engine.scheduleIkanbotPrefetch(category, cached.Page+1)
+			}
 			return cached, nil
 		}
 	}

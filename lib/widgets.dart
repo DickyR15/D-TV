@@ -414,6 +414,36 @@ class CachedCoverImage extends StatefulWidget {
   /// 模糊封面：只模糊已載入的海報圖片本身；載入中底色、
   /// 無海報標題備援圖與重試按鈕維持清晰可操作。
   final bool blur;
+
+  /// Confirmed no-poster verdicts, matched on the error strings
+  /// the native core and the display-layer placeholder backstop
+  /// actually produce. The repair chain has already run by the
+  /// time one of these surfaces (provider detail plus external
+  /// catalogues all missed), so an automatic retry would only
+  /// re-run that whole chain and flash the title card between
+  /// attempts: settle on the title artwork immediately, with no
+  /// retry button. Generic repair-miss strings
+  /// （沒有找到可驗證的備用海報 and friends) are deliberately
+  /// absent: they ride along in the joined error even when the
+  /// primary poster failed transiently (CDN timeout/5xx/
+  /// cooldown), and classifying on them would turn a recoverable
+  /// poster into a permanent title card. The primary-poster
+  /// markers below are what distinguish the two.
+  static bool isNoPosterCoverError(Object? error) {
+    if (error == null) return false;
+    final message = error.toString();
+    final lower = message.toLowerCase();
+    return message.contains('佔位圖') ||
+        lower.contains('placeholder') ||
+        message.contains('HTTP 404') ||
+        message.contains('HTTP 410') ||
+        message.contains('片源尚未提供原始海報網址') ||
+        message.contains('站源未返回有效海報') ||
+        message.contains('海報網址無效') ||
+        message.contains('海報資料無效') ||
+        message.contains('暫無可用海報');
+  }
+
   @override
   State<CachedCoverImage> createState() => _CachedCoverImageState();
 }
@@ -498,6 +528,26 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   // placeholder via errorBuilder while the fresh future resolves.
   static final Map<String, String> _lastCoverPaths = {};
 
+  // Confirmed no-poster verdicts for this session, keyed by
+  // drama id + cover URL. A remount (scroll back into view,
+  // category/source switch) paints the title artwork at once
+  // instead of re-entering the scheduler and re-running the
+  // native repair chain for a poster already proven absent.
+  // A changed cover URL is a different key and loads normally;
+  // a manual retry or a metadata-driven retry clears the entry.
+  static final Set<String> _noPosterKeys = {};
+
+  String get _negativeKey =>
+      '${widget.drama.stableId}\u0000${widget.drama.cover.trim()}';
+
+  void _rememberNoPoster() {
+    _noPosterKeys.remove(_negativeKey);
+    _noPosterKeys.add(_negativeKey);
+    if (_noPosterKeys.length > 512) {
+      _noPosterKeys.remove(_noPosterKeys.first);
+    }
+  }
+
   // Keyed by work id (shared across categories) so switching
   // category keeps the already-resolved poster path instead of
   // repainting the placeholder. The audited restricted /
@@ -519,6 +569,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
   Timer? _delay;
   int _coverRevision = 0;
   bool _coverFailed = false;
+  bool _noPoster = false;
   bool _retryOnFailure = false;
   bool _retryQueued = false;
   String? _failedPath;
@@ -537,8 +588,22 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   void _request() {
     _cancelRequest();
+    if (_noPosterKeys.contains(_negativeKey)) {
+      // Proven no poster for this exact id + cover URL earlier
+      // this session: title artwork immediately, no scheduler
+      // slot and no repository call.
+      _coverFailed = true;
+      _noPoster = true;
+      _file = null;
+      return;
+    }
     if (widget.repository.coverCached(widget.drama)) {
-      _file = widget.repository.cover(widget.drama);
+      // ignore(): a fast failure (e.g. the native no-poster
+      // sentinel) can complete before FutureBuilder subscribes
+      // on the next frame; without a handler attached now it
+      // surfaces as an unhandled async error. FutureBuilder
+      // still receives the error.
+      _file = widget.repository.cover(widget.drama)..ignore();
       return;
     }
     _file = null;
@@ -554,9 +619,8 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   void _start() {
     final drama = widget.drama;
-    final file = CoverRequestScheduler.run(
-      () => widget.repository.cover(drama),
-    );
+    final file = CoverRequestScheduler.run(() => widget.repository.cover(drama))
+      ..ignore();
     setState(() {
       _file = file;
     });
@@ -580,10 +644,11 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         oldWidget.drama.cover != widget.drama.cover ||
         oldWidget.drama.coverDataKey != widget.drama.coverDataKey ||
         oldWidget.drama.source != widget.drama.source) {
-      _coverFailed = _retryOnFailure = false;
+      _coverFailed = _noPoster = _retryOnFailure = false;
       _failedPath = null;
       _autoRetries = 0;
       _autoRetryTimer?.cancel();
+      _autoRetryTimer = null;
       _coverRevision = widget.repository.catalogUpdates.coverRevision(_dramaId);
       _request();
     }
@@ -604,7 +669,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       _retryQueued = false;
       if (!mounted || !_retryOnFailure) return;
       _retryOnFailure = false;
-      _retry(_failedPath);
+      _retry(_failedPath, metadata: true);
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
@@ -617,8 +682,28 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     super.dispose();
   }
 
-  Future<void> _retry(String? path, {bool manual = false}) async {
-    if (manual) _autoRetries = 0;
+  // Only the manual button forces: force bypasses every native
+  // negative cache (failure cooldowns and the repair verdict),
+  // so an automatic retry must never use it — that is what
+  // re-ran the full repair chain three times for one absent
+  // poster. Automatic and metadata-driven retries go through
+  // the ordinary cached/cooldown path. A manual or
+  // metadata-driven retry also clears the session no-poster
+  // verdict for this id + cover URL; _coverFailed stays set
+  // until a poster actually lands, so the title artwork holds
+  // steady instead of flashing to the loading surface.
+  Future<void> _retry(
+    String? path, {
+    bool manual = false,
+    bool metadata = false,
+  }) async {
+    if (manual) {
+      _autoRetries = 0;
+      _noPoster = false;
+    }
+    if (manual || metadata) _noPosterKeys.remove(_negativeKey);
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = null;
     if (path != null) {
       await ResizeImage.resizeIfNeeded(
         440,
@@ -629,24 +714,25 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     if (mounted) {
       _cancelRequest();
       setState(() {
-        _coverFailed = _retryOnFailure = false;
+        _retryOnFailure = false;
         _failedPath = null;
         _file = widget.repository.cover(
           widget.repository.catalogUpdates.current(widget.drama),
-          force: true,
-        );
+          force: manual,
+        )..ignore();
       });
     }
   }
 
-  // A confirmed-missing poster (404/410) or a native cooldown answer
-  // cannot succeed on an immediate automatic retry; only transient
-  // failures auto-retry. The manual button (force) always remains.
+  // A confirmed no-poster verdict never auto-retries (see
+  // isNoPosterCoverError), and a native cooldown answer cannot
+  // succeed on an immediate automatic retry either; only
+  // transient failures auto-retry, and only the manual button
+  // (force) can cut through a cooldown.
   bool _autoRetryable(Object? error) {
+    if (CachedCoverImage.isNoPosterCoverError(error)) return false;
     final message = error?.toString() ?? '';
-    return !message.contains('HTTP 404') &&
-        !message.contains('HTTP 410') &&
-        !message.contains('冷卻');
+    return !message.contains('冷卻');
   }
 
   Widget _failed(String? path, [Object? error]) {
@@ -654,14 +740,29 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     _failedPath = path;
     // A failed cover (e.g. rejected as a site placeholder) must
     // not keep painting its remembered file while a retry loads:
-    // the loading state falls back to the neutral surface, and
     // the confirmed-failure state is the title artwork below
-    // (Chen 2026-12-26 white 努努影院 cards).
+    // (Chen 2026-12-26 white 努努影院 cards), held steady
+    // across retries instead of flashing to the loading surface.
     _lastCoverPaths.remove(_lastCoverKey);
+    final noPoster = CachedCoverImage.isNoPosterCoverError(error);
+    if (noPoster) {
+      // The whole repair chain already missed: settle on the
+      // title artwork now, remember the verdict for remounts,
+      // and offer no retry button — there is no poster to retry.
+      _noPoster = true;
+      _rememberNoPoster();
+      _autoRetryTimer?.cancel();
+      _autoRetryTimer = null;
+    } else if (error != null) {
+      _noPoster = false;
+    }
     if (_retryOnFailure) _queueRetry();
     // Transient CDN failures recover on their own: retry twice
     // automatically (2s, then 5s) before leaving the manual button.
-    if (_autoRetryable(error) && _autoRetries < 2 && _autoRetryTimer == null) {
+    if (!noPoster &&
+        _autoRetryable(error) &&
+        _autoRetries < 2 &&
+        _autoRetryTimer == null) {
       final delay = _autoRetries == 0
           ? const Duration(seconds: 2)
           : const Duration(seconds: 5);
@@ -672,29 +773,48 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         unawaited(_retry(_failedPath));
       });
     }
-    // Keep the placeholder (icon + title) visible and offer only a
-    // small retry affordance, instead of replacing the whole card
-    // with a bare refresh icon.
+    // The manual button appears only once automatic recovery is
+    // done trying: never for a confirmed no-poster verdict,
+    // never while an automatic/metadata retry is pending or
+    // running, and for a cooldown answer (which automatic retry
+    // cannot cut through) straight away.
+    final showRetryButton =
+        !noPoster &&
+        !_noPoster &&
+        !_retryOnFailure &&
+        _autoRetryTimer == null &&
+        (_autoRetries >= 2 || !_autoRetryable(error));
     final colors = Theme.of(context).colorScheme;
     return Stack(
       fit: StackFit.expand,
       children: [
         widget.placeholder,
-        Positioned(
-          right: 4,
-          top: 4,
-          child: IconButton(
-            tooltip: '重試海報',
-            onPressed: () => _retry(path, manual: true),
-            iconSize: 18,
-            padding: const EdgeInsets.all(6),
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-            style: IconButton.styleFrom(
-              backgroundColor: colors.surface.withValues(alpha: .72),
+        if (showRetryButton)
+          Positioned(
+            right: 4,
+            top: 4,
+            // Pointer/touch only: on TV the D-pad must move
+            // between cards, never land on this small button.
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              descendantsAreFocusable: false,
+              child: IconButton(
+                tooltip: '重試海報',
+                onPressed: () => _retry(path, manual: true),
+                iconSize: 18,
+                padding: const EdgeInsets.all(6),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                style: IconButton.styleFrom(
+                  backgroundColor: colors.surface.withValues(alpha: .72),
+                ),
+                icon: Icon(
+                  Icons.refresh_rounded,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
             ),
-            icon: Icon(Icons.refresh_rounded, color: colors.onSurfaceVariant),
           ),
-        ),
       ],
     );
   }
@@ -748,17 +868,34 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   @override
   Widget build(BuildContext context) => _file == null
-      ? _lastCoverOrPlaceholder()
+      // A session no-poster verdict (see _request) paints the
+      // title artwork immediately; a first load still paints
+      // the neutral surface so normal posters never flash it.
+      ? (_coverFailed ? widget.placeholder : _lastCoverOrPlaceholder())
       : FutureBuilder<String>(
           future: _file,
           builder: (context, snapshot) {
             if (snapshot.connectionState != ConnectionState.done) {
-              return _lastCoverOrPlaceholder();
+              // A retry after a failure holds the title artwork
+              // until the poster lands, instead of flashing
+              // title -> loading surface -> title.
+              return _coverFailed
+                  ? widget.placeholder
+                  : _lastCoverOrPlaceholder();
             }
             if (snapshot.hasError || !snapshot.hasData) {
               return _failed(null, snapshot.error);
             }
             final path = snapshot.data!;
+            // A landed poster clears every failure state,
+            // including a session no-poster verdict for this
+            // id + cover URL.
+            _coverFailed = false;
+            _noPoster = false;
+            _autoRetries = 0;
+            _autoRetryTimer?.cancel();
+            _autoRetryTimer = null;
+            _noPosterKeys.remove(_negativeKey);
             _lastCoverPaths.remove(_lastCoverKey);
             _lastCoverPaths[_lastCoverKey] = path;
             if (_lastCoverPaths.length > 512) {
