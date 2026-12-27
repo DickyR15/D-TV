@@ -114,6 +114,33 @@ type nativeCatalogState struct {
 	// proven later never reach the cards (Chen ppnix device
 	// 51960192617: 集數進詳情才顯示、切源回來又消失）.
 	CountsIncomplete bool `json:"countsIncomplete,omitempty"`
+	// PagerVerified: the terminal page (Page>1, HasMore=false)
+	// was landed by a build that merges its items into the
+	// catalog, so the terminal state is proven exhausted.
+	// States persisted by older builds carry no flag: a
+	// terminal Page=2 state from them is indistinguishable
+	// from the 韓小圈韓國動漫 poison (a dedupe-collapsed page 2
+	// persisted Page=2/HasMore=false while its works never
+	// landed), so it must revalidate against the fresh page-1
+	// pager instead of being served fresh / inherited.
+	PagerVerified bool `json:"pagerVerified,omitempty"`
+}
+
+// terminalPagerNeedsRevalidation reports a persisted terminal
+// pager that no current build proved: Page=2 is exactly the
+// collapsed-next-page shape, and serving it fresh for the
+// catalog TTL suppressed the page-1 fetch whose save would
+// heal it (Chen +1688: 韓國動漫 still showed no more works
+// on first open). Remote-listing sources replace their
+// listing on page 1 and never inherit a terminal pager, and
+// hongguo keeps its own cursor semantics; both are exempt.
+func terminalPagerNeedsRevalidation(key string, state nativeCatalogState) bool {
+	if state.Page != 2 || state.HasMore || state.PagerVerified {
+		return false
+	}
+	base, _, _ := strings.Cut(key, "|")
+	base = canonicalProviderSource(base)
+	return base != sourceHongguo && !nativeRemoteListingSource(base)
 }
 
 type nativeCatalogDisk struct {
@@ -328,6 +355,7 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 		// shows on return. Once every card is proven the same
 		// rows are fresh again without waiting out the TTL.
 		Fresh: len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < nativeCatalogTTL &&
+			!terminalPagerNeedsRevalidation(source, state) &&
 			!(catalogCountsBlockFresh(source) && catalogCountsIncomplete(source, items)),
 		Warning: state.Warning,
 	}
@@ -374,6 +402,7 @@ func (engine *nativeEngine) nativeCachedPreview(source string) nativeCatalogResu
 		HasMore: false,
 		Fresh: len(all) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() &&
 			age >= 0 && age < nativeCatalogTTL &&
+			!terminalPagerNeedsRevalidation(source, state) &&
 			!(catalogCountsBlockFresh(source) && state.CountsIncomplete),
 		Warning: state.Warning,
 	}
@@ -742,6 +771,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		result.HasMore = true
 		result.Fresh = false
 		state.HasMore = true
+		state.PagerVerified = false
 		state.Warning = result.Warning
 		state.CountsIncomplete = catalogCountsIncomplete(baseSource, result.Items)
 		engine.catalogStates[source] = state
@@ -752,6 +782,10 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		}
 		return err
 	}
+	// pagerVerified tracks whether the terminal state being
+	// saved was proven by a landed terminal page (or a fresh
+	// pager proving no next page); see nativeCatalogState.
+	pagerVerified := state.PagerVerified
 	var items []nativeDrama
 	if result.Page == 1 {
 		items = result.Items
@@ -768,21 +802,20 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 				for _, item := range items {
 					fresh[item.ID] = true
 				}
+				beyondFresh := 0
 				for _, item := range previous {
 					if !fresh[item.ID] {
 						items = append(items, item)
+						beyondFresh++
 					}
 				}
-				previousBeyondFresh := false
-				for _, item := range previous {
-					if !fresh[item.ID] {
-						previousBeyondFresh = true
-						break
-					}
-				}
+				freshHasMore := result.HasMore
 				if source == sourceHongguo {
 					result.Page = max(1, state.Page)
-				} else if state.Page > 1 && !state.HasMore && result.HasMore && !previousBeyondFresh {
+				} else if state.Page > 1 && !state.HasMore &&
+					!state.PagerVerified && freshHasMore &&
+					len(fresh) > 0 &&
+					(state.Page == 2 || beyondFresh < len(fresh)) {
 					// Stored terminal state contradicts the fresh
 					// page-1 pager: a pre-fix dedupe-collapsed
 					// page 2 persisted Page=2/HasMore=false for
@@ -791,25 +824,44 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 					// HasMore=true with that terminal state, so
 					// the UI never requested page 2 again (Chen
 					// device 51969048544/+1686, still failing
-					// +1687). The fresh pager wins and
-					// pagination restarts from page 1, healing
-					// the poisoned state. The reverse
-					// A legitimately exhausted catalog also has
-					// Page>1/HasMore=false with a fresh page-1
-					// HasMore=true, but its stored rows include
-					// works beyond page 1; the poisoned state
-					// holds only page-1 rows because the
-					// collapsed page never landed. Heal only
-					// the latter. The reverse
-					// disagreement (stored HasMore=true, fresh
-					// page 1 reports none) keeps the inherited
-					// deep state: several providers cannot
-					// prove a next page from page 1 alone, and
-					// source updates walk from the stored page.
+					// +1687/+1688). The +1688 heal required the
+					// stored catalog to hold only page-1 rows,
+					// but this accumulating catalog splices every
+					// previous row back in above, so one rotated-
+					// off or dedupe-dropped work beyond the fresh
+					// page blocked the heal forever and each
+					// refresh re-armed the poisoned state. An
+					// unverified terminal pager therefore loses
+					// to the fresh pager: pagination restarts
+					// from page 1 and load-more re-lands the
+					// missing page. The cost when the terminal
+					// state was legitimately exhausted is one
+					// redundant next-page fetch (Page=2), or a
+					// re-walk whose stored rows cannot account
+					// for the stored depth anyway (beyondFresh
+					// fewer than one fresh page). A verified
+					// terminal pager, and a deep unverified one
+					// whose beyond-page-1 rows do account for
+					// its depth, keep the inherited state below.
+					// The reverse disagreement (stored
+					// HasMore=true, fresh page 1 reports none)
+					// also keeps the inherited deep state:
+					// several providers cannot prove a next page
+					// from page 1 alone, and source updates walk
+					// from the stored page.
 					result.Page = 1
+					pagerVerified = false
 				} else if state.Page > 1 {
 					result.Page = state.Page
 					result.HasMore = state.HasMore
+					if !state.HasMore && !freshHasMore {
+						// The fresh pager itself proves there is
+						// no next page; the terminal state is
+						// verified even if an older build wrote it.
+						pagerVerified = true
+					}
+				} else {
+					pagerVerified = false
 				}
 			}
 			result.Items = items
@@ -818,6 +870,14 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		items = mergeNativeCatalog(previous, result.Items)
 		if result.Page < state.Page {
 			result.Page, result.HasMore = state.Page, state.HasMore
+		} else if !result.HasMore && len(result.Items) > 0 &&
+			result.Warning == "" {
+			// The terminal page landed its works in the merge
+			// above; this exhausted state is proven, unlike a
+			// pre-fix collapsed page that never landed.
+			pagerVerified = true
+		} else {
+			pagerVerified = false
 		}
 	}
 	bindNativeCovers(items)
@@ -833,8 +893,11 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	if result.Warning != "" {
 		result.Page = max(1, state.Page)
 		result.HasMore = true
+		pagerVerified = false
 	}
 	state.Page, state.HasMore = result.Page, result.HasMore
+	state.PagerVerified = pagerVerified &&
+		result.Page > 1 && !result.HasMore
 	state.Warning = result.Warning
 	// A backfill catalog with still-unknown counts is partial:
 	// saving it as fresh froze episodes=0 cards in the UI

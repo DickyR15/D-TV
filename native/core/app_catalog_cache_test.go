@@ -88,16 +88,23 @@ func TestSaveCatalogCachePageOnePaginationHeal(t *testing.T) {
 }
 
 // Device path for the 韓小圈韓國動漫 load-more failure (Chen
-// 51969048544/+1686, still failing on +1687): the persisted
-// catalogs.json carries the pre-fix poisoned state
-// hanxiaoquan|4 Page=2/HasMore=false. Restarting the engine
-// from that disk state and force-refreshing page 1 must heal
-// to Page=1/HasMore=true (the site pager proves /hxq/4-2.html
+// 51969048544/+1686, still failing on +1687/+1688): the
+// persisted catalogs.json carries the pre-fix poisoned state
+// hanxiaoquan|4 Page=2/HasMore=false, written recently
+// enough to still be inside the catalog TTL, and the stored
+// catalog holds one work beyond the fresh page 1 (a rotated-
+// off / dedupe-dropped card the accumulating splice keeps).
+// That extra row blocked the +1688 heal, and the fresh TTL
+// suppressed the page-1 fetch that would run it, so first
+// open in the new build must revalidate anyway: heal to
+// Page=1/HasMore=true (the site pager proves /hxq/4-2.html
 // exists), and load-more must then append page 2's four
-// distinct weak-metadata works for 33 merged rows. The cards
-// share one generic poster identity, so the batch-identity
-// guard is exercised on the same path: 29/4 distinct works
-// must not collapse on it.
+// distinct weak-metadata works. The cards share one generic
+// poster identity, so the batch-identity guard is exercised
+// on the same path: 29/4 distinct works must not collapse
+// on it. Once page 2 lands, the terminal state is verified:
+// a later page-1 refresh inherits it instead of resurrecting
+// a load-more button with nothing new behind it.
 func TestHanxiaoquanPoisonedCatalogStateHealsOnRestart(t *testing.T) {
 	const genericPoster = "https://img.example.com/upload/vod/generic-anime.jpg"
 	title := func(index int) string {
@@ -113,7 +120,7 @@ func TestHanxiaoquanPoisonedCatalogStateHealsOnRestart(t *testing.T) {
 		defer hanxiaoquanDetailFingerprints.Delete(id)
 	}
 
-	staleRows := make([]nativeDrama, 0, len(page1IDs))
+	staleRows := make([]nativeDrama, 0, len(page1IDs)+1)
 	for index, id := range page1IDs {
 		staleRows = append(staleRows, nativeDrama{
 			ID:     providerDramaID(sourceHanxiaoquan, id),
@@ -122,6 +129,14 @@ func TestHanxiaoquanPoisonedCatalogStateHealsOnRestart(t *testing.T) {
 			Category: "動漫", Episodes: 1,
 		})
 	}
+	// One accumulated work beyond the fresh page 1: the shape
+	// that blocked the +1688 heal on Chen's device.
+	staleRows = append(staleRows, nativeDrama{
+		ID:     providerDramaID(sourceHanxiaoquan, "987299"),
+		Source: sourceHanxiaoquan, SourceID: "987299",
+		Title: title(100), Cover: genericPoster,
+		Category: "動漫", Episodes: 1,
+	})
 	directory := t.TempDir()
 	disk := nativeCatalogDisk{
 		Version: 3, Epoch: nativeCatalogCacheEpoch,
@@ -130,7 +145,9 @@ func TestHanxiaoquanPoisonedCatalogStateHealsOnRestart(t *testing.T) {
 		},
 		States: map[string]nativeCatalogState{
 			"hanxiaoquan|4": {
-				UpdatedAt: time.Now().Add(-time.Hour),
+				// Inside the catalog TTL: first open in the
+				// new build must not serve this as fresh.
+				UpdatedAt: time.Now(),
 				Page:      2,
 				HasMore:   false,
 			},
@@ -215,8 +232,14 @@ func TestHanxiaoquanPoisonedCatalogStateHealsOnRestart(t *testing.T) {
 		return engine.catalogStates["hanxiaoquan|4"]
 	}
 
+	// The poisoned cache must not read as fresh inside its
+	// TTL, or the UI returns it without ever fetching page 1.
+	if cached := engine.nativeCached("hanxiaoquan|4"); cached.Fresh {
+		t.Fatal("poisoned terminal cache read as fresh inside TTL")
+	}
+	// First open, no force refresh: the category-switch path.
 	first, err := engine.nativeCatalog(context.Background(), nativeInput{
-		Source: sourceHanxiaoquan, Category: "4", Page: 1, Force: true,
+		Source: sourceHanxiaoquan, Category: "4", Page: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -225,8 +248,9 @@ func TestHanxiaoquanPoisonedCatalogStateHealsOnRestart(t *testing.T) {
 		t.Fatalf("healed page 1 = Page %d HasMore %v, want Page 1 HasMore true",
 			first.Page, first.HasMore)
 	}
-	if len(first.Items) != 29 || len(distinctIDs(first.Items)) != 29 {
-		t.Fatalf("healed page 1 = %d items / %d distinct, want 29/29",
+	// 29 fresh page-1 works plus the one accumulated extra.
+	if len(first.Items) != 30 || len(distinctIDs(first.Items)) != 30 {
+		t.Fatalf("healed page 1 = %d items / %d distinct, want 30/30",
 			len(first.Items), len(distinctIDs(first.Items)))
 	}
 	if state := persistedState(); state.Page != 1 || !state.HasMore {
@@ -246,7 +270,7 @@ func TestHanxiaoquanPoisonedCatalogStateHealsOnRestart(t *testing.T) {
 	}
 	// Load-more returns the four new works; the merged catalog
 	// (what the UI accumulates and the cache persists) holds
-	// all 33 distinct works.
+	// all 34 distinct works (29 page-1 + 1 extra + 4 page-2).
 	newIDs := distinctIDs(second.Items)
 	if len(second.Items) != 4 || len(newIDs) != 4 {
 		t.Fatalf("page 2 = %d items / %d distinct, want 4 new distinct",
@@ -264,49 +288,98 @@ func TestHanxiaoquanPoisonedCatalogStateHealsOnRestart(t *testing.T) {
 	}
 	cached := engine.nativeCached("hanxiaoquan|4")
 	merged := distinctIDs(cached.Items)
-	if len(cached.Items) != 33 || len(merged) != 33 ||
-		cached.Page != 2 || cached.HasMore {
-		t.Fatalf("merged catalog = %d items / %d distinct Page %d HasMore %v, want 33/33 Page 2 HasMore false",
-			len(cached.Items), len(merged), cached.Page, cached.HasMore)
+	if len(cached.Items) != 34 || len(merged) != 34 ||
+		cached.Page != 2 || cached.HasMore || !cached.Fresh {
+		t.Fatalf("merged catalog = %d items / %d distinct Page %d HasMore %v Fresh %v, want 34/34 Page 2 HasMore false Fresh true",
+			len(cached.Items), len(merged), cached.Page, cached.HasMore,
+			cached.Fresh)
 	}
 	for _, id := range page2IDs {
 		if !merged[id] {
 			t.Fatalf("page-2 work %s missing from merged catalog", id)
 		}
 	}
-	if state := persistedState(); state.Page != 2 || state.HasMore {
-		t.Fatalf("persisted state after page 2 = Page %d HasMore %v, want 2/false",
-			state.Page, state.HasMore)
+	if state := persistedState(); state.Page != 2 || state.HasMore ||
+		!state.PagerVerified {
+		t.Fatalf("persisted state after page 2 = Page %d HasMore %v verified %v, want 2/false/true",
+			state.Page, state.HasMore, state.PagerVerified)
+	}
+	// A later page-1 refresh inherits the verified terminal
+	// state: no load-more button resurrects with nothing new
+	// behind it, and no works are lost.
+	again, err := engine.nativeCatalog(context.Background(), nativeInput{
+		Source: sourceHanxiaoquan, Category: "4", Page: 1, Force: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Page != 2 || again.HasMore ||
+		len(distinctIDs(again.Items)) != 34 {
+		t.Fatalf("verified refresh = Page %d HasMore %v %d distinct, want 2/false/34",
+			again.Page, again.HasMore, len(distinctIDs(again.Items)))
 	}
 }
 
-// A catalog that legitimately walked to its last page also
-// stores Page>1/HasMore=false while a fresh page 1 reports
-// HasMore=true; its stored rows beyond page 1 prove the
-// terminal state is real and must be inherited, not healed.
+// A terminal pager a current build proved (PagerVerified)
+// is inherited on page-1 refresh even though the fresh pager
+// reports HasMore=true: the exhausted catalog must not
+// resurrect a load-more button with nothing new behind it.
+// An unverified deep terminal pager whose beyond-page-1 rows
+// account for its depth is likewise inherited, while one
+// whose rows cannot account for its depth (collapsed pages
+// never landed) heals back to page 1.
 func TestSaveCatalogCacheExhaustedCatalogNotHealed(t *testing.T) {
 	row := func(id string) nativeDrama {
 		return nativeDrama{ID: "hanxiaoquan:" + id, Source: "hanxiaoquan",
 			SourceID: id, Title: "作品" + id, Category: "動漫"}
 	}
-	engine := &nativeEngine{
-		directory: t.TempDir(),
-		catalogs: map[string][]nativeDrama{
-			"hanxiaoquan|4": {row("1"), row("2"), row("3")},
-		},
-		catalogStates: map[string]nativeCatalogState{
-			"hanxiaoquan|4": {UpdatedAt: time.Now().Add(-time.Hour),
-				Page: 2, HasMore: false},
-		},
+	tests := []struct {
+		name     string
+		stored   []nativeDrama
+		state    nativeCatalogState
+		wantPage int
+		wantMore bool
+	}{
+		{name: "verified terminal page 2 with extras inherited",
+			stored: []nativeDrama{row("1"), row("2"), row("3")},
+			state: nativeCatalogState{Page: 2, HasMore: false,
+				PagerVerified: true},
+			wantPage: 2, wantMore: false},
+		{name: "unverified deep terminal with accounting rows inherited",
+			stored:   []nativeDrama{row("1"), row("2"), row("3"), row("4")},
+			state:    nativeCatalogState{Page: 3, HasMore: false},
+			wantPage: 3, wantMore: false},
+		{name: "unverified deep terminal without accounting rows heals",
+			stored:   []nativeDrama{row("1"), row("2"), row("3")},
+			state:    nativeCatalogState{Page: 5, HasMore: false},
+			wantPage: 1, wantMore: true},
 	}
-	result := nativeCatalogResult{
-		Items: []nativeDrama{row("1"), row("2")}, Page: 1, HasMore: true,
-	}
-	if err := engine.saveCatalogCache("hanxiaoquan|4", &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Page != 2 || result.HasMore {
-		t.Fatalf("exhausted catalog = Page %d HasMore %v, want 2/false",
-			result.Page, result.HasMore)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			test.state.UpdatedAt = time.Now().Add(-time.Hour)
+			engine := &nativeEngine{
+				directory: t.TempDir(),
+				catalogs: map[string][]nativeDrama{
+					"hanxiaoquan|4": test.stored,
+				},
+				catalogStates: map[string]nativeCatalogState{
+					"hanxiaoquan|4": test.state,
+				},
+			}
+			result := nativeCatalogResult{
+				Items: []nativeDrama{row("1"), row("2")},
+				Page:  1, HasMore: true,
+			}
+			if err := engine.saveCatalogCache(
+				"hanxiaoquan|4", &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Page != test.wantPage ||
+				result.HasMore != test.wantMore {
+				t.Fatalf("page-1 save = Page %d HasMore %v, want %d/%v",
+					result.Page, result.HasMore,
+					test.wantPage, test.wantMore)
+			}
+		})
 	}
 }

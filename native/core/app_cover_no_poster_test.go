@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -139,5 +141,83 @@ func TestCoverNoPosterVerdictPersistsAndAnswersFast(t *testing.T) {
 	restarted.mu.Unlock()
 	if restarted.noPosterCoverActive("nunuyy:gone-1", cover) {
 		t.Fatal("expired verdict must not answer")
+	}
+}
+
+// Chen 2026-12-27: 努努影院《戀愛方程式》《諸神之戰3》
+// 《讓我來告訴你》have no official poster (806B placeholder,
+// year 2030 unreleased) — skip the official image entirely
+// and present the title poster directly on load, cold start
+// included. The registry is source + exact normalized title:
+// the cover URLs are ordinary per-work numeric paths, so no
+// URL pattern can identify them before a fetch.
+func TestKnownNoPosterWorkRegistry(t *testing.T) {
+	for _, drama := range []nativeDrama{
+		{ID: "nunuyy:dianying-1", Source: sourceNunuyy, Title: "戀愛方程式"},
+		{ID: "nunuyy:dianying-2", Source: sourceNunuyy, Title: "恋爱方程式"},
+		{ID: "nunuyy:dianying-3", Source: sourceNunuyy, Title: "諸神之戰3"},
+		{ID: "nunuyy:dianying-4", Source: sourceNunuyy, Title: "诸神之战3"},
+		{ID: "nunuyy:dianying-5", Source: sourceNunuyy, Title: "諸神之戰 ３"},
+		{ID: "nunuyy:dianying-6", Source: sourceNunuyy, Title: "讓我來告訴你"},
+		{ID: "nunuyy:dianying-7", Source: sourceNunuyy, Title: "让我来告诉你..."},
+		// Source recovered from the id when the row omits it,
+		// and the site-side original title still identifies
+		// the work after a title correction.
+		{ID: "nunuyy:dianying-8", Title: "諸神之戰3"},
+		{ID: "nunuyy:dianying-9", Source: sourceNunuyy,
+			Title: "Clash of the Titans 3", OriginalTitle: "诸神之战3"},
+	} {
+		if !nativeKnownNoPosterWork(drama) {
+			t.Fatalf("%+v must be a known no-poster work", drama)
+		}
+	}
+	for _, drama := range []nativeDrama{
+		// Same title on another source may carry a real
+		// poster (楓林網《諸神之戰3》does, of the first film).
+		{ID: "maple:1", Source: sourceMaple, Title: "諸神之戰3"},
+		{ID: "kkys:1", Source: sourceKKYS, Title: "讓我來告訴你"},
+		// Sequels/spinoffs and other nunuyy works fetch
+		// normally; exact title only.
+		{ID: "nunuyy:dianying-10", Source: sourceNunuyy, Title: "戀愛方程式外傳"},
+		{ID: "nunuyy:dianying-11", Source: sourceNunuyy, Title: "諸神之戰2"},
+		{ID: "nunuyy:dianying-12", Source: sourceNunuyy, Title: "凡人修仙傳"},
+		{ID: "nunuyy:dianying-13", Source: sourceNunuyy, Title: ""},
+	} {
+		if nativeKnownNoPosterWork(drama) {
+			t.Fatalf("%+v must not be a known no-poster work", drama)
+		}
+	}
+}
+
+// A known no-poster work answers load() with the sentinel
+// before any network or repair work — cold start, force
+// load, and rows carrying candidates/fallbacks included.
+func TestKnownNoPosterLoadAnswersWithoutFetch(t *testing.T) {
+	var calls atomic.Int32
+	downloader := &Downloader{client: &http.Client{
+		Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return nil, fmt.Errorf("known no-poster load must not fetch %s", request.URL)
+		}),
+	}}
+	cache := newNativeCoverCache(t.TempDir(), downloader)
+	drama := nativeDrama{
+		ID: "nunuyy:dianying-20308571", Source: sourceNunuyy,
+		Title: "诸神之战3", Category: "電影", OnlineDate: "2030",
+		Cover:           "https://www.nnyy.in/nnimg2/20308571.jpg",
+		CoverCandidates: []string{"https://www.nnyy.in/nnimg/20308571.jpg"},
+		FallbackCover:   "https://img.example.test/stale-fallback.jpg",
+	}
+	for _, force := range []bool{false, true} {
+		started := time.Now()
+		if _, err := cache.load(context.Background(), drama, force); !errors.Is(err, errNativeCoverNoPoster) {
+			t.Fatalf("load(force=%v) err = %v, want no-poster sentinel", force, err)
+		}
+		if elapsed := time.Since(started); elapsed > 2*time.Second {
+			t.Fatalf("load(force=%v) took %v, want immediate", force, elapsed)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("known no-poster load made %d network calls, want 0", calls.Load())
 	}
 }

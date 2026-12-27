@@ -1227,12 +1227,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// when the preference is 跟隨系統）, applies immediately through
   /// the store listener in main, and persists locally via
   /// [LocalStore.setThemeMode]. Settings keeps the three-way choice.
-  Widget _themeToggleButton() {
+  Widget _themeToggleButton({bool compact = false}) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return PressScale(
       child: IconButton(
         key: const ValueKey('home-theme-toggle'),
         tooltip: dark ? '切換淺色主題' : '切換深色主題',
+        constraints: compact
+            ? const BoxConstraints.tightFor(width: 38, height: 38)
+            : null,
         onPressed: () {
           _resetBackConfirmation();
           unawaited(
@@ -2841,6 +2844,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final compactBrandBar = television || (Platform.isAndroid && desktop);
         final wide = television || desktop;
         final wideControls = wide && constraints.maxWidth >= 840;
+        // Phone portrait (iOS included): the app bar carries the
+        // source switcher plus rankings / cover-blur / search /
+        // refresh / more / theme. At the default 48-wide buttons
+        // the branded title already overflowed a 390-wide phone,
+        // so the whole row compacts to 38 and the title logo
+        // shrinks to fit (see _sourceSwitcher). Landscape phones
+        // and every wide/TV layout keep the original sizes.
+        final compactPhoneBar =
+            formFactor == FormFactor.phone && constraints.maxWidth < 600;
+        final appBarButtonConstraints = compactPhoneBar
+            ? const BoxConstraints.tightFor(width: 38, height: 38)
+            : null;
         final compactTelevisionHeader =
             television && constraints.maxWidth < 700;
         final brandHeaderWidth =
@@ -3011,6 +3026,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   },
                   icon: const Icon(Icons.sync_rounded),
                 ),
+              // Narrow ranking tabs have no search field to sit
+              // left of; the toggle still belongs in the app bar
+              // (wide layouts show it left of the search field).
+              if (!wideControls && _isRankingTab)
+                CoverBlurToggle(
+                  store: widget.store,
+                  size: compactPhoneBar ? 38 : 48,
+                ),
               if (_isCatalogTab) ...[
                 if (!television &&
                     (!desktop || constraints.maxWidth < 840) &&
@@ -3019,12 +3042,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     key: const ValueKey('open-rankings'),
                     tooltip: '熱播榜單',
                     onPressed: _openRankings,
+                    constraints: appBarButtonConstraints,
                     icon: const Icon(Icons.leaderboard_outlined),
+                  ),
+                // 模糊封面快捷開關在搜尋圖示左邊，常駐顯示：
+                // 窄版面（iOS 手機含）不必先展開搜尋框才找得到。
+                // 展開後的搜尋列不再重複放一顆。
+                if (!wideControls)
+                  CoverBlurToggle(
+                    store: widget.store,
+                    size: compactPhoneBar ? 38 : 48,
                   ),
                 if (!wideControls)
                   IconButton(
                     key: const ValueKey('toggle-search'),
                     tooltip: _searchVisible ? '收起搜尋' : '搜尋',
+                    constraints: appBarButtonConstraints,
                     icon: Icon(
                       _searchVisible
                           ? Icons.search_off_rounded
@@ -3048,6 +3081,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 IconButton(
                   key: const ValueKey('home-refresh'),
                   tooltip: '重新整理',
+                  constraints: appBarButtonConstraints,
                   onPressed: () {
                     DiaryService.add(
                       '[Catalog] manual_refresh group=${_group.id} '
@@ -3062,84 +3096,97 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   },
                   icon: const Icon(Icons.refresh_rounded),
                 ),
-              PopupMenuButton<String>(
-                key: const ValueKey('home-more-menu'),
-                tooltip: '更多',
-                // Explicitly focus the user-management entry on first open.
-                initialValue: 'users',
-                requestFocus: true,
-                onOpened: _homePopupOpened,
-                onCanceled: _homePopupCanceled,
-                onSelected: (value) {
-                  _homePopupSelected();
-                  if (value == 'settings') {
-                    Navigator.push<bool>(
-                          context,
-                          MaterialPageRoute<bool>(
-                            builder: (_) => SettingsScreen(
-                              repository: widget.repository,
-                              store: widget.store,
+              // PopupMenuButton.constraints sizes the menu, not
+              // the button, so compact phone bars wrap it instead.
+              SizedBox(
+                width: compactPhoneBar ? 38 : null,
+                height: compactPhoneBar ? 38 : null,
+                child: PopupMenuButton<String>(
+                  key: const ValueKey('home-more-menu'),
+                  tooltip: '更多',
+                  padding: compactPhoneBar
+                      ? const EdgeInsets.all(7)
+                      : const EdgeInsets.all(8),
+                  // Explicitly focus the user-management entry on first open.
+                  initialValue: 'users',
+                  requestFocus: true,
+                  onOpened: _homePopupOpened,
+                  onCanceled: _homePopupCanceled,
+                  onSelected: (value) {
+                    _homePopupSelected();
+                    if (value == 'settings') {
+                      Navigator.push<bool>(
+                            context,
+                            MaterialPageRoute<bool>(
+                              builder: (_) => SettingsScreen(
+                                repository: widget.repository,
+                                store: widget.store,
+                              ),
                             ),
-                          ),
-                        )
-                        .then<void>((cacheCleared) {
-                          if (cacheCleared == true &&
-                              mounted &&
-                              _isCatalogTab &&
-                              !_showRecommendations) {
-                            unawaited(_load(force: true));
-                            unawaited(_loadCategories(force: true));
+                          )
+                          .then<void>((cacheCleared) {
+                            if (cacheCleared == true &&
+                                mounted &&
+                                _isCatalogTab &&
+                                !_showRecommendations) {
+                              unawaited(_load(force: true));
+                              unawaited(_loadCategories(force: true));
+                            }
+                          })
+                          .whenComplete(
+                            () => _resetBackConfirmation(
+                              ignoreTrailingBack: true,
+                            ),
+                          );
+                    } else if (value == 'users') {
+                      Navigator.push<void>(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => ProfilesScreen(store: widget.store),
+                        ),
+                      ).whenComplete(
+                        () => _resetBackConfirmation(ignoreTrailingBack: true),
+                      );
+                    } else if (value == 'display') {
+                      _chooseDisplayMode();
+                    } else if (value == 'about') {
+                      unawaited(_showAboutDtv());
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: 'users',
+                      child: Focus(
+                        key: const ValueKey('home-more-users-focus'),
+                        focusNode: _homePopupUsersFocus,
+                        onKeyEvent: (node, event) {
+                          final key = event.logicalKey;
+                          if (event is KeyDownEvent &&
+                              (key == LogicalKeyboardKey.select ||
+                                  key == LogicalKeyboardKey.enter ||
+                                  key == LogicalKeyboardKey.numpadEnter ||
+                                  key == LogicalKeyboardKey.space)) {
+                            Navigator.of(context).pop('users');
+                            return KeyEventResult.handled;
                           }
-                        })
-                        .whenComplete(
-                          () =>
-                              _resetBackConfirmation(ignoreTrailingBack: true),
-                        );
-                  } else if (value == 'users') {
-                    Navigator.push<void>(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => ProfilesScreen(store: widget.store),
+                          return KeyEventResult.ignored;
+                        },
+                        child: const Text('使用者管理'),
                       ),
-                    ).whenComplete(
-                      () => _resetBackConfirmation(ignoreTrailingBack: true),
-                    );
-                  } else if (value == 'display') {
-                    _chooseDisplayMode();
-                  } else if (value == 'about') {
-                    unawaited(_showAboutDtv());
-                  }
-                },
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: 'users',
-                    child: Focus(
-                      key: const ValueKey('home-more-users-focus'),
-                      focusNode: _homePopupUsersFocus,
-                      onKeyEvent: (node, event) {
-                        final key = event.logicalKey;
-                        if (event is KeyDownEvent &&
-                            (key == LogicalKeyboardKey.select ||
-                                key == LogicalKeyboardKey.enter ||
-                                key == LogicalKeyboardKey.numpadEnter ||
-                                key == LogicalKeyboardKey.space)) {
-                          Navigator.of(context).pop('users');
-                          return KeyEventResult.handled;
-                        }
-                        return KeyEventResult.ignored;
-                      },
-                      child: const Text('使用者管理'),
                     ),
-                  ),
-                  const PopupMenuItem(value: 'settings', child: Text('設定與備份')),
-                  const PopupMenuItem(value: 'display', child: Text('介面模式')),
-                  const PopupMenuItem(
-                    value: 'about',
-                    child: Text('關於$appName'),
-                  ),
-                ],
+                    const PopupMenuItem(
+                      value: 'settings',
+                      child: Text('設定與備份'),
+                    ),
+                    const PopupMenuItem(value: 'display', child: Text('介面模式')),
+                    const PopupMenuItem(
+                      value: 'about',
+                      child: Text('關於$appName'),
+                    ),
+                  ],
+                ),
               ),
-              _themeToggleButton(),
+              _themeToggleButton(compact: compactPhoneBar),
               const SizedBox(width: 8),
             ],
           ),
@@ -3313,27 +3360,48 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ensureVisibleOnFocus: false,
         onPressed: canSwitch || canManage ? _openSourceSwitcher : null,
         child: branded
+            // Phone title: the logo shrinks to whatever the app
+            // bar leaves after its action buttons (which now
+            // include the cover-blur toggle), reserving room for
+            // the source name and expand icon, instead of
+            // overflowing on narrow phones.
             ? SizedBox(
                 height: 48,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _brandLogo(width: 126, height: 46),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        currentName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final available = constraints.maxWidth;
+                    final showName = available >= 110;
+                    final logoWidth = showName
+                        ? (available - 52).clamp(64.0, 126.0).toDouble()
+                        : available.clamp(0.0, 126.0).toDouble();
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _brandLogo(
+                          width: logoWidth,
+                          height: (logoWidth * 46 / 126)
+                              .clamp(24.0, 46.0)
+                              .toDouble(),
                         ),
-                      ),
-                    ),
-                    if (canSwitch || canManage)
-                      const Icon(Icons.expand_more_rounded),
-                  ],
+                        if (showName) ...[
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              currentName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (canSwitch || canManage)
+                            const Icon(Icons.expand_more_rounded, size: 20),
+                        ],
+                      ],
+                    );
+                  },
                 ),
               )
             : iconOnly
@@ -3550,6 +3618,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // Cover-blur toggle, search field and phone-scan button, each
       // followed by an 8-wide gap.
       actionsWidth += 48.0 + 8.0 + searchFieldWidth + 8.0 + 120.0 + 8.0;
+    }
+    if (!wideControls && (_isCatalogTab || _isRankingTab)) {
+      actionsWidth += 48.0; // cover-blur toggle left of search
     }
     if (_tab == 1) actionsWidth += 48.0; //收藏同步
     if (_isCatalogTab) {
@@ -4015,28 +4086,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           // above the current source's catalog (Chen 2026-12-24).
           if (_verificationQueue?.currentId == verificationSourceId)
             _verificationQueueBar(verificationSourceId),
+          // 模糊封面開關常駐頂欄搜尋圖示左邊，搜尋列不重複放。
           if (_searchVisible && !television)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-              child: Row(
-                children: [
-                  // 模糊封面開關在搜尋框左邊（窄版面同寬版面）。
-                  CoverBlurToggle(store: widget.store),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: SearchInput(
-                      key: ValueKey('search-${_group.id}'),
-                      controller: _search,
-                      focusNode: _desktopSearchFocus,
-                      autofocus: true,
-                      suggestions: _suggestionsClosure,
-                      onChanged: _searchChanged,
-                      onCancel: () =>
-                          unawaited(widget.repository.cancelSuggestions()),
-                      onSearch: _submitSearch,
-                    ),
-                  ),
-                ],
+              child: SearchInput(
+                key: ValueKey('search-${_group.id}'),
+                controller: _search,
+                focusNode: _desktopSearchFocus,
+                autofocus: true,
+                suggestions: _suggestionsClosure,
+                onChanged: _searchChanged,
+                onCancel: () =>
+                    unawaited(widget.repository.cancelSuggestions()),
+                onSearch: _submitSearch,
               ),
             ),
           Expanded(
@@ -4065,28 +4128,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         formFactor == FormFactor.pad || formFactor == FormFactor.window;
     return Column(
       children: [
+        // 模糊封面開關常駐頂欄搜尋圖示左邊，搜尋列不重複放。
         if (_searchVisible && !television)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-            child: Row(
-              children: [
-                // 模糊封面開關在搜尋框左邊（窄版面同寬版面）。
-                CoverBlurToggle(store: widget.store),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: SearchInput(
-                    key: ValueKey('search-${_group.id}'),
-                    controller: _search,
-                    focusNode: _desktopSearchFocus,
-                    autofocus: true,
-                    suggestions: _suggestionsClosure,
-                    onChanged: _searchChanged,
-                    onCancel: () =>
-                        unawaited(widget.repository.cancelSuggestions()),
-                    onSearch: _submitSearch,
-                  ),
-                ),
-              ],
+            child: SearchInput(
+              key: ValueKey('search-${_group.id}'),
+              controller: _search,
+              focusNode: _desktopSearchFocus,
+              autofocus: true,
+              suggestions: _suggestionsClosure,
+              onChanged: _searchChanged,
+              onCancel: () => unawaited(widget.repository.cancelSuggestions()),
+              onSearch: _submitSearch,
             ),
           ),
         if (television && _searchResultsOnCurrentTab)

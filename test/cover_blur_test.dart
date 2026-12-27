@@ -303,4 +303,103 @@ void main() {
     await tester.pump();
     expect(store.blurRestrictedCovers, isTrue);
   });
+
+  // iOS phone (and any narrow layout): the eye toggle must be a
+  // visible shortcut in the app bar, left of the search icon,
+  // without first expanding the search field. Opening search must
+  // not duplicate it.
+  for (final size in const [Size(428, 926), Size(390, 844), Size(375, 667)]) {
+    testWidgets('手機窄版面 ${size.width.toInt()} 寬搜尋圖示左邊有模糊封面開關', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppLayout(
+            television: false,
+            formFactor: FormFactor.phone,
+            child: HomeScreen(repository: FixtureRepository(), store: store),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final toggle = find.byKey(const ValueKey('toggle-cover-blur'));
+      final search = find.byKey(const ValueKey('toggle-search'));
+      expect(toggle, findsOneWidget);
+      expect(search, findsOneWidget);
+      expect(
+        tester.getTopLeft(toggle).dx,
+        lessThan(tester.getTopLeft(search).dx),
+      );
+      expect(tester.takeException(), isNull);
+      expect(store.blurRestrictedCovers, isFalse);
+
+      await tester.tap(toggle);
+      await tester.pump();
+      await tester.pump();
+      expect(store.blurRestrictedCovers, isTrue);
+      expect(find.byTooltip('顯示封面'), findsOneWidget);
+
+      // Expanding the search field keeps exactly one toggle.
+      await tester.tap(search);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const ValueKey('toggle-cover-blur')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+  }
+
+  // Narrow TV opens on a ranking tab (no search field) and a
+  // narrow pad on the catalog; the toggle must be in the app
+  // bar on both (TV: a focusable RemoteTarget), not only on
+  // wide layouts.
+  for (final (factor, size) in const [
+    (FormFactor.television, Size(800, 600)),
+    (FormFactor.pad, Size(744, 1133)),
+  ]) {
+    testWidgets('窄版面 ${factor.name} 榜單頁頂欄有模糊封面開關', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final store = testStore(await SharedPreferences.getInstance());
+      addTearDown(store.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppLayout(
+            television: factor == FormFactor.television,
+            formFactor: factor,
+            child: HomeScreen(repository: FixtureRepository(), store: store),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final toggle = find.byKey(const ValueKey('toggle-cover-blur'));
+      expect(toggle, findsOneWidget);
+      if (factor == FormFactor.television) {
+        expect(tester.widget<RemoteTarget>(toggle).label, '模糊封面');
+      }
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(toggle);
+      await tester.pump();
+      await tester.pump();
+      expect(store.blurRestrictedCovers, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+  }
 }

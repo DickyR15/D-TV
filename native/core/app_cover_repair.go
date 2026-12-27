@@ -176,6 +176,80 @@ func (cache *nativeCoverCache) noPosterCoverActive(id, primaryAddress string) bo
 		repair.cover == strings.TrimSpace(primaryAddress)
 }
 
+// nativeKnownNoPosterWork reports works proven to have no
+// poster anywhere, known before any fetch (Chen 2026-12-27):
+// 努努影院《戀愛方程式》《諸神之戰3》《讓我來告訴你》are
+// unreleased (site year 2030), the site serves only its 806B
+// placeholder icon on both the catalog /nnimg2/ and detail
+// /nnimg/ paths, and provider detail plus every external
+// catalogue (incl. cross-source exact-title) already missed.
+// Chen directed skipping the official image entirely and
+// presenting the title poster directly on load, cold start
+// included, instead of the title card arriving only after
+// the placeholder fetch + repair chain.
+//
+// Identification is source + exact normalized title because
+// nothing else can identify them before a fetch: their cover
+// URLs are ordinary per-work numeric paths with no
+// placeholder marker — the placeholder is only recognizable
+// from its bytes (nativeNunuyyPlaceholderPoster), and
+// fetching those bytes is exactly the slow path being
+// skipped. A generic placeholder-URL rule must NOT skip the
+// fetch: for other works a placeholder/logo catalog URL is
+// what the detail/external repair chain exists to replace
+// with a real poster. The generic fast paths remain the
+// persisted 18h verdict above and the Dart session verdict
+// set; this registry is only for works already proven
+// posterless end to end. Mirrors
+// CachedCoverImage.isKnownNoPosterWork in lib/widgets.dart,
+// which paints the title artwork on the first frame without
+// mounting the cover image at all. If a real poster ever
+// appears, removing the title here (and in Dart) is the way
+// back; there is deliberately no retry button and even a
+// force load answers with the sentinel.
+func nativeKnownNoPosterWork(drama nativeDrama) bool {
+	source := canonicalProviderSource(drama.Source)
+	if source == "" {
+		source = sourceFromDramaID(drama.ID)
+	}
+	if source != sourceNunuyy {
+		return false
+	}
+	for _, title := range []string{drama.Title, drama.OriginalTitle} {
+		switch nativeNormalizeKnownNoPosterTitle(title) {
+		case "戀愛方程式", "諸神之戰3", "讓我來告訴你":
+			return true
+		}
+	}
+	return false
+}
+
+// nativeNormalizeKnownNoPosterTitle folds exactly the
+// characters in the registered titles (the site serves
+// simplified titles, the app displays traditional) and drops
+// spacing/punctuation/fullwidth-digit variation. Anything
+// else must match exactly, so a sequel or spinoff
+// （戀愛方程式外傳） never matches.
+func nativeNormalizeKnownNoPosterTitle(value string) string {
+	fold := map[rune]rune{
+		'恋': '戀', '爱': '愛', '诸': '諸', '战': '戰',
+		'让': '讓', '来': '來', '诉': '訴', '３': '3',
+	}
+	var normalized strings.Builder
+	for _, character := range strings.TrimSpace(value) {
+		if folded, ok := fold[character]; ok {
+			character = folded
+		}
+		switch character {
+		case ' ', '\t', '\n', '\r', '　', '.', '。', '．', '…',
+			'·', '・', '-', '—', '_':
+			continue
+		}
+		normalized.WriteRune(character)
+	}
+	return normalized.String()
+}
+
 // clearNoPosterVerdict drops a confirmed no-poster verdict
 // after a poster for the work actually loaded: the verdict
 // judged an earlier state of the primary address (e.g. an
@@ -273,6 +347,18 @@ func (cache *nativeCoverCache) cachedAlternativeCoverPath(
 // load keeps a strict source-preference order:
 // catalogue poster -> provider detail poster -> external poster.
 func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, force bool) (string, error) {
+	// Known no-poster works (see nativeKnownNoPosterWork)
+	// answer with the sentinel before any cached-image,
+	// network or repair work — even on a force load, and
+	// even if an earlier build cached a fallback for them:
+	// the title artwork is the final poster, and a stale
+	// wrong-work fallback must never resurface over it. The
+	// Dart card normally never calls here for these works;
+	// this keeps every other caller (player poster blur,
+	// format fallbacks) equally fetch-free.
+	if nativeKnownNoPosterWork(drama) {
+		return "", errNativeCoverNoPoster
+	}
 	requestedForce := force
 	// Curated official artwork is an exact-record external override. Resolve its
 	// address without I/O now; check its local cache alongside other verified

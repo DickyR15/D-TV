@@ -411,4 +411,131 @@ void main() {
     expect(repository.forces, [false, true]);
     await tester.pumpWidget(const SizedBox());
   });
+
+  test('known no-poster registry is source + exact title', () {
+    // Chen 2026-12-27: 努努影院 three unreleased titles have
+    // no official poster; skip the image entirely. The site
+    // serves simplified titles, the app displays traditional.
+    for (final drama in const [
+      Drama(id: 'nunuyy:1', source: 'nunuyy', title: '戀愛方程式'),
+      Drama(id: 'nunuyy:2', source: 'nunuyy', title: '恋爱方程式'),
+      Drama(id: 'nunuyy:3', source: 'nunuyy', title: '諸神之戰3'),
+      Drama(id: 'nunuyy:4', source: 'nunuyy', title: '诸神之战3'),
+      Drama(id: 'nunuyy:5', source: 'nunuyy', title: '諸神之戰 ３'),
+      Drama(id: 'nunuyy:6', source: 'nunuyy', title: '讓我來告訴你'),
+      Drama(id: 'nunuyy:7', source: 'nunuyy', title: '让我来告诉你...'),
+      Drama(
+        id: 'nunuyy:8',
+        source: 'nunuyy',
+        title: 'Clash of the Titans 3',
+        originalTitle: '诸神之战3',
+      ),
+    ]) {
+      expect(
+        CachedCoverImage.isKnownNoPosterWork(drama),
+        isTrue,
+        reason: drama.title,
+      );
+    }
+    for (final drama in const [
+      // Same title elsewhere may carry a real poster.
+      Drama(id: 'maple:1', source: 'maple', title: '諸神之戰3'),
+      Drama(id: 'kkys:1', source: 'kkys', title: '讓我來告訴你'),
+      // Exact title only: sequels/spinoffs fetch normally.
+      Drama(id: 'nunuyy:9', source: 'nunuyy', title: '戀愛方程式外傳'),
+      Drama(id: 'nunuyy:10', source: 'nunuyy', title: '諸神之戰2'),
+      Drama(id: 'nunuyy:11', source: 'nunuyy', title: '凡人修仙傳'),
+    ]) {
+      expect(
+        CachedCoverImage.isKnownNoPosterWork(drama),
+        isFalse,
+        reason: drama.title,
+      );
+    }
+  });
+
+  testWidgets('known no-poster titles: title card first frame, zero fetch', (
+    tester,
+  ) async {
+    // Simplified site titles, per-work numeric cover URLs
+    // with candidates — the cold-start catalog shape. The
+    // same DramaCover backs the detail page, so this covers
+    // detail too.
+    const dramas = [
+      Drama(
+        id: 'nunuyy:dianying-love',
+        source: 'nunuyy',
+        title: '恋爱方程式',
+        category: '電影',
+        onlineDate: '2030',
+        cover: 'https://www.nnyy.in/nnimg2/101.jpg',
+        coverCandidates: ['https://www.nnyy.in/nnimg/101.jpg'],
+      ),
+      Drama(
+        id: 'nunuyy:dianying-gods3',
+        source: 'nunuyy',
+        title: '诸神之战3',
+        category: '電影',
+        onlineDate: '2030',
+        cover: 'https://www.nnyy.in/nnimg2/102.jpg',
+        coverCandidates: ['https://www.nnyy.in/nnimg/102.jpg'],
+      ),
+      Drama(
+        id: 'nunuyy:dianying-tell',
+        source: 'nunuyy',
+        title: '让我来告诉你',
+        category: '電影',
+        onlineDate: '2030',
+        cover: 'https://www.nnyy.in/nnimg2/103.jpg',
+        coverCandidates: ['https://www.nnyy.in/nnimg/103.jpg'],
+      ),
+    ];
+    // Substrings stable with or without OpenCC loaded (the
+    // test fallback map leaves 诸 unconverted; the app
+    // displays 諸神之戰3).
+    const displayTitles = ['方程式', '神之戰3', '我來'];
+    for (var index = 0; index < dramas.length; index++) {
+      final repository = _CoverRepository(['海報伺服器回應 HTTP 503']);
+      await tester.pumpWidget(_coverHost(dramas[index], repository));
+      // First frame, before any timer/future settles: the
+      // title artwork is already the poster — no loading
+      // surface to flash from, no retry button.
+      expect(find.textContaining(displayTitles[index]), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('drama-cover-placeholder')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('drama-cover-loading')),
+        findsNothing,
+      );
+      expect(find.byType(CachedCoverImage), findsNothing);
+      expect(find.byTooltip('重試海報'), findsNothing);
+      expect(find.byType(IconButton), findsNothing);
+      expect(repository.forces, isEmpty);
+      expect(repository.coverCachedCalls, 0);
+      // Time passing never starts a fetch or repair either.
+      await tester.pump(const Duration(seconds: 30));
+      await _settleCover(tester);
+      expect(find.textContaining(displayTitles[index]), findsOneWidget);
+      expect(repository.forces, isEmpty);
+      expect(repository.coverCachedCalls, 0);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('nunuyy spinoff title still fetches its poster', (tester) async {
+    const drama = Drama(
+      id: 'nunuyy:dianying-love-spinoff',
+      source: 'nunuyy',
+      title: '戀愛方程式外傳',
+      category: '電影',
+      cover: 'https://example.invalid/love-spinoff.jpg',
+    );
+    final repository = _CoverRepository(['海報伺服器回應 HTTP 503']);
+    await tester.pumpWidget(_coverHost(drama, repository));
+    await _settleCover(tester);
+    expect(repository.forces, [false]);
+    await tester.pumpWidget(const SizedBox());
+  });
 }

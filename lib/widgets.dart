@@ -54,8 +54,13 @@ class CoverBlurScope extends InheritedWidget {
 /// 「顯示封面」。狀態存 LocalStore，每位使用者各自記住。
 /// TV 用 RemoteTarget，遙控器方向鍵可聚焦、OK 切換。
 class CoverBlurToggle extends StatelessWidget {
-  const CoverBlurToggle({super.key, required this.store});
+  const CoverBlurToggle({super.key, required this.store, this.size = 48});
   final LocalStore store;
+
+  /// Outer diameter. The phone app bar passes a smaller size so the
+  /// toggle fits left of the search icon alongside the other
+  /// compact app-bar buttons; wide/TV layouts keep 48.
+  final double size;
 
   @override
   Widget build(BuildContext context) {
@@ -76,8 +81,8 @@ class CoverBlurToggle extends StatelessWidget {
         radius: 24,
         borderWidth: 2,
         child: Container(
-          width: 48,
-          height: 48,
+          width: size,
+          height: size,
           decoration: BoxDecoration(
             color: Theme.of(context).colorScheme.surfaceContainerHigh,
             shape: BoxShape.circle,
@@ -91,9 +96,11 @@ class CoverBlurToggle extends StatelessWidget {
       tooltip: label,
       onPressed: toggle,
       icon: icon,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints.tightFor(width: size, height: size),
       style: IconButton.styleFrom(
         backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-        fixedSize: const Size(48, 48),
+        fixedSize: Size(size, size),
         shape: const CircleBorder(),
       ),
     );
@@ -191,13 +198,21 @@ class DramaCover extends StatelessWidget {
     // 與重試按鈕不模糊（不是站方海報）。
     final blurCover =
         CoverBlurScope.of(context) && SourceSite.coverBlurApplies(drama.source);
+    // Known no-poster works (Chen 2026-12-27: 努努影院 three
+    // unreleased titles with only the site placeholder) paint
+    // the title artwork on the first frame: no CachedCoverImage
+    // is mounted at all, so there is no loading surface, no
+    // cover fetch/repair, no flash and no retry button. This
+    // covers catalog, detail, favorites/history and every
+    // other DramaCover surface at once.
+    final knownNoPoster = CachedCoverImage.isKnownNoPosterWork(drama);
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: Stack(
         fit: StackFit.expand,
         children: [
           placeholder,
-          if (!imagesDisabled && drama.stableId.isNotEmpty)
+          if (!imagesDisabled && !knownNoPoster && drama.stableId.isNotEmpty)
             CachedCoverImage(
               key: ValueKey('${drama.stableId}\u0000${drama.cover}'),
               drama: drama,
@@ -429,6 +444,68 @@ class CachedCoverImage extends StatefulWidget {
   /// cooldown), and classifying on them would turn a recoverable
   /// poster into a permanent title card. The primary-poster
   /// markers below are what distinguish the two.
+  /// Works proven to have no poster anywhere, known before any
+  /// fetch (Chen 2026-12-27): 努努影院《戀愛方程式》《諸神之戰3》
+  /// 《讓我來告訴你》are unreleased (site year 2030), the site
+  /// serves only its 806B placeholder icon, and detail plus
+  /// every external catalogue already missed — Chen directed
+  /// skipping the official image entirely and presenting the
+  /// title poster directly on load, cold start included.
+  ///
+  /// Identification is source + exact normalized title because
+  /// nothing else can identify them before a fetch: their
+  /// cover URLs are ordinary per-work numeric paths
+  /// (`/nnimg2/<id>.jpg`, detail `/nnimg/<id>.jpg`) with no
+  /// placeholder marker — the placeholder is only recognizable
+  /// from its bytes, and fetching those bytes (then running
+  /// the repair chain) is exactly the slow path being skipped.
+  /// A generic placeholder-URL rule must NOT skip the fetch:
+  /// for other works a placeholder/logo catalog URL is what
+  /// the detail/external repair chain exists to replace with a
+  /// real poster. The generic fast paths remain the session
+  /// verdict set below and the native persisted 18h verdict;
+  /// this registry is only for works already proven posterless
+  /// end to end. Mirrors nativeKnownNoPosterWork in the Go
+  /// core, which answers the same works with the no-poster
+  /// sentinel before any network/repair work. If a real poster
+  /// ever appears, removing the title here (and in Go) is the
+  /// way back; there is deliberately no retry button.
+  static bool isKnownNoPosterWork(Drama drama) {
+    if (drama.source != 'nunuyy') return false;
+    return _knownNoPosterTitles.contains(_normalizeKnownTitle(drama.title)) ||
+        _knownNoPosterTitles.contains(
+          _normalizeKnownTitle(drama.originalTitle),
+        );
+  }
+
+  static const _knownNoPosterTitles = {'戀愛方程式', '諸神之戰3', '讓我來告訴你'};
+
+  /// Exact-title normalization for the registry above: the site
+  /// serves simplified titles （诸神之战3) while the app displays
+  /// traditional, and spacing/punctuation/fullwidth digits vary
+  /// by surface. Only the characters in the registered titles
+  /// are folded; anything else must match exactly, so a sequel
+  /// or spinoff （戀愛方程式外傳） never matches.
+  static String _normalizeKnownTitle(String value) {
+    const fold = {
+      '恋': '戀',
+      '爱': '愛',
+      '诸': '諸',
+      '战': '戰',
+      '让': '讓',
+      '来': '來',
+      '诉': '訴',
+      '３': '3',
+    };
+    final buffer = StringBuffer();
+    for (final character in uiTraditional(value).split('')) {
+      final folded = fold[character] ?? character;
+      if (RegExp(r'[\s.。．…·・\-—_]').hasMatch(folded)) continue;
+      buffer.write(folded);
+    }
+    return buffer.toString();
+  }
+
   static bool isNoPosterCoverError(Object? error) {
     if (error == null) return false;
     final message = error.toString();
@@ -588,6 +665,18 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
 
   void _request() {
     _cancelRequest();
+    if (CachedCoverImage.isKnownNoPosterWork(widget.drama)) {
+      // Proven posterless before any fetch (see
+      // isKnownNoPosterWork): title artwork on the first
+      // frame, no scheduler slot, no repository call, no
+      // retry button. DramaCover normally does not mount this
+      // widget at all for such works; this keeps a direct
+      // CachedCoverImage mount equally fetch-free.
+      _coverFailed = true;
+      _noPoster = true;
+      _file = null;
+      return;
+    }
     if (_noPosterKeys.contains(_negativeKey)) {
       // Proven no poster for this exact id + cover URL earlier
       // this session: title artwork immediately, no scheduler
@@ -643,7 +732,12 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         oldWidget.drama.stableId != widget.drama.stableId ||
         oldWidget.drama.cover != widget.drama.cover ||
         oldWidget.drama.coverDataKey != widget.drama.coverDataKey ||
-        oldWidget.drama.source != widget.drama.source) {
+        oldWidget.drama.source != widget.drama.source ||
+        // A title correction flipping known-no-poster status
+        // must settle/fetch accordingly even when id and cover
+        // URL are unchanged.
+        CachedCoverImage.isKnownNoPosterWork(oldWidget.drama) !=
+            CachedCoverImage.isKnownNoPosterWork(widget.drama)) {
       _coverFailed = _noPoster = _retryOnFailure = false;
       _failedPath = null;
       _autoRetries = 0;
@@ -658,6 +752,9 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     final revision = widget.repository.catalogUpdates.coverRevision(_dramaId);
     if (revision == _coverRevision) return;
     _coverRevision = revision;
+    // A metadata update must not resurrect a fetch for a
+    // known no-poster work; its title artwork is final.
+    if (CachedCoverImage.isKnownNoPosterWork(widget.drama)) return;
     _retryOnFailure = true;
     if (_coverFailed) _queueRetry();
   }
@@ -697,6 +794,10 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     bool manual = false,
     bool metadata = false,
   }) async {
+    // Known no-poster works never fetch, not even on a manual
+    // or metadata-driven retry (no button is offered for them;
+    // this is the belt-and-braces guard).
+    if (CachedCoverImage.isKnownNoPosterWork(widget.drama)) return;
     if (manual) {
       _autoRetries = 0;
       _noPoster = false;
