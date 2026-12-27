@@ -107,6 +107,40 @@ type nativeCatalogState struct {
 	Page      int       `json:"page"`
 	HasMore   bool      `json:"hasMore"`
 	Warning   string    `json:"warning,omitempty"`
+	// CountsIncomplete: a backfill source's catalog still has
+	// cards with no proven episode count (background tail
+	// running or detail attempts failing). It is a partial
+	// result and must not be served/reused as fresh, or counts
+	// proven later never reach the cards (Chen ppnix device
+	// 51960192617: 集數進詳情才顯示、切源回來又消失）.
+	CountsIncomplete bool `json:"countsIncomplete,omitempty"`
+	// PagerVerified: the terminal page (Page>1, HasMore=false)
+	// was landed by a build that merges its items into the
+	// catalog, so the terminal state is proven exhausted.
+	// States persisted by older builds carry no flag: a
+	// terminal Page=2 state from them is indistinguishable
+	// from the 韓小圈韓國動漫 poison (a dedupe-collapsed page 2
+	// persisted Page=2/HasMore=false while its works never
+	// landed), so it must revalidate against the fresh page-1
+	// pager instead of being served fresh / inherited.
+	PagerVerified bool `json:"pagerVerified,omitempty"`
+}
+
+// terminalPagerNeedsRevalidation reports a persisted terminal
+// pager that no current build proved: Page=2 is exactly the
+// collapsed-next-page shape, and serving it fresh for the
+// catalog TTL suppressed the page-1 fetch whose save would
+// heal it (Chen +1688: 韓國動漫 still showed no more works
+// on first open). Remote-listing sources replace their
+// listing on page 1 and never inherit a terminal pager, and
+// hongguo keeps its own cursor semantics; both are exempt.
+func terminalPagerNeedsRevalidation(key string, state nativeCatalogState) bool {
+	if state.Page != 2 || state.HasMore || state.PagerVerified {
+		return false
+	}
+	base, _, _ := strings.Cut(key, "|")
+	base = canonicalProviderSource(base)
+	return base != sourceHongguo && !nativeRemoteListingSource(base)
 }
 
 type nativeCatalogDisk struct {
@@ -280,6 +314,21 @@ func migrateNativeDrama(drama nativeDrama) nativeDrama {
 	if drama.Source == sourceDuoduo && (drama.Category == "影視" || drama.Category == "影视") {
 		drama.Category = ""
 	}
+	// Cached rows froze the pre-badge-fix pair (episodes>0 with a
+	// masking 4k/完結/VIP badge, or episodes=0 with the count
+	// only inside the badge text); re-resolve on load so an
+	// upgrade self-heals without dropping posters.
+	if drama.Episodes <= 0 {
+		if count := cachedCatalogEpisodeCount(drama.Source, drama.SourceID); count > 0 {
+			drama.Episodes = count
+			drama.EpisodesVerified = true
+		}
+	}
+	drama.Episodes, drama.Badge = resolveCatalogEpisodeBadge(
+		drama.Source, drama.Category, "", drama.Badge, drama.Episodes)
+	// Cached rows froze the site alias title （訊號2）; known /
+	// detail-proven corrections heal on load.
+	applyTitleCorrection(&drama)
 	drama.MetadataSchema = 1
 	return drama
 }
@@ -287,16 +336,27 @@ func migrateNativeDrama(drama nativeDrama) nativeDrama {
 func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	source = canonicalProviderSource(source)
 	engine.mu.Lock()
-	defer engine.mu.Unlock()
 	items := append([]nativeDrama{}, engine.catalogs[source]...)
 	for index := range items {
 		items[index].Cover = repairLegacyCoverURL(items[index])
 	}
+	// Rows frozen with episodes=0 by an older build or a partial
+	// backfill heal from counts proven this session (detail
+	// visits / backfill) instead of waiting out the catalog TTL.
+	applyCatalogCountCache(items)
 	state, found := engine.catalogStates[source]
 	age := time.Since(state.UpdatedAt)
 	result := nativeCatalogResult{
 		Items: items, Page: max(1, state.Page), HasMore: !found || state.HasMore,
-		Fresh:   len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < nativeCatalogTTL,
+		// Still-unknown counts (after healing from proven ones
+		// above) keep the catalog not-fresh: the caller re-reads
+		// instead of reusing this partial listing, so a count
+		// proven by the background tail or an opened detail
+		// shows on return. Once every card is proven the same
+		// rows are fresh again without waiting out the TTL.
+		Fresh: len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < nativeCatalogTTL &&
+			!terminalPagerNeedsRevalidation(source, state) &&
+			!(catalogCountsBlockFresh(source) && catalogCountsIncomplete(source, items)),
 		Warning: state.Warning,
 	}
 	if engine.catalogSaveError != nil {
@@ -304,6 +364,13 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 		result.saveError = engine.catalogSaveError
 		result.Fresh, result.HasMore = false, true
 	}
+	engine.mu.Unlock()
+	// 愛看 cached listing paints first; still-unknown counts
+	// keep proving in the background (restart-safe: a fresh
+	// cached catalog no longer triggers a listing re-read, so
+	// this kick is what restarts the heal). Dedup/negative
+	// cache inside the backfill prevent fetch storms.
+	engine.kickIkanbotCountBackfill(source, items)
 	return result
 }
 
@@ -322,6 +389,7 @@ func (engine *nativeEngine) nativeCachedPreview(source string) nativeCatalogResu
 	for index := range items {
 		items[index].Cover = repairLegacyCoverURL(items[index])
 	}
+	applyCatalogCountCache(items)
 
 	state, found := engine.catalogStates[source]
 	age := time.Since(state.UpdatedAt)
@@ -333,7 +401,9 @@ func (engine *nativeEngine) nativeCachedPreview(source string) nativeCatalogResu
 		// after the full cache has been read.
 		HasMore: false,
 		Fresh: len(all) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() &&
-			age >= 0 && age < nativeCatalogTTL,
+			age >= 0 && age < nativeCatalogTTL &&
+			!terminalPagerNeedsRevalidation(source, state) &&
+			!(catalogCountsBlockFresh(source) && state.CountsIncomplete),
 		Warning: state.Warning,
 	}
 	if engine.catalogSaveError != nil {
@@ -367,6 +437,10 @@ func mergeNativeCatalog(first, second []nativeDrama) []nativeDrama {
 	// aggregate splice) and display duplicated after load-more
 	// (#2985). Re-bind across the merged catalog.
 	bindNativeCovers(items)
+	// 韓小圈 cross-page duplicate listings (same work, second
+	// id on a later page) collapse here; other sources keep
+	// every row.
+	items = dedupeHanxiaoquanNativeRows(items)
 	return items
 }
 
@@ -511,6 +585,10 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 			fresh.Title = previous.Title
 		}
 	}
+	if fresh.OriginalTitle == "" {
+		fresh.OriginalTitle = previous.OriginalTitle
+	}
+	applyTitleCorrection(&fresh)
 	if fresh.Description == "" {
 		fresh.Description = previous.Description
 	}
@@ -591,6 +669,7 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	}
 	if fresh.Episodes == 0 {
 		fresh.Episodes = previous.Episodes
+		fresh.EpisodesVerified = fresh.EpisodesVerified || previous.EpisodesVerified
 	}
 	if fresh.VIP == nil {
 		fresh.VIP = previous.VIP
@@ -616,6 +695,11 @@ func mergeNativeDrama(previous, fresh nativeDrama) nativeDrama {
 	if fresh.Badge == "" {
 		fresh.Badge = previous.Badge
 	}
+	// Episodes/badge merge independently above (detail count +
+	// catalog status badge); re-resolve so the poster never shows
+	// only 4K/完結/VIP while a real count exists (Chen 2026-12-26).
+	fresh.Episodes, fresh.Badge = resolveCatalogEpisodeBadge(
+		fresh.Source, fresh.Category, "", fresh.Badge, fresh.Episodes)
 	if fresh.DurationSec == 0 {
 		fresh.DurationSec = previous.DurationSec
 	}
@@ -680,11 +764,16 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 			result.Warning = "目錄更新失敗，暫時顯示上次內容，可重試"
 		}
 		result.Items = append([]nativeDrama{}, previous...)
+		// The last complete listing still heals from counts
+		// proven since it was saved (detail visits / backfill).
+		applyCatalogCountCache(result.Items)
 		result.Page = max(1, state.Page)
 		result.HasMore = true
 		result.Fresh = false
 		state.HasMore = true
+		state.PagerVerified = false
 		state.Warning = result.Warning
+		state.CountsIncomplete = catalogCountsIncomplete(baseSource, result.Items)
 		engine.catalogStates[source] = state
 		err := engine.writeCatalogDiskLocked(source)
 		result.saveError = err
@@ -693,6 +782,10 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		}
 		return err
 	}
+	// pagerVerified tracks whether the terminal state being
+	// saved was proven by a landed terminal page (or a fresh
+	// pager proving no next page); see nativeCatalogState.
+	pagerVerified := state.PagerVerified
 	var items []nativeDrama
 	if result.Page == 1 {
 		items = result.Items
@@ -709,14 +802,80 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 				for _, item := range items {
 					fresh[item.ID] = true
 				}
+				beyondFresh := 0
 				for _, item := range previous {
 					if !fresh[item.ID] {
 						items = append(items, item)
+						beyondFresh++
 					}
 				}
-				result.Page = max(1, state.Page)
-				if source != sourceHongguo && state.Page > 1 {
+				freshHasMore := result.HasMore
+				if source == sourceHongguo {
+					result.Page = max(1, state.Page)
+				} else if state.Page > 1 && !state.HasMore &&
+					!state.PagerVerified && freshHasMore &&
+					len(fresh) > 0 &&
+					(state.Page == 2 || beyondFresh < len(fresh)) {
+					// Stored terminal state contradicts the fresh
+					// page-1 pager: a pre-fix dedupe-collapsed
+					// page 2 persisted Page=2/HasMore=false for
+					// 韓小圈韓國動漫， and every page-1 refresh
+					// then overwrote the fresh pager's
+					// HasMore=true with that terminal state, so
+					// the UI never requested page 2 again (Chen
+					// device 51969048544/+1686, still failing
+					// +1687/+1688). The +1688 heal required the
+					// stored catalog to hold only page-1 rows,
+					// but this accumulating catalog splices every
+					// previous row back in above, so one rotated-
+					// off or dedupe-dropped work beyond the fresh
+					// page blocked the heal forever and each
+					// refresh re-armed the poisoned state. An
+					// unverified terminal pager therefore loses
+					// to the fresh pager: pagination restarts
+					// from page 1 and load-more re-lands the
+					// missing page. The cost when the terminal
+					// state was legitimately exhausted is one
+					// redundant next-page fetch (Page=2), or a
+					// re-walk whose stored rows cannot account
+					// for the stored depth anyway (beyondFresh
+					// fewer than one fresh page). A verified
+					// terminal pager, and a deep unverified one
+					// whose beyond-page-1 rows do account for
+					// its depth, keep the inherited state below.
+					// The reverse disagreement (stored
+					// HasMore=true, fresh page 1 reports none)
+					// also keeps the inherited deep state:
+					// several providers cannot prove a next page
+					// from page 1 alone, and source updates walk
+					// from the stored page.
+					result.Page = 1
+					pagerVerified = false
+				} else if state.Page > 1 {
+					result.Page = state.Page
 					result.HasMore = state.HasMore
+					if baseSource == sourceHanxiaoquan && !freshHasMore {
+						// 韓小圈's rendered pager is authoritative
+						// (visible 下一页/尾页 anchors only; live
+						// 2026-12-27 韓國動漫 is one page of 29 and
+						// its 下一页 anchor is display:none). A
+						// fresh page 1 reporting no next page
+						// therefore ends pagination even when an
+						// older build persisted a deep
+						// HasMore=true loop state from pressing
+						// 載入更多 against the hidden anchor
+						// (Chen iOS +1689); keeping the inherited
+						// state would resurrect the button forever.
+						result.HasMore = false
+						pagerVerified = true
+					} else if !state.HasMore && !freshHasMore {
+						// The fresh pager itself proves there is
+						// no next page; the terminal state is
+						// verified even if an older build wrote it.
+						pagerVerified = true
+					}
+				} else {
+					pagerVerified = false
 				}
 			}
 			result.Items = items
@@ -725,9 +884,22 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		items = mergeNativeCatalog(previous, result.Items)
 		if result.Page < state.Page {
 			result.Page, result.HasMore = state.Page, state.HasMore
+		} else if !result.HasMore && len(result.Items) > 0 &&
+			result.Warning == "" {
+			// The terminal page landed its works in the merge
+			// above; this exhausted state is proven, unlike a
+			// pre-fix collapsed page that never landed.
+			pagerVerified = true
+		} else {
+			pagerVerified = false
 		}
 	}
 	bindNativeCovers(items)
+	// Proven counts (detail visits / background backfill) land
+	// on the stored and returned rows even when this fetch's
+	// own backfill round could not prove them again.
+	applyCatalogCountCache(items)
+	applyCatalogCountCache(result.Items)
 	engine.catalogs[source] = items
 	if result.hongguo != nil {
 		engine.hongguoCatalog = cloneHongguoCatalogState(result.hongguo)
@@ -735,12 +907,23 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	if result.Warning != "" {
 		result.Page = max(1, state.Page)
 		result.HasMore = true
+		pagerVerified = false
 	}
 	state.Page, state.HasMore = result.Page, result.HasMore
+	state.PagerVerified = pagerVerified &&
+		result.Page > 1 && !result.HasMore
 	state.Warning = result.Warning
+	// A backfill catalog with still-unknown counts is partial:
+	// saving it as fresh froze episodes=0 cards in the UI
+	// session/cache reuse until the TTL, hiding counts the
+	// background tail or an opened detail proved meanwhile
+	// (Chen ppnix device 51960192617). Not-fresh makes the
+	// next switch-back re-read the healed rows; the listing
+	// itself still paints from cache immediately.
+	state.CountsIncomplete = catalogCountsIncomplete(baseSource, items)
 	if result.Warning == "" {
 		state.UpdatedAt = time.Now()
-		result.Fresh = true
+		result.Fresh = !(catalogCountsBlockFresh(baseSource) && state.CountsIncomplete)
 	}
 	engine.catalogStates[source] = state
 	// Remote-listing sources keep 全部 as the site home aggregate
@@ -753,6 +936,12 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	if base, _, categorized := strings.Cut(source, "|"); categorized &&
 		(!remoteListing || baseSource == sourceXMOREX) {
 		engine.catalogs[base] = mergeNativeCatalog(engine.catalogs[base], items)
+		applyCatalogCountCache(engine.catalogs[base])
+		if baseState, found := engine.catalogStates[base]; found {
+			baseState.CountsIncomplete = catalogCountsIncomplete(
+				baseSource, engine.catalogs[base])
+			engine.catalogStates[base] = baseState
+		}
 	}
 	err := engine.writeCatalogDiskLocked(source)
 	result.saveError = err
@@ -884,7 +1073,54 @@ func (engine *nativeEngine) saveDetailMetadata(drama nativeDrama) error {
 		}
 	}
 	if changed {
+		// The opened detail may have proven the last unknown
+		// count; refresh the partial flags with the same write.
+		engine.refreshCountsIncompleteLocked()
 		return engine.writeCatalogDiskLocked()
 	}
 	return nil
+}
+
+// refreshCountsIncompleteLocked recomputes every catalog's
+// partial-count flag from its current rows. Caller holds mu.
+func (engine *nativeEngine) refreshCountsIncompleteLocked() {
+	for key, state := range engine.catalogStates {
+		base, _, _ := strings.Cut(key, "|")
+		incomplete := catalogCountsIncomplete(base, engine.catalogs[key])
+		if state.CountsIncomplete != incomplete {
+			state.CountsIncomplete = incomplete
+			engine.catalogStates[key] = state
+		}
+	}
+}
+
+// persistProvenCatalogCounts writes counts proven by a
+// background backfill tail into the stored catalog rows, so
+// they survive an app restart instead of living only in the
+// in-memory count cache (Chen ppnix device 51960192617:
+// proven count 沒持久）. Registered as the backfill persist
+// hook by newNativeEngine; runs on the tail's goroutine.
+func (engine *nativeEngine) persistProvenCatalogCounts(source string) {
+	source = canonicalProviderSource(source)
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	changed := false
+	for key, items := range engine.catalogs {
+		base, _, _ := strings.Cut(key, "|")
+		if canonicalProviderSource(base) != source {
+			continue
+		}
+		for index := range items {
+			beforeEpisodes, beforeBadge := items[index].Episodes, items[index].Badge
+			applyCatalogCountCache(items[index : index+1])
+			if items[index].Episodes != beforeEpisodes ||
+				items[index].Badge != beforeBadge {
+				changed = true
+			}
+		}
+	}
+	engine.refreshCountsIncompleteLocked()
+	if changed {
+		_ = engine.writeCatalogDiskLocked()
+	}
 }

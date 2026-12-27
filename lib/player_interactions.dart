@@ -7,7 +7,9 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'app_layout.dart';
+import 'playback_preferences.dart';
 import 'player_gesture_policy.dart';
+import 'player_shortcuts.dart';
 import 'widgets.dart';
 
 const double _playerHoldBoostSpeed = 2.0;
@@ -52,20 +54,55 @@ bool playerShortcutKeyAllowed({
 }) =>
     enabled && !television && !panelOpen && routeCurrent && !editingText;
 
-/// User-facing list of the desktop player keyboard shortcuts that
-/// [PlayerInteractions.key] and the player screen actually handle.
-/// Keep this in sync with those bindings; settings shows it verbatim.
-const playerKeyboardShortcuts = <(String, String)>[
-  ('空白鍵／K', '播放／暫停'),
-  ('J／L', '後退／快進 10 秒'),
-  ('←／→', '後退／快進 5 秒'),
-  ('按住 →', '暫時 2 倍速，鬆開恢復'),
-  ('↑／↓', '音量增加／降低 5%'),
-  ('M', '靜音／取消靜音'),
-  ('F／F11', '切換全螢幕'),
-  ('PageUp／PageDown', '上一集／下一集'),
-  ('Esc', '關閉選單／退出全螢幕／返回'),
-];
+/// Resolves one fast-forward / rewind step. [setting] is the user's
+/// 快進／快退秒數 choice (5/10/15/30); when set it replaces every
+/// legacy step, and when null the shipped split is preserved
+/// (direction keys 5 seconds, J/L and television remote 10 seconds).
+int resolvePlayerSeekSeconds(int? setting, int legacySeconds) =>
+    setting != null && playbackSeekSecondsOptions.contains(setting)
+    ? setting
+    : legacySeconds;
+
+/// What the player's right-hand time label shows. Tapping the label
+/// cycles 總長度 → 剩餘時間 (-mm:ss) → 結束時間 (wall clock) → 總長度.
+enum PlayerTimeDisplayMode { duration, remaining, endClock }
+
+PlayerTimeDisplayMode nextPlayerTimeDisplayMode(PlayerTimeDisplayMode mode) =>
+    switch (mode) {
+      PlayerTimeDisplayMode.duration => PlayerTimeDisplayMode.remaining,
+      PlayerTimeDisplayMode.remaining => PlayerTimeDisplayMode.endClock,
+      PlayerTimeDisplayMode.endClock => PlayerTimeDisplayMode.duration,
+    };
+
+/// Label for the tappable player time, e.g. `45:00`, `-12:34` or
+/// `結束 23:05` (`明日 00:05 結束` when playback ends after midnight).
+/// Remaining time follows the playback speed: at 2x a 20-minute
+/// remainder ends in 10 wall-clock minutes.
+String playerTimeDisplayLabel(
+  PlayerTimeDisplayMode mode, {
+  required Duration position,
+  required Duration duration,
+  required DateTime now,
+  double speed = 1,
+}) {
+  if (mode == PlayerTimeDisplayMode.duration || duration <= Duration.zero) {
+    return formatPosition(duration.inMilliseconds / 1000);
+  }
+  final remaining = duration > position ? duration - position : Duration.zero;
+  if (mode == PlayerTimeDisplayMode.remaining) {
+    return '-${formatPosition(remaining.inMilliseconds / 1000)}';
+  }
+  final effectiveSpeed = speed.isFinite && speed > 0 ? speed : 1.0;
+  final end = now.add(
+    Duration(milliseconds: (remaining.inMilliseconds / effectiveSpeed).round()),
+  );
+  final clock =
+      '${end.hour.toString().padLeft(2, '0')}:'
+      '${end.minute.toString().padLeft(2, '0')}';
+  final tomorrow =
+      end.year != now.year || end.month != now.month || end.day != now.day;
+  return tomorrow ? '明日 $clock 結束' : '結束 $clock';
+}
 
 enum SwipeAction { none, brightness, volume, episode, zoom, seek }
 
@@ -87,7 +124,11 @@ class PlayerInteractions extends ChangeNotifier {
     required this.onFullscreen,
     required this.onEpisode,
     this.onSeek,
-  }) {
+    PlayerShortcutBindings Function()? shortcutBindings,
+    int? Function()? seekSeconds,
+  }) : _shortcutBindings =
+           shortcutBindings ?? (() => PlayerShortcutBindings.defaults),
+       _seekSeconds = seekSeconds ?? (() => null) {
     _playing = player.stream.playing.listen((playing) {
       if (!playing) cancel();
     });
@@ -108,6 +149,16 @@ class PlayerInteractions extends ChangeNotifier {
   final VoidCallback onFullscreen;
   final String Function(int direction) onEpisode;
   final Future<void> Function(Duration)? onSeek;
+
+  /// Live lookup of the user's customised bindings (設定 > 控制), read on
+  /// every key press so a change applies without recreating the player.
+  final PlayerShortcutBindings Function() _shortcutBindings;
+
+  /// Live lookup of the 快進／快退秒數 setting, read on every seek so
+  /// a change in 設定 > 播放 applies without recreating the player.
+  /// Null preserves the shipped 5/10-second split.
+  final int? Function() _seekSeconds;
+  PlayerTimeDisplayMode _timeDisplayMode = PlayerTimeDisplayMode.duration;
   late final StreamSubscription<bool> _playing;
   Timer? _holdTimer;
   Timer? _seekHoldTimer;
@@ -135,6 +186,7 @@ class PlayerInteractions extends ChangeNotifier {
   bool _held = false;
   bool _boosting = false;
   bool _keyboardHold = false;
+  PlayerKeyBinding? _keyboardHoldBinding;
   bool _cancelUntilRelease = false;
   bool _disposed = false;
   double _unmutedVolume = 100;
@@ -202,9 +254,10 @@ class PlayerInteractions extends ChangeNotifier {
     return _rates;
   }
 
-  void _beginHold({bool keyboard = false}) {
+  void _beginHold({bool keyboard = false, PlayerKeyBinding? binding}) {
     if (!available() || _holdTimer != null || _boosting) return;
     _keyboardHold = keyboard;
+    _keyboardHoldBinding = keyboard ? binding : null;
     _holdTimer = Timer(const Duration(milliseconds: 350), () {
       _holdTimer = null;
       if (_disposed ||
@@ -226,12 +279,13 @@ class PlayerInteractions extends ChangeNotifier {
     _holdTimer?.cancel();
     _holdTimer = null;
     _keyboardHold = false;
+    _keyboardHoldBinding = null;
     _boosting = false;
     if (boosted) {
       unawaited(_setRate(baseSpeed()));
       if (!silent) hint('恢復 ${baseSpeed()} 倍速');
     } else if (tap && wasKeyboard) {
-      seek(5);
+      seek(resolvePlayerSeekSeconds(_seekSeconds(), 5));
     }
   }
 
@@ -649,6 +703,35 @@ class PlayerInteractions extends ChangeNotifier {
     });
   }
 
+  /// Step for entry points that historically seek 10 seconds
+  /// (television remote arrows, fast-forward/rewind buttons):
+  /// the user's setting when chosen, otherwise 10.
+  int get seekStepSeconds => resolvePlayerSeekSeconds(_seekSeconds(), 10);
+
+  /// Fast-forward ([direction] > 0) or rewind by the configured
+  /// step; the entry point for on-screen 快進／快退 buttons.
+  void seekBySetting(int direction) {
+    if (direction == 0) return;
+    seek((direction < 0 ? -1 : 1) * seekStepSeconds);
+  }
+
+  PlayerTimeDisplayMode get timeDisplayMode => _timeDisplayMode;
+
+  /// Tapping the player time label cycles 總長度 → 剩餘 → 結束時間.
+  void cycleTimeDisplayMode() {
+    _timeDisplayMode = nextPlayerTimeDisplayMode(_timeDisplayMode);
+    notifyListeners();
+  }
+
+  /// Current right-hand time label for the active display mode.
+  String timeDisplayLabel({DateTime? now}) => playerTimeDisplayLabel(
+    _timeDisplayMode,
+    position: player.state.position,
+    duration: player.state.duration,
+    now: now ?? DateTime.now(),
+    speed: baseSpeed(),
+  );
+
   void seek(int seconds) {
     if (!available() || player.state.duration <= Duration.zero) return;
     endSeekHold(silent: true, discardPending: true);
@@ -676,58 +759,85 @@ class PlayerInteractions extends ChangeNotifier {
     hint(target == 0 ? '已靜音' : '音量 ${target.round()}%');
   }
 
+  /// Dispatches a hardware key through the user's customised bindings.
+  /// Modifier matching is exact; Escape and the media keys stay fixed
+  /// (media keys are handled here, Escape by the player screen), and
+  /// television remotes never reach this path (see
+  /// [playerShortcutKeyAllowed] in the player screen).
   KeyEventResult key(KeyEvent event) {
     final key = event.logicalKey;
     if (event is KeyUpEvent) {
-      if (key == LogicalKeyboardKey.arrowRight && _keyboardHold) {
+      // The hold-to-boost key may be any binding now; releasing that
+      // exact key ends the hold. Modifiers may already be released, so
+      // only the key itself is compared.
+      if (_keyboardHold && _keyboardHoldBinding?.keyId == key.keyId) {
         _endHold(tap: available());
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
+    if (playerKeyIsModifier(key)) return KeyEventResult.ignored;
     final hardware = HardwareKeyboard.instance;
-    if (hardware.isAltPressed ||
-        hardware.isMetaPressed ||
-        hardware.isShiftPressed) {
-      cancel();
+    final binding = PlayerKeyBinding.of(
+      key,
+      control: hardware.isControlPressed,
+      alt: hardware.isAltPressed,
+      shift: hardware.isShiftPressed,
+      meta: hardware.isMetaPressed,
+    );
+    final action = _shortcutBindings().actionFor(binding);
+    if (action == null) {
+      // Fixed media keys keep working whatever the custom bindings are.
+      if (!available()) return KeyEventResult.ignored;
+      if (key == LogicalKeyboardKey.mediaPlayPause) {
+        if (event is KeyDownEvent) onTogglePlayback();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.mediaTrackNext ||
+          key == LogicalKeyboardKey.mediaTrackPrevious) {
+        if (event is KeyDownEvent) {
+          hint(onEpisode(key == LogicalKeyboardKey.mediaTrackNext ? 1 : -1));
+        }
+        return KeyEventResult.handled;
+      }
       return KeyEventResult.ignored;
     }
-    if (key == LogicalKeyboardKey.f11 || key == LogicalKeyboardKey.keyF) {
+    if (action == PlayerShortcutAction.fullscreen) {
       if (event is KeyDownEvent) {
         cancel();
         onFullscreen();
       }
       return KeyEventResult.handled;
     }
-    if (hardware.isControlPressed || !available()) {
-      return KeyEventResult.ignored;
-    }
-    if (key != LogicalKeyboardKey.arrowRight) _endHold();
-    if (key == LogicalKeyboardKey.arrowRight) {
-      if (event is KeyDownEvent) _beginHold(keyboard: true);
-    } else if (key == LogicalKeyboardKey.arrowLeft) {
-      seek(-5);
-    } else if (key == LogicalKeyboardKey.arrowUp) {
-      changeVolume(5);
-    } else if (key == LogicalKeyboardKey.arrowDown) {
-      changeVolume(-5);
-    } else if (key == LogicalKeyboardKey.space ||
-        key == LogicalKeyboardKey.keyK ||
-        key == LogicalKeyboardKey.mediaPlayPause) {
-      if (event is KeyDownEvent) onTogglePlayback();
-    } else if (key == LogicalKeyboardKey.keyJ) {
-      if (event is KeyDownEvent) seek(-10);
-    } else if (key == LogicalKeyboardKey.keyL) {
-      if (event is KeyDownEvent) seek(10);
-    } else if (key == LogicalKeyboardKey.keyM) {
-      if (event is KeyDownEvent) toggleMute();
-    } else if (key == LogicalKeyboardKey.mediaTrackNext ||
-        key == LogicalKeyboardKey.mediaTrackPrevious) {
-      if (event is KeyDownEvent) {
-        hint(onEpisode(key == LogicalKeyboardKey.mediaTrackNext ? 1 : -1));
-      }
-    } else {
-      return KeyEventResult.ignored;
+    if (!available()) return KeyEventResult.ignored;
+    if (action != PlayerShortcutAction.seekForward) _endHold();
+    switch (action) {
+      case PlayerShortcutAction.playPause:
+        if (event is KeyDownEvent) onTogglePlayback();
+      case PlayerShortcutAction.nextEpisode:
+        if (event is KeyDownEvent) hint(onEpisode(1));
+      case PlayerShortcutAction.previousEpisode:
+        if (event is KeyDownEvent) hint(onEpisode(-1));
+      case PlayerShortcutAction.seekForward:
+        // Tap seeks on release (legacy 5 seconds, or the configured
+        // 快進／快退秒數）; holding boosts to 2x.
+        if (event is KeyDownEvent) {
+          _beginHold(keyboard: true, binding: binding);
+        }
+      case PlayerShortcutAction.seekBackward:
+        seek(-resolvePlayerSeekSeconds(_seekSeconds(), 5));
+      case PlayerShortcutAction.seekForward10:
+        if (event is KeyDownEvent) seek(seekStepSeconds);
+      case PlayerShortcutAction.seekBackward10:
+        if (event is KeyDownEvent) seek(-seekStepSeconds);
+      case PlayerShortcutAction.volumeUp:
+        changeVolume(5);
+      case PlayerShortcutAction.volumeDown:
+        changeVolume(-5);
+      case PlayerShortcutAction.mute:
+        if (event is KeyDownEvent) toggleMute();
+      case PlayerShortcutAction.fullscreen:
+        break; // Handled above.
     }
     return KeyEventResult.handled;
   }

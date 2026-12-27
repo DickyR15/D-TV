@@ -29,6 +29,19 @@ const _genericVerificationConfig = HumanVerificationConfig(
 );
 
 void main() {
+  group('huaduys slide-puzzle remote drag', () {
+    test('drag step starts fine for alignment and accelerates', () {
+      // 抓取滑桿後先細步對齊拼圖，同一方向連按才加速；
+      // 自由指標的 0.04 步進太粗，無法對齊拼圖塊。
+      expect(verificationDragStep(0), 0.004);
+      expect(verificationDragStep(5), 0.004);
+      expect(verificationDragStep(6), 0.008);
+      expect(verificationDragStep(13), 0.008);
+      expect(verificationDragStep(14), 0.016);
+      expect(verificationDragStep(100), 0.016);
+    });
+  });
+
   group('human verification registry', () {
     test('registered sources share the verification flow', () {
       expect(sourceNeedsHumanVerification('jable'), isTrue);

@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'app_layout.dart';
 import 'local_store.dart';
 import 'playback_preferences.dart';
-import 'player_interactions.dart';
 import 'portrait_blur_policy.dart';
 import 'widgets.dart';
 import 'ui_effects.dart';
@@ -59,8 +58,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
   late bool _showTelevisionClock =
       widget.store.playbackPreferences.showTelevisionClock;
   late bool _stripAds = widget.store.playbackPreferences.stripAds;
-  late bool _keyboardShortcutsEnabled =
-      widget.store.playbackPreferences.keyboardShortcutsEnabled;
+  late int? _seekSeconds = widget.store.playbackPreferences.seekSeconds;
   bool _pictureInPictureSupported = false;
   bool _playbackValuesInitialized = false;
   bool? _compatibleRendering;
@@ -150,7 +148,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
           showTelevisionClock: _showTelevisionClock,
           autoFullscreen: _autoFullscreen,
           stripAds: _stripAds,
-          keyboardShortcutsEnabled: _keyboardShortcutsEnabled,
+          seekSeconds: _seekSeconds,
         ),
       );
       if (mounted) onSaved?.call();
@@ -175,6 +173,11 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
 
   void _updateQuality(int value) {
     setState(() => _quality = value);
+    unawaited(_persistPreferences());
+  }
+
+  void _updateSeekSeconds(int? value) {
+    setState(() => _seekSeconds = value);
     unawaited(_persistPreferences());
   }
 
@@ -229,11 +232,6 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
 
   void _updateStripAds(bool value) {
     setState(() => _stripAds = value);
-    unawaited(_persistPreferences());
-  }
-
-  void _updateKeyboardShortcutsEnabled(bool value) {
-    setState(() => _keyboardShortcutsEnabled = value);
     unawaited(_persistPreferences());
   }
 
@@ -308,7 +306,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
               initialValue: _quality,
               decoration: const InputDecoration(
                 labelText: '預設畫質',
-                helperText: '自動模式會依片源可用畫質選擇',
+                helperText: '自動模式會依站源可用畫質選擇',
               ),
               items: [
                 for (final quality in _qualityOptions)
@@ -322,12 +320,35 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
               },
             ),
             const SizedBox(height: 20),
+            DropdownButtonFormField<int?>(
+              key: const ValueKey('playback-seek-seconds'),
+              initialValue: _seekSeconds,
+              decoration: const InputDecoration(
+                labelText: '快進／快退秒數',
+                helperText:
+                    '方向鍵、J／L 與自訂按鍵的快進／快退步長；'
+                    '預設維持方向鍵 5 秒、J／L 與電視遙控器 10 秒',
+              ),
+              items: [
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('預設（方向鍵 5 秒／J、L、電視 10 秒）'),
+                ),
+                for (final seconds in playbackSeekSecondsOptions)
+                  DropdownMenuItem<int?>(
+                    value: seconds,
+                    child: Text('$seconds 秒'),
+                  ),
+              ],
+              onChanged: _updateSeekSeconds,
+            ),
+            const SizedBox(height: 20),
             DropdownButtonFormField<PlaybackAspectRatio>(
               key: const ValueKey('playback-aspect-ratio'),
               initialValue: _aspectRatio,
               decoration: const InputDecoration(
                 labelText: '畫面比例',
-                helperText: '決定影片在播放區域的顯示方式，不會改變片源畫質',
+                helperText: '決定影片在播放區域的顯示方式，不會改變站源畫質',
               ),
               items: [
                 for (final value in PlaybackAspectRatio.values)
@@ -441,46 +462,6 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
               value: _stripAds,
               onChanged: _updateStripAds,
             ),
-            if (AppLayout.isDesktopPlatform &&
-                !AppLayout.isTelevision(context)) ...[
-              SwitchListTile(
-                key: const ValueKey('playback-keyboard-shortcuts-enabled'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text('鍵盤快捷鍵'),
-                subtitle: const Text(
-                  '播放中可用鍵盤控制播放；關閉後不響應下列快捷鍵。電視遙控器操作不受影響。',
-                ),
-                value: _keyboardShortcutsEnabled,
-                onChanged: _updateKeyboardShortcutsEnabled,
-              ),
-              Padding(
-                padding: const EdgeInsets.only(left: 4, bottom: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final (shortcut, action)
-                        in playerKeyboardShortcuts)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        child: Row(
-                          children: [
-                            SizedBox(
-                              width: 170,
-                              child: Text(
-                                shortcut,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            Expanded(child: Text(action)),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
             SwitchListTile(
               key: const ValueKey('playback-auto-advance'),
               contentPadding: EdgeInsets.zero,
@@ -535,7 +516,7 @@ class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
             ],
             const SizedBox(height: 16),
             const Text(
-              '自動全螢幕、倍速、畫質、畫面比例、解碼方式、直式影片模糊背景、下一集預載入、自動連播、子母畫面、時鐘顯示，以及電腦播放視窗置頂都會在變更時自動儲存；模糊背景使用同一個即時影格，不會啟動第二個解碼器。',
+              '自動全螢幕、倍速、畫質、快進／快退秒數、畫面比例、解碼方式、直式影片模糊背景、下一集預載入、自動連播、子母畫面、時鐘顯示，以及電腦播放視窗置頂都會在變更時自動儲存；模糊背景使用同一個即時影格，不會啟動第二個解碼器。',
             ),
             ],
           ),

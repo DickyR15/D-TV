@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"io"
 	"net"
@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gen2brain/gav1d/avif"
 )
 
 const nativeCoverMaxBytes = 20 << 20
@@ -307,6 +309,11 @@ type duoduoPosterAttempt struct {
 	// policy-reject the default mobile UA while serving the
 	// desktop Chrome UA the catalog itself was fetched with.
 	userAgent string
+	// accept overrides the default cover Accept header (empty
+	// keeps it). Format-variant attempts exclude image/avif so
+	// content negotiation cannot hand back AVIF bytes at a
+	// .jpg/.webp address.
+	accept string
 	// rootRefererRetry marks the compatibility retry group. It
 	// runs after any first-attempt failure (or cooldown skip):
 	// poster hosts also answer a disliked Referer/UA with EOF,
@@ -383,38 +390,86 @@ func nativeCoverAttemptsForDrama(
 		upgraded.Scheme = "https"
 		secure = upgraded.String()
 	}
-	attempts := []duoduoPosterAttempt{{address: address, referer: referer}}
-	seen := map[string]bool{address + "\x00" + referer + "\x00": true}
-	add := func(candidate, candidateReferer, candidateUA string) {
+	attempts := []duoduoPosterAttempt{}
+	seen := map[string]bool{}
+	add := func(candidate, candidateReferer, candidateUA, candidateAccept string, retry bool) {
 		if candidate == "" {
 			return
 		}
-		key := candidate + "\x00" + candidateReferer + "\x00" + candidateUA
+		key := candidate + "\x00" + candidateReferer + "\x00" + candidateUA + "\x00" + candidateAccept
 		if seen[key] {
 			return
 		}
 		seen[key] = true
 		attempts = append(attempts, duoduoPosterAttempt{
 			address: candidate, referer: candidateReferer,
-			userAgent: candidateUA, rootRefererRetry: true,
+			userAgent: candidateUA, accept: candidateAccept,
+			rootRefererRetry: retry,
 		})
 	}
+	addRetry := func(candidate, candidateReferer, candidateUA string) {
+		add(candidate, candidateReferer, candidateUA, "", true)
+	}
+	// AVIF thumbs (GetAV 無碼 external posters on
+	// static.worldstatic.com, Chen 2026-12-26): the bundled
+	// FFmpeg (ffmpeg_kit min-gpl, no dav1d) cannot software-decode
+	// AV1, so an AVIF download "succeeding" still blanks the card
+	// at transcode time — and the old .jpg fallback sat behind
+	// every AVIF variant, unreachable once the AVIF bytes landed.
+	// Same-stem .jpg/.webp siblings therefore go first, with an
+	// Accept that excludes image/avif; the AVIF address itself
+	// remains the last resort for platforms whose transcode works.
+	if jpegAddress := nativeCoverFormatVariant(address, ".jpg"); jpegAddress != "" {
+		add(jpegAddress, rootReferer, "", nativeCoverJPEGAccept, false)
+		add(jpegAddress, "", adultUserAgent, nativeCoverJPEGAccept, true)
+		if webpAddress := nativeCoverFormatVariant(address, ".webp"); webpAddress != "" {
+			add(webpAddress, rootReferer, "", nativeCoverWebPAccept, true)
+			add(webpAddress, "", adultUserAgent, nativeCoverWebPAccept, true)
+		}
+	}
+	add(address, referer, "", "", len(attempts) > 0)
 	// Most-likely-served first: homepage/no Referer, then the
 	// desktop UA the catalog itself was fetched with, then the
 	// https upgrade of an http address. The fetch budget is
 	// finite, so ordering decides which variants actually run.
-	add(address, rootReferer, "")
-	add(address, "", "")
-	add(address, rootReferer, adultUserAgent)
-	add(address, "", adultUserAgent)
-	add(address, referer, adultUserAgent)
-	add(secure, rootReferer, "")
-	add(secure, "", "")
-	add(secure, referer, "")
-	add(secure, rootReferer, adultUserAgent)
-	add(secure, "", adultUserAgent)
-	add(secure, referer, adultUserAgent)
+	addRetry(address, rootReferer, "")
+	addRetry(address, "", "")
+	addRetry(address, rootReferer, adultUserAgent)
+	addRetry(address, "", adultUserAgent)
+	addRetry(address, referer, adultUserAgent)
+	addRetry(secure, rootReferer, "")
+	addRetry(secure, "", "")
+	addRetry(secure, referer, "")
+	addRetry(secure, rootReferer, adultUserAgent)
+	addRetry(secure, "", adultUserAgent)
+	addRetry(secure, referer, adultUserAgent)
 	return attempts
+}
+
+const (
+	nativeCoverDefaultAccept = "image/avif,image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5"
+	nativeCoverJPEGAccept    = "image/jpeg,image/png,image/webp,image/gif,*/*;q=0.5"
+	nativeCoverWebPAccept    = "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5"
+)
+
+// nativeCoverFormatVariant maps an .avif poster address to its
+// same-stem sibling shape (.jpg/.webp), or "" when the address is
+// not an AVIF file path.
+func nativeCoverFormatVariant(address, extension string) string {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || !validNativeCoverURL(parsed) {
+		return ""
+	}
+	if !strings.HasSuffix(strings.ToLower(parsed.Path), ".avif") {
+		return ""
+	}
+	parsed.Path = parsed.Path[:len(parsed.Path)-len(".avif")] + extension
+	parsed.RawPath = ""
+	return parsed.String()
+}
+
+func nativeCoverJPEGVariant(address string) string {
+	return nativeCoverFormatVariant(address, ".jpg")
 }
 
 // recordDuoduoPosterAttempt captures origin-vs-edge latency without writing
@@ -649,7 +704,7 @@ func (cache *nativeCoverCache) downloadDuoduoPosterPair(
 			)
 			data, requestErr := cache.downloadAttempt(
 				attemptCtx, attempt.address, attempt.referer, source, "provider",
-				attempt.userAgent,
+				attempt.userAgent, attempt.accept,
 			)
 			attemptCancel()
 			cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, requestErr)
@@ -983,7 +1038,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 						)
 						data, err = cache.downloadAttempt(
 							attemptCtx, attempt.address, attempt.referer, coverSource, cacheClass,
-							attempt.userAgent,
+							attempt.userAgent, attempt.accept,
 						)
 						attemptCancel()
 						cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, err)
@@ -1074,7 +1129,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 	}
 }
 
-func (cache *nativeCoverCache) download(ctx context.Context, address, referer, source string, userAgentOverride ...string) ([]byte, error) {
+func (cache *nativeCoverCache) download(ctx context.Context, address, referer, source, userAgentOverride, acceptOverride string) ([]byte, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(context.WithValue(attemptCtx, nativeCoverNetworkKey{}, true), http.MethodGet, address, nil)
@@ -1082,14 +1137,18 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 		return nil, err
 	}
 	agent := userAgent
-	if len(userAgentOverride) > 0 && userAgentOverride[0] != "" {
-		agent = userAgentOverride[0]
+	if userAgentOverride != "" {
+		agent = userAgentOverride
 	}
 	request.Header.Set("User-Agent", agent)
 	if referer != "" {
 		request.Header.Set("Referer", referer)
 	}
-	request.Header.Set("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
+	accept := nativeCoverDefaultAccept
+	if acceptOverride != "" {
+		accept = acceptOverride
+	}
+	request.Header.Set("Accept", accept)
 	// Human-verification batch (GetAV/huaduys/…): posters served
 	// from the site's own domain sit behind the same Cloudflare
 	// wall as the catalog. The cover download never carried the
@@ -1213,13 +1272,134 @@ func nativeValidateDuoduoProviderPoster(data []byte) error {
 // real small poster with actual artwork survives. Rejecting it
 // lets the cover pipeline fall through to detail/external
 // repair instead of caching the icon for 30 days.
+func nativeConvertAVIFCover(data []byte) ([]byte, error) {
+	img, err := avif.Decode(bytes.NewReader(data),
+		avif.Options{AutoRotate: true, FrameSizeLimit: 4_000_000})
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 88}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 func nativeMaplePlaceholderPoster(data []byte) bool {
-	if len(data) == 0 || len(data) > 4096 {
+	return nativeBrightGrayPlaceholderPoster(data, 120, 168, 4096)
+}
+
+// nativeWebPDimensions reads the canvas size from a WebP
+// header (VP8 lossy, VP8L lossless or VP8X extended) without
+// decoding pixels — Go has no WebP decoder in this build, so
+// image.DecodeConfig cannot see these files at all.
+func nativeWebPDimensions(data []byte) (int, int, bool) {
+	if len(data) < 21 || string(data[0:4]) != "RIFF" ||
+		string(data[8:12]) != "WEBP" {
+		return 0, 0, false
+	}
+	switch string(data[12:16]) {
+	case "VP8 ":
+		// Frame tag (3) + start code 9d 01 2a (3), then
+		// 14-bit width/height with 2-bit scale each.
+		if len(data) < 30 || data[23] != 0x9d || data[24] != 0x01 ||
+			data[25] != 0x2a {
+			return 0, 0, false
+		}
+		width := int(data[26]) | int(data[27]&0x3f)<<8
+		height := int(data[28]) | int(data[29]&0x3f)<<8
+		return width, height, width > 0 && height > 0
+	case "VP8L":
+		if len(data) < 25 || data[20] != 0x2f {
+			return 0, 0, false
+		}
+		bits := uint32(data[21]) | uint32(data[22])<<8 |
+			uint32(data[23])<<16 | uint32(data[24])<<24
+		return int(bits&0x3fff) + 1, int((bits>>14)&0x3fff) + 1, true
+	case "VP8X":
+		if len(data) < 30 {
+			return 0, 0, false
+		}
+		width := int(data[24]) | int(data[25])<<8 | int(data[26])<<16
+		height := int(data[27]) | int(data[28])<<8 | int(data[29])<<16
+		return width + 1, height + 1, true
+	}
+	return 0, 0, false
+}
+
+// nativeNunuyyPlaceholderPoster reports 努努影院's no-poster artwork:
+// a 150x214 near-white gray basket icon (identical hash across
+// works, verified 2026-12-26 on 《戀愛方程式》《諸神之戰3》
+// 《讓我來告訴你》catalog thumbs; the detail /nnimg/ 270x378 path
+// carries the same placeholder). It is a valid image, so without
+// this check it was cached and displayed as the poster while the
+// real detail/external repair never ran, and the title-artwork
+// fallback never showed (Chen 2026-12-26). The pixel check alone
+// left a hole: any byte shape the Go decoder cannot fully decode
+// slipped through, so a tiny-file shape check backs it up for
+// this source — a poster-sized file of at most 2048 bytes that
+// does not decode to real artwork is the placeholder, in JPEG
+// (806/1392 bytes) or in the WebP re-encode Accept negotiation
+// returns today (354/576-608 bytes; 60 sampled real nunuyy
+// thumbs were all >= 4194 bytes).
+func nativeNunuyyPlaceholderPoster(data []byte) bool {
+	if nativeBrightGrayPlaceholderPoster(data, 400, 560, 32768) {
+		return true
+	}
+	if len(data) == 0 || len(data) > 2048 {
+		return false
+	}
+	// Accept negotiation re-encodes the same placeholder as
+	// WebP (verified live 2026-12-26: catalog 150x214 at 354
+	// bytes, detail 270x378 at 576-608 bytes, identical hash
+	// across the three no-poster works). The bright-gray pixel
+	// check cannot decode WebP and the tiny-JPEG branch below
+	// requires JPEG magic, so the WebP placeholder was cached
+	// and displayed as a real poster and repair never ran.
+	// A poster-sized WebP this small carries no artwork —
+	// sampled real nunuyy thumbs are far larger in either
+	// encoding.
+	if width, height, ok := nativeWebPDimensions(data); ok {
+		return width >= 80 && height >= 80 &&
+			width <= 400 && height <= 560
+	}
+	if !bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}) {
 		return false
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || config.Width <= 0 || config.Height <= 0 ||
-		config.Width > 120 || config.Height > 168 {
+	if err != nil || config.Width < 80 || config.Height < 80 ||
+		config.Width > 400 || config.Height > 560 {
+		return false
+	}
+	// Decodable and not bright-gray (checked above) is real
+	// artwork, however small; only an undecodable tiny file at
+	// poster dimensions matches the placeholder shape.
+	_, _, err = image.Decode(bytes.NewReader(data))
+	return err != nil
+}
+
+// nativeSitePlaceholderPoster is the same bright-gray no-poster
+// shape generalized to every source (Chen 2026-12-26): a small
+// poster that is >= 98% near-white neutral gray carries no
+// artwork worth showing, whatever station served it, and must
+// fall through to detail/external repair or the title-artwork
+// fallback instead of being cached as the poster. The byte bound
+// is wider than nunuyy's so a re-encoded/resized copy of the same
+// icon is still caught; the dimension bound keeps full-size
+// minimalist artwork out.
+func nativeSitePlaceholderPoster(data []byte) bool {
+	return nativeBrightGrayPlaceholderPoster(data, 400, 560, 131072)
+}
+
+func nativeBrightGrayPlaceholderPoster(data []byte, maxWidth, maxHeight, maxBytes int) bool {
+	if len(data) == 0 || len(data) > maxBytes {
+		return false
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	// The 64px floor keeps tiny real thumbnails (some sources
+	// legitimately serve 16x24 posters) out of the shape.
+	if err != nil || config.Width < 64 || config.Height < 64 ||
+		config.Width > maxWidth || config.Height > maxHeight {
 		return false
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
@@ -1258,39 +1438,81 @@ func nativeMaplePlaceholderPoster(data []byte) bool {
 }
 
 func nativeCoverCacheImageValid(source, cacheClass, path string) bool {
-	// Retry-matrix sources too: a tiny anti-hotlink placeholder
-	// cached by an older build must be evicted on first read in a
-	// fresh process instead of being served for the 30-day TTL.
-	if !(source == sourceDuoduo && cacheClass == "provider") &&
-		!nativeCoverRetrySource(source) {
+	// A placeholder cached by an older build must be evicted on
+	// first read in a fresh process instead of being served for
+	// the 30-day TTL. The bright-gray shape is checked for every
+	// source now, but only small files can match it, so large
+	// posters are never read back just to validate them.
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	duoduoProvider := source == sourceDuoduo && cacheClass == "provider"
+	if !duoduoProvider && !nativeCoverRetrySource(source) &&
+		source != sourceNunuyy && info.Size() > 131072 {
 		return true
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || nativeValidateDuoduoProviderPoster(data) != nil {
+	if err != nil {
 		return false
 	}
-	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
+	if isAVIFImage(data) {
+		// Pre-fix cached AVIF blanks at Dart transcode; evict so
+		// the native AVIF->JPEG conversion runs on re-download.
 		return false
+	}
+	if source == sourceNunuyy {
+		// Evict a placeholder cached by an older build so the
+		// detail/external repair (or the title-artwork fallback)
+		// can run on first read.
+		return !nativeNunuyyPlaceholderPoster(data)
+	}
+	if nativeSitePlaceholderPoster(data) {
+		return false
+	}
+	if duoduoProvider || nativeCoverRetrySource(source) {
+		if nativeValidateDuoduoProviderPoster(data) != nil {
+			return false
+		}
 	}
 	return true
 }
 
 func (cache *nativeCoverCache) downloadAttempt(
 	ctx context.Context,
-	address, referer, source, cacheClass string,
-	userAgentOverride ...string,
+	address, referer, source, cacheClass, userAgentOverride, acceptOverride string,
 ) ([]byte, error) {
-	data, err := cache.download(ctx, address, referer, source, userAgentOverride...)
+	data, err := cache.download(ctx, address, referer, source, userAgentOverride, acceptOverride)
 	if err != nil {
 		return nil, err
+	}
+	if isAVIFImage(data) {
+		// Decode AVIF natively (pure-Go dav1d port) and cache JPEG:
+		// the bundled FFmpeg has no AV1 software decode, so AVIF
+		// bytes reaching Dart blanked GetAV 無碼 cards on Windows
+		// even though the download succeeded (Chen 2026-12-26;
+		// same-stem .jpg also returns AVIF bytes, .webp 404s).
+		converted, err := nativeConvertAVIFCover(data)
+		if err != nil {
+			return nil, fmt.Errorf("%w：AVIF 海報解碼失敗", errNativeCoverInvalidImage)
+		}
+		data = converted
 	}
 	if source == sourceDuoduo && cacheClass == "provider" {
 		if err := nativeValidateDuoduoProviderPoster(data); err != nil {
 			return nil, err
 		}
 	}
-	if source == sourceMaple && nativeMaplePlaceholderPoster(data) {
-		return nil, fmt.Errorf("%w：楓林網海報為站方佔位圖", errNativeCoverInvalidImage)
+	if source == sourceNunuyy && nativeNunuyyPlaceholderPoster(data) {
+		return nil, fmt.Errorf("%w：努努影院海報為站方佔位圖", errNativeCoverInvalidImage)
+	}
+	if nativeSitePlaceholderPoster(data) {
+		// Same bright-gray no-poster shape on any source
+		// (楓林網 icon included): reject so detail/external
+		// repair runs, and with no real poster anywhere the
+		// card shows the title-artwork fallback, never the
+		// white placeholder (Chen 2026-12-26).
+		return nil, fmt.Errorf("%w：海報為站方佔位圖", errNativeCoverInvalidImage)
 	}
 	if nativeCoverRetrySource(source) {
 		// A tiny valid-image anti-hotlink placeholder must not

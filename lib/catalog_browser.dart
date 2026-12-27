@@ -33,8 +33,8 @@ const renamedCategorySelections = {
   'ppp': {'中國成人影片': '中國AV'},
 };
 
-/// MissAV retired chips (Chen 2026-12-22): only 中文字幕/最近更新/
-/// 新作上市 chip now; 今日/本週/本月熱門 are gone and 無碼流出
+/// MissAV retired chips (Chen 2026-12-22): only 最近更新/新作上市/
+/// 中文字幕 chips now (order Chen 2026-12-26); 今日/本週/本月熱門 are gone and 無碼流出
 /// moved into the 無碼影片 panel group. A stored selection naming
 /// one lands on 最近更新 instead of an unlabelled catalog. Kept
 /// out of renamedCategorySelections on purpose: that map also
@@ -72,6 +72,24 @@ const remoteFilterCatalogSources = {
   'yeguo',
   'huangju',
   'jinguo',
+};
+
+/// Verification-walled sources whose catalog exists only inside
+/// the in-app WebView (human_verification.dart): the native core
+/// has no categories/catalog provider for them, so asking it in
+/// the 全部站源 aggregate deterministically failed with
+/// 「請選擇有效的片源」/「片源尚未提供劇集」 and the aggregate
+/// permanently showed 部分分類暫未載入 + 目錄更新失敗， with
+/// retry re-asking the same impossible request (Chen
+/// 2026-12-27). In the aggregate they contribute whatever is
+/// already cached/remembered and never count as a failure;
+/// their own catalog still loads through verification.
+const webViewOnlyCatalogSources = {
+  'getav',
+  '5lxtv',
+  'javrate',
+  'huaduys',
+  'xo',
 };
 
 String categoryName(String name, {String source = ''}) {
@@ -264,8 +282,8 @@ bool suppressedCategoryChip(String source, String displayName) {
       '小鵬奇啪行', '女優培訓營', '淫慾遊戲王', '女神羞羞研究所', '突襲女優家',
       '情趣 K 歌房', 'KISS 糖果屋',
     },
-    // MissAV chips are only 中文字幕/最近更新/新作上市 (Chen
-    // 2026-12-22); the retired hot chips and the 無碼影片/亞洲AV/
+    // MissAV chips are only 最近更新/新作上市/中文字幕, in
+    // that order (Chen 2026-12-26); the retired hot chips and the 無碼影片/亞洲AV/
     // 素人 panel subcategories must not resurrect as chips from
     // an old cached menu or rows.
     'missav': {
@@ -637,6 +655,10 @@ class CatalogBrowser {
         return;
       }
 
+      if (webViewOnlyCatalogSources.contains(source.id)) {
+        if (cachedRead != null) unawaited(cachedRead);
+        return;
+      }
       final categoriesRead = repository
           .categories(source.id, force: force)
           .then<void>((categories) {
@@ -1045,7 +1067,8 @@ class CatalogBrowser {
             entry.hasMore = false;
             entry.fresh = preview.fresh;
             entry.checkedAt = DateTime.now();
-            if (preview.warning.isNotEmpty) {
+            if (preview.warning.isNotEmpty &&
+                !webViewOnlyCatalogSources.contains(source)) {
               failures[source] = preview.warning;
             }
             _remember(source, preview.items);
@@ -1070,14 +1093,19 @@ class CatalogBrowser {
           entry.hasMore = cached.hasMore || cached.warning.isNotEmpty;
           entry.fresh = cached.fresh && cached.warning.isEmpty;
           entry.checkedAt = DateTime.now();
-          if (cached.warning.isNotEmpty) failures[source] = cached.warning;
+          if (cached.warning.isNotEmpty &&
+              !webViewOnlyCatalogSources.contains(source)) {
+            failures[source] = cached.warning;
+          }
           if (requests[source]!.isEmpty) {
             _rememberBaseCache(source, cached.items);
           } else {
             _remember(source, cached.items);
           }
         } catch (error) {
-          if (cacheOnly) failures[source] = error.toString();
+          if (cacheOnly && !webViewOnlyCatalogSources.contains(source)) {
+            failures[source] = error.toString();
+          }
         }
       });
       if (generation != session.generation) {
@@ -1102,6 +1130,16 @@ class CatalogBrowser {
     await _each(sourceOrder, (source) async {
       if (generation != session.generation) return;
       final entry = session.entries[source]!;
+      if (query.isEmpty && webViewOnlyCatalogSources.contains(source)) {
+        // Cache/remembered rows only (see
+        // webViewOnlyCatalogSources): no native request, no
+        // failure, and no load-more of its own in the aggregate.
+        entry.hasMore = false;
+        entry.fresh = true;
+        entry.checkedAt = DateTime.now();
+        failures.remove(source);
+        return;
+      }
       if (more && !entry.hasMore) return;
       if (useCache && !force && !more && entry.fresh) return;
       final page = more ? entry.nextPage : 1;

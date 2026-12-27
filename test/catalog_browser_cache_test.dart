@@ -106,6 +106,49 @@ class _GimyUpdateRepository extends _GimyRepository {
   }
 }
 
+// Chen 2026-12-27: 全部站源 permanently showed
+// 部分分類暫未載入 + 目錄更新失敗 and retry changed nothing.
+// The native core has no categories/catalog provider for the
+// WebView-only verification sources, so the aggregate must not
+// ask it (this fixture mimics the native errors) nor count
+// them as failures.
+class _AllSourcesRepository extends FixtureRepository {
+  final categoryRequests = <String>[];
+
+  @override
+  Future<List<CatalogCategory>> categories(
+    String source, {
+    bool force = false,
+  }) async {
+    categoryRequests.add(source);
+    if (webViewOnlyCatalogSources.contains(source)) {
+      throw AppFailure('請選擇有效的片源');
+    }
+    return const [CatalogCategory('', '全部')];
+  }
+
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    bool force = false,
+  }) async {
+    if (webViewOnlyCatalogSources.contains(source)) {
+      requests.add(source);
+      throw AppFailure('片源尚未提供劇集，請稍後重新整理');
+    }
+    return super.catalog(
+      source,
+      page: page,
+      query: query,
+      category: category,
+      force: force,
+    );
+  }
+}
+
 void main() {
   test('a stale cache read cannot evict a newer read after cache clear', () async {
     final repository = _DelayedCacheRepository();
@@ -219,5 +262,32 @@ void main() {
     expect(restored.warning, contains('目錄更新失敗'));
     expect(restored.fresh, isFalse);
     expect(restored.hasMore, isTrue);
+  });
+
+  test('all-sources aggregate ignores webview-only sources', () async {
+    final repository = _AllSourcesRepository();
+    final browser = CatalogBrowser(repository);
+    final group = SourceGroup('all', '全部站源', [
+      SourceSite.hongguo,
+      for (final id in webViewOnlyCatalogSources) SourceSite.byId(id),
+    ]);
+
+    expect(await browser.loadCategories(group, force: true), isNull);
+    expect(
+      repository.categoryRequests,
+      isNot(contains(anyOf(webViewOnlyCatalogSources))),
+    );
+
+    final page = await browser.load(group, useCache: true);
+    expect(page.items, isNotEmpty);
+    expect(page.warning, isEmpty);
+
+    // The retry Chen tapped: forced reload must also succeed
+    // instead of re-asking the impossible native request.
+    final retried = await browser.load(group, force: true);
+    expect(retried.items, isNotEmpty);
+    expect(retried.warning, isEmpty);
+    expect(repository.requests, isNot(contains(anyOf(webViewOnlyCatalogSources))));
+    expect(await browser.loadCategories(group, force: true), isNull);
   });
 }

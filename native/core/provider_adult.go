@@ -45,19 +45,23 @@ func adultProviderBaseURL(source string) string {
 	return extraAdultBaseURL(source)
 }
 
-// MissAV chips are only 中文字幕/最近更新/新作上市 (Chen
-// 2026-12-22). 今日/本週/本月熱門 and 無碼流出 no longer chip;
-// 無碼流出 moved into the 無碼影片 panel group below, and a
-// stored hot/leak chip selection maps onto 最近更新 in the UI
-// (the routes stay loadable here for compatibility).
+// MissAV chips are only 最近更新/新作上市/中文字幕, in that
+// order (Chen 2026-12-26; the set itself dates to 2026-12-22).
+// 今日/本週/本月熱門 and 無碼流出 no longer chip; 無碼流出 moved
+// into the 無碼影片 panel group below, and a stored hot/leak
+// chip selection maps onto 最近更新 in the UI (the routes stay
+// loadable here for compatibility). 最近更新 (new) is also the
+// default section and shares the empty-category cache entry
+// (app_categories.go), so the first chip, the default landing
+// and the cached catalog all agree.
 func adultProviderCategories(source string) []nativeCategory {
 	if canonicalProviderSource(source) != sourceMissAV {
 		return extraAdultCategoriesFor(source)
 	}
 	return []nativeCategory{
-		{ID: "chinese-subtitle", Name: "中文字幕"},
 		{ID: "new", Name: "最近更新"},
 		{ID: "release", Name: "新作上市"},
+		{ID: "chinese-subtitle", Name: "中文字幕"},
 	}
 }
 

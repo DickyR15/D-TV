@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'app_layout.dart';
 import 'back_safe_dialog.dart';
+import 'horizontal_drag_scroll.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
 import 'ui_localization.dart';
@@ -22,6 +23,32 @@ int episodeSegmentCount(int episodeCount) => episodeCount <= 0
 /// Segment index containing the episode at [index] in the list.
 int episodeSegmentForIndex(int index) =>
     index <= 0 ? 0 : index ~/ episodePageSize;
+
+/// Episodes in display order: 正序 keeps the source order, 倒序
+/// shows the latest episode first. Playback order is untouched —
+/// callers map a tapped display index back with
+/// [episodeOriginalIndex] before playing. Date-named episodes
+/// reverse the same way, so the newest date leads.
+List<Episode> orderedEpisodes(
+  List<Episode> episodes, {
+  required bool reversed,
+}) => reversed ? episodes.reversed.toList() : episodes;
+
+/// Index into the original (playback-order) list for the episode
+/// shown at [displayIndex] in a list of [length] episodes.
+int episodeOriginalIndex(
+  int displayIndex, {
+  required int length,
+  required bool reversed,
+}) => reversed ? length - 1 - displayIndex : displayIndex;
+
+/// Display index of the episode at [originalIndex] in a list of
+/// [length] episodes; the inverse of [episodeOriginalIndex].
+int episodeDisplayIndex(
+  int originalIndex, {
+  required int length,
+  required bool reversed,
+}) => episodeOriginalIndex(originalIndex, length: length, reversed: reversed);
 
 /// Chip label for one segment, using the actual episode numbers so a
 /// partial last segment reads e.g. "181-204", not "181-210".
@@ -265,7 +292,12 @@ class EpisodeRangeBar extends StatefulWidget {
     this.title = '選集',
     this.note = '',
     this.movieOptions = false,
+    this.reversedOrder = false,
+    this.onToggleOrder,
   });
+
+  /// Episodes already in display order (see [orderedEpisodes]);
+  /// segment labels, jump and locate all work in that order.
   final List<Episode> episodes;
   final int page;
 
@@ -281,6 +313,13 @@ class EpisodeRangeBar extends StatefulWidget {
   final String note;
   final bool movieOptions;
 
+  /// Whether [episodes] is currently shown 倒序 (latest first).
+  final bool reversedOrder;
+
+  /// 正序／倒序 toggle. Null hides the toggle (player episode panel,
+  /// download picker, movie 片源 options).
+  final VoidCallback? onToggleOrder;
+
   @override
   State<EpisodeRangeBar> createState() => _EpisodeRangeBarState();
 }
@@ -289,6 +328,7 @@ class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
   // Explicit focus nodes per segment chip, like the season chips, so
   // TV D-pad traversal lands deterministically on the chip row.
   final Map<int, FocusNode> _segmentFocusNodes = {};
+  final _segmentScroll = ScrollController();
 
   FocusNode _segmentFocusNode(int segment) => _segmentFocusNodes.putIfAbsent(
     segment,
@@ -297,6 +337,7 @@ class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
 
   @override
   void dispose() {
+    _segmentScroll.dispose();
     for (final node in _segmentFocusNodes.values) {
       node.dispose();
     }
@@ -391,6 +432,21 @@ class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
+              if (widget.onToggleOrder != null &&
+                  !widget.movieOptions &&
+                  widget.episodes.length > 1)
+                Semantics(
+                  button: true,
+                  label:
+                      '集數排序：${widget.reversedOrder ? '倒序' : '正序'}，'
+                      '點按切換為${widget.reversedOrder ? '正序' : '倒序'}',
+                  child: TextButton.icon(
+                    key: const ValueKey('episode-order-toggle'),
+                    onPressed: widget.onToggleOrder,
+                    icon: const Icon(Icons.swap_vert_rounded, size: 18),
+                    label: Text(widget.reversedOrder ? '倒序' : '正序'),
+                  ),
+                ),
               if (current >= 0)
                 TextButton(
                   onPressed: () => widget.onLocate(current),
@@ -410,9 +466,15 @@ class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
           if (count > 1)
             Padding(
               padding: const EdgeInsets.only(top: 6, bottom: 2),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
+              // Many segments overflow the row: mouse drag + wheel +
+              // touch all scroll it sideways (1.0.14); TV focus on
+              // the chips is unchanged.
+              child: HorizontalDragScroll(
+                controller: _segmentScroll,
+                child: SingleChildScrollView(
+                  controller: _segmentScroll,
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
                   children: [
                     for (var segment = 0; segment < count; segment++)
                       Padding(
@@ -421,7 +483,8 @@ class _EpisodeRangeBarState extends State<EpisodeRangeBar> {
                         ),
                         child: _segmentChip(context, segment, selected),
                       ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -476,7 +539,12 @@ class EpisodeBrowser extends StatefulWidget {
     this.movieOptions = false,
     this.compact = false,
     this.onExitLeft,
+    this.reversedOrder = false,
+    this.onToggleOrder,
   });
+
+  /// Episodes already in display order (see [orderedEpisodes]);
+  /// [onSelected] reports the display index.
   final List<Episode> episodes;
   final ValueChanged<int> onSelected;
   final int? currentNumber;
@@ -487,12 +555,19 @@ class EpisodeBrowser extends StatefulWidget {
   final bool movieOptions;
   final bool compact;
   final VoidCallback? onExitLeft;
+
+  /// Whether [episodes] is currently shown 倒序 (latest first).
+  final bool reversedOrder;
+
+  /// 正序／倒序 toggle shown in the range bar; null hides it.
+  final VoidCallback? onToggleOrder;
   @override
   State<EpisodeBrowser> createState() => _EpisodeBrowserState();
 }
 
 class _EpisodeBrowserState extends State<EpisodeBrowser> {
   final _scroll = ScrollController();
+  final _compactRangeScroll = ScrollController();
   String _layout = '';
   int get _pageSize => episodePageSize;
   late int _page =
@@ -506,7 +581,11 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
   @override
   void didUpdateWidget(EpisodeBrowser oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentNumber != widget.currentNumber) {
+    if (oldWidget.currentNumber != widget.currentNumber ||
+        oldWidget.reversedOrder != widget.reversedOrder) {
+      // Toggling 正序／倒序 keeps the current episode on screen:
+      // jump to the segment that contains it in the new order
+      // instead of staying on the same segment number.
       _page =
           max(
             0,
@@ -523,6 +602,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
   @override
   void dispose() {
     _scroll.dispose();
+    _compactRangeScroll.dispose();
     super.dispose();
   }
 
@@ -551,6 +631,8 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
           note: widget.note,
           currentNumber: widget.currentNumber,
           movieOptions: widget.movieOptions,
+          reversedOrder: widget.reversedOrder,
+          onToggleOrder: widget.onToggleOrder,
           onLocate: (index) => setState(() {
             _page = episodeSegmentForIndex(index);
             _located = widget.episodes[index].number;
@@ -610,7 +692,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                 ),
               );
               final layout =
-                  '$_page:$_located:${widget.currentNumber}:$columns:$extent:${constraints.maxHeight}';
+                  '$_page:$_located:${widget.currentNumber}:${widget.reversedOrder}:$columns:$extent:${constraints.maxHeight}';
               if (layout != _layout) {
                 _layout = layout;
                 WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -627,7 +709,9 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
                 });
               }
               return RemoteGrid(
-                key: ValueKey('episode-page-$_page-$_located'),
+                key: ValueKey(
+                  'episode-page-$_page-$_located-${widget.reversedOrder}',
+                ),
                 controller: _scroll,
                 autofocus: television && _located != null,
 
@@ -673,7 +757,10 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
     final selectedPage = (target ~/ episodePageSize).clamp(0, pageCount - 1);
     return SizedBox(
       height: 34,
-      child: ListView.separated(
+      child: HorizontalDragScroll(
+        controller: _compactRangeScroll,
+        child: ListView.separated(
+        controller: _compactRangeScroll,
         padding: const EdgeInsets.fromLTRB(4, 2, 4, 3),
         scrollDirection: Axis.horizontal,
         itemCount: pageCount,
@@ -704,6 +791,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
             child: Text(episodeSegmentLabel(widget.episodes, page)),
           );
         },
+        ),
       ),
     );
   }
@@ -741,7 +829,7 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
       );
       final pageCount = episodeSegmentCount(widget.episodes.length);
       final layout =
-          'compact:${widget.episodes.length}:$_located:${widget.currentNumber}:$columns:$extent:${constraints.maxHeight}';
+          'compact:${widget.episodes.length}:$_located:${widget.currentNumber}:${widget.reversedOrder}:$columns:$extent:${constraints.maxHeight}';
       if (layout != _layout) {
         _layout = layout;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -759,7 +847,9 @@ class _EpisodeBrowserState extends State<EpisodeBrowser> {
           _compactRangeSelector(target: target, pageCount: pageCount),
           Expanded(
             child: RemoteGrid(
-              key: ValueKey('episode-continuous-$_located'),
+              key: ValueKey(
+                'episode-continuous-$_located-${widget.reversedOrder}',
+              ),
               controller: _scroll,
               autofocus: television && _located != null,
 

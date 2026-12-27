@@ -228,7 +228,7 @@ class LocalStore extends ChangeNotifier {
               _snapshot!.values.keys.any(
                 (key) => key.startsWith('profile.'),
               ))) {
-        throw const FormatException('已有使用者配置缺失');
+        throw const FormatException('已有使用者設定缺失');
       }
       _profiles = raw == null
           ? [const LocalProfile(id: 'default', name: '管理員', admin: true)]
@@ -276,7 +276,7 @@ class LocalStore extends ChangeNotifier {
         profiles.where((profile) => profile.admin).length != 1 ||
         (profiles.length > 1 &&
             !profiles.firstWhere((profile) => profile.admin).protected)) {
-      throw const FormatException('使用者配置無效');
+      throw const FormatException('使用者設定無效');
     }
     return profiles;
   }
@@ -532,12 +532,12 @@ class LocalStore extends ChangeNotifier {
       if (epoch != _epoch) throw StateError('目前使用者已變更');
       if (!RegExp(r'^[A-Za-z0-9_.-]{1,80}$').hasMatch(id) ||
           !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
-        throw const FormatException('自訂片源識別無效');
+        throw const FormatException('自訂站源識別無效');
       }
       final active = Map<String, String>.of(activeDirectSources);
       if (enabled) {
         if (!active.containsKey(id) && active.length >= 16) {
-          throw StateError('最多啟用 16 個自訂片源');
+          throw StateError('最多啟用 16 個自訂站源');
         }
         active[id] = digest;
       } else if (active[id] == digest) {
@@ -583,7 +583,11 @@ class LocalStore extends ChangeNotifier {
     }
     return [
       ...saved,
-      for (final site in SourceSite.restrictedValues)
+      // Newly added advanced sources append in the default order
+      // （數字→小寫→大寫→繁中）, not raw registry order.
+      for (final site in sortedByDefaultSourceOrder(
+        SourceSite.restrictedValues,
+      ))
         if (!saved.contains(site.id)) site.id,
     ];
   }
@@ -598,17 +602,20 @@ class LocalStore extends ChangeNotifier {
       .map((site) => site.id)
       .toList();
 
-  /// Per-profile source order for the switcher sheet. The migration
-  /// seed is the previous behaviour: general sources in registry
-  /// order, then advanced sources in their existing global
-  /// [advancedSourceOrder]. Unknown/legacy ids are dropped and newly
-  /// added sources append in seed order. Local only (trackSync
-  /// false): ordering is a per-device, per-profile preference.
+  /// Per-profile source order for the switcher sheet. The default
+  /// (no saved reorder) is general sources in default name order
+  /// （數字→小寫英文→大寫英文→繁中， Chen 2026-12-26), then advanced
+  /// sources in their global [advancedSourceOrder], which defaults
+  /// to the same name order. A saved drag-reorder always wins over
+  /// the default. Unknown/legacy ids are dropped and newly added
+  /// sources append in seed order. Local only (trackSync false):
+  /// ordering is a per-device, per-profile preference.
   List<String> get sourceOrder =>
       _normalizedSourceOrder(_string(_key('sourceOrder')));
 
   List<String> _sourceOrderSeed() => [
-    for (final site in SourceSite.primaryValues) site.id,
+    for (final site in sortedByDefaultSourceOrder(SourceSite.primaryValues))
+      site.id,
     ...advancedSourceOrder,
   ];
 
@@ -737,7 +744,7 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> setSourceEnabled(String source, bool enabled) {
     if (!SourceSite.isAvailable(source)) {
-      return Future.error(StateError('片源設定無效'));
+      return Future.error(StateError('站源設定無效'));
     }
     final epoch = _epoch;
     final sourceAccessEpoch = _sourceAccessEpoch;
@@ -746,7 +753,7 @@ class LocalStore extends ChangeNotifier {
       if (epoch != _epoch) throw StateError('目前使用者已變更，請重試');
       if (SourceSite.isRestricted(source) &&
           (!_advancedSourcesUnlocked || sourceAccessEpoch != _sourceAccessEpoch)) {
-        throw StateError('請先輸入管理員密碼解鎖進階片源');
+        throw StateError('請先輸入管理員密碼解鎖進階站源');
       }
       final switches = {..._sourceSwitches, source: enabled};
       await _commit({'sourceSwitches': jsonEncode(switches)});
@@ -766,14 +773,14 @@ class LocalStore extends ChangeNotifier {
       if (epoch != _epoch) throw StateError('目前使用者已變更，請重試');
       if (!_advancedSourcesUnlocked ||
           sourceAccessEpoch != _sourceAccessEpoch) {
-        throw StateError('請先輸入管理員密碼解鎖進階片源');
+        throw StateError('請先輸入管理員密碼解鎖進階站源');
       }
       final available = _availableAdvancedSourceIds;
       final requestedSet = requested.toSet();
       if (requested.length != available.length ||
           requestedSet.length != available.length ||
           !requestedSet.containsAll(available)) {
-        throw StateError('進階片源排序資料無效');
+        throw StateError('進階站源排序資料無效');
       }
       final availableSet = available.toSet();
       final merged = [
@@ -1063,6 +1070,12 @@ class LocalStore extends ChangeNotifier {
 
   bool get hideVip =>
       _configurationError == null ? _bool(_key('hideVip')) ?? true : true;
+
+  /// 模糊封面：限制級／限制級短劇海報模糊，一般影視不模糊。
+  /// 每位使用者各自記住；預設關閉，維持既有顯示。
+  bool get blurRestrictedCovers =>
+      _configurationError == null &&
+      (_bool(_key('blurRestrictedCovers')) ?? false);
   String get displayMode {
     final value = _configurationError == null ? _string('displayMode') : null;
     return {
@@ -1105,8 +1118,13 @@ class LocalStore extends ChangeNotifier {
     if (locked) return '';
     final stored = _string(_key('source')) ?? '';
     final value = stored == 'hongguo-js' ? 'hongguo' : stored;
-    return sources.any((site) => site.id == value)
-        ? value
+    if (sources.any((site) => site.id == value)) return value;
+    // No stored source (first install, or the stored one was
+    // disabled): land on 紅果 as before. The default list order
+    // （數字→小寫→大寫→繁中） sorts the picker, it does not change
+    // which source the app opens on.
+    return sources.any((site) => site.id == SourceSite.hongguo.id)
+        ? SourceSite.hongguo.id
         : sources.firstOrNull?.id ?? '';
   }
 
@@ -1217,7 +1235,7 @@ class LocalStore extends ChangeNotifier {
     final epoch = _epoch;
     return _queue(() async {
       if (!allowsSource(source) || epoch != _epoch) {
-        throw StateError('目前使用者沒有此片源的使用權限');
+        throw StateError('目前使用者沒有此站源的使用權限');
       }
       await _commit({
         _key('source'): source,
@@ -1247,6 +1265,26 @@ class LocalStore extends ChangeNotifier {
   }
 
   Future<void> clearRecentSearches() => _setting(_key('recentSearches'), '[]');
+
+  /// Delete one recent search (item 8), leaving the rest.
+  /// Matching follows rememberSearch's normalization, so a
+  /// full-width/case variant of the same query goes with it.
+  Future<void> removeRecentSearch(String text) {
+    final query = text.trim();
+    if (query.isEmpty) return Future.value();
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) return;
+      final entries = recentSearches
+          .where(
+            (entry) =>
+                normalizedSearchText(entry) != normalizedSearchText(query),
+          )
+          .toList();
+      await _commit({_key('recentSearches'): jsonEncode(entries)});
+      _notify();
+    });
+  }
 
   Future<void> _commit(
     Map<String, Object> changes, {
@@ -1310,8 +1348,10 @@ class LocalStore extends ChangeNotifier {
   Future<void> setForceLogin(bool value) =>
       _setting('forceLogin', value, admin: true);
   Future<void> setHideVip(bool value) => _setting(_key('hideVip'), value);
+  Future<void> setBlurRestrictedCovers(bool value) =>
+      _setting(_key('blurRestrictedCovers'), value);
   Future<void> setSource(String value) {
-    if (!allowsSource(value)) return Future.error(StateError('目前使用者沒有此片源的使用權限'));
+    if (!allowsSource(value)) return Future.error(StateError('目前使用者沒有此站源的使用權限'));
     return _setting(_key('source'), value);
   }
 
@@ -2062,7 +2102,7 @@ class LocalStore extends ChangeNotifier {
       throw StateError('使用者名稱需要 1 至 40 個字元');
     }
     if (sources.any((source) => !SourceSite.isKnown(source))) {
-      throw StateError('片源設定無效');
+      throw StateError('站源設定無效');
     }
     if (targetId != 'default' &&
         !_profiles.firstWhere((profile) => profile.admin).protected) {
@@ -2200,6 +2240,8 @@ class LocalStore extends ChangeNotifier {
             ),
             'source': _string(_key('source', profile.id)) ?? '',
             'hideVip': _bool(_key('hideVip', profile.id)) ?? true,
+            'blurRestrictedCovers':
+                _bool(_key('blurRestrictedCovers', profile.id)) ?? false,
             'playback': jsonDecode(
               _string(_key('playback', profile.id)) ?? '{}',
             ),
@@ -2312,7 +2354,7 @@ class LocalStore extends ChangeNotifier {
           rawOrder.length > allowed.length ||
           rawOrder.any((id) => id is! String || !allowed.contains(id)) ||
           rawOrder.toSet().length != rawOrder.length) {
-        throw const FormatException('備份進階片源排序設定無效');
+        throw const FormatException('備份進階站源排序設定無效');
       }
     }
     final libraries = data['libraries'] as Map;
@@ -2351,6 +2393,11 @@ class LocalStore extends ChangeNotifier {
       }
       if (library['hideVip'] is! bool || library['source'] is! String) {
         throw const FormatException('備份設定無效');
+      }
+      // 舊備份沒有模糊封面鍵，缺席視為關閉，不擋匯入。
+      if (library.containsKey('blurRestrictedCovers') &&
+          library['blurRestrictedCovers'] is! bool) {
+        throw const FormatException('備份模糊封面設定無效');
       }
       PlaybackPreferences.fromJson(
         Map<String, dynamic>.from(library['playback'] as Map? ?? {}),
@@ -2449,6 +2496,8 @@ class LocalStore extends ChangeNotifier {
         ),
         _key('source', profile.id): library['source'] as String,
         _key('hideVip', profile.id): library['hideVip'] as bool,
+        _key('blurRestrictedCovers', profile.id):
+            library['blurRestrictedCovers'] as bool? ?? false,
         _key('playback', profile.id): jsonEncode(library['playback'] ?? {}),
         if (library.containsKey('portraitBlurLandscapeDefaultV1'))
           _key('portraitBlurLandscapeDefaultV1', profile.id):

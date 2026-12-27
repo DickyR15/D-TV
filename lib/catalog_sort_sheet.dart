@@ -27,6 +27,7 @@ Future<CatalogView?> chooseCatalogView(
   int? loadedCount,
   List<CatalogFilterGroup> filterGroups = const [],
   String filterSource = '',
+  bool duoduoCatalog = false,
 }) async {
   if (AppLayout.isTelevision(context)) {
     var view = current;
@@ -78,15 +79,21 @@ Future<CatalogView?> chooseCatalogView(
                         .isNotEmpty,
                 onPressed: () => Navigator.pop(dialogContext, group),
               ),
-            if (filterGroups.isNotEmpty &&
-                view.filtersFor(filterSource).isNotEmpty)
+            if (view.activeConditionCount(
+                  filterSource: filterSource,
+                  duoduoCatalog: duoduoCatalog,
+                ) >
+                0)
               PlaybackFailureAction(
                 id: 'filter-clear',
                 label: '清除全部篩選',
                 icon: Icons.filter_alt_off_rounded,
                 onPressed: () => Navigator.pop(
                   dialogContext,
-                  view.withoutRemoteFilters(filterSource),
+                  view.clearedConditions(
+                    filterSource: filterSource,
+                    duoduoCatalog: duoduoCatalog,
+                  ),
                 ),
               ),
             PlaybackFailureAction(
@@ -292,13 +299,20 @@ Future<CatalogView?> chooseCatalogView(
                   ],
                 ),
               ],
-              if (filterGroups.isNotEmpty &&
-                  selected.filtersFor(filterSource).isNotEmpty) ...[
+              if (selected.activeConditionCount(
+                    filterSource: filterSource,
+                    duoduoCatalog: duoduoCatalog,
+                  ) >
+                  0) ...[
                 const SizedBox(height: 16),
                 TextButton.icon(
+                  key: const ValueKey('catalog-clear-all-filters'),
                   onPressed: () => Navigator.pop(
                     context,
-                    selected.withoutRemoteFilters(filterSource),
+                    selected.clearedConditions(
+                      filterSource: filterSource,
+                      duoduoCatalog: duoduoCatalog,
+                    ),
                   ),
                   icon: const Icon(Icons.filter_alt_off_rounded),
                   label: const Text('清除全部篩選'),

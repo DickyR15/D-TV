@@ -241,7 +241,7 @@ class MergeQueue {
     final selections = groups.map(continuousMergeJobs).toList();
     for (final jobs in selections) {
       if (!library.store.allowsSource(jobs.first.drama.source)) {
-        throw AppFailure('目前使用者無權合併此片源內容');
+        throw AppFailure('目前使用者無權合併此站源內容');
       }
     }
     await load();
@@ -406,7 +406,8 @@ class MergeQueue {
         } catch (failure) {
           if (_find(job.id)?.active == true) {
             final message = failure.toString();
-            if (message.contains('已有本地任務') && _allowed(job, epoch)) {
+            if ((message.contains('已有本地任務') || message.contains('已有本機媒體任務')) &&
+                _allowed(job, epoch)) {
               await _setState(job.id, 'queued');
               break;
             }

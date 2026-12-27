@@ -43,6 +43,7 @@ import 'luna_exo_player.dart';
 import 'player_controls.dart';
 import 'player_interactions.dart';
 import 'player_gesture_policy.dart';
+import 'player_subtitle_layout.dart';
 import 'player_menu.dart';
 import 'episode_browser.dart';
 import 'television_controls.dart';
@@ -360,8 +361,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     stripAds: widget.store.playbackPreferences.stripAds,
     keyboardShortcutsEnabled:
         widget.store.playbackPreferences.keyboardShortcutsEnabled,
+    shortcutBindings: widget.store.playbackPreferences.shortcutBindings,
     pictureInPictureEnabled:
         widget.store.playbackPreferences.pictureInPictureEnabled,
+    // Carried through so saving preferences from inside the player
+    // never wipes the seek step or the detail episode order.
+    seekSeconds: widget.store.playbackPreferences.seekSeconds,
+    episodeReverseOrder:
+        widget.store.playbackPreferences.episodeReverseOrder,
   );
   int get _actualVideoQuality =>
       videoQualityShortEdge(videoDisplaySize(_player.state.videoParams)) ?? 0;
@@ -666,6 +673,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       baseSpeed: () => _speed,
       onTogglePlayback: _togglePlayback,
       onSeek: _seekTo,
+      shortcutBindings: () =>
+          widget.store.playbackPreferences.effectiveShortcutBindings,
+      seekSeconds: () => widget.store.playbackPreferences.seekSeconds,
       onFullscreen: _rotate,
       onEpisode: (direction) {
         final next = _index + direction;
@@ -5074,9 +5084,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       child: child,
     );
 
-  /// Desktop/mobile player shortcuts (Space/K, J/L, arrows, F, M,
-  /// PageUp/PageDown on Windows/macOS). Returns true when handled so
-  /// the key is not also delivered to a focused button or slider.
+  /// Desktop/mobile player shortcuts, dispatched through the user's
+  /// customised bindings (設定 > 控制; defaults Space/K, J/L, arrows,
+  /// F/F11, M, PageUp/PageDown). Returns true when handled so the key
+  /// is not also delivered to a focused button or slider.
   bool _playerHardwareKey(KeyEvent event) {
     if (_closed || !mounted) return false;
     final primary = FocusManager.instance.primaryFocus;
@@ -5090,22 +5101,6 @@ class _PlayerScreenState extends State<PlayerScreen>
           null,
     )) {
       return false;
-    }
-    if ((Platform.isWindows || Platform.isMacOS) &&
-        event is KeyDownEvent &&
-        !HardwareKeyboard.instance.isControlPressed &&
-        !HardwareKeyboard.instance.isAltPressed &&
-        !HardwareKeyboard.instance.isMetaPressed) {
-      if (event.logicalKey == LogicalKeyboardKey.pageUp) {
-        if (_index > 0) unawaited(_play(_index - 1));
-        return true;
-      }
-      if (event.logicalKey == LogicalKeyboardKey.pageDown) {
-        if (_index + 1 < widget.detail.episodes.length) {
-          unawaited(_play(_index + 1));
-        }
-        return true;
-      }
     }
     return _interactions.key(event) == KeyEventResult.handled;
   }
@@ -6242,7 +6237,44 @@ class _PlayerScreenState extends State<PlayerScreen>
     ),
   );
 
-  Widget _videoOutput({required BoxFit fit, required Widget controls}) {
+  Widget _videoOutput({
+    required BoxFit fit,
+    required Widget controls,
+    required bool controlsMayShow,
+  }) => LayoutBuilder(
+    builder: (context, constraints) {
+      // Small-window subtitle placement (1.0.14): scale the font with
+      // the pane and lift it above the bottom control bar on short
+      // panes instead of the package default 32px/24px, which the
+      // control bar covered at the Windows minimum window size.
+      final subtitle = playerSubtitleLayout(
+        paneHeight: constraints.maxHeight,
+        controlsMayShow: controlsMayShow,
+      );
+      return _videoOutputSized(
+        fit: fit,
+        controls: controls,
+        subtitleViewConfiguration: SubtitleViewConfiguration(
+          style: TextStyle(
+            height: 1.4,
+            fontSize: subtitle.fontSize,
+            letterSpacing: 0,
+            wordSpacing: 0,
+            color: const Color(0xffffffff),
+            fontWeight: FontWeight.normal,
+            backgroundColor: const Color(0xaa000000),
+          ),
+          padding: EdgeInsets.fromLTRB(16, 0, 16, subtitle.bottomPadding),
+        ),
+      );
+    },
+  );
+
+  Widget _videoOutputSized({
+    required BoxFit fit,
+    required Widget controls,
+    required SubtitleViewConfiguration subtitleViewConfiguration,
+  }) {
     final retainVideoOutputInBackground =
         Platform.isAndroid && _pictureInPictureVisible ||
         Platform.isIOS &&
@@ -6364,6 +6396,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 fill: portraitBlurActive ? Colors.transparent : Colors.black,
                 pauseUponEnteringBackgroundMode: !retainVideoOutputInBackground,
                 controls: null,
+                subtitleViewConfiguration: subtitleViewConfiguration,
               ),
             ),
           ),
@@ -6388,6 +6421,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 fill: Colors.black,
                 pauseUponEnteringBackgroundMode: !retainVideoOutputInBackground,
                 controls: null,
+                subtitleViewConfiguration: subtitleViewConfiguration,
               ),
             ),
           ),
@@ -6437,6 +6471,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               fill: Colors.transparent,
               pauseUponEnteringBackgroundMode: !retainVideoOutputInBackground,
               controls: null,
+              subtitleViewConfiguration: subtitleViewConfiguration,
             ),
           ),
         ),
@@ -6625,6 +6660,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           )
                         : playbackAspectRatioFit(_playbackAspectRatio),
                     controls: layeredControls,
+                    controlsMayShow: !hideOverlayForPictureInPicture,
                   ),
                 ),
               if (_loading &&

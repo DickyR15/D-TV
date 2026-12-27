@@ -18,17 +18,18 @@ void main() {
     expect(appSlug, 'dtv');
     // 一般版與全片源版都預設開啟紅果、韓小圈、多多影視及愛看機器人（鬼片已移除）。
     expect(store.sources.length, SourceSite.primaryValues.length);
+    // 預設排序：數字（4K影視）→小寫英文（gimyai劇迷、ppnix）→繁中（registry 序）。
     expect(store.sources.map((source) => source.id), [
+      'fourkvm',
+      'gimyai',
+      'ppnix',
       'hongguo',
       'hanxiaoquan',
       'duoduo',
       'ikanbot',
-      'fourkvm',
       'kkys',
       'xykk',
       'nunuyy',
-      'ppnix',
-      'gimyai',
       'maple',
     ]);
     expect(
@@ -195,7 +196,7 @@ void main() {
               isA<AppFailure>().having(
                 (error) => error.message,
                 'message',
-                '目前版本不包含此片源',
+                '目前版本不包含此站源',
               ),
             ),
           );

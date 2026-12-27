@@ -365,7 +365,7 @@ class _LanSyncScreenState extends State<LanSyncScreen> {
                                 ),
                               if (link.skipped > 0)
                                 Text(
-                                  '保留範圍外記錄：${link.skipped}',
+                                  '保留範圍外紀錄：${link.skipped}',
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
                             ],
@@ -398,8 +398,8 @@ class _LanSyncScreenState extends State<LanSyncScreen> {
                   Card(
                     child: ListTile(
                       leading: const Icon(Icons.compare_arrows_rounded),
-                      title: Text('$conflicts 項記錄待處理'),
-                      subtitle: const Text('兩端同時修改的內容已保留，選擇要繼續使用的記錄'),
+                      title: Text('$conflicts 項紀錄待處理'),
+                      subtitle: const Text('兩端同時修改的內容已保留，選擇要繼續使用的紀錄'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.push(
                         context,
@@ -656,7 +656,7 @@ class _LanDevicesState extends State<_LanDevices> {
                         Text(link.receiving ? '正在發現同一網路中的裝置' : '正在開啟裝置互聯'),
                         const SizedBox(height: 8),
                         const Text(
-                          '請讓另一臺裝置也開啟裝置互聯並保持應用在前臺。',
+                          '請讓另一臺裝置也開啟裝置互聯並保持應用程式在前景。',
                           textAlign: TextAlign.center,
                         ),
                       ],
@@ -877,9 +877,9 @@ class _LanManualState extends State<_LanManual> {
                           ),
                           title: Text(mode.label),
                           subtitle: Text(switch (mode) {
-                            LanSyncMode.merge => '本機 ↔ $name · 合併雙方記錄',
-                            LanSyncMode.push => '本機 → $name · 以本機記錄替換對方',
-                            LanSyncMode.pull => '$name → 本機 · 以對方記錄替換本機',
+                            LanSyncMode.merge => '本機 ↔ $name · 合併雙方紀錄',
+                            LanSyncMode.push => '本機 → $name · 以本機紀錄替換對方',
+                            LanSyncMode.pull => '$name → 本機 · 以對方紀錄替換本機',
                           }),
                           onTap: _busy
                               ? null
@@ -916,7 +916,7 @@ class _LanManualState extends State<_LanManual> {
                             if (preview.skipped > 0)
                               Padding(
                                 padding: const EdgeInsets.only(top: 12),
-                                child: Text('雙方範圍外的 ${preview.skipped} 條記錄會保留'),
+                                child: Text('雙方範圍外的 ${preview.skipped} 條紀錄會保留'),
                               ),
                             if (_mode != LanSyncMode.merge)
                               Padding(
@@ -1012,7 +1012,7 @@ class _LanConflicts extends StatelessWidget {
                 )
                 .toList();
       return Scaffold(
-        appBar: AppBar(title: const Text('處理記錄衝突')),
+        appBar: AppBar(title: const Text('處理紀錄衝突')),
         body: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
@@ -1055,7 +1055,7 @@ class _LanConflicts extends StatelessWidget {
                                     title: Text(
                                       _value(field.key, candidate.value),
                                     ),
-                                    subtitle: const Text('使用這條記錄'),
+                                    subtitle: const Text('使用這條紀錄'),
                                     onTap: () =>
                                         saveUserChange(context, () async {
                                           await controller.store

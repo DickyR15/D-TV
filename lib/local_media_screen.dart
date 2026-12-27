@@ -346,7 +346,7 @@ class _LocalMediaScreenState extends State<LocalMediaScreen> {
                                                 item.episodes.length ==
                                                     item.drama.episodes
                                             ? '全集播放'
-                                            : '本地播放',
+                                            : '本機播放',
                                       ),
                                     ),
                                     const Spacer(),
@@ -393,7 +393,7 @@ class _LocalFileRepository extends AppRepository {
       throw AppFailure('目前使用者無權讀取此影片');
     }
     if (!await File(file).exists() || await File(file).length() == 0) {
-      throw AppFailure('本地成品檔案缺失，請重新生成。', code: 'local_media');
+      throw AppFailure('本機成品檔案缺失，請重新產生。', code: 'local_media');
     }
     return PlaybackPlan(url: file, local: true);
   }

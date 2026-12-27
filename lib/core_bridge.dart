@@ -138,7 +138,7 @@ abstract class AppRepository {
       throw AppFailure('目前環境不支援人工驗證狀態');
   Future<Map<String, dynamic>> clearVerificationSession(String source) async =>
       throw AppFailure('目前環境不支援清除人工驗證 session');
-  Future<void> clearSourceCache() async => throw AppFailure('目前環境不支援清除片源快取');
+  Future<void> clearSourceCache() async => throw AppFailure('目前環境不支援清除站源快取');
   Future<void> deleteAllData() async => throw AppFailure('目前環境不支援刪除全部資料');
   final catalogUpdates = CatalogUpdates();
   Future<void> cancelPreload() async {}
@@ -159,7 +159,7 @@ abstract class AppRepository {
         'huaduys',
         'xo',
       }.contains(drama.source)
-      ? '人工驗證片源在內置瀏覽器解析，不預載'
+      ? '人工驗證站源在內置瀏覽器解析，不預載'
       : null;
   Future<PlaybackPlan?> preload(
     Drama drama,
@@ -178,6 +178,17 @@ abstract class AppRepository {
   /// API credential stays in the native core; Dart only sees display
   /// data. Failures must never block detail or playback.
   Future<CastResult> tmdbCast(Drama drama) async => CastResult.empty;
+
+  /// Episode counts proven from detail for catalog cards whose
+  /// site row states none (ppnix WebView catalog first paint:
+  /// TV cards are mostly year-only). Keys are core source ids
+  /// (tv/…); unknown counts are absent, never fabricated.
+  /// Empty by default so fixtures and older cores simply keep
+  /// the card's own badge.
+  Future<Map<String, int>> catalogEpisodeCounts(
+    String source,
+    List<String> sourceIds,
+  ) async => const {};
   Future<Drama> followCheck(Drama drama) async => (await detail(drama)).drama;
   Future<CatalogPage> recommendations(
     String genre, {
@@ -202,11 +213,11 @@ abstract class AppRepository {
     String source,
     String operation, {
     Drama? drama,
-  }) async => throw AppFailure('目前環境不支援片源管理');
+  }) async => throw AppFailure('目前環境不支援站源管理');
   Future<SourceStatus> startAutomaticSourceCheck(String source) async =>
       startSourceJob(source, automaticSourceCheckOperation(source));
   Future<SourceStatus> cancelSourceJob(String source) async =>
-      throw AppFailure('目前環境不支援片源管理');
+      throw AppFailure('目前環境不支援站源管理');
   Future<List<String>> suggestions(String query, {String? source}) async =>
       const [];
   Future<Map<String, dynamic>> storage() async => {};
@@ -324,6 +335,12 @@ class NativeRepository extends AppRepository {
   // remounted tiles), and each duplicate used to pay a second
   // native download of the same slow poster.
   static final _coverInFlight = <String, Future<String>>{};
+  // Cover files already cleared by the bright-gray placeholder
+  // check (coverFileIsSitePlaceholder), so remounted tiles do not
+  // re-decode the same tiny poster. A placeholder file is never
+  // added: every request re-checks and fails to the title-artwork
+  // fallback instead of painting white (Chen 2026-12-26).
+  static final _placeholderClearedPaths = <String>{};
   NativeRepository({this.background = false, this.testCallOverride});
   final bool background;
 
@@ -772,6 +789,35 @@ class NativeRepository extends AppRepository {
   }
 
   @override
+  Future<Map<String, int>> catalogEpisodeCounts(
+    String source,
+    List<String> sourceIds,
+  ) async {
+    if (source != 'ppnix' || sourceIds.isEmpty) return const {};
+    try {
+      final result = await _call({
+        'action': 'catalogEpisodeCounts',
+        'source': source,
+        'episodeCountIds': sourceIds,
+      });
+      final raw = result['counts'];
+      if (raw is! Map) return const {};
+      return {
+        for (final entry in raw.entries)
+          if (entry.key is String &&
+              entry.value is num &&
+              (entry.value as num) > 0)
+            entry.key as String: (entry.value as num).toInt(),
+      };
+    } catch (_) {
+      // Badge backfill is decorative metadata: any failure
+      // (including an older native core without the action)
+      // keeps the cards' own badges, nothing else.
+      return const {};
+    }
+  }
+
+  @override
   Future<Drama> followCheck(Drama drama) async {
     _authorize(drama.source);
     if (PureCoreAdapter.isPureSource(drama.source)) {
@@ -881,7 +927,7 @@ class NativeRepository extends AppRepository {
     Drama? drama,
   }) async {
     _authorize(source);
-    if (drama != null && drama.source != source) throw AppFailure('片源與劇集不相符');
+    if (drama != null && drama.source != source) throw AppFailure('站源與劇集不相符');
     if (PureCoreAdapter.isPureSource(source)) {
       return _pureSourceJob(operation);
     }
@@ -963,7 +1009,7 @@ class NativeRepository extends AppRepository {
 
   void _authorize(String source, {bool download = false}) {
     if (!SourceSite.isAvailable(source)) {
-      throw AppFailure('目前版本不包含此片源');
+      throw AppFailure('目前版本不包含此站源');
     }
     if (access == null) return;
     if (access!.locked ||
@@ -1174,7 +1220,7 @@ class NativeRepository extends AppRepository {
       throw AppFailure('紅果模組版本衝突，請稍後重試', code: 'pure_core_conflict');
     }
     if (!status.present || !status.enabled) {
-      throw AppFailure('紅果片源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
+      throw AppFailure('紅果站源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
     }
     if (status.error.isNotEmpty) {
       throw AppFailure('紅果模組狀態異常，請稍後重試', code: 'pure_core_conflict');
@@ -1288,7 +1334,7 @@ class NativeRepository extends AppRepository {
     if (method == 'accountRequest' || method == 'accountParse') {
       final status = await pureCoreStatus();
       if (!status.present || !status.enabled || status.conflict) {
-        throw AppFailure('紅果片源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
+        throw AppFailure('紅果站源暫時無法使用，請稍後重試', code: 'pure_core_disabled');
       }
       if (!status.accountSupported) {
         throw AppFailure(
@@ -1533,6 +1579,7 @@ class NativeRepository extends AppRepository {
       }
       if ({
         'catalog',
+        'catalogEpisodeCounts',
         'cached',
         'cachedPreview',
         'categories',
@@ -1636,9 +1683,9 @@ class NativeRepository extends AppRepository {
           }).catchError((Object _) => <String, dynamic>{}),
         );
       }
-      throw AppFailure('片源回應逾時，請重試');
+      throw AppFailure('站源回應逾時，請重試');
     } catch (_) {
-      throw AppFailure('本機核心載入失敗，請使用完整安裝包重新安裝');
+      throw AppFailure('本機核心載入失敗，請使用完整安裝檔重新安裝');
     }
   }
 
@@ -1658,7 +1705,7 @@ class NativeRepository extends AppRepository {
       _pureStatusAt = DateTime.now();
     }
     if (build['allSources'] != allSourcesEnabled) {
-      throw AppFailure('應用程式與原生核心的片源版本不一致，請使用完整安裝包重新安裝');
+      throw AppFailure('應用程式與原生核心的站源版本不一致，請使用完整安裝檔重新安裝');
     }
     if (!background && developerPrivateSourceAccess)
       unawaited(_refreshSavedPrivateSource());
@@ -1944,13 +1991,15 @@ class NativeRepository extends AppRepository {
     final known = force ? null : _coverPaths[key];
     if (known != null) {
       _authorize(drama.source);
-      if (await File(known).exists()) return known;
+      if (await File(known).exists()) {
+        return _rejectPlaceholderCover(known);
+      }
       _coverPaths.remove(key);
     }
     if (drama.coverData.isNotEmpty) {
       _authorize(drama.source);
       final captured = await _coverDataPath(drama, key);
-      if (captured != null) return captured;
+      if (captured != null) return _rejectPlaceholderCover(captured);
     }
     final epoch = access?.profileEpoch;
     final result = await _call({
@@ -1961,16 +2010,85 @@ class NativeRepository extends AppRepository {
     final file = result['path'] as String? ?? '';
     if (file.isEmpty) throw AppFailure('海報暫不可用');
     if (result['heic'] != true && result['avif'] != true) {
-      return _rememberCover(key, file);
+      return _rememberCover(key, await _rejectPlaceholderCover(file));
     }
-    final converted = await _coverDecoder.convert(
-      file,
-      () => _call({'action': 'prepareCover', 'drama': drama.toJson()}),
-      force: force,
-    );
+    String converted;
+    try {
+      converted = await _coverDecoder.convert(
+        file,
+        () => _call({'action': 'prepareCover', 'drama': drama.toJson()}),
+        force: force,
+      );
+    } catch (error) {
+      // Transcode failed on this platform (AVIF without dav1d in
+      // the bundled FFmpeg blanks Windows posters whose download
+      // succeeded). Walk the format/candidate fallback chain —
+      // same-stem .jpg/.webp siblings, then the card's own
+      // non-AVIF candidates — instead of leaving the card blank;
+      // the original error stands when every fallback fails.
+      final fallback = await _coverFormatFallback(drama, epoch);
+      if (fallback == null) rethrow;
+      return _rememberCover(key, await _rejectPlaceholderCover(fallback));
+    }
     _authorize(drama.source);
     if (epoch != access?.profileEpoch) throw AppFailure('使用者已切換，請重新操作');
-    return _rememberCover(key, converted);
+    return _rememberCover(key, await _rejectPlaceholderCover(converted));
+  }
+
+  /// A site no-poster placeholder must never reach the image
+  /// widget: failing here lands the card on the title-artwork
+  /// fallback (with its retry affordance) instead of a white
+  /// card. The native pipeline rejects the same shape at
+  /// download/cache; this is the display-layer backstop for any
+  /// copy that still arrives (Chen 2026-12-26).
+  Future<String> _rejectPlaceholderCover(String filePath) async {
+    if (_placeholderClearedPaths.contains(filePath)) return filePath;
+    if (await coverFileIsSitePlaceholder(filePath)) {
+      throw AppFailure('海報為站方佔位圖');
+    }
+    _placeholderClearedPaths.add(filePath);
+    if (_placeholderClearedPaths.length > 2000) {
+      _placeholderClearedPaths.remove(_placeholderClearedPaths.first);
+    }
+    return filePath;
+  }
+
+  /// One bounded pass over [coverFormatFallbackAddresses] after a
+  /// transcode failure. Each address is fetched natively with
+  /// force (bypassing a cached AVIF copy and failure cooldowns);
+  /// only a result that needs no transcoding is accepted.
+  Future<String?> _coverFormatFallback(Drama drama, int? epoch) async {
+    for (final address in coverFormatFallbackAddresses(
+      drama.cover,
+      drama.coverCandidates,
+    )) {
+      try {
+        final result = await _call({
+          'action': 'cover',
+          'drama': {
+            ...drama.toJson(),
+            'cover': address,
+            'coverCandidates': <String>[],
+          },
+          'force': true,
+        });
+        final file = result['path'] as String? ?? '';
+        if (file.isEmpty || result['heic'] == true || result['avif'] == true) {
+          continue;
+        }
+        _authorize(drama.source);
+        if (epoch != access?.profileEpoch) {
+          throw AppFailure('使用者已切換，請重新操作');
+        }
+        return file;
+      } on AppFailure catch (error) {
+        if (error.message == '使用者已切換，請重新操作') rethrow;
+        continue;
+      } catch (_) {
+        continue;
+      }
+    }
+    return null;
   }
 
   String _rememberCover(String key, String path) {

@@ -198,7 +198,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
           _stopBatch
               ? '已停止，已處理 $completed 項'
               : command == 'archive'
-              ? '已清理 $completed 項任務，影片仍可本地播放'
+              ? '已清理 $completed 項任務，影片仍可本機播放'
               : '已處理 $completed 項',
         );
       }
@@ -391,7 +391,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       ),
       IconButton(
         key: const ValueKey('download-local-media'),
-        tooltip: '本地媒體與合併',
+        tooltip: '本機媒體與合併',
         onPressed: () => Navigator.push(
           context,
           MaterialPageRoute<void>(
@@ -419,7 +419,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         PopupMenuItem(value: 'pause', child: Text('全部暫停')),
         PopupMenuItem(value: 'resume', child: Text('全部繼續')),
         PopupMenuItem(value: 'archive', child: Text('清理已完成任務，保留影片')),
-        PopupMenuItem(value: 'refresh', child: Text('重新整理記錄')),
+        PopupMenuItem(value: 'refresh', child: Text('重新整理紀錄')),
       ],
     ),
   ];
@@ -536,7 +536,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                     },
                     itemBuilder: (_) => [
                       if (job.completed)
-                        const PopupMenuItem(value: 'play', child: Text('本地播放')),
+                        const PopupMenuItem(value: 'play', child: Text('本機播放')),
                       if (job.active)
                         const PopupMenuItem(value: 'pause', child: Text('暫停')),
                       if (job.resumable)
@@ -654,7 +654,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               controller: _search,
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
-                hintText: '搜尋劇名、片源或分類',
+                hintText: '搜尋劇名、站源或分類',
                 prefixIcon: const Icon(Icons.search_rounded),
                 suffixIcon: _search.text.isEmpty
                     ? null
@@ -703,7 +703,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               ? const Center(child: CircularProgressIndicator())
               : _error != null && _jobs.isEmpty
               ? StatusPanel(
-                  title: '無法讀取下載記錄',
+                  title: '無法讀取下載紀錄',
                   message: _error!,
                   onRetry: _refresh,
                 )

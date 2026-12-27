@@ -228,6 +228,14 @@ func (d *Downloader) nativeCoverRecoveryMetadata(ctx context.Context, drama *nat
 		fresh, _, err = d.fetchHeitaoDetailWithFallback(ctx, id, lookupID, drama.Title)
 	case sourceDuoduo:
 		fresh, _, _, _, err = d.fetchDuoduoDetailRow(ctx, id)
+	case sourceKKYS, sourceFourKVM, sourceXYKK, sourceNunuyy:
+		// Manifest preset sources previously fell to the
+		// default branch, which returned cover addresses only
+		// and discarded the detail row: its cast/intro/year
+		// hints never reached the external poster matcher, so
+		// a 2030-labelled 努努影院 card could not corroborate
+		// any fallback candidate (Chen 2026-12-26).
+		fresh, _, err = d.fetchManifestDetail(ctx, source, id)
 	case sourceCloudFront:
 		if !rankingSourceID.MatchString(id) {
 			return nil, drama.DoubanID, errors.New("無效的黃果劇集 ID")
@@ -321,6 +329,22 @@ func nativeMergeCoverRecoveryMetadata(drama *nativeDrama, fresh Drama) []string 
 	}
 	if (drama.Category == "" || drama.Category == "影视" || drama.Category == "影視") && normalized.Category != "" {
 		drama.Category = normalized.Category
+	}
+	// Detail intro/cast are identity evidence for the external
+	// and cross-source poster matchers; a catalog card rarely
+	// carries either (its description is often just the remark,
+	// e.g. 努努影院 "2030 · 大陆"), so a longer detail intro
+	// replaces it.
+	if intro := firstNonEmpty(fresh.Intro, normalized.Description); intro != "" &&
+		len([]rune(intro)) > len([]rune(drama.Description)) {
+		drama.Description = intro
+	}
+	if drama.OriginalTitle == "" && normalized.Title != "" &&
+		normalized.Title != drama.Title {
+		// Detail titles often append the original-language name
+		// （諸神之戰3 Clash of the Titans 3); keep it as an alias
+		// hint instead of overwriting the catalog title.
+		drama.OriginalTitle = normalized.Title
 	}
 	seenTags := make(map[string]bool, len(drama.Tags)+len(normalized.Tags))
 	for _, tag := range drama.Tags {

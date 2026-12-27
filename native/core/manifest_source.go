@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -322,6 +323,217 @@ func (d *Downloader) fetchManifestCatalogPage(ctx context.Context, source string
 }
 
 func (d *Downloader) fetchManifestCatalog(ctx context.Context, source string, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
+	items, hasMore, err := d.fetchManifestCatalogRaw(ctx, source, page, category, query, filters)
+	if skip, _ := ctx.Value(catalogCountSkipKey{}).(bool); err == nil && !skip &&
+		source == sourceNunuyy && len(items) > 0 {
+		d.enrichNunuyyCatalogCounts(ctx, items)
+	}
+	if err == nil && (source == sourceKKYS || source == sourceXYKK) && len(items) > 0 {
+		// 可可/小鴨 remarks mix stated counts （全N集/更新至第N集）
+		// with 已完結/HD中字/date-期 remarks that state none
+		// (live 2026-12-26); backfill only the unknowns from
+		// detail, bounded and cached. 電影/正片 cards are
+		// already proven 1 and never fetched.
+		enrichCatalogEpisodeCounts(ctx, source, items,
+			func(itemCtx context.Context, sourceID string) (int, error) {
+				detail, chapters, err := d.fetchManifestDetail(itemCtx, source, sourceID)
+				if err != nil {
+					return 0, err
+				}
+				return detailChapterEpisodeCount(detail, chapters), nil
+			})
+	}
+	return items, hasMore, err
+}
+
+// 努努影院目錄卡沒有集數欄位（站方列表只有年份／地區，2026-12-26
+// 真站核實四分類皆無集數文字）：電影固定 1 集，其餘分類原本留空、
+// 海報卡不顯示共N集，點進詳情才有集數（Chen 2026-12-26）。目錄
+// 回傳前以詳情集數補齊（並行有界、結果快取），失敗的作品維持
+// 未知不捏造，目錄本身不因補齊失敗而失敗。補齊同時把詳情海報
+// （/nnimg/）併入候選，目錄縮圖（/nnimg2/）是佔位圖時可換圖。
+type nunuyyCountEntry struct {
+	count     int
+	cover     string
+	expiresAt time.Time
+}
+
+var nunuyyCountCache sync.Map // sourceID -> nunuyyCountEntry
+
+const (
+	nunuyyCountCacheTTL   = 6 * time.Hour
+	nunuyyEnrichWorkers   = 8
+	nunuyyEnrichItemLimit = 12 * time.Second
+)
+
+func nunuyyDramaEpisodeCount(drama Drama) int {
+	count := 0
+	for _, value := range []any{drama.TotalEpisode, drama.EpisodeCount, drama.Episodes} {
+		switch typed := value.(type) {
+		case float64:
+			if int(typed) > count {
+				count = int(typed)
+			}
+		case int:
+			if typed > count {
+				count = typed
+			}
+		case string:
+			if parsed, err := strconv.Atoi(strings.TrimSpace(typed)); err == nil && parsed > count {
+				count = parsed
+			}
+		}
+	}
+	return count
+}
+
+// enrichNunuyyCatalogCounts mirrors enrichCatalogEpisodeCounts:
+// cache hits apply instantly, the listing waits at most
+// catalogCountForegroundBudget, and the rest finish in the
+// background into the count caches + persisted catalog rows
+// (the old form held the catalog read for a full 8s whenever
+// details were slow, and counts proven after the budget were
+// lost with the read). Detail posters still merge into the
+// cover candidates for counts proven inside the budget.
+func (d *Downloader) enrichNunuyyCatalogCounts(ctx context.Context, items []Drama) {
+	var pendingIndexes []int
+	for index := range items {
+		item := &items[index]
+		if nunuyyDramaEpisodeCount(*item) > 0 || item.SourceID == "" {
+			continue
+		}
+		if cached, ok := nunuyyCountCache.Load(item.SourceID); ok {
+			if hit, valid := cached.(nunuyyCountEntry); valid &&
+				time.Now().Before(hit.expiresAt) && hit.count > 0 {
+				item.TotalEpisode, item.EpisodeCount = hit.count, hit.count
+				if hit.cover != "" {
+					item.CoverCandidates = nativeUniqueCoverAddresses(
+						append(item.CoverCandidates, hit.cover)...)
+				}
+				continue
+			}
+			nunuyyCountCache.Delete(item.SourceID)
+		}
+		if count := cachedCatalogEpisodeCount(sourceNunuyy, item.SourceID); count > 0 {
+			item.TotalEpisode, item.EpisodeCount = count, count
+			continue
+		}
+		if catalogCountAttemptFailed(sourceNunuyy, item.SourceID) {
+			continue
+		}
+		if len(pendingIndexes) >= catalogCountMaxPerPage {
+			continue
+		}
+		if _, running := catalogCountInFlight.LoadOrStore(
+			catalogCountKey(sourceNunuyy, item.SourceID), struct{}{}); running {
+			continue
+		}
+		pendingIndexes = append(pendingIndexes, index)
+	}
+	if len(pendingIndexes) == 0 {
+		return
+	}
+	type countResult struct {
+		index int
+		count int
+		cover string
+	}
+	workCtx, workCancel := context.WithTimeout(
+		context.Background(), 45*time.Second)
+	workCtx = context.WithValue(workCtx, catalogCountFetchKey{}, true)
+	results := make(chan countResult, len(pendingIndexes))
+	jobs := make(chan int)
+	var group sync.WaitGroup
+	workers := nunuyyEnrichWorkers
+	if workers > len(pendingIndexes) {
+		workers = len(pendingIndexes)
+	}
+	for w := 0; w < workers; w++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for index := range jobs {
+				sourceID := items[index].SourceID
+				itemCtx, cancel := context.WithTimeout(workCtx, nunuyyEnrichItemLimit)
+				detail, chapters, err := d.fetchManifestDetail(itemCtx, sourceNunuyy, sourceID)
+				cancel()
+				catalogCountInFlight.Delete(catalogCountKey(sourceNunuyy, sourceID))
+				if err != nil || len(chapters) == 0 {
+					markCatalogCountFailed(sourceNunuyy, sourceID)
+					continue
+				}
+				cover := ""
+				for _, address := range nativeCoverAddressesFromDrama(detail) {
+					cover = address
+					break
+				}
+				nunuyyCountCache.Store(sourceID, nunuyyCountEntry{
+					count: len(chapters), cover: cover,
+					expiresAt: time.Now().Add(nunuyyCountCacheTTL),
+				})
+				rememberCatalogEpisodeCount(sourceNunuyy, sourceID, len(chapters))
+				results <- countResult{index: index, count: len(chapters), cover: cover}
+			}
+		}()
+	}
+	go func() {
+		for position, index := range pendingIndexes {
+			select {
+			case jobs <- index:
+			case <-workCtx.Done():
+				for _, rest := range pendingIndexes[position:] {
+					catalogCountInFlight.Delete(
+						catalogCountKey(sourceNunuyy, items[rest].SourceID))
+				}
+				close(jobs)
+				group.Wait()
+				close(results)
+				return
+			}
+		}
+		close(jobs)
+		group.Wait()
+		close(results)
+	}()
+	finishBackground := func() {
+		go func() {
+			for range results {
+			}
+			workCancel()
+			persistProvenCatalogCounts(sourceNunuyy)
+		}()
+	}
+	budget := time.NewTimer(catalogCountForegroundBudget)
+	defer budget.Stop()
+	remaining := len(pendingIndexes)
+	for remaining > 0 {
+		select {
+		case result, open := <-results:
+			if !open {
+				workCancel()
+				persistProvenCatalogCounts(sourceNunuyy)
+				return
+			}
+			remaining--
+			item := &items[result.index]
+			item.TotalEpisode, item.EpisodeCount = result.count, result.count
+			if result.cover != "" {
+				item.CoverCandidates = nativeUniqueCoverAddresses(
+					append(item.CoverCandidates, result.cover)...)
+			}
+		case <-budget.C:
+			finishBackground()
+			return
+		case <-ctx.Done():
+			finishBackground()
+			return
+		}
+	}
+	workCancel()
+	persistProvenCatalogCounts(sourceNunuyy)
+}
+
+func (d *Downloader) fetchManifestCatalogRaw(ctx context.Context, source string, page int, category, query string, filters map[string]string) ([]Drama, bool, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -692,6 +904,20 @@ func (d *Downloader) resolveManifestMedia(ctx context.Context, task Task) (provi
 		"id": task.Chapter.ID, "title": task.Chapter.Title,
 		"pageUrl": task.Chapter.PageURL, "referer": task.Chapter.Referer,
 		"source": source,
+	}
+	// Folded version lines （努努影院電影 HD中字／其他摺成 1 集正片）
+	// ride as playbackVariants; dropping them here left resolveMedia
+	// with only the primary slug, so a dead primary version could
+	// not auto-switch to the folded lines.
+	if len(task.Chapter.PlaybackVariants) > 0 {
+		variants := make([]any, 0, len(task.Chapter.PlaybackVariants))
+		for _, variant := range task.Chapter.PlaybackVariants {
+			variants = append(variants, variant)
+		}
+		chapter["playbackVariants"] = variants
+	}
+	if task.Chapter.PlayLine != "" {
+		chapter["playLine"] = task.Chapter.PlayLine
 	}
 	reply, err := d.invokeManifestPreset(ctx, source, "resolveMedia", []any{
 		map[string]any{"dramaId": task.DramaID, "chapter": chapter},

@@ -16,13 +16,13 @@ extension LocalStoreSync on LocalStore {
     final raw = library['followSync'];
     if (raw == null) return null;
     if (raw is! List || raw.length > LanDocument.limit) {
-      throw const FormatException('備份同步記錄數量無效');
+      throw const FormatException('備份同步紀錄數量無效');
     }
     final records = <String, LanRecord>{};
     for (final row in raw) {
       final record = LanRecord.fromJson(row);
       if (records.containsKey(record.id)) {
-        throw const FormatException('備份同步記錄重複');
+        throw const FormatException('備份同步紀錄重複');
       }
       records[record.id] = record;
     }
@@ -40,7 +40,7 @@ extension LocalStoreSync on LocalStore {
         .toSet();
     if (favorites.length != followed.length ||
         !followed.containsAll(favorites)) {
-      throw const FormatException('備份同步記錄與收藏列表不一致');
+      throw const FormatException('備份同步紀錄與收藏列表不一致');
     }
     return records;
   }
@@ -241,17 +241,17 @@ extension LocalStoreSync on LocalStore {
           isCurrent?.call() == false ||
           sources.isEmpty ||
           !sources.every(allowsSource)) {
-        throw StateError('目前使用者或片源權限已變更，請重新連線');
+        throw StateError('目前使用者或站源權限已變更，請重新連線');
       }
       if (lanReceipt(operation) != null) return;
       final document = lanDocument;
       if (document.hashFor(sources) != base) {
-        throw StateError('記錄剛剛發生變化，請重新同步或預覽');
+        throw StateError('紀錄剛剛發生變化，請重新同步或預覽');
       }
       if (incoming.length > LanDocument.limit ||
           incoming.map((record) => record.id).toSet().length !=
               incoming.length) {
-        throw const FormatException('同步記錄數量無效');
+        throw const FormatException('同步紀錄數量無效');
       }
       final favorites = Map.of(_favorites);
       final states = Map.of(_followStates);
@@ -280,7 +280,7 @@ extension LocalStoreSync on LocalStore {
       }
       if (favorites.length > 20000 ||
           document.records.length > LanDocument.limit) {
-        throw StateError('合併後的收藏記錄超過本機上限，原記錄已保留');
+        throw StateError('合併後的收藏紀錄超過本機上限，原紀錄已保留');
       }
       final sorted = history.values.toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -324,7 +324,7 @@ extension LocalStoreSync on LocalStore {
           cell == null ||
           record.hash != base ||
           !allowsSource(record.drama.source)) {
-        throw StateError('記錄已更新，請重新選擇');
+        throw StateError('紀錄已更新，請重新選擇');
       }
       if (!cell.values.any(
         (candidate) => lanJSON(candidate.toJson()) == lanJSON(choice.toJson()),

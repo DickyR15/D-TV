@@ -23,7 +23,7 @@ class BackgroundDownloads {
       androidNotificationOptions: AndroidNotificationOptions(
         channelId: 'zhenguojian_downloads',
         channelName: '$appName下載',
-        channelDescription: '後臺下載和媒體處理進度',
+        channelDescription: '背景下載和媒體處理進度',
         onlyAlertOnce: true,
       ),
       iosNotificationOptions: const IOSNotificationOptions(
@@ -51,14 +51,14 @@ class BackgroundDownloads {
       serviceId: 2406,
       serviceTypes: [ForegroundServiceTypes.dataSync],
       notificationTitle: appName,
-      notificationText: '正在準備後臺任務',
+      notificationText: '正在準備背景任務',
       notificationButtons: [
         const NotificationButton(id: 'pause', text: '暫停下載'),
       ],
       callback: downloadServiceEntry,
     );
     if (result is ServiceRequestFailure) {
-      throw AppFailure('後臺下載服務啟動失敗，請保持應用在前臺後重試。');
+      throw AppFailure('背景下載服務啟動失敗，請保持應用程式在前景後重試。');
     }
   }
 }
@@ -105,7 +105,7 @@ class DownloadTaskHandler extends TaskHandler {
       await FlutterForegroundTask.updateService(
         notificationTitle: appName,
         notificationText: work > 0
-            ? '正在更新站源或處理本地媒體'
+            ? '正在更新站源或處理本機媒體'
             : active.isEmpty
             ? '下載已完成或暫停'
             : '${active.length} 集下載中 · ${(bytes / 1048576).toStringAsFixed(1)} MB',

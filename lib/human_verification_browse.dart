@@ -28,6 +28,7 @@ import 'diary_service.dart';
 import 'filter_collapse.dart';
 import 'local_store.dart';
 import 'models.dart';
+import 'remote_widgets.dart';
 import 'player_screen.dart';
 import 'human_verification.dart';
 import 'ui_localization.dart';
@@ -153,6 +154,18 @@ String verificationCookieHeader(Iterable<(String, String)> cookies) {
   return pairs.join('; ');
 }
 
+/// D-pad drag step (fraction of the WebView width) while the
+/// huaduys slide-puzzle handle is grabbed: fine steps first so
+/// the puzzle piece can be aligned, accelerating while the same
+/// direction repeats so crossing the slider does not take dozens
+/// of presses. The free-pointer step (0.04) is far too coarse to
+/// align a puzzle piece.
+double verificationDragStep(int streak) {
+  if (streak < 6) return 0.004;
+  if (streak < 14) return 0.008;
+  return 0.016;
+}
+
 class HumanVerificationCatalogView extends StatefulWidget {
   const HumanVerificationCatalogView({
     super.key,
@@ -168,6 +181,8 @@ class HumanVerificationCatalogView extends StatefulWidget {
     this.initialDetailDrama,
     this.popAfterPlay = false,
     this.onCatalogEntered,
+    this.onSearchAllSources,
+    this.onClearSearch,
     this.debugInitialCards,
     this.debugInitialFilterGroups,
   });
@@ -219,6 +234,12 @@ class HumanVerificationCatalogView extends StatefulWidget {
   /// failure or timeout: the queue stays put for retry/skip.
   final VoidCallback? onCatalogEntered;
 
+  /// Item 8 search no-result actions, supplied by the 瀏覽
+  /// page (which owns the header search and source switch).
+  /// Null in detail/play mode: no actions are shown there.
+  final ValueChanged<String>? onSearchAllSources;
+  final VoidCallback? onClearSearch;
+
   /// Test hook: render a verified catalog without a platform WebView.
   final List<VerificationCard>? debugInitialCards;
 
@@ -235,7 +256,7 @@ class HumanVerificationCatalogView extends StatefulWidget {
   HumanVerificationConfig get config {
     final config = humanVerificationConfigs[sourceId];
     if (config == null) {
-      throw StateError('目前版本不包含此片源');
+      throw StateError('目前版本不包含此站源');
     }
     return config;
   }
@@ -278,8 +299,8 @@ class HumanVerificationBrowseScreen extends StatelessWidget {
       // Removed/unknown source: formal unavailable, never a crash
       // and never another source's catalog under its name.
       return Scaffold(
-        appBar: AppBar(title: const Text('片源不可用')),
-        body: const Center(child: Text('目前版本不包含此片源')),
+        appBar: AppBar(title: const Text('站源不可用')),
+        body: const Center(child: Text('目前版本不包含此站源')),
       );
     }
     return Scaffold(
@@ -2408,8 +2429,7 @@ List<VerificationCard> verificationBindSharedCovers(
       // — is the one proven image and stays. Unknown capture
       // provenance (no address recorded) keeps the old drop.
       final captureSrc = card.coverDataSrc.trim();
-      if (captureSrc.isEmpty ||
-          identity(captureSrc) == identity(original)) {
+      if (captureSrc.isEmpty || identity(captureSrc) == identity(original)) {
         return '';
       }
     }
@@ -2579,21 +2599,45 @@ Drama verificationCardDrama(
   // every ppnix 電視劇 read 共1集 outside (Chen 2026-12-24).
   final folded = card.episodes.length > 1 ? card.episodes.length : 0;
   final known = folded > remarkCount ? folded : remarkCount;
+  // A ppnix movie/ card is one work by the site's own category
+  // (native proven rule: movie/ cards badge 電影/共1集 and are
+  // never detail-fetched for a count). Live ppnix 電影 cards are
+  // year-only (24/24 sampled), so waiting for a detail visit
+  // left every movie badgeless at first paint; the movie path
+  // itself proves the single episode immediately. TV cards
+  // stay unknown until the fraction badge or the first-paint
+  // count backfill proves them — never a fabricated 共1集.
+  final ppnixMovie =
+      config.sourceId == 'ppnix' &&
+      RegExp(r'^(?:tw/)?movie/').hasMatch(sourceId);
   final episodes = known > 0
       ? known
+      : ppnixMovie
+      ? 1
       : (config.sourceId == 'gimyai' ||
             config.sourceId == 'ppnix' ||
             // 黃果影片 series cards badge 更新至N集 (harvested
             // into duration); a card without a count must not
             // fabricate 共1集 either.
-            config.sourceId == 'huangguo-video')
+            config.sourceId == 'huangguo-video' ||
+            // huaduys carries series （動漫/AI短劇）; a card with no
+            // harvested count must not fabricate 共1集 either.
+            config.sourceId == 'huaduys')
       ? 0
       : 1;
+  // Known alias titles display under the canonical name
+  // （訊號2 -> 信號2） with the site name kept for traceability;
+  // a tv/ detail path proves the TV category for 訊號 alone.
+  final correctedTitle = knownTitleCorrection(
+    card.title,
+    category: sourceId.startsWith('tv/') ? '電視劇' : '',
+  );
   return Drama(
     id: '${config.sourceId}:$sourceId',
     source: config.sourceId,
     sourceId: sourceId,
-    title: card.title,
+    title: correctedTitle.isNotEmpty ? correctedTitle : card.title,
+    originalTitle: correctedTitle.isNotEmpty ? card.title : '',
     cover: card.cover,
     coverCandidates: card.coverCandidates,
     coverData: card.coverData,
@@ -2602,7 +2646,17 @@ Drama verificationCardDrama(
     // A grouped work card badges its episode count, not one
     // episode's runtime; a remark naming more episodes than
     // were folded badges its own text （共3集 / 更新至25集）.
-    badge: folded > 1 && folded >= remarkCount ? '共$folded集' : card.duration,
+    // A ppnix movie whose only badge text is the release year
+    // (or nothing) badges its proven single episode instead of
+    // the bare year; a real runtime badge stays.
+    badge: folded > 1 && folded >= remarkCount
+        ? '共$folded集'
+        : ppnixMovie &&
+              remarkCount == 0 &&
+              (card.duration.trim().isEmpty ||
+                  RegExp(r'^(?:19|20)\d{2}$').hasMatch(card.duration.trim()))
+        ? '共1集'
+        : card.duration,
   );
 }
 
@@ -2632,6 +2686,74 @@ VerificationCard verificationCardWithEpisodeBadge(
     coverData: card.coverData,
     coverDataSrc: card.coverDataSrc,
   );
+}
+
+/// Catalog card healed from an episode count a detail page
+/// already proved this session (ppnix/5lxtv, Chen device
+/// 51969048544: ppnix 集數進詳情退出仍不顯示）. The adopted
+/// count used to live only in the _openDetail write-back onto
+/// the current _cards list: switching source away and back
+/// (the catalog view state is keyed per source and rebuilt),
+/// switching category, or any re-extraction replaced the cards
+/// with fresh site rows whose duration states no count, and
+/// the badge vanished even though DetailScreen had published
+/// the proven count. The grid therefore re-applies the proven
+/// count at build time from CatalogUpdates, which outlives the
+/// catalog view on the shared repository. Both identities are
+/// consulted: the WebView card id (`ppnix:tw/tv/8945.html`,
+/// `5lxtv:videos/<slug>`) that the WebView detail publishes
+/// under, and the core/native id (`ppnix:tv/8945`,
+/// `5lxtv:<slug>`) that a native-catalog detail （全部站源） and
+/// the Go count cache/saveDetailMetadata key on — the same
+/// work under two shapes must heal either grid. Upgrade-only:
+/// a proven count never downgrades the card's own known count,
+/// and a single proven episode badges only a ppnix card whose
+/// duration states no count/runtime (a proven 電影）, never a
+/// 5lxtv runtime badge. Other verification sources (Jable
+/// included) return the card untouched.
+VerificationCard verificationCardWithProvenEpisodeCount(
+  HumanVerificationConfig config,
+  VerificationCard card,
+  CatalogUpdates updates,
+) {
+  if (config.sourceId != 'ppnix' && config.sourceId != '5lxtv') {
+    return card;
+  }
+  final drama = verificationCardDrama(config, card);
+  var proven = updates.current(drama).episodes;
+  final coreId = verificationCoreDetailId(config.sourceId, drama.sourceId);
+  if (coreId.isNotEmpty && coreId != drama.sourceId) {
+    final coreProven = updates
+        .current(
+          Drama(
+            id: '${config.sourceId}:$coreId',
+            source: config.sourceId,
+            sourceId: coreId,
+            title: drama.title,
+          ),
+        )
+        .episodes;
+    if (coreProven > proven) proven = coreProven;
+  }
+  if (proven <= drama.episodes) return card;
+  if (proven == 1) {
+    if (config.sourceId != 'ppnix' ||
+        verificationRemarkEpisodeCount(card.duration) > 0 ||
+        card.duration.contains(':')) {
+      return card;
+    }
+    return VerificationCard(
+      card.title,
+      card.url,
+      card.cover,
+      duration: '共1集',
+      coverCandidates: card.coverCandidates,
+      episodes: card.episodes,
+      coverData: card.coverData,
+      coverDataSrc: card.coverDataSrc,
+    );
+  }
+  return verificationCardWithEpisodeBadge(card, proven);
 }
 
 /// huaduys aggregate listing for a main category. The site's
@@ -2767,9 +2889,7 @@ String verificationNextPageUrl(
       final paged = uri
           .replace(path: '/find/${fields.join('-')}.html', query: '')
           .toString();
-      return paged.endsWith('?')
-          ? paged.substring(0, paged.length - 1)
-          : paged;
+      return paged.endsWith('?') ? paged.substring(0, paged.length - 1) : paged;
     }
     return uri
         .replace(path: '/${gimyai.group(1)}/${fields.join('-')}.html')
@@ -2831,8 +2951,7 @@ String verificationNextPageUrl(
   final ppnixSearch = RegExp(
     r'^(/tw/search/[^-]*-)[^-]*(-[^-]*\.html)$',
   ).firstMatch(uri.path);
-  if (ppnixSearch != null &&
-      uri.host.toLowerCase().endsWith('ppnix.com')) {
+  if (ppnixSearch != null && uri.host.toLowerCase().endsWith('ppnix.com')) {
     return uri
         .replace(
           path:
@@ -3781,8 +3900,9 @@ bool verificationIsCategoryUrl(HumanVerificationConfig config, String url) {
     // refused every /tags/ harvest row, so the panel could
     // never upgrade a seed subcategory to its real slug
     // and picks fell back to name search (wrong works).
-    final match = RegExp(r'^/(?:tags|categories|category|genres)/([^/]+)/$')
-        .firstMatch(path);
+    final match = RegExp(
+      r'^/(?:tags|categories|category|genres)/([^/]+)/$',
+    ).firstMatch(path);
     return match != null && int.tryParse(match.group(1)!) == null;
   }
   if (config.sourceId == 'getav') {
@@ -4389,6 +4509,14 @@ class PpnixFilterSelection {
 
   bool get isEmpty =>
       genre.isEmpty && country.isEmpty && year.isEmpty && sort.isEmpty;
+
+  /// Non-default conditions in effect (item 9 marker count).
+  int get activeCount => [
+    genre,
+    country,
+    year,
+    sort,
+  ].where((value) => value.isNotEmpty).length;
 
   PpnixFilterSelection copyWith({
     String? genre,
@@ -5863,9 +5991,7 @@ bool verificationServerButtonAdShaped({
 /// click cycle can never wander onto unrelated controls again.
 /// Ad-shaped candidates are always rejected.
 /// DOM order is preserved; duplicates collapse by identity.
-List<VerificationServerButton> verificationServerButtons(
-  List<dynamic> rows,
-) {
+List<VerificationServerButton> verificationServerButtons(List<dynamic> rows) {
   final seen = <String>{};
   final out = <VerificationServerButton>[];
   for (final row in rows) {
@@ -6783,8 +6909,7 @@ Map<String, String> verificationPlaybackHeaders({
   return {
     'Referer': referer,
     'User-Agent': userAgent,
-    if (sourceId != 'jable' && origin.isNotEmpty)
-      'Origin': origin,
+    if (sourceId != 'jable' && origin.isNotEmpty) 'Origin': origin,
   };
 }
 
@@ -8399,10 +8524,7 @@ List<String> verificationStreamsInHtml(String html) {
 /// `credentials: 'omit'` and reports which mode answered. The
 /// result carries counts/length/status for diagnosis; Dart logs
 /// host/status/counts only, never the full URL or cookies.
-String verificationFetchParseScript(
-  String embedUrl, {
-  int abortAfterMs = 0,
-}) {
+String verificationFetchParseScript(String embedUrl, {int abortAfterMs = 0}) {
   final encoded = jsonEncode(embedUrl);
   return '''
 (() => {
@@ -9734,6 +9856,14 @@ const _extractCardsJs = r"""
         /(?:更新至|更新到|共|全)\s*0*\d+\s*(?:集|话|話|期)/);
       if (badge) duration = clean(badge[0]);
     }
+    // huaduys (MacCMS) series cards badge 更新至N集/全N集 in the
+    // card text; harvesting only a runtime left multi-episode
+    // works reading as single (Chen 2026-12-26 audit).
+    if (/(^|\.)huaduys\.(org|vip|com)$/i.test(location.hostname)) {
+      const badge = clean(box.textContent).match(
+        /(?:更新至|更新到|共|全)\s*第?\s*\d{1,4}\s*(?:集|话|話|期)|\d{1,4}\s*集全/);
+      if (badge) duration = clean(badge[0]);
+    }
     // ppnix poster anchor badges 「2026 8 / 30」 (year, current
     // episode / total; fused 「20268 / 30」 in one text node).
     // The denominator is the work's episode count and must
@@ -10604,6 +10734,19 @@ const _extractCardsJs = r"""
       // page, size, bitmap = neither decoder could read it,
       // encode = canvas JPEG outside the bounded range).
       let capFetchPending = 0;
+      // External-host covers (GetAV 無碼 FC2 posters on
+      // static.worldstatic.com AVIF thumbs, Chen 2026-12-26):
+      // the canvas capture taints cross-origin and this fetch
+      // fallback used to try only site-hosted covers, so those
+      // cards depended solely on a native re-download plus an
+      // FFmpeg AV1 transcode. The card's own external candidate
+      // is now fetched in-page too (credentials omitted so the
+      // verified session never leaks cross-origin; a CDN
+      // without CORS simply fails as http and the address path
+      // stands). Counted apart so the log names this layer.
+      let capFetchExtStarted = 0;
+      let capFetchExtApplied = 0;
+      let capFetchExtFailed = 0;
       const capFetchFailReasons =
         {http: 0, type: 0, size: 0, bitmap: 0, encode: 0};
       try {
@@ -10671,8 +10814,11 @@ const _extractCardsJs = r"""
           // First site-hosted cover, not covers[0]: the
           // primary may be an external address while a later
           // candidate is the site-hosted one this session can
-          // fetch — covers[0]-only never tried it.
+          // fetch — covers[0]-only never tried it. With no
+          // site-hosted candidate, the first external candidate
+          // is fetched instead (see capFetchExt counters).
           let cover = '';
+          const externalCovers = [];
           for (const candidate of (card.covers || [])) {
             if (!candidate || placeholderCover(candidate)) continue;
             let host = '';
@@ -10683,19 +10829,28 @@ const _extractCardsJs = r"""
               cover = candidate;
               break;
             }
+            if (/^https?:\/\//i.test(candidate) &&
+                !externalCovers.includes(candidate) &&
+                externalCovers.length < 4) {
+              externalCovers.push(candidate);
+            }
           }
+          const isExternal = !cover && externalCovers.length > 0;
+          if (isExternal) cover = externalCovers[0];
           if (!cover) continue;
           const hit = stash[cover];
           if (hit && hit.data) {
             card.coverData = hit.data;
-            card.coverDataSrc = cover;
+            card.coverDataSrc = hit.src || cover;
             capturedPosters++;
             capFetchApplied++;
+            if (isExternal) capFetchExtApplied++;
             continue;
           }
           if (hit && hit.pending) { capFetchPending++; continue; }
           if (hit) {
             capFetchFailed++;
+            if (isExternal) capFetchExtFailed++;
             const reason =
               capFetchFailReasons[hit.reason] !== undefined
                 ? hit.reason : 'http';
@@ -10704,53 +10859,91 @@ const _extractCardsJs = r"""
           }
           stash[cover] = {pending: true};
           capFetchStarted++;
+          if (isExternal) capFetchExtStarted++;
           capFetchPending++;
+          // Address chain for this card: a site-hosted cover
+          // alone, or every external candidate with its
+          // same-stem .jpg/.webp siblings ahead of the .avif
+          // original (a CDN may CORS-allow or serve only one
+          // shape; the first success wins and its address rides
+          // coverDataSrc for Dart binding).
+          const fetchChain = [];
+          const chainSeen = new Set();
+          const chainAdd = (address) => {
+            if (address && !chainSeen.has(address) &&
+                fetchChain.length < 8) {
+              chainSeen.add(address);
+              fetchChain.push(address);
+            }
+          };
+          if (isExternal) {
+            for (const candidate of externalCovers) {
+              if (/\.avif(\?|#|$)/i.test(candidate)) {
+                chainAdd(candidate.replace(/\.avif(?=\?|#|$)/i, '.jpg'));
+                chainAdd(candidate.replace(/\.avif(?=\?|#|$)/i, '.webp'));
+              }
+              chainAdd(candidate);
+            }
+          } else {
+            chainAdd(cover);
+          }
           fetchState.queue.push(async () => {
             let stage = 'http';
-            try {
-              const r = await fetch(cover, {credentials: 'include'});
-              if (!r.ok) throw new Error('http');
-              const blob = await r.blob();
-              stage = 'type';
-              const blobType =
-                String((blob && blob.type) || '').toLowerCase();
-              if (blobType && !blobType.startsWith('image/') &&
-                  blobType !== 'application/octet-stream') {
-                throw new Error('type');
-              }
-              stage = 'size';
-              if (!blob || blob.size < 2000 || blob.size > 600000) {
-                throw new Error('size');
-              }
-              stage = 'bitmap';
-              const decoded = await decodePosterBlob(blob);
+            let lastReason = 'http';
+            for (const address of fetchChain) {
+              stage = 'http';
               try {
-                stage = 'encode';
-                const scale = Math.min(1, 360 / decoded.width);
-                const cv = document.createElement('canvas');
-                cv.width = Math.max(1, Math.round(decoded.width * scale));
-                cv.height =
-                  Math.max(1, Math.round(decoded.height * scale));
-                const ctx = cv.getContext('2d');
-                if (!ctx) throw new Error('encode');
-                ctx.drawImage(
-                  decoded.source, 0, 0, cv.width, cv.height);
-                const dataUrl = cv.toDataURL('image/jpeg', 0.8);
-                const comma = dataUrl.indexOf(',');
-                const data = comma < 0 ? '' : dataUrl.slice(comma + 1);
-                if (data.length < 1400 || data.length > 160000) {
-                  throw new Error('encode');
+                const r = await fetch(address, {credentials: isExternal ? 'omit' : 'include'});
+                if (!r.ok) throw new Error('http');
+                const blob = await r.blob();
+                stage = 'type';
+                const blobType =
+                  String((blob && blob.type) || '').toLowerCase();
+                if (blobType && !blobType.startsWith('image/') &&
+                    blobType !== 'application/octet-stream') {
+                  throw new Error('type');
                 }
-                stash[cover] = {data: data};
-              } finally {
-                decoded.release();
+                stage = 'size';
+                // AVIF thumbs compress far below the old 2000
+                // floor; the decoded-dimension gate below is
+                // the placeholder guard now.
+                if (!blob || blob.size < 500 || blob.size > 600000) {
+                  throw new Error('size');
+                }
+                stage = 'bitmap';
+                const decoded = await decodePosterBlob(blob);
+                try {
+                  if (decoded.width < 80 || decoded.height < 45) {
+                    throw new Error('size');
+                  }
+                  stage = 'encode';
+                  const scale = Math.min(1, 360 / decoded.width);
+                  const cv = document.createElement('canvas');
+                  cv.width = Math.max(1, Math.round(decoded.width * scale));
+                  cv.height =
+                    Math.max(1, Math.round(decoded.height * scale));
+                  const ctx = cv.getContext('2d');
+                  if (!ctx) throw new Error('encode');
+                  ctx.drawImage(
+                    decoded.source, 0, 0, cv.width, cv.height);
+                  const dataUrl = cv.toDataURL('image/jpeg', 0.8);
+                  const comma = dataUrl.indexOf(',');
+                  const data = comma < 0 ? '' : dataUrl.slice(comma + 1);
+                  if (data.length < 1400 || data.length > 160000) {
+                    throw new Error('encode');
+                  }
+                  stash[cover] = {data: data, src: address};
+                  return;
+                } finally {
+                  decoded.release();
+                }
+              } catch (e) {
+                lastReason =
+                  capFetchFailReasons[e && e.message] !== undefined
+                    ? e.message : stage;
               }
-            } catch (e) {
-              const reason =
-                capFetchFailReasons[e && e.message] !== undefined
-                  ? e.message : stage;
-              stash[cover] = {failed: true, reason: reason};
             }
+            stash[cover] = {failed: true, reason: lastReason};
           });
         }
         pumpPosterFetches();
@@ -10784,6 +10977,9 @@ const _extractCardsJs = r"""
         capFetchFailSize: capFetchFailReasons.size,
         capFetchFailBitmap: capFetchFailReasons.bitmap,
         capFetchFailEncode: capFetchFailReasons.encode,
+        capFetchExtStarted: capFetchExtStarted,
+        capFetchExtApplied: capFetchExtApplied,
+        capFetchExtFailed: capFetchExtFailed,
       };
     } catch (e) {
       posterDiag = {error: String((e && e.name) || 'error')};
@@ -12068,14 +12264,14 @@ VerificationSearchDecision verificationSearchDecision({
 
 /// True when a native detail failure is the site's browser
 /// verification wall (gimyai, Chen #2986: 詳情頁「gimyai.tw
-/// HTTP 403 片源要求瀏覽器驗證，請在31秒後重試」).
+/// HTTP 403 站源要求瀏覽器驗證，請在31秒後重試」).
 /// That error must route into the in-app WebView detail resolve
 /// — where the user passes verification personally and the
 /// detail auto-loads in the same session — never end at a
 /// retry-later message. Other failures (timeout, offline,
 /// parse) keep their formal error; only gimyai and
 /// 黃果影片 (Chen 2026-12-24: 「huangguo.video HTTP 403：
-/// 片源要求瀏覽器驗證，請在 50 秒後重試」) have a WebView
+/// 站源要求瀏覽器驗證，請在 50 秒後重試」) have a WebView
 /// detail shape, so other sources (Jable included) are
 /// untouched.
 bool verificationDetailNeedsWebView(String sourceId, Object error) {
@@ -12268,8 +12464,7 @@ String _gimyEpisodeKey(String label) {
       caseSensitive: false,
     ).firstMatch(compact);
     if (number != null) {
-      final digits =
-          number.group(1) ?? number.group(2) ?? number.group(3)!;
+      final digits = number.group(1) ?? number.group(2) ?? number.group(3)!;
       final key = '${int.parse(digits)}';
       for (final suffix in const [
         '上',
@@ -12302,20 +12497,47 @@ bool _gimyVersionOnlyLabel(String label) {
   final compact = label.replaceAll(' ', '');
   if (compact.isEmpty) return true;
   if (_gimyIsDateKey(_gimyEpisodeKey(compact))) return false;
-  var trimmed = compact
-      .toLowerCase()
-      .replaceAll(
-        RegExp(
-          r'(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd|v[0-9]+$',
-        ),
-        '',
-      );
+  var trimmed = compact.toLowerCase().replaceAll(
+    RegExp(
+      r'(?:4320|2160|1440|1080|720|576|540|480|360|240)p|4k|8k|fhd|uhd|hd|sd|v[0-9]+$',
+    ),
+    '',
+  );
   for (final word in const [
-    'tc', 'sc', '中字', '字幕', '國語', '国语', '粵語', '粤语',
-    '英語', '英语', '英文', '日語', '日语', '韓語', '韩语',
-    '台語', '台语', '雙語', '双语', '原聲', '原声', '配音',
-    '正片', '全集', '高清', '超清', '藍光', '蓝光', '標清', '标清',
-    '完整版', '完結版', '完结版', '版',
+    'tc',
+    'sc',
+    '中字',
+    '字幕',
+    '國語',
+    '国语',
+    '粵語',
+    '粤语',
+    '英語',
+    '英语',
+    '英文',
+    '日語',
+    '日语',
+    '韓語',
+    '韩语',
+    '台語',
+    '台语',
+    '雙語',
+    '双语',
+    '原聲',
+    '原声',
+    '配音',
+    '正片',
+    '全集',
+    '高清',
+    '超清',
+    '藍光',
+    '蓝光',
+    '標清',
+    '标清',
+    '完整版',
+    '完結版',
+    '完结版',
+    '版',
   ]) {
     trimmed = trimmed.replaceAll(word, '');
   }
@@ -12332,8 +12554,7 @@ int _gimyEpisodeNumber(String label) {
     caseSensitive: false,
   ).firstMatch(label.replaceAll(' ', ''));
   if (match == null) return 0;
-  return int.tryParse(match.group(1) ?? match.group(2) ?? match.group(3)!) ??
-      0;
+  return int.tryParse(match.group(1) ?? match.group(2) ?? match.group(3)!) ?? 0;
 }
 
 /// Site type id -> chip category, mirroring gimyTypeParent.
@@ -12564,7 +12785,8 @@ VerificationWebDetail? verificationGimyaiWebDetail(
           lines.add((
             label: rawLine.label,
             suspect: false,
-            episodes: <({String label, String url, String key, int sid, int nid})>[],
+            episodes:
+                <({String label, String url, String key, int sid, int nid})>[],
           ));
           suspectAll[episode.sid] = true;
           return lines.length - 1;
@@ -12631,8 +12853,7 @@ VerificationWebDetail? verificationGimyaiWebDetail(
       versionFilm ||
       (ordered.every((line) => line.episodes.length == 1) &&
           ordered.every(
-            (line) =>
-                line.episodes.single.nid == primary.episodes.single.nid,
+            (line) => line.episodes.single.nid == primary.episodes.single.nid,
           ) &&
           !_gimyIsDateKey(primary.episodes.single.key));
   final entries =
@@ -12753,17 +12974,16 @@ VerificationWebDetail? verificationGimyaiWebDetail(
         if (aDate != bDate) return aDate ? -1 : 1;
         return a.key.compareTo(b.key);
       });
-    } else if (entryList.isNotEmpty &&
-        entryList.every((e) => e.number > 0)) {
+    } else if (entryList.isNotEmpty && entryList.every((e) => e.number > 0)) {
       // Union extras belong at their episode number, not
       // appended after the finale; Dart sort is not stable,
       // so tie-break on the original order.
-      final decorated = [
-        for (var i = 0; i < entryList.length; i++) (i, entryList[i]),
-      ]..sort((a, b) {
-        final byNumber = a.$2.number.compareTo(b.$2.number);
-        return byNumber != 0 ? byNumber : a.$1.compareTo(b.$1);
-      });
+      final decorated =
+          [for (var i = 0; i < entryList.length; i++) (i, entryList[i])]
+            ..sort((a, b) {
+              final byNumber = a.$2.number.compareTo(b.$2.number);
+              return byNumber != 0 ? byNumber : a.$1.compareTo(b.$1);
+            });
       entryList
         ..clear()
         ..addAll([for (final item in decorated) item.$2]);
@@ -13033,8 +13253,9 @@ VerificationWebDetail? verificationHuangguoWebDetail(
   Drama fallback,
 ) {
   if (data['challenge'] == true) return null;
-  final idMatch = RegExp(r'^(?:(series|video)/)?([^/\s]+)/?$')
-      .firstMatch(fallback.sourceId.trim());
+  final idMatch = RegExp(
+    r'^(?:(series|video)/)?([^/\s]+)/?$',
+  ).firstMatch(fallback.sourceId.trim());
   if (idMatch == null) return null;
   final kind = idMatch.group(1) ?? 'series';
   final code = idMatch.group(2)!;
@@ -13071,8 +13292,9 @@ VerificationWebDetail? verificationHuangguoWebDetail(
     // page is not an episode of itself.
     if (kind == 'video' && match.group(1) == code) continue;
     final label = _gimyClean(raw['label']);
-    final numberMatch = RegExp(r'第\s*0*([0-9]{1,4})\s*(?:集|话|話|期)')
-        .firstMatch(label);
+    final numberMatch = RegExp(
+      r'第\s*0*([0-9]{1,4})\s*(?:集|话|話|期)',
+    ).firstMatch(label);
     entries.add((
       label: label,
       url: 'https://huangguo.video/video/${match.group(1)}',
@@ -13303,8 +13525,9 @@ List<DramaSeason> verificationGimyaiWebSeasons(
 String verificationCoreDetailId(String source, String sourceId) {
   final path = sourceId.trim().replaceFirst(RegExp(r'^/+'), '');
   if (source == 'ppnix') {
-    final match = RegExp(r'^(?:tw/)?((?:movie|tv)/\d+)\.html$')
-        .firstMatch(path);
+    final match = RegExp(
+      r'^(?:tw/)?((?:movie|tv)/\d+)\.html$',
+    ).firstMatch(path);
     if (match != null) return match.group(1)!;
     if (RegExp(r'^(?:movie|tv)/\d+$').hasMatch(path)) return path;
     return '';
@@ -13315,8 +13538,9 @@ String verificationCoreDetailId(String source, String sourceId) {
     // slug silently produced no core id, so the detail never
     // asked the core and stayed at one episode (Chen
     // 2026-12-24). Mirrors the Go lxtvIDPattern bound.
-    final match = RegExp(r'^(?:videos/)?([A-Za-z0-9][A-Za-z0-9_-]{0,159})/?$')
-        .firstMatch(path);
+    final match = RegExp(
+      r'^(?:videos/)?([A-Za-z0-9][A-Za-z0-9_-]{0,159})/?$',
+    ).firstMatch(path);
     if (match != null) return match.group(1)!;
     return '';
   }
@@ -13397,10 +13621,9 @@ const verificationCoreDetailTimeout = Duration(seconds: 14);
 /// spell the same work differently often enough that raw
 /// containment rejected bound episodes.
 bool verificationTitlesMatch(String a, String b) {
-  String normalize(String value) =>
-      uiTraditional(value)
-          .toLowerCase()
-          .replaceAll(RegExp(r'[\s《〈「『》〉」』【】\[\]()（）:：·・\-—_|｜/]'), '');
+  String normalize(String value) => uiTraditional(
+    value,
+  ).toLowerCase().replaceAll(RegExp(r'[\s《〈「『》〉」』【】\[\]()（）:：·・\-—_|｜/]'), '');
   final left = normalize(a);
   final right = normalize(b);
   if (left.isEmpty || right.isEmpty) return true;
@@ -13422,6 +13645,12 @@ class VerificationDetailRepository extends AppRepository {
 
   @override
   CatalogUpdates get catalogUpdates => inner.catalogUpdates;
+
+  @override
+  Future<Map<String, int>> catalogEpisodeCounts(
+    String source,
+    List<String> sourceIds,
+  ) => inner.catalogEpisodeCounts(source, sourceIds);
 
   @override
   Future<DramaDetail> detail(Drama drama) async {
@@ -14128,6 +14357,16 @@ class _HumanVerificationCatalogViewState
   Timer? _verifyPoll;
   Offset _pointer = const Offset(0.5, 0.45);
   final _pointerFocus = FocusNode(debugLabel: 'verification-browse-pointer');
+  // huaduys slide-puzzle drag state (Chen 2026-12-26): OK grabs
+  // the slider handle (pointerdown), D-pad moves drag it
+  // (pointermove), OK again releases (pointerup) — a TV remote
+  // cannot hold OK and press Right at once, and a plain click
+  // can never complete a slider. Scoped to huaduys; every other
+  // verification source keeps the single-OK click exactly.
+  bool _pointerGrabbed = false;
+  bool _grabMoved = false;
+  int _grabStreak = 0;
+  LogicalKeyboardKey? _grabDirection;
   String _status = '正在載入驗證頁…';
   List<VerificationCard> _cards = const [];
   // Chip row: registry seed first; for Jable the site's own
@@ -14144,6 +14383,27 @@ class _HumanVerificationCatalogViewState
   // tracked apart from the selected chip; refresh/retry/
   // search-clear reload it, and any chip tap clears it.
   HumanVerificationCategory? _xoPanelPick;
+
+  /// Latest header-search keyword for this catalog (item 8):
+  /// drives the no-result actions when a search lands empty.
+  String _searchQuery = '';
+
+  /// Single-pick 排序與篩選 listing on screen for the
+  /// non-xo panel sources (gimyai/huaduys/getav/5lxtv/
+  /// javrate), so the entry icon can mark it active and the
+  /// panel can clear it back to the chip listing (item 9).
+  /// xo tracks its pick in _xoPanelPick, ppnix in
+  /// _ppnixSelection. Jable has no panel and never sets this.
+  HumanVerificationCategory? _panelPick;
+
+  /// Active 排序與篩選 conditions for the marker badge.
+  int get _activeFilterCount => switch (widget.sourceId) {
+    'ppnix' =>
+      _ppnixSelection[_selectedCategory == '電視劇' ? 'tv' : 'movie']!
+          .activeCount,
+    'xo' => _xoPanelPick == null ? 0 : 1,
+    _ => _panelPick == null ? 0 : 1,
+  };
   // Latest catalog navigation requested while busy (header search /
   // chip tap during a load): queued, never silently dropped.
   ({String url, String label})? _pendingCatalogNav;
@@ -14174,6 +14434,103 @@ class _HumanVerificationCatalogViewState
   // (verificationPageShapeOf); tried first on the next press.
   String _preferredPageShape = '';
   final _gridScroll = ScrollController();
+
+  // ppnix/5lxtv: a detail page publishing its proven episode
+  // count must repaint the grid badges on return, even when
+  // the _openDetail write-back had nothing to upgrade (the
+  // count was proven under the core/native identity). Scoped
+  // to those two sources; every other verification catalog
+  // (Jable included) keeps its exact previous rebuild paths.
+  void _provenCountChanged() {
+    if (mounted) setState(() {});
+  }
+
+  // ppnix TV core ids already asked of the first-paint count
+  // backfill in this catalog view: category switches and
+  // 載入更多 re-schedule only works not yet requested, so a
+  // failed/unknown count is not refetched on every repaint
+  // (the Go negative cache bounds it across views).
+  final Set<String> _ppnixCountRequested = {};
+
+  /// ppnix first-paint episode badges: single-source ppnix
+  /// browses the WebView catalog, which never runs the native
+  /// catalog enrich, and live TV cards mostly state no count
+  /// (year-only; only fraction-badge cards carry 共N集）. After
+  /// the grid paints, ask the core to prove the unknown TV
+  /// counts from detail (bounded, cached Go-side) and publish
+  /// each proven count under both identities — core
+  /// (`ppnix:tv/<id>`) and WebView card (`ppnix:tw/tv/<id>.html`)
+  /// — so the existing CatalogUpdates listener repaints the
+  /// badge and a later re-extraction heals from the proven
+  /// count. Fire-and-forget: no detail() call, no grid wait,
+  /// movie cards already badge 共1集 from their path, and a
+  /// count a detail already proved is never re-asked. Other
+  /// verification sources (Jable/shise included) never enter.
+  void _schedulePpnixEpisodeCounts() {
+    if (widget.sourceId != 'ppnix') return;
+    final updates = widget.repository.catalogUpdates;
+    final pending = <String, VerificationCard>{};
+    for (final card in _cards) {
+      final drama = verificationCardDrama(widget.config, card);
+      if (drama.episodes > 0) continue;
+      final coreId = verificationCoreDetailId('ppnix', drama.sourceId);
+      if (!coreId.startsWith('tv/') ||
+          _ppnixCountRequested.contains(coreId) ||
+          pending.containsKey(coreId)) {
+        continue;
+      }
+      // Already proven this session (detail visit or an earlier
+      // backfill under either identity): the build-time heal
+      // badges it, no request needed.
+      if (!identical(
+        verificationCardWithProvenEpisodeCount(widget.config, card, updates),
+        card,
+      )) {
+        continue;
+      }
+      pending[coreId] = card;
+    }
+    if (pending.isEmpty) return;
+    _ppnixCountRequested.addAll(pending.keys);
+    unawaited(() async {
+      Map<String, int> counts;
+      try {
+        counts = await widget.repository.catalogEpisodeCounts(
+          'ppnix',
+          pending.keys.toList(),
+        );
+      } catch (_) {
+        return;
+      }
+      var proven = 0;
+      for (final entry in counts.entries) {
+        final card = pending[entry.key];
+        if (card == null || entry.value <= 0) continue;
+        proven++;
+        final drama = verificationCardDrama(widget.config, card);
+        for (final identity in [
+          (id: 'ppnix:${entry.key}', sourceId: entry.key),
+          (id: drama.id, sourceId: drama.sourceId),
+        ]) {
+          updates.publish(
+            Drama(
+              id: identity.id,
+              source: 'ppnix',
+              sourceId: identity.sourceId,
+              title: drama.title,
+              cover: drama.cover,
+              episodes: entry.value,
+              badge: '共${entry.value}集',
+            ),
+          );
+        }
+      }
+      DiaryService.add(
+        '[VerifyCatalog] source=ppnix episode-counts '
+        'requested=${pending.length} proven=$proven',
+      );
+    }());
+  }
 
   /// First page to load: the play-mode detail address only when it
   /// is on the source host; a foreign/ad address never loads.
@@ -14259,8 +14616,11 @@ class _HumanVerificationCatalogViewState
     if (!humanVerificationConfigs.containsKey(widget.sourceId)) {
       // Removed/unknown source: formal unavailable in build,
       // no WebView, timers or controller hooks ever start.
-      _status = '目前版本不包含此片源';
+      _status = '目前版本不包含此站源';
       return;
+    }
+    if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
+      widget.repository.catalogUpdates.addListener(_provenCountChanged);
     }
     _gridScroll.addListener(() {
       if (!_gridScroll.hasClients || _loadingMore || _busy || !_hasMore) {
@@ -14278,6 +14638,7 @@ class _HumanVerificationCatalogViewState
     // 2026-12-20: no second search field inside the catalog).
     // Clearing it returns to the selected category listing.
     widget.controller?._search = (query) {
+      _searchQuery = query.trim();
       if (query.trim().isEmpty) {
         unawaited(
           _navigateAndExtract(_selectedListingUrl(), '載入$_selectedCategory…'),
@@ -14316,6 +14677,7 @@ class _HumanVerificationCatalogViewState
       _cards = widget.debugInitialCards!;
       _status = '';
       _hasMore = false;
+      _schedulePpnixEpisodeCounts();
       return;
     }
     // Windows WebView2 shows a plain grey surface while the first page
@@ -14503,6 +14865,9 @@ class _HumanVerificationCatalogViewState
     _capturedStreamBound = false;
 
     _capturedEmbedLines.clear();
+    if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
+      widget.repository.catalogUpdates.removeListener(_provenCountChanged);
+    }
     _loadTimer?.cancel();
     _verifyPoll?.cancel();
     _pointerFocus.dispose();
@@ -14561,33 +14926,161 @@ class _HumanVerificationCatalogViewState
     }
   }
 
+  /// One phase of the user's own remote drag on the huaduys
+  /// slide puzzle: 'down' grabs the element under the pointer,
+  /// 'move' drags it, 'up' releases (with a click only when the
+  /// user never moved, so a plain button still works with two OK
+  /// presses). The user chooses every position; nothing here
+  /// solves or bypasses the challenge. Events go to the grabbed
+  /// element and to document/window, where slider libraries bind
+  /// their move/up listeners after mousedown.
+  Future<void> _dragAtPointer(Size size, String phase) async {
+    final x = (_pointer.dx * size.width).round();
+    final y = (_pointer.dy * size.height).round();
+    final clickAfter = phase == 'up' && !_grabMoved;
+    try {
+      await _runJs('''
+(() => {
+  const sx = window.innerWidth / ${size.width};
+  const sy = window.innerHeight / ${size.height};
+  const cx = $x * sx, cy = $y * sy;
+  const phase = '$phase';
+  let el = phase === 'down'
+    ? document.elementFromPoint(cx, cy)
+    : (window.__dtvGrabEl || document.elementFromPoint(cx, cy));
+  if (!el) return 'none';
+  if (phase === 'down') window.__dtvGrabEl = el;
+  const buttons = phase === 'up' ? 0 : 1;
+  const fire = (target, type) => {
+    try {
+      const Ctor = type.startsWith('pointer') && window.PointerEvent
+        ? PointerEvent : MouseEvent;
+      target.dispatchEvent(new Ctor(type, {
+        bubbles: true, cancelable: true, clientX: cx, clientY: cy,
+        screenX: cx, screenY: cy, view: window, button: 0,
+        buttons: buttons, pointerId: 1, pointerType: 'mouse',
+        isPrimary: true,
+      }));
+    } catch (e) {}
+  };
+  const fireTouch = (type) => {
+    try {
+      const touch = new Touch({
+        identifier: 1, target: el, clientX: cx, clientY: cy,
+        screenX: cx, screenY: cy, pageX: cx, pageY: cy,
+      });
+      const active = type === 'touchend' || type === 'touchcancel'
+        ? [] : [touch];
+      el.dispatchEvent(new TouchEvent(type, {
+        bubbles: true, cancelable: true, view: window,
+        touches: active, targetTouches: active,
+        changedTouches: [touch],
+      }));
+    } catch (e) {}
+  };
+  const types = phase === 'down'
+    ? ['pointerdown', 'mousedown']
+    : phase === 'move'
+      ? ['pointermove', 'mousemove']
+      : ['pointerup', 'mouseup'];
+  for (const type of types) {
+    fire(el, type);
+    if (phase !== 'down') { fire(document, type); fire(window, type); }
+  }
+  fireTouch(phase === 'down'
+    ? 'touchstart'
+    : phase === 'move' ? 'touchmove' : 'touchend');
+  if (${clickAfter ? 'true' : 'false'}) {
+    fire(el, 'click');
+    if (typeof el.click === 'function') el.click();
+  }
+  if (phase === 'up') window.__dtvGrabEl = null;
+  return el.tagName;
+})()
+''');
+    } catch (_) {
+      // Page mid-navigation; the verify poll keeps checking and
+      // the user can grab again once the challenge settles.
+    }
+  }
+
   KeyEventResult _onPointerKey(KeyEvent event, Size size) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    const step = 0.04;
     final key = event.logicalKey;
-    Offset? next;
-    if (key == LogicalKeyboardKey.arrowLeft) {
-      next = _pointer.translate(-step, 0);
-    } else if (key == LogicalKeyboardKey.arrowRight) {
-      next = _pointer.translate(step, 0);
-    } else if (key == LogicalKeyboardKey.arrowUp) {
-      next = _pointer.translate(0, -step);
-    } else if (key == LogicalKeyboardKey.arrowDown) {
-      next = _pointer.translate(0, step);
-    } else if (key == LogicalKeyboardKey.select ||
+    final dragSource = widget.sourceId == 'huaduys';
+    // Back/Escape cancels a grab without releasing over the
+    // puzzle (the slider resets), instead of leaving the page
+    // mid-drag.
+    if (dragSource &&
+        _pointerGrabbed &&
+        (key == LogicalKeyboardKey.escape ||
+            key == LogicalKeyboardKey.goBack)) {
+      setState(() {
+        _pointerGrabbed = false;
+        // Cancel is a release, never a click.
+        _grabMoved = true;
+        _grabStreak = 0;
+        _grabDirection = null;
+      });
+      unawaited(_dragAtPointer(size, 'up'));
+      return KeyEventResult.handled;
+    }
+    final isArrow =
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown;
+    if (isArrow) {
+      final grabbed = dragSource && _pointerGrabbed;
+      if (grabbed) {
+        _grabStreak = _grabDirection == key ? _grabStreak + 1 : 0;
+        _grabDirection = key;
+      }
+      final step = grabbed ? verificationDragStep(_grabStreak) : 0.04;
+      final next = switch (key) {
+        LogicalKeyboardKey.arrowLeft => _pointer.translate(-step, 0),
+        LogicalKeyboardKey.arrowRight => _pointer.translate(step, 0),
+        LogicalKeyboardKey.arrowUp => _pointer.translate(0, -step),
+        _ => _pointer.translate(0, step),
+      };
+      setState(() {
+        _pointer = Offset(next.dx.clamp(0.01, 0.99), next.dy.clamp(0.01, 0.99));
+        if (grabbed) _grabMoved = true;
+      });
+      if (grabbed) unawaited(_dragAtPointer(size, 'move'));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.select ||
         key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter ||
         key == LogicalKeyboardKey.space) {
-      unawaited(_clickAtPointer(size));
+      // A held OK must not toggle the grab on every repeat.
+      if (event is KeyRepeatEvent) return KeyEventResult.handled;
+      if (!dragSource) {
+        unawaited(_clickAtPointer(size));
+        return KeyEventResult.handled;
+      }
+      if (!_pointerGrabbed) {
+        setState(() {
+          _pointerGrabbed = true;
+          _grabMoved = false;
+          _grabStreak = 0;
+          _grabDirection = null;
+        });
+        unawaited(_dragAtPointer(size, 'down'));
+      } else {
+        setState(() {
+          _pointerGrabbed = false;
+          _grabStreak = 0;
+          _grabDirection = null;
+        });
+        unawaited(_dragAtPointer(size, 'up'));
+      }
       return KeyEventResult.handled;
     }
-    if (next == null) return KeyEventResult.ignored;
-    setState(() {
-      _pointer = Offset(next!.dx.clamp(0.01, 0.99), next.dy.clamp(0.01, 0.99));
-    });
-    return KeyEventResult.handled;
+    return KeyEventResult.ignored;
   }
 
   Future<void> _loadUrl(
@@ -15298,9 +15791,7 @@ class _HumanVerificationCatalogViewState
           : pollDelayMs;
       await Future<void>.delayed(
         Duration(
-          milliseconds: pollDelayMs < remainingMs
-              ? pollDelayMs
-              : remainingMs,
+          milliseconds: pollDelayMs < remainingMs ? pollDelayMs : remainingMs,
         ),
       );
       if (deadlineMs > 0 && elapsedMs() >= deadlineMs) break;
@@ -15486,6 +15977,9 @@ class _HumanVerificationCatalogViewState
           'capFetchFailSize=${diag is Map ? diag['capFetchFailSize'] : '-'} '
           'capFetchFailBitmap=${diag is Map ? diag['capFetchFailBitmap'] : '-'} '
           'capFetchFailEncode=${diag is Map ? diag['capFetchFailEncode'] : '-'} '
+          'capFetchExtStarted=${diag is Map ? diag['capFetchExtStarted'] : '-'} '
+          'capFetchExtApplied=${diag is Map ? diag['capFetchExtApplied'] : '-'} '
+          'capFetchExtFailed=${diag is Map ? diag['capFetchExtFailed'] : '-'} '
           'cards=${cards.length} withCover=$withCover '
           'withData=$withData siteHosted=$siteHosted '
           'candidates=$coverCandidatesSeen '
@@ -15736,9 +16230,7 @@ class _HumanVerificationCatalogViewState
           }
         }
         if (!followed && _xoPanelPick == null) {
-          for (final (_, options) in verificationXoPanelGroups(
-            _filterGroups,
-          )) {
+          for (final (_, options) in verificationXoPanelGroups(_filterGroups)) {
             for (final option in options) {
               if (option.name == _selectedCategory &&
                   verificationListingKey(option.url) ==
@@ -15921,9 +16413,35 @@ class _HumanVerificationCatalogViewState
                     children: [
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                        child: Text(
-                          '排序與篩選',
-                          style: Theme.of(sheetContext).textTheme.titleMedium,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '排序與篩選',
+                                style: Theme.of(
+                                  sheetContext,
+                                ).textTheme.titleMedium,
+                              ),
+                            ),
+                            if (_activeFilterCount > 0)
+                              TextButton.icon(
+                                key: const ValueKey(
+                                  'verification-clear-all-filters',
+                                ),
+                                // Sentinel pick: clear the panel
+                                // selection back to the chip
+                                // listing (handled below).
+                                onPressed: () => Navigator.pop(
+                                  sheetContext,
+                                  const HumanVerificationCategory('', ''),
+                                ),
+                                icon: const Icon(
+                                  Icons.filter_alt_off_rounded,
+                                  size: 18,
+                                ),
+                                label: const Text('清除全部篩選'),
+                              ),
+                          ],
                         ),
                       ),
                       if (visibleGroups.isEmpty)
@@ -16011,6 +16529,23 @@ class _HumanVerificationCatalogViewState
       );
       // Cancelling changes nothing: no selection, no reload.
       if (picked == null || !mounted) return;
+      if (picked.name.isEmpty && picked.url.isEmpty) {
+        // 清除全部篩選: drop the panel pick and reload the
+        // selected chip's own listing.
+        _xoTapGeneration++;
+        setState(() {
+          _xoPanelPick = null;
+          _panelPick = null;
+          _searchQuery = '';
+        });
+        unawaited(
+          _navigateAndExtract(
+            _selectedListingUrl(),
+            '載入$_selectedCategory…',
+          ),
+        );
+        return;
+      }
       var effective = picked;
       if (widget.sourceId == 'xo') {
         // The eight groups never chip (Chen 2026-12-23): the
@@ -16066,7 +16601,12 @@ class _HumanVerificationCatalogViewState
           _xoTapGeneration++;
         }
       }
-      if (widget.sourceId == 'xo') _xoPanelPick = effective;
+      _searchQuery = '';
+      if (widget.sourceId == 'xo') {
+        _xoPanelPick = effective;
+      } else {
+        _panelPick = effective;
+      }
       unawaited(_navigateAndExtract(effective.url, '篩選：${effective.name}…'));
     } finally {
       _filterSheetOpen = false;
@@ -16214,11 +16754,21 @@ class _HumanVerificationCatalogViewState
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                     child: Row(
                       children: [
-                        TextButton(
-                          onPressed: () => setSheetState(
-                            () => draft = const PpnixFilterSelection(),
+                        TextButton.icon(
+                          key: const ValueKey(
+                            'verification-clear-all-filters',
                           ),
-                          child: const Text('清除'),
+                          onPressed: draft.isEmpty
+                              ? null
+                              : () => setSheetState(
+                                  () =>
+                                      draft = const PpnixFilterSelection(),
+                                ),
+                          icon: const Icon(
+                            Icons.filter_alt_off_rounded,
+                            size: 18,
+                          ),
+                          label: const Text('清除全部篩選'),
                         ),
                         const Spacer(),
                         FilledButton(
@@ -16824,7 +17374,7 @@ class _HumanVerificationCatalogViewState
           'raw=${(data['items'] as List? ?? const []).length} '
           'polls=$_catalogEmptyPolls',
         );
-        setState(() => _status = '讀不到作品列表：站方頁面已載入但沒有可辨識的作品，請切換分類或重新進入此片源重試');
+        setState(() => _status = '讀不到作品列表：站方頁面已載入但沒有可辨識的作品，請切換分類或重新進入此站源重試');
         return;
       case VerificationCatalogEntry.enter:
         break;
@@ -16879,6 +17429,7 @@ class _HumanVerificationCatalogViewState
       _status = '';
     });
     _logCatalog(1, items.length, _catalogNextUrl);
+    _schedulePpnixEpisodeCounts();
     _notifyCatalogEntered();
     unawaited(_fetchSiteCategoriesOnce());
     unawaited(_fetchPpnixFiltersOnce());
@@ -16960,10 +17511,7 @@ class _HumanVerificationCatalogViewState
     // 1–2-work / zero-work result is a real search outcome,
     // not a sparse category to reject against the catalog
     // already on screen.
-    final isSearchListing = verificationIsSearchListingUrl(
-      widget.config,
-      url,
-    );
+    final isSearchListing = verificationIsSearchListingUrl(widget.config, url);
     var searchMatchedPolls = 0;
     var searchSignature = '';
     var searchStablePolls = 0;
@@ -17259,6 +17807,7 @@ class _HumanVerificationCatalogViewState
             _loadMoreInfo = huaduysPartial ? '共${items.length}部（這一頁尚未讀完整）' : '';
           });
           _logCatalog(page, items.length, _catalogNextUrl);
+          _schedulePpnixEpisodeCounts();
           _notifyCatalogEntered();
           unawaited(_fetchSiteCategoriesOnce());
           unawaited(_fetchPpnixFiltersOnce());
@@ -17727,6 +18276,7 @@ class _HumanVerificationCatalogViewState
               : '新增$added部，共${_cards.length}部';
         });
         _logCatalog(page, added, _catalogNextUrl);
+        _schedulePpnixEpisodeCounts();
         unawaited(_fetchSiteCategoriesOnce());
         return 'added';
       }
@@ -18195,9 +18745,7 @@ class _HumanVerificationCatalogViewState
       final data = await _extract(
         _extractStreamJs,
         timeout: Duration(
-          milliseconds: verificationNavigateEmbedJsTimeoutMs(
-            widget.sourceId,
-          ),
+          milliseconds: verificationNavigateEmbedJsTimeoutMs(widget.sourceId),
         ),
       );
       final pageUrl = '${data?['url'] ?? ''}';
@@ -18379,8 +18927,7 @@ class _HumanVerificationCatalogViewState
     );
     await _loadUrl(
       _catalogBaseUrl.isNotEmpty ? _catalogBaseUrl : widget.config.url,
-      timeout:
-          verificationResolveLoadCapMs(widget.sourceId, 'catalog') != null
+      timeout: verificationResolveLoadCapMs(widget.sourceId, 'catalog') != null
           ? const Duration(seconds: 8)
           : null,
     );
@@ -18501,8 +19048,7 @@ class _HumanVerificationCatalogViewState
     } catch (_) {}
     Future<void> loadResolveUrl(String url) => _loadUrl(
       verificationMirrorRewriteUrl(widget.config, _activeSeedUrl, url),
-      timeout:
-          verificationResolveLoadCapMs(widget.sourceId, 'detail') != null
+      timeout: verificationResolveLoadCapMs(widget.sourceId, 'detail') != null
           ? const Duration(seconds: 8)
           : null,
     );
@@ -19028,9 +19574,7 @@ class _HumanVerificationCatalogViewState
                 detailPlayClicks++;
                 var clickResult = 'error';
                 try {
-                  final raw = await _runJs(
-                    verificationEmbedPlayClickScript,
-                  );
+                  final raw = await _runJs(verificationEmbedPlayClickScript);
                   clickResult = '${raw ?? ''}'.replaceAll('"', '');
                 } catch (_) {}
                 _logResolve(
@@ -21169,13 +21713,27 @@ class _HumanVerificationCatalogViewState
   Widget build(BuildContext context) {
     if (!humanVerificationConfigs.containsKey(widget.sourceId)) {
       // Removed/unknown source: formal unavailable, never a crash.
-      return const Center(child: Text('目前版本不包含此片源'));
+      return const Center(child: Text('目前版本不包含此站源'));
     }
     // Same browse-page layout as every other source (Chen
     // 2026-12-20): header search lives on the 瀏覽 page, then the
     // shared category chip row, then the poster grid. No in-catalog
     // search field and no 已載入 N 部 status line; the status row
     // only appears for verification / loading / failure.
+    // A grab never survives the challenge leaving the screen
+    // (verified, resolving, catalog grid): the next challenge
+    // starts un-grabbed, so the first OK grabs again.
+    if (!_pointerActive && _pointerGrabbed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_pointerActive && _pointerGrabbed) {
+          setState(() {
+            _pointerGrabbed = false;
+            _grabStreak = 0;
+            _grabDirection = null;
+          });
+        }
+      });
+    }
     final showStatus = !_verified || _busy || _status.isNotEmpty;
     return Column(
       children: [
@@ -21195,7 +21753,7 @@ class _HumanVerificationCatalogViewState
                 Expanded(
                   child: Text(
                     AppLayout.isTelevision(context) && _pointerActive
-                        ? '$_status\n電視操作：方向鍵移動指標，OK 點擊驗證框'
+                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳') : '電視操作：方向鍵移動指標，OK 點選驗證框'}'
                         : _status,
                   ),
                 ),
@@ -21241,6 +21799,24 @@ class _HumanVerificationCatalogViewState
             ),
           ),
         if (_verified &&
+            !_busy &&
+            _cards.isEmpty &&
+            _searchQuery.isNotEmpty &&
+            widget.onClearSearch != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SearchNoResultActions(
+                onSearchAllSources: widget.onSearchAllSources == null
+                    ? null
+                    : () => widget.onSearchAllSources!(_searchQuery),
+                onClearSearch: widget.onClearSearch!,
+                autofocusFirst: AppLayout.isTelevision(context),
+              ),
+            ),
+          ),
+        if (_verified &&
             widget.initialPlayUrl == null &&
             widget.initialDetailDrama == null)
           CatalogFilters(
@@ -21257,6 +21833,8 @@ class _HumanVerificationCatalogViewState
               // the panel pick: the chip listing is on screen.
               _xoTapGeneration++;
               _xoPanelPick = null;
+              _panelPick = null;
+              _searchQuery = '';
               setState(() {
                 _selectedCategory = category.name;
                 if (widget.sourceId == 'ppnix') {
@@ -21296,11 +21874,10 @@ class _HumanVerificationCatalogViewState
                 // 2026-12-23): a small sort icon at the end of
                 // the chip row; tapping it expands the
                 // 排序與篩選 panel. No wide labelled button.
-                ? IconButton(
+                ? CatalogSortFilterButton(
                     key: ValueKey('${widget.sourceId}-sort-filter'),
-                    tooltip: '排序與篩選',
+                    activeCount: _activeFilterCount,
                     onPressed: _showFilters,
-                    icon: const Icon(Icons.sort_rounded),
                   )
                 : null,
           ),
@@ -21420,9 +21997,23 @@ class _HumanVerificationCatalogViewState
                                         final card = _cards[index];
                                         return DramaTile(
                                           key: ValueKey(card.url),
+                                          // A count a detail page
+                                          // already proved heals the
+                                          // card at build time, so
+                                          // re-extraction (category
+                                          // switch, source switch
+                                          // away/back rebuilding this
+                                          // view) cannot drop the
+                                          // badge back to unknown
+                                          // (ppnix/5lxtv; other
+                                          // sources pass through).
                                           drama: verificationCardDrama(
                                             widget.config,
-                                            card,
+                                            verificationCardWithProvenEpisodeCount(
+                                              widget.config,
+                                              card,
+                                              widget.repository.catalogUpdates,
+                                            ),
                                           ),
                                           repository: widget.repository,
                                           subtitle: widget.config.name,
@@ -21558,12 +22149,14 @@ class _HumanVerificationCatalogViewState
                       Positioned(
                         left: _pointer.dx * size.width - 14,
                         top: _pointer.dy * size.height - 14,
-                        child: const IgnorePointer(
+                        child: IgnorePointer(
                           child: Icon(
                             Icons.navigation_rounded,
-                            size: 28,
-                            color: Colors.amber,
-                            shadows: [
+                            size: _pointerGrabbed ? 34 : 28,
+                            color: _pointerGrabbed
+                                ? Colors.greenAccent
+                                : Colors.amber,
+                            shadows: const [
                               Shadow(color: Colors.black, blurRadius: 6),
                             ],
                           ),

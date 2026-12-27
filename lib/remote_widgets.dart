@@ -868,6 +868,49 @@ class RemoteEpisodeButton extends StatelessWidget {
   }
 }
 
+/// Search no-result actions (item 8): 「改搜全部站源」 re-runs
+/// the same keyword across every enabled source (hidden when
+/// already searching all of them) and 「清除搜尋」 leaves the
+/// search. Plain Material buttons, so phone tap and TV D-pad
+/// focus both work; [autofocusFirst] puts TV focus on the
+/// first action when nothing else on the panel has it.
+class SearchNoResultActions extends StatelessWidget {
+  const SearchNoResultActions({
+    super.key,
+    this.onSearchAllSources,
+    required this.onClearSearch,
+    this.autofocusFirst = false,
+  });
+
+  final VoidCallback? onSearchAllSources;
+  final VoidCallback onClearSearch;
+  final bool autofocusFirst;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 12,
+    runSpacing: 8,
+    alignment: WrapAlignment.center,
+    children: [
+      if (onSearchAllSources != null)
+        FilledButton.icon(
+          key: const ValueKey('search-no-result-all-sources'),
+          autofocus: autofocusFirst,
+          onPressed: onSearchAllSources,
+          icon: const Icon(Icons.travel_explore_rounded),
+          label: const Text('改搜全部站源'),
+        ),
+      OutlinedButton.icon(
+        key: const ValueKey('search-no-result-clear'),
+        autofocus: autofocusFirst && onSearchAllSources == null,
+        onPressed: onClearSearch,
+        icon: const Icon(Icons.close_rounded),
+        label: const Text('清除搜尋'),
+      ),
+    ],
+  );
+}
+
 class TelevisionSearchDialog extends StatefulWidget {
   const TelevisionSearchDialog({
     super.key,
@@ -878,12 +921,17 @@ class TelevisionSearchDialog extends StatefulWidget {
     this.onCancel,
     this.onPhoneSearch,
     this.onClearRecentSearches,
+    this.onDeleteRecentSearch,
   });
   final Future<List<String>> Function(String)? suggestions;
   final List<String> recentSearches;
   final VoidCallback? onCancel;
   final VoidCallback? onPhoneSearch;
   final VoidCallback? onClearRecentSearches;
+
+  /// Delete one recent search (item 8); the clear-all action
+  /// above stays for wiping the whole list.
+  final ValueChanged<String>? onDeleteRecentSearch;
   final String initialValue;
   final String title;
 
@@ -905,6 +953,7 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
     debugLabel: 'tv-drama-search-clear-recent',
   );
   final List<FocusNode> _recentSearchFocusNodes = [];
+  final List<FocusNode> _recentSearchDeleteFocusNodes = [];
   late List<String> _recentSearches;
   Timer? _debounce;
   int _generation = 0;
@@ -937,6 +986,15 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
     while (_recentSearchFocusNodes.length > _recentSearches.length) {
       _recentSearchFocusNodes.removeLast().dispose();
     }
+    while (_recentSearchDeleteFocusNodes.length < _recentSearches.length) {
+      final index = _recentSearchDeleteFocusNodes.length;
+      _recentSearchDeleteFocusNodes.add(
+        FocusNode(debugLabel: 'tv-drama-search-recent-delete-$index'),
+      );
+    }
+    while (_recentSearchDeleteFocusNodes.length > _recentSearches.length) {
+      _recentSearchDeleteFocusNodes.removeLast().dispose();
+    }
   }
 
   @override
@@ -962,6 +1020,10 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
       node.dispose();
     }
     _recentSearchFocusNodes.clear();
+    for (final node in _recentSearchDeleteFocusNodes) {
+      node.dispose();
+    }
+    _recentSearchDeleteFocusNodes.clear();
     widget.onCancel?.call();
     super.dispose();
   }
@@ -1082,9 +1144,58 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
     });
   }
 
+  void _deleteRecentSearch(int index) {
+    if (index < 0 || index >= _recentSearches.length) return;
+    final query = _recentSearches[index];
+    widget.onDeleteRecentSearch?.call(query);
+    setState(() {
+      _recentSearches.removeAt(index);
+      _syncRecentSearchFocusNodes();
+    });
+    // Keep D-pad focus in the list: the entry that slid into
+    // this slot, else the new last entry, else back to input.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_recentSearchFocusNodes.isEmpty) {
+        _queryFocus.requestFocus();
+      } else {
+        _recentSearchFocusNodes[index.clamp(
+          0,
+          _recentSearchFocusNodes.length - 1,
+        )].requestFocus();
+      }
+    });
+  }
+
+  KeyEventResult _recentSearchDeleteKey(int index, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+      _recentSearchFocusNodes[index].requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      _queryFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+        index == _recentSearches.length - 1 &&
+        widget.onClearRecentSearches != null) {
+      _clearRecentFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   KeyEventResult _recentSearchKey(int index, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
+        widget.onDeleteRecentSearch != null) {
+      _recentSearchDeleteFocusNodes[index].requestFocus();
+      return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
       _queryFocus.requestFocus();
@@ -1241,24 +1352,57 @@ class _TelevisionSearchDialogState extends State<TelevisionSearchDialog> {
                                       index++)
                                     FocusTraversalOrder(
                                       order: NumericFocusOrder(index + 1),
-                                      child: Focus(
-                                        canRequestFocus: false,
-                                        skipTraversal: true,
-                                        onKeyEvent: (node, event) =>
-                                            _recentSearchKey(index, event),
-                                        child: RemoteButton(
-                                          key: ValueKey(
-                                            'recent-search-${_recentSearches[index]}',
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Focus(
+                                            canRequestFocus: false,
+                                            skipTraversal: true,
+                                            onKeyEvent: (node, event) =>
+                                                _recentSearchKey(index, event),
+                                            child: RemoteButton(
+                                              key: ValueKey(
+                                                'recent-search-${_recentSearches[index]}',
+                                              ),
+                                              focusNode:
+                                                  _recentSearchFocusNodes[index],
+                                              label: uiTraditional(
+                                                _recentSearches[index],
+                                              ),
+                                              onPressed: () => _submit(
+                                                _recentSearches[index],
+                                              ),
+                                            ),
                                           ),
-                                          focusNode:
-                                              _recentSearchFocusNodes[index],
-                                          label: uiTraditional(
-                                            _recentSearches[index],
-                                          ),
-                                          onPressed: () => _submit(
-                                            _recentSearches[index],
-                                          ),
-                                        ),
+                                          if (widget.onDeleteRecentSearch !=
+                                              null)
+                                            Focus(
+                                              canRequestFocus: false,
+                                              skipTraversal: true,
+                                              onKeyEvent: (node, event) =>
+                                                  _recentSearchDeleteKey(
+                                                    index,
+                                                    event,
+                                                  ),
+                                              child: IconButton(
+                                                key: ValueKey(
+                                                  'recent-search-delete-${_recentSearches[index]}',
+                                                ),
+                                                focusNode:
+                                                    _recentSearchDeleteFocusNodes[index],
+                                                tooltip:
+                                                    '刪除「${uiTraditional(_recentSearches[index])}」',
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                onPressed: () =>
+                                                    _deleteRecentSearch(index),
+                                                icon: const Icon(
+                                                  Icons.close_rounded,
+                                                  size: 18,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                     ),
                                 ],

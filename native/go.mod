@@ -6,6 +6,7 @@ require (
 	github.com/beilunyang/openhongguo v0.4.2
 	github.com/bogdanfinn/fhttp v0.6.9
 	github.com/bogdanfinn/tls-client v1.16.0
+	github.com/gen2brain/gav1d v0.4.1
 	github.com/dop251/goja v0.0.0-20250630131328-58d95d85e994
 	golang.org/x/net v0.48.0
 	golang.org/x/text v0.32.0

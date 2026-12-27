@@ -1050,9 +1050,9 @@ void main() {
         reason: '${entry.key} stored category must normalize away',
       );
     }
-    // MissAV chips are only 中文字幕/最近更新/新作上市 (Chen
-    // 2026-12-22); retired hot/leak chips map onto 最近更新.
-    for (final chip in ['中文字幕', '最近更新', '新作上市']) {
+    // MissAV chips are only 最近更新/新作上市/中文字幕, in
+    // that order (Chen 2026-12-26); retired hot/leak chips map onto 最近更新.
+    for (final chip in ['最近更新', '新作上市', '中文字幕']) {
       expect(suppressedCategoryChip('missav', chip), isFalse, reason: chip);
     }
     for (final legacy in ['今日熱門', '本週熱門', '本月熱門', '無碼流出']) {

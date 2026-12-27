@@ -717,8 +717,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('此片源沒有獨立榜單'), findsOneWidget);
-    expect(find.textContaining('目前片源沒有獨立熱門榜單'), findsOneWidget);
+    expect(find.text('此站源沒有獨立榜單'), findsOneWidget);
+    expect(find.textContaining('目前站源沒有獨立熱門榜單'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(repository.rankingCalls, 0);
   });
@@ -794,7 +794,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text(title), findsOneWidget);
-      expect(find.text('此片源沒有獨立榜單'), findsNothing);
+      expect(find.text('此站源沒有獨立榜單'), findsNothing);
       // Rankings were requested for the legacy native board itself,
       // never a JS App API board.
       expect(
@@ -838,7 +838,7 @@ void main() {
 
     expect(find.text('榜單暫時無法載入'), findsOneWidget);
     expect(find.textContaining('紅果榜單請求失敗'), findsOneWidget);
-    expect(find.text('此片源沒有獨立榜單'), findsNothing);
+    expect(find.text('此站源沒有獨立榜單'), findsNothing);
     expect(repository.boardsCalls, 1);
 
     await tester.tap(find.text('重試'));

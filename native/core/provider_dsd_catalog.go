@@ -193,7 +193,12 @@ func parseDSDCards(document *html.Node, pageURL, category string) ([]Drama, erro
 		drama := Drama{ID: providerDramaID(sourceDSD, id), Source: sourceDSD, SourceID: id,
 			Title: truncate(title, 1024), Name: truncate(title, 1024), Cover: cover, CoverURL: cover,
 			CoverCandidates: nativeCoverBackupAddresses(coverCandidates),
-			CategoryName: firstNonEmpty(category, "影片"), ChannelName: "帝果", Views: views}
+			CategoryName:    firstNonEmpty(category, "影片"), ChannelName: "帝果", Views: views}
+		if duration := strings.TrimSpace(providerHTMLText(providerHTMLFirstClass(card, "video-item-tag-duration"))); durationBadgePattern.MatchString(duration) {
+			// Site cards badge runtime, never a count; the detail
+			// backfill below replaces it with 共N集 when it lands.
+			drama.Badge = duration
+		}
 		if providerHTMLFirstClass(card, "video-item-tag-is-vip", "vip-tag") != nil {
 			vip := true
 			drama.VIP = &vip
@@ -291,6 +296,16 @@ func (d *Downloader) fetchDSDPageSorted(ctx context.Context, page int, category 
 	if err != nil {
 		return nil, false, err
 	}
+	enrichCatalogEpisodeCounts(ctx, sourceDSD, items, func(itemCtx context.Context, sourceID string) (int, error) {
+		detail, chapters, err := d.fetchDSDDetail(itemCtx, sourceID)
+		if err != nil {
+			return 0, err
+		}
+		if count := nunuyyDramaEpisodeCount(detail); count > len(chapters) {
+			return count, nil
+		}
+		return len(chapters), nil
+	})
 	if len(items) == 0 && providerHTMLFirstClass(document, "video-contaner", "nvyou-wrap", "van-list", "search-page", "lists") == nil {
 		return nil, false, errors.New("帝果未提供內容清單，頁面可能已變更")
 	}

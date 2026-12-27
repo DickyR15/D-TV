@@ -134,7 +134,7 @@ class LanController extends ChangeNotifier with WidgetsBindingObserver {
               entry.value is! String ||
               !RegExp(r'^[a-f0-9]{64}$').hasMatch(entry.value as String),
         )) {
-      throw const FormatException('已配對裝置記錄無效');
+      throw const FormatException('已配對裝置紀錄無效');
     }
     if (value['preferred'] != null) {
       final peer = LanPeer.fromJson(lanMap(value['preferred']));
@@ -143,7 +143,7 @@ class LanController extends ChangeNotifier with WidgetsBindingObserver {
           !RegExp(
             r'^[a-f0-9]{32}$',
           ).hasMatch(value['remoteAccount'] as String)) {
-        throw const FormatException('上次連線的裝置記錄無效');
+        throw const FormatException('上次連線的裝置紀錄無效');
       }
     }
     return value;
@@ -153,7 +153,7 @@ class LanController extends ChangeNotifier with WidgetsBindingObserver {
     try {
       return _checkedSettings;
     } catch (_) {
-      error = '裝置互聯設定損壞，已停止互聯；請從原備份恢復配置';
+      error = '裝置互聯設定損壞，已停止互聯；請從原備份還原設定';
       return {};
     }
   }
@@ -200,7 +200,7 @@ class LanController extends ChangeNotifier with WidgetsBindingObserver {
             ? '請選擇裝置'
             : '正在發現裝置'
       : enabled
-      ? '回到前臺後自動連線'
+      ? '回到前景後自動連線'
       : '裝置互聯已關閉';
 
   LanPeer? get remembered {
@@ -331,7 +331,7 @@ class LanController extends ChangeNotifier with WidgetsBindingObserver {
     if (!receiving) {
       await _reconcile();
     }
-    if (!receiving) throw StateError(error ?? '請保持應用在前臺後重試');
+    if (!receiving) throw StateError(error ?? '請保持應用程式在前景後重試');
   }
 
   @override
@@ -900,8 +900,8 @@ class LanController extends ChangeNotifier with WidgetsBindingObserver {
             lastSync = DateTime.now();
             final conflicts = conflictCount;
             syncMessage = conflicts == 0
-                ? '雙方記錄已同步'
-                : '記錄已同步 · $conflicts 項衝突待處理';
+                ? '雙方紀錄已同步'
+                : '紀錄已同步 · $conflicts 項衝突待處理';
             _notify();
           }
           result = {
@@ -1038,7 +1038,7 @@ class LanController extends ChangeNotifier with WidgetsBindingObserver {
         DateTime.now().difference(_incomingSync!.updated) >
             const Duration(minutes: 2)) {
       _incomingSync = null;
-      syncMessage = '上次同步未提交，原記錄已保留';
+      syncMessage = '上次同步未提交，原紀錄已保留';
       _notify();
     }
     await _expireIncomingPlayback();
@@ -1064,8 +1064,8 @@ class LanController extends ChangeNotifier with WidgetsBindingObserver {
           _lastAutomatic = DateTime.now();
           final conflicts = conflictCount;
           syncMessage = conflicts == 0
-              ? '雙方記錄已同步'
-              : '記錄已同步 · $conflicts 項衝突待處理';
+              ? '雙方紀錄已同步'
+              : '紀錄已同步 · $conflicts 項衝突待處理';
           lastSync ??= DateTime.now();
           _notify();
         }

@@ -19,7 +19,7 @@ class DirectSourceManifest {
 
   static DirectSourceManifest parse(Uint8List bytes) {
     if (bytes.isEmpty || bytes.length > sourceModuleImportLimit) {
-      throw const FormatException('片源清單大小不符');
+      throw const FormatException('站源清單大小不符');
     }
     final source = utf8.decode(bytes).trim();
     final match = RegExp(r'^module\.exports\s*=\s*([\s\S]+);$').firstMatch(source);
@@ -37,7 +37,7 @@ class DirectSourceManifest {
     if (id is! String || !token.hasMatch(id) ||
         version is! String || !token.hasMatch(version) ||
         items is! List || items.isEmpty || items.length > 100) {
-      throw const FormatException('片源識別、版本或項目數無效');
+      throw const FormatException('站源識別、版本或項目數無效');
     }
     final entries = <DirectSourceEntry>[];
     for (final item in items) {

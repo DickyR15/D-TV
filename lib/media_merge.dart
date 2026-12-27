@@ -127,7 +127,7 @@ extension MediaMergeOperations on MediaLibrary {
       final plan = await repository.localPlayback(job.drama, job.episode);
       _check();
       if (plan == null || !plan.local) {
-        throw AppFailure('第 ${job.episode.number} 集沒有完整的本地檔案');
+        throw AppFailure('第 ${job.episode.number} 集沒有完整的本機檔案');
       }
       final stat = await File(plan.url).stat();
       sources.add([

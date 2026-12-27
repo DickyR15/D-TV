@@ -77,8 +77,24 @@ func (d *Downloader) catalogResponseError(request *http.Request, response *http.
 }
 
 type requestLimiter struct {
-	concurrency        int
-	active             int
+	concurrency int
+	// Priority classes (愛看 limiter starvation, Chen device
+	// 51981526393 round): episode-count backfill used to count
+	// toward the one shared active total while being exempt
+	// from the cap itself, so a 12-worker tail pushed active
+	// to 12 and the next foreground listing (needs
+	// active < concurrency) queued behind the whole tail,
+	// while a background next-page prefetch (needed
+	// active == 0) starved until its context died. The
+	// classes now count separately: only true foreground
+	// requests count toward the foreground cap, backfill is
+	// bounded by its own worker pool, and a catalog prefetch
+	// only yields to a waiting foreground request.
+	foregroundActive   int
+	backfillActive     int
+	backgroundActive   int
+	prefetchActive     int
+	prefetchWaiting    int
 	foregroundWaiting  int
 	lastForeground     time.Time
 	interval           time.Duration
@@ -92,7 +108,24 @@ type requestLimiter struct {
 
 const forbiddenStreakLimit = 3
 
+// countFetchYieldLimit bounds how long a new backfill start
+// yields to a waiting foreground request / in-flight catalog
+// prefetch. The yield is a head start, not a hard priority:
+// a foreground request queued behind long-running foreground
+// work (or a stalled prefetch) must not hold the tail until
+// each backfill item's own deadline expires and the works
+// land in the negative cache.
+const countFetchYieldLimit = 3 * time.Second
+
 type backgroundCatalogKey struct{}
+
+// catalogPrefetchKey marks a background next-page catalog
+// prefetch （愛看 scheduleIkanbotPrefetch): it acquires ahead
+// of the episode-count backfill tail (only a waiting
+// foreground request blocks it) and new backfill starts yield
+// while it is waiting or in flight, so load-more usually
+// serves the prefetched page from cache.
+type catalogPrefetchKey struct{}
 
 func newRequestLimiter(concurrency int, interval time.Duration) *requestLimiter {
 	if concurrency < 1 {
@@ -108,6 +141,12 @@ func (limiter *requestLimiter) notifyLocked() {
 
 func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Request) (func(), error) {
 	background, _ := ctx.Value(backgroundCatalogKey{}).(bool)
+	countFetch, _ := ctx.Value(catalogCountFetchKey{}).(bool)
+	prefetch, _ := ctx.Value(catalogPrefetchKey{}).(bool)
+	// Only a true foreground request counts as foreground
+	// waiting: a backfill start must neither block a catalog
+	// prefetch as "foreground" nor yield to itself below.
+	foreground := !background && !countFetch
 	host := strings.ToLower(request.URL.Hostname())
 	source := providerSourceForURL(request.URL.String())
 	if source == "" {
@@ -117,11 +156,20 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 		}
 	}
 	limiter.mu.Lock()
-	if !background {
+	if foreground {
 		limiter.foregroundWaiting++
 		defer func() {
 			limiter.mu.Lock()
 			limiter.foregroundWaiting--
+			limiter.notifyLocked()
+			limiter.mu.Unlock()
+		}()
+	}
+	if prefetch {
+		limiter.prefetchWaiting++
+		defer func() {
+			limiter.mu.Lock()
+			limiter.prefetchWaiting--
 			limiter.notifyLocked()
 			limiter.mu.Unlock()
 		}()
@@ -146,12 +194,32 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 	if maplePlay, _ := ctx.Value(maplePlayPageKey{}).(bool); maplePlay {
 		gateKey = source + "|" + request.URL.Path
 	}
+	// Episode-count backfill (catalog_episode_badge.go): each
+	// detail document is independent, but the per-source gate
+	// serialized the whole 8-worker pool so nothing finished
+	// inside its 8s budget （愛看 0/24 measured 2026-12-26).
+	// Per-document gates like the maple play pages, and exempt
+	// from the foreground cap like ranking pages so the bounded
+	// worker pool is really parallel （努努 JS backfill already
+	// fetches 8-wide outside this limiter); host backoff and
+	// the pool's own budgets bound the load. Backfill counts
+	// only toward backfillActive — never toward the foreground
+	// cap or foreground waiting — and new backfill starts
+	// yield (bounded, countFetchYieldLimit) while a foreground
+	// request waits or a catalog prefetch is pending, so the
+	// tail cannot starve a category switch / load-more.
+	if countFetch {
+		// Query included: 愛看 lines / 多多 detail share one API
+		// path and differ only by the work id in the query.
+		gateKey = source + "|count|" + request.URL.Path + "?" + request.URL.RawQuery
+	}
 	gate := limiter.gates[gateKey]
 	if gate == nil {
 		gate = &requestGate{}
 		limiter.gates[gateKey] = gate
 	}
 	limiter.mu.Unlock()
+	var yieldDeadline time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -166,17 +234,70 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 			return nil, backoff
 		}
 		delay := time.Until(gate.lastStart.Add(limiter.interval))
-		if background {
-
+		if background && !prefetch {
+			// Ordinary background work also waits out the
+			// pacing interval after the last foreground
+			// request finished. A catalog prefetch skips
+			// this: it is scheduled precisely so the next
+			// load-more is already cached, and backfill
+			// releases no longer move lastForeground.
 			if idleDelay := time.Until(limiter.lastForeground.Add(limiter.interval)); idleDelay > delay {
 				delay = idleDelay
 			}
 		}
-		lowPriorityReady := !background || limiter.foregroundWaiting == 0 && limiter.active == 0
-		if lowPriorityReady && !gate.busy && (rankingPage || limiter.active < limiter.concurrency) && delay <= 0 {
+		ready := false
+		switch {
+		case countFetch:
+			// New backfill starts yield to a waiting
+			// foreground request and to a pending catalog
+			// prefetch; in-flight backfill finishes. The
+			// yield is bounded so a long foreground queue
+			// cannot burn every item's deadline into the
+			// negative cache.
+			yielding := limiter.foregroundWaiting > 0 ||
+				limiter.prefetchWaiting > 0 || limiter.prefetchActive > 0
+			if yielding {
+				if yieldDeadline.IsZero() {
+					yieldDeadline = time.Now().Add(countFetchYieldLimit)
+				}
+				if remaining := time.Until(yieldDeadline); remaining > 0 {
+					if remaining > delay {
+						delay = remaining
+					}
+				} else {
+					yielding = false
+				}
+			}
+			ready = !yielding
+		case prefetch:
+			// Only a waiting foreground request blocks a
+			// prefetch; the backfill tail and in-flight
+			// foreground work do not (the per-source gate
+			// still serializes same-source listings, and
+			// there is only ever one prefetch).
+			ready = limiter.foregroundWaiting == 0
+		case background:
+			ready = limiter.foregroundWaiting == 0 &&
+				limiter.foregroundActive == 0 &&
+				limiter.backgroundActive < limiter.concurrency
+		default:
+			ready = rankingPage ||
+				limiter.foregroundActive < limiter.concurrency
+		}
+		if ready && !gate.busy && delay <= 0 {
 			gate.busy = true
 			gate.lastStart = time.Now()
-			limiter.active++
+			switch {
+			case countFetch:
+				limiter.backfillActive++
+			case prefetch:
+				limiter.prefetchActive++
+				limiter.backgroundActive++
+			case background:
+				limiter.backgroundActive++
+			default:
+				limiter.foregroundActive++
+			}
 			limiter.mu.Unlock()
 			break
 		}
@@ -201,11 +322,19 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 	return func() {
 		once.Do(func() {
 			limiter.mu.Lock()
-			limiter.active--
-			gate.busy = false
-			if !background {
+			switch {
+			case countFetch:
+				limiter.backfillActive--
+			case prefetch:
+				limiter.prefetchActive--
+				limiter.backgroundActive--
+			case background:
+				limiter.backgroundActive--
+			default:
+				limiter.foregroundActive--
 				limiter.lastForeground = time.Now()
 			}
+			gate.busy = false
 			limiter.notifyLocked()
 			limiter.mu.Unlock()
 		})

@@ -9,13 +9,15 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 )
 
 const (
-	bangumiSubjectSearchURL = "https://api.bgm.tv/v0/search/subjects"
+	bangumiSubjectSearchURL  = "https://api.bgm.tv/v0/search/subjects"
 	bangumiPosterSearchLimit = 20
 )
 
@@ -107,7 +109,7 @@ type bangumiPosterSearchRequest struct {
 }
 
 const (
-	doubanSubjectPageURL = "https://movie.douban.com/subject/"
+	doubanSubjectPageURL  = "https://movie.douban.com/subject/"
 	doubanMobileDetailURL = "https://m.douban.com/rexxar/api/v2/movie/"
 	doubanMobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
 )
@@ -371,7 +373,6 @@ func posterTitleVariants(value string) []string {
 	return result
 }
 
-
 func normalizeBangumiPosterExactTitle(value string) string {
 	// Keep season suffixes here. normalizeBangumiPosterTitle intentionally
 	// removes them for parent-series search, but curated artwork matching must
@@ -469,6 +470,12 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 	defer cancel()
 	matches := map[string]string{}
 	allMatches := map[string]string{}
+	// 豆瓣 suggest labels some TV works type=movie (verified
+	// 2026-12-26: 第二个信号 type=movie, detail type=tv), so a
+	// type mismatch must not discard the only exact-title hit.
+	// Type-compatible hits still win when both kinds exist.
+	typeMatches := map[string]string{}
+	typeAllMatches := map[string]string{}
 	var lastErr error
 	for _, keyword := range posterTitleVariants(drama.Title) {
 		if err := searchCtx.Err(); err != nil {
@@ -524,10 +531,10 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 			kind := strings.TrimSpace(duoduoString(row["type"]))
 			year := strings.TrimSpace(duoduoString(row["year"]))
 			if !validDoubanSubjectID(id) || title == "" ||
-				!nativePosterTypeCompatible(drama, kind) ||
 				!nativePosterTitleMatches(drama.Title, title) {
 				continue
 			}
+			typeCompatible := nativePosterTypeCompatible(drama, kind)
 			address := validDoubanPosterAddress(firstNonEmpty(
 				duoduoString(row["img"]), duoduoString(row["pic"]),
 			))
@@ -535,12 +542,21 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 				continue
 			}
 			allMatches[id] = address
-			sourceYear := bangumiPosterYear(drama.OnlineDate)
+			if typeCompatible {
+				typeAllMatches[id] = address
+			}
+			sourceYear := posterSourceYear(drama.OnlineDate)
 			candidateYear := bangumiPosterYear(year)
 			if sourceYear == "" || candidateYear == "" || sourceYear == candidateYear {
 				matches[id] = address
+				if typeCompatible {
+					typeMatches[id] = address
+				}
 			}
 		}
+	}
+	if len(typeMatches) > 0 || len(typeAllMatches) > 0 {
+		matches, allMatches = typeMatches, typeAllMatches
 	}
 	// A dirty source year must not discard the only exact title/type
 	// hit; ambiguity (multiple hits) still requires the year to agree.
@@ -569,18 +585,18 @@ func (d *Downloader) doubanSuggestedPosterAddress(ctx context.Context, drama nat
 }
 
 type nativeVerifiedOfficialPoster struct {
-	title      string
-	year       string
-	address    string
-	source     string
-	sourceID        string
-	preferred       bool
-	overrideProvider bool
-	workType        string
-	titleAliases    []string
+	title             string
+	year              string
+	address           string
+	source            string
+	sourceID          string
+	preferred         bool
+	overrideProvider  bool
+	workType          string
+	titleAliases      []string
 	fallbackAddresses []string
-	allowMissingYear bool
-	requireYearMatch bool
+	allowMissingYear  bool
+	requireYearMatch  bool
 }
 
 // These two assets were independently identified from programme-owner /
@@ -595,79 +611,79 @@ var nativeVerifiedOfficialPosters = []nativeVerifiedOfficialPoster{
 		// Override only the exact Duoduo anime title, type and 2022 year with
 		// Bilibili's official programme artwork. Duplicate catalogue IDs can
 		// refer to the same work, so do not pin this title to one numeric ID.
-		title: "永生",
-		titleAliases: []string{"永生之無盡仙途", "永生之无尽仙途"},
-		source: sourceDuoduo,
-		year: "2022",
-		workType: "anime",
-		preferred: true,
+		title:            "永生",
+		titleAliases:     []string{"永生之無盡仙途", "永生之无尽仙途"},
+		source:           sourceDuoduo,
+		year:             "2022",
+		workType:         "anime",
+		preferred:        true,
 		overrideProvider: true,
-		address: "https://i0.hdslb.com/bfs/bangumi/image/1c697e41f5e2524b2610ec895cead5c25f494e87.png",
+		address:          "https://i0.hdslb.com/bfs/bangumi/image/1c697e41f5e2524b2610ec895cead5c25f494e87.png",
 	},
 	{
-		title: "花兒與少年同心季",
-		year: "2025",
+		title:   "花兒與少年同心季",
+		year:    "2025",
 		address: "https://k.sinaimg.cn/n/sinakd20250816s/450/w800h450/20250816/ec1c-4c5fc3ef466113eb1d27a75cc8c37fcf.jpg/w700d1q75cms.jpg?by=cms_fixed_width",
 	},
 	{
-		title: "這是我的西遊第二季",
+		title:   "這是我的西遊第二季",
 		address: "https://live.ykimg.com/image/545880B90349426B93A8696CA9CC578B?x-oss-process=image%2Fresize%2Cm_fixed%2Cw_1278%2Ch_720%2Climit_0",
 	},
 	{
 		// Duoduo ID 87221 is Single's Inferno Season 5 (Netflix, 2026).
 		// Use the season-specific Netflix key art, restricted to this exact
 		// source ID and title to prevent another season from matching.
-		title: "單身即地獄第五季",
+		title:        "單身即地獄第五季",
 		titleAliases: []string{"单身即地狱第五季", "單身即地獄 第五季", "单身即地狱 第五季"},
-		source: sourceDuoduo,
-		sourceID: "87221",
-		preferred: true,
-		address: "https://resource02.ulifestyle.com.hk/ulcms/content/article/image/w1280/2026/01/20260106180130_adf32c82e8e9ede7a5f96d795e9f224666da43bd.jpg",
+		source:       sourceDuoduo,
+		sourceID:     "87221",
+		preferred:    true,
+		address:      "https://resource02.ulifestyle.com.hk/ulcms/content/article/image/w1280/2026/01/20260106180130_adf32c82e8e9ede7a5f96d795e9f224666da43bd.jpg",
 	},
 	{
 		// Duoduo ID 59902 is the exact MangoTV programme record for
 		// 明星大侦探 第二季; use that season's programme artwork.
-		title: "明星大偵探第二季",
+		title:        "明星大偵探第二季",
 		titleAliases: []string{"明星大侦探第二季", "明星大偵探 第二季", "明星大侦探 第二季"},
-		source: sourceDuoduo,
-		sourceID: "59902",
-		preferred: true,
-		address: "https://4img.hitv.com/preview/internettv/sp_images/ott/2018/zongyi/309556/20180328100639870-new.jpg",
+		source:       sourceDuoduo,
+		sourceID:     "59902",
+		preferred:    true,
+		address:      "https://4img.hitv.com/preview/internettv/sp_images/ott/2018/zongyi/309556/20180328100639870-new.jpg",
 	},
 	{
 		// Duoduo ID 78011 is the 2014 Korean film Obsessed (인간중독).
 		// Use the distributor's poster, restricted to this exact source ID.
-		title: "人間中毒",
+		title:        "人間中毒",
 		titleAliases: []string{"人间中毒"},
-		source: sourceDuoduo,
-		sourceID: "78011",
-		preferred: true,
-		address: "https://img.its-new.co.kr/uploaded/poster/264/poster_368.jpg",
+		source:       sourceDuoduo,
+		sourceID:     "78011",
+		preferred:    true,
+		address:      "https://img.its-new.co.kr/uploaded/poster/264/poster_368.jpg",
 	},
 	{
 		// Duoduo ID 88129 is the exact 9-1-1 Season 1 catalogue entry (2018).
 		// TVmaze lists this season separately and provides season-specific key art.
 		// Restrict the poster to this exact source ID, title, TV category and year.
-		title: "緊急呼救第一季",
-		titleAliases: []string{"紧急呼救第一季", "緊急呼救 第一季", "紧急呼救 第一季"},
-		source: sourceDuoduo,
-		sourceID: "88129",
-		year: "2018",
-		workType: "tv",
-		preferred: true,
+		title:            "緊急呼救第一季",
+		titleAliases:     []string{"紧急呼救第一季", "緊急呼救 第一季", "紧急呼救 第一季"},
+		source:           sourceDuoduo,
+		sourceID:         "88129",
+		year:             "2018",
+		workType:         "tv",
+		preferred:        true,
 		overrideProvider: true,
-		address: "https://static.tvmaze.com/uploads/images/medium_portrait/213/533462.jpg",
+		address:          "https://static.tvmaze.com/uploads/images/medium_portrait/213/533462.jpg",
 	},
 	{
 		// Duoduo's 2025 Japanese anime デキちゃうまで婚.
 		// Duplicate catalogue IDs are common, so match the exact title, Duoduo
 		// source, anime type and year rather than pinning one catalogue ID.
-		title: "奉子成婚",
-		titleAliases: []string{"デキちゃうまで婚", "Deki Chau Made Kon", "Marry Me, Let's Have a Baby!"},
-		source: sourceDuoduo,
-		year: "2025",
-		workType: "anime",
-		preferred: true,
+		title:            "奉子成婚",
+		titleAliases:     []string{"デキちゃうまで婚", "Deki Chau Made Kon", "Marry Me, Let's Have a Baby!"},
+		source:           sourceDuoduo,
+		year:             "2025",
+		workType:         "anime",
+		preferred:        true,
 		overrideProvider: true,
 		allowMissingYear: true,
 		// Prefer a responsive poster mirror; the original official host can
@@ -687,13 +703,13 @@ var nativeVerifiedOfficialPosters = []nativeVerifiedOfficialPoster{
 			"履いてください、鷹峰さん", "Please Put Them On, Takamine-san",
 			"Please Put These On, Takamine-san",
 		},
-		source: sourceDuoduo,
-		year: "2025",
-		workType: "anime",
-		preferred: true,
+		source:           sourceDuoduo,
+		year:             "2025",
+		workType:         "anime",
+		preferred:        true,
 		overrideProvider: true,
 		allowMissingYear: true,
-		address: "https://thetv.jp/i/pgw/series_images/0001051910_k.jpg?w=716",
+		address:          "https://thetv.jp/i/pgw/series_images/0001051910_k.jpg?w=716",
 	},
 	{
 		// Duoduo anime: The Share House's Secret Rule (2025).
@@ -706,10 +722,10 @@ var nativeVerifiedOfficialPosters = []nativeVerifiedOfficialPoster{
 			"「１分間だけ触れてもいいよ…」シェアハウスの秘密ルール｡",
 			"The Share House's Secret Rule",
 		},
-		source: sourceDuoduo,
-		year: "2025",
-		workType: "anime",
-		preferred: true,
+		source:           sourceDuoduo,
+		year:             "2025",
+		workType:         "anime",
+		preferred:        true,
 		overrideProvider: true,
 		allowMissingYear: true,
 		// NamiComi links the original 2024 Suiseisha broadcast key visual
@@ -729,13 +745,13 @@ var nativeVerifiedOfficialPosters = []nativeVerifiedOfficialPoster{
 			"进击的巨人第一季", "進撃の巨人 Season 1",
 			"Attack on Titan Season 1", "Shingeki no Kyojin Season 1",
 		},
-		source: sourceDuoduo,
-		year: "2013",
-		workType: "anime",
-		preferred: true,
+		source:           sourceDuoduo,
+		year:             "2013",
+		workType:         "anime",
+		preferred:        true,
 		overrideProvider: true,
 		allowMissingYear: true,
-		address: "https://images.justwatch.com/poster/130288291/s718/season-1.jpg",
+		address:          "https://images.justwatch.com/poster/130288291/s718/season-1.jpg",
 	},
 	{
 		// Duoduo anime: Soul Land 2 / The Peerless Tang Clan (2023).
@@ -745,10 +761,10 @@ var nativeVerifiedOfficialPosters = []nativeVerifiedOfficialPoster{
 			"斗罗大陆第二季", "斗羅大陸2 絕世唐門", "斗罗大陆2 绝世唐门",
 			"Soul Land 2: The Peerless Tang Clan", "Douluo Dalu 2: The Peerless Tang Clan",
 		},
-		source: sourceDuoduo,
-		year: "2023",
-		workType: "anime",
-		preferred: true,
+		source:           sourceDuoduo,
+		year:             "2023",
+		workType:         "anime",
+		preferred:        true,
 		overrideProvider: true,
 		allowMissingYear: true,
 		// Use a compressed season-two key visual rather than a 3840px image.
@@ -766,34 +782,34 @@ var nativeVerifiedOfficialPosters = []nativeVerifiedOfficialPoster{
 			"死亡笔记-1", "死亡筆記", "死亡笔记",
 			"死亡筆記2026", "死亡笔记2026", "死亡筆記 2026", "死亡笔记 2026",
 		},
-		source: sourceDuoduo,
-		year: "2026",
-		preferred: true,
+		source:           sourceDuoduo,
+		year:             "2026",
+		preferred:        true,
 		overrideProvider: true,
 		requireYearMatch: true,
-		address: "https://m.iqiyipic.com/u1/image/20260416/d8/20/pv_8099969920810500_d_601_720_405.webp",
+		address:          "https://m.iqiyipic.com/u1/image/20260416/d8/20/pv_8099969920810500_d_601_720_405.webp",
 	},
 	{
 		// iQIYI's 2026, 14-episode anime catalogue artwork for 萬人之上.
-		title: "萬人之上",
-		titleAliases: []string{"万人之上"},
-		source: sourceDuoduo,
-		year: "2026",
-		workType: "anime",
-		preferred: true,
+		title:            "萬人之上",
+		titleAliases:     []string{"万人之上"},
+		source:           sourceDuoduo,
+		year:             "2026",
+		workType:         "anime",
+		preferred:        true,
 		overrideProvider: true,
 		allowMissingYear: true,
-		address: "https://pic2.iqiyipic.com/image/20251205/9b/cd/a_100570559_m_601_m4_400_400.jpg",
+		address:          "https://pic2.iqiyipic.com/image/20251205/9b/cd/a_100570559_m_601_m4_400_400.jpg",
 	},
 	{
 		// Duoduo ID 66452 is the 2014 micro-film 逆愛2後會無期.
 		// The archive page matches the exact title, synopsis, director and cast.
 		// Keep this image as a fallback only for this exact source record.
-		title: "逆愛2後會無期",
+		title:        "逆愛2後會無期",
 		titleAliases: []string{"逆爱2后会无期", "逆愛2：後會無期", "逆爱2：后会无期"},
-		source: sourceDuoduo,
-		sourceID: "66452",
-		address: "https://www.jendow.com.tw/img/5/105/nBnauM3X1gTO1AzM4MzMzIzM3QTM5YzNyITOzQTNwAzMwIzLzMzL3YzLt92YucmbvRWdo5Cd0FmL0E2LvoDc0RHa.jpg",
+		source:       sourceDuoduo,
+		sourceID:     "66452",
+		address:      "https://www.jendow.com.tw/img/5/105/nBnauM3X1gTO1AzM4MzMzIzM3QTM5YzNyITOzQTNwAzMwIzLzMzL3YzLt92YucmbvRWdo5Cd0FmL0E2LvoDc0RHa.jpg",
 	},
 }
 
@@ -946,7 +962,7 @@ func (d *Downloader) aniListPosterAddress(ctx context.Context, drama nativeDrama
 			return "", err
 		}
 		payload, err := json.Marshal(map[string]any{
-			"query": queryText,
+			"query":     queryText,
 			"variables": map[string]any{"search": keyword},
 		})
 		if err != nil {
@@ -1201,6 +1217,182 @@ func (d *Downloader) tvMazePosterAddress(ctx context.Context, drama nativeDrama)
 	return "", errors.New("TVmaze 找不到片名與年份相符的影集海報")
 }
 
+// posterSourceYear extracts the source release year, treating an
+// implausibly future year (beyond next year, e.g. a 2030 placeholder
+// for an unreleased title) as unknown. A dirty future year must not
+// block an exact unique external match; ambiguity still requires a
+// plausible year to disambiguate.
+func posterSourceYear(value string) string {
+	year := bangumiPosterYear(value)
+	if year == "" {
+		return ""
+	}
+	number, err := strconv.Atoi(year)
+	if err != nil || number > time.Now().Year()+1 {
+		return ""
+	}
+	return year
+}
+
+var tmdbPosterPathPattern = regexp.MustCompile(`^/[A-Za-z0-9_-]+\.(?i:jpg|jpeg|png|webp)$`)
+
+// tmdbPosterURL builds the poster URL on the fixed TMDB image CDN
+// host at w500. Anything that is not a plain poster path yields no
+// poster, so a malformed payload cannot point the downloader at
+// another host (allowlist by construction, like tmdbProfileURL).
+func tmdbPosterURL(posterPath string) string {
+	posterPath = strings.TrimSpace(posterPath)
+	if !tmdbPosterPathPattern.MatchString(posterPath) {
+		return ""
+	}
+	return "https://image.tmdb.org/t/p/w500" + posterPath
+}
+
+// tmdbPosterAddress is the TMDB poster fallback between the Douban
+// title search and TVmaze. It reuses the staged TMDB credential and
+// search client; without a credential it skips silently (fail-closed,
+// no network, no error) so the rest of the chain still runs. Only an
+// exact normalized title match with a compatible work type is
+// accepted. Multiple exact matches with different posters are
+// rejected unless the source year picks exactly one of them; an
+// implausibly future source year counts as unknown and therefore
+// never blocks an exact unique hit. Restricted sources never query
+// TMDB (same eligibility gate as the cast lookup).
+func (d *Downloader) tmdbPosterAddress(ctx context.Context, drama nativeDrama) (string, error) {
+	key := tmdbCredential()
+	if key == "" {
+		return "", nil
+	}
+	source := canonicalProviderSource(drama.Source)
+	if source == "" {
+		source = sourceFromDramaID(drama.ID)
+	}
+	if !tmdbCastEligibleSource(source) {
+		return "", nil
+	}
+	if d == nil || d.client == nil {
+		return "", errors.New("TMDB 海報搜尋用戶端尚未初始化")
+	}
+	title := tmdbSearchTitle(drama.Title)
+	if title == "" {
+		return "", errors.New("缺少作品名稱，略過 TMDB 海報搜尋")
+	}
+	sourceYear := posterSourceYear(drama.OnlineDate)
+	if sourceYear == "" {
+		for _, tag := range drama.Tags {
+			if len(strings.TrimSpace(tag)) <= 6 {
+				if year := posterSourceYear(tag); year != "" {
+					sourceYear = year
+					break
+				}
+			}
+		}
+	}
+	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	searchCtx = context.WithValue(searchCtx, nativeCoverNetworkKey{}, true)
+	client := *d.client
+	client.Timeout = 5 * time.Second
+
+	keywords := []string{title}
+	for _, variant := range posterTitleVariants(drama.Title) {
+		if variant != title && len(keywords) < 3 {
+			keywords = append(keywords, variant)
+		}
+	}
+	// Detail-page original-language alias （讓我來告訴你
+	// Let Me Count The Ways): TMDB often indexes only the
+	// original title for announced/foreign works whose Chinese
+	// title search misses. The candidate must still exact-match
+	// the catalog title or this alias.
+	alias := strings.TrimSpace(strings.TrimPrefix(
+		drama.OriginalTitle, drama.Title))
+	if alias != "" && alias != title {
+		keywords = append(keywords, alias)
+	}
+	type exactPoster struct {
+		address string
+		year    string
+	}
+	seen := map[string]bool{}
+	var exact []exactPoster
+	var lastErr error
+	for _, mediaType := range tmdbMediaTypeOrder(drama) {
+		if !nativePosterTypeCompatible(drama, mediaType) {
+			continue
+		}
+		for _, keyword := range keywords {
+			if err := searchCtx.Err(); err != nil {
+				return "", err
+			}
+			candidates, err := tmdbSearch(searchCtx, &client, key, mediaType, keyword, "")
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			found := false
+			for _, candidate := range candidates {
+				if !nativePosterTitleMatches(drama.Title, candidate.Title, candidate.OriginalTitle) &&
+					(alias == "" || !nativePosterTitleMatches(alias, candidate.Title, candidate.OriginalTitle)) {
+					continue
+				}
+				address := tmdbPosterURL(candidate.PosterPath)
+				if address == "" {
+					continue
+				}
+				found = true
+				identity := mediaType + ":" + strconv.Itoa(candidate.ID)
+				if seen[identity] {
+					continue
+				}
+				seen[identity] = true
+				exact = append(exact, exactPoster{address: address, year: candidate.Year})
+			}
+			// The first keyword yielding exact matches for this media
+			// type is sufficient; do not poll every alias after that.
+			if found {
+				break
+			}
+		}
+	}
+	if len(exact) == 0 {
+		if lastErr != nil {
+			return "", fmt.Errorf("TMDB 海報搜尋失敗：%w", lastErr)
+		}
+		return "", errors.New("TMDB 找不到片名完全相符的海報")
+	}
+	distinct := func(rows []exactPoster) map[string]bool {
+		addresses := map[string]bool{}
+		for _, row := range rows {
+			addresses[row.address] = true
+		}
+		return addresses
+	}
+	if sourceYear != "" {
+		var yearMatches []exactPoster
+		for _, row := range exact {
+			if row.year == sourceYear {
+				yearMatches = append(yearMatches, row)
+			}
+		}
+		if addresses := distinct(yearMatches); len(addresses) == 1 {
+			for address := range addresses {
+				return address, nil
+			}
+		} else if len(addresses) > 1 {
+			return "", errors.New("TMDB 有多個同名同年份候選，為避免錯配已略過")
+		}
+		// No year match: a dirty source year must not discard the
+		// only exact title/type hit (same rule as Douban/Bangumi).
+	}
+	if addresses := distinct(exact); len(addresses) == 1 {
+		for address := range addresses {
+			return address, nil
+		}
+	}
+	return "", errors.New("TMDB 有多個同名候選且年份無法消歧義，為避免錯配已略過")
+}
+
 // externalPosterAddress tries independent catalogues in a conservative order.
 // Each catalogue must still return an exact title match, a compatible work type,
 // and a non-conflicting release year. Ambiguous titles are never auto-selected.
@@ -1245,12 +1437,28 @@ func (d *Downloader) externalPosterAddress(ctx context.Context, drama nativeDram
 	} else {
 		failures = append(failures, fmt.Errorf("豆瓣片名備援查詢失敗：%w", err))
 	}
+	// TMDB poster fallback: exact title only, silently skipped when
+	// no credential is staged or the source is TMDB-ineligible.
+	if address, err := d.tmdbPosterAddress(ctx, drama); err == nil && address != "" {
+		return address, nil
+	} else if err != nil {
+		failures = append(failures, fmt.Errorf("TMDB 備援查詢失敗：%w", err))
+	}
 	if nativePosterIsTVSeries(drama) {
 		if address, err := d.tvMazePosterAddress(ctx, drama); err == nil {
 			return address, nil
 		} else {
 			failures = append(failures, fmt.Errorf("TVmaze 備援查詢失敗：%w", err))
 		}
+	}
+	// Last resort: another general source's exact-title card,
+	// only when its detail corroborates the same work (cast,
+	// intro or plausible year). Uncorroborated same-title art
+	// is never used.
+	if address, err := d.crossSourcePosterAddress(ctx, drama); err == nil && address != "" {
+		return address, nil
+	} else if err != nil {
+		failures = append(failures, fmt.Errorf("跨片源備援查詢失敗：%w", err))
 	}
 	return "", errors.Join(failures...)
 }

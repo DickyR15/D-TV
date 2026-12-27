@@ -119,6 +119,9 @@ type nativeDrama struct {
 	DoubanID              string   `json:"doubanId,omitempty"`
 	IMDbID                string   `json:"imdbId,omitempty"`
 	Title                 string   `json:"title"`
+	// OriginalTitle keeps the site-side name when Title was
+	// corrected to the canonical work name (title_correction.go).
+	OriginalTitle         string   `json:"originalTitle,omitempty"`
 	Description           string   `json:"description"`
 	Cover                 string   `json:"cover"`
 	CoverCandidates       []string `json:"coverCandidates,omitempty"`
@@ -180,6 +183,7 @@ type nativeInput struct {
 	StartMS                     int64                   `json:"startMs"`
 	Force                       bool                    `json:"force"`
 	CacheOnly                   bool                    `json:"cacheOnly"`
+	EpisodeCountIDs             []string                `json:"episodeCountIds"`
 	VerificationCookie          string                  `json:"verificationCookie"`
 	VerificationUserAgent       string                  `json:"verificationUserAgent"`
 }
@@ -257,7 +261,13 @@ type nativeEngine struct {
 	sourceRecords            map[string]nativeSourceRecord
 	sourceCatalogMu          sync.Mutex
 	sourceCatalogs           map[string]chan struct{}
-	detailCache              map[string]nativeDetailCacheEntry
+	// 愛看 next-page prefetch (provider_ikanbot_speed.go):
+	// one advisory background fetch at a time, cancelled by
+	// any foreground 愛看 catalog/search request.
+	ikanbotPrefetchMu     sync.Mutex
+	ikanbotPrefetchKey    string
+	ikanbotPrefetchCancel context.CancelFunc
+	detailCache           map[string]nativeDetailCacheEntry
 	// Set by deleteAllData before the data directory is wiped. Later
 	// dispatches fail closed so nothing recreates data before the process
 	// exits; a delete retry stays allowed.
@@ -427,20 +437,24 @@ func nativeNormalize(drama Drama) nativeDrama {
 	if value, err := strconv.Atoi(nativeText(drama.Duration)); err == nil && value > 0 && value <= 604800 {
 		durationSec = value
 	}
+	episodes, badge := resolveCatalogEpisodeBadge(source, nativeDramaCategory(drama), drama.Remark, drama.Badge, episodes)
+	displayTitle := drama.DisplayTitle()
 	onlineDate := providerReleaseDate(drama.OnlineDate)
 	if onlineDate == "" {
 		onlineDate = strings.TrimSpace(drama.OnlineDate)
 	}
-	return nativeDrama{MetadataSchema: 1, ID: id, Source: source, SourceID: sourceID,
+	normalized := nativeDrama{MetadataSchema: 1, ID: id, Source: source, SourceID: sourceID,
 		SeriesGroupID:      strings.TrimSpace(drama.SeriesGroupID),
 		SeriesSeasonNumber: drama.SeriesSeasonNumber,
 		SeriesSeasonUnit:   strings.TrimSpace(drama.SeriesSeasonUnit),
-		DoubanID:           strings.TrimSpace(drama.DoubanID), IMDbID: duoduoNormalizeIMDbID(drama.IMDbID), Title: drama.DisplayTitle(),
+		DoubanID:           strings.TrimSpace(drama.DoubanID), IMDbID: duoduoNormalizeIMDbID(drama.IMDbID), Title: displayTitle,
 		Description: cleanNewSourceDescription(firstNonEmpty(drama.Desc, drama.Intro)), Cover: cover, CoverCandidates: candidates, Episodes: episodes,
 		EpisodesVerified: drama.EpisodesVerified || episodes > 0,
 		Category:         nativeDramaCategory(drama), VIP: drama.VIP,
 		Heat: drama.Heat, Views: drama.Views, Score: strings.TrimSpace(drama.Score), OnlineDate: onlineDate,
-		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge, DurationSec: durationSec}
+		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: badge, DurationSec: durationSec}
+	applyTitleCorrection(&normalized)
+	return normalized
 }
 
 func nativeDramaCategory(drama Drama) string {
@@ -515,6 +529,9 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 	engine.loadSourceRecords()
 	engine.covers = newNativeCoverCache(directory, d)
 	engine.downloads = newNativeDownloads(engine)
+	// Background episode-count backfill persists proven counts
+	// into this engine's catalog rows when its tail finishes.
+	setCatalogCountPersistHook(engine.persistProvenCatalogCounts)
 	return engine, nil
 }
 
@@ -793,6 +810,15 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "localPlayback":
 		plan, _, err := engine.downloads.localPlan(input.Drama.ID, input.Index)
 		return plan, err
+	case "catalogEpisodeCounts":
+		// First-paint episode badges for the ppnix WebView
+		// catalog (single-source ppnix never runs the native
+		// catalog enrich): prove unknown TV counts from detail,
+		// bounded wait behind the already-painted grid. Movie
+		// ids are proven one work and never fetched; unknown
+		// counts are absent, never fabricated.
+		return map[string]any{"counts": engine.downloader.catalogEpisodeCounts(
+			ctx, input.Source, input.EpisodeCountIDs)}, nil
 	case "catalog":
 		return engine.nativeCatalog(ctx, input)
 	case "cached":
@@ -939,6 +965,11 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	page := max(1, input.Page)
 	query := strings.TrimSpace(input.Query)
+	if source == sourceIkanBot && !isIkanbotPrefetch(ctx) {
+		// Foreground 愛看 request takes the catalog lock /
+		// host back from any advisory next-page prefetch.
+		engine.cancelIkanbotPrefetch()
+	}
 	duoduoSort := ""
 	if source == sourceDuoduo && query == "" {
 		duoduoSort = strings.TrimSpace(input.Sort)
@@ -1026,6 +1057,23 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	if query == "" && page == 1 && !input.Force && !bypassUnsortedDuoduoCache {
 		if cached := engine.nativeCached(cacheKey); cached.Fresh {
+			if source == sourceIkanBot && cached.HasMore {
+				engine.scheduleIkanbotPrefetch(category, cached.Page+1)
+			}
+			return cached, nil
+		}
+	}
+	// 愛看 load-more cache serve: the next page prefetched in
+	// the background (or loaded earlier this TTL) is already
+	// merged into the cached catalog, so load-more returns it
+	// instantly instead of re-fetching the page. The UI merges
+	// by id and continues from result.Page+1.
+	if source == sourceIkanBot && query == "" && page > 1 && !input.Force {
+		if cached := engine.nativeCached(cacheKey); cached.Fresh &&
+			cached.Page >= page && len(cached.Items) > 0 {
+			if cached.HasMore {
+				engine.scheduleIkanbotPrefetch(category, cached.Page+1)
+			}
 			return cached, nil
 		}
 	}
@@ -1349,6 +1397,10 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	if hongguoWebsiteErr != nil {
 		return result, hongguoWebsiteErr
 	}
+	if source == sourceIkanBot && query == "" && result.HasMore &&
+		result.Warning == "" && !isIkanbotPrefetch(ctx) {
+		engine.scheduleIkanbotPrefetch(category, result.Page+1)
+	}
 	return result, nil
 }
 
@@ -1385,6 +1437,11 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 		chapters := append([]Chapter(nil), cached.Chapters...)
 		warning := cached.Warning
 		engine.mu.Unlock()
+		// The opened detail proves the count; heal its catalog
+		// card on return instead of leaving episodes=0 frozen.
+		rememberDetailEpisodeCount(source, sourceID,
+			Drama{TotalEpisode: cachedDrama.Episodes, CategoryName: cachedDrama.Category}, chapters)
+		applyTitleCorrection(&cachedDrama)
 		return map[string]any{"drama": cachedDrama, "chapters": chapters, "warning": warning}, nil
 	}
 	stale, hasStale := cached, hasCached && len(cached.Chapters) > 0
@@ -1520,6 +1577,11 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	if source == sourceHuangju || source == sourceYeguo || source == sourceJinguo {
 		drama.Episodes = max(drama.Episodes, nativeNormalize(raw).Episodes)
 	}
+	rememberDetailEpisodeCount(source, resolvedSourceID, raw, chapters)
+	// 片名校正：known alias / cached first, else 豆瓣/TMDB/維基
+	// exact-or-alias unique consensus (bounded, detail-time
+	// only); ambiguity keeps the site title.
+	engine.downloader.correctDetailTitle(ctx, &drama)
 	warning := ""
 	if err := engine.saveDetailMetadata(drama); err != nil {
 		warning = err.Error()

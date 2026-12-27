@@ -599,6 +599,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       await _openSettingsFromMoreMenu(tester);
 
+      await tester.ensureVisible(find.byKey(const ValueKey('playback-setting')));
+      await tester.pump();
       await tester.tap(find.byKey(const ValueKey('playback-setting')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));

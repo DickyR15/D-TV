@@ -23,8 +23,8 @@ const sourceSwitcherManage = '__manage_sources__';
 /// on confirm.
 ///
 /// Returns a [SourceGroup] to switch to, [sourceSwitcherManage], or
-/// null when dismissed. Wording inside the sheet uses 站源； the rest
-/// of the app keeps 片源.
+/// null when dismissed. Wording uses 站源 throughout the app
+/// (Chen: 全部站源), never 片源.
 Future<Object?> showSourceSwitcherSheet(
   BuildContext context, {
   required LocalStore store,
@@ -526,7 +526,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
             return KeyEventResult.ignored;
           }
           if (event is KeyDownEvent) {
-            _select(SourceGroup('all', '所有片源', _sources));
+            _select(SourceGroup('all', '全部站源', _sources));
           }
           return KeyEventResult.handled;
         },
@@ -536,7 +536,7 @@ class _SourceSwitcherSheetState extends State<_SourceSwitcherSheet> {
             return GestureDetector(
               key: const ValueKey('home-source-choice-all'),
               behavior: HitTestBehavior.opaque,
-              onTap: () => _select(SourceGroup('all', '所有片源', _sources)),
+              onTap: () => _select(SourceGroup('all', '全部站源', _sources)),
               child: PressScale(
                 focused: _television && hasFocus,
                 focusedScale: 1.02,

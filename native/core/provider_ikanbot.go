@@ -254,7 +254,7 @@ func ikanbotParseCards(root *htmlnet.Node,pageURL,category string)[]Drama{
 			cover = coverCandidates[0]
 		}
 		seen[id]=true
-		out=append(out,Drama{ID:providerDramaID(sourceIkanBot,id),Source:sourceIkanBot,SourceID:id,Title:truncate(title,512),Name:truncate(title,512),Cover:cover,CoverURL:cover,CoverCandidates:append([]string(nil),coverCandidates[1:]...),ChannelName:"愛看機器人",CategoryName:ikanbotCategoryKind(category)})
+		kind:=ikanbotCategoryKind(category);episodes:=0;if kind=="電影"{episodes=1};out=append(out,Drama{ID:providerDramaID(sourceIkanBot,id),Source:sourceIkanBot,SourceID:id,Title:truncate(title,512),Name:truncate(title,512),Cover:cover,CoverURL:cover,CoverCandidates:append([]string(nil),coverCandidates[1:]...),ChannelName:"愛看機器人",CategoryName:kind,TotalEpisode:episodes,EpisodeCount:episodes})
 		if len(out)>=500{break}
 	}
 	return out
@@ -309,20 +309,50 @@ func ikanbotParseSearch(root *htmlnet.Node,pageURL string)[]Drama{
 	}
 	return out
 }
+// fetchIkanbotCatalogPage retries a canonical-title search with
+// site-side aliases （搜尋信號2，站方叫第二個訊號） when the
+// canonical query finds nothing.
 func (d *Downloader) fetchIkanbotCatalogPage(ctx context.Context,page int,category,query string)([]Drama,bool,error){
+	items,hasMore,err:=d.fetchIkanbotCatalogQuery(ctx,page,category,query)
+	if (err!=nil||len(items)==0)&&page==1&&query!=""{
+		for _,alias:=range titleSearchAliases(query){
+			aliasItems,aliasMore,aliasErr:=d.fetchIkanbotCatalogQuery(ctx,page,category,alias)
+			if aliasErr==nil&&len(aliasItems)>0{return aliasItems,aliasMore,nil}
+		}
+	}
+	return items,hasMore,err
+}
+func (d *Downloader) fetchIkanbotCatalogQuery(ctx context.Context,page int,category,query string)([]Drama,bool,error){
 	var path string;var err error
 	if strings.TrimSpace(query)!=""{
 		if len([]rune(query))>256{return nil,false,errors.New("愛看機器人搜尋關鍵字過長")}
 		path="/search?q="+url.QueryEscape(strings.TrimSpace(query));if page>1{return []Drama{},false,nil}
 	}else{path,err=ikanbotCategoryPath(page,category);if err!=nil{return nil,false,err}}
 	doc,body,final,err:=fetchIkanbotPage(ctx,d,ikanbotBaseURL+path,ikanbotBaseURL+"/");if err!=nil{return nil,false,fmt.Errorf("愛看機器人目錄讀取失敗：%w",err)}
-	if strings.TrimSpace(query)!=""{return ikanbotParseSearch(doc,final),false,nil}
-	items:=ikanbotParseCards(doc,final,category)
+	var items []Drama
+	if strings.TrimSpace(query)!=""{items=ikanbotParseSearch(doc,final)}else{items=ikanbotParseCards(doc,final,category)}
+	// Cards carry no count: bounded detail backfill (movie cards
+	// already 1; a detail with chapters but display count 0 is a
+	// movie whose language choices are not episodes).
+	enrichCatalogEpisodeCounts(ctx,sourceIkanBot,items,d.ikanbotDetailEpisodeCount)
+	if strings.TrimSpace(query)!=""{return items,false,nil}
 	maxPage:=page
 	re:=regexp.MustCompile("-p-([0-9]+)\\.html")
 	for _,m:=range re.FindAllStringSubmatch(body,-1){if len(m)>1{if n,e:=strconv.Atoi(m[1]);e==nil&&n>maxPage&&n<100000{maxPage=n}}}
 	more:=maxPage>page||len(items)>=ikanbotPageSize
 	return items,more,nil
+}
+// ikanbotDetailEpisodeCount proves a card's episode count from
+// its detail: the stated total, or 1 for a movie whose chapters
+// are language choices (display count 0). Shared by the catalog
+// backfill and the cached-catalog background heal; a failure
+// keeps the count unknown, never fabricated.
+func (d *Downloader) ikanbotDetailEpisodeCount(ctx context.Context,sourceID string)(int,error){
+	detail,chapters,err:=d.fetchIkanbotDetail(ctx,sourceID)
+	if err!=nil{return 0,err}
+	if count:=nunuyyDramaEpisodeCount(detail);count>0{return count,nil}
+	if len(chapters)>0{return 1,nil}
+	return 0,nil
 }
 func ikanbotInput(root *htmlnet.Node,id string)string{
 	for _,n:=range providerHTMLNodes(root,func(n *htmlnet.Node)bool{return n.Type==htmlnet.ElementNode&&n.Data=="input"&&providerHTMLAttr(n,"id")==id}){return strings.TrimSpace(providerHTMLAttr(n,"value"))}

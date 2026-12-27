@@ -79,7 +79,7 @@ class SourceStatus {
     'check' => '播放健康檢查',
     'checkCatalog' => '目錄連線檢查',
     'retrySave' => '重試儲存',
-    _ => '片源任務',
+    _ => '站源任務',
   };
 
   int get retrySeconds {

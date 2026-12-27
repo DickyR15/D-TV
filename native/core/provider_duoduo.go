@@ -910,6 +910,19 @@ func (d *Downloader) fetchDuoduoCatalogFiltered(ctx context.Context, page int, c
 			}
 		}
 	}
+	// Card rows often state no count at all （已完結 with no
+	// vod_total: 18/30 劇集 rows live 2026-12-26, plus
+	// 會員看全集/promo remarks); backfill unknowns from the
+	// detail row, bounded and cached. 電影/正片 cards are
+	// already proven 1 and never fetched.
+	categories := make(map[string]string, len(items))
+	for _, item := range items {
+		categories[item.SourceID] = item.CategoryName
+	}
+	enrichCatalogEpisodeCounts(ctx, sourceDuoduo, items,
+		func(itemCtx context.Context, sourceID string) (int, error) {
+			return d.fetchDuoduoDetailEpisodeCount(itemCtx, sourceID, categories[sourceID])
+		})
 	// The source API's pageCount field is known to be unreliable (often 1).
 	// Its public client uses >=18 results as the continuation signal as well.
 	threshold := 18
@@ -948,6 +961,32 @@ func (d *Downloader) fetchDuoduoDetailRow(ctx context.Context, sourceID string) 
 		return Drama{}, nil, nil, "", errors.New("多多影視詳情與查詢影片不符")
 	}
 	return drama, row, payload, base, nil
+}
+
+// fetchDuoduoDetailEpisodeCount proves a card count the same
+// way the detail page does (detail row + aggregate lines,
+// canonical chapters, movie versions collapsed), minus the
+// alternate-season search fallback. The detail row alone is
+// not enough: live 已完結 rows carry only private-decoder
+// lines there (0 direct lines, 2026-12-26) while the
+// aggregate proves the count. No direct line anywhere stays
+// unknown instead of fabricating a count.
+func (d *Downloader) fetchDuoduoDetailEpisodeCount(ctx context.Context, sourceID, catalogCategory string) (int, error) {
+	drama, chapters, err := d.fetchDuoduoDetailDirectOnly(ctx, sourceID, catalogCategory)
+	if len(chapters) > 1 && detailChapterEpisodeCount(drama, chapters) == 1 {
+		// Version-labelled entries only (hd/other…): one work.
+		return 1, nil
+	}
+	if count := duoduoDramaEpisodeCount(drama); count > 0 {
+		return count, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if len(chapters) == 0 {
+		return 0, errDuoduoNoDirectPlayback
+	}
+	return len(chapters), nil
 }
 
 func duoduoMergePlayLines(primary, supplemental []duoduoPlayLine) []duoduoPlayLine {

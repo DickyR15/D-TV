@@ -304,7 +304,27 @@ func generalNewBlockedBody(body string) bool {
 	return false
 }
 
+// fetchGeneralNewCatalog retries a canonical-title search with
+// the site-side alias names when the canonical query finds
+// nothing （搜尋信號2，站方叫訊號2/第二個訊號）; results still
+// display under the corrected canonical title.
 func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, page int, category, query string, filterSets ...map[string]string) ([]Drama, bool, error) {
+	items, hasMore, err := d.fetchGeneralNewCatalogQuery(ctx, source, page, category, query, filterSets...)
+	if err == nil && len(items) > 0 {
+		return items, hasMore, nil
+	}
+	if page == 1 && query != "" {
+		for _, alias := range titleSearchAliases(query) {
+			aliasItems, aliasMore, aliasErr := d.fetchGeneralNewCatalogQuery(ctx, source, page, category, alias, filterSets...)
+			if aliasErr == nil && len(aliasItems) > 0 {
+				return aliasItems, aliasMore, nil
+			}
+		}
+	}
+	return items, hasMore, err
+}
+
+func (d *Downloader) fetchGeneralNewCatalogQuery(ctx context.Context, source string, page int, category, query string, filterSets ...map[string]string) ([]Drama, bool, error) {
 	source = canonicalProviderSource(source)
 	category = generalNewNormalizeCategory(source, category)
 	var filters map[string]string
@@ -351,6 +371,21 @@ func (d *Downloader) fetchGeneralNewCatalog(ctx context.Context, source string, 
 		if len(items) == 0 {
 			lastErr = fmt.Errorf("%s 目錄沒有可辨識的作品卡片", generalNewName(source))
 			continue
+		}
+		if source == sourcePPNix || source == sourceMaple {
+			// ppnix TV cards mostly carry an empty note and
+			// 楓林網 已完結/HD中字/date-期 remarks state no
+			// count (live 2026-12-26); backfill unknowns from
+			// detail, bounded and cached. 電影/正片 cards are
+			// already proven 1 and never fetched.
+			enrichCatalogEpisodeCounts(ctx, source, items,
+				func(itemCtx context.Context, sourceID string) (int, error) {
+					detail, chapters, err := d.fetchGeneralNewDetail(itemCtx, source, sourceID)
+					if err != nil {
+						return 0, err
+					}
+					return detailChapterEpisodeCount(detail, chapters), nil
+				})
 		}
 		if source == sourceGimyAI {
 			return items, gimyHasNextPage(body, page), nil

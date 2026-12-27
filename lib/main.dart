@@ -30,6 +30,7 @@ import 'diary_service.dart';
 import 'app_navigation.dart';
 import 'ui_localization.dart';
 import 'ui_effects.dart';
+import 'widgets.dart' show CoverBlurScope;
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -666,7 +667,15 @@ class DuanjuApp extends StatelessWidget {
                         LogicalKeyboardKey.goBack,
                       ): const DismissIntent(),
                     },
-                    child: FocusTraversalGroup(child: child!),
+                    child: FocusTraversalGroup(
+                      // 模糊封面狀態掛在 Navigator 之上，所有路由
+                      // （目錄／收藏／詳情／驗證目錄）的海報一致套用；
+                      // store 變更會重建 app 並通知相依的 DramaCover。
+                      child: CoverBlurScope(
+                        enabled: store?.blurRestrictedCovers ?? false,
+                        child: child!,
+                      ),
+                    ),
                   ),
                 ),
               ),

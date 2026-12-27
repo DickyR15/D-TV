@@ -101,10 +101,11 @@ void main() {
     addTearDown(updater.dispose);
     final pending = updater.update(store.sources);
     await updater.stop(store.sources);
-    repository.pendingStart!.complete(repository.running('hongguo'));
+    // store.sources 預設排序第一個是 4K影視（數字開頭）。
+    repository.pendingStart!.complete(repository.running('fourkvm'));
     await pending;
-    expect(repository.starts, ['hongguo:update']);
-    expect(repository.stops, ['hongguo']);
+    expect(repository.starts, ['fourkvm:update']);
+    expect(repository.stops, ['fourkvm']);
     expect(store.sources.any((source) => updater.busy(source.id)), isFalse);
   });
 
@@ -122,11 +123,21 @@ void main() {
       expect(SourceSite.isAvailable('cloudfront'), isFalse);
       expect(store.allowsSource('cloudfront'), isTrue);
       await updater.update(SourceSite.knownValues);
+      // 啟動順序跟著傳入的 knownValues（registry 序），不是顯示排序；
+      // 退役源被排除（一般版與全片源版都成立）。
       expect(
         repository.starts,
-        store.sources.map((source) => '${source.id}:update').toList(),
+        SourceSite.knownValues
+            .map((source) => source.id)
+            .toSet()
+            .where(
+              (id) =>
+                  SourceSite.isAvailable(id) && store.allowsSource(id),
+            )
+            .map((id) => '$id:update')
+            .toList(),
       );
-      expect(updater.error('hongguo'), contains('合成片源啟動失敗'));
+      expect(updater.error('hongguo'), contains('合成站源啟動失敗'));
       for (final source in store.sources.where(
         (source) => source.id != 'hongguo',
       )) {

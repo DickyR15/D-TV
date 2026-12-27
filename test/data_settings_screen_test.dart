@@ -88,13 +88,13 @@ void main() {
     expect(find.text('播放除錯紀錄'), findsNothing);
     expect(find.text('匯出設定備份'), findsNothing);
     expect(find.text('還原設定備份'), findsNothing);
-    expect(find.text('清除片源快取'), findsNothing);
+    expect(find.text('清除站源快取'), findsNothing);
     expect(find.text('刪除全部資料'), findsNothing);
 
     await _openDataPage(tester);
 
     const titles = [
-      '清除片源快取',
+      '清除站源快取',
       '播放除錯紀錄',
       '匯出設定備份',
       '還原設定備份',
@@ -124,7 +124,7 @@ void main() {
     final clearTile = find.byKey(const ValueKey('resource-clear-source-cache'));
     await tester.tap(clearTile);
     await tester.pumpAndSettle();
-    expect(find.text('清除片源快取？'), findsOneWidget);
+    expect(find.text('清除站源快取？'), findsOneWidget);
     expect(
       find.textContaining('收藏、追劇清單、最近觀看、播放進度、使用者帳號及其他設定都會保留。'),
       findsOneWidget,
@@ -221,10 +221,10 @@ void main() {
     // and select again hits the autofocused cancel.
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
-    expect(find.text('清除片源快取？'), findsOneWidget);
+    expect(find.text('清除站源快取？'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
-    expect(find.text('清除片源快取？'), findsNothing);
+    expect(find.text('清除站源快取？'), findsNothing);
     expect(repository.cacheClears, 0);
 
     // D-pad down walks to 刪除全部資料 (last entry); its confirm dialog

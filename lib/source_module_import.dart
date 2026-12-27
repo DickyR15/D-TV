@@ -45,11 +45,11 @@ class ImportedSourceModule {
 
   static ImportedSourceModule inspect(Uint8List bytes) {
     if (bytes.isEmpty || bytes.length > sourceModuleImportLimit) {
-      throw const FormatException('片源檔必須介於 1 byte 與 512 KiB');
+      throw const FormatException('站源檔必須介於 1 byte 與 512 KiB');
     }
     final script = utf8.decode(bytes);
     if (script.contains('\u0000')) {
-      throw const FormatException('片源檔不是有效的文字檔');
+      throw const FormatException('站源檔不是有效的文字檔');
     }
     // Display hints only. These fields are untrusted and never authorize code.
     final prefix = script.length > 8192 ? script.substring(0, 8192) : script;
@@ -92,7 +92,7 @@ void validateExternalModuleUpdate(
   if (previous.targetsBuiltInHongguo || next.targetsBuiltInHongguo ||
       previous.sourceId == '未知' || next.sourceId == '未知' ||
       previous.sourceId != next.sourceId) {
-    throw const FormatException('更新檔的片源識別不符或未知');
+    throw const FormatException('更新檔的站源識別不符或未知');
   }
   if (previous.digest == next.digest) {
     throw const FormatException('模組內容未變更');

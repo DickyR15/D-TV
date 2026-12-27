@@ -293,8 +293,8 @@ class FFmpegExecutor implements MediaExecutor {
                 ? null
                 : AppFailure(
                     _cancelled || ReturnCode.isCancel(code)
-                        ? '已取消本地媒體處理'
-                        : '本地媒體處理失敗（${code?.getValue() ?? -1}），原分集已保留。',
+                        ? '已取消本機媒體處理'
+                        : '本機媒體處理失敗（${code?.getValue() ?? -1}），原分集已保留。',
                   ),
           );
         } catch (_) {

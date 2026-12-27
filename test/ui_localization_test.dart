@@ -37,14 +37,14 @@ void main() {
     );
     expect(
       uiTraditional('未返回有效播放地址，請刷新章節或確認站點存取權限'),
-      '未提供有效的播放網址，請重新整理分集或確認片源存取權限',
+      '未提供有效的播放網址，請重新整理分集或確認站源存取權限',
     );
   });
 
   test(
     'uses Taiwan terminology for notifications and device playback handoff',
     () {
-    expect(uiTraditional('站點存取權限'), '片源存取權限');
+    expect(uiTraditional('站點存取權限'), '站源存取權限');
     expect(
       uiTraditional('消息推送、推送通知、推送播放、本機地址、播放地址、獲取播放地址'),
       '訊息推播、推播通知、傳送播放內容、本機位址、播放網址、取得播放網址',

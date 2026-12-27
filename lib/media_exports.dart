@@ -31,7 +31,7 @@ extension MediaExportOperations on MediaLibrary {
       '${_safeName(drama.title)} [${drama.source}-$hash]',
     );
     if (_showFolders.values.contains(folder)) {
-      throw AppFailure('匯出目錄與另一部劇衝突，請檢查本地媒體記錄');
+      throw AppFailure('匯出目錄與另一部劇衝突，請檢查本機媒體紀錄');
     }
     _showFolders[drama.id] = folder;
     try {

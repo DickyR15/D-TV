@@ -40,7 +40,7 @@ class _SeriesFixtureRepository extends FixtureRepository {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('Ikanbot movie merge clears stale episode count metadata', () {
+  test('Ikanbot movie merge folds stale track count to one work', () {
     const cached = Drama(
       id: 'ikanbot:movie-1',
       source: 'ikanbot',
@@ -56,8 +56,9 @@ void main() {
       category: '電影',
     );
     final merged = cached.merge(fresh);
-    expect(merged.episodes, 0);
-    expect(merged.episodesVerified, isFalse);
+    // 31 was selectable tracks, not episodes: one movie work.
+    expect(merged.episodes, 1);
+    expect(merged.episodesVerified, isTrue);
   });
 
   testWidgets(
@@ -648,7 +649,19 @@ void main() {
       }
       expect(find.textContaining('共 12 集'), findsWidgets);
       expect(find.textContaining('共 14 集'), findsNothing);
-      expect(find.text('電視劇'), findsOneWidget);
+      // Detail metadata shows 電視劇; the title-artwork cover
+      // placeholder repeats it as small print while no poster
+      // is loaded. The catalog's 電影 must appear nowhere.
+      expect(find.text('電視劇'), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byKey(
+            const ValueKey<String>('drama-cover-placeholder'),
+          ),
+          matching: find.text('電視劇'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('電影'), findsNothing);
       expect(tester.takeException(), isNull);
     },
