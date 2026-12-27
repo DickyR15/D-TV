@@ -141,6 +141,73 @@ def verified_candidate(
         print(f"Candidate proof unavailable ({type(exc).__name__}); building again.")
     return False
 
+def verified_merged_candidate_pr_build(head_sha: str, result_sha: str) -> bool:
+    """Reuse only a full successful PR build for the exact candidate merged to main.
+
+    The merge commit must belong to a merged PR whose head is the exact
+    candidate commit, whose base is this repository's main branch, and whose
+    code tree is equivalent to the resulting main commit. The matching PR
+    workflow run must have completed successfully with every required job.
+    """
+    if not same_source(head_sha, result_sha):
+        return False
+    try:
+        repository = os.environ.get("GITHUB_REPOSITORY", "")
+        pull_requests = api(f"commits/{result_sha}/pulls", {"per_page": 100})
+        for pr in pull_requests:
+            head = pr.get("head") or {}
+            base = pr.get("base") or {}
+            head_repo = head.get("repo") or {}
+            base_repo = base.get("repo") or {}
+            branch = head.get("ref", "")
+            if not (
+                repository
+                and pr.get("merged_at")
+                and pr.get("merge_commit_sha") == result_sha
+                and base.get("ref") == "main"
+                and base_repo.get("full_name") == repository
+                and head.get("sha") == head_sha
+                and head_repo.get("full_name") == repository
+                and modern_candidate(branch)
+            ):
+                continue
+
+            runs = api(
+                "actions/runs",
+                {
+                    "head_sha": head_sha,
+                    "event": "pull_request",
+                    "status": "success",
+                    "per_page": 100,
+                },
+            ).get("workflow_runs", [])
+            for run in runs:
+                if (
+                    run.get("head_sha") != head_sha
+                    or run.get("head_branch") != branch
+                    or run.get("path") != WORKFLOW_PATH
+                    or run.get("event") != "pull_request"
+                    or run.get("status") != "completed"
+                    or run.get("conclusion") != "success"
+                ):
+                    continue
+                jobs = api(
+                    f"actions/runs/{int(run['id'])}/jobs",
+                    {"filter": "latest", "per_page": 100},
+                ).get("jobs", [])
+                passed = {job["name"] for job in jobs if job.get("conclusion") == "success"}
+                if PLATFORM_JOBS <= passed:
+                    print(
+                        f"Verified merged candidate PR #{pr['number']} "
+                        f"via successful PR run #{run['run_number']}."
+                    )
+                    return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        # Never skip package builds if PR provenance cannot be confirmed.
+        print(f"Merged PR build proof unavailable ({type(exc).__name__}); building again.")
+    return False
+
+
 
 def make_plan(event_name: str, ref: str, sha: str, event: dict, repo: str) -> dict:
     """Return booleans for each job and a human-readable decision reason."""
@@ -189,7 +256,10 @@ def make_plan(event_name: str, ref: str, sha: str, event: dict, repo: str) -> di
             return choose("README/CHANGELOG-only push: no package build", validate=False)
         if ref == "refs/heads/main":
             parent = merge_candidate_parent(sha)
-            if parent and verified_candidate(parent, sha):
+            if parent and (
+                verified_candidate(parent, sha)
+                or verified_merged_candidate_pr_build(parent, sha)
+            ):
                 return choose("Verified equivalent candidate merged to main: shared validation")
             return choose("Other main change: complete build", platforms=PLATFORMS)
         if candidate(branch) or branch in FULL_PUSH_BRANCHES:
