@@ -49,6 +49,9 @@ func TestNativeCategoryPaginationStaysIndependent(t *testing.T) {
 	if len(engine.nativeCached(sourceHuangguoAI).Items) != 49 {
 		t.Fatal("source management lost categorized titles")
 	}
+	if err := engine.flushCatalogWrite(); err != nil {
+		t.Fatal(err)
+	}
 	restored := &nativeEngine{directory: engine.directory, catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
 	restored.loadCatalogCache()
 	if restored.nativeCached(nativeCatalogKey(sourceHuangguoAI, "ai-duanju")).Page != 2 {
