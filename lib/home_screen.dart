@@ -1666,6 +1666,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      unawaited(widget.repository.flushCatalogCache());
+    }
     if (state != AppLifecycleState.resumed ||
         !kReleaseMode ||
         !widget.store.checkForUpdatesOnStartup) {
@@ -1924,7 +1929,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     });
     CatalogPage? refreshed;
-    void accept(CatalogPage result, {bool cached = false}) {
+    void accept(
+      CatalogPage result, {
+      bool cached = false,
+      bool partial = false,
+    }) {
       if (!mounted || generation != _generation) return;
       if (result.items.isNotEmpty) _catalogEverLoaded = true;
       final preserveVisibleCatalog =
@@ -1940,10 +1949,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _hasMore = result.hasMore;
           _submittedQuery = query;
         }
-        _loading = preserveVisibleCatalog || (cached && result.items.isNotEmpty)
+        // Progressive partial rows paint while the round is
+        // still running: keep the loading affordance (and
+        // load-more gate) until the final result lands.
+        _loading = partial
+            ? !more
+            : preserveVisibleCatalog || (cached && result.items.isNotEmpty)
             ? false
             : cached && !result.fresh;
-        _loadingMore = false;
+        _loadingMore = partial && more;
         _error = preserveVisibleCatalog
             ? null
             : result.warning.isEmpty
@@ -1954,7 +1968,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       refreshed = result;
       // A cache-only refresh is advisory. An empty result means "no usable
       // cached snapshot right now", not "the user's catalog is empty".
+      if (partial) return; // final round refreshes the library once
       if (cacheOnly && result.items.isEmpty) return;
+      if (!cached) unawaited(widget.repository.flushCatalogCache());
       unawaited(
         saveUserChange(context, () => widget.store.refreshDramas(result.items)),
       );
@@ -1997,6 +2013,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ? widget.store.catalogView.filtersFor(_remoteFilterSource)
               : const {},
           onCached: (result) => accept(result, cached: true),
+          onProgress: (result) => accept(result, partial: true),
         );
         if (result.items.isNotEmpty) _catalogEverLoaded = true;
         accept(result);
@@ -2330,9 +2347,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (action == UpdatePromptAction.ignoreVersion) {
         await widget.store.ignoreUpdateVersion(update.version);
         if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('已忽略版本 ' + update.version)));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('已忽略版本 ' + update.version)));
         }
         DiaryService.add('[Update] ignored_version=' + update.version);
       } else if (action == UpdatePromptAction.disableStartupChecks) {
@@ -2381,9 +2397,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           '[Update] release_page_copied=iOS error=${error.toString()}',
         );
         if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('無法開啟版本頁，已複製更新頁網址。')));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('無法開啟版本頁，已複製更新頁網址。')));
         }
       }
       return;
@@ -2508,14 +2523,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               label: '開啟更新頁',
               onPressed: () {
                 unawaited(
-                  AppDevice.openExternalUrl(update.releaseUrl).catchError((
-                    Object openError,
-                  ) {
-                    DiaryService.add(
-                      '[Update] fallback_release_page_failed=' +
-                          openError.toString(),
-                    );
-                  }),
+                  AppDevice.openExternalUrl(update.releaseUrl)
+                      .catchError((Object openError) {
+                        DiaryService.add(
+                          '[Update] fallback_release_page_failed=' +
+                              openError.toString(),
+                        );
+                      }),
                 );
               },
             ),
@@ -2972,7 +2986,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // themes; keep action icons readable over it.
             foregroundColor: fullWidthBrandBar ? Colors.white : null,
             toolbarHeight: compactBrandBar
-                ? 86
+                ? 64
                 : wide
                 ? _brandBannerHeight(constraints.maxWidth) + 12
                 : null,
@@ -3031,9 +3045,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             height: 48,
                             padding: const EdgeInsets.symmetric(horizontal: 14),
                             decoration: BoxDecoration(
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.surfaceContainerHigh,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerHigh,
                               borderRadius: BorderRadius.circular(14),
                             ),
                             // No visible hint text in the search field
@@ -3054,9 +3068,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             prefixIcon: const Icon(Icons.search_rounded),
                             isDense: true,
                             filled: true,
-                            fillColor: Theme.of(
-                              context,
-                            ).colorScheme.surfaceContainerHigh,
+                            fillColor: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHigh,
                             contentPadding: const EdgeInsets.symmetric(
                               horizontal: 14,
                               vertical: 12,
@@ -3457,15 +3471,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     final available = constraints.maxWidth;
                     final showName = available >= 110;
                     final logoWidth = showName
-                        ? (available - 52).clamp(64.0, 126.0).toDouble()
-                        : available.clamp(0.0, 126.0).toDouble();
+                        ? (available - 52).clamp(56.0, 96.0).toDouble()
+                        : available.clamp(0.0, 96.0).toDouble();
                     return Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         _brandLogo(
                           width: logoWidth,
                           height: (logoWidth * 46 / 126)
-                              .clamp(24.0, 46.0)
+                              .clamp(20.0, 35.0)
                               .toDouble(),
                         ),
                         if (showName) ...[
@@ -3605,18 +3619,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _brandTitle() => _brandLogo(width: 145, height: 52);
+  Widget _brandTitle() => _brandLogo(width: 104, height: 38);
 
   /// Larger, balanced brand treatment for Android TV and the Android emulator.
   /// Uses the full title area without obscuring the first row of posters.
   Widget _compactBrandHeader({required double width}) {
     final theme = Theme.of(context);
     return SizedBox(
-      width: width.clamp(150.0, 460.0).toDouble(),
-      height: 72,
+      width: width.clamp(150.0, 360.0).toDouble(),
+      height: 56,
       child: Row(
         children: [
-          const DtvBrandMark(size: 50),
+          const DtvBrandMark(size: 38),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -3630,7 +3644,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: theme.colorScheme.onSurface,
-                    fontSize: 29,
+                    fontSize: 23,
                     height: 1,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 1.1,
@@ -3639,7 +3653,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 2),
                 Text(
                   '短劇・漫劇・AI 劇',
                   maxLines: 1,
@@ -3651,7 +3665,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     letterSpacing: 0.5,
                   ),
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 1),
                 const Text(
                   '熱門榜單・收藏追劇・隨選即播',
                   maxLines: 1,
@@ -3678,7 +3692,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bannerWidth = (width - (width >= 1450 ? 600.0 : 530.0))
         .clamp(300.0, 980.0)
         .toDouble();
-    return (bannerWidth / (960 / 180)).clamp(100.0, 180.0).toDouble();
+    return (bannerWidth / (960 / 180)).clamp(72.0, 112.0).toDouble();
   }
 
   /// Width the AppBar action row occupies over the brand banner.
@@ -4203,9 +4217,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   : null,
               // Item 8 no-result actions; 改搜全部站源 is
               // offered only when an all-sources group exists.
-              onSearchAllSources: _sourceGroups.any(
-                    (group) => group.id == 'all',
-                  )
+              onSearchAllSources:
+                  _sourceGroups.any((group) => group.id == 'all')
                   ? _searchAllSources
                   : null,
               onClearSearch: _clearSearch,
@@ -4501,9 +4514,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                       : Text(
                                           '已經看到這裡的全部劇集',
                                           style: TextStyle(
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.onSurfaceVariant,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurfaceVariant,
                                             fontSize: 12,
                                           ),
                                         ),

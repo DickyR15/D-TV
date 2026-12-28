@@ -67,19 +67,19 @@ func catalogFixtureEngine(t *testing.T, transport sourceFixtureTransport) *nativ
 
 func TestMigrateNativeDramaReconstructsLegacyPosterIdentity(t *testing.T) {
 	cases := []struct {
-		name string
+		name  string
 		drama nativeDrama
-		want string
+		want  string
 	}{
 		{
-			name: "missing ID uses cached source and source ID",
+			name:  "missing ID uses cached source and source ID",
 			drama: nativeDrama{Source: sourceDuoduo, SourceID: "137937", Title: "撒旦：黑暗"},
-			want: "duoduo:137937",
+			want:  "duoduo:137937",
 		},
 		{
-			name: "canonical composite ID stays authoritative",
+			name:  "canonical composite ID stays authoritative",
 			drama: nativeDrama{ID: "duoduo:137937", Source: "retired-source", SourceID: "999"},
-			want: "duoduo:137937",
+			want:  "duoduo:137937",
 		},
 	}
 	for _, tc := range cases {
@@ -286,6 +286,9 @@ func TestNativeCatalogPreservesLargeLibraryAndPage501(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := engine.flushCatalogWrite(); err != nil {
+		t.Fatal(err)
+	}
 	restarted := reopenCatalogEngine(t, engine.directory, nil)
 	cached := restarted.nativeCached(key)
 	if len(cached.Items) != 6001 || cached.Page != 501 || cached.HasMore || len(restarted.catalogs[sourceHuangguoAI]) != 6002 {
@@ -378,7 +381,7 @@ func TestNativeCatalogPressureEvictsOnlyExpiredCategoryCaches(t *testing.T) {
 	activeKey := "hongguo|active"
 	if err := engine.saveCatalogCache(activeKey, &nativeCatalogResult{
 		Items: []nativeDrama{{ID: "hongguo:active", Source: sourceHongguo, Title: "目前使用中的目录"}},
-		Page: 1, HasMore: true,
+		Page:  1, HasMore: true,
 	}); err != nil {
 		t.Fatal("expired cache eviction should make room without truncating active data:", err)
 	}
@@ -568,5 +571,33 @@ func TestNativeHongguoInteractiveFirstLoadStopsEarly(t *testing.T) {
 		if calls != check.calls {
 			t.Fatal("unexpected page requests", check.input, calls)
 		}
+	}
+}
+
+func TestCatalogWritesCoalesceUntilFlush(t *testing.T) {
+	engine := &nativeEngine{
+		directory:     t.TempDir(),
+		catalogs:      map[string][]nativeDrama{},
+		catalogStates: map[string]nativeCatalogState{},
+	}
+	for _, source := range []string{"missav", "ppp"} {
+		result := nativeCatalogResult{Page: 1, Items: []nativeDrama{{
+			ID: source + ":1", Source: source, Title: "作品",
+		}}}
+		if err := engine.saveCatalogCache(source, &result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(engine.directory, "catalogs.json")
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("coalesced catalog write hit disk before flush")
+	}
+	if err := engine.flushCatalogWrite(); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(body, []byte("missav:1")) ||
+		!bytes.Contains(body, []byte("ppp:1")) {
+		t.Fatal("flush did not persist both coalesced saves", err)
 	}
 }

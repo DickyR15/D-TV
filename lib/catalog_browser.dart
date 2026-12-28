@@ -97,7 +97,8 @@ String categoryName(String name, {String source = ''}) {
   // 123AV: 最近添加 was renamed to the site's 最近加入 (Chen
   // 2026-12-20); old menus/caches must show the new name only.
   if (source == '123av' && compact == '最近添加') return '最近加入';
-  final renamed = renamedCategorySelections[source]?[name.trim()] ??
+  final renamed =
+      renamedCategorySelections[source]?[name.trim()] ??
       renamedCategorySelections[source]?[compact];
   if (renamed != null) return renamed;
   if (const {
@@ -173,10 +174,29 @@ bool suppressedCategoryChip(String source, String displayName) {
     // 123AV 業餘/無碼 subcategory names live in 排序與篩選
     // (audit B 2026-12-22), never as chips.
     '123av': {
-      '最新', '趨勢', '今天', '本週', '本月', '最近添加', '新發布',
-      'SIRO', 'LUXU', '200GANA', 'PRESTIGE', 'ORECO', 'S-CUTE',
-      'ARA', '390JAC', 'FC2', 'HEYZO', '1pondo', 'Caribbeancom',
-      '10musume', 'Pacopacomama', 'Tokyo Hot', 'XXX-AV',
+      '最新',
+      '趨勢',
+      '今天',
+      '本週',
+      '本月',
+      '最近添加',
+      '新發布',
+      'SIRO',
+      'LUXU',
+      '200GANA',
+      'PRESTIGE',
+      'ORECO',
+      'S-CUTE',
+      'ARA',
+      '390JAC',
+      'FC2',
+      'HEYZO',
+      '1pondo',
+      'Caribbeancom',
+      '10musume',
+      'Pacopacomama',
+      'Tokyo Hot',
+      'XXX-AV',
     },
     'hsck123': {'國產新片', '国产新片'},
     // XMOREX (Chen 2026-12-21): top level is only 最近更新/無碼/
@@ -206,11 +226,41 @@ bool suppressedCategoryChip(String source, String displayName) {
     // sex8zy zone subcategories live in 排序與篩選 (Chen
     // 2026-12-21), never as chips; 小說專區 is not offered at all.
     'sex8zy': {
-      '日韓無碼', '國產主播', '日韓精品', '歐美勁爆', '自拍偷拍', '倫理影片', '成人黃劇',
-      '巨乳尤物', '顏射系列', '口交視頻', '自慰系列', '教師學生', '群P換妻', 'AI換臉',
-      '中文字幕', '人妻系列', '制服誘惑', '強姦亂倫', 'AV明星', 'SM重味', 'AV解說',
-      '吃瓜黑料', '酒店探花', '直播裸聊', '反差母狗', '顏值正義', '熟女少婦', '國產傳媒',
-      '野戰車震', 'SM調教', '家庭亂倫', '百合女同', '學生空姐', '擼管必看', '偷情少婦',
+      '日韓無碼',
+      '國產主播',
+      '日韓精品',
+      '歐美勁爆',
+      '自拍偷拍',
+      '倫理影片',
+      '成人黃劇',
+      '巨乳尤物',
+      '顏射系列',
+      '口交視頻',
+      '自慰系列',
+      '教師學生',
+      '群P換妻',
+      'AI換臉',
+      '中文字幕',
+      '人妻系列',
+      '制服誘惑',
+      '強姦亂倫',
+      'AV明星',
+      'SM重味',
+      'AV解說',
+      '吃瓜黑料',
+      '酒店探花',
+      '直播裸聊',
+      '反差母狗',
+      '顏值正義',
+      '熟女少婦',
+      '國產傳媒',
+      '野戰車震',
+      'SM調教',
+      '家庭亂倫',
+      '百合女同',
+      '學生空姐',
+      '擼管必看',
+      '偷情少婦',
       '小說專區',
     },
     // GetAV/5lxtv/javrate nav+footer junk harvested as chips by
@@ -275,12 +325,34 @@ bool suppressedCategoryChip(String source, String displayName) {
     // madou chips since #2993: 全部/麻豆傳媒/麻豆番外篇/麻豆花絮;
     // the 原創/企劃 panel studios must not chip from old caches.
     'madou': {
-      'HongKongDoll', 'PsychopornTW', '91製片廠', '果凍傳媒', '蜜桃影像',
-      '天美傳媒', '皇家華人', '兔子先生', '星空無限傳媒', '愛豆',
-      '麻豆導演系列', '大象傳媒', '貓爪影像', '精東影業', '杏吧', '樂播傳媒',
-      '草莓', '抖陰', 'SA國際傳媒', '起點傳媒／性視界傳媒', '大鳥十八',
-      '小鵬奇啪行', '女優培訓營', '淫慾遊戲王', '女神羞羞研究所', '突襲女優家',
-      '情趣 K 歌房', 'KISS 糖果屋',
+      'HongKongDoll',
+      'PsychopornTW',
+      '91製片廠',
+      '果凍傳媒',
+      '蜜桃影像',
+      '天美傳媒',
+      '皇家華人',
+      '兔子先生',
+      '星空無限傳媒',
+      '愛豆',
+      '麻豆導演系列',
+      '大象傳媒',
+      '貓爪影像',
+      '精東影業',
+      '杏吧',
+      '樂播傳媒',
+      '草莓',
+      '抖陰',
+      'SA國際傳媒',
+      '起點傳媒／性視界傳媒',
+      '大鳥十八',
+      '小鵬奇啪行',
+      '女優培訓營',
+      '淫慾遊戲王',
+      '女神羞羞研究所',
+      '突襲女優家',
+      '情趣 K 歌房',
+      'KISS 糖果屋',
     },
     // MissAV chips are only 最近更新/新作上市/中文字幕, in
     // that order (Chen 2026-12-26); the retired hot chips and the 無碼影片/亞洲AV/
@@ -645,7 +717,7 @@ class CatalogBrowser {
         cachedRead = cached(source.id)
             .then<void>((page) {
               _rememberBaseCache(source.id, page.items, refresh: cacheOnly);
-          onCacheLoaded?.call();
+              onCacheLoaded?.call();
             })
             .catchError((Object _) {});
       }
@@ -662,11 +734,11 @@ class CatalogBrowser {
       final categoriesRead = repository
           .categories(source.id, force: force)
           .then<void>((categories) {
-        loadedMenus[source.id] = categories;
+            loadedMenus[source.id] = categories;
           })
           .catchError((Object _) {
-        failures.add(source.groupName);
-      });
+            failures.add(source.groupName);
+          });
       if (cachedRead != null) unawaited(cachedRead);
       await categoriesRead;
     });
@@ -786,13 +858,14 @@ class CatalogBrowser {
   }
 
   List<CatalogCategory> categories(SourceGroup group) => [
-      CatalogCategory.all,
+    CatalogCategory.all,
     for (final choice in _choices(group)) choice.category,
   ];
 
-  _CatalogChoice? _choice(SourceGroup group, String category) => _choices(
-    group,
-  ).where((choice) => choice.category.id == category).firstOrNull;
+  _CatalogChoice? _choice(SourceGroup group, String category) =>
+      _choices(group)
+          .where((choice) => choice.category.id == category)
+          .firstOrNull;
 
   /// Returns the source's native category ID behind a display-only category
   /// chip ID such as "category:動漫". The upstream ID is required for sorting
@@ -817,6 +890,7 @@ class CatalogBrowser {
     bool useCache = false,
     bool cacheOnly = false,
     void Function(CatalogPage)? onCached,
+    void Function(CatalogPage)? onProgress,
   }) async {
     if (cacheOnly && (more || force || query.trim().isNotEmpty)) {
       throw AppFailure('快取讀取不能同時請求搜尋或續頁');
@@ -873,11 +947,11 @@ class CatalogBrowser {
         : {for (final source in group.sources) source.id: ''};
     final filterSignature =
         (filters.entries
-            .where((entry) => entry.value.isNotEmpty)
-            .map((entry) => '${entry.key}=${entry.value}')
-            .toList()
-          ..sort())
-        .join('&');
+                .where((entry) => entry.value.isNotEmpty)
+                .map((entry) => '${entry.key}=${entry.value}')
+                .toList()
+              ..sort())
+            .join('&');
     final key =
         '${group.sources.map((s) => s.id).join(',')}|'
         '${choice?.category.local == false ? category : ''}|$query|$sort|'
@@ -986,6 +1060,26 @@ class CatalogBrowser {
         ),
         fresh: sourceOrder.every((source) => session.entries[source]!.fresh),
         warning: failures.values.toSet().join('；'),
+      );
+    }
+
+    // Progressive display (1.0.15 item 5): each source that
+    // lands paints immediately instead of waiting for the
+    // slowest source in the aggregate/search. Partial
+    // snapshots carry no warning yet — a failure is only
+    // reported once the whole round settles, so a slow
+    // source never flashes an error over usable rows.
+    void emitProgress() {
+      if (onProgress == null || generation != session.generation) return;
+      final partial = snapshot();
+      if (partial.items.isEmpty) return;
+      onProgress(
+        CatalogPage(
+          partial.items,
+          hasMore: partial.hasMore,
+          page: partial.page,
+          fresh: false,
+        ),
       );
     }
 
@@ -1238,6 +1332,7 @@ class CatalogBrowser {
           }
         }
       }
+      emitProgress();
     });
     final result = snapshot();
     if (result.items.isEmpty && failures.isNotEmpty) {

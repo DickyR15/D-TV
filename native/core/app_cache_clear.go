@@ -27,6 +27,7 @@ func (engine *nativeEngine) clearSourceCache() error {
 
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
+	engine.cancelCatalogWriteLocked()
 	if len(engine.sourceTasks) > 0 {
 		return errors.New("片源更新作業進行中，請等候完成後再清除快取")
 	}

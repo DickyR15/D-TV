@@ -65,7 +65,6 @@ class _GimyRepository extends FixtureRepository {
   }
 }
 
-
 // Chen #2993: catalog update rounds — success, throw, empty
 // warning, success — plus a native-cache last listing.
 class _GimyUpdateRepository extends _GimyRepository {
@@ -149,33 +148,83 @@ class _AllSourcesRepository extends FixtureRepository {
   }
 }
 
-void main() {
-  test('a stale cache read cannot evict a newer read after cache clear', () async {
-    final repository = _DelayedCacheRepository();
-    final browser = CatalogBrowser(repository);
+class _ProgressiveRepository extends FixtureRepository {
+  final slow = Completer<CatalogPage>();
 
-    final previousRead = browser.cached('hongguo');
-    expect(repository.pending, hasLength(1));
-
-    browser.clearMemoryCache();
-
-    final currentRead = browser.cached('hongguo');
-    expect(repository.pending, hasLength(2));
-
-    repository.pending[0].complete(CatalogPage([]));
-    await previousRead;
-
-    final reusedRead = browser.cached('hongguo');
-    expect(
-      repository.pending,
-      hasLength(2),
-      reason: 'the completed old Future must not remove the replacement entry',
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    bool force = false,
+  }) {
+    if (source == 'kkys') return slow.future;
+    return Future.value(
+      CatalogPage([
+        Drama(id: '$source:1', source: source, title: '先到作品'),
+      ], fresh: true),
     );
-    expect(identical(reusedRead, currentRead), isTrue);
+  }
+}
 
-    repository.pending[1].complete(CatalogPage([]));
-    await currentRead;
+void main() {
+  test('aggregate paints each source as it lands', () async {
+    final repository = _ProgressiveRepository();
+    final browser = CatalogBrowser(repository);
+    final group = SourceGroup('all', '全部站源', [
+      SourceSite.hongguo,
+      SourceSite.byId('kkys'),
+    ]);
+    final partials = <CatalogPage>[];
+    final load = browser.load(group, onProgress: partials.add);
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(partials, isNotEmpty);
+    expect(partials.last.items.map((item) => item.id), ['hongguo:1']);
+    expect(partials.last.warning, isEmpty);
+    repository.slow.complete(
+      CatalogPage(const [
+        Drama(id: 'kkys:1', source: 'kkys', title: '後到作品'),
+      ], fresh: true),
+    );
+    final page = await load;
+    expect(
+      page.items.map((item) => item.id),
+      containsAll(['hongguo:1', 'kkys:1']),
+    );
   });
+
+  test(
+    'a stale cache read cannot evict a newer read after cache clear',
+    () async {
+      final repository = _DelayedCacheRepository();
+      final browser = CatalogBrowser(repository);
+
+      final previousRead = browser.cached('hongguo');
+      expect(repository.pending, hasLength(1));
+
+      browser.clearMemoryCache();
+
+      final currentRead = browser.cached('hongguo');
+      expect(repository.pending, hasLength(2));
+
+      repository.pending[0].complete(CatalogPage([]));
+      await previousRead;
+
+      final reusedRead = browser.cached('hongguo');
+      expect(
+        repository.pending,
+        hasLength(2),
+        reason:
+            'the completed old Future must not remove the replacement entry',
+      );
+      expect(identical(reusedRead, currentRead), isTrue);
+
+      repository.pending[1].complete(CatalogPage([]));
+      await currentRead;
+    },
+  );
   // Chen 2026-12-22 (#2979): gimyai posters mismatched titles and
   // the same title duplicated across chips. A chip catalog is
   // exactly its fetched listing: library rows remembered from an
@@ -255,10 +304,7 @@ void main() {
       category: 'category:電視劇',
       force: true,
     );
-    expect(restored.items.map((item) => item.id), [
-      'gimyai:301',
-      'gimyai:302',
-    ]);
+    expect(restored.items.map((item) => item.id), ['gimyai:301', 'gimyai:302']);
     expect(restored.warning, contains('目錄更新失敗'));
     expect(restored.fresh, isFalse);
     expect(restored.hasMore, isTrue);
@@ -287,7 +333,10 @@ void main() {
     final retried = await browser.load(group, force: true);
     expect(retried.items, isNotEmpty);
     expect(retried.warning, isEmpty);
-    expect(repository.requests, isNot(contains(anyOf(webViewOnlyCatalogSources))));
+    expect(
+      repository.requests,
+      isNot(contains(anyOf(webViewOnlyCatalogSources))),
+    );
     expect(await browser.loadCategories(group, force: true), isNull);
   });
 }

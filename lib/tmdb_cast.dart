@@ -228,6 +228,8 @@ class _CastAvatar extends StatelessWidget {
         member.profileUrl,
         width: 56,
         height: 56,
+        cacheWidth: 168,
+        cacheHeight: 168,
         fit: BoxFit.cover,
         // A failed avatar download degrades to the initial circle; it
         // must never break the detail page.

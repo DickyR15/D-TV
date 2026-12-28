@@ -348,9 +348,9 @@ void main() {
     final repository = _CoverRepository(['海報伺服器回應 HTTP 503']);
     await tester.pumpWidget(_coverHost(drama, repository));
     await _settleCover(tester);
-    // First failure: title card, automatic retry pending,
-    // no manual button yet.
-    expect(find.text('暫時失敗作品'), findsWidgets);
+    // First failure: automatic retry pending, so still
+    // loading — neutral surface, no title card, no button.
+    expect(find.text('暫時失敗作品'), findsNothing);
     expect(find.byTooltip('重試海報'), findsNothing);
     expect(repository.forces, [false]);
 
@@ -364,6 +364,7 @@ void main() {
     // Automatic retries exhausted: the manual button appears,
     // excluded from focus traversal so TV D-pad skips it.
     expect(repository.forces, [false, false, false]);
+    expect(find.text('暫時失敗作品'), findsWidgets);
     expect(find.byTooltip('重試海報'), findsOneWidget);
     final focusAncestors = tester.widgetList<Focus>(
       find.ancestor(of: find.byType(IconButton), matching: find.byType(Focus)),
@@ -522,6 +523,35 @@ void main() {
       expect(repository.coverCachedCalls, 0);
       await tester.pumpWidget(const SizedBox());
     }
+  });
+
+  testWidgets('loading and auto-retry never show title artwork', (
+    tester,
+  ) async {
+    const drama = Drama(
+      id: 'maple:loading',
+      source: 'maple',
+      title: '載入中作品',
+      cover: 'https://example.invalid/loading.jpg',
+    );
+    final repository = _CoverRepository(['海報伺服器回應 HTTP 503']);
+    await tester.pumpWidget(_coverHost(drama, repository));
+    expect(
+      find.byKey(const ValueKey<String>('drama-cover-placeholder')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('drama-cover-loading')),
+      findsWidgets,
+    );
+    await _settleCover(tester);
+    // First failure schedules an automatic retry: still
+    // loading, still no title card.
+    expect(
+      find.byKey(const ValueKey<String>('drama-cover-placeholder')),
+      findsNothing,
+    );
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('nunuyy spinoff title still fetches its poster', (tester) async {

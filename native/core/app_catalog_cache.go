@@ -775,7 +775,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		state.Warning = result.Warning
 		state.CountsIncomplete = catalogCountsIncomplete(baseSource, result.Items)
 		engine.catalogStates[source] = state
-		err := engine.writeCatalogDiskLocked(source)
+		err := engine.scheduleCatalogWriteLocked(source)
 		result.saveError = err
 		if err != nil {
 			result.Warning = joinNativeWarnings(result.Warning, err.Error())
@@ -943,7 +943,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 			engine.catalogStates[base] = baseState
 		}
 	}
-	err := engine.writeCatalogDiskLocked(source)
+	err := engine.scheduleCatalogWriteLocked(source)
 	result.saveError = err
 	if err != nil {
 		result.Warning = joinNativeWarnings(result.Warning, err.Error())
@@ -952,7 +952,73 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	return err
 }
 
+// Delayed merged catalog writes (1.0.15 item 6): an
+// aggregate/search round saves once per source, and each
+// save used to marshal+fsync the whole catalogs.json (up
+// to 32 MiB) synchronously before that source could paint.
+// Saves now coalesce into one trailing write; direct
+// writeCatalogDiskLocked callers (categories, detail
+// metadata, recommendations, save retry) flush immediately,
+// and a pending write failure surfaces via catalogSaveError
+// on cached reads and forces the next save to write
+// synchronously. Hongguo stays synchronous: its feed
+// cursor must never advance past durable data.
+const catalogWriteDelay = 1200 * time.Millisecond
+
+func (engine *nativeEngine) scheduleCatalogWriteLocked(protected string) error {
+	base, _, _ := strings.Cut(protected, "|")
+	if base == sourceHongguo || engine.catalogSaveError != nil {
+		return engine.writeCatalogDiskLocked(protected)
+	}
+	if engine.catalogWriteProtected == nil {
+		engine.catalogWriteProtected = map[string]bool{}
+	}
+	engine.catalogWriteProtected[protected] = true
+	engine.catalogWritePending = true
+	if engine.catalogWriteTimer != nil {
+		engine.catalogWriteTimer.Stop()
+	}
+	engine.catalogWriteTimer = time.AfterFunc(catalogWriteDelay, func() {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		if !engine.catalogWritePending || engine.dataDeleted.Load() {
+			return
+		}
+		protected := make([]string, 0, len(engine.catalogWriteProtected))
+		for source := range engine.catalogWriteProtected {
+			protected = append(protected, source)
+		}
+		_ = engine.writeCatalogDiskLocked(protected...)
+	})
+	return nil
+}
+
+// flushCatalogWrite forces any coalesced catalog write now
+// (important transitions and tests).
+func (engine *nativeEngine) flushCatalogWrite() error {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if !engine.catalogWritePending && engine.catalogSaveError == nil {
+		return nil
+	}
+	protected := make([]string, 0, len(engine.catalogWriteProtected))
+	for source := range engine.catalogWriteProtected {
+		protected = append(protected, source)
+	}
+	return engine.writeCatalogDiskLocked(protected...)
+}
+
+func (engine *nativeEngine) cancelCatalogWriteLocked() {
+	if engine.catalogWriteTimer != nil {
+		engine.catalogWriteTimer.Stop()
+		engine.catalogWriteTimer = nil
+	}
+	engine.catalogWritePending = false
+	engine.catalogWriteProtected = nil
+}
+
 func (engine *nativeEngine) writeCatalogDiskLocked(protectedSources ...string) error {
+	engine.cancelCatalogWriteLocked()
 	// Work against shallow map copies so a failed disk write never evicts data
 	// from the live in-memory catalog. Catalog item slices are read-only here.
 	catalogs := make(map[string][]nativeDrama, len(engine.catalogs))

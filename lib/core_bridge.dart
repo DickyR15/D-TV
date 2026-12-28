@@ -168,6 +168,10 @@ abstract class AppRepository {
     bool online = false,
   }) async => null;
   Future<void> cancelCatalog() async {}
+
+  /// Flush coalesced catalog-cache writes (important
+  /// transitions: round complete, app backgrounded).
+  Future<void> flushCatalogCache() async {}
   Future<void> cancelSuggestions() async {}
   Future<void> cancelRecommendations() async {}
   Future<bool> hongguoDevices({bool register = false}) async => true;
@@ -619,6 +623,10 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<void> cancelCatalog() => _cancelReads('catalog-');
+  @override
+  Future<void> flushCatalogCache() async {
+    await _call({'action': 'flushCatalogCache'});
+  }
   @override
   Future<void> cancelSuggestions() => _cancelReads('suggestions');
   @override

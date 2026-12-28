@@ -26,7 +26,7 @@ class SourceManagementScreen extends StatefulWidget {
 
   final LocalStore store;
   final Future<void> Function(String sourceId, bool enabled)?
-      updateSourceEnabled;
+  updateSourceEnabled;
 
   @override
   State<SourceManagementScreen> createState() => _SourceManagementScreenState();
@@ -83,7 +83,9 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   }
 
   FocusNode _generalSourceFocus(String sourceId) {
-    if (sourceId == SourceSite.primaryValues.first.id)
+    // The first visible general source (user order) owns the
+    // initial-focus node, not the registry's first entry.
+    if (sourceId == _visibleGeneralSources.firstOrNull?.id)
       return _firstGeneralFocus;
     return _generalFocusNodes.putIfAbsent(sourceId, () {
       final node = FocusNode(debugLabel: 'source-general-$sourceId');
@@ -98,10 +100,10 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     if (_initialFocusScheduled || !AppLayout.isTelevision(context)) return;
     _initialFocusScheduled = true;
     if (widget.store.locked || !widget.store.profile.admin) return;
-    final firstAdvanced = widget.store.advancedSourceOrder
-        .where(SourceSite.isAvailable)
-        .firstOrNull;
-    final target = firstAdvanced == null
+    // Android TV default focus is the topmost first source
+    // (Chen 2026-12-28), never the password gate below the
+    // general list; the gate is reached by scrolling down.
+    final target = _visibleGeneralSources.isNotEmpty
         ? _firstGeneralFocus
         : widget.store.administratorPasswordConfigured
         ? _passwordFocus
@@ -578,32 +580,32 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         canRequestFocus: false,
         onKeyEvent: (node, event) => _generalSourceKey(source, index, event),
         child: AnimatedContainer(
-    duration: const Duration(milliseconds: 140),
-    margin: const EdgeInsets.symmetric(vertical: 2),
-    padding: const EdgeInsets.symmetric(horizontal: 6),
-    decoration: BoxDecoration(
-      color: focusNode?.hasFocus == true
-          ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.08)
-          : null,
-      border: focusNode?.hasFocus == true
+          duration: const Duration(milliseconds: 140),
+          margin: const EdgeInsets.symmetric(vertical: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          decoration: BoxDecoration(
+            color: focusNode?.hasFocus == true
+                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.08)
+                : null,
+            border: focusNode?.hasFocus == true
                 ? Border.all(
                     color: Theme.of(context).colorScheme.primary,
                     width: 1.8,
                   )
-          : null,
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: SwitchListTile(
-      key: ValueKey('source-switch-${source.id}'),
-      focusNode: focusNode,
-      contentPadding: EdgeInsets.zero,
-      title: Text(uiTraditional(source.name)),
-      value: _switchValue(source),
-        onChanged: _busy ? null : (value) => _toggle(source, value),
-        subtitle: selectedForReorder
-            ? const Text('已選取排序：使用遙控器方向鍵移動，按確認完成')
-            : Text(_sourceDescription(source)),
-      ),
+                : null,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: SwitchListTile(
+            key: ValueKey('source-switch-${source.id}'),
+            focusNode: focusNode,
+            contentPadding: EdgeInsets.zero,
+            title: Text(uiTraditional(source.name)),
+            value: _switchValue(source),
+            onChanged: _busy ? null : (value) => _toggle(source, value),
+            subtitle: selectedForReorder
+                ? const Text('已選取排序：使用遙控器方向鍵移動，按確認完成')
+                : Text(_sourceDescription(source)),
+          ),
         ),
       ),
     );
@@ -642,7 +644,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
               OutlinedButton.icon(
                 key: const ValueKey('configure-admin-source-password'),
                 focusNode: _setupPasswordFocus,
-                autofocus: AppLayout.isTelevision(context),
                 onPressed: _busy ? null : _setupPassword,
                 icon: const Icon(Icons.admin_panel_settings_outlined),
                 label: const Text('設定管理員密碼'),
@@ -657,51 +658,50 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         padding: const EdgeInsets.all(16),
         child: FocusTraversalGroup(
           child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('管理功能已上鎖'),
-            const SizedBox(height: 6),
-            const Text('請輸入管理員密碼以繼續。'),
-            const SizedBox(height: 12),
-            FocusTraversalOrder(
-              order: const NumericFocusOrder(1),
-              child: Shortcuts(
-                shortcuts: <ShortcutActivator, Intent>{
-                  SingleActivator(LogicalKeyboardKey.arrowDown):
-                      const NextFocusIntent(),
-                  SingleActivator(LogicalKeyboardKey.arrowUp):
-                      const PreviousFocusIntent(),
-                },
-                child: TextField(
-                  key: const ValueKey('advanced-source-password'),
-                  controller: _password,
-                  focusNode: _passwordFocus,
-                  autofocus: AppLayout.isTelevision(context),
-                  enabled: !_busy,
-                  obscureText: true,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _unlock(),
-                  decoration: const InputDecoration(
-                    labelText: '管理員密碼',
-                    border: OutlineInputBorder(),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('管理功能已上鎖'),
+              const SizedBox(height: 6),
+              const Text('請輸入管理員密碼以繼續。'),
+              const SizedBox(height: 12),
+              FocusTraversalOrder(
+                order: const NumericFocusOrder(1),
+                child: Shortcuts(
+                  shortcuts: <ShortcutActivator, Intent>{
+                    SingleActivator(LogicalKeyboardKey.arrowDown):
+                        const NextFocusIntent(),
+                    SingleActivator(LogicalKeyboardKey.arrowUp):
+                        const PreviousFocusIntent(),
+                  },
+                  child: TextField(
+                    key: const ValueKey('advanced-source-password'),
+                    controller: _password,
+                    focusNode: _passwordFocus,
+                    enabled: !_busy,
+                    obscureText: true,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _unlock(),
+                    decoration: const InputDecoration(
+                      labelText: '管理員密碼',
+                      border: OutlineInputBorder(),
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
-            FocusTraversalOrder(
-              order: const NumericFocusOrder(2),
-              child: FilledButton.icon(
-                key: const ValueKey('unlock-advanced-sources'),
-                focusNode: _unlockButtonFocus,
-                onPressed: _busy ? null : _unlock,
-                icon: const Icon(Icons.lock_open_rounded),
-                label: Text(_busy ? '正在驗證…' : '解鎖'),
+              const SizedBox(height: 12),
+              FocusTraversalOrder(
+                order: const NumericFocusOrder(2),
+                child: FilledButton.icon(
+                  key: const ValueKey('unlock-advanced-sources'),
+                  focusNode: _unlockButtonFocus,
+                  onPressed: _busy ? null : _unlock,
+                  icon: const Icon(Icons.lock_open_rounded),
+                  label: Text(_busy ? '正在驗證…' : '解鎖'),
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
       ),
     );
