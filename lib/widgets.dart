@@ -23,9 +23,8 @@ Future<void> saveUserChange(
     await action();
   } catch (_) {
     if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('無法儲存，請檢查儲存空間與權限後再試一次。')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('無法儲存，請檢查儲存空間與權限後再試一次。')));
     }
   }
 }
@@ -1071,7 +1070,6 @@ class DramaTile extends StatelessWidget {
     this.actions,
     this.badge,
     this.statusBadge,
-    this.progress,
     this.selected,
     this.onMore,
     this.onLongPress,
@@ -1086,10 +1084,6 @@ class DramaTile extends StatelessWidget {
   final Widget? actions;
   final String? badge;
   final String? statusBadge;
-
-  /// Item 3: watched fraction 0..1 overlaid at the poster
-  /// bottom (favorites/history); null hides the bar.
-  final double? progress;
   final bool? selected;
   final VoidCallback? onMore;
   final VoidCallback? onLongPress;
@@ -1098,15 +1092,13 @@ class DramaTile extends StatelessWidget {
   final EdgeInsets remotePadding;
 
   static double titleHeight(BuildContext context) =>
-      MediaQuery.textScalerOf(
-        context,
-      ).scale(AppLayout.isTelevision(context) ? 17 : 14) *
+      MediaQuery.textScalerOf(context)
+          .scale(AppLayout.isTelevision(context) ? 17 : 14) *
       2.6;
 
   static double subtitleHeight(BuildContext context) =>
-      MediaQuery.textScalerOf(
-        context,
-      ).scale(AppLayout.isTelevision(context) ? 14 : 12) *
+      MediaQuery.textScalerOf(context)
+          .scale(AppLayout.isTelevision(context) ? 14 : 12) *
       1.3;
 
   static double extentFor(BuildContext context, double width) =>
@@ -1183,18 +1175,6 @@ class DramaTile extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ),
-                ),
-              if (progress != null)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: LinearProgressIndicator(
-                    key: const ValueKey('drama-tile-progress'),
-                    value: progress!.clamp(0.0, 1.0),
-                    minHeight: 4,
-                    backgroundColor: Colors.black.withValues(alpha: .45),
                   ),
                 ),
               if (actions != null && selected == null)

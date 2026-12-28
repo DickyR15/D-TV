@@ -134,7 +134,9 @@ class _AllSourcesRepository extends FixtureRepository {
     String category = '',
     bool force = false,
   }) async {
-    if (webViewOnlyCatalogSources.contains(source)) {
+    if (webViewOnlyCatalogSources.contains(source) ||
+        (query.isNotEmpty &&
+            aggregateSearchCachedOnlySources.contains(source))) {
       requests.add(source);
       throw AppFailure('片源尚未提供劇集，請稍後重新整理');
     }
@@ -338,5 +340,26 @@ void main() {
       isNot(contains(anyOf(webViewOnlyCatalogSources))),
     );
     expect(await browser.loadCategories(group, force: true), isNull);
+  });
+
+  // Chen 2026-12-28: actor tap -> 全部站源搜尋 showed
+  // 目錄載入失敗. Aggregate search must not native-search
+  // verification-walled sources (ppnix/gimyai included), nor
+  // count them as failures.
+  test('all-sources search ignores verification-walled sources', () async {
+    final repository = _AllSourcesRepository();
+    final browser = CatalogBrowser(repository);
+    final group = SourceGroup('all', '全部站源', [
+      SourceSite.hongguo,
+      SourceSite.byId('ppnix'),
+      SourceSite.byId('gimyai'),
+      for (final id in webViewOnlyCatalogSources) SourceSite.byId(id),
+    ]);
+    final page = await browser.load(group, query: '某演員');
+    expect(page.warning, isEmpty);
+    expect(
+      repository.requests,
+      isNot(contains(anyOf(aggregateSearchCachedOnlySources))),
+    );
   });
 }

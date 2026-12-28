@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
 import 'app_layout.dart';
-import 'catalog_sort.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'profiles_screen.dart';
@@ -52,7 +51,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   Timer? _tvReorderHoldTimer;
   String? _tvPendingReorderSourceId;
   String? _tvSelectedReorderSourceId;
-  final _search = TextEditingController();
   bool _unlocked = false;
   bool _busy = false;
   bool _ordering = false;
@@ -121,7 +119,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   void dispose() {
     widget.store.lockAdvancedSources();
     _password.dispose();
-    _search.dispose();
     _firstGeneralFocus.dispose();
     _setupPasswordFocus.dispose();
     _passwordFocus.dispose();
@@ -219,18 +216,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     }
   }
 
-  bool _matchesSearch(SourceSite source) {
-    final query = _search.text.trim();
-    if (query.isEmpty) return true;
-    return normalizedSearchText(
-      '${source.name} ${uiTraditional(source.name)} ${source.id} '
-      '${source.description}',
-    ).contains(normalizedSearchText(query));
-  }
-
-  bool get _searching => _search.text.trim().isNotEmpty;
-
-  /// Item 4 batch toggle over the currently filtered list,
+  /// Item 4 batch toggle over the whole section list,
   /// one store commit; optimistic thumbs like [_toggle].
   Future<void> _batchToggle(List<SourceSite> sources, bool enabled) async {
     if (_busy || sources.isEmpty) return;
@@ -302,7 +288,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     }
   }
 
-  Widget _sectionActions(List<SourceSite> filtered, {required bool advanced}) {
+  Widget _sectionActions(List<SourceSite> sources, {required bool advanced}) {
     return Wrap(
       spacing: 8,
       runSpacing: 4,
@@ -311,21 +297,21 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
           key: ValueKey(
             advanced ? 'advanced-enable-all' : 'general-enable-all',
           ),
-          onPressed: _busy || filtered.isEmpty
+          onPressed: _busy || sources.isEmpty
               ? null
-              : () => _batchToggle(filtered, true),
+              : () => _batchToggle(sources, true),
           icon: const Icon(Icons.done_all_rounded),
-          label: Text(_searching ? '開啟篩選結果' : '全部開啟'),
+          label: const Text('全部開啟'),
         ),
         TextButton.icon(
           key: ValueKey(
             advanced ? 'advanced-disable-all' : 'general-disable-all',
           ),
-          onPressed: _busy || filtered.isEmpty
+          onPressed: _busy || sources.isEmpty
               ? null
-              : () => _batchToggle(filtered, false),
+              : () => _batchToggle(sources, false),
           icon: const Icon(Icons.block_rounded),
-          label: Text(_searching ? '關閉篩選結果' : '全部關閉'),
+          label: const Text('全部關閉'),
         ),
         TextButton.icon(
           key: ValueKey(
@@ -842,8 +828,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         final unlocked = _unlocked && widget.store.advancedSourcesUnlocked;
         final advancedOrder = unlocked ? _visibleAdvancedSourceIds : <String>[];
         final advanced = [for (final id in advancedOrder) SourceSite.byId(id)];
-        final filteredGeneral = general.where(_matchesSearch).toList();
-        final filteredAdvanced = advanced.where(_matchesSearch).toList();
         final generalEnabled = general.where(_switchValue).length;
         final advancedEnabled = advanced.where(_switchValue).length;
         final hasAdvancedSources = SourceSite.restrictedValues.any(
@@ -859,24 +843,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
             const SizedBox(height: 4),
             Text('已啟用 $generalEnabled/${general.length} 個一般站源'),
             const SizedBox(height: 8),
-            TextField(
-              key: const ValueKey('source-management-search'),
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: '搜尋站源',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: _search.text.isEmpty
-                    ? null
-                    : IconButton(
-                        icon: const Icon(Icons.clear_rounded),
-                        onPressed: () => setState(_search.clear),
-                      ),
-                border: const OutlineInputBorder(),
-              ),
-            ),
-            _sectionActions(filteredGeneral, advanced: false),
+            _sectionActions(general, advanced: false),
             const SizedBox(height: 4),
             Text(
               '預設開啟 ${general.length} 個一般站源：$generalNames。關閉站源只會將其隱藏，不會刪除收藏及觀看紀錄。',
@@ -893,16 +860,13 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               buildDefaultDragHandles: false,
-              itemCount: filteredGeneral.length,
-              // While searching, drag reorder is disabled (display
-              // indices no longer match the full order); tiles
-              // still carry their full-order index for TV moves.
-              onReorder: _searching ? (_, __) {} : _reorderGeneral,
+              itemCount: general.length,
+              onReorder: _reorderGeneral,
               itemBuilder: (context, index) => _sourceTile(
-                filteredGeneral[index],
-                index: general.indexOf(filteredGeneral[index]),
+                general[index],
+                index: index,
                 focusNode: AppLayout.isTelevision(context)
-                    ? _generalSourceFocus(filteredGeneral[index].id)
+                    ? _generalSourceFocus(general[index].id)
                     : null,
               ),
             ),
@@ -912,7 +876,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                 Text('進階站源', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 4),
                 Text('已啟用 $advancedEnabled/${advanced.length} 個進階站源'),
-                _sectionActions(filteredAdvanced, advanced: true),
+                _sectionActions(advanced, advanced: true),
                 const SizedBox(height: 4),
                 Text(
                   AppLayout.isTelevision(context)
@@ -959,14 +923,12 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                       ),
                     ),
                   ),
-                  if (isAdmin && unlocked && filteredAdvanced.isNotEmpty)
+                  if (isAdmin && unlocked && advanced.isNotEmpty)
                     SliverPadding(
                       padding: const EdgeInsets.symmetric(horizontal: 20),
                       sliver: SliverReorderableList(
-                        itemCount: filteredAdvanced.length,
-                        onReorder: _ordering || _searching
-                            ? (_, __) {}
-                            : _reorderAdvanced,
+                        itemCount: advanced.length,
+                        onReorder: _ordering ? (_, __) {} : _reorderAdvanced,
                         proxyDecorator: (child, index, animation) =>
                             AnimatedBuilder(
                               animation: animation,
@@ -988,10 +950,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                                 ),
                               ),
                             ),
-                        itemBuilder: (context, index) => _advancedSourceTile(
-                          filteredAdvanced[index],
-                          index: advanced.indexOf(filteredAdvanced[index]),
-                        ),
+                        itemBuilder: (context, index) => _advancedSourceTile(advanced[index], index: index),
                       ),
                     ),
                   if (isAdmin && unlocked)

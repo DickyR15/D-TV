@@ -1317,7 +1317,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// no-result panel. The verification reminder rule is the
   /// same as picking 全部站源 in the source switcher: only
   /// enabled unverified sources prompt, once per session.
-  void _searchAllSources([String? value]) {
+  void _searchAllSources([String? value, bool promptVerification = true]) {
     final query = (value ?? _search.text).trim();
     if (query.isEmpty) return;
     final all = _sourceGroups.where((group) => group.id == 'all').firstOrNull;
@@ -1327,7 +1327,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _cancelVerificationQueue(reason: 'manual', returnToAllSources: false);
     // Already on 全部站源 (the common actor-search case): keep the
     // group and just run the query instead of returning silently.
-    if (!_allSources) _changeSource(all.sources.first, allSources: true);
+    // The search load below is the only catalog load: letting
+    // _changeSource start its own empty-query load first made
+    // the two cancel each other (actor search, Chen 2026-12-28).
+    if (!_allSources) {
+      _changeSource(all.sources.first, allSources: true, loadCatalog: false);
+    }
     if (wasRankingResults) {
       setState(() {
         _searchResultsOnCurrentTab = true;
@@ -1336,7 +1341,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     _searchVisible = wasSearchVisible;
     _submitSearch(query);
-    unawaited(_promptPendingVerification());
+    // Actor search must not pop the verification reminder over
+    // the running search: starting the queue switches source
+    // and cancels the search into a catalog failure.
+    if (promptVerification) unawaited(_promptPendingVerification());
   }
 
   /// Item 2: cast tap on detail -> search the actor across all
@@ -1349,9 +1357,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _searchResultsOnCurrentTab = false;
         _showRecommendations = false;
       });
-      _ensureCatalogInitialized();
+      // Mark initialized without the empty-query load
+      // _ensureCatalogInitialized would start: the actor
+      // search load replaces it.
+      _catalogInitialized = true;
+      _scheduleSourceWatcher();
     }
-    _searchAllSources(name);
+    _searchAllSources(name, false);
   }
 
   /// Item 8: leave the search from a no-result panel, back to
@@ -2067,7 +2079,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _changeSource(SourceSite source, {bool allSources = false}) {
+  void _changeSource(
+    SourceSite source, {
+    bool allSources = false,
+    bool loadCatalog = true,
+  }) {
     if (_source.id == source.id && _allSources == allSources) {
       return;
     }
@@ -2094,7 +2110,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _scroll.jumpTo(0);
     }
     if (_isCatalogTab) {
-      _load(useCache: true);
+      if (loadCatalog) _load(useCache: true);
       _loadCategories();
     } else {
       // Switching source (e.g. to 所有站源) from a ranking/other tab

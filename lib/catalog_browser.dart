@@ -92,6 +92,21 @@ const webViewOnlyCatalogSources = {
   'xo',
 };
 
+/// Verification-walled sources with a native catalog provider
+/// whose native *search* still hits the wall (Chen 2026-12-28:
+/// actor tap -> 全部站源搜尋 showed 目錄載入失敗 while the
+/// aggregate catalog itself was fine). In an aggregate search
+/// they contribute cached/remembered rows only and never count
+/// as a failure; selecting the source itself still verifies in
+/// the WebView, where its own search works. Jable is excluded:
+/// its native search is device-verified.
+const aggregateSearchCachedOnlySources = {
+  ...webViewOnlyCatalogSources,
+  'ppnix',
+  'gimyai',
+  'huangguo-video',
+};
+
 String categoryName(String name, {String source = ''}) {
   final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
   // 123AV: 最近添加 was renamed to the site's 最近加入 (Chen
@@ -727,7 +742,12 @@ class CatalogBrowser {
         return;
       }
 
-      if (webViewOnlyCatalogSources.contains(source.id)) {
+      if (webViewOnlyCatalogSources.contains(source.id) ||
+          (group.sources.length > 1 &&
+              aggregateSearchCachedOnlySources.contains(source.id))) {
+        // Aggregate: verification-walled sources keep their
+        // cached menu only; a native categories request hits
+        // the wall and permanently flagged 部分分類暫未載入.
         if (cachedRead != null) unawaited(cachedRead);
         return;
       }
@@ -1224,10 +1244,15 @@ class CatalogBrowser {
     await _each(sourceOrder, (source) async {
       if (generation != session.generation) return;
       final entry = session.entries[source]!;
-      if (query.isEmpty && webViewOnlyCatalogSources.contains(source)) {
+      if (webViewOnlyCatalogSources.contains(source) ||
+          (query.isNotEmpty &&
+              group.sources.length > 1 &&
+              aggregateSearchCachedOnlySources.contains(source))) {
         // Cache/remembered rows only (see
-        // webViewOnlyCatalogSources): no native request, no
-        // failure, and no load-more of its own in the aggregate.
+        // webViewOnlyCatalogSources /
+        // aggregateSearchCachedOnlySources): no native request,
+        // no failure, and no load-more of its own in the
+        // aggregate.
         entry.hasMore = false;
         entry.fresh = true;
         entry.checkedAt = DateTime.now();
