@@ -3752,7 +3752,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: theme.colorScheme.onSurface,
-                    fontSize: 23,
+                    fontSize: 19,
                     height: 1,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 1.1,
@@ -3768,7 +3768,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: theme.colorScheme.onSurfaceVariant,
-                    fontSize: 11.5,
+                    fontSize: 10,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.5,
                   ),
@@ -3780,7 +3780,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: Color(0xFF70CFFF),
-                    fontSize: 9.5,
+                    fontSize: 8.5,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.2,
                   ),
