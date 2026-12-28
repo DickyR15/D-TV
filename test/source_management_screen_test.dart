@@ -207,6 +207,11 @@ void main() {
       final password = tester.widget<TextField>(
         find.byKey(const ValueKey('advanced-source-password')),
       );
+      // Default focus is the topmost first source; the user
+      // D-pads down to the password gate.
+      expect(password.focusNode!.hasPrimaryFocus, isFalse);
+      password.focusNode!.requestFocus();
+      await tester.pump();
       expect(password.focusNode!.hasPrimaryFocus, isTrue);
       await tester.enterText(
         find.byKey(const ValueKey('advanced-source-password')),
@@ -262,6 +267,9 @@ void main() {
     final password = tester.widget<TextField>(
       find.byKey(const ValueKey('advanced-source-password')),
     );
+    expect(password.focusNode!.hasPrimaryFocus, isFalse);
+    password.focusNode!.requestFocus();
+    await tester.pump();
     expect(password.focusNode!.hasPrimaryFocus, isTrue);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
