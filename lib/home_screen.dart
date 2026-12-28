@@ -3094,7 +3094,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // themes; keep action icons readable over it.
             foregroundColor: fullWidthBrandBar ? Colors.white : null,
             toolbarHeight: compactBrandBar
-                ? 64
+                ? 56
                 : wide
                 ? _brandBannerHeight(constraints.maxWidth) + 12
                 : null,
@@ -3735,10 +3735,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final theme = Theme.of(context);
     return SizedBox(
       width: width.clamp(150.0, 360.0).toDouble(),
-      height: 56,
+      height: 48,
       child: Row(
         children: [
-          const DtvBrandMark(size: 38),
+          const DtvBrandMark(size: 32),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -3800,7 +3800,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bannerWidth = (width - (width >= 1450 ? 600.0 : 530.0))
         .clamp(300.0, 980.0)
         .toDouble();
-    return (bannerWidth / (960 / 180)).clamp(72.0, 112.0).toDouble();
+    return (bannerWidth / (960 / 180)).clamp(56.0, 84.0).toDouble();
   }
 
   /// Width the AppBar action row occupies over the brand banner.
