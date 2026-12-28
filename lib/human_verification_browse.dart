@@ -20746,6 +20746,7 @@ class _HumanVerificationCatalogViewState
             // 黃果 playback on the streamless /series/ page).
             repository: detailRepository ?? widget.repository,
             store: widget.store,
+            onSearchActor: widget.onSearchAllSources,
           ),
         ),
       );

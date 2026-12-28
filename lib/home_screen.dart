@@ -158,6 +158,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final RemoteGridFocusController _savedGridFocus = RemoteGridFocusController();
   Timer? _debounce;
   Timer? _localFilterDebounce;
+  // Item 14 TV focus dwell detail preload: one speculative
+  // detail at a time, latest focused card only.
+  Timer? _detailPreloadTimer;
+  String? _detailPreloadKey;
+  bool _detailPreloadInFlight = false;
+  Drama? _detailPreloadPending;
+  final _detailPreloadFailedAt = <String, DateTime>{};
   // Last emptiness of the search box the page chrome was built for.
   // Typing only rebuilds the page when this flips (recent-search row
   // visibility); see _searchChanged.
@@ -1312,13 +1319,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// enabled unverified sources prompt, once per session.
   void _searchAllSources([String? value]) {
     final query = (value ?? _search.text).trim();
-    if (query.isEmpty || _allSources) return;
+    if (query.isEmpty) return;
     final all = _sourceGroups.where((group) => group.id == 'all').firstOrNull;
     if (all == null || all.sources.isEmpty) return;
     final wasRankingResults = _searchResultsOnCurrentTab;
     final wasSearchVisible = _searchVisible;
     _cancelVerificationQueue(reason: 'manual', returnToAllSources: false);
-    _changeSource(all.sources.first, allSources: true);
+    // Already on 全部站源 (the common actor-search case): keep the
+    // group and just run the query instead of returning silently.
+    if (!_allSources) _changeSource(all.sources.first, allSources: true);
     if (wasRankingResults) {
       setState(() {
         _searchResultsOnCurrentTab = true;
@@ -1328,6 +1337,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _searchVisible = wasSearchVisible;
     _submitSearch(query);
     unawaited(_promptPendingVerification());
+  }
+
+  /// Item 2: cast tap on detail -> search the actor across all
+  /// sources, landing on the catalog tab even when detail was
+  /// opened from favorites/history/rankings.
+  void _searchActor(String name) {
+    if (!_isCatalogTab) {
+      setState(() {
+        _tab = AppLayout.isTelevision(context) ? 8 : 0;
+        _searchResultsOnCurrentTab = false;
+        _showRecommendations = false;
+      });
+      _ensureCatalogInitialized();
+    }
+    _searchAllSources(name);
   }
 
   /// Item 8: leave the search from a no-result panel, back to
@@ -1817,6 +1841,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(widget.repository.cancelSuggestions());
     _debounce?.cancel();
     _localFilterDebounce?.cancel();
+    _detailPreloadTimer?.cancel();
     unawaited(_phoneSearchSubscription?.cancel());
     _phoneSearchSubscription = null;
     final phoneSearchServer = _phoneSearchServer;
@@ -2347,8 +2372,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (action == UpdatePromptAction.ignoreVersion) {
         await widget.store.ignoreUpdateVersion(update.version);
         if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('已忽略版本 ' + update.version)));
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('已忽略版本 ' + update.version)));
         }
         DiaryService.add('[Update] ignored_version=' + update.version);
       } else if (action == UpdatePromptAction.disableStartupChecks) {
@@ -2397,8 +2423,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           '[Update] release_page_copied=iOS error=${error.toString()}',
         );
         if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('無法開啟版本頁，已複製更新頁網址。')));
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('無法開啟版本頁，已複製更新頁網址。')));
         }
       }
       return;
@@ -2523,13 +2550,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               label: '開啟更新頁',
               onPressed: () {
                 unawaited(
-                  AppDevice.openExternalUrl(update.releaseUrl)
-                      .catchError((Object openError) {
-                        DiaryService.add(
-                          '[Update] fallback_release_page_failed=' +
-                              openError.toString(),
-                        );
-                      }),
+                  AppDevice.openExternalUrl(update.releaseUrl).catchError((
+                    Object openError,
+                  ) {
+                    DiaryService.add(
+                      '[Update] fallback_release_page_failed=' +
+                          openError.toString(),
+                    );
+                  }),
                 );
               },
             ),
@@ -2685,6 +2713,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 drama: drama,
                 repository: widget.repository,
                 store: widget.store,
+                onSearchActor: _searchActor,
               ),
             ),
           )
@@ -2729,8 +2758,71 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// Item 14: after the TV focus rests on a poster for 500ms,
+  /// preload its detail so OK opens instantly (repository
+  /// detail cache joins the in-flight/20s-cached result).
+  /// Single-flight + latest-only + 30s failure cooldown keep
+  /// D-pad scanning from storming a source; verification-walled
+  /// sources are never speculatively fetched natively.
+  void _scheduleDetailPreload(Drama drama) {
+    _detailPreloadTimer?.cancel();
+    final key = '${drama.source}\u0000${drama.id}';
+    _detailPreloadKey = key;
+    if (!widget.store.allowsSource(drama.source) ||
+        sourceNeedsHumanVerification(drama.source) ||
+        !widget.store.playbackPreferences.preloads(television: true)) {
+      return;
+    }
+    final failedAt = _detailPreloadFailedAt[key];
+    if (failedAt != null &&
+        DateTime.now().difference(failedAt) < const Duration(seconds: 30)) {
+      return;
+    }
+    _detailPreloadTimer = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted || _detailPreloadKey != key || _loading) return;
+      if (_detailPreloadInFlight) {
+        _detailPreloadPending = drama;
+        return;
+      }
+      _startDetailPreload(drama, key);
+    });
+  }
+
+  void _startDetailPreload(Drama drama, String key) {
+    _detailPreloadInFlight = true;
+    Future<DramaDetail> future;
+    try {
+      future = widget.repository.detail(drama);
+    } catch (_) {
+      _detailPreloadInFlight = false;
+      _detailPreloadFailedAt[key] = DateTime.now();
+      return;
+    }
+    unawaited(
+      future
+          .then(
+            (_) {},
+            onError: (Object _) {
+              _detailPreloadFailedAt[key] = DateTime.now();
+            },
+          )
+          .whenComplete(() {
+            _detailPreloadInFlight = false;
+            final pending = _detailPreloadPending;
+            _detailPreloadPending = null;
+            if (pending != null &&
+                mounted &&
+                _detailPreloadKey == '${pending.source}\u0000${pending.id}') {
+              _scheduleDetailPreload(pending);
+            }
+          }),
+    );
+  }
+
   void _pauseCatalog() {
     _debounce?.cancel();
+    _detailPreloadTimer?.cancel();
+    _detailPreloadPending = null;
     final interruptedCatalogLoad = _loading || _loadingMore;
     _generation++;
     unawaited(_browser.cancel());
@@ -3045,9 +3137,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             height: 48,
                             padding: const EdgeInsets.symmetric(horizontal: 14),
                             decoration: BoxDecoration(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .surfaceContainerHigh,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.surfaceContainerHigh,
                               borderRadius: BorderRadius.circular(14),
                             ),
                             // No visible hint text in the search field
@@ -3068,9 +3160,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             prefixIcon: const Icon(Icons.search_rounded),
                             isDense: true,
                             filled: true,
-                            fillColor: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHigh,
+                            fillColor: Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerHigh,
                             contentPadding: const EdgeInsets.symmetric(
                               horizontal: 14,
                               vertical: 12,
@@ -4514,9 +4606,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                       : Text(
                                           '已經看到這裡的全部劇集',
                                           style: TextStyle(
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .onSurfaceVariant,
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.onSurfaceVariant,
                                             fontSize: 12,
                                           ),
                                         ),
@@ -4623,8 +4715,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       footer: footer,
       onExitLeft: _focusCurrentNavigation,
       padding: const EdgeInsets.fromLTRB(18, 2, 18, 18),
-      itemBuilder: (_, index, node, onFocus) =>
-          _catalogTile(items[index], focusNode: node, onFocus: onFocus),
+      itemBuilder: (_, index, node, onFocus) => _catalogTile(
+        items[index],
+        focusNode: node,
+        onFocus: () {
+          onFocus();
+          _scheduleDetailPreload(items[index]);
+        },
+      ),
     );
   }
 }
