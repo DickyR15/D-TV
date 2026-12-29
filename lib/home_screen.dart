@@ -158,6 +158,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final RemoteGridFocusController _savedGridFocus = RemoteGridFocusController();
   Timer? _debounce;
   Timer? _localFilterDebounce;
+  // Item 14 TV focus dwell detail preload: one speculative
+  // detail at a time, latest focused card only.
+  Timer? _detailPreloadTimer;
+  String? _detailPreloadKey;
+  bool _detailPreloadInFlight = false;
+  Drama? _detailPreloadPending;
+  final _detailPreloadFailedAt = <String, DateTime>{};
   // Last emptiness of the search box the page chrome was built for.
   // Typing only rebuilds the page when this flips (recent-search row
   // visibility); see _searchChanged.
@@ -1310,15 +1317,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// no-result panel. The verification reminder rule is the
   /// same as picking 全部站源 in the source switcher: only
   /// enabled unverified sources prompt, once per session.
-  void _searchAllSources([String? value]) {
+  void _searchAllSources([String? value, bool promptVerification = true]) {
     final query = (value ?? _search.text).trim();
-    if (query.isEmpty || _allSources) return;
+    if (query.isEmpty) return;
     final all = _sourceGroups.where((group) => group.id == 'all').firstOrNull;
     if (all == null || all.sources.isEmpty) return;
     final wasRankingResults = _searchResultsOnCurrentTab;
     final wasSearchVisible = _searchVisible;
     _cancelVerificationQueue(reason: 'manual', returnToAllSources: false);
-    _changeSource(all.sources.first, allSources: true);
+    // Already on 全部站源 (the common actor-search case): keep the
+    // group and just run the query instead of returning silently.
+    // The search load below is the only catalog load: letting
+    // _changeSource start its own empty-query load first made
+    // the two cancel each other (actor search, Chen 2026-12-28).
+    if (!_allSources) {
+      _changeSource(all.sources.first, allSources: true, loadCatalog: false);
+    }
     if (wasRankingResults) {
       setState(() {
         _searchResultsOnCurrentTab = true;
@@ -1327,7 +1341,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     _searchVisible = wasSearchVisible;
     _submitSearch(query);
-    unawaited(_promptPendingVerification());
+    // Actor search must not pop the verification reminder over
+    // the running search: starting the queue switches source
+    // and cancels the search into a catalog failure.
+    if (promptVerification) unawaited(_promptPendingVerification());
+  }
+
+  /// Item 2: cast tap on detail -> search the actor across all
+  /// sources, landing on the catalog tab even when detail was
+  /// opened from favorites/history/rankings.
+  void _searchActor(String name) {
+    if (!_isCatalogTab) {
+      setState(() {
+        _tab = AppLayout.isTelevision(context) ? 8 : 0;
+        _searchResultsOnCurrentTab = false;
+        _showRecommendations = false;
+      });
+      // Mark initialized without the empty-query load
+      // _ensureCatalogInitialized would start: the actor
+      // search load replaces it.
+      _catalogInitialized = true;
+      _scheduleSourceWatcher();
+    }
+    _searchAllSources(name, false);
   }
 
   /// Item 8: leave the search from a no-result panel, back to
@@ -1666,6 +1702,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      unawaited(widget.repository.flushCatalogCache());
+    }
     if (state != AppLifecycleState.resumed ||
         !kReleaseMode ||
         !widget.store.checkForUpdatesOnStartup) {
@@ -1812,6 +1853,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(widget.repository.cancelSuggestions());
     _debounce?.cancel();
     _localFilterDebounce?.cancel();
+    _detailPreloadTimer?.cancel();
     unawaited(_phoneSearchSubscription?.cancel());
     _phoneSearchSubscription = null;
     final phoneSearchServer = _phoneSearchServer;
@@ -1924,7 +1966,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     });
     CatalogPage? refreshed;
-    void accept(CatalogPage result, {bool cached = false}) {
+    void accept(
+      CatalogPage result, {
+      bool cached = false,
+      bool partial = false,
+    }) {
       if (!mounted || generation != _generation) return;
       if (result.items.isNotEmpty) _catalogEverLoaded = true;
       final preserveVisibleCatalog =
@@ -1940,10 +1986,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _hasMore = result.hasMore;
           _submittedQuery = query;
         }
-        _loading = preserveVisibleCatalog || (cached && result.items.isNotEmpty)
+        // Progressive partial rows paint while the round is
+        // still running: keep the loading affordance (and
+        // load-more gate) until the final result lands.
+        _loading = partial
+            ? !more
+            : preserveVisibleCatalog || (cached && result.items.isNotEmpty)
             ? false
             : cached && !result.fresh;
-        _loadingMore = false;
+        _loadingMore = partial && more;
         _error = preserveVisibleCatalog
             ? null
             : result.warning.isEmpty
@@ -1954,7 +2005,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       refreshed = result;
       // A cache-only refresh is advisory. An empty result means "no usable
       // cached snapshot right now", not "the user's catalog is empty".
+      if (partial) return; // final round refreshes the library once
       if (cacheOnly && result.items.isEmpty) return;
+      if (!cached) unawaited(widget.repository.flushCatalogCache());
       unawaited(
         saveUserChange(context, () => widget.store.refreshDramas(result.items)),
       );
@@ -1997,6 +2050,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ? widget.store.catalogView.filtersFor(_remoteFilterSource)
               : const {},
           onCached: (result) => accept(result, cached: true),
+          onProgress: (result) => accept(result, partial: true),
         );
         if (result.items.isNotEmpty) _catalogEverLoaded = true;
         accept(result);
@@ -2025,7 +2079,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _changeSource(SourceSite source, {bool allSources = false}) {
+  void _changeSource(
+    SourceSite source, {
+    bool allSources = false,
+    bool loadCatalog = true,
+  }) {
     if (_source.id == source.id && _allSources == allSources) {
       return;
     }
@@ -2052,7 +2110,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _scroll.jumpTo(0);
     }
     if (_isCatalogTab) {
-      _load(useCache: true);
+      if (loadCatalog) _load(useCache: true);
       _loadCategories();
     } else {
       // Switching source (e.g. to 所有站源) from a ranking/other tab
@@ -2671,6 +2729,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 drama: drama,
                 repository: widget.repository,
                 store: widget.store,
+                onSearchActor: _searchActor,
               ),
             ),
           )
@@ -2715,8 +2774,71 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// Item 14: after the TV focus rests on a poster for 500ms,
+  /// preload its detail so OK opens instantly (repository
+  /// detail cache joins the in-flight/20s-cached result).
+  /// Single-flight + latest-only + 30s failure cooldown keep
+  /// D-pad scanning from storming a source; verification-walled
+  /// sources are never speculatively fetched natively.
+  void _scheduleDetailPreload(Drama drama) {
+    _detailPreloadTimer?.cancel();
+    final key = '${drama.source}\u0000${drama.id}';
+    _detailPreloadKey = key;
+    if (!widget.store.allowsSource(drama.source) ||
+        sourceNeedsHumanVerification(drama.source) ||
+        !widget.store.playbackPreferences.preloads(television: true)) {
+      return;
+    }
+    final failedAt = _detailPreloadFailedAt[key];
+    if (failedAt != null &&
+        DateTime.now().difference(failedAt) < const Duration(seconds: 30)) {
+      return;
+    }
+    _detailPreloadTimer = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted || _detailPreloadKey != key || _loading) return;
+      if (_detailPreloadInFlight) {
+        _detailPreloadPending = drama;
+        return;
+      }
+      _startDetailPreload(drama, key);
+    });
+  }
+
+  void _startDetailPreload(Drama drama, String key) {
+    _detailPreloadInFlight = true;
+    Future<DramaDetail> future;
+    try {
+      future = widget.repository.detail(drama);
+    } catch (_) {
+      _detailPreloadInFlight = false;
+      _detailPreloadFailedAt[key] = DateTime.now();
+      return;
+    }
+    unawaited(
+      future
+          .then(
+            (_) {},
+            onError: (Object _) {
+              _detailPreloadFailedAt[key] = DateTime.now();
+            },
+          )
+          .whenComplete(() {
+            _detailPreloadInFlight = false;
+            final pending = _detailPreloadPending;
+            _detailPreloadPending = null;
+            if (pending != null &&
+                mounted &&
+                _detailPreloadKey == '${pending.source}\u0000${pending.id}') {
+              _scheduleDetailPreload(pending);
+            }
+          }),
+    );
+  }
+
   void _pauseCatalog() {
     _debounce?.cancel();
+    _detailPreloadTimer?.cancel();
+    _detailPreloadPending = null;
     final interruptedCatalogLoad = _loading || _loadingMore;
     _generation++;
     unawaited(_browser.cancel());
@@ -2972,7 +3094,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // themes; keep action icons readable over it.
             foregroundColor: fullWidthBrandBar ? Colors.white : null,
             toolbarHeight: compactBrandBar
-                ? 86
+                ? 56
                 : wide
                 ? _brandBannerHeight(constraints.maxWidth) + 12
                 : null,
@@ -3457,15 +3579,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     final available = constraints.maxWidth;
                     final showName = available >= 110;
                     final logoWidth = showName
-                        ? (available - 52).clamp(64.0, 126.0).toDouble()
-                        : available.clamp(0.0, 126.0).toDouble();
+                        ? (available - 52).clamp(56.0, 96.0).toDouble()
+                        : available.clamp(0.0, 96.0).toDouble();
                     return Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         _brandLogo(
                           width: logoWidth,
                           height: (logoWidth * 46 / 126)
-                              .clamp(24.0, 46.0)
+                              .clamp(20.0, 35.0)
                               .toDouble(),
                         ),
                         if (showName) ...[
@@ -3605,18 +3727,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _brandTitle() => _brandLogo(width: 145, height: 52);
+  Widget _brandTitle() => _brandLogo(width: 104, height: 38);
 
   /// Larger, balanced brand treatment for Android TV and the Android emulator.
   /// Uses the full title area without obscuring the first row of posters.
   Widget _compactBrandHeader({required double width}) {
     final theme = Theme.of(context);
     return SizedBox(
-      width: width.clamp(150.0, 460.0).toDouble(),
-      height: 72,
+      width: width.clamp(150.0, 360.0).toDouble(),
+      height: 48,
       child: Row(
         children: [
-          const DtvBrandMark(size: 50),
+          const DtvBrandMark(size: 32),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -3630,7 +3752,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: theme.colorScheme.onSurface,
-                    fontSize: 29,
+                    fontSize: 19,
                     height: 1,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 1.1,
@@ -3639,26 +3761,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 2),
                 Text(
                   '短劇・漫劇・AI 劇',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: theme.colorScheme.onSurfaceVariant,
-                    fontSize: 11.5,
+                    fontSize: 10,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.5,
                   ),
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 1),
                 const Text(
                   '熱門榜單・收藏追劇・隨選即播',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: Color(0xFF70CFFF),
-                    fontSize: 9.5,
+                    fontSize: 8.5,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.2,
                   ),
@@ -3678,7 +3800,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bannerWidth = (width - (width >= 1450 ? 600.0 : 530.0))
         .clamp(300.0, 980.0)
         .toDouble();
-    return (bannerWidth / (960 / 180)).clamp(100.0, 180.0).toDouble();
+    return (bannerWidth / (960 / 180)).clamp(56.0, 84.0).toDouble();
   }
 
   /// Width the AppBar action row occupies over the brand banner.
@@ -4203,9 +4325,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   : null,
               // Item 8 no-result actions; 改搜全部站源 is
               // offered only when an all-sources group exists.
-              onSearchAllSources: _sourceGroups.any(
-                    (group) => group.id == 'all',
-                  )
+              onSearchAllSources:
+                  _sourceGroups.any((group) => group.id == 'all')
                   ? _searchAllSources
                   : null,
               onClearSearch: _clearSearch,
@@ -4610,8 +4731,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       footer: footer,
       onExitLeft: _focusCurrentNavigation,
       padding: const EdgeInsets.fromLTRB(18, 2, 18, 18),
-      itemBuilder: (_, index, node, onFocus) =>
-          _catalogTile(items[index], focusNode: node, onFocus: onFocus),
+      itemBuilder: (_, index, node, onFocus) => _catalogTile(
+        items[index],
+        focusNode: node,
+        onFocus: () {
+          onFocus();
+          _scheduleDetailPreload(items[index]);
+        },
+      ),
     );
   }
 }

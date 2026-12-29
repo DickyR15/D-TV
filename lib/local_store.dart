@@ -762,6 +762,32 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
+  /// Item 4: batch enable/disable in one commit (source
+  /// management 全部開啟/全部關閉 over the filtered list).
+  /// Same authorization as [setSourceEnabled]: admin, and
+  /// restricted sources additionally need the advanced unlock.
+  Future<void> setSourcesEnabled(Map<String, bool> values) {
+    if (values.keys.any((source) => !SourceSite.isAvailable(source))) {
+      return Future.error(StateError('站源設定無效'));
+    }
+    final epoch = _epoch;
+    final sourceAccessEpoch = _sourceAccessEpoch;
+    final requested = Map<String, bool>.unmodifiable(values);
+    return _queue(() async {
+      _requireAdmin();
+      if (epoch != _epoch) throw StateError('目前使用者已變更，請重試');
+      if (requested.keys.any(SourceSite.isRestricted) &&
+          (!_advancedSourcesUnlocked ||
+              sourceAccessEpoch != _sourceAccessEpoch)) {
+        throw StateError('請先輸入管理員密碼解鎖進階站源');
+      }
+      final switches = {..._sourceSwitches, ...requested};
+      await _commit({'sourceSwitches': jsonEncode(switches)});
+      _sourceSwitches = switches;
+      _notify();
+    });
+  }
+
   /// Persists the complete order of currently available advanced sources.
   /// The setting is global (not tied to an individual local profile).
   Future<void> setAdvancedSourceOrder(List<String> sourceIds) {

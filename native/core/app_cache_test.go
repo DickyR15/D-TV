@@ -240,6 +240,9 @@ func TestNativeCatalogCacheFreshnessPagingAndRefresh(t *testing.T) {
 	if _, err := engine.nativeCatalog(context.Background(), nativeInput{Source: sourceHuangguoAI, Page: 2}); err != nil {
 		t.Fatal(err)
 	}
+	if err := engine.flushCatalogWrite(); err != nil {
+		t.Fatal(err)
+	}
 	engine = open()
 	cached := engine.nativeCached(sourceHuangguoAI)
 	if len(cached.Items) != 25 || cached.Page != 2 || cached.HasMore || !cached.Fresh {

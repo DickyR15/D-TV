@@ -26,7 +26,7 @@ class SourceManagementScreen extends StatefulWidget {
 
   final LocalStore store;
   final Future<void> Function(String sourceId, bool enabled)?
-      updateSourceEnabled;
+  updateSourceEnabled;
 
   @override
   State<SourceManagementScreen> createState() => _SourceManagementScreenState();
@@ -83,7 +83,9 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
   }
 
   FocusNode _generalSourceFocus(String sourceId) {
-    if (sourceId == SourceSite.primaryValues.first.id)
+    // The first visible general source (user order) owns the
+    // initial-focus node, not the registry's first entry.
+    if (sourceId == _visibleGeneralSources.firstOrNull?.id)
       return _firstGeneralFocus;
     return _generalFocusNodes.putIfAbsent(sourceId, () {
       final node = FocusNode(debugLabel: 'source-general-$sourceId');
@@ -98,10 +100,10 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
     if (_initialFocusScheduled || !AppLayout.isTelevision(context)) return;
     _initialFocusScheduled = true;
     if (widget.store.locked || !widget.store.profile.admin) return;
-    final firstAdvanced = widget.store.advancedSourceOrder
-        .where(SourceSite.isAvailable)
-        .firstOrNull;
-    final target = firstAdvanced == null
+    // Android TV default focus is the topmost first source
+    // (Chen 2026-12-28), never the password gate below the
+    // general list; the gate is reached by scrolling down.
+    final target = _visibleGeneralSources.isNotEmpty
         ? _firstGeneralFocus
         : widget.store.administratorPasswordConfigured
         ? _passwordFocus
@@ -212,6 +214,117 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         });
       }
     }
+  }
+
+  /// Item 4 batch toggle over the whole section list,
+  /// one store commit; optimistic thumbs like [_toggle].
+  Future<void> _batchToggle(List<SourceSite> sources, bool enabled) async {
+    if (_busy || sources.isEmpty) return;
+    setState(() {
+      for (final source in sources) {
+        _pendingSwitchValues[source.id] = enabled;
+        _busySourceIds.add(source.id);
+      }
+      _error = null;
+    });
+    try {
+      await widget.store.setSourcesEnabled({
+        for (final source in sources) source.id: enabled,
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() => _error = sourceManagementErrorMessage(error));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          for (final source in sources) {
+            _pendingSwitchValues.remove(source.id);
+            _busySourceIds.remove(source.id);
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _restoreDefaultOrder({required bool advanced}) async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('恢復預設排序？'),
+        content: Text(
+          advanced
+              ? '進階站源會回到預設排序（數字→小寫英文→大寫英文→繁中），開關狀態不變。'
+              : '一般站源會回到預設排序（數字→小寫英文→大寫英文→繁中），開關狀態不變。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            autofocus: AppLayout.isTelevision(context),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('恢復'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    if (advanced) {
+      final available = SourceSite.restrictedValues.where(
+        (site) => SourceSite.isAvailable(site.id),
+      );
+      await _saveAdvancedOrder([
+        for (final site in sortedByDefaultSourceOrder(available)) site.id,
+      ]);
+    } else {
+      final available = SourceSite.primaryValues.where(
+        (site) => SourceSite.isAvailable(site.id),
+      );
+      await _saveGeneralOrder([
+        for (final site in sortedByDefaultSourceOrder(available)) site.id,
+      ]);
+    }
+  }
+
+  Widget _sectionActions(List<SourceSite> sources, {required bool advanced}) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        TextButton.icon(
+          key: ValueKey(
+            advanced ? 'advanced-enable-all' : 'general-enable-all',
+          ),
+          onPressed: _busy || sources.isEmpty
+              ? null
+              : () => _batchToggle(sources, true),
+          icon: const Icon(Icons.done_all_rounded),
+          label: const Text('全部開啟'),
+        ),
+        TextButton.icon(
+          key: ValueKey(
+            advanced ? 'advanced-disable-all' : 'general-disable-all',
+          ),
+          onPressed: _busy || sources.isEmpty
+              ? null
+              : () => _batchToggle(sources, false),
+          icon: const Icon(Icons.block_rounded),
+          label: const Text('全部關閉'),
+        ),
+        TextButton.icon(
+          key: ValueKey(
+            advanced ? 'advanced-restore-order' : 'general-restore-order',
+          ),
+          onPressed: _busy || _ordering
+              ? null
+              : () => _restoreDefaultOrder(advanced: advanced),
+          icon: const Icon(Icons.restart_alt_rounded),
+          label: const Text('恢復預設排序'),
+        ),
+      ],
+    );
   }
 
   List<String> get _visibleAdvancedSourceIds =>
@@ -578,32 +691,32 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         canRequestFocus: false,
         onKeyEvent: (node, event) => _generalSourceKey(source, index, event),
         child: AnimatedContainer(
-    duration: const Duration(milliseconds: 140),
-    margin: const EdgeInsets.symmetric(vertical: 2),
-    padding: const EdgeInsets.symmetric(horizontal: 6),
-    decoration: BoxDecoration(
-      color: focusNode?.hasFocus == true
-          ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.08)
-          : null,
-      border: focusNode?.hasFocus == true
+          duration: const Duration(milliseconds: 140),
+          margin: const EdgeInsets.symmetric(vertical: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          decoration: BoxDecoration(
+            color: focusNode?.hasFocus == true
+                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.08)
+                : null,
+            border: focusNode?.hasFocus == true
                 ? Border.all(
                     color: Theme.of(context).colorScheme.primary,
                     width: 1.8,
                   )
-          : null,
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: SwitchListTile(
-      key: ValueKey('source-switch-${source.id}'),
-      focusNode: focusNode,
-      contentPadding: EdgeInsets.zero,
-      title: Text(uiTraditional(source.name)),
-      value: _switchValue(source),
-        onChanged: _busy ? null : (value) => _toggle(source, value),
-        subtitle: selectedForReorder
-            ? const Text('已選取排序：使用遙控器方向鍵移動，按確認完成')
-            : Text(_sourceDescription(source)),
-      ),
+                : null,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: SwitchListTile(
+            key: ValueKey('source-switch-${source.id}'),
+            focusNode: focusNode,
+            contentPadding: EdgeInsets.zero,
+            title: Text(uiTraditional(source.name)),
+            value: _switchValue(source),
+            onChanged: _busy ? null : (value) => _toggle(source, value),
+            subtitle: selectedForReorder
+                ? const Text('已選取排序：使用遙控器方向鍵移動，按確認完成')
+                : Text(_sourceDescription(source)),
+          ),
         ),
       ),
     );
@@ -642,7 +755,6 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
               OutlinedButton.icon(
                 key: const ValueKey('configure-admin-source-password'),
                 focusNode: _setupPasswordFocus,
-                autofocus: AppLayout.isTelevision(context),
                 onPressed: _busy ? null : _setupPassword,
                 icon: const Icon(Icons.admin_panel_settings_outlined),
                 label: const Text('設定管理員密碼'),
@@ -657,51 +769,50 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         padding: const EdgeInsets.all(16),
         child: FocusTraversalGroup(
           child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('管理功能已上鎖'),
-            const SizedBox(height: 6),
-            const Text('請輸入管理員密碼以繼續。'),
-            const SizedBox(height: 12),
-            FocusTraversalOrder(
-              order: const NumericFocusOrder(1),
-              child: Shortcuts(
-                shortcuts: <ShortcutActivator, Intent>{
-                  SingleActivator(LogicalKeyboardKey.arrowDown):
-                      const NextFocusIntent(),
-                  SingleActivator(LogicalKeyboardKey.arrowUp):
-                      const PreviousFocusIntent(),
-                },
-                child: TextField(
-                  key: const ValueKey('advanced-source-password'),
-                  controller: _password,
-                  focusNode: _passwordFocus,
-                  autofocus: AppLayout.isTelevision(context),
-                  enabled: !_busy,
-                  obscureText: true,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _unlock(),
-                  decoration: const InputDecoration(
-                    labelText: '管理員密碼',
-                    border: OutlineInputBorder(),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('管理功能已上鎖'),
+              const SizedBox(height: 6),
+              const Text('請輸入管理員密碼以繼續。'),
+              const SizedBox(height: 12),
+              FocusTraversalOrder(
+                order: const NumericFocusOrder(1),
+                child: Shortcuts(
+                  shortcuts: <ShortcutActivator, Intent>{
+                    SingleActivator(LogicalKeyboardKey.arrowDown):
+                        const NextFocusIntent(),
+                    SingleActivator(LogicalKeyboardKey.arrowUp):
+                        const PreviousFocusIntent(),
+                  },
+                  child: TextField(
+                    key: const ValueKey('advanced-source-password'),
+                    controller: _password,
+                    focusNode: _passwordFocus,
+                    enabled: !_busy,
+                    obscureText: true,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _unlock(),
+                    decoration: const InputDecoration(
+                      labelText: '管理員密碼',
+                      border: OutlineInputBorder(),
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
-            FocusTraversalOrder(
-              order: const NumericFocusOrder(2),
-              child: FilledButton.icon(
-                key: const ValueKey('unlock-advanced-sources'),
-                focusNode: _unlockButtonFocus,
-                onPressed: _busy ? null : _unlock,
-                icon: const Icon(Icons.lock_open_rounded),
-                label: Text(_busy ? '正在驗證…' : '解鎖'),
+              const SizedBox(height: 12),
+              FocusTraversalOrder(
+                order: const NumericFocusOrder(2),
+                child: FilledButton.icon(
+                  key: const ValueKey('unlock-advanced-sources'),
+                  focusNode: _unlockButtonFocus,
+                  onPressed: _busy ? null : _unlock,
+                  icon: const Icon(Icons.lock_open_rounded),
+                  label: Text(_busy ? '正在驗證…' : '解鎖'),
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
       ),
     );
@@ -717,6 +828,8 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
         final unlocked = _unlocked && widget.store.advancedSourcesUnlocked;
         final advancedOrder = unlocked ? _visibleAdvancedSourceIds : <String>[];
         final advanced = [for (final id in advancedOrder) SourceSite.byId(id)];
+        final generalEnabled = general.where(_switchValue).length;
+        final advancedEnabled = advanced.where(_switchValue).length;
         final hasAdvancedSources = SourceSite.restrictedValues.any(
           (source) => SourceSite.isAvailable(source.id),
         );
@@ -728,8 +841,12 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
           ] else ...[
             Text('一般站源', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 4),
+            Text('已啟用 $generalEnabled/${general.length} 個一般站源'),
+            const SizedBox(height: 8),
+            _sectionActions(general, advanced: false),
+            const SizedBox(height: 4),
             Text(
-              '預設開啟 ${general.length} 個一般站源：${generalNames}。關閉站源只會將其隱藏，不會刪除收藏及觀看紀錄。',
+              '預設開啟 ${general.length} 個一般站源：$generalNames。關閉站源只會將其隱藏，不會刪除收藏及觀看紀錄。',
             ),
             const SizedBox(height: 8),
             Text(
@@ -757,6 +874,9 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
               const Divider(height: 28),
               if (unlocked) ...[
                 Text('進階站源', style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 4),
+                Text('已啟用 $advancedEnabled/${advanced.length} 個進階站源'),
+                _sectionActions(advanced, advanced: true),
                 const SizedBox(height: 4),
                 Text(
                   AppLayout.isTelevision(context)
@@ -830,8 +950,7 @@ class _SourceManagementScreenState extends State<SourceManagementScreen> {
                                 ),
                               ),
                             ),
-                        itemBuilder: (context, index) =>
-                            _advancedSourceTile(advanced[index], index: index),
+                        itemBuilder: (context, index) => _advancedSourceTile(advanced[index], index: index),
                       ),
                     ),
                   if (isAdmin && unlocked)

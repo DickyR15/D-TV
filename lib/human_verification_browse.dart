@@ -14364,6 +14364,12 @@ class _HumanVerificationCatalogViewState
   // can never complete a slider. Scoped to huaduys; every other
   // verification source keeps the single-OK click exactly.
   bool _pointerGrabbed = false;
+  // Manual mouse-mode fallback (Chen 2026-12-28): auto-detect
+  // covers the revealed verification page; if a checkbox page
+  // is not detected, the TV user can turn the pointer on from
+  // the status row. Back exits mouse mode.
+  bool _mouseModeManual = false;
+  bool _mouseModeDismissed = false;
   bool _grabMoved = false;
   int _grabStreak = 0;
   LogicalKeyboardKey? _grabDirection;
@@ -14399,8 +14405,7 @@ class _HumanVerificationCatalogViewState
   /// Active 排序與篩選 conditions for the marker badge.
   int get _activeFilterCount => switch (widget.sourceId) {
     'ppnix' =>
-      _ppnixSelection[_selectedCategory == '電視劇' ? 'tv' : 'movie']!
-          .activeCount,
+      _ppnixSelection[_selectedCategory == '電視劇' ? 'tv' : 'movie']!.activeCount,
     'xo' => _xoPanelPick == null ? 0 : 1,
     _ => _panelPick == null ? 0 : 1,
   };
@@ -14899,8 +14904,10 @@ class _HumanVerificationCatalogViewState
   /// can tick the Cloudflare checkbox with the remote alone. Active
   /// only while the WebView itself is what the user must operate;
   /// once the catalog grid shows, D-pad belongs to the grid again.
-  bool get _pointerActive =>
+  bool get _pointerAutoActive =>
       _showWebView || (!_verified && _pageLoaded && !_resolving);
+  bool get _pointerActive =>
+      _mouseModeManual || (_pointerAutoActive && !_mouseModeDismissed);
 
   Future<void> _clickAtPointer(Size size) async {
     final x = (_pointer.dx * size.width).round();
@@ -15010,6 +15017,17 @@ class _HumanVerificationCatalogViewState
     }
     final key = event.logicalKey;
     final dragSource = widget.sourceId == 'huaduys';
+    if (!_pointerGrabbed &&
+        (key == LogicalKeyboardKey.escape ||
+            key == LogicalKeyboardKey.goBack)) {
+      // Back exits mouse mode (manual or auto-detected); the
+      // status-row toggle can turn it back on.
+      setState(() {
+        _mouseModeManual = false;
+        _mouseModeDismissed = true;
+      });
+      return KeyEventResult.handled;
+    }
     // Back/Escape cancels a grab without releasing over the
     // puzzle (the slider resets), instead of leaving the page
     // mid-drag.
@@ -16539,10 +16557,7 @@ class _HumanVerificationCatalogViewState
           _searchQuery = '';
         });
         unawaited(
-          _navigateAndExtract(
-            _selectedListingUrl(),
-            '載入$_selectedCategory…',
-          ),
+          _navigateAndExtract(_selectedListingUrl(), '載入$_selectedCategory…'),
         );
         return;
       }
@@ -16755,14 +16770,11 @@ class _HumanVerificationCatalogViewState
                     child: Row(
                       children: [
                         TextButton.icon(
-                          key: const ValueKey(
-                            'verification-clear-all-filters',
-                          ),
+                          key: const ValueKey('verification-clear-all-filters'),
                           onPressed: draft.isEmpty
                               ? null
                               : () => setSheetState(
-                                  () =>
-                                      draft = const PpnixFilterSelection(),
+                                  () => draft = const PpnixFilterSelection(),
                                 ),
                           icon: const Icon(
                             Icons.filter_alt_off_rounded,
@@ -20746,6 +20758,7 @@ class _HumanVerificationCatalogViewState
             // 黃果 playback on the streamless /series/ page).
             repository: detailRepository ?? widget.repository,
             store: widget.store,
+            onSearchActor: widget.onSearchAllSources,
           ),
         ),
       );
@@ -21753,7 +21766,7 @@ class _HumanVerificationCatalogViewState
                 Expanded(
                   child: Text(
                     AppLayout.isTelevision(context) && _pointerActive
-                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳') : '電視操作：方向鍵移動指標，OK 點選驗證框'}'
+                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳') : '電視操作：方向鍵移動指標，OK 點選驗證框（返回鍵離開滑鼠模式）'}'
                         : _status,
                   ),
                 ),
@@ -21761,6 +21774,16 @@ class _HumanVerificationCatalogViewState
                 // action (Chen 2026-12-21: page loaded,
                 // 讀不到作品，無法跳過）: reload is always offered
                 // while entry is pending, not only after failure.
+                if (AppLayout.isTelevision(context) && _pageLoaded)
+                  TextButton.icon(
+                    key: const ValueKey('verification-mouse-mode-toggle'),
+                    onPressed: () => setState(() {
+                      _mouseModeManual = !_pointerActive;
+                      _mouseModeDismissed = !_mouseModeManual;
+                    }),
+                    icon: const Icon(Icons.mouse_rounded, size: 18),
+                    label: Text(_pointerActive ? '滑鼠模式：開' : '滑鼠模式'),
+                  ),
                 if (!_verified && !_catalogEntryFailed && _pageLoaded)
                   TextButton(
                     key: const ValueKey('verification-entry-reload'),
@@ -21887,6 +21910,13 @@ class _HumanVerificationCatalogViewState
               final size = Size(constraints.maxWidth, constraints.maxHeight);
               final pointerActive =
                   AppLayout.isTelevision(context) && _pointerActive;
+              if (pointerActive && !_pointerFocus.hasFocus) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && _pointerActive) {
+                    _pointerFocus.requestFocus();
+                  }
+                });
+              }
               return Focus(
                 focusNode: _pointerFocus,
                 autofocus: pointerActive,

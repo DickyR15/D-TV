@@ -6,6 +6,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 
 import 'ui_localization.dart';
+
 import 'package:flutter/services.dart';
 
 import 'core_bridge.dart';
@@ -22,9 +23,8 @@ Future<void> saveUserChange(
     await action();
   } catch (_) {
     if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('無法儲存，請檢查儲存空間與權限後再試一次。')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('無法儲存，請檢查儲存空間與權限後再試一次。')));
     }
   }
 }
@@ -211,7 +211,17 @@ class DramaCover extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          placeholder,
+          // Loading never shows the title artwork (Chen
+          // 2026-12-28): neutral surface underneath, title
+          // card only for proven no-poster works or a final
+          // failure painted by CachedCoverImage above.
+          if (knownNoPoster)
+            placeholder
+          else
+            const ColoredBox(
+              key: ValueKey<String>('drama-cover-loading'),
+              color: Color(0xFF1B2430),
+            ),
           if (!imagesDisabled && !knownNoPoster && drama.stableId.isNotEmpty)
             CachedCoverImage(
               key: ValueKey('${drama.stableId}\u0000${drama.cover}'),
@@ -889,10 +899,22 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         _autoRetryTimer == null &&
         (_autoRetries >= 2 || !_autoRetryable(error));
     final colors = Theme.of(context).colorScheme;
+    // While an automatic/metadata retry is still pending the
+    // poster is still loading: neutral surface, no title
+    // artwork (Chen 2026-12-28). Title card is the final
+    // state only (confirmed no-poster, or retries exhausted
+    // with the manual retry button).
+    final settled = noPoster || _noPoster || showRetryButton;
     return Stack(
       fit: StackFit.expand,
       children: [
-        widget.placeholder,
+        if (settled)
+          widget.placeholder
+        else
+          const ColoredBox(
+            key: ValueKey<String>('drama-cover-loading'),
+            color: Color(0xFF1B2430),
+          ),
         if (showRetryButton)
           Positioned(
             right: 4,
@@ -943,6 +965,34 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     );
   }
 
+  /// Decode at the displayed size (1.0.15 item 7): bucketed
+  /// to 80px steps so similar card sizes share one decoded
+  /// thumbnail in the image cache instead of every card
+  /// decoding the fixed 440px (or original) bitmap.
+  Widget _posterImage(
+    String path, {
+    required Widget Function(BuildContext, Object, StackTrace?) errorBuilder,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final displayWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 220.0;
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final target = (displayWidth * dpr).clamp(160.0, 720.0);
+        final bucket = (target / 80).ceil() * 80;
+        return Image.file(
+          File(path),
+          fit: BoxFit.cover,
+          cacheWidth: bucket,
+          gaplessPlayback: true,
+          excludeFromSemantics: true,
+          errorBuilder: errorBuilder,
+        );
+      },
+    );
+  }
+
   Widget _lastCoverOrPlaceholder() {
     final last = _lastCoverPaths[_lastCoverKey];
     if (last == null) {
@@ -956,12 +1006,8 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       );
     }
     return _maybeBlur(
-      Image.file(
-        File(last),
-        fit: BoxFit.cover,
-        cacheWidth: 440,
-        gaplessPlayback: true,
-        excludeFromSemantics: true,
+      _posterImage(
+        last,
         errorBuilder: (_, error, stack) => const ColoredBox(
           key: ValueKey<String>('drama-cover-loading'),
           color: Color(0xFF1B2430),
@@ -975,17 +1021,14 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
       // A session no-poster verdict (see _request) paints the
       // title artwork immediately; a first load still paints
       // the neutral surface so normal posters never flash it.
-      ? (_coverFailed ? widget.placeholder : _lastCoverOrPlaceholder())
+      ? (_noPoster ? widget.placeholder : _lastCoverOrPlaceholder())
       : FutureBuilder<String>(
           future: _file,
           builder: (context, snapshot) {
             if (snapshot.connectionState != ConnectionState.done) {
-              // A retry after a failure holds the title artwork
-              // until the poster lands, instead of flashing
-              // title -> loading surface -> title.
-              return _coverFailed
-                  ? widget.placeholder
-                  : _lastCoverOrPlaceholder();
+              // A retry is still loading: neutral surface,
+              // never the title artwork (Chen 2026-12-28).
+              return _noPoster ? widget.placeholder : _lastCoverOrPlaceholder();
             }
             if (snapshot.hasError || !snapshot.hasData) {
               return _failed(null, snapshot.error);
@@ -1006,12 +1049,8 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
               _lastCoverPaths.remove(_lastCoverPaths.keys.first);
             }
             return _maybeBlur(
-              Image.file(
-                File(path),
-                fit: BoxFit.cover,
-                cacheWidth: 440,
-                gaplessPlayback: true,
-                excludeFromSemantics: true,
+              _posterImage(
+                path,
                 errorBuilder: (_, error, stack) => _failed(path),
               ),
             );
@@ -1053,15 +1092,13 @@ class DramaTile extends StatelessWidget {
   final EdgeInsets remotePadding;
 
   static double titleHeight(BuildContext context) =>
-      MediaQuery.textScalerOf(
-        context,
-      ).scale(AppLayout.isTelevision(context) ? 17 : 14) *
+      MediaQuery.textScalerOf(context)
+          .scale(AppLayout.isTelevision(context) ? 17 : 14) *
       2.6;
 
   static double subtitleHeight(BuildContext context) =>
-      MediaQuery.textScalerOf(
-        context,
-      ).scale(AppLayout.isTelevision(context) ? 14 : 12) *
+      MediaQuery.textScalerOf(context)
+          .scale(AppLayout.isTelevision(context) ? 14 : 12) *
       1.3;
 
   static double extentFor(BuildContext context, double width) =>

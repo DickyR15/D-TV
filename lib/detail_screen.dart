@@ -72,16 +72,28 @@ class DetailScreen extends StatefulWidget {
     required this.repository,
     required this.store,
     this.resumeOnOpen = false,
+    this.onSearchActor,
   });
   final Drama drama;
   final AppRepository repository;
   final LocalStore store;
   final bool resumeOnOpen;
+
+  /// Item 2: tapping a cast member leaves detail and searches
+  /// the actor name across all sources on the home catalog.
+  final ValueChanged<String>? onSearchActor;
   @override
   State<DetailScreen> createState() => _DetailScreenState();
 }
 
 class _DetailScreenState extends State<DetailScreen> {
+  void _searchActor(String name) {
+    final callback = widget.onSearchActor;
+    if (callback == null) return;
+    Navigator.of(context).pop();
+    callback(name);
+  }
+
   DramaDetail? _detail;
   late Drama _activeDrama;
   late final PlaybackPreloader _detailPreloader;
@@ -125,9 +137,7 @@ class _DetailScreenState extends State<DetailScreen> {
   /// load seasons in the background after the detail is shown;
   /// official season relations （紅果 etc.) stay concurrent.
   bool _seasonsAfterDetail(String source) =>
-      source == 'ppnix' ||
-      source == 'gimyai' ||
-      source == 'maple';
+      source == 'ppnix' || source == 'gimyai' || source == 'maple';
 
   /// Whether a season-lookup failure is worth showing. A movie or
   /// single-episode work without a season marker has no seasons to
@@ -1066,6 +1076,9 @@ class _DetailScreenState extends State<DetailScreen> {
                                   : TmdbCastRow(
                                       cast: _cast,
                                       source: _castSource,
+                                      onActorTap: widget.onSearchActor == null
+                                          ? null
+                                          : _searchActor,
                                     ),
                               _seriesSelector(drama),
                               if (_loading ||
@@ -1084,9 +1097,8 @@ class _DetailScreenState extends State<DetailScreen> {
                                     reversedOrder: reversedOrder,
                                     onToggleOrder: movieOptions
                                         ? null
-                                        : () => unawaited(
-                                            _toggleEpisodeOrder(),
-                                          ),
+                                        : () =>
+                                              unawaited(_toggleEpisodeOrder()),
                                     onSelected: (index) => _play(
                                       episodeOriginalIndex(
                                         index,
@@ -1136,7 +1148,13 @@ class _DetailScreenState extends State<DetailScreen> {
                       SliverToBoxAdapter(
                         child: _cast.isEmpty && _castLoading
                             ? const TmdbCastSkeleton()
-                            : TmdbCastRow(cast: _cast, source: _castSource),
+                            : TmdbCastRow(
+                                cast: _cast,
+                                source: _castSource,
+                                onActorTap: widget.onSearchActor == null
+                                    ? null
+                                    : _searchActor,
+                              ),
                       ),
                       if (_loading)
                         SliverFillRemaining(
@@ -1206,8 +1224,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                 return RemoteEpisodeButton(
                                   key: ValueKey('episode-${episode.number}'),
                                   number: episode.number,
-                                  displayLabel:
-                                      episodeLabels[start + index],
+                                  displayLabel: episodeLabels[start + index],
                                   fullLabel: episodeFullLabel(episode),
                                   vip: episode.vip,
                                   current:

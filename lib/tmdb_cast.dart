@@ -100,12 +100,19 @@ const siteAttributionNotice = '演員資料來源：站方。';
 /// Horizontal main-cast row for the detail page, modelled on the Hope
 /// detail layout: circular avatar (photo or surname initial), actor
 /// name, and character underneath. Items are focusable so a TV remote
-/// can scroll the row; activating one does nothing.
+/// can scroll the row; activating one searches the actor across
+/// all sources when [onActorTap] is wired (item 2).
 class TmdbCastRow extends StatelessWidget {
-  const TmdbCastRow({super.key, required this.cast, this.source = 'tmdb'});
+  const TmdbCastRow({
+    super.key,
+    required this.cast,
+    this.source = 'tmdb',
+    this.onActorTap,
+  });
 
   final List<TmdbCastMember> cast;
   final String source;
+  final ValueChanged<String>? onActorTap;
 
   @override
   Widget build(BuildContext context) {
@@ -122,8 +129,9 @@ class TmdbCastRow extends StatelessWidget {
             children: [
               Text(
                 '主演陣容',
-                style: Theme.of(context).textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700),
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(width: 8),
               Text(
@@ -139,7 +147,8 @@ class TmdbCastRow extends StatelessWidget {
               scrollDirection: Axis.horizontal,
               itemCount: cast.length,
               separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (context, index) => _CastItem(member: cast[index]),
+              itemBuilder: (context, index) =>
+                  _CastItem(member: cast[index], onActorTap: onActorTap),
             ),
           ),
           const SizedBox(height: 2),
@@ -158,9 +167,10 @@ class TmdbCastRow extends StatelessWidget {
 }
 
 class _CastItem extends StatelessWidget {
-  const _CastItem({required this.member});
+  const _CastItem({required this.member, this.onActorTap});
 
   final TmdbCastMember member;
+  final ValueChanged<String>? onActorTap;
 
   @override
   Widget build(BuildContext context) {
@@ -172,7 +182,9 @@ class _CastItem extends StatelessWidget {
       label: character.isEmpty ? name : '$name，飾 $character',
       radius: 16,
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      onPressed: () {},
+      // Search with the original (site-side) name, not the
+      // Traditional display form.
+      onPressed: onActorTap == null ? () {} : () => onActorTap!(member.name),
       child: SizedBox(
         width: 76,
         child: Column(
@@ -228,6 +240,8 @@ class _CastAvatar extends StatelessWidget {
         member.profileUrl,
         width: 56,
         height: 56,
+        cacheWidth: 168,
+        cacheHeight: 168,
         fit: BoxFit.cover,
         // A failed avatar download degrades to the initial circle; it
         // must never break the detail page.
@@ -325,8 +339,9 @@ class TmdbCastSkeleton extends StatelessWidget {
         children: [
           Text(
             '主演陣容',
-            style: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 10),
           SizedBox(

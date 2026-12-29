@@ -109,16 +109,16 @@ type Downloader struct {
 func defaultConfig() Config { return Config{MaxPagesPerSort: 50, PageSize: 30, Retries: 2} }
 
 type nativeDrama struct {
-	MetadataSchema        int      `json:"metadataSchema"`
-	ID                    string   `json:"id"`
-	Source                string   `json:"source"`
-	SourceID              string   `json:"sourceId"`
-	SeriesGroupID         string   `json:"seriesGroupId,omitempty"`
-	SeriesSeasonNumber    int      `json:"seriesSeasonNumber,omitempty"`
-	SeriesSeasonUnit      string   `json:"seriesSeasonUnit,omitempty"`
-	DoubanID              string   `json:"doubanId,omitempty"`
-	IMDbID                string   `json:"imdbId,omitempty"`
-	Title                 string   `json:"title"`
+	MetadataSchema     int    `json:"metadataSchema"`
+	ID                 string `json:"id"`
+	Source             string `json:"source"`
+	SourceID           string `json:"sourceId"`
+	SeriesGroupID      string `json:"seriesGroupId,omitempty"`
+	SeriesSeasonNumber int    `json:"seriesSeasonNumber,omitempty"`
+	SeriesSeasonUnit   string `json:"seriesSeasonUnit,omitempty"`
+	DoubanID           string `json:"doubanId,omitempty"`
+	IMDbID             string `json:"imdbId,omitempty"`
+	Title              string `json:"title"`
 	// OriginalTitle keeps the site-side name when Title was
 	// corrected to the canonical work name (title_correction.go).
 	OriginalTitle         string   `json:"originalTitle,omitempty"`
@@ -249,6 +249,9 @@ type nativeEngine struct {
 	hongguoCatalog           *hongguoCatalogState
 	recommendations          map[string]nativeRecommendationState
 	catalogSaveError         error
+	catalogWriteTimer        *time.Timer
+	catalogWritePending      bool
+	catalogWriteProtected    map[string]bool
 	sourceSaveError          error
 	covers                   *nativeCoverCache
 	stream                   *nativeStreamServer
@@ -819,6 +822,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		// counts are absent, never fabricated.
 		return map[string]any{"counts": engine.downloader.catalogEpisodeCounts(
 			ctx, input.Source, input.EpisodeCountIDs)}, nil
+	case "flushCatalogCache":
+		return map[string]bool{"flushed": true}, engine.flushCatalogWrite()
 	case "catalog":
 		return engine.nativeCatalog(ctx, input)
 	case "cached":

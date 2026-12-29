@@ -396,13 +396,16 @@ class _AppBootstrapState extends State<AppBootstrap>
       });
     }
     try {
+      // Item 15 cold start: device discovery and theme accents
+      // start immediately, overlapping preferences/window/store
+      // loading instead of waiting behind them. Accents only
+      // tint the theme, so they never gate Home (a hung channel
+      // must not block startup); they apply when they land.
+      final deviceReady = _refreshDevice();
+      unawaited(deviceReady.catchError((Object _) {}));
+      unawaited(_refreshSystemAccentColors());
       final preferences = await SharedPreferences.getInstance();
       await _restoreDesktopWindowState(preferences);
-
-      // Start device/theme discovery alongside local profile loading. Neither
-      // operation needs to block the first locked-profile frame.
-      final deviceReady = _refreshDevice();
-      final accentsReady = AppDevice.systemAccentColors();
 
       // Load local profiles before initializing the playback core. A locked
       // Android TV can show its login screen immediately instead of waiting
@@ -427,15 +430,14 @@ class _AppBootstrapState extends State<AppBootstrap>
         });
       }
 
-      await deviceReady;
-      final accents = await accentsReady;
-      if (!mounted) return;
-      setState(() => systemAccentColors = accents);
-      unawaited(_logStartupRendering());
-
       // Home and playback remain gated until initialize() completes, while
       // ProfilesScreen remains usable during this background setup.
-      await repository.initialize();
+      // Device discovery (form factor / LAN kind) and native core
+      // init are independent: run them together, both settled
+      // before Home builds so TV never flashes phone layout.
+      await Future.wait([deviceReady, repository.initialize()]);
+      if (!mounted) return;
+      unawaited(_logStartupRendering());
       if (!mounted) return;
       unawaited(_clearRebuildableCachesAfterUpgrade(preferences));
 
