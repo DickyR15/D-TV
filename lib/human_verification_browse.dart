@@ -177,6 +177,19 @@ double verificationPointerSpeed(Duration held) {
   return speed > 0.95 ? 0.95 : speed;
 }
 
+/// Dedicated remote keys that toggle TV mouse mode from anywhere
+/// on the verification page (Chen 2026-12-29): while mouse mode
+/// is on every arrow moves the pointer, so the status-row switch
+/// itself can never be reached by sliding up. The remote's menu
+/// key (Android KEYCODE_MENU) and info key toggle it directly;
+/// back still exits, auto-detect still turns it on.
+bool verificationMouseToggleKey(LogicalKeyboardKey key) =>
+    key == LogicalKeyboardKey.contextMenu || key == LogicalKeyboardKey.info;
+
+/// Pointer parked at the top edge: one more Up hands focus to
+/// the status-row mouse-mode switch instead of moving further.
+bool verificationPointerAtTopEdge(double dy) => dy <= 0.02;
+
 class HumanVerificationCatalogView extends StatefulWidget {
   const HumanVerificationCatalogView({
     super.key,
@@ -14381,6 +14394,15 @@ class _HumanVerificationCatalogViewState
   // the status row. Back exits mouse mode.
   bool _mouseModeManual = false;
   bool _mouseModeDismissed = false;
+  // Focus intentionally parked on the status-row switch while
+  // mouse mode stays on (pointer slid to the top edge + Up):
+  // build must not steal focus back to the pointer until the
+  // user presses Down on the switch or toggles the mode.
+  bool _pointerFocusParked = false;
+  late final _mouseToggleFocus = FocusNode(
+    debugLabel: 'verification-mouse-mode-toggle',
+    onKeyEvent: (node, event) => _onMouseToggleKey(event),
+  );
   bool _grabMoved = false;
   int _grabStreak = 0;
   LogicalKeyboardKey? _grabDirection;
@@ -14645,6 +14667,7 @@ class _HumanVerificationCatalogViewState
     if (widget.sourceId == 'ppnix' || widget.sourceId == '5lxtv') {
       widget.repository.catalogUpdates.addListener(_provenCountChanged);
     }
+    HardwareKeyboard.instance.addHandler(_mouseModeHardwareKey);
     _gridScroll.addListener(() {
       if (!_gridScroll.hasClients || _loadingMore || _busy || !_hasMore) {
         return;
@@ -14894,7 +14917,9 @@ class _HumanVerificationCatalogViewState
     _loadTimer?.cancel();
     _verifyPoll?.cancel();
     _pointerMoveTimer?.cancel();
+    HardwareKeyboard.instance.removeHandler(_mouseModeHardwareKey);
     _pointerFocus.dispose();
+    _mouseToggleFocus.dispose();
     unawaited(_winUrlSub?.cancel() ?? Future<void>.value());
     unawaited(_winMessageSub?.cancel() ?? Future<void>.value());
     _gridScroll.dispose();
@@ -14927,6 +14952,54 @@ class _HumanVerificationCatalogViewState
       _showWebView || (!_verified && _pageLoaded && !_resolving);
   bool get _pointerActive =>
       _mouseModeManual || (_pointerAutoActive && !_mouseModeDismissed);
+
+  void _toggleMouseMode() {
+    _stopPointerMotion();
+    setState(() {
+      _mouseModeManual = !_pointerActive;
+      _mouseModeDismissed = !_mouseModeManual;
+      _pointerFocusParked = false;
+    });
+    // Land focus where the user now is: pointer when turning
+    // on, the switch itself when turning off.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_pointerActive) {
+        _pointerFocus.requestFocus();
+      } else {
+        _mouseToggleFocus.requestFocus();
+      }
+    });
+  }
+
+  /// Menu/info key toggles mouse mode even while the pointer
+  /// owns every arrow key; scoped to the unverified page (or
+  /// an already-active pointer) so the catalog grid keeps its
+  /// own menu behaviour.
+  bool _mouseModeHardwareKey(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        !verificationMouseToggleKey(event.logicalKey)) {
+      return false;
+    }
+    if (!mounted || !_pageLoaded) return false;
+    if (_verified && !_showWebView && !_pointerActive) return false;
+    if (!AppLayout.isTelevision(context)) return false;
+    _toggleMouseMode();
+    return true;
+  }
+
+  /// On the switch itself: Down returns to the pointer while
+  /// mouse mode is on; otherwise normal traversal applies.
+  KeyEventResult _onMouseToggleKey(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.arrowDown &&
+        _pointerActive) {
+      setState(() => _pointerFocusParked = false);
+      _pointerFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
 
   Future<void> _clickAtPointer(Size size) async {
     // Native touch first (Android TV): a JS-synthesized click lands
@@ -15132,6 +15205,7 @@ class _HumanVerificationCatalogViewState
       setState(() {
         _mouseModeManual = false;
         _mouseModeDismissed = true;
+        _pointerFocusParked = false;
       });
       return KeyEventResult.handled;
     }
@@ -15158,6 +15232,18 @@ class _HumanVerificationCatalogViewState
         key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.arrowDown;
     if (isArrow) {
+      // Sliding up past the top edge reaches the status-row
+      // switch (Chen 2026-12-29: 滑鼠模式開關滑不上去）: park
+      // focus there; Down on the switch returns to the pointer.
+      if (key == LogicalKeyboardKey.arrowUp &&
+          !_pointerGrabbed &&
+          _pageLoaded &&
+          verificationPointerAtTopEdge(_pointer.dy)) {
+        _stopPointerMotion();
+        setState(() => _pointerFocusParked = true);
+        _mouseToggleFocus.requestFocus();
+        return KeyEventResult.handled;
+      }
       // Continuous motion: the frame timer moves the pointer while
       // the direction is held (accelerating), instead of one coarse
       // step per key repeat.
@@ -21865,7 +21951,7 @@ class _HumanVerificationCatalogViewState
                 Expanded(
                   child: Text(
                     AppLayout.isTelevision(context) && _pointerActive
-                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳') : '電視操作：方向鍵移動指標，OK 點選驗證框（返回鍵離開滑鼠模式）'}'
+                        ? '$_status\n${widget.sourceId == 'huaduys' ? (_pointerGrabbed ? '電視操作：方向鍵拖曳對齊拼圖，放開時再按一次 OK（返回鍵取消）' : '電視操作：方向鍵移動指標，移到滑桿把手按 OK 抓取，再用方向鍵拖曳（選單鍵切換滑鼠模式）') : '電視操作：方向鍵移動指標，OK 點選驗證框（滑到頂端按上到開關，選單鍵切換，返回鍵離開）'}'
                         : _status,
                   ),
                 ),
@@ -21876,10 +21962,8 @@ class _HumanVerificationCatalogViewState
                 if (AppLayout.isTelevision(context) && _pageLoaded)
                   TextButton.icon(
                     key: const ValueKey('verification-mouse-mode-toggle'),
-                    onPressed: () => setState(() {
-                      _mouseModeManual = !_pointerActive;
-                      _mouseModeDismissed = !_mouseModeManual;
-                    }),
+                    focusNode: _mouseToggleFocus,
+                    onPressed: _toggleMouseMode,
                     icon: const Icon(Icons.mouse_rounded, size: 18),
                     label: Text(_pointerActive ? '滑鼠模式：開' : '滑鼠模式'),
                   ),
@@ -22009,16 +22093,25 @@ class _HumanVerificationCatalogViewState
               final size = Size(constraints.maxWidth, constraints.maxHeight);
               final pointerActive =
                   AppLayout.isTelevision(context) && _pointerActive;
-              if (pointerActive && !_pointerFocus.hasFocus) {
+              if (pointerActive &&
+                  !_pointerFocusParked &&
+                  !_pointerFocus.hasFocus) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && _pointerActive) {
+                  if (mounted && _pointerActive && !_pointerFocusParked) {
                     _pointerFocus.requestFocus();
+                  }
+                });
+              }
+              if (!pointerActive && _pointerFocusParked) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && !_pointerActive && _pointerFocusParked) {
+                    setState(() => _pointerFocusParked = false);
                   }
                 });
               }
               return Focus(
                 focusNode: _pointerFocus,
-                autofocus: pointerActive,
+                autofocus: pointerActive && !_pointerFocusParked,
                 canRequestFocus: pointerActive,
                 onKeyEvent: pointerActive
                     ? (node, event) => _onPointerKey(event, size)

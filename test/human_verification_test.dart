@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hgtv/app_build.dart';
 import 'package:hgtv/catalog_browser.dart';
@@ -39,6 +40,23 @@ void main() {
       expect(verificationDragStep(13), 0.008);
       expect(verificationDragStep(14), 0.016);
       expect(verificationDragStep(100), 0.016);
+    });
+
+    test('menu/info keys toggle mouse mode, top edge reaches switch', () {
+      // Chen 2026-12-29: in mouse mode every arrow moves the
+      // pointer, so the status-row switch was unreachable by
+      // sliding up. Menu/info toggle directly; Up at the top
+      // edge hands focus to the switch.
+      expect(
+        verificationMouseToggleKey(LogicalKeyboardKey.contextMenu),
+        isTrue,
+      );
+      expect(verificationMouseToggleKey(LogicalKeyboardKey.info), isTrue);
+      expect(verificationMouseToggleKey(LogicalKeyboardKey.arrowUp), isFalse);
+      expect(verificationMouseToggleKey(LogicalKeyboardKey.select), isFalse);
+      expect(verificationPointerAtTopEdge(0.01), isTrue);
+      expect(verificationPointerAtTopEdge(0.02), isTrue);
+      expect(verificationPointerAtTopEdge(0.45), isFalse);
     });
 
     test('free pointer speed starts slow and accelerates smoothly', () {
