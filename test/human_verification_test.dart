@@ -40,6 +40,15 @@ void main() {
       expect(verificationDragStep(14), 0.016);
       expect(verificationDragStep(100), 0.016);
     });
+
+    test('free pointer speed starts slow and accelerates smoothly', () {
+      expect(verificationPointerSpeed(Duration.zero), 0.16);
+      expect(
+        verificationPointerSpeed(const Duration(milliseconds: 500)),
+        greaterThan(verificationPointerSpeed(Duration.zero)),
+      );
+      expect(verificationPointerSpeed(const Duration(seconds: 5)), 0.95);
+    });
   });
 
   group('human verification registry', () {

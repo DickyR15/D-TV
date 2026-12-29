@@ -166,6 +166,17 @@ double verificationDragStep(int streak) {
   return 0.016;
 }
 
+/// Free-pointer speed (fraction of WebView width per second) while a
+/// D-pad direction is held: starts slow for precise aiming at a small
+/// checkbox, accelerates so crossing the screen stays quick. Driven
+/// by a frame timer, not per-key-repeat steps, so movement is smooth
+/// instead of grid-like (Chen 2026-12-29).
+double verificationPointerSpeed(Duration held) {
+  final seconds = held.inMilliseconds / 1000.0;
+  final speed = 0.16 + seconds * 0.85;
+  return speed > 0.95 ? 0.95 : speed;
+}
+
 class HumanVerificationCatalogView extends StatefulWidget {
   const HumanVerificationCatalogView({
     super.key,
@@ -14373,6 +14384,13 @@ class _HumanVerificationCatalogViewState
   bool _grabMoved = false;
   int _grabStreak = 0;
   LogicalKeyboardKey? _grabDirection;
+  // Smooth free-pointer motion: held directions + frame timer.
+  final Set<LogicalKeyboardKey> _pointerHeldKeys = {};
+  Timer? _pointerMoveTimer;
+  DateTime? _pointerHoldStarted;
+  DateTime? _pointerLastKeyAt;
+  Size _pointerAreaSize = Size.zero;
+  DateTime? _lastDragMoveAt;
   String _status = '正在載入驗證頁…';
   List<VerificationCard> _cards = const [];
   // Chip row: registry seed first; for Jable the site's own
@@ -14875,6 +14893,7 @@ class _HumanVerificationCatalogViewState
     }
     _loadTimer?.cancel();
     _verifyPoll?.cancel();
+    _pointerMoveTimer?.cancel();
     _pointerFocus.dispose();
     unawaited(_winUrlSub?.cancel() ?? Future<void>.value());
     unawaited(_winMessageSub?.cancel() ?? Future<void>.value());
@@ -14910,6 +14929,23 @@ class _HumanVerificationCatalogViewState
       _mouseModeManual || (_pointerAutoActive && !_mouseModeDismissed);
 
   Future<void> _clickAtPointer(Size size) async {
+    // Native touch first (Android TV): a JS-synthesized click lands
+    // on the cross-origin verification IFRAME element and never
+    // reaches the checkbox inside it, and untrusted events are
+    // ignored by the challenge. A real MotionEvent dispatched to
+    // the WebView at the pointer position ticks it like a finger.
+    if (Platform.isAndroid) {
+      try {
+        final tapped = await const MethodChannel('duanju/device')
+            .invokeMethod<bool>('dispatchWebViewTap', {
+              'x': _pointer.dx,
+              'y': _pointer.dy,
+            });
+        if (tapped == true) return;
+      } catch (_) {
+        // Fall through to the JS click below.
+      }
+    }
     final x = (_pointer.dx * size.width).round();
     final y = (_pointer.dy * size.height).round();
     try {
@@ -15011,7 +15047,77 @@ class _HumanVerificationCatalogViewState
     }
   }
 
+  void _stopPointerMotion() {
+    _pointerMoveTimer?.cancel();
+    _pointerMoveTimer = null;
+    _pointerHeldKeys.clear();
+    _pointerHoldStarted = null;
+  }
+
+  void _startPointerMotion(Size size) {
+    _pointerAreaSize = size;
+    _pointerHoldStarted ??= DateTime.now();
+    _pointerLastKeyAt = DateTime.now();
+    if (_pointerMoveTimer != null) return;
+    var lastTick = DateTime.now();
+    _pointerMoveTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      if (!mounted || _pointerHeldKeys.isEmpty) {
+        _stopPointerMotion();
+        return;
+      }
+      final now = DateTime.now();
+      // A remote that never sends KeyUp must not run away: repeats
+      // refresh this watchdog while the key is physically held.
+      if (_pointerLastKeyAt != null &&
+          now.difference(_pointerLastKeyAt!) >
+              const Duration(milliseconds: 1500)) {
+        _stopPointerMotion();
+        return;
+      }
+      final dt = now.difference(lastTick).inMilliseconds / 1000.0;
+      lastTick = now;
+      if (dt <= 0) return;
+      var dx = 0.0;
+      var dy = 0.0;
+      if (_pointerHeldKeys.contains(LogicalKeyboardKey.arrowLeft)) dx -= 1;
+      if (_pointerHeldKeys.contains(LogicalKeyboardKey.arrowRight)) dx += 1;
+      if (_pointerHeldKeys.contains(LogicalKeyboardKey.arrowUp)) dy -= 1;
+      if (_pointerHeldKeys.contains(LogicalKeyboardKey.arrowDown)) dy += 1;
+      if (dx == 0 && dy == 0) return;
+      final length = (dx * dx + dy * dy);
+      final norm = length > 1 ? 0.7071 : 1.0;
+      final held = _pointerHoldStarted == null
+          ? Duration.zero
+          : now.difference(_pointerHoldStarted!);
+      final speed = verificationPointerSpeed(held) * dt * norm;
+      final area = _pointerAreaSize;
+      final yScale = area.height > 0 ? area.width / area.height : 1.0;
+      setState(() {
+        _pointer = Offset(
+          (_pointer.dx + dx * speed).clamp(0.01, 0.99),
+          (_pointer.dy + dy * speed * yScale).clamp(0.01, 0.99),
+        );
+        if (_pointerGrabbed) _grabMoved = true;
+      });
+      if (_pointerGrabbed &&
+          widget.sourceId == 'huaduys' &&
+          (_lastDragMoveAt == null ||
+              now.difference(_lastDragMoveAt!) >
+                  const Duration(milliseconds: 48))) {
+        _lastDragMoveAt = now;
+        unawaited(_dragAtPointer(area, 'move'));
+      }
+    });
+  }
+
   KeyEventResult _onPointerKey(KeyEvent event, Size size) {
+    if (event is KeyUpEvent) {
+      if (_pointerHeldKeys.remove(event.logicalKey) &&
+          _pointerHeldKeys.isEmpty) {
+        _stopPointerMotion();
+      }
+      return KeyEventResult.ignored;
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
@@ -15022,6 +15128,7 @@ class _HumanVerificationCatalogViewState
             key == LogicalKeyboardKey.goBack)) {
       // Back exits mouse mode (manual or auto-detected); the
       // status-row toggle can turn it back on.
+      _stopPointerMotion();
       setState(() {
         _mouseModeManual = false;
         _mouseModeDismissed = true;
@@ -15051,23 +15158,15 @@ class _HumanVerificationCatalogViewState
         key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.arrowDown;
     if (isArrow) {
-      final grabbed = dragSource && _pointerGrabbed;
-      if (grabbed) {
-        _grabStreak = _grabDirection == key ? _grabStreak + 1 : 0;
-        _grabDirection = key;
+      // Continuous motion: the frame timer moves the pointer while
+      // the direction is held (accelerating), instead of one coarse
+      // step per key repeat.
+      _pointerAreaSize = size;
+      _pointerLastKeyAt = DateTime.now();
+      if (_pointerHeldKeys.add(key) && _pointerHeldKeys.length == 1) {
+        _pointerHoldStarted = DateTime.now();
       }
-      final step = grabbed ? verificationDragStep(_grabStreak) : 0.04;
-      final next = switch (key) {
-        LogicalKeyboardKey.arrowLeft => _pointer.translate(-step, 0),
-        LogicalKeyboardKey.arrowRight => _pointer.translate(step, 0),
-        LogicalKeyboardKey.arrowUp => _pointer.translate(0, -step),
-        _ => _pointer.translate(0, step),
-      };
-      setState(() {
-        _pointer = Offset(next.dx.clamp(0.01, 0.99), next.dy.clamp(0.01, 0.99));
-        if (grabbed) _grabMoved = true;
-      });
-      if (grabbed) unawaited(_dragAtPointer(size, 'move'));
+      _startPointerMotion(size);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.select ||

@@ -30,6 +30,10 @@ import android.net.wifi.WifiManager
 import android.net.Uri
 import android.util.Rational
 import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import android.view.WindowManager
 import android.provider.MediaStore
 import android.provider.Settings
@@ -606,6 +610,56 @@ open class MainActivity : FlutterActivity() {
         return derived.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
+    // TV mouse mode: dispatch a real touch tap into the visible
+    // WebView at a normalized position, so the user's own tick on a
+    // cross-origin verification checkbox actually lands (JS clicks
+    // stop at the iframe element). The user aims and confirms;
+    // nothing here solves the challenge.
+    private fun dispatchWebViewTap(fx: Double, fy: Double): Boolean {
+        val root = window?.decorView ?: return false
+        var best: WebView? = null
+        var bestArea = 0L
+        fun visit(view: View) {
+            if (view is WebView && view.visibility == View.VISIBLE &&
+                view.width > 0 && view.height > 0 && view.isShown
+            ) {
+                val area = view.width.toLong() * view.height.toLong()
+                if (area > bestArea) {
+                    bestArea = area
+                    best = view
+                }
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) visit(view.getChildAt(i))
+            }
+        }
+        visit(root)
+        val webView = best ?: return false
+        val x = (fx.coerceIn(0.0, 1.0) * webView.width).toFloat()
+        val y = (fy.coerceIn(0.0, 1.0) * webView.height).toFloat()
+        val downTime = SystemClock.uptimeMillis()
+        fun event(action: Int, time: Long): MotionEvent =
+            MotionEvent.obtain(downTime, time, action, x, y, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+        webView.requestFocus()
+        val hover = event(MotionEvent.ACTION_HOVER_MOVE, downTime)
+        webView.dispatchGenericMotionEvent(hover)
+        hover.recycle()
+        val down = event(MotionEvent.ACTION_DOWN, downTime)
+        val handled = webView.dispatchTouchEvent(down)
+        down.recycle()
+        webView.postDelayed({
+            val up = event(
+                MotionEvent.ACTION_UP,
+                SystemClock.uptimeMillis()
+            )
+            webView.dispatchTouchEvent(up)
+            up.recycle()
+        }, 90)
+        return handled
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         flutterEngine.platformViewsController.registry.registerViewFactory(
@@ -625,6 +679,15 @@ open class MainActivity : FlutterActivity() {
                 registerPictureInPictureReceiver()
                 channel.setMethodCallHandler { call, result ->
                     when (call.method) {
+                        "dispatchWebViewTap" -> {
+                            val fx = call.argument<Double>("x")
+                            val fy = call.argument<Double>("y")
+                            if (fx == null || fy == null) {
+                                result.success(false)
+                            } else {
+                                result.success(dispatchWebViewTap(fx, fy))
+                            }
+                        }
                         "acquireCastMulticastLock" -> {
                             runCatching {
                                 val wifi = getSystemService(Context.WIFI_SERVICE) as WifiManager

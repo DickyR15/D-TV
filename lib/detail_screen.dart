@@ -891,29 +891,28 @@ class _DetailScreenState extends State<DetailScreen> {
     // instead of starting a duplicate foreground resolve; otherwise stop
     // the speculative preload (every source, not only Hanxiaoquan) so it
     // cannot compete with the foreground player's own requests.
-    final preparedPlan = await _detailPreloader.takeWhenReady(
-      detail.drama,
-      episodes[index],
-      quality: widget.store.playbackPreferences.quality,
-    );
-    if (!mounted || _profileEpoch != widget.store.profileEpoch) {
-      if (preparedPlan != null && preparedPlan.session.isNotEmpty) {
-        unawaited(
-          widget.repository.release(preparedPlan.session).catchError((_) {}),
-        );
-      }
-      return;
-    }
-    if (preparedPlan == null) {
-      _detailPreloader.clear();
-    }
+    // Navigate immediately: joining the detail preload can take
+    // seconds, and waiting here made play feel unresponsive with
+    // no feedback (Chen 2026-12-29). The player screen shows its
+    // loading state while the join finishes inside it; a null
+    // join result falls back to the foreground resolve there.
+    final preparedPlanFuture = _detailPreloader
+        .takeWhenReady(
+          detail.drama,
+          episodes[index],
+          quality: widget.store.playbackPreferences.quality,
+        )
+        .then((plan) {
+          if (plan == null) _detailPreloader.clear();
+          return plan;
+        });
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PlayerScreen(
           detail: playDetail,
           initialIndex: index,
           initialPosition: position,
-          preparedPlan: preparedPlan,
+          preparedPlanFuture: preparedPlanFuture,
           repository: widget.repository,
           store: widget.store,
         ),
