@@ -5909,10 +5909,14 @@ List<(String, List<HumanVerificationCategory>)> verificationGitubeFilterGroups(
     ('12', '戰爭片'),
     ('24', '動畫電影'),
   ];
+  // 短劇 panel per Chen screenshot 2026-12-30: 類型 is only
+  // 短劇/AI短劇, no 地區 row, 年份 2027..2013, 排序 starts
+  // at 按更新 (no 全部).
+  final isShort = context == '短劇' || context == 'AI短劇';
   final types = switch (context) {
     '電影' => movieTypes,
-    '動漫' || '綜藝' || '短劇' || 'AI短劇' || '紀錄片' =>
-      const <(String, String)>[],
+    '短劇' || 'AI短劇' => const [('34', '短劇'), ('38', 'AI短劇')],
+    '動漫' || '綜藝' || '紀錄片' => const <(String, String)>[],
     _ => seriesTypes,
   };
   const areas = [
@@ -5940,29 +5944,30 @@ List<(String, List<HumanVerificationCategory>)> verificationGitubeFilterGroups(
           HumanVerificationCategory(name, filter(type: id)),
       ],
     ),
-    (
-      '地區',
-      [
-        HumanVerificationCategory('全部', filter()),
-        for (final area in areas)
-          HumanVerificationCategory(
-            area,
-            filter(area: Uri.encodeComponent(area)),
-          ),
-      ],
-    ),
+    if (!isShort)
+      (
+        '地區',
+        [
+          HumanVerificationCategory('全部', filter()),
+          for (final area in areas)
+            HumanVerificationCategory(
+              area,
+              filter(area: Uri.encodeComponent(area)),
+            ),
+        ],
+      ),
     (
       '年份',
       [
         HumanVerificationCategory('全部', filter()),
-        for (var year = currentYear + 1; year >= 2016; year--)
+        for (var year = currentYear + 1; year >= 2013; year--)
           HumanVerificationCategory('$year', filter(year: '$year')),
       ],
     ),
     (
       '排序',
       [
-        HumanVerificationCategory('全部', filter()),
+        if (!isShort) HumanVerificationCategory('全部', filter()),
         HumanVerificationCategory('按更新', filter(by: 'time')),
         HumanVerificationCategory('按上架', filter(by: 'time_add')),
         HumanVerificationCategory('週人氣', filter(by: 'hits_week')),
@@ -17940,8 +17945,15 @@ class _HumanVerificationCatalogViewState
                 attempt < 40);
         attempt++
       ) {
+        // First extraction runs at once (page load already
+        // completed); later polls 350ms. Jable keeps its
+        // device-verified 700ms grid exactly.
         await Future<void>.delayed(
-          Duration(milliseconds: widget.sourceId == 'getav' ? 350 : 700),
+          Duration(
+            milliseconds: widget.sourceId == 'jable'
+                ? 700
+                : (attempt == 0 ? 0 : 350),
+          ),
         );
         if (generation != _catalogNavGeneration) return;
         final data = await _extract(_extractCardsJs);

@@ -96,6 +96,16 @@ void main() {
         'https://gitube.tv/filter/2--time---------.html',
       );
     });
+
+    test('short drama panel matches site screenshot', () {
+      final groups = verificationGitubeFilterGroups('短劇');
+      expect(groups.map((g) => g.$1), ['類型', '年份', '排序']);
+      expect(groups[0].$2.map((c) => c.name), ['全部', '短劇', 'AI短劇']);
+      expect(groups[1].$2.first.name, '全部');
+      expect(groups[1].$2[1].name, '2027');
+      expect(groups[1].$2.last.name, '2013');
+      expect(groups[2].$2.map((c) => c.name), ['按更新', '按上架', '週人氣', '總人氣']);
+    });
   });
 
   group('getav wait bounds (speed)', () {
