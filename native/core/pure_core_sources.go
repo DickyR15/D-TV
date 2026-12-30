@@ -60,7 +60,7 @@ var nunuyyPresetScript string
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
 const kkysPresetSHA256 = "d8cef2584911d831b585f27f206133f761f4141b7f522cc958b941ab22090ff2"
 const fourkvmPresetSHA256 = "a9c1bae21ee5631713ff43e47150a613a78525d38ae78fe5b2481580a61d293e"
-const xykkPresetSHA256 = "e272c0fa1edecbf6ef3f7781e651ba8d944a06d916fe6017ff4c68b705b283ba"
+const xykkPresetSHA256 = "1ccb3ad59eb48e3632ccd52e4fc12a14244cef8672351ff97dbb79a55d7e9261"
 const nunuyyPresetSHA256 = "215baac22fe969cfde0a5cf526cd23484882e833565ddaa7dd964e7e58edd3d2"
 
 // fourkvmSigningPlaceholder replaces the module's hardcoded site signing
@@ -157,10 +157,12 @@ func pureCorePresets() []pureCorePreset {
 		// Only the site itself: the module never fetches media CDNs
 		// (host fallback validates lines) and covers are returned as
 		// URLs for the cover pipeline, not fetched by the module.
+		// xykk.tv moved to gitube.tv (302, verified 2026-12-30);
+		// both stay approved for the module's domain failover.
 		ApprovedDomains: []string{
-			"xykk.tv",
+			"gitube.tv", "xykk.tv",
 		},
-		MediaDomains:   []string{"xykk.tv"},
+		MediaDomains:   []string{"gitube.tv", "xykk.tv"},
 		DefaultEnabled: true,
 		Categories: []nativeCategory{
 			{ID: "dm", Name: "動漫"}, {ID: "movies", Name: "電影"},

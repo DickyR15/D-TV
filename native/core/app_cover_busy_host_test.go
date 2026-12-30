@@ -121,3 +121,45 @@ func TestCoverShardDomainFailover(t *testing.T) {
 		t.Fatalf("retry-source shard attempts = %+v", attempts)
 	}
 }
+
+// kkys cover CDN mirrors: the same /vod1 path on the site
+// domains (Chen 2026-12-30, vres host busy while site answers).
+func TestKKYSCoverMirrorAddresses(t *testing.T) {
+	got := nativeCoverShardAddresses("https://vres.jzxjlj.com/vod1/vod/cover/x.jpg")
+	want := []string{
+		"https://www.kkys01.com/vod1/vod/cover/x.jpg",
+		"https://www.kkys20.com/vod1/vod/cover/x.jpg",
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("kkys mirrors = %v, want %v", got, want)
+	}
+}
+
+// Raced busy-host attempts: a hanging primary must not hold the
+// card through its full attempt timeout before the variant runs.
+func TestCoverAttemptsRacedHangingPrimary(t *testing.T) {
+	plain := hardeningCoverPNG(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Referer") != "" {
+			time.Sleep(3 * time.Second)
+		}
+		_, _ = w.Write(plain)
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover := upstream.URL + "/a.jpg"
+	drama := nativeDrama{
+		ID: "kkys:test1", Source: sourceKKYS, Title: "x", Cover: cover,
+	}
+	started := time.Now()
+	path, err := engine.covers.loadAddress(context.Background(), drama, false)
+	if err != nil || path == "" {
+		t.Fatalf("loadAddress path=%q err=%v", path, err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("raced load took %v, want < 2s (serial walk was 3.5s+)", elapsed)
+	}
+}

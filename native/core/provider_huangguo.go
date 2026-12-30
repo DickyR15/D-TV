@@ -204,7 +204,7 @@ func canonicalProviderSource(source string) string {
 		return sourceKKYS
 	case "jisuzhuiju", "jisuzhuiju.com", "www.jisuzhuiju.com":
 		return sourceJisu
-	case "xykk", "xykk.tv", "www.xykk.tv":
+	case "xykk", "gitube.tv", "www.gitube.tv", "xykk.tv", "www.xykk.tv":
 		return sourceXYKK
 	case "nunuyy", "nnyy", "nnyy.in", "www.nnyy.in":
 		return sourceNunuyy

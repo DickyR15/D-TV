@@ -404,6 +404,13 @@ func nativeCoverShardAddresses(address string) []string {
 		shards = []string{"img1.doubanio.com", "img3.doubanio.com", "img9.doubanio.com"}
 	case strings.HasSuffix(host, ".hdslb.com"):
 		shards = []string{"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com"}
+	case host == "vres.jzxjlj.com":
+		// kkys covers are relative /vod1/... paths the site itself
+		// serves; the preset absolutizes them onto this single CDN
+		// host, which resets/hangs intermittently while the site
+		// domains answer (Chen 2026-12-30). Same path on the site
+		// domains is the mirror candidate set.
+		shards = []string{"www.kkys01.com", "www.kkys20.com"}
 	default:
 		return nil
 	}
@@ -870,6 +877,114 @@ func (cache *nativeCoverCache) downloadDuoduoPosterPair(
 	}
 }
 
+// nativeCoverRaceStagger is the hedge delay between starting
+// consecutive poster attempts in the raced busy-host path.
+const nativeCoverRaceStagger = 600 * time.Millisecond
+
+// downloadCoverAttemptsRaced runs the busy-host attempt set
+// (primary + shard/mirror domains + Referer/UA variants) as a
+// staggered race instead of a serial walk: each next attempt
+// starts 600ms after the previous one (or immediately on its
+// failure), the first fully validated image wins and cancels
+// the rest. Serially, a hanging kkys cover CDN cost 3.5s per
+// variant — over 10s of blank card before repair even started
+// (Chen 2026-12-30, title posters across the grid). Eligibility
+// mirrors the serial loop: the first attempt still respects
+// node/per-URL cooldowns, variants always run.
+func (cache *nativeCoverCache) downloadCoverAttemptsRaced(
+	ctx context.Context,
+	drama nativeDrama,
+	source string,
+	attempts []duoduoPosterAttempt,
+) ([]byte, error) {
+	type attemptResult struct {
+		data []byte
+		err  error
+	}
+	eligible := make([]bool, len(attempts))
+	eligibleCount := 0
+	for index, attempt := range attempts {
+		if attempt.rootRefererRetry ||
+			(!cache.coverNodeOnCooldown(attempt.address) &&
+				!cache.coverOnCooldown(attempt.address, attempt.referer)) {
+			eligible[index] = true
+			eligibleCount++
+		}
+	}
+	if eligibleCount == 0 {
+		return nil, errors.New("海報節點暫時冷卻，略過重複請求")
+	}
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan attemptResult, len(attempts))
+	launched := make([]bool, len(attempts))
+	launchedCount := 0
+	completed := 0
+	next := 0
+	launchNext := func() bool {
+		for next < len(attempts) && !eligible[next] {
+			next++
+		}
+		if next >= len(attempts) {
+			return false
+		}
+		index := next
+		next++
+		launched[index] = true
+		launchedCount++
+		attempt := attempts[index]
+		go func() {
+			started := time.Now()
+			attemptCtx, attemptCancel := context.WithTimeout(
+				raceCtx, nativeCoverAttemptTimeout(source, attempt.address),
+			)
+			data, requestErr := cache.downloadAttempt(
+				attemptCtx, attempt.address, attempt.referer, source, "",
+				attempt.userAgent, attempt.accept,
+			)
+			attemptCancel()
+			cache.recordDuoduoPosterAttempt(drama, attempt, index+1, started, data, requestErr)
+			if requestErr == nil {
+				cache.clearCoverFailure(attempt.address, attempt.referer)
+				cache.clearCoverNodeFailure(attempt.address)
+			} else if !errors.Is(requestErr, context.Canceled) {
+				cache.noteCoverFailure(attempt.address, attempt.referer, requestErr)
+			}
+			results <- attemptResult{data: data, err: requestErr}
+		}()
+		return true
+	}
+	launchNext()
+	var failures []error
+	for {
+		if completed == launchedCount && next >= len(attempts) {
+			if len(failures) == 0 {
+				return nil, errors.New("海報下載失敗")
+			}
+			return nil, errors.Join(failures...)
+		}
+		timer := time.NewTimer(nativeCoverRaceStagger)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+			launchNext()
+		case result := <-results:
+			timer.Stop()
+			completed++
+			if result.err == nil {
+				cancel()
+				return result.data, nil
+			}
+			failures = append(failures, result.err)
+			// A fast failure starts the next attempt at once
+			// instead of waiting out the stagger.
+			launchNext()
+		}
+	}
+}
+
 func duoduoPosterAttempts(address, referer string) []duoduoPosterAttempt {
 	var attempts []duoduoPosterAttempt
 	seen := map[string]bool{}
@@ -1068,6 +1183,17 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 			var nodeFailureErr error
 			if coverSource == sourceDuoduo {
 				data, startIndex, err = cache.downloadDuoduoPosterPair(ctx, drama, attempts)
+			} else if coverSource != sourceHongguo &&
+				!nativeCoverRetrySource(coverSource) && len(attempts) > 1 {
+				// Busy-host sources race their variants/mirrors
+				// (see downloadCoverAttemptsRaced) instead of
+				// walking them serially through 3.5s hangs.
+				data, err = cache.downloadCoverAttemptsRaced(ctx, drama, coverSource, attempts)
+				startIndex = len(attempts)
+				if err != nil {
+					nodeFailureAddress = drama.Cover
+					nodeFailureErr = err
+				}
 			}
 			if startIndex == 0 || err != nil {
 				sawAuthError := nativeCoverPolicyError(err)

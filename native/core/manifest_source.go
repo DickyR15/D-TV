@@ -30,7 +30,7 @@ const (
 	sourceNunuyy   = "nunuyy"
 	fourkvmBaseURL = "https://www.4kvm.net"
 	kkysBaseURL    = "https://www.kkys25.com"
-	xykkBaseURL    = "https://xykk.tv"
+	xykkBaseURL    = "https://gitube.tv"
 	nunuyyBaseURL  = "https://nnyy.in"
 	// guipian retired 2026-12-17: site serves empty shell pages.
 	guipianBaseURL = "https://guipianwu.com"
@@ -80,7 +80,8 @@ func manifestSiteHost(source, host string) bool {
 			return true
 		}
 	case sourceXYKK:
-		return host == "xykk.tv" || host == "www.xykk.tv"
+		return host == "gitube.tv" || host == "www.gitube.tv" ||
+			host == "xykk.tv" || host == "www.xykk.tv"
 	case sourceNunuyy:
 		return host == "nnyy.in" || host == "www.nnyy.in"
 	}
@@ -143,7 +144,20 @@ func (d *Downloader) invokeManifestPreset(ctx context.Context, source, method st
 	}
 	reply, err := invokePureCoreModuleWithTransport(ctx, root, source, method, args, transport)
 	if err != nil {
-		return nil, formalManifestError(source, err)
+		formal := formalManifestError(source, err)
+		// Catalog/detail failures must land in the diagnostic log
+		// (source + method + formal error only, never URLs): a
+		// blank-catalog report whose log held no catalog line
+		// left the cause unprovable (小鴨看看 domain move,
+		// Chen 2026-12-30).
+		if d != nil {
+			d.recordDiagnostic(diagnosticEvent{
+				Level: "warn", Event: "catalog.manifest_error",
+				Source:  source,
+				Message: "method=" + method + " error=" + formal.Error(),
+			})
+		}
+		return nil, formal
 	}
 	return reply, nil
 }

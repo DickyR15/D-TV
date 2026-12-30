@@ -177,6 +177,13 @@ class DiaryService {
     final path = nativeLogPath;
     if (path == null) return;
     final lines = <String>[];
+    // Cover/catalog/source events are the discriminating lines
+    // for poster and catalog failures; they used to be filtered
+    // out entirely, so an exported log for a blank-poster report
+    // held only old playback lines (Chen 2026-12-30). They are
+    // kept in their own bucket so a stream-event flood cannot
+    // evict them from the retained tail.
+    final stageLines = <String>[];
     for (final name in ['$path.1', path]) {
       RandomAccessFile? file;
       try {
@@ -192,7 +199,12 @@ class DiaryService {
           try {
             final event = jsonDecode(line) as Map<String, dynamic>;
             final name = event['event'] as String? ?? '';
-            if (name.startsWith('stream.') ||
+            if (name.startsWith('cover') ||
+                name.startsWith('catalog.') ||
+                name.startsWith('source.') ||
+                name.startsWith('manifest.')) {
+              stageLines.add(line);
+            } else if (name.startsWith('stream.') ||
                 name.startsWith('playback.') ||
                 name.startsWith('hongguo.') ||
                 name.startsWith('cast.')) {
@@ -206,9 +218,13 @@ class DiaryService {
         await file?.close();
       }
     }
-    _nativeText = lines
-        .skip(lines.length > 500 ? lines.length - 500 : 0)
-        .join('\n');
+    final retainedStage = stageLines.length > 200
+        ? stageLines.skip(stageLines.length - 200).toList()
+        : stageLines;
+    final retained = lines.length > 500 - retainedStage.length
+        ? lines.skip(lines.length - (500 - retainedStage.length)).toList()
+        : lines;
+    _nativeText = [...retainedStage, ...retained].join('\n');
     revision.value++;
   }
 
