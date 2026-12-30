@@ -515,8 +515,11 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			}
 			started := time.Now()
 			recordAttempt := func(requestErr error) {
-				if source == sourceChaoliu {
-					d.recordProviderEndpoint(sourceChaoliu, "site", candidate, time.Since(started), requestErr)
+				// 黃果AI candidates were health-ordered but never
+				// recorded, so ordering had no data and the last
+				// (possibly slow) success stayed pinned first.
+				if source == sourceChaoliu || source == sourceHuangguoAI {
+					d.recordProviderEndpoint(source, "site", candidate, time.Since(started), requestErr)
 				}
 			}
 			timeout := providerTimeout

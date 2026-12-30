@@ -712,7 +712,7 @@ class CatalogBrowser {
       }
     }
 
-    await Future.wait(List.generate(min(2, entries.length), (_) => worker()));
+    await Future.wait(List.generate(min(4, entries.length), (_) => worker()));
   }
 
   Future<String?> loadCategories(

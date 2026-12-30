@@ -445,13 +445,22 @@ func newSourceMirrors(source string) []string {
 func (d *Downloader) fetchNewSourceText(ctx context.Context, source, address, referer string) (string, string, error) {
 	ctx = context.WithValue(ctx, providerTextUserAgentKey{}, adultUserAgent)
 	if mirrors := newSourceMirrors(source); len(mirrors) > 0 {
+		// Health-ordered like chaoliu/黃果AI: a slow-but-successful
+		// first mirror must not pin every page behind it, and one
+		// bounded attempt per mirror (not retries x 12s on the
+		// first) keeps failover real-time (Chen 2026-12-30).
+		ordered := d.orderProviderEndpoints(source, "site", mirrors)
 		var lastErr error
-		for _, base := range mirrors {
+		for _, base := range ordered {
 			candidate := address
 			for _, other := range mirrors {
 				candidate = strings.Replace(candidate, other, base, 1)
 			}
-			body, err := d.fetchProviderText(ctx, candidate, base+"/")
+			attemptCtx := context.WithValue(ctx, providerTextAttemptsKey{}, 1)
+			attemptCtx = context.WithValue(attemptCtx, providerTextTimeoutKey{}, 6*time.Second)
+			started := time.Now()
+			body, err := d.fetchProviderText(attemptCtx, candidate, base+"/")
+			d.recordProviderEndpoint(source, "site", base, time.Since(started), err)
 			if err == nil {
 				return body, candidate, nil
 			}

@@ -76,6 +76,7 @@ function fetchPath(path, referer) {
   for (var i = 0; i < BASES.length; i++) {
     var base = i === 0 ? activeBase : BASES[i];
     if (i > 0 && base === activeBase) continue;
+    var startedAt = Date.now();
     try {
       var res = host.fetch({
         url: base + path,
@@ -85,14 +86,19 @@ function fetchPath(path, referer) {
           "Accept-Language": "zh-CN,zh;q=0.9,zh-TW;q=0.8",
           "Referer": referer || (base + "/")
         },
-        timeoutMs: 20000,
+        timeoutMs: i === 0 ? 8000 : 6000,
         limit: 8 * 1024 * 1024,
         acceptStatus: [400, 403, 404, 500]
       });
       var st = (res && res.status) || 200;
       var body = str(res && res.body);
       if (st >= 200 && st < 300 && body.length > 20) {
-        activeBase = base;
+        // Slow-but-successful must not pin a busy base: only a
+        // fast answer stays preferred, otherwise rotate so the
+        // other base is tried first next time (kkys shape).
+        activeBase = Date.now() - startedAt <= 4000
+          ? base
+          : BASES[(BASES.indexOf(base) + 1) % BASES.length];
         return body;
       }
       lastErr = new Error("努努影院請求失敗（HTTP " + st + "）");

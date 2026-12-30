@@ -187,7 +187,7 @@ func (client *jinguoAPIClient) guestToken(ctx context.Context, base string, forc
 func (client *jinguoAPIClient) doJSON(request *http.Request) (any, error) {
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
-	response, err := client.downloader.doPreparedCatalogRequest(request, providerTimeout, nil)
+	response, err := client.downloader.doPreparedCatalogRequest(request, 8*time.Second, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,9 @@ func (client *jinguoAPIClient) doJSON(request *http.Request) (any, error) {
 // errors and never retried against another mirror.
 func (client *jinguoAPIClient) call(ctx context.Context, path string, query url.Values) (any, error) {
 	var lastErr error
-	for _, base := range client.orderedMirrors() {
+	mirrors := client.orderedMirrors()
+	for mirrorIndex, base := range mirrors {
+		started := time.Now()
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -244,8 +246,15 @@ func (client *jinguoAPIClient) call(ctx context.Context, path string, query url.
 			request.Header.Set("Referer", base+"/")
 			payload, err := client.doJSON(request)
 			if err == nil {
+				// Slow-but-successful must not pin this mirror:
+				// past 4s, prefer the next mirror next call so
+				// a faster one gets discovered (kkys shape).
+				preferred := base
+				if time.Since(started) > 4*time.Second && len(mirrors) > 1 {
+					preferred = mirrors[(mirrorIndex+1)%len(mirrors)]
+				}
 				client.mu.Lock()
-				client.base = base
+				client.base = preferred
 				client.mu.Unlock()
 				return payload, nil
 			}

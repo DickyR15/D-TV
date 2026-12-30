@@ -28,16 +28,22 @@ func (d *Downloader) orderProviderEndpoints(source, role string, candidates []st
 		host := providerEndpointHost(candidate)
 		key := canonicalProviderSource(source) + "|" + role + "|" + host
 		state := d.providerHealth[key]
+		// Slow-but-successful must not pin a busy domain ahead of
+		// untried mirrors forever (kkys kkys20 ~8s vs kkys25 ~1.2s,
+		// Chen 2026-12-30; same shape in chaoliu/黃果AI/多多):
+		// fast success first, then untried mirrors get one chance,
+		// then slow successes by latency, cooling hosts last.
 		class := 1
-		if !state.CooldownUntil.IsZero() && now.Before(state.CooldownUntil) { class = 2
-		} else if state.Successes > 0 { class = 0 }
+		if !state.CooldownUntil.IsZero() && now.Before(state.CooldownUntil) { class = 3
+		} else if state.Successes > 0 && state.AverageLatency <= 4*time.Second { class = 0
+		} else if state.Successes > 0 { class = 2 }
 		rows = append(rows, ranked{candidate,index,state,class})
 	}
 	d.providerHealthMu.Unlock()
 	sort.SliceStable(rows, func(i,j int) bool {
 		a,b:=rows[i],rows[j]
 		if a.class!=b.class { return a.class<b.class }
-		if a.class==0 {
+		if a.class==0 || a.class==2 {
 			aa:=a.health.AverageLatency+time.Duration(a.health.ConsecutiveFailure)*3*time.Second
 			bb:=b.health.AverageLatency+time.Duration(b.health.ConsecutiveFailure)*3*time.Second
 			if aa!=bb { return aa<bb }

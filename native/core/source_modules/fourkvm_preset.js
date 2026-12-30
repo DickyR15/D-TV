@@ -36,7 +36,7 @@ function fetchHtml(path) {
   var res = host.fetch({
     url: url,
     headers: { "Referer": SITE + "/", "User-Agent": "Mozilla/5.0" },
-    timeoutMs: 25000,
+    timeoutMs: 12000,
     limit: 6 * 1024 * 1024,
     acceptStatus: [400, 403, 404, 500]
   });
@@ -524,7 +524,7 @@ function resolveMedia(task) {
   var res = host.fetch({
     url: url,
     headers: { "Referer": pageUrl || SITE + "/", "User-Agent": "Mozilla/5.0" },
-    timeoutMs: 25000,
+    timeoutMs: 12000,
     acceptStatus: [400, 401, 403, 404, 500]
   });
     try {

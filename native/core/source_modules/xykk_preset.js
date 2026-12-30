@@ -137,7 +137,7 @@ function fetchPage(url, what, referer, timeoutMs) {
         "User-Agent": USER_AGENT,
         Accept: "text/html",
       },
-      timeoutMs: timeoutMs || 25000,
+      timeoutMs: timeoutMs || 12000,
       limit: 6 * 1024 * 1024,
     });
   } catch (failure) {
