@@ -3849,6 +3849,13 @@ bool verificationIsNonCategoryLabel(String name) {
       }.contains(value) ||
       const {
         'english',
+        // Language-switcher labels, never categories (Chen
+        // 2026-12-30: 黃果影片 chips showed 簡/繁/EN).
+        '簡',
+        '繁',
+        '簡體',
+        '繁體',
+        'en',
         '中文',
         '日本語',
         '简体中文',
