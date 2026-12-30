@@ -1759,6 +1759,20 @@ String playbackDemuxerOptions(PlaybackPlan plan) {
   ].join(',');
 }
 
+/// Fast first frame (Chen 2026-12-30: black screen for
+/// seconds after pressing play): never hold the first frame
+/// for a cache threshold, resume after an underrun without
+/// the default 1s pause-wait, and bound lavf probing (the
+/// default probesize/analyzeduration can chew through
+/// several HLS segments before showing anything; 128KiB/1s
+/// still identifies the usual AAC/H.264/H.265 shapes).
+const playbackFastStartProperties = <String, String>{
+  'cache-pause-initial': 'no',
+  'cache-pause-wait': '0',
+  'demuxer-lavf-probesize': '131072',
+  'demuxer-lavf-analyzeduration': '1',
+};
+
 class PlaybackPlan {
   const PlaybackPlan({
     required this.url,

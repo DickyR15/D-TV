@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hgtv/models.dart';
 import 'package:hgtv/human_verification.dart';
 import 'package:hgtv/human_verification_browse.dart';
 
@@ -49,6 +50,7 @@ void main() {
         '全部',
         '電視劇',
         '短劇',
+        'AI短劇',
         '電影',
         '動漫',
         '綜藝',
@@ -60,7 +62,6 @@ void main() {
         '港劇',
         '海外劇',
         '紀錄片',
-        'AI短劇',
       ]);
       expect(
         config.categories.firstWhere((c) => c.name == '台劇').url,
@@ -129,5 +130,44 @@ void main() {
         isFalse,
       );
     });
+  });
+
+  test('huaduys poster bytes wait like GetAV (Chen 2026-12-30)', () {
+    expect(
+      verificationGetavCapFetchWait(
+        sourceId: 'huaduys',
+        pending: 5,
+        waits: 0,
+        maxWaits: 2,
+      ),
+      isTrue,
+    );
+    expect(
+      verificationGetavCapFetchWait(
+        sourceId: 'huaduys',
+        pending: 5,
+        waits: 2,
+        maxWaits: 2,
+      ),
+      isFalse,
+    );
+    expect(
+      verificationGetavCapFetchWait(
+        sourceId: 'jable',
+        pending: 5,
+        waits: 0,
+        maxWaits: 2,
+      ),
+      isFalse,
+    );
+  });
+
+  test('fast first frame properties (Chen 2026-12-30)', () {
+    expect(playbackFastStartProperties['cache-pause-initial'], 'no');
+    expect(playbackFastStartProperties['cache-pause-wait'], '0');
+    expect(
+      int.parse(playbackFastStartProperties['demuxer-lavf-probesize']!),
+      lessThan(1048576),
+    );
   });
 }

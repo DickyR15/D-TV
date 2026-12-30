@@ -303,6 +303,9 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
       HumanVerificationCategory('全部', 'https://gitube.tv/'),
       HumanVerificationCategory('電視劇', 'https://gitube.tv/browse/2.html'),
       HumanVerificationCategory('短劇', 'https://gitube.tv/browse/34.html'),
+      // AI短劇 is a main category beside 短劇 (Chen 2026-12-30),
+      // not only a 短劇 filter option.
+      HumanVerificationCategory('AI短劇', 'https://gitube.tv/browse/38.html'),
       HumanVerificationCategory('電影', 'https://gitube.tv/browse/1.html'),
       HumanVerificationCategory('動漫', 'https://gitube.tv/browse/4.html'),
       HumanVerificationCategory('綜藝', 'https://gitube.tv/browse/29.html'),
@@ -314,7 +317,6 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
       HumanVerificationCategory('港劇', 'https://gitube.tv/browse/21.html'),
       HumanVerificationCategory('海外劇', 'https://gitube.tv/browse/31.html'),
       HumanVerificationCategory('紀錄片', 'https://gitube.tv/browse/22.html'),
-      HumanVerificationCategory('AI短劇', 'https://gitube.tv/browse/38.html'),
     ],
     searchUrlTemplate: 'https://gitube.tv/search/{q}----------.html',
     detailUrlTemplate: 'https://gitube.tv/title/{id}.html',

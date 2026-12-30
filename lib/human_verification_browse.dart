@@ -4200,6 +4200,7 @@ List<HumanVerificationCategory> verificationSiteCategories(
     '全部',
     '電視劇',
     '短劇',
+    'AI短劇',
     '電影',
     '動漫',
     '綜藝',
@@ -4211,7 +4212,6 @@ List<HumanVerificationCategory> verificationSiteCategories(
     '港劇',
     '海外劇',
     '紀錄片',
-    'AI短劇',
   ];
   final allowOrder = switch (config.sourceId) {
     'ppnix' => ppnixOrder,
@@ -7031,7 +7031,10 @@ bool verificationGetavCapFetchWait({
   required int pending,
   required int waits,
   required int maxWaits,
-}) => sourceId == 'getav' && pending > 0 && waits < maxWaits;
+}) =>
+    (sourceId == 'getav' || sourceId == 'huaduys') &&
+    pending > 0 &&
+    waits < maxWaits;
 
 /// In-flight capFetch count from one extraction's posterDiag
 /// (0 when the payload carries none: older page, other
@@ -10986,7 +10989,7 @@ const _extractCardsJs = r"""
       try {
         const stash = window.__dtvPosterBytes ||
           (window.__dtvPosterBytes = {});
-        // Bounded concurrency (7): firing one fetch per card
+        // Bounded concurrency (12, matching the native cover pool): firing one fetch per card
         // at once (40 on a full grid) queued behind the
         // browser's per-host limit anyway and starved the
         // first posters; a small pool lands bytes steadily
@@ -10996,7 +10999,7 @@ const _extractCardsJs = r"""
         const fetchState = window.__dtvPosterFetchState ||
           (window.__dtvPosterFetchState = {active: 0, queue: []});
         const pumpPosterFetches = () => {
-          while (fetchState.active < 7 &&
+          while (fetchState.active < 12 &&
               fetchState.queue.length > 0) {
             const task = fetchState.queue.shift();
             fetchState.active++;
@@ -17747,7 +17750,7 @@ class _HumanVerificationCatalogViewState
           sourceId: widget.sourceId,
           pending: verificationCapFetchPending(data),
           waits: _getavCapFetchWaits,
-          maxWaits: 1,
+          maxWaits: widget.sourceId == 'getav' ? 1 : 0,
         )) {
       _getavCapFetchWaits++;
       setState(() => _status = '作品已載入，正在等待海報…');
