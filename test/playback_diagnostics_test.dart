@@ -377,7 +377,9 @@ void main() {
       expect(DiaryService.fullText, contains('stream.local_response'));
       expect(DiaryService.fullText, contains('playback.route_probe'));
       expect(DiaryService.fullText, contains('playback.route_refresh'));
-      expect(DiaryService.fullText, isNot(contains('catalog.other')));
+      // Catalog/cover stage events are retained in their own bucket
+      // so poster/catalog failures are diagnosable from the export.
+      expect(DiaryService.fullText, contains('catalog.other'));
       expect(DiaryService.fullText, isNot(contains('stream.incomplete')));
       expect(DiaryService.entries.last, contains('stream.local_response'));
     },
