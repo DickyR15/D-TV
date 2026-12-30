@@ -58,7 +58,7 @@ var xykkPresetScript string
 var nunuyyPresetScript string
 
 const hongguoPresetSHA256 = "10e72524804fd4c1c55f18d31f811cd60b6561a5e9eadb605580ebd16714d5fe"
-const kkysPresetSHA256 = "2ea0122db4bef79b29c5bd9e7d56e641176f019c16f1d587e3bf7883e8b055a7"
+const kkysPresetSHA256 = "06a80c9c0138ff36b6d0dfe90fc2280efc90e48f2df15c9c45349d5a88e98b72"
 const fourkvmPresetSHA256 = "ff7e3dd08fb298a55d81fd1e2efef196e4e01b12d3b024ff6b3e48b53ba22242"
 const xykkPresetSHA256 = "c847dcf4a51363448d36b48ce9796e50ac73cf0c617fce0389d5a785a4acd245"
 const nunuyyPresetSHA256 = "ddd9d906c949bfac9e55e6db2ab7a4194651584c25da4749338cc0f26c83e12c"

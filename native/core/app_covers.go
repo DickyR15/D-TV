@@ -41,29 +41,30 @@ func nativeCoverFetchTimeout(source string) time.Duration {
 	if source == sourceDuoduo {
 		return nativeCoverDuoduoFetchBudget
 	}
-	if isManifestPresetSource(source) {
-		// kkys cover CDN (vres.jzxjlj.com) intermittently resets/hangs:
-		// a 25s primary budget held cards blank and delayed the
-		// provider/external repair chain (Chen 2026-12-30).
-		return 15 * time.Second
-	}
-	return 25 * time.Second
+	// Every source: a busy poster host resets/hangs intermittently
+	// (kkys cover CDN first, Chen 2026-12-30; generalized to all
+	// sources the same day). A 25s primary budget held cards blank
+	// and delayed the provider/external repair chain.
+	return 15 * time.Second
 }
 
 func nativeCoverAlternativeTimeout(source, cacheClass string) time.Duration {
-	if source == sourceDuoduo && cacheClass == "provider" {
-		return nativeCoverDuoduoFallbackBudget
+	if source == sourceDuoduo {
+		if cacheClass == "provider" {
+			return nativeCoverDuoduoFallbackBudget
+		}
+		return 0
 	}
-	return 0
+	// Bound the whole alternative (primary + busy-host variants)
+	// like the primary fetch, instead of leaving it to the inner
+	// per-download cap alone.
+	return 15 * time.Second
 }
 func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) time.Duration {
 	if source == sourceHongguo {
 		// Single byteimg CDN with a long tail: fail fast and retry
 		// once immediately instead of holding a blank poster for 12s.
 		return 3 * time.Second
-	}
-	if isManifestPresetSource(source) {
-		return 6 * time.Second
 	}
 	if nativeCoverRetrySource(source) {
 		// The compatibility matrix walks up to ~11 Referer/UA/scheme
@@ -87,7 +88,10 @@ func nativeCoverAttemptTimeout(source, address string, cacheClass ...string) tim
 		// artwork host should not hold a poster card for the old 12s window.
 		return 4 * time.Second
 	}
-	return 12 * time.Second
+	// All remaining sources: 6s per attempt so a hanging busy host
+	// fails over to the no-Referer/desktop-UA variants (and then to
+	// repair) instead of holding a download slot for 12s.
+	return 6 * time.Second
 }
 
 const nativeCoverRepairConcurrency = 4
@@ -332,6 +336,10 @@ type duoduoPosterAttempt struct {
 	// (2026-12-21) while the matrix existed. The group stays
 	// bounded by the fetch budget and per-variant cooldowns.
 	rootRefererRetry bool
+	// busyVariant marks nativeCoverFallbackAttempts: skipped after
+	// a permanent 404/410 so provider/external repair starts at
+	// once instead of re-asking a retired URL in other shapes.
+	busyVariant bool
 }
 
 // nativeCoverAuthError reports a 401/403 hotlink-policy answer, the
@@ -373,6 +381,83 @@ func nativeCoverRetrySource(source string) bool {
 		return true
 	}
 	return false
+}
+
+// nativeCoverShardAddresses returns the same poster path on the
+// interchangeable shard hosts of known poster CDNs (multi-domain
+// real-time failover, Chen 2026-12-30): one busy shard
+// (img9.doubanio / i0.hdslb) must not blank the card while its
+// siblings serve the identical path. Only groups evidenced in
+// this codebase are listed; unknown hosts are never guessed.
+func nativeCoverShardAddresses(address string) []string {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed == nil || !validNativeCoverURL(parsed) {
+		return nil
+	}
+	host := strings.ToLower(parsed.Hostname())
+	var shards []string
+	switch {
+	case strings.HasSuffix(host, ".doubanio.com"):
+		shards = []string{"img1.doubanio.com", "img3.doubanio.com", "img9.doubanio.com"}
+	case strings.HasSuffix(host, ".hdslb.com"):
+		shards = []string{"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com"}
+	default:
+		return nil
+	}
+	out := []string{}
+	for _, shard := range shards {
+		if shard == host {
+			continue
+		}
+		alternate := *parsed
+		alternate.Host = shard
+		out = append(out, alternate.String())
+	}
+	return out
+}
+
+// nativeCoverFallbackAttempts is the busy-host variant pair for
+// sources without their own retry matrix (manifest preset, MissAV,
+// ppp, madou, chaoliu, 黃果 family, 韓小圈, 愛看, 紅果, external
+// artwork, ...): after ANY primary failure — reset, EOF, hang,
+// 5xx, or a node/per-URL cooldown skip — retry the same address
+// with no Referer, then with the desktop UA. A busy edge node
+// often answers one shape while resetting another, and a cooldown
+// skip of the first attempt must not skip every variant and leave
+// a title-only card (kkys, Chen 2026-12-30, all sources).
+// Duoduo (origin+proxy pair) and retry-matrix sources already
+// walk equivalent variants; Jable keeps its verified paths.
+func nativeCoverFallbackAttempts(source, address, referer string) []duoduoPosterAttempt {
+	if source == sourceDuoduo || source == sourceJable {
+		return nil
+	}
+	attempts := []duoduoPosterAttempt{}
+	// Shard-domain failover first: same path, same Referer, a
+	// different (presumably less busy) domain. Retry-matrix
+	// sources get only these — their Referer/UA matrix already
+	// covers the shape variants.
+	for _, shard := range nativeCoverShardAddresses(address) {
+		attempts = append(attempts, duoduoPosterAttempt{
+			address: shard, referer: referer,
+			rootRefererRetry: true, busyVariant: true,
+		})
+	}
+	if nativeCoverRetrySource(source) {
+		if len(attempts) == 0 {
+			return nil
+		}
+		return attempts
+	}
+	if referer != "" {
+		attempts = append(attempts, duoduoPosterAttempt{
+			address: address, referer: "", rootRefererRetry: true, busyVariant: true,
+		})
+	}
+	attempts = append(attempts, duoduoPosterAttempt{
+		address: address, referer: "", userAgent: adultUserAgent,
+		rootRefererRetry: true, busyVariant: true,
+	})
+	return attempts
 }
 
 // nativeCoverAttemptsForDrama is the poster attempt list for the
@@ -871,11 +956,8 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama nativeDram
 		if nativeCoverRetrySource(source) {
 			attempts = nativeCoverAttemptsForDrama(drama.Cover, cache.downloader, drama, referer)
 		}
-		if isManifestPresetSource(source) && referer != "" {
-			attempts = append(attempts,
-				duoduoPosterAttempt{address: drama.Cover, referer: ""},
-				duoduoPosterAttempt{address: drama.Cover, referer: "", userAgent: adultUserAgent})
-		}
+		attempts = append(attempts,
+			nativeCoverFallbackAttempts(source, drama.Cover, referer)...)
 		for _, attempt := range attempts {
 			cache.clearCoverFailure(attempt.address, attempt.referer)
 		}
@@ -974,19 +1056,10 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 					drama.Cover, cache.downloader, drama, referer,
 				)
 			}
-			if isManifestPresetSource(coverSource) && referer != "" {
-				// kkys/fourkvm cover CDNs may hotlink-reject the site
-				// Referer while serving the same image without one.
-				// Retry with no Referer (then desktop UA) after ANY failure:
-				// the CDN also answers resets/EOF/hangs, and a node-cooldown
-				// skip of the first attempt must not skip every variant
-				// (kkys title-only posters, Chen 2026-12-30).
-				attempts = append(attempts, duoduoPosterAttempt{
-					address: drama.Cover, referer: "", rootRefererRetry: true,
-				}, duoduoPosterAttempt{
-					address: drama.Cover, referer: "", userAgent: adultUserAgent, rootRefererRetry: true,
-				})
-			}
+			// Busy-host variants for every source without its own
+			// matrix (see nativeCoverFallbackAttempts).
+			attempts = append(attempts,
+				nativeCoverFallbackAttempts(coverSource, drama.Cover, referer)...)
 			startIndex := 0
 			nodeFailureAddress := ""
 			var nodeFailureErr error
@@ -1009,8 +1082,10 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer stri
 						break
 					}
 					attempt := attempts[index]
-					if attempt.rootRefererRetry && !sawAuthError &&
-						!((nativeCoverRetrySource(coverSource) || isManifestPresetSource(coverSource)) && sawFailure) {
+					if attempt.rootRefererRetry && !sawAuthError && !sawFailure {
+						continue
+					}
+					if attempt.busyVariant && isPermanentMissingCover(err) {
 						continue
 					}
 					// The retry matrix's variants must run even
@@ -1185,7 +1260,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer, s
 	}
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
-	if nativeCoverRetrySource(source) || isManifestPresetSource(source) {
+	if source != sourceJable {
 		// Browser-shaped image request: the catalog itself was
 		// fetched with a desktop Chrome UA + Accept-Language,
 		// while poster downloads went out with neither language

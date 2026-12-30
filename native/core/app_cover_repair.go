@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -598,7 +599,15 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama nativeDrama, forc
 
 	// The catalogue can supply several artwork fields. Keep the original first,
 	// then try every other provider URL before another metadata or external lookup.
-	for _, candidate := range nativeUniqueCoverAddresses(drama.CoverCandidates...) {
+	// Multi-domain real-time failover: candidates on a host that is
+	// not cooling go before candidates on a busy/cooling host, so a
+	// busy domain never delays a healthy mirror of the same poster.
+	candidates := nativeUniqueCoverAddresses(drama.CoverCandidates...)
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return !cache.coverNodeOnCooldown(candidates[i]) &&
+			cache.coverNodeOnCooldown(candidates[j])
+	})
+	for _, candidate := range candidates {
 		if candidate == primaryAddress {
 			continue
 		}
@@ -1210,7 +1219,14 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 	if cacheClass == "provider" && nativeCoverRetrySource(source) {
 		attempts = nativeCoverAttemptsForDrama(address, cache.downloader, drama, referer)
 	}
+	// Busy-host variants for every other source/class, same as the
+	// primary path: a repair candidate on a busy host must not be
+	// a single attempt that a node cooldown then skips outright.
+	attempts = append(attempts,
+		nativeCoverFallbackAttempts(source, address, referer)...)
 	startIndex := 0
+	nodeFailureAddress := ""
+	var nodeFailureErr error
 	sawAuthError := false
 	// Same matrix gate as the primary path: any failure or
 	// cooldown skip lets the Referer/UA variants run for
@@ -1234,14 +1250,17 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 				break
 			}
 			attempt := attempts[index]
-			if attempt.rootRefererRetry && !sawAuthError &&
-				!(nativeCoverRetrySource(source) && sawFailure) {
+			if attempt.rootRefererRetry && !sawAuthError && !sawFailure {
+				continue
+			}
+			if attempt.busyVariant && isPermanentMissingCover(downloadErr) {
 				continue
 			}
 			if force {
 				cache.clearCoverFailure(attempt.address, attempt.referer)
 			}
-			if !force && cache.coverNodeOnCooldown(attempt.address) {
+			if !force && !attempt.rootRefererRetry &&
+				cache.coverNodeOnCooldown(attempt.address) {
 				downloadErr = errors.New("海報節點暫時冷卻，略過重複請求")
 				sawFailure = true
 				continue
@@ -1272,8 +1291,15 @@ func (cache *nativeCoverCache) fetchAlternativeAddress(
 			}
 			sawFailure = true
 			cache.noteCoverFailure(attempt.address, attempt.referer, downloadErr)
-			cache.noteCoverNodeFailure(attempt.address, downloadErr)
+			nodeFailureAddress = attempt.address
+			nodeFailureErr = downloadErr
 		}
+	}
+	// One node-failure note per fetch, not per variant: one card
+	// walking its variants must not cool the whole poster host
+	// for every other card (parity with the primary path).
+	if downloadErr != nil && nodeFailureErr != nil {
+		cache.noteCoverNodeFailure(nodeFailureAddress, nodeFailureErr)
 	}
 	<-cache.slots
 	if downloadErr != nil {

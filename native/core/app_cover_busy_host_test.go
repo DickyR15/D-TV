@@ -1,0 +1,123 @@
+package core
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+// Busy poster host, all sources (Chen 2026-12-30): kkys first
+// showed slow + title-only posters; every source without its own
+// retry matrix had the same single-attempt + 90s node-cooldown
+// shape. Budgets and the busy cooldown are now uniform.
+func TestCoverBusyHostBudgetsAllSources(t *testing.T) {
+	for _, source := range []string{
+		sourceKKYS, sourceFourKVM, sourceXYKK, sourceNunuyy,
+		sourceMissAV, sourcePPP, sourceMadou, sourceChaoliu,
+		sourceHuangguoAI, sourceHuangguoVideo, sourceYeguo,
+		sourceHuangju, sourceJinguo, sourceHanxiaoquan, sourceIkanBot,
+	} {
+		if got := nativeCoverAttemptTimeout(source, "https://img.example.invalid/a.jpg"); got != 6*time.Second {
+			t.Fatalf("%s attempt timeout = %v, want 6s", source, got)
+		}
+		if got := nativeCoverFetchTimeout(source); got != 15*time.Second {
+			t.Fatalf("%s fetch timeout = %v, want 15s", source, got)
+		}
+	}
+	if nativeCoverBusyCooldown != 20*time.Second {
+		t.Fatalf("busy cooldown = %v, want 20s", nativeCoverBusyCooldown)
+	}
+	// Deliberate cooldowns stay long.
+	if got := nativeCoverNodeCooldown(&nativeCoverHTTPStatusError{StatusCode: 429}); got != 2*time.Minute {
+		t.Fatalf("429 node cooldown = %v, want 2m", got)
+	}
+	if got := nativeCoverFailureCooldown(&nativeCoverHTTPStatusError{StatusCode: 404}); got != 30*time.Minute {
+		t.Fatalf("404 failure cooldown = %v, want 30m", got)
+	}
+}
+
+func TestCoverFallbackAttemptsScope(t *testing.T) {
+	address := "https://img.example.invalid/a.jpg"
+	referer := "https://site.example.invalid/"
+	for _, source := range []string{
+		sourceKKYS, sourceMissAV, sourcePPP, sourceHongguo,
+		sourceHanxiaoquan, sourceHuangguoAI, "",
+	} {
+		attempts := nativeCoverFallbackAttempts(source, address, referer)
+		if len(attempts) != 2 || attempts[0].referer != "" ||
+			attempts[1].userAgent != adultUserAgent ||
+			!attempts[0].rootRefererRetry || !attempts[1].rootRefererRetry {
+			t.Fatalf("%s fallback attempts = %+v", source, attempts)
+		}
+	}
+	// Own-matrix sources and verified Jable are untouched.
+	for _, source := range []string{
+		sourceDuoduo, sourceJable, sourceXMOREX, sourceGetAV, sourcePPNix,
+	} {
+		if attempts := nativeCoverFallbackAttempts(source, address, referer); attempts != nil {
+			t.Fatalf("%s fallback attempts = %+v, want nil", source, attempts)
+		}
+	}
+}
+
+// A non-matrix source whose poster host is busy for the site
+// Referer shape (503) but serves the no-Referer shape must still
+// get its poster in the same load, even while the host node is
+// already cooling from earlier cards.
+func TestMissAVPosterBusyHostVariantRecovers(t *testing.T) {
+	plain := hardeningCoverPNG(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Referer") != "" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(plain)
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover := upstream.URL + "/a.jpg"
+	// Host already cooling: the primary attempt is skipped, the
+	// variants must still run.
+	for i := 0; i < 3; i++ {
+		engine.covers.noteCoverNodeFailure(cover,
+			&nativeCoverHTTPStatusError{StatusCode: 503})
+	}
+	if !engine.covers.coverNodeOnCooldown(cover) {
+		t.Fatal("node not cooling after streak")
+	}
+	drama := nativeDrama{
+		ID: "missav:test1", Source: sourceMissAV, Title: "x", Cover: cover,
+	}
+	path, err := engine.covers.loadAddress(context.Background(), drama, false)
+	if err != nil || path == "" {
+		t.Fatalf("loadAddress path=%q err=%v", path, err)
+	}
+}
+
+// Multi-domain poster failover: known CDN shards serve the same
+// path, so a busy shard fails over to its siblings in the same
+// load; unknown hosts are never guessed.
+func TestCoverShardDomainFailover(t *testing.T) {
+	got := nativeCoverShardAddresses("https://img9.doubanio.com/view/photo/x.jpg")
+	want := []string{
+		"https://img1.doubanio.com/view/photo/x.jpg",
+		"https://img3.doubanio.com/view/photo/x.jpg",
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("doubanio shards = %v, want %v", got, want)
+	}
+	if got := nativeCoverShardAddresses("https://vres.example.invalid/a.jpg"); got != nil {
+		t.Fatalf("unknown host shards = %v, want nil", got)
+	}
+	// Retry-matrix sources get shard variants only.
+	attempts := nativeCoverFallbackAttempts(sourcePPNix,
+		"https://i0.hdslb.com/bfs/x.jpg", "https://www.bilibili.com/")
+	if len(attempts) != 2 || attempts[0].address != "https://i1.hdslb.com/bfs/x.jpg" {
+		t.Fatalf("retry-source shard attempts = %+v", attempts)
+	}
+}

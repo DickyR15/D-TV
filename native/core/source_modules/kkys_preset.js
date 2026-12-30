@@ -48,7 +48,30 @@ function isChallenge(status, body) {
   return head.indexOf("cdndefend") >= 0 || head.indexOf("Protected by cdndefend") >= 0;
 }
 
-function fetchHtml(url, referer, timeoutMs) {
+// Multi-domain real-time failover (Chen 2026-12-30): the site
+// answers on several approved domains; when one is busy
+// (transport failure, timeout, 5xx, or a challenge page) the same
+// path is retried at once on the next domain instead of failing
+// the whole catalog/detail/play resolve. kkys24 fronts some
+// networks with cdndefend, so it goes last; if every domain
+// challenges, the formal CF_CHALLENGE error still surfaces for
+// in-app human verification. The domain that last answered is
+// remembered for 10 minutes and tried first.
+var SITE_DOMAINS = [
+  "https://www.kkys20.com",
+  "https://www.kkys25.com",
+  "https://www.kkys26.com",
+  "https://www.kkys24.com"
+];
+
+function siteDomainOf(url) {
+  for (var i = 0; i < SITE_DOMAINS.length; i++) {
+    if (String(url).indexOf(SITE_DOMAINS[i]) === 0) return SITE_DOMAINS[i];
+  }
+  return "";
+}
+
+function fetchHtmlOnce(url, referer, timeoutMs) {
   var res = host.fetch({
     url: url,
     headers: { Referer: referer || SITE + "/", "User-Agent": USER_AGENT },
@@ -65,9 +88,54 @@ function fetchHtml(url, referer, timeoutMs) {
   // line into a confusing empty result instead of a line failure the
   // host fallback can route around.
   if (res.status >= 400) {
-    throw new Error("可可影視請求失敗：HTTP " + res.status);
+    var failure = new Error("可可影視請求失敗：HTTP " + res.status);
+    failure.status = res.status;
+    throw failure;
   }
   return body;
+}
+
+function fetchHtml(url, referer, timeoutMs) {
+  var domain = siteDomainOf(url);
+  if (!domain) return fetchHtmlOnce(url, referer, timeoutMs);
+  var path = String(url).slice(domain.length);
+  var order = SITE_DOMAINS.slice();
+  try {
+    var preferred = host.cacheGet("kkys:site-domain");
+    var at = order.indexOf(preferred);
+    if (at > 0) order = [preferred].concat(order.slice(0, at), order.slice(at + 1));
+  } catch (ignored) {}
+  var lastError = null;
+  var sawChallenge = false;
+  for (var i = 0; i < order.length; i++) {
+    var candidate = order[i] + path;
+    var candidateReferer = referer;
+    var refererDomain = referer ? siteDomainOf(referer) : "";
+    if (refererDomain) candidateReferer = order[i] + String(referer).slice(refererDomain.length);
+    try {
+      // Bounded per-domain wait so a busy domain fails over in
+      // real time instead of holding the page for 25s.
+      var budget = Math.min(timeoutMs || 25000, i === 0 ? 12000 : 8000);
+      var body = fetchHtmlOnce(candidate, candidateReferer, budget);
+      try { host.cacheSet("kkys:site-domain", order[i], 10 * 60 * 1000); } catch (ignored) {}
+      return body;
+    } catch (error) {
+      lastError = error;
+      var message = String((error && error.message) || error || "");
+      if (message.indexOf("CF_CHALLENGE") >= 0) {
+        sawChallenge = true;
+        continue;
+      }
+      // A definitive client answer (404 etc.) is the same on
+      // every domain; only busy/transport/5xx failures switch.
+      if (error && error.status >= 400 && error.status < 500) throw error;
+    }
+  }
+  if (sawChallenge && lastError &&
+      String(lastError.message || "").indexOf("CF_CHALLENGE") < 0) {
+    throw new Error("可可影視 CF_CHALLENGE：站點要求人機驗證，請完成人機驗證後重試");
+  }
+  throw lastError;
 }
 
 function extract(pattern, text, index) {
