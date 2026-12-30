@@ -279,7 +279,7 @@ void main() {
         await selectAllSources(tester);
 
         // One dialog, every enabled unverified source listed
-        // (ppnix/gimyai are the enabled verification sources;
+        // (ppnix/gimyai/劇兔 are the enabled verification sources;
         // not-enabled advanced sources never appear).
         expect(
           find.byKey(const ValueKey('verification-prompt-dialog')),
@@ -288,9 +288,10 @@ void main() {
         expect(find.text('需要人工驗證'), findsOneWidget);
         expect(find.text('・ppnix'), findsOneWidget);
         expect(find.text('・gimyai劇迷'), findsOneWidget);
+        expect(find.text('・劇兔'), findsOneWidget);
         expect(find.textContaining('Jable'), findsNothing);
         expect(find.text('稍後'), findsOneWidget);
-        expect(find.text('開始驗證（2站）'), findsOneWidget);
+        expect(find.text('開始驗證（3站）'), findsOneWidget);
 
         await tester.tap(
           find.byKey(const ValueKey('verification-prompt-start')),
@@ -305,7 +306,7 @@ void main() {
           find.byKey(const ValueKey('verification-queue-bar')),
           findsOneWidget,
         );
-        expect(find.text('連續驗證 1/2・gimyai劇迷'), findsOneWidget);
+        expect(find.text('連續驗證 1/3・gimyai劇迷'), findsOneWidget);
         expect(find.text('跳過此站'), findsOneWidget);
         expect(find.text('取消'), findsOneWidget);
 
@@ -313,7 +314,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         drainWebViewExceptions(tester);
-        expect(find.text('連續驗證 2/2・ppnix'), findsOneWidget);
+        expect(find.text('連續驗證 2/3・ppnix'), findsOneWidget);
 
         // Cancel ends the walk back on the 全部站源 catalog, with
         // no reminder re-opening for the listed sources.
