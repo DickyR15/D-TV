@@ -285,7 +285,7 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
   // /browse/2.html + /filter/2-… = 電視劇， /filter/4-… =
   // 動漫； 電影/綜藝 ids 1/3 follow the same MacCMS type
   // order and stay device-pending. Search/detail shapes
-  // (/search/{q}----------.html, /detail/{id}.html,
+  // (/search/{q}----------.html, /title/{id}.html (verified live),
   // /watch/{id}-{line}-{ep}.html) are MacCMS-standard plus
   // an indexed /watch/ link; device-pending.
   'xykk': HumanVerificationConfig(
@@ -301,7 +301,7 @@ const humanVerificationConfigs = <String, HumanVerificationConfig>{
       HumanVerificationCategory('動漫', 'https://gitube.tv/browse/4.html'),
     ],
     searchUrlTemplate: 'https://gitube.tv/search/{q}----------.html',
-    detailUrlTemplate: 'https://gitube.tv/detail/{id}.html',
+    detailUrlTemplate: 'https://gitube.tv/title/{id}.html',
   ),
   'jable': HumanVerificationConfig(
     sourceId: 'jable',

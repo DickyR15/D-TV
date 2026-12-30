@@ -624,8 +624,11 @@ bool isVerificationCatalogCard(
         title.trim().length >= 2 &&
         !junk.contains(title.trim());
   }
-  // 劇兔 works live at /detail/<id>.html (play pages
-  // /watch/<id>-<line>-<ep>.html, indexed 2026-12-30);
+  // 劇兔 works live at /title/<id>.html (play pages
+  // /watch/<id>-<line>-<ep>.html; verified live 2026-12-30
+  // from Chen's loaded homepage + indexed title page — the
+  // guessed /detail/ shape read zero works and the page sat
+  // on 讀不到作品 over a full homepage);
   // /browse/<type>.html and /filter/<type>-… listings and
   // nav labels are never cards.
   if (uri.host.toLowerCase().endsWith('gitube.tv')) {
@@ -640,13 +643,16 @@ bool isVerificationCatalogCard(
       '綜藝',
       '動漫',
       '動畫',
+      '短劇',
+      '排行',
+      '排行榜',
       '立即播放',
       '查看詳情',
       '詳情',
       '播放',
     };
     return RegExp(
-          r'^/(detail/\d+|watch/\d+-\d+-\d+)\.html$',
+          r'^/(title/\d+|detail/\d+|watch/\d+-\d+-\d+)\.html$',
         ).hasMatch(uri.path) &&
         title.trim().length >= 2 &&
         !junk.contains(title.trim());
@@ -6819,7 +6825,7 @@ bool verificationGetavPosterWait({
     sourceId == 'getav' &&
     itemCount >= 3 &&
     withCover * 20 < itemCount * 19 &&
-    waits < 6;
+    waits < 3;
 
 /// Identity of one extracted catalog page for stability
 /// judging: every work address plus how many carry a poster,
@@ -17579,7 +17585,7 @@ class _HumanVerificationCatalogViewState
           sourceId: widget.sourceId,
           pending: verificationCapFetchPending(data),
           waits: _getavCapFetchWaits,
-          maxWaits: 4,
+          maxWaits: 2,
         )) {
       _getavCapFetchWaits++;
       setState(() => _status = '作品已載入，正在等待海報…');
@@ -18009,7 +18015,7 @@ class _HumanVerificationCatalogViewState
             sourceId: widget.sourceId,
             stablePolls: getavStablePolls,
             attempt: attempt,
-            maxAttempt: 20,
+            maxAttempt: 10,
           )) {
             unawaited(_scrollCatalogForLazy());
             continue;
@@ -18026,7 +18032,7 @@ class _HumanVerificationCatalogViewState
               sourceId: widget.sourceId,
               pending: verificationCapFetchPending(data),
               waits: getavCapFetchWaits,
-              maxWaits: 8,
+              maxWaits: 3,
             )) {
           getavCapFetchWaits++;
           unawaited(_scrollCatalogForLazy());
